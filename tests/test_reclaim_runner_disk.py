@@ -110,6 +110,6 @@ def test_archive_shards_reclaim_before_download_and_keep_disk_guards():
         for step in steps
         if step.get("name") == "Run owned pre-built native tests"
     )
-    assert "--min-free-gib 20" in replay
-    assert "--archive-multiple 4" in replay
+    assert "--reserve-gib 10" in replay
+    assert "--archive-multiple 12" in replay
     assert "--min-free-gib 10" in replay

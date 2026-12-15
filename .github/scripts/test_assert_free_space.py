@@ -45,6 +45,39 @@ class FloorTests(unittest.TestCase):
             assert_free_space.required_floor(10 * GIB, 99 * GIB, 0.0), 10 * GIB
         )
 
+    def test_reserve_plus_archive_multiple_fits_musl_runner_and_rejects_growth(
+        self,
+    ) -> None:
+        """soldr#4020: a 258,058,013-byte musl archive extracts to 1.91 GiB on
+        a 13.98 GiB workspace volume with 13.12 GiB free. Keeping the 10 GiB
+        post-extraction reserve with a 12x expansion allowance requires 12.88 GiB
+        (passing on 13.12 GiB free) while still rejecting oversized archives.
+        """
+        musl_archive = 258_058_013
+        floor = assert_free_space.required_floor(
+            min_free_bytes=0,
+            archive_bytes=musl_archive,
+            archive_multiple=12,
+            reserve_bytes=10 * GIB,
+        )
+        self.assertEqual(floor, 10 * GIB + 12 * musl_archive)
+        self.assertLess(floor, int(13.12 * GIB))
+        self.assertGreater(floor, int(12.8 * GIB))
+
+        oversized = assert_free_space.required_floor(
+            min_free_bytes=0,
+            archive_bytes=400 * 1024**2,
+            archive_multiple=12,
+            reserve_bytes=10 * GIB,
+        )
+        self.assertGreater(oversized, int(13.98 * GIB))
+
+    def test_reserve_still_applies_without_archive(self) -> None:
+        self.assertEqual(
+            assert_free_space.required_floor(0, None, 12, reserve_bytes=10 * GIB),
+            10 * GIB,
+        )
+
 
 class NearestExistingTests(unittest.TestCase):
     def test_a_not_yet_created_extraction_dir_measures_its_parent(self) -> None:
@@ -134,6 +167,42 @@ class MainTests(unittest.TestCase):
                 ),
                 1,
             )
+
+    def test_main_applies_reserve_plus_archive_multiple(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            archive = root / "musl-tests.tar.zst"
+            archive.write_bytes(b"0" * 1024)
+            fake_usage = shutil._ntuple_diskusage(
+                total=int(13.98 * GIB),
+                used=int(0.86 * GIB),
+                free=int(13.12 * GIB),
+            )
+            with (
+                mock.patch.object(
+                    assert_free_space.shutil, "disk_usage", return_value=fake_usage
+                ),
+                mock.patch.object(
+                    assert_free_space, "archive_size", return_value=258_058_013
+                ),
+            ):
+                self.assertEqual(
+                    assert_free_space.main(
+                        [
+                            "--label",
+                            "pre-extract",
+                            "--path",
+                            str(root / "nextest-archive"),
+                            "--archive",
+                            str(archive),
+                            "--reserve-gib",
+                            "10",
+                            "--archive-multiple",
+                            "12",
+                        ]
+                    ),
+                    0,
+                )
 
 
 if __name__ == "__main__":

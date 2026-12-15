@@ -22,9 +22,12 @@ run red, so it can never fail. This must fail, so it can never be the thing
 that reports routine readings. Keeping them separate is the point.
 
 The floor is the larger of an absolute ``--min-free-gib`` / ``--min-free-bytes``
-and, when ``--archive`` and ``--archive-multiple`` are supplied, a multiple of
-the compressed archive size. Debug-profile test binaries decompress several
-times over, so a floor pinned to the archive scales with the thing that grows.
+and, when ``--archive`` and ``--archive-multiple`` are supplied, an archive-
+scaled floor: ``reserve + int(archive_bytes * archive_multiple)``, where
+``--reserve-gib`` / ``--reserve-bytes`` preserves the post-extraction headroom
+reserve (soldr#4020). Debug-profile test binaries decompress several times over,
+so a floor pinned to reserve plus archive expansion lets small archives run on
+smaller workspace volumes while still rejecting oversized archives.
 """
 
 from __future__ import annotations
@@ -102,12 +105,20 @@ def required_floor(
     min_free_bytes: int,
     archive_bytes: int | None,
     archive_multiple: float,
+    reserve_bytes: int = 0,
 ) -> int:
-    """The larger of the absolute floor and the archive-scaled floor."""
+    """The larger of the absolute floor and the archive-scaled floor.
 
+    When ``reserve_bytes`` is supplied alongside ``archive_bytes`` and a
+    positive ``archive_multiple``, the archive-scaled floor adds the
+    post-extraction reserve to the compressed-archive expansion allowance
+    (``reserve_bytes + int(archive_bytes * archive_multiple)``).
+    """
+
+    base = max(min_free_bytes, reserve_bytes)
     if archive_bytes is None or archive_multiple <= 0:
-        return min_free_bytes
-    return max(min_free_bytes, int(archive_bytes * archive_multiple))
+        return base
+    return max(min_free_bytes, reserve_bytes + int(archive_bytes * archive_multiple))
 
 
 def _gib(value: int) -> str:
@@ -214,6 +225,21 @@ def main(argv: list[str] | None = None) -> int:
         help="Absolute floor in bytes; combined with --min-free-gib by max().",
     )
     parser.add_argument(
+        "--reserve-gib",
+        type=float,
+        default=0.0,
+        help=(
+            "Post-extraction reserve in GiB added to the archive-scaled "
+            "expansion allowance (soldr#4020)."
+        ),
+    )
+    parser.add_argument(
+        "--reserve-bytes",
+        type=int,
+        default=0,
+        help="Post-extraction reserve in bytes; combined with --reserve-gib by max().",
+    )
+    parser.add_argument(
         "--archive",
         type=Path,
         default=None,
@@ -232,8 +258,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     absolute = max(int(args.min_free_gib * GIB), args.min_free_bytes)
+    reserve = max(int(args.reserve_gib * GIB), args.reserve_bytes)
     measured_archive = archive_size(args.archive)
-    floor = required_floor(absolute, measured_archive, args.archive_multiple)
+    floor = required_floor(
+        absolute, measured_archive, args.archive_multiple, reserve_bytes=reserve
+    )
 
     verdict = evaluate(
         args.path,
