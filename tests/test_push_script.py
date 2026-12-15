@@ -293,6 +293,8 @@ def test_source_built_lint_soldr_gets_private_cache_root_not_home_root(
 def test_run_rust_lint_never_stops_ambient_daemon_or_broker(
     monkeypatch, tmp_path
 ) -> None:
+    monkeypatch.delenv("SOLDR_HOSTED_LINT_ATTESTATION", raising=False)
+    monkeypatch.delenv("SOLDR_SIGNED_MAIN_LINT", raising=False)
     monkeypatch.syspath_prepend(str(ROOT / "ci"))
     monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path / "target"))
     monkeypatch.delenv("SOLDR_CACHE_DIR", raising=False)
@@ -330,3 +332,38 @@ def test_run_rust_lint_never_stops_ambient_daemon_or_broker(
         _env.unset(EnvKey.SOLDR_CACHE_DIR)
     assert not any("shutdown" in c or "remove" in c for c in calls), calls
     assert seen["SOLDR"] == str(tmp_path / "target" / "lint-targets" / "soldr-root")
+
+
+def test_hosted_batched_lint_reuses_the_checkout_soldr(monkeypatch, tmp_path) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    monkeypatch.setenv("SOLDR_CACHE_DIR", str(tmp_path / "job-cache"))
+    monkeypatch.setenv("SOLDR_HOSTED_LINT_ATTESTATION", "true")
+    runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
+    host = "x86_64-unknown-linux-gnu"
+    batch = runner.RustLintCheck(
+        "clippy", host, ("soldr", "cargo", "clippy"), batch_targets=("t",)
+    )
+
+    class Done:
+        returncode = 0
+        output = f"host: {host}\n"
+
+    def unexpected_source_build(*_args: object) -> None:
+        raise AssertionError("hosted lint already has a source-built Soldr")
+
+    def run_checks(checks: object, selected_host: str) -> int:
+        assert checks == (batch,)
+        assert selected_host == host
+        assert _env.require(EnvKey.SOLDR_CACHE_DIR) == str(tmp_path / "job-cache")
+        return 0
+
+    monkeypatch.setattr(runner, "run_captured", lambda *_a, **_k: Done())
+    monkeypatch.setattr(runner, "_source_soldr", unexpected_source_build)
+    monkeypatch.setattr(runner, "changed_paths", lambda _r: None)
+    monkeypatch.setattr(
+        runner,
+        "select_checks",
+        lambda *_a: runner.SelectedChecks((batch,), None, 0),
+    )
+    monkeypatch.setattr(runner, "_run_checks", run_checks)
+    assert runner.run_rust_lint() == 0

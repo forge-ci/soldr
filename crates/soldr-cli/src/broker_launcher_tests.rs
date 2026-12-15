@@ -123,7 +123,7 @@ fn daemon_launch_failure_surfaces_the_startup_log() {
         "broker-launched soldr-daemon exited before readiness (1)",
     );
 
-    let message = daemon_launch_failure(&error, &log);
+    let message = daemon_launch_failure(&error, &log, 0);
 
     assert!(message.contains("exited before readiness (1)"), "{message}");
     assert!(
@@ -423,4 +423,30 @@ fn backend_keys_match_running_process_protocol() {
         EnvKey::RunningProcessBrokerV1Tracestate.name(),
         server::BACKEND_ENV_TRACESTATE
     );
+}
+
+#[test]
+fn single_flight_waiters_can_read_the_spawner_phase_and_pid() {
+    let launcher = SoldrBackendLauncher::new();
+    assert!(launcher
+        .spawner_diagnostic("wanted")
+        .contains("daemon_exists=unknown"));
+    launcher.active_launches.lock().insert(
+        "wanted".into(),
+        (
+            LauncherProgress {
+                service_name: "wanted".into(),
+                stage: "readiness-probe",
+                latest_result: "waiting for claim".into(),
+            },
+            Some(std::process::id()),
+        ),
+    );
+    let diagnostic = launcher.spawner_diagnostic("wanted");
+    assert!(diagnostic.contains("phase=readiness-probe"), "{diagnostic}");
+    assert!(
+        diagnostic.contains(&format!("daemon_pid={}", std::process::id())),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("daemon_exists=true"), "{diagnostic}");
 }

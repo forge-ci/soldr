@@ -445,6 +445,8 @@ jobs:
 
       - name: Local gate (lint lane)
         env:
+          # The preceding handoff runs in this job's dedicated runner home.
+          SOLDR_BROKER_REPLACE_ON_SKEW: "1"
           SOLDR_HOSTED_LINT_ATTESTATION: ${{ needs.ci-mode.outputs.owner_unattested }}
           SOLDR_SIGNED_MAIN_LINT: ${{ github.event_name == 'push' }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint

@@ -321,12 +321,23 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
         .build()
         .map_err(|error| format!("could not create readiness runtime: {error}"))?;
     crate::startup_trace::phase(crate::startup_trace::phase::BROKER_PROBE_RUNTIME);
-    // The hot path for an already-live broker: this dial is the whole of
-    // `ensure_stable_broker_ready` when nothing needs resurrecting.
+    let job_image = if crate::core::EnvKey::SoldrBrokerReplaceOnSkew
+        .var()
+        .is_ok_and(|value| value == "1")
+    {
+        Some(crate::broker_server::broker_image_instance_id().map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    let replace_job_broker = |observed: &str| {
+        crate::broker_policy::job_broker_needs_replacement(observed, job_image.as_deref())
+    };
     let observed_instance = broker_instance_at(&runtime, &endpoint.bind_endpoint);
     crate::startup_trace::phase(crate::startup_trace::phase::BROKER_ADMIN_PROBE);
     if let Some(observed) = observed_instance {
-        if known_bad_broker_retirement_candidate(&observed).is_none() {
+        if !replace_job_broker(&observed)
+            && known_bad_broker_retirement_candidate(&observed).is_none()
+        {
             if diagnostics_eligible {
                 warn_on_broker_image_mismatch(&observed, &endpoint.executable_path);
             }
@@ -339,7 +350,10 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
         match crate::broker_lease::BrokerLease::acquire(&endpoint.lease_database_path) {
             Ok(lease) => break lease,
             Err(crate::broker_lease::BrokerLeaseError::Fenced) => {
-                if stable_broker_is_ready(&runtime, &endpoint.bind_endpoint) {
+                if broker_instance_at(&runtime, &endpoint.bind_endpoint).is_some_and(|instance| {
+                    !replace_job_broker(&instance)
+                        && known_bad_broker_retirement_candidate(&instance).is_none()
+                }) {
                     return Ok(());
                 }
                 if Instant::now() >= resurrection_deadline {
@@ -372,58 +386,18 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
                 .flatten()
         });
         if let Some(instance) = instance {
-            // soldr#2549: the broker is a stable, long-lived singleton for its
-            // user-home endpoint. A package-version or image-digest mismatch is
-            // a loud diagnostic condition, never a lifecycle action — this path
-            // must not stop, kill, replace, or stage over a live broker. The
-            // running Soldr image still gets a closely-aligned daemon: the
-            // route's service name is keyed on the daemon image hash, so the
-            // stable broker launches (or adopts) a matching daemon generation
-            // behind itself and the prior daemon drains under daemon lifecycle
-            // policy. Operators recover deliberately with `soldr broker remove`.
-            if let Some(candidate) = known_bad_broker_retirement_candidate(&instance) {
-                lease.check_fence().map_err(|error| error.to_string())?;
-                match crate::broker_cmd::retire_known_bad_broker(
-                    &endpoint.bind_endpoint,
+            let candidate = known_bad_broker_retirement_candidate(&instance);
+            if candidate.is_some() || replace_job_broker(&instance) {
+                let retired = retire_mismatched_broker(
+                    &endpoint,
                     &instance,
-                    &endpoint.executable_path,
                     &lease,
-                ) {
-                    Ok(
-                        outcome @ crate::broker_cmd::KnownBadBrokerRetirementOutcome::Retired {
-                            ..
-                        },
-                    )
-                    | Ok(
-                        outcome @ crate::broker_cmd::KnownBadBrokerRetirementOutcome::AlreadyExited,
-                    ) => {
-                        if diagnostics_eligible {
-                            emit_known_bad_broker_retirement(&candidate, outcome);
-                        }
-                    }
-                    Ok(crate::broker_cmd::KnownBadBrokerRetirementOutcome::IdentityChanged) => {
-                        if diagnostics_eligible {
-                            emit_known_bad_broker_retirement(
-                                &candidate,
-                                crate::broker_cmd::KnownBadBrokerRetirementOutcome::IdentityChanged,
-                            );
-                            if let Some(current) =
-                                broker_instance_at(&runtime, &endpoint.bind_endpoint)
-                            {
-                                warn_on_broker_image_mismatch(&current, &endpoint.executable_path);
-                            }
-                        }
-                        return Ok(());
-                    }
-                    Err(error) => {
-                        if diagnostics_eligible {
-                            emit_known_bad_broker_retirement_failure(
-                                &candidate,
-                                &error.to_string(),
-                            );
-                        }
-                        return Err(error.to_string());
-                    }
+                    candidate.as_ref(),
+                    job_image.as_deref(),
+                    diagnostics_eligible,
+                )?;
+                if !retired {
+                    return Ok(());
                 }
             } else {
                 if diagnostics_eligible {
@@ -495,6 +469,44 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
     })();
     lease.release();
     result
+}
+
+/// Use the same PID and lease fencing for a known-bad broker and for an
+/// explicitly job-owned broker. Concurrent newcomers re-probe under the lease.
+fn retire_mismatched_broker(
+    endpoint: &crate::broker_identity::ResolvedBrokerEndpoint,
+    instance: &str,
+    lease: &crate::broker_lease::BrokerLease,
+    candidate: Option<&crate::broker_policy::KnownBadBrokerRetirement>,
+    job_image: Option<&str>,
+    diagnostics: bool,
+) -> Result<bool, String> {
+    use crate::broker_cmd::KnownBadBrokerRetirementOutcome::IdentityChanged;
+    lease.check_fence().map_err(|error| error.to_string())?;
+    let result = crate::broker_cmd::retire_known_bad_broker(
+        &endpoint.bind_endpoint,
+        instance,
+        &endpoint.executable_path,
+        lease,
+    );
+    if diagnostics {
+        match (candidate, &result) {
+            (Some(candidate), Ok(outcome)) => emit_known_bad_broker_retirement(candidate, *outcome),
+            (Some(candidate), Err(error)) => {
+                emit_known_bad_broker_retirement_failure(candidate, &error.to_string());
+            }
+            (None, Ok(outcome)) => eprintln!(
+                "soldr: job-local broker version skew: {} -> {} ({})",
+                short_broker_identity(instance),
+                short_broker_identity(job_image.unwrap_or_default()),
+                outcome.outcome(),
+            ),
+            (None, Err(error)) => eprintln!("soldr: job-local broker replacement failed: {error}"),
+        }
+    }
+    result
+        .map(|outcome| outcome != IdentityChanged)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(debug_assertions)]

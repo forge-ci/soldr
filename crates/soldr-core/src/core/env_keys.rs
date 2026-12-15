@@ -340,6 +340,7 @@ env_keys! {
     SoldrBrokerLeakToastIntervalSecs = "SOLDR_BROKER_LEAK_TOAST_INTERVAL_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_BROKER_LEAK_TOAST_INTERVAL_SECS`.";
     SoldrBrokerPrewarm = "SOLDR_BROKER_PREWARM": Bool, owned, internal, "Soldr configuration variable `SOLDR_BROKER_PREWARM`.";
     SoldrBrokerProgressSilenceMs = "SOLDR_BROKER_PROGRESS_SILENCE_MS": DurationMs, owned, internal, "Soldr configuration variable `SOLDR_BROKER_PROGRESS_SILENCE_MS`.";
+    SoldrBrokerReplaceOnSkew = "SOLDR_BROKER_REPLACE_ON_SKEW": Bool, owned, public, "Permit a verified broker image handoff in an exclusively owned job home.";
     SoldrBrokerService = "SOLDR_BROKER_SERVICE": String, owned, internal, "Soldr configuration variable `SOLDR_BROKER_SERVICE`.";
     SoldrBuildCacheMode = "SOLDR_BUILD_CACHE_MODE": String, owned, internal, "Soldr configuration variable `SOLDR_BUILD_CACHE_MODE`.";
     SoldrBuildCommit = "SOLDR_BUILD_COMMIT": String, owned, internal, "Soldr configuration variable `SOLDR_BUILD_COMMIT`.";

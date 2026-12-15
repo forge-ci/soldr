@@ -135,9 +135,6 @@ pub(crate) fn client_host_attestation() -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// A first progress frame later than this after accept is logged (soldr#4902).
-const SLOW_FIRST_PROGRESS: Duration = Duration::from_secs(1);
-
 fn route_progress_heartbeat_interval(progress_silence: Duration) -> Duration {
     (progress_silence / 3)
         .max(Duration::from_millis(1))
@@ -612,19 +609,11 @@ async fn handle_connection(
         },
     )
     .await?;
-    // soldr#4902: a client that waited seconds for its first progress frame
-    // was blocked before this point, on a starved runtime or an unscheduled
-    // broker. Name it in the broker log so the next report carries evidence.
-    let first_progress_after = accepted_at.elapsed();
-    if first_progress_after >= SLOW_FIRST_PROGRESS {
-        eprintln!(
-            "soldr broker: route {} waited {} ms from accept to its first progress frame \
-             (connections open: {}; soldr#4902)",
-            hello.service_name,
-            first_progress_after.as_millis(),
-            state.connections_open.load(Ordering::Relaxed),
-        );
-    }
+    crate::broker_bringup::report_slow_first_progress(
+        &hello.service_name,
+        accepted_at.elapsed(),
+        &state.connections_open,
+    );
     // soldr#3054: record who asked, before the route is acquired rather than
     // after, so a caller that dies mid-acquisition still leaves the route
     // attributable and therefore reapable.
@@ -686,8 +675,11 @@ async fn handle_connection(
         let Some((latest_result, retry_after_ms)) = retryable_route_refusal(&reply) else {
             break reply;
         };
-        latest_route_result = latest_result.clone();
         let delay = route_retry_delay(effective_retry_after_ms(&latest_result, retry_after_ms));
+        latest_route_result = format!(
+            "{latest_result}; {}",
+            state.launcher.spawner_diagnostic(&hello.service_name)
+        );
         write_progress(
             &mut stream,
             &request,
@@ -695,7 +687,7 @@ async fn handle_connection(
                 stage: "single-flight-wait".into(),
                 attempt,
                 elapsed_ms: route_started.elapsed().as_millis() as u64,
-                latest_result,
+                latest_result: latest_route_result.clone(),
                 retry_after_ms: delay.as_millis() as u64,
             },
         )
@@ -705,6 +697,10 @@ async fn handle_connection(
             tokio::select! {
                 _ = tokio::time::sleep_until(retry_deadline) => break,
                 _ = heartbeat.tick() => {
+                    latest_route_result = format!(
+                        "{latest_result}; {}",
+                        state.launcher.spawner_diagnostic(&hello.service_name)
+                    );
                     write_progress(&mut stream, &request, RouteProgress {
                         stage: "single-flight-wait".into(),
                         attempt,

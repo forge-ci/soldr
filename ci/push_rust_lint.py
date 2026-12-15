@@ -401,6 +401,13 @@ def _run_serial(checks: tuple[RustLintCheck, ...]) -> int:
     return 0
 
 
+def hosted_source_soldr() -> bool:
+    return any(
+        _env.get(key) == "true"
+        for key in (EnvKey.SOLDR_HOSTED_LINT_ATTESTATION, EnvKey.SOLDR_SIGNED_MAIN_LINT)
+    )
+
+
 def run_rust_lint() -> int:
     manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
     targets = manifest["workspace"]["metadata"]["soldr"]["targets"]
@@ -431,7 +438,10 @@ def run_rust_lint() -> int:
     ).resolve()
     global _PREPARE_SOLDR_BIN
     _PREPARE_SOLDR_BIN = "soldr"
-    if any(check.batch_targets for check in checks):
+    # Hosted lint already built and handed off to the checkout executable.
+    # A second build profile would introduce another daemon image on the same
+    # job cache root, which has a single owner across daemon generations.
+    if any(check.batch_targets for check in checks) and not hosted_source_soldr():
         source = _source_soldr(host, base_target_dir / "lint-targets" / "bootstrap")
         soldr_bin = str(source)
         _PREPARE_SOLDR_BIN = soldr_bin
