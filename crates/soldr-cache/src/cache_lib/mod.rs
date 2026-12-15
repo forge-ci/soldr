@@ -56,13 +56,65 @@ pub fn auto_gc_throttle_marker_path(paths: &SoldrPaths) -> PathBuf {
     paths.root.join(".auto_gc_marker")
 }
 
-/// Path to the soldr state database (`~/.soldr/state.sqlite3`) used by the
-/// target-directory registry.
-pub fn data_db_path(paths: &SoldrPaths) -> PathBuf {
-    paths.root.join(target_registry::DATA_DB_FILE)
+/// Filename for the concurrent WAL build-record SQLite database
+/// (`daemon_builds`).
+pub const BUILDS_DB_FILE: &str = "builds.sqlite3";
+
+/// Filename for the concurrent WAL compile-event SQLite database
+/// (`daemon_events`, `daemon_meta`).
+pub const EVENTS_DB_FILE: &str = "events.sqlite3";
+
+/// Filename for the shared WAL target-tracking SQLite database
+/// (`target_registry_targets`, `target_inventory`, `private_soldr_roots`).
+pub const TARGETS_DB_FILE: &str = "targets.sqlite3";
+
+/// Filename for the shared WAL cook-artifact index SQLite database
+/// (`cook_index_v2`).
+pub const COOK_DB_FILE: &str = "cook.sqlite3";
+
+/// Subdirectory for the daemon-private Fjall KV store holding per-unit
+/// measured memory history (`~/.soldr/unit-memory-kv/`).
+pub const UNIT_MEMORY_KV_DIR: &str = "unit-memory-kv";
+
+/// Path to the concurrent WAL build-record SQLite database
+/// (`~/.soldr/builds.sqlite3`).
+pub fn builds_db_path(paths: &SoldrPaths) -> PathBuf {
+    paths.root.join(BUILDS_DB_FILE)
 }
 
-/// Path to the SQLite-backed soldr state database (`~/.soldr/state.sqlite3`).
+/// Path to the concurrent WAL compile-event SQLite database
+/// (`~/.soldr/events.sqlite3`).
+pub fn events_db_path(paths: &SoldrPaths) -> PathBuf {
+    paths.root.join(EVENTS_DB_FILE)
+}
+
+/// Path to the shared WAL target-tracking SQLite database
+/// (`~/.soldr/targets.sqlite3`).
+pub fn targets_db_path(paths: &SoldrPaths) -> PathBuf {
+    paths.root.join(TARGETS_DB_FILE)
+}
+
+/// Path to the shared WAL cook-artifact index SQLite database
+/// (`~/.soldr/cook.sqlite3`).
+pub fn cook_db_path(paths: &SoldrPaths) -> PathBuf {
+    paths.root.join(COOK_DB_FILE)
+}
+
+/// Path to the daemon-private Fjall KV directory for per-unit memory history
+/// (`~/.soldr/unit-memory-kv`).
+pub fn unit_memory_kv_dir(paths: &SoldrPaths) -> PathBuf {
+    paths.root.join(UNIT_MEMORY_KV_DIR)
+}
+
+/// Legacy alias pointing at the build-record SQLite database
+/// (`~/.soldr/builds.sqlite3`). Prefer [`builds_db_path`], [`events_db_path`],
+/// [`targets_db_path`], [`cook_db_path`], or [`state_db_path`] explicitly.
+pub fn data_db_path(paths: &SoldrPaths) -> PathBuf {
+    builds_db_path(paths)
+}
+
+/// Path to the shared WAL CLI state SQLite database (`~/.soldr/state.sqlite3`,
+/// holding `cargo_debug_default_warning_repos` and `meta`).
 pub fn state_db_path(paths: &SoldrPaths) -> PathBuf {
     paths.root.join(state_db::STATE_DB_FILE)
 }

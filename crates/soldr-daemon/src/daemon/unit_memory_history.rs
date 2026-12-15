@@ -12,10 +12,11 @@
 //! the compiler's own high-water mark and the sampled peak of its whole live
 //! process tree, which is the one that includes a linking `rustc`'s `ld`.
 //!
-//! Rows live in the shared `state.sqlite3` table `unit_memory_history` as
-//! `[0x01][prost WireUnitMemory]`, like every other persisted row.
+//! Rows live in the daemon-private Fjall KV store `~/.soldr/unit-memory-kv/`
+//! (`unit_memory_kv::UnitMemoryKv`) as `[0x01][prost WireUnitMemory]`, keeping
+//! high-churn per-compile telemetry completely isolated from SQLite locks.
 
-use crate::platform::sync::Condvar;
+use crate::platform::sync::{Condvar, Mutex};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,12 +24,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kernal_api::rt::tokio::sync::{mpsc, oneshot, watch};
-use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::cache_lib::target_registry::RegistryError;
-use crate::core::wire::{prost_tagged_bytes, proto::WireUnitMemory, REDB_TAG_PROST};
-use crate::platform::sync::Mutex;
-use prost::Message;
+pub use crate::daemon::unit_memory_kv::UnitMemoryKv;
 
 /// One unit's last measured peak memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,260 +37,7 @@ pub struct UnitMemory {
     pub samples: u64,
 }
 
-fn invalid_data(message: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> RegistryError {
-    RegistryError::Io(std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        message,
-    ))
-}
-
-fn decode(bytes: &[u8]) -> Result<UnitMemory, RegistryError> {
-    let Some((&REDB_TAG_PROST, body)) = bytes.split_first() else {
-        return Err(invalid_data(
-            "unit_memory_history row is not a tagged prost row",
-        ));
-    };
-    let wire = WireUnitMemory::decode(body).map_err(invalid_data)?;
-    Ok(UnitMemory {
-        peak_rss_bytes: wire.peak_rss_bytes,
-        tree_peak_rss_bytes: wire.tree_peak_rss_bytes,
-        updated_ms: wire.updated_ms,
-        samples: wire.samples,
-    })
-}
-
-/// The unit's last measured peak, or `None` when it has never been measured.
-pub fn lookup_in(db: &Connection, unit_key: &str) -> Result<Option<UnitMemory>, RegistryError> {
-    let row: Option<Vec<u8>> = db
-        .query_row(
-            "SELECT value FROM unit_memory_history WHERE key = ?1",
-            params![unit_key],
-            |row| row.get(0),
-        )
-        .optional()?;
-    row.as_deref().map(decode).transpose()
-}
-
-/// Record a new measurement for `unit_key`. The latest measurement replaces
-/// the stored peaks, so a unit that got cheaper is not held to an old figure;
-/// `samples` counts how many measurements the row has seen.
-pub fn record_in(
-    db: &Connection,
-    unit_key: &str,
-    peak_rss_bytes: u64,
-    tree_peak_rss_bytes: u64,
-    now_ms: i64,
-) -> Result<(), RegistryError> {
-    // SQLite errors propagate. An undecodable existing row counts as "no prior
-    // samples" so a fresh valid row overwrites it (soldr#3646).
-    let existing: Option<Vec<u8>> = db
-        .query_row(
-            "SELECT value FROM unit_memory_history WHERE key = ?1",
-            params![unit_key],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let samples = existing
-        .as_deref()
-        .map(decode)
-        .and_then(Result::ok)
-        .map_or(0, |unit| unit.samples)
-        .saturating_add(1);
-    let bytes = prost_tagged_bytes(&WireUnitMemory {
-        peak_rss_bytes,
-        tree_peak_rss_bytes,
-        updated_ms: now_ms,
-        samples,
-    });
-    db.execute(
-        "INSERT INTO unit_memory_history(key, value, updated_ms) VALUES(?1, ?2, ?3)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_ms = excluded.updated_ms",
-        params![unit_key, bytes, now_ms],
-    )?;
-    Ok(())
-}
-
-/// Every recorded unit, for tests and explicit full inspection.
-pub fn load_all_in(db: &Connection) -> Result<Vec<(String, UnitMemory)>, RegistryError> {
-    let mut statement = db.prepare("SELECT key, value FROM unit_memory_history")?;
-    let rows = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-    })?;
-    let mut units = Vec::new();
-    for row in rows {
-        let (key, bytes) = row?;
-        match decode(&bytes) {
-            Ok(unit) => units.push((key, unit)),
-            Err(error) => eprintln!(
-                "soldr-daemon: unit memory history: skipping undecodable row {key:?}: {error}"
-            ),
-        }
-    }
-    Ok(units)
-}
-
-/// Load at most `limit` most recently updated units using the
-/// `unit_memory_history_by_updated` index so daemon startup never reads or
-/// decodes 200K+ stale rows (soldr#4703).
-pub fn load_recent_in(
-    db: &Connection,
-    limit: usize,
-) -> Result<Vec<(String, UnitMemory)>, RegistryError> {
-    let mut statement =
-        db.prepare("SELECT key, value FROM unit_memory_history ORDER BY updated_ms DESC LIMIT ?1")?;
-    let rows = statement.query_map(params![limit as i64], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-    })?;
-    let mut units = Vec::new();
-    for row in rows {
-        let (key, bytes) = row?;
-        match decode(&bytes) {
-            Ok(unit) => units.push((key, unit)),
-            Err(error) => eprintln!(
-                "soldr-daemon: unit memory history: skipping undecodable row {key:?}: {error}"
-            ),
-        }
-    }
-    Ok(units)
-}
-
-/// Backfill `updated_ms` on up to `limit` legacy rows where `updated_ms IS NULL`.
-fn backfill_updated_ms_chunk(db: &Connection, limit: usize) -> Result<(u64, u64), RegistryError> {
-    let rows: Vec<(String, Vec<u8>)> = {
-        let mut stmt = db.prepare(
-            "SELECT key, value FROM unit_memory_history WHERE updated_ms IS NULL LIMIT ?1",
-        )?;
-        let iter = stmt.query_map(params![limit as i64], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })?;
-        iter.collect::<Result<Vec<_>, _>>()?
-    };
-    if rows.is_empty() {
-        return Ok((0, 0));
-    }
-    let tx = db.unchecked_transaction()?;
-    let mut backfilled = 0_u64;
-    let mut deleted_corrupt = 0_u64;
-    for (key, bytes) in &rows {
-        match decode(bytes) {
-            Ok(unit) => {
-                tx.execute(
-                    "UPDATE unit_memory_history SET updated_ms = ?2 WHERE key = ?1",
-                    params![key, unit.updated_ms],
-                )?;
-                backfilled = backfilled.saturating_add(1);
-            }
-            Err(_) => {
-                tx.execute(
-                    "DELETE FROM unit_memory_history WHERE key = ?1",
-                    params![key],
-                )?;
-                deleted_corrupt = deleted_corrupt.saturating_add(1);
-            }
-        }
-    }
-    tx.commit()?;
-    Ok((backfilled, deleted_corrupt))
-}
-
-/// Run one bounded idle purge tick on `unit_memory_history` (soldr#4703).
-///
-/// Lazily backfills `updated_ms` on legacy rows in bounded chunks, then deletes
-/// oldest rows exceeding `max_rows` (default [`MAX_STORED_UNITS`] = 16,384)
-/// in `LIMIT 1000` chunks while honoring `budget` and `should_yield`.
-pub fn prune_unit_memory_chunk_in(
-    db: &Connection,
-    max_rows: u64,
-    budget: &crate::daemon::db_prune::PruneBudget,
-    should_yield: &dyn Fn() -> bool,
-) -> Result<crate::daemon::db_prune::PruneChunkReport, RegistryError> {
-    if should_yield() {
-        return Ok(crate::daemon::db_prune::PruneChunkReport {
-            yielded: true,
-            ..Default::default()
-        });
-    }
-    let started = std::time::Instant::now();
-    let max_per_tick = budget.max_rows_per_tick.max(1);
-    let sub_chunk = budget.sub_chunk_rows.clamp(1, max_per_tick);
-
-    let (backfilled, corrupt_deleted) = backfill_updated_ms_chunk(db, sub_chunk)?;
-    let mut removed = corrupt_deleted;
-    let mut yielded = false;
-
-    let total_indexed: u64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM unit_memory_history WHERE updated_ms IS NOT NULL",
-            [],
-            |row| row.get::<_, i64>(0),
-        )?
-        .max(0) as u64;
-
-    if total_indexed > max_rows && (removed as usize) < max_per_tick {
-        let mut excess = total_indexed - max_rows;
-        while excess > 0 && (removed as usize) < max_per_tick {
-            if should_yield() {
-                yielded = true;
-                break;
-            }
-            if (removed > 0 || backfilled > 0) && started.elapsed() >= budget.max_duration {
-                break;
-            }
-            let remaining_budget = (max_per_tick - removed as usize) as u64;
-            let limit = excess.min(remaining_budget).min(sub_chunk as u64) as i64;
-            let tx = db.unchecked_transaction()?;
-            let deleted = tx.execute(
-                "DELETE FROM unit_memory_history
-                 WHERE key IN (
-                     SELECT key FROM unit_memory_history
-                     WHERE updated_ms IS NOT NULL
-                     ORDER BY updated_ms ASC, key ASC
-                     LIMIT ?1
-                 )",
-                params![limit],
-            )? as u64;
-            tx.commit()?;
-            removed = removed.saturating_add(deleted);
-            excess = excess.saturating_sub(deleted);
-            if deleted == 0 {
-                break;
-            }
-        }
-    }
-
-    let has_nulls: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM unit_memory_history WHERE updated_ms IS NULL LIMIT 1)",
-        [],
-        |row| row.get::<_, i64>(0).map(|v| v != 0),
-    )?;
-    let total_after: u64 = db
-        .query_row("SELECT COUNT(*) FROM unit_memory_history", [], |row| {
-            row.get::<_, i64>(0)
-        })?
-        .max(0) as u64;
-
-    Ok(crate::daemon::db_prune::PruneChunkReport {
-        removed,
-        backfilled,
-        has_more: has_nulls || total_after > max_rows,
-        yielded,
-        lookups: 0,
-    })
-}
-
-/// Convenience wrapper opening `db_path` once and running
-/// [`prune_unit_memory_chunk_in`].
-pub fn prune_unit_memory_chunk(
-    db_path: &std::path::Path,
-    max_rows: u64,
-    budget: &crate::daemon::db_prune::PruneBudget,
-    should_yield: &dyn Fn() -> bool,
-) -> Result<crate::daemon::db_prune::PruneChunkReport, RegistryError> {
-    let db = crate::cache_lib::state_store::open_state_db(db_path)?;
-    prune_unit_memory_chunk_in(&db, max_rows, budget, should_yield)
-}
-
-/// Upper bound on persisted rows kept in `unit_memory_history`
+/// Upper bound on persisted rows kept in `unit-memory-kv/`
 /// (`2 × MAX_IN_MEMORY_UNITS`, soldr#4703).
 pub const MAX_STORED_UNITS: u64 = crate::cache_lib::gc_policy::UNIT_MEMORY_HISTORY_MAX_ROWS;
 
@@ -301,13 +45,23 @@ pub const MAX_STORED_UNITS: u64 = crate::cache_lib::gc_policy::UNIT_MEMORY_HISTO
 /// drops the write, never the compile. The in-memory map still has the value.
 const CHANNEL_CAPACITY: usize = 1024;
 
-/// Most rows written in one SQLite transaction batch.
+/// Most rows written in one Fjall batch before flushing `PersistMode::Buffer`.
 const MAX_BATCH_ROWS: usize = 256;
 
 /// Upper bound on in-memory history entries kept resident in the daemon
 /// (soldr#4519 P1.1). Older entries are evicted by `updated_ms` so long-lived
 /// daemons cannot grow this map without limit.
 pub const MAX_IN_MEMORY_UNITS: usize = 8192;
+
+/// Idle duration after which the background writer closes its open Fjall
+/// handle to release the 4 MiB block cache and directory lock when no builds
+/// are active.
+const WRITER_IDLE_CLOSE: Duration = Duration::from_secs(2);
+
+/// Trigger an incremental cap prune every N persisted writes so the on-disk
+/// KV store stays bounded by [`MAX_STORED_UNITS`] without needing SQLite idle
+/// maintenance locks.
+const PRUNE_EVERY_WRITES: u64 = 1024;
 
 fn prune_excess_units(units: &mut HashMap<String, UnitMemory>) {
     if units.len() <= MAX_IN_MEMORY_UNITS {
@@ -344,16 +98,17 @@ enum Command {
         now_ms: i64,
     },
     Flush(oneshot::Sender<Result<(), String>>),
+    Shutdown(oneshot::Sender<Result<(), String>>),
 }
 
 /// The daemon's live view of [`unit_memory_history`](self).
 ///
 /// Admission reads [`UnitMemoryHistory::lookup`] on the compile path, so it
-/// never touches SQLite: lookups answer from an in-memory map that
+/// never touches disk: lookups answer from an in-memory map that
 /// [`UnitMemoryHistory::record`] updates immediately. One background task owns
-/// the database. It warms the map from the table at start, then writes
-/// recorded measurements in batches through `spawn_blocking`, the same shape
-/// as the event batcher (soldr#980).
+/// the daemon-private Fjall KV directory (`~/.soldr/unit-memory-kv/`). It warms
+/// the map at start, then writes recorded measurements in batches through
+/// `spawn_blocking` using `PersistMode::Buffer`.
 #[derive(Clone, Debug)]
 pub struct UnitMemoryHistory {
     units: Arc<Mutex<HashMap<String, UnitMemory>>>,
@@ -393,14 +148,15 @@ pub(crate) fn merge_loaded(
 }
 
 impl UnitMemoryHistory {
-    /// Start the owner task. Must be called inside a tokio runtime.
-    pub fn start(db_path: PathBuf) -> Self {
+    /// Start the owner task backed by the Fjall KV directory `kv_dir`.
+    /// Must be called inside a tokio runtime.
+    pub fn start(kv_dir: PathBuf) -> Self {
         let units = Arc::new(Mutex::new(HashMap::new()));
         let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (loaded_tx, loaded) = watch::channel(false);
         let load_done = Arc::new((Mutex::new(false), Condvar::new()));
         kernal_api::rt::tokio::spawn(drain(
-            db_path,
+            kv_dir,
             Arc::clone(&units),
             rx,
             loaded_tx,
@@ -476,7 +232,7 @@ impl UnitMemoryHistory {
         self.dropped.load(Ordering::Relaxed)
     }
 
-    /// Resolve once the warm load from the table has finished.
+    /// Resolve once the warm load from the KV store has finished.
     pub async fn ready(&self) -> Result<(), String> {
         let mut loaded = self.loaded.clone();
         loaded
@@ -486,7 +242,9 @@ impl UnitMemoryHistory {
             .map_err(|_| "unit memory history task stopped before loading".to_string())
     }
 
-    /// Resolve once every measurement recorded so far is on disk.
+    /// Resolve once every measurement recorded so far is flushed to the OS page
+    /// cache (`PersistMode::Buffer`). Keeps the Fjall handle warm so SIGTERM
+    /// fast flushes stay in the single-digit millisecond range.
     pub async fn flush(&self) -> Result<(), String> {
         let (reply, done) = oneshot::channel();
         self.tx
@@ -496,19 +254,93 @@ impl UnitMemoryHistory {
         done.await
             .map_err(|_| "unit memory history task dropped the flush".to_string())?
     }
+
+    /// Flush buffered rows and close the underlying Fjall handle cleanly,
+    /// releasing the directory lock before returning.
+    pub async fn shutdown(&self) -> Result<(), String> {
+        let (reply, done) = oneshot::channel();
+        self.tx
+            .send(Command::Shutdown(reply))
+            .await
+            .map_err(|_| "unit memory history task stopped".to_string())?;
+        done.await
+            .map_err(|_| "unit memory history task dropped the shutdown".to_string())?
+    }
+}
+
+struct KvOwner {
+    dir: PathBuf,
+    store: Option<UnitMemoryKv>,
+    writes_since_prune: u64,
+}
+
+impl KvOwner {
+    fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            store: None,
+            writes_since_prune: 0,
+        }
+    }
+
+    fn write_batch(
+        &mut self,
+        batch: &[(String, u64, u64, i64)],
+        close_after: bool,
+    ) -> Result<(), String> {
+        let result = if batch.is_empty() {
+            if let Some(store) = self.store.as_ref() {
+                store.persist_buffer().map_err(|err| err.to_string())
+            } else {
+                Ok(())
+            }
+        } else {
+            let store = match self.store.as_ref() {
+                Some(store) => store,
+                None => {
+                    let opened =
+                        UnitMemoryKv::open_or_recover(&self.dir).map_err(|err| err.to_string())?;
+                    self.store.insert(opened)
+                }
+            };
+            let res = store.record_batch(batch).map_err(|err| err.to_string());
+            if res.is_ok() {
+                self.writes_since_prune =
+                    self.writes_since_prune.saturating_add(batch.len() as u64);
+                if self.writes_since_prune >= PRUNE_EVERY_WRITES {
+                    self.writes_since_prune = 0;
+                    if let Err(err) = store.prune_to_cap(MAX_STORED_UNITS) {
+                        eprintln!("soldr-daemon: unit memory history: cap prune failed: {err}");
+                    }
+                }
+            }
+            res
+        };
+        if close_after || result.is_err() {
+            self.store = None;
+        }
+        result
+    }
+
+    fn close(&mut self) {
+        if let Some(store) = self.store.take() {
+            let _ = store.persist_buffer();
+        }
+    }
 }
 
 async fn drain(
-    db_path: PathBuf,
+    kv_dir: PathBuf,
     units: Arc<Mutex<HashMap<String, UnitMemory>>>,
     mut rx: mpsc::Receiver<Command>,
     loaded: watch::Sender<bool>,
     load_done: Arc<(Mutex<bool>, Condvar)>,
 ) {
-    let load_path = db_path.clone();
+    let owner = Arc::new(Mutex::new(KvOwner::new(kv_dir)));
+    let load_owner = Arc::clone(&owner);
     let signal = Arc::clone(&load_done);
     let load = kernal_api::rt::tokio::task::spawn_blocking(move || {
-        let stored = load_stored(&load_path);
+        let stored = load_stored_into(&mut load_owner.lock());
         {
             let mut map = units.lock();
             merge_loaded(&mut map, stored);
@@ -523,7 +355,31 @@ async fn drain(
     let _ = loaded.send(true);
 
     let mut pending = Vec::new();
-    while let Some(command) = rx.recv().await {
+    let mut shutting_down = false;
+    while !shutting_down {
+        let command = {
+            let has_open_store = owner.lock().store.is_some();
+            if has_open_store {
+                match kernal_api::rt::tokio::time::timeout(WRITER_IDLE_CLOSE, rx.recv()).await {
+                    Ok(Some(cmd)) => cmd,
+                    Ok(None) => break,
+                    Err(_) => {
+                        let idle_owner = Arc::clone(&owner);
+                        let _ = kernal_api::rt::tokio::task::spawn_blocking(move || {
+                            idle_owner.lock().close();
+                        })
+                        .await;
+                        continue;
+                    }
+                }
+            } else {
+                let Some(cmd) = rx.recv().await else {
+                    break;
+                };
+                cmd
+            }
+        };
+
         let mut flushes = Vec::new();
         let mut next = Some(command);
         while let Some(command) = next.take() {
@@ -535,12 +391,24 @@ async fn drain(
                     now_ms,
                 } => pending.push((unit_key, peak_rss_bytes, tree_peak_rss_bytes, now_ms)),
                 Command::Flush(reply) => flushes.push(reply),
+                Command::Shutdown(reply) => {
+                    shutting_down = true;
+                    flushes.push(reply);
+                }
             }
-            if pending.len() < MAX_BATCH_ROWS {
+            if !shutting_down && pending.len() < MAX_BATCH_ROWS {
                 next = rx.try_recv().ok();
             }
         }
-        let result = write_batch(db_path.clone(), std::mem::take(&mut pending)).await;
+        let close_after = shutting_down;
+        let batch = std::mem::take(&mut pending);
+        let write_owner = Arc::clone(&owner);
+        let result = kernal_api::rt::tokio::task::spawn_blocking(move || {
+            write_owner.lock().write_batch(&batch, close_after)
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|inner| inner);
         if let Err(error) = &result {
             eprintln!("soldr-daemon: unit memory history: write failed: {error}");
         }
@@ -548,6 +416,11 @@ async fn drain(
             let _ = reply.send(result.clone());
         }
     }
+    let close_owner = Arc::clone(&owner);
+    let _ = kernal_api::rt::tokio::task::spawn_blocking(move || {
+        close_owner.lock().close();
+    })
+    .await;
 }
 
 fn signal_done(signal: &(Mutex<bool>, Condvar)) {
@@ -555,57 +428,23 @@ fn signal_done(signal: &(Mutex<bool>, Condvar)) {
     signal.1.notify_all();
 }
 
-fn load_stored(load_path: &std::path::Path) -> Vec<(String, UnitMemory)> {
-    // soldr#4684: on a fresh cache root there is no stored history to load;
-    // avoid opening and creating `state.sqlite3` in parallel with startup
-    // `TargetRegistry::open`.
-    if !load_path.exists() {
-        return Vec::new();
-    }
-    let db = match crate::cache_lib::state_store::open_state_db(load_path) {
-        Ok(db) => db,
+fn load_stored_into(owner: &mut KvOwner) -> Vec<(String, UnitMemory)> {
+    let store = match UnitMemoryKv::open_or_recover(&owner.dir) {
+        Ok(store) => store,
         Err(error) => {
             eprintln!("soldr-daemon: unit memory history: open failed: {error}");
             return Vec::new();
         }
     };
-    match load_recent_in(&db, MAX_IN_MEMORY_UNITS) {
+    let units = match store.load_recent(MAX_IN_MEMORY_UNITS) {
         Ok(units) => units,
         Err(error) => {
             eprintln!("soldr-daemon: unit memory history: warm load failed: {error}");
             Vec::new()
         }
-    }
-}
-
-async fn write_batch(db_path: PathBuf, batch: Vec<(String, u64, u64, i64)>) -> Result<(), String> {
-    if batch.is_empty() {
-        return Ok(());
-    }
-    kernal_api::rt::tokio::task::spawn_blocking(move || {
-        let db = crate::cache_lib::state_store::open_state_db(&db_path)
-            .map_err(|error| error.to_string())?;
-        // soldr#3288/#3290: this used to be up to MAX_BATCH_ROWS (256)
-        // separate autocommit writes, each one a commit that could
-        // invalidate another connection's WAL snapshot mid-read — the
-        // likely antagonist behind #3288's `event_batcher` failure, since
-        // this fires on every compile response with several concurrent
-        // compile streams feeding it. One transaction means one commit for
-        // the whole batch, and it also fixes a latent partial-write: a
-        // `record_in` error used to return early with earlier rows in the
-        // batch already committed.
-        let describe =
-            |error: rusqlite::Error| crate::cache_lib::state_store::describe_sqlite_error(&error);
-        let tx = db.unchecked_transaction().map_err(describe)?;
-        for (unit_key, peak, tree_peak, now_ms) in batch {
-            record_in(&tx, &unit_key, peak, tree_peak, now_ms)
-                .map_err(|error| error.to_string())?;
-        }
-        tx.commit().map_err(describe)?;
-        Ok(())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    };
+    owner.store = Some(store);
+    units
 }
 
 #[cfg(test)]

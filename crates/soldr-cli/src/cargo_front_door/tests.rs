@@ -2124,7 +2124,7 @@ fn persist_build_log_history_trusts_daemon_finalized_aggregate() {
     // there are no events in this fresh redb).
     let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::builds_db_path(&paths);
     let mut record = new_build_record(4242, "/repo".to_string(), 1_000);
     record.crate_count = 7;
     record.slowest_crate_us = Some(9_000);
@@ -2241,10 +2241,10 @@ fn persist_build_log_history_excludes_stale_legacy_session_files() {
         assert!(archive_body.contains(crate_name));
         assert!(!archive_body.contains(sentinel));
 
-        let record =
-            crate::daemon::db::get_build(&crate::cache_lib::data_db_path(&paths), build_session_id)
-                .expect("read build")
-                .expect("record");
+        let db_path = crate::cache_lib::builds_db_path(&paths);
+        let record = crate::daemon::db::get_build(&db_path, build_session_id)
+            .expect("read build")
+            .expect("record");
         let log_paths = record.log_paths.expect("log paths");
         assert!(log_paths.session_log_path.is_none());
         assert!(log_paths.journal_path.is_none());
@@ -2262,7 +2262,7 @@ fn build_session_bookkeeping_never_falls_back_to_direct_state_db() {
     let repo = root.path().join("repo");
     std::fs::create_dir_all(&repo).expect("repo dir");
 
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::builds_db_path(&paths);
     super::build_session::start_and_warn_on_jobs_drift(&paths, 99, &repo, 1_000);
     super::build_session::persist_build_session_end_fallback(&paths, 99, 0, 1_250);
 

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::cache_lib::state_store::open_state_db;
+use crate::cache_lib::state_store::{open_builds_db, open_events_db};
 use crate::cache_lib::target_registry::RegistryError;
 use crate::daemon::db::{decode_build_row, decode_event_row};
 
@@ -255,7 +255,7 @@ pub fn prune_events_chunk(
     budget: &PruneBudget,
     should_yield: &dyn Fn() -> bool,
 ) -> Result<PruneChunkReport, RegistryError> {
-    let db = open_state_db(db_path)?;
+    let db = open_events_db(db_path)?;
     prune_events_chunk_in(&db, cutoff_ms, max_rows, budget, should_yield)
 }
 
@@ -426,7 +426,7 @@ pub fn prune_builds_chunk(
     budget: &PruneBudget,
     should_yield: &dyn Fn() -> bool,
 ) -> Result<PruneChunkReport, RegistryError> {
-    let db = open_state_db(db_path)?;
+    let db = open_builds_db(db_path)?;
     prune_builds_chunk_in(&db, cutoff_ms, max_rows, budget, should_yield)
 }
 

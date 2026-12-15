@@ -150,7 +150,7 @@ fn seed_build(
     wall_ms: u64,
     exit_code: i32,
 ) {
-    let db_path = cache_root.join("state.sqlite3");
+    let db_path = cache_root.join("builds.sqlite3");
     db::upsert_build(
         &db_path,
         &seeded_record(session_id, started_at_ms, wall_ms, exit_code),
@@ -276,7 +276,7 @@ fn gc_list_uses_daemon_owned_registry_while_the_daemon_holds_the_lock() {
     std::fs::write(live_target.join("artifact"), b"seeded").expect("write target artifact");
     {
         let registry =
-            TargetRegistry::open(&cache_root.join("state.sqlite3")).expect("open registry");
+            TargetRegistry::open(&cache_root.join("targets.sqlite3")).expect("open registry");
         registry
             .upsert_with_time(&live_target, 1_700_000_000)
             .expect("seed live target");
@@ -332,7 +332,7 @@ fn logs_queries_use_the_daemon_while_it_owns_the_build_history_lock() {
     let session_id = 0xabc_def0_1234_u64;
     seed_build(&cache_root, session_id, 1_000, 1_500, 0);
     db::append_event(
-        &cache_root.join("state.sqlite3"),
+        &cache_root.join("events.sqlite3"),
         &Event {
             ts_ms: 1_500,
             session_id: Some(session_id),
@@ -378,7 +378,7 @@ fn logs_show_exact_id_is_not_limited_by_prefix_history_page_size() {
     let cache_root = unique_temp_dir("logs-exact-cache");
     let home_root = unique_temp_dir("logs-exact-home");
     let _broker = common::BrokerHomeGuard::new(&cache_root, &home_root);
-    let db_path = cache_root.join("state.sqlite3");
+    let db_path = cache_root.join("builds.sqlite3");
     let database = db::open_handle(&db_path).expect("open seed database");
 
     db::upsert_build_in(&database, &seeded_record(1, 1, 100, 0)).expect("seed old record");
@@ -429,7 +429,7 @@ fn logs_unavailable_daemon_never_waits_for_its_database_lock() {
         soldr_platform::host::facts::HostOs::Windows
     ) {
         Box::new(
-            db::open_handle(&cache_root.join("state.sqlite3"))
+            db::open_handle(&cache_root.join("builds.sqlite3"))
                 .expect("hold the daemon-owned database lock without a named-pipe endpoint"),
         )
     } else {

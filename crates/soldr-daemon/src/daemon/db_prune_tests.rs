@@ -7,7 +7,7 @@ use std::time::Duration;
 use rusqlite::params;
 
 use super::*;
-use crate::cache_lib::state_store::open_state_db_in_memory;
+use crate::cache_lib::state_store::{open_builds_db_in_memory, open_events_db_in_memory};
 use crate::daemon::db::{Event, EventKind};
 use crate::daemon::protocol::BuildRecord;
 use crate::daemon::wire::{self, prost_tagged_bytes};
@@ -56,7 +56,7 @@ fn count_rows(db: &Connection, table: &str) -> u64 {
 
 #[test]
 fn binary_search_event_purge_converges_in_bounded_chunks_with_log_n_lookups() {
-    let db = open_state_db_in_memory().expect("in-memory state db");
+    let db = open_events_db_in_memory().expect("in-memory events db");
     // >20,000 synthetic rows: 15,000 old (ts=1_000) + 6,000 new (ts=10_000).
     seed_events(&db, 21_000, 15_000, 1_000, 10_000);
 
@@ -99,7 +99,7 @@ fn binary_search_event_purge_converges_in_bounded_chunks_with_log_n_lookups() {
 
 #[test]
 fn event_purge_enforces_hard_row_cap_even_when_all_rows_are_recent() {
-    let db = open_state_db_in_memory().expect("in-memory state db");
+    let db = open_events_db_in_memory().expect("in-memory events db");
     seed_events(&db, 22_000, 0, 1_000, 100_000);
 
     let budget = PruneBudget {
@@ -129,7 +129,7 @@ fn event_purge_enforces_hard_row_cap_even_when_all_rows_are_recent() {
 
 #[test]
 fn event_purge_yields_immediately_when_compile_arrives() {
-    let db = open_state_db_in_memory().expect("in-memory state db");
+    let db = open_events_db_in_memory().expect("in-memory events db");
     seed_events(&db, 10_000, 10_000, 1_000, 10_000);
 
     let active_compile = AtomicBool::new(true);
@@ -148,7 +148,7 @@ fn event_purge_yields_immediately_when_compile_arrives() {
 
 #[test]
 fn daemon_builds_purge_converges_to_row_cap_and_age_limit_in_bounded_chunks() {
-    let db = open_state_db_in_memory().expect("in-memory state db");
+    let db = open_builds_db_in_memory().expect("in-memory builds db");
     let tx = db.unchecked_transaction().expect("tx");
     // Seed 6,500 builds: 500 legacy rows with NULL started_at_ms (old),
     // 1,000 indexed old builds, and 5,000 recent builds.

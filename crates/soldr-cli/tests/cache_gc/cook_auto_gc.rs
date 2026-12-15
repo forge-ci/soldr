@@ -8,9 +8,9 @@
 //! platform — no Docker harness required because no daemon spawns.
 
 use soldr_cli::cache_lib::cook_archive::{artifact_path_for_sha, cook_cache_dir};
+use soldr_cli::cache_lib::cook_db_path;
 use soldr_cli::cache_lib::cook_gc::{cook_evict_pass, cook_evict_pass_with_absolute_age};
 use soldr_cli::cache_lib::cook_index::{self, CookEntry, CookKey};
-use soldr_cli::cache_lib::state_db_path;
 use soldr_cli::core::{CookConfig, SoldrPaths};
 
 use kernal_api::fs::TemporaryDirectory as TempDir;
@@ -58,7 +58,7 @@ fn make_entry(sha_byte: u8, size: u64, last_used: u64, origin: Option<&str>) -> 
 /// sized to match `entry.size_bytes` — the eviction algorithm only
 /// reads sizes from the index, never from the filesystem.
 fn seed_entries(paths: &SoldrPaths, entries: &[(u8, CookEntry)]) -> Vec<PathBuf> {
-    let db = state_db_path(paths);
+    let db = cook_db_path(paths);
     let cook_dir = cook_cache_dir(paths);
     std::fs::create_dir_all(&cook_dir).expect("mkdir cook");
     let mut artifacts = Vec::new();
@@ -105,7 +105,7 @@ fn per_origin_top_n_preserved_under_size_pressure() {
     assert_eq!(report.protected, 3);
     assert_eq!(report.size_evicted, 2);
     assert_eq!(report.time_evicted, 0);
-    let remaining = cook_index::iter_entries(&state_db_path(&paths)).expect("iter");
+    let remaining = cook_index::iter_entries(&cook_db_path(&paths)).expect("iter");
     assert_eq!(remaining.len(), 3);
     let cook_dir = cook_cache_dir(&paths);
     assert!(!artifact_path_for_sha(&cook_dir, &[0x10; 32]).exists());
@@ -167,7 +167,7 @@ fn time_bound_evicts_entries_older_than_max_age() {
     assert_eq!(report.time_evicted, 2);
     assert_eq!(report.size_evicted, 0);
     assert_eq!(report.bytes_freed, 100 + 200);
-    let remaining = cook_index::iter_entries(&state_db_path(&paths)).expect("iter");
+    let remaining = cook_index::iter_entries(&cook_db_path(&paths)).expect("iter");
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].1.sha256, [0xA3; 32]);
 }
@@ -193,7 +193,7 @@ fn size_cap_evicts_oldest_by_last_used() {
     let report = cook_evict_pass(&paths, &cfg);
     assert_eq!(report.size_evicted, 2);
     assert_eq!(report.time_evicted, 0);
-    let remaining = cook_index::iter_entries(&state_db_path(&paths)).expect("iter");
+    let remaining = cook_index::iter_entries(&cook_db_path(&paths)).expect("iter");
     let mut surviving: Vec<u8> = remaining.iter().map(|(_, e)| e.sha256[0]).collect();
     surviving.sort();
     assert_eq!(surviving, vec![0x42, 0x43]);
@@ -254,7 +254,7 @@ fn mixed_origin_workload() {
     assert_eq!(report.protected, 3);
     assert_eq!(report.size_evicted, 4);
     assert_eq!(report.time_evicted, 0);
-    let remaining = cook_index::iter_entries(&state_db_path(&paths)).expect("iter");
+    let remaining = cook_index::iter_entries(&cook_db_path(&paths)).expect("iter");
     assert_eq!(remaining.len(), 3);
     let groups: std::collections::HashSet<Option<String>> = remaining
         .iter()
@@ -303,7 +303,7 @@ fn cook_unlink_failure_retains_the_index_for_retry() {
     assert_eq!(report.errors, 1);
     assert_eq!(report.time_evicted, 0);
     assert_eq!(
-        cook_index::iter_entries(&state_db_path(&paths))
+        cook_index::iter_entries(&cook_db_path(&paths))
             .unwrap()
             .len(),
         1,

@@ -409,9 +409,9 @@ async fn checkpoints_only_at_explicit_boundaries() {
     }
 
     let dir = TempDir::new().unwrap();
-    let path = dir.path().join("state.sqlite3");
-    let wal = dir.path().join("state.sqlite3-wal");
-    let conn = open_state_db(&path).unwrap();
+    let path = dir.path().join("events.sqlite3");
+    let wal = dir.path().join("events.sqlite3-wal");
+    let conn = open_events_db(&path).unwrap();
     let sync: i64 = conn
         .query_row("PRAGMA synchronous", [], |r| r.get(0))
         .unwrap();

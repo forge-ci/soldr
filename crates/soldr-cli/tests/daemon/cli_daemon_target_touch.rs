@@ -40,16 +40,16 @@ fn soldr_daemon_bin() -> PathBuf {
     parent.join(stem)
 }
 
-fn direct_sock(root: &Path) -> PathBuf {
-    common::isolated_daemon::isolated_daemon_control_endpoint(&soldr_daemon_bin(), root)
-}
-
 struct DaemonProc {
     child: Option<Child>,
-    cache_root: PathBuf,
+    sock: PathBuf,
 }
 
 impl DaemonProc {
+    fn sock(&self) -> &Path {
+        &self.sock
+    }
+
     fn spawn(cache_root: &Path, home_root: &Path) -> Self {
         Self::spawn_with_serve_pause(cache_root, home_root, None)
     }
@@ -62,8 +62,20 @@ impl DaemonProc {
         home_root: &Path,
         serve_pause: Option<Duration>,
     ) -> Self {
-        let mut cmd =
-            common::isolated_daemon::isolated_daemon_command(&soldr_daemon_bin(), cache_root);
+        let (mut cmd, sock) = {
+            // Both `isolated_daemon_command` and `isolated_daemon_control_endpoint`
+            // read ambient `HOME` when `sun_path` falls back to the broker dir.
+            // Hold `TEST_PROCESS_ENV_LOCK` across both derivations so a sibling
+            // test swapping `HOME` via `ScopedEnv` cannot give the daemon and
+            // client two different socket paths.
+            let _env_guard = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let bin = soldr_daemon_bin();
+            let cmd = common::isolated_daemon::isolated_daemon_command(&bin, cache_root);
+            let sock = common::isolated_daemon::isolated_daemon_control_endpoint(&bin, cache_root);
+            (cmd, sock)
+        };
         // Capture stderr to a file: when a lane-specific failure appears (the
         // aarch64-darwin target-run lane lost every RecordTargetTouch write
         // while status round-trips worked), the daemon's own diagnostics are
@@ -89,7 +101,6 @@ impl DaemonProc {
             .join("cache")
             .join("soldr-daemon")
             .join("broker-route-claim.pb");
-        let sock = direct_sock(cache_root);
         let mut status_ok = false;
         while Instant::now() < deadline {
             if pid_path.exists() && (serve_pause.is_some() || client::status(&sock).is_ok()) {
@@ -105,7 +116,7 @@ impl DaemonProc {
         );
         Self {
             child: Some(child),
-            cache_root: cache_root.to_path_buf(),
+            sock,
         }
     }
 }
@@ -124,7 +135,7 @@ fn daemon_stderr_tail(cache_root: &Path) -> String {
 impl Drop for DaemonProc {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            let _ = client::shutdown(&direct_sock(&self.cache_root));
+            let _ = client::shutdown(&self.sock);
             let deadline = Instant::now() + Duration::from_secs(2);
             while Instant::now() < deadline {
                 if let Ok(Some(_)) = child.try_wait() {
@@ -142,7 +153,7 @@ fn registry_row_exists(cache_root: &Path, target_path: &Path) -> Option<i64> {
     // Tolerant of a lock-contended open: the live daemon's per-write handle
     // takes the same exclusive redb lock, so a failed open during a poll
     // means "no observation this round", not a test failure.
-    let db_path = cache_root.join("state.sqlite3");
+    let db_path = cache_root.join("targets.sqlite3");
     let registry = TargetRegistry::open(&db_path).ok()?;
     registry
         .get(target_path)
@@ -160,6 +171,9 @@ fn unavailable_daemon_does_not_open_state_db() {
     let target = cache_root.join("dev").join("workspace").join("target");
     std::fs::create_dir_all(&target).expect("seed target dir");
 
+    let _env_guard = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _scope = [
         ScopedEnv::set(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root),
         ScopedEnv::set(soldr_cli::core::EnvKey::Home, &home_root),
@@ -167,7 +181,7 @@ fn unavailable_daemon_does_not_open_state_db() {
     ];
     let paths = soldr_cli::core::SoldrPaths::new().expect("paths");
 
-    let db_path = cache_root.join("state.sqlite3");
+    let db_path = cache_root.join("targets.sqlite3");
     client::record_target_touch_or_fallback(&paths, &target);
 
     assert!(
@@ -196,8 +210,11 @@ fn daemon_path_writes_via_ipc_when_available() {
     // same env or it dials a socket nothing listens on — which made this
     // test fail deterministically on exactly those hosts while passing on
     // short-`/tmp` Linux runners.
-    let sock = direct_sock(&cache_root);
+    let sock = daemon.sock().to_path_buf();
 
+    let _env_guard = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let _scope = [
         ScopedEnv::set(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root),
         ScopedEnv::set(soldr_cli::core::EnvKey::Home, &home_root),
@@ -275,7 +292,7 @@ fn daemon_path_writes_via_ipc_when_available() {
     // Failure triage aid: distinguish "this platform/path cannot take the
     // write at all" from "the daemon never processed the frame" by writing a
     // sentinel row directly from the test process.
-    let direct_probe = TargetRegistry::open(&cache_root.join("state.sqlite3"))
+    let direct_probe = TargetRegistry::open(&cache_root.join("targets.sqlite3"))
         .map_err(|error| error.to_string())
         .and_then(|registry| {
             registry
@@ -307,9 +324,8 @@ fn a_touch_during_daemon_bringup_is_acknowledged_before_serving_starts() {
     let _broker = crate::common::BrokerHomeGuard::new(&cache_root, &home_root);
     let target = cache_root.join("dev").join("workspace").join("target");
     std::fs::create_dir_all(&target).expect("seed target dir");
-    let sock = direct_sock(&cache_root);
-
     let mut daemon = DaemonProc::spawn_with_serve_pause(&cache_root, &home_root, Some(SERVE_PAUSE));
+    let sock = daemon.sock().to_path_buf();
     let claimed = Instant::now();
     let touch = Request::RecordTargetTouch {
         path: target.display().to_string(),
@@ -381,12 +397,11 @@ fn a_cook_touch_is_acknowledged() {
     let home_root = unique_temp_dir("cook-touch-ack-home");
     // soldr#3193: stop the broker this HOME spawns when the test ends.
     let _broker = crate::common::BrokerHomeGuard::new(&cache_root, &home_root);
-    let sock = direct_sock(&cache_root);
-    let _daemon = DaemonProc::spawn(&cache_root, &home_root);
+    let daemon = DaemonProc::spawn(&cache_root, &home_root);
+    let sock = daemon.sock();
 
-    let receipt =
-        client::submit_awaiting_receipt(&sock, &Request::CookTouch { sha256: [0xAB; 32] })
-            .expect("submit cook touch");
+    let receipt = client::submit_awaiting_receipt(sock, &Request::CookTouch { sha256: [0xAB; 32] })
+        .expect("submit cook touch");
     assert_eq!(
         receipt,
         client::ReceiptAck::Acknowledged,

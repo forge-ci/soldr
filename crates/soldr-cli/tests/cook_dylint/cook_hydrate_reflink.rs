@@ -19,10 +19,10 @@ use soldr_cli::cache_lib::cook_archive::{
     cook_cache_dir, ensure_unpacked_cook_base, hydrate_via_unpacked_reflink, pack_cook_archive,
     unpacked_dir_for_sha,
 };
+use soldr_cli::cache_lib::cook_db_path;
 use soldr_cli::cache_lib::cook_gc::cook_evict_pass;
 use soldr_cli::cache_lib::cook_index::{self, CookEntry, CookKey};
 use soldr_cli::cache_lib::reflink_tree::PublishOutcome;
-use soldr_cli::cache_lib::state_db_path;
 use soldr_cli::core::{CookConfig, SoldrPaths};
 
 use crate::common::{self, unique_temp_dir};
@@ -180,7 +180,7 @@ fn assert_cook_gc_evicts_unpacked_base(
     tarball_path: &Path,
     unpacked_dir: &Path,
 ) {
-    let db = state_db_path(paths);
+    let db = cook_db_path(paths);
     let key = CookKey {
         recipe_hash: [0x11; 32],
         target_triple: "x86_64-unknown-linux-gnu".into(),

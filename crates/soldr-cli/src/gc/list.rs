@@ -53,7 +53,7 @@ pub(crate) fn run_gc_list_command(
     let paths = SoldrPaths::new()?;
     let config = paths.load_config().unwrap_or_default();
     let dev_roots = resolve_gc_dev_roots(&paths)?;
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::targets_db_path(&paths);
     let options = GcOptions {
         older_than_seconds: older_than,
         larger_than_bytes: larger_than,

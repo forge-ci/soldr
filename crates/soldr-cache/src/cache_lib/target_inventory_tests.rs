@@ -184,7 +184,7 @@ fn stale_candidates_use_last_build_unix_threshold() {
 fn private_soldr_root_registration_idle_query_and_inbox_drain() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let home_root = temp.path().join("home-soldr");
-    let db_path = home_root.join(STATE_DB_FILE);
+    let db_path = home_root.join(TARGETS_DB_FILE);
 
     let now = 1_800_000_000_i64;
     let three_days = 3 * 86_400;

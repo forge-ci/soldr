@@ -70,6 +70,7 @@
       "url"
     ],
     "soldr-daemon": [
+      "fjall",
       "kernal-api",
       "prost",
       "running-process",

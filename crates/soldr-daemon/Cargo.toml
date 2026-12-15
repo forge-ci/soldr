@@ -22,6 +22,7 @@ serde_json = { workspace = true }
 kernal-api = { workspace = true, features = ["hash-sha256", "ipc-raw", "rt", "log-tracing", "log-appender", "log-subscriber"] }
 thiserror = { workspace = true }
 rusqlite = { workspace = true }
+fjall = { workspace = true }
 # soldr#2899: the daemon hosts zccache's embedded service, which is
 # unconditional API. It never enters zccache's standalone CLI or daemon
 # entry point. `mimalloc-allocator` is enabled so the RSS-ceiling watchdog

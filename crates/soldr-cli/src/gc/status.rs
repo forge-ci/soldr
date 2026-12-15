@@ -150,7 +150,7 @@ pub(crate) fn run_gc_status_command(json: bool) -> Result<(), SoldrError> {
     let paths = SoldrPaths::new()?;
     let config = paths.load_config().unwrap_or_default();
     let dev_roots = resolve_gc_dev_roots(&paths)?;
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::targets_db_path(&paths);
     let now_unix = current_unix_seconds()
         .map_err(|e| SoldrError::Other(format!("gc status clock error: {e}")))?;
 

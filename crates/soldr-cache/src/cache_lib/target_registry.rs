@@ -7,7 +7,9 @@
 //!
 //! The store lives in `~/.soldr/state.sqlite3` alongside other soldr state.
 
-use crate::cache_lib::state_store::{open_state_db, open_state_db_best_effort, StateDbHandle};
+use crate::cache_lib::state_store::{
+    open_targets_db, open_targets_db_best_effort, open_targets_db_in_memory, StateDbHandle,
+};
 use rusqlite::{params, OptionalExtension};
 use std::{
     path::{Path, PathBuf},
@@ -15,8 +17,8 @@ use std::{
 };
 use thiserror::Error;
 
-/// Default file name for the soldr state database under `~/.soldr/`.
-pub const DATA_DB_FILE: &str = super::state_db::STATE_DB_FILE;
+/// Default file name for the target-tracking database under `~/.soldr/`.
+pub const DATA_DB_FILE: &str = super::TARGETS_DB_FILE;
 
 /// Default staleness threshold (10 days) for `soldr gc` and the startup warning.
 pub const DEFAULT_STALE_AGE_SECONDS: u64 = 10 * 24 * 60 * 60;
@@ -76,7 +78,7 @@ impl TargetRegistry {
     /// are gone.
     pub fn open(path: &Path) -> Result<Self, RegistryError> {
         Ok(Self {
-            db: open_state_db(path)?,
+            db: open_targets_db(path)?,
         })
     }
 
@@ -89,14 +91,14 @@ impl TargetRegistry {
     /// strictly worse than skipping it.
     pub fn open_best_effort(path: &Path) -> Result<Self, RegistryError> {
         Ok(Self {
-            db: open_state_db_best_effort(path)?,
+            db: open_targets_db_best_effort(path)?,
         })
     }
 
     /// Open an in-memory database (tests, or callers that avoid disk).
     pub fn open_in_memory() -> Result<Self, RegistryError> {
         Ok(Self {
-            db: crate::cache_lib::state_store::open_state_db_in_memory()?,
+            db: open_targets_db_in_memory()?,
         })
     }
 

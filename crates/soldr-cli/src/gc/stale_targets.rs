@@ -180,7 +180,7 @@ fn reclaim_stale_targets_and_private_roots(
     };
 
     if let Ok(Some(_owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) {
-        let db_path = crate::cache_lib::data_db_path(paths);
+        let db_path = crate::cache_lib::targets_db_path(paths);
         if let Ok(inventory) = crate::cache_lib::target_inventory::TargetInventory::open(&db_path) {
             return reclaim_stale_from_inventory(
                 paths,

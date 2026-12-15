@@ -16,8 +16,8 @@ fn event(session: Option<u64>, kind: EventKind, ts_ms: i64, duration_us: Option<
 
 fn store() -> (kernal_api::fs::TemporaryDirectory, PathBuf) {
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let path = dir.path().join("state.sqlite3");
-    ensure_initialized(&path).expect("init");
+    let path = dir.path().join("events.sqlite3");
+    ensure_events_initialized(&path).expect("init");
     (dir, path)
 }
 
@@ -26,7 +26,7 @@ fn session_reads_never_decode_other_sessions_rows() {
     let (_dir, path) = store();
     append_event(&path, &event(Some(7), EventKind::CompileEnd, 1, Some(10))).expect("append");
     append_event(&path, &event(Some(7), EventKind::CompileEnd, 2, Some(30))).expect("append");
-    let db = open_handle(&path).expect("open");
+    let db = open_events_handle(&path).expect("open");
     // A row of another session that is not even decodable: a full-table scan
     // would fail on it, the indexed read never touches it.
     db.execute(
@@ -54,7 +54,7 @@ fn session_reads_never_decode_other_sessions_rows() {
 #[test]
 fn legacy_unindexed_rows_are_read_then_backfilled() {
     let (_dir, path) = store();
-    let db = open_handle(&path).expect("open");
+    let db = open_events_handle(&path).expect("open");
     // Rows as an older binary writes them: no session_id column value.
     for (key, ev) in [
         (1_i64, event(Some(5), EventKind::CompileEnd, 1, Some(4))),
@@ -92,7 +92,7 @@ fn legacy_unindexed_rows_are_read_then_backfilled() {
 #[test]
 fn a_store_without_the_column_is_migrated_on_open() {
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let path = dir.path().join("state.sqlite3");
+    let path = dir.path().join("events.sqlite3");
     {
         let conn = crate::cache_lib::sqlite_open::open_read_write(
             &path,
@@ -105,14 +105,14 @@ fn a_store_without_the_column_is_migrated_on_open() {
         .expect("old schema");
     }
     append_event(&path, &event(Some(3), EventKind::CompileEnd, 1, Some(1))).expect("append");
-    let db = open_handle(&path).expect("reopen");
+    let db = open_events_handle(&path).expect("reopen");
     assert_eq!(list_events_for_session_in(&db, 3).expect("list").len(), 1);
 }
 
 #[test]
 fn prune_events_older_than_is_chunk_bounded_for_large_tables() {
     let (_dir, path) = store();
-    let db = open_handle(&path).expect("open");
+    let db = open_events_handle(&path).expect("open");
     let tx = db.unchecked_transaction().expect("tx");
     let old_bytes = prost_tagged_bytes(&wire::event_to_wire(&event(
         Some(1),

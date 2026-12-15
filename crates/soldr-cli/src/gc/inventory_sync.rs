@@ -39,7 +39,7 @@ pub(super) fn reconcile_inventory_offline(
             ..InventorySyncReport::default()
         };
     };
-    let db_path = crate::cache_lib::data_db_path(paths);
+    let db_path = crate::cache_lib::targets_db_path(paths);
     let Ok(inventory) = TargetInventory::open(&db_path) else {
         return InventorySyncReport::default();
     };

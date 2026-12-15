@@ -122,8 +122,11 @@ pub(super) fn looks_like_root(dir: &Path) -> bool {
     if !real_dir(dir) {
         return false;
     }
-    let has_state =
-        dir.join("state.sqlite3").is_file() || dir.join("daemon-bringup.jsonl").is_file();
+    let has_state = dir.join("state.sqlite3").is_file()
+        || dir.join("builds.sqlite3").is_file()
+        || dir.join("events.sqlite3").is_file()
+        || dir.join("targets.sqlite3").is_file()
+        || dir.join("daemon-bringup.jsonl").is_file();
     has_state && (real_dir(&dir.join("cache")) || has_version_dir(dir))
 }
 

@@ -57,7 +57,8 @@ pub(super) fn merge_build_session_start(
 /// rollup never saw. In the fallback case the staged events are flushed
 /// first so the scan sees them.
 pub(super) async fn finalize_build_session(
-    db_path: &Path,
+    builds_db_path: &Path,
+    events_db_path: &Path,
     event_batcher: &EventBatcher,
     session_id: u64,
     exit_code: i32,
@@ -68,17 +69,22 @@ pub(super) async fn finalize_build_session(
         Some(aggregate) => aggregate.clone().finalize(),
         None => {
             event_batcher.flush().await.map_err(|err| err.to_string())?;
-            db_async::aggregate_session(db_path, session_id)
+            db_async::aggregate_session(events_db_path, session_id)
                 .await
                 .map_err(|err| format!("aggregate build session: {err}"))?
         }
     };
     let completed = aggregate.0;
-    // One redb open + write txn for the read-modify-write (soldr#1536):
-    // the per-open cost grows with db size, so don't pay it twice for a
-    // get_build + upsert_build pair.
-    if let Err(err) =
-        db_async::finalize_build(db_path, session_id, exit_code, ended_at_ms, aggregate).await
+    // One open + write txn on `builds.sqlite3` (completely isolated from
+    // `events.sqlite3`).
+    if let Err(err) = db_async::finalize_build(
+        builds_db_path,
+        session_id,
+        exit_code,
+        ended_at_ms,
+        aggregate,
+    )
+    .await
     {
         if let Some(aggregate) = owned_aggregate {
             event_batcher.restore_session_aggregate(session_id, aggregate);
@@ -119,10 +125,11 @@ pub(super) async fn finalize_build_session(
 /// read → aggregate → write triple, and opening `state.sqlite3` once per step
 /// meant three exclusive-lock acquisitions for one logical update.
 pub(super) fn attach_build_log_history(
-    db: &rusqlite::Connection,
+    builds_db: &rusqlite::Connection,
+    events_db: Option<&rusqlite::Connection>,
     update: &crate::daemon::protocol::BuildLogHistoryUpdate,
 ) -> Response {
-    let mut record = match db::get_build_in(db, update.session_id) {
+    let mut record = match db::get_build_in(builds_db, update.session_id) {
         Ok(Some(record)) => record,
         Ok(None) => crate::daemon::protocol::BuildRecord {
             session_id: update.session_id,
@@ -146,8 +153,9 @@ pub(super) fn attach_build_log_history(
     // soldr#1536: a daemon-acknowledged BuildSessionEnd already finalized the
     // aggregate, so only recompute when the client says it did not.
     if !update.daemon_finalized {
-        let (crate_count, slowest_crate_us, slowest_crate_name) =
-            db::aggregate_session_in(db, update.session_id).unwrap_or((0, None, None));
+        let (crate_count, slowest_crate_us, slowest_crate_name) = events_db
+            .and_then(|db| db::aggregate_session_in(db, update.session_id).ok())
+            .unwrap_or((0, None, None));
         record.crate_count = crate_count;
         record.slowest_crate_us = slowest_crate_us;
         record.slowest_crate_name = slowest_crate_name;
@@ -164,7 +172,7 @@ pub(super) fn attach_build_log_history(
     );
     record.log_paths = update.log_paths.clone();
 
-    match db::upsert_build_in(db, &record) {
+    match db::upsert_build_in(builds_db, &record) {
         Ok(()) => Response::Ack,
         Err(err) => Response::Error(format!("write build history: {err}")),
     }
@@ -238,14 +246,16 @@ mod finalize_build_session_tests {
             .expect("tokio rt");
         rt.block_on(async {
             let temp = TempDir::new().expect("tempdir");
-            let db_path = temp.path().join("state.sqlite3");
-            db::ensure_initialized(&db_path).expect("init");
+            let builds_path = temp.path().join("builds.sqlite3");
+            let events_path = temp.path().join("events.sqlite3");
+            db::ensure_builds_initialized(&builds_path).expect("init builds");
+            db::ensure_events_initialized(&events_path).expect("init events");
 
             // Large unrelated history + poison rows carrying THIS
-            // session id, planted straight into redb. If finalization
+            // session id, planted straight into events.sqlite3. If finalization
             // scanned the table, the poison rows would inflate the
             // crate count to 5 and steal the slowest slot.
-            seed_unrelated_history(&db_path, 10_000);
+            seed_unrelated_history(&events_path, 10_000);
             let mut poison = Vec::new();
             for i in 0..3 {
                 poison.extend(compile_pair(
@@ -255,11 +265,11 @@ mod finalize_build_session_tests {
                     1_600_000_500_000 + i,
                 ));
             }
-            write_batch(&db_path, &poison).expect("seed poison");
+            write_batch(&events_path, &poison).expect("seed poison");
 
             // The daemon observed session 777 from SessionStart: two
             // real compiles.
-            let batcher = EventBatcher::start(db_path.clone());
+            let batcher = EventBatcher::start(events_path.clone());
             batcher.record(session_start(777, 1_700_000_000_000)).await;
             for event in compile_pair(777, "real-a", 1_000, 1_700_000_000_100)
                 .into_iter()
@@ -269,11 +279,19 @@ mod finalize_build_session_tests {
             }
 
             let started = Instant::now();
-            finalize_build_session(&db_path, &batcher, 777, 0, 1_700_000_001_000).await;
+            finalize_build_session(
+                &builds_path,
+                &events_path,
+                &batcher,
+                777,
+                0,
+                1_700_000_001_000,
+            )
+            .await;
             let elapsed = started.elapsed();
             eprintln!("finalize with 10K-row history + in-memory aggregate: {elapsed:?}");
 
-            let record = db::get_build(&db_path, 777)
+            let record = db::get_build(&builds_path, 777)
                 .expect("read build")
                 .expect("record");
             assert_eq!(
@@ -287,8 +305,8 @@ mod finalize_build_session_tests {
             assert_eq!(record.ended_at_ms, Some(1_700_000_001_000));
 
             // Durability: the SessionEnd terminator and the session's
-            // compile events are flushed to redb before the Ack.
-            let events = db::list_events_for_session(&db_path, 777).expect("events");
+            // compile events are flushed before the Ack.
+            let events = db::list_events_for_session(&events_path, 777).expect("events");
             assert!(events
                 .iter()
                 .any(|event| event.kind == EventKind::SessionEnd));
@@ -307,22 +325,32 @@ mod finalize_build_session_tests {
             .expect("tokio rt");
         rt.block_on(async {
             let temp = TempDir::new().expect("tempdir");
-            let db_path = temp.path().join("state.sqlite3");
-            db::ensure_initialized(&db_path).expect("init");
+            let builds_path = temp.path().join("builds.sqlite3");
+            let events_path = temp.path().join("events.sqlite3");
+            db::ensure_builds_initialized(&builds_path).expect("init builds");
+            db::ensure_events_initialized(&events_path).expect("init events");
 
             // Events written by a previous daemon lifetime.
             let mut rows = vec![session_start(888, 1_700_000_000_000)];
             rows.extend(compile_pair(888, "old-a", 5_000, 1_700_000_000_100));
             rows.extend(compile_pair(888, "old-b", 7_000, 1_700_000_000_200));
-            write_batch(&db_path, &rows).expect("seed prior-lifetime events");
+            write_batch(&events_path, &rows).expect("seed prior-lifetime events");
 
             // Fresh batcher = restarted daemon with no in-memory state
             // for 888: finalization must fall back to the historical
             // scan and still produce exact stats.
-            let batcher = EventBatcher::start(db_path.clone());
-            finalize_build_session(&db_path, &batcher, 888, 1, 1_700_000_001_000).await;
+            let batcher = EventBatcher::start(events_path.clone());
+            finalize_build_session(
+                &builds_path,
+                &events_path,
+                &batcher,
+                888,
+                1,
+                1_700_000_001_000,
+            )
+            .await;
 
-            let record = db::get_build(&db_path, 888)
+            let record = db::get_build(&builds_path, 888)
                 .expect("read build")
                 .expect("record");
             assert_eq!(record.crate_count, 2);
@@ -346,11 +374,13 @@ mod finalize_build_session_tests {
         rt.block_on(async {
             for history in [0usize, 10_000, 100_000] {
                 let temp = TempDir::new().expect("tempdir");
-                let db_path = temp.path().join("state.sqlite3");
-                db::ensure_initialized(&db_path).expect("init");
-                seed_unrelated_history(&db_path, history);
+                let builds_path = temp.path().join("builds.sqlite3");
+                let events_path = temp.path().join("events.sqlite3");
+                db::ensure_builds_initialized(&builds_path).expect("init builds");
+                db::ensure_events_initialized(&events_path).expect("init events");
+                seed_unrelated_history(&events_path, history);
 
-                let batcher = EventBatcher::start(db_path.clone());
+                let batcher = EventBatcher::start(events_path.clone());
                 batcher
                     .record(session_start(9_999, 1_700_000_000_000))
                     .await;
@@ -362,22 +392,30 @@ mod finalize_build_session_tests {
 
                 batcher.flush().await;
                 let scan_started = Instant::now();
-                let scan = db::aggregate_session(&db_path, 9_999).expect("scan");
+                let scan = db::aggregate_session(&events_path, 9_999).expect("scan");
                 let scan_elapsed = scan_started.elapsed();
 
-                // Baseline for a constant-work redb round-trip at
+                // Baseline for a constant-work round-trip at
                 // this table size (open + point read), so the
                 // finalize timing below can be read against the
                 // per-open cost rather than attributed to scanning.
                 let point_started = Instant::now();
-                let _ = db::get_build(&db_path, 9_999);
+                let _ = db::get_build(&builds_path, 9_999);
                 let point_elapsed = point_started.elapsed();
 
                 let fin_started = Instant::now();
-                finalize_build_session(&db_path, &batcher, 9_999, 0, 1_700_000_002_000).await;
+                finalize_build_session(
+                    &builds_path,
+                    &events_path,
+                    &batcher,
+                    9_999,
+                    0,
+                    1_700_000_002_000,
+                )
+                .await;
                 let fin_elapsed = fin_started.elapsed();
 
-                let record = db::get_build(&db_path, 9_999)
+                let record = db::get_build(&builds_path, 9_999)
                     .expect("read build")
                     .expect("record");
                 assert_eq!(record.crate_count, 30, "history={history}");

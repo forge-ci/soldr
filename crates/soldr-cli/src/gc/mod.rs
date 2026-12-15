@@ -114,7 +114,7 @@ fn offline_registry_rows(
     else {
         return Ok(None);
     };
-    let db_path = crate::cache_lib::data_db_path(paths);
+    let db_path = crate::cache_lib::targets_db_path(paths);
     // soldr-state-db: offline-root-owner
     let registry = crate::cache_lib::target_registry::TargetRegistry::open(&db_path)
         .map_err(|error| SoldrError::Other(format!("open offline target registry: {error}")))?;
@@ -145,7 +145,7 @@ pub(super) fn daemon_remove_registry_rows(
                     "daemon target registry unavailable while the daemon owns this root: {daemon_error:?}"
                 )));
             };
-            let db_path = crate::cache_lib::data_db_path(paths);
+            let db_path = crate::cache_lib::targets_db_path(paths);
             // soldr-state-db: offline-root-owner
             let registry = crate::cache_lib::target_registry::TargetRegistry::open(&db_path)
                 .map_err(|error| {
@@ -377,7 +377,7 @@ pub(crate) fn run_gc_command(invocation: GcInvocation) -> Result<(), SoldrError>
 
     let paths = SoldrPaths::new()?;
     let dev_roots = resolve_gc_dev_roots(&paths)?;
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::targets_db_path(&paths);
     let gc_log_dir = crate::cache_lib::gc_log_dir(&paths);
     cleanup_old_gc_logs(&gc_log_dir)
         .map_err(|e| SoldrError::Other(format!("failed to clean old gc logs: {e}")))?;

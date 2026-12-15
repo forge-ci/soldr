@@ -82,7 +82,7 @@ fn seed_observability_fixture(label: &str) -> ObservabilityFixture {
 
     {
         let registry = soldr_cli::cache_lib::target_registry::TargetRegistry::open(
-            &cache_root.join("state.sqlite3"),
+            &cache_root.join("targets.sqlite3"),
         )
         .expect("open registry");
         registry

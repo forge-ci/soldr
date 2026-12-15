@@ -3,7 +3,7 @@
 //! New state that is not relational can land here without growing ad-hoc
 //! marker files under `~/.soldr/`.
 
-use crate::cache_lib::state_store::{open_state_db, StateDbHandle};
+use crate::cache_lib::state_store::{open_cli_state_db, StateDbHandle};
 use rusqlite::{params, OptionalExtension};
 use std::{
     path::{Path, PathBuf},
@@ -45,7 +45,7 @@ impl StateDb {
     /// Open or create the state database. Parent directories are created
     /// automatically.
     pub fn open(path: &Path) -> Result<Self, StateDbError> {
-        let db = open_state_db(path)?;
+        let db = open_cli_state_db(path)?;
         Ok(Self { db })
     }
 

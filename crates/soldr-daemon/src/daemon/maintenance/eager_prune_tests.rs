@@ -131,7 +131,7 @@ fn old_status_json_without_eager_prune_deserializes() {
 fn eager_prune_respects_idle_threshold_and_15m_throttle() {
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::targets_db_path(&paths);
     let now_secs: u64 = 1_750_000_000;
     let now = UNIX_EPOCH + Duration::from_secs(now_secs);
 
@@ -213,7 +213,7 @@ fn eager_prune_honors_disabled_config() {
     std::fs::create_dir_all(&paths.root).expect("root");
     std::fs::write(&paths.config_file, "[prune]\nenabled = false\n").expect("config");
 
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::targets_db_path(&paths);
     let now_secs: u64 = 1_750_000_000;
     let now = UNIX_EPOCH + Duration::from_secs(now_secs);
 
@@ -250,7 +250,7 @@ fn run_once_eager_prunes_idle_checkout_b_while_checkout_a_builds() {
         let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).expect("root");
-        let db_path = crate::cache_lib::data_db_path(&paths);
+        let db_path = crate::cache_lib::targets_db_path(&paths);
         let now_secs: u64 = 1_750_000_000;
         let now = UNIX_EPOCH + Duration::from_secs(now_secs);
 

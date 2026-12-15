@@ -195,7 +195,10 @@ async fn run_async_recording(
     let control_listener = claim_control_endpoint(&paths)?;
     bringup.phase(crate::daemon::bringup::phase::CONTROL_ENDPOINT);
 
-    let db_path = data_db_path(&paths);
+    let db_path = builds_db_path(&paths);
+    let events_db = events_db_path(&paths);
+    let targets_db = targets_db_path(&paths);
+    let cook_db = cook_db_path(&paths);
     let start_instant = Instant::now();
     let idle_timeout_secs = u32::try_from(opts.idle_timeout.as_secs()).ok();
     let daemon_identity = current_daemon_process(&paths, idle_timeout_secs)
@@ -265,15 +268,33 @@ async fn run_async_recording(
     let session_mux = Arc::new(crate::daemon::session_endpoint::soldr_session_endpoint_mux(
         session_identity,
     ));
+    // Initialize each isolated WAL store (`builds.sqlite3`, `events.sqlite3`,
+    // `cook.sqlite3`) without taking `PRAGMA locking_mode=EXCLUSIVE`, so
+    // `EventBatcher`, `TargetTouchBatcher`, build-session handlers, `logs`,
+    // `gc`, and `cook` all run concurrently via SQLite WAL MVCC with zero
+    // cross-domain or reader-vs-writer starvation.
+    let startup_builds_path = db_path.clone();
+    let startup_events_path = events_db.clone();
+    let startup_cook_path = cook_db.clone();
+    let db_result = kernal_api::rt::tokio::task::spawn_blocking(move || {
+        let _ = db::ensure_builds_initialized(&startup_builds_path);
+        let _ = db::ensure_events_initialized(&startup_events_path);
+        let _ = cook_index::ensure_initialized(&startup_cook_path);
+        Ok::<_, std::io::Error>(())
+    })
+    .await;
+    if let Err(error) = db_result {
+        return Err(ServerError::Io(std::io::Error::other(error.to_string())));
+    }
+    bringup.phase(crate::daemon::bringup::phase::STATE_STORE);
+
     // L4 (issue soldr#980): start the background event-flusher BEFORE we
     // accept any IPC traffic so the very first compile event lands on
-    // a live channel. The drain task lives in the daemon's tokio runtime
-    // and exits cleanly via `shutdown()` below. soldr#3224: that includes the
-    // SESSION endpoint, which records every compile's lifecycle through it; a
-    // write that races the database initialization below is retained and
-    // retried by the batcher.
-    let event_batcher = EventBatcher::start(db_path.clone());
-    let target_touch_batcher = TargetTouchBatcher::start(db_path.clone());
+    // a live channel. `EventBatcher` holds one persistent WAL writer on
+    // `events.sqlite3`, while `TargetTouchBatcher` holds one persistent WAL
+    // writer on `targets.sqlite3` — zero cross-domain contention.
+    let event_batcher = EventBatcher::start(events_db.clone());
+    let target_touch_batcher = TargetTouchBatcher::start(targets_db.clone());
     let (compile_readiness, compile_publisher) =
         crate::daemon::session_endpoint::CompileServiceReadiness::pending(event_batcher.clone());
     // soldr#3102: the handoff endpoint runs on its own control-plane
@@ -306,47 +327,17 @@ async fn run_async_recording(
         result
     });
 
-    // Database initialization runs concurrently on the blocking pool. It is
-    // not a prerequisite for broker readiness or SESSION compile execution.
-    // soldr#4704: acquire `DaemonExclusiveGuard` so `soldr-daemon` is the sole
-    // `locking_mode=EXCLUSIVE; WAL; synchronous=OFF; mmap_size=256MiB` owner
-    // of `state.sqlite3` for the lifetime of this process.
-    let startup_db_path = db_path.clone();
-    let db_result = kernal_api::rt::tokio::task::spawn_blocking(move || {
-        let exclusive =
-            crate::cache_lib::state_store::DaemonExclusiveGuard::acquire(&startup_db_path)?;
-        let _ = db::ensure_initialized(&startup_db_path);
-        let _ = cook_index::ensure_initialized(&startup_db_path);
-        Ok::<_, std::io::Error>(exclusive)
-    })
-    .await;
-    let _exclusive_db = match db_result {
-        Ok(Ok(guard)) => guard,
-        Ok(Err(error)) => {
-            compile_handle.abort();
-            session_handle.abort();
-            handoff_handle.abort();
-            return Err(ServerError::Io(error));
-        }
-        Err(error) => {
-            compile_handle.abort();
-            session_handle.abort();
-            handoff_handle.abort();
-            return Err(ServerError::Io(std::io::Error::other(error.to_string())));
-        }
-    };
-    // soldr#4354: index legacy `daemon_events` rows once, after startup init
-    // owns the schema (racing it on a fresh store returned SQLITE_BUSY), so
-    // per-build reads stop decoding the whole table.
-    let backfill_db_path = db_path.clone();
+    // soldr#4354: index legacy `daemon_events` rows once in `events.sqlite3`
+    // after startup init owns the schema, so per-build reads stop decoding the
+    // whole table.
+    let backfill_events_path = events_db.clone();
     drop(kernal_api::rt::tokio::task::spawn_blocking(
-        move || match db::backfill_event_sessions(&backfill_db_path) {
+        move || match db::backfill_event_sessions(&backfill_events_path) {
             Ok(0) => {}
             Ok(rows) => kernal_api::log::tracing::info!(rows, "indexed legacy daemon_events rows by session"),
             Err(error) => kernal_api::log::tracing::warn!(%error, "daemon_events session backfill failed"),
         },
     ));
-    bringup.phase(crate::daemon::bringup::phase::STATE_STORE);
 
     let compile_service = match compile_handle.await {
         Ok(Ok(service)) => service,
@@ -370,6 +361,9 @@ async fn run_async_recording(
 
     let state = Arc::new(State {
         db_path,
+        events_db_path: events_db,
+        targets_db_path: targets_db,
+        cook_db_path: cook_db,
         paths: paths.clone(),
         daemon_identity,
         start_instant,
