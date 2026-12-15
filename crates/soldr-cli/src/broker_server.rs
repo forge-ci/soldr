@@ -740,11 +740,7 @@ async fn handle_connection(
         return Ok(());
     }
 
-    write_handoff_fallback(&mut stream, &request, negotiated).await?;
-
-    // Portable fallback: no reconnect. The exact accepted stream that carried
-    // Hello now carries SessionStart and the complete compile exchange.
-    running_process::broker::session_relay::relay_session(stream, &negotiated.backend_pipe).await
+    relay_after_handoff_fallback(stream, &request, &state, &hello.service_name, negotiated).await
 }
 
 /// Latch the stop request and wake every loop parked on it (soldr#3158).
@@ -772,15 +768,16 @@ async fn handle_daemon_control_tunnel(
     let requested_service = request.service_name.clone();
     let existing_endpoint =
         if request.machine_id == local.machine_id && request.boot_id == local.boot_id {
+            let lookup_state = Arc::clone(&state);
             tokio::task::spawn_blocking(move || {
-                state.private_control_endpoint_for_service(&requested_service)
+                lookup_state.private_control_endpoint_for_service(&requested_service)
             })
             .await
             .map_err(|error| io::Error::other(format!("control adoption worker failed: {error}")))?
         } else {
             None
         };
-    let (reply, endpoint) = if request.machine_id != local.machine_id
+    let (reply, backend) = if request.machine_id != local.machine_id
         || request.boot_id != local.boot_id
     {
         (
@@ -792,14 +789,7 @@ async fn handle_daemon_control_tunnel(
             None,
         )
     } else if let Some(endpoint) = existing_endpoint {
-        (
-            DaemonControlTunnelReply {
-                accepted: true,
-                error_detail: String::new(),
-                not_running: false,
-            },
-            Some(endpoint),
-        )
+        dial_control_tunnel_backend(&state, &request.service_name, &endpoint).await
     } else {
         (
             DaemonControlTunnelReply {
@@ -828,10 +818,11 @@ async fn handle_daemon_control_tunnel(
         },
     )
     .await?;
-    let Some(endpoint) = endpoint else {
+    let Some(mut backend) = backend else {
         return Ok(());
     };
-    running_process::broker::session_relay::relay_session(stream, &endpoint).await
+    tokio::io::copy_bidirectional(&mut stream, &mut backend).await?;
+    Ok(())
 }
 
 fn retryable_route_refusal(reply: &HelloReply) -> Option<(String, u64)> {

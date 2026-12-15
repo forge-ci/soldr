@@ -438,11 +438,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/soldr-bin"
           cp target/x86_64-unknown-linux-gnu/ci-bootstrap/soldr "$RUNNER_TEMP/soldr-bin/soldr"
 
+      # soldr#5008: retire any skewed setup-soldr bootstrap broker before
+      # switching PATH to the source-built bootstrap binary (matching
+      # `_build-and-test.yml`'s explicit handoff).
       - name: Expose bootstrap soldr on PATH
         if: inputs.bootstrap_artifact_name != '' || contains(inputs.target, 'apple-darwin') || contains(inputs.target, 'pc-windows-msvc')
         shell: bash
         run: |
           set -euo pipefail
+          soldr cache shutdown --shutdown-timeout-seconds 30 || true
+          soldr broker remove || true
           test -x "$RUNNER_TEMP/soldr-bin/soldr" || chmod +x "$RUNNER_TEMP/soldr-bin/soldr"
           echo "$RUNNER_TEMP/soldr-bin" >> "$GITHUB_PATH"
           echo "SOLDR_BINARY=$RUNNER_TEMP/soldr-bin/soldr" >> "$GITHUB_ENV"
@@ -1103,10 +1108,10 @@ jobs:
             ~/.soldr-dev/cache/zccache/history/**/*.jsonl
             ~/.soldr/*-spawn.log
             ~/.soldr-dev/*-spawn.log
-            ~/.soldr/broker/*.log
-            ~/.soldr-dev/broker/*.log
-            ~/.soldr/broker/*.jsonl
-            ~/.soldr-dev/broker/*.jsonl
+            ${{ env.HOME }}/.soldr/broker/broker-spawn.log
+            ${{ env.HOME }}/.soldr-dev/broker/broker-spawn.log
+            ${{ env.HOME }}/.soldr/broker/broker-bringup.jsonl
+            ${{ env.HOME }}/.soldr-dev/broker/broker-bringup.jsonl
             ~/.soldr/cache/soldr-daemon/logs/
             ~/.soldr-dev/cache/soldr-daemon/logs/
             ${{ runner.temp }}/soldr-windows-cross-zccache-${{ inputs.target }}/logs/

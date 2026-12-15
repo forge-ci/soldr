@@ -359,3 +359,425 @@ fn registry_waiters_never_park_every_runtime_worker() {
     holder.join().unwrap();
     assert_eq!(outcome.expect("workers stayed free").unwrap(), 7);
 }
+
+fn unique_test_socket_path(temp: &std::path::Path, stem: &str) -> String {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        format!("soldr-broker-test-{stem}-{}-{nanos}", std::process::id())
+    } else {
+        temp.join(stem).to_string_lossy().into_owned()
+    }
+}
+
+async fn register_verified_test_backend(
+    service_name: &str,
+    service_version: &str,
+    session_socket: &str,
+) -> running_process::broker::backend_handle::BackendHandle {
+    use kernal_api::rt::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use running_process::broker::backend_handle::{BackendHandle, DaemonProcess};
+    use running_process::broker::backend_sdk::MuxPoll;
+    use running_process::broker::protocol::Endpoint;
+
+    let endpoint = Endpoint {
+        namespace_id: "shared".into(),
+        path: session_socket.to_string(),
+    };
+    let daemon = DaemonProcess::current_process(endpoint.clone(), Some(30))
+        .expect("current_process daemon identity");
+    let mux = crate::daemon::session_endpoint::soldr_session_endpoint_mux(daemon.clone());
+    let listener = create_listener(session_socket).expect("bind probe listener");
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+
+    let responder = tokio::spawn(async move {
+        let _ = ready_tx.send(());
+        let mut stream = listener.accept().await.expect("accept probe");
+        let mut buf = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        loop {
+            match mux.poll(&buf).expect("mux poll") {
+                MuxPoll::NeedMoreBytes => {
+                    let n = stream.read(&mut chunk).await.expect("read probe");
+                    assert!(n > 0, "probe client disconnected early");
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                MuxPoll::ProbeAnswered { reply, .. } => {
+                    stream.write_all(&reply).await.expect("write probe reply");
+                    stream.flush().await.expect("flush probe reply");
+                    break;
+                }
+                other => panic!("unexpected mux poll during probe: {other:?}"),
+            }
+        }
+    });
+
+    ready_rx.await.expect("responder scheduled");
+    let svc = service_name.to_string();
+    let ver = service_version.to_string();
+    let handle = tokio::task::spawn_blocking(move || {
+        BackendHandle::probe_with_service(svc, ver, &endpoint, &daemon)
+            .expect("probe verified test backend")
+    })
+    .await
+    .expect("join probe");
+    responder.await.expect("join responder");
+    handle
+}
+
+/// soldr#4988: when the daemon's private control endpoint cannot be dialed,
+/// `handle_daemon_control_tunnel` must return `DaemonControlTunnelReply { accepted: false, ... }`
+/// instead of accepting first and dropping the stream with 0 bytes (`UnexpectedEof`).
+#[test]
+fn control_tunnel_predial_refuses_unreachable_backend_instead_of_accepting_then_eof() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let session_socket = unique_test_socket_path(temp.path(), "d-ctrl-fail.session.sock");
+    let broker_socket = unique_test_socket_path(temp.path(), "broker-ctrl-fail.sock");
+    let service_name = "test-ctrl-unreachable";
+
+    runtime.block_on(async {
+        let handle = register_verified_test_backend(service_name, "0.9.0", &session_socket).await;
+        // Leave the sibling `.control.sock` unbound so dialing it fails while
+        // the backend process itself (this test process) is still alive.
+        let state = test_broker_state();
+        state
+            .registry
+            .lock()
+            .unwrap()
+            .insert(BrokerInstanceKey::Shared, handle);
+
+        let listener = create_listener(&broker_socket).expect("bind broker test socket");
+        let client_name =
+            running_process::broker::server::singleton_bind::wrap_socket_name(&broker_socket)
+                .expect("client name");
+        let host = running_process::broker::host_identity::current();
+        let req_frame = Frame {
+            envelope_version: PROTOCOL_VERSION,
+            kind: FrameKind::Request as i32,
+            payload_protocol: DAEMON_CONTROL_PAYLOAD_PROTOCOL,
+            payload: DaemonControlTunnelRequest {
+                service_name: service_name.into(),
+                machine_id: host.machine_id,
+                boot_id: host.boot_id,
+            }
+            .encode_to_vec(),
+            request_id: 99,
+            payload_encoding: PayloadEncoding::None as i32,
+            deadline_unix_ms: 0,
+            traceparent: String::new(),
+            tracestate: String::new(),
+        };
+
+        let server_state = Arc::clone(&state);
+        let server_req = req_frame.clone();
+        let server = tokio::spawn(async move {
+            let stream = listener.accept().await.expect("accept broker client");
+            handle_daemon_control_tunnel(stream, server_req, server_state).await
+        });
+
+        let mut client = crate::platform::ipc::connect::connect_local_socket(client_name)
+            .await
+            .expect("connect broker client");
+        let reply_bytes = read_frame_async(&mut client)
+            .await
+            .expect("read control tunnel reply");
+        let reply_frame = Frame::decode(reply_bytes.as_slice()).expect("decode reply frame");
+        assert_eq!(reply_frame.request_id, 99);
+        assert_eq!(
+            reply_frame.payload_protocol,
+            DAEMON_CONTROL_PAYLOAD_PROTOCOL
+        );
+        let reply =
+            DaemonControlTunnelReply::decode(reply_frame.payload.as_slice()).expect("decode reply");
+        assert!(
+            !reply.accepted,
+            "control tunnel must refuse before accept when backend control socket is unreachable"
+        );
+        assert!(
+            !reply.error_detail.is_empty(),
+            "refusal must include the dial error detail"
+        );
+        assert!(
+            !reply.not_running,
+            "live daemon whose control socket rejected/busy-failed must not be reported as not_running"
+        );
+        server
+            .await
+            .expect("server join")
+            .expect("handler should complete cleanly after writing refusal");
+    });
+}
+
+/// soldr#4988 happy path: when the private control socket is listening,
+/// `handle_daemon_control_tunnel` pre-dials it, replies `accepted: true`, and
+/// relays bytes bidirectionally.
+#[test]
+fn control_tunnel_predial_accepts_and_relays_live_backend() {
+    use kernal_api::rt::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let session_socket = unique_test_socket_path(temp.path(), "d-ctrl-ok.session.sock");
+    let control_socket = private_control_endpoint_from_session(&session_socket);
+    let broker_socket = unique_test_socket_path(temp.path(), "broker-ctrl-ok.sock");
+    let service_name = "test-ctrl-live";
+
+    runtime.block_on(async {
+        let handle = register_verified_test_backend(service_name, "0.9.0", &session_socket).await;
+        let state = test_broker_state();
+        state
+            .registry
+            .lock()
+            .unwrap()
+            .insert(BrokerInstanceKey::Shared, handle);
+
+        let control_listener = create_listener(&control_socket).expect("bind control socket");
+        let backend_task = tokio::spawn(async move {
+            let mut stream = control_listener.accept().await.expect("accept backend");
+            let mut buf = [0_u8; 4];
+            stream.read_exact(&mut buf).await.expect("read ping");
+            assert_eq!(&buf, b"ping");
+            stream.write_all(b"pong").await.expect("write pong");
+            stream.flush().await.expect("flush pong");
+        });
+
+        let listener = create_listener(&broker_socket).expect("bind broker socket");
+        let client_name =
+            running_process::broker::server::singleton_bind::wrap_socket_name(&broker_socket)
+                .expect("client name");
+        let host = running_process::broker::host_identity::current();
+        let req_frame = Frame {
+            envelope_version: PROTOCOL_VERSION,
+            kind: FrameKind::Request as i32,
+            payload_protocol: DAEMON_CONTROL_PAYLOAD_PROTOCOL,
+            payload: DaemonControlTunnelRequest {
+                service_name: service_name.into(),
+                machine_id: host.machine_id,
+                boot_id: host.boot_id,
+            }
+            .encode_to_vec(),
+            request_id: 101,
+            payload_encoding: PayloadEncoding::None as i32,
+            deadline_unix_ms: 0,
+            traceparent: String::new(),
+            tracestate: String::new(),
+        };
+
+        let server_state = Arc::clone(&state);
+        let server_req = req_frame.clone();
+        let server = tokio::spawn(async move {
+            let stream = listener.accept().await.expect("accept broker client");
+            handle_daemon_control_tunnel(stream, server_req, server_state).await
+        });
+
+        let mut client = crate::platform::ipc::connect::connect_local_socket(client_name)
+            .await
+            .expect("connect broker client");
+        let reply_bytes = read_frame_async(&mut client)
+            .await
+            .expect("read control tunnel reply");
+        let reply_frame = Frame::decode(reply_bytes.as_slice()).expect("decode reply frame");
+        let reply =
+            DaemonControlTunnelReply::decode(reply_frame.payload.as_slice()).expect("decode reply");
+        assert!(reply.accepted, "live control socket must be accepted");
+
+        client.write_all(b"ping").await.expect("write ping");
+        client.flush().await.expect("flush ping");
+        let mut resp = [0_u8; 4];
+        client.read_exact(&mut resp).await.expect("read pong");
+        assert_eq!(&resp, b"pong");
+        drop(client);
+
+        backend_task.await.expect("backend join");
+        let _ = server.await.expect("server join");
+    });
+}
+
+fn test_broker_state_with_loader(service_dir: std::path::PathBuf) -> Arc<BrokerState> {
+    Arc::new(BrokerState {
+        instance_id: "test-instance".into(),
+        loader: CombinedServiceDefinitionLoader::new(service_dir),
+        registry: Arc::new(Mutex::new(BackendRegistry::new())),
+        spawn_coordinator: Mutex::new(SpawnCoordinator::new()),
+        launcher: crate::broker_launcher::SoldrBackendLauncher::new(),
+        started_at: Instant::now(),
+        connections_open: AtomicU64::new(0),
+        fd_guard: FdPressureGuard::default(),
+        route_owners: Arc::new(crate::platform::sync::Mutex::new(
+            crate::broker_reaper::RouteOwnership::new(),
+        )),
+    })
+}
+
+async fn send_hello_and_observe_fallback(
+    client: &mut local_socket::Stream,
+    service_name: &str,
+    service_version: &str,
+) -> (bool, bool) {
+    use running_process::broker::capabilities::CAP_HANDLE_PASSING;
+
+    let hello = Hello {
+        client_min_protocol: ENVELOPE_VERSION as u32,
+        client_max_protocol: ENVELOPE_VERSION as u32,
+        service_name: service_name.into(),
+        wanted_version: service_version.into(),
+        client_version: env!("CARGO_PKG_VERSION").into(),
+        request_id: "test-dead-relay".into(),
+        peer_pid: std::process::id(),
+        client_lib_name: "soldr".into(),
+        client_lib_version: env!("CARGO_PKG_VERSION").into(),
+        peer_attestation_nonce: client_host_attestation(),
+        client_capabilities: CAP_HANDLE_PASSING,
+        ..Default::default()
+    };
+    let hello_frame = Frame {
+        envelope_version: PROTOCOL_VERSION,
+        kind: FrameKind::Request as i32,
+        payload_protocol: CONTROL_PAYLOAD_PROTOCOL,
+        payload: hello.encode_to_vec(),
+        request_id: 77,
+        payload_encoding: PayloadEncoding::None as i32,
+        deadline_unix_ms: 0,
+        traceparent: String::new(),
+        tracestate: String::new(),
+    };
+    write_frame_async(client, &hello_frame)
+        .await
+        .expect("send Hello");
+
+    let mut saw_negotiated = false;
+    let mut saw_handoff_fallback_ack = false;
+    loop {
+        match read_frame_async(client).await {
+            Ok(body) => {
+                let frame = Frame::decode(body.as_slice()).expect("decode frame");
+                if frame.payload_protocol == ROUTE_PROGRESS_PAYLOAD_PROTOCOL {
+                    continue;
+                }
+                if frame.payload_protocol == CONTROL_PAYLOAD_PROTOCOL {
+                    let reply =
+                        HelloReply::decode(frame.payload.as_slice()).expect("decode HelloReply");
+                    assert!(
+                        matches!(reply.result, Some(hello_reply::Result::Negotiated(_))),
+                        "expected Negotiated reply, got {reply:?}"
+                    );
+                    saw_negotiated = true;
+                    continue;
+                }
+                if frame.payload_protocol
+                    == running_process::broker::protocol::HANDOFF_PAYLOAD_PROTOCOL
+                {
+                    saw_handoff_fallback_ack = true;
+                    break;
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                break;
+            }
+            Err(error) => panic!("unexpected read error from broker: {error}"),
+        }
+    }
+    (saw_negotiated, saw_handoff_fallback_ack)
+}
+
+/// soldr#5008: when direct handoff falls back to proxy relay and the backend
+/// SESSION socket is dead, the broker must pre-dial before writing
+/// `HandoffAck { accepted: false }`, evict the stale backend from
+/// `state.registry`, and close cleanly without claiming proxy fallback succeeded.
+#[test]
+fn handoff_fallback_predial_evicts_dead_backend_without_sending_fallback_ack() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let service_dir = temp.path().join("services");
+    let paths = crate::core::SoldrPaths::with_root(temp.path().join("soldr-root"));
+    let exe = std::env::current_exe().expect("current_exe");
+    let installed = crate::daemon::service_definition::install_service_definition_to_dir_for_paths(
+        &service_dir,
+        &paths,
+        &exe,
+    )
+    .expect("install v2 service definition");
+    let service_name = installed.definition.service_name.clone();
+    let service_version =
+        crate::daemon::backend_handle_adoption::SOLDR_DAEMON_SERVICE_VERSION.to_string();
+
+    let dead_session_socket = unique_test_socket_path(temp.path(), "d-dead-relay.session.sock");
+    let broker_socket = unique_test_socket_path(temp.path(), "broker-dead-relay.sock");
+
+    runtime.block_on(async {
+        let handle =
+            register_verified_test_backend(&service_name, &service_version, &dead_session_socket)
+                .await;
+        // Remove the socket path so the backend endpoint is definitively dead
+        // while the registered route is still present in `state.registry`.
+        let _ = std::fs::remove_file(&dead_session_socket);
+
+        let state = test_broker_state_with_loader(service_dir);
+        state
+            .registry
+            .lock()
+            .unwrap()
+            .insert(BrokerInstanceKey::Shared, handle);
+        assert_eq!(state.registry.lock().unwrap().len(), 1);
+
+        let listener = create_listener(&broker_socket).expect("bind broker test socket");
+        let client_name =
+            running_process::broker::server::singleton_bind::wrap_socket_name(&broker_socket)
+                .expect("client name");
+        let shutdown = Arc::new(crate::daemon::shutdown_signal::ShutdownSignal::default());
+
+        let server_state = Arc::clone(&state);
+        let server_shutdown = Arc::clone(&shutdown);
+        let server = tokio::spawn(async move {
+            let stream = listener.accept().await.expect("accept client");
+            let peer = running_process::broker::server::connection::peer_identity_from_tokio_stream(
+                &stream,
+            )
+            .expect("peer identity");
+            handle_connection(stream, peer, server_state, server_shutdown, Instant::now()).await
+        });
+
+        let mut client = crate::platform::ipc::connect::connect_local_socket(client_name)
+            .await
+            .expect("connect broker");
+        let (saw_negotiated, saw_handoff_fallback_ack) =
+            send_hello_and_observe_fallback(&mut client, &service_name, &service_version).await;
+
+        let server_result = server.await.expect("server join");
+        assert!(saw_negotiated, "must negotiate the registered route first");
+        assert!(
+            !saw_handoff_fallback_ack,
+            "broker must NOT send HandoffAck {{ accepted: false }} when pre-dial to dead backend fails"
+        );
+        assert!(
+            server_result.is_err(),
+            "broker handler should report the failed backend pre-dial"
+        );
+        assert!(
+            state.registry.lock().unwrap().is_empty(),
+            "stale dead backend route must be evicted from state.registry after pre-dial fails"
+        );
+    });
+}

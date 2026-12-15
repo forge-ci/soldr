@@ -201,3 +201,204 @@ fn refused(code: ErrorCode, reason: impl Into<String>, retry_after_ms: u64) -> H
         })),
     }
 }
+
+/// Bounded retry budget when pre-dialing a backend SESSION or private control
+/// endpoint hits transient Windows `ERROR_PIPE_BUSY` backpressure (soldr#4988,
+/// soldr#5008).
+const BACKEND_DIAL_BUSY_BUDGET: Duration = Duration::from_secs(1);
+
+fn backend_dial_is_transient_busy(error: &io::Error, elapsed: Duration) -> bool {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        // Windows briefly reports ERROR_FILE_NOT_FOUND (2) between one named-pipe
+        // client disconnect and the server posting its next listener instance.
+        if error.raw_os_error() == Some(2) {
+            return elapsed < Duration::from_millis(50);
+        }
+        if matches!(
+            error.raw_os_error(),
+            Some(crate::platform::ipc::connect::ERROR_PIPE_BUSY) | Some(232) | Some(233)
+        ) {
+            return true;
+        }
+    }
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
+}
+
+fn endpoint_error_is_dead(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
+
+async fn dial_backend_with_busy_retry(endpoint: &str) -> io::Result<local_socket::Stream> {
+    dial_backend_with_busy_retry_budget(endpoint, BACKEND_DIAL_BUSY_BUDGET).await
+}
+
+async fn dial_backend_with_busy_retry_budget(
+    endpoint: &str,
+    budget: Duration,
+) -> io::Result<local_socket::Stream> {
+    let name = running_process::broker::server::singleton_bind::wrap_socket_name(endpoint)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let started = Instant::now();
+    let mut attempt: u32 = 0;
+    loop {
+        match crate::platform::ipc::connect::connect_local_socket(name.clone()).await {
+            Ok(stream) => return Ok(stream),
+            Err(error)
+                if backend_dial_is_transient_busy(&error, started.elapsed())
+                    && started.elapsed() < budget =>
+            {
+                let delay = crate::platform::ipc::connect::busy_pipe_retry_delay(attempt);
+                attempt = attempt.saturating_add(1);
+                tokio::time::sleep(delay).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+fn evict_unreachable_route(
+    registry: &Mutex<BackendRegistry>,
+    service_name: &str,
+    backend_pipe: &str,
+    endpoint_dead: bool,
+) {
+    prune_dead_or_zombie_route(registry, service_name);
+    if !endpoint_dead {
+        return;
+    }
+    let mut reg = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    reg.prune_stale();
+    // `BackendRegistry` in `running-process` only exposes `prune_stale()`,
+    // which keeps entries whose PID has not finished exiting yet (for example
+    // a draining daemon that already closed its listener or a route whose
+    // socket path was unlinked). When the registry contains only this
+    // unreachable route, clear it immediately so retries do not re-select the
+    // dead endpoint.
+    if !reg.is_empty()
+        && reg.iter().all(|(key, handle)| {
+            key.service_name == service_name
+                && handle.daemon_process.ipc_endpoint.path == backend_pipe
+        })
+    {
+        *reg = BackendRegistry::new();
+    }
+}
+
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+fn prune_dead_control_route(registry: &Mutex<BackendRegistry>, service_name: &str) -> bool {
+    prune_dead_or_zombie_route(registry, service_name);
+    let mut reg = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    reg.prune_stale();
+    let still_registered = reg.iter().any(|(key, _)| key.service_name == service_name);
+    still_registered
+}
+
+async fn evict_unreachable_route_off_worker(
+    state: &Arc<BrokerState>,
+    service_name: &str,
+    backend_pipe: &str,
+    endpoint_dead: bool,
+) {
+    let registry = Arc::clone(&state.registry);
+    let service_name = service_name.to_string();
+    let backend_pipe = backend_pipe.to_string();
+    let _ = tokio::task::spawn_blocking(move || {
+        evict_unreachable_route(&registry, &service_name, &backend_pipe, endpoint_dead);
+    })
+    .await;
+}
+
+async fn prune_dead_control_route_off_worker(
+    state: &Arc<BrokerState>,
+    service_name: &str,
+) -> bool {
+    let registry = Arc::clone(&state.registry);
+    let service_name = service_name.to_string();
+    tokio::task::spawn_blocking(move || prune_dead_control_route(&registry, &service_name))
+        .await
+        .unwrap_or(true)
+}
+
+/// soldr#5008: dial the backend SESSION endpoint BEFORE emitting
+/// `HandoffAck { accepted: false }`. If the backend cannot be dialed, evict
+/// the stale route and close without claiming proxy fallback is active so the
+/// client's pre-session handshake retries cleanly instead of hitting
+/// `Broken pipe (os error 32)` on `SessionStart`.
+async fn relay_after_handoff_fallback(
+    mut stream: local_socket::Stream,
+    request: &Frame,
+    state: &Arc<BrokerState>,
+    service_name: &str,
+    negotiated: &running_process::broker::protocol::Negotiated,
+) -> io::Result<()> {
+    let mut backend = match dial_backend_with_busy_retry(&negotiated.backend_pipe).await {
+        Ok(backend) => backend,
+        Err(error) => {
+            eprintln!(
+                "soldr broker: relay pre-dial to {} for {} failed before handoff fallback: {error}",
+                negotiated.backend_pipe, service_name
+            );
+            evict_unreachable_route_off_worker(
+                state,
+                service_name,
+                &negotiated.backend_pipe,
+                endpoint_error_is_dead(&error),
+            )
+            .await;
+            return Err(error);
+        }
+    };
+
+    write_handoff_fallback(&mut stream, request, negotiated).await?;
+
+    // Portable fallback: no reconnect. The exact accepted stream that carried
+    // Hello now carries SessionStart and the complete compile exchange.
+    tokio::io::copy_bidirectional(&mut stream, &mut backend).await?;
+    Ok(())
+}
+
+/// soldr#4988: connect to the daemon's private control endpoint (with bounded
+/// Windows `ERROR_PIPE_BUSY` retry) BEFORE writing `DaemonControlTunnelReply`.
+async fn dial_control_tunnel_backend(
+    state: &Arc<BrokerState>,
+    service_name: &str,
+    endpoint: &str,
+) -> (DaemonControlTunnelReply, Option<local_socket::Stream>) {
+    match dial_backend_with_busy_retry(endpoint).await {
+        Ok(backend) => (
+            DaemonControlTunnelReply {
+                accepted: true,
+                error_detail: String::new(),
+                not_running: false,
+            },
+            Some(backend),
+        ),
+        Err(error) => {
+            eprintln!(
+                "soldr broker: control tunnel pre-dial to {endpoint} for {service_name} failed: {error}"
+            );
+            let still_registered = prune_dead_control_route_off_worker(state, service_name).await;
+            (
+                DaemonControlTunnelReply {
+                    accepted: false,
+                    error_detail: format!(
+                        "daemon control endpoint {endpoint} for {service_name} could not be dialed: {error}"
+                    ),
+                    not_running: !still_registered,
+                },
+                None,
+            )
+        }
+    }
+}
