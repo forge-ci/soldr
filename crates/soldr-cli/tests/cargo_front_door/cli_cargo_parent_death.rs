@@ -29,7 +29,11 @@ fn fake_cargo_body(signal: TestSignal, ignore: bool) -> String {
         "echo $$ > \"$CARGO_LIFETIME_PID\"; echo lifetime-ready; exec sleep 60".to_string()
     } else {
         let action = if ignore { ":" } else { "exit 0" };
-        format!("trap 'echo TERM > \"$CARGO_LIFETIME_FORWARDED\"; {action}' TERM; trap 'echo INT > \"$CARGO_LIFETIME_FORWARDED\"; {action}' INT; echo $$ > \"$CARGO_LIFETIME_PID\"; echo lifetime-ready; while :; do sleep 60 & wait $!; done")
+        // Append (`>>`, O_APPEND) rather than truncating (`>`): records every
+        // forwarded signal without risking an O_TRUNC window if a second signal
+        // arrives before SIGKILL, and lets the test assert single-delivery
+        // escalation (soldr#5007).
+        format!("trap 'echo TERM >> \"$CARGO_LIFETIME_FORWARDED\"; {action}' TERM; trap 'echo INT >> \"$CARGO_LIFETIME_FORWARDED\"; {action}' INT; echo $$ > \"$CARGO_LIFETIME_PID\"; echo lifetime-ready; while :; do sleep 60 & wait $!; done")
     };
     if signal != TestSignal::Kill && !ignore {
         format!("sh -c 'trap \"\" TERM INT; echo $$ > \"$CARGO_LIFETIME_DESCENDANT\"; echo descendant-ready; exec sleep 60' &\n{script}")
@@ -129,11 +133,12 @@ fn run_signal_case(signal: TestSignal, debug: bool, ignore: bool) {
         } else {
             "TERM"
         };
+        let raw = std::fs::read_to_string(forwarded).expect("forwarded signal");
+        let delivered: Vec<&str> = raw.lines().collect();
         assert_eq!(
-            std::fs::read_to_string(forwarded)
-                .expect("forwarded signal")
-                .trim(),
-            expected
+            delivered,
+            vec![expected],
+            "expected exactly one forwarded {expected} before escalation (debug={debug}, ignore={ignore}), got {raw:?}"
         );
     }
 }
@@ -159,4 +164,5 @@ fn cargo_receives_termination_and_interrupt_and_ignoring_child_is_killed() {
     run_signal_case(TestSignal::Terminate, true, false);
     run_signal_case(TestSignal::Interrupt, true, false);
     run_signal_case(TestSignal::Terminate, false, true);
+    run_signal_case(TestSignal::Terminate, true, true);
 }
