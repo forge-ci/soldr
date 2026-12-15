@@ -45,6 +45,12 @@ BYPRODUCT_SUFFIXES = frozenset(
         ".rmeta",
         ".o",
         ".a",
+        ".so",
+        ".lib",
+        ".exp",
+        ".ilk",
+        ".dll",
+        ".dylib",
         ".pdb",
         ".json",
         ".txt",
@@ -54,6 +60,8 @@ BYPRODUCT_SUFFIXES = frozenset(
 )
 
 EXECUTABLE_SUFFIXES = frozenset({"", ".exe"})
+BINARIES_METADATA = "binaries-metadata.json"
+MAX_METADATA_SEARCH_DEPTH = 4
 
 
 @dataclass(frozen=True)
@@ -65,16 +73,132 @@ class Entry:
     is_test_binary: bool
 
 
-def is_test_binary(relative: Path) -> bool:
-    """Whether ``relative`` looks like a nextest-runnable test executable.
+def _is_build_script_name(relative: Path) -> bool:
+    stem = relative.stem.lower()
+    return (
+        stem == "build_script_build"
+        or stem.startswith("build_script_build-")
+        or stem == "build-script-build"
+        or stem.startswith("build-script-build-")
+    )
 
-    Cargo puts test executables in ``<target>/<profile>/deps/``. The
-    ``deps/`` requirement is what separates them from the handful of other
-    executables an archive carries (build-script outputs, the packaged
-    ``soldr`` binaries), which are not what the byte question is about.
+
+def _in_build_dir_out(relative: Path) -> bool:
+    """Cargo build-dir layout (soldr#4777): ``*/build/<pkg>/<hash>/out/<bin>``."""
+    parts = relative.parts
+    return len(parts) >= 5 and parts[-5] == "build" and parts[-2] == "out"
+
+
+@dataclass(frozen=True)
+class _WalkNode:
+    """Directory queued for shallow metadata discovery."""
+
+    directory: Path
+    depth: int
+
+
+def _find_binaries_metadata(root: Path) -> Path | None:
+    """Locate ``binaries-metadata.json`` inside an extracted nextest archive."""
+    canonical = root / "target" / "nextest" / BINARIES_METADATA
+    try:
+        if canonical.is_file():
+            return canonical
+    except OSError:
+        pass
+    frontier: list[_WalkNode] = [_WalkNode(directory=root, depth=0)]
+    while frontier:
+        node = frontier.pop(0)
+        candidate = node.directory / BINARIES_METADATA
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            pass
+        if node.depth >= MAX_METADATA_SEARCH_DEPTH:
+            continue
+        try:
+            children = sorted(c for c in node.directory.iterdir() if c.is_dir())
+        except OSError:
+            continue
+        frontier.extend(
+            _WalkNode(directory=child, depth=node.depth + 1) for child in children
+        )
+    return None
+
+
+def _normalize_metadata_binary_paths(raw_path: str, target_dir: str) -> list[str]:
+    """Map a ``binary-path`` from ``binaries-metadata.json`` to archive-relative paths."""
+    norm = raw_path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if not norm:
+        return []
+    candidates: list[str] = []
+    if target_dir and norm.startswith(target_dir + "/"):
+        rel = norm[len(target_dir) + 1 :]
+        if rel:
+            candidates.append(f"target/{rel}")
+    elif norm.startswith("target/"):
+        candidates.append(norm)
+    elif not norm.startswith("/") and not (len(norm) >= 2 and norm[1] == ":"):
+        candidates.append(norm)
+        candidates.append(f"target/{norm}")
+    else:
+        marker = "/target/"
+        idx = norm.rfind(marker)
+        if idx != -1:
+            candidates.append(norm[idx + 1 :])
+    return candidates
+
+
+def load_metadata_test_binaries(root: Path) -> frozenset[str] | None:
+    """Authoritative set of archive-relative test binary paths from
+    ``binaries-metadata.json`` (soldr#5014), or ``None`` if unavailable."""
+    metadata_path = _find_binaries_metadata(root)
+    if metadata_path is None:
+        return None
+    try:
+        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    rust_binaries = payload.get("rust-binaries")
+    if not isinstance(rust_binaries, dict):
+        return None
+    build_meta = payload.get("rust-build-meta")
+    target_dir = ""
+    if isinstance(build_meta, dict):
+        raw_td = build_meta.get("target-directory")
+        if isinstance(raw_td, str):
+            target_dir = raw_td.replace("\\", "/").rstrip("/")
+    paths: set[str] = set()
+    for entry in rust_binaries.values():
+        if not isinstance(entry, dict):
+            continue
+        raw_path = entry.get("binary-path")
+        if isinstance(raw_path, str):
+            paths.update(_normalize_metadata_binary_paths(raw_path, target_dir))
+    return frozenset(paths) if paths else None
+
+
+def is_test_binary(
+    relative: Path,
+    metadata_binaries: frozenset[str] | None = None,
+) -> bool:
+    """Whether ``relative`` is a nextest-runnable test executable.
+
+    When ``metadata_binaries`` (from ``binaries-metadata.json``) is available,
+    it is authoritative. Otherwise falls back to both legacy Cargo
+    ``<target>/<profile>/deps/<bin>`` and Cargo's build-dir layout
+    ``<target>/<profile>/build/<pkg>/<hash>/out/<bin>`` (soldr#4777 / #5014),
+    excluding build scripts and non-executable build byproducts.
     """
-
-    if "deps" not in relative.parts:
+    if metadata_binaries is not None:
+        return relative.as_posix() in metadata_binaries
+    if "deps" not in relative.parts and not _in_build_dir_out(relative):
+        return False
+    if _is_build_script_name(relative):
         return False
     suffix = relative.suffix.lower()
     if suffix in BYPRODUCT_SUFFIXES:
@@ -90,6 +214,7 @@ def scan(root: Path) -> list[Entry]:
     whole scan.
     """
 
+    metadata_binaries = load_metadata_test_binaries(root)
     entries: list[Entry] = []
     for directory, _subdirs, files in os.walk(root, onerror=lambda _error: None):
         base = Path(directory)
@@ -107,7 +232,7 @@ def scan(root: Path) -> list[Entry]:
                 Entry(
                     path=relative.as_posix(),
                     size=size,
-                    is_test_binary=is_test_binary(relative),
+                    is_test_binary=is_test_binary(relative, metadata_binaries),
                 )
             )
     return entries
@@ -205,6 +330,15 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         default="",
         help="The compressed archive, for the compression ratio.",
     )
+    parser.add_argument(
+        "--archive-bytes",
+        type=int,
+        default=0,
+        help=(
+            "Pre-recorded compressed archive byte size, used when --archive "
+            "was deleted after verified reuse-extraction (soldr#4020)."
+        ),
+    )
     parser.add_argument("--top", type=int, default=30)
     parser.add_argument(
         "--json", type=Path, default=None, help="Write the full report here."
@@ -231,6 +365,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             archive_bytes = Path(args.archive).stat().st_size
         except OSError:
             archive_bytes = None
+    if archive_bytes is None and args.archive_bytes > 0:
+        archive_bytes = args.archive_bytes
 
     # OSError only, deliberately. A diagnostic must not fail the lane, but a
     # blanket `except Exception` would also swallow a genuine bug in this
