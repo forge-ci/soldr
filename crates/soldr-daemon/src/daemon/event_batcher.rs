@@ -70,7 +70,7 @@
 //! commands queued behind an in-flight flush, along with the rows ahead of
 //! them, are folded into the next write, so one write answers all of them.
 
-use crate::cache_lib::state_store::{open_state_db, StateDbHandle};
+use crate::cache_lib::state_store::{open_events_db, StateDbHandle};
 use crate::daemon::db::{Event, EventKind};
 use crate::daemon::wire::{self, prost_tagged_bytes};
 use crate::platform::sync::Mutex;
@@ -249,7 +249,7 @@ impl BatchSink for PersistentWriter {
         let handle = match self.conn.take() {
             Some(handle) => handle,
             None => {
-                let handle = open_state_db(db_path)?;
+                let handle = open_events_db(db_path)?;
                 self.stats.opens.fetch_add(1, Ordering::Relaxed);
                 handle
             }
@@ -273,7 +273,7 @@ impl BatchSink for PersistentWriter {
             if !db_path.try_exists()? {
                 return Ok(());
             }
-            self.conn = Some(open_state_db(db_path)?);
+            self.conn = Some(open_events_db(db_path)?);
         }
         let conn = self.conn.as_ref().expect("checkpoint connection open");
         let busy: i32 = conn
@@ -860,7 +860,7 @@ fn settle_flush(
 /// `pub(crate)` so tests (soldr#1536 finalization-scaling guards) can
 /// seed large event histories in a single transaction.
 pub(crate) fn write_batch(db_path: &Path, buf: &[Event]) -> std::io::Result<()> {
-    write_batch_on(&open_state_db(db_path)?, buf)
+    write_batch_on(&open_events_db(db_path)?, buf)
 }
 
 /// [`write_batch`] on an already open connection: the writer thread's

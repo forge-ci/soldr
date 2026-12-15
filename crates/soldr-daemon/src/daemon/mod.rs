@@ -110,6 +110,7 @@ pub mod sigterm_flush;
 /// concurrent builds do not contend on `state.sqlite3` with per-compile opens.
 pub mod target_touch_batcher;
 pub mod unit_memory_history;
+pub mod unit_memory_kv;
 /// soldr#1838 Phase 1 -- progressive heartbeats so a long daemon wait
 /// says what it is waiting on instead of going silent to the backstop.
 pub(crate) mod wait_heartbeat;

@@ -645,7 +645,7 @@ fn stale_target_3day_uses_last_build_record_not_dir_mtime_and_respects_pin() {
     kernal_api::fs::set_file_mtime(&stale_target, now_ft).unwrap();
 
     let paths = SoldrPaths::with_root(root.clone());
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::targets_db_path(&paths);
     let now = 1_800_000_000_i64;
     let three_days = 3 * 86_400;
 
@@ -728,7 +728,7 @@ fn stale_target_pass_reclaims_idle_private_soldr_roots_and_preserves_leased_root
     let leased_paths = SoldrPaths::with_root(leased_private.clone());
     let _active_lease = BuildRootLease::acquire(&leased_paths).expect("lease on private root");
 
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::targets_db_path(&paths);
     let now = 1_800_000_000_i64;
     let three_days = 3 * 86_400;
     {
@@ -791,7 +791,7 @@ fn active_host_build_lease_does_not_block_stale_target_reclaim_of_idle_checkout(
     // Hold a host-wide BuildRootLease simulating an active build on checkout A!
     let _host_build_lease = BuildRootLease::acquire(&paths).expect("acquire host BuildRootLease");
 
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::targets_db_path(&paths);
     let old_unix = crate::cache_lib::target_inventory::current_unix_seconds().unwrap() - 4 * 86_400;
     {
         let inv = TargetInventory::open(&db_path).unwrap();

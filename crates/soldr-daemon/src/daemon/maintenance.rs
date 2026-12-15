@@ -387,7 +387,7 @@ async fn run_once_with_lease_state(
     let do_pressure_cleanup = kind == MaintenanceKind::Full || zccache_pressure || local_pressure;
 
     let paths = context.paths.clone();
-    let db_path = context.db_path.clone();
+    let db_path = crate::cache_lib::targets_db_path(&context.paths);
     let shutdown = Arc::clone(&context.shutdown);
     let local = context
         .activity
@@ -535,9 +535,10 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
     }
     std::fs::create_dir_all(&paths.cache)
         .map_err(|error| format!("create maintenance cache root: {error}"))?;
-    let db_path = crate::cache_lib::data_db_path(&paths);
-    TargetRegistry::open(&db_path)
-        .map_err(|error| format!("open maintenance state database: {error}"))?;
+    let db_path = crate::cache_lib::builds_db_path(&paths);
+    let targets_db = crate::cache_lib::targets_db_path(&paths);
+    TargetRegistry::open(&targets_db)
+        .map_err(|error| format!("open maintenance targets database: {error}"))?;
     let identity = crate::daemon::backend_handle_adoption::current_daemon_process(&paths, None)
         .map_err(|error| format!("resolve manual maintenance identity: {error}"))?;
     let service = Arc::new(
@@ -581,7 +582,7 @@ async fn run_eager_prune_pass(
         return;
     }
     let paths = context.paths.clone();
-    let db_path = context.db_path.clone();
+    let db_path = crate::cache_lib::targets_db_path(&context.paths);
     let shutdown = Arc::clone(&context.shutdown);
     match context
         .activity
@@ -840,7 +841,7 @@ pub(crate) fn sweep_workspace_targets(
     config: &crate::core::SoldrConfig,
     kind: MaintenanceKind,
 ) -> ComponentOutcome {
-    let db_path = crate::cache_lib::data_db_path(paths);
+    let db_path = crate::cache_lib::targets_db_path(paths);
     let options = GcOptions {
         older_than_seconds: if kind == MaintenanceKind::Full {
             FULL_STALE_AGE.as_secs()

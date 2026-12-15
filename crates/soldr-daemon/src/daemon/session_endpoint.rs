@@ -272,7 +272,7 @@ pub(crate) async fn serve_session_connection<IO, F>(
     mux: &BackendEndpointMux<F>,
 ) -> io::Result<()>
 where
-    IO: AsyncRead + AsyncWrite + Unpin,
+    IO: AsyncRead + AsyncWrite + Unpin + Send,
     F: Fn(&[u8]) -> LegacyClassification,
 {
     match answer_session_probes(&mut io, mux).await? {
@@ -290,11 +290,11 @@ async fn answer_session_probes<IO, F>(
     mux: &BackendEndpointMux<F>,
 ) -> io::Result<Option<Vec<u8>>>
 where
-    IO: AsyncRead + AsyncWrite + Unpin,
+    IO: AsyncRead + AsyncWrite + Unpin + Send,
     F: Fn(&[u8]) -> LegacyClassification,
 {
     let mut buf: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 4096];
+    let mut chunk = vec![0u8; 4096];
     loop {
         match mux.poll(&buf).map_err(io::Error::other)? {
             MuxPoll::NeedMoreBytes => {
@@ -335,7 +335,7 @@ async fn serve_session_takeover<IO>(
     paths: &SoldrPaths,
 ) -> io::Result<()>
 where
-    IO: AsyncRead + AsyncWrite + Unpin,
+    IO: AsyncRead + AsyncWrite + Unpin + Send,
 {
     let replay = ReplayReader::new(buf, io);
     let event_batcher = service.event_batcher.clone();

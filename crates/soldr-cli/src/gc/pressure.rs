@@ -476,7 +476,7 @@ pub(super) fn run_pressure_reclaim_for_volume<D: DiskFreeProbe, V: VolumeProbe>(
     };
 
     if let Ok(Some(_owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) {
-        let db_path = crate::cache_lib::data_db_path(paths);
+        let db_path = crate::cache_lib::targets_db_path(paths);
         if let Ok(inventory) = TargetInventory::open(&db_path) {
             return reclaim_volume_from_shortlist(
                 paths,

@@ -97,7 +97,7 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
     let barrier = fixture.path().join("barrier");
     std::fs::create_dir_all(&barrier).expect("barrier dir");
     let paths = SoldrPaths::with_root(root.clone());
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::targets_db_path(&paths);
 
     // A registered target the sweep will actually *delete*, not
     // merely snapshot. Three things have to line up or the row is
@@ -214,8 +214,13 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
             },
         )
         .map_err(|e| e.to_string())?;
+        let events_handle = db::open_events_handle(&crate::cache_lib::events_db_path(&paths))
+            .map_err(|e| e.to_string())?;
+        events_handle
+            .busy_timeout(Duration::ZERO)
+            .map_err(|e| e.to_string())?;
         db::append_event_in(
-            &handle,
+            &events_handle,
             &db::Event {
                 ts_ms: 1_000,
                 session_id: Some(4242),
@@ -499,7 +504,8 @@ fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
         format!("[auto_gc]\nenabled = false\n[gc]\nallowlist_roots = [\"{allowlist}\"]\n"),
     )
     .unwrap();
-    let db_path = crate::cache_lib::data_db_path(&paths);
+    let db_path = crate::cache_lib::targets_db_path(&paths);
+    let telemetry_db = crate::cache_lib::builds_db_path(&paths);
     {
         let registry = TargetRegistry::open(&db_path).unwrap();
         registry.upsert_with_time(&target, 0).unwrap();
@@ -508,7 +514,7 @@ fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
     let shutdown = ShutdownSignal::default();
     let outcomes = run_local_components(
         &paths,
-        &db_path,
+        &telemetry_db,
         MaintenanceKind::Full,
         SystemTime::now(),
         true,
@@ -529,14 +535,15 @@ fn invalid_config_does_not_disable_independent_collectors() {
     std::fs::create_dir_all(paths.root.join("trash-C/item")).unwrap();
     std::fs::write(paths.root.join("trash-C/item/stale"), b"delete").unwrap();
     std::fs::write(&paths.config_file, "[auto_gc\nenabled = true").unwrap();
-    let db_path = crate::cache_lib::data_db_path(&paths);
-    TargetRegistry::open(&db_path).unwrap();
-    db::ensure_initialized(&db_path).unwrap();
+    let targets_db = crate::cache_lib::targets_db_path(&paths);
+    let telemetry_db = crate::cache_lib::builds_db_path(&paths);
+    TargetRegistry::open(&targets_db).unwrap();
+    db::ensure_initialized(&telemetry_db).unwrap();
 
     let shutdown = ShutdownSignal::default();
     let outcomes = run_local_components(
         &paths,
-        &db_path,
+        &telemetry_db,
         MaintenanceKind::Full,
         SystemTime::now(),
         true,
@@ -865,7 +872,7 @@ fn a_build_holding_the_root_lease_no_longer_starves_the_store_pass() {
         );
         let context = MaintenanceContext {
             paths: paths.clone(),
-            db_path: crate::cache_lib::data_db_path(&paths),
+            db_path: crate::cache_lib::builds_db_path(&paths),
             compile_service: Arc::clone(&service),
             shutdown: Arc::new(ShutdownSignal::default()),
             activity: MaintenanceActivity::default(),
@@ -1024,7 +1031,7 @@ fn status_reports_retired_store_bytes() {
             .expect("retired route artifact");
         let context = MaintenanceContext {
             paths: paths.clone(),
-            db_path: crate::cache_lib::data_db_path(&paths),
+            db_path: crate::cache_lib::builds_db_path(&paths),
             compile_service: Arc::clone(&service),
             shutdown: Arc::new(ShutdownSignal::default()),
             activity: MaintenanceActivity::default(),
@@ -1085,7 +1092,7 @@ fn deferred_full_pass_escapes_starvation_after_threshold() {
         );
         let context = MaintenanceContext {
             paths: paths.clone(),
-            db_path: crate::cache_lib::data_db_path(&paths),
+            db_path: crate::cache_lib::builds_db_path(&paths),
             compile_service: Arc::clone(&service),
             shutdown: Arc::new(ShutdownSignal::default()),
             activity: MaintenanceActivity::default(),
@@ -1372,7 +1379,7 @@ fn run_once_performs_build_safe_isolated_toolchain_backfill_and_gc() {
         );
         let context = MaintenanceContext {
             paths: paths.clone(),
-            db_path: crate::cache_lib::data_db_path(&paths),
+            db_path: crate::cache_lib::builds_db_path(&paths),
             compile_service: Arc::clone(&service),
             shutdown: Arc::new(ShutdownSignal::default()),
             activity: MaintenanceActivity::default(),

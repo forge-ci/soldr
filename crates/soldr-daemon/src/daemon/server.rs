@@ -6,7 +6,9 @@
 
 use crate::cache_lib::cook_index::{self, CookEntry, CookKey};
 use crate::cache_lib::target_registry::TargetRegistry;
-use crate::cache_lib::{data_db_path, soldr_daemon_dir};
+use crate::cache_lib::{
+    builds_db_path, cook_db_path, events_db_path, soldr_daemon_dir, targets_db_path,
+};
 use crate::core::SoldrPaths;
 use crate::daemon::backend_handle_adoption::{
     current_daemon_process, soldr_backend_endpoint_mux, CONTROL_FRAME_HEADER_BYTES,
@@ -339,16 +341,18 @@ impl From<crate::core::SoldrError> for ServerError {
 }
 
 struct State {
-    /// Path to the shared `state.sqlite3`. The daemon opens this on
-    /// demand for each write rather than holding the redb handle for
-    /// its lifetime — redb refuses concurrent multi-process opens
-    /// ("Database already open. Cannot acquire lock."), and the
-    /// pre-existing CLI surface (`soldr gc list`, `soldr cache ...`)
-    /// also opens the same file directly. Per-request opens are
-    /// microseconds in steady state; the daemon's value is single-
-    /// writer ordering and build-session correlation, not avoiding
-    /// the per-write fs::open cost.
+    /// Path to the concurrent WAL build-record SQLite database
+    /// (`~/.soldr/builds.sqlite3`: `daemon_builds`).
     db_path: PathBuf,
+    /// Path to the concurrent WAL compile-event SQLite database
+    /// (`~/.soldr/events.sqlite3`: `daemon_events`, `daemon_meta`).
+    events_db_path: PathBuf,
+    /// Path to the shared WAL target-tracking SQLite database
+    /// (`~/.soldr/targets.sqlite3`). Never contends with builds or events.
+    targets_db_path: PathBuf,
+    /// Path to the shared WAL cook-artifact index SQLite database
+    /// (`~/.soldr/cook.sqlite3`). Never contends with builds or events.
+    cook_db_path: PathBuf,
     /// Resolved `~/.soldr/` layout cached for the daemon's lifetime
     /// so cook-artifact path construction does not need to re-probe
     /// HOME/SOLDR_CACHE_DIR on every IPC request.
@@ -401,9 +405,9 @@ impl State {
     }
 
     fn status(&self) -> StatusInfo {
-        // SQLite WAL allows this read alongside other connections;
-        // no process-wide open mutex is involved.
-        let (entries, total_bytes) = cook_index::stats(&self.db_path).unwrap_or((0, 0));
+        // `cook.sqlite3` is shared WAL (no exclusive lease), so status probes
+        // never block behind `telemetry.sqlite3` writes or maintenance purges.
+        let (entries, total_bytes) = cook_index::stats(&self.cook_db_path).unwrap_or((0, 0));
         let (compile_jobs, compile_jobs_source) =
             crate::compile_limit::wire_pair(self.compile_service.applied_jobs());
         StatusInfo {
@@ -555,6 +559,10 @@ include!("server_compile.rs");
 #[cfg(test)]
 #[path = "server_dispatch_hangup_tests.rs"]
 mod dispatch_hangup_tests;
+
+#[cfg(test)]
+#[path = "server_runtime_tests.rs"]
+mod runtime_stack_tests;
 
 #[cfg(test)]
 mod lifetime_tests {

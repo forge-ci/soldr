@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::params;
 use soldr_cli::cache_lib::sqlite_open::open_read_write;
-use soldr_cli::cache_lib::state_store::{open_state_db, DaemonExclusiveGuard};
+use soldr_cli::cache_lib::state_store::{open_events_db, DaemonExclusiveGuard};
 
 #[test]
 #[ignore = "perf: explicit execution only"]
@@ -19,9 +19,9 @@ fn perf_4704_daemon_exclusive_state_db_beats_repeated_shared_opens() {
 
     // Legacy baseline: open a fresh connection per write with WAL + synchronous=NORMAL.
     let legacy_dir = kernal_api::fs::TemporaryDirectory::new().expect("legacy dir");
-    let legacy_path = legacy_dir.path().join("state.sqlite3");
+    let legacy_path = legacy_dir.path().join("events.sqlite3");
     {
-        let init = open_state_db(&legacy_path).expect("init legacy");
+        let init = open_events_db(&legacy_path).expect("init legacy");
         init.execute_batch("PRAGMA synchronous=NORMAL;")
             .expect("normal sync");
     }
@@ -42,11 +42,11 @@ fn perf_4704_daemon_exclusive_state_db_beats_repeated_shared_opens() {
     // New daemon-exclusive path: one persistent `locking_mode=EXCLUSIVE; WAL;
     // synchronous=OFF; mmap_size=256MiB` connection leased via `DaemonExclusiveGuard`.
     let new_dir = kernal_api::fs::TemporaryDirectory::new().expect("new dir");
-    let new_path = new_dir.path().join("state.sqlite3");
+    let new_path = new_dir.path().join("events.sqlite3");
     let _guard = DaemonExclusiveGuard::acquire(&new_path).expect("acquire exclusive");
     let new_start = Instant::now();
     for i in 0..OPS {
-        let db = open_state_db(&new_path).expect("lease exclusive");
+        let db = open_events_db(&new_path).expect("lease exclusive");
         db.execute(
             "INSERT INTO daemon_meta(key, value) VALUES(?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

@@ -179,7 +179,7 @@ fn persist_build_log_history_inner(
     let archive_dir = build_log_history_dir(paths, build_session_id);
     crate::daemon::history_gc::mark_history_publishing(&archive_dir)
         .map_err(|e| SoldrError::Other(format!("mark build history publishing: {e}")))?;
-    let db_path = crate::cache_lib::data_db_path(paths);
+    let db_path = crate::cache_lib::builds_db_path(paths);
 
     // The global stats file can already belong to a concurrent invocation.
     let archived_session_stats_path = session.final_stats.get().and_then(|raw| {
