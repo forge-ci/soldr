@@ -685,3 +685,82 @@ fn auto_seed_for_workspace_seeds_fresh_worktree_and_skips_warm_target() {
     let second = auto_seed_for_workspace(&fresh_wt, &fresh_lint_target, None, "debug");
     assert!(second.is_none(), "warm target dir must skip auto-seed");
 }
+
+#[test]
+fn discover_sibling_worktrees_excludes_containing_worktree_for_nested_workspace() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let main_wt = tmp.path().join("repo-main");
+    let nested = main_wt.join("dylints/soldr_dylints");
+    fs::create_dir_all(&nested).unwrap();
+    let run_git = |cwd: &Path, args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(cwd).args(args);
+        let out = crate::platform::wait::output_for(&mut cmd, Duration::from_secs(10)).unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    run_git(&main_wt, &["init", "-b", "main"]);
+    run_git(&main_wt, &["config", "user.email", "test@example.com"]);
+    run_git(&main_wt, &["config", "user.name", "Test"]);
+    fs::write(
+        nested.join("Cargo.toml"),
+        "[package]\nname=\"lint\"\nversion=\"0.1.0\"\n[workspace]\n",
+    )
+    .unwrap();
+    run_git(&main_wt, &["add", "."]);
+    run_git(&main_wt, &["commit", "-m", "init"]);
+
+    // Single checkout: the parent repo root is the containing worktree, NOT a sibling.
+    let single = discover_sibling_worktrees(&nested).expect("discover single");
+    assert!(
+        single.is_empty(),
+        "nested workspace must never treat its own containing repo root as a sibling: {single:?}"
+    );
+
+    // With a true sibling git worktree: map to the matching nested subdirectory, not the sibling root.
+    let sib_wt = tmp.path().join("repo-wt2");
+    run_git(
+        &main_wt,
+        &["worktree", "add", "-b", "wt2", sib_wt.to_str().unwrap()],
+    );
+    let multi = discover_sibling_worktrees(&nested).expect("discover multi");
+    assert_eq!(
+        multi.len(),
+        1,
+        "expected one sibling nested workspace: {multi:?}"
+    );
+    assert_eq!(
+        normalize_path(&multi[0]),
+        normalize_path(&sib_wt.join("dylints/soldr_dylints"))
+    );
+}
+
+#[test]
+fn resolve_dest_target_root_honors_cli_target_dir_over_manifest_default() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let manifest_dir = tmp.path().join("dylints/soldr_dylints");
+    let custom_target = tmp.path().join("target/dylint/tests/nightly");
+    fs::create_dir_all(&manifest_dir).unwrap();
+    let split_args = vec![
+        "build".to_string(),
+        "--target-dir".to_string(),
+        custom_target.display().to_string(),
+    ];
+    assert_eq!(
+        super::super::cook_sibling_seed_build_dir::resolve_dest_target_root(
+            &manifest_dir,
+            &split_args
+        ),
+        custom_target
+    );
+    let eq_args = vec![
+        "build".to_string(),
+        format!("--target-dir={}", custom_target.display()),
+    ];
+    assert_eq!(
+        super::super::cook_sibling_seed_build_dir::resolve_dest_target_root(
+            &manifest_dir,
+            &eq_args
+        ),
+        custom_target
+    );
+}
