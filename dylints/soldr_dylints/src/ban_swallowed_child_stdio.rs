@@ -1,8 +1,9 @@
 use rustc_errors::DiagDecorator;
 use rustc_hir::def::Res;
 use rustc_hir::{Expr, ExprField, ExprKind, QPath, StructTailExpr};
-use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents};
+use rustc_lint::{LateContext, LintContext};
+
+use crate::late_pass::{path_ends_with, ExprCtx};
 
 dylint_linting::declare_lint! {
     /// ### What it does
@@ -51,8 +52,6 @@ dylint_linting::declare_lint! {
     "child stdout/stderr discarded to a null sink"
 }
 
-dylint_linting::declare_lint_pass!(BanSwallowedChildStdio => [BAN_SWALLOWED_CHILD_STDIO]);
-
 const COMMAND_TYPES: &[&[&str]] = &[
     &["std", "process", "Command"],
     &["tokio", "process", "Command"],
@@ -62,45 +61,43 @@ const SPAWN_STDIO_STRUCTS: &[&str] = &["SpawnStdio", "DaemonStdio"];
 const NULL_SOURCES: &[&[&str]] = &[&["StdioSource", "Null"], &["DaemonStdioSource", "Null"]];
 const OUTPUT_STREAMS: &[&str] = &["stdout", "stderr"];
 
-impl<'tcx> LateLintPass<'tcx> for BanSwallowedChildStdio {
-    fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
-        if !span_is_in_scope(cx, expr.span) {
-            return;
-        }
-        match expr.kind {
-            ExprKind::MethodCall(segment, _receiver, args, _) => {
-                let stream = segment.ident.name.as_str();
-                if !OUTPUT_STREAMS.contains(&stream) || args.len() != 1 {
-                    return;
-                }
-                let Some(def_id) = cx.typeck_results().type_dependent_def_id(expr.hir_id) else {
-                    return;
-                };
-                let path = cx.get_def_path(def_id);
-                let is_command_method = COMMAND_TYPES.iter().any(|ty| {
-                    let mut expected: Vec<&str> = ty.to_vec();
-                    expected.push(stream);
-                    path_ends_with(&path, &expected)
-                });
-                if is_command_method && is_stdio_null_call(cx, &args[0]) {
-                    emit(
-                        cx,
-                        expr.span,
-                        format!(
-                            "`Command::{stream}(Stdio::null())` swallows the child's {stream}; \
-                             capture it and forward + log it through \
-                             `soldr_core::core::tool_output`, or add \
-                             `#[cfg_attr(dylint_lib = \"soldr_dylints\", \
-                             allow(ban_swallowed_child_stdio))]` with a `// reason:` comment"
-                        ),
-                    );
-                }
+pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
+    if !is_in_scope(&ctx.file, ctx.is_test_crate) {
+        return;
+    }
+    let (cx, expr) = (ctx.cx, ctx.expr);
+    match expr.kind {
+        ExprKind::MethodCall(segment, _receiver, args, _) => {
+            let stream = segment.ident.name.as_str();
+            if !OUTPUT_STREAMS.contains(&stream) || args.len() != 1 {
+                return;
             }
-            ExprKind::Struct(qpath, fields, tail) => {
-                check_spawn_stdio_struct(cx, expr, qpath, fields, tail);
+            let Some(path) = ctx.def_path() else {
+                return;
+            };
+            let is_command_method = COMMAND_TYPES.iter().any(|ty| {
+                let mut expected: Vec<&str> = ty.to_vec();
+                expected.push(stream);
+                path_ends_with(path, &expected)
+            });
+            if is_command_method && is_stdio_null_call(cx, &args[0]) {
+                emit(
+                    cx,
+                    expr.span,
+                    format!(
+                        "`Command::{stream}(Stdio::null())` swallows the child's {stream}; \
+                         capture it and forward + log it through \
+                         `soldr_core::core::tool_output`, or add \
+                         `#[cfg_attr(dylint_lib = \"soldr_dylints\", \
+                         allow(ban_swallowed_child_stdio))]` with a `// reason:` comment"
+                    ),
+                );
             }
-            _ => {}
         }
+        ExprKind::Struct(qpath, fields, tail) => {
+            check_spawn_stdio_struct(cx, expr, qpath, fields, tail);
+        }
+        _ => {}
     }
 }
 
@@ -184,45 +181,18 @@ fn emit(cx: &LateContext<'_>, span: rustc_span::Span, message: String) {
 /// Production sources only: UI fixtures, plus `crates/**/src/**` compiled as
 /// a non-test crate. `#[cfg(test)]` code exists only in test crates, so the
 /// test-crate check excludes it along with `tests/` integration targets.
-fn span_is_in_scope(cx: &LateContext<'_>, span: rustc_span::Span) -> bool {
-    let filename = source_filename(cx, span);
-    let normalized = filename.replace('\\', "/");
+fn is_in_scope(normalized: &str, is_test_crate: bool) -> bool {
     let is_ui_fixture = normalized.starts_with("ui/") || normalized.contains("/ui/");
     if is_ui_fixture {
         return true;
     }
-    if cx.sess().is_test_crate() {
+    if is_test_crate {
         return false;
     }
     let is_crate_source = normalized.contains("/crates/") || normalized.starts_with("crates/");
     let in_src = normalized.contains("/src/");
     let is_test_fixture = normalized.contains("/tests/") || normalized.contains("/examples/");
     is_crate_source && in_src && !is_test_fixture
-}
-
-fn source_filename(cx: &LateContext<'_>, span: rustc_span::Span) -> String {
-    match cx.sess().source_map().span_to_filename(span) {
-        FileName::Real(real_filename) => real_filename
-            .local_path()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| {
-                real_filename
-                    .path(RemapPathScopeComponents::DIAGNOSTICS)
-                    .to_string_lossy()
-                    .into_owned()
-            }),
-        filename => filename
-            .display(RemapPathScopeComponents::DIAGNOSTICS)
-            .to_string(),
-    }
-}
-
-fn path_ends_with(path: &[Symbol], expected: &[&str]) -> bool {
-    path.len() >= expected.len()
-        && path[path.len() - expected.len()..]
-            .iter()
-            .zip(expected)
-            .all(|(actual, expected)| *actual == Symbol::intern(expected))
 }
 
 #[test]

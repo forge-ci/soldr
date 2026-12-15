@@ -345,6 +345,22 @@ def checks(base: str | None = None) -> list[Check]:
             "guards",
             slow=True,
         ),
+        # soldr#4776: the env-flag boundary moved here from a Dylint pass so
+        # it still covers test, example and bench targets now that Dylint
+        # checks only `--lib --bins`.
+        Check(
+            "Enforce env-flag boundary",
+            script("env_flag_boundary.py"),
+            "guards",
+        ),
+        # soldr#4779: the orthogonal ./push Clippy matrix lints only
+        # `-p soldr-platform` on four targets; that is sound only while the
+        # crate's public API is arch-invariant within each OS family.
+        Check(
+            "soldr-platform API parity",
+            script("platform_api_parity.py"),
+            "guards",
+        ),
         # Rust compiler validation is centralized in the native host lane.
         # Its single `soldr ci-test` invocation (soldr#2868) leaves this job
         # responsible for non-Rust policy, Python, and JavaScript checks.

@@ -35,8 +35,6 @@ def test_required_ci_runs_root_dylint_policy() -> None:
         "ban_raw_network_access",
         "ban_raw_local_socket_name",
         "ban_raw_ipc_transport",
-        "ban_platform_cfg_outside_boundary",
-        "ban_raw_env_flag",
         "ban_swallowed_child_stdio",
         "ban_raw_sync_primitive",
     ):
@@ -58,7 +56,7 @@ def test_required_ci_runs_root_dylint_policy() -> None:
         encoding="utf-8"
     )
     assert "[profile.release]" in dylint_manifest
-    assert "opt-level = 0" in dylint_manifest
+    assert "opt-level = 2" in dylint_manifest
     assert "lto = false" in dylint_manifest
 
     for manifest_path in (ROOT / "dylints").glob("*/Cargo.toml"):

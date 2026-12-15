@@ -1,8 +1,7 @@
 use rustc_errors::DiagDecorator;
-use rustc_hir::def::Res;
-use rustc_hir::{Expr, ExprKind};
-use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents};
+use rustc_lint::LintContext;
+
+use crate::late_pass::ExprCtx;
 
 dylint_linting::declare_lint! {
     /// ### What it does
@@ -15,8 +14,6 @@ dylint_linting::declare_lint! {
     Deny,
     "require production fetch network I/O to use fetch::stream_download"
 }
-
-dylint_linting::declare_lint_pass!(BanRawNetworkAccess => [BAN_RAW_NETWORK_ACCESS]);
 
 const BANNED_REQWEST_METHODS: &[&str] = &[
     "builder",
@@ -50,62 +47,47 @@ const BANNED_KERNAL_HTTP_METHODS: &[&str] = &[
     "into_bytes",
 ];
 
-impl<'tcx> LateLintPass<'tcx> for BanRawNetworkAccess {
-    fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
-        if !span_is_in_scope(cx, expr.span) {
-            return;
-        }
-        let def_id = match expr.kind {
-            ExprKind::MethodCall(..) => cx.typeck_results().type_dependent_def_id(expr.hir_id),
-            ExprKind::Path(qpath) => match cx.qpath_res(&qpath, expr.hir_id) {
-                Res::Def(_, def_id) => Some(def_id),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some(def_id) = def_id else {
-            return;
-        };
-        let path = cx.get_def_path(def_id);
-        let Some(method) = path.last().map(Symbol::as_str) else {
-            return;
-        };
-        let transport = match path.as_slice() {
-            [root, ..]
-                if *root == Symbol::intern("reqwest")
-                    && BANNED_REQWEST_METHODS.contains(&method) =>
-            {
-                "reqwest"
-            }
-            [root, module, ..]
-                if *root == Symbol::intern("kernal_api")
-                    && *module == Symbol::intern("http")
-                    && BANNED_KERNAL_HTTP_METHODS.contains(&method) =>
-            {
-                "kernal_api::http"
-            }
-            _ => return,
-        };
-        cx.opt_span_lint(
-                BAN_RAW_NETWORK_ACCESS,
-                Some(expr.span),
-                DiagDecorator(move |diag| {
-                    diag.primary_message(format!(
-                        "{transport} `{method}` bypasses fetch::stream_download; use its control or asset request helpers"
-                    ));
-                }),
-        );
+pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
+    if !filename_is_in_scope(&ctx.file) {
+        return;
     }
+    let Some(path) = ctx.def_path() else {
+        return;
+    };
+    let Some(method) = path.last().map(|symbol| symbol.as_str()) else {
+        return;
+    };
+    let transport = match path {
+        [root, ..] if root.as_str() == "reqwest" && BANNED_REQWEST_METHODS.contains(&method) => {
+            "reqwest"
+        }
+        [root, module, ..]
+            if root.as_str() == "kernal_api"
+                && module.as_str() == "http"
+                && BANNED_KERNAL_HTTP_METHODS.contains(&method) =>
+        {
+            "kernal_api::http"
+        }
+        _ => return,
+    };
+    ctx.cx.opt_span_lint(
+        BAN_RAW_NETWORK_ACCESS,
+        Some(ctx.expr.span),
+        DiagDecorator(move |diag| {
+            diag.primary_message(format!(
+                "{transport} `{method}` bypasses fetch::stream_download; use its control or asset request helpers"
+            ));
+        }),
+    );
 }
 
-fn span_is_in_scope(cx: &LateContext<'_>, span: rustc_span::Span) -> bool {
-    let filename = source_filename(cx, span).replace('\\', "/");
+fn filename_is_in_scope(filename: &str) -> bool {
     if filename.starts_with("ui/") || filename.contains("/ui/") {
         return true;
     }
     let is_fetch_source = filename.contains("/crates/soldr-fetch/src/")
         || filename.starts_with("crates/soldr-fetch/src/");
-    is_fetch_source && !is_boundary_file(&filename)
+    is_fetch_source && !is_boundary_file(filename)
 }
 
 /// The blessed fetch network boundary: the files that own timeout policy,
@@ -126,23 +108,6 @@ fn is_boundary_file(filename: &str) -> bool {
     BOUNDARY_SUFFIXES
         .iter()
         .any(|&suffix| filename.ends_with(suffix))
-}
-
-fn source_filename(cx: &LateContext<'_>, span: rustc_span::Span) -> String {
-    match cx.sess().source_map().span_to_filename(span) {
-        FileName::Real(real_filename) => real_filename
-            .local_path()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| {
-                real_filename
-                    .path(RemapPathScopeComponents::DIAGNOSTICS)
-                    .to_string_lossy()
-                    .into_owned()
-            }),
-        filename => filename
-            .display(RemapPathScopeComponents::DIAGNOSTICS)
-            .to_string(),
-    }
 }
 
 #[test]
