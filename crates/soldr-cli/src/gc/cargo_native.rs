@@ -476,20 +476,83 @@ fn enumerate_cache_locations(paths: &SoldrPaths) -> Vec<GcLocationOutput> {
         ));
     }
 
-    entries.push(gc_location_for(
-        "soldr_cache",
-        &paths.cache,
-        "soldr",
-        "regenerable",
-    ));
-    entries.push(gc_location_for(
-        "soldr_state_db",
-        &paths.root.join("state.sqlite3"),
-        "soldr",
-        "user_action",
-    ));
+    push_soldr_cache_locations(paths, &mut entries);
 
     entries
+}
+
+fn push_soldr_cache_locations(paths: &SoldrPaths, entries: &mut Vec<GcLocationOutput>) {
+    let fixed: [(&'static str, std::path::PathBuf, &'static str); 11] = [
+        ("soldr_cache", paths.cache.clone(), "regenerable"),
+        (
+            "soldr_state_db",
+            paths.root.join("state.sqlite3"),
+            "user_action",
+        ),
+        ("soldr_rustup", paths.managed_rustup_home(), "regenerable"),
+        ("soldr_bin", paths.bin.clone(), "regenerable"),
+        (
+            "soldr_sdk",
+            paths.shared_tools_root.join("sdk"),
+            "regenerable",
+        ),
+        (
+            "soldr_toolchain_store",
+            paths.toolchain_store.clone(),
+            "regenerable",
+        ),
+        ("soldr_dylint", paths.root.join("dylint"), "regenerable"),
+        ("soldr_proxy", paths.root.join("proxy"), "regenerable"),
+        (
+            "soldr_cargo_target",
+            paths.root.join("cargo-target"),
+            "regenerable",
+        ),
+        ("soldr_cargo", paths.managed_cargo_home(), "regenerable"),
+        ("soldr_pep517", paths.root.join("pep517"), "regenerable"),
+    ];
+    for (kind, path, purge_safety) in fixed {
+        entries.push(gc_location_for(kind, &path, "soldr", purge_safety));
+    }
+    entries.push(gc_versions_location(&paths.root));
+}
+
+fn gc_versions_location(root: &std::path::Path) -> GcLocationOutput {
+    let mut exists = false;
+    let mut size_bytes = 0u64;
+    let mut file_count = 0u64;
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let is_version_dir = name
+                .strip_prefix('v')
+                .is_some_and(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit));
+            if !is_version_dir {
+                continue;
+            }
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            exists = true;
+            let (bytes, files) = fast_directory_size_and_files(&path);
+            size_bytes = size_bytes.saturating_add(bytes);
+            file_count = file_count.saturating_add(files);
+        }
+    }
+    GcLocationOutput {
+        kind: "soldr_versions",
+        path: format!("{}/v*", root.display()),
+        exists,
+        size_bytes,
+        size_human: crate::cache_lib::target_registry::human_size(size_bytes),
+        file_count,
+        owner: "soldr",
+        purge_safety: "regenerable",
+    }
 }
 
 fn gc_location_for(

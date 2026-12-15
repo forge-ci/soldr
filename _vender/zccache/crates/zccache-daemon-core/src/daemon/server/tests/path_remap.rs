@@ -500,6 +500,51 @@ fn out_dir_key_root_needs_auto_remap_a_cc_compiler_and_a_cwd_inside_it() {
         ("ZCCACHE_PATH_REMAP", "auto"),
         ("ZCCACHE_WORKTREE_ROOT", ws_str.as_str()),
     ]);
-    assert!(build_script_out_dir_root(cc, &inside, &[], Some(&explicit), None).is_none());
+    // soldr#3860: Soldr sets ZCCACHE_WORKTREE_ROOT on every compile; it must
+    // not take the OUT_DIR root away.
+    assert!(build_script_out_dir_root(cc, &inside, &[], Some(&explicit), None).is_some());
     assert!(build_script_out_dir_root(cc, &inside, &[], Some(&auto), None).is_some());
+}
+
+/// An in-tree `OUT_DIR` written from a worktree source keeps the worktree
+/// root (cross-checkout sharing); a registry or staged source takes the
+/// `OUT_DIR` root (cross-target-dir sharing).
+#[test]
+fn in_tree_out_dir_root_depends_on_where_the_source_lives() {
+    let ws = std::env::temp_dir().join("ws");
+    let out_dir = ws.join("target/debug/build/demo-0123456789abcdef/out");
+    let env = vec![
+        ("ZCCACHE_PATH_REMAP".to_string(), "auto".to_string()),
+        (
+            "OUT_DIR".to_string(),
+            out_dir.to_string_lossy().into_owned(),
+        ),
+    ];
+    let cc = Path::new("/usr/bin/gcc");
+    let root: NormalizedPath = ws.as_path().into();
+    let args = |source: &Path| {
+        vec![
+            "-I".to_string(),
+            "include".to_string(),
+            "-o".to_string(),
+            out_dir.join("unit.o").to_string_lossy().into_owned(),
+            "-c".to_string(),
+            source.to_string_lossy().into_owned(),
+        ]
+    };
+    let pkg = ws.join("demo");
+    let worktree_source = args(&pkg.join("src/unit.c"));
+    assert!(
+        build_script_out_dir_root(cc, &pkg, &worktree_source, Some(&env), Some(&root)).is_none()
+    );
+    let registry = std::env::temp_dir().join("registry/demo-sys-0.1.0/unit.c");
+    let registry_source = args(&registry);
+    assert_eq!(
+        build_script_out_dir_root(cc, &pkg, &registry_source, Some(&env), Some(&root))
+            .unwrap()
+            .as_path(),
+        out_dir.as_path()
+    );
+    let staged_source = args(&out_dir.join("src/unit.c"));
+    assert!(build_script_out_dir_root(cc, &pkg, &staged_source, Some(&env), Some(&root)).is_some());
 }

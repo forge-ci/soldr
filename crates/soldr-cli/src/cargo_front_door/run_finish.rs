@@ -223,15 +223,11 @@ fn handle_aborted_cargo_run(
     let timeout = cargo_run_error_is_timeout(&err);
     let ended_at_ms = current_unix_ms();
     let session_id = session.session_id;
-    let end = crate::daemon::client::build_session_end(paths, session_id, -1, ended_at_ms);
-    let daemon_finalized = end.is_ok();
-    if !daemon_finalized {
-        persist_build_session_end_fallback(paths, session_id, -1, ended_at_ms);
-    }
+    let (daemon_finalized, end_stats) = end_build_session(paths, session_id, -1, ended_at_ms);
     let cleanup = cleanup_after_aborted_cargo_run(&prepared.cache_plan, args, timeout);
     let finish_result = prepared
         .cache_plan
-        .finish_zccache_session(setup.command_lifetime_shutdown_timeout, end.ok().flatten());
+        .finish_zccache_session(setup.command_lifetime_shutdown_timeout, end_stats);
     let build_log_paths = session.persist_history(prepared, -1, ended_at_ms, daemon_finalized);
     let build_log = session.write_build_log(prepared, ended_at_ms, -1, Vec::new());
     crate::cache_lib::build_active::set(false);
@@ -240,7 +236,7 @@ fn handle_aborted_cargo_run(
     let compile_fallback_log =
         emit_compile_fallback_summary(paths, &session.compile_fallback_cursor, session.session_id);
     // soldr#2302: whatever the cache managed before the abort.
-    cache_states::emit_build_stats(&prepared.cache_plan, &prepared.args);
+    finish_tail_and_emit_stats(prepared, &mut session);
     // soldr#1813: an aborted/timed-out cargo run is exactly when the
     // user most needs the log paths, and this arm always returns early —
     // so the summary is emitted here too rather than at the shared tail.
@@ -341,8 +337,42 @@ fn append_deferred_annotations(
     porcelain_log: Option<&porcelain::PorcelainLogArtifact>,
     session: &mut FrontDoorBuildSession,
 ) -> usize {
+    if session.cache_aux.is_some() {
+        // The deferred lines go into the report built next, so a porcelain run
+        // joins its tail here, without the session count (soldr#4633).
+        cache_states::finish_tail(session.cache_state_tail.take(), None);
+    }
     let deferred = session.cache_aux.take().map(|aux| aux.drain());
     porcelain::append_deferred_annotations(porcelain_log, deferred.as_ref())
+}
+
+/// Send `BuildSessionEnd`, falling back to direct finalization when the daemon
+/// does not acknowledge it. Returns whether the daemon finalized the session.
+fn end_build_session(
+    paths: &SoldrPaths,
+    session_id: u64,
+    exit_code: i32,
+    ended_at_ms: i64,
+) -> (bool, Option<crate::daemon::protocol::CompileStatsInfo>) {
+    let end = crate::daemon::client::build_session_end(paths, session_id, exit_code, ended_at_ms);
+    let daemon_finalized = end.is_ok();
+    if !daemon_finalized {
+        persist_build_session_end_fallback(paths, session_id, exit_code, ended_at_ms);
+    }
+    (daemon_finalized, end.ok().flatten())
+}
+
+/// Join the per-unit tail once the session is finalized, then print the
+/// build's cache-stats line (soldr#2302). Both read the same session summary:
+/// the tail waits only for the records that summary says are still owed, so a
+/// no-op build does not wait at all (soldr#4633).
+fn finish_tail_and_emit_stats(prepared: &PreparedCargo, session: &mut FrontDoorBuildSession) {
+    let summary = cache_states::read_session_summary(&prepared.cache_plan, &prepared.args);
+    cache_states::finish_tail(
+        session.cache_state_tail.take(),
+        cache_states::expected_records_for(summary.as_ref()),
+    );
+    cache_states::emit_build_stats(summary.as_ref());
 }
 
 /// Report a signal-terminated child before the exit code loses the signal
@@ -375,6 +405,9 @@ fn complete_cargo_run(
     normalized: NormalizedArgs,
 ) -> Result<i32, SoldrError> {
     let paths = &prepared.paths;
+    // soldr#4633: time each post-Cargo step under SOLDR_PROFILE_STARTUP.
+    let mut profile = crate::startup_profile::WrapperProfile::new();
+    profile.mark("cargo_exited");
     warn_on_signal_termination(&status);
     // Before the report is built, so the log and the count agree.
     let deferred_cache_lines = append_deferred_annotations(porcelain_log.as_ref(), &mut session);
@@ -402,17 +435,9 @@ fn complete_cargo_run(
     // finalized aggregate and every session event are durable; on any
     // error we fall back to the direct-redb finalization below.
     let ended_at_ms = current_unix_ms();
-    let session_id = session.session_id;
-    let end = crate::daemon::client::build_session_end(
-        paths,
-        session_id,
-        effective_exit_code,
-        ended_at_ms,
-    );
-    let daemon_finalized = end.is_ok();
-    if !daemon_finalized {
-        persist_build_session_end_fallback(paths, session_id, effective_exit_code, ended_at_ms);
-    }
+    let (daemon_finalized, end_stats) =
+        end_build_session(paths, session.session_id, effective_exit_code, ended_at_ms);
+    profile.mark("build_session_end");
     if let Some(warning) = &prepared.unrecorded_debug_warning {
         warning.record(paths);
     }
@@ -430,11 +455,14 @@ fn complete_cargo_run(
         );
     }
 
+    profile.mark("publish_outputs");
     let finish_result = prepared
         .cache_plan
-        .finish_zccache_session(setup.command_lifetime_shutdown_timeout, end.ok().flatten());
+        .finish_zccache_session(setup.command_lifetime_shutdown_timeout, end_stats);
+    profile.mark("finish_zccache_session");
     let build_log_paths =
         session.persist_history(prepared, effective_exit_code, ended_at_ms, daemon_finalized);
+    profile.mark("persist_history");
     let build_log = session.write_build_log(
         prepared,
         ended_at_ms,
@@ -444,9 +472,11 @@ fn complete_cargo_run(
             .map(fingerprint_noise::extract_dirty_records)
             .unwrap_or_default(),
     );
-    // soldr#2302: automatic cache-stats summary from this session
+    profile.mark("write_build_log");
+    // soldr#2302: automatic cache-stats summary from the session baseline-diff
     // (precisely build-scoped), printed just above the log-paths block.
-    cache_states::emit_build_stats(&prepared.cache_plan, &prepared.args);
+    finish_tail_and_emit_stats(prepared, &mut session);
+    profile.mark("tail_and_stats");
     // soldr#1813: tell the user where the logs went. Printed here because this
     // is the last point both the success and the compiler-failure paths pass
     // through — everything below can bail out via `?` or the zthreads retry.
@@ -471,6 +501,7 @@ fn complete_cargo_run(
     drop(session.target_build_lease.take());
     drop(session.build_activity_lease.take());
     run_post_build_gc_hooks(paths, prepared, daemon_finalized);
+    profile.finish_labeled("cargo post-exit", "gc_hooks");
     finish_result?;
     post_cargo_result?;
     strip_outcome.into_result()?;

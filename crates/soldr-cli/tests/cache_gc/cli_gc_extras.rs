@@ -104,6 +104,16 @@ fn gc_locations_json_emits_valid_schema_even_without_caches() {
         "rustup_update_hashes",
         "soldr_cache",
         "soldr_state_db",
+        "soldr_rustup",
+        "soldr_bin",
+        "soldr_sdk",
+        "soldr_toolchain_store",
+        "soldr_dylint",
+        "soldr_proxy",
+        "soldr_cargo_target",
+        "soldr_cargo",
+        "soldr_pep517",
+        "soldr_versions",
     ] {
         assert!(
             kinds.contains(&required),

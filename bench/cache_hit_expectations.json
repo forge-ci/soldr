@@ -1,0 +1,23 @@
+{
+  "comment": "soldr#4632: which benchmark cells must hit every unit, read by bench/hit_counts.py gate. Cells are comparison/<benchmark>/<scenario_key> (soldr rows only) and canaries/<canary name>. A sibling cell is also held to the hit count of the clean-target baseline cell of the same benchmark. expected_misses lists the known, tracked misses; each entry is exact, so a listed crate that starts to hit fails the gate as stale and the entry must be deleted, which is what turns the gate into a guard for the fix.",
+  "comparison": {
+    "all_hit": [
+      "warm",
+      "worktree-share",
+      "worktree-share-intree"
+    ],
+    "baseline": "warm",
+    "siblings": [
+      "worktree-share",
+      "worktree-share-intree"
+    ]
+  },
+  "canaries": {
+    "all_hit": [
+      "cargo-build-medium-from-warm-zccache",
+      "touch-no-change-medium-warm",
+      "worktree-share-medium-warm"
+    ]
+  },
+  "expected_misses": []
+}

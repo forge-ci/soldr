@@ -291,29 +291,34 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         let _ = append_auto_gc_log_line(&log_path, &format!("warning: {warning}"));
     }
 
-    // Issue #1286 (F5) + #4489 Spec §0: record that a sweep STARTED. Host-wide
-    // `build_active` / `MaintenanceLease` ONLY gates legacy root-wide
-    // maintenance below — NEVER target stale removal (Spec §2) and NEVER
-    // target disk-pressure reclaim (Spec §3), which use per-target locking.
+    // Issue #1286 (F5) + #4489 Spec §0 + #5003: record that a sweep STARTED.
+    // Build-safe root sweeps (24h scratch, stale retired versions, orphan
+    // private roots, expired install source archives) run even while another
+    // checkout is building. Host-wide `build_active` / `MaintenanceLease` ONLY
+    // gates offline daemon-db / cook maintenance when no live daemon owns the
+    // route.
     let _ = append_auto_gc_log_line(&log_path, "auto-gc status=run stage=start");
 
-    if let Some(maintenance_lease) = acquire_background_lease(&paths, &log_path) {
-        let maintenance_started = std::time::Instant::now();
-        run_root_wide_maintenance(
-            &paths,
-            &log_path,
-            &full_config,
-            &cook_config,
-            &has_policy_action,
-        );
-        drop(maintenance_lease);
-        let _ = append_auto_gc_log_line(
-            &log_path,
-            &format!(
-                "auto-gc stage=root_lease_released elapsed_ms={}",
-                maintenance_started.elapsed().as_millis()
-            ),
-        );
+    run_build_safe_root_maintenance(&paths, &log_path, &full_config, &has_policy_action);
+
+    let needs_offline_maintenance = crate::daemon::lifecycle::claimed_daemon_occupies_route(&paths)
+        .is_none()
+        && ((has_policy_action("daemon_events")
+            && crate::cache_lib::data_db_path(&paths).exists())
+            || has_policy_action("cook"));
+    if needs_offline_maintenance {
+        if let Some(maintenance_lease) = acquire_background_lease(&paths, &log_path) {
+            let maintenance_started = std::time::Instant::now();
+            run_offline_root_wide_maintenance(&paths, &log_path, &cook_config, &has_policy_action);
+            drop(maintenance_lease);
+            let _ = append_auto_gc_log_line(
+                &log_path,
+                &format!(
+                    "auto-gc stage=root_lease_released elapsed_ms={}",
+                    maintenance_started.elapsed().as_millis()
+                ),
+            );
+        }
     }
 
     // `release-worktree` trash sweep (#710 follow-up). Runs every throttle
@@ -469,11 +474,10 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
     let _ = rotate_auto_gc_log_if_needed(&log_path, AUTO_GC_LOG_MAX_BYTES);
 }
 
-fn run_root_wide_maintenance(
+fn run_build_safe_root_maintenance(
     paths: &SoldrPaths,
     log_path: &std::path::Path,
     full_config: &crate::core::SoldrConfig,
-    cook_config: &crate::core::CookConfig,
     has_policy_action: &dyn Fn(&str) -> bool,
 ) {
     let scratch_removed = if has_policy_action("scratch") {
@@ -496,6 +500,25 @@ fn run_root_wide_maintenance(
     super::stale_versions::run_and_log(paths, log_path);
     super::orphan_roots::run_and_log(paths, log_path);
 
+    let install_source_removed = if has_policy_action("install_source") {
+        crate::install::cache::sweep_with_config(paths, full_config.install.source_ttl_days)
+    } else {
+        0
+    };
+    if install_source_removed > 0 {
+        let _ = append_auto_gc_log_line(
+            log_path,
+            &format!("auto-gc tier=0 install_source_entries_reclaimed={install_source_removed}"),
+        );
+    }
+}
+
+fn run_offline_root_wide_maintenance(
+    paths: &SoldrPaths,
+    log_path: &std::path::Path,
+    cook_config: &crate::core::CookConfig,
+    has_policy_action: &dyn Fn(&str) -> bool,
+) {
     let db_path = crate::cache_lib::data_db_path(paths);
     if has_policy_action("daemon_events")
         && db_path.exists()
@@ -520,18 +543,6 @@ fn run_root_wide_maintenance(
                 );
             }
         }
-    }
-
-    let install_source_removed = if has_policy_action("install_source") {
-        crate::install::cache::sweep_with_config(paths, full_config.install.source_ttl_days)
-    } else {
-        0
-    };
-    if install_source_removed > 0 {
-        let _ = append_auto_gc_log_line(
-            log_path,
-            &format!("auto-gc tier=0 install_source_entries_reclaimed={install_source_removed}"),
-        );
     }
 
     if has_policy_action("cook") {

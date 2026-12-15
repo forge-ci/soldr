@@ -4,9 +4,9 @@
 //! execution path. This handler reads the opening `SessionStart` (raw rustc argv +
 //! env + cwd carried on the wire), converts it with the *shared* daemon-side
 //! parser ([`build_compile_request_from`]), runs it through the **embedded zccache
-//! service** — the same execution the retired direct-IPC compile verb used — and streams the
-//! captured stdout/stderr/exit back as `SessionFrame`s via the shared
-//! [`stream_compile_output`](crate::daemon::server::stream_compile_output) with a
+//! service** — the same execution the retired direct-IPC compile verb used — and streams
+//! stdout/stderr back as `SessionFrame`s *while the compile runs* (soldr#3800, via
+//! [`forward_while_compiling`]), then the terminal `Exit`, through a
 //! [`SessionCompileSink`]. There is **no spawned child at the session layer**;
 //! zccache owns any rustc child internally.
 //!
@@ -17,6 +17,7 @@
 
 use kernal_api::log::tracing;
 use kernal_api::rt::tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use kernal_api::rt::tokio::sync::mpsc::UnboundedReceiver;
 
 use running_process::broker::protocol_v2::{session_frame, SessionStart};
 use running_process::broker::session_codec::try_decode_session_frame;
@@ -29,9 +30,13 @@ use crate::daemon::disconnect::{
     race_against_disconnect, race_compile_with_lifecycle, record_undelivered, DispatchOutcome,
 };
 use crate::daemon::event_batcher::EventBatcher;
-use crate::daemon::server::{next_compile_id, stream_compile_output};
+use crate::daemon::server::next_compile_id;
 use crate::daemon::session_sink::SessionCompileSink;
-use crate::zccache_embedded::SoldrZccacheService;
+use crate::daemon::session_stream::{
+    finish_stream, forward_while_compiling, report_write_failure, PumpOutcome, StreamContext,
+    StreamStats,
+};
+use crate::zccache_embedded::{CompileDone, CompileOutput, SoldrZccacheService};
 
 /// Distinct nonzero exit surfaced when the SESSION compile fails for an
 /// infrastructure reason (compile-service error / protocol error) rather than a
@@ -147,7 +152,8 @@ fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
 }
 
 /// Run `req` through the embedded zccache service and stream its output as
-/// `SessionFrame`s, via `SoldrZccacheService::compile` + `stream_compile_output`.
+/// `SessionFrame`s while it runs, via `SoldrZccacheService::compile_streaming`
+/// and [`forward_while_compiling`] (soldr#3800).
 ///
 /// Cancel-on-disconnect (soldr#2388 Step 9): the compile is raced against the
 /// client's read side via [`race_against_disconnect`] (or
@@ -169,16 +175,22 @@ where
     IO: AsyncRead + AsyncWrite + Unpin,
 {
     let lifecycle = req.lifecycle.clone();
+    // Unbounded: zccache's callback is synchronous and must never drop output.
+    // The pump drains it as fast as the client reads.
+    let (output_tx, output_rx) = kernal_api::rt::tokio::sync::mpsc::unbounded_channel();
     // Box the compile future before it enters the disconnect `select!`, for the
     // same reason the retired direct-IPC path did: the
     // staged-output future is large and carrying it inline through the generic
     // race helper can exhaust Tokio's worker stack under a parallel cold build.
-    let compile_fut = Box::pin(compile_service.compile(req));
-    dispatch_compile_future(compile_fut, paths, lifecycle, io, event_batcher).await
+    let compile_fut = Box::pin(compile_service.compile_streaming(req, move |output| {
+        let _ = output_tx.send(output);
+    }));
+    dispatch_compile_future(compile_fut, output_rx, paths, lifecycle, io, event_batcher).await
 }
 
 async fn dispatch_compile_future<IO, F>(
     compile_fut: F,
+    mut output: UnboundedReceiver<CompileOutput>,
     paths: &SoldrPaths,
     lifecycle: Option<crate::daemon::protocol::CompileLifecycle>,
     io: &mut IO,
@@ -187,48 +199,53 @@ async fn dispatch_compile_future<IO, F>(
 where
     IO: AsyncRead + AsyncWrite + Unpin,
     F: std::future::Future<
-            Output = Result<
-                crate::daemon::protocol::CompileResponseBody,
-                crate::zccache_embedded::EmbeddedServiceError,
-            >,
+            Output = Result<CompileDone, crate::zccache_embedded::EmbeddedServiceError>,
         > + Unpin,
 {
     let compile_id = next_compile_id();
-    let total = std::time::Instant::now();
-    let inner_started = std::time::Instant::now();
-
-    let guarded_fut = CatchUnwindFuture(compile_fut);
+    let ctx = StreamContext {
+        paths,
+        compile_id: &compile_id,
+        lifecycle: lifecycle.as_ref(),
+        inner_started: std::time::Instant::now(),
+        total: std::time::Instant::now(),
+    };
+    // The read half watches for the wrapper going away while the write half
+    // forwards output; both halves are live for the whole compile.
+    let (mut reader, mut writer) = kernal_api::rt::tokio::io::split(&mut *io);
+    let mut sink = SessionCompileSink::new(&mut writer);
+    let mut stats = StreamStats::default();
+    let pump = forward_while_compiling(
+        &mut sink,
+        &mut output,
+        CatchUnwindFuture(compile_fut),
+        &mut stats,
+    );
     // soldr#3224: record CompileStart/CompileEnd for build history. This is
     // the route every cacheable compile takes; the legacy control-wire path was
     // the only one recording them, so every `soldr daemon builds` row read
     // `crates=0 slowest=(none)`.
     let outcome = match event_batcher {
         Some(batcher) => {
-            race_compile_with_lifecycle(io, guarded_fut, lifecycle.as_ref(), batcher).await
+            race_compile_with_lifecycle(&mut reader, pump, lifecycle.as_ref(), batcher).await
         }
-        None => race_against_disconnect(io, guarded_fut).await,
+        None => race_against_disconnect(&mut reader, pump).await,
     };
-    let body = match outcome {
-        DispatchOutcome::Completed(Ok(Ok(body))) => body,
-        DispatchOutcome::Completed(Ok(Err(err))) => {
+    match outcome {
+        DispatchOutcome::Completed(PumpOutcome::Finished(Ok(Ok(done)))) => {
+            finish_stream(&mut sink, done, &stats, &ctx).await
+        }
+        DispatchOutcome::Completed(PumpOutcome::Finished(Ok(Err(err)))) => {
             // Infra failure — report it to the client, never a silent close and
             // never a compiler verdict (fable5 no-silent-fallback / infra≠verdict).
-            let mut sink = SessionCompileSink::new(io);
+            // Output already streamed stays; the infra Exit follows it.
             let msg = format!(
                 "soldr: SESSION compile could not run (infrastructure error, not a \
                  compiler error): {err}\n"
             );
-            sink.emit_stderr_chunk(msg.as_bytes()).await?;
-            sink.emit_done(
-                SESSION_INFRA_EXIT_CODE,
-                false,
-                SESSION_INFRA_CACHE_OUTCOME,
-                &compile_id,
-            )
-            .await?;
-            return Ok(());
+            emit_infra_failure(&mut sink, &msg, &compile_id).await
         }
-        DispatchOutcome::Completed(Err(panic_msg)) => {
+        DispatchOutcome::Completed(PumpOutcome::Finished(Err(panic_msg))) => {
             // soldr#4763: an unwinding panic inside a compile task previously
             // dropped the socket with zero frames written, surfacing as an
             // opaque `SESSION relay closed before Exit`. Emit an explicit
@@ -239,20 +256,15 @@ where
                 panic = panic_msg.as_str(),
                 "SESSION compile task panicked",
             );
-            let mut sink = SessionCompileSink::new(io);
             let msg = format!(
                 "soldr: SESSION compile panicked inside soldr-daemon (infrastructure error, \
                  not a compiler error): {panic_msg}\n"
             );
-            sink.emit_stderr_chunk(msg.as_bytes()).await?;
-            sink.emit_done(
-                SESSION_INFRA_EXIT_CODE,
-                false,
-                SESSION_INFRA_CACHE_OUTCOME,
-                &compile_id,
-            )
-            .await?;
-            return Ok(());
+            emit_infra_failure(&mut sink, &msg, &compile_id).await
+        }
+        DispatchOutcome::Completed(PumpOutcome::WriteFailed(err)) => {
+            // The compile future was dropped inside the pump, reaping rustc.
+            Err(report_write_failure(&ctx, "stream_chunk", err, None))
         }
         DispatchOutcome::ClientDisconnected(reason) => {
             // The wrapper is gone — the relayed SESSION connection closed
@@ -264,7 +276,7 @@ where
                 paths,
                 &compile_id,
                 lifecycle.as_ref(),
-                inner_started,
+                ctx.inner_started,
                 UndeliveredKind::ClientDisconnected,
                 &reason.detail(),
                 None,
@@ -275,19 +287,24 @@ where
                 reason = reason.detail().as_str(),
                 "SESSION client disconnected during compile — aborting in-flight work",
             );
-            return Ok(());
+            Ok(())
         }
-    };
+    }
+}
 
-    let mut sink = SessionCompileSink::new(io);
-    stream_compile_output(
-        &mut sink,
-        &body,
-        paths,
-        &compile_id,
-        lifecycle.as_ref(),
-        inner_started,
-        total,
+/// Report an infrastructure failure as a `Stderr` diagnostic plus the distinct
+/// [`SESSION_INFRA_EXIT_CODE`] `Exit`.
+async fn emit_infra_failure<W: AsyncWrite + Unpin>(
+    sink: &mut SessionCompileSink<'_, W>,
+    msg: &str,
+    compile_id: &str,
+) -> std::io::Result<()> {
+    sink.emit_stderr_chunk(msg.as_bytes()).await?;
+    sink.emit_done(
+        SESSION_INFRA_EXIT_CODE,
+        false,
+        SESSION_INFRA_CACHE_OUTCOME,
+        compile_id,
     )
     .await
 }

@@ -117,7 +117,7 @@ pub(crate) fn is_clang_cl_name(name: &str) -> bool {
 
 /// Check if a path looks like a C/C++ source file.
 #[cfg(feature = "native")]
-pub(crate) fn is_source_file(path: &str) -> bool {
+pub fn is_source_file(path: &str) -> bool {
     if let Some(ext) = std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())

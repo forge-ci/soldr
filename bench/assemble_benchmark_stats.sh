@@ -64,6 +64,7 @@ NEW_LINE="$(
             ts: $ts,
             sha: $sha,
             canaries: $canaries_doc[0].wall_ms,
+            canary_cache: ($canaries_doc[0].cache // null),
             comparison: [
                 $comparison_doc[0].results[]
                 | {
@@ -74,7 +75,11 @@ NEW_LINE="$(
                     wall_ms,
                     cache_bytes,
                     provision_ms,
-                    provision_bytes
+                    provision_bytes,
+                    hits,
+                    misses,
+                    missed_crates,
+                    samples
                 }
             ]
         }'
@@ -125,9 +130,11 @@ jq -n \
             fixture: "medium",
             soldr_version: $canaries_doc[0].soldr_version,
             rustc_version: $canaries_doc[0].rustc_version,
-            sccache_version: $comparison_doc[0].sccache_version
+            sccache_version: $comparison_doc[0].sccache_version,
+            runner: ($comparison_doc[0].runner // null)
         },
         canaries: $canaries_doc[0].wall_ms,
+        canary_cache: ($canaries_doc[0].cache // null),
         comparison: {
             scenarios: $comparison_doc[0].scenarios,
             tools: $comparison_doc[0].tools
@@ -175,7 +182,8 @@ jq -n \
                     ts: "ISO-8601 UTC timestamp of the run",
                     sha: "git sha of the main-commit being measured",
                     canaries: "object mapping canary name -> wall-time milliseconds",
-                    comparison: "array of compact README comparison rows: benchmark, fixture, scenario_key, tool, wall_ms, cache_bytes, provision_ms, provision_bytes (the last two null except soldr cold, soldr#3802)"
+                    comparison: "array of compact README comparison rows: benchmark, fixture, scenario_key, tool, wall_ms, cache_bytes, provision_ms, provision_bytes (the last two null except soldr cold, soldr#3802), hits, misses, missed_crates, samples (the cache counts null except soldr, soldr#4632)",
+                    canary_cache: "object mapping canary name -> soldr cache hit counts (soldr#4632)"
                 }
             },
             index_html: {

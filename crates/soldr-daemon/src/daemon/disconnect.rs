@@ -55,7 +55,7 @@ pub(crate) fn report_reply_write_failure(
     started: std::time::Instant,
     stage: &str,
     err: std::io::Error,
-    exit_code: i32,
+    exit_code: Option<i32>,
 ) -> std::io::Error {
     let detail = format!("{stage}:{}", io_error_kind_name(&err));
     record_undelivered(
@@ -65,14 +65,15 @@ pub(crate) fn report_reply_write_failure(
         started,
         crate::daemon::compile_delivery::UndeliveredKind::ReplyWriteFailed,
         &detail,
-        Some(exit_code),
+        exit_code,
     );
     tracing::warn!(
         target: "soldr::daemon::compile_stream",
         compile_id,
         stage,
-        exit_code,
-        "compile finished but its reply could not be delivered to the wrapper",
+        exit_code = exit_code.unwrap_or_default(),
+        compile_finished = exit_code.is_some(),
+        "compile reply could not be delivered to the wrapper",
     );
     err
 }

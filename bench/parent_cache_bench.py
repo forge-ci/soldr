@@ -15,6 +15,13 @@ Runs locally (CLI) and in CI (same script). Three timed builds:
 
 Speedup ratio = C / B. Script exits non-zero if ratio < threshold.
 
+soldr#4632: stage B runs once per sibling target-dir layout (``--layouts
+in-tree,external``), each in its own fresh worktree, and reports the build's
+cache hits and misses (parsed by bench/hit_counts.py). ``--hit-floor
+LAYOUT=FRACTION`` fails the run when that sibling hits below the floor and names
+the missed crates. ``--no-control`` skips stage C and the ratio gate, which is
+how the nightly soldr-on-soldr run measures the second worktree.
+
 Build output streams to stdout with hh:mm:ss timestamps so slow steps are
 visible mid-run. Final summary is a markdown table that pastes cleanly
 into issue / PR comments.
@@ -26,6 +33,8 @@ Usage:
     bench/parent_cache_bench.py --threshold 10           # require 10x speedup
     bench/parent_cache_bench.py --keep                   # keep tmp dirs on exit
     THRESHOLD=8 bench/parent_cache_bench.py              # threshold via env
+    bench/parent_cache_bench.py --no-control --layouts in-tree,external \
+        --hit-floor in-tree=0.95 --json-out out.json     # the nightly shape
 
 Targets:
     self      Build the current checkout. Lightweight. Default.
@@ -49,6 +58,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -61,8 +71,21 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
     run_captured,
 )
 
+# soldr#4632: the build log's cache summary is parsed by the same module the
+# published benchmarks use, so the two cannot drift.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# pylint: disable-next=wrong-import-position
+from hit_counts import (  # noqa: E402 -- source-relative bootstrap precedes this import
+    SampleCounts,
+    parse_log,
+)
+
 ZCCACHE_REPO_URL = "https://github.com/zackees/zccache"
 DEFAULT_THRESHOLD = 5.0
+# Sibling target-dir layouts (soldr#4632): "in-tree" builds B with its own
+# <worktree>/target; "external" gives B a CARGO_TARGET_DIR outside the worktree,
+# as bosn, Docker and ci/perf_local.py do.
+LAYOUTS = ("in-tree", "external")
 
 # Scratch directories live under ~/.soldr/bench/ rather than %TEMP%
 # so users can add a single Defender (or other AV) exclusion that covers
@@ -74,6 +97,82 @@ SOLDR_BENCH_ROOT = Path.home() / ".soldr" / "bench"
 class BuildResult:
     label: str
     seconds: float
+    counts: SampleCounts | None = None
+
+    @property
+    def hit_rate(self) -> float | None:
+        """Hits over decided compiles, or None without a cache summary."""
+        if self.counts is None or self.counts.hits is None:
+            return None
+        decided = self.counts.hits + (self.counts.misses or 0)
+        return self.counts.hits / decided if decided else None
+
+
+@dataclass(frozen=True)
+class HitFloor:
+    """The lowest hit rate one sibling layout may report."""
+
+    layout: str
+    fraction: float
+
+
+def parse_hit_floors(specs: list[str]) -> list[HitFloor]:
+    """Parse repeated ``LAYOUT=FRACTION`` hit-rate floors (last one wins)."""
+    floors: list[HitFloor] = []
+    for spec in specs:
+        layout, sep, value = spec.partition("=")
+        if not sep or layout not in LAYOUTS:
+            raise ValueError(
+                f"--hit-floor {spec!r}: expected <{'|'.join(LAYOUTS)}>=<0..1>"
+            )
+        fraction = float(value)
+        if not 0.0 <= fraction <= 1.0:
+            raise ValueError(f"--hit-floor {spec!r}: fraction must be within 0..1")
+        floors = [f for f in floors if f.layout != layout]
+        floors.append(HitFloor(layout, fraction))
+    return floors
+
+
+def check_hit_floors(
+    siblings: dict[str, BuildResult], floors: list[HitFloor]
+) -> list[str]:
+    """One failure per layout whose sibling build hit below its floor."""
+    errors: list[str] = []
+    for hit_floor in floors:
+        layout, floor = hit_floor.layout, hit_floor.fraction
+        result = siblings.get(layout)
+        if result is None:
+            errors.append(f"{layout}: hit floor set but the layout was not built")
+            continue
+        rate = result.hit_rate
+        if rate is None:
+            errors.append(
+                f"{layout}: no `soldr: cache N HIT, M MISS` summary in the build log"
+            )
+            continue
+        if rate < floor:
+            counts = result.counts
+            assert counts is not None
+            missed = ", ".join(counts.missed_crates[:20])
+            more = len(counts.missed_crates) - 20
+            errors.append(
+                f"{layout}: hit rate {rate:.1%} ({counts.hits} HIT, {counts.misses} "
+                f"MISS) is below the {floor:.1%} floor; missed {missed}"
+                + (f" and {more} more" if more > 0 else "")
+            )
+    return errors
+
+
+def sibling_json(layout: str, result: BuildResult) -> dict:
+    counts = result.counts
+    return {
+        "layout": layout,
+        "wall_seconds": round(result.seconds, 3),
+        "hits": counts.hits if counts else None,
+        "misses": counts.misses if counts else None,
+        "missed_crates": counts.missed_crates if counts else None,
+        "hit_rate": result.hit_rate,
+    }
 
 
 def parse_args() -> argparse.Namespace:
@@ -108,7 +207,49 @@ def parse_args() -> argparse.Namespace:
             "diagnose what's stalling. Default 600 (10 min). Pass 0 to disable."
         ),
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--layouts",
+        default="in-tree",
+        help=(
+            "Comma-separated sibling target-dir layouts to build B with: "
+            f"{', '.join(LAYOUTS)} (default in-tree). Each gets its own fresh "
+            "sibling worktree (soldr#4632)."
+        ),
+    )
+    parser.add_argument(
+        "--hit-floor",
+        action="append",
+        default=[],
+        metavar="LAYOUT=FRACTION",
+        help=(
+            "Fail when that layout's sibling build hits below FRACTION (0..1). "
+            "Repeatable."
+        ),
+    )
+    parser.add_argument(
+        "--hit-floors",
+        default="",
+        metavar="LAYOUT=FRACTION[,...]",
+        help="Comma-separated --hit-floor values; empty adds none.",
+    )
+    parser.add_argument(
+        "--control",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Run stage C (the no-remap cold control) and the speedup-ratio "
+            "gate; --no-control skips both."
+        ),
+    )
+    parser.add_argument(
+        "--json-out",
+        default=None,
+        help="Write the stage timings and sibling hit counts as JSON here.",
+    )
+    args = parser.parse_args()
+    args.hit_floor += [s for s in args.hit_floors.split(",") if s]
+    args.no_control = not args.control
+    return args
 
 
 def resolve_target(target: str) -> str | None:
@@ -206,19 +347,20 @@ def run_streaming(
     label: str,
     cmd: list[str],
     cwd: Path,
-    env: dict[str, str] | None = None,
-) -> None:
+    values: Mapping[EnvKey, str] | None = None,
+    remove: Iterable[EnvKey] = (),
+) -> list[str]:
     """Run cmd, streaming stdout+stderr with hh:mm:ss timestamps.
 
-    Raises CalledProcessError on non-zero exit.
+    ``values`` are set and ``remove`` keys dropped on top of this process's
+    environment. Returns the output lines. Raises CalledProcessError on
+    non-zero exit.
     """
-    full_env = _env.snapshot()
-    if env:
-        full_env.update(env)
+    captured: list[str] = []
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
-        env=_env.child_env(full_env),
+        env=_env.child_env(values=values, remove=remove),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         bufsize=1,
@@ -227,11 +369,13 @@ def run_streaming(
     assert proc.stdout is not None
     for raw_line in proc.stdout:
         line = raw_line.rstrip("\n")
+        captured.append(line)
         stamp = datetime.now().strftime("%H:%M:%S")
         print(f"[{stamp}] [{label}] {line}", flush=True)
     rc = proc.wait()
     if rc != 0:
         raise subprocess.CalledProcessError(rc, cmd)
+    return captured
 
 
 @dataclass(frozen=True)
@@ -355,7 +499,8 @@ def _stall_profiler(
 def time_build(
     label: str,
     cwd: Path,
-    env: dict[str, str] | None = None,
+    values: Mapping[EnvKey, str] | None = None,
+    remove: Iterable[EnvKey] = (),
     stall_profile_seconds: int = 600,
 ) -> BuildResult:
     """Time a soldr-wrapped cargo workspace release build.
@@ -378,22 +523,24 @@ def time_build(
         )
         profiler.start()
     try:
-        run_streaming(label, cmd, cwd, env=_env.child_env(env))
+        lines = run_streaming(label, cmd, cwd, values=values, remove=remove)
     finally:
         stop_event.set()
         if profiler is not None:
             profiler.join(timeout=5)
     end = time.monotonic()
-    return BuildResult(label=label, seconds=end - start)
+    return BuildResult(
+        label=label, seconds=end - start, counts=parse_log("\n".join(lines))
+    )
 
 
 def render_table(
     target: str,
     target_url: str | None,
     a: BuildResult,
-    b: BuildResult,
-    c: BuildResult,
-    ratio: float,
+    siblings: dict[str, BuildResult],
+    c: BuildResult | None,
+    ratio: float | None,
     threshold: float,
 ) -> str:
     lines = [
@@ -403,54 +550,103 @@ def render_table(
         "",
         f"target: {target}" + (f" ({target_url})" if target_url else ""),
         "",
-        "| Stage                                                   | Wall seconds |",
-        "|---------------------------------------------------------|--------------|",
-        f"| A: worktree A populate (cold)                           | {a.seconds:12.2f} |",
-        f"| B: worktree B warm with ZCCACHE_PATH_REMAP=auto         | {b.seconds:12.2f} |",
-        f"| C: worktree B control with SOLDR_PATH_REMAP=off         | {c.seconds:12.2f} |",
-        "",
-        f"Speedup ratio (C / B): {ratio:.2f}x",
-        f"Threshold:             {threshold:.2f}x",
-        "",
+        "| Stage                                                   | Wall seconds | Hits / misses |",
+        "|---------------------------------------------------------|--------------|---------------|",
+        f"| A: worktree A populate (cold)                           | {a.seconds:12.2f} | {_counts_cell(a):>13} |",
     ]
+    for layout, result in siblings.items():
+        stage = f"B: sibling worktree, {layout} target dir, remap auto"
+        lines.append(
+            f"| {stage:<55} | {result.seconds:12.2f} | {_counts_cell(result):>13} |"
+        )
+    if c is not None:
+        lines.append(
+            f"| C: sibling control with SOLDR_PATH_REMAP=off            | {c.seconds:12.2f} | {_counts_cell(c):>13} |"
+        )
+    lines.append("")
+    if ratio is not None:
+        lines.append(f"Speedup ratio (C / B): {ratio:.2f}x")
+        lines.append(f"Threshold:             {threshold:.2f}x")
+        lines.append("")
     return "\n".join(lines)
+
+
+def _counts_cell(result: BuildResult) -> str:
+    counts = result.counts
+    if counts is None or counts.hits is None:
+        return "n/a"
+    return f"{counts.hits} / {counts.misses}"
 
 
 def append_github_outputs(
     a: BuildResult,
-    b: BuildResult,
-    c: BuildResult,
-    ratio: float,
+    siblings: dict[str, BuildResult],
+    c: BuildResult | None,
+    ratio: float | None,
     threshold: float,
 ) -> None:
     """If running under GitHub Actions, write the standard output files."""
+    first = next(iter(siblings.values()))
     out = _env.get(EnvKey.GITHUB_OUTPUT)
     if out:
         with open(out, "a", encoding="utf-8") as fh:
             fh.write(f"a_seconds={a.seconds:.2f}\n")
-            fh.write(f"b_seconds={b.seconds:.2f}\n")
-            fh.write(f"c_seconds={c.seconds:.2f}\n")
-            fh.write(f"ratio={ratio:.2f}\n")
+            fh.write(f"b_seconds={first.seconds:.2f}\n")
+            if c is not None:
+                fh.write(f"c_seconds={c.seconds:.2f}\n")
+            if ratio is not None:
+                fh.write(f"ratio={ratio:.2f}\n")
     summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:
-            fh.write("### Parent-cache benchmark (issue #352)\n\n")
-            fh.write("| Stage | Wall seconds |\n")
-            fh.write("|---|---|\n")
-            fh.write(f"| A: worktree A populate (cold) | `{a.seconds:.2f}` |\n")
-            fh.write(
-                f"| B: worktree B warm `ZCCACHE_PATH_REMAP=auto` | `{b.seconds:.2f}` |\n"
-            )
-            fh.write(
-                f"| C: worktree B control `SOLDR_PATH_REMAP=off` | `{c.seconds:.2f}` |\n"
-            )
-            fh.write(f"\nSpeedup ratio (C / B): `{ratio:.2f}x`\n\n")
-            fh.write(f"Threshold: `{threshold:.2f}x`\n")
+            fh.write("### Parent-cache benchmark (issue #352, soldr#4632)\n\n")
+            fh.write("| Stage | Wall seconds | Hits | Misses | Hit rate |\n")
+            fh.write("|---|---|---|---|---|\n")
+            rows = [("A: worktree A populate (cold)", a)]
+            rows += [
+                (f"B: sibling, {layout} target dir", result)
+                for layout, result in siblings.items()
+            ]
+            if c is not None:
+                rows.append(("C: sibling control `SOLDR_PATH_REMAP=off`", c))
+            for name, result in rows:
+                counts = result.counts
+                rate = result.hit_rate
+                fh.write(
+                    f"| {name} | `{result.seconds:.2f}` | "
+                    f"{counts.hits if counts else 'n/a'} | "
+                    f"{counts.misses if counts else 'n/a'} | "
+                    f"{'n/a' if rate is None else f'{rate:.1%}'} |\n"
+                )
+            if ratio is not None:
+                fh.write(f"\nSpeedup ratio (C / B): `{ratio:.2f}x`\n\n")
+                fh.write(f"Threshold: `{threshold:.2f}x`\n")
+
+
+def _layouts(spec: str) -> list[str]:
+    layouts = [item.strip() for item in spec.split(",") if item.strip()]
+    unknown = [item for item in layouts if item not in LAYOUTS]
+    if not layouts or unknown:
+        raise ValueError(f"--layouts {spec!r}: choose from {', '.join(LAYOUTS)}")
+    return layouts
+
+
+def _sibling_target_dir(layout: str, scratch_root: Path) -> str | None:
+    """B's CARGO_TARGET_DIR; None removes it so B uses <worktree>/target."""
+    if layout == "external":
+        return str(scratch_root / "target-b-external")
+    return None
 
 
 def main() -> int:  # noqa: C901
     args = parse_args()
     target_url = resolve_target(args.target)
+    try:
+        layouts = _layouts(args.layouts)
+        floors = parse_hit_floors(args.hit_floor)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     preflight(args.target)
 
     # Predictable parent so users can add `~/.soldr/bench` once to their
@@ -462,8 +658,9 @@ def main() -> int:  # noqa: C901
     scratch_root = SOLDR_BENCH_ROOT / f"parent-cache.{stamp}.{suffix}"
     scratch_root.mkdir(parents=True, exist_ok=False)
     soldr_cache_isolated = scratch_root / "zccache"
-    worktree_b = scratch_root / "worktree-b"
+    worktrees: list[Path] = []
     cloned_source_root: Path | None = None
+    worktree_a = Path.cwd()
 
     if sys.platform == "win32":
         _warn_if_no_defender_exclusion(SOLDR_BENCH_ROOT)
@@ -498,9 +695,11 @@ def main() -> int:  # noqa: C901
         if target_url:
             print(f"  source URL:                      {target_url}")
         print(f"  threshold:                       {args.threshold:.2f}x")
+        print(f"  sibling layouts:                 {', '.join(layouts)}")
+        floor_text = ", ".join(f"{f.layout}>={f.fraction:.1%}" for f in floors)
+        print(f"  hit floors:                      {floor_text or 'none'}")
         print(f"  SOLDR_CACHE_DIR (isolated):      {soldr_cache_isolated}")
         print(f"  worktree A:                      {worktree_a}")
-        print(f"  worktree B (will be created at): {worktree_b}")
         print()
 
         # Stage A: build the source repo cold.
@@ -510,66 +709,90 @@ def main() -> int:  # noqa: C901
         )
         print(f"Stage A finished in {a.seconds:.2f}s\n")
 
-        # Stage B setup: add the sibling worktree.
-        print("--- Stage B setup: add sibling worktree at HEAD ---")
-        if worktree_b.exists():
-            shutil.rmtree(worktree_b)
-        run_streaming(
-            "B-setup",
-            ["git", "worktree", "add", str(worktree_b), "HEAD"],
-            cwd=worktree_a,
-        )
-        print()
-
-        # Stage B: warm build with remap explicit (pinned even though it's
-        # the default -- guards against drift if soldr's default flips).
-        print("--- Stage B: build worktree B (warm, ZCCACHE_PATH_REMAP=auto) ---")
-        b = time_build(
-            "B-warm",
-            cwd=worktree_b,
-            env=_env.child_env({}, values={EnvKey.ZCCACHE_PATH_REMAP: "auto"}),
-            stall_profile_seconds=args.stall_profile_seconds,
-        )
-        print(f"Stage B finished in {b.seconds:.2f}s\n")
-
-        # Stage C: control build, no remap, fresh target/.
-        shutil.rmtree(worktree_b / "target", ignore_errors=True)
-        print(
-            "--- Stage C: build worktree B "
-            "(control, SOLDR_PATH_REMAP=off, fresh target/) ---"
-        )
-        c = time_build(
-            "C-control",
-            cwd=worktree_b,
-            env=_env.child_env({}, values={EnvKey.SOLDR_PATH_REMAP: "off"}),
-            stall_profile_seconds=args.stall_profile_seconds,
-        )
-        print(f"Stage C finished in {c.seconds:.2f}s\n")
-
-        # Ratio.
-        ratio = float("inf") if b.seconds <= 0 else c.seconds / b.seconds
-
-        # Print the summary.
-        print(render_table(args.target, target_url, a, b, c, ratio, args.threshold))
-
-        # Publish to GitHub Actions output if applicable.
-        append_github_outputs(a, b, c, ratio, args.threshold)
-
-        # Gate.
-        if ratio == float("inf"):
-            print("warm build measured 0s; treating as pass.")
-            return 0
-        if ratio < args.threshold:
-            print(
-                f"FAIL: parent-cache speedup {ratio:.2f}x is below threshold "
-                f"{args.threshold:.2f}x",
-                file=sys.stderr,
+        # Stage B: one fresh sibling worktree per target-dir layout.
+        siblings: dict[str, BuildResult] = {}
+        for layout in layouts:
+            worktree_b = scratch_root / f"worktree-b-{layout}"
+            print(f"--- Stage B setup: add sibling worktree ({layout}) at HEAD ---")
+            run_streaming(
+                "B-setup",
+                ["git", "worktree", "add", "--detach", str(worktree_b), "HEAD"],
+                cwd=worktree_a,
             )
-            return 1
+            worktrees.append(worktree_b)
+            print(f"--- Stage B: build sibling ({layout} target dir, remap auto) ---")
+            # Remap pinned on: guards against drift if soldr's default flips.
+            values = {EnvKey.ZCCACHE_PATH_REMAP: "auto"}
+            target_dir = _sibling_target_dir(layout, scratch_root)
+            if target_dir is not None:
+                values[EnvKey.CARGO_TARGET_DIR] = target_dir
+            siblings[layout] = time_build(
+                f"B-{layout}",
+                cwd=worktree_b,
+                values=values,
+                remove=[] if target_dir is not None else [EnvKey.CARGO_TARGET_DIR],
+                stall_profile_seconds=args.stall_profile_seconds,
+            )
+            print(f"Stage B ({layout}) finished in {siblings[layout].seconds:.2f}s\n")
+
+        c: BuildResult | None = None
+        ratio: float | None = None
+        if not args.no_control:
+            # Stage C: control build, no remap, fresh in-tree target/.
+            control_tree = worktrees[0]
+            shutil.rmtree(control_tree / "target", ignore_errors=True)
+            print(
+                "--- Stage C: build sibling worktree "
+                "(control, SOLDR_PATH_REMAP=off, fresh target/) ---"
+            )
+            c = time_build(
+                "C-control",
+                cwd=control_tree,
+                values={EnvKey.SOLDR_PATH_REMAP: "off"},
+                remove=[EnvKey.CARGO_TARGET_DIR],
+                stall_profile_seconds=args.stall_profile_seconds,
+            )
+            print(f"Stage C finished in {c.seconds:.2f}s\n")
+            b = next(iter(siblings.values()))
+            ratio = float("inf") if b.seconds <= 0 else c.seconds / b.seconds
+
         print(
-            f"PASS: parent-cache speedup {ratio:.2f}x meets threshold "
-            f"{args.threshold:.2f}x"
+            render_table(args.target, target_url, a, siblings, c, ratio, args.threshold)
         )
+        append_github_outputs(a, siblings, c, ratio, args.threshold)
+        if args.json_out:
+            out = Path(args.json_out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(
+                json.dumps(
+                    {
+                        "target": args.target,
+                        "a_seconds": round(a.seconds, 3),
+                        "siblings": [
+                            sibling_json(layout, result)
+                            for layout, result in siblings.items()
+                        ],
+                        "c_seconds": None if c is None else round(c.seconds, 3),
+                        "ratio": ratio,
+                        "hit_floors": {f.layout: f.fraction for f in floors},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+        failures = check_hit_floors(siblings, floors)
+        if ratio is not None and ratio != float("inf") and ratio < args.threshold:
+            failures.append(
+                f"parent-cache speedup {ratio:.2f}x is below threshold "
+                f"{args.threshold:.2f}x"
+            )
+        for failure in failures:
+            print(f"FAIL: {failure}", file=sys.stderr)
+        if failures:
+            return 1
+        print("PASS: parent-cache benchmark met every gate")
         return 0
     except subprocess.CalledProcessError as exc:
         print(
@@ -582,19 +805,23 @@ def main() -> int:  # noqa: C901
             print()
             print("kept scratch dirs:")
             print(f"  zccache: {soldr_cache_isolated}")
-            print(f"  worktree: {worktree_b}")
+            for worktree in worktrees:
+                print(f"  worktree: {worktree}")
             if cloned_source_root:
                 print(f"  cloned source: {cloned_source_root}")
         else:
-            # When target is "self", the sibling worktree is registered
-            # against the user's repo. Use git worktree remove so the parent
-            # repo's .git/worktrees bookkeeping is cleaned up too.
-            if worktree_b.exists() and cloned_source_root is None:
+            # The sibling worktrees are registered against worktree A's repo.
+            # Use git worktree remove so its .git/worktrees bookkeeping is
+            # cleaned up too.
+            for worktree in worktrees:
+                if not worktree.exists():
+                    continue
                 try:
                     run_captured(
-                        ["git", "worktree", "remove", "--force", str(worktree_b)],
+                        ["git", "worktree", "remove", "--force", str(worktree)],
                         check=False,
                         capture_output=True,
+                        cwd=str(worktree_a),
                     )
                 except OSError:
                     pass

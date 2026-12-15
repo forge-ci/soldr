@@ -223,10 +223,13 @@ fn both_post_session_exit_paths_clear_the_active_flag() {
         path.display(),
     );
 
+    // Both arms end the session through one helper (soldr#4633), which sends
+    // `BuildSessionEnd` and falls back to direct finalization. Count the
+    // helper's call sites, and check the helper itself still sends the RPC.
     let ends: Vec<usize> = text
         .lines()
         .enumerate()
-        .filter(|(_, line)| line.contains("client::build_session_end("))
+        .filter(|(_, line)| line.contains("end_build_session(paths"))
         .map(|(idx, _)| idx + 1)
         .filter(|line| *line > start_line)
         .collect();
@@ -235,6 +238,23 @@ fn both_post_session_exit_paths_clear_the_active_flag() {
         "soldr#1667: expected a terminal BuildSessionEnd on both the \
          cargo-error arm and the completion tail, found {} in {}.",
         ends.len(),
+        path.display(),
+    );
+    let helper = text
+        .split("fn end_build_session(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .unwrap_or_else(|| {
+            panic!(
+                "soldr#1667: `fn end_build_session` not found in {}.",
+                path.display()
+            )
+        });
+    assert!(
+        helper.contains("client::build_session_end(")
+            && helper.contains("persist_build_session_end_fallback("),
+        "soldr#1667: `end_build_session` in {} must send BuildSessionEnd and \
+         fall back to direct finalization.",
         path.display(),
     );
 }

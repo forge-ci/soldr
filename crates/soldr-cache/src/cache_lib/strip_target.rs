@@ -13,14 +13,16 @@
 //! Categories
 //! ----------
 //!
-//! - **Large build-script stderr** (`target/<profile>/build/*/stderr`
-//!   above [`STDERR_KEEP_BELOW_BYTES`]). Crates like `ring`, `bindgen`,
-//!   `aws-lc-sys` dump tens of MB of inline-asm logspam here. Cargo
-//!   never reads it. Files below the threshold are preserved so a human
-//!   can still grep them.
+//! - **Large build-script stderr** (`target/<profile>/build/*/stderr` in the
+//!   legacy layout and `target/<profile>/build/<pkg>/<hash>/run/stderr` in
+//!   Cargo's `build-dir` layout, above [`STDERR_KEEP_BELOW_BYTES`]). Crates
+//!   like `ring`, `bindgen`, `aws-lc-sys` dump tens of MB of inline-asm
+//!   logspam here. Cargo never reads it. Files below the threshold are
+//!   preserved so a human can still grep them.
 //! - **Build-script-build binaries** (`target/<profile>/build/*/build-script-build*`
-//!   and `.pdb` siblings). Cargo recompiles these from cached `.rlib`s
-//!   in seconds.
+//!   in the legacy layout, `target/<profile>/build/<pkg>/<hash>/out/build_script_*`
+//!   in Cargo's `build-dir` layout, and their `.exe`/`.pdb`/`.dSYM` siblings;
+//!   soldr#4910). Cargo recompiles these from cached `.rlib`s in seconds.
 //! - **Profile subdirs** (`target/<profile>/{examples,doc,tests}/`).
 //!   Useful for local dev, dead weight for CI cache archives.
 //! - **Debug sidecars** (`.dwo`, `.pdb`, `.dSYM/` under
@@ -346,49 +348,120 @@ fn collect_build_subdir(
     };
     for unit in read.flatten() {
         let unit_path = unit.path();
-        let ft = match unit.file_type() {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
-        if !ft.is_dir() {
+        if !unit.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
             continue;
         }
-        let unit_read = match fs::read_dir(&unit_path) {
-            Ok(it) => it,
-            Err(_) => continue,
-        };
-        for child in unit_read.flatten() {
-            let child_path = child.path();
-            let Some(name) = child_path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if opts.strip_large_stderr && name == "stderr" {
-                let len = file_len(&child_path).unwrap_or(0);
-                if len > STDERR_KEEP_BELOW_BYTES {
-                    entries.push(StripEntry {
-                        path: child_path.clone(),
-                        category: StripCategory::LargeStderr,
-                        size_bytes: len,
-                    });
-                }
-                continue;
-            }
-            if opts.strip_build_script_binaries && is_build_script_binary(name) {
-                let len = file_len(&child_path).unwrap_or(0);
-                entries.push(StripEntry {
-                    path: child_path,
-                    category: StripCategory::BuildScriptBinary,
-                    size_bytes: len,
-                });
-            }
-        }
+        collect_build_unit(&unit_path, opts, entries);
     }
     Ok(())
 }
 
-fn is_build_script_binary(name: &str) -> bool {
+fn collect_build_unit(unit_path: &Path, opts: &StripTargetOptions, entries: &mut Vec<StripEntry>) {
+    let Ok(unit_read) = fs::read_dir(unit_path) else {
+        return;
+    };
+    for child in unit_read.flatten() {
+        let child_path = child.path();
+        let Some(name) = child_path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_dir = child.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        if is_dir {
+            // Cargo build-dir layout (`target/<profile>/build/<pkg>/<hash>/{out,run}`;
+            // soldr#4910): `unit_path` is `<pkg>` and `child_path` is `<hash>`.
+            // Legacy layout also has `out/` directly under `<pkg>-<hash>/`,
+            // which holds generated `OUT_DIR` files and never has `out/` or
+            // `run/` children unless it is a `<hash>` unit dir.
+            if name != "out" {
+                collect_build_dir_hash_unit(&child_path, opts, entries);
+            }
+            continue;
+        }
+        maybe_push_build_stderr(&child_path, name, opts, entries);
+        maybe_push_build_script_entry(&child_path, name, false, opts, entries);
+    }
+}
+
+fn collect_build_dir_hash_unit(
+    hash_dir: &Path,
+    opts: &StripTargetOptions,
+    entries: &mut Vec<StripEntry>,
+) {
+    if opts.strip_large_stderr {
+        let stderr = hash_dir.join("run").join("stderr");
+        if stderr.is_file() {
+            maybe_push_build_stderr(&stderr, "stderr", opts, entries);
+        }
+    }
+    if opts.strip_build_script_binaries {
+        let out_dir = hash_dir.join("out");
+        if let Ok(out_read) = fs::read_dir(&out_dir) {
+            for item in out_read.flatten() {
+                let item_path = item.path();
+                let Some(name) = item_path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let is_dir = item.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+                maybe_push_build_script_entry(&item_path, name, is_dir, opts, entries);
+            }
+        }
+    }
+}
+
+fn maybe_push_build_stderr(
+    path: &Path,
+    name: &str,
+    opts: &StripTargetOptions,
+    entries: &mut Vec<StripEntry>,
+) {
+    if opts.strip_large_stderr && name == "stderr" {
+        let len = file_len(path).unwrap_or(0);
+        if len > STDERR_KEEP_BELOW_BYTES {
+            entries.push(StripEntry {
+                path: path.to_path_buf(),
+                category: StripCategory::LargeStderr,
+                size_bytes: len,
+            });
+        }
+    }
+}
+
+fn maybe_push_build_script_entry(
+    path: &Path,
+    name: &str,
+    is_dir: bool,
+    opts: &StripTargetOptions,
+    entries: &mut Vec<StripEntry>,
+) {
+    if !opts.strip_build_script_binaries || !is_build_script_binary(name) {
+        return;
+    }
+    if is_dir && !name.ends_with(".dSYM") {
+        return;
+    }
+    let len = if is_dir {
+        directory_size(path)
+    } else {
+        file_len(path).unwrap_or(0)
+    };
+    entries.push(StripEntry {
+        path: path.to_path_buf(),
+        category: StripCategory::BuildScriptBinary,
+        size_bytes: len,
+    });
+}
+
+/// Matches Cargo compiled build-script binary artifacts (and their `.exe`,
+/// `.pdb`, `.d`, `.dSYM` siblings) in both the legacy layout
+/// (`build-script-build*`) and Cargo's `build-dir` layout (`build_script_*`,
+/// including `build_script_build` and custom `build_script_<name>`; soldr#4910).
+pub fn is_build_script_binary(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name);
-    stem == "build-script-build" || stem.starts_with("build-script-build-")
+    stem == "build-script-build"
+        || stem.starts_with("build-script-build-")
+        || stem
+            .strip_prefix("build_script_")
+            .is_some_and(|rest| !rest.is_empty())
 }
 
 fn collect_profile_subdirs(

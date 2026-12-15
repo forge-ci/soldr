@@ -18,7 +18,8 @@
 #     "wall_ms": { "<canary-name>": <int>, ... },
 #     "ran_at":         "ISO-8601 UTC",
 #     "soldr_version":  "<output of soldr --version>",
-#     "rustc_version":  "<output of rustc --version>"
+#     "rustc_version":  "<output of rustc --version>",
+#     "cache": { "<canary-name>": {hits, misses, missed_crates, ...} }  (soldr#4632)
 #   }
 
 set -uo pipefail
@@ -52,6 +53,11 @@ mkdir -p "${FIX_A}"
 bash "${REPO_ROOT}/perf/lib/extract.sh" medium "${FIX_A}"
 PROJECT_A="${FIX_A}/medium"
 
+# soldr#4632: one build log per canary, parsed into hit counts at the end.
+LOG_DIR="${WORK_DIR}/logs"
+mkdir -p "${LOG_DIR}"
+BENCH_PYTHON="${BENCH_PYTHON:-python3}"
+
 now_ms() { date +%s%3N; }
 
 elapsed_ms() {
@@ -74,9 +80,10 @@ measure() {
     t0="$(now_ms)"
     set +e
     # Only the elapsed number belongs on stdout: callers capture this
-    # function with command substitution for jq --argjson.
-    "$@" >&2
-    rc=$?
+    # function with command substitution for jq --argjson. The build output
+    # is also kept per canary for bench/hit_counts.py (soldr#4632).
+    "$@" 2>&1 | tee "${LOG_DIR}/${name}.log" >&2
+    rc=${PIPESTATUS[0]}
     set -e
     local elapsed
     elapsed="$(elapsed_ms "${t0}")"
@@ -147,7 +154,18 @@ ran_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 soldr_version="$(soldr --version 2>/dev/null || echo unknown)"
 rustc_version="$(rustc --version 2>/dev/null || echo unknown)"
 
+# soldr#4632: per-canary hit counts. A no-op build prints no cache summary,
+# so its counts are null; bench/hit_counts.py gate decides which must be all-hit.
+cache_json='{}'
+for log in "${LOG_DIR}"/*.log; do
+    [[ -f "${log}" ]] || continue
+    name="$(basename -- "${log}" .log)"
+    counts="$("${BENCH_PYTHON}" "${HERE}/hit_counts.py" parse "${log}" || echo null)"
+    cache_json="$(jq -c --arg name "${name}" --argjson counts "${counts}" '. + {($name): $counts}' <<<"${cache_json}")"
+done
+
 jq -n \
+    --argjson cache "${cache_json}" \
     --arg ran_at "${ran_at}" \
     --arg soldr_version "${soldr_version}" \
     --arg rustc_version "${rustc_version}" \
@@ -166,6 +184,7 @@ jq -n \
             "touch-no-change-medium-warm": $ms_touch,
             "worktree-share-medium-warm": $ms_worktree
         },
+        cache: $cache,
         ran_at: $ran_at,
         soldr_version: $soldr_version,
         rustc_version: $rustc_version

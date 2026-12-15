@@ -50,8 +50,7 @@
 
 use std::io::{IsTerminal, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -146,31 +145,58 @@ pub(crate) fn start_tail(
     Some(CacheStateTailStart { tail, deferred })
 }
 
-/// Stop and join a tail started by [`start_tail`], draining its final records.
-pub(crate) fn stop_tail(tail: Option<CacheStateTail>) {
+/// Tell a tail started by [`start_tail`] that Cargo exited. Returns at once;
+/// [`finish_tail`] drains the final records and joins it (soldr#4633).
+pub(crate) fn request_tail_stop(tail: Option<&CacheStateTail>) {
     if let Some(tail) = tail {
-        tail.stop_and_join();
+        tail.request_stop();
+    }
+}
+
+/// Drain and join a tail once the session is finalized. `expected` is the
+/// session's [`expected_records`], or `None` when unknown.
+pub(crate) fn finish_tail(tail: Option<CacheStateTail>, expected: Option<u64>) {
+    if let Some(tail) = tail {
+        tail.finish(expected);
+    }
+}
+
+/// Read the finished build's session summary, once, for both the tail's final
+/// drain ([`finish_tail`]) and the stats line ([`emit_build_stats`]).
+///
+/// `None` when the run compiled nothing cacheable or had no zccache session.
+pub(crate) fn read_session_summary(
+    cache_plan: &CargoCachePlan,
+    args: &[String],
+) -> Option<SessionStatsRead> {
+    // soldr#4018: no compile, so any summary on disk is another build's.
+    if !super::cargo_args_are_cacheable(args) {
+        return None;
+    }
+    let session = cache_plan.zccache_session()?;
+    Some(super::cache_stats_file::session_summary(session))
+}
+
+/// The records a tail still owes for `summary` ([`expected_records`]); `None`
+/// unless the summary provably belongs to this session.
+pub(crate) fn expected_records_for(summary: Option<&SessionStatsRead>) -> Option<u64> {
+    match summary {
+        Some(SessionStatsRead::Fresh(summary)) => Some(expected_records(summary)),
+        Some(SessionStatsRead::Missing | SessionStatsRead::Stale) | None => None,
     }
 }
 
 /// Emit the automatic cache-stats summary for a finished build's session.
-pub(crate) fn emit_build_stats(cache_plan: &CargoCachePlan, args: &[String]) {
-    // soldr#4018: no compile, so any summary on disk is another build's.
-    if !super::cargo_args_are_cacheable(args) {
-        return;
-    }
-    let Some(session) = cache_plan.zccache_session() else {
-        return;
-    };
-    match super::cache_stats_file::session_summary(session) {
-        SessionStatsRead::Fresh(summary) => emit_cache_stats(Some(&summary)),
+pub(crate) fn emit_build_stats(summary: Option<&SessionStatsRead>) {
+    match summary {
+        Some(SessionStatsRead::Fresh(summary)) => emit_cache_stats(Some(summary)),
         // Nothing was ever written for this cache directory: an empty
         // invocation keeps printing nothing.
-        SessionStatsRead::Missing => {}
+        Some(SessionStatsRead::Missing) | None => {}
         // soldr#3540: the finalize at the end of this build was a no-op
         // (daemon unreachable), so the file still holds an earlier build's
         // numbers. Say that instead of repeating them as this build's.
-        SessionStatsRead::Stale => emit_stale_stats_notice(),
+        Some(SessionStatsRead::Stale) => emit_stale_stats_notice(),
     }
 }
 
@@ -289,8 +315,17 @@ fn render_line(crate_name: &str, outcome: Outcome, use_color: bool) -> String {
 /// and other uncacheable inputs) are all skipped rather than rendered as
 /// `? [MISS]`. A `miss` whose `miss_reason` says the input is intrinsically
 /// uncacheable renders `[NC]`, not `[MISS]` (soldr#3540).
+#[cfg(test)]
 fn parse_journal_chunk(chunk: &str) -> Vec<JournalUnit> {
+    parse_journal_chunk_counted(chunk).0
+}
+
+/// [`parse_journal_chunk`] plus the number of records that carried a hit,
+/// miss or passthrough outcome, with or without a crate name: the count the
+/// tail compares with the session summary (soldr#4633).
+fn parse_journal_chunk_counted(chunk: &str) -> (Vec<JournalUnit>, u64) {
     let mut out = Vec::new();
+    let mut resolved = 0;
     for line in chunk.lines() {
         if line.trim().is_empty() {
             continue;
@@ -310,6 +345,7 @@ fn parse_journal_chunk(chunk: &str) -> Vec<JournalUnit> {
         let Some(outcome) = outcome else {
             continue;
         };
+        resolved += 1;
         let Some(args) = value.get("args").and_then(serde_json::Value::as_array) else {
             continue;
         };
@@ -322,7 +358,7 @@ fn parse_journal_chunk(chunk: &str) -> Vec<JournalUnit> {
             out_dir: rustc_arg_value(args, "--out-dir").map(PathBuf::from),
         });
     }
-    out
+    (out, resolved)
 }
 
 /// The target root this build writes into (soldr#3143), from the shared
@@ -411,6 +447,17 @@ impl ScopedLines {
     }
 }
 
+/// What the front door tells a running tail.
+enum TailSignal {
+    /// Cargo exited: drain what has landed and stop polling at
+    /// [`TAIL_POLL`] intervals, but keep waiting for [`TailSignal::Settle`].
+    Stop,
+    /// The front door finished the session and knows how many compiles it
+    /// resolved (`None` when the session summary is unavailable). The tail
+    /// drains the records still owed, prints its held lines and exits.
+    Settle(Option<u64>),
+}
+
 /// A live tail over the compile journal that writes per-unit HIT/MISS lines as
 /// records land, for the lifetime of one cargo run.
 ///
@@ -418,8 +465,16 @@ impl ScopedLines {
 /// stderr sink a rare interleave with the relayed cargo stream is cosmetic and
 /// does not warrant sharing a lock with the front door's output tee, and on the
 /// deferred sink nothing is interleaved at all.
+///
+/// Stopping is split in two (soldr#4633). [`Self::request_stop`] is called the
+/// moment Cargo exits and returns at once; [`Self::finish`] is called once the
+/// front door has finalized the session, with the number of compiles the
+/// session resolved. The daemon journals records asynchronously, so the last
+/// compile's record can land after Cargo exits: the grace that waits for it
+/// now overlaps the session teardown instead of running after it, and ends as
+/// soon as every expected record has been read -- at once for a no-op build.
 pub(crate) struct CacheStateTail {
-    stop: Arc<AtomicBool>,
+    signals: mpsc::Sender<TailSignal>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -438,35 +493,66 @@ impl CacheStateTail {
         scope: BuildScope,
         sink: CacheLineSink,
     ) -> Option<Self> {
+        Self::start_with_grace(
+            journal_path,
+            start_offset,
+            stamp_from,
+            scope,
+            sink,
+            FINAL_RECORD_GRACE,
+        )
+    }
+
+    /// [`Self::start`] with an explicit final-record grace, so tests can make
+    /// the grace long enough that only the expected count can end it.
+    fn start_with_grace(
+        journal_path: PathBuf,
+        start_offset: u64,
+        stamp_from: Option<Instant>,
+        scope: BuildScope,
+        sink: CacheLineSink,
+        grace: Duration,
+    ) -> Option<Self> {
         if !enabled() {
             return None;
         }
         let use_color = crate::color_choice::stderr_enabled();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_thread = Arc::clone(&stop);
+        let (signals, received) = mpsc::channel();
+        let reader = JournalReader {
+            journal_path,
+            offset: start_offset,
+            pending: Vec::new(),
+            resolved: 0,
+            grace,
+            use_color,
+            stamp_from,
+            lines: ScopedLines::new(scope),
+            sink,
+        };
         let handle = std::thread::Builder::new()
             .name("soldr-cache-states".into())
-            .spawn(move || {
-                tail_loop(
-                    &journal_path,
-                    start_offset,
-                    use_color,
-                    stamp_from,
-                    &stop_thread,
-                    ScopedLines::new(scope),
-                    sink,
-                )
-            })
+            .spawn(move || tail_loop(reader, &received))
             .ok()?;
         Some(Self {
-            stop,
+            signals,
             handle: Some(handle),
         })
     }
 
-    /// Signal the tail to drain any final records and stop, then join it.
-    pub(crate) fn stop_and_join(mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+    /// Cargo has exited: stop polling. Returns without waiting.
+    pub(crate) fn request_stop(&self) {
+        // A send fails only when the thread already exited, which leaves
+        // nothing to stop.
+        let _ = self.signals.send(TailSignal::Stop);
+    }
+
+    /// Drain the records the session still owes, then join the thread.
+    ///
+    /// `expected` is the number of hit/miss compiles the session resolved
+    /// ([`expected_records`]); `None` waits the full [`FINAL_RECORD_GRACE`].
+    pub(crate) fn finish(mut self, expected: Option<u64>) {
+        let _ = self.signals.send(TailSignal::Stop);
+        let _ = self.signals.send(TailSignal::Settle(expected));
         if let Some(handle) = self.handle.take() {
             if let Err((_, err)) =
                 crate::platform::wait::join_for(handle, crate::platform::wait::HELPER_JOIN)
@@ -475,475 +561,145 @@ impl CacheStateTail {
             }
         }
     }
-}
 
-fn tail_loop(
-    journal_path: &Path,
-    start_offset: u64,
-    use_color: bool,
-    stamp_from: Option<Instant>,
-    stop: &AtomicBool,
-    mut lines: ScopedLines,
-    sink: CacheLineSink,
-) {
-    let mut offset = start_offset;
-    let mut pending: Vec<u8> = Vec::new();
-    loop {
-        let stopping = stop.load(Ordering::SeqCst);
-        offset = drain_new_records(
-            journal_path,
-            offset,
-            &mut pending,
-            use_color,
-            stamp_from,
-            &mut lines,
-            &sink,
-        );
-        if stopping {
-            // Cargo has exited, but the daemon writes journal records
-            // asynchronously, so the final compile's line can land a few
-            // milliseconds later. Give it one grace poll and drain once more so
-            // the last crate is not silently dropped from the per-unit stream.
-            std::thread::sleep(TAIL_POLL);
-            let _ = drain_new_records(
-                journal_path,
-                offset,
-                &mut pending,
-                use_color,
-                stamp_from,
-                &mut lines,
-                &sink,
-            );
-            for line in lines.finish() {
-                emit(&line, stamp_from, &sink);
-            }
-            break;
-        }
-        std::thread::sleep(TAIL_POLL);
+    /// Signal the tail to drain any final records and stop, then join it,
+    /// without a session count: waits the full grace.
+    pub(crate) fn stop_and_join(self) {
+        self.finish(None);
     }
 }
 
-/// Read the journal from `offset` to EOF, emit a line for every *complete*
-/// (newline-terminated) record, and return the new offset. A trailing partial
-/// line is buffered in `pending` until its newline arrives.
-fn drain_new_records(
-    journal_path: &Path,
+/// How long after Cargo exits the tail keeps reading for records the daemon
+/// has not yet journaled. A ceiling, not a delay: the wait ends as soon as the
+/// expected records are in.
+const FINAL_RECORD_GRACE: Duration = Duration::from_millis(100);
+
+/// Poll interval while waiting for the last expected records.
+const FINAL_RECORD_POLL: Duration = Duration::from_millis(2);
+
+/// The number of journal records a finished session owes the tail, from its
+/// build-scoped summary: every compile zccache resolved as a hit, a miss, or a
+/// deliberate passthrough. Errors are not annotated, so they are not awaited.
+///
+/// The summary is a daemon-wide counter diff over the build, exactly like the
+/// journal window, so a concurrent build raises both sides alike. If the two
+/// ever disagree upwards the tail simply waits the full grace, as it always
+/// did.
+pub(crate) fn expected_records(summary: &BuildCacheSummary) -> u64 {
+    summary.hits + summary.misses + summary.non_cacheable
+}
+
+/// The per-run journal cursor the tail thread owns.
+struct JournalReader {
+    journal_path: PathBuf,
     offset: u64,
-    pending: &mut Vec<u8>,
+    pending: Vec<u8>,
+    /// Hit/miss/passthrough records read so far, in any scope (the session
+    /// summary they are compared against is daemon-wide too).
+    resolved: u64,
+    /// Ceiling on the wait for records still owed after Cargo exits.
+    grace: Duration,
     use_color: bool,
     stamp_from: Option<Instant>,
-    lines: &mut ScopedLines,
-    sink: &CacheLineSink,
-) -> u64 {
-    let Ok(mut file) = std::fs::File::open(journal_path) else {
-        return offset;
-    };
-    let Ok(len) = file.metadata().map(|m| m.len()) else {
-        return offset;
-    };
-    if len <= offset {
-        return offset;
-    }
-    if file.seek(SeekFrom::Start(offset)).is_err() {
-        return offset;
-    }
-    let mut buf = Vec::with_capacity((len - offset) as usize);
-    if file.read_to_end(&mut buf).is_err() {
-        return offset;
-    }
-    let read = buf.len() as u64;
-    // Accumulate raw bytes and decode only whole lines: a multi-byte UTF-8
-    // char (e.g. in a non-ASCII crate path) can straddle a poll boundary, so
-    // converting per-read would corrupt it — converting per complete line
-    // keeps both halves together.
-    pending.extend_from_slice(&buf);
-    if let Some(last_nl) = pending.iter().rposition(|&b| b == b'\n') {
-        let complete: Vec<u8> = pending.drain(..=last_nl).collect();
-        for unit in parse_journal_chunk(&String::from_utf8_lossy(&complete)) {
-            if let Some(line) = lines.accept(&unit, use_color) {
-                emit(&line, stamp_from, sink);
+    lines: ScopedLines,
+    sink: CacheLineSink,
+}
+
+impl JournalReader {
+    /// Read the journal from `offset` to EOF, emit a line for every *complete*
+    /// (newline-terminated) record, and advance `offset`. A trailing partial
+    /// line is buffered in `pending` until its newline arrives.
+    fn drain(&mut self) {
+        let Ok(mut file) = std::fs::File::open(&self.journal_path) else {
+            return;
+        };
+        let Ok(len) = file.metadata().map(|m| m.len()) else {
+            return;
+        };
+        if len <= self.offset {
+            return;
+        }
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        let mut buf = Vec::with_capacity((len - self.offset) as usize);
+        if file.read_to_end(&mut buf).is_err() {
+            return;
+        }
+        // Advance past all bytes read so the next poll does not re-read them.
+        self.offset += buf.len() as u64;
+        // Accumulate raw bytes and decode only whole lines: a multi-byte UTF-8
+        // char (e.g. in a non-ASCII crate path) can straddle a poll boundary,
+        // so converting per-read would corrupt it — converting per complete
+        // line keeps both halves together.
+        self.pending.extend_from_slice(&buf);
+        if let Some(last_nl) = self.pending.iter().rposition(|&b| b == b'\n') {
+            let complete: Vec<u8> = self.pending.drain(..=last_nl).collect();
+            let (units, resolved) =
+                parse_journal_chunk_counted(&String::from_utf8_lossy(&complete));
+            self.resolved += resolved;
+            for unit in units {
+                if let Some(line) = self.lines.accept(&unit, self.use_color) {
+                    emit(&line, self.stamp_from, &self.sink);
+                }
             }
         }
     }
-    offset + read
+
+    /// Read until `expected` records have landed or the grace that started
+    /// at `stopped_at` runs out, then release any held lines.
+    fn settle(mut self, stopped_at: Instant, expected: Option<u64>) {
+        let deadline = stopped_at + self.grace;
+        loop {
+            self.drain();
+            if expected.is_some_and(|expected| self.resolved >= expected) {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(FINAL_RECORD_POLL));
+        }
+        for line in self.lines.finish() {
+            emit(&line, self.stamp_from, &self.sink);
+        }
+    }
+}
+
+fn tail_loop(mut reader: JournalReader, signals: &mpsc::Receiver<TailSignal>) {
+    use crate::platform::wait::{recv_for, WaitError};
+    // Live phase: poll until Cargo exits. The receive doubles as the poll
+    // sleep, so a stop wakes the thread at once rather than after the rest of
+    // a 100 ms interval (soldr#4633).
+    let settled = loop {
+        reader.drain();
+        match recv_for(signals, TAIL_POLL) {
+            Ok(TailSignal::Stop) => break None,
+            Ok(TailSignal::Settle(expected)) => break Some(expected),
+            Err(WaitError::TimedOut(_)) => {}
+            // The owner went away without settling: finish with the full grace.
+            Err(WaitError::Disconnected) => break Some(None),
+        }
+    };
+    let stopped_at = Instant::now();
+    let expected = match settled {
+        Some(expected) => expected,
+        None => {
+            // Read what landed while the front door finalizes the session.
+            reader.drain();
+            loop {
+                match recv_for(signals, crate::platform::wait::HELPER_JOIN) {
+                    Ok(TailSignal::Stop) => {}
+                    Ok(TailSignal::Settle(expected)) => break expected,
+                    Err(_) => break None,
+                }
+            }
+        }
+    };
+    reader.settle(stopped_at, expected);
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cargo_front_door::cache_annotations::DeferredCacheDrain;
-
-    fn summary(hits: u64, misses: u64) -> BuildCacheSummary {
-        BuildCacheSummary {
-            hits,
-            misses,
-            non_cacheable: 0,
-            errors: 0,
-            compilations: hits + misses,
-            time_saved_ms: 12_300,
-        }
-    }
-
-    #[test]
-    fn stats_plain_lists_hits_misses_rate_saved() {
-        let msg = cache_stats_message(&summary(42, 8), false).expect("stats present");
-        assert!(msg.contains("42 HIT"), "got {msg:?}");
-        assert!(msg.contains("8 MISS"), "got {msg:?}");
-        assert!(msg.contains("84% hit"), "got {msg:?}");
-        assert!(msg.contains("saved 12.3s"), "got {msg:?}");
-        assert!(!msg.contains('\u{1b}'), "plain must carry no ANSI: {msg:?}");
-    }
-
-    #[test]
-    fn stats_colors_hit_green_miss_yellow() {
-        let msg = cache_stats_message(&summary(42, 8), true).expect("stats present");
-        assert!(
-            msg.contains("\u{1b}[32m42 HIT\u{1b}[0m"),
-            "hit must be green: {msg:?}"
-        );
-        assert!(
-            msg.contains("\u{1b}[33m8 MISS\u{1b}[0m"),
-            "miss must be yellow: {msg:?}"
-        );
-    }
-
-    #[test]
-    fn stats_none_when_nothing_compiled() {
-        assert!(cache_stats_message(&summary(0, 0), false).is_none());
-    }
-
-    /// soldr#3540 part 1: `last-session-stats.json` is a fixed name, and a
-    /// finalize that no-ops (daemon unreachable at end of build) leaves the
-    /// previous invocation's numbers on disk. A file keyed to another
-    /// session must read as stale — never as this build's stats.
-    #[test]
-    fn stats_file_from_an_earlier_session_is_not_reported_as_this_sessions() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let path = dir.path().join("last-session-stats.json");
-        std::fs::write(
-            &path,
-            r#"{"status":"ok","session_id":"session-previous","hits":451,"misses":0,"compilations":451,"time_saved_ms":12300}"#,
-        )
-        .expect("write stats");
-
-        assert!(
-            matches!(
-                read_build_cache_summary(&path, "session-current"),
-                SessionStatsRead::Stale
-            ),
-            "another session's file must be stale, not this build's stats"
-        );
-        assert!(
-            read_build_cache_summary(&path, "session-current")
-                .fresh()
-                .is_none(),
-            "a stale file must not hand a summary to the journal-tail wait"
-        );
-        assert!(
-            stale_stats_message().contains("no stats for this session"),
-            "stale stats must be reported as such: {}",
-            stale_stats_message()
-        );
-
-        // The very same file is fresh for the session that wrote it.
-        assert!(
-            matches!(
-                read_build_cache_summary(&path, "session-previous"),
-                SessionStatsRead::Fresh(summary) if summary.hits == 451 && summary.misses == 0
-            ),
-            "the writing session's own read must be fresh"
-        );
-    }
-
-    /// soldr#3540: a body written before the session key existed carries no
-    /// attribution at all, so it is equally unreportable as this build's.
-    #[test]
-    fn an_unkeyed_stats_file_is_stale_not_this_sessions() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let path = dir.path().join("last-session-stats.json");
-        std::fs::write(
-            &path,
-            r#"{"status":"ok","hits":451,"misses":0,"compilations":451}"#,
-        )
-        .expect("write stats");
-
-        assert!(matches!(
-            read_build_cache_summary(&path, "session-current"),
-            SessionStatsRead::Stale
-        ));
-    }
-
-    #[test]
-    fn an_absent_stats_file_is_missing_not_stale() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let path = dir.path().join("last-session-stats.json");
-        assert!(matches!(
-            read_build_cache_summary(&path, "session-current"),
-            SessionStatsRead::Missing
-        ));
-        assert!(read_build_cache_summary(&path, "session-current")
-            .fresh()
-            .is_none());
-    }
-
-    /// A journal chunk carrying: a hit with `--crate-name X`, a miss with the
-    /// `--crate-name=X` spelling, a `link_hit`, an `error` (skipped), a record
-    /// with no crate name (skipped), and a malformed line (skipped).
-    const CHUNK: &str = concat!(
-        r#"{"outcome":"hit","args":["--crate-name","serde","src/lib.rs"],"session_id":null}"#,
-        "\n",
-        r#"{"outcome":"miss","args":["--crate-name=soldr_cli","src/lib.rs"],"cwd":"C:\\repo"}"#,
-        "\n",
-        r#"{"outcome":"link_hit","args":["--crate-name","tokio"]}"#,
-        "\n",
-        r#"{"outcome":"error","args":["--crate-name","broken"]}"#,
-        "\n",
-        r#"{"outcome":"miss","args":["--print","cfg"]}"#,
-        "\n",
-        "this is not json",
-        "\n",
-    );
-
-    fn render_journal_chunk(chunk: &str, use_color: bool) -> Vec<String> {
-        parse_journal_chunk(chunk)
-            .iter()
-            .map(|unit| render_line(&unit.crate_name, unit.outcome, use_color))
-            .collect()
-    }
-
-    #[test]
-    fn journal_chunk_renders_only_hit_miss_with_a_crate_name() {
-        let lines = render_journal_chunk(CHUNK, false);
-        assert_eq!(
-            lines,
-            vec![
-                "soldr[cache] serde [HIT!]".to_string(),
-                "soldr[cache] soldr_cli [MISS]".to_string(),
-                "soldr[cache] tokio [HIT!]".to_string(),
-            ],
-            "error/no-crate-name/malformed rows must be skipped"
-        );
-    }
-
-    #[test]
-    fn journal_chunk_colorizes_tags() {
-        let lines = render_journal_chunk(CHUNK, true);
-        assert!(lines[0].contains("\u{1b}[32m[HIT!]\u{1b}[0m"), "{lines:?}");
-        assert!(lines[1].contains("\u{1b}[33m[MISS]\u{1b}[0m"), "{lines:?}");
-    }
-
-    /// soldr#3540 part 2: zccache journals the compiles it refuses by design
-    /// (PGO inputs, ...) as a plain `miss` whose
-    /// `miss_reason` is `uncacheable_input` — zackees/zccache#1865. Printing
-    /// those yellow `[MISS]` claimed the cache was failing on the 17 units of
-    /// a `cargo test --no-run` when it was working as intended.
-    #[test]
-    fn uncacheable_passthrough_misses_render_as_not_cacheable_not_miss() {
-        let chunk = concat!(
-            r#"{"outcome":"miss","miss_reason":"uncacheable_input","args":["--crate-name","harness_one"]}"#,
-            "\n",
-            r#"{"outcome":"link_miss","miss_reason":"uncacheable_input","args":["--crate-name","harness_two"]}"#,
-            "\n",
-            r#"{"outcome":"miss","miss_reason":"context_not_found","args":["--crate-name","genuine_miss"]}"#,
-            "\n",
-        );
-        let lines = render_journal_chunk(chunk, false);
-        assert_eq!(
-            lines,
-            vec![
-                "soldr[cache] harness_one [NC]".to_string(),
-                "soldr[cache] harness_two [NC]".to_string(),
-                "soldr[cache] genuine_miss [MISS]".to_string(),
-            ],
-            "a passthrough must render [NC]; only a real miss renders [MISS]"
-        );
-        assert!(
-            !lines[0].contains("[MISS]"),
-            "the passthrough line must not carry MISS: {:?}",
-            lines[0]
-        );
-    }
-
-    #[test]
-    fn not_cacheable_is_dim_and_miss_stays_yellow() {
-        let chunk = concat!(
-            r#"{"outcome":"miss","miss_reason":"uncacheable_input","args":["--crate-name","passthrough"]}"#,
-            "\n",
-            r#"{"outcome":"miss","miss_reason":"input_fingerprint_mismatch","args":["--crate-name","changed"]}"#,
-            "\n",
-        );
-        let lines = render_journal_chunk(chunk, true);
-        assert!(
-            lines[0].contains("\u{1b}[2m[NC]\u{1b}[0m"),
-            "not-cacheable must be dim: {:?}",
-            lines[0]
-        );
-        assert!(
-            lines[1].contains("\u{1b}[33m[MISS]\u{1b}[0m"),
-            "a real miss must stay yellow: {:?}",
-            lines[1]
-        );
-    }
-
-    /// soldr#3540 part 2: outcome strings outside zccache's hit/miss set are
-    /// skipped, never folded into `[MISS]`.
-    #[test]
-    fn outcomes_outside_the_hit_miss_set_are_never_rendered_as_miss() {
-        let chunk = concat!(
-            r#"{"outcome":"cached_error","args":["--crate-name","cached_broken"]}"#,
-            "\n",
-            r#"{"outcome":"error","args":["--crate-name","failed"]}"#,
-            "\n",
-        );
-        let lines = render_journal_chunk(chunk, false);
-        assert!(lines.is_empty(), "nothing else may render: {lines:?}");
-    }
-
-    #[test]
-    fn enabled_defaults_on_and_env_disables() {
-        // The env var is process-global; assert both directions without
-        // leaving it set for other tests in this binary. An agent session
-        // exports SOLDR_PORCELAIN, which also silences this surface.
-        let _lock = crate::TEST_PROCESS_ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _porcelain = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrPorcelain);
-        crate::core::EnvKey::SoldrNoCacheStates.remove_var();
-        assert!(enabled(), "on by default");
-        crate::core::EnvKey::SoldrNoCacheStates.set_var("1");
-        assert!(!enabled(), "disabled by SOLDR_NO_CACHE_STATES=1");
-        crate::core::EnvKey::SoldrNoCacheStates.remove_var();
-    }
-
-    #[test]
-    fn a_partial_trailing_line_is_held_until_its_newline() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let path = dir.path().join("compile_journal.jsonl");
-        std::fs::write(
-            &path,
-            concat!(
-                r#"{"outcome":"hit","args":["--crate-name","alpha"]}"#,
-                "\n",
-                r#"{"outcome":"miss","args":["--crate-name","beta"]}"#, // no trailing \n
-            ),
-        )
-        .expect("write journal");
-
-        let mut pending: Vec<u8> = Vec::new();
-        let mut lines = ScopedLines::new(BuildScope::default());
-        let offset = drain_new_records(
-            &path,
-            0,
-            &mut pending,
-            false,
-            None,
-            &mut lines,
-            &CacheLineSink::Stderr,
-        );
-        // Only the complete first record is consumed for rendering; the
-        // partial `beta` line stays pending, but the offset still advances past
-        // all bytes read so the next poll does not re-read them.
-        assert_eq!(offset, std::fs::metadata(&path).unwrap().len());
-        let held = String::from_utf8_lossy(&pending);
-        assert!(held.contains("beta"), "partial line held: {held:?}");
-        assert!(!held.contains("alpha"), "complete line drained: {held:?}");
-    }
-
-    fn unit(crate_name: &str, out_dir: Option<&str>) -> JournalUnit {
-        JournalUnit {
-            crate_name: crate_name.to_string(),
-            outcome: Outcome::Miss,
-            out_dir: out_dir.map(PathBuf::from),
-        }
-    }
-
-    fn scope(roots: &[&str]) -> BuildScope {
-        BuildScope {
-            roots: roots.iter().map(PathBuf::from).collect(),
-        }
-    }
-
-    #[test]
-    fn a_unit_carries_its_out_dir_in_either_spelling() {
-        let units = parse_journal_chunk(concat!(
-            r#"{"outcome":"miss","args":["--crate-name","a","--out-dir","/ws/target/debug/deps"]}"#,
-            "\n",
-            r#"{"outcome":"hit","args":["--crate-name=b","--out-dir=/ws/target/debug/build/b-1/out"]}"#,
-            "\n",
-        ));
-        assert_eq!(
-            units.iter().map(|u| u.out_dir.clone()).collect::<Vec<_>>(),
-            vec![
-                Some(PathBuf::from("/ws/target/debug/deps")),
-                Some(PathBuf::from("/ws/target/debug/build/b-1/out")),
-            ]
-        );
-    }
-
-    /// soldr#3143, as measured: a cold two-crate build printed a third `[MISS]`
-    /// for `running_process_platform_internal`, compiled by another repository
-    /// into its own `target/` on the same daemon, while the summary correctly
-    /// said 2 MISS.
-    #[test]
-    fn another_builds_units_are_dropped_once_this_builds_target_is_confirmed() {
-        let mut lines = ScopedLines::new(scope(&["/ws/target"]));
-        let foreign = unit(
-            "running_process_platform_internal",
-            Some("/other/target/debug/deps"),
-        );
-        assert_eq!(
-            lines.accept(&foreign, false),
-            None,
-            "held before confirmation"
-        );
-        assert_eq!(
-            lines.accept(&unit("a", Some("/ws/target/debug/deps")), false),
-            Some("soldr[cache] a [MISS]".to_string())
-        );
-        assert_eq!(
-            lines.accept(&foreign, false),
-            None,
-            "dropped after confirmation"
-        );
-        assert!(
-            lines.finish().is_empty(),
-            "held foreign lines are discarded"
-        );
-    }
-
-    /// The guarantee that makes the filter safe: a scope that never matches is
-    /// a wrong resolution, and every held line is released at the end.
-    #[test]
-    fn a_scope_that_never_matches_loses_no_lines() {
-        let mut lines = ScopedLines::new(scope(&["/ws/target"]));
-        assert_eq!(
-            lines.accept(&unit("a", Some("/elsewhere/deps")), false),
-            None
-        );
-        assert_eq!(
-            lines.accept(&unit("b", Some("/elsewhere/deps")), false),
-            None
-        );
-        assert_eq!(
-            lines.finish(),
-            vec![
-                "soldr[cache] a [MISS]".to_string(),
-                "soldr[cache] b [MISS]".to_string()
-            ]
-        );
-    }
-
-    #[test]
-    fn an_unscoped_or_unattributable_unit_prints_immediately() {
-        let mut unscoped = ScopedLines::new(BuildScope::default());
-        assert!(unscoped
-            .accept(&unit("a", Some("/anywhere/deps")), false)
-            .is_some());
-        let mut scoped = ScopedLines::new(scope(&["/ws/target"]));
-        assert!(scoped.accept(&unit("b", None), false).is_some());
-        assert!(
-            !scoped.confirmed,
-            "an unattributable unit proves nothing about the scope"
-        );
-    }
-}
+#[path = "cache_states_tests.rs"]
+mod tests;

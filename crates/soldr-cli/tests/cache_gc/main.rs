@@ -9,6 +9,7 @@
 mod common;
 
 mod agent_worktree_share;
+mod c_out_dir_cross_target;
 mod cli_cache;
 mod cli_cache_prune;
 mod cli_cache_snapshot;

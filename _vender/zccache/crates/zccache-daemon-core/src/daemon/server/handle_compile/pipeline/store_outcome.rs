@@ -21,6 +21,9 @@ pub(super) struct StoreOutcomeRequest<'a> {
     pub(super) state_arc: &'a Arc<SharedState>,
     pub(super) sid: &'a SessionId,
     pub(super) context_key: &'a ContextKey,
+    /// soldr#3860: the exact key and `OUT_DIR` of a compile whose defines
+    /// were shared; the object bytes pick between it and `context_key`.
+    pub(super) out_dir_exact: Option<(&'a ContextKey, &'a str)>,
     pub(super) source_path: &'a NormalizedPath,
     pub(super) output_path: &'a NormalizedPath,
     pub(super) compiler_output_path: NormalizedPath,
@@ -167,6 +170,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
         state_arc,
         sid,
         context_key,
+        out_dir_exact,
         source_path,
         output_path,
         mut compiler_output_path,
@@ -300,6 +304,7 @@ pub(super) async fn store_successful_compile(req: StoreOutcomeRequest<'_>) -> Op
         CompileOutputCollection::Rustc(outputs) => (Vec::new(), Some(outputs)),
         CompileOutputCollection::Bytes(data) => (data, None),
     };
+    let context_key = super::out_dir_defines::store_key(context_key, out_dir_exact, &output_data);
     let collect_outputs_ns = t_collect_outputs.elapsed().as_nanos() as u64;
     let rust_output_count = rustc_all_outputs.as_ref().map_or(1, Vec::len);
     let rust_output_bytes: u64 = rustc_all_outputs

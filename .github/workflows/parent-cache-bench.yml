@@ -19,6 +19,14 @@ name: Parent Cache Bench
 # trigger after the soldr-cli dogfood-vs-fixture divergence is
 # understood. Until then, the bench is still runnable on demand via
 # `workflow_dispatch` (and locally via bench/parent_cache_bench.py).
+#
+# soldr#4632: a nightly schedule measures soldr building itself in a second
+# worktree, once with an in-tree target/ and once with an external
+# CARGO_TARGET_DIR, and reports each sibling's cache hits, misses and wall
+# time. It skips the no-remap control (the ratio gate stays off, see #691) and
+# gates on a hit-rate floor instead. The external layout has no floor until
+# forge-ci/zccache#2359 (OUT_DIR remap) is pinned: today it misses every crate
+# that includes a generated file from OUT_DIR, plus their dependents.
 
 on:
   workflow_dispatch:
@@ -33,6 +41,24 @@ on:
         required: true
         default: "5"
         type: string
+      layouts:
+        description: "Sibling target-dir layouts for stage B (soldr#4632): in-tree, external, or both comma-separated."
+        required: false
+        default: "in-tree"
+        type: string
+      hit_floors:
+        description: "Comma-separated LAYOUT=FRACTION hit-rate floors, e.g. in-tree=0.95 (empty = report only)."
+        required: false
+        default: ""
+        type: string
+      no_control:
+        description: "Skip stage C (the no-remap control) and the speedup-ratio gate."
+        required: false
+        default: false
+        type: boolean
+  # soldr#4632: nightly soldr-on-soldr second-worktree measurement.
+  schedule:
+    - cron: '43 4 * * *'
   # #691: push trigger temporarily disabled (see header note). Re-enable
   # after the soldr-cli dogfood regression is root-caused, not before.
   # push:
@@ -76,6 +102,13 @@ jobs:
     env:
       TARGET: ${{ inputs.target || 'self' }}
       THRESHOLD: ${{ inputs.threshold_ratio || '5' }}
+      # soldr#4632: passed to bench/parent_cache_bench.py as flags. The
+      # schedule always runs the nightly shape: both layouts, no control, and
+      # a floor on the in-tree sibling only (see the header note).
+      LAYOUTS: ${{ github.event_name == 'schedule' && 'in-tree,external' || inputs.layouts || 'in-tree' }}
+      HIT_FLOORS: ${{ github.event_name == 'schedule' && 'in-tree=0.95' || inputs.hit_floors || '' }}
+      CONTROL_FLAG: ${{ (github.event_name == 'schedule' || inputs.no_control) && '--no-control' || '--control' }}
+      JSON_OUT: ${{ github.workspace }}/parent-cache-bench/result.json
       # soldr#1322 — soldr's zccache/crgx fetch reads SOLDR_GITHUB_TOKEN
       # for authenticated GitHub Releases lookups (5,000/hr) instead of
       # unauthenticated (60/hr per runner IP). Follow-up to #1319 / #1323.
@@ -110,4 +143,17 @@ jobs:
           set -euo pipefail
           uv run --no-project --script bench/parent_cache_bench.py \
             --target "${TARGET}" \
-            --threshold "${THRESHOLD}"
+            --threshold "${THRESHOLD}" \
+            --layouts "${LAYOUTS}" \
+            --hit-floors "${HIT_FLOORS}" \
+            "${CONTROL_FLAG}" \
+            --json-out "${JSON_OUT}"
+
+      - name: Upload parent-cache result
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: parent-cache-bench-${{ github.run_id }}
+          path: parent-cache-bench/result.json
+          if-no-files-found: warn
+          retention-days: 30

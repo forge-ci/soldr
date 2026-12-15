@@ -52,6 +52,7 @@
       "package": "soldr-cli",
       "binary": "cache_gc",
       "modules": [
+        "c_out_dir_cross_target",
         "cli_cache",
         "cli_cache_prune",
         "cli_cache_snapshot",

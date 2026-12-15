@@ -223,7 +223,7 @@ The README uses `benchmark-rust-only.jpg` and `benchmark-rust-c.jpg` for an at-a
 |---|---|---|
 | `cold` | Fresh source checkout, fresh target dir, and fresh cache. This should usually be a wash, and it sets honest expectations. | Single sample. |
 | `warm` | Populate the tool cache, run `cargo clean`, then time the rebuild in the same workspace. | Single sample. |
-| `worktree-share` | Build workspace A to populate the cache, then time a sibling workspace B at the same commit. This highlights soldr's `ZCCACHE_PATH_REMAP=auto` parent-child share story. | Single sample. |
+| `worktree-share` | Build workspace A to populate the cache, then time a sibling workspace B at the same commit, with each workspace's target dir outside the worktree. This highlights soldr's `ZCCACHE_PATH_REMAP=auto` parent-child share story. **Results before soldr#4919 are not all-hit:** from 2026-07-27 until the vendored zccache gained the `OUT_DIR` remap (forge-ci/zccache#2359, soldr#4919), build B hit 31 of 35 Rust units and recompiled 4 (38 of 43 in the Rust+C fixture): the crates that include a generated file from `OUT_DIR`, plus their dependents. From soldr#4919 on the cell is expected to hit every unit, and the soldr#4632 hit-count gate fails the run and names the crates if it does not. | Single sample. |
 
 The static README renderer combines these rows into two overlay sections: `cold` + `warm`, and `cold` + `worktree-share`. That follows zccache's cold-back/warm-front bar treatment and keeps the image compact.
 
