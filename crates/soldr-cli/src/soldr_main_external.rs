@@ -76,7 +76,9 @@ async fn run_cargo_shorthand(
     inject_msvc_host_env: bool,
     flags: DispatchFlags,
 ) -> Result<(), SoldrError> {
-    if let Some(code) = crate::remote_build::auto::try_cargo(verb, tool_args, flags.cache_enabled).await? {
+    if let Some(code) =
+        crate::remote_build::auto::try_cargo(verb, tool_args, flags.cache_enabled).await?
+    {
         guarded_exit(code);
     }
     let mut cargo_args = Vec::with_capacity(tool_args.len() + 1);
@@ -258,12 +260,19 @@ async fn prepare_maturin_child(
     let build_lease = acquire_maturin_build_lease(&paths, tool_args)?;
     let maturin_target = crate::pyo3_detect::resolve_build_target(tool_args, &workspace_root);
     if maturin_build {
-        apply_maturin_build_target(command, &paths, &maturin_target, final_tool_args).await?;
+        Box::pin(apply_maturin_build_target(
+            command,
+            &paths,
+            &maturin_target,
+            final_tool_args,
+        ))
+        .await?;
     }
-    command.env_key(crate::core::EnvKey::SoldrCacheEnabled,
+    command.env_key(
+        crate::core::EnvKey::SoldrCacheEnabled,
         crate::cache_lib::cache_enabled_env_value(cache_enabled),
     );
-    apply_maturin_wrapper_env(command, &paths, cache_enabled).await?;
+    Box::pin(apply_maturin_wrapper_env(command, &paths, cache_enabled)).await?;
     let mut prep = crate::blessed_build::BlessedPrep::default();
     crate::blessed_build::inject_cmake_tooling(&paths, &mut prep).await;
     // Mutate our own env (inherited by the child) so the
@@ -425,17 +434,17 @@ async fn apply_maturin_wrapper_env(
     // The route is registered for *this* image's version, so
     // a bare `soldr` wrapper must also resolve to this image
     // rather than whichever soldr PATH finds first.
-    if let (Some(inherited), Ok(exe)) = (crate::core::EnvKey::RustcWrapper.get_os(), std::env::current_exe())
-    {
+    if let (Some(inherited), Ok(exe)) = (
+        crate::core::EnvKey::RustcWrapper.get_os(),
+        std::env::current_exe(),
+    ) {
         if let Some(pinned) = crate::wrapper_identity::pin_bare_soldr_wrapper(&inherited, &exe) {
             command.env_key(crate::core::EnvKey::RustcWrapper, pinned);
         }
     }
     match crate::zccache::register_broker_daemon_service() {
         Ok((_daemon, service_name)) => {
-            command.env_key(crate::core::EnvKey::SoldrBrokerService,
-                service_name,
-            );
+            command.env_key(crate::core::EnvKey::SoldrBrokerService, service_name);
         }
         Err(err) => eprintln!(
             "soldr warning: could not register the broker daemon route for the \
@@ -477,10 +486,16 @@ fn wait_for_tool_child(
         paths,
     }) = pep517
     else {
-        return Ok(crate::platform::wait::status_for(command, crate::platform::wait::LONG_CHILD)?);
+        return Ok(crate::platform::wait::status_for(
+            command,
+            crate::platform::wait::LONG_CHILD,
+        )?);
     };
     if !(state.should_retry() || state.explicit_fast) {
-        return Ok(crate::platform::wait::status_for(command, crate::platform::wait::LONG_CHILD)?);
+        return Ok(crate::platform::wait::status_for(
+            command,
+            crate::platform::wait::LONG_CHILD,
+        )?);
     }
     let first = crate::platform::wait::output_for(command, crate::platform::wait::LONG_CHILD)?;
     emit_child_output(&first);
@@ -490,7 +505,8 @@ fn wait_for_tool_child(
             state.candidate.as_deref().unwrap_or("unknown")
         );
         state.clear_injected_env(command);
-        let fallback = crate::platform::wait::output_for(command, crate::platform::wait::LONG_CHILD)?;
+        let fallback =
+            crate::platform::wait::output_for(command, crate::platform::wait::LONG_CHILD)?;
         emit_child_output(&fallback);
         crate::linker::report_fallback_outcome(
             &fallback,
