@@ -237,7 +237,7 @@ pub(crate) async fn run_daemon_command(command: DaemonSubcommand) -> Result<(), 
             let installed = register_daemon_service(&daemon)?;
             crate::daemon::lifecycle::preflight_displace_stale_daemon(&paths);
             // Normal SESSION route acquisition remains bounded by
-            // `BrokerDeadlines::route_ceiling`: 120s by default, configurable
+            // `BrokerDeadlines::route_ceiling`: 15s off fleet and 120s on fleet, configurable
             // with `SOLDR_ROUTE_ACQUIRE_CEILING_MS`. This explicit `daemon
             // start` command has a separate enclosing caller safeguard because
             // a cold root legitimately covers image staging (a multi-hundred-MB

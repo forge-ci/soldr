@@ -54,6 +54,8 @@ Current release line:
 
 ## Quick start
 
+[Contributor mode](docs/contributor-mode.md) covers local builds without Forge CI credentials, optional services, and remote-only gates.
+
 ```bash
 # 1. Install or upgrade (same command)
 uv tool install --upgrade soldr

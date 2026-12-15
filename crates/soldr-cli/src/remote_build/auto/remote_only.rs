@@ -33,6 +33,11 @@ pub(crate) async fn run_remote_only_lint(
     run_remote_only_lint_with_evidence(args, cache_enabled, expected_targets, require_cross_dylint)
         .await
         .map(|(code, _)| code)
+        .map_err(|error| {
+            SoldrError::Other(format!(
+                "{error}. To allow local lint, omit --remote-only and unset SOLDR_REMOTE_ONLY."
+            ))
+        })
 }
 
 pub(crate) async fn run_remote_only_lint_with_evidence(

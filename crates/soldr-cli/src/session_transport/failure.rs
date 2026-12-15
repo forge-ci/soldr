@@ -9,6 +9,14 @@ use super::SessionError;
 use crate::broker_skew::{short_broker_identity, BrokerSkew};
 use crate::daemon_exit_attribution::DaemonExitSummary;
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "SESSION compile reply did not complete within {}s; check `soldr logs paths` and adjust {} if the compile needs more time",
+    .0.as_secs_f64(),
+    crate::daemon::client::REPLY_TIMEOUT_ENV
+)]
+pub(super) struct CompileReplyTimeout(pub(super) Duration);
+
 /// Contextual facts collected lazily on an already-failing SESSION path.
 #[derive(Debug, Default, Clone)]
 pub(super) struct ConnectionFailureContext {
@@ -39,7 +47,9 @@ pub(super) fn format_connection_failure(
     color: bool,
     ctx: &ConnectionFailureContext,
 ) -> String {
-    let what = if err.broker_unreachable || err.source.kind() == io::ErrorKind::TimedOut {
+    let what = if err.broker_unreachable {
+        "could not connect to the soldr broker"
+    } else if err.source.kind() == io::ErrorKind::TimedOut {
         "could not connect to the soldr daemon"
     } else {
         "lost the connection to the soldr daemon"
@@ -72,6 +82,9 @@ pub(super) fn format_connection_failure(
         }
     }
 
+    text.push_str(
+        "\nsoldr: To build without the local compiler cache, rerun with soldr --no-cache.",
+    );
     if let Some(skew) = &ctx.broker_skew {
         text.push_str(&format!(
             "\nsoldr: Recover with:\n\

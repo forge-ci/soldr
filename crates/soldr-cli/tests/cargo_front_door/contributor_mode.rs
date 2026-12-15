@@ -1,0 +1,253 @@
+//! Credential-free builds use the real Cargo front door and local daemon.
+//! Each case keeps Forge registration, Git state, and build outputs private.
+
+use crate::common;
+use soldr_cli::core::{CommandEnvExt as _, EnvKey};
+use soldr_platform::wait;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Project {
+    root: PathBuf,
+    home: PathBuf,
+    worktree: PathBuf,
+}
+
+impl Project {
+    fn new(label: &str) -> Self {
+        let root = common::unique_temp_dir(label);
+        let home = root.join("home");
+        let worktree = root.join("worktree");
+        fs::create_dir_all(&home).expect("create private home");
+        fs::create_dir_all(worktree.join("src")).expect("create project");
+        fs::write(
+            worktree.join("Cargo.toml"),
+            "[package]\nname = \"contributor\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .expect("write manifest");
+        fs::write(worktree.join("src/lib.rs"), "pub fn local() {}\n").expect("write source");
+        let git = wait::output_for(
+            Command::new("git")
+                .args(["init", "--quiet"])
+                .current_dir(&worktree),
+            wait::PROBE,
+        )
+        .expect("start git");
+        assert!(git.status.success(), "{git:?}");
+        Self {
+            root,
+            home,
+            worktree,
+        }
+    }
+
+    fn command(&self) -> Command {
+        let mut command = common::isolated_soldr_command_in(&self.worktree);
+        command
+            .env_key(EnvKey::Home, &self.home)
+            .env_key(EnvKey::Userprofile, &self.home)
+            .env_key(EnvKey::Localappdata, self.home.join("AppData/Local"))
+            .env_key(EnvKey::CargoHome, self.home.join(".cargo"))
+            .env_key(EnvKey::SoldrCacheDir, self.root.join("cache"));
+
+        let rustup_home = EnvKey::RustupHome
+            .get_os()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                soldr_cli::core::user_home_dir()
+                    .expect("toolchain home")
+                    .join(".rustup")
+            });
+        command.env_key(EnvKey::RustupHome, rustup_home);
+        for key in [
+            EnvKey::CargoBuildRustflags,
+            EnvKey::CargoBuildTargetDir,
+            EnvKey::CargoNetOffline,
+            EnvKey::ForgeArtifactDownloadToken,
+            EnvKey::ForgeNodeCache,
+            EnvKey::GhToken,
+            EnvKey::GithubToken,
+            EnvKey::Rustc,
+            EnvKey::RustupToolchain,
+            EnvKey::SoldrForgeWorkerBuild,
+            EnvKey::SoldrGithubToken,
+            EnvKey::SoldrRemoteBuild,
+            EnvKey::SoldrRemoteOnly,
+            EnvKey::SoldrRouteAcquireCeilingMs,
+            EnvKey::SoldrScope,
+            EnvKey::SoldrSnapshotRemoteToken,
+            EnvKey::ZccacheCacheDir,
+        ] {
+            command.env_remove_key(key);
+        }
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command().args(args).output().expect("run soldr")
+    }
+
+    fn assert_local_artifact(&self) {
+        assert!(self
+            .worktree
+            .join("target/debug/libcontributor.rlib")
+            .is_file());
+    }
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn plain_build_uses_local_cache_without_registration_or_credentials() {
+    let project = Project::new("contributor-local");
+    let output = project.run(&["cargo", "build"]);
+    let stderr = stderr(&output);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("soldr: cache") && line.contains("MISS")),
+        "{stderr}"
+    );
+    project.assert_local_artifact();
+}
+
+#[test]
+fn opted_in_build_warns_once_when_the_paired_worker_is_missing() {
+    let project = Project::new("contributor-fallback");
+    let output = project
+        .command()
+        .args(["cargo", "build"])
+        .env_key(EnvKey::SoldrRemoteBuild, "1")
+        .output()
+        .expect("build with optional worker");
+    let stderr = stderr(&output);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(
+        stderr
+            .lines()
+            .filter(|line| line.contains("Forge CI worker unavailable")
+                && line.contains("registration is missing")
+                && line.contains("building locally"))
+            .count(),
+        1,
+        "{stderr}"
+    );
+    project.assert_local_artifact();
+}
+
+#[test]
+fn strict_lint_names_the_missing_registration_and_local_opt_out() {
+    let project = Project::new("contributor-strict");
+    for use_flag in [true, false] {
+        let mut command = project.command();
+        command.args(["lint", "rust", "--host-only"]);
+        if use_flag {
+            command.arg("--remote-only");
+        } else {
+            command.env_key(EnvKey::SoldrRemoteOnly, "1");
+        }
+        let output = command.output().expect("run strict lint");
+        let stderr = stderr(&output);
+        assert!(!output.status.success(), "{stderr}");
+        for diagnostic in [
+            "Forge CI registration is missing",
+            "soldr pair",
+            "omit --remote-only and unset SOLDR_REMOTE_ONLY",
+        ] {
+            assert!(stderr.contains(diagnostic), "{stderr}");
+        }
+        assert!(!project.worktree.join("target").exists());
+    }
+}
+
+#[test]
+fn strict_lint_fails_when_registered_worker_discovery_is_unavailable() {
+    let project = Project::new("contributor-strict-no-worker");
+    let cache = project.root.join("cache");
+    fs::create_dir_all(&cache).expect("create cache root");
+    fs::write(cache.join("forge-ci-registration"), "fixture-registration")
+        .expect("write registration fixture");
+    let output = project
+        .command()
+        .args(["lint", "rust", "--host-only", "--remote-only"])
+        .env_key(EnvKey::SoldrTestNoNetwork, "1")
+        .output()
+        .expect("run strict lint with Forge CI unavailable");
+    let stderr = stderr(&output);
+    assert!(!output.status.success(), "{stderr}");
+    for diagnostic in [
+        "no compatible remote worker available",
+        "refusing to build an HTTP client for Forge CI",
+        "omit --remote-only and unset SOLDR_REMOTE_ONLY",
+    ] {
+        assert!(stderr.contains(diagnostic), "{stderr}");
+    }
+    assert!(!project.worktree.join("target").exists());
+}
+
+#[test]
+fn unreachable_broker_during_build_fails_fast_and_no_cache_allows_build() {
+    let project = Project::new("contributor-broker-loss");
+    let disconnected_home = project.root.join("disconnected");
+    fs::create_dir_all(&disconnected_home).expect("create home without a broker endpoint");
+    write_disconnected_compile(&project.worktree, &disconnected_home);
+
+    let output = project.run(&["cargo", "build"]);
+    let stderr = stderr(&output);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("could not connect to the soldr broker"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("soldr --no-cache"), "{stderr}");
+    assert!(
+        stderr.contains("nested compile lost its broker"),
+        "{stderr}"
+    );
+
+    let output = project.run(&["--no-cache", "cargo", "build"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    project.assert_local_artifact();
+}
+
+fn write_disconnected_compile(worktree: &Path, disconnected_home: &Path) {
+    // The build script itself compiles via the live broker. Route its nested
+    // compiler request to an absent endpoint. This models a loss between
+    // compiles with no signals and works for Unix sockets and Windows pipes.
+    fs::write(
+        worktree.join("build.rs"),
+        format!(
+            r#"
+fn main() {{
+    if let Some(wrapper) = std::env::var_os("RUSTC_WRAPPER") {{
+        let rustc = std::env::var_os("RUSTC").expect("resolved compiler");
+        let out = std::env::var_os("OUT_DIR").expect("build output directory");
+        let started = std::time::Instant::now();
+        let status = std::process::Command::new(wrapper)
+            .arg(rustc)
+            .args(["--crate-name", "nested", "--crate-type", "lib", "src/lib.rs", "--out-dir"])
+            .arg(out)
+            .env("HOME", {home:?})
+            .env("USERPROFILE", {home:?})
+            .env("LOCALAPPDATA", {home:?})
+            .status()
+            .expect("invoke compiler wrapper");
+        assert!(started.elapsed() < std::time::Duration::from_secs(15),
+            "nested compiler spent too long connecting to its broker");
+        assert!(status.success(), "nested compile lost its broker");
+    }}
+}}
+"#,
+            home = disconnected_home.to_str().expect("UTF-8 fixture path")
+        ),
+    )
+    .expect("write build script");
+}

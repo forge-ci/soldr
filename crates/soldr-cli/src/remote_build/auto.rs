@@ -571,10 +571,15 @@ where
     Fut: Future<Output = io::Result<Option<T>>>,
 {
     if cache.is_some_and(|path| unavailable::is_fresh(path, now, ttl)) {
+        eprintln!("soldr: Forge CI worker recently unavailable; building locally.");
         return None;
     }
     let found = match probe().await {
-        Ok(found) => found,
+        Ok(Some(found)) => Some(found),
+        Ok(None) => {
+            eprintln!("soldr: no compatible paired Forge CI worker responded; building locally.");
+            None
+        }
         Err(error) => {
             eprintln!("soldr: warning: Forge CI worker unavailable ({error}); building locally.");
             None
@@ -663,7 +668,14 @@ where
         let grant = match probe_request(discover()).await {
             Ok(Some(grant)) => grant,
             Ok(None) => return Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Err(error),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                return Err(error);
+            }
             Err(error) => {
                 result = Err(error);
                 continue;
