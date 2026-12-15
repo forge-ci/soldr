@@ -223,8 +223,7 @@ def test_push_rust_lint_assigns_disjoint_target_dirs_only_for_cross_targets(
     assert cross_env.cargo_target_dir == str(
         base / "lint-targets" / f"clippy-{windows}"
     )
-    assert cross_env.cargo_build_jobs is not None
-    assert int(cross_env.cargo_build_jobs) >= 1
+    assert cross_env.cargo_build_jobs is None
 
 
 def test_push_rust_lint_batches_linux_clippy_and_dylint(monkeypatch):

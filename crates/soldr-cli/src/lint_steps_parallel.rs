@@ -126,22 +126,15 @@ pub(crate) fn compute_lint_parallelism(
     if wave_len <= 1 || cpus < 4 {
         return wave_len.min(1);
     }
-    let cpu_cap = (cpus.saturating_add(1) / 3).clamp(2, 6);
+    // soldr#4778: drop the static `min(6, (cpus + 1) / 3)` worker cap so all
+    // ready lint checks can launch concurrently while `soldr-daemon` IPC
+    // admission (`Capacity` + PSI + `UnitMemoryHistory` + `HostSlotPool`)
+    // governs CPU and memory, keeping only the 4 GiB-per-worker memory floor.
     let mem_cap = match available_mem_bytes {
         Some(bytes) => usize::try_from((bytes / (4 * GIB)).max(1)).unwrap_or(usize::MAX),
         None => 2,
     };
-    cpu_cap.min(mem_cap).min(wave_len).max(1)
-}
-
-/// Per-child `CARGO_BUILD_JOBS` when `concurrency > 1` and the caller did not
-/// pin `CARGO_BUILD_JOBS`. Slight oversubscription (1.5x / K) keeps cores busy
-/// across serial proc-macro/zccache IPC phases without spawning K * CPUs rustcs.
-pub(crate) fn per_step_build_jobs(cpus: usize, concurrency: usize) -> usize {
-    if concurrency <= 1 {
-        return cpus.max(1);
-    }
-    ((cpus.saturating_mul(3) / 2) / concurrency).clamp(2, cpus.max(2))
+    mem_cap.min(wave_len).max(1)
 }
 
 /// Resolve the workspace's base target directory without spawning `cargo metadata`.
@@ -264,8 +257,6 @@ struct WaveLaunchContext<'a> {
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
     concurrency: usize,
-    inherited_jobs: bool,
-    step_jobs: usize,
     verbose_progress: bool,
 }
 
@@ -305,12 +296,9 @@ fn spawn_wave_step(
         if let Some(target_dir) = disjoint_target_dir(ctx.base_target_dir, args) {
             standard_command.env_key(crate::core::EnvKey::CargoTargetDir, target_dir);
         }
-        if !ctx.inherited_jobs && ctx.concurrency > 1 {
-            standard_command.env_key(
-                crate::core::EnvKey::CargoBuildJobs,
-                ctx.step_jobs.to_string(),
-            );
-        }
+        // soldr#4778: do not slice `CARGO_BUILD_JOBS` per step; any caller
+        // `CARGO_BUILD_JOBS` is inherited verbatim, and otherwise
+        // `soldr-daemon` IPC admission governs compiler concurrency.
         &mut standard_command
     };
     let command_line = describe_command(command);
@@ -368,19 +356,12 @@ pub(crate) fn run_parallel_wave(
     let verbose_progress = matches!(mode, WaveMode::Standard(true));
     let concurrency = concurrency.max(1);
     let base_target_dir = find_base_target_dir(cwd);
-    let cpus = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(2);
     let ctx = WaveLaunchContext {
         soldr,
         base_target_dir: &base_target_dir,
         cache_enabled,
         trust_inherited_soldr_env,
         concurrency,
-        inherited_jobs: crate::core::EnvKey::CargoBuildJobs
-            .get_os()
-            .is_some_and(|v| !v.is_empty()),
-        step_jobs: per_step_build_jobs(cpus, concurrency),
         verbose_progress,
     };
 

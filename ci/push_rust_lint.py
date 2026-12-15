@@ -297,6 +297,20 @@ def select_checks(
     )
 
 
+def _available_memory_bytes() -> int | None:
+    """Read Linux MemAvailable when available so `resolve_parallelism` applies
+    the same 4 GiB-per-worker floor as `lint_steps_parallel.rs` (soldr#4778)."""
+    meminfo = Path("/proc/meminfo")
+    if not meminfo.is_file():
+        return None
+    for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if line.startswith("MemAvailable:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                return int(parts[1]) * 1024
+    return None
+
+
 def resolve_parallelism(check_count: int) -> int:
     if check_count <= 1:
         return max(check_count, 1)
@@ -306,7 +320,12 @@ def resolve_parallelism(check_count: int) -> int:
     cpus = os.cpu_count() or 4
     if cpus < 4:
         return 1
-    return min(check_count, max(2, min(6, (cpus + 1) // 3)))
+    # soldr#4778: drop the static `min(6, (cpus + 1) // 3)` cap; match
+    # `lint_steps_parallel::compute_lint_parallelism` by bounding only on
+    # available memory (4 GiB/worker) while daemon IPC admission governs CPU.
+    available = _available_memory_bytes()
+    mem_cap = max(1, available // (4 * 1024**3)) if available is not None else 2
+    return max(1, min(check_count, mem_cap))
 
 
 def check_env_overrides(
@@ -316,23 +335,17 @@ def check_env_overrides(
     workers: int,
     has_explicit_build_jobs: bool,
 ) -> CheckEnvOverrides:
-    """Compute disjoint CARGO_TARGET_DIR and per-step CARGO_BUILD_JOBS."""
+    """Compute disjoint CARGO_TARGET_DIR without slicing CARGO_BUILD_JOBS
+    (soldr#4778: soldr-daemon IPC admission governs compiler concurrency)."""
+    _ = (workers, has_explicit_build_jobs)
     target_dir = (
         str(base_target_dir / "lint-targets" / f"{check.tool}-{check.target}")
         if check.target != host
         else None
     )
-    build_jobs: str | None = None
-    if workers > 1 and not has_explicit_build_jobs:
-        cpus = os.cpu_count() or 4
-        # soldr#5022: partition the host CPU budget across concurrent checks
-        # without 1.5x oversubscription; the shared soldr-daemon enforces
-        # cross-worktree adaptive admission.
-        per_step_jobs = max(1, cpus // workers)
-        build_jobs = str(per_step_jobs)
     return CheckEnvOverrides(
         cargo_target_dir=target_dir,
-        cargo_build_jobs=build_jobs,
+        cargo_build_jobs=None,
     )
 
 
