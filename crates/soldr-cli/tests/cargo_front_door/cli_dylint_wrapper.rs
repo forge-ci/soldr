@@ -41,6 +41,10 @@ exec "{cargo_dylint}" "$@"
         format!(
             r#"#!/bin/sh
 echo "cargo-dylint argv=$* wrapper=${{RUSTC_WRAPPER:-}}" >> "{log}"
+if [ "${{1:-}}" = "dylint" ] && [ "${{2:-}}" = "--version" ]; then
+  printf 'cargo-dylint 6.2.0\n'
+  exit 0
+fi
 case "${{1:-}}" in
   --version) printf 'cargo-dylint 6.2.0\n'; exit 0 ;;
   --help) exit 0 ;;
@@ -500,8 +504,12 @@ fn missing_prebuilt_driver_fails_before_cargo_dylint_launch() {
         "unexpected stderr: {stderr}"
     );
     let log = fs::read_to_string(root.join("tool.log")).unwrap_or_default();
+    let lint_launch = log.lines().any(|line| {
+        line.starts_with("cargo-dylint argv=dylint ")
+            && !line.starts_with("cargo-dylint argv=dylint --version ")
+    });
     assert!(
-        !log.contains("cargo-dylint argv=dylint"),
+        !lint_launch,
         "cargo-dylint lint execution must not launch when its driver is absent: {log}"
     );
 }
@@ -741,6 +749,10 @@ exit 0
         format!(
             r#"#!/bin/sh
 echo "cargo-dylint argv=$* cache=${{SOLDR_CACHE_ENABLED:-<unset>}} wrapper=${{RUSTC_WRAPPER:-<unset>}}" >> "{log}"
+if [ "${{1:-}}" = "dylint" ] && [ "${{2:-}}" = "--version" ]; then
+  printf 'cargo-dylint 6.2.0\n'
+  exit 0
+fi
 case "${{1:-}}" in
   --version) printf 'cargo-dylint 6.2.0\n'; exit 0 ;;
   --help) exit 0 ;;
