@@ -991,6 +991,79 @@ fn report_summary_groups_repeated_normalized_identities() {
 }
 
 #[test]
+fn report_summary_tracks_stages_and_cache_outcomes_in_json_and_warnings() {
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("report directory");
+    let path = directory.path().join("events.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            "{\"stage\":\"dylint-library\",\"cache_outcome\":2,\"identity\":{\"digest\":\"probe\",\"compiler\":\"rustc\",\"crate_name\":\"rustix\"}}\n",
+            "{\"stage\":\"dylint-cook\",\"cache_outcome\":1,\"identity\":{\"digest\":\"probe\",\"compiler\":\"rustc\",\"crate_name\":\"rustix\"}}\n",
+            "{\"stage\":\"nextest-compile\",\"cache_outcome\":1,\"identity\":{\"digest\":\"unique\",\"compiler\":\"/usr/bin/cc\",\"source\":\"src/a.c\"}}\n",
+            "{\"stage\":\"clippy\",\"cache_outcome\":3,\"identity\":{\"digest\":\"probe\",\"compiler\":\"rustc\",\"crate_name\":\"rustix\"}}\n"
+        ),
+    )
+    .expect("write report");
+
+    let report = summarize_compiler_report(&path).expect("read report");
+    assert_eq!(report.compiler_executions, 4);
+    assert_eq!(report.unique_identities, 2);
+    assert_eq!(report.duplicate_executions, 2);
+    assert_eq!(report.cache_outcomes.hits, 2);
+    assert_eq!(report.cache_outcomes.misses, 1);
+    assert_eq!(report.cache_outcomes.errors, 1);
+    assert_eq!(report.cache_outcomes.unknown, 0);
+
+    let duplicate = &report.duplicates[0];
+    assert_eq!(duplicate.identity.digest, "probe");
+    assert_eq!(duplicate.executions, 3);
+    assert_eq!(
+        duplicate.stages,
+        vec!["dylint-library", "dylint-cook", "clippy"]
+    );
+    assert_eq!(duplicate.cache_outcomes.hits, 1);
+    assert_eq!(duplicate.cache_outcomes.misses, 1);
+    assert_eq!(duplicate.cache_outcomes.errors, 1);
+    assert_eq!(duplicate.stage_cache_outcomes["dylint-library"].misses, 1);
+    assert_eq!(duplicate.stage_cache_outcomes["dylint-cook"].hits, 1);
+    assert_eq!(duplicate.stage_cache_outcomes["clippy"].errors, 1);
+
+    let warning = format_duplicate_warning(duplicate);
+    assert!(
+        warning.contains("duplicate compiler identity probe executed 3 times"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("cache: hits=1, misses=1, errors=1"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("dylint-cook(hits=1, misses=0)"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("dylint-library(hits=0, misses=1)"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("clippy(hits=0, misses=0, errors=1)"),
+        "{warning}"
+    );
+
+    let summary_path = directory.path().join("events.summary.json");
+    write_compiler_run_report(&summary_path, &report).expect("write summary");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&summary_path).expect("read summary"))
+            .expect("valid summary json");
+    assert_eq!(parsed["duplicates"][0]["cache_outcomes"]["hits"], 1);
+    assert_eq!(parsed["duplicates"][0]["cache_outcomes"]["misses"], 1);
+    assert_eq!(
+        parsed["duplicates"][0]["stage_cache_outcomes"]["dylint-cook"]["hits"],
+        1
+    );
+}
+
+#[test]
 fn material_artifacts_skip_bookkeeping_and_list_real_files_in_order() {
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let target = root.path().join("target");
