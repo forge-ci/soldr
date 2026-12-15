@@ -141,16 +141,110 @@ fn waiter_outlasts_the_stall_limit_while_the_holder_heartbeats() {
     let releaser = {
         let release = release.clone();
         std::thread::spawn(move || {
-            // Well past the waiter's 150 ms stall limit.
-            std::thread::sleep(Duration::from_millis(600));
+            // Well past the waiter's 300 ms stall limit.
+            std::thread::sleep(Duration::from_millis(900));
             release.store(true, Ordering::SeqCst);
         })
     };
     let waited = Instant::now();
-    lock(temp.path(), policy(150), |_guard| Ok(())).unwrap();
-    assert!(waited.elapsed() >= Duration::from_millis(500));
+    lock(temp.path(), policy(300), |_guard| Ok(())).unwrap();
+    assert!(waited.elapsed() >= Duration::from_millis(800));
     releaser.join().unwrap();
     holder.join().unwrap();
+}
+
+/// Regression test for soldr#5006: when a progressing holder removes
+/// `.soldr-rustup-home.holder` just before releasing the OS lock after the
+/// waiter has already waited longer than `policy.stall`, the waiter must not
+/// jump back to `started.elapsed()` and falsely report `Stalled`.
+#[test]
+fn waiter_survives_holder_record_removal_before_unlock_after_stall_limit() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let home = temp.path().to_path_buf();
+    let start_barrier = Arc::new(crate::platform::wait::Barrier::new(2));
+
+    let holder = {
+        let (home, start_barrier) = (home.clone(), start_barrier.clone());
+        std::thread::spawn(move || {
+            lock(&home, policy(60_000), |guard| {
+                let holder_path = guard.home().join(HOLDER_FILE);
+                start_barrier.wait_for(Duration::from_secs(30)).unwrap();
+
+                // Heartbeat well past the waiter's 400 ms stall limit so
+                // `started.elapsed() > stall` while the waiter observes fresh
+                // heartbeats.
+                let phase1 = Instant::now();
+                while phase1.elapsed() < Duration::from_millis(550) {
+                    let file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&holder_path)
+                        .unwrap();
+                    file.set_modified(SystemTime::now()).unwrap();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+
+                // Final heartbeat, then simulate Held::drop removing `.holder`
+                // while the OS flock is still held for several announce ticks
+                // (120 ms = 3 * 40 ms announce, well under the 400 ms stall).
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&holder_path)
+                    .unwrap();
+                file.set_modified(SystemTime::now()).unwrap();
+                drop(file);
+                std::fs::remove_file(&holder_path).unwrap();
+                std::thread::sleep(Duration::from_millis(120));
+                Ok(())
+            })
+            .unwrap();
+        })
+    };
+
+    start_barrier.wait_for(Duration::from_secs(30)).unwrap();
+    lock(&home, policy(400), |_guard| Ok(())).unwrap();
+    holder.join().unwrap();
+}
+
+/// Companion check for soldr#5006: a holder that takes the OS flock without
+/// ever writing `.soldr-rustup-home.holder` must still time out as `Stalled`.
+#[test]
+fn waiter_stalls_when_holder_never_writes_holder_record() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let home = temp.path().to_path_buf();
+    let lock_path = rustup_home_lock_path(&home);
+    let locked_barrier = Arc::new(crate::platform::wait::Barrier::new(2));
+    let release = Arc::new(AtomicBool::new(false));
+
+    let holder = {
+        let (lock_path, locked_barrier, release) =
+            (lock_path.clone(), locked_barrier.clone(), release.clone());
+        std::thread::spawn(move || {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock_path)
+                .unwrap();
+            kernal_api::fs_try_lock_exclusive(&file).unwrap();
+            locked_barrier.wait_for(Duration::from_secs(30)).unwrap();
+            while !release.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = kernal_api::fs_unlock(&file);
+        })
+    };
+
+    locked_barrier.wait_for(Duration::from_secs(30)).unwrap();
+    assert!(!home.join(HOLDER_FILE).exists());
+
+    let error = lock(&home, policy(150), |_guard| Ok(())).unwrap_err();
+    release.store(true, Ordering::SeqCst);
+    holder.join().unwrap();
+
+    let RustupHomeLockError::Stalled { holder, .. } = &error else {
+        panic!("expected Stalled, got {error:?}");
+    };
+    assert_eq!(holder, "an unidentified process");
 }
 
 #[test]

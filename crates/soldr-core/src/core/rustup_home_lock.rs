@@ -248,6 +248,7 @@ fn acquire(
     policy: RustupHomeLockPolicy,
 ) -> Result<(), RustupHomeLockError> {
     let started = Instant::now();
+    let mut last_activity = started;
     loop {
         match crate::platform::wait::lock_exclusive_for(file, policy.announce) {
             Ok(()) => return Ok(()),
@@ -259,18 +260,38 @@ fn acquire(
                 })
             }
         }
-        let holder = describe_holder(holder_path);
-        // No holder record yet (the holder is between locking and recording):
-        // measure from when this wait began.
-        let idle = heartbeat_age(holder_path).unwrap_or_else(|| started.elapsed());
+        let idle = match heartbeat_age(holder_path) {
+            Some(age) => {
+                let observed = Instant::now().checked_sub(age).unwrap_or(started);
+                if observed > last_activity {
+                    last_activity = observed;
+                }
+                age
+            }
+            None => {
+                // Missing holder record: either the holder just deleted it in
+                // `Held::drop` right before unlocking, or a holder has never
+                // written one. Retry non-blocking first so a finished release
+                // acquires immediately; otherwise measure idle time from the
+                // last observed heartbeat rather than jumping back to `started`.
+                if kernal_api::fs_try_lock_exclusive(file).is_ok() {
+                    return Ok(());
+                }
+                last_activity.elapsed()
+            }
+        };
         if idle >= policy.stall {
+            if kernal_api::fs_try_lock_exclusive(file).is_ok() {
+                return Ok(());
+            }
             return Err(RustupHomeLockError::Stalled {
                 path: lock_path.to_path_buf(),
-                holder,
+                holder: describe_holder(holder_path),
                 idle_secs: idle.as_secs(),
                 stall_secs: policy.stall.as_secs(),
             });
         }
+        let holder = describe_holder(holder_path);
         eprintln!(
             "soldr: waiting for the rustup home lock to {what} -- held by {holder} \
              ({}s so far, last progress {}s ago)",
@@ -303,6 +324,21 @@ fn unix_now_secs() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
+fn write_holder_record_atomic(holder_path: &Path, record: &str) {
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp_path =
+        holder_path.with_file_name(format!("{HOLDER_FILE}.tmp-{}-{seq}", std::process::id()));
+    if std::fs::write(&temp_path, record).is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+        return;
+    }
+    if std::fs::rename(&temp_path, holder_path).is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+        let _ = std::fs::write(holder_path, record);
+    }
+}
+
 /// Held-lock bookkeeping; released on drop so a panic in the operation still
 /// unlocks and unregisters.
 struct Held {
@@ -314,12 +350,14 @@ struct Held {
 impl Held {
     fn enter(file: File, home: PathBuf, holder_path: PathBuf, what: &str) -> Self {
         // Best effort: the record is diagnostics for waiters, never a gate.
+        // Write to a sibling temp file and rename so concurrent readers never
+        // observe a truncated empty file during `O_TRUNC`.
         let record = format!(
             "pid {}\n{what}\nsince unix {}\n",
             std::process::id(),
             unix_now_secs()
         );
-        let _ = std::fs::write(&holder_path, record);
+        write_holder_record_atomic(&holder_path, &record);
         HELD_ON_THREAD.with(|held| held.borrow_mut().push(home.clone()));
         HELD_HOLDER_FILES.lock().push(holder_path.clone());
         Self {
