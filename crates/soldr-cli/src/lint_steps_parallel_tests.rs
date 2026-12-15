@@ -26,8 +26,6 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
         cache_enabled: true,
         trust_inherited_soldr_env: false,
         concurrency: 1,
-        inherited_jobs: true,
-        step_jobs: 1,
         verbose_progress: false,
     };
     let (started, launches) = std::sync::mpsc::channel();
@@ -259,8 +257,6 @@ fn attestation_runs_cross_target_steps_concurrently() {
         cache_enabled: true,
         trust_inherited_soldr_env: false,
         concurrency: 2,
-        inherited_jobs: true,
-        step_jobs: 1,
         verbose_progress: false,
     };
     let blocker = std::sync::Arc::new(std::sync::Mutex::new(None));
