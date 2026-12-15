@@ -58,7 +58,7 @@ use running_process::broker::backend_handle::DaemonProcess;
 use zccache::audit::AuditMode;
 use zccache::core::NormalizedPath;
 use zccache::embedded::{
-    AuditConfig, AuditContext, CacheOutcome, CompileOptions,
+    AdmissionDisposition, AuditConfig, AuditContext, CacheOutcome, CompileOptions,
     CompileRequest as ZccacheCompileRequest, DiskCacheLimits, DiskMaintenanceKind,
     DiskMaintenancePressure, FlushStepOutcome, HostIdentity, RuntimeHooks, ServiceLimits,
     ShutdownMode, TestHarnessAdmission, ZccacheConfig, ZccacheService,
@@ -75,10 +75,15 @@ use crate::daemon::protocol::{
 mod shutdown_gate;
 use shutdown_gate::CompileShutdownGate;
 
+#[path = "zccache_embedded_build_outcomes.rs"]
+mod build_outcomes;
+use build_outcomes::BuildOutcomes;
+
 /// Soldr-side handle around a started [`ZccacheService`]. Cheap to
 /// clone (the inner handle is `Arc`-shared).
 #[derive(Clone)]
 pub struct SoldrZccacheService {
+    build_outcomes: Arc<BuildOutcomes>,
     inner: Arc<ZccacheService>,
     shutdown_gate: CompileShutdownGate,
     compile_admission: Arc<crate::resident_compile_admission::ResidentCompileAdmission>,
@@ -217,6 +222,10 @@ fn soldr_compile_options() -> CompileOptions {
 }
 
 impl SoldrZccacheService {
+    pub(crate) fn finish_build(&self, id: u64, completed: u32) -> Option<CompileStatsInfo> {
+        self.build_outcomes.finish(id, completed)
+    }
+
     /// Start the embedded service. Must be called from inside the
     /// daemon's tokio runtime (the function is `async` for exactly
     /// that reason). Creates the cache root directory if missing.
@@ -337,6 +346,7 @@ impl SoldrZccacheService {
                 zccache_start_ms,
             },
             unit_history,
+            build_outcomes: Arc::default(),
             kv_store: Arc::new(soldr_platform::sync::Mutex::new(None)),
         })
     }
@@ -491,9 +501,15 @@ impl SoldrZccacheService {
             .await;
         progress.complete();
         crate::daemon::compile_profile::mark_compile_end();
-        let zresp = zresult
-            .map_err(|e| EmbeddedServiceError::Compile(e.to_string()))?
-            .response;
+        let observed = zresult.map_err(|e| EmbeddedServiceError::Compile(e.to_string()))?;
+        if let Some(lifecycle) = req.lifecycle.as_ref() {
+            self.build_outcomes.record(
+                lifecycle,
+                observed.observation.cache_outcome,
+                observed.observation.admission,
+            );
+        }
+        let zresp = observed.response;
         // soldr#3152 step 4: remember this unit's measured memory (zccache
         // 1.13.24 reports it per compile). A cache hit spawned no compiler and
         // reports nothing, which the history ignores.

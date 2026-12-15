@@ -69,6 +69,14 @@ Current cache behavior:
   external compiler cache in Cargo's wrapper slot, use
   `SOLDR_RUSTC_WRAPPER=/path/to/zccache soldr cargo ...`.
 - zccache integration currently targets Rust builds through the cargo front door
+- The managed Cargo summary counts compiler requests for the build session,
+  including native jobs from build scripts. A Cargo unit can launch many jobs.
+  If the lifecycle count and the observed outcomes disagree, Soldr withholds
+  the summary. The saved-time estimate and staged profile use daemon totals.
+  When the daemon sees additional compilations, the summary reports zero
+  saved time and omits the staged profile. Archived raw compiler journals
+  span the build interval and can include concurrent work. Use the archived
+  session stats or `soldr logs show <id> --json` for scoped counts.
 - session logs and archived reports live under
   `<soldr-root>/cache/zccache/history/`; the embedded service's versioned
   state and compile journal live under

@@ -229,17 +229,9 @@ fn read_session_baseline(
     serde_json::from_str(&raw).ok()
 }
 
-/// soldr#1538: number of rustc-wrapper invocations (cache hits + misses +
-/// non-cacheable) the daemon has recorded for this session since
-/// [`capture_build_baseline`] snapshotted the baseline, without consuming
-/// (removing) the baseline file — unlike [`finalize_build_session_stats`],
-/// which is still the sole owner of that cleanup and runs later in the
-/// invocation. Used by the rust-plan save-tail (issue #1538) to prove that
-/// a just-finished cargo invocation could not have written anything new
-/// into `target/`: `Some(0)` only when the daemon was reachable at both
-/// baseline and now, so a real zero was observed rather than assumed.
-/// `None` when the daemon was unreachable at either end — callers must
-/// treat that as "unproven" and never skip on it.
+/// Daemon-wide compilation delta for the rust-plan save decision (soldr#1538).
+/// Only an observed zero permits skipping a save. Concurrent builds can force
+/// an extra save. Finalization consumes the baseline after this check.
 pub(crate) fn compilations_since_baseline(
     zccache_dir: &std::path::Path,
     session_id: &str,
@@ -260,13 +252,8 @@ fn compilation_delta(baseline: &CompileStatsInfo, current: &CompileStatsInfo) ->
         .checked_sub(baseline.total_compilations)
 }
 
-/// soldr#1368 observability restore — build-start half. Snapshot the
-/// embedded zccache compile counters (via the soldr-daemon) so
-/// [`finalize_build_session_stats`] can diff them into per-build
-/// hit/miss figures. Best-effort: if the daemon isn't up yet no baseline
-/// is written, and the finalize step then treats the baseline as all
-/// zero — correct because a daemon that starts fresh for this build has
-/// cumulative counters equal to this build's stats.
+/// Capture daemon-wide counters for cache save decisions and auxiliary
+/// timing deltas. The build's own hit/miss counts arrive at finalization.
 pub(crate) fn capture_build_baseline(zccache_dir: &std::path::Path, session_id: &str) {
     if validate_session_id(session_id).is_err() {
         return;
@@ -279,51 +266,63 @@ pub(crate) fn capture_build_baseline(zccache_dir: &std::path::Path, session_id: 
     }
 }
 
-/// soldr#1368 observability restore — build-end half. Diff the embedded
-/// zccache compile counters against the build-start baseline and write
-/// the per-build hit/miss summary to `last-session-stats.json`, the
-/// artifact `soldr cache report` (and the perf harness) read. Restores
-/// the reporting the pre-#1368 managed `zccache session-end` path used
-/// to produce. A missing baseline is treated as all-zero (fresh daemon).
-/// No-op when the daemon is unreachable at end (nothing to report) — which
-/// leaves the *previous* invocation's file in place, so what is written is
-/// keyed with [`key_session_stats`] and readers reject a file from another
-/// session (soldr#3540).
-pub(crate) fn finalize_build_session_stats(zccache_dir: &std::path::Path, session_id: &str) {
-    if validate_session_id(session_id).is_err() {
-        return;
-    }
-    let Ok(paths) = SoldrPaths::new() else {
-        return;
-    };
-    let Some(current) = embedded_compile_stats(&paths) else {
-        return;
-    };
-    let baseline = read_session_baseline(zccache_dir, session_id).unwrap_or_default();
-    if let Some(stats) = compute_session_stats(Some(&baseline), Some(&current)) {
-        let path = crate::cache_lib::session_stats_path(zccache_dir);
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let stats = key_session_stats(stats, session_id);
-        if let Ok(json) = serde_json::to_string(&stats) {
-            let _ = std::fs::write(&path, json);
+/// Only the session lifecycle can attribute outcomes to this invocation.
+/// zccache exposes time saved and staged telemetry only daemon-wide. Keep
+/// these auxiliary measurements when the interval covers just this build.
+fn scoped_session_stats(
+    scoped: &CompileStatsInfo,
+    baseline: &CompileStatsInfo,
+    current: Option<&CompileStatsInfo>,
+) -> Option<serde_json::Value> {
+    let mut stats = compute_session_stats(Some(&CompileStatsInfo::default()), Some(scoped))?;
+    if let Some(current) = current {
+        if compilation_delta(baseline, current) == Some(scoped.total_compilations) {
+            let delta = compute_session_stats(Some(baseline), Some(current))?;
+            stats["time_saved_ms"] = delta["time_saved_ms"].clone();
+            if let Some(profile) = delta.get("phase_profile") {
+                stats["phase_profile"] = profile.clone();
+            }
         }
     }
-    if let Ok(path) = session_baseline_path(zccache_dir, session_id) {
-        let _ = std::fs::remove_file(path);
+    Some(stats)
+}
+
+/// Publish the latest report atomically, retaining our own copy across
+/// concurrent finalization by other Cargo invocations (soldr#4966).
+pub(crate) fn finalize_build_session_stats(
+    session: &crate::build_cache_session::BuildCacheSession,
+    scoped: Option<CompileStatsInfo>,
+) {
+    use std::io::Write as _;
+    let (root, id) = (&session.cache_dir, &session.session_id);
+    let Ok(path) = session_baseline_path(root, id) else {
+        return;
+    };
+    let baseline = read_session_baseline(root, id).unwrap_or_default();
+    let _ = std::fs::remove_file(path);
+    let Some(scoped) = scoped else { return };
+    let current = SoldrPaths::new()
+        .ok()
+        .and_then(|paths| embedded_compile_stats(&paths));
+    let Some(stats) = scoped_session_stats(&scoped, &baseline, current.as_ref()) else {
+        return;
+    };
+    let Ok(json) = serde_json::to_string(&key_session_stats(stats, id)) else {
+        return;
+    };
+    let json = session.final_stats.get_or_init(|| json);
+    let Some(parent) = session.session_stats_path.parent() else {
+        return;
+    };
+    if let Ok(mut temp) = kernal_api::fs::TemporaryFile::new_in(parent) {
+        if temp.write_all(json.as_bytes()).is_ok() {
+            let _ = temp.persist(&session.session_stats_path);
+        }
     }
 }
 
-/// soldr#3540: stamp the baseline-diff with the session that produced it.
-///
-/// `last-session-stats.json` is a fixed name shared by every front-door
-/// invocation, so the counters alone cannot say *which* build they came from.
-/// When [`finalize_build_session_stats`] no-ops — the daemon is unreachable
-/// at end of build — the file still holds the previous invocation's numbers;
-/// keying it lets `read_build_cache_summary` tell that stale file from this
-/// session's own and report "no stats for this session" instead of repeating
-/// the prior build's figures verbatim.
+/// Stamp the shared report so readers can detect a stale or concurrent
+/// writer if this build could not finalize its own statistics (soldr#3540).
 fn key_session_stats(mut stats: serde_json::Value, session_id: &str) -> serde_json::Value {
     stats["session_id"] = serde_json::json!(session_id);
     stats
@@ -819,6 +818,30 @@ mod tests {
             total_compilations,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn scoped_stats_ignore_other_builds_but_keep_isolated_timings() {
+        let mut ours = compile_stats(13);
+        ours.cache_hits = 7;
+        ours.non_cacheable = 6;
+        let mut all = compile_stats(23);
+        all.cache_hits = 7;
+        all.cache_misses = 4;
+        all.non_cacheable = 12;
+        all.time_saved_ms = 9000;
+        let baseline = compile_stats(0);
+        let overlap = super::scoped_session_stats(&ours, &baseline, Some(&all)).unwrap();
+        assert_eq!(overlap["hits"], 7);
+        assert_eq!(overlap["misses"], 0);
+        assert_eq!(overlap["non_cacheable"], 6);
+        assert_eq!(overlap["compilations"], 13);
+        assert_eq!(overlap["time_saved_ms"], 0);
+
+        all = ours.clone();
+        all.time_saved_ms = 1234;
+        let isolated = super::scoped_session_stats(&ours, &baseline, Some(&all)).unwrap();
+        assert_eq!(isolated["time_saved_ms"], 1234);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::path::Path;
 use crate::daemon::protocol::BuildCacheSummary;
 
 /// Read the per-build cache summary from the session stats file (the
-/// baseline-diff `last-session-stats.json`).
+/// shared `last-session-stats.json`) when no in-memory summary is available.
 ///
 /// soldr#3540: the file name is fixed and shared by every front-door
 /// invocation, and `finalize_build_session_stats` is a no-op when the daemon
@@ -23,6 +23,19 @@ pub(crate) fn read_build_cache_summary(stats_path: &Path, session_id: &str) -> S
     let Ok(raw) = std::fs::read_to_string(stats_path) else {
         return SessionStatsRead::Missing;
     };
+    parse_summary(&raw, session_id)
+}
+
+pub(crate) fn session_summary(
+    session: &crate::build_cache_session::BuildCacheSession,
+) -> SessionStatsRead {
+    match session.final_stats.get() {
+        Some(raw) => parse_summary(raw, &session.session_id),
+        None => read_build_cache_summary(&session.session_stats_path, &session.session_id),
+    }
+}
+
+fn parse_summary(raw: &str, session_id: &str) -> SessionStatsRead {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(raw.trim()) else {
         return SessionStatsRead::Missing;
     };
@@ -74,4 +87,25 @@ impl SessionStatsRead {
 
 fn json_u64(value: &serde_json::Value, key: &str) -> Option<u64> {
     value.get(key).and_then(serde_json::Value::as_u64)
+}
+
+#[test]
+fn retained_summary_survives_another_build_finishing() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let session = crate::build_cache_session::BuildCacheSession {
+        cache_dir: dir.path().into(),
+        session_id: "one".into(),
+        session_log_path: dir.path().join("session.log"),
+        journal_path: dir.path().join("journal"),
+        session_stats_path: dir.path().join("last-session-stats.json"),
+        final_stats: std::sync::OnceLock::from(
+            r#"{"status":"ok","session_id":"one","hits":7}"#.to_string(),
+        ),
+    };
+    std::fs::write(
+        &session.session_stats_path,
+        r#"{"status":"ok","session_id":"two","hits":2}"#,
+    )
+    .unwrap();
+    assert_eq!(session_summary(&session).fresh().unwrap().hits, 7);
 }

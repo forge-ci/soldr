@@ -41,6 +41,7 @@ fn dylint_library_child_keeps_wrapper_route_and_store_remap_after_sanitizing() {
                     session_id: "fixture".into(),
                     session_log_path: tmp.path().join("log"),
                     journal_path: tmp.path().join("journal"),
+                    final_stats: Default::default(),
                     session_stats_path: tmp.path().join("stats"),
                 },
                 child_env: crate::zccache::ZccacheChildEnv {

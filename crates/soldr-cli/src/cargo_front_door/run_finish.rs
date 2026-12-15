@@ -70,10 +70,7 @@ impl FrontDoorBuildSession {
             started_at_ms,
         );
         profile.mark("build_session_ipc_spawn");
-        // soldr#1368 observability restore: snapshot the embedded zccache
-        // compile counters just before cargo runs so `finish_zccache_session`
-        // can diff start-vs-end into the per-build hit/miss summary written to
-        // `last-session-stats.json`.
+        // Snapshot daemon-wide counters for auxiliary timings and cache saves.
         if let Some(session) = prepared.cache_plan.zccache_session() {
             crate::cache::capture_build_baseline(&session.cache_dir, &session.session_id);
         }
@@ -226,15 +223,15 @@ fn handle_aborted_cargo_run(
     let timeout = cargo_run_error_is_timeout(&err);
     let ended_at_ms = current_unix_ms();
     let session_id = session.session_id;
-    let daemon_finalized =
-        crate::daemon::client::build_session_end(paths, session_id, -1, ended_at_ms).is_ok();
+    let end = crate::daemon::client::build_session_end(paths, session_id, -1, ended_at_ms);
+    let daemon_finalized = end.is_ok();
     if !daemon_finalized {
         persist_build_session_end_fallback(paths, session_id, -1, ended_at_ms);
     }
     let cleanup = cleanup_after_aborted_cargo_run(&prepared.cache_plan, args, timeout);
     let finish_result = prepared
         .cache_plan
-        .finish_zccache_session(setup.command_lifetime_shutdown_timeout);
+        .finish_zccache_session(setup.command_lifetime_shutdown_timeout, end.ok().flatten());
     let build_log_paths = session.persist_history(prepared, -1, ended_at_ms, daemon_finalized);
     let build_log = session.write_build_log(prepared, ended_at_ms, -1, Vec::new());
     crate::cache_lib::build_active::set(false);
@@ -406,13 +403,13 @@ fn complete_cargo_run(
     // error we fall back to the direct-redb finalization below.
     let ended_at_ms = current_unix_ms();
     let session_id = session.session_id;
-    let daemon_finalized = crate::daemon::client::build_session_end(
+    let end = crate::daemon::client::build_session_end(
         paths,
         session_id,
         effective_exit_code,
         ended_at_ms,
-    )
-    .is_ok();
+    );
+    let daemon_finalized = end.is_ok();
     if !daemon_finalized {
         persist_build_session_end_fallback(paths, session_id, effective_exit_code, ended_at_ms);
     }
@@ -435,7 +432,7 @@ fn complete_cargo_run(
 
     let finish_result = prepared
         .cache_plan
-        .finish_zccache_session(setup.command_lifetime_shutdown_timeout);
+        .finish_zccache_session(setup.command_lifetime_shutdown_timeout, end.ok().flatten());
     let build_log_paths =
         session.persist_history(prepared, effective_exit_code, ended_at_ms, daemon_finalized);
     let build_log = session.write_build_log(
@@ -447,7 +444,7 @@ fn complete_cargo_run(
             .map(fingerprint_noise::extract_dirty_records)
             .unwrap_or_default(),
     );
-    // soldr#2302: automatic cache-stats summary from the session baseline-diff
+    // soldr#2302: automatic cache-stats summary from this session
     // (precisely build-scoped), printed just above the log-paths block.
     cache_states::emit_build_stats(&prepared.cache_plan, &prepared.args);
     // soldr#1813: tell the user where the logs went. Printed here because this

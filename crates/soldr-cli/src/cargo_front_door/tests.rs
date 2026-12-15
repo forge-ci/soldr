@@ -2140,6 +2140,7 @@ fn persist_build_log_history_trusts_daemon_finalized_aggregate() {
         session_id: "test-session".to_string(),
         session_log_path: session_dir.join("last-session.log"),
         journal_path: session_dir.join("last-session.jsonl"),
+        final_stats: Default::default(),
         session_stats_path: session_dir.join("last-session-stats.json"),
     };
 
@@ -2174,8 +2175,6 @@ fn persist_build_log_history_trusts_daemon_finalized_aggregate() {
 
 #[test]
 fn persist_build_log_history_excludes_stale_legacy_session_files() {
-    // Regression for #1827: fixed-name legacy files belong to no current
-    // embedded-service build and must never enter per-build history.
     let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let session_dir = root.path().join("zc");
@@ -2185,6 +2184,7 @@ fn persist_build_log_history_excludes_stale_legacy_session_files() {
         session_id: "stale-global-session".to_string(),
         session_log_path: session_dir.join("last-session.log"),
         journal_path: session_dir.join("last-session.jsonl"),
+        final_stats: Default::default(),
         session_stats_path: session_dir.join("last-session-stats.json"),
     };
     let sentinel = "DO_NOT_ARCHIVE_THIS_LEGACY_SECRET";
@@ -2250,7 +2250,7 @@ fn persist_build_log_history_excludes_stale_legacy_session_files() {
         assert!(log_paths.journal_path.is_none());
         assert!(log_paths.archived_session_log_path.is_none());
         assert!(log_paths.archived_journal_path.is_none());
-        assert!(log_paths.archived_session_stats_path.is_some());
+        assert!(log_paths.archived_session_stats_path.is_none());
         assert!(log_paths.archived_compile_journal_path.is_some());
     }
 }

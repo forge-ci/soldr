@@ -14,8 +14,8 @@
 //!   that point — the honest signal is a soldr-owned line emitted once the
 //!   compile resolves.
 //! - **Stats summary.** At the tail, one line reports hits/misses/hit-rate and
-//!   the time the cache saved, read from the session baseline-diff stats (not
-//!   the journal), so it is precisely scoped to this build. The stats file is
+//!   the time the cache saved when available. Finalization returns counters
+//!   keyed to the build lifecycle (soldr#4966). The latest stats file is
 //!   fixed-name and shared by every invocation, so it is keyed to the session
 //!   that wrote it: a file from an earlier build prints
 //!   `no stats for this session` instead of the previous build's numbers
@@ -101,9 +101,9 @@ pub(crate) fn cache_stats_message(summary: &BuildCacheSummary, use_color: bool) 
     ))
 }
 
-/// The build-scoped cache summary reader lives in `cache_stats_file` (per-file
-/// line ceiling); re-exported here beside the annotations that consume it.
-pub(crate) use super::cache_stats_file::{read_build_cache_summary, SessionStatsRead};
+#[cfg(test)]
+use super::cache_stats_file::read_build_cache_summary;
+use super::cache_stats_file::SessionStatsRead;
 
 /// Start the live per-unit tail for a cache-enabled build. Returns `None`
 /// (printing nothing) for a `--no-cache` run with no session or when the
@@ -162,7 +162,7 @@ pub(crate) fn emit_build_stats(cache_plan: &CargoCachePlan, args: &[String]) {
     let Some(session) = cache_plan.zccache_session() else {
         return;
     };
-    match read_build_cache_summary(&session.session_stats_path, &session.session_id) {
+    match super::cache_stats_file::session_summary(session) {
         SessionStatsRead::Fresh(summary) => emit_cache_stats(Some(&summary)),
         // Nothing was ever written for this cache directory: an empty
         // invocation keeps printing nothing.
