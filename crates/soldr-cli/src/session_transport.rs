@@ -531,11 +531,13 @@ async fn read_negotiated_with_deadlines<S>(
 where
     S: kernal_api::rt::tokio::io::AsyncRead + Unpin,
 {
+    let watch = crate::broker_deadlines::StallWatch::start();
     read_negotiated_with_pressure(
         stream,
         expected_request_id,
         deadlines,
-        crate::broker_deadlines::PressureReading::sample,
+        || watch.mark(),
+        || watch.reading(),
     )
     .await
 }
@@ -545,6 +547,7 @@ async fn read_negotiated_with_pressure<S>(
     stream: &mut S,
     expected_request_id: u64,
     deadlines: crate::broker_deadlines::BrokerDeadlines,
+    mark: impl Fn(),
     pressure: impl Fn() -> crate::broker_deadlines::PressureReading,
 ) -> io::Result<ReadyRoute>
 where
@@ -555,6 +558,10 @@ where
     let route_ceiling = started + deadlines.route_ceiling;
     let mut first_response_limit = deadlines.first_response;
     let mut response_deadline = started + first_response_limit;
+    // soldr#4997: when the broker's last frame arrived, and whether this
+    // silence has already been granted its one bounded grace.
+    let mut last_frame_at = started;
+    let mut silence_extended = false;
     let mut pending_handoff: Option<(Vec<u8>, u64, ReadyRoute)> = None;
     let mut last_progress: Option<crate::broker_server::RouteProgress> = None;
     let mut buf: Vec<u8> = Vec::new();
@@ -599,8 +606,10 @@ where
                     );
                 }
                 last_progress = Some(progress);
-                response_deadline =
-                    kernal_api::rt::tokio::time::Instant::now() + deadlines.progress_silence;
+                last_frame_at = kernal_api::rt::tokio::time::Instant::now();
+                silence_extended = false;
+                mark();
+                response_deadline = last_frame_at + deadlines.progress_silence;
                 continue;
             }
             if FrameKind::try_from(frame.kind) == Ok(FrameKind::Event)
@@ -748,11 +757,34 @@ where
                     response_deadline = started + extended;
                     continue;
                 }
+                // soldr#4997: a broker that already answered and then went
+                // quiet is stalled, not absent. One bounded grace per silence.
+                let grace = (pending_handoff.is_none()
+                    && last_progress.is_some()
+                    && !silence_extended
+                    && deadline == response_deadline)
+                    .then(|| {
+                        crate::broker_deadlines::stretch_progress_silence(
+                            &deadlines,
+                            pressure(),
+                            &context(),
+                        )
+                    })
+                    .flatten();
+                if let Some(total) = grace {
+                    silence_extended = true;
+                    response_deadline = last_frame_at + total;
+                    continue;
+                }
                 let reason = crate::broker_deadlines::handshake_timeout_reason(
                     pending_handoff.is_some(),
                     deadline == route_ceiling,
-                    response_deadline == started + first_response_limit,
-                    deadline - started,
+                    last_progress.is_none(),
+                    if last_progress.is_some() {
+                        deadline - last_frame_at
+                    } else {
+                        deadline - started
+                    },
                 );
                 let message = format!("{reason} ({})", context());
                 eprintln!("soldr: {message}");

@@ -590,6 +590,7 @@ async fn handle_connection(
         std::time::Instant::now() + deadlines.route_ceiling,
     );
     let mut observed_progress = state.launcher.subscribe_progress();
+    let mut watch = crate::broker_deadlines::RouteWatch::new(&deadlines);
     let mut latest_route_result = "broker accepted the route request".to_string();
     let heartbeat_interval = route_progress_heartbeat_interval(deadlines.progress_silence);
     let mut heartbeat = tokio::time::interval_at(
@@ -635,6 +636,7 @@ async fn handle_connection(
                 progress = observed_progress.recv() => {
                     match progress {
                         Ok(progress) if progress.service_name == hello.service_name => {
+                            watch.frame(&hello.service_name);
                             latest_route_result = progress.latest_result.clone();
                             write_progress(&mut stream, &request, RouteProgress {
                                 stage: progress.stage.into(),
@@ -651,6 +653,7 @@ async fn handle_connection(
                     }
                 }
                 _ = heartbeat.tick() => {
+                    watch.frame(&hello.service_name);
                     write_progress(&mut stream, &request, RouteProgress {
                         stage: "route-wait".into(),
                         attempt,
@@ -661,6 +664,7 @@ async fn handle_connection(
                 }
                 _ = tokio::time::sleep_until(route_ceiling) => {
                     route.abort();
+                    watch.ceiling_expired(&hello.service_name, attempt);
                     break 'acquire refused(
                         ErrorCode::ErrorBackendSpawnFailed,
                         format!(

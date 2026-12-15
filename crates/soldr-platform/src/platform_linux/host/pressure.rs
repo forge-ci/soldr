@@ -1,7 +1,7 @@
 //! Linux host utilization and PSI from procfs.
 
 use super::resources::cgroup_v2_dir_from;
-use crate::host::pressure::{CpuTicks, HostPressure, MemoryHeadroom, Pressure};
+use crate::host::pressure::{CpuTicks, HostPressure, MemoryHeadroom, Pressure, StallTotals};
 use crate::host::resources::{meminfo_bytes, HostResourceSnapshot, CGROUP_V2_ROOT};
 use std::fs;
 use std::path::Path;
@@ -29,6 +29,43 @@ pub(crate) fn read_memory_pressure() -> Option<Pressure> {
 /// the host.
 pub(crate) fn read_cpu_pressure() -> Option<Pressure> {
     cpu_pressure_at(Path::new("/proc"), Path::new(CGROUP_V2_ROOT))
+}
+
+/// Cumulative PSI stall time (soldr#4997) of memory, I/O and CPU for the
+/// caller's own cgroup, else the host. Deltas of these counters show a brief
+/// throttle that the ten-second `avg10` averages smooth away.
+pub(crate) fn read_stall_totals() -> Option<StallTotals> {
+    stall_totals_at(Path::new("/proc"), Path::new(CGROUP_V2_ROOT))
+}
+
+fn stall_totals_at(proc: &Path, cgroup_root: &Path) -> Option<StallTotals> {
+    let cgroup = own_cgroup(proc, cgroup_root);
+    let read = |resource: &str| {
+        let own = cgroup
+            .as_deref()
+            .map(|dir| dir.join(format!("{resource}.pressure")));
+        own.and_then(|path| fs::read_to_string(path).ok())
+            .or_else(|| fs::read_to_string(proc.join("pressure").join(resource)).ok())
+            .and_then(|raw| parse_stall_totals(&raw))
+    };
+    Some(StallTotals {
+        memory: read("memory")?,
+        io: read("io")?,
+        cpu: read("cpu")?,
+    })
+}
+
+/// `(some, full)` cumulative stall microseconds. CPU `full` may be absent on
+/// older kernels, in which case it reads as zero.
+fn parse_stall_totals(input: &str) -> Option<(u64, u64)> {
+    let total = |category: &str| {
+        input
+            .lines()
+            .find(|line| line.split_ascii_whitespace().next() == Some(category))?
+            .split_ascii_whitespace()
+            .find_map(|field| field.strip_prefix("total=")?.parse::<u64>().ok())
+    };
+    Some((total("some")?, total("full").unwrap_or(0)))
 }
 
 /// Cumulative `(nr_periods, nr_throttled)` of the most-throttled cgroup in the
@@ -247,6 +284,16 @@ mod tests {
         let new = cpu_ticks("cpu 101 35 44 777 103 2 3 0 9 6").unwrap();
         assert_eq!(cpu_percent(old, new), Some(20.0));
         assert_eq!(cpu_percent(old, old), None);
+    }
+
+    #[test]
+    fn stall_totals_read_the_cumulative_microsecond_counters() {
+        let sample =
+            "some avg10=17.82 avg60=3.00 total=300\nfull avg10=0.21 avg60=0.30 total=101\n";
+        assert_eq!(parse_stall_totals(sample), Some((300, 101)));
+        let old_cpu = "some avg10=1.00 avg60=1.00 total=77\n";
+        assert_eq!(parse_stall_totals(old_cpu), Some((77, 0)));
+        assert_eq!(parse_stall_totals("full avg10=0 total=5"), None);
     }
 
     #[test]

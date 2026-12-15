@@ -695,6 +695,7 @@ fn a_silent_broker_under_cpu_pressure_gets_the_extended_first_response_deadline(
             &mut client,
             1,
             crate::broker_deadlines::BrokerDeadlines::defaults(),
+            || {},
             || {
                 probes.set(probes.get() + 1);
                 crate::broker_deadlines::PressureReading {
@@ -703,6 +704,7 @@ fn a_silent_broker_under_cpu_pressure_gets_the_extended_first_response_deadline(
                         some: 41.0,
                         full: 6.0,
                     }),
+                    io: None,
                     cpu_throttled: None,
                 }
             },
@@ -726,16 +728,21 @@ fn pressure_never_extends_past_the_stretched_deadline_or_without_pressure() {
         // Silent forever with pressure: fails at the 60 s stretch, not later.
         let (mut client, _server) = kernal_api::rt::tokio::io::duplex(64);
         let started = kernal_api::rt::tokio::time::Instant::now();
-        let error = read_negotiated_with_pressure(&mut client, 1, deadlines, || {
-            crate::broker_deadlines::PressureReading {
+        let error = read_negotiated_with_pressure(
+            &mut client,
+            1,
+            deadlines,
+            || {},
+            || crate::broker_deadlines::PressureReading {
                 memory: Some(soldr_platform::host::pressure::Pressure {
                     some: 12.0,
                     full: 3.0,
                 }),
                 cpu: None,
+                io: None,
                 cpu_throttled: None,
-            }
-        })
+            },
+        )
         .await
         .expect_err("a silent broker must still fail");
         assert!(
@@ -746,9 +753,156 @@ fn pressure_never_extends_past_the_stretched_deadline_or_without_pressure() {
         // Silent with no pressure reading: the plain 10 s deadline.
         let (mut client, _server) = kernal_api::rt::tokio::io::duplex(64);
         let started = kernal_api::rt::tokio::time::Instant::now();
-        read_negotiated_with_pressure(&mut client, 1, deadlines, Default::default)
+        read_negotiated_with_pressure(&mut client, 1, deadlines, || {}, Default::default)
             .await
             .expect_err("a silent broker must fail");
         assert_eq!(started.elapsed(), deadlines.first_response);
+    });
+}
+
+fn progress_bytes(request_id: u64, elapsed_ms: u64) -> Vec<u8> {
+    let progress = crate::broker_server::RouteProgress {
+        stage: "route-wait".into(),
+        attempt: 1,
+        elapsed_ms,
+        latest_result: "broker accepted the route request".into(),
+        retry_after_ms: 0,
+    };
+    encode_framed(&Frame {
+        envelope_version: running_process::broker::protocol::PROTOCOL_VERSION,
+        kind: FrameKind::Event as i32,
+        payload_protocol: crate::broker_server::ROUTE_PROGRESS_PAYLOAD_PROTOCOL,
+        payload: progress.encode_to_vec(),
+        request_id,
+        payload_encoding: PayloadEncoding::None as i32,
+        ..Default::default()
+    })
+    .expect("encode progress")
+}
+
+/// A broker that sends one progress frame at once, then goes quiet for
+/// `silence` (a runtime the kernel is throttling), then replies if `reply`.
+async fn progress_then_silence(
+    mut server: kernal_api::rt::tokio::io::DuplexStream,
+    silence: Duration,
+    reply: bool,
+) {
+    server
+        .write_all(&progress_bytes(1, 0))
+        .await
+        .expect("write progress");
+    kernal_api::rt::tokio::time::sleep(silence).await;
+    if reply {
+        late_negotiated_reply(server, Duration::ZERO, false).await;
+    } else {
+        kernal_api::rt::tokio::time::sleep(Duration::from_secs(600)).await;
+    }
+}
+
+fn paused_runtime() -> kernal_api::rt::tokio::runtime::Runtime {
+    kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
+}
+
+/// soldr#4997: the first-response stretch also honours I/O pressure, which is
+/// what jw22zc3 shows (I/O PSI full avg10 35-55 %) while memory and CPU PSI
+/// sit below their thresholds.
+#[test]
+fn a_silent_broker_under_io_pressure_gets_the_extended_first_response_deadline() {
+    paused_runtime().block_on(async {
+        let (mut client, server) = kernal_api::rt::tokio::io::duplex(4096);
+        kernal_api::rt::tokio::spawn(late_negotiated_reply(
+            server,
+            Duration::from_secs(40),
+            false,
+        ));
+        let route = read_negotiated_with_pressure(
+            &mut client,
+            1,
+            crate::broker_deadlines::BrokerDeadlines::defaults(),
+            || {},
+            || crate::broker_deadlines::PressureReading {
+                io: Some(soldr_platform::host::pressure::Pressure {
+                    some: 60.0,
+                    full: 40.0,
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("an I/O-stalled broker must not be declared dead at 10 s");
+        assert_eq!(route.backend_pipe, "late-pipe");
+    });
+}
+
+/// soldr#4997 (b): three of the four jw22zc3 failures were progress-silence
+/// expiries after `broker accepted the route request`. A broker that already
+/// proved itself alive (it sent progress) and then stalls gets one bounded
+/// grace instead of failing at 5 s -- even when no pressure reading explains it.
+#[test]
+fn a_broker_that_stalls_after_progress_gets_the_bounded_silence_grace() {
+    paused_runtime().block_on(async {
+        for pressure in [
+            crate::broker_deadlines::PressureReading::default(),
+            crate::broker_deadlines::PressureReading {
+                io: Some(soldr_platform::host::pressure::Pressure {
+                    some: 60.0,
+                    full: 40.0,
+                }),
+                ..Default::default()
+            },
+        ] {
+            let (mut client, server) = kernal_api::rt::tokio::io::duplex(4096);
+            kernal_api::rt::tokio::spawn(progress_then_silence(
+                server,
+                Duration::from_secs(12),
+                true,
+            ));
+            let marks = std::cell::Cell::new(0_u32);
+            let route = read_negotiated_with_pressure(
+                &mut client,
+                1,
+                crate::broker_deadlines::BrokerDeadlines::defaults(),
+                || marks.set(marks.get() + 1),
+                move || pressure,
+            )
+            .await
+            .expect("a live broker stalled for 12 s must not fail the build");
+            assert_eq!(route.backend_pipe, "late-pipe");
+            assert_eq!(
+                marks.get(),
+                1,
+                "the stall window restarts on each progress frame"
+            );
+        }
+    });
+}
+
+/// The grace is bounded: true silence still fails, 30 s after the last frame.
+#[test]
+fn silence_after_progress_still_fails_at_the_bounded_grace() {
+    paused_runtime().block_on(async {
+        let (mut client, server) = kernal_api::rt::tokio::io::duplex(4096);
+        kernal_api::rt::tokio::spawn(progress_then_silence(
+            server,
+            Duration::from_secs(600),
+            false,
+        ));
+        let started = kernal_api::rt::tokio::time::Instant::now();
+        let error = read_negotiated_with_pressure(
+            &mut client,
+            1,
+            crate::broker_deadlines::BrokerDeadlines::defaults(),
+            || {},
+            Default::default,
+        )
+        .await
+        .expect_err("a broker silent forever must fail");
+        let text = error.to_string();
+        assert!(text.contains("progress-silence deadline"), "{text}");
+        assert_eq!(started.elapsed(), Duration::from_secs(30));
     });
 }
