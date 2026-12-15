@@ -518,36 +518,33 @@ impl SoldrZccacheService {
             crate::memory_estimate::unit_key(&req.args),
             crate::amalgamation::rust_crate_name(&req.args).map(str::to_string),
         );
-        // Keep zccache's compile state behind one heap indirection. Its
-        // streaming implementation nests a large compile pipeline future;
-        // carrying that state inline makes this adapter's callers inherit the
-        // full stack footprint even when they only use the buffered API.
+        // Keep zccache's compile state behind a non-inlined heap indirection
+        // (soldr#4993). Its streaming implementation nests a multi-KiB compile
+        // pipeline future; constructing and boxing it in a separate callee
+        // keeps `SoldrZccacheService::compile`'s own stack frame tiny even
+        // without LLVM stack-slot coloring.
         crate::daemon::compile_profile::mark_compile_start();
         let mut filter = stream::StderrLineFilter::default();
         let mut done = None;
         let zresult = crate::admission_progress::CURRENT
             .scope(
                 progress.0,
-                Box::pin(self.inner.compile_streaming_with_options(
-                    zreq,
-                    soldr_compile_options(),
-                    |chunk| match chunk {
-                        CompileChunk::Stdout(bytes) => on_output(CompileOutput::Stdout(bytes)),
-                        CompileChunk::Stderr(bytes) => {
-                            let ready = filter.push(&bytes);
-                            if !ready.is_empty() {
-                                on_output(CompileOutput::Stderr(ready));
-                            }
+                compile_streaming_with_options_boxed(&self.inner, zreq, |chunk| match chunk {
+                    CompileChunk::Stdout(bytes) => on_output(CompileOutput::Stdout(bytes)),
+                    CompileChunk::Stderr(bytes) => {
+                        let ready = filter.push(&bytes);
+                        if !ready.is_empty() {
+                            on_output(CompileOutput::Stderr(ready));
                         }
-                        CompileChunk::Done {
-                            exit_code,
-                            cached,
-                            cache_outcome,
-                            child_memory,
-                            ..
-                        } => done = Some((exit_code, cached, cache_outcome, child_memory)),
-                    },
-                )),
+                    }
+                    CompileChunk::Done {
+                        exit_code,
+                        cached,
+                        cache_outcome,
+                        child_memory,
+                        ..
+                    } => done = Some((exit_code, cached, cache_outcome, child_memory)),
+                }),
             )
             .await;
         progress.complete();
@@ -805,6 +802,27 @@ fn encode_cache_outcome(outcome: CacheOutcome) -> i32 {
     }
 }
 
+/// Box `ZccacheService::compile_streaming_with_options` in a dedicated
+/// non-inlined callee so `SoldrZccacheService::compile_streaming` never
+/// reserves temporary stack space for the inner compile future before
+/// heap-moving it (soldr#4993).
+#[inline(never)]
+fn compile_streaming_with_options_boxed<'a, F>(
+    inner: &'a ZccacheService,
+    zreq: ZccacheCompileRequest,
+    on_chunk: F,
+) -> std::pin::Pin<
+    Box<
+        impl std::future::Future<
+                Output = zccache::embedded::Result<zccache::embedded::CompileObservation>,
+            > + use<'a, F>,
+    >,
+>
+where
+    F: FnMut(CompileChunk) + 'a,
+{
+    Box::pin(inner.compile_streaming_with_options(zreq, soldr_compile_options(), on_chunk))
+}
 /// Pull the rustc binary path out of the wrapper's argv. The wrapper
 /// sends `args[0] = rustc-path`, `args[1..] = rustc-args` (i.e. it has
 /// already stripped its own argv[0] = soldr-binary entry). An empty

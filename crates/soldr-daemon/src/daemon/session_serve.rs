@@ -62,7 +62,7 @@ pub(crate) async fn serve_session_compile<IO>(
     event_batcher: Option<&EventBatcher>,
 ) -> std::io::Result<()>
 where
-    IO: AsyncRead + AsyncWrite + Unpin,
+    IO: AsyncRead + AsyncWrite + Unpin + Send,
 {
     let start = read_session_start(&mut io).await?;
     let recv_unix_ms = soldr_core::startup_profile::unix_ms_now();
@@ -83,18 +83,40 @@ where
         .collect();
     let req = build_compile_request_from(&argv, start.cwd, env);
 
-    if soldr_core::startup_profile::profiling_enabled_in(&req.env) {
-        let crate_name = soldr_core::startup_profile::crate_name_from_args(&req.args)
+    let profiling_crate = soldr_core::startup_profile::profiling_enabled_in(&req.env).then(|| {
+        soldr_core::startup_profile::crate_name_from_args(&req.args)
             .unwrap_or_default()
-            .to_string();
-        return crate::daemon::compile_profile::scope(
-            crate_name,
-            recv_unix_ms,
-            dispatch_compile_session(compile_service, paths, req, &mut io, event_batcher),
-        )
-        .await;
+            .to_string()
+    });
+    let dispatch =
+        dispatch_compile_session_boxed(compile_service, paths, req, &mut io, event_batcher);
+    if let Some(crate_name) = profiling_crate {
+        return crate::daemon::compile_profile::scope(crate_name, recv_unix_ms, dispatch).await;
     }
-    dispatch_compile_session(compile_service, paths, req, &mut io, event_batcher).await
+    dispatch.await
+}
+
+/// Heap-box `dispatch_compile_session` behind a non-inlined callee boundary so
+/// `serve_session_compile` and `serve_session_connection` stay small even
+/// without LLVM stack-slot coloring (soldr#4993).
+#[inline(never)]
+fn dispatch_compile_session_boxed<'a, IO>(
+    compile_service: &'a SoldrZccacheService,
+    paths: &'a SoldrPaths,
+    req: crate::daemon::protocol::CompileRequest,
+    io: &'a mut IO,
+    event_batcher: Option<&'a EventBatcher>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send + 'a>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    Box::pin(dispatch_compile_session(
+        compile_service,
+        paths,
+        req,
+        io,
+        event_batcher,
+    ))
 }
 
 #[cfg(debug_assertions)]
@@ -178,14 +200,29 @@ where
     // Unbounded: zccache's callback is synchronous and must never drop output.
     // The pump drains it as fast as the client reads.
     let (output_tx, output_rx) = kernal_api::rt::tokio::sync::mpsc::unbounded_channel();
-    // Box the compile future before it enters the disconnect `select!`, for the
-    // same reason the retired direct-IPC path did: the
-    // staged-output future is large and carrying it inline through the generic
-    // race helper can exhaust Tokio's worker stack under a parallel cold build.
-    let compile_fut = Box::pin(compile_service.compile_streaming(req, move |output| {
-        let _ = output_tx.send(output);
-    }));
+    // Box the compile future behind a non-inlined callee boundary before it
+    // enters the disconnect `select!` so the caller never reserves stack space
+    // for the inner compile state machine (soldr#4993).
+    let compile_fut = compile_request_boxed(compile_service, req, output_tx);
     dispatch_compile_future(compile_fut, output_rx, paths, lifecycle, io, event_batcher).await
+}
+
+#[inline(never)]
+fn compile_request_boxed<'a>(
+    compile_service: &'a SoldrZccacheService,
+    req: crate::daemon::protocol::CompileRequest,
+    output_tx: kernal_api::rt::tokio::sync::mpsc::UnboundedSender<CompileOutput>,
+) -> std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<CompileDone, crate::zccache_embedded::EmbeddedServiceError>,
+            > + Send
+            + 'a,
+    >,
+> {
+    Box::pin(compile_service.compile_streaming(req, move |output| {
+        let _ = output_tx.send(output);
+    }))
 }
 
 async fn dispatch_compile_future<IO, F>(
@@ -317,7 +354,9 @@ where
     IO: AsyncRead + Unpin,
 {
     let mut buf: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 4096];
+    // Heap-allocate the read scratch buffer so it does not inflate the
+    // `serve_session_compile` async state machine across `.await` (soldr#4993).
+    let mut chunk = vec![0u8; 4096];
     loop {
         match try_decode_session_frame(&buf) {
             Ok(Some(decoded)) => {

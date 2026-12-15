@@ -557,6 +557,10 @@ include!("server_compile.rs");
 mod dispatch_hangup_tests;
 
 #[cfg(test)]
+#[path = "server_runtime_tests.rs"]
+mod runtime_stack_tests;
+
+#[cfg(test)]
 mod lifetime_tests {
     use super::*;
 

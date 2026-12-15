@@ -134,6 +134,24 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
         "soldr-daemon Tokio runtime: {workers} workers, {max_blocking} max blocking \
          (host parallelism: {available})"
     );
+    let runtime = build_daemon_runtime(workers, max_blocking)?;
+    bringup.phase(crate::daemon::bringup::phase::TOKIO_RUNTIME);
+    runtime.block_on(run_async_recording(opts, bringup))
+}
+
+/// Stack size reserved for every Tokio worker and blocking-pool thread in the
+/// daemon runtime (soldr#4993).
+///
+/// Tokio defaults to 2 MiB worker stacks, which overflowed under parallel
+/// lint validation on Forge-built releases with `--features tokio-console`.
+/// Applied cross-platform so Linux, macOS, and Windows workers share the same
+/// 8 MiB headroom (OS virtual memory commits stack pages on demand).
+pub(crate) const DAEMON_WORKER_STACK_SIZE_BYTES: usize = 8 * 1024 * 1024;
+
+pub(crate) fn build_daemon_runtime(
+    workers: usize,
+    max_blocking: usize,
+) -> std::io::Result<kernal_api::rt::tokio::runtime::Runtime> {
     let mut builder = kernal_api::rt::tokio::runtime::Builder::new_multi_thread();
     // #4993: parallel lint builds overflowed a Tokio worker's default
     // stack in the Forge-built Linux release. The CLI stack does not
@@ -144,12 +162,11 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
     builder
         .worker_threads(workers)
         .max_blocking_threads(max_blocking)
+        .thread_stack_size(DAEMON_WORKER_STACK_SIZE_BYTES)
         .enable_all();
     // soldr#3210: a retiring pool thread SIGTERMs the compilers it spawned.
     crate::daemon::runtime_threads::keep_threads_for_daemon_lifetime(&mut builder);
-    let runtime = builder.build()?;
-    bringup.phase(crate::daemon::bringup::phase::TOKIO_RUNTIME);
-    runtime.block_on(run_async_recording(opts, bringup))
+    builder.build()
 }
 
 /// Async daemon entry point. Use this when calling from inside an
