@@ -259,10 +259,25 @@ pub(crate) fn print_doctor_deadlines() {
 }
 
 fn configured_route_ceiling_ms() -> u64 {
+    route_ceiling_for_env(
+        EnvKey::ForgeCi.var().ok().as_deref(),
+        EnvKey::ForgeNodeCache.var().ok().as_deref(),
+        EnvKey::SoldrForgeWorkerBuild.get_os().is_some(),
+        EnvKey::SoldrRemoteGate.var().ok().as_deref(),
+    )
+}
+
+fn route_ceiling_for_env(
+    forge_ci: Option<&str>,
+    forge_node_cache: Option<&str>,
+    worker_build: bool,
+    remote_gate: Option<&str>,
+) -> u64 {
     route_ceiling_default_ms(
-        EnvKey::ForgeCi.var().as_deref() == Ok("1")
-            || EnvKey::ForgeNodeCache.var().as_deref() == Ok("1")
-            || EnvKey::SoldrForgeWorkerBuild.get_os().is_some(),
+        forge_ci == Some("1")
+            || forge_node_cache == Some("1")
+            || worker_build
+            || remote_gate == Some("1"),
     )
 }
 
@@ -428,6 +443,22 @@ mod tests {
         assert_eq!(
             deadline_env_var("progress-silence deadline"),
             "SOLDR_BROKER_PROGRESS_SILENCE_MS"
+        );
+    }
+
+    #[test]
+    fn remote_gate_env_uses_fleet_route_ceiling_default() {
+        assert_eq!(
+            route_ceiling_for_env(None, None, false, None),
+            CONTRIBUTOR_ROUTE_CEILING_MS
+        );
+        assert_eq!(
+            route_ceiling_for_env(None, None, false, Some("1")),
+            FLEET_ROUTE_CEILING_MS
+        );
+        assert_eq!(
+            route_ceiling_for_env(None, None, false, Some("0")),
+            CONTRIBUTOR_ROUTE_CEILING_MS
         );
     }
 }

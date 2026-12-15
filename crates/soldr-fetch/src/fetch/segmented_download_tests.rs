@@ -720,6 +720,61 @@ fn range_ignoring_server_returning_200_never_corrupts_the_file() {
 }
 
 #[test]
+fn range_ignoring_server_returning_200_aborts_segmented_without_retrying() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _environment = clear_segmented_env();
+    soldr_core::core::EnvKey::SoldrSegmentedDownload.set_var("1");
+    soldr_core::core::EnvKey::SoldrSegmentedDownloadN.set_var("4");
+    soldr_core::core::EnvKey::SoldrDownloadSegmentRetries.set_var("3");
+    soldr_core::core::EnvKey::SoldrDownloadStallTimeoutSecs.set_var("2");
+
+    runtime().block_on(async {
+        let body: Vec<u8> = (0..2048u32).map(|i| (i % 193) as u8).collect();
+        let range_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let body_srv = Arc::new(body.clone());
+        let counter_srv = Arc::clone(&range_requests);
+        kernal_api::rt::tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let body = Arc::clone(&body_srv);
+                let counter = Arc::clone(&counter_srv);
+                kernal_api::rt::tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.to_ascii_lowercase().contains("\r\nrange:") {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        let url = format!("http://{address}/asset");
+        let response = test_client().get(&url).await.expect("GET");
+        let asset = stream_response_to_temp_file(response, &url, Duration::from_secs(5))
+            .await
+            .expect("HTTP 200 to Range GET must fall back cleanly to single-stream");
+        assert_eq!(asset.bytes(), body.len() as u64);
+        assert_eq!(asset.sha256(), super::super::trust::sha256_of(&body));
+        let seen = range_requests.load(Ordering::SeqCst);
+        assert!(
+            seen <= 4,
+            "HTTP 200 to Range GET must abort segmented mode immediately without retrying (expected <= 4 ranged requests for 4 segments, got {seen})"
+        );
+    });
+}
+
+#[test]
 fn global_timeout_expiry_with_no_budget_surfaces_a_clear_error() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _environment = clear_segmented_env();
@@ -1206,6 +1261,9 @@ fn redirect_hop_resets_connect_clock() {
                     panic!("each redirect hop must get its own fresh connect clock: {reason}")
                 }
                 SegmentAttemptOutcome::Preempted => panic!("no contention expected in this test"),
+                SegmentAttemptOutcome::RangeUnsupported(reason) => {
+                    panic!("range must be supported in redirect test: {reason}")
+                }
             }
         });
 }

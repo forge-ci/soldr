@@ -688,6 +688,8 @@ enum SegmentAttemptOutcome {
     Preempted,
     /// Failed after writing `.0` bytes this attempt, for reason `.1`.
     Failed(u64, String),
+    /// Origin ignored `Range` and returned HTTP 200; abort segmented mode without retry.
+    RangeUnsupported(String),
 }
 
 /// Fetch one `[start, end_inclusive]` byte range, retrying up to
@@ -745,6 +747,11 @@ async fn fetch_segment_with_retries(
                     "soldr: segment [{start},{end_inclusive}] preempted before its first byte; re-queueing (retry budget untouched)"
                 );
                 continue;
+            }
+            SegmentAttemptOutcome::RangeUnsupported(reason) => {
+                return Err(format!(
+                    "segment [{start},{end_inclusive}] aborted: {reason}"
+                ));
             }
             SegmentAttemptOutcome::Failed(n, reason) => {
                 written += n;
@@ -809,14 +816,12 @@ async fn fetch_segment_once(
         Ok(Err(reason)) => return SegmentAttemptOutcome::Failed(0, reason),
         Ok(Ok(r)) => r,
     };
-    // A range request MUST come back as 206 Partial Content. A 200 means
-    // the server (or an edge in this client's own fresh redirect chain)
-    // ignored the `Range` header and is streaming the WHOLE file; writing
-    // that at this segment's offset would clobber every other segment's
-    // region of the shared preallocated file. Reject anything but 206 --
-    // the segment retries, and if the origin genuinely can't serve ranges
-    // the whole segmented attempt exhausts and falls back to a correct
-    // single stream (which handles 200 fine).
+    // Range requests MUST return 206 Partial Content. HTTP 200 means the
+    // server ignored `Range` and is streaming the whole file; abort segmented
+    // mode immediately so the caller falls back to single-stream.
+    if resp.status() == 200 {
+        return SegmentAttemptOutcome::RangeUnsupported("expected 206, got HTTP 200".into());
+    }
     if resp.status() != 206 {
         return SegmentAttemptOutcome::Failed(
             0,

@@ -170,8 +170,11 @@ impl BrokerLease {
     /// Extend this exact fenced generation. The connection is closed before
     /// returning, so callers can safely spawn immediately afterward.
     pub(crate) fn renew(&self) -> Result<(), BrokerLeaseError> {
-        let connection = open_database(&self.path).map_err(|source| self.database_error(source))?;
-        self.renew_on(&connection)
+        self.retry_on_busy(|| {
+            let connection =
+                open_database(&self.path).map_err(|source| self.database_error(source))?;
+            self.renew_on(&connection)
+        })
     }
 
     /// Publish a prepared image while the lease transaction fences takeovers.
@@ -181,16 +184,71 @@ impl BrokerLease {
         &self,
         publish: impl FnOnce() -> std::io::Result<()>,
     ) -> Result<(), BrokerLeaseError> {
-        let mut connection =
-            open_database(&self.path).map_err(|source| self.database_error(source))?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|source| self.database_error(source))?;
+        let deadline = Instant::now() + ACQUIRE_BUSY_CEILING;
+        let mut connection = self.retry_sqlite_until(deadline, || open_database(&self.path))?;
+        let transaction = loop {
+            match connection.transaction_with_behavior(TransactionBehavior::Immediate) {
+                Ok(transaction) => break transaction,
+                Err(source)
+                    if crate::cache_lib::state_store::is_busy(&source)
+                        && Instant::now() < deadline =>
+                {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if !remaining.is_zero() {
+                        std::thread::sleep(full_jitter().min(remaining));
+                    }
+                }
+                Err(source) => return Err(self.database_error(source)),
+            }
+        };
         self.renew_on(&transaction)?;
         publish().map_err(BrokerLeaseError::ImagePublication)?;
         transaction
             .commit()
             .map_err(|source| self.database_error(source))
+    }
+
+    fn retry_on_busy<T>(
+        &self,
+        mut op: impl FnMut() -> Result<T, BrokerLeaseError>,
+    ) -> Result<T, BrokerLeaseError> {
+        let deadline = Instant::now() + ACQUIRE_BUSY_CEILING;
+        loop {
+            match op() {
+                Err(BrokerLeaseError::Database { source, .. })
+                    if crate::cache_lib::state_store::is_busy(&source)
+                        && Instant::now() < deadline =>
+                {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if !remaining.is_zero() {
+                        std::thread::sleep(full_jitter().min(remaining));
+                    }
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn retry_sqlite_until<T>(
+        &self,
+        deadline: Instant,
+        mut op: impl FnMut() -> Result<T, rusqlite::Error>,
+    ) -> Result<T, BrokerLeaseError> {
+        loop {
+            match op() {
+                Ok(value) => return Ok(value),
+                Err(source)
+                    if crate::cache_lib::state_store::is_busy(&source)
+                        && Instant::now() < deadline =>
+                {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if !remaining.is_zero() {
+                        std::thread::sleep(full_jitter().min(remaining));
+                    }
+                }
+                Err(source) => return Err(self.database_error(source)),
+            }
+        }
     }
 
     fn renew_on(&self, connection: &Connection) -> Result<(), BrokerLeaseError> {
@@ -220,28 +278,31 @@ impl BrokerLease {
 
     /// Re-read the row immediately before a mutation or process spawn.
     pub(crate) fn check_fence(&self) -> Result<(), BrokerLeaseError> {
-        let connection = open_database(&self.path).map_err(|source| self.database_error(source))?;
-        let matches = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM broker_lease WHERE singleton=1 \
-                 AND generation=?1 AND nonce=?2 AND owner_pid=?3 \
-                 AND owner_start_token=?4 AND boot_id=?5 AND expires_ms>?6)",
-                params![
-                    self.generation,
-                    &self.nonce[..],
-                    self.owner_pid,
-                    self.owner_start_token,
-                    self.boot_id,
-                    unix_now_ms(),
-                ],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(|source| self.database_error(source))?;
-        if matches {
-            Ok(())
-        } else {
-            Err(BrokerLeaseError::Fenced)
-        }
+        self.retry_on_busy(|| {
+            let connection =
+                open_database(&self.path).map_err(|source| self.database_error(source))?;
+            let matches = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM broker_lease WHERE singleton=1 \
+                     AND generation=?1 AND nonce=?2 AND owner_pid=?3 \
+                     AND owner_start_token=?4 AND boot_id=?5 AND expires_ms>?6)",
+                    params![
+                        self.generation,
+                        &self.nonce[..],
+                        self.owner_pid,
+                        self.owner_start_token,
+                        self.boot_id,
+                        unix_now_ms(),
+                    ],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(|source| self.database_error(source))?;
+            if matches {
+                Ok(())
+            } else {
+                Err(BrokerLeaseError::Fenced)
+            }
+        })
     }
 
     /// Relinquish this exact generation. A newer generation is untouched.
@@ -759,5 +820,51 @@ mod tests {
         let lease = BrokerLease::acquire(&path).expect("recover incompatible schema");
         lease.check_fence().expect("replacement schema is healthy");
         assert_eq!(std::fs::read(&path).unwrap()[..16], *b"SQLite format 3\0");
+    }
+
+    #[test]
+    fn renew_check_fence_and_publish_image_retry_transient_sqlite_busy() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let path = temp.path().join("lease.sqlite3");
+        let lease = BrokerLease::acquire(&path).expect("acquire lease");
+
+        let hold_brief_write_lock = |db_path: &std::path::Path| {
+            let db_path = db_path.to_path_buf();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                let mut conn = open_database(&db_path).expect("open holder connection");
+                let lock = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .expect("take immediate write lock");
+                tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(60));
+                drop(lock);
+            });
+            rx.recv().unwrap();
+            handle
+        };
+
+        let holder = hold_brief_write_lock(&path);
+        lease
+            .renew()
+            .expect("renew must retry transient SQLITE_BUSY beyond 10ms");
+        holder.join().unwrap();
+
+        let holder = hold_brief_write_lock(&path);
+        lease
+            .check_fence()
+            .expect("check_fence must retry transient SQLITE_BUSY beyond 10ms");
+        holder.join().unwrap();
+
+        let holder = hold_brief_write_lock(&path);
+        let mut published = 0usize;
+        lease
+            .publish_image(|| {
+                published += 1;
+                Ok(())
+            })
+            .expect("publish_image must retry transient SQLITE_BUSY beyond 10ms");
+        holder.join().unwrap();
+        assert_eq!(published, 1, "publish closure must run exactly once");
     }
 }

@@ -83,6 +83,23 @@ fn wait_for_path(path: &Path, deadline: Instant) -> bool {
     path.exists()
 }
 
+fn wait_for_path_while_alive(
+    child: &mut common::tracked_child::TrackedChild,
+    path: &Path,
+    deadline: Instant,
+) -> (bool, Option<std::process::ExitStatus>) {
+    while Instant::now() < deadline {
+        if path.exists() {
+            return (true, child.try_status());
+        }
+        if let Some(status) = child.try_status() {
+            return (path.exists(), Some(status));
+        }
+        std::thread::sleep(POLL);
+    }
+    (path.exists(), child.try_status())
+}
+
 fn kill_and_reap(child: &mut Child) {
     if matches!(child.try_wait(), Ok(None)) {
         let _ = child.kill();
@@ -496,7 +513,7 @@ fn issue_2920_expired_retirement_lease_preserves_replacement_resources() {
     stale_owner
         .env_key(
             soldr_cli::core::EnvKey::SoldrTestKnownBadStopPauseMs,
-            "30000",
+            "90000",
         )
         .env_key(
             soldr_cli::core::EnvKey::SoldrTestKnownBadStopReadyFile,
@@ -510,6 +527,9 @@ fn issue_2920_expired_retirement_lease_preserves_replacement_resources() {
         .expect("spawn stale retirement owner");
     let stopped_observed = wait_for_path(&stopped, deadline);
     let stale_owner_marked_replacement = replacement_ready.exists();
+    if stopped_observed {
+        std::thread::sleep(Duration::from_secs(6));
+    }
 
     let mut replacement_owner = front_door_capturing_stderr(&home);
     replacement_owner
@@ -522,7 +542,8 @@ fn issue_2920_expired_retirement_lease_preserves_replacement_resources() {
         );
     let mut replacement_owner = common::tracked_child::spawn_tracked(&mut replacement_owner)
         .expect("spawn replacement owner after lease expiry");
-    let replacement_ready_observed = wait_for_path(&replacement_ready, deadline);
+    let (replacement_ready_observed, replacement_exit) =
+        wait_for_path_while_alive(&mut replacement_owner, &replacement_ready, deadline);
     let replacement_status_text = broker_status(&home);
     let image = home.join(".soldr").join("broker").join(
         if matches!(
@@ -549,8 +570,9 @@ fn issue_2920_expired_retirement_lease_preserves_replacement_resources() {
         panic!(
             "replacement never became ready before stale cleanup: stopped={stopped_observed} \
              stale_owner_marked_replacement={stale_owner_marked_replacement} \
-             replacement_ready={replacement_ready_observed} old_instance_still_present={} \
-             staged_image_exists={} cleanup={cleanup:?}\n{diagnostics}",
+             replacement_ready={replacement_ready_observed} replacement_exit={replacement_exit:?} \
+             old_instance_still_present={} staged_image_exists={} cleanup={cleanup:?}\n\
+             pre-cleanup broker status:\n{replacement_status_text}\n{diagnostics}",
             replacement_status_text.contains(&old_instance),
             replacement_image.is_some(),
         );
