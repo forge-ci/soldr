@@ -554,11 +554,8 @@ impl SoldrZccacheService {
         crate::daemon::compile_profile::mark_compile_end();
         let observation = zresult.map_err(|e| EmbeddedServiceError::Compile(e.to_string()))?;
         if let Some(lifecycle) = req.lifecycle.as_ref() {
-            self.build_outcomes.record(
-                lifecycle,
-                observation.cache_outcome,
-                observation.admission,
-            );
+            self.build_outcomes
+                .record(lifecycle, observation.cache_outcome, observation.admission);
         }
         let (exit_code, cached, cache_outcome, child_memory) = done.ok_or_else(|| {
             EmbeddedServiceError::Compile("streaming compile ended without a Done event".into())
