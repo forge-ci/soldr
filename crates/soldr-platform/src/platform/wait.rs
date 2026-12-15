@@ -237,6 +237,35 @@ pub fn output_for_observed(
     capture_limit: Option<usize>,
     on_line: impl Fn(bool, &[u8]) -> io::Result<()> + Send + Sync + 'static,
 ) -> io::Result<std::process::Output> {
+    observe_output(spawn_for_output(command)?, bound, capture_limit, on_line)
+}
+
+/// Observe both output pipes while preserving the command's stdin configuration.
+/// With a terminal on stdin, keep the child in the foreground process group
+/// so a lint extra can read from the terminal as it did with inherited output.
+pub fn output_for_observed_with_stdin(
+    command: &mut std::process::Command,
+    bound: Duration,
+    on_line: impl Fn(bool, &[u8]) -> io::Result<()> + Send + Sync + 'static,
+) -> io::Result<std::process::Output> {
+    use std::io::IsTerminal as _;
+    use std::process::Stdio;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = if std::io::stdin().is_terminal() {
+        let _spawn = super::process::spawn_exclusion::spawn_shared();
+        command.spawn()?
+    } else {
+        spawn_owned(command)?
+    };
+    observe_output(child, bound, None, on_line)
+}
+
+fn observe_output(
+    mut child: std::process::Child,
+    bound: Duration,
+    capture_limit: Option<usize>,
+    on_line: impl Fn(bool, &[u8]) -> io::Result<()> + Send + Sync + 'static,
+) -> io::Result<std::process::Output> {
     use std::io::{BufRead, BufReader, Read};
     use std::sync::Arc;
 
@@ -284,7 +313,6 @@ pub fn output_for_observed(
         }
     }
 
-    let mut child = spawn_for_output(command)?;
     let started = Instant::now();
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");

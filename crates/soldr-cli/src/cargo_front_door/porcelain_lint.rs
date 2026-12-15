@@ -20,7 +20,6 @@ use crate::core::CommandEnvExt as _;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Instant;
 
 use super::porcelain::{self, PorcelainReport, PorcelainStep};
@@ -55,8 +54,8 @@ pub(crate) struct StepMark(u64);
 
 /// stdout/stderr handles for one step, both appending to the run log.
 pub(crate) struct StepSink {
-    pub(crate) stdout: Stdio,
-    pub(crate) stderr: Stdio,
+    pub(crate) stdout: File,
+    pub(crate) stderr: File,
     pub(crate) mark: StepMark,
 }
 
@@ -106,8 +105,8 @@ impl LintLog {
         self.file.flush()?;
         let offset = self.file.metadata()?.len();
         Ok(StepSink {
-            stdout: Stdio::from(self.file.try_clone()?),
-            stderr: Stdio::from(self.file.try_clone()?),
+            stdout: self.file.try_clone()?,
+            stderr: self.file.try_clone()?,
             mark: StepMark(offset),
         })
     }

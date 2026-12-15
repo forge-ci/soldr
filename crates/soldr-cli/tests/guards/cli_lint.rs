@@ -776,3 +776,103 @@ fn python_lint_detects_the_root_and_honors_opt_outs() {
     let output = lint(&["--manifest-path", "Cargo.toml"]);
     assert_eq!(output.status.code(), Some(27), "{output:?}");
 }
+
+#[test]
+fn declared_lint_extra_reports_quiet_exit_signal_and_stderr_tail() {
+    if soldr_platform::host::facts::os() == soldr_platform::host::facts::HostOs::Windows {
+        return;
+    }
+    for (script, expected, code) in [
+        ("exit 7", "exit code 7", 7),
+        ("kill -TERM $$", "signal: 15", 1),
+        (
+            "echo fixture-detail >&2; exit 2",
+            "stderr tail:\nfixture-detail",
+            2,
+        ),
+    ] {
+        let output = run_lint_extra_fixture("sh", &["-c", script], None, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{stderr}");
+        assert!(stderr.contains("step `sh -c"), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    let output = run_lint_extra_fixture("sh", &["-c", "echo ok"], None, false);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"ok\n");
+}
+
+#[test]
+fn silent_uvx_lint_retries_with_fresh_cache_in_both_modes() {
+    if soldr_platform::host::facts::os() == soldr_platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let fixture = kernal_api::fs::TemporaryDirectory::new().expect("tool fixture");
+    let broken = fixture.path().join("shared");
+    fs::create_dir_all(&broken).expect("shared cache");
+    fs::write(broken.join("broken"), "").expect("broken cache marker");
+    let tool = fixture.path().join("uvx");
+    write_fake_script(
+        &tool,
+        "#!/bin/sh\n[ ! -e \"$UV_CACHE_DIR/broken\" ] || exit 1\n[ -d \"$UV_CACHE_DIR\" ] || exit 8\n",
+    );
+    for porcelain in [false, true] {
+        let output = run_lint_extra_fixture(
+            tool.to_str().expect("tool path"),
+            &["ruff==0.12.10", "check", "."],
+            Some(&broken),
+            porcelain,
+        );
+        assert!(output.status.success(), "{output:?}");
+        let evidence = if porcelain {
+            let summary: serde_json::Value =
+                serde_json::from_slice(&output.stdout).expect("porcelain JSON");
+            fs::read_to_string(summary["log_path"].as_str().expect("log path")).expect("lint log")
+        } else {
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        };
+        assert!(
+            evidence.contains("retrying once with a fresh uv cache"),
+            "{evidence}"
+        );
+        assert!(broken.join("broken").exists());
+    }
+}
+
+fn run_lint_extra_fixture(
+    tool: &str,
+    args: &[&str],
+    cache: Option<&Path>,
+    porcelain: bool,
+) -> std::process::Output {
+    use soldr_cli::core::EnvKey;
+
+    let root = unique_temp_dir("lint-external-diagnostic");
+    fs::create_dir_all(root.join("src")).expect("workspace source dir");
+    let extra = [tool]
+        .into_iter()
+        .chain(args.iter().copied())
+        .map(|arg| toml::Value::String(arg.to_string()))
+        .collect();
+    let extra = toml::Value::Array(extra);
+    fs::write(
+        root.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"lint_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [workspace]\n[workspace.metadata.soldr.lint]\nsteps = [\"fmt\"]\nextra = [{extra}]\n"
+        ),
+    )
+    .expect("manifest");
+    fs::write(root.join("src/lib.rs"), "").expect("source");
+    let fake_cargo = install_logging_fake_cargo(&root.join("cargo.log"));
+    let mut lint = isolated_soldr_command();
+    lint.args(["--no-cache", "lint", "rust", "--check"])
+        .current_dir(&root)
+        .env_key(EnvKey::SoldrCacheDir, root.join("cache"))
+        .env_key(EnvKey::SoldrTestCargoBin, fake_cargo)
+        .env_key(EnvKey::SoldrPorcelain, if porcelain { "1" } else { "0" });
+    if let Some(cache) = cache {
+        lint.env_key(EnvKey::UvCacheDir, cache);
+    }
+    lint.output().expect("run external lint")
+}
