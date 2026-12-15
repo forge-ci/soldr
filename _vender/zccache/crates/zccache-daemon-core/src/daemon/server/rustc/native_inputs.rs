@@ -297,17 +297,72 @@ enum LinkSelectable {
     Shared,
 }
 
+const LINKER_SCRIPT_DIRECTIVES: &[&str] = &[
+    "INPUT",
+    "GROUP",
+    "SEARCH_DIR",
+    "OUTPUT_FORMAT",
+    "EXTERN",
+    "SECTIONS",
+    "MEMORY",
+    "ENTRY",
+    "AS_NEEDED",
+    "INCLUDE",
+];
+
+const NON_LINKABLE_EXTENSIONS: &[&str] = &[
+    "rs", "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "m", "mm", "d", "dep", "txt", "json",
+    "toml", "yaml", "yml", "md", "log", "lock", "stamp", "pc", "cmake", "py", "sh",
+];
+
+/// Source, generated, and metadata files commonly left in `OUT_DIR` alongside
+/// native archives (e.g., `bindgen.rs`, `flag_check.c`, depfiles). These are
+/// never linker scripts or linkable native binaries.
+fn is_known_non_linkable_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            NON_LINKABLE_EXTENSIONS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
+fn strip_leading_ws_and_comments(mut text: &str) -> Option<&str> {
+    text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    loop {
+        text = text.trim_start();
+        let Some(after_open) = text.strip_prefix("/*") else {
+            return Some(text);
+        };
+        let (_, rest) = after_open.split_once("*/")?;
+        text = rest;
+    }
+}
+
+fn starts_with_linker_directive(text: &str) -> bool {
+    let Some(rest) = strip_leading_ws_and_comments(text) else {
+        return false;
+    };
+    LINKER_SCRIPT_DIRECTIVES.iter().any(|directive| {
+        rest.strip_prefix(directive).is_some_and(|after| {
+            after
+                .chars()
+                .next()
+                .is_none_or(|ch| ch.is_ascii_whitespace() || matches!(ch, '(' | '{'))
+        })
+    })
+}
+
 /// GNU ld accepts a text linker script wherever it accepts a library.
 fn looks_like_linker_script(path: &Path) -> Result<bool, &'static str> {
     use std::io::Read;
-    let mut head = [0; 256];
+    let mut head = [0; 4096];
     let size = std::fs::File::open(path)
         .and_then(|mut file| file.read(&mut head))
         .map_err(|_| "unreadable native input header")?;
     let text = String::from_utf8_lossy(&head[..size]);
-    Ok(["INPUT", "GROUP", "SEARCH_DIR", "OUTPUT_FORMAT", "/*"]
-        .iter()
-        .any(|keyword| text.trim_start().starts_with(keyword)))
+    Ok(starts_with_linker_directive(&text))
 }
 
 /// What a linker `-l name` could pick from a native search directory:
@@ -379,6 +434,9 @@ fn add_transitive_archives(
                 // self-contained archive/object and refuse linker scripts,
                 // but a file no linker consumes is not an input (zccache#2270).
                 LinkSelectable::Other => {
+                    if is_known_non_linkable_extension(&path) {
+                        continue;
+                    }
                     if require_self_contained_native(&path).is_err() {
                         if looks_like_linker_script(&path)? {
                             return Err("native input format has unmodeled indirect inputs");
@@ -411,24 +469,33 @@ fn add_transitive_archives(
     Ok(())
 }
 
-pub(super) fn add_inputs(parsed: &mut RustcParsedArgs, raw: &[String], cwd: &Path) -> bool {
+pub(super) fn add_inputs_result(
+    parsed: &mut RustcParsedArgs,
+    raw: &[String],
+    cwd: &Path,
+) -> Result<(), &'static str> {
     match inputs(parsed, raw, cwd) {
         Ok(inputs) => {
             parsed.externs.extend(inputs);
-            true
+            Ok(())
         }
         Err(reason) => {
             tracing::debug!(reason, "native input resolution refused caching");
-            false
+            Err(reason)
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn add_inputs(parsed: &mut RustcParsedArgs, raw: &[String], cwd: &Path) -> bool {
+    add_inputs_result(parsed, raw, cwd).is_ok()
 }
 
 pub(super) async fn add_inputs_async(
     parsed: &mut RustcParsedArgs,
     raw: &[String],
     cwd: &Path,
-) -> bool {
+) -> Result<(), &'static str> {
     if !parsed
         .unknown_flags
         .iter()
@@ -436,7 +503,7 @@ pub(super) async fn add_inputs_async(
         && native_search_dirs(parsed).is_empty()
         && (is_metadata_only(parsed) || parsed.linker_args.is_empty())
     {
-        return true;
+        return Ok(());
     }
     let raw = raw.to_vec();
     let cwd = cwd.to_path_buf();
@@ -448,8 +515,12 @@ pub(super) async fn add_inputs_async(
     {
         Ok(Ok(inputs)) => {
             parsed.externs.extend(inputs);
-            true
+            Ok(())
         }
-        _ => false,
+        Ok(Err(reason)) => {
+            tracing::debug!(reason, "native input resolution refused caching");
+            Err(reason)
+        }
+        Err(_) => Err("native input resolution task failed"),
     }
 }
