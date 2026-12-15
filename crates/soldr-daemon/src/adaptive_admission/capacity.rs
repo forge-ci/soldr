@@ -215,6 +215,7 @@ impl Permit {
         let per = self.capacity.units_per_slot();
         let free = state
             .limit
+            .slots()
             .min(cpus)
             .saturating_mul(per)
             .saturating_sub(state.held)
