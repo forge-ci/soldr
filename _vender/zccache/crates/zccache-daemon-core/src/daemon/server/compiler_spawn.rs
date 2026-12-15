@@ -87,7 +87,71 @@ pub(in crate::daemon) fn apply_rustup_probe_env(
     spec
 }
 
+/// Whether `compiler` lives inside a concrete rustup toolchain directory
+/// (`.../toolchains/<toolchain>/bin/<tool>`), and therefore never dispatches
+/// through rustup or reads `rust-toolchain.toml` from `cwd`.
+fn is_toolchain_bin_path(compiler: &Path) -> bool {
+    let mut components = compiler.components().rev();
+    let Some(std::path::Component::Normal(_file)) = components.next() else {
+        return false;
+    };
+    let Some(std::path::Component::Normal(bin)) = components.next() else {
+        return false;
+    };
+    if !bin.eq_ignore_ascii_case("bin") {
+        return false;
+    }
+    let Some(std::path::Component::Normal(_toolchain)) = components.next() else {
+        return false;
+    };
+    let Some(std::path::Component::Normal(toolchains)) = components.next() else {
+        return false;
+    };
+    toolchains.eq_ignore_ascii_case("toolchains")
+}
+
+/// Whether `compiler` looks like a rustup proxy binary that may inspect `cwd`
+/// (`rust-toolchain.toml` / directory overrides) to select a toolchain.
+///
+/// Direct toolchain binaries (`.../toolchains/<channel>/bin/rustc`) and
+/// standalone `rustc` executables return `false` so internal probes can run in
+/// an isolated scratch directory instead of the user's checkout (soldr#4969).
+pub(in crate::daemon) fn is_rustup_proxy(compiler: &Path) -> bool {
+    if is_toolchain_bin_path(compiler) {
+        return false;
+    }
+    if let Ok(target) = std::fs::read_link(compiler) {
+        if target
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("rustup"))
+        {
+            return true;
+        }
+    }
+    compiler.parent().is_some_and(|parent| {
+        parent.join("rustup").is_file() || parent.join("rustup.exe").is_file()
+    })
+}
+
+/// Whether an internal rustc probe needs the user's checkout directory as its
+/// `cwd` to resolve `rust-toolchain.toml`. Direct `rustc` binaries and rustup
+/// proxies with an explicit `RUSTUP_TOOLCHAIN` do not.
+pub(in crate::daemon) fn probe_needs_checkout_cwd(
+    compiler: &Path,
+    client_env: &[(String, String)],
+) -> bool {
+    if !is_rustup_proxy(compiler) {
+        return false;
+    }
+    !client_env
+        .iter()
+        .any(|(key, value)| key.eq_ignore_ascii_case("RUSTUP_TOOLCHAIN") && !value.is_empty())
+}
+
 /// Inspect compiled metadata only. Bootstrap never reaches user compilations.
+/// `RUSTC_ICE=0` prevents a crashing internal `-Zls=root` probe from dumping
+/// `rustc-ice-*.txt` crash reports into the working directory (soldr#4969).
 pub(in crate::daemon) fn rustc_library_metadata_probe_spawn(
     compiler: &Path,
     library: &Path,
@@ -98,6 +162,7 @@ pub(in crate::daemon) fn rustc_library_metadata_probe_spawn(
         compiler_identity_probe_spawn(compiler, "-Zls=root")
             .arg(library)
             .env("RUSTC_BOOTSTRAP", "1")
+            .env("RUSTC_ICE", "0")
             .current_dir(probe_cwd),
         client_env,
     )
@@ -111,7 +176,9 @@ pub(in crate::daemon) fn rustc_target_library_probe_spawn(
     client_env: &[(String, String)],
 ) -> kernal_api::SpawnSpec {
     let spec = apply_rustup_probe_env(
-        compiler_identity_probe_spawn(compiler, "--print=target-libdir").current_dir(probe_cwd),
+        compiler_identity_probe_spawn(compiler, "--print=target-libdir")
+            .env("RUSTC_ICE", "0")
+            .current_dir(probe_cwd),
         client_env,
     );
     match triple {

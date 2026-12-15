@@ -10,6 +10,7 @@ mod native_inputs;
 mod tool_keys;
 
 pub(super) use library_metadata::flush_and_close_durable_kv as flush_and_close_rust_library_metadata;
+pub(super) use library_metadata::record_compiler_version;
 pub(super) use tool_keys::salt_request_with_tool_stamps;
 
 /// Fallback compiler-identity hash used only when `CompilerHashCache`
