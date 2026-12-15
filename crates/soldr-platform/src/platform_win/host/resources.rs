@@ -203,19 +203,19 @@ fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMO
     (ok != 0).then_some(status)
 }
 
-/// Resident set size for `pid`, in bytes (`WorkingSetSize` from
-/// `K32GetProcessMemoryInfo` — the kernel32-linked variant, so this needs
-/// no separate `psapi.lib` import).
+/// Per-process memory usage breakdown for `pid`, in bytes, queried via
+/// `K32GetProcessMemoryInfo` with `PROCESS_MEMORY_COUNTERS_EX` (soldr#5009).
 ///
-/// `PROCESS_QUERY_LIMITED_INFORMATION` is enough for this query and is
-/// grantable across a wider set of callers/targets than the older
-/// `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ` pair `GetProcessMemoryInfo`
-/// historically needed. `None` if the process has exited, the open failed
-/// (e.g. permissions), or the query failed.
-pub fn process_rss_bytes(pid: u32) -> Option<u64> {
+/// Reports `WorkingSetSize` as `vm_rss_bytes` and `PrivateUsage` as
+/// `private_bytes` so read-only memory-mapped files in the working set do not
+/// count against the private-memory ceiling. Uses `K32GetProcessMemoryInfo`
+/// (kernel32-linked, no `psapi.lib` import) and
+/// `PROCESS_QUERY_LIMITED_INFORMATION`. `None` if the process has exited, the
+/// open failed (e.g. permissions), or the query failed.
+pub fn process_memory_usage(pid: u32) -> Option<crate::host::resources::ProcessMemoryUsage> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::ProcessStatus::{
-        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
@@ -226,11 +226,21 @@ pub fn process_rss_bytes(pid: u32) -> Option<u64> {
         return None;
     }
 
-    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
-    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-    // SAFETY: `counters` is correctly-sized/`cb`-initialized; the API fills
-    // it in-place. `handle` was null-checked above.
-    let ok = unsafe { K32GetProcessMemoryInfo(handle, &mut counters, counters.cb) };
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // SAFETY: `PROCESS_MEMORY_COUNTERS_EX` is `#[repr(C)]` with
+    // `PROCESS_MEMORY_COUNTERS` as its exact leading prefix, and
+    // `K32GetProcessMemoryInfo` explicitly accepts a
+    // `PROCESS_MEMORY_COUNTERS_EX` pointer cast to
+    // `*mut PROCESS_MEMORY_COUNTERS` when `cb` equals
+    // `size_of::<PROCESS_MEMORY_COUNTERS_EX>()`. `handle` was null-checked above.
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            handle,
+            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        )
+    };
 
     // SAFETY: `handle` came from the successful `OpenProcess` above and is
     // closed exactly once here, on every path including the failure below.
@@ -241,7 +251,28 @@ pub fn process_rss_bytes(pid: u32) -> Option<u64> {
     if ok == 0 {
         return None;
     }
-    Some(counters.WorkingSetSize as u64)
+    let vm_rss_bytes = counters.WorkingSetSize as u64;
+    let private_bytes = counters.PrivateUsage as u64;
+    Some(crate::host::resources::ProcessMemoryUsage {
+        vm_rss_bytes,
+        private_bytes,
+        rss_anon_bytes: None,
+        rss_file_bytes: None,
+        rss_shmem_bytes: None,
+    })
+}
+
+/// Resident set size for `pid`, in bytes (`WorkingSetSize` from
+/// `K32GetProcessMemoryInfo` — the kernel32-linked variant, so this needs
+/// no separate `psapi.lib` import).
+///
+/// `PROCESS_QUERY_LIMITED_INFORMATION` is enough for this query and is
+/// grantable across a wider set of callers/targets than the older
+/// `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ` pair `GetProcessMemoryInfo`
+/// historically needed. `None` if the process has exited, the open failed
+/// (e.g. permissions), or the query failed.
+pub fn process_rss_bytes(pid: u32) -> Option<u64> {
+    process_memory_usage(pid).map(|usage| usage.vm_rss_bytes)
 }
 
 #[cfg(test)]
@@ -252,5 +283,13 @@ mod available_memory_tests {
         assert!(available > 0);
         let (_, limit_mb) = super::commit_charge_mb().expect("commit charge");
         assert!(available / (1024 * 1024) <= limit_mb);
+    }
+
+    #[test]
+    fn process_memory_usage_reads_own_working_set_and_private_bytes() {
+        let usage = super::process_memory_usage(std::process::id())
+            .expect("K32GetProcessMemoryInfo for own pid");
+        assert!(usage.vm_rss_bytes > 0);
+        assert!(usage.private_bytes > 0);
     }
 }

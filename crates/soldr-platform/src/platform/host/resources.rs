@@ -2,6 +2,32 @@
 
 use std::path::Path;
 
+/// Per-process memory usage breakdown returned by [`process_memory_usage`].
+///
+/// The daemon/broker RSS ceiling watchdog (`SOLDR_DAEMON_RSS_CEILING_BYTES`,
+/// soldr#5009) enforces against [`Self::private_bytes`] so clean read-only
+/// file mappings (such as large unstripped binaries or SQLite
+/// `PRAGMA mmap_size` regions) do not trigger false memory-ceiling breaches,
+/// while preserving [`Self::vm_rss_bytes`] and Linux's `Rss*` breakdown for
+/// status reporting and breach forensics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessMemoryUsage {
+    /// Total resident set size (`VmRSS` on Linux, `WorkingSetSize` on Windows,
+    /// `ps -o rss=` on macOS), in bytes.
+    pub vm_rss_bytes: u64,
+    /// Private non-file memory enforced by the RSS ceiling watchdog:
+    /// `RssAnon + RssShmem` on Linux (falling back to `vm_rss_bytes` when
+    /// `/proc/<pid>/status` omits `RssAnon`), `PrivateUsage` on Windows, and
+    /// `vm_rss_bytes` on macOS.
+    pub private_bytes: u64,
+    /// Linux `RssAnon` (resident anonymous memory) in bytes, when available.
+    pub rss_anon_bytes: Option<u64>,
+    /// Linux `RssFile` (resident file-backed mappings) in bytes, when available.
+    pub rss_file_bytes: Option<u64>,
+    /// Linux `RssShmem` (resident shared memory) in bytes, when available.
+    pub rss_shmem_bytes: Option<u64>,
+}
+
 /// `process_rss_bytes(pid)` reads one process's resident set size in bytes.
 /// It is the per-process counterpart to [`HostResourceSnapshot`]'s
 /// cgroup-wide fields — added for the daemon RSS ceiling (`SOLDR_DAEMON_RSS_
@@ -11,13 +37,17 @@ use std::path::Path;
 /// daemon actually hold". `None` on a platform/host combination that cannot
 /// answer (process gone, unreadable procfs, `ps`/API call failed).
 ///
+/// `process_memory_usage(pid)` extends that probe with the private non-file
+/// memory breakdown ([`ProcessMemoryUsage`], soldr#5009) so the ceiling
+/// watchdog enforces private memory rather than file-backed page cache.
+///
 /// `available_physical_memory_bytes()` is the OS-API counterpart of
 /// `/proc/meminfo`'s `MemAvailable` on hosts that have no procfs: Windows
 /// `ullAvailPhys`, macOS reclaimable pages (`host_statistics64`), and `None` on Linux,
 /// whose answer is [`HostResourceSnapshot::system_available_bytes`].
 pub use crate::platform_imp::host::resources::{
     available_physical_memory_bytes, cgroup_v2_dir, commit_charge_mb, physical_cores,
-    process_rss_bytes, process_table,
+    process_memory_usage, process_rss_bytes, process_table,
 };
 
 const PROC_MEMINFO: &str = "/proc/meminfo";
