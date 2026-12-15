@@ -417,3 +417,69 @@ measure::clear_inherited_cache_env() {
           SOLDR_BUILD_CACHE_MODE \
           SETUP_SOLDR_BUILD_CACHE_MODE
 }
+
+# --- Benchmark hygiene helpers (soldr#4641) ------------------------
+
+# measure::runner_metadata_json [target-dir]
+#
+# Emit compact JSON recording the runner identity, CPU count, kernel, and
+# filesystem type of the target directory so published cells never mix
+# incomparable environments.
+measure::runner_metadata_json() {
+    local target_dir="${1:-.}"
+    local runner="${RUNNER_NAME:-${HOSTNAME:-$(uname -n)}}"
+    local runner_os="${RUNNER_OS:-$(uname -s)}"
+    local arch
+    arch="$(uname -m)"
+    local fs_type
+    fs_type="$(df -T "${target_dir}" 2>/dev/null | awk 'NR==2 {print $2}')" # stdio-ok: portable fs-type probe
+    [[ -n "${fs_type}" ]] || fs_type="unknown"
+    local cpus
+    cpus="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 0)" # stdio-ok: portable CPU count probe
+    printf '{"runner":"%s","os":"%s","arch":"%s","filesystem":"%s","cpus":%s}\n' \
+        "${runner}" "${runner_os}" "${arch}" "${fs_type}" "${cpus}"
+}
+
+# measure::assert_clean_target_dir <target-dir>
+#
+# Guard against a pre-created target dir silently contaminating a "clean
+# target" cell (soldr#4641). Fails loudly if <target-dir> already exists.
+measure::assert_clean_target_dir() {
+    local target_dir="$1"
+    if [[ -e "${target_dir}" ]]; then
+        echo "error: clean-target cell requires absent target dir, found ${target_dir} (soldr#4641)" >&2
+        return 1
+    fi
+}
+
+# measure::assert_binary_hash_equal <cold-bin> <warm-bin>
+#
+# Verify that a cached/warm build produced a byte-identical executable to the
+# cold reference build (soldr#4641).
+measure::assert_binary_hash_equal() {
+    local cold_bin="$1" warm_bin="$2"
+    local h1 h2
+    h1="$(sha256sum "${cold_bin}" | awk '{print $1}')"
+    h2="$(sha256sum "${warm_bin}" | awk '{print $1}')"
+    if [[ "${h1}" != "${h2}" ]]; then
+        echo "error: cached binary hash mismatch (${h1} != ${h2}) between ${cold_bin} and ${warm_bin} (soldr#4641)" >&2
+        return 1
+    fi
+}
+
+# measure::median_and_mad_ms <ms-1> [ms-2 ...]
+#
+# Print JSON `{"n":N,"median_ms":M,"mad_ms":D}` for a series of millisecond
+# timings (soldr#4641).
+measure::median_and_mad_ms() {
+    python3 - "$@" <<'PY'
+import json, statistics, sys
+vals = [float(x) for x in sys.argv[1:]]
+if not vals:
+    print(json.dumps({"n": 0, "median_ms": 0.0, "mad_ms": 0.0}))
+else:
+    med = statistics.median(vals)
+    mad = statistics.median([abs(v - med) for v in vals])
+    print(json.dumps({"n": len(vals), "median_ms": round(med, 3), "mad_ms": round(mad, 3)}))
+PY
+}

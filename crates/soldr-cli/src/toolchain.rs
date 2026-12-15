@@ -808,11 +808,7 @@ pub fn require_toolchain_pin(workspace_root: &Path) -> Result<(), SoldrError> {
 pub(crate) fn ensure_cargo_toolchain(explicit_channel: Option<&str>) -> Result<(), SoldrError> {
     if let Some(dir) = crate::toolchain_dir_name::absolute_toolchain_path(explicit_channel) {
         let rustc = crate::toolchain_dir_name::path_toolchain_binary(&dir, "rustc")?;
-        let mut probe = std::process::Command::new(&rustc);
-        probe.arg("-vV");
-        suppress_windows_console_window(&mut probe);
-        crate::core::tool_output::run_small_tool(&mut probe, &format!("{} -vV", rustc.display()))?;
-        return Ok(());
+        return crate::probe_cache::verify_rustc_binary(&rustc);
     }
 
     crate::musl_host::warn_when_missing_prerequisites();

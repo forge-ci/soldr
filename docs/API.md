@@ -1456,6 +1456,44 @@ COPY . .
 RUN soldr cargo build --release --bin myapp
 ```
 
+**Docker BuildKit cache-mount pattern (`soldr#4640`)** — keeps unchanged crates
+as zccache hits even when `Cargo.lock` bumps a dependency (instead of
+recompiling the entire cook layer). Use `sharing=locked` on the soldr cache
+root so concurrent BuildKit `RUN` steps never race on `root-owner.lock`, and
+always stop the daemon before the `RUN` step exits so the next `RUN` adopts the
+store cleanly:
+
+```dockerfile
+# syntax=docker/dockerfile:1.7
+FROM chef AS builder
+COPY --from=planner /app/recipe.json recipe.json
+RUN --mount=type=cache,id=soldr-root,target=/root/.soldr,sharing=locked \
+    --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    soldr cook --release --cook-only --recipe-path recipe.json && \
+    soldr daemon stop && soldr broker remove || true
+COPY . .
+RUN --mount=type=cache,id=soldr-root,target=/root/.soldr,sharing=locked \
+    --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    soldr cargo build --release --bin myapp && \
+    soldr daemon stop && soldr broker remove || true
+```
+
+See `docker/buildkit-cache-mount/Dockerfile` for a runnable fixture.
+
+### `soldr logs timings`
+
+Print a per-unit build timeline, cache hit/miss counts, queue wait, slowest
+units, and an estimated critical path from a single launch's archived
+`compile_journal.jsonl` (or any CI `build-logs-*` artifact via `--journal`):
+
+```bash
+soldr logs timings                       # most recent launch
+soldr logs timings <launch-id> --json    # machine-readable JSON (schema_version: 1)
+soldr logs timings --journal path/to/compile_journal.jsonl --slowest 20
+```
+
 **Local-dev pattern** — first-time setup on a fresh clone:
 
 ```bash

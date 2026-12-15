@@ -98,6 +98,15 @@ impl Store {
         Record::parse_for(&text, key)
     }
 
+    /// The newest stored record for `tool` that carries component digests, so
+    /// a miss can explain which input(s) changed (soldr#4952).
+    pub fn nearest_for_tool(&self, tool: &str) -> Option<Record> {
+        self.list()
+            .into_iter()
+            .map(|(_, record)| record)
+            .find(|record| record.tool == tool && !record.components.is_empty())
+    }
+
     /// Store a record and spool it for upload. Atomic per file.
     pub fn put(&self, record: &Record) -> std::io::Result<()> {
         let text = serde_json::to_string(record)?;

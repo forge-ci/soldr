@@ -354,6 +354,17 @@ fn run_logs_command(command: Option<LogsSubcommand>) -> Result<(), SoldrError> {
             dry_run,
             json,
         }) => exit_with(crate::logs_retention::run_logs_prune(keep, dry_run, json)),
+        Some(LogsSubcommand::Timings {
+            launch_id,
+            journal,
+            slowest,
+            json,
+        }) => exit_with(crate::logs_timings::run_logs_timings(
+            launch_id.as_deref(),
+            journal.as_deref(),
+            slowest,
+            json,
+        )),
         None => {
             // Bare `soldr logs` with no subcommand: print the help-shaped
             // overview from the issue's design plus follow-up hints.

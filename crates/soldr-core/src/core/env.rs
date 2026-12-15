@@ -79,6 +79,31 @@ impl EnvValueKind {
     }
 }
 
+/// Verdict-key classification for environment variables (soldr#4952).
+///
+/// Every [`EnvKey`] carries an explicit classification so a new `SOLDR_*` or
+/// `ZCCACHE_*` setting cannot silently perturb verdict keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VerdictKeyClass {
+    /// Affects check semantics directly; hashed verbatim.
+    Semantic,
+    /// Carries a machine/checkout path; normalized against known roots before hashing.
+    Path,
+    /// Scheduling, logging, diagnostics, or runtime plumbing; never enters a verdict key.
+    Ignore,
+}
+
+impl VerdictKeyClass {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Semantic => "semantic",
+            Self::Path => "path",
+            Self::Ignore => "ignore",
+        }
+    }
+}
+
 /// Static metadata for one declared [`EnvKey`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnvKeyMeta {
@@ -333,6 +358,44 @@ macro_rules! env_keys {
 include!("env_keys.rs");
 
 impl EnvKey {
+    /// Verdict-key classification for this variable (soldr#4952).
+    #[must_use]
+    pub fn verdict_class(self) -> VerdictKeyClass {
+        let meta = self.meta();
+        let name = meta.name;
+        if matches!(
+            name,
+            "RUSTFLAGS"
+                | "CARGO_ENCODED_RUSTFLAGS"
+                | "RUSTDOCFLAGS"
+                | "CARGO_ENCODED_RUSTDOCFLAGS"
+                | "RUSTUP_TOOLCHAIN"
+                | "RUSTC_BOOTSTRAP"
+                | "CARGO_BUILD_TARGET"
+                | "CARGO_BUILD_RUSTFLAGS"
+                | "CARGO_BUILD_RUSTDOCFLAGS"
+                | "CARGO_RESOLVER_FEATURE_UNIFICATION"
+                | "SOLDR_LINKER"
+                | "SOLDR_CODEGEN_UNITS"
+                | "SOLDR_ALLOW_FEATURES"
+                | "NEXTEST_PROFILE"
+        ) || name.starts_with("CARGO_PROFILE_")
+            || name.starts_with("CARGO_UNSTABLE_")
+            || name.starts_with("SOLDR_GNU_LINUX_")
+            || name.starts_with("SOLDR_MUSL_LINUX_")
+        {
+            return VerdictKeyClass::Semantic;
+        }
+        if matches!(meta.kind, EnvValueKind::Path)
+            && !matches!(name, "CARGO_TARGET_DIR" | "CARGO_BUILD_TARGET_DIR")
+            && !name.starts_with("SOLDR_")
+            && !name.starts_with("ZCCACHE_")
+        {
+            return VerdictKeyClass::Path;
+        }
+        VerdictKeyClass::Ignore
+    }
+
     /// True when `os` equals this key's exact name (for scans over env maps).
     #[must_use]
     pub fn matches(self, os: &OsStr) -> bool {
@@ -595,6 +658,7 @@ pub fn render_registry_schema_json() -> String {
                 "default": meta.default,
                 "owner": meta.owner.as_str(),
                 "visibility": meta.visibility.as_str(),
+                "verdict_class": key.verdict_class().as_str(),
                 "help": meta.help,
             })
         })

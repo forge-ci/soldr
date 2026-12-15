@@ -101,12 +101,29 @@ fn explain(cargo_args: &[String], store: &Store) -> Result<i32, SoldrError> {
     for (label, value) in &derivation.components {
         println!("  {label:<22} {value}");
     }
+    if !derivation.unclassified_env.is_empty() {
+        println!(
+            "unclassified {} (keyed after path normalization)",
+            derivation.unclassified_env.join(", ")
+        );
+    }
     match store.lookup(&derivation.key) {
         Some(record) => println!(
             "verdict    HIT (recorded by soldr {} at {})",
             record.soldr, record.created
         ),
-        None => println!("verdict    miss: the check will run and record a pass"),
+        None => {
+            if let Some(prior) = store.nearest_for_tool(&derivation.tool) {
+                let diffs = super::policy::diff_components(&prior.components, &derivation.components);
+                if !diffs.is_empty() {
+                    println!("verdict    miss: {} (vs {})", diffs.join(", "), prior.key);
+                } else {
+                    println!("verdict    miss: the check will run and record a pass");
+                }
+            } else {
+                println!("verdict    miss: the check will run and record a pass");
+            }
+        }
     }
     Ok(0)
 }

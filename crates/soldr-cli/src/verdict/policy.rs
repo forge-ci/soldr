@@ -1,0 +1,330 @@
+//! Declarative verdict key policy (soldr#4952).
+//!
+//! One classification table drives both environment variables and argv flags
+//! using a single vocabulary:
+//!
+//! - [`KeyClass::Semantic`]: hash the value verbatim (`RUSTFLAGS`, `--features`, `NEXTEST_PROFILE`).
+//! - [`KeyClass::Path`]: normalize known roots (`<repo>`, `<soldr>`, `<cargo_home>`,
+//!   `<rustup_home>`) before hashing so checkout and root paths never cause false misses.
+//! - [`KeyClass::Ignore`]: scheduling or presentation noise (`*_JOBS`, thread counts,
+//!   `--color`, `-v`, `--target-dir`, `--timings`).
+//! - [`KeyClass::Unknown`]: matched a swept prefix (`CARGO_TARGET_*`, `NEXTEST_*`, …)
+//!   without an explicit row; stays in the key *after* path normalization and is
+//!   reported as "keyed but unclassified" in `explain` / `SOLDR_VERDICT_DEBUG`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use soldr_core::core::env::{EnvKey, EnvOwner, VerdictKeyClass};
+
+use super::profiles::Profile;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyClass {
+    Semantic,
+    Path,
+    Ignore,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EnvRule {
+    pattern: &'static str,
+    class: KeyClass,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ArgRule {
+    flag: &'static str,
+    takes_value: bool,
+    class: KeyClass,
+}
+
+/// Ordered declarative env-var classification table (first match wins).
+/// Exact rules and specific suffix patterns precede broad prefix sweeps.
+const ENV_POLICY: &[EnvRule] = &[
+    // Scheduling / output / target-dir noise (Ignore)
+    EnvRule { pattern: "CARGO_TARGET_DIR", class: KeyClass::Ignore },
+    EnvRule { pattern: "CARGO_BUILD_JOBS", class: KeyClass::Ignore },
+    EnvRule { pattern: "CARGO_BUILD_TARGET_DIR", class: KeyClass::Ignore },
+    EnvRule { pattern: "CARGO_BUILD_INCREMENTAL", class: KeyClass::Ignore },
+    EnvRule { pattern: "CARGO_TERM_*", class: KeyClass::Ignore },
+    EnvRule { pattern: "NEXTEST_TEST_THREADS", class: KeyClass::Ignore },
+    EnvRule { pattern: "NEXTEST_STATUS_LEVEL", class: KeyClass::Ignore },
+    EnvRule { pattern: "NEXTEST_FINAL_STATUS_LEVEL", class: KeyClass::Ignore },
+    EnvRule { pattern: "NEXTEST_HIDE_PROGRESS_BAR", class: KeyClass::Ignore },
+    EnvRule { pattern: "NEXTEST_NO_CAPTURE", class: KeyClass::Ignore },
+    // Path-bearing inputs (normalized before hashing)
+    EnvRule { pattern: "CARGO_TARGET_*_RUNNER", class: KeyClass::Path },
+    EnvRule { pattern: "CARGO_TARGET_*_LINKER", class: KeyClass::Path },
+    EnvRule { pattern: "CLIPPY_CONF_DIR", class: KeyClass::Path },
+    EnvRule { pattern: "CMAKE_SYSROOT", class: KeyClass::Path },
+    EnvRule { pattern: "CMAKE_C_COMPILER", class: KeyClass::Path },
+    EnvRule { pattern: "CMAKE_CXX_COMPILER", class: KeyClass::Path },
+    EnvRule { pattern: "CMAKE_LINKER", class: KeyClass::Path },
+    EnvRule { pattern: "CMAKE_AR", class: KeyClass::Path },
+    EnvRule { pattern: "CMAKE_RANLIB", class: KeyClass::Path },
+    // Semantic inputs (hashed verbatim)
+    EnvRule { pattern: "RUSTFLAGS", class: KeyClass::Semantic },
+    EnvRule { pattern: "CARGO_ENCODED_RUSTFLAGS", class: KeyClass::Semantic },
+    EnvRule { pattern: "RUSTDOCFLAGS", class: KeyClass::Semantic },
+    EnvRule { pattern: "CARGO_ENCODED_RUSTDOCFLAGS", class: KeyClass::Semantic },
+    EnvRule { pattern: "RUSTUP_TOOLCHAIN", class: KeyClass::Semantic },
+    EnvRule { pattern: "RUSTC_BOOTSTRAP", class: KeyClass::Semantic },
+    EnvRule { pattern: "CARGO_BUILD_TARGET", class: KeyClass::Semantic },
+    EnvRule { pattern: "CARGO_BUILD_RUSTFLAGS", class: KeyClass::Semantic },
+    EnvRule { pattern: "CARGO_BUILD_RUSTDOCFLAGS", class: KeyClass::Semantic },
+    EnvRule { pattern: "CARGO_TARGET_*_RUSTFLAGS", class: KeyClass::Semantic },
+    EnvRule { pattern: "CARGO_PROFILE_*", class: KeyClass::Semantic },
+    EnvRule { pattern: "CARGO_UNSTABLE_*", class: KeyClass::Semantic },
+    EnvRule { pattern: "SOLDR_GNU_LINUX_*", class: KeyClass::Semantic },
+    EnvRule { pattern: "SOLDR_MUSL_LINUX_*", class: KeyClass::Semantic },
+    EnvRule { pattern: "NEXTEST_PROFILE", class: KeyClass::Semantic },
+    EnvRule { pattern: "NEXTEST_RETRIES", class: KeyClass::Semantic },
+    EnvRule { pattern: "NEXTEST_RUN_IGNORED", class: KeyClass::Semantic },
+    // Broad prefix sweeps: anything not classified above lands as `Unknown`
+    // (path-normalized, kept in key, and reported visibly).
+    EnvRule { pattern: "CARGO_BUILD_*", class: KeyClass::Unknown },
+    EnvRule { pattern: "CARGO_TARGET_*", class: KeyClass::Unknown },
+    EnvRule { pattern: "CMAKE_*", class: KeyClass::Unknown },
+];
+
+/// Declarative argv flag policy (replaces separate `WITH_VALUE`/`FLAGS` lists).
+const ARG_POLICY: &[ArgRule] = &[
+    ArgRule { flag: "--color", takes_value: true, class: KeyClass::Ignore },
+    ArgRule { flag: "-j", takes_value: true, class: KeyClass::Ignore },
+    ArgRule { flag: "--jobs", takes_value: true, class: KeyClass::Ignore },
+    ArgRule { flag: "--target-dir", takes_value: true, class: KeyClass::Ignore },
+    ArgRule { flag: "--test-threads", takes_value: true, class: KeyClass::Ignore },
+    ArgRule { flag: "-q", takes_value: false, class: KeyClass::Ignore },
+    ArgRule { flag: "--quiet", takes_value: false, class: KeyClass::Ignore },
+    ArgRule { flag: "-v", takes_value: false, class: KeyClass::Ignore },
+    ArgRule { flag: "-vv", takes_value: false, class: KeyClass::Ignore },
+    ArgRule { flag: "--verbose", takes_value: false, class: KeyClass::Ignore },
+    ArgRule { flag: "--timings", takes_value: false, class: KeyClass::Ignore },
+];
+
+/// Known machine/checkout roots replaced by portable tokens when normalizing
+/// [`KeyClass::Path`] and [`KeyClass::Unknown`] values.
+#[derive(Clone, Debug, Default)]
+pub struct PathRoots {
+    pub repo_root: Option<PathBuf>,
+    pub soldr_root: Option<PathBuf>,
+    pub cargo_home: Option<PathBuf>,
+    pub rustup_home: Option<PathBuf>,
+}
+
+impl PathRoots {
+    pub fn discover(repo_root: &Path) -> Self {
+        let soldr_root = crate::core::SoldrPaths::new().ok().map(|p| p.root);
+        let homes = crate::core::toolchain_homes::ToolchainEnv::from_process();
+        Self {
+            repo_root: Some(repo_root.to_path_buf()),
+            soldr_root,
+            cargo_home: homes.cargo_home.map(PathBuf::from),
+            rustup_home: homes.rustup_home.map(PathBuf::from),
+        }
+    }
+}
+
+pub fn pattern_matches(pattern: &str, name: &str) -> bool {
+    if let Some((prefix, suffix)) = pattern.split_once('*') {
+        name.len() >= prefix.len() + suffix.len()
+            && name.starts_with(prefix)
+            && name.ends_with(suffix)
+    } else {
+        name == pattern
+    }
+}
+
+/// Classify `name` under the unified policy table and `profile`.
+/// Returns `None` when `name` is not selected by any rule or profile pattern.
+pub fn classify_env(name: &str, profile: &Profile) -> Option<KeyClass> {
+    if profile.env_exclude.iter().any(|excluded| excluded == name) {
+        return Some(KeyClass::Ignore);
+    }
+    for rule in ENV_POLICY {
+        if pattern_matches(rule.pattern, name) {
+            if rule.class == KeyClass::Unknown {
+                if let Some(key) = EnvKey::from_name(name) {
+                    if key.meta().owner == EnvOwner::Owned {
+                        return Some(from_env_key_class(key.verdict_class()));
+                    }
+                }
+            }
+            return Some(rule.class);
+        }
+    }
+    let profile_match = profile
+        .env
+        .iter()
+        .find(|pattern| pattern_matches(pattern, name));
+    let pattern = profile_match?;
+    if let Some(key) = EnvKey::from_name(name) {
+        if key.meta().owner == EnvOwner::Owned {
+            return Some(from_env_key_class(key.verdict_class()));
+        }
+    }
+    if pattern.contains('*') {
+        Some(KeyClass::Unknown)
+    } else {
+        Some(KeyClass::Semantic)
+    }
+}
+
+fn from_env_key_class(class: VerdictKeyClass) -> KeyClass {
+    match class {
+        VerdictKeyClass::Semantic => KeyClass::Semantic,
+        VerdictKeyClass::Path => KeyClass::Path,
+        VerdictKeyClass::Ignore => KeyClass::Ignore,
+    }
+}
+
+/// Replace any known machine/checkout root prefixes inside `value` with
+/// portable tokens so absolute runner/linker/checkout paths stay invariant
+/// across worktrees and hosts (soldr#4952).
+pub fn normalize_path_value(value: &str, roots: &PathRoots) -> String {
+    let mut normalized = value.replace('\\', "/");
+    let mut replacements: Vec<(String, &'static str)> = Vec::new();
+    for (root, token) in [
+        (roots.repo_root.as_deref(), "<repo>"),
+        (roots.soldr_root.as_deref(), "<soldr>"),
+        (roots.cargo_home.as_deref(), "<cargo_home>"),
+        (roots.rustup_home.as_deref(), "<rustup_home>"),
+    ] {
+        if let Some(path) = root {
+            let raw = path.to_string_lossy().replace('\\', "/");
+            let trimmed = raw.trim_end_matches('/').to_string();
+            if !trimmed.is_empty() {
+                replacements.push((trimmed.clone(), token));
+            }
+            if let Ok(canon) = path.canonicalize() {
+                let canon_s = canon
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_end_matches('/')
+                    .to_string();
+                if !canon_s.is_empty() && canon_s != trimmed {
+                    replacements.push((canon_s, token));
+                }
+            }
+        }
+    }
+    // Longest prefix first so a nested root wins over a parent directory.
+    replacements.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    for (prefix, token) in replacements {
+        if normalized.contains(&prefix) {
+            normalized = normalized.replace(&prefix, token);
+        }
+    }
+    normalized
+}
+
+/// Selected environment variables plus any keys matched only by a swept prefix
+/// (`KeyClass::Unknown`) so callers can surface them visibly.
+pub struct SelectedEnv {
+    pub values: BTreeMap<String, String>,
+    pub unclassified: Vec<String>,
+}
+
+pub fn select_env(
+    profile: &Profile,
+    all: Vec<(String, String)>,
+    roots: &PathRoots,
+) -> SelectedEnv {
+    let mut values = BTreeMap::new();
+    let mut unclassified = Vec::new();
+    for (name, value) in all {
+        let Some(class) = classify_env(&name, profile) else {
+            continue;
+        };
+        match class {
+            KeyClass::Ignore => {}
+            KeyClass::Semantic => {
+                values.insert(name, value);
+            }
+            KeyClass::Path => {
+                values.insert(name, normalize_path_value(&value, roots));
+            }
+            KeyClass::Unknown => {
+                unclassified.push(name.clone());
+                values.insert(name, normalize_path_value(&value, roots));
+            }
+        }
+    }
+    unclassified.sort();
+    unclassified.dedup();
+    SelectedEnv {
+        values,
+        unclassified,
+    }
+}
+
+/// Normalize cargo argv using [`ARG_POLICY`]. Everything after `--` is kept
+/// verbatim as tool arguments.
+pub fn normalize_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            out.push(arg.clone());
+            out.extend(iter.cloned());
+            break;
+        }
+        let mut ignored = false;
+        for rule in ARG_POLICY {
+            if rule.class != KeyClass::Ignore {
+                continue;
+            }
+            if rule.takes_value {
+                if arg == rule.flag {
+                    iter.next();
+                    ignored = true;
+                    break;
+                }
+                if arg
+                    .strip_prefix(rule.flag)
+                    .is_some_and(|rest| rest.starts_with('='))
+                {
+                    ignored = true;
+                    break;
+                }
+            } else if arg == rule.flag
+                || (rule.flag == "--timings" && arg.starts_with("--timings="))
+            {
+                ignored = true;
+                break;
+            }
+        }
+        let short_jobs =
+            arg.len() > 2 && arg.starts_with("-j") && arg[2..].bytes().all(|b| b.is_ascii_digit());
+        if ignored || short_jobs {
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
+/// Return sorted component labels that differ between a prior record and the
+/// current derivation so gate misses explain themselves (soldr#4952).
+pub fn diff_components(
+    prior: &BTreeMap<String, String>,
+    current: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut changed = Vec::new();
+    for (k, v) in current {
+        match prior.get(k) {
+            Some(prev) if prev == v => {}
+            Some(_) => changed.push(format!("{k} changed")),
+            None => changed.push(format!("{k} added")),
+        }
+    }
+    for k in prior.keys() {
+        if !current.contains_key(k) {
+            changed.push(format!("{k} removed"));
+        }
+    }
+    changed.sort();
+    changed
+}

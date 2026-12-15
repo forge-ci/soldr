@@ -641,4 +641,20 @@ pub(crate) enum LogsSubcommand {
         #[arg(long)]
         json: bool,
     },
+    /// Per-unit build timeline, hit/miss state, queue wait, slowest units,
+    /// and an estimated critical path from a launch's compile journal (soldr#4638).
+    Timings {
+        /// Launch id from `soldr logs list` (defaults to the most recent launch).
+        launch_id: Option<String>,
+        /// Read a specific compile_journal.jsonl file directly (e.g. from CI
+        /// `build-logs-*` artifacts) instead of querying the daemon DB.
+        #[arg(long)]
+        journal: Option<std::path::PathBuf>,
+        /// Number of slowest units to highlight.
+        #[arg(long, default_value_t = 10)]
+        slowest: usize,
+        /// Emit the stable machine-facing JSON form (`schema_version: 1`).
+        #[arg(long)]
+        json: bool,
+    },
 }

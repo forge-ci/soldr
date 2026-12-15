@@ -87,6 +87,21 @@ fn every_public_owned_env_key_is_documented_and_dead_doc_keys_stay_gone() {
         "public owned EnvKey entries missing from docs/: {missing:?}"
     );
 
+    // soldr#4952: every registered EnvKey must declare an explicit
+    // `verdict_class` exported to `docs/env.json`, with semantic build flags
+    // classified as `semantic` and scheduling/debug keys as `ignore`.
+    for key in EnvKey::ALL {
+        let class = key.verdict_class().as_str();
+        assert!(
+            matches!(class, "semantic" | "path" | "ignore"),
+            "unexpected verdict_class {class:?} for {}",
+            key.name()
+        );
+    }
+    assert_eq!(EnvKey::Rustflags.verdict_class().as_str(), "semantic");
+    assert_eq!(EnvKey::CargoTargetDir.verdict_class().as_str(), "ignore");
+    assert_eq!(EnvKey::CargoBuildJobs.verdict_class().as_str(), "ignore");
+
     for dead in ["SOLDR_COOK_CACHE_KEY", "SOLDR_COOK_CACHE_ROOT"] {
         assert!(
             !corpus.contains(dead),
