@@ -193,6 +193,7 @@
         "cli_maturin",
         "cli_rust_analyzer",
         "fetch_crgx",
+        "proxy_auth",
         "toolchain_redirect"
       ],
       "disposition": "native-linux-once",
@@ -320,23 +321,42 @@
     {
       "id": "daemon-windows-pipe-target-replay",
       "package": "soldr-daemon",
-      "binary": "daemon_windows_pipe_peer",
+      "binary": "daemon_integration",
+      "modules": [
+        "daemon_windows_pipe_peer"
+      ],
       "disposition": "target-replay",
       "reason": "Named-pipe peer identity and attribution are Windows-native IPC behavior."
     },
     {
       "id": "daemon-embedded-target-replay",
       "package": "soldr-daemon",
-      "binary": "daemon_zccache_embedded",
+      "binary": "daemon_integration",
+      "modules": [
+        "daemon_zccache_embedded"
+      ],
       "disposition": "target-replay",
       "reason": "The Unix-only embedded-cache tests exercise links, permissions, executable probes, and child processes."
     },
     {
       "id": "daemon-zccache-rustc-argfile-target-replay",
       "package": "soldr-daemon",
-      "binary": "zccache_rustc_argfile",
+      "binary": "daemon_integration",
+      "modules": [
+        "zccache_rustc_argfile"
+      ],
       "disposition": "target-replay",
       "reason": "zccache spills a long rustc argv to a response file only on Windows (soldr#4163); the spill round-trip must run on the Windows targets."
+    },
+    {
+      "id": "daemon-zccache-equivalent-root-linux-once",
+      "package": "soldr-daemon",
+      "binary": "daemon_integration",
+      "modules": [
+        "zccache_equivalent_root"
+      ],
+      "disposition": "native-linux-once",
+      "reason": "Pure in-memory DepGraph logical-key test with synthetic paths; canonical Linux validation covers it."
     },
     {
       "id": "nextest-wrapper-linux-once",
@@ -364,13 +384,6 @@
       ],
       "disposition": "native-linux-once",
       "reason": "Spawns a stub cargo to assert warn/refuse argv decisions and the unification flag; the observable is the argument vector, not host behaviour, so canonical Linux validation covers it."
-    },
-    {
-      "id": "proxy-auth-linux-once",
-      "package": "soldr-cli",
-      "binary": "proxy_auth",
-      "disposition": "native-linux-once",
-      "reason": "Runs the proxy against a loopback HTTP origin and checks portable credential and cache behavior."
     }
   ],
   "replay_selectors": [
@@ -995,7 +1008,7 @@
     {
       "id": "windows-pipe-peer",
       "source_id": "daemon-windows-pipe-target-replay",
-      "test_name": "accepted_pipe_reports_the_os_observed_client",
+      "test_name": "daemon_windows_pipe_peer::accepted_pipe_reports_the_os_observed_client",
       "targets": [
         "x86_64-pc-windows-msvc",
         "x86_64-pc-windows-gnu",
@@ -1006,7 +1019,7 @@
     {
       "id": "zccache-rustc-argfile-windows",
       "source_id": "daemon-zccache-rustc-argfile-target-replay",
-      "test_prefix": "rustc_",
+      "test_prefix": "zccache_rustc_argfile::rustc_",
       "targets": [
         "x86_64-pc-windows-msvc",
         "x86_64-pc-windows-gnu",
@@ -1017,7 +1030,7 @@
     {
       "id": "embedded-cache-unix",
       "source_id": "daemon-embedded-target-replay",
-      "test_prefix": "working_fake_compiler_probe",
+      "test_prefix": "daemon_zccache_embedded::working_fake_compiler_probe",
       "targets": [
         "x86_64-apple-darwin",
         "aarch64-apple-darwin",
@@ -1031,7 +1044,7 @@
     {
       "id": "embedded-cache-dangling-link",
       "source_id": "daemon-embedded-target-replay",
-      "test_name": "legacy_sweep_purges_a_dangling_link_instead_of_pinning_the_store",
+      "test_name": "daemon_zccache_embedded::legacy_sweep_purges_a_dangling_link_instead_of_pinning_the_store",
       "targets": [
         "x86_64-apple-darwin",
         "aarch64-apple-darwin",

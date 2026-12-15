@@ -83,7 +83,6 @@ libraries = [{ path = "dylints/soldr_dylints" }]
 zccache = { path = "_vender/zccache/crates/zccache", version = "=1.15.29", default-features = false }
 cap-fs-ext = "3.4.4"
 cap-std = "3.4.4"
-tokio = { version = "1", features = ["full"] }
 clap = { version = "4", features = ["derive", "env"] }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -153,6 +152,13 @@ hashlink = { path = "_vender/hashlink" }
 # too, which is the point — dev builds get faster as well.
 [profile.dev]
 debug = "line-tables-only"
+
+# soldr#4775: optimize proc-macros and build scripts (46+ crates like
+# serde_derive, clap_derive, prost-derive, tokio-macros) once and cache them
+# so every macro expansion and build script runs at full speed in dev/clippy.
+[profile.dev.build-override]
+opt-level = 3
+debug = false
 
 # Workspace-only line symbols. `[profile.dev]` above gives every crate
 # line-tables-only debuginfo; this override matches all *dependencies*
@@ -238,6 +244,12 @@ opt-level = 3
 # reusable across that handoff (soldr#2864).
 [profile.test]
 debug = "line-tables-only"
+
+# Mirror `[profile.dev.build-override]` so dev and test share proc-macro and
+# build-script fingerprints across the host CI handoff (soldr#2864, #4775).
+[profile.test.build-override]
+opt-level = 3
+debug = false
 
 [profile.test.package."*"]
 debug = false
@@ -339,6 +351,24 @@ strip = "none"
 # way.
 debug = false
 
+# soldr#4775: `ci-bootstrap` sets `opt-level = 0`, so without these five
+# overrides its first broker/daemon bringup hashes its own ~100 MB image at
+# unoptimized speed (~8.9 s instead of <250 ms). Mirror `[profile.dev]`.
+[profile.ci-bootstrap.package.blake3]
+opt-level = 3
+
+[profile.ci-bootstrap.package.constant_time_eq]
+opt-level = 3
+
+[profile.ci-bootstrap.package.arrayvec]
+opt-level = 3
+
+[profile.ci-bootstrap.package.sha2]
+opt-level = 3
+
+[profile.ci-bootstrap.package.cpufeatures]
+opt-level = 3
+
 # The bootstrap bypasses the compiler cache, so rustc runs directly under
 # Cargo's jobserver and its LLVM codegen threads take Cargo's tokens
 # (soldr#4014) -- no per-crate pin is needed.
@@ -403,6 +433,24 @@ split-debuginfo = "off"
 # without losing the soldr#1168 line-table backtrace target.
 [profile.ci-nextest.package."*"]
 debug = false
+
+# soldr#4775: every archived `ci-nextest` test that cold-starts an isolated
+# broker/daemon pays the same unoptimized blake3/sha2 tax without these five
+# overrides. Mirror `[profile.test]`.
+[profile.ci-nextest.package.blake3]
+opt-level = 3
+
+[profile.ci-nextest.package.constant_time_eq]
+opt-level = 3
+
+[profile.ci-nextest.package.arrayvec]
+opt-level = 3
+
+[profile.ci-nextest.package.sha2]
+opt-level = 3
+
+[profile.ci-nextest.package.cpufeatures]
+opt-level = 3
 
 [workspace.lints.rust]
 unused_mut = "deny"

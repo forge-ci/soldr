@@ -964,7 +964,15 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     effective_base_ref = base_ref if base_ref is not None else args.base_ref
     base_ref = lint_base(effective_base_ref, signed_main=signed_main)
     available = checks(base_ref) if base_ref else checks()
-    selected = [c for c in available if args.lane == "all" or c.lane in wanted]
+    # soldr#4775: `--lane rust` (`ci/push_rust_lint.py`) already lints every
+    # declared canonical target including windows-msvc and darwin, so `--lane
+    # all` skips the redundant serial `cross` lane (still selectable via
+    # `--lane cross`).
+    selected = [
+        c
+        for c in available
+        if (args.lane == "all" and c.lane != "cross") or c.lane in wanted
+    ]
     if base_ref is None and event and event != "pull_request":
         selected = [c for c in selected if not c.needs_base]
     if args.list:
