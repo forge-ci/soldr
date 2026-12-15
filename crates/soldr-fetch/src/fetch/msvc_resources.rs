@@ -78,13 +78,47 @@ async fn ensure_from_index(
     let record = unit_record(&unit.asset, &unit.sha256, unit.size_bytes);
     let identity = tree_identity(resource, &record);
     let _lock = super::syslib_common::acquire_install_lock(&parent, &identity)?;
+    let mut _fallback_lock = None;
     let parent = parent.canonicalize()?;
     let root = parent.join(&identity);
+    let mut publish_parent = parent.clone();
     if root.exists() {
-        validate(&root, relative, &identity)?;
-        return Ok(root.join(relative));
+        let Err(why) = validate(&root, relative, &identity) else {
+            return Ok(root.join(relative));
+        };
+        // soldr#5000: a published tree that lost files after its rename (cache
+        // eviction, partial restore) is not a build failure. Move it aside and
+        // recompose; if the location is read-only, build in a writable one.
+        let aside = quarantine_path(&parent, &identity);
+        match std::fs::rename(&root, &aside) {
+            Ok(()) => eprintln!(
+                "soldr: MSVC Clang resources failed validation ({why}); moved to {} and rebuilding",
+                aside.display()
+            ),
+            Err(error) => {
+                publish_parent = fallback_parent();
+                eprintln!(
+                    "soldr: MSVC Clang resources failed validation ({why}) and cannot be moved aside ({error}); rebuilding in {}",
+                    publish_parent.display()
+                );
+                _fallback_lock = Some(super::syslib_common::acquire_install_lock(
+                    &publish_parent,
+                    &identity,
+                )?);
+                publish_parent = publish_parent.canonicalize()?;
+                let fallback_root = publish_parent.join(&identity);
+                if fallback_root.exists() {
+                    if validate(&fallback_root, relative, &identity).is_ok() {
+                        return Ok(fallback_root.join(relative));
+                    }
+                    let fallback_aside = quarantine_path(&publish_parent, &identity);
+                    std::fs::rename(&fallback_root, &fallback_aside)?;
+                }
+            }
+        }
     }
-    let staging = kernal_api::fs::TemporaryDirectory::in_directory(&parent, ".staging-")?;
+    let root = publish_parent.join(&identity);
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(&publish_parent, ".staging-")?;
     copy_resources(resource, &staging.path().join(relative))?;
     // Keep the producer's license and manifest, and allow only its Windows
     // runtime subtree to join the composed resources. Headers remain LLVM's.
@@ -114,6 +148,34 @@ async fn ensure_from_index(
         unit.asset, unit.sha256
     );
     Ok(root.join(relative))
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Choose a collision-free `<identity>.bad-<ts>` sibling path so repeated
+/// quarantines within the same second never collide on rename.
+fn quarantine_path(parent: &Path, identity: &str) -> PathBuf {
+    let ts = unix_seconds();
+    let candidate = parent.join(format!("{identity}.bad-{ts}"));
+    if !candidate.exists() {
+        return candidate;
+    }
+    for n in 1u64.. {
+        let next = parent.join(format!("{identity}.bad-{ts}-{n}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    unreachable!("u64 quarantine suffix space exhausted")
+}
+
+/// A writable place for a tree whose published location cannot be repaired.
+fn fallback_parent() -> PathBuf {
+    std::env::temp_dir().join("soldr-msvc-clang-resources")
 }
 
 /// Line-oriented so the identity below hashes exactly the pre-#4174 input.
@@ -155,21 +217,35 @@ fn recorded_tree(parent: &Path, resource: &Path, relative: &str) -> Option<PathB
     None
 }
 
+/// Names the first failing check, so a damaged tree is diagnosable.
 fn validate(root: &Path, relative: &str, identity: &str) -> Result<(), SoldrError> {
     let resource = root.join(relative);
-    if std::fs::read_to_string(root.join(".complete"))
+    let failed = if std::fs::read_to_string(root.join(".complete"))
         .ok()
         .as_deref()
         != Some(identity)
-        || !resource.join("include/intrin.h").is_file()
-        || std::fs::metadata(resource.join(BUILTINS)).map_or(true, |m| m.len() == 0)
     {
-        return Err(SoldrError::Other(format!(
-            "incomplete MSVC Clang resources {}; move it aside and retry",
+        Some(".complete is missing or has a different identity".to_string())
+    } else if !resource.join("include/intrin.h").is_file() {
+        Some(format!(
+            "{} is not a file",
+            resource.join("include/intrin.h").display()
+        ))
+    } else if std::fs::metadata(resource.join(BUILTINS)).map_or(true, |m| m.len() == 0) {
+        Some(format!(
+            "{} is missing or empty",
+            resource.join(BUILTINS).display()
+        ))
+    } else {
+        None
+    };
+    match failed {
+        Some(check) => Err(SoldrError::Other(format!(
+            "incomplete MSVC Clang resources {}: {check}; move it aside and retry",
             root.display()
-        )));
+        ))),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 fn copy_resources(source: &Path, dest: &Path) -> Result<(), SoldrError> {

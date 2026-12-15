@@ -178,3 +178,64 @@ async fn offline_refuses_a_tree_whose_record_does_not_match_its_identity() {
             .is_err()
     );
 }
+
+// soldr#5000: a published tree that lost files after its rename (cache
+// eviction, partial restore) is quarantined and recomposed, not a hard error.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn damaged_published_tree_is_quarantined_and_rebuilt() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let (paths, original, index) = seed(temp.path(), true);
+    let resource = ensure_from_index(&paths, &original, &index).await.unwrap();
+    let root = resource.ancestors().nth(4).unwrap().to_path_buf();
+    std::fs::remove_file(resource.join("include/intrin.h")).unwrap();
+    std::fs::remove_file(resource.join(BUILTINS)).unwrap();
+    let rebuilt = ensure_from_index(&paths, &original, &index).await.unwrap();
+    assert_eq!(rebuilt, resource);
+    assert!(rebuilt.join("include/intrin.h").is_file());
+    assert!(rebuilt.join(BUILTINS).is_file());
+    let name = root.file_name().unwrap().to_str().unwrap().to_string();
+    let aside: Vec<_> = std::fs::read_dir(root.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(&format!("{name}.bad-")))
+        })
+        .collect();
+    assert_eq!(aside.len(), 1, "damaged tree is kept for inspection");
+    // A second corruption within the same second must still quarantine cleanly
+    // instead of colliding on the first `.bad-<ts>` directory name.
+    std::fs::remove_file(rebuilt.join(BUILTINS)).unwrap();
+    let rebuilt_again = ensure_from_index(&paths, &original, &index).await.unwrap();
+    assert_eq!(rebuilt_again, resource);
+    assert!(rebuilt_again.join(BUILTINS).is_file());
+    let aside_after: Vec<_> = std::fs::read_dir(root.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(&format!("{name}.bad-")))
+        })
+        .collect();
+    assert_eq!(aside_after.len(), 2, "second damaged tree gets unique name");
+}
+
+#[test]
+fn validation_error_names_the_failing_check() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = temp.path().join("tree");
+    let relative = "package/lib/clang/21";
+    std::fs::create_dir_all(root.join(relative).join("include")).unwrap();
+    let message = |root: &Path| validate(root, relative, "id").unwrap_err().to_string();
+    assert!(message(&root).contains(".complete"), "{}", message(&root));
+    std::fs::write(root.join(".complete"), "id").unwrap();
+    assert!(message(&root).contains("intrin.h"), "{}", message(&root));
+    std::fs::write(root.join(relative).join("include/intrin.h"), "h").unwrap();
+    assert!(
+        message(&root).contains("clang_rt.builtins-x86_64.lib"),
+        "{}",
+        message(&root)
+    );
+}
