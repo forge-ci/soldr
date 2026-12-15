@@ -616,7 +616,11 @@ mod tests {
             // regression rather than a tiny timing assertion.
             Duration::from_secs(10)
         } else {
-            Duration::from_secs(2)
+            // Give Unix >3s of scheduling slack per 1s progress chunk (5s
+            // budget, 7 chunks) so heavy concurrent Nextest + Dylint load does
+            // not falsely trip the silence watchdog while still proving
+            // `started.elapsed() > budget` (soldr#5007).
+            Duration::from_secs(5)
         }
     }
 

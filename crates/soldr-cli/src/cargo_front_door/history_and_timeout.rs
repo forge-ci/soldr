@@ -786,7 +786,7 @@ fn wait_for_cargo_child_guarded(
             if let Err(err) = crate::platform::wait::try_wait_for(child, FORWARDED_SIGNAL_GRACE) {
                 eprintln!("soldr: {context} wait during signal grace failed: {err}");
             }
-            let detail = kill_cargo_process_tree(child);
+            let detail = kill_cargo_after_forwarded_signal(child);
             if let Err(err) = crate::platform::wait::try_wait_for(
                 child,
                 Duration::from_secs(KILLED_CARGO_REAP_TIMEOUT_SECS),
@@ -887,6 +887,28 @@ fn cargo_timeout_error(
         Err(err) => message.push_str(&format!("; reap after kill failed: {err}")),
     }
     SoldrError::Other(message)
+}
+
+/// Escalate straight to SIGKILL on Unix after `forward_child_termination` +
+/// `FORWARDED_SIGNAL_GRACE` already delivered a catchable signal and waited
+/// out the grace window (soldr#5007). Calling `terminate_tree` here would send
+/// a redundant second SIGTERM + 100 ms sleep before SIGKILL. Mirrors
+/// `debug_trace::terminate_observed_on_signal`; retains `kill_cargo_process_tree`
+/// for Windows and non-grouped children.
+fn kill_cargo_after_forwarded_signal(
+    child: &mut std::process::Child,
+) -> std::io::Result<&'static str> {
+    let grouped = crate::core::EnvKey::SoldrInternalInheritProcessGroup
+        .get_os()
+        .is_none();
+    if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows
+        && grouped
+    {
+        crate::platform::process::signal::kill_owned_process_group(child.id())?;
+        let _ = child.kill();
+        return Ok("killed owned process group");
+    }
+    kill_cargo_process_tree(child)
 }
 
 pub(crate) fn kill_cargo_process_tree(
