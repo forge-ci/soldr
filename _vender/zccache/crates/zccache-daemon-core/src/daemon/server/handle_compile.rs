@@ -42,12 +42,15 @@ pub(super) async fn handle_compile(
         return response;
     }
     let _active_request = state_arc.begin_cache_request();
+    let requested_compiler = NormalizedPath::new(compiler_path);
+    let resolved_compiler =
+        resolve_bare_compiler_in_client_env(&requested_compiler, client_env.as_deref(), Some(cwd));
     pipeline::handle_compile_request(CompileRequest {
         state_arc,
         session_id,
         args,
         cwd,
-        compiler_path,
+        compiler_path: resolved_compiler.as_path(),
         client_env,
         stdin,
     })

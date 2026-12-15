@@ -57,6 +57,8 @@ pub(super) async fn discover_system_includes(
     // Cold` overhead measured in `benchmark-stats/latest.json`. Short-circuit
     // to an empty include list — `watch_directories(&[])` is a fast no-op.
     let t_system_includes = want_rust_miss_profile.then(std::time::Instant::now);
+    let compiler = resolve_bare_compiler_in_client_env(compiler, client_env, None);
+    let compiler = compiler.as_ref();
     let compiler_family = crate::compiler::detect_family(&compiler.to_string_lossy());
     let needs_discovery = compiler_family.needs_system_include_discovery();
     let msvc_cl_includes = msvc_cl_system_includes(&compiler.to_string_lossy(), client_env);
@@ -99,8 +101,14 @@ pub(super) async fn discover_system_includes(
                 None
             } else {
                 Some(
-                    discover_system_include_paths(compiler, lineage, compiler_priority, use_fast)
-                        .await,
+                    discover_system_include_paths(
+                        compiler,
+                        lineage,
+                        compiler_priority,
+                        use_fast,
+                        client_env,
+                    )
+                    .await,
                 )
             };
             // Inserted-this-call flag drives a single async write-through
@@ -240,13 +248,15 @@ async fn discover_system_include_paths(
     lineage: &crate::daemon::lineage::Lineage,
     compiler_priority: CompilePriority,
     use_fast: bool,
+    client_env: Option<&[(String, String)]>,
 ) -> Option<Vec<NormalizedPath>> {
     let disc_args = if use_fast {
         crate::depgraph::discovery_args_fast()
     } else {
         crate::depgraph::discovery_args()
     };
-    let output = run_discovery_command(compiler, &disc_args, lineage, compiler_priority).await;
+    let output =
+        run_discovery_command(compiler, &disc_args, lineage, compiler_priority, client_env).await;
     match output {
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -263,7 +273,14 @@ async fn discover_system_include_paths(
             // discovery. The cache memoizes the result either way.
             if use_fast && paths.is_none() {
                 let slow_args = crate::depgraph::discovery_args();
-                match run_discovery_command(compiler, &slow_args, lineage, compiler_priority).await
+                match run_discovery_command(
+                    compiler,
+                    &slow_args,
+                    lineage,
+                    compiler_priority,
+                    client_env,
+                )
+                .await
                 {
                     Ok(out) => {
                         paths = parse_verbose_discovery(&out);
@@ -282,7 +299,15 @@ async fn discover_system_include_paths(
             // roots when available, but recover the valid C roots otherwise.
             if paths.is_none() {
                 let c_args = crate::depgraph::discovery_args_c();
-                match run_discovery_command(compiler, &c_args, lineage, compiler_priority).await {
+                match run_discovery_command(
+                    compiler,
+                    &c_args,
+                    lineage,
+                    compiler_priority,
+                    client_env,
+                )
+                .await
+                {
                     Ok(out) => {
                         paths = parse_verbose_discovery(&out);
                     }
@@ -350,6 +375,7 @@ async fn run_discovery_command(
     args: &[&str],
     lineage: &crate::daemon::lineage::Lineage,
     compiler_priority: CompilePriority,
+    client_env: Option<&[(String, String)]>,
 ) -> std::io::Result<std::process::Output> {
     // An include probe changes the job type (`-###`, `-v -E`): it is an
     // internal scan (#2027). Its callers already fail open to the uncached
@@ -363,7 +389,12 @@ async fn run_discovery_command(
         None,
     )?
     .into_parts();
-    let builder = lineage.apply_to_async_builder(builder, None);
+    let builder = super::super::super::client_env::apply_client_env_slice_builder(
+        builder,
+        client_env,
+        lineage,
+        crate::compiler::is_dylint_driver(&compiler.to_string_lossy()),
+    );
     crate::daemon::process::async_builder_output_with_priority_timeout(
         builder,
         compiler_priority,
@@ -650,6 +681,7 @@ mod tests {
             &lineage,
             CompilePriority::Normal,
             false,
+            None,
         )
         .await;
         assert!(
@@ -676,6 +708,7 @@ mod tests {
             &lineage,
             CompilePriority::Normal,
             true,
+            None,
         )
         .await;
         assert_eq!(paths, Some(Vec::new()));
@@ -683,6 +716,303 @@ mod tests {
             std::fs::read_to_string(probes).unwrap().lines().count(),
             2,
             "fast then verbose, with no unnecessary C frontend fallback"
+        );
+    }
+
+    /// forge-ci/soldr#5026: bare compiler names (e.g. `clang`) resolved via
+    /// the client's `PATH` must be resolved before keying `state.system_includes`,
+    /// must forward `client_env` into the probe process, must memoize under the
+    /// resolved path, and must isolate distinct `PATH`s pointing to different
+    /// binaries with the same bare name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bare_compiler_resolves_via_client_path_memoizes_and_isolates_distinct_paths() {
+        if crate::platform::host::is_windows() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_a = tmp.path().join("bin-a");
+        let bin_b = tmp.path().join("bin-b");
+        let inc_a = tmp.path().join("inc-a");
+        let inc_b = tmp.path().join("inc-b");
+        for dir in [&bin_a, &bin_b, &inc_a, &inc_b] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let probes_a = tmp.path().join("probes-a.log");
+        let probes_b = tmp.path().join("probes-b.log");
+
+        let write_fake_clang = |bin_dir: &Path, inc_dir: &Path, log: &Path, marker: &str| {
+            let compiler = bin_dir.join("fake-clang-5026");
+            std::fs::write(
+                &compiler,
+                format!(
+                    "#!/bin/sh\n\
+                     if [ \"$SOLDR_PROBE_MARKER\" != '{marker}' ]; then exit 42; fi\n\
+                     printf '%s\\n' \"$*\" >> '{log}'\n\
+                     printf ' \"{bin}\" \"-cc1\" \"-internal-isystem\" \"{inc}\"\\n' >&2\n",
+                    bin = compiler.display(),
+                    inc = inc_dir.display(),
+                    log = log.display(),
+                ),
+            )
+            .unwrap();
+            crate::platform::fs::permissions::make_executable(&compiler).unwrap();
+            compiler
+        };
+
+        let _compiler_a = write_fake_clang(&bin_a, &inc_a, &probes_a, "client-a");
+        let _compiler_b = write_fake_clang(&bin_b, &inc_b, &probes_b, "client-b");
+
+        let cache_dir = NormalizedPath::new(tmp.path().join("cache"));
+        let server =
+            DaemonServer::bind_with_cache_dir(&crate::ipc::unique_test_endpoint(), &cache_dir)
+                .unwrap();
+        let state = server.test_state_arc();
+        let bare = NormalizedPath::new("fake-clang-5026");
+        let lineage = crate::daemon::lineage::Lineage::current(None, None);
+
+        let env_a = env(&[
+            ("PATH", &bin_a.display().to_string()),
+            ("SOLDR_PROBE_MARKER", "client-a"),
+        ]);
+        let env_b = env(&[
+            ("PATH", &bin_b.display().to_string()),
+            ("SOLDR_PROBE_MARKER", "client-b"),
+        ]);
+
+        // First call for client A: resolves via client A's PATH, runs probe with client_env.
+        let out_a1 = discover_system_includes(
+            &state,
+            &bare,
+            &lineage,
+            CompilePriority::Normal,
+            false,
+            Some(&env_a),
+        )
+        .await;
+        assert!(
+            !out_a1.empty_discovery,
+            "bare compiler on client PATH must not degrade"
+        );
+        assert_eq!(out_a1.includes, vec![NormalizedPath::new(&inc_a)]);
+        assert_eq!(
+            std::fs::read_to_string(&probes_a).unwrap().lines().count(),
+            1
+        );
+
+        // Second call for client A: must hit memoized entry under resolved path (no re-probe).
+        let out_a2 = discover_system_includes(
+            &state,
+            &bare,
+            &lineage,
+            CompilePriority::Normal,
+            false,
+            Some(&env_a),
+        )
+        .await;
+        assert!(!out_a2.empty_discovery);
+        assert_eq!(out_a2.includes, vec![NormalizedPath::new(&inc_a)]);
+        assert_eq!(
+            std::fs::read_to_string(&probes_a).unwrap().lines().count(),
+            1,
+            "second request with same client PATH must reuse cached system includes"
+        );
+
+        // Client B with the same bare name `"fake-clang-5026"` on a DIFFERENT PATH:
+        // must NOT collide with client A's entry.
+        let out_b1 = discover_system_includes(
+            &state,
+            &bare,
+            &lineage,
+            CompilePriority::Normal,
+            false,
+            Some(&env_b),
+        )
+        .await;
+        assert!(!out_b1.empty_discovery);
+        assert_eq!(out_b1.includes, vec![NormalizedPath::new(&inc_b)]);
+        assert_eq!(
+            std::fs::read_to_string(&probes_b).unwrap().lines().count(),
+            1
+        );
+
+        // Second call for client B hits client B's memoized entry.
+        let out_b2 = discover_system_includes(
+            &state,
+            &bare,
+            &lineage,
+            CompilePriority::Normal,
+            false,
+            Some(&env_b),
+        )
+        .await;
+        assert!(!out_b2.empty_discovery);
+        assert_eq!(out_b2.includes, vec![NormalizedPath::new(&inc_b)]);
+        assert_eq!(
+            std::fs::read_to_string(&probes_b).unwrap().lines().count(),
+            1
+        );
+
+        // Client with empty PATH must NOT accidentally resolve from another client or daemon PATH.
+        let env_missing = env(&[("PATH", ""), ("SOLDR_PROBE_MARKER", "client-c")]);
+        let out_missing = discover_system_includes(
+            &state,
+            &bare,
+            &lineage,
+            CompilePriority::Normal,
+            false,
+            Some(&env_missing),
+        )
+        .await;
+        assert!(
+            out_missing.empty_discovery,
+            "missing compiler on client PATH must report empty_discovery"
+        );
+        assert!(out_missing.includes.is_empty());
+    }
+
+    /// End-to-end compile regression for forge-ci/soldr#5026: a bare compiler
+    /// present only on `client_env`'s `PATH` must complete system-include
+    /// discovery, hash the resolved compiler, and achieve a cache hit on the
+    /// second identical compile instead of bypassing the cache.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bare_compiler_on_client_path_achieves_cache_hit() {
+        if crate::platform::host::is_windows() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let bin_dir = root.join("managed-llvm-bin");
+        let inc_dir = root.join("sys-include");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&inc_dir).unwrap();
+        let probes = root.join("probes.log");
+        let compiles = root.join("compiles.log");
+        let compiler = bin_dir.join("fake-clang-e2e-5026");
+        std::fs::write(
+            &compiler,
+            format!(
+                "#!/bin/sh\n\
+                 out=\n\
+                 dep=\n\
+                 prev=\n\
+                 for arg do\n\
+                   case \"$prev\" in\n\
+                     -o) out=$arg ;;\n\
+                     -MF) dep=$arg ;;\n\
+                   esac\n\
+                   prev=$arg\n\
+                   if [ \"$arg\" = \"-###\" ]; then\n\
+                     printf 'probe\\n' >> '{probes}'\n\
+                     printf ' \"{bin}\" \"-cc1\" \"-internal-isystem\" \"{inc}\"\\n' >&2\n\
+                     exit 0\n\
+                   fi\n\
+                   if [ \"$arg\" = \"--version\" ]; then\n\
+                     printf 'clang version 21.0.0-fake-5026\\n'\n\
+                     exit 0\n\
+                   fi\n\
+                 done\n\
+                 printf 'compile\\n' >> '{compiles}'\n\
+                 [ -n \"$out\" ] && printf 'object-bytes\\n' > \"$out\"\n\
+                 [ -n \"$dep\" ] && printf '%s: unit.c\\n' \"$out\" > \"$dep\"\n\
+                 exit 0\n",
+                probes = probes.display(),
+                compiles = compiles.display(),
+                bin = compiler.display(),
+                inc = inc_dir.display(),
+            ),
+        )
+        .unwrap();
+        crate::platform::fs::permissions::make_executable(&compiler).unwrap();
+
+        let source = root.join("unit.c");
+        std::fs::write(&source, "int answer(void) { return 42; }\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(20);
+        kernal_api::platform::fs::set_file_mtime(
+            &source,
+            kernal_api::platform::fs::FileTime::from_system_time(old),
+        )
+        .unwrap();
+
+        let cache_dir = NormalizedPath::new(root.join("cache"));
+        let server =
+            DaemonServer::bind_with_cache_dir(&crate::ipc::unique_test_endpoint(), &cache_dir)
+                .unwrap();
+
+        let mut client_env: Vec<(String, String)> = std::env::vars()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case("PATH"))
+            .collect();
+        let path_with_managed = std::env::var_os("PATH").map_or_else(
+            || bin_dir.display().to_string(),
+            |existing| {
+                std::env::join_paths(
+                    std::iter::once(bin_dir.clone()).chain(std::env::split_paths(&existing)),
+                )
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+            },
+        );
+        client_env.push(("PATH".to_string(), path_with_managed));
+
+        let args: Vec<String> = ["-c", "unit.c", "-o", "unit.o", "-MD", "-MF", "unit.d"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let bare = Path::new("fake-clang-e2e-5026");
+
+        let first = handle_compile_ephemeral(
+            &server.state,
+            std::process::id(),
+            root,
+            bare,
+            &args,
+            root,
+            Some(client_env.clone()),
+            Vec::new(),
+        )
+        .await;
+        match first {
+            Response::CompileResult {
+                exit_code, cached, ..
+            } => {
+                assert_eq!(exit_code, 0);
+                assert!(!cached, "first compile must be a cold miss");
+            }
+            other => panic!("expected CompileResult on first compile, got {other:?}"),
+        }
+
+        let second = handle_compile_ephemeral(
+            &server.state,
+            std::process::id(),
+            root,
+            bare,
+            &args,
+            root,
+            Some(client_env),
+            Vec::new(),
+        )
+        .await;
+        match second {
+            Response::CompileResult {
+                exit_code, cached, ..
+            } => {
+                assert_eq!(exit_code, 0);
+                assert!(
+                    cached,
+                    "second compile with bare compiler on client PATH must HIT cache"
+                );
+            }
+            other => panic!("expected CompileResult on second compile, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(&probes).unwrap().lines().count(),
+            1,
+            "system include discovery must probe once"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&compiles).unwrap().lines().count(),
+            1,
+            "second compile must be served from cache without invoking compiler"
         );
     }
 }

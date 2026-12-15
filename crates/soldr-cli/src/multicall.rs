@@ -316,7 +316,7 @@ fn filter_path(existing: &str, shim_dir: &Path, separator: char) -> String {
 }
 
 fn run_zccache_soldr() -> i32 {
-    let rustc_argv: Vec<String> = env::args().skip(1).collect();
+    let mut rustc_argv: Vec<String> = env::args().skip(1).collect();
     if rustc_argv.is_empty() {
         eprintln!(
             "zccache-soldr: missing compiler-path argument (wrapper contract is \
@@ -325,6 +325,13 @@ fn run_zccache_soldr() -> i32 {
         crate::exit_guard::mark_spoke();
         return 2;
     }
+    // Resolve bare compiler names (e.g. `clang` from cross-compile `CC_*`
+    // values like `CC_x86_64_apple_darwin="clang --target=..."`) against the
+    // client's PATH before IPC, matching standalone `zccache` (soldr#5026).
+    rustc_argv[0] = resolve_zccache_soldr_compiler(
+        &rustc_argv[0],
+        crate::core::EnvKey::Path.get_os().as_deref(),
+    );
 
     match crate::compile_dispatch::dispatch_compile(
         &rustc_argv,
@@ -338,6 +345,19 @@ fn run_zccache_soldr() -> i32 {
             101
         }
     }
+}
+
+/// Resolve a bare compiler executable name (no path separators) against `PATH`
+/// before forwarding `zccache-soldr <compiler> <args...>` over IPC.
+/// Explicit paths and unresolved names are returned unchanged.
+fn resolve_zccache_soldr_compiler(compiler: &str, path_value: Option<&std::ffi::OsStr>) -> String {
+    if compiler.is_empty() || compiler.contains('/') || compiler.contains('\\') {
+        return compiler.to_string();
+    }
+    path_value
+        .and_then(|path| crate::exec_cmd::find_on_path(compiler, path))
+        .map(|resolved| resolved.to_string_lossy().into_owned())
+        .unwrap_or_else(|| compiler.to_string())
 }
 
 fn run_clang_shim(tool: ClangTool) -> i32 {
@@ -876,4 +896,33 @@ fn dylint_probe_fast_path_matches_only_the_read_only_package_query() {
         "--format-version".into(),
         "1".into(),
     ]));
+}
+
+#[cfg(test)]
+#[test]
+fn zccache_soldr_resolves_bare_compiler_on_path_and_preserves_explicit_paths() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let managed_bin = temp.path().join("managed-llvm-bin");
+    std::fs::create_dir_all(&managed_bin).expect("mkdir");
+    let clang_name = crate::platform::executable::name::native("fake-clang-5026");
+    let fake_clang = managed_bin.join(&clang_name);
+    std::fs::write(&fake_clang, b"#!/bin/sh\nexit 0\n").expect("write fake clang");
+    let path_value = std::env::join_paths([&managed_bin]).expect("join PATH");
+
+    assert_eq!(
+        resolve_zccache_soldr_compiler("fake-clang-5026", Some(path_value.as_os_str())),
+        fake_clang.to_string_lossy()
+    );
+    assert_eq!(
+        resolve_zccache_soldr_compiler("missing-compiler-5026", Some(path_value.as_os_str())),
+        "missing-compiler-5026"
+    );
+    assert_eq!(
+        resolve_zccache_soldr_compiler("/explicit/bin/clang", Some(path_value.as_os_str())),
+        "/explicit/bin/clang"
+    );
+    assert_eq!(
+        resolve_zccache_soldr_compiler("./clang", Some(path_value.as_os_str())),
+        "./clang"
+    );
 }
