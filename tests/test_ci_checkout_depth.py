@@ -164,6 +164,7 @@ def test_path_selection_script_runs_from_declared_sparse_checkout(
                 ".github/scripts/ci_failure_reasons.py",
                 ".github/scripts/ci_full_coverage.py",
                 ".github/scripts/ci_mode.py",
+                ".github/scripts/forge_artifact_transfer.py",
                 "ci/summary-contract.json",
                 "ci/canonical-targets.json",
             },
@@ -182,3 +183,33 @@ def test_summary_and_janitor_checkouts_are_sparse(
         if line.strip()
     }
     assert declared == expected_files
+
+
+def test_ci_summary_purge_script_runs_from_declared_sparse_checkout(
+    tmp_path: Path,
+) -> None:
+    # soldr#5011: ci-summary's R2 artifact purge step invokes
+    # forge_artifact_transfer.py purge-prefix; prove the declared sparse
+    # checkout contains the script and every local import it needs.
+    checkout = _repo_checkout(_job("ci.yml", "ci-summary"))
+    for entry in checkout["sparse-checkout"].splitlines():
+        stripped = entry.strip()
+        if not stripped:
+            continue
+        relative = Path(stripped)
+        source = REPO_ROOT / relative
+        destination = tmp_path / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+    script = tmp_path / ".github/scripts/forge_artifact_transfer.py"
+    assert script.is_file(), (
+        "forge_artifact_transfer.py missing from ci-summary sparse-checkout"
+    )
+    result = run_captured(
+        [sys.executable, "-I", str(script), "purge-prefix", "--help"],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--prefix" in result.stdout
