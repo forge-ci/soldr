@@ -143,18 +143,8 @@ fn resolve_launch_journal(
     Ok((Some(shown.launch.id), candidate))
 }
 
-pub(crate) fn build_timings_report(
-    launch_id: Option<String>,
-    journal_path: &Path,
-    slowest_limit: usize,
-) -> Result<LogsTimingsOutput, SoldrError> {
-    let raw = std::fs::read_to_string(journal_path).map_err(|err| {
-        SoldrError::Other(format!(
-            "failed to read compile journal {}: {err}",
-            journal_path.display()
-        ))
-    })?;
-    let mut parsed_units: Vec<TimingUnit> = Vec::new();
+fn parse_journal_units(raw: &str) -> Vec<TimingUnit> {
+    let mut parsed_units = Vec::new();
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -194,6 +184,21 @@ pub(crate) fn build_timings_report(
             peak_rss_bytes: record.tree_peak_rss_bytes.or(record.child_peak_rss_bytes),
         });
     }
+    parsed_units
+}
+
+pub(crate) fn build_timings_report(
+    launch_id: Option<String>,
+    journal_path: &Path,
+    slowest_limit: usize,
+) -> Result<LogsTimingsOutput, SoldrError> {
+    let raw = std::fs::read_to_string(journal_path).map_err(|err| {
+        SoldrError::Other(format!(
+            "failed to read compile journal {}: {err}",
+            journal_path.display()
+        ))
+    })?;
+    let mut parsed_units = parse_journal_units(&raw);
 
     let origin_ms = parsed_units
         .iter()

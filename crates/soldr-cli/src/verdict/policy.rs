@@ -211,7 +211,7 @@ pub fn normalize_path_value(value: &str, roots: &PathRoots) -> String {
         }
     }
     // Longest prefix first so a nested root wins over a parent directory.
-    replacements.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    replacements.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
     for (prefix, token) in replacements {
         if normalized.contains(&prefix) {
             normalized = normalized.replace(&prefix, token);

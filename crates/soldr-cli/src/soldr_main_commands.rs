@@ -467,6 +467,14 @@ async fn run_cache_command(json: bool, command: Option<CacheSubcommand>) -> Resu
         Some(CacheSubcommand::Snapshot(args)) => {
             cache::snapshot::run_cache_snapshot_command(*args, json).await?;
         }
+        Some(CacheSubcommand::Dag(args)) => cache::dag_cmd::run_cache_dag_command(*args, json)?,
+        Some(CacheSubcommand::Peer(args)) => cache::dag_cmd::run_cache_peer_command(*args, json)?,
+        Some(CacheSubcommand::Materialize(args)) => {
+            cache::dag_cmd::run_cache_materialize_command(*args, json)?;
+        }
+        Some(CacheSubcommand::Audit(args)) => {
+            cache::dag_cmd::run_cache_audit_command(*args, json)?;
+        }
         None => {
             let output = cache::collect_cache_output()?;
             if json {

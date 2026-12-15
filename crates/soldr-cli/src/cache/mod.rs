@@ -15,6 +15,7 @@ use serde::Serialize;
 /// Replaces the deleted managed-download version constant.
 pub(crate) const EMBEDDED_ZCCACHE_VERSION: &str = zccache::core::VERSION;
 
+pub(crate) mod dag_cmd;
 mod release_worktree;
 mod report;
 mod session;

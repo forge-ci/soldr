@@ -946,8 +946,11 @@ fn key_policy_invariance_table_and_miss_diff() {
             "must change key: {semantic}"
         );
     }
+}
 
-    // 4. Miss component diff names the exact changed component.
+#[test]
+fn key_policy_miss_diff_reports_changed_component() {
+    // Miss component diff names the exact changed component.
     let prior = std::collections::BTreeMap::from([
         ("toolchain".into(), "pin:1.100.1".into()),
         ("env:NEXTEST_PROFILE".into(), "default".into()),
@@ -957,7 +960,7 @@ fn key_policy_invariance_table_and_miss_diff() {
         ("env:NEXTEST_PROFILE".into(), "ci".into()),
     ]);
     assert_eq!(
-        diff_components(&prior, &current),
+        super::policy::diff_components(&prior, &current),
         vec!["env:NEXTEST_PROFILE changed"]
     );
 }

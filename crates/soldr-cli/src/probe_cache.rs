@@ -127,7 +127,7 @@ pub(crate) fn store_cached_probe(cache_root: &Path, key: &str, entry: &CachedPro
     };
     if let Ok(mut temp) = kernal_api::fs::TemporaryFile::new_in(&dir) {
         if temp.write_all(&bytes).is_ok() {
-            let _ = temp.persist(&cache_entry_path(cache_root, key));
+            let _ = temp.persist(cache_entry_path(cache_root, key));
         }
     }
 }
@@ -158,7 +158,6 @@ pub(crate) fn run_or_load_probe(
 
 pub(crate) fn current_process_env() -> Vec<(String, String)> {
     crate::core::snapshot_vars_os()
-        .into_iter()
         .map(|(k, v)| {
             (
                 k.to_string_lossy().into_owned(),

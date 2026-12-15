@@ -958,9 +958,10 @@ pub(crate) enum Commands {
 mod subcommands;
 pub use subcommands::TrimProfileArg;
 pub(crate) use subcommands::{
-    CacheSnapshotArgs, CacheSnapshotSubcommand, CacheSubcommand, DaemonBuildsSubcommand,
-    DaemonSubcommand, DefenderExclusionsSubcommand, GcCargoArgs, GcListKind, GcSubcommand,
-    GcSweepArgs, GcTargetArgs, LogsSubcommand, ToolchainSubcommand,
+    CacheAuditArgs, CacheDagArgs, CacheDagSubcommand, CacheMaterializeArgs, CachePeerArgs,
+    CachePeerSubcommand, CacheSnapshotArgs, CacheSnapshotSubcommand, CacheSubcommand,
+    DaemonBuildsSubcommand, DaemonSubcommand, DefenderExclusionsSubcommand, GcCargoArgs,
+    GcListKind, GcSubcommand, GcSweepArgs, GcTargetArgs, LogsSubcommand, ToolchainSubcommand,
 };
 
 #[cfg(test)]
