@@ -165,11 +165,10 @@ pub(crate) fn toolchain_shim_should_defer_to_rustc_wrapper(raw_args: &[String]) 
 }
 
 fn is_rustc_wrapper_passthrough_tool(arg: &str) -> bool {
-    let stem = Path::new(arg)
-        .file_stem()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or(arg);
-    matches!(stem, "rustc" | "clippy-driver")
+    // soldr#4965: delegate to `wrapper::is_wrapper_invocation` so compiler-named
+    // shims and wrapper dispatch share one list (`rustc`, `clippy-driver`,
+    // `dylint-driver`) and cannot drift again.
+    crate::wrapper::is_wrapper_invocation(arg)
 }
 
 fn classify_argv0(argv0: &str) -> Option<ShimIdentity> {
@@ -821,6 +820,46 @@ mod tests {
                 "non-compiler shim must use normal multicall dispatch: {argv:?}"
             );
         }
+    }
+
+    #[test]
+    fn compiler_shims_defer_nested_dylint_driver_probes_to_rustc_wrapper() {
+        // soldr#4965: Cargo invokes `<rustc-shim> <dylint-driver> <real-rustc> ...`
+        // for nested Dylint driver probes (including `--print=file-names`). The
+        // compiler shim must defer to `wrapper::run_rustc_wrapper` rather than
+        // dispatching `rustc` with `dylint-driver` and `rustc` as two inputs.
+        let probe = args(&[
+            "/shims/rustc",
+            "/drivers/dylint-driver",
+            "/toolchain/rustc",
+            "-",
+            "--crate-name",
+            "___",
+            "--print=file-names",
+        ]);
+        assert!(
+            toolchain_shim_should_defer_to_rustc_wrapper(&probe),
+            "rustc shim must defer nested dylint-driver probe to rustc wrapper"
+        );
+        assert!(toolchain_shim_should_defer_to_rustc_wrapper(&args(&[
+            "rustc.exe",
+            "dylint-driver.exe",
+            "rustc.exe",
+            "-vV",
+        ])));
+        assert!(toolchain_shim_should_defer_to_rustc_wrapper(&args(&[
+            "/shims/clippy-driver",
+            "/drivers/dylint-driver",
+            "/toolchain/rustc",
+            "-vV",
+        ])));
+        // Non-compiler shims stay on normal multicall dispatch.
+        assert!(!toolchain_shim_should_defer_to_rustc_wrapper(&args(&[
+            "/shims/cargo",
+            "/drivers/dylint-driver",
+            "/toolchain/rustc",
+            "-vV",
+        ])));
     }
 
     #[test]
