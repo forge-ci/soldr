@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,52 @@ from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True, order=True)
+class SoldrVersion:
+    major: int
+    minor: int
+    patch: int
+
+
+# Target-scoped batch Clippy preparation shipped in soldr 0.9.67 (soldr#4577).
+MIN_BATCH_PREP_VERSION = SoldrVersion(0, 9, 67)
+_SOLDR_VERSION_RE = re.compile(r"\bsoldr\s+(\d+)\.(\d+)\.(\d+)(?![0-9])")
+
+# Paths that implement or govern target-scoped batch preparation and lint
+# dispatch. When a branch touches none of these and the installed `soldr`
+# meets MIN_BATCH_PREP_VERSION, push_rust_lint reuses the installed `soldr`
+# and ambient shared ~/.soldr cache instead of building ci-bootstrap (soldr#5022).
+_SOURCE_SOLDR_PATH_PREFIXES = (
+    "crates/soldr-cli-build/",
+    "crates/soldr-cli/src/blessed_build/",
+    "crates/soldr-cli/src/cargo_front_door/",
+    "crates/soldr-cli/src/target_lifecycle/",
+)
+_SOURCE_SOLDR_EXACT_PATHS = frozenset(
+    {
+        "crates/soldr-cli/src/blessed_build.rs",
+        "crates/soldr-cli/src/blessed_build_crt.rs",
+        "crates/soldr-cli/src/blessed_build_xwin.rs",
+        "crates/soldr-cli/src/cli_dispatch.rs",
+        "crates/soldr-cli/src/lint_attest.rs",
+        "crates/soldr-cli/src/lint_attest_plan.rs",
+        "crates/soldr-cli/src/lint_cmd.rs",
+        "crates/soldr-cli/src/lint_steps.rs",
+        "crates/soldr-cli/src/lint_steps_parallel.rs",
+        "crates/soldr-cli/src/prepare_cmd.rs",
+        "crates/soldr-cli/src/prepare_github_env.rs",
+        "crates/soldr-cli/src/soldr_main_commands.rs",
+        "crates/soldr-cli/src/soldr_main_dispatch.rs",
+        "crates/soldr-cli/src/soldr_main_external.rs",
+        "crates/soldr-cli/src/target_alias.rs",
+        "crates/soldr-cli/src/target_lifecycle.rs",
+        "crates/soldr-core/src/cargo_args.rs",
+        "crates/soldr-core/src/core/env_family.rs",
+        "crates/soldr-core/src/core/env_keys.rs",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -164,7 +212,10 @@ def check_env_overrides(
     build_jobs: str | None = None
     if workers > 1 and not has_explicit_build_jobs:
         cpus = os.cpu_count() or 4
-        per_step_jobs = max(2, min(cpus, (cpus * 3 // 2) // workers))
+        # soldr#5022: partition the host CPU budget across concurrent checks
+        # without 1.5x oversubscription; the shared soldr-daemon enforces
+        # cross-worktree adaptive admission.
+        per_step_jobs = max(1, cpus // workers)
         build_jobs = str(per_step_jobs)
     return CheckEnvOverrides(
         cargo_target_dir=target_dir,
@@ -354,10 +405,118 @@ def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
     return first_failure
 
 
-def isolated_cache_root(env: Mapping[str, str], base_target_dir: Path) -> Path | None:
-    """Private SOLDR_CACHE_DIR for a source-built soldr, or None if caller set one."""
+def parse_soldr_version(output: str) -> SoldrVersion | None:
+    """Extract the (major, minor, patch) version from `soldr --version` output."""
+    match = _SOLDR_VERSION_RE.search(output)
+    if match is None:
+        return None
+    return SoldrVersion(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+
+
+def installed_soldr_supports_batch_prep() -> bool:
+    """True when the installed `soldr` supports target-scoped batch Clippy prep."""
+    try:
+        result = run_captured(["soldr", "--version"])
+    except OSError:
+        return False
+    if result.returncode != 0:
+        return False
+    version = parse_soldr_version(result.output)
+    return version is not None and version >= MIN_BATCH_PREP_VERSION
+
+
+def changes_require_source_soldr(changed: list[str] | None) -> bool:
+    """True unless the diff proves no batch-prep/lint-dispatch code changed."""
+    if changed is None:
+        return True
+    for path in changed:
+        normalized = path.replace("\\", "/")
+        if normalized in _SOURCE_SOLDR_EXACT_PATHS or normalized.startswith(
+            _SOURCE_SOLDR_PATH_PREFIXES
+        ):
+            return True
+    return False
+
+
+def needs_source_soldr(
+    checks: tuple[RustLintCheck, ...],
+    changed: list[str] | None,
+) -> bool:
+    """Whether lint checks must bootstrap a source-built `soldr` binary."""
+    if not any(check.batch_targets for check in checks):
+        return False
+    if not installed_soldr_supports_batch_prep():
+        return True
+    return changes_require_source_soldr(changed)
+
+
+def _git_common_dir(repo_root: Path) -> Path | None:
+    """Resolve the canonical git common-dir shared across linked worktrees."""
+    argv = [
+        "git",
+        "-c",
+        "safe.directory=*",
+        "--no-optional-locks",
+        "rev-parse",
+        "--git-common-dir",
+    ]
+    try:
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            proc = subprocess.run(
+                argv,
+                cwd=repo_root,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                check=False,
+            )
+            if proc.returncode != 0:
+                return None
+            out.seek(0)
+            raw = out.read().decode("utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = repo_root / candidate
+    resolved = candidate.resolve()
+    return resolved if resolved.is_dir() else None
+
+
+def _bootstrap_cache_base(env: Mapping[str, str]) -> Path:
+    xdg = env.get("XDG_CACHE_HOME", "").strip()
+    if xdg:
+        return Path(xdg)
+    if sys.platform == "win32":
+        local_app_data = env.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            return Path(local_app_data)
+    home = env.get("HOME", "").strip()
+    if home:
+        return Path(home) / ".cache"
+    return Path.home() / ".cache"
+
+
+def isolated_cache_root(
+    env: Mapping[str, str],
+    base_target_dir: Path,
+    repo_root: Path = ROOT,
+) -> Path | None:
+    """Shared bootstrap SOLDR_CACHE_DIR for source-built soldr, or None if caller set one.
+
+    Keyed by the git common-dir so sibling linked worktrees share one zccache
+    store and daemon while still staying isolated from ~/.soldr (soldr#4757,
+    soldr#5022).
+    """
     if env.get("SOLDR_CACHE_DIR", "").strip():
         return None
+    common_dir = _git_common_dir(repo_root)
+    if common_dir is not None:
+        key = os.path.normcase(str(common_dir)).encode("utf-8")
+        digest = hashlib.sha256(key).hexdigest()[:16]
+        return _bootstrap_cache_base(env) / "soldr-lint-bootstrap" / digest
     return base_target_dir / "lint-targets" / "soldr-root"
 
 
@@ -417,7 +576,8 @@ def run_rust_lint() -> int:
     )
     if not host:
         raise ValueError("Soldr rustc did not report a host target")
-    plan = select_checks(targets, host, ROOT, changed_paths(ROOT))
+    changed = changed_paths(ROOT)
+    plan = select_checks(targets, host, ROOT, changed)
     if plan.skip_reason is not None and plan.skipped_count:
         print(
             f"{plan.skip_reason} [skipped {plan.skipped_count} check(s)]",
@@ -431,16 +591,16 @@ def run_rust_lint() -> int:
     ).resolve()
     global _PREPARE_SOLDR_BIN
     _PREPARE_SOLDR_BIN = "soldr"
-    if any(check.batch_targets for check in checks):
+    if needs_source_soldr(checks, changed):
         source = _source_soldr(host, base_target_dir / "lint-targets" / "bootstrap")
         soldr_bin = str(source)
         _PREPARE_SOLDR_BIN = soldr_bin
-        # soldr#4757: the source-built soldr must never claim the user's
-        # ~/.soldr (one daemon owns a root at a time; a 0.9.67 build there
-        # locks out every installed 0.9.66 build on the host mid-build). Give
-        # it a private root under the target dir unless the caller chose one,
-        # and never shut down or remove the ambient daemon/broker.
-        isolated = isolated_cache_root(_env.snapshot(), base_target_dir)
+        # soldr#4757 / soldr#5022: the source-built soldr must never claim the
+        # user's ~/.soldr (one daemon owns a root at a time; a different build
+        # there locks out installed soldr builds mid-build). Share one
+        # common-dir-keyed bootstrap root across sibling worktrees unless the
+        # caller chose SOLDR_CACHE_DIR, and never stop the ambient daemon/broker.
+        isolated = isolated_cache_root(_env.snapshot(), base_target_dir, ROOT)
         if isolated is not None:
             isolated.mkdir(parents=True, exist_ok=True)
             _env.set_value(EnvKey.SOLDR_CACHE_DIR, str(isolated))
