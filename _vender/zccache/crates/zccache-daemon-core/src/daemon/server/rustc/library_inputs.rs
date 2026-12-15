@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
 
@@ -32,6 +32,7 @@ struct DirectoryInventory {
 }
 
 type SearchDirectory = (NormalizedPath, Option<DirectoryInventory>);
+type RelocatedDirListings = [OnceLock<Result<Vec<String>, &'static str>>];
 
 fn indexed_names(path: &NormalizedPath) -> Option<DirectoryInventory> {
     // Preserve direct lookup on directories that cannot be traversed.
@@ -69,7 +70,8 @@ fn verify_directory_inventories(search: &[SearchDirectory]) -> Result<(), &'stat
 
 /// Precise recheck after a directory stamp change: every resolved stem must
 /// still select exactly the files chosen during resolution. Relocated
-/// selections (no preferred name existed) must still have no preferred name.
+/// selections (no preferred name existed) must still have no preferred name
+/// and still select the same relocated files.
 fn reverify_lookups<'a>(
     search: &[SearchDirectory],
     lookups: impl Iterator<Item = &'a (&'a str, &'a str, Vec<NormalizedPath>)>,
@@ -92,8 +94,45 @@ fn reverify_lookups<'a>(
                 // so a preferred name appearing here is a genuine change.
                 return Err(CHANGED);
             }
-            Err(UNRESOLVED_LIBRARY) if !selected_matches_stem(stem, selected) => {}
+            Err(UNRESOLVED_LIBRARY) if !selected_matches_stem(stem, selected) => {
+                let Some(relocated) = selected_relocated_stem(stem, selected) else {
+                    return Err(CHANGED);
+                };
+                match candidates(relocated, &direct) {
+                    Ok(paths) if paths == *selected => {}
+                    _ => return Err(CHANGED),
+                }
+            }
             Err(_) => return Err(CHANGED),
+        }
+    }
+    Ok(())
+}
+
+fn verify_search_lookups(
+    triple: &str,
+    search: &[SearchDirectory],
+    lookups: &[(&str, &str, Vec<NormalizedPath>)],
+) -> Result<(), &'static str> {
+    if verify_directory_inventories(search).is_err() {
+        // A sibling Cargo unit finishing into the shared `deps/` directory
+        // changes its stamp without touching this unit's inputs
+        // (zccache#2270). Re-run only the lookups this unit performed,
+        // by direct stat, and refuse only if one of them now selects a
+        // different file set.
+        return reverify_lookups(search, lookups.iter().filter(|(t, _, _)| *t == triple));
+    }
+    if search.iter().any(|(_, inventory)| inventory.is_none()) {
+        // Without a pre-built directory inventory (small dependency closures
+        // or non-Linux hosts), reverify any relocated selection directly so
+        // a concurrently published preferred name or co-located flavor is
+        // never missed.
+        let mut relocated = lookups
+            .iter()
+            .filter(|(t, stem, selected)| *t == triple && !selected_matches_stem(stem, selected))
+            .peekable();
+        if relocated.peek().is_some() {
+            reverify_lookups(search, relocated)?;
         }
     }
     Ok(())
@@ -164,6 +203,7 @@ fn candidates(stem: &str, dirs: &[SearchDirectory]) -> Result<Vec<NormalizedPath
     Ok(selected)
 }
 
+#[cfg(test)]
 fn resolve(
     dependency: &Dependency,
     dirs: &[SearchDirectory],
@@ -172,10 +212,38 @@ fn resolve(
     files: &MetadataCache,
     probe: ProbeContext<'_>,
 ) -> Result<Vec<NormalizedPath>, &'static str> {
+    resolve_with_listings(
+        dependency,
+        dirs,
+        None,
+        compiler,
+        compiler_hash,
+        files,
+        probe,
+    )
+}
+
+fn resolve_with_listings(
+    dependency: &Dependency,
+    dirs: &[SearchDirectory],
+    listings: Option<&RelocatedDirListings>,
+    compiler: &NormalizedPath,
+    compiler_hash: ContentHash,
+    files: &MetadataCache,
+    probe: ProbeContext<'_>,
+) -> Result<Vec<NormalizedPath>, &'static str> {
     let paths = match candidates(&dependency.stem, dirs) {
         Ok(paths) => paths,
         Err(UNRESOLVED_LIBRARY) => {
-            return relocated_candidates(dependency, dirs, compiler, compiler_hash, files, probe);
+            return relocated_candidates(
+                dependency,
+                dirs,
+                listings,
+                compiler,
+                compiler_hash,
+                files,
+                probe,
+            );
         }
         Err(reason) => return Err(reason),
     };
@@ -215,11 +283,109 @@ fn matches_identity(
     Ok(metadata.stem == dependency.stem && metadata.hash == dependency.hash)
 }
 
+fn has_relocated_library_extension(file_name: &str) -> bool {
+    file_name.rsplit_once('.').is_some_and(|(_, extension)| {
+        matches!(extension, "rmeta" | "rlib" | "so" | "dylib" | "dll")
+    })
+}
+
+fn relocated_stem<'a>(file_name: &'a str, crate_name: &str) -> Option<&'a str> {
+    let (stem, extension) = file_name.rsplit_once('.')?;
+    if !matches!(extension, "rmeta" | "rlib" | "so" | "dylib" | "dll") {
+        return None;
+    }
+    let stem = if extension == "dll" && stem.starts_with(crate_name) {
+        stem
+    } else {
+        stem.strip_prefix("lib")?
+    };
+    stem.starts_with(crate_name).then_some(stem)
+}
+
+fn selected_relocated_stem<'a>(stem: &str, paths: &'a [NormalizedPath]) -> Option<&'a str> {
+    let (crate_name, _) = stem.rsplit_once('-')?;
+    paths.iter().find_map(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| relocated_stem(name, crate_name))
+    })
+}
+
+fn list_relocated_library_names(dir: &NormalizedPath) -> Result<Vec<String>, &'static str> {
+    let entries = std::fs::read_dir(dir.as_path()).map_err(|_| UNRESOLVED_LIBRARY)?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| UNRESOLVED_LIBRARY)?;
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if has_relocated_library_extension(name) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+fn record_relocated_stem(
+    file_name: &str,
+    crate_name: &str,
+    stems: &mut std::collections::BTreeSet<String>,
+) -> Result<(), &'static str> {
+    let Some(stem) = relocated_stem(file_name, crate_name) else {
+        return Ok(());
+    };
+    stems.insert(stem.to_owned());
+    if stems.len() > MAX_RELOCATED_STEMS {
+        return Err(UNRESOLVED_LIBRARY);
+    }
+    Ok(())
+}
+
+fn collect_relocated_stems(
+    dir: &NormalizedPath,
+    inventory: Option<&DirectoryInventory>,
+    listing_slot: Option<&OnceLock<Result<Vec<String>, &'static str>>>,
+    crate_name: &str,
+    stems: &mut std::collections::BTreeSet<String>,
+) -> Result<(), &'static str> {
+    if let Some(inventory) = inventory {
+        for path in inventory.paths.iter() {
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            record_relocated_stem(name, crate_name, stems)?;
+        }
+        return Ok(());
+    }
+    if let Some(slot) = listing_slot {
+        let names = slot
+            .get_or_init(|| list_relocated_library_names(dir))
+            .as_ref()
+            .map_err(|err| *err)?;
+        for name in names {
+            record_relocated_stem(name, crate_name, stems)?;
+        }
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(dir.as_path()).map_err(|_| UNRESOLVED_LIBRARY)?;
+    for entry in entries {
+        let entry = entry.map_err(|_| UNRESOLVED_LIBRARY)?;
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        record_relocated_stem(name, crate_name, stems)?;
+    }
+    Ok(())
+}
+
 /// A cache hit may materialize metadata under a different Cargo filename.
 /// Rustc can locate those files by crate name and exact embedded hash.
 fn relocated_candidates(
     dependency: &Dependency,
     dirs: &[SearchDirectory],
+    listings: Option<&RelocatedDirListings>,
     compiler: &NormalizedPath,
     compiler_hash: ContentHash,
     files: &MetadataCache,
@@ -227,35 +393,12 @@ fn relocated_candidates(
 ) -> Result<Vec<NormalizedPath>, &'static str> {
     let (crate_name, _) = dependency.stem.rsplit_once('-').ok_or(UNRESOLVED_LIBRARY)?;
     let mut stems = std::collections::BTreeSet::new();
-    for (_, inventory) in dirs {
-        let inventory = inventory.as_ref().ok_or(UNRESOLVED_LIBRARY)?;
-        for path in inventory.paths.iter() {
-            let Some(stem) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.rsplit_once('.'))
-                .filter(|(_, extension)| {
-                    matches!(*extension, "rmeta" | "rlib" | "so" | "dylib" | "dll")
-                })
-                .and_then(|(stem, extension)| {
-                    if extension == "dll" && stem.starts_with(crate_name) {
-                        Some(stem)
-                    } else {
-                        stem.strip_prefix("lib")
-                    }
-                })
-                .filter(|stem| stem.starts_with(crate_name))
-            else {
-                continue;
-            };
-            stems.insert(stem);
-            if stems.len() > MAX_RELOCATED_STEMS {
-                return Err(UNRESOLVED_LIBRARY);
-            }
-        }
+    for (index, (dir, inventory)) in dirs.iter().enumerate() {
+        let slot = listings.and_then(|slots| slots.get(index));
+        collect_relocated_stems(dir, inventory.as_ref(), slot, crate_name, &mut stems)?;
     }
     let mut selected = None;
-    for stem in stems {
+    for stem in &stems {
         let paths = candidates(stem, dirs)?;
         if matches_identity(dependency, &paths, compiler, compiler_hash, files, probe)?
             && selected.replace(paths).is_some()
@@ -355,7 +498,7 @@ fn named_inputs(
         if dependencies.is_empty() {
             continue;
         }
-        let search = match searches.entry(metadata.triple.as_str()) {
+        let (search, listings) = match searches.entry(metadata.triple.as_str()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let sysroot = library_metadata::target_directory(
@@ -364,11 +507,11 @@ fn named_inputs(
                     Some(&metadata.triple),
                     probe,
                 )?;
-                entry.insert(search_directories(
-                    dirs,
-                    sysroot,
-                    dependencies.len() >= INVENTORY_MIN_EXTERNS,
-                ))
+                let search =
+                    search_directories(dirs, sysroot, dependencies.len() >= INVENTORY_MIN_EXTERNS);
+                let listings: Vec<OnceLock<Result<Vec<String>, &'static str>>> =
+                    (0..search.len()).map(|_| OnceLock::new()).collect();
+                entry.insert((search, listings))
             }
         };
         // rustc's crate-number table includes the complete external crate
@@ -378,7 +521,15 @@ fn named_inputs(
             .map(|dependency| {
                 // An unused explicit alias need not participate in rustc's crate
                 // lookup. Resolve each named dependency through its search paths.
-                resolve(dependency, search, compiler, compiler_hash, files, probe)
+                resolve_with_listings(
+                    dependency,
+                    search,
+                    Some(listings.as_slice()),
+                    compiler,
+                    compiler_hash,
+                    files,
+                    probe,
+                )
             })
             .collect::<Result<Vec<_>, _>>()?;
         for (dependency, paths) in dependencies.iter().zip(&groups) {
@@ -421,15 +572,8 @@ fn named_inputs(
     }
     // A parallel Cargo job can publish a preferred name after the snapshot.
     // Refuse cache reuse if any directory used for a negative lookup changed.
-    for (triple, search) in &searches {
-        if verify_directory_inventories(search).is_err() {
-            // A sibling Cargo unit finishing into the shared `deps/` directory
-            // changes its stamp without touching this unit's inputs
-            // (zccache#2270). Re-run only the lookups this unit performed,
-            // by direct stat, and refuse only if one of them now selects a
-            // different file set.
-            reverify_lookups(search, lookups.iter().filter(|(t, _, _)| t == triple))?;
-        }
+    for (triple, (search, _)) in &searches {
+        verify_search_lookups(triple, search, &lookups)?;
     }
     resolved.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(resolved)
