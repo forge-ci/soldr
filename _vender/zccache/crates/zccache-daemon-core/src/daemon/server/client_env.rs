@@ -15,8 +15,18 @@ use super::*;
 /// the client's vars. Lineage env vars are layered on top in either case so
 /// the child always carries the chain.
 pub(super) fn apply_client_env_builder(
-    mut builder: kernal_api::SpawnSpec,
+    builder: kernal_api::SpawnSpec,
     client_env: &Option<Vec<(String, String)>>,
+    lineage: &super::super::lineage::Lineage,
+    is_dylint_driver: bool,
+) -> kernal_api::SpawnSpec {
+    apply_client_env_slice_builder(builder, client_env.as_deref(), lineage, is_dylint_driver)
+}
+
+/// Slice-taking counterpart of [`apply_client_env_builder`].
+pub(super) fn apply_client_env_slice_builder(
+    mut builder: kernal_api::SpawnSpec,
+    client_env: Option<&[(String, String)]>,
     lineage: &super::super::lineage::Lineage,
     is_dylint_driver: bool,
 ) -> kernal_api::SpawnSpec {
@@ -28,12 +38,70 @@ pub(super) fn apply_client_env_builder(
             }
         }
     }
-    if let Some(ld_library_path) =
-        dylint_nix_ld_library_path(client_env.as_deref(), is_dylint_driver)
-    {
+    if let Some(ld_library_path) = dylint_nix_ld_library_path(client_env, is_dylint_driver) {
         builder = builder.env("LD_LIBRARY_PATH", ld_library_path);
     }
-    lineage.apply_to_async_builder(builder, client_env.as_deref())
+    lineage.apply_to_async_builder(builder, client_env)
+}
+
+/// True when `path` is a bare executable name with no directory components
+/// (e.g. `clang`, `gcc`, `cl.exe`), as opposed to an absolute or path-qualified
+/// executable (`./clang`, `bin/clang`, `/usr/bin/clang`).
+fn is_bare_compiler_name(path: &Path) -> bool {
+    let mut components = path.components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
+/// Resolve a bare compiler name against `client_env`'s `PATH` (or the daemon's
+/// own `PATH` only when `client_env` is `None`).
+///
+/// Paths that already carry directory components are returned unchanged. When
+/// `client_env` is `Some`, the daemon's own `PATH` is never consulted so a
+/// compiler absent from the client environment cannot accidentally resolve to
+/// an unrelated host binary.
+pub(super) fn resolve_bare_compiler_in_client_env<'a>(
+    compiler: &'a NormalizedPath,
+    client_env: Option<&[(String, String)]>,
+    cwd: Option<&Path>,
+) -> std::borrow::Cow<'a, NormalizedPath> {
+    if !is_bare_compiler_name(compiler.as_path()) {
+        return std::borrow::Cow::Borrowed(compiler);
+    }
+    let path_value: std::ffi::OsString = match client_env {
+        Some(vars) => {
+            let Some(value) = vars
+                .iter()
+                .rev()
+                .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+                .map(|(_, value)| value.as_str())
+            else {
+                return std::borrow::Cow::Borrowed(compiler);
+            };
+            std::ffi::OsString::from(value)
+        }
+        None => {
+            let Some(value) = std::env::var_os("PATH") else {
+                return std::borrow::Cow::Borrowed(compiler);
+            };
+            value
+        }
+    };
+    let directories: Vec<std::path::PathBuf> = std::env::split_paths(&path_value)
+        .filter_map(|dir| {
+            if dir.as_os_str().is_empty() {
+                cwd.map(Path::to_path_buf)
+            } else if dir.is_absolute() {
+                Some(dir)
+            } else {
+                cwd.map(|base| base.join(&dir)).or(Some(dir))
+            }
+        })
+        .collect();
+    match crate::platform::executable::find_in_paths(compiler.as_os_str(), &directories) {
+        Some(resolved) => std::borrow::Cow::Owned(NormalizedPath::new(resolved)),
+        None => std::borrow::Cow::Borrowed(compiler),
+    }
 }
 
 /// Return the `LD_LIBRARY_PATH` a Linux Dylint-driver child needs, if the
