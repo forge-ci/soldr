@@ -49,3 +49,48 @@ fn gc_auto_sweep_runs_and_logs_start_line() {
          active; log content: {content:?}"
     );
 }
+
+#[test]
+fn gc_auto_sweep_reclaims_stale_scratch_while_another_build_is_active() {
+    let cache_root = kernal_api::fs::TemporaryDirectory::new().expect("cache tempdir");
+    let home_root = kernal_api::fs::TemporaryDirectory::new().expect("home tempdir");
+    let _broker = crate::common::BrokerHomeGuard::new(cache_root.path(), home_root.path());
+
+    let paths = soldr_cli::core::SoldrPaths::with_root(cache_root.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure dirs");
+
+    // Hold a live build-activity lease to simulate a concurrent build on
+    // another checkout (#5003).
+    let _active_lease = soldr_cli::cache_lib::build_active::BuildActivityLease::acquire(&paths, 1)
+        .expect("acquire active build lease");
+
+    // Plant a >24h stale scratch entry under `<cache>/tmp`.
+    let tmp_root = soldr_cli::core::temp_root_for(&paths);
+    std::fs::create_dir_all(&tmp_root).expect("create scratch tmp root");
+    let stale_scratch = tmp_root.join("stale-5003-scratch");
+    std::fs::write(&stale_scratch, b"stale").expect("write stale scratch");
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 3600);
+    kernal_api::fs::set_file_mtime(
+        &stale_scratch,
+        kernal_api::fs::FileTime::from_system_time(old_time),
+    )
+    .expect("backdate stale scratch");
+
+    let out = Command::new(common::soldr_bin())
+        .args(["gc", "auto-sweep"])
+        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root.path())
+        .env_key(soldr_cli::core::EnvKey::Home, home_root.path())
+        .env_key(soldr_cli::core::EnvKey::Userprofile, home_root.path())
+        .env_remove_key(soldr_cli::core::EnvKey::RustcWrapper)
+        .output()
+        .expect("run soldr gc auto-sweep under active build lease");
+    assert!(
+        out.status.success(),
+        "auto-sweep must exit 0; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !stale_scratch.exists(),
+        "build-safe stale scratch entry must be reclaimed even while an unrelated build is active"
+    );
+}
