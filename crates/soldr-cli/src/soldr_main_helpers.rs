@@ -12,7 +12,11 @@ pub(crate) const DAEMON_START_ROUTE_BUDGET: std::time::Duration =
 /// `build_started` — with a `Generator:` naming soldr (soldr#3433).
 /// Best-effort: any problem is a warning, never a build failure, because a
 /// missed stamp is a provenance gap, not a broken wheel.
-fn maybe_stamp_wheel(code: i32, out_dir: Option<&std::path::Path>, build_started: std::time::SystemTime) {
+fn maybe_stamp_wheel(
+    code: i32,
+    out_dir: Option<&std::path::Path>,
+    build_started: std::time::SystemTime,
+) {
     let (0, Some(out_dir)) = (code, out_dir) else {
         return;
     };
@@ -299,7 +303,10 @@ pub(crate) async fn run_daemon_command(command: DaemonSubcommand) -> Result<(), 
                     }
                 }
                 Err(client::ClientError::NotRunning) => {
-                    println!("soldr-daemon: not running");
+                    if !crate::foreign_generation_owner::handle_foreign_daemon_stop(&paths, &sock)?
+                    {
+                        println!("soldr-daemon: not running");
+                    }
                     Ok(())
                 }
                 Err(e) => {
@@ -331,10 +338,14 @@ pub(crate) async fn run_daemon_command(command: DaemonSubcommand) -> Result<(), 
                     Ok(())
                 }
                 Err(client::ClientError::NotRunning) => {
-                    if json {
-                        println!("{}", serde_json::json!({"running": false}));
-                    } else {
-                        println!("soldr-daemon: not running");
+                    if !crate::foreign_generation_owner::handle_foreign_daemon_status(
+                        &paths, &sock, json,
+                    )? {
+                        if json {
+                            println!("{}", serde_json::json!({"running": false}));
+                        } else {
+                            println!("soldr-daemon: not running");
+                        }
                     }
                     Ok(())
                 }
@@ -417,15 +428,14 @@ mod tests;
 fn register_daemon_service(
     daemon: &std::path::Path,
 ) -> Result<crate::daemon::service_definition::InstalledServiceDefinition, SoldrError> {
-    let installed = crate::daemon::service_definition::install_service_definition(daemon)
-        .map_err(|err| {
+    let installed =
+        crate::daemon::service_definition::install_service_definition(daemon).map_err(|err| {
             SoldrError::Other(format!(
                 "failed to register soldr-daemon image {} with the broker: {err}",
                 daemon.display()
             ))
         })?;
-    crate::core::EnvKey::SoldrBrokerService.set_var(&installed.definition.service_name,
-    );
+    crate::core::EnvKey::SoldrBrokerService.set_var(&installed.definition.service_name);
     Ok(installed)
 }
 
