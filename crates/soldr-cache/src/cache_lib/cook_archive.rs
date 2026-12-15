@@ -144,9 +144,20 @@ pub fn detect_packed_cargo_home(unpacked_base: &Path) -> Option<PathBuf> {
     const MARKERS: [&str; 2] = ["/registry/src/", "\\registry\\src\\"];
     for entry in kernal_api::fs::DirectoryWalk::new(unpacked_base.to_path_buf())
         .max_depth(4)
+        .parallelism(kernal_api::fs::DirectoryWalkParallelism::Sequential)
         .walk()
-        .flatten()
     {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                kernal_api::log::tracing::debug!(
+                    root = %unpacked_base.display(),
+                    error = %error,
+                    "skipping unreadable entry while probing unpacked cook CARGO_HOME"
+                );
+                continue;
+            }
+        };
         if !entry.is_file() {
             continue;
         }

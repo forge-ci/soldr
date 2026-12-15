@@ -450,6 +450,8 @@ fn zthreads_retry_command(cargo: &Path, cache_root: &Path) -> Command {
 }
 
 fn fake_timeout_then_success_cargo_script(marker: &Path, log_path: &Path) -> String {
+    // Callers pre-create target/debug/incremental/poison/state.bin in Rust so a
+    // 1s kill timeout never races shell `mkdir` under CI load (soldr#4991).
     if matches!(
         soldr_platform::host::facts::os(),
         soldr_platform::host::facts::HostOs::Windows
@@ -460,13 +462,11 @@ fn fake_timeout_then_success_cargo_script(marker: &Path, log_path: &Path) -> Str
              if exist \"{0}\" (\n\
                if exist target\\debug\\incremental\\poison\\state.bin (\n\
                  echo Poisoned incremental state still present 1>&2\n\
-                 ping -n 6 127.0.0.1 >nul\n\
+                 exit /b 1\n\
                )\n\
                exit /b 0\n\
              )\n\
              type nul > \"{0}\"\n\
-             if not exist target\\debug\\incremental\\poison mkdir target\\debug\\incremental\\poison\n\
-             echo stale>target\\debug\\incremental\\poison\\state.bin\n\
              echo Blocking waiting for file lock on artifact directory 1>&2\n\
              ping -n 6 127.0.0.1 >nul\n\
              exit /b 0\n",
@@ -480,13 +480,11 @@ fn fake_timeout_then_success_cargo_script(marker: &Path, log_path: &Path) -> Str
              if [ -f \"{0}\" ]; then\n\
                if [ -f target/debug/incremental/poison/state.bin ]; then\n\
                  echo 'Poisoned incremental state still present' >&2\n\
-                 sleep 5\n\
+                 exit 1\n\
                fi\n\
                exit 0\n\
              fi\n\
              : > \"{0}\"\n\
-             mkdir -p target/debug/incremental/poison\n\
-             printf stale > target/debug/incremental/poison/state.bin\n\
              echo 'Blocking waiting for file lock on artifact directory' >&2\n\
              sleep 5\n\
              exit 0\n",
@@ -494,6 +492,20 @@ fn fake_timeout_then_success_cargo_script(marker: &Path, log_path: &Path) -> Str
             log_path.display()
         )
     }
+}
+
+fn setup_timeout_workspace(workspace: &Path, tool_dir: &Path, pkg: &str) {
+    fs::create_dir_all(workspace.join("src")).expect("workspace src");
+    fs::create_dir_all(tool_dir).expect("tool dir");
+    fs::write(
+        workspace.join("Cargo.toml"),
+        format!("[package]\nname = \"{pkg}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+    )
+    .expect("manifest");
+    fs::write(workspace.join("src/lib.rs"), "pub fn ok() {}\n").expect("source");
+    let poisoned = workspace.join("target/debug/incremental/poison");
+    fs::create_dir_all(&poisoned).expect("poisoned incremental dir");
+    fs::write(poisoned.join("state.bin"), b"stale\n").expect("poisoned incremental state");
 }
 
 fn fake_long_running_cargo_script(mode: &str, log_path: &Path, lock_path: &Path) -> String {
@@ -786,7 +798,6 @@ fn cargo_explicit_timeout_kills_and_reaps_descendants() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn cargo_timeout_cleans_incremental_and_next_run_succeeds() {
     let root = unique_temp_dir("cargo-timeout-cleanup");
     let workspace = root.join("workspace");
@@ -794,14 +805,7 @@ fn cargo_timeout_cleans_incremental_and_next_run_succeeds() {
     let cache_root = root.join("soldr-cache");
     let log_path = root.join("cargo.log");
     let marker = root.join("first-run.marker");
-    fs::create_dir_all(workspace.join("src")).expect("workspace src");
-    fs::create_dir_all(&tool_dir).expect("tool dir");
-    fs::write(
-        workspace.join("Cargo.toml"),
-        "[package]\nname = \"timeout_cleanup\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-    )
-    .expect("manifest");
-    fs::write(workspace.join("src/lib.rs"), "pub fn ok() {}\n").expect("source");
+    setup_timeout_workspace(&workspace, &tool_dir, "timeout_cleanup");
     let cargo = fake_script_path(&tool_dir, "cargo");
     write_fake_script(
         &cargo,
@@ -871,11 +875,15 @@ fn cargo_timeout_cleans_incremental_and_next_run_succeeds() {
     );
     assert!(!abort_record["recovery"].to_string().contains("--no-cache"));
 
+    // Ensure the marker exists before `second` even if `first` was killed
+    // before its shell reached `: > "$marker"` (soldr#4991). `second` tests
+    // post-cleanup success, so do not constrain it to a 1s kill timeout.
+    fs::write(&marker, b"").expect("mark first run complete");
+
     let second = common::isolated_soldr_command()
         .args(["--no-cache", "cargo", "build"])
         .current_dir(&workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
-        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "1")
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
         .output()
         .expect("second soldr cargo build");
@@ -907,14 +915,7 @@ fn cargo_timeout_retries_once_without_cache() {
     let log_path = root.join("cargo.log");
     let fake_tool_log = root.join("fake-toolchain.log");
     let marker = root.join("first-run.marker");
-    fs::create_dir_all(workspace.join("src")).expect("workspace src");
-    fs::create_dir_all(&tool_dir).expect("tool dir");
-    fs::write(
-        workspace.join("Cargo.toml"),
-        "[package]\nname = \"timeout_retry\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-    )
-    .expect("manifest");
-    fs::write(workspace.join("src/lib.rs"), "pub fn ok() {}\n").expect("source");
+    setup_timeout_workspace(&workspace, &tool_dir, "timeout_retry");
     let cargo = fake_script_path(&tool_dir, "cargo");
     let (_unused_cargo, rustc, _zccache) = install_fake_toolchain(&fake_tool_log);
     write_fake_script(
