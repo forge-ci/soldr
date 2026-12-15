@@ -685,3 +685,76 @@ fn auto_seed_for_workspace_seeds_fresh_worktree_and_skips_warm_target() {
     let second = auto_seed_for_workspace(&fresh_wt, &fresh_lint_target, None, "debug");
     assert!(second.is_none(), "warm target dir must skip auto-seed");
 }
+
+#[test]
+fn discover_sibling_worktrees_excludes_enclosing_repo_and_projects_subpath() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let main_wt = tmp.path().join("repo-main");
+    let sibling_wt = tmp.path().join("repo-wt2");
+    let nested_rel = Path::new("dylints/soldr_dylints");
+    fs::create_dir_all(main_wt.join(nested_rel)).unwrap();
+    let run_git = |cwd: &Path, args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        cmd.current_dir(cwd).args(args);
+        let out = crate::platform::wait::output_for(&mut cmd, Duration::from_secs(10)).unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    run_git(&main_wt, &["init", "-b", "main"]);
+    run_git(&main_wt, &["config", "user.email", "test@example.com"]);
+    run_git(&main_wt, &["config", "user.name", "Test"]);
+    fs::write(
+        main_wt.join(nested_rel).join("Cargo.toml"),
+        "[package]\nname=\"sub\"\nversion=\"0.1.0\"\n",
+    )
+    .unwrap();
+    run_git(&main_wt, &["add", "."]);
+    run_git(&main_wt, &["commit", "-m", "init"]);
+
+    // Single worktree: nested crate must NEVER treat its own enclosing repo root as a sibling.
+    let single_siblings =
+        discover_sibling_worktrees(&main_wt.join(nested_rel)).expect("discover single");
+    assert!(
+        single_siblings.is_empty(),
+        "nested crate must not return enclosing repo root as a sibling: {single_siblings:?}"
+    );
+
+    // Multi-worktree: nested crate projects onto sibling's matching nested crate, not sibling root.
+    run_git(
+        &main_wt,
+        &["worktree", "add", "-b", "wt2", sibling_wt.to_str().unwrap()],
+    );
+    let multi_siblings =
+        discover_sibling_worktrees(&sibling_wt.join(nested_rel)).expect("discover multi");
+    let expected = fs::canonicalize(main_wt.join(nested_rel)).unwrap();
+    assert_eq!(multi_siblings.len(), 1);
+    assert_eq!(fs::canonicalize(&multi_siblings[0]).unwrap(), expected);
+}
+
+#[test]
+fn resolve_dest_target_root_honors_cli_target_dir_over_manifest_default() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let manifest_dir = tmp.path().join("dylints/soldr_dylints");
+    let explicit_target = tmp.path().join("target/dylint/tests/nightly");
+    fs::create_dir_all(&manifest_dir).unwrap();
+    let args = vec![
+        "build".into(),
+        "--target-dir".into(),
+        explicit_target.display().to_string(),
+        "--tests".into(),
+    ];
+    let resolved = resolve_dest_target_root_in(&manifest_dir, &manifest_dir, &args);
+    assert_eq!(resolved, explicit_target);
+}
+
+#[test]
+fn auto_seed_skips_dylint_invocations() {
+    assert!(should_skip_auto_seed_for_args(&["build".into()], true));
+    assert!(should_skip_auto_seed_for_args(
+        &[
+            super::super::DYLINT_DEPENDENCY_COOK_FLAG.into(),
+            "build".into()
+        ],
+        false
+    ));
+    assert!(!should_skip_auto_seed_for_args(&["build".into()], false));
+}

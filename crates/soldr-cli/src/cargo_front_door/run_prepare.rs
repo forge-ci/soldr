@@ -92,16 +92,8 @@ async fn prepare_child_cargo(
     // PATH so cargo's subcommand dispatch finds it. Also collect transitive
     // bootstrap env (e.g. SDKROOT for explicit legacy
     // `cargo zigbuild --target *-apple-darwin`).
-    let mut subcommand_tool_bootstrap = match dylint.early_bootstrap {
-        Some(bootstrap) => bootstrap,
-        None => ensure_known_subcommand_tool(&normalized.args, &paths).await?,
-    };
-    host_tooling::inject(&normalized.args, &paths, &mut subcommand_tool_bootstrap).await;
-    let args: Vec<String> = if subcommand_tool_bootstrap.cargo_args.is_empty() {
-        normalized.args.clone()
-    } else {
-        insert_cargo_global_args(&normalized.args, &subcommand_tool_bootstrap.cargo_args)
-    };
+    let (args, subcommand_tool_bootstrap) =
+        resolve_subcommand_bootstrap(&normalized.args, &paths, dylint.early_bootstrap).await?;
     let (mut command, cargo_job_budget) = build_child_cargo_command(&ChildCargoSpec {
         args: &args,
         paths: &paths,
@@ -133,7 +125,16 @@ async fn prepare_child_cargo(
     // hooks (cook hydrate, disk watchdog, target-registry memo) still
     // gate on `build_like_cargo` because those have nothing to do with
     // rustc wrapping — they care about whether `target/` will be touched.
-    run_pre_path_hooks(&args, &paths, &rustc, explicit, build_like_cargo, profile);
+    let dylint_active = dylint.plan.is_some() || normalized.dylint_dependency_cook;
+    run_pre_path_hooks(
+        &args,
+        &paths,
+        &rustc,
+        explicit,
+        build_like_cargo,
+        dylint_active,
+        profile,
+    );
     let child_path = apply_child_path_and_target(
         &mut command,
         ChildPathSpec {
@@ -557,12 +558,31 @@ fn apply_child_cargo_toolchain_env(command: &mut std::process::Command, spec: &C
 
 /// Component auto-install, the cook-index hydrate and the startup GC
 /// warning: best-effort hooks that run before the child PATH is built.
+async fn resolve_subcommand_bootstrap(
+    raw_args: &[String],
+    paths: &SoldrPaths,
+    early_bootstrap: Option<SubcommandToolBootstrap>,
+) -> Result<(Vec<String>, SubcommandToolBootstrap), SoldrError> {
+    let mut bootstrap = match early_bootstrap {
+        Some(bootstrap) => bootstrap,
+        None => ensure_known_subcommand_tool(raw_args, paths).await?,
+    };
+    host_tooling::inject(raw_args, paths, &mut bootstrap).await;
+    let args = if bootstrap.cargo_args.is_empty() {
+        raw_args.to_vec()
+    } else {
+        insert_cargo_global_args(raw_args, &bootstrap.cargo_args)
+    };
+    Ok((args, bootstrap))
+}
+
 fn run_pre_path_hooks(
     args: &[String],
     paths: &SoldrPaths,
     rustc: &Path,
     explicit_toolchain: Option<&str>,
     build_like_cargo: bool,
+    dylint_active: bool,
     profile: &mut crate::startup_profile::WrapperProfile,
 ) {
     // A path toolchain is preinstalled, including any components it needs.
@@ -584,7 +604,7 @@ fn run_pre_path_hooks(
     // `git branch --show-current` subprocesses, plus a daemon CookLookup.
     profile.mark("cook_hydrate");
 
-    if build_like_cargo {
+    if build_like_cargo && !dylint_active {
         cook_sibling_seed::maybe_auto_seed_from_sibling(args);
     }
     profile.mark("cook_sibling_seed");

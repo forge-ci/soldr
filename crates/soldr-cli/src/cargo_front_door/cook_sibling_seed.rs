@@ -26,6 +26,10 @@ use crate::core::SoldrError;
 pub(crate) use super::cook_sibling_seed_build_dir::{
     auto_seed_for_workspace, maybe_auto_seed_from_sibling, sibling_seed_enabled,
 };
+#[cfg(test)]
+use super::cook_sibling_seed_build_dir::{
+    resolve_dest_target_root_in, should_skip_auto_seed_for_args,
+};
 
 use super::cook_sibling_seed_build_dir::{has_build_dir_new_layout, seed_build_dir_new_layout};
 
@@ -92,13 +96,43 @@ pub fn discover_sibling_worktrees(workspace_root: &Path) -> Result<Vec<PathBuf>,
     }
     let self_canon = normalize_path(workspace_root);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut siblings = Vec::new();
-    for line in stdout.lines() {
-        if let Some(rest) = line.strip_prefix("worktree ") {
+    let worktrees: Vec<(PathBuf, PathBuf)> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(|rest| {
             let candidate = PathBuf::from(rest.trim());
-            if normalize_path(&candidate) != self_canon && candidate.is_dir() {
-                siblings.push(candidate);
-            }
+            let canon = normalize_path(&candidate);
+            (candidate, canon)
+        })
+        .collect();
+    // Identify the worktree root enclosing `workspace_root` (if `workspace_root`
+    // is a nested crate like `dylints/soldr_dylints`, the repo root itself is
+    // our own checkout, never a sibling worktree).
+    let enclosing_canon = worktrees
+        .iter()
+        .filter(|(_, canon)| self_canon == *canon || self_canon.starts_with(canon))
+        .max_by_key(|(_, canon)| canon.as_os_str().len())
+        .map(|(_, canon)| canon.clone());
+    let rel_subpath = enclosing_canon
+        .as_deref()
+        .and_then(|root| self_canon.strip_prefix(root).ok())
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+
+    let mut siblings = Vec::new();
+    for (candidate, cand_canon) in worktrees {
+        if cand_canon == self_canon
+            || self_canon.starts_with(&cand_canon)
+            || cand_canon.starts_with(&self_canon)
+        {
+            continue;
+        }
+        let target = match &rel_subpath {
+            Some(rel) => candidate.join(rel),
+            None => candidate,
+        };
+        if target.is_dir() {
+            siblings.push(target);
         }
     }
     Ok(siblings)

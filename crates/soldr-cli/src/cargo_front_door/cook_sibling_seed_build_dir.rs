@@ -456,20 +456,26 @@ fn count_warm_units(profile_dir: &Path) -> usize {
     count
 }
 
-fn resolve_dest_target_root(manifest_dir: &Path) -> PathBuf {
-    if let Some(env_dir) = crate::core::EnvKey::CargoTargetDir
-        .get_os()
-        .filter(|v| !v.is_empty())
-    {
-        let p = PathBuf::from(&env_dir);
-        if p.is_absolute() {
-            p
-        } else {
-            manifest_dir.join(p)
-        }
-    } else {
-        manifest_dir.join("target")
-    }
+pub(super) fn resolve_dest_target_root(manifest_dir: &Path, args: &[String]) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| manifest_dir.to_path_buf());
+    resolve_dest_target_root_in(&cwd, manifest_dir, args)
+}
+
+pub(super) fn resolve_dest_target_root_in(
+    cwd: &Path,
+    manifest_dir: &Path,
+    args: &[String],
+) -> PathBuf {
+    let inputs = crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(cwd, args);
+    crate::core::cargo_target_dir::resolve_cargo_target_dir(&inputs)
+        .unwrap_or_else(|| manifest_dir.join("target"))
+}
+
+pub(super) fn should_skip_auto_seed_for_args(args: &[String], dylint_toolchain_set: bool) -> bool {
+    dylint_toolchain_set
+        || args
+            .iter()
+            .any(|arg| arg == super::DYLINT_DEPENDENCY_COOK_FLAG)
 }
 
 /// Pick the warmest sibling `(workspace, target_root)` for `(target_triple, profile)`.
@@ -514,6 +520,12 @@ pub(crate) fn maybe_auto_seed_from_sibling(args: &[String]) {
     if !sibling_seed_enabled() {
         return;
     }
+    let dylint_toolchain_set = crate::core::EnvKey::SoldrDylintToolchain
+        .get_os()
+        .is_some_and(|v| !v.is_empty());
+    if should_skip_auto_seed_for_args(args, dylint_toolchain_set) {
+        return;
+    }
     if super::subcommand::cargo_args_targets(args).nth(1).is_some() {
         return;
     }
@@ -523,7 +535,7 @@ pub(crate) fn maybe_auto_seed_from_sibling(args: &[String]) {
     let Some(manifest_dir) = manifest_path.parent() else {
         return;
     };
-    let dest_target = resolve_dest_target_root(manifest_dir);
+    let dest_target = resolve_dest_target_root(manifest_dir, args);
     let target_triple = super::subcommand::cargo_args_target_value(args);
     let profile = profile_dir_name(&hydrate_profile_name(args)).to_owned();
     let _ = auto_seed_for_workspace(
