@@ -107,7 +107,10 @@ pub fn materialize_tree_reflink_or_copy(
     let mut rel_dirs: Vec<PathBuf> = Vec::new();
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
 
-    for entry in kernal_api::fs::DirectoryWalk::new(src.to_path_buf()).walk() {
+    for entry in kernal_api::fs::DirectoryWalk::new(src.to_path_buf())
+        .parallelism(kernal_api::fs::DirectoryWalkParallelism::Sequential)
+        .walk()
+    {
         let entry = entry.map_err(|error| io::Error::other(error.to_string()))?;
         let is_dir = entry.is_directory();
         let is_file = entry.is_file();
@@ -208,18 +211,29 @@ pub fn dir_regular_bytes(root: &Path) -> u64 {
     if !root.is_dir() {
         return 0;
     }
-    let total = AtomicU64::new(0);
+    let mut total = 0u64;
     for entry in kernal_api::fs::DirectoryWalk::new(root.to_path_buf())
+        .parallelism(kernal_api::fs::DirectoryWalkParallelism::Sequential)
         .walk()
-        .flatten()
     {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                kernal_api::log::tracing::debug!(
+                    root = %root.display(),
+                    error = %error,
+                    "skipping unreadable entry while measuring directory bytes"
+                );
+                continue;
+            }
+        };
         if entry.is_file() {
             if let Ok(meta) = entry.metadata() {
-                total.fetch_add(meta.len(), Ordering::Relaxed);
+                total = total.saturating_add(meta.len());
             }
         }
     }
-    total.load(Ordering::Relaxed)
+    total
 }
 
 fn validate_single_dir_name(name: &str) -> io::Result<()> {
@@ -367,5 +381,50 @@ mod tests {
         assert_eq!(second.files_materialized, 0);
         assert_eq!(second.files_skipped, 2);
         assert_eq!(std::fs::read(&dst_hidden).expect("read dst"), b"mutated");
+    }
+
+    // soldr#4991 (same defect class as soldr#2760): DirectoryWalk::new defaults
+    // to SharedPool (1s busy timeout returning ResourceBusy). Combining the
+    // default pool with `.flatten()` silently returns 0 bytes under CI load.
+    #[test]
+    fn every_directory_walk_in_reflink_tree_avoids_shared_pool_and_flatten() {
+        let full_src = include_str!("reflink_tree.rs");
+        let prod_code: String = full_src
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source before #[cfg(test)]")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let walkers = prod_code.matches("DirectoryWalk::new").count();
+        let explicit_parallelism = prod_code
+            .matches(".parallelism(kernal_api::fs::DirectoryWalkParallelism::")
+            .count();
+        assert!(
+            walkers > 0,
+            "expected at least one DirectoryWalk in reflink_tree.rs"
+        );
+        assert_eq!(
+            walkers, explicit_parallelism,
+            "every DirectoryWalk in reflink_tree.rs must select explicit parallelism \
+             (found {walkers} walkers, {explicit_parallelism} explicit parallelism calls)"
+        );
+        let compact: String = prod_code.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            !compact.contains(".walk().flatten()"),
+            "reflink_tree.rs must not silence DirectoryWalk errors with .walk().flatten()"
+        );
+    }
+
+    #[test]
+    fn dir_regular_bytes_counts_regular_and_hidden_files() {
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let nested = root.path().join(".staged-v2/nested");
+        std::fs::create_dir_all(&nested).expect("mkdir");
+        std::fs::write(nested.join(".cowhash-abcd"), b"12345").expect("write hidden");
+        std::fs::write(root.path().join("output-0"), vec![0u8; 100]).expect("write file");
+        assert_eq!(dir_regular_bytes(root.path()), 105);
+        assert_eq!(dir_regular_bytes(&root.path().join("missing")), 0);
     }
 }

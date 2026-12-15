@@ -395,3 +395,46 @@ fn is_unsafe_tar_path_rejects_traversal() {
     assert!(is_unsafe_tar_path(Path::new("")));
     assert!(!is_unsafe_tar_path(Path::new("release/deps/libfoo.rlib")));
 }
+
+// soldr#4991 (same defect class as soldr#2760): DirectoryWalk::new defaults to
+// SharedPool (1s busy timeout returning ResourceBusy). Combining the default
+// pool with `.flatten()` silently drops the entire walk under CI load.
+#[test]
+fn every_directory_walk_in_cook_archive_avoids_shared_pool_and_flatten() {
+    let code: String = include_str!("cook_archive.rs")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let walkers = code.matches("DirectoryWalk::new").count();
+    let explicit_parallelism = code
+        .matches(".parallelism(kernal_api::fs::DirectoryWalkParallelism::")
+        .count();
+    assert!(
+        walkers > 0,
+        "expected at least one DirectoryWalk in cook_archive.rs"
+    );
+    assert_eq!(
+        walkers, explicit_parallelism,
+        "every DirectoryWalk in cook_archive.rs must select explicit parallelism \
+         (found {walkers} walkers, {explicit_parallelism} explicit parallelism calls)"
+    );
+    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        !compact.contains(".walk().flatten()"),
+        "cook_archive.rs must not silence DirectoryWalk errors with .walk().flatten()"
+    );
+}
+
+#[test]
+fn detect_packed_cargo_home_reads_dep_info_files() {
+    let dir = TempDir::new().expect("tempdir");
+    write_file(
+        &dir.path().join("debug/deps/libdemo.d"),
+        b"target/debug/deps/libdemo.rlib: /opt/custom-cargo/registry/src/index.crates.io-123/demo-0.1.0/src/lib.rs\n",
+    );
+    assert_eq!(
+        detect_packed_cargo_home(dir.path()),
+        Some(PathBuf::from("/opt/custom-cargo"))
+    );
+}

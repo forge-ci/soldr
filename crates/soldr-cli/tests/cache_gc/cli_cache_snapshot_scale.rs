@@ -46,14 +46,48 @@ fn caller_rustup_home() -> PathBuf {
 fn count_cowhash_sidecars(root: &Path) -> usize {
     let mut count = 0usize;
     for entry in kernal_api::fs::DirectoryWalk::new(root.to_path_buf())
+        .parallelism(kernal_api::fs::DirectoryWalkParallelism::Sequential)
         .walk()
-        .flatten()
     {
+        let entry = entry.expect("walk snapshot tree");
         if entry.is_file() && entry.file_name().to_string_lossy().starts_with(".cowhash-") {
             count += 1;
         }
     }
     count
+}
+
+// soldr#4991 (same defect class as soldr#2760): the default walk parallelism is
+// SharedPool (1s busy timeout returning ResourceBusy). Combining the default
+// pool with `.flatten()` silently returns 0 sidecars under CI load.
+#[test]
+fn directory_walks_in_snapshot_scale_tests_avoid_shared_pool_and_flatten() {
+    let code: String = include_str!("cli_cache_snapshot_scale.rs")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let walkers = code.matches(concat!("DirectoryWalk", "::new")).count();
+    let explicit_parallelism = code
+        .matches(concat!(
+            ".parallelism(",
+            "kernal_api::fs::DirectoryWalkParallelism::"
+        ))
+        .count();
+    assert!(
+        walkers > 0,
+        "expected at least one DirectoryWalk in cli_cache_snapshot_scale.rs"
+    );
+    assert_eq!(
+        walkers, explicit_parallelism,
+        "every DirectoryWalk in cli_cache_snapshot_scale.rs must select explicit parallelism \
+         (found {walkers} walkers, {explicit_parallelism} explicit parallelism calls)"
+    );
+    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        !compact.contains(concat!(".walk()", ".flatten()")),
+        "cli_cache_snapshot_scale.rs must not silence DirectoryWalk errors with flatten"
+    );
 }
 
 #[test]
