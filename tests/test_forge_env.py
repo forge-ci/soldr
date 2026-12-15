@@ -1109,6 +1109,8 @@ def test_main_scope_version_uses_cwd_not_parent_github_workspace(
     github_env = tmp_path / "github_env"
     root = tmp_path / "forge-cache" / "soldr"
     monkeypatch.chdir(soldr_dir)
+    monkeypatch.delenv("FORGE_SLOT_NAME", raising=False)
+    monkeypatch.delenv("SOLDR_RUSTUP_HOME", raising=False)
     monkeypatch.setenv("GITHUB_WORKSPACE", str(parent_ws))
     monkeypatch.setenv("SOLDR_CACHE_DIR", str(root))
     monkeypatch.setenv("GITHUB_ENV", str(github_env))
