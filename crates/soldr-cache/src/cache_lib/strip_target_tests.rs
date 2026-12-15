@@ -261,8 +261,75 @@ fn build_script_build_suffix_variants() {
     assert!(is_build_script_binary("build-script-build.exe"));
     assert!(is_build_script_binary("build-script-build.pdb"));
     assert!(is_build_script_binary("build-script-build-suffix.exe"));
+    assert!(is_build_script_binary("build_script_build"));
+    assert!(is_build_script_binary("build_script_build.exe"));
+    assert!(is_build_script_binary("build_script_build.pdb"));
+    assert!(is_build_script_binary("build_script_build.d"));
+    assert!(is_build_script_binary("build_script_build.dSYM"));
+    assert!(is_build_script_binary("build_script_build-abc123"));
+    assert!(is_build_script_binary("build_script_main"));
+    assert!(is_build_script_binary("build_script_custom.exe"));
+    assert!(!is_build_script_binary("build_script_"));
     assert!(!is_build_script_binary("build-script-other"));
     assert!(!is_build_script_binary("invoked.timestamp"));
+}
+
+#[test]
+fn build_dir_new_layout_strips_build_script_binaries_and_large_stderr_preserving_out_dir() {
+    let temp = TemporaryDirectory::new().unwrap();
+    let target = temp.path().to_path_buf();
+
+    // Compiled build script unit: build/<pkg>/<hash>/out/build_script_*
+    let compile_out = target.join("debug/build/ring/4667def5b40d1bbd/out");
+    let bin_unix = compile_out.join("build_script_build");
+    let bin_dep = compile_out.join("build_script_build.d");
+    let bin_custom = compile_out.join("build_script_main.exe");
+    let bin_dsym = compile_out.join("build_script_build.dSYM");
+    write_bytes(&bin_unix, b"compiled build script");
+    write_bytes(&bin_dep, b"depfile");
+    write_bytes(&bin_custom, b"custom build script");
+    write_bytes(&bin_dsym.join("Contents/Info.plist"), b"plist");
+
+    // Build script run unit: build/<pkg>/<hash>/run/stderr + build/<pkg>/<hash>/out/<OUT_DIR files>
+    let run_stderr_large = target.join("debug/build/ring/afe2615481841be9/run/stderr");
+    let run_stderr_small = target.join("debug/build/zmij/1111222233334444/run/stderr");
+    let run_out_generated = target.join("debug/build/ring/afe2615481841be9/out/generated.rs");
+    let lib_rlib =
+        target.join("debug/build/ring/3989958c7c9ddf39/out/libring-3989958c7c9ddf39.rlib");
+    write_bytes(&run_stderr_large, &vec![0u8; 200 * 1024]);
+    write_bytes(&run_stderr_small, &[0u8; 1024]);
+    write_bytes(&run_out_generated, b"pub const X: u32 = 1;");
+    write_bytes(&lib_rlib, b"rlib bytes");
+
+    let opts = StripTargetOptions {
+        dry_run: false,
+        strip_build_script_binaries: true,
+        strip_large_stderr: true,
+        ..StripTargetOptions::none(target)
+    };
+    let report = strip_target(&opts).unwrap();
+
+    assert_eq!(report.deleted, 5);
+    assert!(!bin_unix.exists(), "build_script_build must be stripped");
+    assert!(!bin_dep.exists(), "build_script_build.d must be stripped");
+    assert!(
+        !bin_custom.exists(),
+        "build_script_main.exe must be stripped"
+    );
+    assert!(
+        !bin_dsym.exists(),
+        "build_script_build.dSYM must be stripped"
+    );
+    assert!(
+        !run_stderr_large.exists(),
+        "large run/stderr must be stripped"
+    );
+    assert!(run_stderr_small.exists(), "small run/stderr must survive");
+    assert!(
+        run_out_generated.exists(),
+        "OUT_DIR generated files must survive"
+    );
+    assert!(lib_rlib.exists(), "regular library rlibs must survive");
 }
 
 #[test]
