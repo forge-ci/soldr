@@ -3,7 +3,9 @@
 //! Every possible library candidate participates, including unused ones. The
 //! exact metadata resolver remains preferable for small or oversized searches.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -15,18 +17,44 @@ use crate::fscache::{FileMetadata, MetadataCache};
 use crate::hash::ContentHash;
 
 const MAX_FILES: usize = 1024;
-const MAX_DIRECTORIES: usize = 64;
+const MAX_TOTAL_FILES: usize = 4096;
+const NUM_SHARDS: usize = 64;
+const MAX_DIRECTORIES_PER_SHARD: usize = 128; // 64 * 128 = 8,192 total cached dirs (soldr#5025)
 const STATE_WAIT: Duration = Duration::from_secs(1);
 const CACHE_TIMEOUT: &str = "timed out acquiring Rust library inventory cache";
+
+pub(super) struct DirectorySnapshot {
+    pub(super) paths: Arc<Vec<NormalizedPath>>,
+    pub(super) folded_names: Option<Arc<HashSet<String>>>,
+}
 
 struct Inventory {
     stamp: FileMetadata,
     observed_at: SystemTime,
+    last_used: u64,
     paths: Arc<Vec<NormalizedPath>>,
+    folded_names: Option<Arc<HashSet<String>>>,
 }
 
 type Directories = HashMap<NormalizedPath, Inventory>;
-static DIRECTORIES: OnceLock<State<Directories>> = OnceLock::new();
+static DIRECTORIES: OnceLock<Box<[State<Directories>]>> = OnceLock::new();
+static ACCESS_TICK: AtomicU64 = AtomicU64::new(1);
+
+fn shard_for(path: &NormalizedPath) -> &'static State<Directories> {
+    let shards = DIRECTORIES.get_or_init(|| {
+        (0..NUM_SHARDS)
+            .map(|_| State::new(HashMap::new()))
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    });
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    &shards[(hasher.finish() as usize) % NUM_SHARDS]
+}
+
+fn next_tick() -> u64 {
+    ACCESS_TICK.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Match every flavor covered by named discovery, including case variants.
 pub(super) fn candidate(path: &std::path::Path) -> bool {
@@ -44,31 +72,41 @@ pub(super) fn candidate(path: &std::path::Path) -> bool {
 pub(super) fn directory(
     path: &NormalizedPath,
 ) -> Result<Option<Arc<Vec<NormalizedPath>>>, &'static str> {
+    Ok(directory_snapshot(path)?.map(|snapshot| snapshot.paths))
+}
+
+pub(super) fn directory_snapshot(
+    path: &NormalizedPath,
+) -> Result<Option<DirectorySnapshot>, &'static str> {
     let observed_at = SystemTime::now();
     let stamp = MetadataCache::stat_file(path).map_err(|_| "unreadable Rust search directory")?;
-    let cache = DIRECTORIES.get_or_init(|| State::new(HashMap::new()));
-    if let Some(paths) = cache
+    let cache = shard_for(path);
+    if let Some(snapshot) = cache
         .try_with_blocking_for(STATE_WAIT, |cache| {
-            cache
-                .get(path)
-                .filter(|entry| {
-                    // Do not memoize membership observed inside the filesystem's racy
-                    // timestamp tick, including platforms without ctime/inode identity.
-                    entry.stamp.identity.change_ns != 0
-                        && entry.stamp.identity.file_id != 0
-                        && entry.stamp.same_stamp(&stamp)
-                        && entry
-                            .observed_at
-                            .checked_sub(Duration::from_secs(1))
-                            .is_some_and(|floor| entry.stamp.mtime < floor)
-                })
-                .map(|entry| Arc::clone(&entry.paths))
+            let entry = cache.get_mut(path)?;
+            // Do not memoize membership observed inside the filesystem's racy
+            // timestamp tick, including platforms without ctime/inode identity.
+            let valid = entry.stamp.identity.change_ns != 0
+                && entry.stamp.identity.file_id != 0
+                && entry.stamp.same_stamp(&stamp)
+                && entry
+                    .observed_at
+                    .checked_sub(Duration::from_secs(1))
+                    .is_some_and(|floor| entry.stamp.mtime < floor);
+            if !valid {
+                return None;
+            }
+            entry.last_used = next_tick();
+            Some(DirectorySnapshot {
+                paths: Arc::clone(&entry.paths),
+                folded_names: entry.folded_names.as_ref().map(Arc::clone),
+            })
         })
         .map_err(|_| CACHE_TIMEOUT)?
     {
-        return Ok(Some(paths));
+        return Ok(Some(snapshot));
     }
-    let mut paths = Vec::new();
+    let mut paths: Vec<NormalizedPath> = Vec::new();
     for (index, entry) in std::fs::read_dir(path)
         .map_err(|_| "unreadable Rust search directory")?
         .enumerate()
@@ -89,20 +127,34 @@ pub(super) fn directory(
         return Err("Rust search directory changed during inventory");
     }
     paths.sort();
+    let folded_names: Option<Arc<HashSet<String>>> = paths
+        .iter()
+        .map(|path| {
+            let name = path.file_name()?.to_str()?;
+            name.is_ascii().then(|| name.to_ascii_lowercase())
+        })
+        .collect::<Option<HashSet<String>>>()
+        .map(Arc::new);
     let paths = Arc::new(paths);
+    let snapshot = DirectorySnapshot {
+        paths: Arc::clone(&paths),
+        folded_names: folded_names.as_ref().map(Arc::clone),
+    };
     let entry = Inventory {
         stamp,
         observed_at,
-        paths: Arc::clone(&paths),
+        last_used: next_tick(),
+        paths,
+        folded_names,
     };
     let retired = cache
         .try_with_blocking_for(STATE_WAIT, |cache| {
-            let evicted = if cache.len() >= MAX_DIRECTORIES {
-                cache
-                    .keys()
-                    .next()
-                    .cloned()
-                    .and_then(|key| cache.remove(&key))
+            let evicted = if !cache.contains_key(path) && cache.len() >= MAX_DIRECTORIES_PER_SHARD {
+                let oldest = cache
+                    .iter()
+                    .min_by_key(|(_, inv)| inv.last_used)
+                    .map(|(key, _)| key.clone());
+                oldest.and_then(|key| cache.remove(&key))
             } else {
                 None
             };
@@ -110,7 +162,7 @@ pub(super) fn directory(
         })
         .map_err(|_| CACHE_TIMEOUT)?;
     drop(retired);
-    Ok(Some(paths))
+    Ok(Some(snapshot))
 }
 
 pub(super) fn inputs(
@@ -130,7 +182,7 @@ pub(super) fn inputs(
         let Some(paths) = directory(dir)? else {
             return Ok(None);
         };
-        if inventory.len() + paths.len() > MAX_FILES {
+        if inventory.len() + paths.len() > MAX_TOTAL_FILES {
             return Ok(None);
         }
         inventory.extend(paths.iter().map(|path| (index, path.clone())));

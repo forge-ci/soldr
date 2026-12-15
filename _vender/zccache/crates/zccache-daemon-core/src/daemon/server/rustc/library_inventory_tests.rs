@@ -151,3 +151,63 @@ fn inventory_rechecks_symlink_candidate_kind_without_parent_directory_change() {
     .unwrap();
     assert!(after.iter().any(|input| input.path == link));
 }
+
+#[test]
+fn build_dir_400_directories_concurrent_lookup_avoids_thrash_and_timeouts() {
+    let fixture = tempfile::tempdir().unwrap();
+    let mut dirs = Vec::with_capacity(400);
+    for idx in 0..400usize {
+        let out_dir: NormalizedPath = fixture
+            .path()
+            .join(format!("build/crate_{idx}/hash_{idx:04}/out"))
+            .into();
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let lib = out_dir.join(format!("libcrate_{idx}-deadbeef.rmeta"));
+        std::fs::write(&lib, b"meta").unwrap();
+        age(&lib);
+        age(&out_dir);
+        dirs.push(out_dir);
+    }
+
+    // Warm all 400 Cargo build-dir search paths once.
+    let mut first_arcs = Vec::with_capacity(dirs.len());
+    for dir in &dirs {
+        let snap = directory_snapshot(dir).unwrap().unwrap();
+        assert_eq!(snap.paths.len(), 1);
+        assert!(snap.folded_names.is_some());
+        first_arcs.push(snap.paths);
+    }
+
+    let has_identity = MetadataCache::stat_file(&dirs[0])
+        .unwrap()
+        .identity
+        .change_ns
+        != 0;
+    if !has_identity {
+        return;
+    }
+
+    // Concurrent lookups across 8 threads * 4 passes * 400 dirs = 12,800 lookups.
+    // Every single lookup asserting `Arc::ptr_eq` against the warmed snapshot
+    // deterministically proves 100% cache hit rate, 0 evictions, and 0 timeouts
+    // without depending on process-global counters shared with parallel tests.
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            let dirs = &dirs;
+            let first_arcs = &first_arcs;
+            scope.spawn(move || {
+                for _ in 0..4 {
+                    for (dir, expected) in dirs.iter().zip(first_arcs.iter()) {
+                        let snap = directory_snapshot(dir)
+                            .expect("must not time out acquiring inventory cache")
+                            .expect("directory must stay bounded");
+                        assert!(
+                            Arc::ptr_eq(&snap.paths, expected),
+                            "400-dir working set must stay resident without eviction thrash"
+                        );
+                    }
+                }
+            });
+        }
+    });
+}

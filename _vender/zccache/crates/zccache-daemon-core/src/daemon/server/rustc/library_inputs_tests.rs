@@ -477,3 +477,40 @@ fn rustup_proxy_metadata_and_identity_probes_forward_client_toolchain_env() {
         "unrecognized rustc library metadata"
     );
 }
+
+#[test]
+fn search_index_400_build_dirs_probes_only_matching_library() {
+    let fixture = tempfile::tempdir().unwrap();
+    let mut raw_dirs = Vec::with_capacity(400);
+    for idx in 0..400usize {
+        let dir: NormalizedPath = fixture
+            .path()
+            .join(format!("build/crate_{idx}/hash_{idx:04}/out"))
+            .into();
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = dir.join(format!("libcrate_{idx}-abcd1234.rmeta"));
+        std::fs::write(&lib, b"meta").unwrap();
+        let old = kernal_api::platform::fs::FileTime::from_unix_time(1_600_000_000, 0);
+        kernal_api::platform::fs::set_file_mtime(&lib, old).unwrap();
+        kernal_api::platform::fs::set_file_mtime(&dir, old).unwrap();
+        raw_dirs.push(dir);
+    }
+    let sysroot: NormalizedPath = fixture.path().join("sysroot").into();
+    std::fs::create_dir_all(&sysroot).unwrap();
+    let search = SearchIndex::from_dirs(search_directories(&raw_dirs, sysroot, true));
+
+    if !kernal_api::platform::host::target_is_linux() {
+        return;
+    }
+
+    CANDIDATE_PROBES.with(|p| p.set(0));
+    for idx in 0..400usize {
+        let found = candidates_indexed(&format!("crate_{idx}-abcd1234"), &search).unwrap();
+        assert_eq!(found.len(), 1);
+    }
+    let probes = CANDIDATE_PROBES.with(std::cell::Cell::get);
+    assert_eq!(
+        probes, 400,
+        "expected exactly 1 stat per dependency across 400 -L dirs, got {probes}"
+    );
+}

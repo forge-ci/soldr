@@ -1,6 +1,6 @@
 //! Resolve rustc metadata's named transitive inputs before every cache lookup.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -17,6 +17,9 @@ use super::BuildContextResult;
 
 const INPUT_PREFIX: &str = "__zccache_rust_library__:";
 const INVENTORY_MIN_EXTERNS: usize = 8;
+const INVENTORY_MIN_DIRS: usize = 16;
+const PARALLEL_EXTERN_THRESHOLD: usize = 16;
+const PARALLEL_DEP_THRESHOLD: usize = 32;
 const MAX_RELOCATED_STEMS: usize = 16;
 const UNRESOLVED_LIBRARY: &str = "unresolved transitive Rust library";
 
@@ -27,11 +30,41 @@ thread_local! {
 
 struct DirectoryInventory {
     stamp: FileMetadata,
-    names: HashSet<String>,
+    names: Arc<HashSet<String>>,
     paths: Arc<Vec<NormalizedPath>>,
 }
 
 type SearchDirectory = (NormalizedPath, Option<DirectoryInventory>);
+
+/// Inverted filename index over a compile's search directories (soldr#5025).
+/// Avoids O(deps * 350+ dirs) scans on Cargo `build-dir-new-layout` builds while
+/// preserving exact ambiguity checks and `stat()` semantics.
+struct SearchIndex {
+    dirs: Vec<SearchDirectory>,
+    by_name: HashMap<String, Vec<usize>>,
+    unindexed: Vec<usize>,
+}
+
+impl SearchIndex {
+    fn from_dirs(dirs: Vec<SearchDirectory>) -> Self {
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut unindexed = Vec::new();
+        for (idx, (_, inventory)) in dirs.iter().enumerate() {
+            if let Some(inv) = inventory {
+                for name in inv.names.iter() {
+                    by_name.entry(name.clone()).or_default().push(idx);
+                }
+            } else {
+                unindexed.push(idx);
+            }
+        }
+        Self {
+            dirs,
+            by_name,
+            unindexed,
+        }
+    }
+}
 
 fn indexed_names(path: &NormalizedPath) -> Option<DirectoryInventory> {
     // Preserve direct lookup on directories that cannot be traversed.
@@ -39,18 +72,12 @@ fn indexed_names(path: &NormalizedPath) -> Option<DirectoryInventory> {
     if stamp.identity.file_id == 0 || stamp.identity.change_ns == 0 {
         return None;
     }
-    let paths = super::library_inventory::directory(path).ok()??;
-    let names = paths
-        .iter()
-        .map(|path| {
-            let name = path.file_name()?.to_str()?;
-            name.is_ascii().then(|| name.to_ascii_lowercase())
-        })
-        .collect::<Option<_>>()?;
+    let snapshot = super::library_inventory::directory_snapshot(path).ok()??;
+    let names = snapshot.folded_names?;
     Some(DirectoryInventory {
         stamp,
         names,
-        paths,
+        paths: snapshot.paths,
     })
 }
 
@@ -164,6 +191,105 @@ fn candidates(stem: &str, dirs: &[SearchDirectory]) -> Result<Vec<NormalizedPath
     Ok(selected)
 }
 
+fn candidates_indexed(
+    stem: &str,
+    search: &SearchIndex,
+) -> Result<Vec<NormalizedPath>, &'static str> {
+    if !stem.is_ascii() {
+        return candidates(stem, &search.dirs);
+    }
+    let names = [
+        format!("lib{stem}.rmeta"),
+        format!("lib{stem}.rlib"),
+        format!("lib{stem}.so"),
+        format!("lib{stem}.dylib"),
+        format!("{stem}.dll"),
+        format!("lib{stem}.dll"),
+        format!("{stem}.dll.lib"),
+        format!("lib{stem}.dll.lib"),
+        format!("lib{stem}.dll.a"),
+    ];
+    let folded_names = names.each_ref().map(|name| name.to_ascii_lowercase());
+    let mut candidate_dir_indices: Vec<usize> = search.unindexed.clone();
+    for folded in &folded_names {
+        if let Some(indices) = search.by_name.get(folded) {
+            candidate_dir_indices.extend_from_slice(indices);
+        }
+    }
+    candidate_dir_indices.sort_unstable();
+    candidate_dir_indices.dedup();
+
+    let mut selected = Vec::new();
+    let mut selected_directory = None;
+    for dir_idx in candidate_dir_indices {
+        let (dir, inventory) = &search.dirs[dir_idx];
+        let mut files = Vec::new();
+        for (name, folded) in names.iter().zip(&folded_names) {
+            if inventory
+                .as_ref()
+                .is_some_and(|inventory| !inventory.names.contains(folded))
+            {
+                continue;
+            }
+            let path = dir.join(name);
+            #[cfg(test)]
+            CANDIDATE_PROBES.with(|probes| probes.set(probes.get() + 1));
+            match std::fs::metadata(&path) {
+                Ok(metadata) if metadata.is_file() => files.push(path),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err("unreadable Rust library candidate"),
+            }
+        }
+        if files.is_empty() {
+            continue;
+        }
+        if selected_directory
+            .as_ref()
+            .is_some_and(|previous| previous != dir)
+        {
+            return Err("ambiguous Rust dependency search");
+        }
+        selected_directory = Some(dir.clone());
+        selected.extend(files);
+    }
+    selected.sort();
+    selected.dedup();
+    if selected.is_empty() {
+        return Err(UNRESOLVED_LIBRARY);
+    }
+    Ok(selected)
+}
+
+fn resolve_indexed(
+    dependency: &Dependency,
+    search: &SearchIndex,
+    compiler: &NormalizedPath,
+    compiler_hash: ContentHash,
+    files: &MetadataCache,
+    probe: ProbeContext<'_>,
+) -> Result<Vec<NormalizedPath>, &'static str> {
+    let paths = match candidates_indexed(&dependency.stem, search) {
+        Ok(paths) => paths,
+        Err(UNRESOLVED_LIBRARY) => {
+            return relocated_candidates(
+                dependency,
+                &search.dirs,
+                compiler,
+                compiler_hash,
+                files,
+                probe,
+            );
+        }
+        Err(reason) => return Err(reason),
+    };
+    if !matches_identity(dependency, &paths, compiler, compiler_hash, files, probe)? {
+        return Err("transitive Rust crate identity does not match");
+    }
+    Ok(paths)
+}
+
+#[cfg(test)]
 fn resolve(
     dependency: &Dependency,
     dirs: &[SearchDirectory],
@@ -328,14 +454,23 @@ fn named_inputs(
     probe: ProbeContext<'_>,
 ) -> Result<Vec<ExternCrate>, &'static str> {
     let mut resolved = Vec::new();
-    let roots = externs
-        .par_iter()
-        .map(|external| {
-            library_metadata::inspect(compiler, compiler_hash, &external.path, files, probe)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let roots = if externs.len() >= PARALLEL_EXTERN_THRESHOLD {
+        externs
+            .par_iter()
+            .map(|external| {
+                library_metadata::inspect(compiler, compiler_hash, &external.path, files, probe)
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        externs
+            .iter()
+            .map(|external| {
+                library_metadata::inspect(compiler, compiler_hash, &external.path, files, probe)
+            })
+            .collect::<Result<Vec<_>, _>>()?
+    };
     let mut inspected = HashSet::new();
-    let mut searches = std::collections::HashMap::new();
+    let mut searches: HashMap<&str, SearchIndex> = HashMap::new();
     let mut lookups: Vec<(&str, &str, Vec<NormalizedPath>)> = Vec::new();
     for metadata in &roots {
         // Each root carries the complete closure. Workspace links often repeat
@@ -364,23 +499,32 @@ fn named_inputs(
                     Some(&metadata.triple),
                     probe,
                 )?;
-                entry.insert(search_directories(
+                let use_inventory =
+                    dependencies.len() >= INVENTORY_MIN_EXTERNS || dirs.len() >= INVENTORY_MIN_DIRS;
+                entry.insert(SearchIndex::from_dirs(search_directories(
                     dirs,
                     sysroot,
-                    dependencies.len() >= INVENTORY_MIN_EXTERNS,
-                ))
+                    use_inventory,
+                )))
             }
         };
         // rustc's crate-number table includes the complete external crate
         // closure, not only the producer's direct --extern declarations.
-        let groups = dependencies
-            .par_iter()
-            .map(|dependency| {
-                // An unused explicit alias need not participate in rustc's crate
-                // lookup. Resolve each named dependency through its search paths.
-                resolve(dependency, search, compiler, compiler_hash, files, probe)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let groups = if dependencies.len() >= PARALLEL_DEP_THRESHOLD {
+            dependencies
+                .par_iter()
+                .map(|dependency| {
+                    resolve_indexed(dependency, search, compiler, compiler_hash, files, probe)
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            dependencies
+                .iter()
+                .map(|dependency| {
+                    resolve_indexed(dependency, search, compiler, compiler_hash, files, probe)
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
         for (dependency, paths) in dependencies.iter().zip(&groups) {
             lookups.push((
                 metadata.triple.as_str(),
@@ -422,13 +566,13 @@ fn named_inputs(
     // A parallel Cargo job can publish a preferred name after the snapshot.
     // Refuse cache reuse if any directory used for a negative lookup changed.
     for (triple, search) in &searches {
-        if verify_directory_inventories(search).is_err() {
+        if verify_directory_inventories(&search.dirs).is_err() {
             // A sibling Cargo unit finishing into the shared `deps/` directory
             // changes its stamp without touching this unit's inputs
             // (zccache#2270). Re-run only the lookups this unit performed,
             // by direct stat, and refuse only if one of them now selects a
             // different file set.
-            reverify_lookups(search, lookups.iter().filter(|(t, _, _)| t == triple))?;
+            reverify_lookups(&search.dirs, lookups.iter().filter(|(t, _, _)| t == triple))?;
         }
     }
     resolved.sort_by(|left, right| left.name.cmp(&right.name));
