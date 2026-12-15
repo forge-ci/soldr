@@ -39,15 +39,14 @@ pub(super) fn apply(
         let mut args = canonical::scoped_args(&profile, verb, target, &explicit);
         match stage.name.as_str() {
             "dylint-workspace" => {
-                args.splice(
-                    0..1,
-                    [
-                        "dylint".into(),
-                        "--no-build".into(),
-                        "--all".into(),
-                        "--".into(),
-                    ],
-                );
+                // Keep the frozen Dylint library selection. Only Cargo's
+                // workspace selection after the separator is profile-specific.
+                let separator = stage
+                    .command
+                    .iter()
+                    .position(|arg| arg == "--")
+                    .ok_or_else(|| SoldrError::Other("missing Dylint argument separator".into()))?;
+                args.splice(0..1, stage.command[2..=separator].iter().cloned());
             }
             "doctests" => {
                 args[0] = "test".into();

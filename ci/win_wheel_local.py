@@ -52,7 +52,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = REPO_ROOT / "dist" / "win-wheel"
 IMAGE = "soldr-win-wheel"
 TARGET = "x86_64-pc-windows-msvc"
-RUST_TOOLCHAIN = "nightly-2026-08-15"
+RUST_TOOLCHAIN = "1.100.1"
 
 # The soldr that DRIVES the build is the latest published release. Only
 # setup-soldr's default pins a soldr version; a pin here drifts stale and an

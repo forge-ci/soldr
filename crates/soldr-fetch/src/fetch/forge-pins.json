@@ -1,0 +1,38 @@
+[
+  {
+    "host": "aarch64-unknown-linux-gnu",
+    "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+    "archive": "3ac9959790d7b987fedeceb0118a8fdd2e1ddbb2288e372b226900df3de91c91",
+    "plugin": "bfca4f5627b06714e7045ec88afeb7aeb1f6a1a3bdea39fe774c1114c77a7061"
+  },
+  {
+    "host": "aarch64-unknown-linux-gnu",
+    "commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
+    "archive": "de29592abd821808dd2e6797e5e964173264a000948a52265597f7c881d5badd",
+    "plugin": "bd2c0eb6f804862fefee20989c07fa14ca7172d8821124e5f56a1a1d26e27fae"
+  },
+  {
+    "host": "aarch64-unknown-linux-gnu",
+    "commit": "8eb778d04094d3af4b26580cab327e0413eb1e02",
+    "archive": "1c05d4abb2420421b4f454610bdde3733d4ad1d1c9272a3c5555d221d2042c00",
+    "plugin": "115dc42f4791f54ac52a5953fa59bb279dba41ab8fceead7f4f88e0b351759f5"
+  },
+  {
+    "host": "x86_64-unknown-linux-gnu",
+    "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+    "archive": "92ac99826e7f02d88900b482678d4feac0c83cb05c8cc1737d29c2f12bc3864e",
+    "plugin": "48a6dac65f18d77f1f8fc48ebb79bf9cc2a757e6ae16a179a77d98233bcfde3a"
+  },
+  {
+    "host": "x86_64-unknown-linux-gnu",
+    "commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
+    "archive": "560aa0c394ad771d1b2833b85fbf430437c262fb8a89d68fe6f4a4fc90585aa7",
+    "plugin": "5f9e2d804d750d3fe4d3ed795028bbb89bdccc5dc0b0241a963e6e9d82d24719"
+  },
+  {
+    "host": "x86_64-unknown-linux-gnu",
+    "commit": "8eb778d04094d3af4b26580cab327e0413eb1e02",
+    "archive": "907a4d77fb4dae4f6c83b6b2ba39f69db41f70668807dd41e752b2a9f73265bc",
+    "plugin": "4da0f2e68c496998cf6a8a6392508ff5fa0744e065be7316ff9632eee6297777"
+  }
+]

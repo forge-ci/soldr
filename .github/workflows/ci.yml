@@ -67,6 +67,9 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
+  # gh-runner#1379: use the portable public tree until managed Rustup
+  # stops embedding the publisher host’s Nix loader in Ubuntu job tools.
+  FORGE_DISABLE_PUBLIC_RUSTUP_OVERLAY: "1"
   # zackees/ci.yml#6: every cache this workflow can save in PR context
   # carries `pr-<N>` in its key, so the ci-pre janitor can delete it once
   # the PR closes. Empty outside a pull request, so main keys are
@@ -599,7 +602,7 @@ jobs:
           # (0.8.23) predates #1820 and GCs live target/ artifacts after every
           # build, so the next build recompiles the world. See
           # tests/test_setup_soldr_version_pins.py.
-          toolchain: nightly-2026-08-15
+          toolchain: 1.100.1
           # soldr#2451: `cache: false` does not gate setup-soldr's soldr-mini /
           # solo-toolchain / build-cache layers, so these lanes still restored a
           # cached soldr 0.8.29 + buildcache-v2. This repo IS soldr — no self-
@@ -778,7 +781,7 @@ jobs:
         if: steps.bootstrap_cache.outputs.cache-hit != 'true'
         uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
         with:
-          toolchain: nightly-2026-08-15
+          toolchain: 1.100.1
           cook-delta: false
           cache: false
           build-cache: false
@@ -1315,8 +1318,8 @@ jobs:
           set -euo pipefail
           driver="$RUNNER_TEMP/soldr-bin/soldr"
           chmod +x "$driver"
-          "$driver" rustup toolchain install nightly-2026-08-15 --profile minimal --no-self-update
-          "$driver" rustup target add "${{ matrix.target }}" --toolchain nightly-2026-08-15
+          "$driver" rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          "$driver" rustup target add "${{ matrix.target }}" --toolchain 1.100.1
 
       # zackees/ci.yml#209 (CACHE-025) retired the Swatinem/rust-cache step
       # that used to restore `wheel-cross-<target>-release-v1` here. Unlike
@@ -1474,7 +1477,7 @@ jobs:
       - name: Set up soldr for local driver build
         uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
         with:
-          toolchain: nightly-2026-08-15
+          toolchain: 1.100.1
           cook-delta: false
           cache: false
           build-cache: false

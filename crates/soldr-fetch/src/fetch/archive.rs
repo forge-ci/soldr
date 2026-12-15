@@ -759,7 +759,7 @@ mod tests {
         let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(root.path().to_path_buf());
         let target = TargetTriple::host().unwrap();
-        let version = "6.2.0-nightly-2026-08-15";
+        let version = "6.6.0-nightly-2026-11-13";
         let tool_dir = paths.bin.join(format!("dylint-driver-{version}"));
         let bin_name = desired_binary_names(&["dylint-driver"], &target)[0].clone();
 

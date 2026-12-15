@@ -48,7 +48,7 @@ pub(crate) fn uplift_suffixed_library(rustc_args: &[String]) {
 /// lint library in a `DYLINT_BUILDING_LIBRARIES=1` cargo build's profile
 /// directory (soldr#4488).
 ///
-/// Upstream `cargo-dylint` 6.2.0 calls `dylint_internal::link::copy_library`
+/// Upstream `cargo-dylint` 6.6.0 calls `dylint_internal::link::copy_library`
 /// right after Cargo exits when `DYLINT_LINK_ENABLE_COPY_LIBRARY` is unset. If
 /// the suffixed destination differs from the plain library, upstream calls
 /// `std::fs::copy`, truncating the shared `.so` inode in place and crashing

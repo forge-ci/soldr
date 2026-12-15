@@ -58,6 +58,9 @@ permissions:
   contents: read
 
 env:
+  # gh-runner#1379: use the portable public tree until managed Rustup
+  # stops embedding the publisher host’s Nix loader in Ubuntu job tools.
+  FORGE_DISABLE_PUBLIC_RUSTUP_OVERLAY: "1"
   # zackees/ci.yml#6: every cache this workflow can save in PR context
   # carries `pr-<N>` in its key, so the ci-pre janitor can delete it once
   # the PR closes. Empty outside a pull request, so main keys are
@@ -240,7 +243,7 @@ jobs:
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
-          toolchain: nightly-2026-08-15
+          toolchain: 1.100.1
           # soldr#4622: do not export SOLDR_LINKER=fast. `soldr build` sets
           # the managed gcc as this target's linker, so `fast` was ignored
           # with a warning on every stage. rustc already passes

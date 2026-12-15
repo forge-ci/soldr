@@ -532,7 +532,7 @@ fn unusable_driver_verdict_evicts_cached_driver_for_single_retry() {
     ));
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
-    let cached_dir = paths.bin.join("dylint-driver-6.2.0-nightly-2026-05-28");
+    let cached_dir = paths.bin.join("dylint-driver-6.6.0-nightly-2026-05-28");
     std::fs::create_dir_all(&cached_dir).unwrap();
     std::fs::write(cached_dir.join("dylint-driver"), b"abi-mismatch").unwrap();
     let probe_err = SoldrError::Other("version probe exited with exit status: 127".into());
@@ -540,7 +540,7 @@ fn unusable_driver_verdict_evicts_cached_driver_for_single_retry() {
     assert!(
         evict_cached_driver_if_unusable(
             &paths,
-            "6.2.0",
+            "6.6.0",
             "nightly-2026-05-28-x86_64-unknown-linux-gnu",
             DriverProbeVerdict::NoUsableDriver,
             &probe_err,
@@ -554,7 +554,7 @@ fn unusable_driver_verdict_evicts_cached_driver_for_single_retry() {
     assert!(
         !evict_cached_driver_if_unusable(
             &paths,
-            "6.2.0",
+            "6.6.0",
             "nightly-2026-05-28-x86_64-unknown-linux-gnu",
             DriverProbeVerdict::NoUsableDriver,
             &probe_err,
@@ -570,7 +570,7 @@ fn timed_out_probe_verdict_never_evicts_cached_driver() {
     ));
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("soldr"));
-    let cached_dir = paths.bin.join("dylint-driver-6.2.0-nightly-2026-05-28");
+    let cached_dir = paths.bin.join("dylint-driver-6.6.0-nightly-2026-05-28");
     std::fs::create_dir_all(&cached_dir).unwrap();
     std::fs::write(cached_dir.join("dylint-driver"), b"slow-host").unwrap();
     let probe_err = SoldrError::Other("version probe exceeded the 10-second deadline".into());
@@ -578,7 +578,7 @@ fn timed_out_probe_verdict_never_evicts_cached_driver() {
     assert!(
         !evict_cached_driver_if_unusable(
             &paths,
-            "6.2.0",
+            "6.6.0",
             "nightly-2026-05-28-x86_64-unknown-linux-gnu",
             DriverProbeVerdict::ProbeTimedOut,
             &probe_err,
@@ -819,14 +819,14 @@ fn published_driver_nightly_passes_the_pin_check_everywhere() {
         "1.99.0-nightly".to_string(),
         "0123456789abcdef".to_string(),
     );
-    unpublished_driver_pin_check(&plan, "6.2.0").expect("published nightly passes");
+    unpublished_driver_pin_check(&plan, "6.6.0").expect("published nightly passes");
 }
 
 #[test]
 fn unpublished_driver_pin_is_an_error_under_clud() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _clud = crate::EnvVarGuard::set(crate::core::EnvKey::CludSessionId, "test-session");
-    let error = unpublished_driver_pin_check(&sample_plan(), "6.2.0")
+    let error = unpublished_driver_pin_check(&sample_plan(), "6.6.0")
         .expect_err("an unpublished pin must fail under clud")
         .to_string();
     assert!(
@@ -841,12 +841,12 @@ fn unpublished_driver_pin_is_an_error_under_clud() {
         )),
         "{error}"
     );
-    assert!(error.contains("`=6.2.0`"), "{error}");
+    assert!(error.contains("`=6.6.0`"), "{error}");
 }
 
 #[test]
 fn unpublished_driver_pin_only_warns_outside_clud() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _clud = crate::EnvVarGuard::remove(crate::core::EnvKey::CludSessionId);
-    unpublished_driver_pin_check(&sample_plan(), "6.2.0").expect("warning, not error");
+    unpublished_driver_pin_check(&sample_plan(), "6.6.0").expect("warning, not error");
 }

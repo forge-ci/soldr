@@ -150,11 +150,16 @@ pub(crate) async fn freeze(
         ));
         DYLINT_COOK_STAGE
     };
+    // Dylint 6.6 discovers packages in a hashed directory. Point it at
+    // the exact library our separate, nightly-keyed build just produced.
+    let library = dylint_libraries.join("release").join(
+        crate::dylint_library_uplift::suffixed_library_filename("soldr_dylints", &dylint_key),
+    );
     let mut dylint = vec![
         "dylint".into(),
         "--no-build".into(),
-        "--lib".into(),
-        "soldr_dylints".into(),
+        "--lib-path".into(),
+        library.display().to_string(),
         "--".into(),
     ];
     dylint.extend(workspace_selection(&invocation.scope));

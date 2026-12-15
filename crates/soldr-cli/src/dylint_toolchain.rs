@@ -198,7 +198,7 @@ impl DylintToolchainPlan {
         disable_parallel_frontend_in_cache(command);
         build_flags::apply_build_rustflags(command);
         // soldr#3991: with DYLINT_LINK_ENABLE_COPY_LIBRARY set, cargo-dylint
-        // 6.2.0 skips its own post-build `lib<name>@<toolchain>` copy and
+        // 6.6.0 skips its own post-build `lib<name>@<toolchain>` copy and
         // relies on dylint-link to write it. dylint-link only runs when the
         // link runs, so a fresh Cargo unit or a cache-replayed cdylib leaves
         // the stamped library missing ("Could not find ... despite successful

@@ -364,6 +364,7 @@ env_keys! {
     SoldrCiTestReportPath = "SOLDR_CI_TEST_REPORT_PATH": Path, owned, internal, "Soldr configuration variable `SOLDR_CI_TEST_REPORT_PATH`.";
     SoldrCiTestStage = "SOLDR_CI_TEST_STAGE": String, owned, internal, "Soldr configuration variable `SOLDR_CI_TEST_STAGE`.";
     SoldrCiTestTestMemoryCeilingMib = "SOLDR_CI_TEST_TEST_MEMORY_CEILING_MIB": Int, owned, public, "Soldr configuration variable `SOLDR_CI_TEST_TEST_MEMORY_CEILING_MIB`.";
+    SoldrCodegenBackend = "SOLDR_CODEGEN_BACKEND": Enum, owned, public, "Rust codegen backend for Cargo builds (auto, forge or llvm).";
     SoldrCodegenUnits = "SOLDR_CODEGEN_UNITS": Int, owned, public, "Soldr configuration variable `SOLDR_CODEGEN_UNITS`.";
     SoldrCommandOutputTimeoutSecs = "SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS`.";
     SoldrCompileReplyTimeoutSecs = "SOLDR_COMPILE_REPLY_TIMEOUT_SECS": DurationSecs = "1800", owned, public, "Seconds before an in-flight daemon compile reply times out.";
@@ -438,6 +439,7 @@ env_keys! {
     SoldrForgeDispatchWorkflow = "SOLDR_FORGE_DISPATCH_WORKFLOW": String, owned, internal, "Soldr configuration variable `SOLDR_FORGE_DISPATCH_WORKFLOW`.";
     SoldrForgeLocalTestRuntime = "SOLDR_FORGE_LOCAL_TEST_RUNTIME": String, owned, public, "Soldr configuration variable `SOLDR_FORGE_LOCAL_TEST_RUNTIME`.";
     SoldrForgeNodeCacheDir = "SOLDR_FORGE_NODE_CACHE_DIR": Path, owned, public, "Soldr configuration variable `SOLDR_FORGE_NODE_CACHE_DIR`.";
+    SoldrForgePlugin = "SOLDR_FORGE_PLUGIN": String, owned, internal, "Verified Forge plugin for the selected compiler.";
     SoldrForgeTimeoutSecs = "SOLDR_FORGE_TIMEOUT_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_FORGE_TIMEOUT_SECS`.";
     SoldrForgeToken = "SOLDR_FORGE_TOKEN": String, owned, internal, "Soldr configuration variable `SOLDR_FORGE_TOKEN`.";
     SoldrForgeWorkerBuild = "SOLDR_FORGE_WORKER_BUILD": String, owned, internal, "Soldr configuration variable `SOLDR_FORGE_WORKER_BUILD`.";

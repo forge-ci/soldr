@@ -634,3 +634,17 @@ def test_the_host_lane_does_not_export_an_ignored_soldr_linker() -> None:
         "the setup-soldr step must pass `linker: platform-default` (soldr#4622)"
     )
     assert "soldr#4622" in body
+
+
+def test_linux_bootstraps_use_portable_public_rust_until_runner_1379() -> None:
+    """Nix Rustup's managed overlay needs a loader absent in the Ubuntu job."""
+    for name in (
+        "_build-and-test.yml",
+        "_bootstrap-e2e.yml",
+        "_ci-cross-build-linux.yml",
+        "ci.yml",
+        "auto-release.yml",
+    ):
+        workflow = (WORKFLOW.parent / name).read_text(encoding="utf-8")
+        env = workflow.split("\nenv:\n", 1)[1].split("\njobs:", 1)[0]
+        assert '  FORGE_DISABLE_PUBLIC_RUSTUP_OVERLAY: "1"' in env.splitlines(), name

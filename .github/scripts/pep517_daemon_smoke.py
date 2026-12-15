@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
-DEFAULT_RUST_TOOLCHAIN = "nightly-2026-08-15"
+DEFAULT_RUST_TOOLCHAIN = "1.100.1"
 OUTER_SOLDR_ENV = (
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",

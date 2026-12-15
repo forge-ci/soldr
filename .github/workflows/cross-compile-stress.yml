@@ -111,7 +111,7 @@ jobs:
         with:
           # Save caches fully under act (local bosn runs are pull_request events); setup-soldr#537 makes this the default. Remove then.
           cook-delta: false
-          toolchain: nightly-2026-08-15
+          toolchain: 1.100.1
           cache: false
 
       # soldr#4846: the Rust std for the cross target, added by soldr to the

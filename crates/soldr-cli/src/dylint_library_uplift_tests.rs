@@ -55,7 +55,7 @@ fn suffixed_copy_is_uplifted_to_the_profile_dir() {
         .join("0123456789abcdef")
         .join("out");
     std::fs::create_dir_all(&out).expect("mkdir");
-    let suffixed = lib("ban_x@nightly-2026-08-15-x86_64-unknown-linux-gnu");
+    let suffixed = lib("ban_x@nightly-2026-11-13-x86_64-unknown-linux-gnu");
     std::fs::write(out.join(&suffixed), b"lint").expect("write");
     std::fs::write(out.join(lib("ban_x")), b"lint").expect("write");
     std::fs::write(out.join(lib("other@nightly")), b"x").expect("write");
@@ -84,7 +84,7 @@ fn uplift_replaces_the_suffixed_library_without_truncating_it() {
         .join("0123456789abcdef")
         .join("out");
     std::fs::create_dir_all(&out).expect("mkdir");
-    let suffixed = lib("ban_x@nightly-2026-08-15-x86_64-unknown-linux-gnu");
+    let suffixed = lib("ban_x@nightly-2026-11-13-x86_64-unknown-linux-gnu");
     let held = temp.path().join("held");
     std::fs::write(&held, b"old library").expect("write old");
     std::fs::hard_link(&held, profile.join(&suffixed)).expect("hard link");
@@ -130,7 +130,7 @@ fn preplace_preserves_live_reader_bytes_and_skips_upstream_inplace_copy() {
     let gen2 = vec![0xBBu8; 4 * 1024]; // shorter than FAULT_OFFSET
 
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let toolchain = "nightly-2026-08-15-x86_64-unknown-linux-gnu";
+    let toolchain = "nightly-2026-11-13-x86_64-unknown-linux-gnu";
     let target_dir = temp.path().join("store-key").join(toolchain);
     let release_dir = target_dir.join("release");
     std::fs::create_dir_all(&release_dir).expect("mkdir release");
@@ -221,7 +221,7 @@ fn preplace_preserves_live_reader_bytes_and_skips_upstream_inplace_copy() {
 #[test]
 fn preplace_plan_handles_equals_target_dir_and_profiles_and_preserves_equal_mtime() {
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let toolchain = "nightly-2026-08-15-x86_64-unknown-linux-gnu";
+    let toolchain = "nightly-2026-11-13-x86_64-unknown-linux-gnu";
     let target_dir = temp.path().join("store").join(toolchain);
     let release_dir = target_dir.join("release");
     std::fs::create_dir_all(&release_dir).expect("mkdir");

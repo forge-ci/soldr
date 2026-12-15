@@ -15,10 +15,12 @@ const DYLINT_RELEASE: &str = "1.89.0-nightly";
 const DYLINT_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn dylint_channel() -> String {
-    format!(
-        "nightly-2026-08-15-{}",
-        soldr_cli::pyo3_detect::host_triple()
-    )
+    let manifest: toml::Value = toml::from_str(include_str!(
+        "../../../../dylints/soldr_dylints/rust-toolchain.toml"
+    ))
+    .expect("lint toolchain manifest");
+    let channel = manifest["toolchain"]["channel"].as_str().unwrap();
+    format!("{channel}-{}", soldr_cli::pyo3_detect::host_triple())
 }
 
 fn configure_dylint_identity(command: &mut Command) {
@@ -433,6 +435,17 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
     );
     let dylint = find_stage(&plan, "dylint-workspace");
     assert_eq!(dylint["domain"], "dylint-analysis");
+    let built = std::path::Path::new(plan["dylint_target_trees"]["libraries"].as_str().unwrap())
+        .join("release")
+        .join(format!(
+            "{}soldr_dylints@{}{}",
+            std::env::consts::DLL_PREFIX,
+            dylint_channel(),
+            std::env::consts::DLL_SUFFIX
+        ));
+    assert_eq!(dylint["command"][3], "--no-build");
+    assert_eq!(dylint["command"][4], "--lib-path");
+    assert_eq!(dylint["command"][5], built.to_str().unwrap());
     let library = "dylint-library-soldr_dylints";
     assert_eq!(
         find_stage(&plan, library)["depends_on"],
@@ -467,9 +480,6 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
         ])
     );
     assert_eq!(dylint["depends_on"], serde_json::json!([cook_name]));
-    assert!(array(dylint, "command")
-        .windows(2)
-        .any(|args| { args[0] == "--lib" && args[1] == "soldr_dylints" }));
     let ui_test = "dylint-test-soldr_dylints";
     assert_eq!(
         find_stage(&plan, ui_test)["depends_on"],

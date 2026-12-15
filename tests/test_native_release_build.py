@@ -25,7 +25,7 @@ def test_cargo_command_routes_through_pinned_soldr_rustup() -> None:
         str(driver),
         "rustup",
         "run",
-        "nightly-2026-08-15",
+        "1.100.1",
         "cargo",
         "build",
         "--release",

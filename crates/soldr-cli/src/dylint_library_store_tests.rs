@@ -74,10 +74,10 @@ fn two_worktrees_with_the_same_lints_share_one_store_dir() {
     workspace(&a);
     workspace(&b);
     let store = tmp.path().join("store");
-    let dir_a = store_dir(&store, &a, "nightly-2026-08-15").unwrap();
+    let dir_a = store_dir(&store, &a, "nightly-2026-11-13").unwrap();
     assert_eq!(
         Some(dir_a.clone()),
-        store_dir(&store, &b, "nightly-2026-08-15")
+        store_dir(&store, &b, "nightly-2026-11-13")
     );
     assert!(dir_a.starts_with(&store));
 
@@ -85,7 +85,7 @@ fn two_worktrees_with_the_same_lints_share_one_store_dir() {
     std::fs::write(b.join("dylints/one/src/lib.rs"), "// v2\n").unwrap();
     assert_eq!(
         Some(dir_a.clone()),
-        store_dir(&store, &b, "nightly-2026-08-15")
+        store_dir(&store, &b, "nightly-2026-11-13")
     );
     // A dependency or toolchain change is.
     assert_ne!(
@@ -94,7 +94,7 @@ fn two_worktrees_with_the_same_lints_share_one_store_dir() {
     );
     // v2 replaces raw lockfile bytes with resolved dependency identities.
     package(&b.join("lint-dep"), "lint-dep", "0.2.0", "");
-    assert_ne!(Some(dir_a), store_dir(&store, &b, "nightly-2026-08-15"));
+    assert_ne!(Some(dir_a), store_dir(&store, &b, "nightly-2026-11-13"));
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn no_declared_libraries_means_no_store() {
     std::fs::write(tmp.path().join("Cargo.toml"), "[workspace]\n").unwrap();
     assert_eq!(
         None,
-        store_dir(&tmp.path().join("s"), tmp.path(), "nightly-2026-08-15")
+        store_dir(&tmp.path().join("s"), tmp.path(), "nightly-2026-11-13")
     );
 }
 
@@ -364,8 +364,8 @@ fn a_subtree_checkout_at_a_different_depth_shares_the_same_store_dir() {
 
     let store = tmp.path().join("store");
     assert_eq!(
-        store_dir(&store, &flat, "nightly-2026-08-15"),
-        store_dir(&store, &nested, "nightly-2026-08-15"),
+        store_dir(&store, &flat, "nightly-2026-11-13"),
+        store_dir(&store, &nested, "nightly-2026-11-13"),
         "the same lint set at a different checkout depth must reuse one build tree"
     );
 }

@@ -306,6 +306,11 @@ pub(crate) fn run_rustc_wrapper(
         None => compile_args,
     };
 
+    let compile_args = if tool_stem == "rustc" {
+        crate::codegen::inject(compile_args)
+    } else {
+        compile_args
+    };
     // L2 cold-build skip (issue #980): some rustc invocations cargo
     // issues through RUSTC_WRAPPER can NEVER hit the cache — `--print
     // sysroot` / `--print cfg` probes do not compile anything, and

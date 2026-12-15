@@ -135,6 +135,12 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
          (host parallelism: {available})"
     );
     let mut builder = kernal_api::rt::tokio::runtime::Builder::new_multi_thread();
+    // #4993: parallel lint builds overflowed a Tokio worker's default
+    // stack in the Forge-built Linux release. The CLI stack does not
+    // cover the daemon's pool. Linux commits these pages as they are used.
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux {
+        builder.thread_stack_size(8 * 1024 * 1024);
+    }
     builder
         .worker_threads(workers)
         .max_blocking_threads(max_blocking)

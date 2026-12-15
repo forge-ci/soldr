@@ -814,6 +814,10 @@ impl StageCommandFactory {
             prepend_command_path(&mut command, &self.dylint_bin_dirs)?;
             command.env_key(crate::core::EnvKey::SoldrNoGcTarget, "1");
             command.env_key(crate::core::EnvKey::SoldrLinker, "default");
+            if stage.name.starts_with("dylint-library-") {
+                // Publish the stamped copy even on a cache hit with no link step.
+                command.env_key(crate::core::EnvKey::DylintBuildingLibraries, "1");
+            }
             // UI tests spawn nested Cargo work (trybuild/UI harnesses). Give
             // that child the same nightly-keyed target root, not Cargo's
             // ambient workspace target directory.

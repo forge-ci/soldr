@@ -711,6 +711,9 @@ struct FingerprintInputs<'a> {
     no_default_features: bool,
     manifest_path: String,
     rustflags: String,
+    encoded_flags: String,
+    codegen_backend: String,
+    plugin_pins: &'static str,
     rustc_identity: String,
     /// Digest of every `.cargo/config.toml` (+ legacy `.cargo/config`)
     /// cargo would discover walking from the manifest dir up to the
@@ -762,6 +765,13 @@ pub(crate) fn compute_fingerprint(parsed: &ParsedRunArgs) -> Result<String, Sold
         no_default_features: parsed.no_default_features,
         manifest_path: manifest_string,
         rustflags,
+        encoded_flags: crate::core::EnvKey::CargoEncodedRustflags
+            .var()
+            .unwrap_or_default(),
+        codegen_backend: crate::core::EnvKey::SoldrCodegenBackend
+            .var()
+            .unwrap_or_default(),
+        plugin_pins: crate::fetch::forge::PINS,
         rustc_identity,
         cargo_config_digest,
     };
