@@ -92,13 +92,42 @@ pub fn discover_sibling_worktrees(workspace_root: &Path) -> Result<Vec<PathBuf>,
     }
     let self_canon = normalize_path(workspace_root);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut siblings = Vec::new();
-    for line in stdout.lines() {
-        if let Some(rest) = line.strip_prefix("worktree ") {
+    let worktrees: Vec<(PathBuf, PathBuf)> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(|rest| {
             let candidate = PathBuf::from(rest.trim());
-            if normalize_path(&candidate) != self_canon && candidate.is_dir() {
-                siblings.push(candidate);
-            }
+            let canon = normalize_path(&candidate);
+            (candidate, canon)
+        })
+        .filter(|(candidate, _)| candidate.is_dir())
+        .collect();
+    // Identify the worktree containing `workspace_root` (deepest matching prefix)
+    // so a nested standalone workspace such as `dylints/soldr_dylints` never treats
+    // its own parent repository root as a sibling worktree, and maps true sibling
+    // worktrees to the matching nested subdirectory instead of their root.
+    let containing = worktrees
+        .iter()
+        .filter(|(_, canon)| self_canon.starts_with(canon))
+        .max_by_key(|(_, canon)| canon.components().count())
+        .map(|(_, canon)| canon.clone());
+    let nested_rel = containing
+        .as_deref()
+        .and_then(|root| self_canon.strip_prefix(root).ok())
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+
+    let mut siblings = Vec::new();
+    for (candidate, canon) in worktrees {
+        if containing.as_deref() == Some(canon.as_path()) || canon == self_canon {
+            continue;
+        }
+        let mapped = match &nested_rel {
+            Some(rel) => candidate.join(rel),
+            None => candidate,
+        };
+        if mapped.is_dir() && normalize_path(&mapped) != self_canon {
+            siblings.push(mapped);
         }
     }
     Ok(siblings)
