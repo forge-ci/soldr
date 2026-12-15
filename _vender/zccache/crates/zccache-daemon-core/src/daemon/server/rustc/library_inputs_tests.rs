@@ -477,3 +477,228 @@ fn rustup_proxy_metadata_and_identity_probes_forward_client_toolchain_env() {
         "unrecognized rustc library metadata"
     );
 }
+
+fn compile_fixture_rlib(
+    compiler: &NormalizedPath,
+    out_dir: &Path,
+    name: &str,
+    source: &str,
+    extra: &[String],
+) {
+    let path = out_dir.join(format!("{name}.rs"));
+    std::fs::write(&path, source).unwrap();
+    let mut command = std::process::Command::new(compiler.as_path());
+    command
+        .args([
+            "--edition=2021",
+            "--crate-type=rlib",
+            "--emit=metadata,link",
+            "--crate-name",
+            name,
+        ])
+        .arg(path)
+        .arg("--out-dir")
+        .arg(out_dir)
+        .args(extra);
+    let output = zccache_test_support::test_child::TestChild::spawn(command)
+        .unwrap()
+        .finish(std::time::Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(output.code, Some(0), "{}", output.stderr_text());
+}
+
+#[test]
+fn named_inputs_resolves_relocated_transitive_dep_with_fewer_than_eight_dependencies() {
+    let compiler = crate::test_support::find_rustc().expect("real rustc required");
+    let fixture = tempfile::tempdir().unwrap();
+    let original: NormalizedPath = fixture.path().join("libprobe-before.rmeta").into();
+    compile_fixture_rlib(
+        &compiler,
+        fixture.path(),
+        "probe",
+        "#![no_std]\npub struct Value;",
+        &["-Cextra-filename=-before".into()],
+    );
+    compile_fixture_rlib(
+        &compiler,
+        fixture.path(),
+        "umbrella",
+        "#![no_std]\npub fn value() -> probe::Value { probe::Value }",
+        &[
+            "--extern".into(),
+            format!("probe={}", original.as_path().display()),
+        ],
+    );
+
+    let held = tempfile::tempdir().unwrap();
+    std::fs::rename(
+        fixture.path().join("libprobe-before.rlib"),
+        held.path().join("libprobe-before.rlib"),
+    )
+    .unwrap();
+    let renamed: NormalizedPath = fixture.path().join("libprobe-after.rmeta").into();
+    std::fs::rename(&original, &renamed).unwrap();
+    compile_fixture_rlib(
+        &compiler,
+        fixture.path(),
+        "probe",
+        "#![no_std]\npub struct Wrong;",
+        &["-Cextra-filename=-other".into()],
+    );
+
+    let umbrella_rmeta: NormalizedPath = fixture.path().join("libumbrella.rmeta").into();
+    let files = MetadataCache::new();
+    let compiler_hash = crate::hash::hash_bytes(b"5024 small deps relocated named_inputs");
+    let probe = ProbeContext::for_dir(fixture.path());
+    let umbrella_meta =
+        library_metadata::inspect(&compiler, compiler_hash, &umbrella_rmeta, &files, probe)
+            .unwrap();
+    assert!(
+        umbrella_meta.dependencies.len() < INVENTORY_MIN_EXTERNS,
+        "expected fewer than {INVENTORY_MIN_EXTERNS} dependencies, got {}",
+        umbrella_meta.dependencies.len()
+    );
+
+    let root: NormalizedPath = fixture.path().into();
+    let externs = [ExternCrate {
+        name: "umbrella".to_owned(),
+        path: umbrella_rmeta,
+    }];
+    let resolved = named_inputs(
+        &externs,
+        std::slice::from_ref(&root),
+        &compiler,
+        compiler_hash,
+        &files,
+        probe,
+    )
+    .expect("relocated transitive dependency with < 8 deps must resolve");
+    assert!(
+        resolved.iter().any(|input| input.path == renamed),
+        "expected relocated rmeta {} in resolved inputs: {:?}",
+        renamed.display(),
+        resolved
+    );
+}
+
+#[test]
+fn resolves_relocated_metadata_when_directory_inventory_is_disabled() {
+    let compiler = crate::test_support::find_rustc().expect("real rustc required");
+    let fixture = tempfile::tempdir().unwrap();
+    let original: NormalizedPath = fixture.path().join("libprobe-before.rmeta").into();
+    compile_fixture_rlib(
+        &compiler,
+        fixture.path(),
+        "probe",
+        "#![no_std]\npub struct Value;",
+        &["-Cextra-filename=-before".into()],
+    );
+
+    let held = tempfile::tempdir().unwrap();
+    let held_rlib = held.path().join("libprobe-before.rlib");
+    std::fs::rename(fixture.path().join("libprobe-before.rlib"), &held_rlib).unwrap();
+    let renamed: NormalizedPath = fixture.path().join("libprobe-after.rmeta").into();
+    std::fs::rename(&original, &renamed).unwrap();
+    compile_fixture_rlib(
+        &compiler,
+        fixture.path(),
+        "probe",
+        "#![no_std]\npub struct Wrong;",
+        &["-Cextra-filename=-other".into()],
+    );
+
+    let files = MetadataCache::new();
+    let compiler_hash = crate::hash::hash_bytes(b"5024 disabled inventory relocated fixture");
+    let probe = ProbeContext::for_dir(fixture.path());
+    let first =
+        library_metadata::inspect(&compiler, compiler_hash, &renamed, &files, probe).unwrap();
+    assert_eq!(first.stem, "probe-before");
+    let sysroot =
+        library_metadata::target_directory(&compiler, compiler_hash, Some(&first.triple), probe)
+            .unwrap();
+    let root: NormalizedPath = fixture.path().into();
+    let disabled = search_directories(std::slice::from_ref(&root), sysroot, false);
+    assert!(
+        disabled.iter().all(|(_, inventory)| inventory.is_none()),
+        "use_inventory=false must leave every search directory without an inventory"
+    );
+
+    let mut identity = Dependency {
+        stem: first.stem.clone(),
+        hash: first.hash,
+    };
+    assert_eq!(
+        resolve(
+            &identity,
+            &disabled,
+            &compiler,
+            compiler_hash,
+            &files,
+            probe
+        )
+        .unwrap(),
+        vec![renamed.clone()]
+    );
+    identity.hash ^= 1;
+    assert!(resolve(
+        &identity,
+        &disabled,
+        &compiler,
+        compiler_hash,
+        &files,
+        probe
+    )
+    .is_err());
+    identity.hash ^= 1;
+    std::fs::copy(&held_rlib, fixture.path().join("libprobe.rlib")).unwrap();
+    assert_eq!(
+        resolve(
+            &identity,
+            &disabled,
+            &compiler,
+            compiler_hash,
+            &files,
+            probe
+        ),
+        Err("ambiguous relocated Rust dependency search")
+    );
+}
+
+#[test]
+fn reverify_lookups_checks_relocated_selections_without_inventory() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root: NormalizedPath = fixture.path().into();
+    let relocated_rmeta = root.join("libchoice-relocated.rmeta");
+    std::fs::write(&relocated_rmeta, b"dep").unwrap();
+    let search = [(root.clone(), None)];
+    let lookups = [(
+        "x86_64-unknown-linux-gnu",
+        "choice-exact",
+        vec![relocated_rmeta.clone()],
+    )];
+
+    std::fs::write(root.join("libsibling-other.rmeta"), b"sibling").unwrap();
+    reverify_lookups(&search, lookups.iter()).unwrap();
+
+    let colocated_rlib = root.join("libchoice-relocated.rlib");
+    std::fs::write(&colocated_rlib, b"rlib").unwrap();
+    assert_eq!(
+        reverify_lookups(&search, lookups.iter()),
+        Err("Rust search directory changed after inventory")
+    );
+    std::fs::remove_file(&colocated_rlib).unwrap();
+    reverify_lookups(&search, lookups.iter()).unwrap();
+
+    let preferred = root.join("libchoice-exact.rmeta");
+    std::fs::write(&preferred, b"preferred").unwrap();
+    assert_eq!(
+        reverify_lookups(&search, lookups.iter()),
+        Err("Rust search directory changed after inventory")
+    );
+    std::fs::remove_file(&preferred).unwrap();
+    std::fs::remove_file(&relocated_rmeta).unwrap();
+    assert_eq!(
+        reverify_lookups(&search, lookups.iter()),
+        Err("Rust search directory changed after inventory")
+    );
+}
