@@ -14,6 +14,7 @@ pub mod auto_gc;
 pub mod build_active;
 pub mod cargo_global_cache;
 pub mod cargo_lock;
+pub mod cargo_state_audit;
 pub mod cargo_target_gc;
 pub mod cook_archive;
 pub mod cook_gc;

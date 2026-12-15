@@ -4,6 +4,7 @@
 //! so a skipped run prints what the real run printed.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Record schema version. Bumping it invalidates every stored record.
 pub const SCHEMA: u32 = 1;
@@ -38,6 +39,10 @@ pub struct Record {
     pub output: Option<String>,
     #[serde(default)]
     pub output_captured: bool,
+    /// Component digests recorded alongside the verdict so subsequent misses
+    /// can name the exact inputs that changed (soldr#4952).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub components: BTreeMap<String, String>,
 }
 
 impl Record {

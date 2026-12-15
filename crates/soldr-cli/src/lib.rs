@@ -334,6 +334,8 @@ pub(crate) mod llvm_fetch_wait;
 pub mod logs_cmd;
 /// soldr#3698 — `soldr logs view` / `soldr logs prune`.
 pub mod logs_retention;
+/// soldr#4638 — `soldr logs timings` per-unit timeline and estimated critical path.
+pub mod logs_timings;
 /// soldr#1079 — Windows MSVC host-toolchain auto-discovery. Probes
 /// vswhere + the Windows SDK and synthesizes LIB/INCLUDE/PATH/LIBPATH
 /// onto the current process so `soldr cargo build` / `soldr cargo test`
@@ -357,6 +359,8 @@ mod prepare_github_env;
 /// Save/restore state tests split from `prepare_cmd` to keep the LOC ratchet green.
 #[cfg(test)]
 mod prepare_state_tests;
+/// soldr#4639 — disk-backed memoization of read-only rustc metadata probes.
+pub(crate) mod probe_cache;
 /// soldr#939 — PyO3 auto-detection via cargo metadata.
 pub mod pyo3_detect;
 pub mod reentrancy_guard;

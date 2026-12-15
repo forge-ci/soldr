@@ -354,6 +354,17 @@ fn run_logs_command(command: Option<LogsSubcommand>) -> Result<(), SoldrError> {
             dry_run,
             json,
         }) => exit_with(crate::logs_retention::run_logs_prune(keep, dry_run, json)),
+        Some(LogsSubcommand::Timings {
+            launch_id,
+            journal,
+            slowest,
+            json,
+        }) => exit_with(crate::logs_timings::run_logs_timings(
+            launch_id.as_deref(),
+            journal.as_deref(),
+            slowest,
+            json,
+        )),
         None => {
             // Bare `soldr logs` with no subcommand: print the help-shaped
             // overview from the issue's design plus follow-up hints.
@@ -455,6 +466,14 @@ async fn run_cache_command(json: bool, command: Option<CacheSubcommand>) -> Resu
         }
         Some(CacheSubcommand::Snapshot(args)) => {
             cache::snapshot::run_cache_snapshot_command(*args, json).await?;
+        }
+        Some(CacheSubcommand::Dag(args)) => cache::dag_cmd::run_cache_dag_command(*args, json)?,
+        Some(CacheSubcommand::Peer(args)) => cache::dag_cmd::run_cache_peer_command(*args, json)?,
+        Some(CacheSubcommand::Materialize(args)) => {
+            cache::dag_cmd::run_cache_materialize_command(*args, json)?;
+        }
+        Some(CacheSubcommand::Audit(args)) => {
+            cache::dag_cmd::run_cache_audit_command(*args, json)?;
         }
         None => {
             let output = cache::collect_cache_output()?;

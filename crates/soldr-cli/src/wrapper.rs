@@ -365,6 +365,34 @@ fn direct_exec_tool(
     profile: Option<WrapperProfile>,
 ) -> Result<i32, SoldrError> {
     let tool_path = resolve_wrapper_tool_path(tool_arg, tool_stem)?;
+    // soldr#4639: memoize pure read-only rustc metadata probes (`-vV`,
+    // `--print ...`) keyed on compiler binary identity + args + `RUST*` env.
+    if routes_through_embedded_zccache(tool_stem)
+        && crate::cache_lib::cache_enabled_in_current_process()
+        && crate::probe_cache::is_cacheable_probe_args(&effective_args[2..])
+    {
+        if let Ok(paths) = crate::core::SoldrPaths::new() {
+            let env_vars = crate::probe_cache::current_process_env();
+            let (output, hit) = crate::probe_cache::run_or_load_probe(
+                &paths.cache,
+                &tool_path,
+                &effective_args[2..],
+                &env_vars,
+                || crate::probe_cache::spawn_probe_command(&tool_path, &effective_args[2..], true),
+            )?;
+            if let Some(profile) = profile {
+                profile.finish(if hit {
+                    "probe_cache_hit"
+                } else {
+                    "probe_cache_miss"
+                });
+            }
+            use std::io::Write as _;
+            let _ = std::io::stdout().write_all(&output.stdout);
+            let _ = std::io::stderr().write_all(&output.stderr);
+            return Ok(output.exit_code);
+        }
+    }
     crate::fallback_detach::detach_outputs_for_direct_exec(&effective_args[1..])?;
 
     let mut command = std::process::Command::new(&tool_path);

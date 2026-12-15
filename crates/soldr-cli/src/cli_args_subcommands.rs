@@ -486,6 +486,161 @@ pub(crate) enum CacheSubcommand {
     },
     /// Native Git-DAG compiler cache snapshot capture, restore, listing, and GC (soldr#4707).
     Snapshot(Box<CacheSnapshotArgs>),
+    /// Attested Merkle-DAG cache block store operations (soldr#5031).
+    Dag(Box<CacheDagArgs>),
+    /// Experimental PAKE-authenticated P2P block transfer prototype (soldr#5032).
+    Peer(Box<CachePeerArgs>),
+    /// Reflink-first block tree materialization with `.fingerprint/` committed last (soldr#5035).
+    Materialize(Box<CacheMaterializeArgs>),
+    /// Bidirectional Cargo state auditor (`--forward` / `--reverse`) (soldr#5035).
+    Audit(Box<CacheAuditArgs>),
+}
+
+/// Arguments for `soldr cache dag` (boxed for the Windows stack-size guard).
+#[derive(Debug, clap::Args)]
+pub(crate) struct CacheDagArgs {
+    /// Override the local DAG store root directory.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) store: Option<std::path::PathBuf>,
+    #[command(subcommand)]
+    pub(crate) command: CacheDagSubcommand,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum CacheDagSubcommand {
+    /// Seal a payload file into the local content-addressed Merkle-DAG store.
+    Seal {
+        /// Payload file to chunk and seal.
+        #[arg(long, value_name = "FILE")]
+        payload: std::path::PathBuf,
+        #[arg(long)]
+        repo: String,
+        #[arg(long, default_value = "main")]
+        branch: String,
+        #[arg(long)]
+        commit: String,
+        #[arg(long, default_value = "")]
+        tree_id: String,
+        #[arg(long)]
+        compat_key: String,
+        #[arg(long, default_value = "")]
+        toolchain_hash: String,
+        #[arg(long, default_value = "")]
+        target_triple: String,
+        #[arg(long, default_value = "dev")]
+        profile: String,
+        #[arg(long, default_value = "new")]
+        layout: String,
+        #[arg(long, default_value = "")]
+        lockfile_hash: String,
+        #[arg(long = "parent")]
+        parent: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify a block's header hash, Merkle root, attestations, and optionally chunks.
+    Verify {
+        block_id: String,
+        #[arg(long)]
+        check_chunks: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect a sealed block's header, chunk manifest, and attestations.
+    Inspect {
+        block_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve the closest compatible ancestor block by Git ancestry.
+    Resolve {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        compat_key: String,
+        #[arg(long)]
+        soft_family_key: Option<String>,
+        #[arg(long = "ancestor")]
+        ancestors: Vec<String>,
+        #[arg(long, default_value = "local_only")]
+        min_trust_tier: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a block and garbage-collect unreferenced chunks.
+    Gc {
+        block_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Arguments for `soldr cache peer` (boxed for the Windows stack-size guard).
+#[derive(Debug, clap::Args)]
+pub(crate) struct CachePeerArgs {
+    /// Override the local DAG store root directory.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) store: Option<std::path::PathBuf>,
+    #[command(subcommand)]
+    pub(crate) command: CachePeerSubcommand,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum CachePeerSubcommand {
+    /// Serve one sealed block over a PAKE-authenticated direct TCP transit socket.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:0")]
+        bind: String,
+        #[arg(long)]
+        code: String,
+        #[arg(long)]
+        block_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Receive and verify one block from a peer transit socket.
+    Receive {
+        #[arg(long)]
+        addr: String,
+        #[arg(long)]
+        code: String,
+        #[arg(long)]
+        block_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Arguments for `soldr cache materialize` (boxed for the Windows stack-size guard).
+#[derive(Debug, clap::Args)]
+pub(crate) struct CacheMaterializeArgs {
+    #[arg(long, value_name = "DIR")]
+    pub(crate) src: std::path::PathBuf,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) dst: std::path::PathBuf,
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+/// Arguments for `soldr cache audit` (boxed for the Windows stack-size guard).
+#[derive(Debug, clap::Args)]
+pub(crate) struct CacheAuditArgs {
+    #[arg(long, value_name = "DIR")]
+    pub(crate) target: std::path::PathBuf,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) cargo_home: Option<std::path::PathBuf>,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) expected_root: Option<std::path::PathBuf>,
+    #[arg(long)]
+    pub(crate) forward: bool,
+    #[arg(long)]
+    pub(crate) reverse: bool,
+    #[arg(long, value_name = "FILE")]
+    pub(crate) cargo_dirty_json: Option<std::path::PathBuf>,
+    #[arg(long, value_name = "FILE")]
+    pub(crate) soldr_outcomes_json: Option<std::path::PathBuf>,
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 /// Arguments for `soldr cache snapshot` (boxed inside `CacheSubcommand` for
@@ -637,6 +792,22 @@ pub(crate) enum LogsSubcommand {
         /// Report what would be removed without deleting anything.
         #[arg(long)]
         dry_run: bool,
+        /// Emit the stable machine-facing JSON form (`schema_version: 1`).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Per-unit build timeline, hit/miss state, queue wait, slowest units,
+    /// and an estimated critical path from a launch's compile journal (soldr#4638).
+    Timings {
+        /// Launch id from `soldr logs list` (defaults to the most recent launch).
+        launch_id: Option<String>,
+        /// Read a specific compile_journal.jsonl file directly (e.g. from CI
+        /// `build-logs-*` artifacts) instead of querying the daemon DB.
+        #[arg(long)]
+        journal: Option<std::path::PathBuf>,
+        /// Number of slowest units to highlight.
+        #[arg(long, default_value_t = 10)]
+        slowest: usize,
         /// Emit the stable machine-facing JSON form (`schema_version: 1`).
         #[arg(long)]
         json: bool,

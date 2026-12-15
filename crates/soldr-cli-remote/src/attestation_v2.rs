@@ -156,6 +156,11 @@ impl AttestationSigner {
         SigningKey::from_seed(&self.seed).public_key()
     }
 
+    /// Sign an arbitrary domain-separated message with this worker's Ed25519 key.
+    pub fn sign_raw(&self, message: &[u8]) -> [u8; 64] {
+        SigningKey::from_seed(&self.seed).sign(message)
+    }
+
     pub fn public_key_hex(&self) -> String {
         crate::core::hex_lower(&self.public_key_bytes())
     }

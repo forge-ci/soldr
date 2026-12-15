@@ -174,10 +174,24 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
     let (ctx, derivation) = match derived {
         Ok(pair) => pair,
         Err(reason) => {
-            debug(|| format!("running: {reason}"));
+            // soldr#4952: a failing identity probe is a configuration bug,
+            // never a silent "no skip" — report it without SOLDR_VERDICT_DEBUG.
+            if reason.contains("identity probe") || reason.contains("rustc -vV failed") {
+                eprintln!("soldr: warning: verdict gate disabled: {reason}");
+            } else {
+                debug(|| format!("running: {reason}"));
+            }
             return Gate::Pass;
         }
     };
+    if !derivation.unclassified_env.is_empty() {
+        debug(|| {
+            format!(
+                "keyed but unclassified env vars (normalized): {}",
+                derivation.unclassified_env.join(", ")
+            )
+        });
+    }
     // The lint evidence producer needs the exact key used by this invocation,
     // with its prepared toolchain environment. This is transport only.
     if let Some(path) = crate::core::EnvKey::SoldrAttestKeyFile.get_os() {
@@ -228,7 +242,7 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
         return Gate::Replayed(0);
     }
     let _ = armed.store.note_seen(&seen_miss);
-    debug(|| format!("miss {}", armed.derivation.key));
+    log_verdict_miss_diff(&armed.store, &armed.derivation);
     if !missing.is_empty() && missing.len() < crate_keys.len() {
         eprintln!(
             "soldr: {}: {} of {} workspace member(s) changed; checking only {}",
@@ -245,6 +259,23 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
         .collect();
     crate::core::EnvKey::SoldrVerdictNested.set_var("1");
     Gate::Armed(Box::new(armed))
+}
+
+fn log_verdict_miss_diff(store: &Store, derivation: &super::key::Derivation) {
+    debug(|| {
+        if let Some(prior) = store.nearest_for_tool(&derivation.tool) {
+            let diffs = super::policy::diff_components(&prior.components, &derivation.components);
+            if !diffs.is_empty() {
+                return format!(
+                    "miss {} (changed vs {}: {})",
+                    derivation.key,
+                    prior.key,
+                    diffs.join(", ")
+                );
+            }
+        }
+        format!("miss {}", derivation.key)
+    });
 }
 
 fn has_user_rows() -> bool {
@@ -323,6 +354,7 @@ impl Armed {
             created,
             output: None,
             output_captured: false,
+            components: self.derivation.components.clone(),
         }
         .with_output(output)
     }

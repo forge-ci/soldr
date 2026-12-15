@@ -22,6 +22,7 @@ pub mod context;
 pub mod crates;
 pub mod gate;
 pub mod key;
+pub mod policy;
 pub mod profiles;
 pub mod record;
 pub mod store;

@@ -28,6 +28,14 @@ pub(super) fn miss_reason_for_verdict(
     }
 }
 
+/// Dependency count at or below which inline sequential hashing avoids rayon
+/// thread-pool wakeup and work-stealing overhead on warm cache hits (soldr#4634).
+const SMALL_DEP_HASH_PARALLEL_THRESHOLD: usize = 32;
+
+fn should_hash_dependencies_in_parallel(count: usize) -> bool {
+    count > SMALL_DEP_HASH_PARALLEL_THRESHOLD
+}
+
 pub(super) struct HashVerifyOutcome {
     pub(super) hash_map: HashMap<NormalizedPath, ContentHash>,
     pub(super) hash_source_ns: u64,
@@ -139,7 +147,10 @@ pub(super) fn hash_and_verify(input: HashVerifyInput<'_>) -> HashSourceOutcome {
             .iter()
             .map(|path| rebase(path.as_path()))
             .collect();
-        // Hash includes + force-includes in parallel (PCH-aware).
+        // Hash includes + force-includes + rustc externs (PCH-aware).
+        // Skip rayon fan-out for small dependency sets (the common warm rustc
+        // hit case) so concurrent daemon hits do not pay thread-pool wakeup
+        // and cross-thread contention on stat-cached lookups (soldr#4634).
         let headers_count: usize;
         {
             use rayon::prelude::*;
@@ -153,31 +164,54 @@ pub(super) fn hash_and_verify(input: HashVerifyInput<'_>) -> HashSourceOutcome {
                 .map(|h| (h, "rustc_extern_hash_fail"));
             let all_paths: Vec<_> = include_iter.chain(force_iter).chain(extern_iter).collect();
             headers_count = all_paths.len();
+            hash_map.reserve(headers_count);
 
-            let results: Vec<_> = all_paths
-                .par_iter()
-                .map(|(header, label)| {
-                    let result = hash_dependency(
+            if should_hash_dependencies_in_parallel(headers_count) {
+                let results: Vec<_> = all_paths
+                    .par_iter()
+                    .map(|(header, label)| {
+                        let result = hash_dependency(
+                            &state.cache_system,
+                            &state.pch_source_map,
+                            header,
+                            snap_clock,
+                        );
+                        ((*header).clone(), result, *label)
+                    })
+                    .collect();
+
+                for (header, result, label) in results {
+                    match result {
+                        Ok(h) => {
+                            hash_map.insert(header, h);
+                        }
+                        Err(e) => {
+                            write_session_log(
+                                &state.sessions,
+                                sid,
+                                &format!("[DIAG] {label}: {} error={e}", header.display()),
+                            );
+                        }
+                    }
+                }
+            } else {
+                for (header, label) in all_paths {
+                    match hash_dependency(
                         &state.cache_system,
                         &state.pch_source_map,
                         header,
                         snap_clock,
-                    );
-                    ((*header).clone(), result, *label)
-                })
-                .collect();
-
-            for (header, result, label) in results {
-                match result {
-                    Ok(h) => {
-                        hash_map.insert(header, h);
-                    }
-                    Err(e) => {
-                        write_session_log(
-                            &state.sessions,
-                            sid,
-                            &format!("[DIAG] {label}: {} error={e}", header.display()),
-                        );
+                    ) {
+                        Ok(h) => {
+                            hash_map.insert(header.clone(), h);
+                        }
+                        Err(e) => {
+                            write_session_log(
+                                &state.sessions,
+                                sid,
+                                &format!("[DIAG] {label}: {} error={e}", header.display()),
+                            );
+                        }
                     }
                 }
             }
@@ -276,5 +310,17 @@ mod tests {
             miss_reason_for_verdict(&crate::depgraph::CacheVerdict::Cold, "cold_skip"),
             miss_reason::CONTEXT_NOT_FOUND
         );
+    }
+
+    #[test]
+    fn small_dependency_sets_hash_inline_without_rayon_fanout() {
+        assert!(!should_hash_dependencies_in_parallel(0));
+        assert!(!should_hash_dependencies_in_parallel(1));
+        assert!(!should_hash_dependencies_in_parallel(
+            SMALL_DEP_HASH_PARALLEL_THRESHOLD
+        ));
+        assert!(should_hash_dependencies_in_parallel(
+            SMALL_DEP_HASH_PARALLEL_THRESHOLD + 1
+        ));
     }
 }
