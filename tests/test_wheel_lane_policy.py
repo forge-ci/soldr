@@ -104,7 +104,9 @@ def test_matrix_cells_cover_cross_and_host_target_builds() -> None:
         assert cell["runner"] == "ubuntu-24.04"
         assert cell["expected_tag"] == "manylinux_2_17"
         assert cell["max_glibc"] == "2.17"
-        assert cell["jobs"] == "1"
+        # soldr#5010: daemon adaptive + exclusive amalgamation admission
+        # replaces the obsolete per-cell jobs=1 serialization.
+        assert "jobs" not in cell
     assert len({cell["name"] for cell in policy.WHEEL_MATRIX}) == len(
         policy.WHEEL_MATRIX
     )
@@ -158,6 +160,30 @@ def test_ci_lane_runs_the_verb_and_both_checks() -> None:
     )
     assert smoke["if"] == "matrix.target == 'x86_64-unknown-linux-gnu'"
     assert "smoke_release_wheel.py" in smoke["run"]
+
+
+def test_ci_lane_uses_daemon_admission_and_hosted_swap_headroom() -> None:
+    """soldr#5010: no job-wide jobs=1 cap; hosted runners enlarge swap."""
+    lane = _ci_jobs()["wheel-cross-verify"]
+    env = lane.get("env") or {}
+    assert "CARGO_BUILD_JOBS" not in env
+    assert "SOLDR_JOBS" not in env
+
+    steps = lane["steps"]
+    swap_idx = next(
+        i
+        for i, step in enumerate(steps)
+        if step.get("name") == "Enlarge swap (OOM headroom)"
+    )
+    build_idx = next(
+        i for i, step in enumerate(steps) if "soldr wheel" in step.get("name", "")
+    )
+    swap = steps[swap_idx]
+    assert swap.get("if") == (
+        "runner.os == 'Linux' && runner.environment == 'github-hosted'"
+    )
+    assert "bash .github/scripts/setup_ci_swap.sh" in str(swap.get("run", ""))
+    assert swap_idx < build_idx
 
 
 @pytest.mark.parametrize(

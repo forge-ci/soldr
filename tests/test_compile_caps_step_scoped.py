@@ -17,9 +17,6 @@ CAPS = {"CARGO_BUILD_JOBS", "SOLDR_JOBS"}
 
 # Job-level caps that remain, each with the reason its workflow states.
 JOB_SCOPE_EXCEPTIONS = {
-    # Cache-disabled release+LTO cross build; the policy matrix carries a
-    # measured per-cell memory bound (soldr#2453/#2469).
-    ("ci.yml", "wheel-cross-verify"),
     # workflow_dispatch-only probe; its job comment records the soldr-daemon
     # codegen-units=1 kill it caps against (soldr#2781).
     ("macos-universal2-probe.yml", "build-slice"),

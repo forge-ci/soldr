@@ -1109,6 +1109,8 @@ def test_main_scope_version_uses_cwd_not_parent_github_workspace(
     github_env = tmp_path / "github_env"
     root = tmp_path / "forge-cache" / "soldr"
     monkeypatch.chdir(soldr_dir)
+    monkeypatch.delenv("FORGE_SLOT_NAME", raising=False)
+    monkeypatch.delenv("SOLDR_RUSTUP_HOME", raising=False)
     monkeypatch.setenv("GITHUB_WORKSPACE", str(parent_ws))
     monkeypatch.setenv("SOLDR_CACHE_DIR", str(root))
     monkeypatch.setenv("GITHUB_ENV", str(github_env))
@@ -1119,6 +1121,74 @@ def test_main_scope_version_uses_cwd_not_parent_github_workspace(
     assert github_env.read_text(encoding="utf-8") == (
         f"SOLDR_CACHE_DIR={scoped}\nSOLDR_RUSTUP_HOME={root / 'rustup'}\n"
     )
+
+
+def test_scope_version_stabilizes_jit_slot_names_without_colliding_slots(
+    tmp_path: Path,
+) -> None:
+    """soldr#5010: strip ephemeral -jit-<hex> suffixes while keeping slots distinct."""
+    module = _load_script()
+    (tmp_path / "package.json").write_text('{"version": "0.9.68"}', encoding="utf-8")
+    root = tmp_path / "forge-cache" / "soldr"
+
+    def _run_scope(extra_env: dict[str, str]) -> Path:
+        gh_env = (
+            tmp_path
+            / f"github_env_{extra_env.get('RUNNER_NAME', 'none')}_{extra_env.get('FORGE_SLOT_NAME', '')}"
+        )
+        gh_env.write_text("", encoding="utf-8")
+        env = {
+            "SOLDR_CACHE_DIR": str(root),
+            "GITHUB_ENV": str(gh_env),
+            **extra_env,
+        }
+        module.scope_version(env, tmp_path)
+        parsed = dict(
+            line.split("=", 1)
+            for line in gh_env.read_text(encoding="utf-8").splitlines()
+            if "=" in line
+        )
+        return Path(parsed["SOLDR_CACHE_DIR"])
+
+    # Two consecutive jobs on the same physical slot with different ephemeral
+    # JIT suffixes must resolve to the exact same cache directory.
+    run1 = _run_scope(
+        {"RUNNER_NAME": "dell-jw22zc3-dyn-forge-ci-4-jit-9455fdd9b480c0fe"}
+    )
+    run2 = _run_scope(
+        {"RUNNER_NAME": "dell-jw22zc3-dyn-forge-ci-4-jit-deadbeef01234567"}
+    )
+    assert run1 == root / "soldr-v0.9.68-dell-jw22zc3-dyn-forge-ci-4"
+    assert run1 == run2
+    assert run1.is_dir()
+
+    # Concurrent physical slots on the same host must stay isolated from each other.
+    slot_s3 = _run_scope(
+        {"RUNNER_NAME": "dell-jw22zc3-dyn-forge-ci-s3-jit-aaaaaaaa11111111"}
+    )
+    slot_s4 = _run_scope(
+        {"RUNNER_NAME": "dell-jw22zc3-dyn-forge-ci-s4-jit-aaaaaaaa11111111"}
+    )
+    assert slot_s3 == root / "soldr-v0.9.68-dell-jw22zc3-dyn-forge-ci-s3"
+    assert slot_s4 == root / "soldr-v0.9.68-dell-jw22zc3-dyn-forge-ci-s4"
+    assert slot_s3 != slot_s4
+
+    # Explicit FORGE_SLOT_NAME takes precedence over RUNNER_NAME; whitespace
+    # falls back cleanly to RUNNER_NAME.
+    explicit = _run_scope(
+        {
+            "FORGE_SLOT_NAME": "dell-jw22zc3-s4",
+            "RUNNER_NAME": "dell-jw22zc3-dyn-forge-ci-4-jit-9455fdd9b480c0fe",
+        }
+    )
+    assert explicit == root / "soldr-v0.9.68-dell-jw22zc3-s4"
+    blank_slot = _run_scope(
+        {
+            "FORGE_SLOT_NAME": "   ",
+            "RUNNER_NAME": "dell-jw22zc3-dyn-forge-ci-4-jit-9455fdd9b480c0fe",
+        }
+    )
+    assert blank_slot == run1
 
 
 # ---------------------------------------------------------------------------

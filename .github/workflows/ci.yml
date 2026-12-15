@@ -1265,12 +1265,12 @@ jobs:
         include: ${{ fromJSON(needs.wheel-cross-policy.outputs.matrix) }}
     env:
       CARGO_TERM_COLOR: always
-      # soldr#2453/#2469: this is a cache-disabled, all-miss release+LTO build.
-      # Two concurrent rustc processes still OOM-killed zccache-daemon-core on
-      # the 4-vCPU hosted runner, so the policy matrix carries the measured
-      # per-cell memory bound.
-      CARGO_BUILD_JOBS: ${{ matrix.jobs }}
-      SOLDR_JOBS: ${{ matrix.jobs }}
+      # soldr#5010: dropped the obsolete CARGO_BUILD_JOBS=1 / SOLDR_JOBS=1 cap
+      # (soldr#2453/#2469). `soldr wheel` runs through the shared bootstrap
+      # soldr daemon, whose adaptive + exclusive amalgamation admission
+      # (`crates/soldr-daemon/src/amalgamation.rs`) handles OOM protection
+      # without serializing the entire release+ThinLTO build (matching
+      # `_ci-cross-build-linux.yml`), backed by swap headroom on hosted runners.
       SOLDR_GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -1280,6 +1280,15 @@ jobs:
       - name: Enable Windows long paths
         if: runner.os == 'Windows'
         uses: ./.github/actions/windows-long-paths
+
+      # soldr#5010: give hosted 4-vCPU runners room to spill transient LLVM/LTO
+      # peaks instead of tripping the OOM killer (matching _build-and-test.yml
+      # and _ci-cross-build-linux.yml). A forge-pool container has no host swap
+      # to manage, so keep this step hosted-only.
+      - name: Enlarge swap (OOM headroom)
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+        shell: bash
+        run: bash .github/scripts/setup_ci_swap.sh
 
       - name: Setup Python 3.13
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
