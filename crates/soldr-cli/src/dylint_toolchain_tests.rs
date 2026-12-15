@@ -7,7 +7,7 @@
 //! have bought nothing but a second copy to keep in sync.
 
 use super::*;
-use crate::core::CommandEnvExt as _;
+use crate::core::{CommandEnvExt as _, EnvKey};
 
 use crate::dylint_driver::{
     driver_source_build_warning, dylint_driver_version, unavailable_driver_error,
@@ -522,7 +522,8 @@ fn apply_to_command_never_touches_build_profile_or_injects_args() {
     for key in envs.keys() {
         let key_str = key.to_string_lossy();
         assert!(
-            !key_str.starts_with("CARGO_PROFILE_RELEASE_")
+            (!key_str.starts_with("CARGO_PROFILE_RELEASE_")
+                || key_str == EnvKey::CargoProfileReleaseRustflags.name())
                 && !key_str.starts_with("CARGO_BUILD_")
                 && key_str != "PROFILE",
             "dylint scope stamping must never switch the analyzed workspace's \
@@ -537,6 +538,16 @@ fn apply_to_command_never_touches_build_profile_or_injects_args() {
             expected_keys.contains(&key_str.as_ref())
                 || key_str == "DYLINT_DRIVER_PATH"
                 || key_str == "RUSTUP_HOME"
+                || [
+                    EnvKey::CargoEncodedRustflags,
+                    EnvKey::Rustflags,
+                    EnvKey::CargoUnstableProfileRustflags,
+                    EnvKey::CargoProfileDevRustflags,
+                    EnvKey::CargoProfileReleaseRustflags,
+                    EnvKey::ZccacheFrontendJobs,
+                ]
+                .iter()
+                .any(|key| key_str == key.name())
                 || key_str == DYLINT_LINK_COPY_LIBRARY_ENV_VAR,
             "unexpected env var set by DylintToolchainPlan::apply_to_command: {key_str}"
         );
@@ -549,6 +560,63 @@ fn apply_to_command_never_touches_build_profile_or_injects_args() {
         command.get_args().count(),
         0,
         "apply_to_command must not inject any CLI args (e.g. --release/--profile)"
+    );
+}
+
+#[test]
+fn dylint_build_env_appends_serial_frontend_and_keeps_library_flags_additive() {
+    let plan = sample_plan();
+    let mut command = std::process::Command::new("unused");
+    command
+        .env_remove_key(EnvKey::CargoEncodedRustflags)
+        .env_key(EnvKey::Rustflags, "-D warnings -Zthreads=8")
+        .env_key(EnvKey::CargoProfileReleaseRustflags, "--cfg library_flag")
+        .env_key(EnvKey::ZccacheFrontendJobs, "8");
+
+    plan.apply_to_command(&mut command);
+    plan.apply_to_command(&mut command);
+
+    assert_eq!(
+        crate::toolchain_dir_name::effective_command_env(&command, EnvKey::Rustflags),
+        Some("-D warnings -Zthreads=8 -Zthreads=1".into()),
+    );
+    assert_eq!(
+        crate::toolchain_dir_name::effective_command_env(
+            &command,
+            EnvKey::CargoProfileReleaseRustflags,
+        ),
+        Some("--cfg library_flag -Zthreads=1".into()),
+    );
+    assert_eq!(
+        crate::toolchain_dir_name::effective_command_env(&command, EnvKey::ZccacheFrontendJobs),
+        Some("1".into()),
+    );
+}
+
+#[test]
+fn dylint_build_env_appends_to_encoded_flags_when_present() {
+    let mut command = std::process::Command::new("unused");
+    command.env_key(
+        EnvKey::CargoEncodedRustflags,
+        "-D\x1fwarnings\x1f-Zthreads=8",
+    );
+    sample_plan().apply_to_command(&mut command);
+    assert_eq!(
+        crate::toolchain_dir_name::effective_command_env(&command, EnvKey::CargoEncodedRustflags,),
+        Some("-D\x1fwarnings\x1f-Zthreads=8\x1f-Zthreads=1".into()),
+    );
+}
+
+#[test]
+fn source_driver_build_env_preserves_caller_flags_and_adds_serial_frontend() {
+    let mut command = std::process::Command::new("unused");
+    command
+        .env_remove_key(EnvKey::CargoEncodedRustflags)
+        .env_key(EnvKey::Rustflags, "-C debuginfo=1 -Zthreads=8");
+    apply_driver_build_rustflags(&mut command, Some(Path::new("nightly/lib")));
+    assert_eq!(
+        crate::toolchain_dir_name::effective_command_env(&command, EnvKey::Rustflags),
+        Some("-C debuginfo=1 -Zthreads=8 -C link-args=-Wl,-rpath,nightly/lib -Zthreads=1".into()),
     );
 }
 

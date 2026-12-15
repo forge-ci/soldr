@@ -757,6 +757,9 @@ async fn finalize_child_cache_plan(
     profile.mark("cache_plan_finalize");
     cache_plan.apply_to_command(command, native_cache_target)?;
     if dylint_active && cache_plan.uses_managed_zccache() {
+        // The cache plan can seed a parallel width based on the parent
+        // environment. Reapply the Dylint pin after it sets the child env.
+        crate::dylint_toolchain::disable_parallel_frontend_in_cache(command);
         // Re-point the pair, not just RUSTC_WRAPPER: `apply_to_command`
         // above already stamped the rustc-shim identity into the
         // effective-wrapper mirror, and cargo-dylint re-enters the front

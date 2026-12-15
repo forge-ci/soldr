@@ -8,6 +8,10 @@
 //! split out under soldr#2945 when the provenance work pushed this file past
 //! the hard 1,000-line ceiling in `.github/scripts/loc_ceiling.py`.
 
+mod build_flags;
+
+pub(crate) use build_flags::{apply_driver_build_rustflags, disable_parallel_frontend_in_cache};
+
 use crate::core::CommandEnvExt as _;
 use serde::Deserialize;
 use std::{
@@ -191,6 +195,8 @@ impl DylintToolchainPlan {
             self.cache_identity(),
         );
         crate::dylint_driver::apply_dylint_driver_path(command);
+        disable_parallel_frontend_in_cache(command);
+        build_flags::apply_build_rustflags(command);
         // soldr#3991: with DYLINT_LINK_ENABLE_COPY_LIBRARY set, cargo-dylint
         // 6.2.0 skips its own post-build `lib<name>@<toolchain>` copy and
         // relies on dylint-link to write it. dylint-link only runs when the

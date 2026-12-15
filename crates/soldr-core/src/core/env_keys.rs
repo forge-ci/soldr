@@ -56,12 +56,15 @@ env_keys! {
     CargoProfileDevIncremental = "CARGO_PROFILE_DEV_INCREMENTAL": String, foreign, public, "Control incremental compilation in the Cargo dev profile.";
     CargoProfileDevLto = "CARGO_PROFILE_DEV_LTO": String, foreign, public, "Select link-time optimization in the Cargo dev profile.";
     CargoProfileDevOptLevel = "CARGO_PROFILE_DEV_OPT_LEVEL": String, foreign, public, "Select the optimization level in the Cargo dev profile.";
+    CargoProfileDevRustflags = "CARGO_PROFILE_DEV_RUSTFLAGS": String, foreign, public, "Extra rustc flags for Cargo's dev profile.";
+    CargoProfileReleaseRustflags = "CARGO_PROFILE_RELEASE_RUSTFLAGS": String, foreign, public, "Extra rustc flags for Cargo's release profile.";
     CargoProfileReleaseSplitDebuginfo = "CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO": String, foreign, public, "Foreign variable `CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO` read from or set for child tools.";
     CargoProfileTestDebug = "CARGO_PROFILE_TEST_DEBUG": String, foreign, public, "Foreign variable `CARGO_PROFILE_TEST_DEBUG` read from or set for child tools.";
     CargoResolverFeatureUnification = "CARGO_RESOLVER_FEATURE_UNIFICATION": String, foreign, public, "Foreign variable `CARGO_RESOLVER_FEATURE_UNIFICATION` read from or set for child tools.";
     CargoTargetDir = "CARGO_TARGET_DIR": Path, foreign, public, "Foreign variable `CARGO_TARGET_DIR` read from or set for child tools.";
     CargoTermColor = "CARGO_TERM_COLOR": String, foreign, public, "Foreign variable `CARGO_TERM_COLOR` read from or set for child tools.";
     CargoTermProgressWhen = "CARGO_TERM_PROGRESS_WHEN": String, foreign, public, "Control when Cargo renders progress indicators.";
+    CargoUnstableProfileRustflags = "CARGO_UNSTABLE_PROFILE_RUSTFLAGS": Bool, foreign, public, "Enable additive Cargo profile rustflags on nightly.";
     Cc = "CC": Path, foreign, public, "Foreign variable `CC` read from or set for child tools.";
     CcKnownWrapperCustom = "CC_KNOWN_WRAPPER_CUSTOM": String, foreign, public, "Foreign variable `CC_KNOWN_WRAPPER_CUSTOM` read from or set for child tools.";
     Cflags = "CFLAGS": String, foreign, public, "Foreign variable `CFLAGS` read from or set for child tools.";
