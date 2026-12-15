@@ -205,6 +205,12 @@ impl DylintToolchainPlan {
         // build"). Never let the variable reach cargo-dylint, even inherited:
         // the copy then always happens after the build, independent of
         // whether the linker ran.
+        // Clear host-toolchain binary overrides (e.g. `_build-and-test.yml`'s
+        // stable `SOLDR_REAL_CARGO`) so child `soldr cargo` commands in the
+        // Dylint nightly domain resolve Cargo/rustc from `self.channel`
+        // instead of stable Cargo, which rejects `profile-rustflags`.
+        command.env_remove_key(crate::core::EnvKey::SoldrRealCargo);
+        command.env_remove_key(crate::core::EnvKey::SoldrRealRustc);
         command.env_remove_key(crate::core::EnvKey::DylintLinkEnableCopyLibrary);
     }
 }

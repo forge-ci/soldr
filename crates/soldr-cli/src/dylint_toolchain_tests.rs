@@ -545,6 +545,8 @@ fn apply_to_command_never_touches_build_profile_or_injects_args() {
                     EnvKey::CargoProfileDevRustflags,
                     EnvKey::CargoProfileReleaseRustflags,
                     EnvKey::ZccacheFrontendJobs,
+                    EnvKey::SoldrRealCargo,
+                    EnvKey::SoldrRealRustc,
                 ]
                 .iter()
                 .any(|key| key_str == key.name())
@@ -591,6 +593,26 @@ fn dylint_build_env_appends_serial_frontend_and_keeps_library_flags_additive() {
         crate::toolchain_dir_name::effective_command_env(&command, EnvKey::ZccacheFrontendJobs),
         Some("1".into()),
     );
+}
+
+#[test]
+fn dylint_build_env_clears_host_real_cargo_and_rustc_overrides() {
+    let mut command = std::process::Command::new("unused");
+    command
+        .env_key(EnvKey::SoldrRealCargo, "/stable/1.100.1/bin/cargo")
+        .env_key(EnvKey::SoldrRealRustc, "/stable/1.100.1/bin/rustc");
+    sample_plan().apply_to_command(&mut command);
+
+    for key in [EnvKey::SoldrRealCargo, EnvKey::SoldrRealRustc] {
+        let removed = command
+            .get_envs()
+            .any(|(name, value)| name == key.name() && value.is_none());
+        assert!(
+            removed,
+            "apply_to_command must remove {} so child soldr cargo uses nightly",
+            key.name()
+        );
+    }
 }
 
 #[test]
