@@ -887,3 +887,59 @@ fn route_placement_uses_the_supplied_digest() {
             .expect("reuse placed daemon");
     assert_eq!(reused, placed);
 }
+
+#[test]
+fn route_placement_labels_staged_dir_with_service_version_not_broker_version() {
+    fn fixed_digest(
+        _: &Path,
+        _: &'static str,
+        _: &mut dyn FnMut(&'static str, u64, u64),
+    ) -> Result<String, SoldrError> {
+        Ok("e".repeat(64))
+    }
+    let temp = TempDir::new().expect("tempdir");
+    let daemon = temp.path().join("soldr-daemon");
+    fs::write(&daemon, b"foreign-version-daemon").expect("write daemon");
+
+    let paths_v = SoldrPaths::with_root(temp.path().join("route-foreign-ver"));
+    let placed_v = ensure_daemon_relocated_for_route_with_version_and_digest(
+        &paths_v,
+        &daemon,
+        Some("9.8.7"),
+        fixed_digest,
+        |_, _, _| {},
+    )
+    .expect("place foreign-version daemon");
+    let dir_v = placed_v
+        .parent()
+        .and_then(Path::file_name)
+        .unwrap()
+        .to_string_lossy();
+    assert!(
+        dir_v.starts_with("v9.8.7-"),
+        "expected staged dir to carry daemon version v9.8.7-, got {dir_v}"
+    );
+    assert!(
+        !dir_v.starts_with(&format!("v{}-", env!("CARGO_PKG_VERSION"))),
+        "must not stamp broker version onto foreign daemon: {dir_v}"
+    );
+
+    let paths_none = SoldrPaths::with_root(temp.path().join("route-no-ver"));
+    let placed_none = ensure_daemon_relocated_for_route_with_version_and_digest(
+        &paths_none,
+        &daemon,
+        None,
+        fixed_digest,
+        |_, _, _| {},
+    )
+    .expect("place unversioned daemon");
+    let dir_none = placed_none
+        .parent()
+        .and_then(Path::file_name)
+        .unwrap()
+        .to_string_lossy();
+    assert!(
+        dir_none.starts_with("img-"),
+        "expected img-<hash> when no version is supplied, got {dir_none}"
+    );
+}

@@ -1,7 +1,9 @@
 //! Bounded, cached inspection of rustc's own metadata; never changes compile argv.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -15,7 +17,9 @@ use crate::hash::ContentHash;
 const STATE_WAIT: Duration = Duration::from_secs(1);
 const CACHE_TIMEOUT: &str = "timed out acquiring Rust library metadata cache";
 const PROBE_WAIT: Duration = Duration::from_secs(30);
-const MAX_ENTRIES: usize = 512;
+const NUM_SHARDS: usize = 64;
+const MAX_ENTRIES_PER_SHARD: usize = 128; // 64 * 128 = 8,192 entries (soldr#5025)
+const MAX_TARGET_DIRECTORIES: usize = 256;
 
 #[derive(Debug)]
 pub(super) struct Dependency {
@@ -35,13 +39,26 @@ pub(super) struct Metadata {
 struct ParsedEntry {
     probe_gate: Arc<Gate>,
     metadata: OnceLock<Arc<Metadata>>,
+    last_used: AtomicU64,
 }
 
 type ParsedCache = HashMap<(ContentHash, ContentHash), Arc<ParsedEntry>>;
 type DirectoryCache = HashMap<(NormalizedPath, ContentHash, Option<String>), NormalizedPath>;
-static PARSED: OnceLock<State<ParsedCache>> = OnceLock::new();
+type RegularArchiveCache = HashMap<ContentHash, u64>;
+static PARSED: OnceLock<Box<[State<ParsedCache>]>> = OnceLock::new();
 static DIRECTORIES: OnceLock<State<DirectoryCache>> = OnceLock::new();
-static REGULAR_ARCHIVES: OnceLock<State<HashSet<ContentHash>>> = OnceLock::new();
+static REGULAR_ARCHIVES: OnceLock<Box<[State<RegularArchiveCache>]>> = OnceLock::new();
+static ACCESS_TICK: AtomicU64 = AtomicU64::new(1);
+
+fn next_tick() -> u64 {
+    ACCESS_TICK.fetch_add(1, Ordering::Relaxed)
+}
+
+fn shard_index<K: Hash>(key: &K) -> usize {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    (hasher.finish() as usize) % NUM_SHARDS
+}
 
 #[cfg(test)]
 std::thread_local! { static PROBE_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
@@ -229,8 +246,24 @@ fn write_disk_cache(key: (ContentHash, ContentHash), text: &str) {
     }
 }
 
-fn parsed_cache() -> &'static State<ParsedCache> {
-    PARSED.get_or_init(|| State::new(HashMap::new()))
+fn parsed_cache_shard(key: &(ContentHash, ContentHash)) -> &'static State<ParsedCache> {
+    let shards = PARSED.get_or_init(|| {
+        (0..NUM_SHARDS)
+            .map(|_| State::new(HashMap::new()))
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    });
+    &shards[shard_index(key)]
+}
+
+fn regular_archive_shard(digest: &ContentHash) -> &'static State<RegularArchiveCache> {
+    let shards = REGULAR_ARCHIVES.get_or_init(|| {
+        (0..NUM_SHARDS)
+            .map(|_| State::new(HashMap::new()))
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    });
+    &shards[shard_index(digest)]
 }
 
 fn component(value: &str) -> bool {
@@ -350,9 +383,16 @@ pub(super) fn regular_archive(
     digest: ContentHash,
     probe_dir: &Path,
 ) -> Result<(), &'static str> {
-    let cache = REGULAR_ARCHIVES.get_or_init(|| State::new(HashSet::new()));
+    let cache = regular_archive_shard(&digest);
     if cache
-        .try_with_blocking_for(STATE_WAIT, |cache| cache.contains(&digest))
+        .try_with_blocking_for(STATE_WAIT, |cache| {
+            if let Some(last_used) = cache.get_mut(&digest) {
+                *last_used = next_tick();
+                true
+            } else {
+                false
+            }
+        })
         .map_err(|_| CACHE_TIMEOUT)?
     {
         return Ok(());
@@ -361,12 +401,16 @@ pub(super) fn regular_archive(
     super::native_inputs::require_regular_archive(&snapshot)?;
     cache
         .try_with_blocking_for(STATE_WAIT, |cache| {
-            if cache.len() >= MAX_ENTRIES {
-                if let Some(old) = cache.iter().next().copied() {
+            if !cache.contains_key(&digest) && cache.len() >= MAX_ENTRIES_PER_SHARD {
+                if let Some(old) = cache
+                    .iter()
+                    .min_by_key(|(_, tick)| **tick)
+                    .map(|(key, _)| *key)
+                {
                     cache.remove(&old);
                 }
             }
-            cache.insert(digest);
+            cache.insert(digest, next_tick());
         })
         .map_err(|_| CACHE_TIMEOUT)?;
     Ok(())
@@ -411,8 +455,9 @@ pub(super) fn inspect(
     let digest = files
         .lookup_normalized(library)
         .map_err(|_| "unreadable Rust library")?;
+    let key = (compiler_hash, digest);
     let (metadata, recheck_digest) =
-        cached_probe(parsed_cache(), (compiler_hash, digest), PROBE_WAIT, || {
+        cached_probe(parsed_cache_shard(&key), key, PROBE_WAIT, || {
             if let Some(metadata) = durable_read((compiler_hash, digest)) {
                 return Ok(metadata);
             }
@@ -454,21 +499,28 @@ fn cached_probe(
     let (entry, retired) = cache
         .try_with_blocking_for(STATE_WAIT, |cache| {
             if let Some(entry) = cache.get(&key) {
+                entry.last_used.store(next_tick(), Ordering::Relaxed);
                 return (Arc::clone(entry), None);
             }
 
-            let retired = if cache.len() >= MAX_ENTRIES {
+            let retired = if cache.len() >= MAX_ENTRIES_PER_SHARD {
                 // An active reader or producer may still be inspecting this key.
                 // Keep its entry reachable so other callers can join the flight.
                 cache
                     .iter()
-                    .find_map(|(key, entry)| (Arc::strong_count(entry) == 1).then_some(*key))
+                    .filter(|(_, entry)| Arc::strong_count(entry) == 1)
+                    .min_by_key(|(_, entry)| entry.last_used.load(Ordering::Relaxed))
+                    .map(|(key, _)| *key)
                     .and_then(|old| cache.remove(&old))
             } else {
                 None
             };
-            let entry = Arc::new(ParsedEntry::default());
-            if cache.len() < MAX_ENTRIES {
+            let entry = Arc::new(ParsedEntry {
+                probe_gate: Arc::new(Gate::new()),
+                metadata: OnceLock::new(),
+                last_used: AtomicU64::new(next_tick()),
+            });
+            if cache.len() < MAX_ENTRIES_PER_SHARD {
                 cache.insert(key, Arc::clone(&entry));
             }
             (entry, retired)
@@ -520,7 +572,7 @@ pub(super) fn target_directory(
     }
     cache
         .try_with_blocking_for(STATE_WAIT, |cache| {
-            if cache.len() >= 64 {
+            if cache.len() >= MAX_TARGET_DIRECTORIES {
                 if let Some(old) = cache.keys().next().cloned() {
                     cache.remove(&old);
                 }
@@ -610,6 +662,57 @@ mod tests {
             ));
             let (reused, _) = cached_probe(cache, key, Duration::ZERO, duplicate).unwrap();
             assert!(Arc::ptr_eq(&original, &reused));
+        });
+    }
+
+    #[test]
+    fn sharded_parsed_cache_retains_1000_entries_concurrently_without_eviction_or_timeout() {
+        let compiler_hash = crate::hash::hash_bytes(b"5025-sharded-compiler");
+        let keys: Vec<(ContentHash, ContentHash)> = (0..1000u32)
+            .map(|idx| {
+                (
+                    compiler_hash,
+                    crate::hash::hash_bytes(format!("5025-rlib-{idx}").as_bytes()),
+                )
+            })
+            .collect();
+
+        // Populate 1,000 distinct library metadata keys across the 64 shards.
+        let originals: Vec<Arc<Metadata>> = keys
+            .iter()
+            .enumerate()
+            .map(|(idx, &key)| {
+                let (meta, _) = cached_probe(parsed_cache_shard(&key), key, PROBE_WAIT, || {
+                    Ok(Metadata {
+                        stem: format!("crate_{idx}"),
+                        hash: idx as u128,
+                        triple: "x86_64-unknown-linux-gnu".into(),
+                        dependencies: Vec::new(),
+                    })
+                })
+                .expect("populate sharded parsed cache");
+                meta
+            })
+            .collect();
+
+        // Re-read all 1,000 entries concurrently across 8 threads with a failing probe:
+        // every single lookup must hit in memory with zero evictions and zero timeouts.
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let keys = &keys;
+                let originals = &originals;
+                scope.spawn(move || {
+                    for (&key, expected) in keys.iter().zip(originals.iter()) {
+                        let (hit, recheck) =
+                            cached_probe(parsed_cache_shard(&key), key, PROBE_WAIT, || {
+                                Err("unexpected eviction or cache miss")
+                            })
+                            .expect("warm sharded lookup must hit without timeout");
+                        assert!(!recheck, "warm hit must not re-probe");
+                        assert!(Arc::ptr_eq(&hit, expected));
+                    }
+                });
+            }
         });
     }
 }

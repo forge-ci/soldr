@@ -42,10 +42,13 @@ pub(super) async fn handle_compile(
         return response;
     }
     let _active_request = state_arc.begin_cache_request();
+    let requested_compiler = NormalizedPath::new(compiler_path);
+    let resolved_compiler =
+        resolve_bare_compiler_in_client_env(&requested_compiler, client_env.as_deref(), Some(cwd));
     // zccache#2359: an external `OUT_DIR` is remapped onto a per-unit
     // destination, which the cache stores verbatim. Map it back to this
     // request's physical `OUT_DIR` on the way out, live or replayed.
-    let out_dir_unmap = compiler_is_rustc_like(compiler_path)
+    let out_dir_unmap = compiler_is_rustc_like(resolved_compiler.as_path())
         .then(|| out_dir_remap_destination(client_env.as_deref()))
         .flatten();
     // Boxed: the pipeline future is large, and wrapping it in an output scope
@@ -55,7 +58,7 @@ pub(super) async fn handle_compile(
         session_id,
         args,
         cwd,
-        compiler_path,
+        compiler_path: resolved_compiler.as_path(),
         client_env,
         stdin,
     }));

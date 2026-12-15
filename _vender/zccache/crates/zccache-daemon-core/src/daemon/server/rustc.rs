@@ -38,8 +38,9 @@ pub(super) enum BuildContextResult {
         compat_ctx: CompileContext,
         /// Parsed args for extern crate info, output path derivation, etc.
         rustc_args: Box<crate::depgraph::RustcParsedArgs>,
-        /// Failed native resolution must bypass every cache-hit path.
-        native_inputs_complete: bool,
+        /// Failed native resolution must bypass every cache-hit path, carrying
+        /// the inner reason for passthrough diagnostics.
+        native_inputs_error: Option<&'static str>,
     },
 }
 
@@ -166,7 +167,8 @@ pub(super) fn build_rustc_compile_context(
         link_key::add_link_key_material(&mut rustc_args, product, linker_hash);
     }
 
-    let native_inputs_complete = native_inputs::add_inputs(&mut rustc_args, raw_args, cwd);
+    let native_inputs_error =
+        native_inputs::add_inputs_result(&mut rustc_args, raw_args, cwd).err();
 
     let mut rustc_ctx = crate::depgraph::RustcCompileContext::from_parsed_args_with_driver(
         &rustc_args,
@@ -192,7 +194,7 @@ pub(super) fn build_rustc_compile_context(
         rustc_ctx: Box::new(rustc_ctx),
         compat_ctx,
         rustc_args: Box::new(rustc_args),
-        native_inputs_complete,
+        native_inputs_error,
     }
 }
 
@@ -223,8 +225,9 @@ pub(super) async fn build_rustc_compile_context_async(
         link_key::add_link_key_material(&mut rustc_args, product, linker_hash);
     }
 
-    let native_inputs_complete =
-        native_inputs::add_inputs_async(&mut rustc_args, raw_args, cwd).await;
+    let native_inputs_error = native_inputs::add_inputs_async(&mut rustc_args, raw_args, cwd)
+        .await
+        .err();
 
     let mut rustc_ctx = crate::depgraph::RustcCompileContext::from_parsed_args_with_driver(
         &rustc_args,
@@ -250,7 +253,7 @@ pub(super) async fn build_rustc_compile_context_async(
         rustc_ctx: Box::new(rustc_ctx),
         compat_ctx,
         rustc_args: Box::new(rustc_args),
-        native_inputs_complete,
+        native_inputs_error,
     }
 }
 

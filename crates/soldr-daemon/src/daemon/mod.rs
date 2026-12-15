@@ -69,7 +69,7 @@ pub(crate) mod kill_decisions;
 pub(crate) mod legacy_sha256_memo;
 pub mod lifecycle;
 pub mod maintenance;
-pub(crate) mod other_generations;
+pub mod other_generations;
 pub mod protocol;
 /// soldr#4704 — Linux PSI + cgroup `memory.high` -> zccache eviction + mimalloc purge.
 pub mod psi_memory_guard;

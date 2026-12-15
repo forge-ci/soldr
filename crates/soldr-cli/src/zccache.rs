@@ -671,6 +671,31 @@ async fn prepare_zccache_build(
 /// "cannot resolve the broker daemon route (os error 2)".
 pub(crate) fn register_broker_daemon_service() -> Result<(std::path::PathBuf, String), SoldrError> {
     let daemon_path = crate::binaries::soldr_daemon_binary()?;
+    if let Ok(paths) = crate::core::SoldrPaths::new() {
+        if let Ok(own_service) =
+            crate::daemon::backend_handle_adoption::broker_service_name_for(&paths, &daemon_path)
+        {
+            match crate::foreign_generation_owner::resolve_compile_route(&paths, &own_service) {
+                crate::foreign_generation_owner::ForeignRouteResolution::UseOwn => {}
+                crate::foreign_generation_owner::ForeignRouteResolution::AdoptForeign {
+                    owner,
+                    ..
+                } => {
+                    return Ok((owner.exe, owner.generation));
+                }
+                crate::foreign_generation_owner::ForeignRouteResolution::IncompatibleForeign {
+                    owner,
+                    reason,
+                } => {
+                    return Err(SoldrError::Other(
+                        crate::foreign_generation_owner::incompatible_foreign_owner_message(
+                            &paths, &owner, &reason,
+                        ),
+                    ));
+                }
+            }
+        }
+    }
     let installed = crate::daemon::service_definition::install_service_definition(&daemon_path)
         .map_err(|err| {
             SoldrError::Other(format!(

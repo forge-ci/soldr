@@ -505,9 +505,11 @@ pub(super) async fn parse_single_compile_request(
             Some("Rust compiler identity is unavailable".to_string())
         }
         BuildContextResult::Rustc {
-            native_inputs_complete: false,
+            native_inputs_error: Some(detail),
             ..
-        } => Some("native Rust library inputs are incomplete".to_string()),
+        } => Some(format!(
+            "native Rust library inputs are incomplete: {detail}"
+        )),
         BuildContextResult::Rustc { rustc_args, .. }
             if !dylint_cdylib_has_complete_output_identity(
                 rustc_args,

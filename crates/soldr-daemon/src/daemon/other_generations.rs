@@ -22,7 +22,7 @@ pub struct GenerationOwner {
 /// Every claim recorded under `soldr-daemon/generations/*` plus the legacy
 /// slot, in a stable order. Unreadable or malformed claims are skipped: this
 /// only feeds a diagnostic and must never fail the caller.
-pub(crate) fn recorded_generation_owners(paths: &SoldrPaths) -> Vec<GenerationOwner> {
+pub fn recorded_generation_owners(paths: &SoldrPaths) -> Vec<GenerationOwner> {
     let daemon_dir = crate::cache_lib::soldr_daemon_dir(paths);
     let claim_file = super::backend_handle_adoption::BROKER_ROUTE_CLAIM_FILE;
     let mut owners = Vec::new();
@@ -54,6 +54,31 @@ pub(crate) fn recorded_generation_owners(paths: &SoldrPaths) -> Vec<GenerationOw
     owners
 }
 
+/// Check whether `pid` is currently alive (re-exported for cross-generation
+/// root-ownership stop/wait paths, soldr#4757).
+pub fn pid_is_alive(pid: u32) -> bool {
+    crate::daemon::lifecycle::pid_is_alive(pid)
+}
+
+/// Live generation owners currently recorded under `paths` (soldr#4757).
+pub fn live_generation_owners(paths: &SoldrPaths) -> Vec<GenerationOwner> {
+    recorded_generation_owners(paths)
+        .into_iter()
+        .filter(|owner| pid_is_alive(owner.pid))
+        .collect()
+}
+
+/// First live owner recorded under a different generation route than
+/// `own_service` for `paths` (soldr#4757).
+pub fn active_foreign_generation_owner(
+    paths: &SoldrPaths,
+    own_service: &str,
+) -> Option<GenerationOwner> {
+    live_generation_owners(paths)
+        .into_iter()
+        .find(|owner| owner.generation != "legacy" && owner.generation != own_service)
+}
+
 /// The ownership-conflict text when this route has no recorded daemon.
 /// Inspects live OS holders of `root-owner.lock` first (soldr#4204), then
 /// names any live owner from another generation holding the per-root lock
@@ -78,8 +103,8 @@ pub(crate) fn describe_unrecorded_owner_with_holders(
     let lock = crate::daemon::lifecycle::root_owner_lock_path(paths);
     let remedies = format!(
         "soldr: root lock is {} (one daemon owns a root at a time, soldr#4339).\n\
-         soldr: run `soldr status` and `soldr logs paths` to inspect the active daemon.\n\
-         soldr: use SOLDR_CACHE_DIR=<scratch dir> for an isolated root, stop that daemon from the soldr that started it, or run `soldr broker remove`.",
+         soldr: run `soldr daemon status` / `soldr status` and `soldr logs paths` to inspect the active daemon.\n\
+         soldr: run `soldr daemon stop` to stop that root's owner cleanly, use SOLDR_CACHE_DIR=<scratch dir> for an isolated root, or run `soldr broker remove`.",
         lock.display()
     );
     if !holders.is_empty() {

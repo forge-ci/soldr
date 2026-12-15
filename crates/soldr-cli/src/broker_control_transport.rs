@@ -10,6 +10,7 @@ use running_process::broker::protocol::{
     encode_framed, Frame, FrameKind, PayloadEncoding, ENVELOPE_VERSION, MAX_FRAME_BYTES,
     PROTOCOL_VERSION,
 };
+use std::cell::RefCell;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +22,30 @@ use crate::broker_server::{
 };
 
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static CONTROL_SERVICE_OVERRIDE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Temporarily route daemon control RPCs on the current thread to a specific
+/// broker `service_name` (used to inspect/stop a live foreign generation that
+/// owns the active `SOLDR_CACHE_DIR` root, soldr#4757).
+pub(crate) fn with_service_override<T>(service_name: &str, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<String>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CONTROL_SERVICE_OVERRIDE.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let prev =
+        CONTROL_SERVICE_OVERRIDE.with(|slot| slot.borrow_mut().replace(service_name.to_string()));
+    let _reset = Reset(prev);
+    f()
+}
+
+fn current_service_override() -> Option<String> {
+    CONTROL_SERVICE_OVERRIDE.with(|slot| slot.borrow().clone())
+}
 
 pub(crate) fn install() -> Result<(), &'static str> {
     crate::daemon::client::install_control_connector(Arc::new(BrokerControlConnector))
@@ -37,7 +62,10 @@ impl crate::daemon::client::ControlConnector for BrokerControlConnector {
         // Route derivation may hash a freshly-built daemon image. Complete it
         // before connecting so the broker's post-connect first-frame deadline
         // measures transport responsiveness, not client-side preparation.
-        let service_name = crate::daemon::backend_handle_adoption::broker_service_name()?;
+        let service_name = match current_service_override() {
+            Some(service) => service,
+            None => crate::daemon::backend_handle_adoption::broker_service_name()?,
+        };
         let endpoint =
             crate::broker_identity::ResolvedBrokerEndpoint::resolve().map_err(io::Error::other)?;
         // A replacement broker performs one exact BackendHandle verification

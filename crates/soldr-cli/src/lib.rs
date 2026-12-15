@@ -293,6 +293,7 @@ pub(crate) mod dylint_toolchain_readiness;
 pub mod env_cmd;
 /// soldr#1059 — `soldr exec <cmd>` PATH-prepend wrapper.
 pub mod exec_cmd;
+pub(crate) mod foreign_generation_owner;
 /// soldr#2024 — guarantee one line when soldr exits non-zero having
 /// neither reported anything nor run a child that could have.
 pub(crate) use soldr_cli_diagnostics::exit_guard;

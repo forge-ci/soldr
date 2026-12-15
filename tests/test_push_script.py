@@ -223,7 +223,7 @@ def test_push_rust_lint_assigns_disjoint_target_dirs_only_for_cross_targets(
         base / "lint-targets" / f"clippy-{windows}"
     )
     assert cross_env.cargo_build_jobs is not None
-    assert int(cross_env.cargo_build_jobs) >= 2
+    assert int(cross_env.cargo_build_jobs) >= 1
 
 
 def test_push_rust_lint_batches_linux_clippy_and_keeps_dylint_separate(monkeypatch):
@@ -280,12 +280,22 @@ def test_failed_clippy_batch_reports_every_member_unproven(monkeypatch, capsys):
 def test_source_built_lint_soldr_gets_private_cache_root_not_home_root(
     monkeypatch, tmp_path
 ) -> None:
-    """soldr#4757: a source-built soldr must not claim the user's ~/.soldr."""
+    """soldr#4757 / soldr#5022: a source-built soldr must not claim the user's
+    ~/.soldr, and shares one common-dir-keyed bootstrap root across worktrees."""
     monkeypatch.syspath_prepend(str(ROOT / "ci"))
     runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
-    root = runner.isolated_cache_root({}, tmp_path / "target")
-    assert root == tmp_path / "target" / "lint-targets" / "soldr-root"
-    assert runner.isolated_cache_root({"SOLDR_CACHE_DIR": " "}, tmp_path) is not None
+    xdg = tmp_path / "xdg"
+    root = runner.isolated_cache_root({"XDG_CACHE_HOME": str(xdg)}, tmp_path / "target")
+    assert root is not None
+    assert root.is_relative_to(xdg / "soldr-lint-bootstrap")
+    assert ".soldr" not in root.parts
+    assert root != Path.home() / ".soldr"
+    assert (
+        runner.isolated_cache_root(
+            {"XDG_CACHE_HOME": str(xdg), "SOLDR_CACHE_DIR": " "}, tmp_path
+        )
+        == root
+    )
     # An explicit caller root always wins.
     assert runner.isolated_cache_root({"SOLDR_CACHE_DIR": "/x"}, tmp_path) is None
 

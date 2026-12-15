@@ -6,7 +6,9 @@
 //! direct kernal-api alias or delegation.
 
 pub(crate) mod executable {
-    pub(crate) use kernal_api::platform::executable::{current_image, unlock_for_replacement};
+    pub(crate) use kernal_api::platform::executable::{
+        current_image, find_in_paths, unlock_for_replacement,
+    };
 }
 
 #[cfg(feature = "daemon-entry")]

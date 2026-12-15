@@ -598,6 +598,7 @@ env_keys! {
     SoldrSettingsAuditToken = "SOLDR_SETTINGS_AUDIT_TOKEN": String, owned, internal, "Soldr internal variable `SOLDR_SETTINGS_AUDIT_TOKEN` (tests and child plumbing).";
     SoldrSharedToolsDir = "SOLDR_SHARED_TOOLS_DIR": Path, owned, public, "Host-shared root for immutable bin/ and sdk/ tool bundles and extracted trees across SOLDR_CACHE_DIR roots (set to off/0 to disable).";
     SoldrShutdownWatchdogSecs = "SOLDR_SHUTDOWN_WATCHDOG_SECS": DurationSecs, owned, public, "Hard watchdog timeout in seconds for daemon shutdown.";
+    SoldrSiblingSeed = "SOLDR_SIBLING_SEED": Bool, owned, public, "Enable or disable automatic sibling worktree target seeding on fresh worktree target dirs (set to 0/false/off to disable, soldr#5027).";
     SoldrSignedMainLint = "SOLDR_SIGNED_MAIN_LINT": Bool, owned, internal, "Include Rust checks for signed main lint.";
     SoldrSnapshotRemoteToken = "SOLDR_SNAPSHOT_REMOTE_TOKEN": String, owned, public, "Optional bearer token for authenticated `soldr cache snapshot --remote` HTTP/OCI requests.";
     SoldrSourceBuildCache = "SOLDR_SOURCE_BUILD_CACHE": String, owned, public, "Soldr configuration variable `SOLDR_SOURCE_BUILD_CACHE`.";
