@@ -809,10 +809,15 @@ mod tests {
 
     #[test]
     fn this_workspace_dylints_only_libraries_and_binaries() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        assert_eq!(
-            dylint_target_args(&root).expect("workspace scope"),
-            ["--lib", "--bins"]
-        );
+        let dir = std::env::temp_dir().join(format!("dylint-workspace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            include_str!("../../../../Cargo.toml"),
+        )
+        .expect("write workspace manifest");
+        let args = dylint_target_args(&dir).expect("workspace scope");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(args, ["--lib", "--bins"]);
     }
 }

@@ -501,7 +501,13 @@ fn opt_level_zero_profiles_optimize_hash_crates() {
             .unwrap_or_else(|| {
                 panic!("[profile.{profile_name}.package] must optimize hash crates (soldr#4775)")
             });
-        for crate_name in ["blake3", "constant_time_eq", "arrayvec", "sha2", "cpufeatures"] {
+        for crate_name in [
+            "blake3",
+            "constant_time_eq",
+            "arrayvec",
+            "sha2",
+            "cpufeatures",
+        ] {
             let opt = packages
                 .get(crate_name)
                 .and_then(toml::Value::as_table)

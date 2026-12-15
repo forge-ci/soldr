@@ -102,11 +102,8 @@ pub(super) async fn run_compile_exec(req: CompileExecRequest<'_>) -> CompileExec
     // ── Phase: compiler exec (with depfile injection) ────────────────
     let pre_exec_ns = compile_start.elapsed().as_nanos() as u64;
     let t_exec = std::time::Instant::now();
-    let plain_asm = is_non_preprocessed_assembly(
-        compilation.family,
-        source_path.as_path(),
-        effective_args,
-    );
+    let plain_asm =
+        is_non_preprocessed_assembly(compilation.family, source_path.as_path(), effective_args);
     let supports_depfile = compilation.family.supports_depfile() && !plain_asm;
     let inject_header_trace = !plain_asm
         && should_inject_header_trace_for_source(
