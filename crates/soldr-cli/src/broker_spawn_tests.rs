@@ -423,3 +423,30 @@ fn durable_cwd_candidates_prioritize_preferred_then_temp_then_root() {
         assert_eq!(without_pref.last(), Some(&std::path::PathBuf::from("/")));
     }
 }
+
+#[test]
+fn spawn_and_resurrection_wait_budgets_stretch_under_pressure() {
+    let deadlines = crate::broker_deadlines::BrokerDeadlines::defaults();
+    let calm = crate::broker_deadlines::PressureReading::default();
+    assert_eq!(spawn_wait_budget(&deadlines, calm), SPAWN_WAIT_TIMEOUT);
+    assert_eq!(
+        resurrection_wait_budget(&deadlines, calm),
+        RESURRECTION_WAIT_TIMEOUT
+    );
+
+    let throttled = crate::broker_deadlines::PressureReading {
+        cpu_throttled: Some(0.24),
+        ..crate::broker_deadlines::PressureReading::default()
+    };
+    let stretched_spawn = spawn_wait_budget(&deadlines, throttled);
+    let stretched_resurrection = resurrection_wait_budget(&deadlines, throttled);
+    assert!(
+        stretched_spawn > SPAWN_WAIT_TIMEOUT && stretched_spawn < deadlines.route_ceiling,
+        "expected stretched spawn wait budget between 5s and route ceiling, got {stretched_spawn:?}"
+    );
+    assert!(
+        stretched_resurrection > RESURRECTION_WAIT_TIMEOUT
+            && stretched_resurrection < deadlines.route_ceiling,
+        "expected stretched resurrection wait budget between 12s and route ceiling, got {stretched_resurrection:?}"
+    );
+}

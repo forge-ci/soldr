@@ -345,7 +345,11 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
         }
     }
 
-    let resurrection_deadline = Instant::now() + RESURRECTION_WAIT_TIMEOUT;
+    let deadlines = crate::broker_deadlines::BrokerDeadlines::from_env();
+    let resurrection_start = Instant::now();
+    let mut resurrection_deadline = resurrection_start + RESURRECTION_WAIT_TIMEOUT;
+    let mut extended_resurrection = false;
+    let mut final_attempt = false;
     let lease = loop {
         match crate::broker_lease::BrokerLease::acquire(&endpoint.lease_database_path) {
             Ok(lease) => break lease,
@@ -357,6 +361,22 @@ fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> 
                     return Ok(());
                 }
                 if Instant::now() >= resurrection_deadline {
+                    if !extended_resurrection {
+                        extended_resurrection = true;
+                        let extended = resurrection_wait_budget(
+                            &deadlines,
+                            crate::broker_deadlines::PressureReading::sample(),
+                        );
+                        if resurrection_start + extended > resurrection_deadline {
+                            resurrection_deadline = resurrection_start + extended;
+                            std::thread::sleep(crate::broker_lease::BrokerLease::contention_delay());
+                            continue;
+                        }
+                    }
+                    if !final_attempt {
+                        final_attempt = true;
+                        continue;
+                    }
                     return Err(format!(
                         "broker resurrection lease expired without readiness at {}",
                         endpoint.bind_endpoint
@@ -539,6 +559,26 @@ fn test_pause_after_lease_acquired(
     }
 }
 
+pub(crate) fn spawn_wait_budget(
+    deadlines: &crate::broker_deadlines::BrokerDeadlines,
+    reading: crate::broker_deadlines::PressureReading,
+) -> Duration {
+    match crate::broker_deadlines::pressure_first_response(deadlines, reading) {
+        Some((extended, _)) => SPAWN_WAIT_TIMEOUT.max(extended),
+        None => SPAWN_WAIT_TIMEOUT,
+    }
+}
+
+pub(crate) fn resurrection_wait_budget(
+    deadlines: &crate::broker_deadlines::BrokerDeadlines,
+    reading: crate::broker_deadlines::PressureReading,
+) -> Duration {
+    match crate::broker_deadlines::pressure_first_response(deadlines, reading) {
+        Some((extended, _)) => RESURRECTION_WAIT_TIMEOUT.max(extended),
+        None => RESURRECTION_WAIT_TIMEOUT,
+    }
+}
+
 fn wait_for_stable_broker(
     runtime: &tokio::runtime::Runtime,
     endpoint: &str,
@@ -547,8 +587,12 @@ fn wait_for_stable_broker(
         running_process::DaemonChild,
     )>,
 ) -> Result<(), String> {
-    let deadline = Instant::now() + SPAWN_WAIT_TIMEOUT;
-    let mut next_renew = Instant::now() + Duration::from_secs(1);
+    let deadlines = crate::broker_deadlines::BrokerDeadlines::from_env();
+    let start = Instant::now();
+    let mut budget = SPAWN_WAIT_TIMEOUT;
+    let mut deadline = start + budget;
+    let mut extended_for_pressure = false;
+    let mut next_renew = start + Duration::from_secs(1);
     loop {
         if stable_broker_is_ready(runtime, endpoint) {
             return Ok(());
@@ -567,9 +611,22 @@ fn wait_for_stable_broker(
             }
         }
         if Instant::now() >= deadline {
+            if !extended_for_pressure && owned.is_some() {
+                extended_for_pressure = true;
+                let stretched = spawn_wait_budget(
+                    &deadlines,
+                    crate::broker_deadlines::PressureReading::sample(),
+                );
+                if stretched > budget {
+                    budget = stretched;
+                    deadline = start + budget;
+                    std::thread::sleep(POLL_INTERVAL);
+                    continue;
+                }
+            }
             return Err(format!(
                 "stable broker did not answer readiness at {endpoint} within {}ms",
-                SPAWN_WAIT_TIMEOUT.as_millis()
+                budget.as_millis()
             ));
         }
         std::thread::sleep(POLL_INTERVAL);
