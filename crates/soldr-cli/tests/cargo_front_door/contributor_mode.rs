@@ -62,8 +62,10 @@ impl Project {
         command.env_key(EnvKey::RustupHome, rustup_home);
         for key in [
             EnvKey::CargoBuildRustflags,
+            EnvKey::CargoBuildTarget,
             EnvKey::CargoBuildTargetDir,
             EnvKey::CargoNetOffline,
+            EnvKey::CargoTargetDir,
             EnvKey::ForgeArtifactDownloadToken,
             EnvKey::ForgeNodeCache,
             EnvKey::GhToken,
@@ -89,10 +91,21 @@ impl Project {
     }
 
     fn assert_local_artifact(&self) {
-        assert!(self
+        let host = soldr_cli::core::TargetTriple::detect_in_dir(&self.worktree)
+            .expect("host triple")
+            .triple();
+        let host_artifact = self.worktree.join("target/debug/libcontributor.rlib");
+        let target_artifact = self
             .worktree
-            .join("target/debug/libcontributor.rlib")
-            .is_file());
+            .join("target")
+            .join(&host)
+            .join("debug/libcontributor.rlib");
+        assert!(
+            host_artifact.is_file() || target_artifact.is_file(),
+            "expected compiled artifact at {} or {}",
+            host_artifact.display(),
+            target_artifact.display(),
+        );
     }
 }
 
