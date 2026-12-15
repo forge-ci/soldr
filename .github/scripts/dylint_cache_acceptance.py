@@ -443,7 +443,7 @@ fi
 """
 
 
-def main() -> int:  # noqa: C901
+def _acceptance() -> int:  # noqa: C901
     mode = _env.get(EnvKey.SOLDR_DYLINT_ACCEPTANCE_MODE, "full")
     if mode not in {"full", "sibling-diagnostic"}:
         print(f"error: unsupported Dylint acceptance mode: {mode}", file=sys.stderr)
@@ -648,6 +648,21 @@ def main() -> int:  # noqa: C901
                 "/tmp/dylint-acceptance",
             ],
             capture_output=True,
+            check=False,
+        )
+
+
+def main() -> int:
+    """Run the acceptance, then remove its perf_local harness (soldr#4995).
+
+    The job Docker daemon outlives the job and the idle runner keeps its volumes
+    mounted, so nothing else would reclaim them.
+    """
+    try:
+        return _acceptance()
+    finally:
+        subprocess.run(
+            [sys.executable, str(ROOT / "ci" / "perf_local.py"), "--job-end"],
             check=False,
         )
 
