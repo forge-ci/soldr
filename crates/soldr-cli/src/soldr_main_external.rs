@@ -55,13 +55,15 @@ async fn run_external_command(args: Vec<String>, flags: DispatchFlags) -> Result
     // `build-from-sorce`), emit a "did you mean?" hint before
     // we fire the network fetch. The fetch still runs — the
     // suggestion is advisory.
-    // Cargo's bare built-ins are an equally real top-level shorthand.
-    // Prefer them before Soldr-native verbs: in particular `tset`
-    // must lead a user back to `soldr test` (cargo test), not the
-    // unrelated orchestration surface `soldr ci-test`.
-    if let Some(suggestion) = fuzzy_match::suggest_close_match(&crate_name, CARGO_BUILTIN_VERBS)
-        .or_else(|| fuzzy_match::suggest_close_match(&crate_name, SOLDR_BUILTIN_VERBS))
-    {
+    // Both Soldr-native verbs (including `soldr test` and `soldr build`) and
+    // Cargo's bare built-in shorthands are top-level verbs. Search both slices
+    // together so the closest edit distance always wins, breaking ties in favor
+    // of Soldr-native verbs (so `tset` suggests `test`, not `tree` or `ci-test`).
+    let mut all_verbs: Vec<&str> =
+        Vec::with_capacity(SOLDR_BUILTIN_VERBS.len() + CARGO_BUILTIN_VERBS.len());
+    all_verbs.extend_from_slice(SOLDR_BUILTIN_VERBS);
+    all_verbs.extend_from_slice(CARGO_BUILTIN_VERBS);
+    if let Some(suggestion) = fuzzy_match::suggest_close_match(&crate_name, &all_verbs) {
         eprintln!("soldr: '{crate_name}' is not a known built-in soldr verb.");
         eprintln!("soldr: did you mean: {suggestion}?");
     }
