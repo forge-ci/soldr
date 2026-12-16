@@ -88,12 +88,29 @@ def test_hosted_attestation_lints_with_source_built_soldr() -> None:
     workflow = ROOT / ".github" / "workflows" / "ci.yml"
     lint = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["lint"]
     steps = {step.get("name"): step for step in lint["steps"]}
+    setup = steps["Set up Soldr bootstrap for hosted attestation"]
     build = steps["Build Soldr for hosted attestation"]
-    assert build["if"] == steps["Set up Soldr bootstrap for hosted attestation"]["if"]
+    assert build["if"] == setup["if"]
     assert "soldr cargo build --locked" in build["run"]
     assert "soldr broker remove" in build["run"]
     assert 'if [ -z "${SOLDR_CACHE_DIR:-}" ]' in build["run"]
     assert '>> "$GITHUB_PATH"' in build["run"]
+    # soldr#5122: hosted lint must not invoke the dead default --release cook
+    # and must not leave an orphaned target/x86_64-unknown-linux-gnu/ bootstrap
+    # directory behind under github.workspace/target.
+    assert setup["with"]["prebuild-deps"] == "none"
+    target_dir = str((build.get("env") or {}).get("CARGO_TARGET_DIR", ""))
+    uses_temp_target_and_cleans = (
+        "runner.temp" in target_dir and 'rm -rf "$CARGO_TARGET_DIR"' in build["run"]
+    )
+    shares_host_debug = (
+        "--target x86_64-unknown-linux-gnu" not in build["run"]
+        and "x86_64-unknown-linux-gnu/debug/soldr" not in build["run"]
+    )
+    assert uses_temp_target_and_cleans or shares_host_debug, (
+        "Build Soldr for hosted attestation must not leave an unshared "
+        "target/x86_64-unknown-linux-gnu/ directory in the workspace"
+    )
     assert lint["steps"].index(build) < lint["steps"].index(
         steps["Local gate (lint lane)"]
     )

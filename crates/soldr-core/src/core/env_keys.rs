@@ -478,7 +478,9 @@ env_keys! {
     SoldrInternalZthreadsFallbackAttempted = "SOLDR_INTERNAL_ZTHREADS_FALLBACK_ATTEMPTED": String, owned, internal, "Soldr configuration variable `SOLDR_INTERNAL_ZTHREADS_FALLBACK_ATTEMPTED`.";
     SoldrJobs = "SOLDR_JOBS": Int, owned, public, "Fixed concurrent compile limit for soldr-daemon.";
     SoldrLinker = "SOLDR_LINKER": Enum, owned, public, "Linker override for cargo builds (e.g. reld, lld, mold, default).";
+    SoldrLintMaxCrossTargets = "SOLDR_LINT_MAX_CROSS_TARGETS": Int, owned, internal, "Maximum concurrent disjoint cross-target lint directories under target/lint-targets/.";
     SoldrLintParallelism = "SOLDR_LINT_PARALLELISM": String, owned, internal, "Soldr configuration variable `SOLDR_LINT_PARALLELISM`.";
+    SoldrLintPruneTargets = "SOLDR_LINT_PRUNE_TARGETS": Bool, owned, internal, "Prune ephemeral target/lint-targets/<tool>-<target> directories on check exit (defaults on when CI=true).";
     SoldrLintStepReportPath = "SOLDR_LINT_STEP_REPORT_PATH": Path, owned, internal, "Soldr internal variable `SOLDR_LINT_STEP_REPORT_PATH` (tests and child plumbing).";
     SoldrLlvmDir = "SOLDR_LLVM_DIR": Path, owned, public, "Soldr configuration variable `SOLDR_LLVM_DIR`.";
     SoldrLlvmFetchPendingDir = "SOLDR_LLVM_FETCH_PENDING_DIR": Path, owned, internal, "Soldr configuration variable `SOLDR_LLVM_FETCH_PENDING_DIR`.";

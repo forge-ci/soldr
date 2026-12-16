@@ -26,6 +26,8 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
         cache_enabled: true,
         trust_inherited_soldr_env: false,
         concurrency: 1,
+        max_cross_targets: 2,
+        prune_ephemeral_targets: false,
         verbose_progress: false,
     };
     let (started, launches) = std::sync::mpsc::channel();
@@ -68,6 +70,7 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
                     child,
                     output_file,
                     started: Instant::now(),
+                    ephemeral_target_dir: disjoint_target_dir_for_step(step, _ctx.base_target_dir),
                 })
             },
         )
@@ -257,6 +260,8 @@ fn attestation_runs_cross_target_steps_concurrently() {
         cache_enabled: true,
         trust_inherited_soldr_env: false,
         concurrency: 2,
+        max_cross_targets: 2,
+        prune_ephemeral_targets: false,
         verbose_progress: false,
     };
     let blocker = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -306,6 +311,7 @@ fn attestation_runs_cross_target_steps_concurrently() {
                 child,
                 output_file,
                 started: Instant::now(),
+                ephemeral_target_dir: disjoint_target_dir_for_step(step, _ctx.base_target_dir),
             })
         },
     )
@@ -316,4 +322,243 @@ fn attestation_runs_cross_target_steps_concurrently() {
         second < Duration::from_secs(8),
         "cross-target attestation steps were serialized: step 1 launched after {second:?}"
     );
+}
+
+#[test]
+#[ignore = "helper process for run_ready_steps_prunes_ephemeral_target_dirs_on_pass_and_fail"]
+fn lint_wave_exit_fail() {
+    panic!("intentional helper failure");
+}
+
+#[test]
+fn prune_lint_targets_defaults_on_in_ci_and_honors_override() {
+    assert!(!should_prune_lint_targets(None, None));
+    assert!(should_prune_lint_targets(None, Some("true")));
+    assert!(should_prune_lint_targets(None, Some("1")));
+    assert!(!should_prune_lint_targets(Some("0"), Some("true")));
+    assert!(!should_prune_lint_targets(Some("false"), Some("true")));
+    assert!(should_prune_lint_targets(Some("1"), None));
+    assert!(should_prune_lint_targets(Some("true"), None));
+}
+
+#[test]
+fn max_cross_targets_bounds_by_ci_disk_and_override() {
+    assert_eq!(compute_max_cross_targets(10, Some(50 * GIB), true, None), 2);
+    assert_eq!(
+        compute_max_cross_targets(10, Some(50 * GIB), false, None),
+        3
+    );
+    assert_eq!(compute_max_cross_targets(10, Some(3 * GIB), true, None), 1);
+    assert_eq!(compute_max_cross_targets(1, Some(50 * GIB), false, None), 1);
+    assert_eq!(
+        compute_max_cross_targets(10, Some(3 * GIB), true, Some(4)),
+        4
+    );
+    assert_eq!(
+        compute_max_cross_targets(3, Some(50 * GIB), true, Some(5)),
+        3
+    );
+    assert_eq!(compute_max_cross_targets(10, None, true, None), 2);
+    assert_eq!(compute_max_cross_targets(10, None, false, None), 3);
+}
+
+#[test]
+fn run_ready_steps_prunes_ephemeral_target_dirs_on_pass_and_fail() {
+    let executable = std::env::current_exe().unwrap();
+    for (should_fail, prune_enabled) in [(false, true), (true, true), (false, false)] {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let host_marker = dir.path().join("debug").join("host.rmeta");
+        std::fs::create_dir_all(host_marker.parent().unwrap()).unwrap();
+        std::fs::write(&host_marker, b"host").unwrap();
+
+        let steps = [cargo_step(
+            "darwin",
+            &["clippy", "--target", "aarch64-apple-darwin"],
+        )];
+        let wave: Vec<_> = steps.iter().collect();
+        let expected_dir = disjoint_target_dir_for_step(wave[0], dir.path()).unwrap();
+        let ctx = WaveLaunchContext {
+            soldr: &executable,
+            base_target_dir: dir.path(),
+            cache_enabled: true,
+            trust_inherited_soldr_env: false,
+            concurrency: 2,
+            max_cross_targets: 2,
+            prune_ephemeral_targets: prune_enabled,
+            verbose_progress: false,
+        };
+        let mut mode = WaveMode::Standard(false);
+        let outcome = run_ready_steps(
+            &wave,
+            &ctx,
+            vec![(0, None)],
+            &mut HashMap::new(),
+            &mut mode,
+            |index, step, ctx, _mode| {
+                let ephemeral = disjoint_target_dir_for_step(step, ctx.base_target_dir);
+                if let Some(target_dir) = &ephemeral {
+                    std::fs::create_dir_all(target_dir.join("debug")).unwrap();
+                    std::fs::write(target_dir.join("debug/artifact.rmeta"), b"cross").unwrap();
+                }
+                let output_file = kernal_api::fs::TemporaryFile::anonymous().unwrap();
+                let mut command = Command::new(&executable);
+                if should_fail {
+                    command.args([
+                        "--ignored",
+                        "--exact",
+                        "lint_steps_parallel::tests::lint_wave_exit_fail",
+                    ]);
+                } else {
+                    command.args(["--list", "ready_checks_run"]);
+                }
+                command
+                    .stdout(output_file.try_clone().unwrap())
+                    .stderr(Stdio::null());
+                let child = spawn_guarded(&mut command).unwrap();
+                Ok(RunningStep {
+                    index,
+                    label: step.label().into(),
+                    command_line: describe_command(&command),
+                    args: Vec::new(),
+                    child,
+                    output_file,
+                    started: Instant::now(),
+                    ephemeral_target_dir: ephemeral,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome.results.len(), 1);
+        assert_eq!(outcome.results[0].outcome.exit_code != 0, should_fail);
+        assert_eq!(
+            expected_dir.exists(),
+            !prune_enabled,
+            "should_fail={should_fail}, prune_enabled={prune_enabled}"
+        );
+        assert!(
+            host_marker.is_file(),
+            "host target dir must never be pruned"
+        );
+    }
+}
+
+fn spawn_cap_test_child(
+    executable: &Path,
+    index: usize,
+    output_file: &File,
+    blockers: &std::sync::Mutex<Vec<std::process::ChildStdin>>,
+) -> (Command, Child) {
+    let mut command = Command::new(executable);
+    let child = if index < 2 {
+        command
+            .args([
+                "--ignored",
+                "--exact",
+                "lint_steps_parallel::tests::lint_wave_stdin_blocker",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(output_file.try_clone().unwrap())
+            .stderr(Stdio::null());
+        let mut child = spawn_guarded(&mut command).unwrap();
+        if let Some(stdin) = child.stdin.take() {
+            blockers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(stdin);
+        }
+        child
+    } else {
+        command
+            .args(["--list", "ready_checks_run"])
+            .stdout(output_file.try_clone().unwrap())
+            .stderr(Stdio::null());
+        let child = spawn_guarded(&mut command).unwrap();
+        if index == 3 {
+            // Host step launched while cross-1 and cross-2 are blocked;
+            // release blockers so cross-3 can proceed.
+            blockers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        child
+    };
+    (command, child)
+}
+
+#[test]
+fn run_ready_steps_caps_concurrent_cross_target_dirs_while_allowing_host_step() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let steps = [
+        cargo_step("cross-1", &["clippy", "--target", "x86_64-pc-windows-msvc"]),
+        cargo_step("cross-2", &["clippy", "--target", "aarch64-apple-darwin"]),
+        cargo_step("cross-3", &["clippy", "--target", "x86_64-pc-windows-gnu"]),
+        cargo_step("host", &["clippy", "--workspace"]),
+    ];
+    let wave: Vec<_> = steps.iter().collect();
+    let ctx = WaveLaunchContext {
+        soldr: &executable,
+        base_target_dir: dir.path(),
+        cache_enabled: true,
+        trust_inherited_soldr_env: false,
+        concurrency: 4,
+        max_cross_targets: 2,
+        prune_ephemeral_targets: true,
+        verbose_progress: false,
+    };
+    let blockers = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let safety = std::sync::Arc::clone(&blockers);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        safety.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    });
+    let mut launch_order = Vec::new();
+    let mut live_dirs_at_third_cross = None;
+    let mut mode = WaveMode::Standard(false);
+    let outcome = run_ready_steps(
+        &wave,
+        &ctx,
+        vec![(0, None), (1, None), (2, None), (3, None)],
+        &mut HashMap::new(),
+        &mut mode,
+        |index, step, ctx, _mode| {
+            launch_order.push(index);
+            let ephemeral = disjoint_target_dir_for_step(step, ctx.base_target_dir);
+            if index == 2 {
+                let lint_root = ctx.base_target_dir.join("lint-targets");
+                live_dirs_at_third_cross = Some(
+                    std::fs::read_dir(&lint_root)
+                        .map(|rd| rd.filter_map(Result::ok).count())
+                        .unwrap_or(0),
+                );
+            }
+            if let Some(target_dir) = &ephemeral {
+                std::fs::create_dir_all(target_dir).unwrap();
+                std::fs::write(target_dir.join("stamp"), b"ok").unwrap();
+            }
+            let output_file = kernal_api::fs::TemporaryFile::anonymous().unwrap();
+            let (command, child) =
+                spawn_cap_test_child(&executable, index, &output_file, &blockers);
+            Ok(RunningStep {
+                index,
+                label: step.label().into(),
+                command_line: describe_command(&command),
+                args: Vec::new(),
+                child,
+                output_file,
+                started: Instant::now(),
+                ephemeral_target_dir: ephemeral,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(outcome.results.len(), 4);
+    assert_eq!(outcome.failed_result_index, None);
+    assert_eq!(launch_order, vec![0, 1, 3, 2]);
+    assert!(
+        live_dirs_at_third_cross.unwrap_or(99) <= 1,
+        "completed cross dir must be pruned before launching cross-3, saw {live_dirs_at_third_cross:?}"
+    );
+    let remaining = std::fs::read_dir(dir.path().join("lint-targets"))
+        .map(|rd| rd.filter_map(Result::ok).count())
+        .unwrap_or(0);
+    assert_eq!(remaining, 0, "lint-targets/ must be empty after wave exit");
 }
