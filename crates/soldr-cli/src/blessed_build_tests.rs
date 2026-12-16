@@ -590,3 +590,65 @@ fn xwin_link_args_select_dynamic_crt_import_libraries() {
     assert!(out.contains("link-arg=/DEFAULTLIB:vcruntime.lib"), "{out}");
     assert!(!out.contains("link-arg=/DEFAULTLIB:libucrt.lib"), "{out}");
 }
+
+#[test]
+fn cross_mount_exdev_clang_shim_is_under_5_mib_and_executable() {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
+    struct ExdevOps;
+    impl crate::shim_materialize::LinkOps for ExdevOps {
+        fn hard_link(&self, _: &std::path::Path, _: &std::path::Path) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(18))
+        }
+        fn reflink(&self, _: &std::path::Path, _: &std::path::Path) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(18))
+        }
+        fn copy(&self, source: &std::path::Path, tmp: &std::path::Path) -> std::io::Result<()> {
+            std::fs::copy(source, tmp).map(|_| ())
+        }
+    }
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    let paths = SoldrPaths::with_root(tmp.path().join("soldr-root"));
+    let src = tmp.path().join("soldr-dev");
+    let mut payload = format!(
+        "#!/bin/sh\nprintf 'CLANG=%s ARGS=%s\\n' \"${}\" \"$*\"\n#",
+        crate::multicall::SHIM_ARGV0_ENV
+    )
+    .into_bytes();
+    // 3 MiB source: 2 naive copies (clang + clang++) would total 6 MiB (> 5 MiB ceiling).
+    payload.resize(3 * 1024 * 1024, b'c');
+    payload.push(b'\n');
+    std::fs::write(&src, &payload).unwrap();
+    crate::platform::fs::permissions::make_executable(&src).unwrap();
+
+    let shim_dir = install_clang_shim_with_ops(&ExdevOps, &paths, &src).expect("install clang");
+    let total_bytes: u64 = std::fs::read_dir(&shim_dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::symlink_metadata(e.path()).ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum();
+    assert!(
+        total_bytes < 5 * 1024 * 1024,
+        "bin/clang-shim must stay under 5 MiB across EXDEV, got {total_bytes} bytes"
+    );
+
+    let clang_shim = shim_dir.join("clang");
+    let out = std::process::Command::new(&clang_shim)
+        .args(["--target=x86_64-pc-windows-msvc", "-c", "probe.c"])
+        .output()
+        .expect("execute clang trampoline");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!("CLANG={}", clang_shim.display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("ARGS=--target=x86_64-pc-windows-msvc -c probe.c"),
+        "{stdout}"
+    );
+}

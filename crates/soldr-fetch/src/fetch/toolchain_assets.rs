@@ -27,12 +27,18 @@ const HOST_TRIPLE: &str = "x86_64-unknown-linux-gnu";
 /// sysroots plus the xwin/MSVC cross lane).
 pub const DEFAULT_TARGETS: &[&str] = &["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"];
 
-/// Every target a target-shaped asset can be listed for with `all_targets`.
+/// Every canonical cross-lint target a target-shaped asset can be listed for
+/// with `all_targets` (soldr#5123).
 pub const ALL_TARGETS: &[&str] = &[
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
     "x86_64-pc-windows-msvc",
     "aarch64-pc-windows-msvc",
+    "x86_64-pc-windows-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
 ];
 
 /// One catalogued asset. `(asset, version, target)` is its identity.
@@ -90,9 +96,11 @@ fn check_host(host: &str) -> Result<(), SoldrError> {
     }
 }
 
-/// The assets a linux-x86_64 host fetches for `targets` (or every known
-/// target with `all_targets`). apple-sdk, swift and the Darwin toolchain are
-/// deliberately absent: they are not fetched on linux-x86_64 jobs.
+/// The assets a linux-x86_64 host fetches for `targets` (or every canonical
+/// cross-lint target with `all_targets`). `DEFAULT_TARGETS` covers the Linux
+/// x64 host and Windows x64 MSVC cross lane; `all_targets` adds arm64 GNU,
+/// musl x64/arm64, mingw-w64-cross, Apple SDKs (`darwin-x86_64` and
+/// `darwin-aarch64`), and arm64 xwin.
 pub fn enumerate(
     host: &str,
     targets: &[String],
@@ -160,7 +168,8 @@ pub fn enumerate(
     Ok(out)
 }
 
-/// Target-shaped assets for one target: GNU toolchain, sysroots and xwin.
+/// Target-shaped assets for one target: cross toolchains, sysroots, Apple SDK,
+/// xwin, and MSVC Clang resources.
 fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
     if let Some(gnu) = super::gnu_linux_toolchain::GnuLinuxToolchainTarget::for_triple(target) {
         out.push(syslib(
@@ -169,6 +178,34 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
             gnu.slug(),
             Some(target),
         ));
+    }
+    if let Some(musl) = super::musl_linux_toolchain::MuslLinuxToolchainTarget::for_triple(target) {
+        out.push(syslib(
+            "musl-linux-toolchain",
+            super::musl_linux_toolchain::MUSL_LINUX_TOOLCHAIN_VERSION,
+            musl.slug(),
+            Some(target),
+        ));
+    }
+    if target == super::mingw_w64_gcc::MINGW_W64_GCC_TARGET {
+        out.push(syslib(
+            super::mingw_w64_gcc::MINGW_W64_CROSS_TOOL,
+            super::mingw_w64_gcc::MINGW_W64_CROSS_VERSION,
+            super::mingw_w64_gcc::MINGW_W64_CROSS_HOST_SLUG,
+            Some(target),
+        ));
+    }
+    if let Some(shape) = apple_sdk_shape_for_target(target) {
+        let version = super::apple_sdk::MANAGED_APPLE_SDK_VERSION;
+        out.push(AssetSpec {
+            asset: "apple-sdk".into(),
+            version: version.into(),
+            target: Some(target.to_string()),
+            install_rel_path: format!("bin/apple-sdk/{version}/{}", shape.catalogue_slug()),
+            stamp: ".complete".into(),
+            url: Some(super::apple_sdk::asset_url_for(version, shape)),
+            sha256: None,
+        });
     }
     let per_target: [(&str, &str, Option<&'static str>); 4] = [
         (
@@ -210,6 +247,29 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
             url: Some(url.into()),
             sha256: Some(sha256.into()),
         });
+    }
+    if target == "x86_64-pc-windows-msvc" {
+        out.push(AssetSpec {
+            asset: "msvc-resources".into(),
+            version: super::MANAGED_LLVM_VERSION.into(),
+            target: Some(target.to_string()),
+            install_rel_path: "sdk/windows-msvc/clang-resources".into(),
+            stamp: ".complete".into(),
+            url: Some(super::syslib_common::asset_url_for(
+                "compiler-rt",
+                super::MANAGED_LLVM_VERSION,
+                "windows-x64",
+            )),
+            sha256: None,
+        });
+    }
+}
+
+fn apple_sdk_shape_for_target(target: &str) -> Option<super::apple_sdk::AppleSdkShape> {
+    match target {
+        "x86_64-apple-darwin" => Some(super::apple_sdk::AppleSdkShape::ThinX86_64),
+        "aarch64-apple-darwin" => Some(super::apple_sdk::AppleSdkShape::ThinAArch64),
+        _ => None,
     }
 }
 
@@ -262,6 +322,15 @@ async fn install_one(paths: &SoldrPaths, spec: &AssetSpec) -> Result<(), SoldrEr
         "gnu-linux-toolchain" => super::gnu_linux_toolchain::ensure(paths, target)
             .await
             .map(drop),
+        "musl-linux-toolchain" => super::musl_linux_toolchain::ensure(paths, target)
+            .await
+            .map(drop),
+        "mingw-w64-cross" => super::mingw_w64_gcc::ensure_mingw_w64_cross(paths)
+            .await
+            .map(drop),
+        "apple-sdk" => super::apple_sdk::ensure_apple_sdk(paths, Some(target))
+            .await
+            .map(drop),
         "sqlite" => super::sqlite_sysroot::ensure_sqlite_sysroot(paths, target)
             .await
             .map(drop),
@@ -277,6 +346,12 @@ async fn install_one(paths: &SoldrPaths, spec: &AssetSpec) -> Result<(), SoldrEr
         "xwin" => super::xwin_cache::ensure_xwin_cache(paths, target)
             .await
             .map(drop),
+        "msvc-resources" => {
+            let llvm_bin = super::llvm::ensure_llvm_toolchain(paths).await?;
+            super::msvc_resources::ensure(paths, &llvm_bin, target)
+                .await
+                .map(drop)
+        }
         other => Err(SoldrError::Other(format!(
             "toolchain materialize: no installer for asset `{other}`"
         ))),
@@ -301,6 +376,9 @@ pub async fn materialize(
     for key in [
         crate::core::EnvKey::SoldrLlvmDir,
         crate::core::EnvKey::SoldrReldBin,
+        crate::core::EnvKey::Sdkroot,
+        crate::core::EnvKey::SoldrAppleSdkVersion,
+        crate::core::EnvKey::SoldrAppleSdkShape,
     ] {
         if key.get_os().is_some_and(|value| !value.is_empty()) {
             let var = key.name();

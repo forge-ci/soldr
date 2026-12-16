@@ -90,11 +90,23 @@ fn record_lower_miss_to_path(log_path: &Path, asset: &str, version: &str, rel_pa
 /// Candidate read-only paths in `SOLDR_TOOLCHAIN_LOWER` and
 /// `paths.shared_tools_root` corresponding to `install_path` under `paths.bin`.
 pub(crate) fn bin_candidates(paths: &SoldrPaths, install_path: &Path) -> Vec<PathBuf> {
+    bin_candidates_with_lower(
+        paths,
+        install_path,
+        crate::core::toolchain_lower().as_deref(),
+    )
+}
+
+pub(crate) fn bin_candidates_with_lower(
+    paths: &SoldrPaths,
+    install_path: &Path,
+    lower: Option<&Path>,
+) -> Vec<PathBuf> {
     let Ok(rel) = install_path.strip_prefix(&paths.bin) else {
         return Vec::new();
     };
     let mut candidates = Vec::new();
-    if let Some(lower) = crate::core::toolchain_lower() {
+    if let Some(lower) = lower {
         candidates.push(lower.join(rel));
         candidates.push(lower.join("bin").join(rel));
     }

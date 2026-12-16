@@ -598,4 +598,64 @@ mod place_file_order {
             (LINK_MODE_COPY, vec!["hard_link", "reflink", "copy"])
         );
     }
+
+    #[test]
+    fn cross_mount_exdev_multicall_shim_uses_trampoline_and_is_idempotent_and_executable() {
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let source = tmp.path().join("soldr-dev-bin");
+        let mut payload = format!(
+            "#!/bin/sh\nprintf 'ARGV0=%s ARGS=%s\\n' \"${}\" \"$*\"\n#",
+            crate::multicall::SHIM_ARGV0_ENV
+        )
+        .into_bytes();
+        // Pad to > 2 MiB so any accidental byte copy would be obvious.
+        payload.resize(2 * 1024 * 1024, b'x');
+        payload.push(b'\n');
+        std::fs::write(&source, &payload).unwrap();
+        crate::platform::fs::permissions::make_executable(&source).unwrap();
+
+        let target = tmp.path().join("shims").join("cargo");
+        let ops = FakeOps::new(false, false);
+        let first = materialize_multicall_shim_with_ops(&ops, &source, &target).unwrap();
+        assert!(first.created);
+        assert_eq!(first.link_mode, LINK_MODE_TRAMPOLINE);
+        assert!(
+            !ops.calls.borrow().contains(&"copy"),
+            "cross-mount multicall shim on Unix must never byte-copy: {:?}",
+            ops.calls.borrow()
+        );
+        let size = std::fs::metadata(&target).unwrap().len();
+        assert!(size < 4096, "trampoline must be tiny, got {size} bytes");
+
+        // Second call must be an idempotent no-op without calling copy.
+        let ops2 = FakeOps::new(false, false);
+        let second = materialize_multicall_shim_with_ops(&ops2, &source, &target).unwrap();
+        assert!(!second.created);
+        assert_eq!(second.link_mode, LINK_MODE_TRAMPOLINE);
+        assert!(ops2.calls.borrow().is_empty());
+
+        // Executing the trampoline must dispatch to `source` with SOLDR_ARGV0_SHIM
+        // set to the shim's path and arguments forwarded verbatim.
+        let out = std::process::Command::new(&target)
+            .args(["check", "--workspace"])
+            .output()
+            .expect("execute trampoline shim");
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains(&format!("ARGV0={}", target.display())),
+            "unexpected stdout: {stdout}"
+        );
+        assert!(
+            stdout.contains("ARGS=check --workspace"),
+            "unexpected stdout: {stdout}"
+        );
+    }
 }

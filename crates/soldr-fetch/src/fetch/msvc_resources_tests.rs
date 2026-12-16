@@ -239,3 +239,36 @@ fn validation_error_names_the_failing_check() {
         message(&root)
     );
 }
+
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn lower_reuses_relocated_clang_resources_tree() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let (staging_paths, staging_resource, index) = seed(temp.path(), true);
+    let built = ensure_from_index(&staging_paths, &staging_resource, &index)
+        .await
+        .unwrap();
+    assert!(built.join(BUILTINS).is_file());
+
+    // Simulate relocating the materialized tree into a read-only lower mount at
+    // a different absolute path than where it was staged.
+    let lower_root = temp.path().join("mounted-lower");
+    let lower_parent = lower_root.join("sdk/windows-msvc/clang-resources");
+    copy_resources(
+        &staging_paths.root.join("sdk/windows-msvc/clang-resources"),
+        &lower_parent,
+    )
+    .unwrap();
+    let lower_resource = lower_root.join(format!(
+        "bin/llvm-{}-{}/lib/clang/21",
+        super::super::llvm::MANAGED_LLVM_VERSION,
+        super::super::llvm::MANAGED_LLVM_REVISION
+    ));
+    copy_resources(&staging_resource, &lower_resource).unwrap();
+
+    let found = recorded_lower_tree(&lower_parent, &lower_resource, "package/lib/clang/21");
+    assert!(
+        found.is_some(),
+        "relocated SOLDR_TOOLCHAIN_LOWER clang-resources tree must hit without recompiling"
+    );
+    assert!(found.unwrap().join(BUILTINS).is_file());
+}

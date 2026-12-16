@@ -132,7 +132,7 @@ pub(crate) fn maybe_dispatch(raw_args: &[String]) -> Option<MulticallDispatch> {
             args.extend(raw_args.iter().skip(1).cloned());
             Some(MulticallDispatch::SoldrArgs(args))
         }
-        ShimIdentity::Clang(tool) => Some(MulticallDispatch::Exit(run_clang_shim(tool))),
+        ShimIdentity::Clang(tool) => Some(MulticallDispatch::Exit(run_clang_shim(tool, argv0))),
         ShimIdentity::ZccacheSoldr => Some(MulticallDispatch::Exit(run_zccache_soldr())),
         ShimIdentity::SoldrDaemon => Some(MulticallDispatch::Exit(crate::daemon_entry::run())),
         ShimIdentity::SoldrAgent => {
@@ -359,7 +359,7 @@ fn resolve_zccache_soldr_compiler(compiler: &str, path_value: Option<&std::ffi::
         .unwrap_or_else(|| compiler.to_string())
 }
 
-fn run_clang_shim(tool: ClangTool) -> i32 {
+fn run_clang_shim(tool: ClangTool, argv0: &str) -> i32 {
     let argv: Vec<OsString> = env::args_os().collect();
     let args = argv.get(1..).unwrap_or(&[]);
     let downstream = if argv_has_msvc_target(args) {
@@ -368,7 +368,7 @@ fn run_clang_shim(tool: ClangTool) -> i32 {
         tool.passthrough_downstream()
     };
 
-    match locate_in_path(downstream, true) {
+    match locate_in_path(downstream, Some(argv0)) {
         Some(path) if downstream == "clang-cl" => exec_with_argv(&path, &clang_cl_argv(args)),
         Some(path) => exec_with_argv(&path, args),
         None => {
@@ -428,17 +428,11 @@ fn argv_has_msvc_target(args: &[OsString]) -> bool {
     false
 }
 
-fn locate_in_path(binary: &str, strip_self: bool) -> Option<PathBuf> {
+fn locate_in_path(binary: &str, strip_argv0: Option<&str>) -> Option<PathBuf> {
     let original_path = crate::core::EnvKey::Path.get_os().unwrap_or_default();
-    let strip_dir = if strip_self {
-        env::current_exe()
-            .ok()
-            .as_deref()
-            .and_then(Path::parent)
-            .map(canonicalize_or_self)
-    } else {
-        None
-    };
+    let strip_dir = strip_argv0
+        .and_then(current_shim_dir)
+        .map(|dir| canonicalize_or_self(&dir));
 
     for dir in env::split_paths(&original_path) {
         if let Some(strip) = strip_dir.as_ref() {
@@ -898,6 +892,26 @@ mod tests {
                 .into()
             ))
         );
+    }
+
+    #[test]
+    fn locate_in_path_strips_trampoline_shim_dir_not_current_exe() {
+        let _guard = PathEnvGuard::capture();
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let shim_dir = temp.path().join("bin/clang-shim");
+        let llvm_dir = temp.path().join("bin/llvm/bin");
+        std::fs::create_dir_all(&shim_dir).expect("shim dir");
+        std::fs::create_dir_all(&llvm_dir).expect("llvm dir");
+        let clang_name = exe_filename("clang");
+        let shim_clang = shim_dir.join(&clang_name);
+        let real_clang = llvm_dir.join(&clang_name);
+        std::fs::write(&shim_clang, b"trampoline").expect("shim");
+        std::fs::write(&real_clang, b"real-clang").expect("real");
+
+        let joined = std::env::join_paths([&shim_dir, &llvm_dir]).expect("PATH");
+        crate::core::EnvKey::Path.set_var(&joined);
+        let resolved = locate_in_path("clang", Some(&shim_clang.to_string_lossy()));
+        assert_eq!(resolved, Some(real_clang));
     }
 }
 

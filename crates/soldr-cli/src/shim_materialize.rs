@@ -124,12 +124,14 @@ pub(crate) fn require_relocatable(source: &Path, destination_role: &str) -> Resu
 /// the #1831 memo fast path.
 fn materialize_trampoline(source: &Path, target: &Path) -> Result<MaterializeResult, SoldrError> {
     let want = crate::shim_dir::trampoline_shim_body(source);
-    if let Ok(existing) = std::fs::read_to_string(target) {
-        if existing == want {
-            return Ok(MaterializeResult {
-                created: false,
-                link_mode: LINK_MODE_TRAMPOLINE,
-            });
+    if !is_symlink(target) {
+        if let Ok(existing) = std::fs::read_to_string(target) {
+            if existing == want {
+                return Ok(MaterializeResult {
+                    created: false,
+                    link_mode: LINK_MODE_TRAMPOLINE,
+                });
+            }
         }
     }
     if let Some(parent) = target.parent() {
@@ -146,6 +148,37 @@ fn materialize_trampoline(source: &Path, target: &Path) -> Result<MaterializeRes
         created: true,
         link_mode: LINK_MODE_TRAMPOLINE,
     })
+}
+
+/// True when `target` is already an up-to-date POSIX trampoline pointing at
+/// `source`. Checks byte length before reading so a large hardlinked binary
+/// is rejected with one `stat` call.
+pub(crate) fn trampoline_matches(target: &Path, source: &Path) -> bool {
+    if is_symlink(target) {
+        return false;
+    }
+    let resolved = std::fs::canonicalize(source).ok();
+    let source = resolved.as_deref().unwrap_or(source);
+    let want = crate::shim_dir::trampoline_shim_body(source);
+    let Ok(meta) = std::fs::metadata(target) else {
+        return false;
+    };
+    if meta.len() != want.len() as u64 {
+        return false;
+    }
+    std::fs::read_to_string(target).is_ok_and(|existing| existing == want)
+}
+
+/// True when `target` already satisfies a multicall shim for `source`, either
+/// as a matching executable (hardlink/reflink/copy) or — on Unix — as a
+/// matching `#!/bin/sh` trampoline.
+pub(crate) fn shim_matches(target: &Path, source: &Path) -> Result<bool, SoldrError> {
+    if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows
+        && trampoline_matches(target, source)
+    {
+        return Ok(true);
+    }
+    executable_matches(target, source)
 }
 
 /// The three ways to put `source`'s bytes at `tmp`, cheapest first. A trait so
@@ -178,24 +211,63 @@ pub(crate) fn place_file(
     source: &Path,
     tmp: &Path,
 ) -> Result<&'static str, SoldrError> {
-    if ops.hard_link(source, tmp).is_ok() {
-        return Ok(LINK_MODE_HARDLINK);
-    }
-    if ops.reflink(source, tmp).is_ok() {
-        return Ok(LINK_MODE_REFLINK);
+    if let Some(mode) = place_file_zero_copy(ops, source, tmp) {
+        return Ok(mode);
     }
     let _ = std::fs::remove_file(tmp);
     ops.copy(source, tmp).map_err(SoldrError::Io)?;
     Ok(LINK_MODE_COPY)
 }
 
+/// Zero-copy placement only: hardlink first, then reflink, returning `None`
+/// when both fail (e.g. `EXDEV` across filesystems/mounts).
+fn place_file_zero_copy(ops: &dyn LinkOps, source: &Path, tmp: &Path) -> Option<&'static str> {
+    if ops.hard_link(source, tmp).is_ok() {
+        return Some(LINK_MODE_HARDLINK);
+    }
+    if ops.reflink(source, tmp).is_ok() {
+        return Some(LINK_MODE_REFLINK);
+    }
+    None
+}
+
 /// Install `target` as a hardlink to `source`, falling back to a reflink, then a copy.
 /// Returns `created=false` when the existing target already has identical
 /// bytes.
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub(crate) fn materialize_executable(
     source: &Path,
     target: &Path,
+) -> Result<MaterializeResult, SoldrError> {
+    materialize_executable_inner(&StdLinkOps, source, target, false)
+}
+
+/// Install a multicall `soldr` shim at `target` pointing to `source`.
+///
+/// Prefers hardlink then reflink for zero startup overhead. On Unix, when both
+/// zero-copy links fail (for example `EXDEV` between `$RUNNER_TEMP` and an
+/// overlayfs cache), writes a ~100-byte POSIX `#!/bin/sh` trampoline instead
+/// of byte-copying the multi-hundred-MiB `soldr` binary (soldr#5123).
+pub(crate) fn materialize_multicall_shim(
+    source: &Path,
+    target: &Path,
+) -> Result<MaterializeResult, SoldrError> {
+    materialize_multicall_shim_with_ops(&StdLinkOps, source, target)
+}
+
+pub(crate) fn materialize_multicall_shim_with_ops(
+    ops: &dyn LinkOps,
+    source: &Path,
+    target: &Path,
+) -> Result<MaterializeResult, SoldrError> {
+    materialize_executable_inner(ops, source, target, true)
+}
+
+#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+fn materialize_executable_inner(
+    ops: &dyn LinkOps,
+    source: &Path,
+    target: &Path,
+    trampoline_on_cross_mount: bool,
 ) -> Result<MaterializeResult, SoldrError> {
     // A symlinked source must be resolved first: `uv tool install` puts
     // `~/.local/bin/soldr` on PATH as a symlink, and on macOS `current_exe()`
@@ -217,6 +289,14 @@ pub(crate) fn materialize_executable(
     // behaviour the default; the verdict is memoized per image content.
     if has_loader_path_reference(source) {
         return materialize_trampoline(source, target);
+    }
+    let can_trampoline = trampoline_on_cross_mount
+        && crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows;
+    if can_trampoline && trampoline_matches(target, source) {
+        return Ok(MaterializeResult {
+            created: false,
+            link_mode: LINK_MODE_TRAMPOLINE,
+        });
     }
     // Regression for #1831: these shims are large copies on installations
     // where the Soldr binary and cache live on different volumes. Rehashing
@@ -244,15 +324,24 @@ pub(crate) fn materialize_executable(
         });
     }
 
+    let source_meta = std::fs::metadata(source).map_err(SoldrError::Io)?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(SoldrError::Io)?;
     }
 
     let tmp = tmp_path_for(target);
     let _ = std::fs::remove_file(&tmp);
-    let link_mode = place_file(&StdLinkOps, source, &tmp)?;
+    let link_mode = if can_trampoline {
+        if let Some(mode) = place_file_zero_copy(ops, source, &tmp) {
+            mode
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+            return materialize_trampoline(source, target);
+        }
+    } else {
+        place_file(ops, source, &tmp)?
+    };
 
-    let source_meta = std::fs::metadata(source).map_err(SoldrError::Io)?;
     // The platform applies publish permissions: fixed 0o755 where exec
     // bits exist, the source's permissions where they don't.
     crate::platform::fs::permissions::make_executable_from(&tmp, &source_meta.permissions())

@@ -294,7 +294,17 @@ fn lower_sdk_dir(
     install_dir: &Path,
     selection: &AppleSdkSelection,
 ) -> Option<PathBuf> {
-    for lower_dir in super::toolchain_lower::root_candidates(paths, install_dir) {
+    let lower = crate::core::toolchain_lower();
+    lower_sdk_dir_with_lower(paths, install_dir, selection, lower.as_deref())
+}
+
+fn lower_sdk_dir_with_lower(
+    paths: &SoldrPaths,
+    install_dir: &Path,
+    selection: &AppleSdkSelection,
+    lower: Option<&Path>,
+) -> Option<PathBuf> {
+    for lower_dir in super::toolchain_lower::bin_candidates_with_lower(paths, install_dir, lower) {
         if cache_stamp_is_current(&lower_dir.join(".complete"), selection) {
             let expected = lower_dir.join(format!("MacOSX{}.sdk", selection.version));
             if let Ok(found) = find_extracted_sdk_dir(&lower_dir, &expected) {
@@ -976,3 +986,7 @@ mod tests {
         assert!(err.to_string().contains("unsafe path"));
     }
 }
+
+#[cfg(test)]
+#[path = "apple_sdk_lower_tests.rs"]
+mod lower_tests;

@@ -103,7 +103,7 @@ pub(crate) fn write_shims(
     let mut out = Vec::with_capacity(LINK_SHIMMED_TOOLS.len());
     for tool in LINK_SHIMMED_TOOLS {
         let path = shim_path(shim_dir, tool);
-        let entry = if crate::shim_materialize::executable_matches(&path, soldr_bin)? {
+        let entry = if crate::shim_materialize::shim_matches(&path, soldr_bin)? {
             ToolEntry {
                 name: (*tool).to_string(),
                 shim_path: path.display().to_string(),
@@ -118,7 +118,7 @@ pub(crate) fn write_shims(
                 skip_reason: Some(SKIP_EXISTING_DIFFERS.to_string()),
             }
         } else {
-            let result = crate::shim_materialize::materialize_executable(soldr_bin, &path)?;
+            let result = crate::shim_materialize::materialize_multicall_shim(soldr_bin, &path)?;
             ToolEntry {
                 name: (*tool).to_string(),
                 shim_path: path.display().to_string(),

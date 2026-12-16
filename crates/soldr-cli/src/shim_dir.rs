@@ -125,11 +125,21 @@ fn persistent_shim_dir_in(
     soldr_bin: &Path,
     tools: &[&str],
 ) -> Result<ShimDirGuard, SoldrError> {
+    persistent_shim_dir_in_with_ops(&crate::shim_materialize::StdLinkOps, base, soldr_bin, tools)
+}
+
+fn persistent_shim_dir_in_with_ops(
+    ops: &dyn crate::shim_materialize::LinkOps,
+    base: &Path,
+    soldr_bin: &Path,
+    tools: &[&str],
+) -> Result<ShimDirGuard, SoldrError> {
     let key = dylint_shim_dir_key(soldr_bin)?;
     let dir_path = base.join(&key);
 
     if shim_dir_is_complete(&dir_path, tools) {
-        mark_shim_dir_used(&dir_path);
+        mark_shim_dir_used(&dir_path, soldr_bin);
+        prune_stale_sibling_shim_dirs(base, &key, SHIM_DIR_IDLE_BEFORE_PRUNE);
         return Ok(ShimDirGuard {
             path: dir_path,
             persistent: true,
@@ -138,16 +148,13 @@ fn persistent_shim_dir_in(
 
     std::fs::create_dir_all(&dir_path).map_err(SoldrError::Io)?;
     for tool in tools {
-        write_shim(&dir_path, tool, soldr_bin)?;
+        write_shim_with_ops(ops, &dir_path, tool, soldr_bin)?;
     }
-    mark_shim_dir_used(&dir_path);
+    mark_shim_dir_used(&dir_path, soldr_bin);
     // Best-effort: drop sibling key dirs from previous soldr binary
-    // identities, but only idle ones. Two soldr binaries legitimately share
-    // one root (an installed soldr and a source build running the local
-    // gate); pruning a sibling on sight deleted the other's in-use
-    // `soldr-daemon` shim, so its broker route failed to spawn on every
-    // alternate run. Failures are ignored: a held-open exe on Windows
-    // self-heals on the next prune.
+    // identities. Siblings whose source binary path no longer exists are
+    // pruned immediately; live siblings (e.g. an installed soldr and a source
+    // build sharing one root) stay until idle for SHIM_DIR_IDLE_BEFORE_PRUNE.
     prune_stale_sibling_shim_dirs(base, &key, SHIM_DIR_IDLE_BEFORE_PRUNE);
     Ok(ShimDirGuard {
         path: dir_path,
@@ -191,10 +198,26 @@ const SHIM_DIR_IDLE_BEFORE_PRUNE: std::time::Duration = std::time::Duration::fro
 
 /// Marker whose mtime records the last run that used a persistent shim dir.
 const SHIM_DIR_LAST_USED: &str = ".last-used";
+/// Marker recording the source `soldr` binary path that minted a persistent
+/// shim dir so siblings whose source binary has been deleted can be pruned
+/// immediately instead of waiting 24h (soldr#5123).
+const SHIM_DIR_SOURCE_PATH: &str = ".source-path";
 
-fn mark_shim_dir_used(dir: &Path) {
+fn mark_shim_dir_used(dir: &Path, soldr_bin: &Path) {
     // Rewriting the marker refreshes its mtime without a file-time setter.
     let _ = std::fs::write(dir.join(SHIM_DIR_LAST_USED), b"used\n");
+    let _ = std::fs::write(
+        dir.join(SHIM_DIR_SOURCE_PATH),
+        format!("{}\n", soldr_bin.to_string_lossy()),
+    );
+}
+
+fn shim_dir_source_is_missing(dir: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(dir.join(SHIM_DIR_SOURCE_PATH)) else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    !trimmed.is_empty() && !Path::new(trimmed).exists()
 }
 
 fn shim_dir_last_used(dir: &Path) -> Option<std::time::SystemTime> {
@@ -213,11 +236,16 @@ fn prune_stale_sibling_shim_dirs(base: &Path, keep_key: &str, max_idle: std::tim
         if entry.file_name().to_string_lossy() == keep_key {
             continue;
         }
-        let idle = shim_dir_last_used(&entry.path())
+        let path = entry.path();
+        if shim_dir_source_is_missing(&path) {
+            let _ = std::fs::remove_dir_all(&path);
+            continue;
+        }
+        let idle = shim_dir_last_used(&path)
             .and_then(|used| now.duration_since(used).ok())
             .unwrap_or_default();
         if idle >= max_idle {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let _ = std::fs::remove_dir_all(&path);
         }
     }
 }
@@ -246,6 +274,15 @@ pub(crate) fn shim_tool_path(dir: &Path, tool: &str) -> PathBuf {
 }
 
 fn write_shim(dir: &Path, tool: &str, soldr_bin: &Path) -> Result<(), SoldrError> {
+    write_shim_with_ops(&crate::shim_materialize::StdLinkOps, dir, tool, soldr_bin)
+}
+
+fn write_shim_with_ops(
+    ops: &dyn crate::shim_materialize::LinkOps,
+    dir: &Path,
+    tool: &str,
+    soldr_bin: &Path,
+) -> Result<(), SoldrError> {
     let path = shim_tool_path(dir, tool);
     // soldr#1856: a maturin/delocate-repaired macOS wheel binary loads its
     // bundled dylibs through `@loader_path/../<pkg>.dylibs/<lib>`. A hardlink
@@ -259,7 +296,7 @@ fn write_shim(dir: &Path, tool: &str, soldr_bin: &Path) -> Result<(), SoldrError
     if soldr_core::self_relocate::exe_depends_on_bundled_wheel_libs(soldr_bin) {
         return write_trampoline_shim(&path, soldr_bin);
     }
-    crate::shim_materialize::materialize_executable(soldr_bin, &path).map(|_| ())
+    crate::shim_materialize::materialize_multicall_shim_with_ops(ops, soldr_bin, &path).map(|_| ())
 }
 
 /// The exact text of a trampoline shim.
@@ -693,5 +730,100 @@ mod tests {
             shim_tool_path(&a.path, "cargo").is_file(),
             "a recently used sibling shim dir must survive another binary's build"
         );
+    }
+
+    #[test]
+    fn persistent_shim_dir_prunes_dead_sibling_immediately_when_source_missing() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let base = temp.path().join("base");
+        let dead_bin = temp.path().join("dead-soldr-bin");
+        let live_bin = temp.path().join("live-soldr-bin");
+        std::fs::write(&dead_bin, b"dead-binary").expect("write dead");
+        std::fs::write(&live_bin, b"live-binary-content").expect("write live");
+        let tools: &[&str] = &["cargo"];
+
+        let dead = persistent_shim_dir_in(&base, &dead_bin, tools).expect("dead build");
+        assert!(dead.path.is_dir());
+
+        // Remove the source binary (e.g. previous CI job's $RUNNER_TEMP).
+        std::fs::remove_file(&dead_bin).expect("remove dead source binary");
+
+        // Building or reusing another binary's shim dir must prune the dead
+        // sibling immediately without waiting 24h.
+        let live = persistent_shim_dir_in(&base, &live_bin, tools).expect("live build");
+        assert!(live.path.is_dir());
+        assert!(
+            !dead.path.exists(),
+            "sibling shim dir whose source binary no longer exists must be pruned immediately"
+        );
+    }
+
+    struct ExdevLinkOps;
+
+    impl crate::shim_materialize::LinkOps for ExdevLinkOps {
+        fn hard_link(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(18))
+        }
+        fn reflink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(18))
+        }
+        fn copy(&self, source: &Path, tmp: &Path) -> std::io::Result<()> {
+            std::fs::copy(source, tmp).map(|_| ())
+        }
+    }
+
+    fn dir_bytes_non_following(dir: &Path) -> u64 {
+        let mut total = 0u64;
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                total += dir_bytes_non_following(&path);
+            } else if meta.is_file() {
+                total += meta.len();
+            }
+        }
+        total
+    }
+
+    #[test]
+    fn cross_mount_exdev_dylint_shim_dir_is_under_5_mib_and_executable() {
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let base = temp.path().join("dylint/shims/v1");
+        let bin = temp.path().join("soldr-dev");
+        let mut payload = format!(
+            "#!/bin/sh\nprintf 'SHIM=%s ARGS=%s\\n' \"${}\" \"$*\"\n#",
+            crate::multicall::SHIM_ARGV0_ENV
+        )
+        .into_bytes();
+        // 2 MiB source: 6 naive copies would total 12 MiB (> 5 MiB ceiling).
+        payload.resize(2 * 1024 * 1024, b'a');
+        payload.push(b'\n');
+        std::fs::write(&bin, &payload).expect("write large fake soldr");
+        crate::platform::fs::permissions::make_executable(&bin).unwrap();
+
+        let guard =
+            persistent_shim_dir_in_with_ops(&ExdevLinkOps, &base, &bin, DYLINT_SHIMMED_TOOLS)
+                .expect("build exdev dylint shim dir");
+        let bytes = dir_bytes_non_following(&base);
+        assert!(
+            bytes < 5 * 1024 * 1024,
+            "dylint/shims/v1 must stay under 5 MiB across EXDEV, got {bytes} bytes"
+        );
+        let cargo_shim = shim_tool_path(&guard.path, "cargo");
+        let out = std::process::Command::new(&cargo_shim)
+            .args(["dylint", "--all"])
+            .output()
+            .expect("execute dylint cargo trampoline");
+        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains(&format!("SHIM={}", cargo_shim.display())),
+            "{stdout}"
+        );
+        assert!(stdout.contains("ARGS=dylint --all"), "{stdout}");
     }
 }
