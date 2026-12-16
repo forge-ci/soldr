@@ -105,11 +105,13 @@ def test_kernal_api_changes_widen_the_platform_only_passes(monkeypatch):
             )
         }
         assert scopes["aarch64-pc-windows-msvc"] == (
-            *PLATFORM,
+            "-p",
+            "soldr-platform",
             "-p",
             "kernal-api",
             "--lib",
         )
+        assert scopes["aarch64-pc-windows-msvc"].count("--lib") == 1
     narrow = {
         s.target: s.flags
         for s in _clippy_scopes(
