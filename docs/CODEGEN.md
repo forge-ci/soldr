@@ -28,3 +28,12 @@ compiler wrapper and cache admission path. Build scripts and procedural
 macros use the compiler's standard backend. On stable, only the compiler
 process for a selected crate gets the crate-specific bootstrap setting
 needed to load a plugin. The wrapper restricts unstable language features.
+
+## Linux jemalloc THP tuning
+
+On Linux hosts with at least 32 GiB of effective available memory and kernel
+Transparent Huge Pages enabled (`always` or `madvise`), `soldr-daemon` injects
+`MALLOC_CONF=thp:always,metadata_thp:always` and
+`_RJEM_MALLOC_CONF=thp:always,metadata_thp:always` for `rustc`/`clippy-driver`/
+`dylint-driver` children unless the caller already set either variable or opted
+out with `SOLDR_DISABLE_JEMALLOC_THP=1` (soldr#4780).

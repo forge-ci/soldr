@@ -22,12 +22,20 @@
 $ErrorActionPreference = "Stop"
 
 $home_dir = [Environment]::GetFolderPath("UserProfile")
+$local_app_data = [Environment]::GetFolderPath("LocalApplicationData")
 $paths = @(
     (Join-Path $home_dir ".soldr\cache"),
+    (Join-Path $home_dir ".soldr\dylint"),
     (Join-Path $home_dir ".soldr\bench"),
     (Join-Path $home_dir ".soldr\runtime"),
     (Join-Path $home_dir ".soldr\state.redb")
 )
+if ($local_app_data) {
+    $paths += (Join-Path $local_app_data "dylint")
+}
+if ($env:DYLINT_LIBRARY_PATH) {
+    $paths += $env:DYLINT_LIBRARY_PATH
+}
 
 Write-Host "Adding Windows Defender exclusions for soldr paths..."
 

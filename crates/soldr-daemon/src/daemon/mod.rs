@@ -64,6 +64,8 @@ pub mod image_hash;
 pub(crate) mod inflight_compiles;
 pub mod ipc;
 pub mod ipc_peer;
+/// soldr#4780 — RAM-gated Linux jemalloc THP `MALLOC_CONF` injection for rustc.
+pub mod jemalloc_thp;
 /// soldr#3053 — registry of pending/recent terminate and cancel decisions.
 pub(crate) mod kill_decisions;
 pub(crate) mod legacy_sha256_memo;

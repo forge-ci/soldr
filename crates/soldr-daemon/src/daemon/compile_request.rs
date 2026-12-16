@@ -29,10 +29,11 @@ pub fn build_compile_request_from(
     cwd: String,
     env: impl IntoIterator<Item = (String, String)>,
 ) -> CompileRequest {
-    let env: Vec<(String, String)> = env
+    let mut env: Vec<(String, String)> = env
         .into_iter()
         .filter(|(k, _)| is_compile_env_var(k))
         .collect();
+    crate::daemon::jemalloc_thp::maybe_inject_jemalloc_thp(rustc_argv, &mut env);
     let lifecycle = build_compile_lifecycle_from(rustc_argv, &env);
     CompileRequest {
         args: rustc_argv.to_vec(),

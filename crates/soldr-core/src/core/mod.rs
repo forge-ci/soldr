@@ -45,6 +45,8 @@ pub mod scope;
 /// soldr#3098 -- staged-write / child-spawn exclusion (re-export of the
 /// platform leaf's lock).
 pub mod spawn_exclusion;
+/// soldr#4780 -- macOS Spotlight `.metadata_never_index` exclusion marker.
+pub mod spotlight;
 mod target_triple;
 mod temp;
 pub mod tool_output;

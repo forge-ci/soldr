@@ -51,7 +51,33 @@ pub use crate::platform_imp::host::resources::{
 };
 
 const PROC_MEMINFO: &str = "/proc/meminfo";
+const LINUX_THP_ENABLED_PATH: &str = "/sys/kernel/mm/transparent_hugepage/enabled";
 pub(crate) const CGROUP_V2_ROOT: &str = "/sys/fs/cgroup";
+
+/// Parse `/sys/kernel/mm/transparent_hugepage/enabled` (e.g. `always [madvise] never`)
+/// and return `Some(true)` when Transparent Huge Pages are enabled (`[always]` or
+/// `[madvise]`), `Some(false)` when `[never]`, or `None` when unparseable (soldr#4780).
+pub fn parse_linux_thp_enabled(text: &str) -> Option<bool> {
+    let active = text.split_whitespace().find_map(|tok| {
+        tok.strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+    })?;
+    match active {
+        "always" | "madvise" => Some(true),
+        "never" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether the running Linux kernel allows Transparent Huge Pages (`always` or
+/// `madvise`), or `None` on non-Linux hosts or when sysfs is unreadable (soldr#4780).
+pub fn linux_thp_enabled() -> Option<bool> {
+    if super::facts::os() != super::facts::HostOs::Linux {
+        return None;
+    }
+    let text = read_text(LINUX_THP_ENABLED_PATH)?;
+    parse_linux_thp_enabled(&text)
+}
 
 /// Optional memory ceiling for Soldr's admission estimates, in MiB.
 pub const MEMORY_BUDGET_MIB_ENV: &str = crate::bootstrap_env::EnvKey::SoldrMemoryBudgetMib.name();
@@ -491,5 +517,22 @@ mod snapshot_tests {
         assert_eq!(inactive_file("inactive_file 123\n"), Some(123));
         assert_eq!(inactive_file("file 100\nfile_dirty 100\n"), Some(0));
         assert_eq!(inactive_file("file 100\nfile_dirty 300\n"), Some(0));
+    }
+
+    #[test]
+    fn parse_linux_thp_enabled_classifies_kernel_modes() {
+        assert_eq!(
+            parse_linux_thp_enabled("always [madvise] never\n"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_linux_thp_enabled("[always] madvise never\n"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_linux_thp_enabled("always madvise [never]\n"),
+            Some(false)
+        );
+        assert_eq!(parse_linux_thp_enabled("unknown"), None);
     }
 }
