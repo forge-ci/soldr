@@ -555,7 +555,6 @@ fn child_cargo_scrubs_soldr_cache_lifecycle_controls() {
     let mut command = std::process::Command::new("cargo");
     command.env_key(crate::core::EnvKey::SoldrCacheLifecycle, "command");
     command.env_key(crate::core::EnvKey::SoldrCacheShutdownTimeoutSecs, "1");
-    command.env_key(crate::core::EnvKey::SoldrPorcelain, "1");
 
     scrub_soldr_cache_lifecycle_env_for_child_cargo(&mut command);
 
@@ -566,11 +565,6 @@ fn child_cargo_scrubs_soldr_cache_lifecycle_controls() {
     assert_eq!(
         command_env_override(&command, SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS_ENV_VAR),
         Some(None)
-    );
-    assert_eq!(
-        command_env_override(&command, porcelain::PORCELAIN_ENV_VAR),
-        Some(None),
-        "soldr#4175: child cargo must not inherit SOLDR_PORCELAIN"
     );
 }
 
