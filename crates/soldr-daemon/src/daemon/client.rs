@@ -93,7 +93,7 @@ const STATE_DB_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Historical protocols that must remain able to retire their daemon during
 /// an in-place upgrade. v27 is the immediately preceding daemon protocol;
 /// v17 is the last protocol whose shutdown acknowledgement lacked identity.
-const SHUTDOWN_COMPAT_PROTOCOL_VERSIONS: &[u32] = &[27, 26, 25, 24, 17];
+const SHUTDOWN_COMPAT_PROTOCOL_VERSIONS: &[u32] = &[28, 27, 26, 25, 24, 17];
 
 /// Default compile-dispatch timeout — rustc may take minutes for a release
 /// build of a large crate, so the default stays generous (30 minutes): a
@@ -334,6 +334,19 @@ pub fn shutdown_direct(sock_path: &Path) -> Result<ShutdownAck, ClientError> {
 pub fn status(sock_path: &Path) -> Result<StatusInfo, ClientError> {
     match submit_request(sock_path, &Request::Status)? {
         Response::Status(info) => Ok(info),
+        Response::Error(msg) => Err(ClientError::Protocol(msg)),
+        other => Err(ClientError::Protocol(format!(
+            "unexpected response: {other:?}"
+        ))),
+    }
+}
+
+/// Request a cooperative in-process diagnostics snapshot from the live daemon
+/// over a separate control connection (soldr#3813).
+pub fn dump_diagnostics(sock_path: &Path) -> Result<String, ClientError> {
+    match submit_request_with_timeout(sock_path, &Request::DumpDiagnostics, Duration::from_secs(3))?
+    {
+        Response::DiagnosticsDump { report } => Ok(report),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(
             "unexpected response: {other:?}"

@@ -942,6 +942,11 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: crate::host_agent_cmd::AgentCommand,
     },
+    /// Inspect or acknowledge recorded daemon/compile stall dumps (soldr#3813)
+    Dumps {
+        #[command(subcommand)]
+        command: crate::cook_watchdog_dump::DumpsSubcommand,
+    },
     /// Show version
     #[command(hide = true)]
     Version {

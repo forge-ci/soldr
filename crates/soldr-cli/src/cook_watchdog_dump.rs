@@ -134,6 +134,11 @@ pub(crate) fn write_stall_dump(paths: &SoldrPaths, phase: &str) -> std::io::Resu
     }
     std::fs::write(dir.join("backtraces-summary.txt"), backtrace_summary)?;
 
+    let daemon_diag =
+        crate::daemon::client::dump_diagnostics(&crate::daemon::client::default_sock_path(paths))
+            .unwrap_or_else(|err| format!("daemon diagnostics dump unavailable: {err:?}\n"));
+    let _ = std::fs::write(dir.join("daemon-diagnostics.txt"), daemon_diag);
+
     let summary = format!(
         "soldr cook stall dump\nphase={phase}\ncook_descendants={}\ndaemon_broker_processes={}\n",
         descendants.len(),
@@ -142,6 +147,102 @@ pub(crate) fn write_stall_dump(paths: &SoldrPaths, phase: &str) -> std::io::Resu
     std::fs::write(dir.join("summary.txt"), summary)?;
 
     Ok(dir)
+}
+
+#[derive(clap::Subcommand, Debug, Clone)]
+pub(crate) enum DumpsSubcommand {
+    /// List recorded stall dump directories (newest first)
+    List,
+    /// Print the newest stall dump summary and daemon diagnostics
+    Show,
+    /// Acknowledge pending stall dumps so startup warnings clear
+    Ack,
+}
+
+const DUMP_ACK_MARKER: &str = ".acked";
+
+/// Return recorded stall dump directories under `<cache>/logs`, newest first.
+pub(crate) fn list_stall_dumps(paths: &SoldrPaths) -> Vec<PathBuf> {
+    let logs = paths.cache.join("logs");
+    let Ok(entries) = std::fs::read_dir(&logs) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("cook-stall-"))
+        })
+        .collect();
+    dirs.sort();
+    dirs.reverse();
+    dirs
+}
+
+/// Return a one-line warning when an unacknowledged stall dump is waiting (soldr#3813).
+pub(crate) fn unacked_dump_warning(paths: &SoldrPaths) -> Option<String> {
+    let newest = list_stall_dumps(paths)
+        .into_iter()
+        .find(|dir| !dir.join(DUMP_ACK_MARKER).exists())?;
+    Some(format!(
+        "soldr: a daemon stall dump is waiting at {}; attach it to an issue, then run 'soldr dumps ack'",
+        newest.display()
+    ))
+}
+
+/// Mark every recorded stall dump directory as acknowledged (soldr#3813).
+pub(crate) fn ack_stall_dumps(paths: &SoldrPaths) -> std::io::Result<usize> {
+    let mut acked = 0usize;
+    for dir in list_stall_dumps(paths) {
+        let marker = dir.join(DUMP_ACK_MARKER);
+        if !marker.exists() {
+            std::fs::write(&marker, b"acked\n")?;
+            acked += 1;
+        }
+    }
+    Ok(acked)
+}
+
+pub(crate) fn run_dumps_command(command: DumpsSubcommand) -> Result<(), crate::core::SoldrError> {
+    let paths = SoldrPaths::new()?;
+    match command {
+        DumpsSubcommand::List => {
+            let dumps = list_stall_dumps(&paths);
+            if dumps.is_empty() {
+                println!("no stall dumps recorded");
+            } else {
+                for dir in dumps {
+                    let state = if dir.join(DUMP_ACK_MARKER).exists() {
+                        "acked"
+                    } else {
+                        "unacked"
+                    };
+                    println!("{state}\t{}", dir.display());
+                }
+            }
+        }
+        DumpsSubcommand::Show => {
+            let Some(newest) = list_stall_dumps(&paths).into_iter().next() else {
+                println!("no stall dumps recorded");
+                return Ok(());
+            };
+            println!("dump: {}", newest.display());
+            for name in ["summary.txt", "daemon-diagnostics.txt"] {
+                if let Ok(text) = std::fs::read_to_string(newest.join(name)) {
+                    println!("--- {name} ---\n{text}");
+                }
+            }
+        }
+        DumpsSubcommand::Ack => {
+            let count = ack_stall_dumps(&paths)?;
+            println!("acknowledged {count} stall dump(s)");
+        }
+    }
+    Ok(())
 }
 
 /// Terminate every descendant of this process (the cook subprocess tree).
@@ -489,5 +590,31 @@ mod retention_tests {
         for n in 5..25 {
             assert!(tmp.path().join(format!("cook-stall-{n:03}")).exists());
         }
+    }
+
+    #[test]
+    fn list_warn_and_ack_stall_dumps_round_trip() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(tmp.path().join("root"));
+        assert!(list_stall_dumps(&paths).is_empty());
+        assert!(unacked_dump_warning(&paths).is_none());
+
+        let older = paths.cache.join("logs").join("cook-stall-20260101T000000Z");
+        let newer = paths.cache.join("logs").join("cook-stall-20260102T000000Z");
+        std::fs::create_dir_all(&older).unwrap();
+        std::fs::create_dir_all(&newer).unwrap();
+
+        let listed = list_stall_dumps(&paths);
+        assert_eq!(listed, vec![newer.clone(), older.clone()]);
+        let warning = unacked_dump_warning(&paths).expect("unacked dump warning");
+        assert!(
+            warning.contains("cook-stall-20260102T000000Z"),
+            "warning should point to newest dump: {warning}"
+        );
+        assert!(warning.contains("soldr dumps ack"));
+
+        assert_eq!(ack_stall_dumps(&paths).unwrap(), 2);
+        assert!(unacked_dump_warning(&paths).is_none());
+        assert_eq!(ack_stall_dumps(&paths).unwrap(), 0);
     }
 }

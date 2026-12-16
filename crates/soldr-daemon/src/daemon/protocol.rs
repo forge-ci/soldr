@@ -118,7 +118,10 @@ use serde::{Deserialize, Serialize};
 /// * v27: status reports admission queue entries and daemon progress counters.
 /// * v28 (soldr#4966): BuildSessionEnd acknowledges with session-scoped
 ///   CompileStats when complete, or a bare Ack when unavailable.
-pub const PROTOCOL_VERSION: u32 = 28;
+/// * v29 (soldr#3813): adds `Request::DumpDiagnostics` /
+///   `Response::DiagnosticsDump` for cooperative daemon-side stall dumps over
+///   a separate control connection.
+pub const PROTOCOL_VERSION: u32 = 29;
 
 /// Chunk granularity for streamed compile output (#983 Phase 5b), now
 /// emitted as SESSION frames. 64 KiB is the same buffer size cargo's own pipe readers use
@@ -160,6 +163,10 @@ pub enum Request {
     /// Request-response: return a small structured snapshot of daemon
     /// state. Used by `soldr daemon status`.
     Status,
+    /// Request-response (v29, soldr#3813): capture an in-process daemon
+    /// diagnostics snapshot (in-flight compiles, admission state, maintenance
+    /// activity) over a separate control connection when a stall watchdog fires.
+    DumpDiagnostics,
     /// Request-response: ask the daemon to drain and exit. Used by
     /// `soldr daemon stop` and (Phase 3) linked-zccache shutdown.
     Shutdown,
@@ -461,6 +468,10 @@ pub enum Response {
     ResidentCapacityAcquired {
         permits: u32,
     },
+    /// Reply to [`Request::DumpDiagnostics`] (v29, soldr#3813).
+    DiagnosticsDump {
+        report: String,
+    },
 }
 
 /// Identity of the daemon generation that accepted a shutdown request.
@@ -675,8 +686,8 @@ mod tests {
     // soldr#2023 renamed this from the v20 spelling when the daemon began
     // publishing its applied compile limit.
     #[test]
-    fn protocol_version_is_v28_with_build_stats() {
-        assert_eq!(PROTOCOL_VERSION, 28);
+    fn protocol_version_is_v29_with_diagnostics_dump() {
+        assert_eq!(PROTOCOL_VERSION, 29);
     }
 
     #[test]

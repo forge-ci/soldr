@@ -158,9 +158,8 @@ fn session_compile_e2e_real_rustc_through_the_bridge() {
             };
 
             // Real embedded zccache service in an isolated temp root.
-            let daemon = test_daemon_identity();
             let paths = SoldrPaths::with_root(temp.path().join("root"));
-            let service = SoldrZccacheService::start(&paths, &daemon)
+            let service = SoldrZccacheService::start(&paths)
                 .await
                 .expect("start embedded zccache service");
             let db_path = temp.path().join("state.sqlite3");
@@ -302,9 +301,8 @@ fn session_client_disconnect_mid_compile_aborts_without_reply() {
                     as i32,
             };
 
-            let daemon = test_daemon_identity();
             let paths = SoldrPaths::with_root(temp.path().join("root"));
-            let service = SoldrZccacheService::start(&paths, &daemon)
+            let service = SoldrZccacheService::start(&paths)
                 .await
                 .expect("start embedded zccache service");
 
@@ -509,7 +507,6 @@ fn session_compile_extern_crate_survives_corrupt_fjall_kv_and_exec_kv_collision(
             )
             .expect("write app.rs");
 
-            let daemon = test_daemon_identity();
             let paths = SoldrPaths::with_root(temp.path().join("root"));
 
             // Pre-populate BOTH a corrupt `fjall-kv/` (which previously panicked on the
@@ -525,7 +522,7 @@ fn session_compile_extern_crate_survives_corrupt_fjall_kv_and_exec_kv_collision(
             std::fs::create_dir_all(version_root.join("kv").join("exec-probe-v1"))
                 .expect("create exec kv dir");
 
-            let service = SoldrZccacheService::start(&paths, &daemon)
+            let service = SoldrZccacheService::start(&paths)
                 .await
                 .expect("start embedded zccache service");
             let make_start = |args: Vec<String>| super::SessionStart {

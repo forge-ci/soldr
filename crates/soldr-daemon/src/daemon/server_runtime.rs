@@ -105,6 +105,15 @@ pub fn run(opts: ServerOptions) -> Result<(), ServerError> {
     // Opt-in async-runtime instrumentation. Must run before the runtime
     // is built so console-subscriber's aggregator is in place.
     maybe_init_tokio_console();
+    // soldr#4000: widen any inherited pinned CPU affinity BEFORE forking the
+    // spawn helper or sizing the Tokio runtime so neither child compilers nor
+    // daemon workers stay trapped on a single core from a pinned broker scope.
+    if let Some(reset) = crate::platform::process::affinity::widen_cpu_affinity() {
+        eprintln!(
+            "soldr-daemon: widened inherited CPU affinity from {} to {} online CPUs (soldr#4000)",
+            reset.before, reset.after
+        );
+    }
     // soldr#4309: start the small spawn helper while this process is still
     // small, so bounded child runs never fork the whole daemon.
     if let Err(error) = crate::platform::process::spawn_helper::enable_current_exe() {
@@ -212,14 +221,26 @@ async fn run_async_recording(
     let control_listener = claim_control_endpoint(&paths)?;
     bringup.phase(crate::daemon::bringup::phase::CONTROL_ENDPOINT);
 
+    // soldr#4208: start the embedded compile service concurrently with
+    // `current_daemon_process` (image hashing) instead of blocking zccache
+    // bringup behind `daemon_identity`.
+    let compile_paths = paths.clone();
+    let early_compile_handle =
+        kernal_api::rt::tokio::spawn(async move { start_compile_service(&compile_paths).await });
+
     let db_path = builds_db_path(&paths);
     let events_db = events_db_path(&paths);
     let targets_db = targets_db_path(&paths);
     let cook_db = cook_db_path(&paths);
     let start_instant = Instant::now();
     let idle_timeout_secs = u32::try_from(opts.idle_timeout.as_secs()).ok();
-    let daemon_identity = current_daemon_process(&paths, idle_timeout_secs)
-        .map_err(|err| ServerError::Io(std::io::Error::other(err.to_string())))?;
+    let identity_paths = paths.clone();
+    let daemon_identity = kernal_api::rt::tokio::task::spawn_blocking(move || {
+        current_daemon_process(&identity_paths, idle_timeout_secs)
+    })
+    .await
+    .map_err(|err| ServerError::Io(std::io::Error::other(err.to_string())))?
+    .map_err(|err| ServerError::Io(std::io::Error::other(err.to_string())))?;
     bringup.phase(crate::daemon::bringup::phase::DAEMON_IDENTITY);
 
     // soldr#3169: serve the control endpoint from here rather than from the
@@ -335,13 +356,15 @@ async fn run_async_recording(
         )?;
     bringup.phase(crate::daemon::bringup::phase::ENDPOINT_SERVERS);
 
-    // Embedded zccache initializes asynchronously. The first operation that
-    // actually needs it awaits this task through `CompileServiceReadiness`;
-    // broker probes remain independent and responsive throughout.
-    let compile_paths = paths.clone();
-    let compile_identity = daemon_identity.clone();
+    // Forward the already-running compile service startup task (spawned before
+    // `daemon_identity` in soldr#4208) into `CompileServiceReadiness`.
     let compile_handle = kernal_api::rt::tokio::spawn(async move {
-        let result = start_compile_service(&compile_paths, &compile_identity).await;
+        let result = match early_compile_handle.await {
+            Ok(result) => result,
+            Err(error) => Err(ServerError::Io(std::io::Error::other(format!(
+                "embedded compile service task failed: {error}"
+            )))),
+        };
         match &result {
             Ok(service) => compile_publisher.publish(Ok(Arc::clone(service))),
             Err(error) => compile_publisher.publish(Err(format!(

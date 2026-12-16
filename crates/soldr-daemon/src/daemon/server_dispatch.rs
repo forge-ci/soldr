@@ -11,7 +11,14 @@ where
     let Some(req) = read_control_request(&mut stream, &mut control).await else {
         return Ok(());
     };
-    let _in_flight = if matches!(req, Request::AcquireResidentCapacity { .. } | Request::Status | Request::RecordTargetTouch { .. } | Request::CookTouch { .. }) {
+    let _in_flight = if matches!(
+        req,
+        Request::AcquireResidentCapacity { .. }
+            | Request::Status
+            | Request::DumpDiagnostics
+            | Request::RecordTargetTouch { .. }
+            | Request::CookTouch { .. }
+    ) {
         None
     } else {
         match Arc::clone(&control.in_flight).try_acquire_owned() {
@@ -32,14 +39,30 @@ where
     // arrives during bringup is acknowledged instead of timing out the bound.
     // A client that already closed makes this write fail, which is fine: its
     // frame was received, which is all the ack exists to prove.
-    if matches!(
+    let is_receipt_ack_request = matches!(
         req,
         Request::RecordTargetTouch { .. } | Request::CookTouch { .. }
-    ) {
+    );
+    if is_receipt_ack_request {
         let _ = write_frame_async(&mut stream, &Response::Ack).await;
     }
     if !request_is_cancel_safe(&req) {
-        return dispatch_request(req, &mut control, peer, &mut stream).await;
+        let result = dispatch_request(req, &mut control, peer, &mut stream).await;
+        if is_receipt_ack_request {
+            // soldr#4144: half-close the write side and briefly wait for the
+            // client to close after reading `Response::Ack` so the broker's
+            // `copy_bidirectional` flushes the ack frame cleanly instead of
+            // tearing down the tunnel with ECONNRESET / broken pipe.
+            use kernal_api::rt::tokio::io::AsyncWriteExt;
+            let _ = stream.shutdown().await;
+            let mut eof_probe = [0_u8; 1];
+            let _ = kernal_api::rt::tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                stream.read(&mut eof_probe),
+            )
+            .await;
+        }
+        return result;
     }
     // soldr#3839: a read-only request whose client hangs up is abandoned
     // instead of holding its task and socket until a wedged handler returns.
@@ -146,6 +169,7 @@ fn request_is_cancel_safe(req: &Request) -> bool {
         req,
         Request::ListTargetRegistry
             | Request::Status
+            | Request::DumpDiagnostics
             | Request::CompileStats
             | Request::BuildLogInputs { .. }
             | Request::ListBuilds { .. }
@@ -155,12 +179,53 @@ fn request_is_cancel_safe(req: &Request) -> bool {
 
 /// Does this request restart the idle clock? (soldr#4335)
 ///
-/// Passive health probes (`Status`, `CompileStats`) do not: the broker and
-/// `soldr status` poll them, and when a probe counted as activity, a probed
-/// daemon never went idle at all. Gate and fixture routes, which nothing
-/// will ever build on again, lived on for hours because of this.
+/// Passive health probes (`Status`, `CompileStats`, `DumpDiagnostics`) do not:
+/// the broker and `soldr status` poll them, and when a probe counted as
+/// activity, a probed daemon never went idle at all.
 fn request_counts_as_activity(req: &Request) -> bool {
-    !matches!(req, Request::Status | Request::CompileStats)
+    !matches!(
+        req,
+        Request::Status | Request::CompileStats | Request::DumpDiagnostics
+    )
+}
+
+/// Build an in-process daemon diagnostics snapshot for `Request::DumpDiagnostics`
+/// without blocking on SQLite or compile-service locks (soldr#3813).
+fn build_daemon_diagnostics_dump(state: &State) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(out, "soldr-daemon cooperative diagnostics dump (soldr#3813)");
+    let _ = writeln!(
+        out,
+        "pid={} version={} protocol={} uptime_secs={}",
+        std::process::id(),
+        crate::core::version(),
+        crate::daemon::protocol::PROTOCOL_VERSION,
+        state.start_instant.elapsed().as_secs()
+    );
+    let _ = writeln!(
+        out,
+        "requests_served={} shutdown_requested={} maintenance_active={}",
+        state.request_count.load(std::sync::atomic::Ordering::Relaxed),
+        state.shutdown.is_requested(),
+        state.maintenance_activity.is_active()
+    );
+    let inflight = crate::daemon::inflight_compiles::snapshot();
+    let _ = writeln!(out, "inflight_compiles ({}):", inflight.len());
+    for entry in &inflight {
+        let _ = writeln!(
+            out,
+            "  id={} crate={} unit={} elapsed_ms={}",
+            entry.id,
+            entry.crate_name.as_deref().unwrap_or("<unknown>"),
+            entry.unit_key.as_deref().unwrap_or("<unknown>"),
+            entry.elapsed_ms
+        );
+    }
+    let admission =
+        crate::admission_progress::snapshot_with_adaptive(state.compile_service.adaptive_status());
+    let _ = writeln!(out, "admission: {admission:?}");
+    out
 }
 
 // Explicit persistence boundary used by archive export and soldr cache flush.
@@ -329,6 +394,10 @@ where
         Request::Status => {
             let info = kernal_api::rt::tokio::task::spawn_blocking(move || state.status()).await.map_err(std::io::Error::other)?;
             let _ = write_frame_async(&mut stream, &Response::Status(info)).await;
+        }
+        Request::DumpDiagnostics => {
+            let report = build_daemon_diagnostics_dump(&state);
+            let _ = write_frame_async(&mut stream, &Response::DiagnosticsDump { report }).await;
         }
         Request::Shutdown => {
             peer.record_shutdown_requested(&state.paths, state.daemon_identity.started_at_unix_ms);

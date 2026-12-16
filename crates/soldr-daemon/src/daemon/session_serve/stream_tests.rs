@@ -260,9 +260,8 @@ fn session_compile_forwards_metadata_artifact_before_exit() {
         std::fs::create_dir_all(&out_dir).expect("create out dir");
         std::fs::write(project.join("src/lib.rs"), heavy_source()).expect("write source");
 
-        let daemon = test_daemon_identity();
         let paths = SoldrPaths::with_root(temp.path().join("root"));
-        let service = SoldrZccacheService::start(&paths, &daemon)
+        let service = SoldrZccacheService::start(&paths)
             .await
             .expect("start embedded zccache service");
         let extra: Vec<String> = [

@@ -231,7 +231,55 @@ impl BuildRootLease {
             |line| eprintln!("{line}"),
         )
     }
+}
 
+fn open_lease_file_resilient(
+    dir: &Path,
+    lock_path: &Path,
+) -> io::Result<(File, Option<soldr_platform::fs::identity::HardlinkIdentity>)> {
+    let file = match OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir)?;
+            OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(lock_path)?
+        }
+        Err(error) => return Err(error),
+    };
+    let identity = file
+        .metadata()
+        .ok()
+        .and_then(|meta| soldr_platform::fs::identity::hardlink_identity(&meta));
+    Ok((file, identity))
+}
+
+fn lock_matches_current_path(
+    opened_id: Option<soldr_platform::fs::identity::HardlinkIdentity>,
+    lock_path: &Path,
+) -> bool {
+    let Some(opened) = opened_id else {
+        return true;
+    };
+    let Ok(meta) = fs::metadata(lock_path) else {
+        return false;
+    };
+    let Some(current) = soldr_platform::fs::identity::hardlink_identity(&meta) else {
+        return true;
+    };
+    opened.dev == current.dev && opened.index == current.index
+}
+
+impl BuildRootLease {
     fn acquire_with_intervals(
         paths: &SoldrPaths,
         wait_slice: Duration,
@@ -244,42 +292,42 @@ impl BuildRootLease {
         let lock_path = maintenance_lock_path(paths);
 
         // Fast path: uncontended acquisition creates no waiter files.
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&lock_path)?;
-        match kernal_api::platform::fs::try_lock_shared_owned(file) {
-            Ok(lock) => return Ok(Self { _lock: lock }),
-            Err(error) if is_retryable_lease_contention(&error) => {}
-            Err(error) => {
-                return Err(io::Error::new(
-                    error.kind(),
-                    format!(
-                        "could not acquire the build lease at {}: {error}",
-                        lock_path.display()
-                    ),
-                ));
+        for _ in 0..4 {
+            let (file, opened_id) = open_lease_file_resilient(&dir, &lock_path)?;
+            match kernal_api::platform::fs::try_lock_shared_owned(file) {
+                Ok(lock) if lock_matches_current_path(opened_id, &lock_path) => {
+                    return Ok(Self { _lock: lock });
+                }
+                Ok(_) => continue,
+                Err(error) if is_retryable_lease_contention(&error) => break,
+                Err(error) => {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!(
+                            "could not acquire the build lease at {}: {error}",
+                            lock_path.display()
+                        ),
+                    ));
+                }
             }
         }
 
         // Contended path: advertise that a build is waiting so maintenance
         // yields at its next boundary, and keep waiting across bounded slices
-        // until the exclusive holder releases the lock.
-        let _waiter = BuildWaiterGuard::register(paths);
+        // until the exclusive holder releases the lock. Re-open on every slice
+        // and verify `(dev, ino)` so an unlinked lock file or wiped lease dir
+        // never traps the waiter on a ghost inode (soldr#4287).
+        let mut waiter = BuildWaiterGuard::register(paths);
         let started = Instant::now();
         let mut last_report: Option<Instant> = None;
 
         loop {
-            let file = OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .truncate(false)
-                .open(&lock_path)?;
+            if !waiter.as_ref().is_some_and(|w| w.path.exists()) {
+                waiter = BuildWaiterGuard::register(paths);
+            }
+            let (file, opened_id) = open_lease_file_resilient(&dir, &lock_path)?;
             match kernal_api::platform::fs::lock_shared_owned_for(file, wait_slice) {
-                Ok(lock) => {
+                Ok(lock) if lock_matches_current_path(opened_id, &lock_path) => {
                     if last_report.is_some() {
                         on_diagnostic(&format!(
                             "soldr: acquired build lease at {} after {:.1}s",
@@ -289,6 +337,7 @@ impl BuildRootLease {
                     }
                     return Ok(Self { _lock: lock });
                 }
+                Ok(_) => continue,
                 Err(error) if is_retryable_lease_contention(&error) => {
                     let now = Instant::now();
                     let elapsed = now.saturating_duration_since(started);
@@ -348,25 +397,25 @@ impl MaintenanceLease {
         }
         let dir = lease_dir(paths);
         fs::create_dir_all(&dir)?;
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(maintenance_lock_path(paths))?;
-        match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
-            Ok(lock) => {
-                let holder_path = maintenance_holder_path(paths);
-                let info = MaintenanceHolderInfo::for_current_process(reason);
-                let _ = fs::write(&holder_path, info.format_file());
-                Ok(Some(Self {
-                    holder_path,
-                    _lock: lock,
-                }))
+        let lock_path = maintenance_lock_path(paths);
+        for _ in 0..4 {
+            let (file, opened_id) = open_lease_file_resilient(&dir, &lock_path)?;
+            match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
+                Ok(lock) if lock_matches_current_path(opened_id, &lock_path) => {
+                    let holder_path = maintenance_holder_path(paths);
+                    let info = MaintenanceHolderInfo::for_current_process(reason);
+                    let _ = fs::write(&holder_path, info.format_file());
+                    return Ok(Some(Self {
+                        holder_path,
+                        _lock: lock,
+                    }));
+                }
+                Ok(_) => continue,
+                Err(error) if lock_is_held(&error) => return Ok(None),
+                Err(error) => return Err(error),
             }
-            Err(error) if lock_is_held(&error) => Ok(None),
-            Err(error) => Err(error),
         }
+        Ok(None)
     }
 }
 
@@ -457,6 +506,7 @@ pub fn any_active(paths: &SoldrPaths) -> io::Result<bool> {
         }
         let file = match OpenOptions::new().read(true).write(true).open(&path) {
             Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) if lock_is_held(&error) => return Ok(true),
             Err(error) => return Err(error),
         };
@@ -735,5 +785,44 @@ mod tests {
             MaintenanceLease::try_acquire(&paths).unwrap().is_some(),
             "maintenance resumes once no live waiter exists"
         );
+    }
+
+    /// soldr#4287: if `build-leases/` or `root-maintenance.lock` is removed
+    /// while a build is contending for the lease, the waiter recreates the
+    /// directory/lock and acquires the live inode instead of failing ENOENT
+    /// or locking an unlinked ghost inode.
+    #[test]
+    fn build_lease_recovers_when_lease_dir_removed_during_contention() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(temp.path().join("owned"));
+
+        let maint = MaintenanceLease::try_acquire_with_reason(&paths, "wipe test")
+            .unwrap()
+            .expect("acquire maintenance");
+        let paths_clone = paths.clone();
+        let waiter = std::thread::spawn(move || {
+            BuildRootLease::acquire_with_intervals(
+                &paths_clone,
+                Duration::from_millis(20),
+                Duration::from_millis(10),
+                Duration::from_millis(50),
+                |_| {},
+            )
+        });
+        std::thread::sleep(Duration::from_millis(40));
+        // Simulate a concurrent slot wipe removing `build-leases/` while
+        // maintenance holds the original inode and a build is waiting.
+        let _ = fs::remove_dir_all(lease_dir(&paths));
+        drop(maint);
+
+        let lease = waiter
+            .join()
+            .expect("waiter thread")
+            .expect("build lease must recover from removed lease dir");
+        assert!(
+            maintenance_lock_path(&paths).exists(),
+            "recovered lease must recreate root-maintenance.lock on disk"
+        );
+        drop(lease);
     }
 }

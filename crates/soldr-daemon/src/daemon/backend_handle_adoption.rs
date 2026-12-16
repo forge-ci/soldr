@@ -137,22 +137,43 @@ pub fn broker_service_name() -> io::Result<String> {
             )
         })
         .unwrap_or_else(|| PathBuf::from("soldr-daemon"));
-    let daemon = resolve_daemon_image_for_route(&paths, sibling);
+    let daemon = resolve_daemon_image_for_route_with_current(&paths, &current, sibling);
     broker_service_name_for(&paths, &daemon)
 }
 
-/// Pick the daemon image whose hash names the broker route.
+/// Pick the daemon image whose hash names the broker route (soldr#2634, soldr#4814).
 ///
-/// The sibling guess covers the main soldr binary, whose install dir
-/// carries a `soldr-daemon` alias. Compiler wrapper shims live in the
-/// versioned shims directory, which has no daemon sibling — and the
-/// invocations that reach a shim without `SOLDR_BROKER_SERVICE` are
-/// exactly the env-sanitized ones (cargo-dylint's driver build scrubs the
-/// front door's route export; soldr#2634). Recover from the broker route
-/// claim instead: it records the executable of the daemon the broker
-/// currently fronts, which is the image identity the route was registered
-/// under. A missing or unreadable claim keeps the sibling guess so the
-/// resulting error still names the expected location.
+/// The sibling guess covers the main soldr binary, whose install dir carries a
+/// `soldr-daemon` alias. Compiler wrapper shims live in the versioned shims
+/// directory, which has no daemon sibling — and the invocations that reach a
+/// shim without `SOLDR_BROKER_SERVICE` are env-sanitized ones (or direct PATH
+/// shims). Prefer:
+/// 1. the sibling `soldr-daemon` if present,
+/// 2. an active live generation owner's image (or legacy route claim) on this root,
+/// 3. the running multicall binary `current_exe` itself (byte-identical to the
+///    front door image, so `broker_route_identity` converges on one route per
+///    `(root, version, image_hash)` regardless of multicall alias path).
+pub(crate) fn resolve_daemon_image_for_route_with_current(
+    paths: &SoldrPaths,
+    current: &Path,
+    sibling: PathBuf,
+) -> PathBuf {
+    let resolved = resolve_daemon_image_for_route(paths, sibling);
+    if resolved.is_file() {
+        return resolved;
+    }
+    if let Some(owner) = crate::daemon::other_generations::live_generation_owners(paths)
+        .into_iter()
+        .find(|owner| owner.exe.is_file())
+    {
+        return owner.exe;
+    }
+    if current.is_file() {
+        return current.to_path_buf();
+    }
+    resolved
+}
+
 fn resolve_daemon_image_for_route(paths: &SoldrPaths, sibling: PathBuf) -> PathBuf {
     if sibling.is_file() {
         return sibling;

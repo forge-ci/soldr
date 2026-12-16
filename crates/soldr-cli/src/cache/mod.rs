@@ -120,6 +120,12 @@ pub(crate) struct StatusOutput {
     fallbacks: crate::compile_fallback_rollup::FallbackRollup,
     /// Rollup of explicit `ZCCACHE_DISABLE=1` cache-bypass sessions (soldr#4203).
     cache_bypasses: crate::cache_bypass::BypassRollup,
+    /// Resolved Cargo home used for builds (`~/.cargo`, explicit, etc., soldr#4402).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cargo_home: Option<String>,
+    /// Source that selected `cargo_home` (`host`, `explicit`, `project`, `scope`, `managed`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cargo_home_source: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -168,6 +174,8 @@ pub(crate) fn version_output() -> VersionOutput {
 pub(crate) fn collect_status_output(cache_enabled: bool) -> Result<StatusOutput, SoldrError> {
     let target = crate::core::TargetTriple::detect()?;
     let paths = SoldrPaths::new()?;
+    let cargo_home_info =
+        crate::binaries::build_cargo_home(std::env::current_dir().ok().as_deref());
     Ok(StatusOutput {
         schema_version: JSON_SCHEMA_VERSION,
         command: "status",
@@ -193,6 +201,10 @@ pub(crate) fn collect_status_output(cache_enabled: bool) -> Result<StatusOutput,
             &paths,
             crate::cache_bypass::STATUS_RECENT_LIMIT,
         ),
+        cargo_home: cargo_home_info
+            .as_ref()
+            .map(|(home, _)| home.display().to_string()),
+        cargo_home_source: cargo_home_info.map(|(_, source)| source),
     })
 }
 

@@ -1,114 +1,12 @@
-//! Legacy embedded zccache cache-root migration and sweep (extracted
-//! from zccache_embedded.rs to keep that file under the 1000-LOC
-//! budget).
+//! Retired embedded zccache cache-root sweep and measurement (extracted from
+//! `zccache_embedded.rs` to keep that file under the 1000-LOC budget).
+//!
+//! Legacy pre-#1651 cache-root migration was retired in soldr#4208 so
+//! `SoldrZccacheService::start` no longer depends on `daemon_identity` and can
+//! start concurrently with image hashing. Leftover 32-hex legacy directories
+//! are ignored by startup and reclaimed by [`sweep_legacy_cache_roots`].
 
 use super::*;
-use kernal_api::log::tracing;
-
-/// Re-home the pre-#1651 backend directory into the stable namespace.
-///
-/// The legacy identity hashed `(SoldrPaths::root, current_exe path)`. For a
-/// normal in-place upgrade we can derive that exact path and prefer it even
-/// when stale sibling identities exist. A cache restored to a different root
-/// cannot recover the old root string, so it selects the uniquely most-recent
-/// legacy backend instead. `soldr save` flushes the active backend immediately
-/// before archiving and preserves nanosecond mtimes, making that ordering
-/// durable across load. A tied newest mtime is rejected rather than silently
-/// starting with an arbitrary cold cache.
-pub(crate) fn migrate_legacy_cache_root(
-    paths: &SoldrPaths,
-    daemon_identity: &DaemonProcess,
-    stable_root: &std::path::Path,
-) -> Result<(), EmbeddedServiceError> {
-    if stable_root.exists() {
-        return Ok(());
-    }
-
-    let parent = stable_root
-        .parent()
-        .expect("private zccache cache root always has a parent");
-    if !parent.exists() {
-        return Ok(());
-    }
-    crate::cache_lib::path_safety::validate_owned_directory(&paths.root, parent)?;
-
-    let exact_legacy = private_zccache_cache_root(
-        paths,
-        &derive_legacy_identity(paths, &daemon_identity.exe_path),
-    );
-    if std::fs::symlink_metadata(&exact_legacy).is_ok_and(|metadata| {
-        metadata.is_dir() && !crate::cache_lib::path_safety::is_link_or_reparse(&metadata)
-    }) {
-        std::fs::rename(&exact_legacy, stable_root)?;
-        tracing::info!(
-            from = %exact_legacy.display(),
-            to = %stable_root.display(),
-            "migrated exact legacy embedded zccache backend"
-        );
-        return Ok(());
-    }
-
-    let mut candidates = Vec::new();
-    for entry in std::fs::read_dir(parent)? {
-        let entry = entry?;
-        let metadata = std::fs::symlink_metadata(entry.path())?;
-        if metadata.is_dir()
-            && !crate::cache_lib::path_safety::is_link_or_reparse(&metadata)
-            && is_legacy_identity_name(&entry.file_name())
-        {
-            candidates.push((latest_tree_mtime(&entry.path())?, entry.path()));
-        }
-    }
-    if candidates.is_empty() {
-        return Ok(());
-    }
-    let selected = select_legacy_candidate(parent, candidates)?;
-    std::fs::rename(&selected, stable_root)?;
-    tracing::warn!(
-        from = %selected.display(),
-        to = %stable_root.display(),
-        "migrated most recently flushed legacy embedded zccache backend from a relocated cache"
-    );
-    Ok(())
-}
-
-pub(super) fn select_legacy_candidate(
-    parent: &std::path::Path,
-    mut candidates: Vec<(SystemTime, PathBuf)>,
-) -> Result<PathBuf, EmbeddedServiceError> {
-    candidates.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
-    if candidates.len() > 1 && candidates[0].0 == candidates[1].0 {
-        let newest = candidates[0].0;
-        return Err(EmbeddedServiceError::AmbiguousLegacyCache {
-            root: parent.to_path_buf(),
-            candidates: candidates
-                .into_iter()
-                .take_while(|(mtime, _)| *mtime == newest)
-                .map(|(_, path)| path)
-                .collect(),
-        });
-    }
-    Ok(candidates
-        .into_iter()
-        .next()
-        .expect("caller rejects an empty legacy candidate list")
-        .1)
-}
-
-pub(super) fn derive_legacy_identity(
-    paths: &SoldrPaths,
-    exe_path: &std::path::Path,
-) -> HostIdentity {
-    let mut hasher = StreamHasher::new();
-    hasher.update(paths.root.as_os_str().to_string_lossy().as_bytes());
-    hasher.update(exe_path.as_os_str().to_string_lossy().as_bytes());
-    let id = hasher.finalize().to_hex()[..32].to_string();
-    HostIdentity {
-        product: "soldr".to_string(),
-        instance_id: id.clone(),
-        workspace_id: id,
-    }
-}
 
 fn is_legacy_identity_name(name: &std::ffi::OsStr) -> bool {
     let Some(name) = name.to_str() else {

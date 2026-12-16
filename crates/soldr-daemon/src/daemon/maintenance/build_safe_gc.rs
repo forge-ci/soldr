@@ -351,7 +351,7 @@ mod tests {
             let fx = seed_build_safe_gc_fixture(&paths, t0);
 
             let service = Arc::new(
-                SoldrZccacheService::start(&paths, &store_test_daemon_identity())
+                SoldrZccacheService::start(&paths)
                     .await
                     .expect("start embedded zccache service"),
             );

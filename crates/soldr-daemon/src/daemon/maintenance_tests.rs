@@ -855,13 +855,9 @@ fn a_build_holding_the_root_lease_no_longer_starves_the_store_pass() {
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).expect("root");
         let service = Arc::new(
-            SoldrZccacheService::start_with_max_cache_bytes(
-                &paths,
-                &store_test_daemon_identity(),
-                FORCED_PRESSURE_BUDGET_BYTES,
-            )
-            .await
-            .expect("start embedded zccache service"),
+            SoldrZccacheService::start_with_max_cache_bytes(&paths, FORCED_PRESSURE_BUDGET_BYTES)
+                .await
+                .expect("start embedded zccache service"),
         );
         let retired = crate::zccache_embedded::embedded_cache_root(&paths).join("v0.0.1");
         std::fs::create_dir_all(&retired).expect("retired store");
@@ -1015,7 +1011,7 @@ fn status_reports_retired_store_bytes() {
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).expect("root");
         let service = Arc::new(
-            SoldrZccacheService::start(&paths, &store_test_daemon_identity())
+            SoldrZccacheService::start(&paths)
                 .await
                 .expect("start embedded zccache service"),
         );
@@ -1082,13 +1078,9 @@ fn deferred_full_pass_escapes_starvation_after_threshold() {
         let paths = SoldrPaths::with_root(temp.path().join("owned"));
         std::fs::create_dir_all(&paths.root).expect("root");
         let service = Arc::new(
-            SoldrZccacheService::start_with_max_cache_bytes(
-                &paths,
-                &store_test_daemon_identity(),
-                FORCED_PRESSURE_BUDGET_BYTES,
-            )
-            .await
-            .expect("start embedded zccache service"),
+            SoldrZccacheService::start_with_max_cache_bytes(&paths, FORCED_PRESSURE_BUDGET_BYTES)
+                .await
+                .expect("start embedded zccache service"),
         );
         let context = MaintenanceContext {
             paths: paths.clone(),
@@ -1373,7 +1365,7 @@ fn run_once_performs_build_safe_isolated_toolchain_backfill_and_gc() {
         let tc2 = write_toolchain_file(&managed, "tc-2", "bin/rustc", &payload);
 
         let service = Arc::new(
-            SoldrZccacheService::start(&paths, &store_test_daemon_identity())
+            SoldrZccacheService::start(&paths)
                 .await
                 .expect("start embedded zccache service"),
         );

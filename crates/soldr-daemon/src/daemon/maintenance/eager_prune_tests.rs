@@ -275,7 +275,7 @@ fn run_once_eager_prunes_idle_checkout_b_while_checkout_a_builds() {
         }
 
         let service = Arc::new(
-            SoldrZccacheService::start(&paths, &test_daemon_identity())
+            SoldrZccacheService::start(&paths)
                 .await
                 .expect("start embedded zccache service"),
         );
