@@ -267,7 +267,7 @@ pub fn reclaim_state_db_pages_with_limits(
         // Legacy DB created with auto_vacuum = 0 (NONE): switch to INCREMENTAL
         // and run a one-time VACUUM so future idle ticks reclaim incrementally.
         conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")?;
-        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        let _ = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
             row.get::<_, i32>(0)
         });
         full_vacuum_ran = true;

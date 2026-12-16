@@ -217,15 +217,19 @@ pub fn prune_events_chunk_in(
             break;
         }
         let limit = (max_per_tick - removed as usize).min(sub_chunk) as i64;
-        let tx = db.unchecked_transaction()?;
-        let deleted = tx.execute(
-            "DELETE FROM daemon_events
-             WHERE key IN (
-                 SELECT key FROM daemon_events WHERE key <= ?1 ORDER BY key ASC LIMIT ?2
-             )",
-            params![cutoff_key, limit],
-        )? as u64;
-        tx.commit()?;
+        let deleted = crate::cache_lib::sqlite_open::retry_write_txn(
+            db,
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            |tx| {
+                Ok(tx.execute(
+                    "DELETE FROM daemon_events
+                     WHERE key IN (
+                         SELECT key FROM daemon_events WHERE key <= ?1 ORDER BY key ASC LIMIT ?2
+                     )",
+                    params![cutoff_key, limit],
+                )? as u64)
+            },
+        )?;
         removed = removed.saturating_add(deleted);
         if deleted < limit as u64 {
             break;
@@ -277,26 +281,73 @@ fn backfill_build_timestamps_chunk(
     if rows.is_empty() {
         return Ok((0, 0));
     }
-    let tx = db.unchecked_transaction()?;
-    let mut backfilled = 0_u64;
-    let mut deleted_corrupt = 0_u64;
-    for (key, bytes) in &rows {
-        match decode_build_row(bytes) {
-            Ok(record) => {
-                tx.execute(
-                    "UPDATE daemon_builds SET started_at_ms = ?2 WHERE key = ?1",
-                    params![key, record.started_at_ms],
-                )?;
-                backfilled = backfilled.saturating_add(1);
+    let (backfilled, deleted_corrupt) = crate::cache_lib::sqlite_open::retry_write_txn(
+        db,
+        crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        |tx| {
+            let mut backfilled = 0_u64;
+            let mut deleted_corrupt = 0_u64;
+            for (key, bytes) in &rows {
+                match decode_build_row(bytes) {
+                    Ok(record) => {
+                        tx.execute(
+                            "UPDATE daemon_builds SET started_at_ms = ?2 WHERE key = ?1",
+                            params![key, record.started_at_ms],
+                        )?;
+                        backfilled = backfilled.saturating_add(1);
+                    }
+                    Err(_) => {
+                        tx.execute("DELETE FROM daemon_builds WHERE key = ?1", params![key])?;
+                        deleted_corrupt = deleted_corrupt.saturating_add(1);
+                    }
+                }
             }
-            Err(_) => {
-                tx.execute("DELETE FROM daemon_builds WHERE key = ?1", params![key])?;
-                deleted_corrupt = deleted_corrupt.saturating_add(1);
-            }
-        }
-    }
-    tx.commit()?;
+            Ok((backfilled, deleted_corrupt))
+        },
+    )?;
     Ok((backfilled, deleted_corrupt))
+}
+
+fn delete_builds_before_cutoff(
+    db: &Connection,
+    cutoff_ms: i64,
+    limit: i64,
+) -> Result<u64, RegistryError> {
+    Ok(crate::cache_lib::sqlite_open::retry_write_txn(
+        db,
+        crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        |tx| {
+            Ok(tx.execute(
+                "DELETE FROM daemon_builds
+                 WHERE key IN (
+                     SELECT key FROM daemon_builds
+                     WHERE started_at_ms IS NOT NULL AND started_at_ms < ?1
+                     ORDER BY started_at_ms ASC, key ASC
+                     LIMIT ?2
+                 )",
+                params![cutoff_ms, limit],
+            )? as u64)
+        },
+    )?)
+}
+
+fn delete_oldest_builds(db: &Connection, limit: i64) -> Result<u64, RegistryError> {
+    Ok(crate::cache_lib::sqlite_open::retry_write_txn(
+        db,
+        crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        |tx| {
+            Ok(tx.execute(
+                "DELETE FROM daemon_builds
+                 WHERE key IN (
+                     SELECT key FROM daemon_builds
+                     WHERE started_at_ms IS NOT NULL
+                     ORDER BY started_at_ms ASC, key ASC
+                     LIMIT ?1
+                 )",
+                params![limit],
+            )? as u64)
+        },
+    )?)
 }
 
 /// Run one bounded idle purge tick on `daemon_builds` (soldr#4703).
@@ -335,18 +386,7 @@ pub fn prune_builds_chunk_in(
             break;
         }
         let limit = (max_per_tick - removed as usize).min(sub_chunk) as i64;
-        let tx = db.unchecked_transaction()?;
-        let deleted = tx.execute(
-            "DELETE FROM daemon_builds
-             WHERE key IN (
-                 SELECT key FROM daemon_builds
-                 WHERE started_at_ms IS NOT NULL AND started_at_ms < ?1
-                 ORDER BY started_at_ms ASC, key ASC
-                 LIMIT ?2
-             )",
-            params![cutoff_ms, limit],
-        )? as u64;
-        tx.commit()?;
+        let deleted = delete_builds_before_cutoff(db, cutoff_ms, limit)?;
         removed = removed.saturating_add(deleted);
         if deleted < limit as u64 {
             break;
@@ -373,18 +413,7 @@ pub fn prune_builds_chunk_in(
             }
             let remaining_budget = (max_per_tick - removed as usize) as u64;
             let limit = excess.min(remaining_budget).min(sub_chunk as u64) as i64;
-            let tx = db.unchecked_transaction()?;
-            let deleted = tx.execute(
-                "DELETE FROM daemon_builds
-                 WHERE key IN (
-                     SELECT key FROM daemon_builds
-                     WHERE started_at_ms IS NOT NULL
-                     ORDER BY started_at_ms ASC, key ASC
-                     LIMIT ?1
-                 )",
-                params![limit],
-            )? as u64;
-            tx.commit()?;
+            let deleted = delete_oldest_builds(db, limit)?;
             removed = removed.saturating_add(deleted);
             excess = excess.saturating_sub(deleted);
             if deleted == 0 {

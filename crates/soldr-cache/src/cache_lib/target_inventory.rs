@@ -88,36 +88,39 @@ pub struct PrivateSoldrRootEntry {
 }
 
 /// SQLite-backed precomputed target & private-root inventory sharing
-/// `~/.soldr/state.sqlite3`.
+/// `~/.soldr/targets.sqlite3`.
 pub struct TargetInventory {
     db: StateDbHandle,
+    busy_budget: std::time::Duration,
 }
 
 impl TargetInventory {
     pub fn open(path: &Path) -> Result<Self, InventoryError> {
         Ok(Self {
             db: open_targets_db(path)?,
+            busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,
         })
     }
 
     pub fn open_best_effort(path: &Path) -> Result<Self, InventoryError> {
         Ok(Self {
             db: open_targets_db_best_effort(path)?,
+            busy_budget: std::time::Duration::from_millis(50),
         })
     }
 
     pub fn open_in_memory() -> Result<Self, InventoryError> {
         Ok(Self {
             db: open_targets_db_in_memory()?,
+            busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,
         })
     }
 
     pub fn from_handle(db: StateDbHandle) -> Self {
-        Self { db }
-    }
-
-    pub fn is_daemon_exclusive(&self) -> bool {
-        self.db.is_daemon_exclusive()
+        Self {
+            db,
+            busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,
+        }
     }
 
     /// Upsert a workspace or `CARGO_TARGET_DIR` target observed at build time.
@@ -218,46 +221,46 @@ impl TargetInventory {
         if entries.is_empty() {
             return Ok(0);
         }
-        let tx = self.db.unchecked_transaction()?;
-        let mut stmt = tx.prepare_cached(
-            "INSERT INTO target_inventory(
-                 path, volume_key, last_build_unix, allocated_bytes,
-                 is_linked_worktree, merge_verified, source_commit, updated_at_unix
-             ) VALUES(?1, ?2, ?3, ?4, ?5, 0, NULL, ?6)
-             ON CONFLICT(path) DO UPDATE SET
-                 volume_key = CASE
-                     WHEN excluded.volume_key != '' THEN excluded.volume_key
-                     ELSE target_inventory.volume_key
-                 END,
-                 last_build_unix = excluded.last_build_unix,
-                 allocated_bytes = CASE
-                     WHEN excluded.allocated_bytes > 0 THEN excluded.allocated_bytes
-                     ELSE target_inventory.allocated_bytes
-                 END,
-                 is_linked_worktree = excluded.is_linked_worktree,
-                 merge_verified = CASE
-                     WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN 0
-                     ELSE target_inventory.merge_verified
-                 END,
-                 source_commit = CASE
-                     WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN NULL
-                     ELSE target_inventory.source_commit
-                 END,
-                 updated_at_unix = excluded.updated_at_unix",
-        )?;
-        let mut written = 0usize;
-        for entry in entries {
-            written += stmt.execute(params![
-                normalize_path_key(&entry.path),
-                entry.volume_key,
-                entry.last_build_unix,
-                entry.allocated_bytes as i64,
-                i64::from(entry.is_linked_worktree),
-                now_unix,
-            ])?;
-        }
-        drop(stmt);
-        tx.commit()?;
+        let written = super::sqlite_open::retry_write_txn(&self.db, self.busy_budget, |tx| {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO target_inventory(
+                     path, volume_key, last_build_unix, allocated_bytes,
+                     is_linked_worktree, merge_verified, source_commit, updated_at_unix
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, 0, NULL, ?6)
+                 ON CONFLICT(path) DO UPDATE SET
+                     volume_key = CASE
+                         WHEN excluded.volume_key != '' THEN excluded.volume_key
+                         ELSE target_inventory.volume_key
+                     END,
+                     last_build_unix = excluded.last_build_unix,
+                     allocated_bytes = CASE
+                         WHEN excluded.allocated_bytes > 0 THEN excluded.allocated_bytes
+                         ELSE target_inventory.allocated_bytes
+                     END,
+                     is_linked_worktree = excluded.is_linked_worktree,
+                     merge_verified = CASE
+                         WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN 0
+                         ELSE target_inventory.merge_verified
+                     END,
+                     source_commit = CASE
+                         WHEN excluded.last_build_unix > target_inventory.last_build_unix THEN NULL
+                         ELSE target_inventory.source_commit
+                     END,
+                     updated_at_unix = excluded.updated_at_unix",
+            )?;
+            let mut written = 0usize;
+            for entry in entries {
+                written += stmt.execute(params![
+                    normalize_path_key(&entry.path),
+                    entry.volume_key,
+                    entry.last_build_unix,
+                    entry.allocated_bytes as i64,
+                    i64::from(entry.is_linked_worktree),
+                    now_unix,
+                ])?;
+            }
+            Ok(written)
+        })?;
         Ok(written)
     }
 
@@ -458,9 +461,9 @@ impl TargetInventory {
     /// Remove a target row from the inventory.
     pub fn remove_entry(&self, path: &Path) -> Result<bool, InventoryError> {
         let key = normalize_path_key(path);
-        let removed = self
-            .db
-            .execute("DELETE FROM target_inventory WHERE path = ?1", params![key])?;
+        let removed = super::sqlite_open::retry_write_txn(&self.db, self.busy_budget, |tx| {
+            tx.execute("DELETE FROM target_inventory WHERE path = ?1", params![key])
+        })?;
         Ok(removed > 0)
     }
 
@@ -469,14 +472,14 @@ impl TargetInventory {
         if paths.is_empty() {
             return Ok(0);
         }
-        let tx = self.db.unchecked_transaction()?;
-        let mut stmt = tx.prepare_cached("DELETE FROM target_inventory WHERE path = ?1")?;
-        let mut removed = 0usize;
-        for path in paths {
-            removed += stmt.execute(params![normalize_path_key(path)])?;
-        }
-        drop(stmt);
-        tx.commit()?;
+        let removed = super::sqlite_open::retry_write_txn(&self.db, self.busy_budget, |tx| {
+            let mut stmt = tx.prepare_cached("DELETE FROM target_inventory WHERE path = ?1")?;
+            let mut removed = 0usize;
+            for path in paths {
+                removed += stmt.execute(params![normalize_path_key(path)])?;
+            }
+            Ok(removed)
+        })?;
         Ok(removed)
     }
 
@@ -488,12 +491,14 @@ impl TargetInventory {
         now_unix: i64,
     ) -> Result<bool, InventoryError> {
         let key = normalize_path_key(path);
-        let updated = self.db.execute(
-            "UPDATE target_inventory
-             SET allocated_bytes = ?2, updated_at_unix = ?3
-             WHERE path = ?1",
-            params![key, bytes as i64, now_unix],
-        )?;
+        let updated = super::sqlite_open::retry_write_txn(&self.db, self.busy_budget, |tx| {
+            tx.execute(
+                "UPDATE target_inventory
+                 SET allocated_bytes = ?2, updated_at_unix = ?3
+                 WHERE path = ?1",
+                params![key, bytes as i64, now_unix],
+            )
+        })?;
         Ok(updated > 0)
     }
 

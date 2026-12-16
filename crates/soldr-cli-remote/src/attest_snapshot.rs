@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::ValueEnum;
 use kernal_api::hash::Sha256Hasher;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 #[path = "attest_snapshot_cli.rs"]
@@ -221,21 +221,28 @@ impl SnapshotStore {
     }
 
     fn db(&self) -> io::Result<Connection> {
-        // soldr#4704 + #4695: retried WAL open via sqlite_open boundary with
-        // synchronous=OFF to avoid per-write fsync stalls on disposable catalogs.
-        crate::cache_lib::sqlite_open::open_wal_with_setup(
-            &self.root.join("snapshots.sqlite3"),
-            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
-            |conn| conn.execute_batch("PRAGMA synchronous=OFF;"),
-        )
-        .map_err(io::Error::other)
-    }
-
-    fn init_db(&self) -> io::Result<()> {
-        let _conn = crate::cache_lib::sqlite_open::open_wal_with_setup(
+        const ATTEST_SNAPSHOT_SCHEMA_VERSION: i32 = 1;
+        // soldr#4704 + #4695 + #5081 + #5084: retried WAL open with corruption
+        // recovery, user_version fast path to skip per-open DDL, and
+        // synchronous=OFF on disposable snapshot catalogs.
+        crate::cache_lib::sqlite_open::open_with_setup_or_recover(
             &self.root.join("snapshots.sqlite3"),
             crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
             |conn| {
+                conn.execute_batch("PRAGMA synchronous=OFF;")?;
+                let uv: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+                let mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+                if uv == ATTEST_SNAPSHOT_SCHEMA_VERSION && mode.eq_ignore_ascii_case("wal") {
+                    return Ok(());
+                }
+                let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+                if page_count == 0 {
+                    conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+                }
+                if !mode.eq_ignore_ascii_case("wal") {
+                    let _switched: String =
+                        conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+                }
                 conn.execute_batch(
                     "CREATE TABLE IF NOT EXISTS snapshots (
                         key_id TEXT PRIMARY KEY,
@@ -260,10 +267,18 @@ impl SnapshotStore {
                         ON snapshots(repo, branch, compat_key);
                     CREATE INDEX IF NOT EXISTS idx_snapshots_lru
                         ON snapshots(last_used_unix_ms);",
-                )
+                )?;
+                conn.execute_batch(&format!(
+                    "PRAGMA user_version = {ATTEST_SNAPSHOT_SCHEMA_VERSION};"
+                ))?;
+                Ok(())
             },
         )
-        .map_err(io::Error::other)?;
+        .map_err(io::Error::other)
+    }
+
+    fn init_db(&self) -> io::Result<()> {
+        let _conn = self.db()?;
         Ok(())
     }
 
@@ -330,43 +345,46 @@ impl SnapshotStore {
             superseded_by: None,
         };
 
-        let mut conn = self.db()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(io::Error::other)?;
-        // Mark earlier snapshots on the same (repo, branch, compat_key) as superseded.
-        tx.execute(
-            "UPDATE snapshots SET superseded_by = ?1
-             WHERE repo = ?2 AND branch = ?3 AND compat_key = ?4
-               AND key_id != ?1 AND superseded_by IS NULL",
-            params![key_id, record.repo, record.branch, compat_key],
+        let conn = self.db()?;
+        let path_str = record.path.to_string_lossy().into_owned();
+        crate::cache_lib::sqlite_open::retry_write_txn(
+            &conn,
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            |tx| {
+                // Mark earlier snapshots on the same (repo, branch, compat_key) as superseded.
+                tx.execute(
+                    "UPDATE snapshots SET superseded_by = ?1
+                     WHERE repo = ?2 AND branch = ?3 AND compat_key = ?4
+                       AND key_id != ?1 AND superseded_by IS NULL",
+                    params![key_id, record.repo, record.branch, compat_key],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO snapshots (
+                        key_id, compat_key, repo, branch, tree_hash, toolchain_hash,
+                        target_triple, lockfile_hash, created_unix_ms, last_used_unix_ms,
+                        total_bytes, file_count, backend, path, superseded_by
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)",
+                    params![
+                        record.key_id,
+                        record.compat_key,
+                        record.repo,
+                        record.branch,
+                        record.tree_hash,
+                        record.toolchain_hash,
+                        record.target_triple,
+                        record.lockfile_hash,
+                        i64::try_from(record.created_unix_ms).unwrap_or(i64::MAX),
+                        i64::try_from(record.last_used_unix_ms).unwrap_or(i64::MAX),
+                        i64::try_from(record.total_bytes).unwrap_or(i64::MAX),
+                        i64::try_from(record.file_count).unwrap_or(i64::MAX),
+                        record.backend.as_str(),
+                        path_str,
+                    ],
+                )?;
+                Ok(())
+            },
         )
         .map_err(io::Error::other)?;
-        tx.execute(
-            "INSERT OR REPLACE INTO snapshots (
-                key_id, compat_key, repo, branch, tree_hash, toolchain_hash,
-                target_triple, lockfile_hash, created_unix_ms, last_used_unix_ms,
-                total_bytes, file_count, backend, path, superseded_by
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)",
-            params![
-                record.key_id,
-                record.compat_key,
-                record.repo,
-                record.branch,
-                record.tree_hash,
-                record.toolchain_hash,
-                record.target_triple,
-                record.lockfile_hash,
-                i64::try_from(record.created_unix_ms).unwrap_or(i64::MAX),
-                i64::try_from(record.last_used_unix_ms).unwrap_or(i64::MAX),
-                i64::try_from(record.total_bytes).unwrap_or(i64::MAX),
-                i64::try_from(record.file_count).unwrap_or(i64::MAX),
-                record.backend.as_str(),
-                record.path.to_string_lossy().into_owned(),
-            ],
-        )
-        .map_err(io::Error::other)?;
-        tx.commit().map_err(io::Error::other)?;
         Ok(record)
     }
 
@@ -401,7 +419,10 @@ impl SnapshotStore {
                 if !record.path.is_dir() {
                     continue;
                 }
-                self.touch_lru(&record.key_id, now)?;
+                // soldr#5083: touch LRU on the already-open connection (after
+                // the read statement finished) instead of opening a second
+                // nested write handle while `conn` is still live.
+                touch_lru_in(&conn, &record.key_id, now)?;
                 record.last_used_unix_ms = now;
                 let match_kind = if distance == 0 {
                     MatchKind::ExactHead
@@ -626,12 +647,7 @@ impl SnapshotStore {
 
     fn touch_lru(&self, key_id: &str, now_ms: u64) -> io::Result<()> {
         let conn = self.db()?;
-        conn.execute(
-            "UPDATE snapshots SET last_used_unix_ms = ?1 WHERE key_id = ?2",
-            params![i64::try_from(now_ms).unwrap_or(i64::MAX), key_id],
-        )
-        .map_err(io::Error::other)?;
-        Ok(())
+        touch_lru_in(&conn, key_id, now_ms)
     }
 
     fn delete_record(&self, record: &SnapshotRecord) -> io::Result<()> {
@@ -643,14 +659,37 @@ impl SnapshotStore {
             let _ = fs::remove_file(&manifest_path);
         }
         let conn = self.db()?;
-        conn.execute("DELETE FROM snapshots WHERE key_id = ?1", [&record.key_id])
-            .map_err(io::Error::other)?;
+        crate::cache_lib::sqlite_open::retry_write_txn(
+            &conn,
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            |tx| {
+                tx.execute("DELETE FROM snapshots WHERE key_id = ?1", [&record.key_id])?;
+                Ok(())
+            },
+        )
+        .map_err(io::Error::other)?;
         Ok(())
     }
 
     fn manifest_path(&self, key_id: &str) -> PathBuf {
         self.root.join("manifests").join(format!("{key_id}.json"))
     }
+}
+
+fn touch_lru_in(conn: &Connection, key_id: &str, now_ms: u64) -> io::Result<()> {
+    crate::cache_lib::sqlite_open::retry_write_txn(
+        conn,
+        crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+        |tx| {
+            tx.execute(
+                "UPDATE snapshots SET last_used_unix_ms = ?1 WHERE key_id = ?2",
+                params![i64::try_from(now_ms).unwrap_or(i64::MAX), key_id],
+            )?;
+            Ok(())
+        },
+    )
+    .map_err(io::Error::other)?;
+    Ok(())
 }
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SnapshotRecord> {

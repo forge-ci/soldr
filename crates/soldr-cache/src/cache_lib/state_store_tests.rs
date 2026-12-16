@@ -315,9 +315,18 @@ fn split_domain_stores_operate_concurrently_without_cross_domain_blocking() {
         .query_row("SELECT COUNT(*) FROM daemon_events", [], |row| row.get(0))
         .expect("concurrent WAL read on events.sqlite3");
 
-    // Independent domain writers never block on events.sqlite3's write tx.
+    // Independent domain writers never block on events.sqlite3's write tx,
+    // and every shared state DB runs in `locking_mode = normal` (soldr#5085).
+    let assert_normal_locking = |db: &StateDbHandle| {
+        let mode: String = db
+            .query_row("PRAGMA locking_mode", [], |row| row.get(0))
+            .expect("query locking_mode");
+        assert_eq!(mode.to_ascii_lowercase(), "normal");
+    };
+    assert_normal_locking(&events_writer);
+
     let builds = open_builds_db_best_effort(&builds_path).expect("builds unblocked");
-    assert!(!builds.is_daemon_exclusive());
+    assert_normal_locking(&builds);
     builds
         .execute(
             "INSERT INTO daemon_builds(key, value, started_at_ms) VALUES(?1, ?2, ?3)",
@@ -326,7 +335,7 @@ fn split_domain_stores_operate_concurrently_without_cross_domain_blocking() {
         .expect("builds write unblocked while events write tx is open");
 
     let targets = open_targets_db_best_effort(&targets_path).expect("targets unblocked");
-    assert!(!targets.is_daemon_exclusive());
+    assert_normal_locking(&targets);
     targets
         .execute(
             "INSERT INTO target_registry_targets(key, value) VALUES(?1, ?2)",
@@ -335,7 +344,7 @@ fn split_domain_stores_operate_concurrently_without_cross_domain_blocking() {
         .expect("targets write unblocked");
 
     let cook = open_cook_db(&cook_path).expect("cook unblocked");
-    assert!(!cook.is_daemon_exclusive());
+    assert_normal_locking(&cook);
     cook.execute(
         "INSERT INTO cook_index_v2(key, value) VALUES(?1, ?2)",
         rusqlite::params![b"k".as_slice(), b"v".as_slice()],
@@ -343,7 +352,7 @@ fn split_domain_stores_operate_concurrently_without_cross_domain_blocking() {
     .expect("cook write unblocked");
 
     let cli = open_cli_state_db(&cli_state_path).expect("cli state unblocked");
-    assert!(!cli.is_daemon_exclusive());
+    assert_normal_locking(&cli);
     cli.execute(
         "INSERT INTO meta(key, value) VALUES(?1, ?2)",
         rusqlite::params!["schema", 1_i64],
@@ -351,6 +360,48 @@ fn split_domain_stores_operate_concurrently_without_cross_domain_blocking() {
     .expect("cli state write unblocked");
 
     events_tx.commit().expect("commit events tx");
+}
+
+#[test]
+fn state_store_skips_ddl_on_already_initialized_open_and_recovers_corrupt_db() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let targets_path = dir.path().join("targets.sqlite3");
+
+    // Initialize once.
+    {
+        let db = open_targets_db(&targets_path).expect("initial open");
+        let uv: i32 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(uv, TARGETS_SCHEMA_VERSION);
+    }
+
+    // Hold a BEGIN IMMEDIATE write transaction on one handle; a second opener
+    // on the already-initialized DB must succeed immediately without DDL write
+    // contention (soldr#5081).
+    {
+        let writer = open_targets_db(&targets_path).expect("writer");
+        let _tx = writer.unchecked_transaction().expect("hold write lock");
+        let reader = open_targets_db_best_effort(&targets_path)
+            .expect("reopen initialized DB must not require DDL write lock");
+        let count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM target_registry_targets", [], |r| {
+                r.get(0)
+            })
+            .expect("read while writer holds lock");
+        assert_eq!(count, 0);
+    }
+
+    // Overwrite targets.sqlite3 with garbage; open_targets_db must quarantine
+    // and recreate automatically (soldr#5084).
+    std::fs::write(&targets_path, b"corrupted-by-power-loss").expect("corrupt db");
+    let recovered = open_targets_db(&targets_path).expect("recover corrupt targets.sqlite3");
+    recovered
+        .execute(
+            "INSERT INTO target_registry_targets(key, value) VALUES(?1, ?2)",
+            rusqlite::params!["/recovered", 1_i64],
+        )
+        .expect("write recovered DB");
 }
 
 #[test]

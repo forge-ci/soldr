@@ -177,14 +177,34 @@ impl BrokerLease {
         })
     }
 
-    /// Publish a prepared image while the lease transaction fences takeovers.
-    /// A slow copy or sync runs before this. No database handle survives into
-    /// the broker child.
+    /// Publish a prepared image while the renewed lease fences takeovers
+    /// without holding a SQLite write transaction open across filesystem I/O
+    /// (soldr#5082). A slow copy or sync runs before this. No database handle
+    /// survives into the broker child.
     pub(crate) fn publish_image(
         &self,
         publish: impl FnOnce() -> std::io::Result<()>,
     ) -> Result<(), BrokerLeaseError> {
         let deadline = Instant::now() + ACQUIRE_BUSY_CEILING;
+        let publish_lock_path = self.path.with_file_name("broker-lease-publish.lock");
+        let _publish_guard = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&publish_lock_path)
+            .map_err(BrokerLeaseError::ImagePublication)
+            .and_then(|file| {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                kernal_api::platform::fs::lock_exclusive_owned_for(
+                    file,
+                    remaining.max(Duration::from_millis(50)),
+                )
+                .map_err(BrokerLeaseError::ImagePublication)
+            })?;
+        // Short BEGIN IMMEDIATE renew verifies our generation/nonce and
+        // extends `expires_ms` to fence competing `BrokerLease::acquire` calls,
+        // then closes the SQLite connection BEFORE executing `publish()`.
         let mut connection = self.retry_sqlite_until(deadline, || open_database(&self.path))?;
         let transaction = loop {
             match connection.transaction_with_behavior(TransactionBehavior::Immediate) {
@@ -202,10 +222,11 @@ impl BrokerLease {
             }
         };
         self.renew_on(&transaction)?;
-        publish().map_err(BrokerLeaseError::ImagePublication)?;
         transaction
             .commit()
-            .map_err(|source| self.database_error(source))
+            .map_err(|source| self.database_error(source))?;
+        drop(connection);
+        publish().map_err(BrokerLeaseError::ImagePublication)
     }
 
     fn retry_on_busy<T>(
@@ -402,8 +423,27 @@ fn open_database_with_timeout(path: &Path, busy_timeout: Duration) -> rusqlite::
         )
     })?;
     crate::cache_lib::sqlite_open::retry_on_busy(busy_timeout, || {
-        connection.pragma_update(None, "journal_mode", "DELETE")?;
         connection.pragma_update(None, "synchronous", "OFF")?;
+        // Read-only fast path (soldr#5082): if already in WAL mode and the
+        // exact schema columns resolve cleanly, skip DDL write locks.
+        let mode: String = connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        let schema_ok = connection
+            .query_row(
+                "SELECT singleton, generation, nonce, owner_pid, owner_start_token, \
+                 boot_id, acquired_ms, renewed_ms, expires_ms, attempt, retry_after_ms \
+                 FROM broker_lease LIMIT 1",
+                [],
+                |_| Ok(()),
+            )
+            .optional()
+            .is_ok();
+        if mode.eq_ignore_ascii_case("wal") && schema_ok {
+            return Ok(());
+        }
+        if !mode.eq_ignore_ascii_case("wal") {
+            let _switched: String =
+                connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        }
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS broker_lease (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -613,14 +653,19 @@ mod tests {
 
         lease
             .publish_image(|| {
-                let mut contender =
+                // soldr#5082: SQLite write lock is NOT held across filesystem
+                // I/O, so readers/inspectors succeed without SQLITE_BUSY while
+                // the renewed lease still fences competing acquisitions.
+                let mut inspector =
                     crate::cache_lib::sqlite_open::open_read_write(&path, Duration::ZERO).unwrap();
-                let transaction =
-                    contender.transaction_with_behavior(TransactionBehavior::Immediate);
+                let tx = inspector
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .expect("SQLite write lock must not be held during publish()");
+                drop(tx);
+                assert!(read_holder_summary(&path).is_some());
                 assert!(matches!(
-                    transaction,
-                    Err(rusqlite::Error::SqliteFailure(code, _))
-                        if code.code == rusqlite::ErrorCode::DatabaseBusy
+                    BrokerLease::acquire_with_ceiling(&path, Duration::from_millis(50)),
+                    Err(BrokerLeaseError::Fenced)
                 ));
                 std::fs::write(&image, b"current")
             })

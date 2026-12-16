@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use kernal_api::crypto::ed25519;
 use rusqlite::{params, Connection};
@@ -355,36 +355,57 @@ pub struct DagStore {
 
 impl DagStore {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, String> {
+        const DAG_SCHEMA_VERSION: i32 = 1;
         let root = root.into();
         fs::create_dir_all(&root).map_err(|e| format!("create dag root: {e}"))?;
         let db_path = root.join("dag.sqlite3");
-        let conn = crate::cache_lib::sqlite_open::open_read_write(&db_path, Duration::from_secs(5))
-            .map_err(|e| format!("open dag.sqlite3: {e}"))?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS blocks (
-                block_id TEXT PRIMARY KEY,
-                repo TEXT NOT NULL,
-                branch TEXT NOT NULL,
-                git_commit TEXT NOT NULL,
-                git_tree_id TEXT NOT NULL,
-                compat_key TEXT NOT NULL,
-                soft_family TEXT NOT NULL,
-                trust_tier INTEGER NOT NULL,
-                created_ms INTEGER NOT NULL,
-                block_json TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS block_parents (
-                child_id TEXT NOT NULL,
-                parent_id TEXT NOT NULL,
-                PRIMARY KEY (child_id, parent_id)
-            );
-            CREATE TABLE IF NOT EXISTS block_chunks (
-                block_id TEXT NOT NULL,
-                chunk_blake3 TEXT NOT NULL,
-                PRIMARY KEY (block_id, chunk_blake3)
-            );",
+        let conn = crate::cache_lib::sqlite_open::open_with_setup_or_recover(
+            &db_path,
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            |conn| {
+                conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
+                let uv: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+                let mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+                if uv == DAG_SCHEMA_VERSION && mode.eq_ignore_ascii_case("wal") {
+                    return Ok(());
+                }
+                let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+                if page_count == 0 {
+                    conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+                }
+                if !mode.eq_ignore_ascii_case("wal") {
+                    let _switched: String =
+                        conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+                }
+                conn.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS blocks (
+                        block_id TEXT PRIMARY KEY,
+                        repo TEXT NOT NULL,
+                        branch TEXT NOT NULL,
+                        git_commit TEXT NOT NULL,
+                        git_tree_id TEXT NOT NULL,
+                        compat_key TEXT NOT NULL,
+                        soft_family TEXT NOT NULL,
+                        trust_tier INTEGER NOT NULL,
+                        created_ms INTEGER NOT NULL,
+                        block_json TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS block_parents (
+                        child_id TEXT NOT NULL,
+                        parent_id TEXT NOT NULL,
+                        PRIMARY KEY (child_id, parent_id)
+                    );
+                    CREATE TABLE IF NOT EXISTS block_chunks (
+                        block_id TEXT NOT NULL,
+                        chunk_blake3 TEXT NOT NULL,
+                        PRIMARY KEY (block_id, chunk_blake3)
+                    );",
+                )?;
+                conn.execute_batch(&format!("PRAGMA user_version = {DAG_SCHEMA_VERSION};"))?;
+                Ok(())
+            },
         )
-        .map_err(|e| format!("init dag schema: {e}"))?;
+        .map_err(|e| format!("open dag.sqlite3: {e}"))?;
         let chunks = ChunkStore::new(&root);
         Ok(Self { root, chunks, conn })
     }
@@ -404,53 +425,52 @@ impl DagStore {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64);
         let tier = block.max_trust_tier() as i64;
-        self.conn
-            .execute(
-                "INSERT OR REPLACE INTO blocks
-                 (block_id, repo, branch, git_commit, git_tree_id, compat_key, soft_family, trust_tier, created_ms, block_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    block.block_id,
-                    block.header.repo,
-                    block.header.branch,
-                    block.header.git_commit,
-                    block.header.git_tree_id,
-                    block.header.compat_key,
-                    block.header.soft_family_key(),
-                    tier,
-                    now_ms,
-                    json
-                ],
-            )
-            .map_err(|e| format!("insert block: {e}"))?;
-        self.conn
-            .execute(
-                "DELETE FROM block_parents WHERE child_id = ?1",
-                params![block.block_id],
-            )
-            .map_err(|e| format!("clear parents: {e}"))?;
-        for parent in &block.header.parent_block_ids {
-            self.conn
-                .execute(
-                    "INSERT OR IGNORE INTO block_parents (child_id, parent_id) VALUES (?1, ?2)",
-                    params![block.block_id, parent],
-                )
-                .map_err(|e| format!("insert parent edge: {e}"))?;
-        }
-        self.conn
-            .execute(
-                "DELETE FROM block_chunks WHERE block_id = ?1",
-                params![block.block_id],
-            )
-            .map_err(|e| format!("clear chunks: {e}"))?;
-        for chunk in &block.manifest.chunks {
-            self.conn
-                .execute(
-                    "INSERT OR IGNORE INTO block_chunks (block_id, chunk_blake3) VALUES (?1, ?2)",
-                    params![block.block_id, chunk.blake3],
-                )
-                .map_err(|e| format!("insert chunk ref: {e}"))?;
-        }
+        let soft_family = block.header.soft_family_key();
+        crate::cache_lib::sqlite_open::retry_write_txn(
+            &self.conn,
+            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            |tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO blocks
+                     (block_id, repo, branch, git_commit, git_tree_id, compat_key, soft_family, trust_tier, created_ms, block_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        block.block_id,
+                        block.header.repo,
+                        block.header.branch,
+                        block.header.git_commit,
+                        block.header.git_tree_id,
+                        block.header.compat_key,
+                        soft_family,
+                        tier,
+                        now_ms,
+                        json
+                    ],
+                )?;
+                tx.execute(
+                    "DELETE FROM block_parents WHERE child_id = ?1",
+                    params![block.block_id],
+                )?;
+                for parent in &block.header.parent_block_ids {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO block_parents (child_id, parent_id) VALUES (?1, ?2)",
+                        params![block.block_id, parent],
+                    )?;
+                }
+                tx.execute(
+                    "DELETE FROM block_chunks WHERE block_id = ?1",
+                    params![block.block_id],
+                )?;
+                for chunk in &block.manifest.chunks {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO block_chunks (block_id, chunk_blake3) VALUES (?1, ?2)",
+                        params![block.block_id, chunk.blake3],
+                    )?;
+                }
+                Ok(())
+            },
+        )
+        .map_err(|e| format!("put_block txn: {e}"))?;
         Ok(())
     }
 
@@ -562,44 +582,37 @@ impl DagStore {
     /// Delete a block and sweep any unreferenced chunks while preserving
     /// chunks still referenced by other blocks (ref-counted GC).
     pub fn delete_block_and_gc(&self, block_id: &str) -> Result<DagGcReport, String> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT chunk_blake3 FROM block_chunks WHERE block_id = ?1")
-            .map_err(|e| e.to_string())?;
-        let candidate_chunks: Vec<String> = stmt
-            .query_map(params![block_id], |row| row.get(0))
-            .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-            .collect();
-        drop(stmt);
-
-        let removed_blocks = self
-            .conn
-            .execute("DELETE FROM blocks WHERE block_id = ?1", params![block_id])
-            .map_err(|e| e.to_string())?;
-        self.conn
-            .execute(
-                "DELETE FROM block_parents WHERE child_id = ?1 OR parent_id = ?1",
-                params![block_id],
+        let (candidate_chunks, removed_blocks, live) =
+            crate::cache_lib::sqlite_open::retry_write_txn(
+                &self.conn,
+                crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+                |tx| {
+                    let candidate_chunks: Vec<String> = {
+                        let mut stmt = tx
+                            .prepare("SELECT chunk_blake3 FROM block_chunks WHERE block_id = ?1")?;
+                        let rows = stmt.query_map(params![block_id], |row| row.get(0))?;
+                        rows.filter_map(Result::ok).collect()
+                    };
+                    let removed_blocks =
+                        tx.execute("DELETE FROM blocks WHERE block_id = ?1", params![block_id])?;
+                    tx.execute(
+                        "DELETE FROM block_parents WHERE child_id = ?1 OR parent_id = ?1",
+                        params![block_id],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM block_chunks WHERE block_id = ?1",
+                        params![block_id],
+                    )?;
+                    let live: BTreeSet<String> = {
+                        let mut stmt =
+                            tx.prepare("SELECT DISTINCT chunk_blake3 FROM block_chunks")?;
+                        let rows = stmt.query_map([], |row| row.get(0))?;
+                        rows.filter_map(Result::ok).collect()
+                    };
+                    Ok((candidate_chunks, removed_blocks, live))
+                },
             )
             .map_err(|e| e.to_string())?;
-        self.conn
-            .execute(
-                "DELETE FROM block_chunks WHERE block_id = ?1",
-                params![block_id],
-            )
-            .map_err(|e| e.to_string())?;
-
-        let mut stmt = self
-            .conn
-            .prepare("SELECT DISTINCT chunk_blake3 FROM block_chunks")
-            .map_err(|e| e.to_string())?;
-        let live: BTreeSet<String> = stmt
-            .query_map([], |row| row.get(0))
-            .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-            .collect();
-        drop(stmt);
 
         let mut chunks_removed = 0usize;
         let mut chunks_retained = 0usize;
@@ -609,6 +622,9 @@ impl DagStore {
             } else if self.chunks.remove_chunk(&chunk).unwrap_or(false) {
                 chunks_removed += 1;
             }
+        }
+        if removed_blocks > 0 {
+            let _ = crate::cache_lib::state_store::reclaim_state_db_pages_in(&self.conn, &|| false);
         }
         Ok(DagGcReport {
             blocks_removed: removed_blocks,
