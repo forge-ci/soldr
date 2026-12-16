@@ -532,6 +532,7 @@ impl<'a> DaemonEnvKey<'a> {
         EnvKey::ZccacheCacheSizePercent,
         EnvKey::ZccacheLockWatchdog,
         EnvKey::ZccacheSharedDir,
+        EnvKey::ZccacheStagedReflinkDir,
     ];
 
     /// Only the caller's home identity may override the broker's user baseline.
