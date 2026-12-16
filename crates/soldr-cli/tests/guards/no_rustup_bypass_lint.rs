@@ -58,7 +58,11 @@ const MUTATING_ARGV: Ban = Ban {
         ),
         (
             "crates/soldr-cli/src/toolchain_lower_cache.rs",
-            "lower-cache image install; not yet under the home lock (soldr#4836 gap)",
+            "lower-cache image install, run under the home lock (soldr#4836)",
+        ),
+        (
+            "crates/soldr-cli/src/toolchain_provision.rs",
+            "managed rust-std reinstall escalation, run inside the held home lock (soldr#4841)",
         ),
         (
             "crates/soldr-cli/src/toolchain_readiness.rs",
