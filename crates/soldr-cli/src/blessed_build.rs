@@ -340,7 +340,7 @@ pub async fn prepare(
     // unsupported triple, network failure), log + fall through — the
     // crate's vendored compile path still works.
     if !legacy_vendored_sys_opt_out() {
-        inject_sys_library_overrides(paths, target_triple, &mut prep, feature_args).await;
+        inject_sys_library_overrides(paths, target_triple, &mut prep, feature_args).await?;
     }
 
     // ----------------------- managed cmake + ninja ---------------------------
@@ -793,7 +793,7 @@ pub(crate) async fn inject_sys_library_overrides(
     target_triple: &str,
     prep: &mut BlessedPrep,
     feature_args: &[String],
-) {
+) -> Result<(), SoldrError> {
     // All syslib env vars below are **target-scoped** via the
     // `PKG_CONFIG_PATH_<triple>` naming convention pkg-config-rs
     // honors. Unscoped `PKG_CONFIG_PATH` would leak into host
@@ -851,7 +851,7 @@ pub(crate) async fn inject_sys_library_overrides(
     // openssl-sys → target-scoped `<T>_OPENSSL_{DIR,NO_VENDOR,STATIC}`
     // (+ PKG_CONFIG_PATH_<triple> off MSVC). Gated on `openssl-sys`
     // providing `links = "openssl"`; see the module docs (soldr#3246).
-    openssl_override::inject(paths, target_triple, prep, feature_args).await;
+    openssl_override::inject(paths, target_triple, prep, feature_args).await
 }
 
 /// Prepend `<sysroot>/lib/pkgconfig` to the **target-scoped**
