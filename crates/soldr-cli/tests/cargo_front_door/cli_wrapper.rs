@@ -239,7 +239,11 @@ fn cargo_front_door_forces_msvc_target_even_with_polluted_path() {
             fixture.display()
         );
     }
-    let output = Command::new(common::soldr_bin())
+    let mut cmd = Command::new(common::soldr_bin());
+    // Isolate from catalogue/cmake/linker fetches and outer relocation markers
+    // so Windows ARM64 runners do not burn the 120s budget on unrelated probes.
+    common::scrub_outer_soldr_env(&mut cmd);
+    let output = cmd
         .args(["--no-cache", "cargo", "build"])
         .current_dir(&fixture)
         .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(&fake_tools))

@@ -152,6 +152,10 @@ fn a_panicking_rustup_child_is_visible_exits_101_and_is_not_blamed_on_soldr() {
             "nightly-2026-01-01",
         ])
         .current_dir(&workspace)
+        .env_key(
+            soldr_cli::core::EnvKey::RustupHome,
+            workspace.join("rustup-home"),
+        )
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
         // `dylint_scoped_channel()` reads this before anything else and,
         // when set, rewrites the argv and injects RUSTUP_TOOLCHAIN. It is

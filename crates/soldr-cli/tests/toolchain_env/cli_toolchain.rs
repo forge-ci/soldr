@@ -66,6 +66,10 @@ fn rustup_passthrough_injects_toolchain_for_target_add() {
     let output = isolated_soldr_command()
         .args(["rustup", "target", "add", "x86_64-unknown-linux-musl"])
         .current_dir(&workspace)
+        .env_key(
+            soldr_cli::core::EnvKey::RustupHome,
+            workspace.join("rustup-home"),
+        )
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
         // soldr#3692: an inherited RUSTUP_TOOLCHAIN suppresses injection.
         .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
@@ -110,6 +114,10 @@ fn rustup_passthrough_does_not_double_inject_toolchain() {
             "aarch64-apple-darwin",
         ])
         .current_dir(&workspace)
+        .env_key(
+            soldr_cli::core::EnvKey::RustupHome,
+            workspace.join("rustup-home"),
+        )
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
         .output()
         .expect("failed to run soldr rustup target add --toolchain nightly");
@@ -153,6 +161,10 @@ fn toolchain_install_invokes_rustup_with_channel() {
     let output = isolated_soldr_command()
         .args(["toolchain", "install"])
         .current_dir(&workspace)
+        .env_key(
+            soldr_cli::core::EnvKey::RustupHome,
+            workspace.join("rustup-home"),
+        )
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
         .output()
         .expect("failed to run soldr toolchain install");
@@ -195,6 +207,10 @@ fn toolchain_prepare_installs_channel_components_and_targets() {
     let output = isolated_soldr_command()
         .args(["toolchain", "prepare"])
         .current_dir(&workspace)
+        .env_key(
+            soldr_cli::core::EnvKey::RustupHome,
+            workspace.join("rustup-home"),
+        )
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &rustup)
         .output()
         .expect("failed to run soldr toolchain prepare");
