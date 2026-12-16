@@ -798,7 +798,7 @@ def _stage_nextest_list_all() -> list[str]:
 # (`linker \`cc\` not found`, soldr#3846). They still run on the real
 # macos-15-intel lane, which has Xcode; only this guest skips them.
 RECOVERY_NATIVE_LINK_TESTS = (
-    "cold_first_compile::bare_test_verb_cold_on_an_explicit_root",
+    "cold_first_compile::bare_check_verb_cold_on_an_explicit_root",
 )
 
 
