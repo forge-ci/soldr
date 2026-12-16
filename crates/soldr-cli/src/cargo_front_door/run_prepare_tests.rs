@@ -1,4 +1,85 @@
-use super::prepared_nightly_covers_library_manifest;
+use super::{append_child_cargo_args_with_mirror, prepared_nightly_covers_library_manifest};
+use std::ffi::OsStr;
+use std::process::Command;
+
+fn child_args(args: &[&str], mirror: Option<&str>) -> Vec<String> {
+    let owned: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    let mut command = Command::new("cargo");
+    append_child_cargo_args_with_mirror(&mut command, &owned, mirror.map(OsStr::new));
+    command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn forge_cargo_mirror_config_omitted_when_unset_or_empty() {
+    let args = ["--config", "net.retry=0", "build", "--workspace"];
+    assert_eq!(child_args(&args, None), args);
+    assert_eq!(child_args(&args, Some("")), args);
+}
+
+#[test]
+fn forge_cargo_mirror_config_precedes_explicit_cargo_config() {
+    assert_eq!(
+        child_args(
+            &["--config", "net.retry=0", "build", "--workspace"],
+            Some("/tmp/forge mirror.toml"),
+        ),
+        vec![
+            "--config",
+            "/tmp/forge mirror.toml",
+            "--config",
+            "net.retry=0",
+            "build",
+            "--workspace",
+        ]
+    );
+}
+
+#[test]
+fn forge_cargo_mirror_config_follows_nextest_build_verbs_and_precedes_overrides() {
+    for verb in ["run", "list", "archive"] {
+        assert_eq!(
+            child_args(
+                &[
+                    "nextest",
+                    "--color",
+                    "never",
+                    verb,
+                    "--workspace",
+                    "--config",
+                    "net.retry=0",
+                ],
+                Some("/tmp/forge mirror.toml"),
+            ),
+            vec![
+                "nextest",
+                "--color",
+                "never",
+                verb,
+                "--config",
+                "/tmp/forge mirror.toml",
+                "--workspace",
+                "--config",
+                "net.retry=0",
+            ]
+        );
+    }
+    assert_eq!(
+        child_args(
+            &["nextest", "show-config", "version"],
+            Some("/tmp/forge mirror.toml"),
+        ),
+        vec![
+            "--config",
+            "/tmp/forge mirror.toml",
+            "nextest",
+            "show-config",
+            "version",
+        ]
+    );
+}
 
 #[test]
 fn prepared_dylint_nightly_only_reuses_covered_library_manifests() {

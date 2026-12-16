@@ -115,6 +115,7 @@ env_keys! {
     ForgeArtifactUploaderUrl = "FORGE_ARTIFACT_UPLOADER_URL": String, foreign, public, "Foreign variable `FORGE_ARTIFACT_UPLOADER_URL` read from or set for child tools.";
     ForgeArtifactUploadToken = "FORGE_ARTIFACT_UPLOAD_TOKEN": String, foreign, public, "Foreign variable `FORGE_ARTIFACT_UPLOAD_TOKEN` read from or set for child tools.";
     ForgeArtifactUseOidc = "FORGE_ARTIFACT_USE_OIDC": String, foreign, public, "Foreign variable `FORGE_ARTIFACT_USE_OIDC` read from or set for child tools.";
+    ForgeCargoMirrorConfig = "FORGE_CARGO_MIRROR_CONFIG": Path, foreign, public, "Runner-provided path to a per-job Cargo mirror configuration. Soldr passes it before explicit Cargo --config arguments so the caller can override it.";
     ForgeCi = "FORGE_CI": Bool, foreign, public, "Forge runner marker; 1 selects the fleet broker route deadline.";
     ForgeNodeCache = "FORGE_NODE_CACHE": Enum, foreign, public, "Forge runner node-cache marker; only the exact value `1` enables the inherited zccache mount.";
     ForgeNodeCacheRestoreLog = "FORGE_NODE_CACHE_RESTORE_LOG": Path, foreign, public, "Optional append-only JSONL log path for SOLDR_TOOLCHAIN_LOWER miss records (soldr#4826).";

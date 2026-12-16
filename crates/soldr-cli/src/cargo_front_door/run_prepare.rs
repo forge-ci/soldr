@@ -417,7 +417,7 @@ fn build_child_cargo_command(
     } else {
         cleaned_args.into_owned()
     };
-    command.args(final_args.iter());
+    append_child_cargo_args(&mut command, &final_args);
     if bypass_active {
         crate::cache_bypass::enforce_and_record_zccache_disable(
             &mut command,
@@ -503,6 +503,42 @@ fn build_child_cargo_command(
 
     emit_zig_cross_linker_preflight(&command, args)?;
     Ok((command, cargo_job_budget))
+}
+
+fn append_child_cargo_args(command: &mut std::process::Command, final_args: &[String]) {
+    let mirror_config = crate::core::EnvKey::ForgeCargoMirrorConfig
+        .get_os()
+        .filter(|path| !path.is_empty());
+    append_child_cargo_args_with_mirror(command, final_args, mirror_config.as_deref());
+}
+
+fn append_child_cargo_args_with_mirror(
+    command: &mut std::process::Command,
+    final_args: &[String],
+    mirror_config: Option<&std::ffi::OsStr>,
+) {
+    let Some(config) = mirror_config.filter(|path| !path.is_empty()) else {
+        command.args(final_args.iter());
+        return;
+    };
+    // Nextest starts its own Cargo build. It needs the config on its
+    // build command, since Cargo does not pass its globals to plugins.
+    let insertion = subcommand::first_cargo_subcommand_index(final_args)
+        .filter(|&index| final_args[index] == "nextest")
+        .and_then(|index| first_nextest_verb_index(final_args, index))
+        .filter(|&index| {
+            matches!(
+                final_args.get(index).map(String::as_str),
+                Some("archive" | "list" | "run")
+            )
+        })
+        .map_or(0, |index| index + 1);
+    let (leading, trailing) = final_args.split_at(insertion);
+    command
+        .args(leading)
+        .arg("--config")
+        .arg(config)
+        .args(trailing);
 }
 
 /// The child cargo's toolchain pin and the Dylint plan's environment.
