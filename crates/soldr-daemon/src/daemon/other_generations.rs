@@ -60,11 +60,31 @@ pub fn pid_is_alive(pid: u32) -> bool {
     crate::daemon::lifecycle::pid_is_alive(pid)
 }
 
+/// True when `owner`'s recorded PID is still alive AND — whenever the OS lets
+/// us inspect that PID's executable image — still matches the recorded daemon
+/// executable. Guards against recycled PIDs or cross-slot stale claims on
+/// shared CI caches (`soldr-host-ci`) permanently locking out other slots.
+pub(crate) fn owner_is_live(owner: &GenerationOwner) -> bool {
+    if !pid_is_alive(owner.pid) {
+        return false;
+    }
+    if crate::platform::process::inspect::executable_path(owner.pid).is_some() {
+        return crate::platform::process::inspect::executable_path_matches(owner.pid, &owner.exe);
+    }
+    true
+}
+
 /// Live generation owners currently recorded under `paths` (soldr#4757).
+///
+/// If `root-owner.lock` exists on disk and is unlocked, no live daemon owns
+/// `paths.root` and every leftover route claim is stale.
 pub fn live_generation_owners(paths: &SoldrPaths) -> Vec<GenerationOwner> {
+    if !crate::daemon::lifecycle::RootOwnershipGuard::is_lock_held_if_present(paths) {
+        return Vec::new();
+    }
     recorded_generation_owners(paths)
         .into_iter()
-        .filter(|owner| pid_is_alive(owner.pid))
+        .filter(owner_is_live)
         .collect()
 }
 

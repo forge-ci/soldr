@@ -98,3 +98,57 @@ fn only_immutable_channel_manifests_are_kept() {
     assert_eq!(store.manifest("1.90.0").as_deref(), Some("version"));
     assert_eq!(store.manifest("nightly"), None);
 }
+
+#[test]
+fn concurrent_inserts_and_manifest_saves_use_unique_temp_files() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = ArchiveStore::new(tmp.path().join("store"), DEFAULT_MAX_BYTES);
+    let bytes = b"concurrent-archive-payload".repeat(256);
+    let sha = hex(&bytes);
+    let source = file(tmp.path(), "source", &bytes);
+    let manifest_body = "manifest-version = \"2\"\n".repeat(64);
+
+    let workers: Vec<_> = (0..8)
+        .map(|_| {
+            let store = store.clone();
+            let sha = sha.clone();
+            let source = source.clone();
+            let manifest_body = manifest_body.clone();
+            std::thread::spawn(move || {
+                for _ in 0..8 {
+                    copy_atomic(&source, &store.archive_path(&sha)).unwrap();
+                    store
+                        .save_manifest("nightly-2026-11-13", &manifest_body)
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+
+    let seed = tmp.path().join("restored");
+    assert_eq!(
+        store.restore(&sha, &seed).unwrap(),
+        Some(bytes.len() as u64)
+    );
+    assert_eq!(std::fs::read(&seed).unwrap(), bytes);
+    assert_eq!(
+        store.manifest("nightly-2026-11-13").as_deref(),
+        Some(manifest_body.as_str())
+    );
+    // No lingering `.partial.*` files left behind in archives/ or manifests/.
+    for sub in ["archives", "manifests"] {
+        for entry in std::fs::read_dir(tmp.path().join("store").join(sub))
+            .unwrap()
+            .flatten()
+        {
+            assert!(
+                !is_partial_temp(&entry.path()),
+                "unexpected lingering temp file: {}",
+                entry.path().display()
+            );
+        }
+    }
+}

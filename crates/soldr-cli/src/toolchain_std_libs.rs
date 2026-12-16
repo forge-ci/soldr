@@ -137,6 +137,63 @@ pub(crate) fn repair_missing_std_libs(
     }
 }
 
+/// True when `toolchain_dir` is a symlink or a read-only lower-backed tree
+/// that Soldr must never uninstall/reinstall destructively.
+fn is_linked_or_lower_dir(toolchain_dir: &Path) -> bool {
+    std::fs::symlink_metadata(toolchain_dir).is_ok_and(|meta| meta.file_type().is_symlink())
+        || toolchain_dir
+            .join(crate::core::scope::LOWER_TOOLCHAIN_STAMP)
+            .is_file()
+}
+
+/// Like [`repair_missing_std_libs`], but when per-target `rust-std` repair
+/// leaves a managed, writable toolchain still missing standard-library files
+/// (e.g. a missing `manifest-rust-std-<triple>` that causes `component remove`
+/// to roll back and `target add` to report "up to date"), escalates once to
+/// `reinstall` and re-verifies (soldr#4841 / soldr#4892).
+pub(crate) fn repair_missing_std_libs_or_reinstall(
+    channel: &str,
+    toolchain_dir: &Path,
+    host: Option<&str>,
+    targets: &[String],
+    caller_selected_home: bool,
+    repair: &mut dyn FnMut(&str) -> Result<(), SoldrError>,
+    reinstall: &mut dyn FnMut() -> Result<(), SoldrError>,
+) -> Result<(), SoldrError> {
+    let err = match repair_missing_std_libs(
+        channel,
+        toolchain_dir,
+        host,
+        targets,
+        caller_selected_home,
+        repair,
+    ) {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    if caller_selected_home || is_linked_or_lower_dir(toolchain_dir) {
+        return Err(err);
+    }
+    if !crate::core::quiet::diagnostics_suppressed() {
+        eprintln!(
+            "soldr: per-target rust-std repair did not restore {channel} ({err}); \
+             escalating to full managed toolchain reinstall (soldr#4841)"
+        );
+    }
+    reinstall()?;
+    let still_missing = missing_std_triples(toolchain_dir, host, targets);
+    if still_missing.is_empty() {
+        Ok(())
+    } else {
+        Err(SoldrError::Other(format!(
+            "toolchain {channel} is still missing standard-library files for {} after \
+             escalating to full toolchain reinstall under {}",
+            still_missing.join(", "),
+            toolchain_dir.display()
+        )))
+    }
+}
+
 fn missing_std_guidance(channel: &str, toolchain_dir: &Path, missing: &[String]) -> String {
     let manager = ["rust", "up"].concat();
     let commands = missing
@@ -506,5 +563,71 @@ mod tests {
                 .unwrap_err()
                 .to_string();
         assert!(error.contains("still missing"), "{error}");
+    }
+
+    #[test]
+    fn failed_std_repair_escalates_to_reinstall_for_managed_writable_toolchain() {
+        let dir = toolchain_with(&[(WASM, &[])]);
+        let targets = vec![WASM.to_string()];
+        let mut escalated = false;
+        repair_missing_std_libs_or_reinstall(
+            "1.98.1",
+            dir.path(),
+            None,
+            &targets,
+            false,
+            &mut |_| Ok(()),
+            &mut || {
+                escalated = true;
+                std::fs::write(
+                    dir.path()
+                        .join("lib/rustlib")
+                        .join(WASM)
+                        .join("lib/libcore-reinstalled.rlib"),
+                    b"rlib",
+                )
+                .unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(
+            escalated,
+            "managed defective std must escalate to reinstall"
+        );
+    }
+
+    #[test]
+    fn caller_selected_or_lower_toolchain_never_escalates_to_reinstall() {
+        let dir = toolchain_with(&[(WASM, &[])]);
+        let targets = vec![WASM.to_string()];
+        let err = repair_missing_std_libs_or_reinstall(
+            "1.98.1",
+            dir.path(),
+            None,
+            &targets,
+            true,
+            &mut |_| panic!("caller-selected home must not run per-target repair"),
+            &mut || panic!("caller-selected home must not escalate to reinstall"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("E0463"), "{err}");
+
+        std::fs::write(
+            dir.path().join(crate::core::scope::LOWER_TOOLCHAIN_STAMP),
+            b"lower",
+        )
+        .unwrap();
+        let err = repair_missing_std_libs_or_reinstall(
+            "1.98.1",
+            dir.path(),
+            None,
+            &targets,
+            false,
+            &mut |_| Ok(()),
+            &mut || panic!("lower-backed toolchain must not escalate to destructive reinstall"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("still missing"), "{err}");
     }
 }
