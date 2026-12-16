@@ -207,6 +207,27 @@ fn rustup_resolution_failure_reports_raw_error_and_ci_guidance() {
         "expected setup-soldr guidance in stderr: {stderr}"
     );
 }
+fn copy_fixture_tree(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).expect("failed to create staged fixture dir");
+    for entry in fs::read_dir(src).expect("failed to read fixture dir") {
+        let entry = entry.expect("failed to read fixture entry");
+        let name = entry.file_name();
+        if name == "target" {
+            continue;
+        }
+        let target = dst.join(name);
+        if entry
+            .file_type()
+            .expect("failed to stat fixture entry")
+            .is_dir()
+        {
+            copy_fixture_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).expect("failed to copy fixture file");
+        }
+    }
+}
+
 #[test]
 fn cargo_front_door_forces_msvc_target_even_with_polluted_path() {
     if !matches!(
@@ -231,23 +252,32 @@ fn cargo_front_door_forces_msvc_target_even_with_polluted_path() {
     // soldr#1040 phase 2: resolve fixtures via SOLDR_TEST_FIXTURES_DIR
     // with CARGO_MANIFEST_DIR fallback so a runner that downloaded
     // fixtures alongside the test binary works without code changes.
-    let fixture = common::fixtures_dir().join("windows-msvc-default");
-    if !fixture.is_dir() {
+    let fixture_src = common::fixtures_dir().join("windows-msvc-default");
+    if !fixture_src.is_dir() {
         panic!(
             "windows-msvc-default fixture not found at {} — \
              SOLDR_TEST_FIXTURES_DIR may need to be set",
-            fixture.display()
+            fixture_src.display()
         );
     }
+    // Stage the 5-file fixture outside the repo tree so ancestor lookup does
+    // not pick up the repository's rust-toolchain.toml (`components =
+    // ["rustfmt", "clippy"]`) and re-run rustup component provisioning against
+    // the empty SOLDR_CACHE_DIR on every run (soldr#3452).
+    let fixture = unique_temp_dir("windows-msvc-fixture");
+    copy_fixture_tree(&fixture_src, &fixture);
     let mut cmd = Command::new(common::soldr_bin());
     // Isolate from catalogue/cmake/linker fetches and outer relocation markers
-    // so Windows ARM64 runners do not burn the 120s budget on unrelated probes.
+    // so Windows runners do not burn the budget on unrelated probes.
     common::scrub_outer_soldr_env(&mut cmd);
     let output = cmd
         .args(["--no-cache", "cargo", "build"])
         .current_dir(&fixture)
         .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(&fake_tools))
         .env_key(soldr_cli::core::EnvKey::CargoTargetDir, &target_dir)
+        // Skip PDB / line-tables emission for the fixture's cc build-dep and
+        // tiny test exe; this test verifies MSVC target forcing and build.
+        .env_key(soldr_cli::core::EnvKey::CargoProfileDevDebug, "0")
         .env_key(
             soldr_cli::core::EnvKey::SoldrCacheDir,
             unique_temp_dir("msvc-cache-root"),
