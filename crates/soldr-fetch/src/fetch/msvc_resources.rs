@@ -15,6 +15,18 @@ const BUILTINS: &str = "lib/windows/clang_rt.builtins-x86_64.lib";
 /// The verified catalogue unit a published tree was composed from, so a
 /// restored tree can be re-verified without the catalogue (soldr#4174).
 const UNIT_RECORD: &str = "catalogue-unit";
+/// Managed LLVM version-revision recorded alongside a composed resource tree so
+/// a relocated read-only `SOLDR_TOOLCHAIN_LOWER` mount can verify compatibility
+/// without hashing the staging directory's absolute path (soldr#5123).
+const LLVM_VERSION_RECORD: &str = "llvm-version";
+
+fn managed_llvm_version_tag() -> String {
+    format!(
+        "{}-{}",
+        super::llvm::MANAGED_LLVM_VERSION,
+        super::llvm::MANAGED_LLVM_REVISION
+    )
+}
 
 fn select_unit(index: &ManifestIndex) -> Result<ManifestEntry, SoldrError> {
     let asset = format!(
@@ -46,14 +58,20 @@ pub async fn ensure(
     if target != "x86_64-pc-windows-msvc" {
         return Ok(resource);
     }
-    // soldr#4319: reuse a verified resource tree from SOLDR_TOOLCHAIN_LOWER
-    // before consulting the catalogue.
+    // soldr#4319 / soldr#5123: reuse a verified resource tree from
+    // SOLDR_TOOLCHAIN_LOWER before consulting the catalogue.
     let parent = paths.root.join("sdk/windows-msvc/clang-resources");
     for lower_parent in super::toolchain_lower::root_candidates(paths, &parent) {
-        if let Some(tree) = recorded_tree(&lower_parent, &resource, "package/lib/clang/21") {
+        if let Some(tree) = recorded_lower_tree(&lower_parent, &resource, "package/lib/clang/21") {
             return Ok(tree);
         }
     }
+    super::toolchain_lower::record_lower_miss(
+        paths,
+        "msvc-resources",
+        super::MANAGED_LLVM_VERSION,
+        &parent,
+    );
     let index = manifest_lookup::get_or_fetch().await;
     ensure_from_index(paths, &resource, &index).await
 }
@@ -84,6 +102,7 @@ async fn ensure_from_index(
     let mut publish_parent = parent.clone();
     if root.exists() {
         let Err(why) = validate(&root, relative, &identity) else {
+            let _ = std::fs::write(parent.join(".complete"), format!("{identity}\n"));
             return Ok(root.join(relative));
         };
         // soldr#5000: a published tree that lost files after its rename (cache
@@ -139,10 +158,17 @@ async fn ensure_from_index(
     let overlay = input.join(relative).join("lib/windows");
     copy_resources(&overlay, &staging.path().join(relative).join("lib/windows"))?;
     std::fs::write(staging.path().join(UNIT_RECORD), &record)?;
+    std::fs::write(
+        staging.path().join(LLVM_VERSION_RECORD),
+        managed_llvm_version_tag(),
+    )?;
     std::fs::write(staging.path().join(".complete"), &identity)?;
     validate(staging.path(), relative, &identity)?;
     crate::platform::fs::permissions::restore_mode(staging.path(), Some(0o755))?;
     std::fs::rename(staging.path(), &root)?;
+    if publish_parent == parent {
+        let _ = std::fs::write(parent.join(".complete"), format!("{identity}\n"));
+    }
     eprintln!(
         "soldr: trust: verified {} sha256={}",
         unit.asset, unit.sha256
@@ -211,6 +237,42 @@ fn recorded_tree(parent: &Path, resource: &Path, relative: &str) -> Option<PathB
             eprintln!(
                 "soldr: trust: reused {asset} verified at publish (catalogue unreachable; soldr#4174)"
             );
+            return Some(root.join(relative));
+        }
+    }
+    None
+}
+
+/// Lookup for a read-only `SOLDR_TOOLCHAIN_LOWER` / shared-tools parent.
+///
+/// Prefers an exact [`recorded_tree`] match, then falls back to a relocated
+/// lower tree whose recorded `catalogue-unit`, `llvm-version`, `.complete`
+/// identity, headers, and COFF builtins all validate (soldr#5123).
+fn recorded_lower_tree(parent: &Path, resource: &Path, relative: &str) -> Option<PathBuf> {
+    if let Some(exact) = recorded_tree(parent, resource, relative) {
+        return Some(exact);
+    }
+    let asset = format!(
+        "compiler-rt/{}/windows-x64/bundle.tar.zst",
+        super::MANAGED_LLVM_VERSION
+    );
+    let want_llvm = managed_llvm_version_tag();
+    let parent = parent.canonicalize().ok()?;
+    for entry in std::fs::read_dir(&parent).ok()?.flatten() {
+        let root = entry.path();
+        let Some(entry_name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Ok(record) = std::fs::read_to_string(root.join(UNIT_RECORD)) else {
+            continue;
+        };
+        let Ok(llvm_ver) = std::fs::read_to_string(root.join(LLVM_VERSION_RECORD)) else {
+            continue;
+        };
+        if record.lines().next() == Some(asset.as_str())
+            && llvm_ver.trim() == want_llvm
+            && validate(&root, relative, &entry_name).is_ok()
+        {
             return Some(root.join(relative));
         }
     }

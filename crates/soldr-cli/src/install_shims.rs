@@ -130,7 +130,7 @@ fn install_one(target: &Path, source: &Path, tool: &str) -> Result<ToolEntry, So
             },
         });
     }
-    let result = crate::shim_materialize::materialize_executable(source, target)?;
+    let result = crate::shim_materialize::materialize_multicall_shim(source, target)?;
 
     Ok(ToolEntry {
         name: tool.to_string(),

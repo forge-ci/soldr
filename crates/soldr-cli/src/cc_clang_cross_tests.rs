@@ -423,3 +423,77 @@ fn msvc_compiler_env_keeps_explicit_and_own_compilers() {
     let unset = msvc_compiler_env("x86_64-pc-windows-msvc", ours, |_| None);
     assert_eq!(unset.len(), 2, "{unset:?}");
 }
+
+#[test]
+fn cross_mount_exdev_cc_driver_binutils_use_symlinks_under_5_mib_and_execute() {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
+    struct ExdevSiblingOps {
+        copies: std::sync::atomic::AtomicUsize,
+    }
+    impl SiblingLinkOps for ExdevSiblingOps {
+        fn hard_link(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(18))
+        }
+        fn symlink(&self, target: &str, dest: &Path) -> std::io::Result<()> {
+            crate::platform::fs::links::create(target, dest, false)
+        }
+        fn copy(&self, source: &Path, dest: &Path) -> std::io::Result<u64> {
+            self.copies
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::fs::copy(source, dest)
+        }
+    }
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let lower_llvm_bin = tmp.path().join("ro-lower-llvm/bin");
+    let driver_dir = tmp.path().join("bin/cc-driver/v2/target/hash");
+    std::fs::create_dir_all(&lower_llvm_bin).unwrap();
+    std::fs::create_dir_all(&driver_dir).unwrap();
+
+    // 9 tools x 1 MiB each = 9 MiB if copied (> 5 MiB ceiling).
+    for tool in SIBLING_TOOLS {
+        let p = lower_llvm_bin.join(tool);
+        let mut payload = b"#!/bin/sh\nprintf 'BINUTIL=%s ARGS=%s\\n' \"$0\" \"$*\"\n#".to_vec();
+        payload.resize(1024 * 1024, b'b');
+        payload.push(b'\n');
+        std::fs::write(&p, &payload).unwrap();
+        crate::platform::fs::permissions::make_executable(&p).unwrap();
+    }
+
+    let ops = ExdevSiblingOps {
+        copies: std::sync::atomic::AtomicUsize::new(0),
+    };
+    link_sibling_tools_with_ops(&ops, &lower_llvm_bin, &driver_dir).unwrap();
+    assert_eq!(
+        ops.copies.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "EXDEV on Unix must symlink LLVM binutils without byte-copying"
+    );
+
+    let regular_bytes: u64 = std::fs::read_dir(&driver_dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::symlink_metadata(e.path()).ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum();
+    assert!(
+        regular_bytes < 5 * 1024 * 1024,
+        "bin/cc-driver must stay under 5 MiB across EXDEV, got {regular_bytes} bytes"
+    );
+
+    let ar = driver_dir.join("llvm-ar");
+    assert!(
+        crate::platform::fs::links::is_link_or_reparse(&std::fs::symlink_metadata(&ar).unwrap()),
+        "llvm-ar should be a symlink into the lower LLVM dir"
+    );
+    let out = std::process::Command::new(&ar)
+        .args(["rcs", "libdemo.a"])
+        .output()
+        .expect("execute symlinked llvm-ar");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("ARGS=rcs libdemo.a"), "{stdout}");
+}

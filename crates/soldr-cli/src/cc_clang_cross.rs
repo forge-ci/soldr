@@ -429,25 +429,87 @@ const SIBLING_TOOLS: &[&str] = &[
     "llvm-mt",
 ];
 
+trait SiblingLinkOps {
+    fn hard_link(&self, source: &Path, dest: &Path) -> std::io::Result<()>;
+    fn symlink(&self, target: &str, dest: &Path) -> std::io::Result<()>;
+    fn copy(&self, source: &Path, dest: &Path) -> std::io::Result<u64>;
+}
+
+struct StdSiblingLinkOps;
+
+impl SiblingLinkOps for StdSiblingLinkOps {
+    fn hard_link(&self, source: &Path, dest: &Path) -> std::io::Result<()> {
+        std::fs::hard_link(source, dest)
+    }
+
+    fn symlink(&self, target: &str, dest: &Path) -> std::io::Result<()> {
+        crate::platform::fs::links::create(target, dest, false)
+    }
+
+    fn copy(&self, source: &Path, dest: &Path) -> std::io::Result<u64> {
+        std::fs::copy(source, dest)
+    }
+}
+
 fn link_sibling_tools(bin_dir: &Path, dir: &Path) -> Result<(), SoldrError> {
+    link_sibling_tools_with_ops(&StdSiblingLinkOps, bin_dir, dir)
+}
+
+fn link_sibling_tools_with_ops(
+    ops: &dyn SiblingLinkOps,
+    bin_dir: &Path,
+    dir: &Path,
+) -> Result<(), SoldrError> {
     for name in SIBLING_TOOLS {
         let name = crate::platform::executable::name::native(name);
         let (source, dest) = (bin_dir.join(&name), dir.join(&name));
         if source.is_file() && !dest.exists() {
-            link_or_copy(&source, &dest)?;
+            link_or_copy_with_ops(ops, &source, &dest)?;
         }
     }
     Ok(())
 }
 
+/// Resolve `source` to an absolute path while preserving its final filename
+/// (so multicall LLVM symlinks such as `llvm-ranlib -> llvm-ar` keep their
+/// tool name intact).
+fn absolute_link_target(source: &Path) -> PathBuf {
+    if let (Some(parent), Some(file_name)) = (source.parent(), source.file_name()) {
+        if let Ok(canon_parent) = parent.canonicalize() {
+            return canon_parent.join(file_name);
+        }
+    }
+    if source.is_absolute() {
+        source.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(source)
+    } else {
+        source.to_path_buf()
+    }
+}
+
 /// Hard-link `source` to `dest` (same file system under the soldr root),
-/// copying when a link is impossible. Tolerates a concurrent writer.
-fn link_or_copy(source: &Path, dest: &Path) -> Result<(), SoldrError> {
-    if std::fs::hard_link(source, dest).is_ok() || dest.exists() {
+/// falling back on Unix to a symlink (avoiding ~96 MiB/target copies from a
+/// read-only `SOLDR_TOOLCHAIN_LOWER`, soldr#5123), and copying only when
+/// linking is impossible. Tolerates a concurrent writer.
+fn link_or_copy_with_ops(
+    ops: &dyn SiblingLinkOps,
+    source: &Path,
+    dest: &Path,
+) -> Result<(), SoldrError> {
+    if ops.hard_link(source, dest).is_ok() || dest.exists() {
         return Ok(());
     }
+    if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
+        let target = absolute_link_target(source);
+        if let Some(target_str) = target.to_str() {
+            if ops.symlink(target_str, dest).is_ok() || dest.exists() {
+                return Ok(());
+            }
+        }
+    }
     let staged = dest.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::copy(source, &staged)?;
+    ops.copy(source, &staged)?;
     match std::fs::rename(&staged, dest) {
         Ok(()) => Ok(()),
         Err(_) if dest.exists() => {

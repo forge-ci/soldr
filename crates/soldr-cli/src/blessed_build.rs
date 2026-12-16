@@ -960,24 +960,8 @@ fn apply_llvm_toolchain_result(
 }
 
 fn install_clang_shim(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
-    paths.ensure_dirs()?;
-
-    let shim_dir = paths.bin.join("clang-shim");
-    std::fs::create_dir_all(&shim_dir)?;
-
     let shim_src = crate::shim_materialize::soldr_binary_source()?;
-
-    for name in clang_shim_names() {
-        let dst = shim_dir.join(&name);
-        crate::shim_materialize::materialize_executable(&shim_src, &dst).map_err(|e| {
-            SoldrError::Other(format!(
-                "failed to install multicall clang shim at {}: {e}",
-                dst.display()
-            ))
-        })?;
-    }
-
-    Ok(shim_dir)
+    install_clang_shim_with_ops(&crate::shim_materialize::StdLinkOps, paths, &shim_src)
 }
 
 include!("blessed_build_xwin.rs");

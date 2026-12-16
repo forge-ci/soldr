@@ -8,6 +8,31 @@ fn clang_shim_names() -> Vec<String> {
     ]
 }
 
+fn install_clang_shim_with_ops(
+    ops: &dyn crate::shim_materialize::LinkOps,
+    paths: &SoldrPaths,
+    shim_src: &std::path::Path,
+) -> Result<std::path::PathBuf, crate::core::SoldrError> {
+    paths.ensure_dirs()?;
+
+    let shim_dir = paths.bin.join("clang-shim");
+    std::fs::create_dir_all(&shim_dir)?;
+
+    for name in clang_shim_names() {
+        let dst = shim_dir.join(&name);
+        crate::shim_materialize::materialize_multicall_shim_with_ops(ops, shim_src, &dst).map_err(
+            |e| {
+                crate::core::SoldrError::Other(format!(
+                    "failed to install multicall clang shim at {}: {e}",
+                    dst.display()
+                ))
+            },
+        )?;
+    }
+
+    Ok(shim_dir)
+}
+
 /// Build the MSVC-style include-flag string that cargo-xwin would
 /// have injected for a child cargo invocation. Format:
 /// `"/imsvc <crt/include> /imsvc <sdk/include/ucrt> ..."` — each
