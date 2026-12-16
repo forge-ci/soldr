@@ -55,6 +55,10 @@ pub(super) fn apply(
                 args.push("--doc".into());
             }
             "clippy" => {}
+            "nextest" => {
+                args.extend(execution_args(&stage.command));
+                args.extend(scope.nextest_filter_args());
+            }
             _ => args.extend(execution_args(&stage.command)),
         }
         stage.command = vec!["soldr".into(), "cargo".into()];
@@ -98,7 +102,7 @@ pub(super) fn stable_target_dir(
 
 fn execution_args(command: &[String]) -> Vec<String> {
     let mut execution = Vec::new();
-    let mut iter = command.iter();
+    let mut iter = command.iter().take_while(|arg| arg.as_str() != "--");
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--no-run" | "--no-fail-fast" => execution.push(arg.clone()),
@@ -257,5 +261,49 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--package", "a"]));
         assert!(args.windows(2).any(|w| w == ["--features", "extra"]));
         assert_eq!(&args[args.len() - 3..], ["--", "-D", "warnings"]);
+    }
+
+    #[test]
+    fn canonical_ci_preserves_nextest_filters_and_passthrough_args() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace.metadata.soldr.cargo]\npackages = 'workspace'\n",
+        )
+        .unwrap();
+        let mut invocation = invocation();
+        invocation.scope.filter_exprs = vec!["test(foo)".into()];
+        invocation.scope.test_names = vec!["bar_case".into()];
+        invocation.scope.passthrough =
+            vec!["--nocapture".into(), "--test-threads".into(), "1".into()];
+        let mut stages = [stage(
+            "nextest",
+            &[
+                "soldr",
+                "cargo",
+                "nextest",
+                "run",
+                "--no-fail-fast",
+                "--test-threads",
+                "4",
+                "-E",
+                "test(foo)",
+                "bar_case",
+                "--",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ],
+        )];
+        apply(dir.path(), &invocation, "host", &mut stages).unwrap();
+        let args = &stages[0].command;
+        assert!(args.windows(2).any(|w| w == ["--test-threads", "4"]));
+        assert!(args.windows(2).any(|w| w == ["-E", "test(foo)"]));
+        assert!(args.contains(&"bar_case".to_string()));
+        assert_eq!(
+            &args[args.len() - 4..],
+            ["--", "--nocapture", "--test-threads", "1"],
+            "passthrough args must be preserved verbatim at the end: {args:?}"
+        );
     }
 }

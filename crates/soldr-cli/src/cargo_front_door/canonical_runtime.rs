@@ -161,36 +161,13 @@ fn members(
         globals.clone(),
     );
     let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    // `soldr_platform::sync::Mutex` is the watchdog-bounded lock the repository
-    // requires (dylint `ban_std_sync_mutex`, soldr#3836): its `lock()` cannot
-    // fail and cannot wait unboundedly.
-    let mut cache = cache.lock();
-    if let Some(members) = cache.get(&key) {
-        return Ok(members.clone());
+    // `soldr_platform::sync::Mutex` is watchdog-bounded (soldr#3836): release
+    // the lock before spawning `cargo metadata` so a slow probe never trips
+    // the 15s lock-hold watchdog or blocks concurrent callers.
+    if let Some(members) = cache.lock().get(&key).cloned() {
+        return Ok(members);
     }
-    let mut command = std::process::Command::new(&cargo);
-    command
-        .args([
-            "metadata",
-            "--no-deps",
-            "--format-version",
-            "1",
-            "--manifest-path",
-        ])
-        .arg(manifest)
-        .args(globals);
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
-    crate::toolchain_dir_name::carry_toolchain_into_probe(
-        &mut command,
-        manifest.parent().unwrap_or(Path::new(".")),
-    );
-    if let Some(channel) = channel {
-        command.env_key(crate::core::EnvKey::RustupToolchain, channel);
-    }
-    // Metadata is observational: never inherit a build wrapper into the probe.
-    command
-        .env_remove_key(crate::core::EnvKey::RustcWrapper)
-        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
+    let mut command = build_canonical_metadata_command(&cargo, manifest, channel, &globals);
     let output = command_output_with_timeout(&mut command, "canonical cargo workspace metadata")?;
     if !output.status.success() {
         return Err(SoldrError::Other(format!(
@@ -211,8 +188,44 @@ fn members(
     let members = crate::cargo_metadata_canonical::sorted(
         metadata.packages.into_iter().map(|p| p.name).collect(),
     );
-    cache.insert(key, members.clone());
+    cache.lock().insert(key, members.clone());
     Ok(members)
+}
+
+fn build_canonical_metadata_command(
+    cargo: &Path,
+    manifest: &Path,
+    channel: Option<&str>,
+    globals: &[String],
+) -> std::process::Command {
+    let mut command = std::process::Command::new(cargo);
+    command
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--manifest-path",
+        ])
+        .arg(manifest)
+        .args(globals);
+    crate::binaries::apply_resolved_toolchain_homes(&mut command, cargo);
+    crate::toolchain_dir_name::carry_toolchain_into_probe(
+        &mut command,
+        manifest.parent().unwrap_or(Path::new(".")),
+    );
+    if let Some(channel) = channel {
+        command.env_key(crate::core::EnvKey::RustupToolchain, channel);
+    }
+    // Metadata is observational: never inherit build wrappers, cross-target
+    // rustflags, or porcelain mode into the probe (soldr#4175, #4597, #4195).
+    command
+        .env_remove_key(crate::core::EnvKey::RustcWrapper)
+        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper)
+        .env_remove_key(crate::core::EnvKey::CargoEncodedRustflags)
+        .env_remove_key(crate::core::EnvKey::Rustflags)
+        .env_remove_key(crate::core::EnvKey::SoldrPorcelain);
+    command
 }
 
 fn metadata_globals(args: &[String]) -> Vec<String> {
@@ -315,6 +328,31 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("off, warn, refuse"));
+    }
+
+    #[test]
+    fn canonical_metadata_probe_scrubs_wrappers_rustflags_and_porcelain() {
+        let cmd = build_canonical_metadata_command(
+            Path::new("/usr/bin/cargo"),
+            Path::new("/tmp/Cargo.toml"),
+            None,
+            &[],
+        );
+        let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+        for key in [
+            crate::core::EnvKey::RustcWrapper,
+            crate::core::EnvKey::RustcWorkspaceWrapper,
+            crate::core::EnvKey::CargoEncodedRustflags,
+            crate::core::EnvKey::Rustflags,
+            crate::core::EnvKey::SoldrPorcelain,
+        ] {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(key.name())),
+                Some(&None),
+                "canonical cargo metadata probe must remove {}",
+                key.name()
+            );
+        }
     }
 }
 

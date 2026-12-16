@@ -147,6 +147,16 @@ pub const KNOWN_TOOLS: &[ToolSpec] = &[
         pinned_version: Some(CARGO_CHEF_PINNED_VERSION),
         wraps_inner_cargo_build: true, // runs `cargo build` for the stub project
     },
+    // Workspace-hack generator for stable feature-unification parity (soldr#4195 S8).
+    ToolSpec {
+        crate_name: "cargo-hakari",
+        cargo_subcommand: Some("hakari"),
+        binary_name: "cargo-hakari",
+        repo: Some(("guppy-rs", "guppy")),
+        tag_prefix: Some("cargo-hakari-"),
+        pinned_version: None,
+        wraps_inner_cargo_build: false, // generates workspace-hack Cargo.toml via cargo metadata
+    },
     // Phase 4 — build + docs. None of these are cargo subcommands — they are
     // top-level tools invoked as `soldr cross ...`, `soldr mdbook ...`, etc.
     ToolSpec {
@@ -697,5 +707,19 @@ mod tests {
             // Top-level tools must NOT shadow a cargo subcommand.
             assert!(lookup_by_cargo_subcommand(crate_name).is_none());
         }
+    }
+
+    #[test]
+    fn cargo_hakari_is_registered_for_canonical_workspace_hack() {
+        let spec = lookup_by_crate("cargo-hakari").expect("cargo-hakari must be registered");
+        assert_eq!(spec.cargo_subcommand, Some("hakari"));
+        assert_eq!(spec.binary_name, "cargo-hakari");
+        assert_eq!(spec.repo, Some(("guppy-rs", "guppy")));
+        assert_eq!(spec.tag_prefix, Some("cargo-hakari-"));
+        assert!(!spec.wraps_inner_cargo_build);
+        assert_eq!(
+            lookup_by_cargo_subcommand("hakari").map(|s| s.crate_name),
+            Some("cargo-hakari")
+        );
     }
 }
