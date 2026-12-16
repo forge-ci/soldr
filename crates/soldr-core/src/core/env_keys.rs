@@ -396,6 +396,7 @@ env_keys! {
     SoldrDebug = "SOLDR_DEBUG": String, owned, internal, "Soldr internal variable `SOLDR_DEBUG` (tests and child plumbing).";
     SoldrDebugTrace = "SOLDR_DEBUG_TRACE": Bool = "0", owned, internal, "Emit child process spawn/exit trace to stderr and JSONL.";
     SoldrDisableChildShims = "SOLDR_DISABLE_CHILD_SHIMS": Bool, owned, public, "Soldr configuration variable `SOLDR_DISABLE_CHILD_SHIMS`.";
+    SoldrDisableJemallocThp = "SOLDR_DISABLE_JEMALLOC_THP": Bool, owned, public, "Disable automatic Linux jemalloc THP MALLOC_CONF injection for rustc children (soldr#4780).";
     SoldrDisplacementDrainTimeoutSecs = "SOLDR_DISPLACEMENT_DRAIN_TIMEOUT_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_DISPLACEMENT_DRAIN_TIMEOUT_SECS`.";
     SoldrDownloadConnectTimeoutSecs = "SOLDR_DOWNLOAD_CONNECT_TIMEOUT_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_DOWNLOAD_CONNECT_TIMEOUT_SECS`.";
     SoldrDownloadCurlBin = "SOLDR_DOWNLOAD_CURL_BIN": Path, owned, internal, "Curl executable for the release asset downloader.";
