@@ -286,20 +286,25 @@ pub fn open_with_setup_or_recover(
         Ok(conn) => Ok(conn),
         Err(first_err) if is_corruption(&first_err) => {
             let lock_path = recovery_lock_path(path);
-            let _guard = std::fs::OpenOptions::new()
+            let Ok(lock_file) = std::fs::OpenOptions::new()
                 .create(true)
                 .read(true)
                 .write(true)
                 .truncate(false)
                 .open(&lock_path)
-                .ok()
-                .and_then(|file| {
-                    kernal_api::platform::fs::lock_exclusive_owned_for(
-                        file,
-                        busy_timeout.min(Duration::from_secs(5)),
-                    )
-                    .ok()
-                });
+            else {
+                // Fail closed (soldr#5095): never quarantine unlocked when the
+                // recovery lock cannot be created or opened.
+                return Err(first_err);
+            };
+            let lock_budget = busy_timeout.min(Duration::from_secs(5));
+            let Ok(_guard) =
+                kernal_api::platform::fs::lock_exclusive_owned_for(lock_file, lock_budget)
+            else {
+                // Fail closed (soldr#5095): another process holds the recovery
+                // lock or lock acquisition failed — do not race and quarantine.
+                return Err(first_err);
+            };
             // A sibling process may already have quarantined and rebuilt the DB
             // while we waited for the recovery lock; retry before quarantining.
             match open_and_probe(path, busy_timeout, &mut setup) {
@@ -519,5 +524,83 @@ mod tests {
         .expect("open db");
         assert!(!idle_wal_checkpoint_passive_in(&conn, &|| true).expect("yield"));
         assert!(idle_wal_checkpoint_passive_in(&conn, &|| false).expect("checkpoint"));
+    }
+
+    #[test]
+    fn open_with_setup_or_recover_fails_closed_when_recovery_lock_is_held() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let db_path = dir.path().join("locked_corrupt.sqlite3");
+        let garbage = b"not a valid sqlite database header!";
+        std::fs::write(&db_path, garbage).expect("seed corrupt db");
+
+        // Hold `<db>.recover.lock` exclusively from another handle; recovery
+        // must fail closed without quarantining or deleting `<db>` (soldr#5095).
+        let lock_path = recovery_lock_path(&db_path);
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .expect("open lockfile");
+        let _held = kernal_api::platform::fs::try_lock_exclusive_owned(lock_file)
+            .expect("hold recovery lock");
+
+        let err = open_wal_with_setup_or_recover(&db_path, Duration::from_millis(25), |conn| {
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY);")
+        })
+        .expect_err("must fail closed while recovery lock is held");
+        assert!(
+            is_corruption(&err),
+            "expected original corruption error, got: {err}"
+        );
+        assert!(
+            db_path.exists(),
+            "corrupt DB must not be moved or deleted without holding recovery lock"
+        );
+        assert_eq!(std::fs::read(&db_path).expect("read untouched db"), garbage);
+        assert!(
+            !sidecar_path(&db_path, ".corrupt").exists(),
+            "must not create .corrupt sidecar without holding recovery lock"
+        );
+    }
+
+    #[test]
+    fn open_with_setup_or_recover_does_not_quarantine_on_sqlite_busy() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let db_path = dir.path().join("busy.sqlite3");
+
+        let holder = open_wal_with_setup(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY);")
+        })
+        .expect("init db");
+        holder
+            .execute("INSERT INTO kv(k) VALUES('keep')", [])
+            .expect("seed row");
+
+        // Hold an active IMMEDIATE write transaction so a zero-budget write
+        // setup fails immediately with SQLITE_BUSY (soldr#5095).
+        let tx = Transaction::new_unchecked(&holder, TransactionBehavior::Immediate)
+            .expect("hold write lock");
+        tx.execute("INSERT INTO kv(k) VALUES('in-flight')", [])
+            .expect("write in tx");
+
+        let err = open_with_setup_or_recover(&db_path, Duration::ZERO, |conn| {
+            conn.execute("INSERT INTO kv(k) VALUES('contender')", [])
+                .map(|_| ())
+        })
+        .expect_err("zero-budget contended write must return SQLITE_BUSY");
+        assert!(is_busy(&err), "expected busy error, got: {err}");
+        assert!(
+            !sidecar_path(&db_path, ".corrupt").exists(),
+            "SQLITE_BUSY must never quarantine or delete the database"
+        );
+        drop(tx);
+
+        let verify = open_read_only(&db_path, DEFAULT_BUSY_TIMEOUT).expect("reopen ro");
+        let kept: i64 = verify
+            .query_row("SELECT COUNT(*) FROM kv WHERE k = 'keep'", [], |r| r.get(0))
+            .expect("verify intact row");
+        assert_eq!(kept, 1, "original database must remain intact");
     }
 }

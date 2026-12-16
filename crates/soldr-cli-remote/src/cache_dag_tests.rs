@@ -208,3 +208,59 @@ fn dag_sqlite_uses_wal_incremental_vacuum_skips_ddl_and_recovers_corrupt_db() {
     let recovered = DagStore::open(&dag_root).expect("recover corrupt dag.sqlite3");
     assert!(recovered.get_block("missing").unwrap().is_none());
 }
+
+#[test]
+fn dag_gc_passively_checkpoints_wal_without_blocking_readers() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    let dag_root = tmp.path().join("dag");
+    let store = DagStore::open(&dag_root).expect("open dag");
+    // Disable auto-checkpoint on this handle so WAL frames stay uncheckpointed
+    // unless `delete_block_and_gc` explicitly runs `wal_checkpoint(PASSIVE)`.
+    store
+        .conn
+        .execute_batch("PRAGMA wal_autocheckpoint = 0;")
+        .expect("disable autocheckpoint");
+
+    let m1 = store.chunks().ingest_bytes(b"dag-gc-block-1", 8).unwrap();
+    let b1 = CacheBlock::seal(sample_header("main", "c1", vec![], "compat-a"), m1).unwrap();
+    let m2 = store.chunks().ingest_bytes(b"dag-gc-block-2", 8).unwrap();
+    let b2 = CacheBlock::seal(sample_header("main", "c2", vec![], "compat-a"), m2).unwrap();
+    store.put_block(&b1).unwrap();
+    store.put_block(&b2).unwrap();
+
+    // Case 1: with no active reader, GC checkpoints all WAL frames (soldr#5098).
+    let report = store.delete_block_and_gc(&b1.block_id).unwrap();
+    assert_eq!(report.blocks_removed, 1);
+    let (busy, log, checkpointed): (i32, i32, i32) = store
+        .conn
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .expect("check wal checkpoint");
+    assert_eq!(
+        (busy, log),
+        (0, checkpointed),
+        "dag GC must passively checkpoint WAL frames even when freelist_count == 0"
+    );
+
+    // Case 2: with an active DEFERRED read transaction open, GC completes
+    // promptly without blocking (non-blocking PASSIVE checkpoint).
+    let reader = crate::cache_lib::sqlite_open::open_read_only(
+        &dag_root.join("dag.sqlite3"),
+        std::time::Duration::from_secs(5),
+    )
+    .expect("open ro reader");
+    reader.execute_batch("BEGIN DEFERRED;").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    let report2 = store.delete_block_and_gc(&b2.block_id).unwrap();
+    assert_eq!(report2.blocks_removed, 1);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "dag GC must not stall behind an active WAL reader"
+    );
+    reader.execute_batch("COMMIT;").unwrap();
+}

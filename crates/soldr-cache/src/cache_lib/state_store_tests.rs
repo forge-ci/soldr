@@ -373,7 +373,7 @@ fn state_store_skips_ddl_on_already_initialized_open_and_recovers_corrupt_db() {
         let uv: i32 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(uv, TARGETS_SCHEMA_VERSION);
+        assert_eq!(uv, SCHEMA_BITMASK_MARKER | TARGETS_SCHEMA_BIT);
     }
 
     // Hold a BEGIN IMMEDIATE write transaction on one handle; a second opener
@@ -444,4 +444,182 @@ fn fresh_targets_and_cook_dbs_migrate_rows_from_legacy_state_sqlite() {
         )
         .expect("migrated cook row");
     assert_eq!(cook_val, b"legacy-val");
+}
+
+#[test]
+fn multi_domain_shared_path_converges_without_ddl_ping_pong_and_uses_normal_locking() {
+    type DomainOpener = fn(&Path) -> std::io::Result<StateDbHandle>;
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+
+    // Verify all 5 domain openers report `PRAGMA locking_mode == normal` (soldr#5096).
+    let domains: [(&str, DomainOpener); 5] = [
+        ("builds.sqlite3", open_builds_db),
+        ("events.sqlite3", open_events_db),
+        ("targets.sqlite3", open_targets_db),
+        ("cook.sqlite3", open_cook_db),
+        ("state.sqlite3", open_cli_state_db),
+    ];
+    for (filename, opener) in domains {
+        let db = opener(&dir.path().join(filename)).expect("open domain db");
+        let locking_mode: String = db
+            .query_row("PRAGMA locking_mode", [], |r| r.get(0))
+            .expect("read locking_mode");
+        assert_eq!(
+            locking_mode.to_ascii_lowercase(),
+            "normal",
+            "{filename} must never open with locking_mode=EXCLUSIVE (soldr#5096)"
+        );
+    }
+
+    // Open two domains on the same scratch DB path (plus verify upgrade from a
+    // legacy flat #5088 `user_version = 103` value): both domain bits must be
+    // preserved so subsequent opens under an active write lock never ping-pong
+    // on DDL (soldr#5096).
+    let shared = dir.path().join("shared.sqlite3");
+    {
+        let targets = open_targets_db(&shared).expect("init targets on shared");
+        targets
+            .execute_batch("PRAGMA user_version = 103;")
+            .expect("simulate pre-#5096 flat user_version");
+    }
+    let _targets = open_targets_db(&shared).expect("upgrade targets bit");
+    let _cli = open_cli_state_db(&shared).expect("add cli_state bit");
+    let uv: i32 = _cli
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("read combined user_version");
+    assert_eq!(
+        uv,
+        SCHEMA_BITMASK_MARKER | TARGETS_SCHEMA_BIT | CLI_STATE_SCHEMA_BIT
+    );
+
+    let writer = open_targets_db(&shared).expect("open writer");
+    let tx = writer
+        .unchecked_transaction()
+        .expect("hold BEGIN IMMEDIATE write lock");
+    let reopened_targets =
+        open_targets_db_best_effort(&shared).expect("targets warm reopen must skip DDL");
+    let reopened_cli =
+        open_state_db_best_effort(&shared).expect("cli_state warm reopen must skip DDL");
+    let _: i64 = reopened_targets
+        .query_row("SELECT COUNT(*) FROM target_registry_targets", [], |r| {
+            r.get(0)
+        })
+        .expect("read targets under write lock");
+    let _: i64 = reopened_cli
+        .query_row("SELECT COUNT(*) FROM meta", [], |r| r.get(0))
+        .expect("read cli_state under write lock");
+    drop(reopened_cli);
+    drop(reopened_targets);
+    drop(tx);
+}
+
+fn find_forbidden_sqlite_pragmas(source: &str) -> Vec<(usize, &'static str)> {
+    let mut hits = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let compact: String = trimmed
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if compact.contains("locking_mode=exclusive")
+            || (compact.contains("\"locking_mode\"") && compact.contains("\"exclusive\""))
+        {
+            hits.push((idx + 1, "locking_mode=EXCLUSIVE"));
+        }
+        if compact.contains("wal_checkpoint(truncate)") {
+            hits.push((idx + 1, "wal_checkpoint(TRUNCATE)"));
+        }
+    }
+    hits
+}
+
+#[test]
+fn static_guard_scanner_catches_exclusive_and_truncate_and_ignores_comments() {
+    let synthetic = "\
+// PRAGMA locking_mode = EXCLUSIVE;
+// PRAGMA wal_checkpoint(TRUNCATE);
+let ok = \"PRAGMA wal_checkpoint(PASSIVE)\";
+let bad1 = \"PRAGMA locking_mode = EXCLUSIVE\";
+let bad2 = \"PRAGMA wal_checkpoint(TRUNCATE)\";
+conn.pragma_update(None, \"locking_mode\", \"EXCLUSIVE\")?;
+";
+    let hits = find_forbidden_sqlite_pragmas(synthetic);
+    assert_eq!(
+        hits,
+        vec![
+            (4, "locking_mode=EXCLUSIVE"),
+            (5, "wal_checkpoint(TRUNCATE)"),
+            (6, "locking_mode=EXCLUSIVE"),
+        ]
+    );
+}
+
+fn runtime_workspace_root() -> std::path::PathBuf {
+    if let Some(path) = crate::core::EnvKey::SoldrTestWorkspaceRoot.get_os() {
+        return std::path::PathBuf::from(path);
+    }
+    if let Ok(current_dir) = std::env::current_dir() {
+        for ancestor in current_dir.ancestors() {
+            if ancestor.join("Cargo.toml").is_file()
+                && ancestor.join("crates/soldr-cache/Cargo.toml").is_file()
+            {
+                return ancestor.to_path_buf();
+            }
+        }
+    }
+    panic!("could not resolve workspace root from SOLDR_TEST_WORKSPACE_ROOT or current_dir");
+}
+
+#[test]
+fn no_production_sqlite_store_sets_locking_mode_exclusive_or_wal_checkpoint_truncate() {
+    let crates_root = runtime_workspace_root().join("crates");
+    let mut stack = vec![crates_root];
+    let mut scanned = 0usize;
+    let mut offenders = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().and_then(|n| n.to_str()) != Some("tests") {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("_tests.rs"))
+            {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            scanned += 1;
+            // Skip inline `#[cfg(test)] mod tests { ... }` tails inside production files.
+            let prod_prefix = content.split("\n#[cfg(test)]").next().unwrap_or(&content);
+            for (line, kind) in find_forbidden_sqlite_pragmas(prod_prefix) {
+                offenders.push(format!("{}:{line} ({kind})", path.display()));
+            }
+        }
+    }
+    assert!(
+        scanned > 0,
+        "static SQLite pragma guard must scan production source files"
+    );
+    assert!(
+        offenders.is_empty(),
+        "production Rust sources must not set SQLite locking_mode=EXCLUSIVE or \
+         wal_checkpoint(TRUNCATE) (soldr#5096): {offenders:?}"
+    );
 }

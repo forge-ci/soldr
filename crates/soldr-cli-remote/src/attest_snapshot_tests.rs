@@ -448,3 +448,77 @@ fn concurrent_cold_opens_on_fresh_snapshot_store_never_fail_with_sqlite_busy() {
         }
     }
 }
+
+#[test]
+fn attest_snapshot_gc_passively_checkpoints_wal_without_blocking_readers() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let store = SnapshotStore::open(dir.path().join("store")).expect("open store");
+    let target = dir.path().join("target");
+    fs::create_dir_all(target.join("debug")).expect("mkdir");
+    fs::write(target.join("debug/demo.rlib"), b"attest-gc-payload").expect("write");
+
+    store
+        .freeze(
+            &target,
+            &sample_key("tree-1"),
+            "main",
+            SnapshotBackend::Copy,
+            Some(10),
+        )
+        .expect("freeze 1");
+    store
+        .freeze(
+            &target,
+            &sample_key("tree-2"),
+            "main",
+            SnapshotBackend::Copy,
+            Some(20),
+        )
+        .expect("freeze 2");
+    store
+        .freeze(
+            &target,
+            &sample_key("tree-3"),
+            "feat",
+            SnapshotBackend::Copy,
+            Some(30),
+        )
+        .expect("freeze 3");
+
+    let report = store.gc(10, u64::MAX).expect("gc superseded");
+    assert_eq!(report.evicted_superseded.len(), 1);
+
+    let conn = store.db().expect("open db");
+    let (busy, log, checkpointed): (i32, i32, i32) = conn
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .expect("check wal checkpoint");
+    assert_eq!(
+        (busy, log),
+        (0, checkpointed),
+        "attest_snapshot GC must passively checkpoint WAL frames (soldr#5098)"
+    );
+    drop(conn);
+
+    // Hold an active DEFERRED read transaction while LRU GC runs; GC must
+    // finish promptly without blocking.
+    let reader = crate::cache_lib::sqlite_open::open_read_only(
+        &dir.path().join("store/snapshots.sqlite3"),
+        std::time::Duration::from_secs(5),
+    )
+    .expect("open ro reader");
+    reader.execute_batch("BEGIN DEFERRED;").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    let report2 = store.gc(1, u64::MAX).expect("gc lru under active reader");
+    assert_eq!(report2.evicted_lru.len(), 1);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "attest_snapshot GC must not stall behind an active WAL reader"
+    );
+    reader.execute_batch("COMMIT;").unwrap();
+}

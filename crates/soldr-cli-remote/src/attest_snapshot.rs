@@ -585,6 +585,14 @@ impl SnapshotStore {
             keep_start += 1;
         }
 
+        if !evicted_superseded.is_empty() || !evicted_lru.is_empty() {
+            if let Ok(conn) = self.db() {
+                let _ = crate::cache_lib::state_store::reclaim_state_db_pages_in(&conn, &|| false);
+                let _ =
+                    crate::cache_lib::sqlite_open::idle_wal_checkpoint_passive_in(&conn, &|| false);
+            }
+        }
+
         Ok(GcReport {
             evicted_superseded,
             evicted_lru,
