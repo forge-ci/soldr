@@ -41,7 +41,6 @@ rayon = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tempfile = { workspace = true }
 semver = { workspace = true }
 kernal-api = { workspace = true, features = ["archive", "crypto", "hash-sha256", "http-server", "p2p", "text-similarity", "ipc-raw", "rt", "log-tracing"] }
 thiserror = { workspace = true }
@@ -63,7 +62,6 @@ zccache = { workspace = true, features = ["formatter", "mimalloc-allocator"] }
 [dev-dependencies]
 soldr-platform = { path = "../soldr-platform" }
 serde_json = { workspace = true }
-tempfile = { workspace = true }
 # `start_paused = true` for cook_watchdog's non-real-time async tests.
 kernal-api = { workspace = true, features = ["rt-test-util"] }
 

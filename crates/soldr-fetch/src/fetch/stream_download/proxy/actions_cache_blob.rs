@@ -190,11 +190,7 @@ async fn upload(
 }
 
 fn valid_block_id(id: &str) -> bool {
-    use base64::Engine as _;
-    id.len() <= 88
-        && base64::engine::general_purpose::STANDARD
-            .decode(id)
-            .is_ok_and(|bytes| !bytes.is_empty())
+    id.len() <= 88 && kernal_api::encoding::base64_decode(id).is_ok_and(|bytes| !bytes.is_empty())
 }
 
 /// The Azure SDK emits a list of Latest block IDs in archive order.

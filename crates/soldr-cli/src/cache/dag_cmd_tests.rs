@@ -1,5 +1,5 @@
 use super::*;
-use tempfile::TempDir;
+use kernal_api::fs::TemporaryDirectory as TempDir;
 
 #[test]
 fn dag_seal_verify_resolve_and_gc_roundtrip() {

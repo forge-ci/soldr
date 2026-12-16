@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::Path;
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use kernal_api::archive::streaming::ZipArchive;
+use kernal_api::encoding::{base64_decode, base64_encode};
 use sha2::{Digest, Sha256};
 
 pub(super) const MAX_MOD_BYTES: u64 = 16 << 20;
@@ -30,10 +30,7 @@ impl GoSums {
             let encoded = hash
                 .strip_prefix("h1:")
                 .ok_or_else(|| io::Error::other("expected go.sum h1"))?;
-            if STANDARD
-                .decode(encoded)
-                .map_or(true, |bytes| bytes.len() != 32)
-            {
+            if base64_decode(encoded).map_or(true, |bytes| bytes.len() != 32) {
                 return Err(io::Error::other("invalid go.sum digest"));
             }
             let (version, extension) = version
@@ -98,7 +95,7 @@ pub(super) fn hash(file: std::fs::File, module_file: bool) -> io::Result<String>
             }
         }
     }
-    Ok(STANDARD.encode(summary.finalize()))
+    Ok(base64_encode(&summary.finalize()))
 }
 
 fn add_file(summary: &mut Sha256, name: &str, mut file: impl Read) -> io::Result<u64> {

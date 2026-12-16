@@ -17,15 +17,14 @@ semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml_ng = "=0.10.0"
-kernal-api = { workspace = true, features = ["archive", "crypto", "hash-sha256", "http-client-rustls", "http-client-platform-roots", "json", "rt"] }
+kernal-api = { workspace = true, features = ["archive", "crypto", "encoding", "hash-sha256", "http-client-rustls", "http-client-platform-roots", "json", "rt"] }
 thiserror = { workspace = true }
 toml = { workspace = true }
 url = { workspace = true }
-# soldr#4316: `soldr proxy` checks npm `integrity` (sha512, base64), which
-# kernal-api has no hasher for. Both versions are already in the lockfile
+# soldr#4316: `soldr proxy` checks npm `integrity` (sha512), which
+# kernal-api has no hasher for. This version is already in the lockfile
 # through kernal-api, so no new crate is compiled.
 sha2 = "=0.10.9"
-base64 = "=0.22.1"
 tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
 rcgen = { version = "=0.14.6", default-features = false, features = ["pem", "ring", "x509-parser"] }
 time = "=0.3.55"

@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn a_channel_directory_is_matched_by_name_or_name_and_host() {
-        let home = tempfile::tempdir().unwrap();
+        let home = kernal_api::fs::TemporaryDirectory::new().unwrap();
         assert!(!channel_dir_exists(home.path(), "1.90.0"));
         let toolchains = home.path().join("toolchains");
         std::fs::create_dir_all(toolchains.join("1.90.0-x86_64-unknown-linux-gnu")).unwrap();
