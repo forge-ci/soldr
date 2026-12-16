@@ -106,7 +106,7 @@ pub use toolchain_install_tripwire::{
 };
 pub use toolchain_manifest::{
     read_rust_toolchain_manifest, read_rust_toolchain_manifest_from_ancestors, PluginSpec,
-    RustToolchainManifest, SoldrCookManifest, SoldrManifestSection,
+    RustToolchainManifest, SoldrCookManifest, SoldrManifestSection, SoldrTestManifest,
 };
 pub use toolchain_resolve::{
     apply_implicit_rustup_home, apply_implicit_toolchain_homes, find_rust_toolchain_manifest,

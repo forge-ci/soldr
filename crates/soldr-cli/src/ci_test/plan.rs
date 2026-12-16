@@ -221,6 +221,7 @@ pub(crate) async fn freeze(
     if !invocation.no_run {
         let mut nextest = vec!["nextest".into(), "run".into(), "--no-fail-fast".into()];
         nextest.extend(nextest_args);
+        nextest.extend(invocation.scope.nextest_filter_args());
         stages.push(stage(
             "nextest",
             "stable",

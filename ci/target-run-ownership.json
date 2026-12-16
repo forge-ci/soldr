@@ -627,9 +627,9 @@
       "reason": "soldr#2424 P0: a real cold first compile through the broker and daemon on each native target."
     },
     {
-      "id": "cold-first-compile-bare-test-verb-cold-on-an-explicit-root",
+      "id": "cold-first-compile-bare-check-verb-cold-on-an-explicit-root",
       "source_id": "cargo-front-target-replay",
-      "test_name": "cold_first_compile::bare_test_verb_cold_on_an_explicit_root",
+      "test_name": "cold_first_compile::bare_check_verb_cold_on_an_explicit_root",
       "reason": "soldr#2424 P0: a real cold first compile through the broker and daemon on each native target."
     },
     {

@@ -588,7 +588,8 @@ fn cargo_builtin_shorthand_covers_every_verb_in_the_const() {
         // `build` deliberately not in this list: soldr#1012 PR 1
         // promoted `build` to a soldr-native verb (clap-captured before
         // External). It joins clean/config/version as a collision verb.
-        "test",
+        // `test` deliberately not in this list: soldr#4811 promoted `test`
+        // to `Commands::Test` (with `ci-test` as an alias).
         "check",
         "run",
         "bench",
@@ -653,7 +654,7 @@ fn cargo_builtin_shorthand_excludes_soldr_native_collision_verbs() {
     // but we also assert the const itself excludes them — defense in
     // depth + intent documentation. `build` joined this list in
     // soldr#1012 PR 1 as the blessed-default surface for cross-compile.
-    for collision_verb in ["build", "clean", "config", "version"] {
+    for collision_verb in ["build", "test", "clean", "config", "version"] {
         assert!(
             !is_cargo_builtin_verb(collision_verb),
             "soldr-native verb {collision_verb:?} must NOT be in CARGO_BUILTIN_VERBS"
@@ -669,13 +670,12 @@ fn cargo_builtin_shorthand_skips_when_user_pinned_a_version() {
     // crate-fetch path. Same shape as the phase-1
     // `bare_shorthand_skips_when_user_pinned_a_version` test.
     //
-    // (Pre-soldr#1012 this test used `build@1.0`, but `build` is
-    // now a soldr-native verb captured by clap before the External
-    // arm runs, so the version-pin code path no longer applies to
-    // it. `test` is the next-shortest cargo-builtin still in the
-    // const and exercises the exact same logic.)
-    let (crate_name, version) = parse_tool_spec("test@1.0");
-    assert_eq!(crate_name, "test");
+    // (Pre-soldr#1012 this test used `build@1.0`, and pre-soldr#4811 it used
+    // `test@1.0`; both are now soldr-native verbs captured by clap before the
+    // External arm runs. `check` is the next-shortest cargo-builtin still in
+    // the const and exercises the exact same logic.)
+    let (crate_name, version) = parse_tool_spec("check@1.0");
+    assert_eq!(crate_name, "check");
     assert!(
         matches!(version, VersionSpec::Exact(_)),
         "pinned bare verb must parse to VersionSpec::Exact"

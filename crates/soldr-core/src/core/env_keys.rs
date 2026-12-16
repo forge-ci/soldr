@@ -661,6 +661,7 @@ env_keys! {
     SoldrTestForbidSourceBuild = "SOLDR_TEST_FORBID_SOURCE_BUILD": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FORBID_SOURCE_BUILD` (tests and child plumbing).";
     SoldrTestForbidTargetContaining = "SOLDR_TEST_FORBID_TARGET_CONTAINING": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FORBID_TARGET_CONTAINING` (tests and child plumbing).";
     SoldrTestForbidToolchainInstall = "SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL` (tests and child plumbing).";
+    SoldrTestForce = "SOLDR_TEST_FORCE": Bool, owned, public, "Bypass `[soldr.test] skip_unchanged` fingerprint caching and force `soldr test` to execute (soldr#4811).";
     SoldrTestForceWorkspaceTrampoline = "SOLDR_TEST_FORCE_WORKSPACE_TRAMPOLINE": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FORCE_WORKSPACE_TRAMPOLINE` (tests and child plumbing).";
     SoldrTestFreeDiskBytes = "SOLDR_TEST_FREE_DISK_BYTES": String, owned, internal, "Soldr internal variable `SOLDR_TEST_FREE_DISK_BYTES` (tests and child plumbing).";
     SoldrTestGo = "SOLDR_TEST_GO": String, owned, internal, "Soldr internal variable `SOLDR_TEST_GO` (tests and child plumbing).";

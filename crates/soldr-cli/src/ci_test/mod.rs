@@ -6,11 +6,13 @@ mod dylint_target_guard;
 mod execute;
 mod execute_report;
 mod executor_contract;
+mod fingerprint;
 mod model;
 mod nextest_resident_lease;
 mod parse;
 pub(crate) mod plan;
 mod policy_prefetch;
+mod python_suite;
 pub(crate) mod test_admission;
 mod test_pressure;
 mod test_targets;
@@ -24,6 +26,29 @@ pub(crate) async fn run(
     trust_inherited_soldr_env: bool,
 ) -> Result<i32, SoldrError> {
     let invocation = parse::parse(args)?;
+    let cwd = std::env::current_dir()?;
+    let workspace_root = crate::cook::resolve_manifest_dir(&cwd)?;
+    let toolchain_manifest = crate::core::read_rust_toolchain_manifest(&workspace_root)?;
+    let test_config = toolchain_manifest
+        .soldr
+        .as_ref()
+        .and_then(|s| s.test.as_ref());
+    let fingerprint_guard = if !invocation.explain && !invocation.no_run {
+        let channel = toolchain_manifest.channel.as_deref().unwrap_or("");
+        match fingerprint::check(&workspace_root, args, channel, test_config)? {
+            fingerprint::FingerprintCheck::Skip => {
+                eprintln!(
+                    "soldr test: inputs unchanged since last passing run; skipping (set SOLDR_TEST_FORCE=1 to force)"
+                );
+                return Ok(0);
+            }
+            fingerprint::FingerprintCheck::Run(guard) => Some(guard),
+            fingerprint::FingerprintCheck::Disabled => None,
+        }
+    } else {
+        None
+    };
+
     let plan = plan::freeze(&invocation, cache_enabled).await?;
     // soldr#2936: advisory, on stderr, before anything compiles — and before
     // the explain branch, so `--explain-plan` surfaces it too (the plan JSON
@@ -41,7 +66,20 @@ pub(crate) async fn run(
         render(&plan, invocation.format)?;
         return Ok(0);
     }
-    execute::run(&plan, cache_enabled, trust_inherited_soldr_env).await
+    let mut code = if invocation.scope.has_test_filter() && !plan.no_run {
+        execute::run_filtered_subset(&plan, cache_enabled, trust_inherited_soldr_env)?
+    } else {
+        execute::run(&plan, cache_enabled, trust_inherited_soldr_env).await?
+    };
+    if code == 0 && !invocation.no_run && !invocation.scope.has_test_filter() {
+        if let Some(python_cmd) = test_config.and_then(|cfg| cfg.python.as_deref()) {
+            code = python_suite::run(&workspace_root, python_cmd)?;
+        }
+    }
+    if let Some(guard) = fingerprint_guard {
+        guard.finish(code);
+    }
+    Ok(code)
 }
 
 fn render(plan: &model::CiTestPlan, format: OutputFormat) -> Result<(), SoldrError> {

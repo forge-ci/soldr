@@ -36,7 +36,7 @@ cc                     Compile C with a catalogue-backed toolchain\n  \
 c++                    Compile C++ with a catalogue-backed toolchain\n  \
 rustc                  Compile Rust source via the pinned toolchain\n  \
 lint                   Run Soldr's unified Rust and dependency lint suites\n  \
-ci-test                Run the prescribed host-validation DAG\n  \
+test / ci-test         Run the prescribed host-validation DAG\n  \
 replay-nextest         Replay an archived test suite with a packaged runner\n  \
 rustfmt                Format Rust source via the pinned toolchain\n  \
 clippy-driver          Run the clippy linter via the pinned toolchain\n  \
@@ -496,18 +496,18 @@ pub(crate) enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Execute Soldr's frozen validation DAG
+    /// Execute Soldr's frozen validation DAG (`ci-test` alias, soldr#4811)
     ///
-    /// `soldr ci-test` is the CI-oriented orchestration exception to Soldr's
-    /// normal per-rustc boundary: it freezes the compiler domains and
+    /// `soldr test` (formerly `soldr ci-test`) freezes the compiler domains and
     /// schedules fmt, policy checks, clippy, Dylint, nextest, doctests, and
-    /// dependency policy stages. Use `--explain-plan --format json` to inspect
-    /// its versioned plan without invoking compiler work.
-    CiTest {
-        /// `--explain-plan [--format human|json]`, `--target`, `--no-run`, or scope flags
-        /// (`--package`, `--features`, `--all-features`,
-        /// `--no-default-features`). A target without an executor requires
-        /// `--no-run`; toolchain/profile/target-dir overrides are rejected.
+    /// dependency policy stages. Supports `-p`, `-E`, and `-- <nextest args>`
+    /// filtering plus `[soldr.test] skip_unchanged = true` fingerprinting.
+    #[command(alias = "ci-test")]
+    Test {
+        /// `--explain-plan [--format human|json]`, `--target`, `--no-run`,
+        /// scope/filter flags (`-p`/`--package`, `-E`/`--filter-expr`,
+        /// `--features`, `--all-features`, `--no-default-features`,
+        /// `-- <nextest args>`).
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },

@@ -811,7 +811,7 @@ def test_recovery_filter_drops_native_link_tests_only_in_the_guest() -> None:
     out of the Recovery replay -- and only there."""
 
     assert MODULE.recovery_filter_suffix() == (
-        " and not test(=cold_first_compile::bare_test_verb_cold_on_an_explicit_root)"
+        " and not test(=cold_first_compile::bare_check_verb_cold_on_an_explicit_root)"
     )
     script = MODULE.build_guest_script()
     reads = script.count('FILTER=$(cat "$WORK/filter.txt")')

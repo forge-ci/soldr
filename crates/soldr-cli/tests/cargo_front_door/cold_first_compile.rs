@@ -166,8 +166,10 @@ fn bare_build_verb_cold_on_the_default_root() {
 }
 
 #[test]
-fn bare_test_verb_cold_on_an_explicit_root() {
-    let run = cold_run("bare-test", Root::Explicit, &["test"]);
+fn bare_check_verb_cold_on_an_explicit_root() {
+    // soldr#4811 promoted `soldr test` to the native test orchestrator; exercise
+    // a bare Cargo shorthand (`check`) cold on an explicit SOLDR_CACHE_DIR.
+    let run = cold_run("bare-check", Root::Explicit, &["check"]);
     cleanup(&run);
-    assert_served_by_daemon(&run, "soldr test (explicit root)");
+    assert_served_by_daemon(&run, "soldr check (explicit root)");
 }

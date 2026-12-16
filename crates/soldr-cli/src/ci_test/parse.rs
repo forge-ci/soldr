@@ -26,6 +26,12 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
             value if value.starts_with("--format=") => format = parse_format(&value[9..])?,
             "--package" | "-p" => scope.packages.push(next("--package", &mut index)?),
             value if value.starts_with("--package=") => scope.packages.push(value[10..].into()),
+            "-E" | "--filter-expr" => {
+                scope.filter_exprs.push(next("--filter-expr", &mut index)?);
+            }
+            value if value.starts_with("--filter-expr=") => {
+                scope.filter_exprs.push(value[14..].into());
+            }
             "--features" => add_features(&mut scope.features, &next("--features", &mut index)?),
             value if value.starts_with("--features=") => {
                 add_features(&mut scope.features, &value[11..])
@@ -54,13 +60,15 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
                 return Err(incompatible_override(arg))
             }
             "--" => {
-                return Err(SoldrError::Other(
-                    "soldr ci-test: compiler arguments after `--` are incompatible with the frozen validation plan".into(),
-                ));
+                scope.passthrough.extend(args[index + 1..].iter().cloned());
+                break;
+            }
+            value if !value.starts_with('-') => {
+                scope.test_names.push(value.to_string());
             }
             _ => {
                 return Err(SoldrError::Other(format!(
-                    "soldr ci-test: unsupported option {arg:?}; supported options include --target, --no-run, --package/-p, --features, --all-features, and --no-default-features"
+                    "soldr test: unsupported option {arg:?}; supported options include --target, --no-run, --package/-p, -E/--filter-expr, --features, --all-features, --no-default-features, and -- <nextest args>"
                 )));
             }
         }
@@ -179,5 +187,26 @@ mod tests {
         assert!(error.to_string().contains("only one --target"));
         let error = parse(&strings(&["--no-run", "--target", "../archive"])).unwrap_err();
         assert!(error.to_string().contains("must be a Rust target triple"));
+    }
+
+    #[test]
+    fn accepts_nextest_filter_expressions_and_passthrough() {
+        let parsed = parse(&strings(&[
+            "-p",
+            "soldr-daemon",
+            "-E",
+            "test(/^broker::/)",
+            "--",
+            "--nocapture",
+        ]))
+        .unwrap();
+        assert_eq!(parsed.scope.packages, ["soldr-daemon"]);
+        assert_eq!(parsed.scope.filter_exprs, ["test(/^broker::/)"]);
+        assert_eq!(parsed.scope.passthrough, ["--nocapture"]);
+        assert!(parsed.scope.has_test_filter());
+        assert_eq!(
+            parsed.scope.nextest_filter_args(),
+            ["-E", "test(/^broker::/)", "--", "--nocapture"]
+        );
     }
 }

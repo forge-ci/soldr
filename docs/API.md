@@ -1060,18 +1060,32 @@ multiplying CPU concurrency across daemons:
   (`high`/`interactive`/`gate`, `normal`, or `background`/`low`; background
   builds reserve the top quarter of slots for interactive/gate builds).
 
-### `soldr ci-test`
+### `soldr test` (alias: `soldr ci-test`)
 
 Run Soldr's prescribed validation DAG with maximum artifact sharing inside
-each compatible compiler domain:
+each compatible compiler domain (soldr#2867, soldr#4811):
 
 ```bash
-soldr ci-test
-soldr ci-test --package soldr-cli --features feature-a,feature-b
-soldr ci-test --explain-plan
-soldr ci-test --explain-plan --format json
-soldr ci-test --no-run --target aarch64-apple-darwin
+soldr test
+soldr test -p soldr-daemon -E 'test(/^broker::/)'
+soldr test -- --nocapture
+soldr test --package soldr-cli --features feature-a,feature-b
+soldr test --explain-plan
+soldr test --explain-plan --format json
+soldr test --no-run --target aarch64-apple-darwin
 ```
+
+`soldr ci-test` remains an alias for `soldr test`. Passing `-E`/`--filter-expr`,
+positional test filter names, or `-- <nextest args>` narrows execution to the
+matching `nextest-compile` -> `nextest` subset.
+
+When `[soldr.test] skip_unchanged = true` is configured in `rust-toolchain.toml`,
+`soldr test` checks workspace inputs (excluding `.git/` and `target/`) in-process
+via `zccache::fingerprint::TwoLayerCache` keyed on `(argv, toolchain channel,
+build-affecting env)` and skips when unchanged since the last passing run. Set
+`SOLDR_TEST_FORCE=1` to bypass the fingerprint skip. Projects may also declare
+`[soldr.test] python = "<command>"` to run a Python test suite under the same
+fingerprint gate.
 
 By default, the stable host chain runs formatting and the CI policy scan (the scan plain `soldr lint`
 runs), Clippy, exactly one

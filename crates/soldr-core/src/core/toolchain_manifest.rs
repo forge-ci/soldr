@@ -46,6 +46,26 @@ pub struct SoldrManifestSection {
     pub plugins: BTreeMap<String, PluginSpec>,
     #[serde(default)]
     pub cook: Option<SoldrCookManifest>,
+    #[serde(default)]
+    pub test: Option<SoldrTestManifest>,
+}
+
+/// `[soldr.test]` section of `rust-toolchain.toml` (soldr#4811).
+///
+/// ```toml
+/// [soldr.test]
+/// skip_unchanged = true
+/// python = "uv run --no-project pytest"
+/// ```
+#[derive(Debug, Deserialize, Default, Clone, PartialEq, Eq)]
+pub struct SoldrTestManifest {
+    /// Skip `soldr test` when workspace inputs are unchanged since the last
+    /// passing run (default: false; override with `SOLDR_TEST_FORCE=1`).
+    #[serde(default)]
+    pub skip_unchanged: bool,
+    /// Optional Python test suite command gated by the same fingerprint.
+    #[serde(default)]
+    pub python: Option<String>,
 }
 
 /// `[soldr.cook]` section of `rust-toolchain.toml` (issue #578).

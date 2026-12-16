@@ -160,7 +160,9 @@ fn canonical_environment_override_off_spawns_and_refuse_blocks_shorthand() {
     fixture
         .command
         .env_key(soldr_cli::core::EnvKey::SoldrCanonical, "refuse");
-    let output = fixture.run(&["test", "-p", "a"]);
+    // soldr#4811 promoted `soldr test` to a first-class subcommand; use a bare
+    // Cargo shorthand (`check`) to verify SOLDR_CANONICAL=refuse blocks shorthands.
+    let output = fixture.run(&["check", "-p", "a"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(fixture.log().is_empty());
 }
