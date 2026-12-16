@@ -269,7 +269,7 @@ fn spawn_wave_step(
     let label = step.label();
     let args = match step {
         PlannedStep::Cargo { args, .. } => args.as_slice(),
-        PlannedStep::Extra(_) | PlannedStep::Python(_) => &[],
+        PlannedStep::Extra(_) | PlannedStep::Python(_) | PlannedStep::Check(_) => &[],
     };
     let mut standard_command;
     let command = if let Some(child) = attestation {
@@ -383,7 +383,7 @@ pub(crate) fn run_parallel_wave(
             .map(|(index, step)| {
                 let target = match step {
                     PlannedStep::Cargo { args, .. } => target_arg_value(args),
-                    PlannedStep::Extra(_) | PlannedStep::Python(_) => None,
+                    PlannedStep::Extra(_) | PlannedStep::Python(_) | PlannedStep::Check(_) => None,
                 }
                 .filter(|target| target != crate::pyo3_detect::host_triple())
                 .filter(|_| !attesting && !crate::core::flag("CARGO_NET_OFFLINE"));

@@ -318,6 +318,8 @@ pub mod linker;
 pub mod linker_project;
 pub mod linker_shim;
 mod lint_attest;
+/// soldr#4564 - declarable named `soldr lint` checks, filtering, and skip caching.
+pub(crate) mod lint_checks;
 /// soldr#2038 - extensible CI/build-surface policy engine (`soldr lint ci`).
 pub mod lint_ci;
 /// soldr#820 — `soldr logs` discoverable runtime-log surface.

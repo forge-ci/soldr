@@ -108,6 +108,46 @@ pub struct LintMetadata {
     pub python: PythonLintSetting,
     #[serde(default)]
     pub shell: ShellLintSetting,
+    /// Named custom checks (`[[workspace.metadata.soldr.lint.check]]`, soldr#4565).
+    #[serde(default)]
+    pub check: Vec<LintCheckMetadata>,
+}
+
+/// One `[[workspace.metadata.soldr.lint.check]]` entry as written in `Cargo.toml`
+/// (soldr#4565, soldr#4566).
+#[derive(Debug, Deserialize, Default, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LintCheckMetadata {
+    pub name: String,
+    #[serde(default)]
+    pub script: Option<String>,
+    #[serde(default)]
+    pub run: Option<Vec<String>>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub fix_args: Vec<String>,
+    #[serde(default)]
+    pub inputs: Vec<String>,
+}
+
+/// Execution form of a validated declared check (soldr#4565).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LintCheckKind {
+    /// PEP 723 / standalone script executed via `uv run --script <path>`.
+    Script(String),
+    /// General command `[program, args...]` resolved via PATH or repo-relative path.
+    Run(Vec<String>),
+}
+
+/// Validated `[[workspace.metadata.soldr.lint.check]]` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintCheckConfig {
+    pub name: String,
+    pub kind: LintCheckKind,
+    pub args: Vec<String>,
+    pub fix_args: Vec<String>,
+    pub inputs: Vec<String>,
 }
 
 /// A Cargo target-selection flag for the Dylint lint step (soldr#4537).
@@ -301,6 +341,7 @@ pub struct LintConfig {
     pub dylint_targets: Option<Vec<DylintTarget>>,
     pub python: PythonLintSetting,
     pub shell: ShellLintSetting,
+    pub checks: Vec<LintCheckConfig>,
 }
 
 impl Default for LintConfig {
@@ -312,6 +353,7 @@ impl Default for LintConfig {
             dylint_targets: None,
             python: PythonLintSetting::default(),
             shell: ShellLintSetting::default(),
+            checks: Vec::new(),
         }
     }
 }
@@ -325,6 +367,11 @@ pub enum LintConfigError {
     EmptyDylintTargets,
     UnknownDylintTarget { name: String },
     DuplicateDylintTarget { name: String },
+    InvalidCheckName { name: String },
+    DuplicateCheckName { name: String },
+    CheckCollidesWithBuiltin { name: String },
+    CheckNeedsExactlyOneCommand { name: String },
+    EmptyCheckCommand { name: String },
 }
 
 impl std::fmt::Display for LintConfigError {
@@ -357,6 +404,27 @@ impl std::fmt::Display for LintConfigError {
             Self::DuplicateDylintTarget { name } => write!(
                 f,
                 "lint: target {name:?} is listed twice in [workspace.metadata.soldr.lint].dylint_targets"
+            ),
+            Self::InvalidCheckName { name } => write!(
+                f,
+                "lint: invalid check name {name:?} in [[workspace.metadata.soldr.lint.check]]; \
+                 names must be non-empty lowercase ASCII [a-z0-9-]"
+            ),
+            Self::DuplicateCheckName { name } => write!(
+                f,
+                "lint: check {name:?} is declared twice in [[workspace.metadata.soldr.lint.check]]"
+            ),
+            Self::CheckCollidesWithBuiltin { name } => write!(
+                f,
+                "lint: check {name:?} collides with built-in step {name:?}"
+            ),
+            Self::CheckNeedsExactlyOneCommand { name } => write!(
+                f,
+                "lint: check {name:?} must specify exactly one of `script` or `run`"
+            ),
+            Self::EmptyCheckCommand { name } => write!(
+                f,
+                "lint: check {name:?} has an empty `script` or `run` command"
             ),
         }
     }
@@ -417,14 +485,76 @@ impl LintMetadata {
                 Some(targets)
             }
         };
+        let checks = resolve_lint_checks(&self.check)?;
         Ok(LintConfig {
             steps,
             extra: self.extra.clone(),
             dylint_targets,
             python: self.python.clone(),
             shell: self.shell.clone(),
+            checks,
         })
     }
+}
+
+fn resolve_lint_checks(
+    entries: &[LintCheckMetadata],
+) -> Result<Vec<LintCheckConfig>, LintConfigError> {
+    let mut checks = Vec::with_capacity(entries.len());
+    let mut seen_checks = std::collections::BTreeSet::new();
+    for entry in entries {
+        if entry.name.is_empty()
+            || !entry
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(LintConfigError::InvalidCheckName {
+                name: entry.name.clone(),
+            });
+        }
+        if LintStep::parse(&entry.name).is_some() {
+            return Err(LintConfigError::CheckCollidesWithBuiltin {
+                name: entry.name.clone(),
+            });
+        }
+        if !seen_checks.insert(entry.name.clone()) {
+            return Err(LintConfigError::DuplicateCheckName {
+                name: entry.name.clone(),
+            });
+        }
+        let kind = match (&entry.script, &entry.run) {
+            (Some(script), None) => {
+                if script.trim().is_empty() {
+                    return Err(LintConfigError::EmptyCheckCommand {
+                        name: entry.name.clone(),
+                    });
+                }
+                LintCheckKind::Script(script.clone())
+            }
+            (None, Some(run)) => {
+                if run.first().is_none_or(|p| p.trim().is_empty()) {
+                    return Err(LintConfigError::EmptyCheckCommand {
+                        name: entry.name.clone(),
+                    });
+                }
+                LintCheckKind::Run(run.clone())
+            }
+            _ => {
+                return Err(LintConfigError::CheckNeedsExactlyOneCommand {
+                    name: entry.name.clone(),
+                });
+            }
+        };
+        checks.push(LintCheckConfig {
+            name: entry.name.clone(),
+            kind,
+            args: entry.args.clone(),
+            fix_args: entry.fix_args.clone(),
+            inputs: entry.inputs.clone(),
+        });
+    }
+    Ok(checks)
 }
 
 /// The lint table that applies to `start` (a `Cargo.toml` or a directory to

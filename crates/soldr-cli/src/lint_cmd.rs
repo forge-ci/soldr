@@ -56,6 +56,7 @@ struct LintPlan {
     /// attestation, failing closed without local Rust compilation (soldr#4490).
     remote_only: bool,
     python: PythonLintFlags,
+    check_filter: crate::lint_checks::CheckFilter,
 }
 
 impl LintPlan {
@@ -119,6 +120,7 @@ impl LintPlan {
             ));
         }
         let ci_format = extract_ci_format(&mut scope)?;
+        let check_filter = crate::lint_checks::extract_check_flags(&mut scope)?;
         let (explicit_targets, host_only) = extract_target_flags(&mut scope)?;
         if !matches!(mode, LintMode::Rust | LintMode::All)
             && (host_only || cross_dylint || remote_only_flag || !explicit_targets.is_empty())
@@ -151,6 +153,7 @@ impl LintPlan {
             check_only,
             remote_only: remote_only_flag,
             python,
+            check_filter,
         })
     }
 
@@ -208,22 +211,12 @@ impl LintPlan {
             check_only: false,
             remote_only: false,
             python: PythonLintFlags::default(),
+            check_filter: crate::lint_checks::CheckFilter::default(),
         })
     }
 
-    /// Resolve the additional cross-compile target triples this plan's
-    /// Clippy pass runs beyond the host (soldr#3378 — "declaring a target is
-    /// the marker").
-    ///
-    /// Resolution order: `--host-only` -> none; `--target` (repeatable) ->
-    /// overrides any declared list; otherwise the workspace's declared
-    /// `[workspace.metadata.soldr].targets` (package-metadata fallback),
-    /// honoring `--manifest-path` from the lint scope when present and
-    /// defaulting to the current directory otherwise. Every value — declared
-    /// or explicit — is resolved through the alias table, so a friendly
-    /// spelling (`win-x64`) is accepted and an unknown triple is a clear
-    /// error raised here, before any compile starts. The host's own triple
-    /// is dropped so Clippy never gets a redundant `--target <host>` pass.
+    /// Resolve additional cross-compile targets (`--host-only`, `--target`, or
+    /// `[workspace.metadata.soldr].targets`), dropping the host triple (soldr#3378).
     fn resolve_cross_targets(&self) -> Result<Vec<String>, SoldrError> {
         if self.host_only {
             return Ok(Vec::new());
@@ -454,9 +447,14 @@ impl LintPlan {
                 }
             } else {
                 plan.extend(lint_steps::plan_extras(&config.extra, extra_root)?);
+                plan.extend(crate::lint_checks::plan_checks(
+                    &config.checks,
+                    extra_root,
+                    self.python.fix,
+                )?);
             }
         }
-        Ok(plan)
+        crate::lint_checks::filter_steps(plan, &self.check_filter)
     }
 
     fn dependency_steps(&self) -> Result<Vec<Vec<String>>, SoldrError> {
@@ -827,7 +825,7 @@ fn split_extra_steps(steps: &mut Vec<PlannedStep>) -> Vec<PlannedStep> {
     let mut extras = Vec::new();
     let mut index = 0;
     while index < steps.len() {
-        if matches!(steps[index], PlannedStep::Extra(_)) {
+        if matches!(steps[index], PlannedStep::Extra(_) | PlannedStep::Check(_)) {
             extras.push(steps.remove(index));
         } else {
             index += 1;
