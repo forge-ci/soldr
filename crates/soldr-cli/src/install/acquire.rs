@@ -317,8 +317,8 @@ pub(crate) fn cargo_install_from_path(
         .current_dir(source_dir)
         .env_remove_key(crate::core::EnvKey::Makeflags)
         .env_remove_key(crate::core::EnvKey::CargoMakeflags)
-        .env_remove_key(crate::core::EnvKey::RustcWrapper)
         .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
+    crate::wrapper_identity::remove_owned_rustc_wrapper(&mut command);
     apply_source_build_cache_wrapper(&mut command);
     suppress_windows_console_window(&mut command);
 

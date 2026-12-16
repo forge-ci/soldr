@@ -50,17 +50,7 @@ impl Context {
         }
         let cargo = crate::binaries::resolve_toolchain_binary("cargo")
             .map_err(|err| format!("cannot resolve cargo: {err}"))?;
-        let mut command = std::process::Command::new(cargo);
-        command
-            .args([
-                "metadata",
-                "--no-deps",
-                "--format-version",
-                "1",
-                "--offline",
-            ])
-            .args(super::crates::metadata_selector(args))
-            .current_dir(cwd);
+        let mut command = build_derive_crates_metadata_command(&cargo, args, cwd);
         let output = crate::core::command_output_with_timeout_duration(
             &mut command,
             "verdict cargo metadata",
@@ -118,5 +108,62 @@ impl Context {
             },
             &self.snapshot,
         )
+    }
+}
+
+fn build_derive_crates_metadata_command(
+    cargo: &Path,
+    args: &[String],
+    cwd: &Path,
+) -> std::process::Command {
+    use crate::core::CommandEnvExt as _;
+    let mut command = std::process::Command::new(cargo);
+    command
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--offline",
+        ])
+        .args(super::crates::metadata_selector(args))
+        .current_dir(cwd);
+    crate::binaries::apply_resolved_toolchain_homes(&mut command, cargo);
+    crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, cwd);
+    command
+        .env_remove_key(crate::core::EnvKey::RustcWrapper)
+        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper)
+        .env_remove_key(crate::core::EnvKey::CargoEncodedRustflags)
+        .env_remove_key(crate::core::EnvKey::Rustflags)
+        .env_remove_key(crate::core::EnvKey::SoldrPorcelain);
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verdict_metadata_command_scrubs_wrappers_rustflags_and_porcelain() {
+        let cmd = build_derive_crates_metadata_command(
+            Path::new("/usr/bin/cargo"),
+            &["clippy".into(), "--workspace".into()],
+            Path::new("."),
+        );
+        let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+        for key in [
+            crate::core::EnvKey::RustcWrapper,
+            crate::core::EnvKey::RustcWorkspaceWrapper,
+            crate::core::EnvKey::CargoEncodedRustflags,
+            crate::core::EnvKey::Rustflags,
+            crate::core::EnvKey::SoldrPorcelain,
+        ] {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(key.name())),
+                Some(&None),
+                "verdict cargo metadata probe must remove {}",
+                key.name()
+            );
+        }
     }
 }

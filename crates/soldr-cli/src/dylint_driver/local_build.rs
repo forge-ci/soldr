@@ -235,9 +235,8 @@ fn build_and_install_driver_from_source(
     // runs outside the wrapper entirely rather than setting the opt-in
     // globally, which would also loosen unrelated nested builds elsewhere
     // in the same process.
-    command
-        .env_remove_key(crate::core::EnvKey::RustcWrapper)
-        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
+    crate::wrapper_identity::remove_owned_rustc_wrapper(&mut command);
+    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     let rustc = resolve_toolchain_binary_for_channel("rustc", Some(&plan.channel))?;
     pin_driver_build_toolchain(&mut command, qualified_channel, &rustc);
     // Unix only: bake the *local* toolchain's lib directory into the

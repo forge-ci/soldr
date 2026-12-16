@@ -909,9 +909,8 @@ pub(crate) fn cargo_install_plugin(
 
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
     crate::binaries::apply_managed_cargo_home_if_available(&mut command);
-    command
-        .env_remove_key(crate::core::EnvKey::RustcWrapper)
-        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
+    crate::wrapper_identity::remove_owned_rustc_wrapper(&mut command);
+    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     suppress_windows_console_window(&mut command);
     let status = run_toolchain_command(&mut command, &format!("cargo install {name}"))?;
     Ok(status.code().unwrap_or(1))

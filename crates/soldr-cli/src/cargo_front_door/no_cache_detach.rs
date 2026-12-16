@@ -96,18 +96,7 @@ fn resolve_target_directory_with_env(
         });
     }
 
-    let mut probe = std::process::Command::new(tool);
-    probe.args(["metadata", "--format-version", "1", "--no-deps"]);
-    probe.args(cargo_metadata_passthrough_args(args));
-    crate::binaries::apply_resolved_toolchain_homes(&mut probe, tool);
-    suppress_windows_console_window(&mut probe);
-    probe.env_remove_key(crate::core::EnvKey::Makeflags);
-    probe.env_remove_key(crate::core::EnvKey::CargoMakeflags);
-
-    // Match the already-prepared child environment. This carries the selected
-    // toolchain, SDK variables, and explicit removals without forwarding the
-    // build subcommand itself to the metadata probe.
-    crate::core::env::copy_command_env(child_command, &mut probe);
+    let mut probe = build_no_cache_metadata_probe(tool, args, child_command);
 
     let output = command_output_with_timeout(&mut probe, "metadata probe for no-cache preflight")?;
     if !output.status.success() {
@@ -123,6 +112,32 @@ fn resolve_target_directory_with_env(
             ))
         })?;
     Ok(metadata.target_directory)
+}
+
+fn build_no_cache_metadata_probe(
+    tool: &Path,
+    args: &[String],
+    child_command: &std::process::Command,
+) -> std::process::Command {
+    let mut probe = std::process::Command::new(tool);
+    probe.args(["metadata", "--format-version", "1", "--no-deps"]);
+    probe.args(cargo_metadata_passthrough_args(args));
+    crate::binaries::apply_resolved_toolchain_homes(&mut probe, tool);
+    suppress_windows_console_window(&mut probe);
+    probe.env_remove_key(crate::core::EnvKey::Makeflags);
+    probe.env_remove_key(crate::core::EnvKey::CargoMakeflags);
+
+    // Match the already-prepared child environment. This carries the selected
+    // toolchain, SDK variables, and explicit removals without forwarding the
+    // build subcommand itself to the metadata probe.
+    crate::core::env::copy_command_env(child_command, &mut probe);
+    // Observational preflight metadata must never re-enter an inherited
+    // compiler wrapper or porcelain mode during `--no-cache` recovery (soldr#5114).
+    probe
+        .env_remove_key(crate::core::EnvKey::RustcWrapper)
+        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper)
+        .env_remove_key(crate::core::EnvKey::SoldrPorcelain);
+    probe
 }
 
 fn detach_target_tree(target_dir: &Path) -> Result<NoCacheDetachReport, SoldrError> {
@@ -704,4 +719,33 @@ fn cargo_metadata_passthrough_args(args: &[String]) -> Vec<std::ffi::OsString> {
         }
     }
     values
+}
+
+#[cfg(test)]
+mod probe_scrub_tests {
+    use super::*;
+
+    #[test]
+    fn no_cache_metadata_probe_scrubs_inherited_wrappers_and_porcelain() {
+        let mut child = std::process::Command::new("/usr/bin/cargo");
+        child
+            .env_key(crate::core::EnvKey::RustcWrapper, "/broken/wrapper")
+            .env_key(crate::core::EnvKey::RustcWorkspaceWrapper, "/broken/ws")
+            .env_key(crate::core::EnvKey::SoldrPorcelain, "1");
+        let probe =
+            build_no_cache_metadata_probe(Path::new("/usr/bin/cargo"), &["build".into()], &child);
+        let envs: std::collections::HashMap<_, _> = probe.get_envs().collect();
+        for key in [
+            crate::core::EnvKey::RustcWrapper,
+            crate::core::EnvKey::RustcWorkspaceWrapper,
+            crate::core::EnvKey::SoldrPorcelain,
+        ] {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(key.name())),
+                Some(&None),
+                "no-cache preflight metadata probe must remove {}",
+                key.name()
+            );
+        }
+    }
 }

@@ -834,17 +834,14 @@ impl StageCommandFactory {
                 // Publish the stamped copy even on a cache hit with no link step.
                 command.env_key(crate::core::EnvKey::DylintBuildingLibraries, "1");
             }
-            // UI tests spawn nested Cargo work (trybuild/UI harnesses). Give
-            // that child the same nightly-keyed target root, not Cargo's
-            // ambient workspace target directory.
+            // UI tests spawn nested Cargo work; route them to the nightly-keyed target root.
             if stage.name.starts_with("dylint-test-") {
                 command.env_key(
                     crate::core::EnvKey::CargoTargetDir,
                     &self.dylint_test_target_dir(stage)?,
                 );
             }
-            // soldr#3460: the tests-tree cook names its tree with
-            // `--target-root`; an inherited CARGO_TARGET_DIR would fight it.
+            // soldr#3460: tests-tree cook uses `--target-root`; scrub inherited CARGO_TARGET_DIR.
             if stage.name.starts_with("dylint-cook-") {
                 command.env_remove_key(crate::core::EnvKey::CargoTargetDir);
             }
@@ -971,8 +968,10 @@ impl Drop for StageCommandFactory {
 /// flight. Keep stage children in job-lifetime mode; the workflow-level
 /// shutdown remains the single durability boundary after the DAG joins.
 fn configure_stage_cache_lifecycle(command: &mut Command) {
-    command.env_key(crate::core::EnvKey::SoldrCacheLifecycle, "job");
-    command.env_remove_key(crate::core::EnvKey::SoldrCacheShutdownTimeoutSecs);
+    command
+        .env_key(crate::core::EnvKey::SoldrCacheLifecycle, "job")
+        .env_remove_key(crate::core::EnvKey::SoldrCacheShutdownTimeoutSecs)
+        .env_remove_key(crate::core::EnvKey::SoldrPorcelain);
 }
 
 fn prepend_command_path(command: &mut Command, prefixes: &[PathBuf]) -> Result<(), SoldrError> {

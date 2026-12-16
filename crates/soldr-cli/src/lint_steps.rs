@@ -117,7 +117,9 @@ pub(crate) fn spawn_guarded(command: &mut Command) -> std::io::Result<Child> {
 pub(crate) fn extra_command(extra: &ExtraCommand) -> Command {
     let mut command = Command::new(&extra.program);
     command.args(&extra.args).current_dir(&extra.cwd);
-    // Repository lint extras may delegate their Cargo work through Soldr.
+    // Repository lint extras may delegate their Cargo work through Soldr;
+    // scrub porcelain mode so child `soldr cargo` runs emit plain output (soldr#5114).
+    porcelain_lint::scrub_child_env(&mut command);
     command.env_key(crate::core::EnvKey::SoldrInternalLintExtra, "1");
     command
 }
@@ -899,6 +901,25 @@ mod tests {
                 crate::dylint_toolchain::TOOLCHAIN_ENV_VAR
             )),
             "dylint step must preserve caller SOLDR_DYLINT_TOOLCHAIN"
+        );
+    }
+
+    #[test]
+    fn extra_command_scrubs_soldr_porcelain() {
+        let extra = ExtraCommand {
+            label: "custom check".into(),
+            program: PathBuf::from("/bin/true"),
+            args: Vec::new(),
+            cwd: PathBuf::from("."),
+        };
+        let cmd = extra_command(&extra);
+        let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(
+                crate::core::EnvKey::SoldrPorcelain.name()
+            )),
+            Some(&None),
+            "extra_command must scrub SOLDR_PORCELAIN"
         );
     }
 }
