@@ -35,6 +35,8 @@ pub(crate) enum PlannedStep {
     Extra(ExtraCommand),
     /// One pinned Python tool invocation.
     Python(ExtraCommand),
+    /// A declared `[[workspace.metadata.soldr.lint.check]]` (soldr#4564).
+    Check(crate::lint_checks::DeclaredCheck),
 }
 
 impl PlannedStep {
@@ -42,6 +44,7 @@ impl PlannedStep {
         match self {
             Self::Cargo { label, .. } => label,
             Self::Extra(extra) | Self::Python(extra) => &extra.label,
+            Self::Check(check) => &check.command.label,
         }
     }
 }
@@ -140,47 +143,19 @@ pub(crate) fn run_porcelain(
     let mut index = 0;
     while index < steps.len() {
         if crate::lint_steps_parallel::is_parallelizable_step(&steps[index]) {
-            let mut end = index + 1;
-            while end < steps.len()
-                && crate::lint_steps_parallel::is_parallelizable_step(&steps[end])
-            {
-                end += 1;
-            }
-            let wave: Vec<&PlannedStep> = steps[index..end].iter().collect();
-            let concurrency = crate::lint_steps_parallel::resolve_lint_parallelism(wave.len());
-            if wave.len() > 1 {
-                let wave_outcome = crate::lint_steps_parallel::run_parallel_wave(
-                    &wave,
+            let end = parallel_wave_end(&steps, index);
+            if end - index > 1 {
+                if let Some(mark) = run_porcelain_parallel_wave(
+                    &mut log,
+                    &steps[index..end],
                     &soldr,
                     &cwd,
+                    host_triple,
                     cache_enabled,
                     trust_inherited_soldr_env,
-                    concurrency,
-                    crate::lint_steps_parallel::WaveMode::Standard(false),
-                )?;
-                let mut failed_mark = None;
-                for (result_pos, result) in wave_outcome.results.into_iter().enumerate() {
-                    let mark = log.append_completed_step(
-                        &result.label,
-                        &result.command_line,
-                        &result.output,
-                    )?;
-                    record_step_evidence(
-                        &mut evidence,
-                        &PlannedStep::Cargo {
-                            label: result.label,
-                            args: result.args,
-                        },
-                        host_triple,
-                        result.outcome.exit_code,
-                        result.outcome.duration_ms,
-                    );
-                    outcomes.push(result.outcome);
-                    if wave_outcome.failed_result_index == Some(result_pos) {
-                        failed_mark = Some(mark);
-                    }
-                }
-                if let Some(mark) = failed_mark {
+                    &mut evidence,
+                    &mut outcomes,
+                )? {
                     failure_output = Some(log.step_output(mark));
                     index = end;
                     break;
@@ -188,6 +163,21 @@ pub(crate) fn run_porcelain(
                 index = end;
                 continue;
             }
+        }
+        if matches!(steps[index], PlannedStep::Check(_)) {
+            let end = check_wave_end(&steps, index);
+            failure_output = run_porcelain_check_wave(
+                &mut log,
+                &steps[index..end],
+                host_triple,
+                &mut evidence,
+                &mut outcomes,
+            )?;
+            index = end;
+            if failure_output.is_some() {
+                break;
+            }
+            continue;
         }
         let step = &steps[index];
         index += 1;
@@ -230,6 +220,7 @@ fn run_porcelain_single_step(
             cargo_step_command(soldr, args, cache_enabled, trust_inherited_soldr_env)
         }
         PlannedStep::Extra(extra) | PlannedStep::Python(extra) => extra_command(extra),
+        PlannedStep::Check(check) => extra_command(&check.command),
     };
     let sink = log.begin_step(step.label(), &describe_command(&command))?;
     let mark = sink.mark;
@@ -238,6 +229,9 @@ fn run_porcelain_single_step(
     let exit_code = match step {
         PlannedStep::Extra(extra) | PlannedStep::Python(extra) => {
             crate::lint_extra::run(extra, command, Some(sink.stderr))?
+        }
+        PlannedStep::Check(check) => {
+            crate::lint_extra::run(&check.command, command, Some(sink.stderr))?
         }
         PlannedStep::Cargo { .. } => {
             command.stdout(sink.stdout).stderr(sink.stderr);
@@ -335,63 +329,39 @@ pub(crate) async fn run_planned_steps(
     let mut index = 0;
     while index < steps.len() {
         if crate::lint_steps_parallel::is_parallelizable_step(&steps[index]) {
-            let mut end = index + 1;
-            while end < steps.len()
-                && crate::lint_steps_parallel::is_parallelizable_step(&steps[end])
-            {
-                end += 1;
-            }
-            let wave: Vec<&PlannedStep> = steps[index..end].iter().collect();
-            let concurrency = crate::lint_steps_parallel::resolve_lint_parallelism(wave.len());
-            if wave.len() > 1 {
-                let wave_outcome = crate::lint_steps_parallel::run_parallel_wave(
-                    &wave,
+            let end = parallel_wave_end(&steps, index);
+            if end - index > 1 {
+                if let Some(code) = run_planned_parallel_wave(
+                    &steps[index..end],
                     &soldr,
                     &cwd,
+                    host_triple,
                     cache_enabled,
                     trust_inherited_soldr_env,
-                    concurrency,
-                    crate::lint_steps_parallel::WaveMode::Standard(true),
-                )?;
-                let mut stderr = std::io::stderr().lock();
-                for result in &wave_outcome.results {
-                    use std::io::Write as _;
-                    if !result.output.is_empty() {
-                        let _ = stderr.write_all(&result.output);
-                        if !result.output.ends_with(b"\n") {
-                            let _ = stderr.write_all(b"\n");
-                        }
-                    }
-                    record_step_evidence(
-                        &mut evidence,
-                        &PlannedStep::Cargo {
-                            label: result.label.clone(),
-                            args: result.args.clone(),
-                        },
-                        host_triple,
-                        result.outcome.exit_code,
-                        result.outcome.duration_ms,
-                    );
-                }
-                let _ = std::io::Write::flush(&mut stderr);
-                drop(stderr);
-                if let Some(failed_pos) = wave_outcome.failed_result_index {
-                    let failed = &wave_outcome.results[failed_pos];
-                    if let Some(target) = target_arg_value(&failed.args) {
-                        let dylint = cargo_front_door::first_cargo_subcommand(&failed.args)
-                            == Some("dylint");
-                        let command = if dylint { "dylint" } else { "clippy" };
-                        eprintln!("soldr lint: {command} failed for target {target}");
-                    }
+                    &mut evidence,
+                )? {
                     record_missing_tail(&mut evidence, &steps[end..], host_triple);
                     let _ = crate::remote_build::attestation_v2::write_step_report_if_requested(
                         &evidence,
                     );
-                    return Ok(failed.outcome.exit_code);
+                    return Ok(code);
                 }
                 index = end;
                 continue;
             }
+        }
+        if matches!(steps[index], PlannedStep::Check(_)) {
+            let end = check_wave_end(&steps, index);
+            let worst_code =
+                run_planned_check_wave(&steps[index..end], host_triple, &mut evidence)?;
+            if worst_code != 0 {
+                record_missing_tail(&mut evidence, &steps[end..], host_triple);
+                let _ =
+                    crate::remote_build::attestation_v2::write_step_report_if_requested(&evidence);
+                return Ok(worst_code);
+            }
+            index = end;
+            continue;
         }
         let step = &steps[index];
         index += 1;
@@ -402,6 +372,9 @@ pub(crate) async fn run_planned_steps(
             }
             PlannedStep::Extra(extra) | PlannedStep::Python(extra) => {
                 crate::lint_extra::run(extra, extra_command(extra), None)?
+            }
+            PlannedStep::Check(check) => {
+                crate::lint_extra::run(&check.command, extra_command(&check.command), None)?
             }
         };
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -414,6 +387,196 @@ pub(crate) async fn run_planned_steps(
     }
     let _ = crate::remote_build::attestation_v2::write_step_report_if_requested(&evidence);
     Ok(0)
+}
+
+fn parallel_wave_end(steps: &[PlannedStep], start: usize) -> usize {
+    let mut end = start + 1;
+    while end < steps.len() && crate::lint_steps_parallel::is_parallelizable_step(&steps[end]) {
+        end += 1;
+    }
+    end
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_porcelain_parallel_wave(
+    log: &mut LintLog,
+    wave_steps: &[PlannedStep],
+    soldr: &Path,
+    cwd: &Path,
+    host_triple: &str,
+    cache_enabled: bool,
+    trust_inherited_soldr_env: bool,
+    evidence: &mut Vec<crate::remote_build::attestation_v2::StepEvidence>,
+    outcomes: &mut Vec<StepOutcome>,
+) -> Result<Option<porcelain_lint::StepMark>, SoldrError> {
+    let wave: Vec<&PlannedStep> = wave_steps.iter().collect();
+    let concurrency = crate::lint_steps_parallel::resolve_lint_parallelism(wave.len());
+    let wave_outcome = crate::lint_steps_parallel::run_parallel_wave(
+        &wave,
+        soldr,
+        cwd,
+        cache_enabled,
+        trust_inherited_soldr_env,
+        concurrency,
+        crate::lint_steps_parallel::WaveMode::Standard(false),
+    )?;
+    let mut failed_mark = None;
+    for (result_pos, result) in wave_outcome.results.into_iter().enumerate() {
+        let mark =
+            log.append_completed_step(&result.label, &result.command_line, &result.output)?;
+        record_step_evidence(
+            evidence,
+            &PlannedStep::Cargo {
+                label: result.label,
+                args: result.args,
+            },
+            host_triple,
+            result.outcome.exit_code,
+            result.outcome.duration_ms,
+        );
+        outcomes.push(result.outcome);
+        if wave_outcome.failed_result_index == Some(result_pos) {
+            failed_mark = Some(mark);
+        }
+    }
+    Ok(failed_mark)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_planned_parallel_wave(
+    wave_steps: &[PlannedStep],
+    soldr: &Path,
+    cwd: &Path,
+    host_triple: &str,
+    cache_enabled: bool,
+    trust_inherited_soldr_env: bool,
+    evidence: &mut Vec<crate::remote_build::attestation_v2::StepEvidence>,
+) -> Result<Option<i32>, SoldrError> {
+    let wave: Vec<&PlannedStep> = wave_steps.iter().collect();
+    let concurrency = crate::lint_steps_parallel::resolve_lint_parallelism(wave.len());
+    let wave_outcome = crate::lint_steps_parallel::run_parallel_wave(
+        &wave,
+        soldr,
+        cwd,
+        cache_enabled,
+        trust_inherited_soldr_env,
+        concurrency,
+        crate::lint_steps_parallel::WaveMode::Standard(true),
+    )?;
+    let mut stderr = std::io::stderr().lock();
+    for result in &wave_outcome.results {
+        use std::io::Write as _;
+        if !result.output.is_empty() {
+            let _ = stderr.write_all(&result.output);
+            if !result.output.ends_with(b"\n") {
+                let _ = stderr.write_all(b"\n");
+            }
+        }
+        record_step_evidence(
+            evidence,
+            &PlannedStep::Cargo {
+                label: result.label.clone(),
+                args: result.args.clone(),
+            },
+            host_triple,
+            result.outcome.exit_code,
+            result.outcome.duration_ms,
+        );
+    }
+    let _ = std::io::Write::flush(&mut stderr);
+    drop(stderr);
+    if let Some(failed_pos) = wave_outcome.failed_result_index {
+        let failed = &wave_outcome.results[failed_pos];
+        if let Some(target) = target_arg_value(&failed.args) {
+            let dylint = cargo_front_door::first_cargo_subcommand(&failed.args) == Some("dylint");
+            let command = if dylint { "dylint" } else { "clippy" };
+            eprintln!("soldr lint: {command} failed for target {target}");
+        }
+        return Ok(Some(failed.outcome.exit_code));
+    }
+    Ok(None)
+}
+
+fn check_wave_end(steps: &[PlannedStep], start: usize) -> usize {
+    let mut end = start + 1;
+    while end < steps.len() && matches!(steps[end], PlannedStep::Check(_)) {
+        end += 1;
+    }
+    end
+}
+
+fn check_refs(steps: &[PlannedStep]) -> Vec<&crate::lint_checks::DeclaredCheck> {
+    steps
+        .iter()
+        .filter_map(|step| match step {
+            PlannedStep::Check(check) => Some(check),
+            _ => None,
+        })
+        .collect()
+}
+
+fn run_porcelain_check_wave(
+    log: &mut LintLog,
+    wave_steps: &[PlannedStep],
+    host_triple: &str,
+    evidence: &mut Vec<crate::remote_build::attestation_v2::StepEvidence>,
+    outcomes: &mut Vec<StepOutcome>,
+) -> Result<Option<String>, SoldrError> {
+    let results = crate::lint_checks::run_checks_concurrently(&check_refs(wave_steps))?;
+    let mut combined_failure = String::new();
+    for (step, result) in wave_steps.iter().zip(results) {
+        let mark = log.append_completed_step(&result.name, &result.command_line, &result.output)?;
+        record_step_evidence(
+            evidence,
+            step,
+            host_triple,
+            result.exit_code,
+            result.duration_ms,
+        );
+        outcomes.push(StepOutcome {
+            name: result.name,
+            exit_code: result.exit_code,
+            duration_ms: result.duration_ms,
+        });
+        if result.exit_code != 0 {
+            if !combined_failure.is_empty() {
+                combined_failure.push('\n');
+            }
+            combined_failure.push_str(&log.step_output(mark));
+        }
+    }
+    Ok((!combined_failure.is_empty()).then_some(combined_failure))
+}
+
+fn run_planned_check_wave(
+    wave_steps: &[PlannedStep],
+    host_triple: &str,
+    evidence: &mut Vec<crate::remote_build::attestation_v2::StepEvidence>,
+) -> Result<i32, SoldrError> {
+    let results = crate::lint_checks::run_checks_concurrently(&check_refs(wave_steps))?;
+    let mut worst_code = 0;
+    let mut stderr = std::io::stderr().lock();
+    for (step, result) in wave_steps.iter().zip(results) {
+        use std::io::Write as _;
+        if !result.output.is_empty() {
+            let _ = stderr.write_all(&result.output);
+            if !result.output.ends_with(b"\n") {
+                let _ = stderr.write_all(b"\n");
+            }
+        }
+        record_step_evidence(
+            evidence,
+            step,
+            host_triple,
+            result.exit_code,
+            result.duration_ms,
+        );
+        if result.exit_code != 0 && worst_code == 0 {
+            worst_code = result.exit_code;
+        }
+    }
+    let _ = std::io::Write::flush(&mut stderr);
+    Ok(worst_code)
 }
 
 fn record_step_evidence(
@@ -454,6 +617,22 @@ fn record_step_evidence(
             duration_ms,
             reason: None,
         }),
+        PlannedStep::Check(check) => out.push(StepEvidence {
+            gate: None,
+            label: check.command.label.clone(),
+            tool: check
+                .command
+                .program
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "check".into()),
+            target: host_triple.to_owned(),
+            args: check.command.args.clone(),
+            status,
+            exit_code: Some(exit_code),
+            duration_ms,
+            reason: None,
+        }),
     }
 }
 
@@ -484,6 +663,22 @@ fn record_missing_tail(
                     .unwrap_or_else(|| "extra".into()),
                 target: host_triple.to_owned(),
                 args: extra.args.clone(),
+                status: StepStatus::Missing,
+                exit_code: None,
+                duration_ms: 0,
+                reason: Some("not executed after earlier step failure".into()),
+            }),
+            PlannedStep::Check(check) => out.push(StepEvidence {
+                gate: None,
+                label: check.command.label.clone(),
+                tool: check
+                    .command
+                    .program
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "check".into()),
+                target: host_triple.to_owned(),
+                args: check.command.args.clone(),
                 status: StepStatus::Missing,
                 exit_code: None,
                 duration_ms: 0,
@@ -531,7 +726,7 @@ pub(crate) fn provision_before_fanout<'a>(
 pub(crate) fn cargo_step_args(step: &PlannedStep) -> Option<&[String]> {
     match step {
         PlannedStep::Cargo { args, .. } => Some(args),
-        PlannedStep::Extra(_) | PlannedStep::Python(_) => None,
+        PlannedStep::Extra(_) | PlannedStep::Python(_) | PlannedStep::Check(_) => None,
     }
 }
 

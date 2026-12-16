@@ -938,6 +938,35 @@ Python checks with their exit codes and durations. The repository's
 `./push` records successful Python lint through its prooft Ruff and
 basedpyright gates, or records the unchanged-input decision when applicable.
 
+**Declarable named checks (soldr#4564, soldr#4565, soldr#4566).** Repositories
+can declare named checks directly in `Cargo.toml` under
+`[[workspace.metadata.soldr.lint.check]]`:
+
+```toml
+[[workspace.metadata.soldr.lint.check]]
+name = "python-policy"
+script = "ci/check_python_policy.py" # executed via `uv run --script`
+args = ["--strict"]
+fix_args = ["--fix"]                 # appended when `--fix` is passed
+inputs = ["ci/**/*.py", "scripts/**/*.py"]
+
+[[workspace.metadata.soldr.lint.check]]
+name = "schema-drift"
+run = ["python3", "ci/check_schema.py"] # raw command alternative to `script`
+```
+
+Each check must have a unique lowercase `[a-z0-9-]+` `name` that does not
+collide with a built-in step (`fmt`, `clippy`, `dylint`, `python`, `shell`) and
+must set exactly one of `script` or `run`. Declared checks execute concurrently
+without short-circuiting on the first failure so all failing checks report in
+one run.
+
+Use `--only <name>` and `--skip <name>` (repeatable) to filter built-in steps
+or declared checks. Under `soldr lint rust --attest`, each check is fingerprinted
+from its command line, `script` file, and matched `inputs` globs (failing closed
+to the git tree hash when `inputs` is omitted), recorded in `checks[]` in the
+evidence JSON, and skipped when unchanged unless `--no-cache` is passed.
+
 **Porcelain (soldr#3958).** With `SOLDR_PORCELAIN=1` (or `soldr --porcelain
 lint`), `soldr lint rust` prints ONE JSON line on stdout and nothing else when
 every step passes. It is the same report `soldr cargo` emits under porcelain.
