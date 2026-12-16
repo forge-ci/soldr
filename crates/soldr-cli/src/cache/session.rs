@@ -584,6 +584,102 @@ fn clear_session_artifacts(zccache_dir: &std::path::Path) -> Result<bool, SoldrE
     Ok(removed_any)
 }
 
+/// Capture final session statistics from the live daemon and resolve the
+/// session identifier before `cache shutdown` stops the daemon or archives
+/// logs (soldr#4615).
+///
+/// Without this, `setup-soldr` post-step invocations where `ZCCACHE_SESSION_ID`
+/// is unset (or where `last-session-stats.json` was missing/0) shut down the
+/// daemon first, archive under `no-session`, and leave `verify-compile-cache`
+/// reading `0/0` even though compiles ran through zccache.
+pub(super) fn resolve_shutdown_session_and_persist_stats(
+    zccache_dir: &std::path::Path,
+    env_session_id: Option<&str>,
+    live_stats: Option<&CompileStatsInfo>,
+    notes: &mut Vec<String>,
+) -> Result<Option<String>, SoldrError> {
+    use std::io::Write as _;
+
+    let stats_path = crate::cache_lib::session_stats_path(zccache_dir);
+    let existing_json = std::fs::read_to_string(&stats_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.trim()).ok());
+    let existing_session_id = existing_json
+        .as_ref()
+        .and_then(|val| val.get("session_id"))
+        .and_then(|val| val.as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && *id != "no-session" && validate_session_id(id).is_ok())
+        .map(str::to_owned);
+    let existing_compilations = existing_json
+        .as_ref()
+        .map(|val| {
+            let comps = val
+                .get("compilations")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let hits = val
+                .get("hits")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let misses = val
+                .get("misses")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            comps.max(hits.saturating_add(misses))
+        })
+        .unwrap_or(0);
+
+    let baseline = env_session_id.and_then(|id| read_session_baseline(zccache_dir, id));
+    let mut effective_session_id = env_session_id.map(str::to_owned).or(existing_session_id);
+
+    if let Some(current) = live_stats {
+        let base_ref = baseline.as_ref().cloned().unwrap_or_default();
+        if let Some(stats) = compute_session_stats(Some(&base_ref), Some(current)) {
+            let delta_compilations = stats
+                .get("compilations")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            if delta_compilations > 0 && (baseline.is_some() || existing_compilations == 0) {
+                let stats_session_id = effective_session_id.clone().unwrap_or_else(mint_session_id);
+                let json = serde_json::to_string(&key_session_stats(stats, &stats_session_id))
+                    .map_err(|err| {
+                        SoldrError::Other(format!(
+                            "failed to serialize last-session-stats.json: {err}"
+                        ))
+                    })?;
+                if let Some(parent) = stats_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                    let mut temp =
+                        kernal_api::fs::TemporaryFile::new_in(parent).map_err(|err| {
+                            SoldrError::Other(format!(
+                                "failed to create temp file for {}: {err}",
+                                stats_path.display()
+                            ))
+                        })?;
+                    temp.write_all(json.as_bytes())?;
+                    temp.persist(&stats_path).map_err(|err| {
+                        SoldrError::Other(format!(
+                            "failed to persist {}: {err}",
+                            stats_path.display()
+                        ))
+                    })?;
+                }
+                effective_session_id = Some(stats_session_id);
+                notes.push(
+                    "persisted live daemon session stats to last-session-stats.json before shutdown"
+                        .into(),
+                );
+            }
+        }
+    }
+
+    if let Some(session_id) = env_session_id {
+        let _ = std::fs::remove_file(session_baseline_path(zccache_dir, session_id)?);
+    }
+    Ok(effective_session_id)
+}
+
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub(crate) async fn run_cache_shutdown_command(
     archive_logs: Option<std::path::PathBuf>,
@@ -634,10 +730,16 @@ pub(crate) async fn run_cache_shutdown_command(
 
     // End the active session (consume its stats baseline) so a following
     // `session end` is a clean no-op.
-    if let Some(session_id) = env_session_id.as_deref() {
-        let _ = std::fs::remove_file(session_baseline_path(&zccache_dir, session_id)?);
-        output.session_id = Some(session_id.to_string());
-    }
+    let live_stats = daemon_pid
+        .is_some()
+        .then(|| embedded_compile_stats(&paths))
+        .flatten();
+    output.session_id = resolve_shutdown_session_and_persist_stats(
+        &zccache_dir,
+        env_session_id.as_deref(),
+        live_stats.as_ref(),
+        &mut notes,
+    )?;
 
     let sock = crate::daemon::server::server_sock_path(&paths);
     if no_depgraph_save {

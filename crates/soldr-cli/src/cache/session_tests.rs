@@ -249,3 +249,98 @@ fn finalize_build_session_stats_persists_scoped_and_reports_daemon_stats_error()
     assert_eq!(written["hits"], 10);
     assert_eq!(written["misses"], 2);
 }
+
+#[test]
+fn cache_shutdown_persists_live_stats_and_attributes_session_id_before_archive() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let zccache_dir = tmp.path();
+    std::fs::create_dir_all(zccache_dir.join("logs")).expect("logs dir");
+
+    // Case 1 (soldr#4615): ZCCACHE_SESSION_ID is unset, last-session-stats.json is
+    // missing/zero, and the live daemon served compiles. Shutdown must persist the
+    // live stats and assign a real session id instead of leaving 0/0 under `no-session`.
+    let mut live = compile_stats(15);
+    live.cache_hits = 11;
+    live.cache_misses = 4;
+    let mut notes = Vec::new();
+    let session_id = crate::cache::session::resolve_shutdown_session_and_persist_stats(
+        zccache_dir,
+        None,
+        Some(&live),
+        &mut notes,
+    )
+    .expect("persist shutdown stats")
+    .expect("shutdown must attribute a non-empty session id");
+    assert_ne!(session_id, "no-session");
+
+    let stats_path = crate::cache_lib::session_stats_path(zccache_dir);
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&stats_path).expect("read stats"))
+            .expect("json");
+    assert_eq!(written["hits"], 11);
+    assert_eq!(written["misses"], 4);
+    assert_eq!(written["compilations"], 15);
+    assert_eq!(written["session_id"], session_id);
+}
+
+#[test]
+fn cache_shutdown_reuses_existing_session_id_from_stats_file_when_env_unset() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let zccache_dir = tmp.path();
+    let stats_path = crate::cache_lib::session_stats_path(zccache_dir);
+    std::fs::create_dir_all(stats_path.parent().unwrap()).expect("logs dir");
+    std::fs::write(
+        &stats_path,
+        r#"{"status":"ok","session_id":"job-session-4615","hits":7,"misses":3,"compilations":10}"#,
+    )
+    .expect("write existing stats");
+
+    let mut notes = Vec::new();
+    let session_id = crate::cache::session::resolve_shutdown_session_and_persist_stats(
+        zccache_dir,
+        None,
+        None,
+        &mut notes,
+    )
+    .expect("resolve shutdown session");
+    assert_eq!(
+        session_id.as_deref(),
+        Some("job-session-4615"),
+        "soldr#4615: shutdown archive must reuse existing session_id instead of no-session"
+    );
+}
+
+#[test]
+fn cache_shutdown_computes_baseline_delta_and_removes_baseline() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let zccache_dir = tmp.path();
+    let mut base = compile_stats(5);
+    base.cache_hits = 4;
+    base.cache_misses = 1;
+    super::write_session_baseline(zccache_dir, "sess-base-4615", &base).expect("write baseline");
+
+    let mut live = compile_stats(12);
+    live.cache_hits = 9;
+    live.cache_misses = 3;
+    let mut notes = Vec::new();
+    let session_id = crate::cache::session::resolve_shutdown_session_and_persist_stats(
+        zccache_dir,
+        Some("sess-base-4615"),
+        Some(&live),
+        &mut notes,
+    )
+    .expect("persist delta");
+    assert_eq!(session_id.as_deref(), Some("sess-base-4615"));
+    assert!(
+        super::read_session_baseline(zccache_dir, "sess-base-4615").is_none(),
+        "baseline must be consumed on shutdown"
+    );
+    let stats_path = crate::cache_lib::session_stats_path(zccache_dir);
+    let written: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&stats_path).expect("read stats"))
+            .expect("json");
+    assert_eq!(written["hits"], 5);
+    assert_eq!(written["misses"], 2);
+    assert_eq!(written["compilations"], 7);
+    assert_eq!(written["session_id"], "sess-base-4615");
+}
