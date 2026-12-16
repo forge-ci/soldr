@@ -427,36 +427,9 @@ fn reclaim_one_pressure_entry(
         }
     };
 
-    // soldr#4579 / #4489: prune older hash families in-place first while
-    // keeping the newest generation intact (and while holding the per-target
-    // cargo-lock). Only fall through to wholesale target removal if keep-latest
-    // had nothing older to trim.
-    let prune_opts = crate::cache_lib::prune_target::PruneTargetOptions {
-        target_dir: entry.path.clone(),
-        dry_run: false,
-        keep_latest: true,
-    };
-    if let Ok(pruned) = crate::cache_lib::prune_target::prune_target_with_cargo_lock(
-        &prune_opts,
-        &lock_guard,
-        &|| Instant::now() >= deadline,
-    ) {
-        if pruned.reclaimed_bytes > 0 {
-            drop(lock_guard);
-            report.reclaimed_bytes = report
-                .reclaimed_bytes
-                .saturating_add(pruned.reclaimed_bytes);
-            report.pruned_targets.push(entry.path.clone());
-            log_line(
-                log_path,
-                &format!(
-                    "auto-gc target-gc tier=pressure action=pruned_keep_latest path={} bytes={}",
-                    entry.path.display(),
-                    pruned.reclaimed_bytes,
-                ),
-            );
-            return;
-        }
+    if try_keep_latest_prune_under_lock(&entry.path, &lock_guard, deadline, log_path, report) {
+        drop(lock_guard);
+        return;
     }
 
     let remove_result = std::fs::remove_dir_all(&entry.path);
@@ -486,6 +459,45 @@ fn reclaim_one_pressure_entry(
             );
         }
     }
+}
+
+/// Prune older hash families in-place while holding Cargo's `.cargo-lock`
+/// before resorting to wholesale target removal (soldr#4579 / #4489).
+fn try_keep_latest_prune_under_lock(
+    target_dir: &Path,
+    lock_guard: &cargo_lock::CargoLockGuard,
+    deadline: Instant,
+    log_path: Option<&Path>,
+    report: &mut PressureVolumeReport,
+) -> bool {
+    let prune_opts = crate::cache_lib::prune_target::PruneTargetOptions {
+        target_dir: target_dir.to_path_buf(),
+        dry_run: false,
+        keep_latest: true,
+    };
+    let Ok(pruned) = crate::cache_lib::prune_target::prune_target_with_cargo_lock(
+        &prune_opts,
+        lock_guard,
+        &|| Instant::now() >= deadline,
+    ) else {
+        return false;
+    };
+    if pruned.reclaimed_bytes == 0 {
+        return false;
+    }
+    report.reclaimed_bytes = report
+        .reclaimed_bytes
+        .saturating_add(pruned.reclaimed_bytes);
+    report.pruned_targets.push(target_dir.to_path_buf());
+    log_line(
+        log_path,
+        &format!(
+            "auto-gc target-gc tier=pressure action=pruned_keep_latest path={} bytes={}",
+            target_dir.display(),
+            pruned.reclaimed_bytes,
+        ),
+    );
+    true
 }
 
 fn record_skip(
