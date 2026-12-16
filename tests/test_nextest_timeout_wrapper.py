@@ -540,18 +540,22 @@ def test_nextest_config_wraps_unix_tests_with_a_bounded_grace_period() -> None: 
             f"a raised budget with no explicit grace period:\n{block}"
         )
     # Kept beside it: the count still makes an addition deliberate rather than
-    # incidental. 15 = the default profile + twelve measured per-test override
+    # incidental. 16 = the default profile + thirteen measured per-test override
     # blocks (soldr#3038 added `daemon_rss_ceiling`'s 300s budget, the ninth;
     # soldr#3059 added the retention-rate gate's 300s budget, the tenth;
     # soldr#3096 gave the ceiling-breach sibling the same 300s, the eleventh;
     # soldr#4918 gave the concurrent known-bad-broker retirement 180s, the
-    # twelfth) + two on `[profile.target-run]`. Both target-run blocks are
-    # scoped Rosetta exceptions, preserving the 120s deadline on native lanes.
+    # twelfth; v0.9.68 Windows CI gave
+    # `cargo_front_door_forces_msvc_target_even_with_polluted_path` 240s on
+    # Windows where building `cc` + `hello.c` with `--no-cache` takes ~74s on
+    # ARM64 and >120s on `windows-2025`, the thirteenth) + two on
+    # `[profile.target-run]`. Both target-run blocks are scoped Rosetta
+    # exceptions, preserving the 120s deadline on native lanes.
     #
     # The block above walks `[[profile.default.overrides]]` only, so the
     # grace-period-with-every-raised-budget rule is not enforced for
     # `target-run` blocks; this count is what makes one visible.
-    assert config.count('grace-period = "30s"') == 15
+    assert config.count('grace-period = "30s"') == 16
     assert "test(=cli_cargo_native_cc::no_cache_global_disables_native_too)" in config
 
 

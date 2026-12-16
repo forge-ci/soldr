@@ -208,6 +208,15 @@ test-group = 'soldr-runtime'
 # below: a cold embedded-zccache daemon start plus several sequential
 # `cargo build` passes routinely exceeds the 120s default on a contended
 # runner, and this is real work, not a hang.
+# windows-msvc-default builds 4 crates from crates.io (cc + find-msvc-tools +
+# shlex + fixture) plus native/hello.c via cl.exe with `--no-cache` in a fresh
+# SOLDR_CACHE_DIR. It passes in ~74s on windows-11-arm and routinely crosses
+# the 120s default wall-clock budget on windows-2025 under Defender.
+[[profile.default.overrides]]
+filter = 'test(=cli_wrapper::cargo_front_door_forces_msvc_target_even_with_polluted_path)'
+platform = { target = 'cfg(target_os = "windows")' }
+slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }
+
 [[profile.default.overrides]]
 filter = 'test(=daemon_rss_ceiling::daemon_stays_under_the_512mib_target_while_serving_a_chained_build)'
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "30s" }
