@@ -422,6 +422,7 @@ impl From<&Request> for proto::WireRequest {
             Request::ReleaseResidentCapacity => {
                 proto::WireRequestKind::ReleaseResidentCapacity(proto::WireUnit {})
             }
+            Request::DumpDiagnostics => proto::WireRequestKind::DumpDiagnostics(proto::WireUnit {}),
             Request::BuildLogInputs { session_id } => {
                 proto::WireRequestKind::BuildLogInputs(proto::WireBuildLogInputsRequest {
                     session_id: *session_id,
@@ -565,6 +566,7 @@ impl TryFrom<proto::WireRequest> for Request {
                 Request::AcquireResidentCapacity { permits: m.permits }
             }
             proto::WireRequestKind::ReleaseResidentCapacity(_) => Request::ReleaseResidentCapacity,
+            proto::WireRequestKind::DumpDiagnostics(_) => Request::DumpDiagnostics,
             proto::WireRequestKind::BuildLogInputs(m) => Request::BuildLogInputs {
                 session_id: m.session_id,
             },
@@ -667,6 +669,11 @@ impl From<&Response> for proto::WireResponse {
                     proto::WireResidentCapacityAcquired { permits: *permits },
                 )
             }
+            Response::DiagnosticsDump { report } => {
+                proto::WireResponseKind::DiagnosticsDump(proto::WireDiagnosticsDump {
+                    report: report.clone(),
+                })
+            }
             Response::ShuttingDown(ack) => {
                 proto::WireResponseKind::ShuttingDown(proto::WireShuttingDown {
                     pid: ack.pid,
@@ -761,6 +768,9 @@ impl TryFrom<proto::WireResponse> for Response {
             }
             proto::WireResponseKind::ResidentCapacityAcquired(m) => {
                 Response::ResidentCapacityAcquired { permits: m.permits }
+            }
+            proto::WireResponseKind::DiagnosticsDump(m) => {
+                Response::DiagnosticsDump { report: m.report }
             }
             proto::WireResponseKind::ShuttingDown(reply) => Response::ShuttingDown(ShutdownAck {
                 pid: reply.pid,

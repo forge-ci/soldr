@@ -539,10 +539,8 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
     let targets_db = crate::cache_lib::targets_db_path(&paths);
     TargetRegistry::open(&targets_db)
         .map_err(|error| format!("open maintenance targets database: {error}"))?;
-    let identity = crate::daemon::backend_handle_adoption::current_daemon_process(&paths, None)
-        .map_err(|error| format!("resolve manual maintenance identity: {error}"))?;
     let service = Arc::new(
-        SoldrZccacheService::start(&paths, &identity)
+        SoldrZccacheService::start(&paths)
             .await
             .map_err(|error| error.to_string())?,
     );

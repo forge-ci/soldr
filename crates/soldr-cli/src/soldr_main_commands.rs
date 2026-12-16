@@ -319,6 +319,11 @@ fn run_status_command(json: bool, cache_enabled: bool) -> Result<(), SoldrError>
                 }
             }
         }
+        if let Ok(paths) = crate::core::SoldrPaths::new() {
+            if let Some(warning) = crate::cook_watchdog_dump::unacked_dump_warning(&paths) {
+                eprintln!("{warning}");
+            }
+        }
     }
     Ok(())
 }

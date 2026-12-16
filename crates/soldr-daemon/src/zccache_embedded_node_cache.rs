@@ -2,8 +2,8 @@
 //! Forge runner's persistent slot mount.
 
 use super::{
-    adopt, prepare_embedded_cache_root, private_zccache_cache_root, DaemonProcess,
-    EmbeddedServiceError, HostIdentity,
+    adopt, prepare_embedded_cache_root, private_zccache_cache_root, EmbeddedServiceError,
+    HostIdentity,
 };
 use crate::cache_lib::{
     forge_node_zccache_dir, path_safety::validate_owned_directory, validate_forge_node_zccache_dir,
@@ -65,12 +65,11 @@ pub(super) fn validate_existing_logs(boundary: &Path, logs: &Path) -> io::Result
 
 pub(super) fn prepare_root(
     paths: &SoldrPaths,
-    daemon: &DaemonProcess,
     identity: &HostIdentity,
 ) -> Result<PathBuf, EmbeddedServiceError> {
     let Some(mount) = node_cache_mount() else {
         let root = private_zccache_cache_root(paths, identity);
-        prepare_embedded_cache_root(paths, daemon, &root)?;
+        prepare_embedded_cache_root(paths, &root)?;
         return Ok(root);
     };
 

@@ -12,7 +12,11 @@ mod readiness;
 mod root_ownership;
 mod shutdown_wait;
 mod spawn_env;
-pub(crate) use displacement_policy::{displacement_drain_timeout, ephemeral_displacement_blocked};
+pub(crate) use displacement_policy::{
+    current_version_claim_matches, current_version_claim_matches_service,
+    displacement_drain_timeout, displacement_enabled, ephemeral_displacement_blocked,
+    SOLDR_DAEMON_DISPLACE_ENV,
+};
 pub use displacement_policy::{
     ALLOW_EPHEMERAL_DISPLACE_ENV_VAR, DISPLACEMENT_DRAIN_TIMEOUT_ENV_VAR,
 };
@@ -307,73 +311,6 @@ pub(crate) fn claimed_process_live(paths: &SoldrPaths) -> Option<u32> {
 /// Env escape hatch (soldr#1495): set `SOLDR_DAEMON_DISPLACE=off` (or
 /// `0`/`false`/`no`) to disable displacement of a stale-version daemon
 /// and revert to the pre-#1495 "first daemon wins" behavior.
-pub(crate) const SOLDR_DAEMON_DISPLACE_ENV: &str = "SOLDR_DAEMON_DISPLACE";
-
-/// Normal upper bound for an acknowledged graceful shutdown.
-pub(crate) fn displacement_enabled() -> bool {
-    match soldr_core::core::EnvKey::SoldrDaemonDisplace.var() {
-        Ok(v) => {
-            let v = v.trim();
-            !(v.eq_ignore_ascii_case("off")
-                || v == "0"
-                || v.eq_ignore_ascii_case("false")
-                || v.eq_ignore_ascii_case("no"))
-        }
-        Err(_) => true,
-    }
-}
-
-/// True when the running daemon's published claim matches this build's
-/// identity. The stable broker route already partitions daemon images by
-/// package version and executable digest.
-///
-/// A missing claim (a pre-#1495 daemon that never wrote a manifest) is
-/// treated as a mismatch — version-unknown is stale — so a newer client
-/// always converges to a daemon it can name. A daemon claiming only a bare
-/// package version, i.e. one built before this change, is stale for the
-/// same reason, and is displaced once on first contact.
-pub(crate) fn current_version_claim_matches(paths: &SoldrPaths) -> bool {
-    let service = soldr_core::core::EnvKey::SoldrBrokerService.get_os();
-    current_version_claim_matches_service(paths, service.as_deref())
-}
-
-fn current_version_claim_matches_service(
-    paths: &SoldrPaths,
-    service: Option<&std::ffi::OsStr>,
-) -> bool {
-    let Some(claim) = crate::daemon::backend_handle_adoption::read_broker_route_claim(paths)
-        .ok()
-        .flatten()
-    else {
-        return false;
-    };
-    let Some(service) = service else {
-        #[cfg(debug_assertions)]
-        if soldr_core::core::EnvKey::SoldrTestDirectDaemonControl
-            .get_os()
-            .is_some()
-        {
-            let current = std::env::current_exe()
-                .ok()
-                .and_then(|path| std::fs::canonicalize(path).ok());
-            return current.is_some_and(|path| {
-                std::fs::canonicalize(claim.exe_path).is_ok_and(|claim| claim == path)
-            });
-        }
-        // No route identity means there is no evidence that this claim belongs
-        // to the current daemon image. Accepting any claim here let an old
-        // image suppress displacement before the front door registered its
-        // current route.
-        return false;
-    };
-    let expected_route = crate::daemon::service_definition::broker_owned_paths()
-        .root
-        .join("routes")
-        .join(service);
-    let expected_route = std::fs::canonicalize(&expected_route).unwrap_or(expected_route);
-    std::fs::canonicalize(claim.exe_path).is_ok_and(|path| path.starts_with(expected_route))
-}
-
 /// Version-aware liveness: the daemon is live (passes the existing PID +
 /// nonce/IPC probe, which already rejects a different `PROTOCOL_VERSION`)
 /// **and** its package-version claim matches this build. Returns the PID
@@ -491,6 +428,15 @@ fn classify_shutdown_observation(
 /// `source` attributes the request, so two `displace-kill-fallback`
 /// records from different entry points stay distinguishable (soldr#1808).
 pub fn displace_stale_daemon(paths: &SoldrPaths, source: Option<LifecycleSource>) -> bool {
+    let service = soldr_core::core::EnvKey::SoldrBrokerService.get_os();
+    displace_stale_daemon_for_service(paths, service.as_deref(), source)
+}
+
+fn displace_stale_daemon_for_service(
+    paths: &SoldrPaths,
+    service: Option<&std::ffi::OsStr>,
+    source: Option<LifecycleSource>,
+) -> bool {
     let verified_pid = force_terminable_claimed_daemon(paths);
     let recorded_pid = read_recorded_daemon_identity(paths).map(|(pid, _)| pid);
     let recorded_live_pid = recorded_pid.filter(|pid| pid_is_alive(*pid));
@@ -584,12 +530,13 @@ pub fn displace_stale_daemon(paths: &SoldrPaths, source: Option<LifecycleSource>
         return false;
     }
 
-    // soldr#4204: if this daemon is already draining a graceful shutdown or
-    // claims our exact current build, wait for drain instead of force-killing
-    // it as `protocol-mismatch`.
+    // soldr#4204 + soldr#4920: if this daemon is already draining a graceful
+    // shutdown or claims our exact current build (checked against the explicit
+    // `service`, never an unrelated ambient `SOLDR_BROKER_SERVICE`), wait for
+    // drain instead of force-killing it as `protocol-mismatch`.
     let draining = shutdown_wait::pid_is_draining_shutdown(paths, pid);
     if !shutdown_wait::should_force_kill_unacknowledged(
-        current_version_claim_matches(paths),
+        current_version_claim_matches_service(paths, service),
         draining,
     ) {
         return draining && wait_for_pid_exit(pid, displacement_drain_timeout());
@@ -625,6 +572,21 @@ pub fn preflight_displace_stale_daemon_for_service(
     paths: &SoldrPaths,
     service: Option<&std::ffi::OsStr>,
 ) {
+    // soldr#4920: bind the explicit target `service` into the generation-key
+    // slot for the entire preflight decision (claim reads, occupancy checks,
+    // and displacement) so a front door with unset or different ambient
+    // `SOLDR_BROKER_SERVICE` never mistakes a live same-version daemon for a
+    // stale-version one.
+    if let Some(service_str) = service.and_then(|s| s.to_str()).filter(|s| !s.is_empty()) {
+        crate::daemon::backend_handle_adoption::with_generation_key(service_str, || {
+            preflight_displace_stale_daemon_inner(paths, service);
+        });
+    } else {
+        preflight_displace_stale_daemon_inner(paths, service);
+    }
+}
+
+fn preflight_displace_stale_daemon_inner(paths: &SoldrPaths, service: Option<&std::ffi::OsStr>) {
     if !displacement_enabled() {
         return;
     }
@@ -638,35 +600,30 @@ pub fn preflight_displace_stale_daemon_for_service(
     if direct_status_current_version_for_service(paths, service).is_some() {
         return;
     }
-    // Issue #1865: a `None` above is ambiguous — it means either "this daemon
-    // is a stale version" or "the status probe did not finish inside
-    // REPLY_TIMEOUT". Treating both as staleness displaced healthy daemons
-    // that were merely too busy to answer a 2 s ping, which is how a build
-    // could lose its warm daemon mid-run (and, per #1814, briefly end up with
-    // two daemons contending for state.sqlite3).
-    //
-    // Require positive evidence instead. A process that is alive, looks like
-    // one of our daemons, and publishes *this exact* version claim cannot be
-    // the stale-version daemon this preflight exists to displace, however
-    // unresponsive it currently is. Exact claimed-process + route matching
-    // costs no IPC, so this stays latency-neutral for the warm path #1832 tuned.
-    //
-    // Trade-off: a genuinely wedged current-version daemon is no longer
-    // displaced *here*. That is outside preflight's remit (its job is version
-    // skew) and is covered by the wedge/recovery ladder — and killing a
-    // busy-but-healthy daemon is strictly worse than leaving it alone.
-    let claim_proves_current = claimed_process_live(paths)
-        .filter(|_| current_version_claim_matches_service(paths, service));
-    // A dead PID's claim is a stopped daemon's leftover, not a stale one (#4279).
-    let recorded_process_is_alive =
-        read_recorded_daemon_identity(paths).is_some_and(|(pid, _)| pid_is_alive(pid));
-    let endpoint_artifact_exists =
+    // Issue #1865 + #4920: a `None` above is ambiguous — it means either "this
+    // daemon is a stale version" or "the status probe did not finish inside
+    // REPLY_TIMEOUT". Require positive evidence of a stale daemon instead.
+    // A process that is alive, looks like one of our daemons, and publishes
+    // *this exact* version claim cannot be the stale-version daemon this
+    // preflight exists to displace, however unresponsive it currently is.
+    let current_claim_matches = current_version_claim_matches_service(paths, service);
+    let recorded_live_pid =
+        read_recorded_daemon_identity(paths).and_then(|(pid, _)| pid_is_alive(pid).then_some(pid));
+    let claim_proves_current = current_claim_matches
+        .then(|| claimed_process_live(paths).or(recorded_live_pid))
+        .flatten();
+    // soldr#4920: when no route claim file exists yet (e.g. a concurrent
+    // respawn is still publishing its claim) and no legacy daemon PID is
+    // recorded, there is zero positive evidence of a stale-version daemon —
+    // never emit a spurious displacement.
+    let route_claim_exists =
         crate::daemon::backend_handle_adoption::broker_route_claim_path(paths).exists();
+    let recorded_process_is_alive = recorded_live_pid.is_some();
     if preflight_should_displace(
         claim_proves_current.is_some(),
         claimed_daemon_occupies_route(paths).is_some(),
         recorded_process_is_alive,
-        endpoint_artifact_exists,
+        route_claim_exists,
     ) {
         if ephemeral_displacement_blocked() {
             eprintln!(
@@ -677,7 +634,7 @@ pub fn preflight_displace_stale_daemon_for_service(
             );
             return;
         }
-        displace_stale_daemon(paths, Some(LifecycleSource::Preflight));
+        displace_stale_daemon_for_service(paths, service, Some(LifecycleSource::Preflight));
     } else if let Some(pid) = claim_proves_current {
         tracing::warn!(
             event = "preflight_displacement_declined",

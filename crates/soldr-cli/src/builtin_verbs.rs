@@ -126,6 +126,8 @@ pub(crate) const SOLDR_BUILTIN_VERBS: &[&str] = &[
     "cache",
     // soldr#820 phase 1 — `soldr logs` discoverable runtime-log API
     "logs",
+    // soldr#3813 — `soldr dumps` cooperative stall-dump inspection/ack
+    "dumps",
     "version",
     "gc",
     "purge-targets", // alias of `gc`

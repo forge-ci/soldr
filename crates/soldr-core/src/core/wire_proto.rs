@@ -13,7 +13,7 @@ use prost::{Message, Oneof};
 pub struct WireRequest {
     #[prost(
         oneof = "WireRequestKind",
-        tags = "1,2,3,4,5,7,8,9,10,11,12,14,15,16,17,18,19,20,21,22"
+        tags = "1,2,3,4,5,7,8,9,10,11,12,14,15,16,17,18,19,20,21,22,23"
     )]
     pub kind: Option<WireRequestKind>,
 }
@@ -70,6 +70,8 @@ pub enum WireRequestKind {
     AcquireResidentCapacity(WireAcquireResidentCapacity),
     #[prost(message, tag = "22")]
     ReleaseResidentCapacity(WireUnit),
+    #[prost(message, tag = "23")]
+    DumpDiagnostics(WireUnit),
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -232,7 +234,7 @@ pub struct WireResponse {
         // soldr#1838: a tag missing from this list decodes as EmptyOneof even
         // though the variant exists on the enum below -- prost only accepts
         // tags enumerated here. Keep it in sync when adding a variant.
-        tags = "1,2,3,4,5,6,7,12,14,15,16,17,18,19,20,21"
+        tags = "1,2,3,4,5,6,7,12,14,15,16,17,18,19,20,21,22"
     )]
     pub kind: Option<WireResponseKind>,
 }
@@ -287,6 +289,14 @@ pub enum WireResponseKind {
     TargetRegistryRemoved(WireTargetRegistryRemoved),
     #[prost(message, tag = "21")]
     ResidentCapacityAcquired(WireResidentCapacityAcquired),
+    #[prost(message, tag = "22")]
+    DiagnosticsDump(WireDiagnosticsDump),
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct WireDiagnosticsDump {
+    #[prost(string, tag = "1")]
+    pub report: String,
 }
 
 #[derive(Clone, PartialEq, Message)]

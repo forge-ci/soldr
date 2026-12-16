@@ -13,7 +13,7 @@ mod generation_tests {
     };
     use crate::daemon::lifecycle::{
         claimed_daemon_occupies_route, pid_exe_stem_matches, pid_is_alive,
-        preflight_should_displace,
+        preflight_displace_stale_daemon_for_service, preflight_should_displace,
     };
     use kernal_api::fs::TemporaryDirectory as TempDir;
     use running_process::broker::backend_handle::DaemonProcess;
@@ -428,5 +428,88 @@ mod generation_tests {
         assert!(preflight_should_displace(false, false, true, true));
         assert!(preflight_should_displace(false, true, false, false));
         assert!(!preflight_should_displace(true, true, true, true));
+    }
+
+    /// soldr#4920: preflight with an explicit `service` must bind that service
+    /// into the generation key slot so a live same-version daemon is never
+    /// displaced as `stale-version` even when ambient `SOLDR_BROKER_SERVICE`
+    /// is unset or points to a different generation.
+    #[test]
+    fn preflight_for_service_never_displaces_live_same_version_daemon_without_env() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let paths = SoldrPaths::with_root(temp.path().join("root"));
+        let service = "soldr-daemon-4920sameversion";
+        let route_exe = crate::daemon::service_definition::broker_owned_paths()
+            .root
+            .join("routes")
+            .join(service)
+            .join("runtime")
+            .join("soldr-daemon");
+        std::fs::create_dir_all(route_exe.parent().unwrap()).expect("route exe parent");
+        std::fs::write(&route_exe, b"fake-daemon-image").expect("route exe");
+
+        // Publish a live claim under `service`'s generation slot while the
+        // ambient generation override points elsewhere (simulating a front
+        // door with unset or mismatched SOLDR_BROKER_SERVICE).
+        crate::daemon::backend_handle_adoption::with_generation_key(service, || {
+            let mut identity =
+                crate::daemon::backend_handle_adoption::current_daemon_process(&paths, None)
+                    .expect("identity");
+            identity.exe_path = route_exe.clone();
+            crate::daemon::backend_handle_adoption::publish_broker_route_claim(&paths, &identity)
+                .expect("publish claim");
+        });
+
+        crate::daemon::backend_handle_adoption::with_generation_key(
+            "soldr-daemon-unrelated-other",
+            || {
+                preflight_displace_stale_daemon_for_service(
+                    &paths,
+                    Some(std::ffi::OsStr::new(service)),
+                );
+            },
+        );
+
+        let journal_path = crate::cache_lib::soldr_daemon_dir(&paths).join("lifecycle.jsonl");
+        let contents = std::fs::read_to_string(&journal_path).unwrap_or_default();
+        assert!(
+            !contents.contains("displace-stale-requested"),
+            "live same-version daemon must never be displaced by preflight: {contents}"
+        );
+    }
+
+    #[test]
+    fn multicall_shim_without_sibling_converges_on_same_route_identity() {
+        let temp = TempDir::new().expect("tempdir");
+        let paths = SoldrPaths::with_root(temp.path().join("root"));
+        let bin_dir = temp.path().join("bin");
+        let shim_dir = temp.path().join("shims");
+        std::fs::create_dir_all(&bin_dir).expect("bin dir");
+        std::fs::create_dir_all(&shim_dir).expect("shim dir");
+
+        let daemon_image = bin_dir.join("soldr-daemon");
+        let shim_image = shim_dir.join("soldr-rustc-wrapper");
+        std::fs::write(&daemon_image, b"multicall-soldr-binary-v1").expect("write daemon");
+        std::fs::write(&shim_image, b"multicall-soldr-binary-v1").expect("write shim");
+
+        let missing_sibling = shim_dir.join("soldr-daemon");
+        let resolved =
+            crate::daemon::backend_handle_adoption::resolve_daemon_image_for_route_with_current(
+                &paths,
+                &shim_image,
+                missing_sibling,
+            );
+        assert_eq!(resolved, shim_image);
+
+        let daemon_route =
+            crate::daemon::backend_handle_adoption::broker_service_name_for(&paths, &daemon_image)
+                .expect("daemon route");
+        let shim_route =
+            crate::daemon::backend_handle_adoption::broker_service_name_for(&paths, &resolved)
+                .expect("shim route");
+        assert_eq!(
+            daemon_route, shim_route,
+            "byte-identical multicall shim must resolve to the same broker route as soldr-daemon"
+        );
     }
 }

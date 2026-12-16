@@ -515,9 +515,8 @@ mod build_session_start_tests {
 /// silent degrade. No env-var gating, no feature gating, no fallback.
 async fn start_compile_service(
     paths: &SoldrPaths,
-    daemon_identity: &running_process::broker::backend_handle::DaemonProcess,
 ) -> Result<Arc<SoldrZccacheService>, ServerError> {
-    match SoldrZccacheService::start(paths, daemon_identity).await {
+    match SoldrZccacheService::start(paths).await {
         Ok(svc) => {
             tracing::info!("soldr-daemon: embedded zccache backend active");
             Ok(Arc::new(svc))

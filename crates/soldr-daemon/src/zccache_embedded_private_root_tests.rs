@@ -85,18 +85,6 @@ fn probe_working_compiler(path: &std::path::Path) -> Result<String, String> {
     validate_compiler_probe(path, output)
 }
 
-fn test_daemon_identity() -> DaemonProcess {
-    use running_process::broker::protocol::Endpoint;
-    DaemonProcess::current_process(
-        Endpoint {
-            namespace_id: "soldr-zccache-test".to_string(),
-            path: "soldr-zccache-test.sock".to_string(),
-        },
-        None,
-    )
-    .expect("current test process identity")
-}
-
 #[test]
 fn identity_is_portable_across_cache_roots() {
     let identity = derive_identity();
@@ -142,7 +130,6 @@ fn broker_routes_have_distinct_private_cache_roots() {
 fn embedded_root_rejects_a_cross_product_link() {
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("selected-product"));
-    let daemon = test_daemon_identity();
     let stable = private_zccache_cache_root(&paths, &derive_identity());
     std::fs::create_dir_all(stable.parent().unwrap()).unwrap();
     let external = temp.path().join("other-product");
@@ -168,7 +155,7 @@ fn embedded_root_rejects_a_cross_product_link() {
         crate::platform::fs::links::create(&external.display().to_string(), &stable, true)
             .expect("create directory symlink");
     }
-    assert!(prepare_embedded_cache_root(&paths, &daemon, &stable).is_err());
+    assert!(prepare_embedded_cache_root(&paths, &stable).is_err());
     assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
     assert!(!external.join("logs").exists());
 }
@@ -177,7 +164,6 @@ fn embedded_root_rejects_a_cross_product_link() {
 fn embedded_version_root_rejects_a_cross_product_link() {
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("selected-product"));
-    let daemon = test_daemon_identity();
     let stable = private_zccache_cache_root(&paths, &derive_identity());
     std::fs::create_dir_all(&stable).unwrap();
     let version_root = stable.join(zccache::core::config::versioned_subdir());
@@ -200,81 +186,40 @@ fn embedded_version_root_rejects_a_cross_product_link() {
         crate::platform::fs::links::create(&external.display().to_string(), &version_root, true)
             .expect("create directory symlink");
     }
-    assert!(prepare_embedded_cache_root(&paths, &daemon, &stable).is_err());
+    assert!(prepare_embedded_cache_root(&paths, &stable).is_err());
     assert!(!external.join("logs").exists());
 }
 
 #[test]
-fn exact_same_root_legacy_identity_wins_over_newer_siblings() {
+fn leftover_legacy_layout_root_is_ignored_by_startup_and_reclaimed_by_maintenance() {
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
-    let daemon = test_daemon_identity();
     let stable = private_zccache_cache_root(&paths, &derive_identity());
-    let exact =
-        private_zccache_cache_root(&paths, &derive_legacy_identity(&paths, &daemon.exe_path));
-    let sibling = stable
+    let legacy = stable
         .parent()
         .expect("stable parent")
         .join("11111111111111111111111111111111");
-    std::fs::create_dir_all(&exact).expect("create exact legacy root");
-    std::fs::write(exact.join("selected"), b"exact").expect("write exact marker");
-    std::fs::create_dir_all(&sibling).expect("create sibling legacy root");
-    std::fs::write(sibling.join("selected"), b"sibling").expect("write sibling marker");
+    std::fs::create_dir_all(&legacy).expect("create legacy root");
+    std::fs::write(legacy.join("selected"), b"legacy").expect("write legacy marker");
 
-    migrate_legacy_cache_root(&paths, &daemon, &stable).expect("migrate exact root");
-
-    assert_eq!(
-        std::fs::read(stable.join("selected")).expect("read migrated marker"),
-        b"exact"
-    );
-    assert!(sibling.is_dir(), "unselected sibling must remain untouched");
-}
-
-#[test]
-fn relocated_legacy_cache_uses_uniquely_newest_backend() {
-    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let paths = SoldrPaths::with_root(temp.path().join("relocated"));
-    let daemon = test_daemon_identity();
-    let stable = private_zccache_cache_root(&paths, &derive_identity());
-    let parent = stable.parent().expect("stable parent");
-    let older = parent.join("11111111111111111111111111111111");
-    let newer = parent.join("22222222222222222222222222222222");
-    std::fs::create_dir_all(&older).expect("create older legacy root");
-    std::fs::write(older.join("selected"), b"older").expect("write older marker");
-    std::thread::sleep(std::time::Duration::from_millis(25));
-    std::fs::create_dir_all(&newer).expect("create newer legacy root");
-    std::fs::write(newer.join("selected"), b"newer").expect("write newer marker");
-
-    migrate_legacy_cache_root(&paths, &daemon, &stable).expect("migrate newest root");
-
-    assert_eq!(
-        std::fs::read(stable.join("selected")).expect("read migrated marker"),
-        b"newer"
+    // Startup prepares the stable root without migrating the retired 32-hex
+    // legacy directory (soldr#4208).
+    prepare_embedded_cache_root(&paths, &stable).expect("prepare stable root");
+    assert!(stable.is_dir());
+    assert!(
+        !stable.join("selected").exists(),
+        "retired legacy root must not be migrated into the stable root"
     );
     assert!(
-        older.is_dir(),
-        "unselected older root must remain untouched"
+        legacy.is_dir(),
+        "startup leaves legacy root untouched for maintenance sweep"
     );
-}
 
-#[test]
-fn tied_legacy_candidates_are_rejected_loudly() {
-    let parent = std::path::PathBuf::from("cache/zccache/daemon-state");
-    let tied = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(7);
-    let result = select_legacy_candidate(
-        &parent,
-        vec![
-            (tied, parent.join("11111111111111111111111111111111")),
-            (tied, parent.join("22222222222222222222222222222222")),
-        ],
-    );
-    assert!(
-        matches!(
-            result,
-            Err(EmbeddedServiceError::AmbiguousLegacyCache { .. })
-        ),
-        "equal newest mtimes must not choose an arbitrary backend: {result:?}"
-    );
+    // Maintenance reclaims the aged legacy directory.
+    let future = SystemTime::now() + std::time::Duration::from_secs(3600);
+    let report = sweep_legacy_cache_roots(&paths, future, std::time::Duration::from_secs(60));
+    assert_eq!(report.removed, 1);
+    assert!(!legacy.exists(), "maintenance must reclaim legacy root");
 }
 
 #[test]
@@ -449,9 +394,8 @@ async fn real_rustc_hit_survives_full_and_ci_save_load_relocation() {
         lifecycle: None,
         ipc_busy_retries: 0,
     };
-    let daemon = test_daemon_identity();
     let cold = SoldrPaths::with_root(temp.path().join("cold-root"));
-    let cold_service = SoldrZccacheService::start(&cold, &daemon)
+    let cold_service = SoldrZccacheService::start(&cold)
         .await
         .expect("start cold embedded service");
     let first = cold_service.compile(request()).await.expect("cold compile");
@@ -525,7 +469,7 @@ async fn real_rustc_hit_survives_full_and_ci_save_load_relocation() {
             std::fs::remove_dir_all(project.join("target"))
                 .expect("remove compiler outputs before restored hit");
         }
-        let warm_service = SoldrZccacheService::start(&warm, &daemon)
+        let warm_service = SoldrZccacheService::start(&warm)
             .await
             .unwrap_or_else(|error| panic!("start {} restored service: {error}", profile.as_str()));
         let restored_stats = warm_service.inner.stats().await.unwrap_or_else(|error| {

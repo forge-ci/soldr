@@ -54,7 +54,6 @@ use std::time::SystemTime;
 /// and restored on relief by `daemon::psi_memory_guard`.
 pub const DEFAULT_ZCCACHE_MAX_MEMORY_BYTES: u64 = 384 * 1024 * 1024;
 
-use running_process::broker::backend_handle::DaemonProcess;
 use zccache::audit::AuditMode;
 use zccache::core::NormalizedPath;
 use zccache::embedded::{
@@ -200,13 +199,6 @@ pub enum EmbeddedServiceError {
     EmptyArgs,
     #[error("io while preparing zccache cache root: {0}")]
     Io(#[from] std::io::Error),
-    #[error(
-        "multiple legacy embedded zccache backends have the same newest mtime under {root}; refusing to choose silently: {candidates:?}"
-    )]
-    AmbiguousLegacyCache {
-        root: PathBuf,
-        candidates: Vec<PathBuf>,
-    },
 }
 
 /// Per-request zccache options for every compile Soldr forwards.
@@ -232,12 +224,9 @@ impl SoldrZccacheService {
     /// Start the embedded service. Must be called from inside the
     /// daemon's tokio runtime (the function is `async` for exactly
     /// that reason). Creates the cache root directory if missing.
-    pub async fn start(
-        paths: &SoldrPaths,
-        daemon_identity: &DaemonProcess,
-    ) -> Result<Self, EmbeddedServiceError> {
+    pub async fn start(paths: &SoldrPaths) -> Result<Self, EmbeddedServiceError> {
         let limits = resolve_disk_cache_limits(paths)?;
-        Self::start_with_disk_limits(paths, daemon_identity, limits).await
+        Self::start_with_disk_limits(paths, limits).await
     }
 
     /// Test seam (soldr#3669): start with an explicit artifact budget instead
@@ -248,24 +237,22 @@ impl SoldrZccacheService {
     #[cfg(test)]
     pub(crate) async fn start_with_max_cache_bytes(
         paths: &SoldrPaths,
-        daemon_identity: &DaemonProcess,
         max_cache_bytes: u64,
     ) -> Result<Self, EmbeddedServiceError> {
         let limits =
             disk_limits::disk_cache_limits_from_values(Some(&max_cache_bytes.to_string()), None)?;
-        Self::start_with_disk_limits(paths, daemon_identity, limits).await
+        Self::start_with_disk_limits(paths, limits).await
     }
 
     async fn start_with_disk_limits(
         paths: &SoldrPaths,
-        daemon_identity: &DaemonProcess,
         (disk_limits, disk_policy): (DiskCacheLimits, EmbeddedDiskPolicy),
     ) -> Result<Self, EmbeddedServiceError> {
         let identity = derive_identity();
         // Broker generations may share one Soldr root. The route-scoped host
         // identity isolates their mutable zccache snapshots and writer locks.
         let prepare_started = std::time::Instant::now();
-        let cache_root = node_cache::prepare_root(paths, daemon_identity, &identity)?;
+        let cache_root = node_cache::prepare_root(paths, &identity)?;
         let prepare_root_ms = prepare_started.elapsed().as_millis() as u64;
         let scrub_started = std::time::Instant::now();
         scrub_existing_compile_journals(paths)?;
@@ -719,10 +706,8 @@ impl SoldrZccacheService {
 
 fn prepare_embedded_cache_root(
     paths: &SoldrPaths,
-    daemon_identity: &DaemonProcess,
     cache_root: &std::path::Path,
 ) -> Result<(), EmbeddedServiceError> {
-    migrate_legacy_cache_root(paths, daemon_identity, cache_root)?;
     let lineage = soldr_core::core::EnvKey::SoldrDaemonImageSource.var().ok();
     adopt::adopt_sibling_store(paths, cache_root, lineage.as_deref())?;
     std::fs::create_dir_all(cache_root)?;
@@ -878,10 +863,7 @@ use journal_scrub::JOURNAL_SCRUB_MARKER;
 #[path = "zccache_embedded_legacy.rs"]
 mod legacy;
 pub use adopt::{image_lineage, image_lineage_from_env, SOLDR_DAEMON_IMAGE_SOURCE_ENV_VAR};
-pub(crate) use legacy::migrate_legacy_cache_root;
 pub use legacy::sweep_legacy_cache_roots;
-#[cfg(test)]
-use legacy::{derive_legacy_identity, select_legacy_candidate};
 pub use legacy::{measure_retired_stores, RetiredStoresUsage};
 
 // The broken-symlink retention test moved to `tests/daemon_zccache_embedded.rs`

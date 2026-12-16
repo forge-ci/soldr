@@ -151,7 +151,7 @@ fn session_endpoint_serves_real_compile_via_mux() {
 
             let daemon = test_daemon_identity();
             let paths = SoldrPaths::with_root(temp.path().join("root"));
-            let service = SoldrZccacheService::start(&paths, &daemon)
+            let service = SoldrZccacheService::start(&paths)
                 .await
                 .expect("start embedded zccache service");
             let service = CompileServiceReadiness::ready_without_events(Arc::new(service));
@@ -286,7 +286,7 @@ fn session_endpoint_accept_loop_binds_and_dispatches_probe() {
 
             let paths = SoldrPaths::with_root(temp.path().join("root"));
             let service = CompileServiceReadiness::ready_without_events(Arc::new(
-                SoldrZccacheService::start(&paths, &test_daemon_identity())
+                SoldrZccacheService::start(&paths)
                     .await
                     .expect("start embedded zccache service"),
             ));

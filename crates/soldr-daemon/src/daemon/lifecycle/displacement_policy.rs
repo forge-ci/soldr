@@ -2,7 +2,65 @@
 //! the D7 drain budget and the D8 disposable-build-dir guard. Split from
 //! `mod.rs` for the #2493 1,000-line production ceiling.
 
+use crate::core::SoldrPaths;
 use std::time::Duration;
+
+pub(crate) const SOLDR_DAEMON_DISPLACE_ENV: &str = "SOLDR_DAEMON_DISPLACE";
+
+/// Normal upper bound for an acknowledged graceful shutdown.
+pub(crate) fn displacement_enabled() -> bool {
+    match soldr_core::core::EnvKey::SoldrDaemonDisplace.var() {
+        Ok(v) => {
+            let v = v.trim();
+            !(v.eq_ignore_ascii_case("off")
+                || v == "0"
+                || v.eq_ignore_ascii_case("false")
+                || v.eq_ignore_ascii_case("no"))
+        }
+        Err(_) => true,
+    }
+}
+
+/// True when the running daemon's published claim matches this build's
+/// identity. The stable broker route already partitions daemon images by
+/// package version and executable digest.
+pub(crate) fn current_version_claim_matches(paths: &SoldrPaths) -> bool {
+    let service = soldr_core::core::EnvKey::SoldrBrokerService.get_os();
+    current_version_claim_matches_service(paths, service.as_deref())
+}
+
+pub(crate) fn current_version_claim_matches_service(
+    paths: &SoldrPaths,
+    service: Option<&std::ffi::OsStr>,
+) -> bool {
+    let Some(claim) = crate::daemon::backend_handle_adoption::read_broker_route_claim(paths)
+        .ok()
+        .flatten()
+    else {
+        return false;
+    };
+    let Some(service) = service else {
+        #[cfg(debug_assertions)]
+        if soldr_core::core::EnvKey::SoldrTestDirectDaemonControl
+            .get_os()
+            .is_some()
+        {
+            let current = std::env::current_exe()
+                .ok()
+                .and_then(|path| std::fs::canonicalize(path).ok());
+            return current.is_some_and(|path| {
+                std::fs::canonicalize(claim.exe_path).is_ok_and(|claim| claim == path)
+            });
+        }
+        return false;
+    };
+    let expected_route = crate::daemon::service_definition::broker_owned_paths()
+        .root
+        .join("routes")
+        .join(service);
+    let expected_route = std::fs::canonicalize(&expected_route).unwrap_or(expected_route);
+    std::fs::canonicalize(claim.exe_path).is_ok_and(|path| path.starts_with(expected_route))
+}
 
 /// D7 (soldr#2436): total wall-clock budget for an acknowledged
 /// displacement drain before the kill fallback engages.

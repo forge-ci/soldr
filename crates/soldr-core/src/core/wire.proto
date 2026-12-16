@@ -62,6 +62,10 @@ message WireRequest {
     // release on the same connection or transport disconnect.
     WireAcquireResidentCapacity acquire_resident_capacity = 21;
     WireUnit release_resident_capacity = 22;
+    // v29 / soldr#3813: daemon-side cooperative diagnostics snapshot (in-flight
+    // compiles, admission state, maintenance activity) requested over a separate
+    // control connection when a compile stall watchdog fires.
+    WireUnit dump_diagnostics = 23;
   }
 }
 
@@ -208,7 +212,13 @@ message WireResponse {
     WireTargetRegistryRows target_registry_rows = 19;
     WireTargetRegistryRemoved target_registry_removed = 20;
     WireResidentCapacityAcquired resident_capacity_acquired = 21;
+    // v29 / soldr#3813: reply to dump_diagnostics.
+    WireDiagnosticsDump diagnostics_dump = 22;
   }
+}
+
+message WireDiagnosticsDump {
+  string report = 1;
 }
 
 message WireResidentCapacityAcquired {
