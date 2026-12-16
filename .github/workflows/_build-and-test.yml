@@ -803,7 +803,7 @@ jobs:
         run: python3 .github/scripts/forge_env.py stage --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
       - name: Save Dylint driver and prepared-plan marker
-        if: env.FORGE_SAVE_TO_ACTIONS == '1' && github.event_name != 'pull_request' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
+        if: env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: |
@@ -842,7 +842,8 @@ jobs:
           # separate checkpoint and use the lifecycle events to time the drain.
           echo "Stopping the host CI Soldr daemon"
           status=0
-          time -p "$source_soldr" cache shutdown --no-depgraph-save --shutdown-timeout-seconds 30 --json \
+          # soldr#4591: cap cache shutdown so broker remove still runs inside timeout-minutes.
+          time -p timeout -k 10s 45s "$source_soldr" cache shutdown --no-depgraph-save --shutdown-timeout-seconds 30 --json \
             || status=$?
           lifecycle="$SOLDR_CACHE_DIR/cache/soldr-daemon/lifecycle.jsonl"
           if [[ -r "$lifecycle" ]]; then
@@ -855,7 +856,7 @@ jobs:
           fi
           sample_io_pressure "after daemon shutdown"
           echo "Removing the host CI broker (daemon shutdown exit: $status)"
-          time -p "$source_soldr" broker remove || true
+          time -p timeout -k 10s 30s "$source_soldr" broker remove || true
           exit "$status"
 
       # soldr#3039 Phase 0: the `actions/cache` post-step tars the object store

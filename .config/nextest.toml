@@ -129,8 +129,10 @@ max-threads = 1
 # Other platforms keep the two one-thread groups (`soldr-runtime`,
 # `soldr-cargo-cold-builds`), which is the same at-most-two invariant; the
 # windows/ARM/Rosetta history below is why they do not go wider.
+# soldr#4621: raised from 2 to 3 threads on Linux after broker/SQLite hardening
+# (#4999, #5088) to cut the Linux cold-start critical path by ~33%.
 [test-groups.soldr-cold-start-linux]
-max-threads = 2
+max-threads = 3
 
 # soldr#3138 (history; its two-thread Linux twin is now
 # `soldr-cold-start-linux` above): same membership, two threads, Linux only.

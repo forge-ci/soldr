@@ -518,6 +518,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane python-tests
+      # soldr#4698: verify sdist packaging on every PR so manifest/include regressions
+      # never wait until auto-release.yml.
+      - name: Verify PyPI sdist packaging (soldr#4698)
+        run: |
+          uv run --no-project --python 3.13 --with maturin python .github/scripts/build_release_sdist.py build --out "$RUNNER_TEMP/sdist-check"
+          rm -rf "$RUNNER_TEMP/sdist-check"
 
   # Per-platform `build workspace + run unit/smoke tests` jobs.
   # Each is a thin caller of the `_build-and-test.yml` template so

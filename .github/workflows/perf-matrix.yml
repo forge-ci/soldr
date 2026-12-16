@@ -368,6 +368,24 @@ jobs:
         with:
           submodules: recursive
 
+      # soldr#4589: fail fast before building fixtures when a shared Dell runner
+      # lacks scratch space rather than dying mid-extract with ENOSPC.
+      - name: Check scratch space (soldr#4589)
+        if: steps.gate.outputs.selected == 'true' && runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          min_mib=8192
+          for dir in "$GITHUB_WORKSPACE" "$RUNNER_TEMP"; do
+            avail_mib=$(df -Pm "$dir" | awk 'NR==2 {print $4}')
+            echo "perf-matrix scratch check: $dir has ${avail_mib} MiB available (min ${min_mib} MiB)"
+            if [[ "$avail_mib" -lt "$min_mib" ]]; then
+              echo "::error::Insufficient scratch space on $dir (${avail_mib} MiB < ${min_mib} MiB required; soldr#4589)"
+              df -h
+              exit 1
+            fi
+          done
+
       - name: Install Rust toolchain
         if: steps.gate.outputs.selected == 'true'
         run: |
@@ -487,6 +505,24 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           submodules: recursive
+
+      # soldr#4589: fail fast before building fixtures when a shared Dell runner
+      # lacks scratch space rather than dying mid-extract with ENOSPC.
+      - name: Check scratch space (soldr#4589)
+        if: steps.gate.outputs.selected == 'true' && runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          min_mib=8192
+          for dir in "$GITHUB_WORKSPACE" "$RUNNER_TEMP"; do
+            avail_mib=$(df -Pm "$dir" | awk 'NR==2 {print $4}')
+            echo "perf-matrix scratch check: $dir has ${avail_mib} MiB available (min ${min_mib} MiB)"
+            if [[ "$avail_mib" -lt "$min_mib" ]]; then
+              echo "::error::Insufficient scratch space on $dir (${avail_mib} MiB < ${min_mib} MiB required; soldr#4589)"
+              df -h
+              exit 1
+            fi
+          done
 
       # soldr#3148 step 1: the compile caps below are rung 4 of CLAUDE.md's
       # ladder; swap is rung 3 and must be in place before any cap is lifted.
