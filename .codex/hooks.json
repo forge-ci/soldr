@@ -1,1 +1,15 @@
-{}
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Shell|shell_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project --script .claude/hooks/tool_guard.py"
+          }
+        ]
+      }
+    ]
+  }
+}

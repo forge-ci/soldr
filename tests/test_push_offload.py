@@ -686,3 +686,19 @@ def test_paired_soldr_enables_remote_build_unless_local(tmp_path: Path) -> None:
     )
     assert code == 0
     assert "SOLDR_REMOTE_BUILD" not in envs[-1]
+
+
+def test_concurrent_remote_and_local_test_fail_fast(tmp_path: Path) -> None:
+    push = _load_push()
+    ok_remote = [sys.executable, "-c", "import sys; sys.exit(0)"]
+    ok_test = [sys.executable, "-c", "import sys; sys.exit(0)"]
+    assert push.run_concurrent_fail_fast(ok_remote, ok_test, cwd=tmp_path) == (0, 0)
+
+    # A failing local test must cancel a slow remote process promptly.
+    slow_remote = [sys.executable, "-c", "import time; time.sleep(30)"]
+    fail_test = [sys.executable, "-c", "import sys; sys.exit(2)"]
+    remote_rc, test_rc = push.run_concurrent_fail_fast(
+        slow_remote, fail_test, cwd=tmp_path
+    )
+    assert test_rc == 2
+    assert remote_rc != 0

@@ -142,6 +142,22 @@ pub(crate) async fn run(
     )
 }
 
+// Filtered `soldr test` subset execution (soldr#4811): run only the stages
+// relevant to a narrowed test filter (`nextest-compile` -> `nextest`).
+pub(crate) fn run_filtered_subset(
+    plan: &CiTestPlan,
+    cache_enabled: bool,
+    trust_inherited_soldr_env: bool,
+) -> Result<i32, SoldrError> {
+    validate_executor_contract(plan)?;
+    let factory = StageCommandFactory::new(plan, cache_enabled, trust_inherited_soldr_env)?;
+    let compile = run_group(&factory, plan, &["nextest-compile"])?;
+    if let Some(failure) = failure_code(compile) {
+        return Ok(failure);
+    }
+    run_group(&factory, plan, &["nextest"])
+}
+
 // CI sets this mode only after verifying the static receipt for the exact
 // source tree. Nextest still needs locally built executables, and the Dylint
 // UI suites still need their pinned nightly to exercise the lint libraries.

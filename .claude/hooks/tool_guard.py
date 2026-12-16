@@ -177,6 +177,42 @@ def uv_run_has_rebuild_guard(parts):
     return False
 
 
+TEST_RUNNER_REASON = (
+    "Use `soldr test` instead of running test suites directly. "
+    "`soldr test` runs the validated DAG, supports `-p`/`-E`/`-- <args>` "
+    "filtering, and skips unchanged inputs."
+)
+
+
+def _check_direct_test_runner(tokens):
+    """Deny direct Rust/Python test runner invocations in favor of `soldr test`."""
+    if not tokens:
+        return None
+    head = tokens[0]
+    if head == "soldr":
+        sub = tokens[1] if len(tokens) > 1 else ""
+        if sub in {"nextest", "ci-test"}:
+            return (f"soldr {sub}", TEST_RUNNER_REASON)
+        if sub == "cargo" and len(tokens) > 2 and tokens[2] in {"test", "nextest"}:
+            return (f"soldr cargo {tokens[2]}", TEST_RUNNER_REASON)
+        return None
+    if head in {"pytest", "./test", "ci/workspace_test.py"}:
+        return (head, TEST_RUNNER_REASON)
+    if head == "uv" and len(tokens) > 1 and tokens[1] == "run":
+        target = uv_run_target(tokens)
+        if (
+            target == "pytest"
+            or target.endswith("/workspace_test.py")
+            or target == "ci/workspace_test.py"
+        ):
+            return (target, TEST_RUNNER_REASON)
+        if target in {"python", "python3"} and (
+            "pytest" in tokens or "ci/workspace_test.py" in tokens
+        ):
+            return ("pytest", TEST_RUNNER_REASON)
+    return None
+
+
 def check_command(command):  # noqa: C901
     """Check a command string for forbidden bare invocations.
 
@@ -186,6 +222,10 @@ def check_command(command):  # noqa: C901
         tokens = strip_env_prefix(segment_tokens)
         if not tokens:
             continue
+
+        direct_test = _check_direct_test_runner(tokens)
+        if direct_test is not None:
+            return direct_test
 
         # `soldr <tool>` is the canonical direct entry point.
         if tokens[0] == "soldr":

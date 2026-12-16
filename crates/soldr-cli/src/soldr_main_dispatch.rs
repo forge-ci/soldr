@@ -122,7 +122,7 @@ async fn dispatch_build_command(
         Commands::Lint { args } => {
             exit_with(lint_cmd::run_lint(&args, cache_enabled, trust_inherited_soldr_env).await)
         }
-        Commands::CiTest { args } => {
+        Commands::Test { args } => {
             exit_with(crate::ci_test::run(&args, cache_enabled, trust_inherited_soldr_env).await)
         }
         Commands::Cook { args } => exit_with(cook::run_cook(&args, cache_enabled).await),
@@ -262,7 +262,7 @@ async fn dispatch_state_command(command: Commands, flags: DispatchFlags) -> Resu
         | Commands::Cargo { .. }
         | Commands::Dylint { .. }
         | Commands::Lint { .. }
-        | Commands::CiTest { .. }
+        | Commands::Test { .. }
         | Commands::Cook { .. }
         | Commands::Exec { .. }
         | Commands::Archive { .. }

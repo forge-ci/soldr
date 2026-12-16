@@ -28,12 +28,16 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-PROOFT = "git+https://github.com/forge-ci/prooft@a129070b29dfc05fddd4efe39fb151e584c03451"
+PROOFT = (
+    "git+https://github.com/forge-ci/prooft@a129070b29dfc05fddd4efe39fb151e584c03451"
+)
 EX_TEMPFAIL = 75
 BYPASS_FLAGS = frozenset({"-h", "--help", "--dry-run"})
 
@@ -83,7 +87,15 @@ def prooft_argv(
     default_base: Sequence[str],
 ) -> list[str]:
     cmd = ["uv", "run", "--no-project", "--with", f"git+https://github.com/{pin}"]
-    return [*cmd, "--with", PROOFT, "python", "ci/push_prooft.py", *forwarded, *default_base]
+    return [
+        *cmd,
+        "--with",
+        PROOFT,
+        "python",
+        "ci/push_prooft.py",
+        *forwarded,
+        *default_base,
+    ]
 
 
 def remote_gate_argv(
@@ -135,6 +147,47 @@ def _default_run(cmd: list[str]) -> int:
     return subprocess.run(cmd, check=False).returncode
 
 
+def run_concurrent_fail_fast(
+    remote_cmd: list[str],
+    local_test_cmd: list[str],
+    *,
+    cwd: Path | None = None,
+) -> tuple[int, int]:
+    """Run remote attestation and local `soldr test` concurrently, failing fast
+    (soldr#4811).
+
+    If either process exits non-zero (except remote exit 75, which triggers
+    local fallback), the sibling process is terminated immediately.
+    Returns `(remote_rc, test_rc)`.
+    """
+    remote_proc = subprocess.Popen(remote_cmd, cwd=cwd)
+    test_proc = subprocess.Popen(local_test_cmd, cwd=cwd)
+    done = threading.Event()
+    codes: dict[str, int] = {}
+
+    def _wait(
+        name: str, proc: subprocess.Popen[bytes], peer: subprocess.Popen[bytes]
+    ) -> None:
+        rc = proc.wait()
+        codes[name] = rc
+        if rc != 0 and not (name == "remote" and rc == EX_TEMPFAIL):
+            if peer.poll() is None:
+                peer.terminate()
+            done.set()
+
+    t_remote = threading.Thread(
+        target=_wait, args=("remote", remote_proc, test_proc), daemon=True
+    )
+    t_test = threading.Thread(
+        target=_wait, args=("test", test_proc, remote_proc), daemon=True
+    )
+    t_remote.start()
+    t_test.start()
+    t_remote.join()
+    t_test.join()
+    return codes.get("remote", 1), codes.get("test", 1)
+
+
 def _default_exec(cmd: list[str], child_env: Mapping[str, str]) -> int:
     os.execvpe(cmd[0], cmd, dict(child_env))
 
@@ -150,7 +203,21 @@ def _offload_remote(
     remote_gate = find_remote_gate(root, environ)
     if remote_gate is None:
         return None
-    code = runner(remote_gate_argv(remote_gate, root, environ))
+    remote_cmd = remote_gate_argv(remote_gate, root, environ)
+    soldr_bin = shutil.which("soldr", path=environ.get("PATH"))
+    if (
+        runner is _default_run
+        and soldr_bin is not None
+        and environ.get("SOLDR_PUSH_CONCURRENT_TEST") == "1"
+    ):
+        remote_code, test_code = run_concurrent_fail_fast(
+            remote_cmd, [soldr_bin, "test"], cwd=root
+        )
+        if test_code != 0 and (remote_code == 0 or remote_code == EX_TEMPFAIL):
+            return test_code
+        code = remote_code
+    else:
+        code = runner(remote_cmd)
     if code == EX_TEMPFAIL:
         print(
             "Dells unavailable or draining; falling back to local ./push",

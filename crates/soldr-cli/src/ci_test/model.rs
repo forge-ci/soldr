@@ -37,6 +37,12 @@ pub(crate) struct Scope {
     pub(crate) features: Vec<String>,
     pub(crate) all_features: bool,
     pub(crate) no_default_features: bool,
+    /// Nextest filter expressions passed via `-E` / `--filter-expr` (soldr#4811).
+    pub(crate) filter_exprs: Vec<String>,
+    /// Positional test name filters passed to Nextest (soldr#4811).
+    pub(crate) test_names: Vec<String>,
+    /// Extra Nextest arguments passed after `--` (soldr#4811).
+    pub(crate) passthrough: Vec<String>,
 }
 
 impl Scope {
@@ -53,6 +59,26 @@ impl Scope {
         }
         if self.no_default_features {
             args.push("--no-default-features".into());
+        }
+        args
+    }
+
+    /// True when the caller narrowed execution to a specific test subset
+    /// (`-E`/`--filter-expr`, positional test filter, or `-- <args>`).
+    pub(crate) fn has_test_filter(&self) -> bool {
+        !self.filter_exprs.is_empty() || !self.test_names.is_empty() || !self.passthrough.is_empty()
+    }
+
+    /// Nextest-only filter arguments forwarded to the `nextest` run stage.
+    pub(crate) fn nextest_filter_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        for expr in &self.filter_exprs {
+            args.extend(["-E".into(), expr.clone()]);
+        }
+        args.extend(self.test_names.iter().cloned());
+        if !self.passthrough.is_empty() {
+            args.push("--".into());
+            args.extend(self.passthrough.iter().cloned());
         }
         args
     }
