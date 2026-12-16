@@ -12,8 +12,10 @@
 //!    so concurrent cold opens on a fresh database never fail immediately with
 //!    `SQLITE_BUSY` on `SHARED -> EXCLUSIVE` lock upgrades (soldr#4684).
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
-use std::path::Path;
+use kernal_api::log::tracing;
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Default busy timeout for correctness-critical read-write databases.
@@ -57,14 +59,68 @@ pub fn describe_sqlite_error(error: &rusqlite::Error) -> String {
     format!("{text} (sqlite extended code {}{name})", code.extended_code)
 }
 
+/// True when `error` indicates SQLite on-disk or WAL corruption rather than
+/// lock contention, permissions, or disk-full I/O errors (soldr#5084).
+pub fn is_corruption(error: &rusqlite::Error) -> bool {
+    let rusqlite::Error::SqliteFailure(code, message) = error else {
+        return false;
+    };
+    if matches!(
+        code.code,
+        rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+    ) {
+        return true;
+    }
+    if matches!(
+        code.code,
+        rusqlite::ErrorCode::DatabaseBusy
+            | rusqlite::ErrorCode::DatabaseLocked
+            | rusqlite::ErrorCode::PermissionDenied
+            | rusqlite::ErrorCode::ReadOnly
+            | rusqlite::ErrorCode::DiskFull
+            | rusqlite::ErrorCode::SystemIoFailure
+    ) {
+        return false;
+    }
+    let Some(msg) = message.as_deref() else {
+        return false;
+    };
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("database disk image is malformed")
+        || lower.contains("file is not a database")
+        || lower.contains("malformed database schema")
+}
+
+/// Fast lock-free pseudo-random jitter in `[base / 2, base]` to break lockstep
+/// wakeups when dozens of parallel processes contend on one SQLite DB
+/// (soldr#5083).
+fn jittered_backoff(base: Duration) -> Duration {
+    static COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+    let pid = u64::from(std::process::id());
+    let tick = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut x = tick
+        .wrapping_mul(0x517c_c1b7_2722_0a95)
+        .wrapping_add(pid.wrapping_mul(0x94d0_49bb_1331_11eb));
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    let base_us = base.as_micros().max(1) as u64;
+    let half = base_us / 2;
+    let span = (base_us - half).max(1);
+    Duration::from_micros(half + (x % span))
+}
+
 /// Retry a SQLite setup operation while it returns `SQLITE_BUSY` /
-/// `SQLITE_LOCKED` within `busy` (soldr#4684).
+/// `SQLITE_LOCKED` within `busy`, using bounded exponential backoff with jitter
+/// (soldr#4684, soldr#5083).
 ///
 /// On a brand-new database still in rollback-journal mode, concurrent openers
 /// running `PRAGMA journal_mode=WAL` or `CREATE TABLE IF NOT EXISTS` can both
 /// hold `SHARED` and attempt to upgrade to `RESERVED`/`EXCLUSIVE`; SQLite
 /// returns `SQLITE_BUSY` (extended code 5) *immediately* without invoking the
-/// busy handler on a lock-upgrade deadlock. Retrying with a short backoff lets
+/// busy handler on a lock-upgrade deadlock. Retrying with jittered backoff lets
 /// one opener complete journal-mode transition and schema creation while peers
 /// succeed immediately after.
 ///
@@ -80,12 +136,48 @@ pub fn retry_on_busy<T>(
         match op() {
             Ok(value) => return Ok(value),
             Err(error) if is_busy(&error) && started.elapsed() < busy => {
-                std::thread::sleep(backoff);
+                let remaining = busy.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(error);
+                }
+                std::thread::sleep(jittered_backoff(backoff).min(remaining));
                 backoff = (backoff * 2).min(Duration::from_millis(25));
             }
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Run a write transaction (`BEGIN IMMEDIATE`) with bounded exponential backoff
+/// and jitter on transient `SQLITE_BUSY` / `SQLITE_LOCKED` (soldr#5083).
+///
+/// Takes `&Connection` so callers holding `StateDbHandle` (which intentionally
+/// omits `DerefMut`) can use it without changing handle signatures.
+pub fn retry_write_txn<T>(
+    conn: &Connection,
+    budget: Duration,
+    mut op: impl FnMut(&Transaction<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    retry_on_busy(budget, || {
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        let value = op(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    })
+}
+
+/// Run an idle-only non-blocking `PRAGMA wal_checkpoint(PASSIVE)` on `conn`,
+/// yielding immediately if `should_yield()` reports an active compile or
+/// shutdown (soldr#4704, soldr#5081, soldr#5085).
+pub fn idle_wal_checkpoint_passive_in(
+    conn: &Connection,
+    should_yield: &dyn Fn() -> bool,
+) -> rusqlite::Result<bool> {
+    if should_yield() {
+        return Ok(false);
+    }
+    let _busy: i32 = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(0))?;
+    Ok(true)
 }
 
 /// Open a SQLite database read-write with `busy_timeout` and
@@ -137,6 +229,112 @@ pub fn open_wal_with_setup(
 /// synchronous=NORMAL;`) with `busy_timeout` and `TransactionBehavior::Immediate`.
 pub fn open_wal(path: &Path, busy_timeout: Duration) -> rusqlite::Result<Connection> {
     open_wal_with_setup(path, busy_timeout, |_| Ok(()))
+}
+
+fn recovery_lock_path(db_path: &Path) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(".recover.lock");
+    PathBuf::from(os)
+}
+
+fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn quarantine_corrupt_files(db_path: &Path) {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let src = sidecar_path(db_path, suffix);
+        if !src.exists() {
+            continue;
+        }
+        let dst = sidecar_path(&src, ".corrupt");
+        let _ = std::fs::remove_file(&dst);
+        if std::fs::rename(&src, &dst).is_err() {
+            let _ = std::fs::remove_file(&src);
+        }
+    }
+}
+
+fn open_and_probe(
+    path: &Path,
+    busy_timeout: Duration,
+    setup: &mut impl FnMut(&mut Connection) -> rusqlite::Result<()>,
+) -> rusqlite::Result<Connection> {
+    open_with_setup(path, busy_timeout, |conn| {
+        // Lightweight header/schema probe so a corrupt page-1 or torn WAL is
+        // surfaced right at open before setup runs (soldr#5084).
+        let _tables: i64 =
+            conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))?;
+        setup(conn)
+    })
+}
+
+/// Open a disposable SQLite database with `setup`, automatically quarantining
+/// and recreating `<path>` (plus `-wal`/`-shm`/`-journal`) at most once when
+/// SQLite reports `SQLITE_CORRUPT` or `SQLITE_NOTADB` (soldr#5084).
+///
+/// Non-corruption errors (`SQLITE_BUSY`, permissions, disk-full) are returned
+/// unchanged without touching on-disk files.
+pub fn open_with_setup_or_recover(
+    path: &Path,
+    busy_timeout: Duration,
+    mut setup: impl FnMut(&mut Connection) -> rusqlite::Result<()>,
+) -> rusqlite::Result<Connection> {
+    match open_and_probe(path, busy_timeout, &mut setup) {
+        Ok(conn) => Ok(conn),
+        Err(first_err) if is_corruption(&first_err) => {
+            let lock_path = recovery_lock_path(path);
+            let _guard = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock_path)
+                .ok()
+                .and_then(|file| {
+                    kernal_api::platform::fs::lock_exclusive_owned_for(
+                        file,
+                        busy_timeout.min(Duration::from_secs(5)),
+                    )
+                    .ok()
+                });
+            // A sibling process may already have quarantined and rebuilt the DB
+            // while we waited for the recovery lock; retry before quarantining.
+            match open_and_probe(path, busy_timeout, &mut setup) {
+                Ok(conn) => Ok(conn),
+                Err(second_err) if is_corruption(&second_err) => {
+                    tracing::warn!(
+                        db = %path.display(),
+                        error = %describe_sqlite_error(&second_err),
+                        "quarantining corrupt disposable SQLite store and recreating (soldr#5084)"
+                    );
+                    quarantine_corrupt_files(path);
+                    open_and_probe(path, busy_timeout, &mut setup)
+                }
+                Err(other) => Err(other),
+            }
+        }
+        Err(other) => Err(other),
+    }
+}
+
+/// WAL-mode variant of [`open_with_setup_or_recover`] (soldr#5084).
+pub fn open_wal_with_setup_or_recover(
+    path: &Path,
+    busy_timeout: Duration,
+    mut setup: impl FnMut(&mut Connection) -> rusqlite::Result<()>,
+) -> rusqlite::Result<Connection> {
+    open_with_setup_or_recover(path, busy_timeout, |conn| {
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            let _switched: String =
+                conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        }
+        conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
+        setup(conn)
+    })
 }
 
 /// Open an existing SQLite database strictly read-only (`SQLITE_OPEN_READ_ONLY
@@ -237,5 +435,89 @@ mod tests {
         .expect_err("must return busy error");
         assert!(is_busy(&err));
         assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn retry_write_txn_retries_transient_busy_and_commits() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let db_path = dir.path().join("retry_write.sqlite3");
+        let conn = open_wal_with_setup(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v INTEGER);")
+        })
+        .expect("open db");
+
+        let mut calls = 0usize;
+        retry_write_txn(&conn, Duration::from_secs(2), |tx| {
+            calls += 1;
+            if calls < 3 {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                    None,
+                ));
+            }
+            tx.execute("INSERT INTO kv(k, v) VALUES('ok', 7)", [])?;
+            Ok(())
+        })
+        .expect("retry_write_txn should succeed on 3rd attempt");
+        assert_eq!(calls, 3);
+        let value: i64 = conn
+            .query_row("SELECT v FROM kv WHERE k = 'ok'", [], |row| row.get(0))
+            .expect("read committed row");
+        assert_eq!(value, 7);
+    }
+
+    #[test]
+    fn open_with_setup_or_recover_quarantines_corrupt_db_and_recreates() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let db_path = dir.path().join("corrupt.sqlite3");
+        std::fs::write(&db_path, b"not a valid sqlite database header at all!").expect("seed");
+        std::fs::write(sidecar_path(&db_path, "-wal"), b"garbage wal").expect("seed wal");
+
+        let conn = open_wal_with_setup_or_recover(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY);")
+        })
+        .expect("corrupt DB must recover cleanly");
+        conn.execute("INSERT INTO items(id) VALUES(1)", [])
+            .expect("write recovered DB");
+        assert!(
+            sidecar_path(&db_path, ".corrupt").exists(),
+            "corrupt original should be quarantined"
+        );
+    }
+
+    #[test]
+    fn is_corruption_distinguishes_corruption_from_busy_and_permissions() {
+        let corrupt = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+            None,
+        );
+        let notadb = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+            None,
+        );
+        let busy = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        );
+        let perm = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_PERM),
+            None,
+        );
+        assert!(is_corruption(&corrupt));
+        assert!(is_corruption(&notadb));
+        assert!(!is_corruption(&busy));
+        assert!(!is_corruption(&perm));
+    }
+
+    #[test]
+    fn idle_wal_checkpoint_passive_yields_when_active_and_checkpoints_when_idle() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let db_path = dir.path().join("ckpt.sqlite3");
+        let conn = open_wal_with_setup(&db_path, DEFAULT_BUSY_TIMEOUT, |conn| {
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY);")
+        })
+        .expect("open db");
+        assert!(!idle_wal_checkpoint_passive_in(&conn, &|| true).expect("yield"));
+        assert!(idle_wal_checkpoint_passive_in(&conn, &|| false).expect("checkpoint"));
     }
 }

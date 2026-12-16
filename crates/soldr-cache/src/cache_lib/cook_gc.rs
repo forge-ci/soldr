@@ -174,6 +174,13 @@ pub fn cook_evict_pass_with_absolute_age(
         cfg.max_total_gb.saturating_mul(GIB),
         &mut report,
     );
+    // soldr#5081: passively checkpoint `cook.sqlite3` WAL during CLI/daemonless
+    // cook GC passes so its `-wal` stays bounded even when no daemon is active.
+    if db_path.exists() {
+        if let Ok(db) = crate::cache_lib::state_store::open_cook_db(&db_path) {
+            let _ = crate::cache_lib::state_store::idle_wal_checkpoint_passive_in(&db, &|| false);
+        }
+    }
     report
 }
 

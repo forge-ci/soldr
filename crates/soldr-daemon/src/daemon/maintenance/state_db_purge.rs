@@ -68,7 +68,15 @@ pub(super) fn run_idle_state_db_purge(
     shutdown: &ShutdownSignal,
 ) -> ComponentOutcome {
     let events_db_path = crate::cache_lib::events_db_path(paths);
-    if !builds_db_path.exists() && !events_db_path.exists() {
+    let targets_db_path = crate::cache_lib::targets_db_path(paths);
+    let cook_db_path = crate::cache_lib::cook_db_path(paths);
+    let cli_state_db_path = crate::cache_lib::state_db_path(paths);
+    if !builds_db_path.exists()
+        && !events_db_path.exists()
+        && !targets_db_path.exists()
+        && !cook_db_path.exists()
+        && !cli_state_db_path.exists()
+    {
         return ComponentOutcome::default();
     }
     let should_yield = || {
@@ -140,10 +148,75 @@ pub(super) fn run_idle_state_db_purge(
         }
     }
 
+    checkpoint_auxiliary_wal_stores(
+        &targets_db_path,
+        &cook_db_path,
+        &cli_state_db_path,
+        &should_yield,
+        &mut outcome,
+        &mut errors,
+    );
+
     if !errors.is_empty() {
         outcome.error = Some(errors.join("; "));
     }
     outcome
+}
+
+fn checkpoint_auxiliary_wal_stores(
+    targets_db_path: &Path,
+    cook_db_path: &Path,
+    cli_state_db_path: &Path,
+    should_yield: &impl Fn() -> bool,
+    outcome: &mut ComponentOutcome,
+    errors: &mut Vec<String>,
+) {
+    type StateDbOpener = fn(&Path) -> std::io::Result<crate::cache_lib::state_store::StateDbHandle>;
+
+    // soldr#5081: passively checkpoint and reclaim freed pages on the remaining
+    // WAL stores (`targets.sqlite3`, `cook.sqlite3`, `state.sqlite3`) so their
+    // `-wal` files stay bounded when `wal_autocheckpoint=0` is active.
+    let stores: [(&str, &Path, StateDbOpener); 3] = [
+        (
+            "targets",
+            targets_db_path,
+            crate::cache_lib::state_store::open_targets_db,
+        ),
+        (
+            "cook",
+            cook_db_path,
+            crate::cache_lib::state_store::open_cook_db,
+        ),
+        (
+            "state",
+            cli_state_db_path,
+            crate::cache_lib::state_store::open_cli_state_db,
+        ),
+    ];
+    for (label, db_path, opener) in stores {
+        if db_path.exists() && !should_yield() {
+            match opener(db_path) {
+                Ok(db) => {
+                    if let Ok(reclaim) =
+                        crate::cache_lib::state_store::reclaim_state_db_pages_in(&db, should_yield)
+                    {
+                        outcome.bytes_reclaimed = outcome
+                            .bytes_reclaimed
+                            .saturating_add(reclaim.bytes_reclaimed);
+                    }
+                    if let Err(error) =
+                        crate::cache_lib::state_store::idle_wal_checkpoint_passive_in(
+                            &db,
+                            should_yield,
+                        )
+                    {
+                        errors.push(format!("{label}_wal_checkpoint: {error}"));
+                    }
+                }
+                Err(error) => errors.push(format!("{label}: {error}")),
+            }
+        }
+    }
 }
 
 /// Sweep `<paths.root>/verdicts/` when the policy plan includes `"verdicts"`.

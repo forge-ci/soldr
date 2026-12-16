@@ -65,9 +65,10 @@ pub struct TargetRow {
     pub last_used: i64,
 }
 
-/// SQLite registry backed by `~/.soldr/state.sqlite3` (or a caller path).
+/// SQLite registry backed by `~/.soldr/targets.sqlite3` (or a caller path).
 pub struct TargetRegistry {
     db: StateDbHandle,
+    busy_budget: std::time::Duration,
 }
 
 impl TargetRegistry {
@@ -79,6 +80,7 @@ impl TargetRegistry {
     pub fn open(path: &Path) -> Result<Self, RegistryError> {
         Ok(Self {
             db: open_targets_db(path)?,
+            busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,
         })
     }
 
@@ -92,6 +94,7 @@ impl TargetRegistry {
     pub fn open_best_effort(path: &Path) -> Result<Self, RegistryError> {
         Ok(Self {
             db: open_targets_db_best_effort(path)?,
+            busy_budget: std::time::Duration::from_millis(50),
         })
     }
 
@@ -99,25 +102,22 @@ impl TargetRegistry {
     pub fn open_in_memory() -> Result<Self, RegistryError> {
         Ok(Self {
             db: open_targets_db_in_memory()?,
+            busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,
         })
-    }
-
-    /// True when backed by a leased daemon-exclusive connection (soldr#4704).
-    pub fn is_daemon_exclusive(&self) -> bool {
-        self.db.is_daemon_exclusive()
     }
 
     /// Insert or update the row for `path` with the supplied unix timestamp.
     pub fn upsert_with_time(&self, path: &Path, unix_seconds: i64) -> Result<(), RegistryError> {
         let path_str = path_to_string(path);
-        let tx = self.db.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO target_registry_targets(key, value) VALUES(?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![path_str, unix_seconds],
-        )?;
-        super::target_inventory::upsert_build_in_conn(&tx, path, unix_seconds)?;
-        tx.commit()?;
+        super::sqlite_open::retry_write_txn(&self.db, self.busy_budget, |tx| {
+            tx.execute(
+                "INSERT INTO target_registry_targets(key, value) VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![path_str, unix_seconds],
+            )?;
+            super::target_inventory::upsert_build_in_conn(tx, path, unix_seconds)?;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -127,23 +127,23 @@ impl TargetRegistry {
     }
 
     /// Insert or update multiple `(path, unix_seconds)` rows in a single
-    /// `BEGIN IMMEDIATE` transaction (soldr#4534).
+    /// `BEGIN IMMEDIATE` transaction (soldr#4534, soldr#5083).
     pub fn upsert_many(&self, entries: &[(PathBuf, i64)]) -> Result<usize, RegistryError> {
         if entries.is_empty() {
             return Ok(0);
         }
-        let tx = self.db.unchecked_transaction()?;
-        let mut stmt = tx.prepare_cached(
-            "INSERT INTO target_registry_targets(key, value) VALUES(?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        )?;
-        let mut written = 0usize;
-        for (path, unix_seconds) in entries {
-            written += stmt.execute(params![path_to_string(path), unix_seconds])?;
-            super::target_inventory::upsert_build_in_conn(&tx, path, *unix_seconds)?;
-        }
-        drop(stmt);
-        tx.commit()?;
+        let written = super::sqlite_open::retry_write_txn(&self.db, self.busy_budget, |tx| {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO target_registry_targets(key, value) VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )?;
+            let mut written = 0usize;
+            for (path, unix_seconds) in entries {
+                written += stmt.execute(params![path_to_string(path), unix_seconds])?;
+                super::target_inventory::upsert_build_in_conn(tx, path, *unix_seconds)?;
+            }
+            Ok(written)
+        })?;
         Ok(written)
     }
 
@@ -183,13 +183,14 @@ impl TargetRegistry {
     /// Remove the row for `path`. No-op if it doesn't exist.
     pub fn remove(&self, path: &Path) -> Result<bool, RegistryError> {
         let path_str = path_to_string(path);
-        let tx = self.db.unchecked_transaction()?;
-        let removed = tx.execute(
-            "DELETE FROM target_registry_targets WHERE key = ?1",
-            params![path_str],
-        )?;
-        super::target_inventory::remove_in_conn(&tx, path)?;
-        tx.commit()?;
+        let removed = super::sqlite_open::retry_write_txn(&self.db, self.busy_budget, |tx| {
+            let removed = tx.execute(
+                "DELETE FROM target_registry_targets WHERE key = ?1",
+                params![path_str],
+            )?;
+            super::target_inventory::remove_in_conn(tx, path)?;
+            Ok(removed)
+        })?;
         Ok(removed > 0)
     }
 
@@ -199,17 +200,18 @@ impl TargetRegistry {
         if paths.is_empty() {
             return Ok(0);
         }
-        let tx = self.db.unchecked_transaction()?;
-        let mut removed = 0usize;
-        for path in paths {
-            let key = path_to_string(path);
-            removed += tx.execute(
-                "DELETE FROM target_registry_targets WHERE key = ?1",
-                params![key],
-            )?;
-            super::target_inventory::remove_in_conn(&tx, path)?;
-        }
-        tx.commit()?;
+        let removed = super::sqlite_open::retry_write_txn(&self.db, self.busy_budget, |tx| {
+            let mut removed = 0usize;
+            for path in paths {
+                let key = path_to_string(path);
+                removed += tx.execute(
+                    "DELETE FROM target_registry_targets WHERE key = ?1",
+                    params![key],
+                )?;
+                super::target_inventory::remove_in_conn(tx, path)?;
+            }
+            Ok(removed)
+        })?;
         Ok(removed)
     }
 

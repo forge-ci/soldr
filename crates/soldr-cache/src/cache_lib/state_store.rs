@@ -61,16 +61,23 @@
 //! matching the precedent of the #580/#603 row-format migrations.
 
 use super::sqlite_open;
-pub use super::sqlite_open::{describe_sqlite_error, is_busy};
+pub use super::sqlite_open::{
+    describe_sqlite_error, idle_wal_checkpoint_passive_in, is_busy, retry_write_txn,
+};
 use kernal_api::log::tracing;
 use rusqlite::{Connection, TransactionBehavior};
 use std::ops::Deref;
 use std::path::Path;
 use std::time::Duration;
 
-pub use crate::cache_lib::state_store_exclusive::{
-    idle_wal_checkpoint_passive_in, DaemonExclusiveGuard, DAEMON_MMAP_SIZE_BYTES,
-};
+/// Default mmap size for high-throughput daemon event/build WAL handles (256 MiB).
+pub const DAEMON_MMAP_SIZE_BYTES: i64 = 268_435_456;
+
+const BUILDS_SCHEMA_VERSION: i32 = 101;
+const EVENTS_SCHEMA_VERSION: i32 = 102;
+const TARGETS_SCHEMA_VERSION: i32 = 103;
+const COOK_SCHEMA_VERSION: i32 = 104;
+const CLI_STATE_SCHEMA_VERSION: i32 = 105;
 pub use crate::cache_lib::state_store_retention::{
     reclaim_state_db_pages, reclaim_state_db_pages_in, reclaim_state_db_pages_with_limits,
     validate_table_retention, PageReclaimReport, TableRetentionKind, TableRetentionSpec,
@@ -103,34 +110,17 @@ pub fn state_db_open_count() -> u64 {
     OPEN_COUNT.with(|count| count.get())
 }
 
-enum StateDbInner {
-    Owned(Connection),
-    Exclusive(crate::cache_lib::state_store_exclusive::ExclusiveLease),
-}
-
-/// Owns one SQLite connection (or a leased handle to the daemon's single
-/// `locking_mode=EXCLUSIVE` connection, soldr#4704). Derefs to [`Connection`]
-/// so call sites read as plain rusqlite code.
+/// Owns one SQLite connection (`BEGIN IMMEDIATE`, `locking_mode=NORMAL`, WAL).
+/// Derefs to [`Connection`] without `DerefMut` so call sites read as plain
+/// rusqlite code and cannot flip transaction behavior back to deferred.
 pub struct StateDbHandle {
-    inner: StateDbInner,
-}
-
-impl StateDbHandle {
-    /// True when this handle is leased from the process's active
-    /// [`DaemonExclusiveGuard`] rather than an independent connection.
-    #[must_use]
-    pub fn is_daemon_exclusive(&self) -> bool {
-        matches!(self.inner, StateDbInner::Exclusive(_))
-    }
+    conn: Connection,
 }
 
 impl Deref for StateDbHandle {
     type Target = Connection;
     fn deref(&self) -> &Connection {
-        match &self.inner {
-            StateDbInner::Owned(conn) => conn,
-            StateDbInner::Exclusive(lease) => lease,
-        }
+        &self.conn
     }
 }
 
@@ -151,7 +141,7 @@ pub fn open_builds_db(path: &Path) -> std::io::Result<StateDbHandle> {
     open_domain(
         path,
         REQUIRED_BUSY_TIMEOUT,
-        false,
+        BUILDS_SCHEMA_VERSION,
         Some(BUILDS_MMAP_SIZE_BYTES),
         ensure_builds_schema,
         Some(migrate_legacy_builds_from_state_db),
@@ -164,7 +154,7 @@ pub fn open_builds_db_best_effort(path: &Path) -> std::io::Result<StateDbHandle>
     open_domain(
         path,
         BEST_EFFORT_BUSY_TIMEOUT,
-        false,
+        BUILDS_SCHEMA_VERSION,
         Some(BUILDS_MMAP_SIZE_BYTES),
         ensure_builds_schema,
         Some(migrate_legacy_builds_from_state_db),
@@ -184,7 +174,7 @@ pub fn open_events_db(path: &Path) -> std::io::Result<StateDbHandle> {
     open_domain(
         path,
         REQUIRED_BUSY_TIMEOUT,
-        true,
+        EVENTS_SCHEMA_VERSION,
         Some(EVENTS_MMAP_SIZE_BYTES),
         ensure_events_schema,
         None,
@@ -197,7 +187,7 @@ pub fn open_events_db_best_effort(path: &Path) -> std::io::Result<StateDbHandle>
     open_domain(
         path,
         BEST_EFFORT_BUSY_TIMEOUT,
-        true,
+        EVENTS_SCHEMA_VERSION,
         Some(EVENTS_MMAP_SIZE_BYTES),
         ensure_events_schema,
         None,
@@ -215,7 +205,7 @@ pub fn open_targets_db(path: &Path) -> std::io::Result<StateDbHandle> {
     open_domain(
         path,
         REQUIRED_BUSY_TIMEOUT,
-        false,
+        TARGETS_SCHEMA_VERSION,
         None,
         ensure_targets_schema,
         Some(migrate_legacy_targets_from_state_db),
@@ -228,7 +218,7 @@ pub fn open_targets_db_best_effort(path: &Path) -> std::io::Result<StateDbHandle
     open_domain(
         path,
         BEST_EFFORT_BUSY_TIMEOUT,
-        false,
+        TARGETS_SCHEMA_VERSION,
         None,
         ensure_targets_schema,
         Some(migrate_legacy_targets_from_state_db),
@@ -247,7 +237,7 @@ pub fn open_cook_db(path: &Path) -> std::io::Result<StateDbHandle> {
     open_domain(
         path,
         REQUIRED_BUSY_TIMEOUT,
-        false,
+        COOK_SCHEMA_VERSION,
         None,
         ensure_cook_schema,
         Some(migrate_legacy_cook_from_state_db),
@@ -266,7 +256,7 @@ pub fn open_cli_state_db(path: &Path) -> std::io::Result<StateDbHandle> {
     open_domain(
         path,
         REQUIRED_BUSY_TIMEOUT,
-        false,
+        CLI_STATE_SCHEMA_VERSION,
         None,
         ensure_cli_state_schema,
         None,
@@ -290,7 +280,7 @@ pub fn open_state_db_best_effort(path: &Path) -> std::io::Result<StateDbHandle> 
     open_domain(
         path,
         BEST_EFFORT_BUSY_TIMEOUT,
-        false,
+        CLI_STATE_SCHEMA_VERSION,
         None,
         ensure_cli_state_schema,
         None,
@@ -310,102 +300,71 @@ fn open_in_memory_with(
     conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")
         .map_err(sqlite_io)?;
     ensure(&conn).map_err(sqlite_io)?;
-    Ok(StateDbHandle {
-        inner: StateDbInner::Owned(conn),
-    })
-}
-
-/// Retry a SQLite setup operation while it returns `SQLITE_BUSY` /
-/// `SQLITE_LOCKED` within `busy` (soldr#4684).
-///
-/// On a brand-new database still in rollback-journal mode, concurrent openers
-/// running `PRAGMA journal_mode=WAL` or `CREATE TABLE IF NOT EXISTS` can both
-/// hold `SHARED` and attempt to upgrade to `RESERVED`/`EXCLUSIVE`; SQLite
-/// returns `SQLITE_BUSY` (extended code 5) *immediately* without invoking the
-/// busy handler on a lock-upgrade deadlock. Retrying with a short backoff lets
-/// one opener complete WAL transition and schema creation while peers succeed
-/// immediately after.
-fn retry_on_busy<T>(
-    busy: Duration,
-    mut op: impl FnMut() -> rusqlite::Result<T>,
-) -> rusqlite::Result<T> {
-    let started = std::time::Instant::now();
-    let mut backoff = Duration::from_millis(1);
-    loop {
-        match op() {
-            Ok(value) => return Ok(value),
-            Err(error) if is_busy(&error) && started.elapsed() < busy => {
-                std::thread::sleep(backoff);
-                backoff = (backoff * 2).min(Duration::from_millis(25));
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-pub(crate) fn retry_on_busy_pub<T>(
-    busy: Duration,
-    op: impl FnMut() -> rusqlite::Result<T>,
-) -> rusqlite::Result<T> {
-    retry_on_busy(busy, op)
+    Ok(StateDbHandle { conn })
 }
 
 type LegacyMigrator = fn(&Connection, &Path);
 
+fn apply_connection_local_pragmas(
+    conn: &Connection,
+    mmap_size_bytes: Option<i64>,
+) -> rusqlite::Result<()> {
+    use soldr_platform::durability::DurabilityMode;
+    if DurabilityMode::current() == DurabilityMode::Strict {
+        conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
+    } else {
+        conn.execute_batch("PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=0;")?;
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )?;
+    }
+    if let Some(mmap_bytes) = mmap_size_bytes {
+        let _ = conn.execute_batch(&format!("PRAGMA mmap_size={mmap_bytes};"));
+    }
+    Ok(())
+}
+
 fn open_domain(
     path: &Path,
     busy: Duration,
-    allow_exclusive_lease: bool,
+    schema_version: i32,
     mmap_size_bytes: Option<i64>,
     ensure: fn(&Connection) -> rusqlite::Result<()>,
     legacy_migrator: Option<LegacyMigrator>,
 ) -> std::io::Result<StateDbHandle> {
-    if allow_exclusive_lease {
-        if let Some(leased) =
-            crate::cache_lib::state_store_exclusive::try_lease_exclusive(path, busy)
-        {
-            let lease = leased?;
-            OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-            return Ok(StateDbHandle {
-                inner: StateDbInner::Exclusive(lease),
-            });
-        }
-    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     remove_legacy_redb_sibling(path);
     let mut was_empty = false;
-    // BEGIN IMMEDIATE + busy_timeout + retried WAL/pragma/schema setup live in
-    // `sqlite_open::open_with_setup` (soldr#3288/#3290/#4684/#4694).
-    // `StateDbHandle` has no `DerefMut`, so nothing downstream can flip
-    // transaction behavior back to deferred.
-    let conn = sqlite_open::open_with_setup(path, busy, |conn| {
-        // soldr#4703: enable incremental auto-vacuum on brand-new databases before
-        // the first page is written so idle ticks can reclaim freed pages via
-        // `PRAGMA incremental_vacuum(256)` without a blocking full `VACUUM`.
+    // BEGIN IMMEDIATE + busy_timeout + retried WAL/pragma/schema setup +
+    // corruption quarantine-and-recreate live in `sqlite_open`
+    // (soldr#3288/#3290/#4684/#4694/#5081/#5084).
+    let conn = sqlite_open::open_with_setup_or_recover(path, busy, |conn| {
+        apply_connection_local_pragmas(conn, mmap_size_bytes)?;
+        // Read-only fast path (soldr#5081): when the DB is already in WAL mode
+        // at the current schema version, skip DDL completely so parallel
+        // openers never contend on schema write locks.
+        let current_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let journal_mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+        if current_version == schema_version && journal_mode.eq_ignore_ascii_case("wal") {
+            return Ok(());
+        }
+        // soldr#4703: enable incremental auto-vacuum on brand-new databases
+        // before the first page is written so idle ticks can reclaim freed
+        // pages via `PRAGMA incremental_vacuum(256)` without a full `VACUUM`.
         let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
         if page_count == 0 {
             was_empty = true;
             conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
         }
-        // WAL lets readers and writers overlap. Defer disk barriers and
-        // checkpoints to the daemon’s explicit persistence boundaries.
-        let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-        use soldr_platform::durability::DurabilityMode;
-        if DurabilityMode::current() == DurabilityMode::Strict {
-            conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
-        } else {
-            conn.execute_batch("PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=0;")?;
-            conn.set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                true,
-            )?;
+        if !journal_mode.eq_ignore_ascii_case("wal") {
+            let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         }
-        if let Some(mmap_bytes) = mmap_size_bytes {
-            let _ = conn.execute_batch(&format!("PRAGMA mmap_size={mmap_bytes};"));
-        }
-        ensure(conn)
+        ensure(conn)?;
+        conn.execute_batch(&format!("PRAGMA user_version = {schema_version};"))?;
+        Ok(())
     })
     .map_err(sqlite_io)?;
     if was_empty {
@@ -414,17 +373,7 @@ fn open_domain(
         }
     }
     OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-    Ok(StateDbHandle {
-        inner: StateDbInner::Owned(conn),
-    })
-}
-
-pub(crate) fn ensure_events_schema_pub(conn: &Connection) -> rusqlite::Result<()> {
-    ensure_events_schema(conn)
-}
-
-pub(crate) fn remove_legacy_redb_sibling_pub(path: &Path) {
-    remove_legacy_redb_sibling(path);
+    Ok(StateDbHandle { conn })
 }
 
 /// Schema for the concurrent WAL build-record store (`builds.sqlite3`).

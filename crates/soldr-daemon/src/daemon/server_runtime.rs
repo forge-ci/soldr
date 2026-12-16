@@ -289,14 +289,22 @@ async fn run_async_recording(
     // `cook.sqlite3`) without taking `PRAGMA locking_mode=EXCLUSIVE`, so
     // `EventBatcher`, `TargetTouchBatcher`, build-session handlers, `logs`,
     // `gc`, and `cook` all run concurrently via SQLite WAL MVCC with zero
-    // cross-domain or reader-vs-writer starvation.
+    // cross-domain or reader-vs-writer starvation. Startup DB init is
+    // non-fatal bookkeeping (soldr#3950): log elapsed wait + busy budget if
+    // contended rather than aborting daemon readiness.
     let startup_builds_path = db_path.clone();
     let startup_events_path = events_db.clone();
     let startup_cook_path = cook_db.clone();
     let db_result = kernal_api::rt::tokio::task::spawn_blocking(move || {
-        let _ = db::ensure_builds_initialized(&startup_builds_path);
-        let _ = db::ensure_events_initialized(&startup_events_path);
-        let _ = cook_index::ensure_initialized(&startup_cook_path);
+        init_startup_db_non_fatal("builds.sqlite3", || {
+            db::ensure_builds_initialized(&startup_builds_path)
+        });
+        init_startup_db_non_fatal("events.sqlite3", || {
+            db::ensure_events_initialized(&startup_events_path)
+        });
+        init_startup_db_non_fatal("cook.sqlite3", || {
+            cook_index::ensure_initialized(&startup_cook_path)
+        });
         Ok::<_, std::io::Error>(())
     })
     .await;
@@ -918,6 +926,23 @@ where
     let _ = timeout(DRAIN_READ_TIMEOUT, stream.write_all(&record)).await;
     let _ = timeout(DRAIN_READ_TIMEOUT, stream.flush()).await;
     drain_then_close(stream).await;
+}
+
+fn init_startup_db_non_fatal<E: std::fmt::Display>(
+    label: &str,
+    init: impl FnOnce() -> Result<(), E>,
+) {
+    let started = std::time::Instant::now();
+    if let Err(error) = init() {
+        kernal_api::log::tracing::warn!(
+            db = label,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            busy_budget_ms =
+                crate::cache_lib::state_store::REQUIRED_BUSY_TIMEOUT.as_millis() as u64,
+            error = %error,
+            "non-fatal daemon startup state DB initialization deferred (soldr#3950)"
+        );
+    }
 }
 
 /// Half-close, then discard whatever the peer already queued, before dropping

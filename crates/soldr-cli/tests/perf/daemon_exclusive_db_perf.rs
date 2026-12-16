@@ -1,8 +1,7 @@
-//! Explicit-only performance proofs for soldr#4704:
-//! 1. Daemon-exclusive `state.sqlite3` (`DaemonExclusiveGuard`:
-//!    `locking_mode=EXCLUSIVE; WAL; synchronous=OFF; mmap_size=256MiB`, single
-//!    persistent connection) vs repeated `Connection::open` + `synchronous=NORMAL`
-//!    under concurrent writes.
+//! Explicit-only performance proofs for soldr#4704 / soldr#5085:
+//! 1. Persistent WAL handle (`WAL; synchronous=OFF; mmap_size=256MiB`,
+//!    `locking_mode=NORMAL` after retiring `DaemonExclusiveGuard` in soldr#5085)
+//!    vs repeated `Connection::open` + `synchronous=NORMAL` across writes.
 //! 2. `snapshots.sqlite3` WAL + `synchronous=OFF` vs legacy rollback journal +
 //!    `synchronous=FULL` across snapshot catalog writes.
 
@@ -10,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use rusqlite::params;
 use soldr_cli::cache_lib::sqlite_open::open_read_write;
-use soldr_cli::cache_lib::state_store::{open_events_db, DaemonExclusiveGuard};
+use soldr_cli::cache_lib::state_store::open_events_db;
 
 #[test]
 #[ignore = "perf: explicit execution only"]
-fn perf_4704_daemon_exclusive_state_db_beats_repeated_shared_opens() {
+fn perf_4704_persistent_wal_state_db_beats_repeated_shared_opens() {
     const OPS: usize = 300;
 
     // Legacy baseline: open a fresh connection per write with WAL + synchronous=NORMAL.
@@ -39,32 +38,30 @@ fn perf_4704_daemon_exclusive_state_db_beats_repeated_shared_opens() {
     }
     let legacy_elapsed = legacy_start.elapsed();
 
-    // New daemon-exclusive path: one persistent `locking_mode=EXCLUSIVE; WAL;
-    // synchronous=OFF; mmap_size=256MiB` connection leased via `DaemonExclusiveGuard`.
+    // Persistent WAL path (`EventBatcher` / `open_events_db` with `user_version` fast path).
     let new_dir = kernal_api::fs::TemporaryDirectory::new().expect("new dir");
     let new_path = new_dir.path().join("events.sqlite3");
-    let _guard = DaemonExclusiveGuard::acquire(&new_path).expect("acquire exclusive");
+    let db = open_events_db(&new_path).expect("open persistent wal");
     let new_start = Instant::now();
     for i in 0..OPS {
-        let db = open_events_db(&new_path).expect("lease exclusive");
         db.execute(
             "INSERT INTO daemon_meta(key, value) VALUES(?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![format!("k_{i}"), i as i64],
         )
-        .expect("exclusive write");
+        .expect("persistent wal write");
     }
     let new_elapsed = new_start.elapsed();
 
     eprintln!(
         "[perf #4704 state.sqlite3] ops={OPS}: \
-         legacy_reopen_normal={legacy_elapsed:?} vs daemon_exclusive={new_elapsed:?} \
+         legacy_reopen_normal={legacy_elapsed:?} vs persistent_wal={new_elapsed:?} \
          (speedup={:.2}x)",
         legacy_elapsed.as_secs_f64() / new_elapsed.as_secs_f64().max(1e-9),
     );
     assert!(
         new_elapsed < legacy_elapsed,
-        "daemon-exclusive state.sqlite3 ({new_elapsed:?}) must beat repeated shared opens ({legacy_elapsed:?})"
+        "persistent WAL state.sqlite3 ({new_elapsed:?}) must beat repeated shared opens ({legacy_elapsed:?})"
     );
 }
 

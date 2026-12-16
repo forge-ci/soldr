@@ -86,13 +86,7 @@ impl TouchSink for PersistentTouchWriter {
             }
         };
         registry.upsert_many(entries)?;
-        // soldr#4704: when leased from `DaemonExclusiveGuard`, release the
-        // lease immediately so sibling daemon tasks (`gc list`, `cook`,
-        // `event_batcher`) can share the single exclusive connection without
-        // timing out on the condvar.
-        if !registry.is_daemon_exclusive() {
-            self.registry = Some(registry);
-        }
+        self.registry = Some(registry);
         Ok(())
     }
 

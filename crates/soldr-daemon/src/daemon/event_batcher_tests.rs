@@ -432,11 +432,31 @@ async fn checkpoints_only_at_explicit_boundaries() {
 
     // Cross the legacy 1,000-page auto-checkpoint threshold.
     assert!(std::fs::metadata(&wal).unwrap().len() > 4_096 * 1_000);
+    // soldr#5081: PASSIVE checkpoint must succeed without blocking even while
+    // a concurrent read transaction holds a WAL snapshot open.
+    {
+        let reader = open_events_db(&path).unwrap();
+        reader.execute_batch("BEGIN DEFERRED;").unwrap();
+        let _count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM daemon_events", [], |r| r.get(0))
+            .unwrap();
+        batcher.checkpoint().await.unwrap();
+        reader.execute_batch("COMMIT;").unwrap();
+    }
+    // With no reader open, a PASSIVE checkpoint flushes all WAL frames into
+    // the main DB file so a subsequent read sees every row cleanly.
     batcher.checkpoint().await.unwrap();
-    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    let check_conn = open_events_db(&path).unwrap();
+    let (busy, log_frames, checkpointed): (i32, i32, i32) = check_conn
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(busy, 0);
+    assert_eq!(checkpointed, log_frames);
+    drop(check_conn);
 
     batcher.record(sample_event(99, "last", Some(20))).await;
     batcher.shutdown().await.unwrap();
-    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
     assert_eq!(aggregate_session(&path, 99).unwrap().0, 2_001);
 }

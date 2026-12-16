@@ -173,3 +173,38 @@ fn branch_fork_merge_dag_ancestry_resolution_and_refcounted_gc() {
     c1.verify(Some(store.chunks()))
         .expect("c1 still intact after a1 GC");
 }
+
+#[test]
+fn dag_sqlite_uses_wal_incremental_vacuum_skips_ddl_and_recovers_corrupt_db() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    let dag_root = tmp.path().join("dag");
+    let store = DagStore::open(&dag_root).expect("open dag");
+
+    let mode: String = store
+        .conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .expect("journal_mode");
+    let auto_vacuum: i64 = store
+        .conn
+        .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+        .expect("auto_vacuum");
+    assert_eq!(mode.to_ascii_lowercase(), "wal");
+    assert_eq!(auto_vacuum, 2, "auto_vacuum must be INCREMENTAL");
+
+    // Hold a write txn on `store`; a concurrent opener on the already-
+    // initialized DB must succeed without DDL write lock contention (soldr#5080).
+    let tx = store.conn.unchecked_transaction().expect("hold write lock");
+    let second = DagStore::open(&dag_root).expect("concurrent open must skip DDL");
+    assert!(second
+        .get_block("missing")
+        .expect("read during write")
+        .is_none());
+    drop(tx);
+    drop(second);
+    drop(store);
+
+    // Corrupt dag.sqlite3 and confirm quarantine-and-recreate recovery (soldr#5084).
+    std::fs::write(dag_root.join("dag.sqlite3"), b"corrupt-dag-header").expect("corrupt");
+    let recovered = DagStore::open(&dag_root).expect("recover corrupt dag.sqlite3");
+    assert!(recovered.get_block("missing").unwrap().is_none());
+}

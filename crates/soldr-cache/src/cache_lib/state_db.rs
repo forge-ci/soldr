@@ -64,25 +64,27 @@ impl StateDb {
         unix_seconds: u64,
     ) -> Result<bool, StateDbError> {
         let key = path_key(repo_path);
-        let tx = self.db.unchecked_transaction()?;
-
-        let existed: bool = tx
-            .query_row(
-                "SELECT 1 FROM cargo_debug_default_warning_repos WHERE key = ?1",
-                params![key],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        tx.execute(
-            "INSERT INTO cargo_debug_default_warning_repos(key, value) VALUES(?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, unix_seconds as i64],
+        let existed = super::sqlite_open::retry_write_txn(
+            &self.db,
+            super::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            |tx| {
+                let existed: bool = tx
+                    .query_row(
+                        "SELECT 1 FROM cargo_debug_default_warning_repos WHERE key = ?1",
+                        params![key],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                tx.execute(
+                    "INSERT INTO cargo_debug_default_warning_repos(key, value) VALUES(?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, unix_seconds as i64],
+                )?;
+                cleanup_cargo_debug_warnings_if_due(tx, unix_seconds)?;
+                Ok(existed)
+            },
         )?;
-
-        cleanup_cargo_debug_warnings_if_due(&tx, unix_seconds)?;
-        tx.commit()?;
-
         Ok(!existed)
     }
 
@@ -100,7 +102,7 @@ impl StateDb {
 fn cleanup_cargo_debug_warnings_if_due(
     tx: &rusqlite::Transaction<'_>,
     unix_seconds: u64,
-) -> Result<(), StateDbError> {
+) -> rusqlite::Result<()> {
     let last_cleanup: i64 = tx
         .query_row(
             "SELECT value FROM meta WHERE key = ?1",
