@@ -113,7 +113,7 @@ LINUX_BATCHABLE = frozenset(
 ALL_TARGETS_SCOPE = ("--workspace", "--all-targets")
 LIB_BINS_SCOPE = ("--workspace", "--lib", "--bins")
 PLATFORM_SCOPE = ("-p", "soldr-platform", "--lib")
-KERNAL_API_SCOPE = ("-p", "kernal-api", "--lib")
+PLATFORM_WITH_KERNAL_API_SCOPE = ("-p", "soldr-platform", "-p", "kernal-api", "--lib")
 
 # soldr#4779: the orthogonal ./push Clippy matrix. Every crate outside
 # soldr-platform is cfg-free (platform_cfg_boundary_ratchet.py), so the full
@@ -155,7 +155,8 @@ def clippy_scope(
         or any(path.startswith("_vender/kernal-api/") for path in changed)
     ):
         # kernal-api carries its own target_arch/target_env cfgs.
-        return (*PLATFORM_SCOPE, *KERNAL_API_SCOPE)
+        # Keep a single `--lib`: Cargo rejects repeated `--lib` flags.
+        return PLATFORM_WITH_KERNAL_API_SCOPE
     return scope
 
 
