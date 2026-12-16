@@ -111,3 +111,10 @@ published when the version is absent. Nothing to do on any surface gives
 - PyPI `soldr X.Y.Z` has 8 wheels. npm `@zackees/soldr` reports `X.Y.Z`.
 
 Report the version, the bump PR URL, the CI run URL, and the release run URL.
+
+## 7. Clean up release scratch
+
+Before concluding the release handoff, remove any temporary scratch directories
+created during local verification (for example `/tmp/soldr-release-*`,
+`/tmp/soldr-archive-smoke-*`, or local extracted release tarballs) and confirm
+`git status` is clean on `main` (soldr#4857).
