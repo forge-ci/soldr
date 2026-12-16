@@ -447,7 +447,7 @@ async fn run_session_compile_async(
     probe.on_request_sent();
     let reply_timeout = crate::daemon::client::compile_reply_timeout();
     let pump = pump_session_output_with_timeout(&mut stream, reply_timeout, &mut probe);
-    crate::compile_stall_watch::await_compile_reply(pump)
+    crate::compile_stall_watch::await_compile_reply_for_service(service_name, rustc_argv, pump)
         .await
         .map_err(SessionError::pre_output)?
 }
