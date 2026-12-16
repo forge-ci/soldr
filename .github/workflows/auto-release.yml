@@ -1342,8 +1342,22 @@ jobs:
           enable-cache: false
       - name: Install and exercise the published Dylint surface
         shell: pwsh
+        timeout-minutes: 25
+        env:
+          PYTHONUNBUFFERED: "1"
         # Keep the MSVC linker input paths below MAX_PATH.
-        run: uv run --no-project --python 3.13 ci/smoke_published_dylint.py --expected-version "${{ needs.prepare.outputs.version }}" --state-root (Join-Path ([IO.Path]::GetPathRoot($env:RUNNER_TEMP)) 'd')
+        run: |
+          $logPath = Join-Path $env:RUNNER_TEMP 'smoke-published-dylint.log'
+          uv run --no-project --python 3.13 ci/smoke_published_dylint.py --expected-version "${{ needs.prepare.outputs.version }}" --state-root (Join-Path ([IO.Path]::GetPathRoot($env:RUNNER_TEMP)) 'd') 2>&1 | Tee-Object -FilePath $logPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload published Dylint smoke log
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d196a052 # v7.0.0
+        with:
+          name: smoke-published-dylint-windows-x64-log
+          path: ${{ runner.temp }}/smoke-published-dylint.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   publish-npm:
     name: Publish npm package
@@ -1356,7 +1370,7 @@ jobs:
       - publish-pypi
       - smoke_macos_arm64
       - release_execution_contract
-    if: always() && needs.full_ci_gate.result == 'success' && ((inputs.npm_release_ref != '' && needs.prepare.result == 'skipped') || (needs.release_execution_contract.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.prepare.outputs.should_publish_npm == 'true' && needs.verify_github_release.result == 'success' && (needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped')))
+    if: always() && needs.full_ci_gate.result == 'success' && ((inputs.npm_release_ref != '' && needs.prepare.result == 'skipped') || (needs.release_execution_contract.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.prepare.outputs.should_publish_npm == 'true' && (needs.verify_github_release.result == 'success' || needs.verify_github_release.result == 'skipped') && (needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped')))
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 15
     environment: release

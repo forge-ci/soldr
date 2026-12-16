@@ -163,67 +163,77 @@ def smoke(args: argparse.Namespace) -> None:  # noqa: C901
     if not archive.is_file():
         raise SmokeError(f"missing archive: {archive}")
 
-    extract = Path(tempfile.mkdtemp(prefix="soldr-archive-smoke-"))
-    extracted = run(
-        [args.driver, "archive", "--input", str(archive), "--extract-dir", str(extract)]
-    )
-    if extracted.returncode != 0:
-        raise SmokeError(
-            f"archive extraction failed:\n{extracted.stdout}\n{extracted.stderr}"
+    with tempfile.TemporaryDirectory(prefix="soldr-archive-smoke-") as raw_extract:
+        extract = Path(raw_extract)
+        extracted = run(
+            [
+                args.driver,
+                "archive",
+                "--input",
+                str(archive),
+                "--extract-dir",
+                str(extract),
+            ]
         )
-    print("--- extracted layout ---")
-    for entry in sorted(extract.iterdir()):
-        print(f"  {entry.name}")
+        if extracted.returncode != 0:
+            raise SmokeError(
+                f"archive extraction failed:\n{extracted.stdout}\n{extracted.stderr}"
+            )
+        print("--- extracted layout ---")
+        for entry in sorted(extract.iterdir()):
+            print(f"  {entry.name}")
 
-    for required in required_entries(args.target, args.binary):
-        if not (extract / required).is_file():
-            raise SmokeError(f"missing {required} in {archive}")
+        for required in required_entries(args.target, args.binary):
+            if not (extract / required).is_file():
+                raise SmokeError(f"missing {required} in {archive}")
 
-    suffix = binary_suffix(args.target)
-    if suffix and find_pdb(extract) is None:
-        raise SmokeError(f"missing soldr PDB sidecar in {archive}")
+        suffix = binary_suffix(args.target)
+        if suffix and find_pdb(extract) is None:
+            raise SmokeError(f"missing soldr PDB sidecar in {archive}")
 
-    print("--- extracted manifest.json ---")
-    print((extract / "manifest.json").read_text(encoding="utf-8"))
+        print("--- extracted manifest.json ---")
+        print((extract / "manifest.json").read_text(encoding="utf-8"))
 
-    soldr = extract / args.binary
-    problem = stub_floor_problem(soldr.stat().st_size, str(soldr))
-    if problem:
-        raise SmokeError(problem)
-    print(
-        f"archive smoke test — {args.binary} size {soldr.stat().st_size} bytes "
-        f">= {MIN_SOLDR_BYTES} floor OK"
-    )
-
-    runner_arch = platform.machine()
-    if not native_arch_match(args.runner_os, runner_arch, args.target):
+        soldr = extract / args.binary
+        problem = stub_floor_problem(soldr.stat().st_size, str(soldr))
+        if problem:
+            raise SmokeError(problem)
         print(
-            f"skipping --version (runner {args.runner_os}/{runner_arch} vs target {args.target})"
+            f"archive smoke test — {args.binary} size {soldr.stat().st_size} bytes "
+            f">= {MIN_SOLDR_BYTES} floor OK"
         )
-        return
 
-    version_flag = run([str(soldr), "--version"])
-    if version_flag.returncode != 0:
-        raise SmokeError(f"`soldr --version` failed:\n{version_flag.stderr}")
-    print(version_flag.stdout.strip())
+        runner_arch = platform.machine()
+        if not native_arch_match(args.runner_os, runner_arch, args.target):
+            print(
+                f"skipping --version (runner {args.runner_os}/{runner_arch} vs target {args.target})"
+            )
+            return
 
-    version_json = run([str(soldr), "version", "--json"])
-    problem = version_json_problem(
-        version_json.stdout,
-        expected_reported_version(args.version, _env.get(EnvKey.SOLDR_VERSION_SUFFIX)),
-    )
-    if problem:
-        raise SmokeError(problem)
-    print(f"soldr version --json output: {version_json.stdout.strip()}")
+        version_flag = run([str(soldr), "--version"])
+        if version_flag.returncode != 0:
+            raise SmokeError(f"`soldr --version` failed:\n{version_flag.stderr}")
+        print(version_flag.stdout.strip())
 
-    for tool, tool_args in (
-        (f"soldr-daemon{suffix}", ["--help"]),
-        (f"crgx{suffix}", ["--version"]),
-        (f"cargo-chef{suffix}", ["--version"]),
-    ):
-        result = run([str(extract / tool), *tool_args])
-        if result.returncode != 0:
-            raise SmokeError(f"bundled {tool} failed:\n{result.stderr}")
+        version_json = run([str(soldr), "version", "--json"])
+        problem = version_json_problem(
+            version_json.stdout,
+            expected_reported_version(
+                args.version, _env.get(EnvKey.SOLDR_VERSION_SUFFIX)
+            ),
+        )
+        if problem:
+            raise SmokeError(problem)
+        print(f"soldr version --json output: {version_json.stdout.strip()}")
+
+        for tool, tool_args in (
+            (f"soldr-daemon{suffix}", ["--help"]),
+            (f"crgx{suffix}", ["--version"]),
+            (f"cargo-chef{suffix}", ["--version"]),
+        ):
+            result = run([str(extract / tool), *tool_args])
+            if result.returncode != 0:
+                raise SmokeError(f"bundled {tool} failed:\n{result.stderr}")
 
 
 def main(argv: list[str] | None = None) -> int:

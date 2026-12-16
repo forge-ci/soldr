@@ -380,3 +380,27 @@ def test_publish_requires_execution_contract_gate() -> None:
         "python3 .github/scripts/release_completeness.py --verify-execution-contract"
         in gate
     )
+
+
+def test_publish_npm_allows_skipped_verify_github_release() -> None:
+    """soldr#3966: immutable GitHub release skips verify_github_release; npm must still publish."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    npm = workflow.split("\n  publish-npm:\n", 1)[1].split(
+        "\n  release-completeness:", 1
+    )[0]
+    assert (
+        "(needs.verify_github_release.result == 'success' || needs.verify_github_release.result == 'skipped')"
+        in npm
+    )
+
+
+def test_smoke_published_dylint_bounds_runtime_and_captures_logs() -> None:
+    """soldr#4003: smoke-published-dylint has a 25-minute cap, unbuffered output, and log upload."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    job = workflow.split("\n  smoke-published-dylint:\n", 1)[1].split(
+        "\n  publish-npm:", 1
+    )[0]
+    assert "timeout-minutes: 25" in job
+    assert 'PYTHONUNBUFFERED: "1"' in job
+    assert "actions/upload-artifact" in job
+    assert "smoke-published-dylint.log" in job
