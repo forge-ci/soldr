@@ -61,7 +61,10 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// `_STRICT` switch) is the same kind of outer state: a test that builds its
 /// own private toolchain root must not have lookups served from, or installs
 /// refused by, the runner's image.
-const OUTER_SESSION_ENVS: [EnvKey; 12] = [
+/// Likewise a runner's per-job Cargo mirror (`FORGE_CARGO_MIRROR_CONFIG`)
+/// would inject `--config <path>` into test-spawned `soldr cargo` argv.
+const OUTER_SESSION_ENVS: [EnvKey; 13] = [
+    EnvKey::ForgeCargoMirrorConfig,
     EnvKey::ForgeNodeCache,
     EnvKey::SoldrBrokerService,
     EnvKey::SoldrBuildSessionId,

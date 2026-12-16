@@ -74,6 +74,10 @@ fn outer_routes_shims_and_extraction_cache_are_not_inherited() {
         soldr_core::core::EnvKey::RustcWrapper,
         "/caller/.soldr/shims/rustc",
     );
+    command.env_key(
+        soldr_core::core::EnvKey::ForgeCargoMirrorConfig,
+        "/opt/runner/cargo-mirror.toml",
+    );
     command.env_key(soldr_core::core::EnvKey::ForgeNodeCache, "1");
     command.env_key(
         soldr_core::core::EnvKey::SoldrExtractCacheDir,
