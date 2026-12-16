@@ -702,10 +702,8 @@ fn write_cook_marker(path: &Path, marker: &CookMarker) -> std::io::Result<()> {
     std::fs::write(path, body.to_string())
 }
 
-/// Compute the expected warm-cook marker for the current invocation.
-/// Returns `None` when any required input can't be resolved (recipe
-/// file missing — shouldn't happen post-Phase-1, but if it does we
-/// simply skip the optimization).
+/// Expected warm-cook marker for the current invocation, or `None` when any
+/// required input (recipe or `rustc -V`) cannot be resolved.
 fn compute_cook_marker(ctx: &CookContext, parsed: &CookArgs) -> Option<CookMarker> {
     use kernal_api::hash::Sha256Hasher;
     let recipe_bytes = std::fs::read(&ctx.recipe_path).ok()?;
@@ -713,13 +711,7 @@ fn compute_cook_marker(ctx: &CookContext, parsed: &CookArgs) -> Option<CookMarke
     h.update(&recipe_bytes);
     let recipe_sha256 = h.finalize().to_hex();
     let selection_sha256 = cook_selection_sha256(parsed);
-    let rustc_version = match rustc_version_string(&ctx.manifest_dir) {
-        Ok(version) => version,
-        Err(error) => {
-            eprintln!("soldr cook: warning: warm-cook marker has no rustc version: {error}");
-            String::new()
-        }
-    };
+    let rustc_version = checked_cook_rustc_version(rustc_version_string(&ctx.manifest_dir))?;
     Some(CookMarker {
         version: COOK_MARKER_VERSION,
         recipe_sha256,
@@ -727,6 +719,17 @@ fn compute_cook_marker(ctx: &CookContext, parsed: &CookArgs) -> Option<CookMarke
         rustc_version,
         soldr_version: env!("CARGO_PKG_VERSION").to_string(),
     })
+}
+
+fn checked_cook_rustc_version(version: Result<String, SoldrError>) -> Option<String> {
+    match version {
+        Ok(v) if !v.trim().is_empty() => Some(v),
+        Ok(_) => None,
+        Err(error) => {
+            eprintln!("soldr cook: warning: rustc version probe failed ({error}); disabling warm-cook skip");
+            None
+        }
+    }
 }
 
 fn cook_selection_sha256(args: &CookArgs) -> String {

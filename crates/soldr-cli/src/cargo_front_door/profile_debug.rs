@@ -161,11 +161,13 @@ fn cargo_profile_debug_default_for_args(
     };
 
     if subcommand == "nextest" {
-        return if cargo_args_contain_release(args) {
-            None
-        } else {
-            CargoProfileDebugDefault::for_profile("test", value)
-        };
+        if cargo_args_contain_release(args) {
+            return None;
+        }
+        if let Some(profile) = nextest_cargo_profile_arg_value(args) {
+            return CargoProfileDebugDefault::for_profile(&profile, value);
+        }
+        return CargoProfileDebugDefault::for_profile("test", value);
     }
 
     if cargo_args_contain_release(args) {
@@ -376,7 +378,23 @@ fn cargo_profile_debug_env_var(profile: &str) -> Option<EnvKey> {
 fn cargo_args_contain_release(args: &[String]) -> bool {
     args.iter()
         .take_while(|arg| arg.as_str() != "--")
-        .any(|arg| arg == "--release")
+        .any(|arg| arg == "--release" || arg == "-r")
+}
+
+fn nextest_cargo_profile_arg_value(args: &[String]) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--cargo-profile" {
+            return iter.next().cloned();
+        }
+        if let Some(value) = arg.strip_prefix("--cargo-profile=") {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 fn cargo_profile_arg_value(args: &[String]) -> Option<String> {
@@ -921,5 +939,40 @@ mod tests {
                 Some(true)
             );
         }
+    }
+
+    #[test]
+    fn profile_debug_recognizes_short_release_flag_and_nextest_cargo_profile() {
+        assert_eq!(
+            cargo_profile_debug_default_for_args(&["build".into(), "-r".into()], false),
+            None,
+            "cargo build -r is release mode and must not inject dev debug default"
+        );
+        assert_eq!(
+            cargo_profile_debug_default_for_args(
+                &["nextest".into(), "run".into(), "-r".into()],
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            cargo_profile_debug_default_for_args(
+                &[
+                    "nextest".into(),
+                    "run".into(),
+                    "--cargo-profile".into(),
+                    "release".into(),
+                ],
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            cargo_profile_debug_default_for_args(
+                &["nextest".into(), "run".into(), "--cargo-profile=dev".into(),],
+                false
+            ),
+            super::CargoProfileDebugDefault::for_profile("dev", "false")
+        );
     }
 }

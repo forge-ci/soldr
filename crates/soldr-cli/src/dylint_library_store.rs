@@ -39,11 +39,6 @@ struct ClosureCache {
 /// Other workspace shapes continue through graph resolution on every run.
 fn closure_fingerprint(workspace_root: &Path, libraries: &[PathBuf]) -> Option<String> {
     let mut hasher = Sha256Hasher::new();
-    hash_input(
-        &mut hasher,
-        b"workspace",
-        workspace_root.as_os_str().as_encoded_bytes(),
-    );
     for name in KEY_FILES {
         hash_input(
             &mut hasher,
@@ -68,16 +63,21 @@ fn closure_fingerprint(workspace_root: &Path, libraries: &[PathBuf]) -> Option<S
         {
             return None;
         }
-        hash_input(
-            &mut hasher,
-            b"library",
-            library.file_name()?.as_encoded_bytes(),
-        );
+        let library_label = match library.strip_prefix(workspace_root) {
+            Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+            Err(_) => library.file_name()?.to_string_lossy().into_owned(),
+        };
+        hash_input(&mut hasher, b"library", library_label.as_bytes());
         hash_input(&mut hasher, b"manifest", &manifest);
         hash_input(&mut hasher, b"lock", &lock);
         for ancestor in library.ancestors() {
             for name in [".cargo/config", ".cargo/config.toml"] {
-                hash_cargo_config(&mut hasher, &ancestor.join(name))?;
+                let config_path = ancestor.join(name);
+                let label = match config_path.strip_prefix(workspace_root) {
+                    Ok(rel) => format!("workspace:{}", rel.to_string_lossy().replace('\\', "/")),
+                    Err(_) => config_path.to_string_lossy().into_owned(),
+                };
+                hash_cargo_config(&mut hasher, &config_path, label.as_bytes())?;
             }
         }
         for name in &KEY_FILES[1..] {
@@ -100,7 +100,12 @@ fn closure_fingerprint(workspace_root: &Path, libraries: &[PathBuf]) -> Option<S
     .flatten()
     {
         for name in ["config", "config.toml"] {
-            hash_cargo_config(&mut hasher, &root.join(name))?;
+            let config_path = root.join(name);
+            hash_cargo_config(
+                &mut hasher,
+                &config_path,
+                config_path.as_os_str().as_encoded_bytes(),
+            )?;
         }
     }
     let mut variables: Vec<_> = crate::core::snapshot_vars_os()
@@ -142,7 +147,7 @@ fn write_closure_cache(path: &Path, cache: &ClosureCache) -> std::io::Result<()>
     Ok(())
 }
 
-fn hash_cargo_config(hasher: &mut Sha256Hasher, path: &Path) -> Option<()> {
+fn hash_cargo_config(hasher: &mut Sha256Hasher, path: &Path, label: &[u8]) -> Option<()> {
     let content = match std::fs::read_to_string(path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(()),
@@ -155,11 +160,7 @@ fn hash_cargo_config(hasher: &mut Sha256Hasher, path: &Path) -> Option<()> {
     {
         return None;
     }
-    hash_input(
-        hasher,
-        path.as_os_str().as_encoded_bytes(),
-        content.as_bytes(),
-    );
+    hash_input(hasher, label, content.as_bytes());
     Some(())
 }
 
