@@ -75,6 +75,7 @@ pub(super) async fn try_binary(
             }
         }
     }
+    super::toolchain_lower::record_lower_miss(paths, cache_name, bare_version, &expected_tool_dir);
     let manifest = manifest_lookup::get_or_fetch().await;
     let matches = manifest.lookup_asset(&asset_name);
     if matches.is_empty() {

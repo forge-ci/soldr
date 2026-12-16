@@ -493,10 +493,35 @@ fn materialize_stdin_source_in(
         return Ok(StdinSourceFile { path: full_path });
     }
 
-    Err(SoldrError::Other(format!(
-        "stdin temp path hash collision at {}",
-        full_path.display()
-    )))
+    // soldr#4100: a 256-bit BLAKE3 collision is cryptographically impossible;
+    // a mismatched pre-existing file at `full_path` is stale or truncated from
+    // an interrupted write. Replace it atomically instead of failing the build.
+    overwrite_stale_stdin_source(&full_path, bytes)?;
+    Ok(StdinSourceFile { path: full_path })
+}
+
+fn overwrite_stale_stdin_source(path: &std::path::Path, bytes: &[u8]) -> Result<(), SoldrError> {
+    use std::io::Write as _;
+
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let _ = std::fs::create_dir_all(parent);
+    let mut tmp = kernal_api::fs::TemporaryFile::new_in(parent).map_err(|e| {
+        SoldrError::Other(format!(
+            "failed to create replacement stdin temp file in {}: {e}",
+            parent.display()
+        ))
+    })?;
+    tmp.write_all(bytes).map_err(|e| {
+        SoldrError::Other(format!("failed to write replacement stdin temp file: {e}"))
+    })?;
+    tmp.persist(path).map_err(|e| {
+        SoldrError::Other(format!(
+            "failed to replace stale stdin temp file {}: {}",
+            path.display(),
+            e.error
+        ))
+    })?;
+    Ok(())
 }
 
 /// How many times to rebuild the scratch file when the directory under it is
@@ -727,6 +752,21 @@ mod tests {
         .unwrap();
 
         assert_ne!(a.path(), b.path());
+    }
+
+    #[test]
+    fn stale_corrupt_full_hash_stdin_temp_file_is_replaced_atomically() {
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("scratch root");
+        let bytes = b"fn main() { println!(\"hello 4100\"); }\n";
+        let hex = zccache::hash::hash_bytes(bytes).to_hex();
+        let short_path = root.path().join(format!("soldr-stdin-{}.rs", &hex[..16]));
+        let full_path = root.path().join(format!("soldr-stdin-{hex}.rs"));
+        std::fs::write(&short_path, b"different-short").unwrap();
+        std::fs::write(&full_path, b"truncated-corrupt").unwrap();
+
+        let file = materialize_stdin_source_in(root.path(), bytes).expect("heal stale temp");
+        assert_eq!(file.path(), full_path.as_path());
+        assert_eq!(std::fs::read(file.path()).unwrap(), bytes);
     }
 
     // -------- is_non_cacheable_rustc (issue #980, L2) --------

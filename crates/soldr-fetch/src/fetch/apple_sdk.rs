@@ -304,6 +304,7 @@ fn lower_sdk_dir(
             }
         }
     }
+    super::toolchain_lower::record_lower_miss(paths, "apple-sdk", &selection.version, install_dir);
     None
 }
 

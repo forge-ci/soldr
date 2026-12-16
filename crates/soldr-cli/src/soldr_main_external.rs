@@ -239,7 +239,7 @@ async fn prepare_maturin_child(
     final_tool_args: &mut Vec<String>,
     cache_enabled: bool,
 ) -> Result<MaturinChild, SoldrError> {
-    pin_maturin_toolchain(command);
+    let pinned_rustc = pin_maturin_toolchain(command);
     // CARGO alone is not enough: resolve_toolchain_binary's
     // last-resort probe is a PATH lookup, and on the
     // poisoned-fixture machine a GNU-host rustup resolves
@@ -272,7 +272,7 @@ async fn prepare_maturin_child(
         crate::core::EnvKey::SoldrCacheEnabled,
         crate::cache_lib::cache_enabled_env_value(cache_enabled),
     );
-    Box::pin(apply_maturin_wrapper_env(command, &paths, cache_enabled)).await?;
+    let managed_wrapper = Box::pin(apply_maturin_wrapper_env(command, &paths, cache_enabled)).await?;
     let mut prep = crate::blessed_build::BlessedPrep::default();
     crate::blessed_build::inject_cmake_tooling(&paths, &mut prep).await;
     // Mutate our own env (inherited by the child) so the
@@ -300,6 +300,23 @@ async fn prepare_maturin_child(
         pyo3_plan.materialize_compatibility(&pep517.paths).await?;
         pyo3_plan.emit_diagnostic();
         pyo3_plan.apply_to_command(command)?;
+        // soldr#5010: wire `soldr wheel` / `soldr maturin build` through the
+        // same Forge codegen selection as `soldr cargo build`.
+        let codegen_rustc = pinned_rustc
+            .or_else(|| crate::core::EnvKey::Rustc.get_os().map(std::path::PathBuf::from))
+            .or_else(|| resolve_toolchain_binary("rustc").ok());
+        if let Some(rustc) = codegen_rustc.as_deref() {
+            let codegen_args = ["--target".to_string(), maturin_target.clone()];
+            crate::codegen::configure(
+                command,
+                &pep517.paths,
+                rustc,
+                "build",
+                &codegen_args,
+                managed_wrapper,
+            )
+            .await?;
+        }
         Some(pep517)
     } else {
         None
@@ -312,30 +329,33 @@ async fn prepare_maturin_child(
 }
 
 /// Pin the maturin child's `CARGO` (and the sibling `RUSTC`) to soldr's
-/// resolved toolchain, unless the caller already set `CARGO`.
-fn pin_maturin_toolchain(command: &mut std::process::Command) {
+/// resolved toolchain, unless the caller already set `CARGO`. Returns the
+/// resolved `rustc` path when known so codegen selection can inspect it.
+fn pin_maturin_toolchain(command: &mut std::process::Command) -> Option<std::path::PathBuf> {
     if crate::core::EnvKey::Cargo.get_os().is_some() {
-        return;
+        return crate::core::EnvKey::Rustc
+            .get_os()
+            .map(std::path::PathBuf::from)
+            .or_else(|| resolve_toolchain_binary("rustc").ok());
     }
     match resolve_toolchain_binary("cargo") {
         Ok(cargo) => {
-            // A direct (non-rustup-proxy) toolchain cargo spawns `rustc` from
-            // PATH — on the poisoned-fixture machine that's the GNU standalone,
-            // which lacks the msvc std and dies with E0463. Pin RUSTC to the
-            // sibling rustc of the resolved cargo so cargo and rustc always come
-            // from the same toolchain; fall back to the resolver when there is
-            // no sibling.
-            if crate::core::EnvKey::Rustc.get_os().is_none() {
+            let mut resolved_rustc = crate::core::EnvKey::Rustc
+                .get_os()
+                .map(std::path::PathBuf::from);
+            if resolved_rustc.is_none() {
                 let sibling = cargo
                     .parent()
                     .map(|dir| dir.join(crate::platform::executable::name::native("rustc")));
                 match sibling.filter(|p| p.is_file()) {
                     Some(rustc) => {
-                        command.env_key(crate::core::EnvKey::Rustc, rustc);
+                        command.env_key(crate::core::EnvKey::Rustc, &rustc);
+                        resolved_rustc = Some(rustc);
                     }
                     None => match resolve_toolchain_binary("rustc") {
                         Ok(rustc) => {
-                            command.env_key(crate::core::EnvKey::Rustc, rustc);
+                            command.env_key(crate::core::EnvKey::Rustc, &rustc);
+                            resolved_rustc = Some(rustc);
                         }
                         Err(err) => eprintln!(
                             "soldr warning: could not resolve \
@@ -345,11 +365,15 @@ fn pin_maturin_toolchain(command: &mut std::process::Command) {
                 }
             }
             command.env_key(crate::core::EnvKey::Cargo, &cargo);
+            resolved_rustc
         }
-        Err(err) => eprintln!(
-            "soldr warning: could not resolve toolchain cargo for \
-             maturin; child falls back to PATH lookup: {err}"
-        ),
+        Err(err) => {
+            eprintln!(
+                "soldr warning: could not resolve toolchain cargo for \
+                 maturin; child falls back to PATH lookup: {err}"
+            );
+            None
+        }
     }
 }
 
@@ -396,12 +420,13 @@ async fn apply_maturin_build_target(
 }
 
 /// The maturin child's `RUSTC_WRAPPER` route: soldr's managed wrapper, or
-/// the caller's wrapper plus the broker route it needs.
+/// the caller's wrapper plus the broker route it needs. Returns `true` when
+/// Soldr's managed compiler wrapper is active for codegen plugin dispatch.
 async fn apply_maturin_wrapper_env(
     command: &mut std::process::Command,
     paths: &SoldrPaths,
     cache_enabled: bool,
-) -> Result<(), SoldrError> {
+) -> Result<bool, SoldrError> {
     // soldr#2545 pre-spawn sweep: the wrapper policy below keys
     // on the inherited `RUSTC_WRAPPER`; if a Soldr-owned pair
     // drifted upstream, propagating it into a maturin/tool child
@@ -411,35 +436,25 @@ async fn apply_maturin_wrapper_env(
         if cache_enabled {
             let wrapper_plan = crate::zccache::prepare_rustc_wrapper_plan(paths, &[]).await?;
             wrapper_plan.apply_to_command(command)?;
-        } else {
-            command.env_remove_key(crate::core::EnvKey::RustcWrapper);
+            return Ok(true);
         }
-        return Ok(());
+        command.env_remove_key(crate::core::EnvKey::RustcWrapper);
+        return Ok(false);
     }
     if !cache_enabled {
-        return Ok(());
+        return Ok(false);
     }
     crate::zccache::ZccacheChildEnv::from_current_process(&[])?.apply_to_command(command);
-    // soldr#2451: the caller (e.g. the PEP 517 backend, which
-    // presets RUSTC_WRAPPER=soldr) owns the wrapper, so we must
-    // not override it — but the cargo children it spawns still
-    // re-enter soldr as that wrapper and resolve the broker
-    // daemon route by SOLDR_BROKER_SERVICE. The managed-plan
-    // branch above sets it; this caller-wrapper branch used to
-    // skip it, leaving a wheel-consumer build with no way to
-    // name the route (no sibling soldr-daemon beside the
-    // wrapper) — the "cannot resolve the broker daemon route
-    // (os error 2)" pep517-daemon-smoke failure. Register the
-    // daemon image and pass the service name down explicitly.
-    // The route is registered for *this* image's version, so
-    // a bare `soldr` wrapper must also resolve to this image
-    // rather than whichever soldr PATH finds first.
+    let mut managed = false;
     if let (Some(inherited), Ok(exe)) = (
         crate::core::EnvKey::RustcWrapper.get_os(),
         std::env::current_exe(),
     ) {
         if let Some(pinned) = crate::wrapper_identity::pin_bare_soldr_wrapper(&inherited, &exe) {
             command.env_key(crate::core::EnvKey::RustcWrapper, pinned);
+            managed = true;
+        } else if crate::wrapper_identity::inherited_identity().is_some() {
+            managed = true;
         }
     }
     match crate::zccache::register_broker_daemon_service() {
@@ -451,7 +466,7 @@ async fn apply_maturin_wrapper_env(
              caller-provided RUSTC_WRAPPER; cacheable compiles may fail: {err}"
         ),
     }
-    Ok(())
+    Ok(managed)
 }
 
 /// Issue #493: a transient PATH shim dir for the child, or `None` when

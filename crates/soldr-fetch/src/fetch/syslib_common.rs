@@ -142,6 +142,7 @@ pub async fn ensure_syslib_bundle(
             return Ok(lower_sysroot);
         }
     }
+    super::toolchain_lower::record_lower_miss(paths, lib, version, &install_root);
     paths.ensure_dirs()?;
     let url = asset_url_for(lib, version, slug);
 

@@ -294,9 +294,9 @@ impl StoreInputs {
     }
 }
 
-/// Link `<target_dir>/dylint/libraries` to `store`. A pre-existing real
-/// directory is moved into an empty store (keeping its warm build) or, when
-/// the store is already populated, discarded as a redundant copy.
+/// Link `<target_dir>/dylint/libraries` to `store`. Any pre-existing real
+/// directory is discarded rather than adopted so foreign libraries never
+/// pollute a keyed shared store (soldr#4938).
 pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Result<()> {
     let link = target_dir.join("dylint").join("libraries");
     // soldr#4308: the link target is relative, so compare what it resolves to.
@@ -317,9 +317,10 @@ pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Re
         // removed first, so a concurrent reader never sees it missing.
         Ok(metadata) if crate::platform::fs::links::is_link_or_reparse(&metadata) => {}
         Ok(metadata) if metadata.is_dir() => {
-            if store.exists() || std::fs::rename(&link, store).is_err() {
-                std::fs::remove_dir_all(&link)?;
-            }
+            // soldr#4938: never rename an unverified local directory into the
+            // keyed shared store; drop it so the store builds cleanly from its
+            // declared workspace library set.
+            std::fs::remove_dir_all(&link)?;
         }
         Ok(_) => std::fs::remove_file(&link)?,
         Err(_) => {}

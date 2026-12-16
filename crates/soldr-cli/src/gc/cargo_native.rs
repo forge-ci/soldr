@@ -482,8 +482,13 @@ fn enumerate_cache_locations(paths: &SoldrPaths) -> Vec<GcLocationOutput> {
 }
 
 fn push_soldr_cache_locations(paths: &SoldrPaths, entries: &mut Vec<GcLocationOutput>) {
-    let fixed: [(&'static str, std::path::PathBuf, &'static str); 11] = [
+    let fixed: [(&'static str, std::path::PathBuf, &'static str); 12] = [
         ("soldr_cache", paths.cache.clone(), "regenerable"),
+        (
+            "zccache_embedded_store",
+            paths.cache.join("zccache").join("daemon-state"),
+            "regenerable",
+        ),
         (
             "soldr_state_db",
             paths.root.join("state.sqlite3"),

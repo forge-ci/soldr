@@ -126,6 +126,7 @@ pub async fn ensure_reld(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
                 return Ok(lower_binary);
             }
         }
+        super::toolchain_lower::record_lower_miss(paths, "reld", asset.cache_name, &binary);
     }
     let base_url = base_url_override
         .unwrap_or_else(|| "https://github.com/zackees/reld/releases/download".to_string());

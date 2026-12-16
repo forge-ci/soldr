@@ -48,7 +48,7 @@ pub async fn resolve(
     let dir = paths.bin.join(format!("{TOOL}-{key}"));
     for root in toolchain_lower::bin_candidates(paths, &dir)
         .into_iter()
-        .chain([dir])
+        .chain([dir.clone()])
     {
         let path = root.join(LIB);
         if path.is_file() {
@@ -56,6 +56,7 @@ pub async fn resolve(
             return Ok(Some((path, pin.plugin)));
         }
     }
+    toolchain_lower::record_lower_miss(paths, TOOL, &version, &dir);
     let manifest = manifest_lookup::get_or_fetch().await;
     let rows = manifest.lookup_asset(&name);
     // Offline and restricted catalogues can omit a supported plugin.

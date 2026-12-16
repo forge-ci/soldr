@@ -117,6 +117,7 @@ env_keys! {
     ForgeArtifactUseOidc = "FORGE_ARTIFACT_USE_OIDC": String, foreign, public, "Foreign variable `FORGE_ARTIFACT_USE_OIDC` read from or set for child tools.";
     ForgeCi = "FORGE_CI": Bool, foreign, public, "Forge runner marker; 1 selects the fleet broker route deadline.";
     ForgeNodeCache = "FORGE_NODE_CACHE": Enum, foreign, public, "Forge runner node-cache marker; only the exact value `1` enables the inherited zccache mount.";
+    ForgeNodeCacheRestoreLog = "FORGE_NODE_CACHE_RESTORE_LOG": Path, foreign, public, "Optional append-only JSONL log path for SOLDR_TOOLCHAIN_LOWER miss records (soldr#4826).";
     ForgeNodeCacheTrust = "FORGE_NODE_CACHE_TRUST": String, foreign, public, "Foreign variable `FORGE_NODE_CACHE_TRUST` read from or set for child tools.";
     ForgePrIsFork = "FORGE_PR_IS_FORK": String, foreign, public, "Foreign variable `FORGE_PR_IS_FORK` read from or set for child tools.";
     GhToken = "GH_TOKEN": String, foreign, public, "Foreign variable `GH_TOKEN` read from or set for child tools.";

@@ -41,12 +41,24 @@ pub(crate) use store_budget::{run_cache_gc_command, run_cache_stats_command};
 pub(crate) use trim::{run_cache_prune_target_command, run_cache_trim_target_command, TrimProfile};
 
 pub(crate) fn clear_zccache_cache() -> Result<(), SoldrError> {
-    // soldr#1368: no externally-resolved zccache binary to run
-    // `zccache clear` against — compile caching lives in the soldr-daemon
-    // embedded service. `soldr cache clean` now just removes soldr's own
-    // on-disk zccache state directory.
     let paths = SoldrPaths::new()?;
-    let zccache_dir = managed_zccache_cache_dir(&paths)?;
+    let live_pid = crate::daemon::lifecycle::is_live(&paths);
+    clear_zccache_cache_in(&paths, live_pid)
+}
+
+pub(crate) fn clear_zccache_cache_in(
+    paths: &SoldrPaths,
+    live_daemon_pid: Option<u32>,
+) -> Result<(), SoldrError> {
+    // soldr#3992: never delete the embedded zccache state tree out from under a
+    // live daemon (which races background writers and fails with ENOTEMPTY).
+    if let Some(pid) = live_daemon_pid {
+        return Err(SoldrError::Other(format!(
+            "cannot clean zccache state while soldr-daemon (PID {pid}) is running; \
+             run `soldr daemon stop` first, then retry `soldr clean`"
+        )));
+    }
+    let zccache_dir = managed_zccache_cache_dir(paths)?;
 
     if zccache_dir.exists() {
         std::fs::remove_dir_all(&zccache_dir)?;
@@ -435,4 +447,29 @@ pub(crate) fn print_json<T: Serialize>(value: &T) -> Result<(), SoldrError> {
         .map_err(|e| SoldrError::Other(format!("failed to serialize JSON output: {e}")))?;
     println!();
     Ok(())
+}
+
+#[cfg(test)]
+mod clean_tests {
+    use super::*;
+
+    #[test]
+    fn clear_zccache_refuses_when_daemon_is_live_and_cleans_when_stopped() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(dir.path().join("root"));
+        let zccache_dir = managed_zccache_cache_dir(&paths).unwrap();
+        std::fs::create_dir_all(&zccache_dir).unwrap();
+        std::fs::write(zccache_dir.join("marker"), b"live").unwrap();
+
+        let err = clear_zccache_cache_in(&paths, Some(42424))
+            .expect_err("live daemon must block zccache deletion");
+        assert!(
+            err.to_string().contains("42424") && err.to_string().contains("soldr daemon stop"),
+            "unexpected error: {err}"
+        );
+        assert!(zccache_dir.exists(), "live daemon dir must stay intact");
+
+        clear_zccache_cache_in(&paths, None).expect("stopped daemon cleans cleanly");
+        assert!(!zccache_dir.exists());
+    }
 }

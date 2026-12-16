@@ -20,9 +20,72 @@
 //! `<shared_tools_root>/<rel_from_root>` paths are also checked after any
 //! explicit `SOLDR_TOOLCHAIN_LOWER`.
 
+use std::collections::HashSet;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::core::SoldrPaths;
+
+/// Emit a single-write append-only JSONL record to `FORGE_NODE_CACHE_RESTORE_LOG`
+/// when `SOLDR_TOOLCHAIN_LOWER` is configured and a bundle lookup misses before
+/// falling back to a writable install (soldr#4826).
+///
+/// Deduplicated per process by `(asset, version, rel_path)` and strictly
+/// best-effort: silent no-op when either env var is unset or the log path is
+/// unwritable. Never records URLs or credentials.
+pub(crate) fn record_lower_miss(
+    paths: &SoldrPaths,
+    asset: &str,
+    version: &str,
+    install_path: &Path,
+) {
+    if crate::core::toolchain_lower().is_none() {
+        return;
+    }
+    let Some(log_path) = crate::core::EnvKey::ForgeNodeCacheRestoreLog
+        .get_os()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    else {
+        return;
+    };
+    let rel_path = install_path
+        .strip_prefix(&paths.bin)
+        .or_else(|_| install_path.strip_prefix(&paths.root))
+        .unwrap_or(install_path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    record_lower_miss_to_path(&log_path, asset, version, &rel_path);
+}
+
+fn record_lower_miss_to_path(log_path: &Path, asset: &str, version: &str, rel_path: &str) {
+    static SEEN: OnceLock<soldr_platform::sync::Mutex<HashSet<(String, String, String)>>> =
+        OnceLock::new();
+    let key = (asset.to_string(), version.to_string(), rel_path.to_string());
+    let inserted = SEEN.get_or_init(Default::default).lock().insert(key);
+    if !inserted {
+        return;
+    }
+    let record = serde_json::json!({
+        "event": "toolchain_lower_miss",
+        "asset": asset,
+        "version": version,
+        "rel_path": rel_path,
+    });
+    let mut line = match serde_json::to_string(&record) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    line.push('\n');
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
 
 /// Candidate read-only paths in `SOLDR_TOOLCHAIN_LOWER` and
 /// `paths.shared_tools_root` corresponding to `install_path` under `paths.bin`.
@@ -135,5 +198,23 @@ mod tests {
                 .any(|p| p.starts_with(&shared)),
             "SoldrPaths::scoped must never consult host shared_tools_root for sdk/"
         );
+    }
+
+    #[test]
+    fn record_lower_miss_writes_deduped_jsonl_without_urls() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let log_path = dir.path().join("restore-misses.jsonl");
+        let unique_ver = format!("v4826-{}", std::process::id());
+        record_lower_miss_to_path(&log_path, "zig", &unique_ver, "zig-0.14.0");
+        record_lower_miss_to_path(&log_path, "zig", &unique_ver, "zig-0.14.0");
+        record_lower_miss_to_path(&log_path, "reld", &unique_ver, "reld-0.1.0");
+
+        let body = std::fs::read_to_string(&log_path).unwrap();
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines.len(), 2, "duplicate miss must be deduped: {body}");
+        assert!(lines[0].contains("\"event\":\"toolchain_lower_miss\""));
+        assert!(lines[0].contains("\"asset\":\"zig\""));
+        assert!(lines[0].contains("\"rel_path\":\"zig-0.14.0\""));
+        assert!(!body.contains("http://") && !body.contains("https://"));
     }
 }
