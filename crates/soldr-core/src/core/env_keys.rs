@@ -583,6 +583,7 @@ env_keys! {
     SoldrRustfmtAdmissionTrace = "SOLDR_RUSTFMT_ADMISSION_TRACE": Bool, owned, public, "Soldr configuration variable `SOLDR_RUSTFMT_ADMISSION_TRACE`.";
     SoldrRustupArchiveCacheMaxMb = "SOLDR_RUSTUP_ARCHIVE_CACHE_MAX_MB": Int, owned, public, "Byte bound, in MiB, of soldr's store of verified toolchain archives; default 4096, 0 disables the store.";
     SoldrRustupHome = "SOLDR_RUSTUP_HOME": Path, owned, public, "Location of the soldr-managed rustup home; default ~/.soldr/rustup, shared by every SOLDR_CACHE_DIR root.";
+    SoldrRustupHomeLockHeld = "SOLDR_RUSTUP_HOME_LOCK_HELD": Path, owned, internal, "Canonical RUSTUP_HOME whose rustup home lock is already held by an ancestor soldr process (soldr#4836).";
     SoldrRustupInitTimeoutSecs = "SOLDR_RUSTUP_INIT_TIMEOUT_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_RUSTUP_INIT_TIMEOUT_SECS`.";
     SoldrRustupInitTripleOverride = "SOLDR_RUSTUP_INIT_TRIPLE_OVERRIDE": String, owned, internal, "Soldr configuration variable `SOLDR_RUSTUP_INIT_TRIPLE_OVERRIDE`.";
     SoldrRustupInitUrlOverride = "SOLDR_RUSTUP_INIT_URL_OVERRIDE": String, owned, internal, "Soldr configuration variable `SOLDR_RUSTUP_INIT_URL_OVERRIDE`.";

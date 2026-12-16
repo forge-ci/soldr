@@ -97,11 +97,16 @@ pub fn detect_unclean_shutdown(paths: &SoldrPaths) {
     let journal = fs::read_to_string(daemon_lifecycle_log_path(paths)).unwrap_or_default();
     let has_exit_record = journal.lines().any(|line| {
         line.contains(&format!("\"pid\":{dead_pid},"))
-            && (line.contains("\"event\":\"died-") || line.contains("\"event\":\"exit\""))
+            && (line.contains("\"event\":\"died-")
+                || line.contains("\"event\":\"exit\"")
+                || line.contains("\"event\":\"daemon_exit\""))
     });
     if has_exit_record {
         return;
     }
+    let mut exit = DaemonExitRecord::new(dead_pid, DaemonExitReason::UnknownUncleanExit);
+    exit.detail = Some("previous daemon exited without writing a daemon_exit record".to_string());
+    record_daemon_exit(paths, &exit);
     append_lifecycle_event_with(
         paths,
         "unclean-shutdown-detected",

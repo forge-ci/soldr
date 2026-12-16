@@ -47,27 +47,6 @@ fn link_lower_into_rustup_home(home: &Path, lower: &Path) -> std::io::Result<()>
     }
 }
 
-/// A provided toolchain is never mutated: a present component or target is
-/// already installed, a missing one is the typed read-only-lower error.
-fn lower_toolchain_add(
-    channel: &str,
-    what: &str,
-    present: impl FnOnce(&std::path::Path) -> bool,
-) -> Option<Result<i32, SoldrError>> {
-    let dir = lower_toolchain_dir(channel)?;
-    if present(&dir) {
-        return Some(Ok(0));
-    }
-    let lower = crate::core::toolchain_lower().unwrap_or_default();
-    Some(Err(SoldrError::ToolchainLowerReadOnly(
-        crate::core::ReadOnlyLowerError {
-            what: what.to_string(),
-            channel: channel.to_string(),
-            lower: lower.display().to_string(),
-        },
-    )))
-}
-
 /// soldr#4934: documentation components never take part in a build, so a read-only
 /// lower without one is not worth a failed job (or a writable copy of the whole
 /// toolchain, 2.4 GB per slot on the Dells). Anything else, and everything under
@@ -177,6 +156,16 @@ pub(crate) fn provision_writable_on_lower_miss(
     if !detach_lower_link(home, channel, host, &lower_root, strict, what)? {
         return Ok(());
     }
+    install_writable_after_detach(home, cargo_home, channel, &lower_root, what)
+}
+
+fn install_writable_after_detach(
+    home: &Path,
+    cargo_home: &Path,
+    channel: &str,
+    lower_root: &Path,
+    what: &str,
+) -> Result<(), SoldrError> {
     eprintln!(
         "soldr: the read-only toolchain lower {} has {channel} but not {what}; installing a \
          writable {channel} in {} (the lower is left untouched). Add {what} to the lower image \
@@ -277,35 +266,117 @@ fn build_rustup_component_command(
     command
 }
 
+fn read_only_lower_error(channel: &str, what: &str, lower_root: &Path) -> SoldrError {
+    SoldrError::ToolchainLowerReadOnly(crate::core::ReadOnlyLowerError {
+        what: what.to_string(),
+        channel: channel.to_string(),
+        lower: lower_root.display().to_string(),
+    })
+}
+
+fn effective_cargo_home_for_lower() -> Result<PathBuf, SoldrError> {
+    let paths = crate::core::SoldrPaths::new()?;
+    let env = crate::core::toolchain_homes::ToolchainEnv::from_process();
+    Ok(
+        crate::core::toolchain_homes::ToolchainHomes::provision(&env, &paths)
+            .cargo_home
+            .value,
+    )
+}
+
+struct LowerAddContext<'a> {
+    home: Option<&'a Path>,
+    channel: &'a str,
+    host: &'a str,
+    lower_root: &'a Path,
+    lower_dir: &'a Path,
+    strict: bool,
+}
+
+/// soldr#4851: decide whether a component/target add against a lower-backed
+/// toolchain is a hit (`Ok(true)` — zero rustup calls), must fail closed under
+/// `strict` or missing home, or should detach the lower link and install a
+/// writable toolchain under the home lock before running the rustup mutation.
+fn resolve_lower_for_add(
+    ctx: &LowerAddContext<'_>,
+    what: &str,
+    present_in_lower: bool,
+    install_writable: impl FnOnce(&Path) -> Result<(), SoldrError>,
+) -> Result<bool, SoldrError> {
+    if present_in_lower {
+        return Ok(true);
+    }
+    let Some(home) = ctx.home else {
+        return Err(read_only_lower_error(ctx.channel, what, ctx.lower_root));
+    };
+    if ctx.strict {
+        return Err(read_only_lower_error(ctx.channel, what, ctx.lower_root));
+    }
+    // Re-check under the caller's held lock: a sibling may have already detached
+    // the lower link and installed a writable copy.
+    if home_has_distinct_toolchain(home, ctx.channel, ctx.lower_dir) {
+        return Ok(false);
+    }
+    if detach_lower_link(
+        home,
+        ctx.channel,
+        ctx.host,
+        ctx.lower_root,
+        ctx.strict,
+        what,
+    )? {
+        install_writable(home)?;
+    }
+    Ok(false)
+}
+
 fn rustup_component_add_at(
     home: Option<&Path>,
     channel: &str,
     component: &str,
 ) -> Result<i32, SoldrError> {
+    let host = crate::pyo3_detect::host_triple();
     let use_lower = lower_toolchain_dir(channel).filter(|lower_dir| {
         !home.is_some_and(|h| home_has_distinct_toolchain(h, channel, lower_dir))
     });
     if let Some(lower_dir) = &use_lower {
         let strict = lower_is_strict();
-        if skip_optional_component_missing_from_lower(
-            lower_dir,
-            crate::pyo3_detect::host_triple(),
-            channel,
-            component,
-            strict,
-        ) {
+        if skip_optional_component_missing_from_lower(lower_dir, host, channel, component, strict) {
             return Ok(0);
         }
-    }
-    if use_lower.is_some() {
-        let host = crate::pyo3_detect::host_triple();
-        if let Some(result) =
-            lower_toolchain_add(channel, &format!("component {component}"), |dir| {
-                crate::core::scope::lower_toolchain_has_component(dir, host, component)
-            })
-        {
-            return result;
+        if crate::core::scope::lower_toolchain_has_component(lower_dir, host, component) {
+            return Ok(0);
         }
+        let lower_root = crate::core::toolchain_lower().unwrap_or_default();
+        let what = format!("component {component}");
+        let Some(home_path) = home else {
+            return Err(read_only_lower_error(channel, &what, &lower_root));
+        };
+        if strict {
+            return Err(read_only_lower_error(channel, &what, &lower_root));
+        }
+        let cargo_home = effective_cargo_home_for_lower()?;
+        let desc = format!("rustup component add {component} --toolchain {channel}");
+        let ctx = LowerAddContext {
+            home: Some(home_path),
+            channel,
+            host,
+            lower_root: &lower_root,
+            lower_dir,
+            strict,
+        };
+        return crate::toolchain_funnel::with_home_lock_at(home_path, &desc, |_guard| {
+            let hit = resolve_lower_for_add(&ctx, &what, false, |h| {
+                install_writable_after_detach(h, &cargo_home, channel, &lower_root, &what)
+            })?;
+            if hit {
+                return Ok(0);
+            }
+            crate::core::forbid_toolchain_install_tripwire(&desc)?;
+            let mut command = build_rustup_component_command(home, "add", channel, component);
+            let status = crate::toolchain_funnel::run_mutation(&mut command, &desc)?;
+            Ok(status.code().unwrap_or(1))
+        });
     }
     crate::core::forbid_toolchain_install_tripwire(&format!(
         "rustup component add {component} --toolchain {channel}"
@@ -396,21 +467,51 @@ fn rustup_targets_add_at(
     if targets.is_empty() {
         return Ok(0);
     }
+    let host = crate::pyo3_detect::host_triple();
     let use_lower = lower_toolchain_dir(channel).filter(|lower_dir| {
         !home.is_some_and(|h| home_has_distinct_toolchain(h, channel, lower_dir))
     });
-    if use_lower.is_some() {
-        for target in targets {
-            if let Some(result) = lower_toolchain_add(channel, &format!("target {target}"), |dir| {
-                lower_has_target(dir, target)
-            }) {
-                let code = result?;
-                if code != 0 {
-                    return Ok(code);
-                }
-            }
+    if let Some(lower_dir) = &use_lower {
+        let missing: Vec<&str> = targets
+            .iter()
+            .map(String::as_str)
+            .filter(|target| !lower_has_target(lower_dir, target))
+            .collect();
+        if missing.is_empty() {
+            return Ok(0);
         }
-        return Ok(0);
+        let lower_root = crate::core::toolchain_lower().unwrap_or_default();
+        let strict = lower_is_strict();
+        let what = format!("target {}", missing.join(" "));
+        let Some(home_path) = home else {
+            return Err(read_only_lower_error(channel, &what, &lower_root));
+        };
+        if strict {
+            return Err(read_only_lower_error(channel, &what, &lower_root));
+        }
+        let cargo_home = effective_cargo_home_for_lower()?;
+        let joined = targets.join(" ");
+        let desc = format!("rustup target add {joined} --toolchain {channel}");
+        let ctx = LowerAddContext {
+            home: Some(home_path),
+            channel,
+            host,
+            lower_root: &lower_root,
+            lower_dir,
+            strict,
+        };
+        return crate::toolchain_funnel::with_home_lock_at(home_path, &desc, |_guard| {
+            let hit = resolve_lower_for_add(&ctx, &what, false, |h| {
+                install_writable_after_detach(h, &cargo_home, channel, &lower_root, &what)
+            })?;
+            if hit {
+                return Ok(0);
+            }
+            crate::core::forbid_toolchain_install_tripwire(&desc)?;
+            let mut command = build_rustup_targets_add_command(home, channel, targets);
+            let status = crate::toolchain_funnel::run_mutation(&mut command, &desc)?;
+            Ok(status.code().unwrap_or(1))
+        });
     }
     let joined = targets.join(" ");
     crate::core::forbid_toolchain_install_tripwire(&format!(
@@ -624,6 +725,68 @@ mod tests {
             );
         }
         // Nothing was written: no copy, no link removed.
+        assert_eq!(listing(&lower), before);
+    }
+
+    /// soldr#4851: a hit on a lower-backed toolchain returns `Ok(true)` with
+    /// zero rustup calls; a miss when non-strict detaches the link, triggers
+    /// writable installation, and leaves the lower byte-identical.
+    #[test]
+    fn resolve_lower_for_add_short_circuits_hits_and_detaches_misses() {
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let channel = "nightly-2026-08-15";
+        let host = crate::pyo3_detect::host_triple();
+        let name = format!("{channel}-{host}");
+        let (lower, home, lower_dir) = lower_backed_home(root.path(), &name);
+        let before = listing(&lower);
+
+        let mut installs = 0usize;
+        let non_strict = LowerAddContext {
+            home: Some(&home),
+            channel,
+            host,
+            lower_root: &lower,
+            lower_dir: &lower_dir,
+            strict: false,
+        };
+        let hit = resolve_lower_for_add(&non_strict, "component rust-src", true, |_| {
+            installs += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert!(hit);
+        assert_eq!(installs, 0);
+        assert!(std::fs::symlink_metadata(home.join("toolchains").join(&name)).is_ok());
+
+        // Strict miss fails closed and preserves link.
+        let strict_ctx = LowerAddContext {
+            strict: true,
+            ..non_strict
+        };
+        let strict_err = resolve_lower_for_add(&strict_ctx, "component rust-src", false, |_| {
+            installs += 1;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(strict_err, SoldrError::ToolchainLowerReadOnly(_)));
+        assert_eq!(installs, 0);
+        assert!(std::fs::symlink_metadata(home.join("toolchains").join(&name)).is_ok());
+
+        // Non-strict miss detaches the link and requests writable install.
+        let hit = resolve_lower_for_add(&non_strict, "component rust-src", false, |h| {
+            installs += 1;
+            let dir = h.join("toolchains").join(&name);
+            write_stub_toolchain(&dir);
+            let std_lib_dir = dir.join("lib/rustlib").join(host).join("lib");
+            std::fs::create_dir_all(&std_lib_dir).unwrap();
+            std::fs::write(std_lib_dir.join("libcore-test.rlib"), "").unwrap();
+            std::fs::write(std_lib_dir.join("libstd-test.rlib"), "").unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(!hit);
+        assert_eq!(installs, 1);
+        assert!(home_has_distinct_toolchain(&home, channel, &lower_dir));
         assert_eq!(listing(&lower), before);
     }
 }

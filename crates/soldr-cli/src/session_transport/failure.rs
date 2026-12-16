@@ -75,6 +75,23 @@ pub(super) fn format_connection_failure(
             "\nsoldr: daemon pid={} recently exited with {}.",
             exit.pid, exit.summary
         ));
+        if let Some(reason) = &exit.reason {
+            if !exit.summary.contains(reason) {
+                text.push_str(&format!("\nsoldr: daemon exit reason: {reason}"));
+            }
+        }
+        if let Some(sender_pid) = exit.sender_pid {
+            if !exit.summary.contains("sender_pid=") {
+                text.push_str(&format!(
+                    "\nsoldr: terminating signal sent by pid={sender_pid}"
+                ));
+            }
+        }
+        if let Some(hint) = &exit.hint {
+            if !exit.summary.contains(hint) {
+                text.push_str(&format!("\nsoldr: hint: {hint}"));
+            }
+        }
         if let Some(cause) = &exit.watchdog_cause {
             text.push_str(&format!(
                 "\nsoldr: last daemon watchdog diagnostic: {cause}"

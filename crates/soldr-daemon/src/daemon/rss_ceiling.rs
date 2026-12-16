@@ -634,6 +634,20 @@ fn die_on_breach(
             );
         }
     }
+    if role == ProcessRole::Daemon {
+        let mut record = crate::daemon::lifecycle::DaemonExitRecord::new(
+            pid,
+            crate::daemon::lifecycle::DaemonExitReason::RssCeiling,
+        );
+        record.in_flight_compiles =
+            u32::try_from(crate::daemon::inflight_compiles::count()).unwrap_or(u32::MAX);
+        record.exit_code = Some(1);
+        record.detail = Some(format!(
+            "rss={}B peak={}B ceiling={}B",
+            last_rss_bytes, peak_rss_bytes, ceiling_bytes
+        ));
+        crate::daemon::lifecycle::record_daemon_exit(paths, &record);
+    }
     std::process::exit(1);
 }
 

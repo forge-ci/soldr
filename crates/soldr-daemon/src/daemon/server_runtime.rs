@@ -248,7 +248,7 @@ async fn run_async_recording(
     // receipt is acknowledged at once -- see `ControlContext`. soldr#3096: the
     // terminate future is constructed before any accept loop can make the
     // daemon observably ready; see the terminate hook below.
-    let terminate_signal = crate::platform::process::signal::wait_for_terminate_signal();
+    let daemon_signal = crate::platform::process::signal::wait_for_daemon_signal();
     let shutdown = Arc::new(crate::daemon::maintenance::ShutdownSignal::default());
     let (state_publisher, state_source) = kernal_api::rt::tokio::sync::watch::channel(None);
     let control = ControlContext::new(daemon_identity.clone(), Arc::clone(&shutdown), state_source);
@@ -273,23 +273,15 @@ async fn run_async_recording(
         "spawn",
         crate::daemon::lifecycle::LifecycleDetails::recording_daemon_identity(),
     );
-    // A panic previously left no exit record at all (soldr#2436 fact 4).
+    // A panic previously left no exit record at all (soldr#2436, soldr#4196).
     // Chain the default hook so backtraces still print.
-    {
-        let panic_paths = paths.clone();
-        let default_hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            crate::daemon::lifecycle::append_lifecycle_event_with(
-                &panic_paths,
-                "died-panic",
-                crate::daemon::lifecycle::LifecycleDetails {
-                    reason: Some(crate::daemon::lifecycle::LifecycleReason::Panic),
-                    ..crate::daemon::lifecycle::LifecycleDetails::recording_daemon_identity()
-                },
-            );
-            default_hook(info);
-        }));
-    }
+    crate::daemon::lifecycle::install_daemon_panic_hook(
+        paths.clone(),
+        crate::daemon::lifecycle::ExitIdentity::for_current_daemon(
+            Some(daemon_identity.started_at_unix_ms),
+            start_instant,
+        ),
+    );
     bringup.phase(crate::daemon::bringup::phase::LIFECYCLE_JOURNAL);
     let mut session_identity = daemon_identity.clone();
     session_identity.ipc_endpoint.path =
@@ -488,50 +480,19 @@ async fn run_async_recording(
         })
     });
 
-    let signal_state = state.clone();
-    kernal_api::rt::tokio::spawn(async move {
-        if (kernal_api::rt::tokio::signal::ctrl_c().await).is_ok() {
-            signal_state.shutdown.request();
-        }
-    });
-    // Issue #1286 (F1) originally hooked SIGTERM into this same graceful
-    // path so `pkill soldr-daemon` / container stop / service managers
-    // (which all send TERM, not INT) would drain the embedded zccache's
-    // in-memory artifact index + depgraph instead of discarding it.
-    //
-    // soldr#3059 reverses that. Measurement showed the drain this path
-    // triggers is unbounded in practice (maintenance's `spawn_blocking`
-    // deletion worker, an untimed zccache publication barrier), while a
-    // container SIGKILLs ~10s after TERM and systemd's default is ~90s —
-    // both well under the 240s watchdog grace below. "Drain gracefully"
-    // therefore meant "get SIGKILLed mid-drain": the same state loss the
-    // graceful path exists to avoid, plus a blocked supervisor on top.
-    // Fast and honest beats slow and killed.
-    //
-    // SIGTERM now takes a fast path directly from this task
-    // (`fast_exit_on_signal` below) instead of calling
-    // `state.shutdown.request()` — see that function's doc comment for why
-    // going through the shared flag (which SIGINT and every other shutdown
-    // trigger still use) is not equivalent here. SIGINT is deliberately
-    // left on the graceful path: it is normally sent interactively
-    // (Ctrl-C at a terminal), where the operator can escalate to SIGKILL
-    // themselves if a slow drain is unwelcome, unlike the fixed, short
-    // supervisor grace periods SIGTERM has to survive. The signal wait
-    // lives in the platform process facade. On Windows (soldr#3096) the
-    // "signal" is a named terminate event that `signal_pid(pid, false)`
-    // sets; the name printed below stays "SIGTERM" because that is the
-    // lifecycle contract's word for it and the event is precisely the
-    // Windows equivalent. The future is constructed *before* the task is
-    // spawned because the Windows implementation registers its event at
-    // call time -- a stop that races the task's first poll must still
-    // find it (see `platform/process/signal.rs`); it is therefore
-    // constructed above, before the accept loop that makes the daemon
-    // observably ready is spawned.
+    // soldr#3059 / soldr#4196: SIGTERM takes the fast-exit path while SIGINT
+    // and SIGHUP request graceful shutdown; every signal logs signal + sender_pid.
     let term_paths = paths.clone();
     let term_state = Arc::clone(&state);
     kernal_api::rt::tokio::spawn(async move {
-        if terminate_signal.await {
-            fast_exit_on_signal(&term_paths, &term_state, "SIGTERM").await;
+        if let Some(sig) = daemon_signal.await {
+            if sig.name == "SIGTERM" {
+                fast_exit_on_signal(&term_paths, &term_state, sig).await;
+            } else {
+                term_state
+                    .shutdown
+                    .request_with_cause(crate::daemon::lifecycle::ShutdownCause::Signal(sig));
+            }
         }
     });
 
@@ -541,7 +502,7 @@ async fn run_async_recording(
     drop(bringup);
 
     state.shutdown.wait().await;
-    arm_shutdown_watchdog(paths.clone());
+    arm_shutdown_watchdog(paths.clone(), state.exit_identity());
     accept_handle.abort();
     session_handle.abort();
     handoff_handle.abort();
@@ -574,9 +535,17 @@ fn acquire_root_for_startup(
         RootAcquireOutcome::Acquired(guard) => Ok(guard),
         RootAcquireOutcome::AlreadyServing(pid) => Err(ServerError::AlreadyRunning(pid)),
         RootAcquireOutcome::HeldByOtherGeneration(_) | RootAcquireOutcome::TimedOut => {
+            let detail = crate::daemon::lifecycle::describe_root_ownership_conflict(paths);
+            let mut exit = crate::daemon::lifecycle::DaemonExitRecord::new(
+                std::process::id(),
+                crate::daemon::lifecycle::DaemonExitReason::RootOwnerConflict,
+            );
+            exit.exit_code = Some(1);
+            exit.detail = Some(detail.clone());
+            crate::daemon::lifecycle::record_daemon_exit(paths, &exit);
             Err(ServerError::Io(std::io::Error::new(
                 std::io::ErrorKind::AddrInUse,
-                crate::daemon::lifecycle::describe_root_ownership_conflict(paths),
+                detail,
             )))
         }
     }
@@ -653,6 +622,8 @@ async fn finish_graceful_shutdown(
     // state. Startup already probes liveness, atomically replaces stale claims, and
     // reclaims a stale socket before binding, so retaining these artifacts is
     // safe and closes that cross-version race.
+    let cause = state.shutdown.cause();
+    crate::daemon::lifecycle::record_graceful_exit(paths, &state.exit_identity(), cause.as_ref());
     let event = if state.exit_via_idle.load(Ordering::Relaxed) {
         "died-idle"
     } else {
@@ -710,19 +681,34 @@ fn record_compiles_cut(paths: &SoldrPaths, reason: &str) {
 /// sequentially to OS page cache inside [`SIGTERM_FAST_FLUSH_BUDGET`] (250 ms,
 /// zero compaction, zero `fsync`, zero waiting on maintenance deletion workers),
 /// appends `died-signal-fast`, and exits.
-async fn fast_exit_on_signal(paths: &SoldrPaths, state: &Arc<State>, signal_name: &str) -> ! {
-    record_compiles_cut(paths, signal_name);
+async fn fast_exit_on_signal(
+    paths: &SoldrPaths,
+    state: &Arc<State>,
+    sig: crate::platform::process::signal::ReceivedSignal,
+) -> ! {
+    record_compiles_cut(paths, sig.name);
     let report = crate::daemon::sigterm_flush::flush_dirty_buffers_bounded(
         &state.event_batcher,
         state.compile_service.unit_memory_history(),
         crate::daemon::sigterm_flush::SIGTERM_FAST_FLUSH_BUDGET,
     )
     .await;
+    let mut exit = crate::daemon::lifecycle::DaemonExitRecord::from_identity(
+        &state.exit_identity(),
+        crate::daemon::lifecycle::DaemonExitReason::Signal,
+    );
+    exit.signal = Some(sig.signal);
+    exit.signal_name = Some(sig.name.to_string());
+    exit.sender_pid = sig.sender_pid;
+    exit.exit_code = Some(1);
+    crate::daemon::lifecycle::record_daemon_exit(paths, &exit);
     crate::daemon::lifecycle::append_lifecycle_event(paths, "died-signal-fast");
     eprintln!(
-        "soldr-daemon: {signal_name} received (pid {pid}); bounded fast-flush \
+        "soldr-daemon: {} received (pid {pid}, sender_pid={:?}); bounded fast-flush \
          (soldr#4704) elapsed_ms={} events_flushed={} unit_memory_flushed={} \
          timed_out={}; 'died-signal-fast' written; exiting 1",
+        sig.name,
+        sig.sender_pid,
         report.elapsed.as_millis(),
         report.events_flushed,
         report.unit_memory_flushed,
@@ -806,7 +792,10 @@ pub(crate) fn parse_watchdog_grace(raw: Option<&str>) -> Option<Duration> {
 /// clean drain (the normal `Ok(())` return from the caller) still reaches
 /// the process's ordinary `main` exit path and still exits 0; only this
 /// expiry arm changes.
-fn arm_shutdown_watchdog(paths: SoldrPaths) {
+fn arm_shutdown_watchdog(
+    paths: SoldrPaths,
+    identity: crate::daemon::lifecycle::ExitIdentity,
+) {
     let Some(grace) = shutdown_watchdog_grace() else {
         return;
     };
@@ -820,11 +809,13 @@ fn arm_shutdown_watchdog(paths: SoldrPaths) {
                 "graceful shutdown did not complete within the watchdog grace; \
                  exiting now. Cache state may not be fully flushed."
             );
-            // Record the expiry in the lifecycle JSONL before exiting: the
-            // ordinary `died-idle`/`died-shutdown` event at the end of the
-            // graceful path may never run if teardown is genuinely wedged,
-            // so without this line a watchdog-forced exit and a clean one
-            // are indistinguishable in the log.
+            let mut exit = crate::daemon::lifecycle::DaemonExitRecord::from_identity(
+                &identity,
+                crate::daemon::lifecycle::DaemonExitReason::WatchdogExpired,
+            );
+            exit.exit_code = Some(SHUTDOWN_WATCHDOG_EXIT_CODE);
+            exit.detail = Some(format!("shutdown grace {}s expired", grace.as_secs()));
+            crate::daemon::lifecycle::record_daemon_exit(&paths, &exit);
             crate::daemon::lifecycle::append_lifecycle_event(&paths, "shutdown-watchdog-expired");
             std::process::exit(SHUTDOWN_WATCHDOG_EXIT_CODE);
         })

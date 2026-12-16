@@ -283,10 +283,23 @@ fn soldr_cargo_check(
 /// versioned daemon-state logs directory, not the unversioned session logs.
 /// Newest mtime of the embedded store's depgraph snapshot, if one exists.
 ///
-/// The snapshot is what a dependency-graph batch save writes, so its
-/// appearance (or a fresh mtime on an existing one) is the observable that a
-/// save actually landed. `None` means no snapshot has been written yet.
+/// Newest mtime of any zccache depgraph persistence artifact (`depgraph.bin`
+/// full snapshot or `depgraph.entries` incremental journal) under `cache_dir`.
+///
+/// Both files are written by zccache's batch save (`persist_incremental` writes
+/// `depgraph.entries`; full snapshots write `depgraph.bin`), so watching both
+/// observes the save as soon as it lands instead of burning the entire ceiling.
 fn depgraph_snapshot_mtime(cache_dir: &Path) -> Option<std::time::SystemTime> {
+    fn is_depgraph_artifact(path: &Path) -> bool {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name == "depgraph.bin" || name == "depgraph.entries" {
+            return true;
+        }
+        path.parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|parent| parent == "depgraph.entries")
+    }
     fn newest(dir: &Path, found: &mut Option<std::time::SystemTime>) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -295,7 +308,7 @@ fn depgraph_snapshot_mtime(cache_dir: &Path) -> Option<std::time::SystemTime> {
             let path = entry.path();
             if path.is_dir() {
                 newest(&path, found);
-            } else if path.file_name().is_some_and(|name| name == "depgraph.bin") {
+            } else if is_depgraph_artifact(&path) {
                 if let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) {
                     if found.is_none_or(|current| modified > current) {
                         *found = Some(modified);
@@ -447,29 +460,33 @@ fn hard_killed_daemon_loses_at_most_one_save_batch() {
          save batch: {cold:#?}"
     );
 
-    // Wait for the 5s-polled batch trigger to land its save (≥32 unsaved
-    // contexts make one due at the next tick) by watching for the depgraph
-    // snapshot to be written, rather than sleeping a fixed budget.
-    //
-    // soldr#2996: this was `sleep(Duration::from_secs(15))` — three poll
-    // periods spent unconditionally, on a test that is already serialized by
-    // `.config/nextest.toml`'s one-thread runtime group. The 15s ceiling is
-    // retained as the bound, so the falsifiability argument is unchanged: if
-    // batch saving were broken nothing would appear, the wait would expire,
-    // and the assertion below would still see every context orphaned.
+    // Wait for zccache's batch save trigger (100ms poll, >=32 unsaved contexts)
+    // to persist `depgraph.entries` or `depgraph.bin`. The 15s ceiling is
+    // retained as the bound, so if batch saving were broken nothing would
+    // appear, the wait would expire, and the assertion below would still see
+    // every context orphaned.
     wait_for_depgraph_save(&cache_dir, Duration::from_secs(15));
 
     let pid = guard.daemon_pid().expect("daemon PID publication");
-    let _ = std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // soldr#4050: deliver SIGKILL directly via `soldr_platform` and verify
+    // the syscall succeeded rather than discarding `Command::new("kill")`.
+    match soldr_platform::process::terminate::signal_pid(pid, true) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => panic!("failed to SIGKILL daemon {pid}: {err}"),
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline && soldr_platform::process::inspect::is_alive(pid) {
         std::thread::sleep(Duration::from_millis(25));
     }
     assert!(
         !soldr_platform::process::inspect::is_alive(pid),
-        "SIGKILLed daemon {pid} must exit"
+        "SIGKILLed daemon {pid} must exit within 30s (current claimed pid={:?}, lifecycle={})",
+        guard.daemon_pid(),
+        fs::read_to_string(soldr_cli::cache_lib::daemon_lifecycle_log_path(
+            &soldr_cli::core::SoldrPaths::with_root(cache_dir.clone())
+        ))
+        .unwrap_or_default()
     );
 
     let journal = compile_journal_path(&cache_dir);

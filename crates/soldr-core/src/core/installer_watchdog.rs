@@ -284,6 +284,7 @@ fn run_installer_command_inner(
     stderr_tail: Option<&Arc<Mutex<Vec<u8>>>>,
 ) -> Result<InstallerCommandResult, SoldrError> {
     configure_installer_process_tree(command);
+    super::rustup_home_lock::apply_held_lock_env(command);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = {
         // soldr#3098: spawns share, staged writes exclude.

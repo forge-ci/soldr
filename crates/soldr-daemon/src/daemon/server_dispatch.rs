@@ -400,6 +400,8 @@ where
             let _ = write_frame_async(&mut stream, &Response::DiagnosticsDump { report }).await;
         }
         Request::Shutdown => {
+            let requester_pid = peer.pid;
+            let requester_exe = peer.exe.clone();
             peer.record_shutdown_requested(&state.paths, state.daemon_identity.started_at_unix_ms);
             let _ = write_frame_async(
                 &mut stream,
@@ -409,7 +411,12 @@ where
                 }),
             )
             .await;
-            state.shutdown.request();
+            state
+                .shutdown
+                .request_with_cause(crate::daemon::lifecycle::ShutdownCause::StopRequest {
+                    requester_pid,
+                    requester_exe,
+                });
         }
         Request::FlushCaches => {
             let _ = write_frame_async(&mut stream, &flush_caches(&state).await).await;

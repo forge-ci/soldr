@@ -80,6 +80,18 @@ pub fn run() -> i32 {
             0
         }
         Err(err) => {
+            if let Ok(paths) = crate::core::SoldrPaths::new() {
+                let pid = std::process::id();
+                if !crate::daemon::lifecycle::has_daemon_exit_for_pid(&paths, pid) {
+                    let mut exit = crate::daemon::lifecycle::DaemonExitRecord::new(
+                        pid,
+                        crate::daemon::lifecycle::DaemonExitReason::FatalError,
+                    );
+                    exit.exit_code = Some(1);
+                    exit.detail = Some(format!("{err:?}"));
+                    crate::daemon::lifecycle::record_daemon_exit(&paths, &exit);
+                }
+            }
             eprintln!("soldr-daemon failed: {err:?}");
             // soldr#4204: mark that a diagnostic was printed so the #2024
             // silent-exit guard does not append a misleading "fault in soldr"

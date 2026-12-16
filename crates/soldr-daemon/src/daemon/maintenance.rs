@@ -264,7 +264,7 @@ async fn run_loop_inner<F, Fut>(
                 "soldr-daemon: own executable no longer exists after {} checks;                  shutting down to release the soldr root (soldr#1987)",
                 missing_image.strikes()
             );
-            shutdown.request();
+            shutdown.request_with_cause(crate::daemon::lifecycle::ShutdownCause::MissingImage);
             break;
         }
         // soldr#3164: keep this daemon's own image ledger fresh so the

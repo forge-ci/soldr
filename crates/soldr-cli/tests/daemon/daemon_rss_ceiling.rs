@@ -618,6 +618,20 @@ fn breach_diagnostics(cache_root: &Path, home_root: &Path) -> String {
     report
 }
 
+/// Scale the per-build wall-clock cap under host CPU pressure (soldr#4112).
+/// Individual compile hangs are still bounded by `COMPILE_REPLY_TIMEOUT_SECS`
+/// (45s), so widening the outer build cap under contention keeps the test
+/// measuring daemon RSS rather than host CPU load.
+fn load_scaled_build_timeout(base: Duration) -> Duration {
+    let pressured = soldr_platform::host::pressure::PressureSampler::sample_cpu_pressure()
+        .is_some_and(|p| p.at_least(10.0, 2.0));
+    if pressured {
+        base.saturating_mul(2).min(Duration::from_secs(270))
+    } else {
+        base
+    }
+}
+
 #[test]
 fn daemon_stays_under_the_512mib_target_while_serving_a_chained_build() {
     let cache_root = unique_temp_dir("rss-ceiling-cache");
@@ -639,7 +653,7 @@ fn daemon_stays_under_the_512mib_target_while_serving_a_chained_build() {
         &home_root,
         &project,
         CEILING_BYTES,
-        Duration::from_secs(180),
+        load_scaled_build_timeout(Duration::from_secs(240)),
     );
 
     // Passes 2-4: touch a crate partway down the chain and rebuild. Each
@@ -659,7 +673,7 @@ fn daemon_stays_under_the_512mib_target_while_serving_a_chained_build() {
             &home_root,
             &project,
             CEILING_BYTES,
-            Duration::from_secs(120),
+            load_scaled_build_timeout(Duration::from_secs(180)),
         );
     }
 

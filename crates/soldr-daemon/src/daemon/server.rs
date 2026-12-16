@@ -393,6 +393,13 @@ struct State {
 }
 
 impl State {
+    fn exit_identity(&self) -> crate::daemon::lifecycle::ExitIdentity {
+        crate::daemon::lifecycle::ExitIdentity::for_current_daemon(
+            Some(self.daemon_identity.started_at_unix_ms),
+            self.start_instant,
+        )
+    }
+
     fn touch_activity(&self) {
         let elapsed_ms = self.start_instant.elapsed().as_millis() as u64;
         self.last_activity_ms.store(elapsed_ms, Ordering::Relaxed);

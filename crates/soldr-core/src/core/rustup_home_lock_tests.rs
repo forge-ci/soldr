@@ -357,3 +357,78 @@ fn shared_holds_coexist_and_yield_to_a_mutation() {
     assert!(try_with_rustup_home_shared_lock(&missing, || ()).is_err());
     assert!(!missing.exists());
 }
+
+#[test]
+fn apply_held_lock_env_sets_canonical_home_and_matches_multi_entry_values() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let home_a = temp.path().join("home-a");
+    let home_b = temp.path().join("home-b");
+    std::fs::create_dir_all(&home_b).unwrap();
+    let canonical_b = std::fs::canonicalize(&home_b).unwrap();
+
+    lock(&home_a, policy(60_000), |guard| {
+        let mut cmd = std::process::Command::new("rustup");
+        apply_held_lock_env(&mut cmd);
+        let env_val = cmd
+            .get_envs()
+            .find(|(k, _)| k.eq_ignore_ascii_case("SOLDR_RUSTUP_HOME_LOCK_HELD"))
+            .and_then(|(_, v)| v)
+            .expect("SOLDR_RUSTUP_HOME_LOCK_HELD must be set while lock is held");
+        assert!(inherited_env_value_matches(env_val, guard.home()));
+        assert!(!inherited_env_value_matches(env_val, &canonical_b));
+
+        let joined = std::env::join_paths([guard.home(), canonical_b.as_path()]).unwrap();
+        assert!(inherited_env_value_matches(&joined, guard.home()));
+        assert!(inherited_env_value_matches(&joined, &canonical_b));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn inherited_lock_passes_through_while_parent_holds_and_locks_when_stale() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let home = temp.path().join("rustup");
+    let release = Arc::new(AtomicBool::new(false));
+    let (holder, holding) = hold_until(&home, &release, false);
+    wait_until(&holding);
+
+    // Parent holds the lock: child with matching inherited marker passes through
+    // instead of self-deadlocking.
+    let val: Result<u32, RustupHomeLockError> =
+        lock_and_run_inner(&home, "child", Some(policy(100)), |_| true, |_guard| Ok(42));
+    assert_eq!(val.unwrap(), 42);
+
+    release.store(true, Ordering::SeqCst);
+    holder.join().unwrap();
+
+    // Parent released the lock: stale inherited marker must still take the real lock
+    // (observable because a sibling thread's try_lock returns Busy while inside).
+    let sibling_blocked: Result<bool, RustupHomeLockError> = lock_and_run_inner(
+        &home,
+        "stale-child",
+        Some(policy(100)),
+        |_| true,
+        |guard| {
+            let locked_home = guard.home().to_path_buf();
+            let busy = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        matches!(
+                            try_with_rustup_home_lock(&locked_home, "probe", |_| {
+                                Ok::<(), RustupHomeLockError>(())
+                            }),
+                            Err(RustupHomeLockError::Busy { .. })
+                        )
+                    })
+                    .join()
+                    .unwrap()
+            });
+            Ok(busy)
+        },
+    );
+    assert!(
+        sibling_blocked.unwrap(),
+        "stale SOLDR_RUSTUP_HOME_LOCK_HELD must acquire the real lock when free"
+    );
+}
