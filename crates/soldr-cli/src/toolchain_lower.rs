@@ -326,8 +326,12 @@ fn resolve_lower_for_add(
         what,
     )? {
         install_writable(home)?;
+        return Ok(false);
     }
-    Ok(false)
+    // Lower is served directly without a detachable host-qualified link in
+    // `home` (for example a bare-named `<channel>` lower): preserve the typed
+    // read-only-lower error instead of bypassing it to rustup.
+    Err(read_only_lower_error(ctx.channel, what, ctx.lower_root))
 }
 
 fn rustup_component_add_at(
@@ -788,5 +792,21 @@ mod tests {
         assert_eq!(installs, 1);
         assert!(home_has_distinct_toolchain(&home, channel, &lower_dir));
         assert_eq!(listing(&lower), before);
+
+        // Unlinked lower (no link in `home` to detach, e.g. bare-named or
+        // direct lower scope): keep the typed read-only-lower error.
+        let unlinked_home = root.path().join("unlinked-home");
+        std::fs::create_dir_all(&unlinked_home).unwrap();
+        let unlinked_ctx = LowerAddContext {
+            home: Some(&unlinked_home),
+            ..non_strict
+        };
+        let err = resolve_lower_for_add(&unlinked_ctx, "component clippy", false, |_| {
+            installs += 1;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(err, SoldrError::ToolchainLowerReadOnly(_)));
+        assert_eq!(installs, 1);
     }
 }
