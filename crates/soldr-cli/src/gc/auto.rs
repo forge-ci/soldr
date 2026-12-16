@@ -346,7 +346,7 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
     }
 
     let auto_paths = enumerate_auto_gc_paths(&paths);
-    let probe = SystemVolumeProbe;
+    let probe = QuotaAwareVolumeProbe::new(validated.max_total_gb, auto_paths.clone());
     let plans = crate::cache_lib::auto_gc::plan_auto_gc(&validated, &auto_paths, &probe, &probe);
     if plans.is_empty() {
         return;

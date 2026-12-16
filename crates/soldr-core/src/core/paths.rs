@@ -884,6 +884,9 @@ pub struct AutoGcConfig {
     /// daily background pass as stale-target eviction. Defaults to `true`.
     #[serde(default = "AutoGcConfig::default_dedupe_targets")]
     pub dedupe_targets: bool,
+    /// Optional GiB cap for Soldr-managed state (cache, targets, SDKs, broker copies; `0` = off; soldr#4579).
+    #[serde(default)]
+    pub max_total_gb: u64,
 }
 
 impl AutoGcConfig {
@@ -918,6 +921,7 @@ impl Default for AutoGcConfig {
             min_age_secs: Self::default_min_age_secs(),
             stale_target_days: Self::default_stale_target_days(),
             dedupe_targets: Self::default_dedupe_targets(),
+            max_total_gb: 0,
         }
     }
 }

@@ -813,3 +813,63 @@ fn active_host_build_lease_does_not_block_stale_target_reclaim_of_idle_checkout(
         "checkout A with live .cargo-lock must be preserved"
     );
 }
+
+#[test]
+fn auto_gc_config_max_total_gb_defaults_to_zero_and_parses_from_toml() {
+    let default_cfg = crate::core::AutoGcConfig::default();
+    assert_eq!(default_cfg.max_total_gb, 0);
+    let parsed: crate::core::SoldrConfig =
+        toml::from_str("[auto_gc]\nmax_total_gb = 250\n").unwrap();
+    assert_eq!(parsed.auto_gc.max_total_gb, 250);
+}
+
+#[test]
+fn enumerate_and_quota_probe_account_for_sdk_and_broker_copies() {
+    use crate::cache_lib::auto_gc::{AutoGcPath, AutoGcPathKind, DiskFreeProbe, GIB};
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let root = tmp.path().join(".soldr");
+    let sdk_dir = root.join("sdk").join("x86_64-pc-windows-msvc");
+    let broker_dir = tmp.path().join("broker-copies");
+    std::fs::create_dir_all(&sdk_dir).unwrap();
+    std::fs::create_dir_all(&broker_dir).unwrap();
+    std::fs::write(sdk_dir.join("sdk.bin"), vec![0u8; 4096]).unwrap();
+    std::fs::write(broker_dir.join("soldr.bin"), vec![0u8; 8192]).unwrap();
+
+    let mut paths = SoldrPaths::with_root(root.clone());
+    paths.shared_tools_root = root.clone();
+    let enumerated = enumerate_auto_gc_paths(&paths);
+    assert!(
+        enumerated
+            .iter()
+            .any(|p| p.kind == AutoGcPathKind::SoldrSdk && p.path == root.join("sdk")),
+        "expected SoldrSdk in enumerated auto-GC paths: {enumerated:?}"
+    );
+
+    let probe = QuotaAwareVolumeProbe::new(
+        1,
+        vec![
+            AutoGcPath {
+                kind: AutoGcPathKind::SoldrSdk,
+                path: root.join("sdk"),
+            },
+            AutoGcPath {
+                kind: AutoGcPathKind::BrokerCopies,
+                path: broker_dir.clone(),
+            },
+        ],
+    );
+    let headroom = probe
+        .quota_headroom_bytes(&root)
+        .expect("quota headroom for 1 GiB cap");
+    assert!(
+        headroom <= GIB - 12_288,
+        "SDK (4 KiB) + broker copies (8 KiB) must reduce quota headroom below 1 GiB: {headroom}"
+    );
+    assert!(
+        QuotaAwareVolumeProbe::new(0, Vec::new())
+            .quota_headroom_bytes(&root)
+            .is_none(),
+        "max_total_gb = 0 disables quota headroom"
+    );
+}

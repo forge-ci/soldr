@@ -489,3 +489,185 @@ fn local_git_merge_evidence_requires_proven_ancestry_not_branch_name() {
     );
     assert!(sha_unmerged.is_some());
 }
+
+/// Probe with plenty of physical free space (50% of volume) but tight quota
+/// headroom (`min(free_bytes, quota_headroom_bytes)` < 10% trigger) that rises
+/// as tracked paths are removed (soldr#4579).
+struct QuotaReactiveDiskProbe {
+    capacity: u64,
+    physical_free: u64,
+    base_quota_headroom: u64,
+    tracked_targets: Vec<(PathBuf, u64)>,
+}
+
+impl DiskFreeProbe for QuotaReactiveDiskProbe {
+    fn free_bytes(&self, _path: &Path) -> Option<u64> {
+        Some(self.physical_free)
+    }
+
+    fn capacity_bytes(&self, _path: &Path) -> Option<u64> {
+        Some(self.capacity)
+    }
+
+    fn quota_headroom_bytes(&self, _path: &Path) -> Option<u64> {
+        let freed: u64 = self
+            .tracked_targets
+            .iter()
+            .filter(|(p, _)| !p.exists())
+            .map(|(_, bytes)| *bytes)
+            .sum();
+        Some(self.base_quota_headroom.saturating_add(freed))
+    }
+}
+
+/// soldr#4579: Quota headroom below trigger starts pressure reclaim even when
+/// physical disk free space is healthy (50%), and stops once quota headroom
+/// reaches the hysteresis target.
+#[test]
+fn quota_headroom_triggers_pressure_reclaim_even_with_healthy_physical_free() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dev = tmp.path().join("dev");
+    let root = tmp.path().join(".soldr");
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = SoldrPaths::with_root(root);
+
+    let first = make_target(&dev, "quota-first");
+    let second = make_target(&dev, "quota-second");
+
+    let inv = TargetInventory::open_in_memory().unwrap();
+    let now = 1_800_000_000_i64;
+    inv.record_build(&first, "vol-q", now - 10_000, 120 * GIB, false)
+        .unwrap();
+    inv.record_build(&second, "vol-q", now - 8_000, 120 * GIB, false)
+        .unwrap();
+
+    // 1000 GiB volume, 500 GiB physical free (50% healthy), but quota headroom
+    // is only 60 GiB (< 100 GiB trigger; target = 150 GiB). Removing `first`
+    // raises quota headroom to 180 GiB >= 150 GiB -> stops and spares `second`.
+    let disk = QuotaReactiveDiskProbe {
+        capacity: 1000 * GIB,
+        physical_free: 500 * GIB,
+        base_quota_headroom: 60 * GIB,
+        tracked_targets: vec![(first.clone(), 120 * GIB), (second.clone(), 120 * GIB)],
+    };
+    let options = PressureOptions {
+        min_age_secs: 3_600,
+        dev_roots: vec![dev.clone()],
+        now_unix: now,
+        cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
+        budget: Duration::from_secs(30),
+        exclude_tree: None,
+    };
+
+    let report = reclaim_volume_from_shortlist(
+        &paths,
+        &inv,
+        "vol-q",
+        &dev,
+        &AutoGcConfig::default(),
+        &disk,
+        &options,
+        None,
+        |_| {},
+    );
+
+    assert!(
+        report.target_reached,
+        "quota headroom should reach hysteresis target: {report:?}"
+    );
+    assert_eq!(report.free_bytes_before, 60 * GIB);
+    assert_eq!(report.free_bytes_after, 180 * GIB);
+    assert_eq!(report.removed_targets, vec![first]);
+    assert!(
+        second.exists(),
+        "second target must be spared once quota headroom hits hysteresis target"
+    );
+}
+
+/// soldr#4579: Pressure reclaim prunes older hash families in-place with
+/// `keep_latest` while holding `.cargo-lock` before resorting to wholesale
+/// removal, preserving the newest generation and never touching locked targets.
+#[test]
+fn pressure_keep_latest_trims_stale_generations_and_preserves_newest_and_locked() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dev = tmp.path().join("dev");
+    let root = tmp.path().join(".soldr");
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = SoldrPaths::with_root(root);
+
+    let make_multi_gen_target = |name: &str| {
+        let target = make_target(&dev, name);
+        let deps = target.join("debug").join("deps");
+        std::fs::create_dir_all(&deps).unwrap();
+        let older = deps.join("libdemo-1111111111111111.rlib");
+        let newer = deps.join("libdemo-2222222222222222.rlib");
+        std::fs::write(&older, vec![1u8; 8192]).unwrap();
+        std::fs::write(&newer, vec![2u8; 4096]).unwrap();
+        let old_time = std::time::SystemTime::now() - Duration::from_secs(7200);
+        kernal_api::fs::set_file_mtime(
+            &older,
+            kernal_api::fs::FileTime::from_system_time(old_time),
+        )
+        .unwrap();
+        (target, older, newer)
+    };
+
+    let (locked_target, locked_old, locked_new) = make_multi_gen_target("locked-multi");
+    let (idle_target, idle_old, idle_new) = make_multi_gen_target("idle-multi");
+    let _lock_guard = hold_cargo_lock(&locked_target);
+
+    let inv = TargetInventory::open_in_memory().unwrap();
+    let now = 1_800_000_000_i64;
+    inv.record_build(&locked_target, "vol-kl", now - 20_000, 20 * GIB, false)
+        .unwrap();
+    inv.record_build(&idle_target, "vol-kl", now - 10_000, 20 * GIB, false)
+        .unwrap();
+
+    // Once `idle_old` is pruned by keep_latest, free space rises above 15%.
+    let disk = ReactiveDiskProbe {
+        capacity: 1000 * GIB,
+        base_free: 80 * GIB,
+        tracked_targets: vec![(idle_old.clone(), 100 * GIB)],
+    };
+    let options = PressureOptions {
+        min_age_secs: 3_600,
+        dev_roots: vec![dev.clone()],
+        now_unix: now,
+        cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
+        budget: Duration::from_secs(30),
+        exclude_tree: None,
+    };
+
+    let report = reclaim_volume_from_shortlist(
+        &paths,
+        &inv,
+        "vol-kl",
+        &dev,
+        &AutoGcConfig::default(),
+        &disk,
+        &options,
+        None,
+        |_| {},
+    );
+
+    assert!(report.target_reached, "expected target reached: {report:?}");
+    assert_eq!(report.pruned_targets, vec![idle_target.clone()]);
+    assert!(
+        report.removed_targets.is_empty(),
+        "keep-latest trim should avoid wholesale deletion: {report:?}"
+    );
+    assert!(
+        idle_target.exists(),
+        "target dir must remain after keep-latest"
+    );
+    assert!(!idle_old.exists(), "older hash generation must be pruned");
+    assert!(idle_new.exists(), "newest hash generation must be kept");
+    assert!(
+        locked_old.exists() && locked_new.exists(),
+        "locked target must never be pruned or removed"
+    );
+    assert!(report
+        .skipped_targets
+        .iter()
+        .any(|(p, r)| p == &locked_target && r == "active_cargo_lock"));
+}

@@ -184,6 +184,19 @@ pub fn prune_target_with_lease(
     prune_target_locked_inner(opts, &|| should_stop() || lease.build_is_waiting())
 }
 
+/// Like [`prune_target_until`], for callers that already hold Cargo's
+/// per-target [`.cargo-lock` guard](super::cargo_lock::CargoLockGuard)
+/// (such as disk-pressure reclamation in `gc/pressure.rs`, which must not
+/// re-probe its own exclusive lock).
+pub fn prune_target_with_cargo_lock(
+    opts: &PruneTargetOptions,
+    _cargo_lock: &super::cargo_lock::CargoLockGuard,
+    should_stop: &dyn Fn() -> bool,
+) -> Result<PruneTargetReport, RegistryError> {
+    validate_target_dir(&opts.target_dir)?;
+    prune_target_locked_inner(opts, should_stop)
+}
+
 fn validate_target_dir(target_dir: &Path) -> Result<(), RegistryError> {
     let metadata = fs::symlink_metadata(target_dir).map_err(RegistryError::Io)?;
     if !metadata.is_dir() || is_link_or_reparse(&metadata) {

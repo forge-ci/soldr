@@ -17,7 +17,8 @@
 //!   passes.
 
 use crate::cache_lib::auto_gc::{
-    clamp_age_to_floor, free_space_thresholds, DiskFreeProbe, VolumeProbe, GIB,
+    clamp_age_to_floor, effective_headroom_bytes, free_space_thresholds, DiskFreeProbe,
+    VolumeProbe, GIB,
 };
 use crate::cache_lib::cargo_lock::{self, CargoLockProbe};
 use crate::cache_lib::path_safety::is_link_or_reparse;
@@ -59,6 +60,7 @@ pub(super) struct PressureVolumeReport {
     pub(super) trigger_bytes: u64,
     pub(super) target_bytes: u64,
     pub(super) reclaimed_bytes: u64,
+    pub(super) pruned_targets: Vec<PathBuf>,
     pub(super) removed_targets: Vec<PathBuf>,
     pub(super) skipped_targets: Vec<(PathBuf, String)>,
     pub(super) critical_warning_emitted: bool,
@@ -191,6 +193,14 @@ fn is_excluded_tree(candidate: &Path, excluded: &Path) -> bool {
     candidate == excluded || candidate.starts_with(excluded) || excluded.starts_with(candidate)
 }
 
+fn probe_effective_headroom<D: DiskFreeProbe>(disk: &D, probe_path: &Path) -> Option<u64> {
+    let free = disk.free_bytes(probe_path)?;
+    Some(effective_headroom_bytes(
+        free,
+        disk.quota_headroom_bytes(probe_path),
+    ))
+}
+
 /// Reclaim idle targets on one pressured volume purely from the precomputed
 /// SQLite shortlist (`TargetInventory::query_pressure_shortlist`), with zero
 /// filesystem discovery walks and zero network access.
@@ -218,7 +228,7 @@ pub(super) fn reclaim_volume_from_shortlist<D: DiskFreeProbe>(
         ..PressureVolumeReport::default()
     };
 
-    let Some(free_before) = disk.free_bytes(probe_path) else {
+    let Some(free_before) = probe_effective_headroom(disk, probe_path) else {
         return report;
     };
     let capacity = disk.capacity_bytes(probe_path);
@@ -281,7 +291,7 @@ pub(super) fn reclaim_volume_from_shortlist<D: DiskFreeProbe>(
     let mut current_free = free_before;
 
     for entry in shortlist {
-        current_free = disk.free_bytes(probe_path).unwrap_or(current_free);
+        current_free = probe_effective_headroom(disk, probe_path).unwrap_or(current_free);
         report.free_bytes_after = current_free;
         if current_free >= target_bytes {
             report.target_reached = true;
@@ -294,11 +304,11 @@ pub(super) fn reclaim_volume_from_shortlist<D: DiskFreeProbe>(
         // Test seam: allows simulating a build becoming active between
         // planning and reclaim.
         before_reclaim(&entry.path);
-        reclaim_one_pressure_entry(inventory, &entry, options, log_path, &mut report);
+        reclaim_one_pressure_entry(inventory, &entry, options, deadline, log_path, &mut report);
 
-        // Decide whether to stop based on ACTUAL probed free space, not
-        // estimated reclaimed bytes (#4227).
-        current_free = disk.free_bytes(probe_path).unwrap_or(current_free);
+        // Decide whether to stop based on ACTUAL probed free space / quota
+        // headroom, not estimated reclaimed bytes (#4227, #4579).
+        current_free = probe_effective_headroom(disk, probe_path).unwrap_or(current_free);
         report.free_bytes_after = current_free;
         if current_free >= target_bytes {
             report.target_reached = true;
@@ -306,7 +316,34 @@ pub(super) fn reclaim_volume_from_shortlist<D: DiskFreeProbe>(
         }
     }
 
-    current_free = disk.free_bytes(probe_path).unwrap_or(current_free);
+    current_free = probe_effective_headroom(disk, probe_path).unwrap_or(current_free);
+    finalize_pressure_report(
+        paths,
+        volume_key,
+        current_free,
+        capacity,
+        target_bytes,
+        options.now_unix,
+        log_path,
+        &mut report,
+    );
+    report
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "post-pass cooldown and critical-warning finalizer"
+)]
+fn finalize_pressure_report(
+    paths: &SoldrPaths,
+    volume_key: &str,
+    current_free: u64,
+    capacity: Option<u64>,
+    target_bytes: u64,
+    now_unix: i64,
+    log_path: Option<&Path>,
+    report: &mut PressureVolumeReport,
+) {
     report.free_bytes_after = current_free;
     if current_free >= target_bytes {
         report.target_reached = true;
@@ -315,7 +352,7 @@ pub(super) fn reclaim_volume_from_shortlist<D: DiskFreeProbe>(
     if !report.target_reached
         && (report.reclaimed_bytes == 0 || report.free_bytes_after <= report.free_bytes_before)
     {
-        record_no_progress_cooldown(paths, volume_key, options.now_unix);
+        record_no_progress_cooldown(paths, volume_key, now_unix);
     } else if report.reclaimed_bytes > 0 {
         clear_no_progress_cooldown(paths, volume_key);
     }
@@ -328,14 +365,13 @@ pub(super) fn reclaim_volume_from_shortlist<D: DiskFreeProbe>(
             }
         }
     }
-
-    report
 }
 
 fn reclaim_one_pressure_entry(
     inventory: &TargetInventory,
     entry: &TargetInventoryEntry,
     options: &PressureOptions,
+    deadline: Instant,
     log_path: Option<&Path>,
     report: &mut PressureVolumeReport,
 ) {
@@ -390,6 +426,38 @@ fn reclaim_one_pressure_entry(
             return;
         }
     };
+
+    // soldr#4579 / #4489: prune older hash families in-place first while
+    // keeping the newest generation intact (and while holding the per-target
+    // cargo-lock). Only fall through to wholesale target removal if keep-latest
+    // had nothing older to trim.
+    let prune_opts = crate::cache_lib::prune_target::PruneTargetOptions {
+        target_dir: entry.path.clone(),
+        dry_run: false,
+        keep_latest: true,
+    };
+    if let Ok(pruned) = crate::cache_lib::prune_target::prune_target_with_cargo_lock(
+        &prune_opts,
+        &lock_guard,
+        &|| Instant::now() >= deadline,
+    ) {
+        if pruned.reclaimed_bytes > 0 {
+            drop(lock_guard);
+            report.reclaimed_bytes = report
+                .reclaimed_bytes
+                .saturating_add(pruned.reclaimed_bytes);
+            report.pruned_targets.push(entry.path.clone());
+            log_line(
+                log_path,
+                &format!(
+                    "auto-gc target-gc tier=pressure action=pruned_keep_latest path={} bytes={}",
+                    entry.path.display(),
+                    pruned.reclaimed_bytes,
+                ),
+            );
+            return;
+        }
+    }
 
     let remove_result = std::fs::remove_dir_all(&entry.path);
     drop(lock_guard);
