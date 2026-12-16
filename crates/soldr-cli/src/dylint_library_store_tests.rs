@@ -108,27 +108,26 @@ fn no_declared_libraries_means_no_store() {
 }
 
 #[test]
-fn an_existing_per_worktree_build_moves_into_an_empty_store() {
+fn pre_existing_per_worktree_dir_is_discarded_not_adopted_into_store() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let target = tmp.path().join("target");
     let local = target.join("dylint/libraries/tc/release");
     std::fs::create_dir_all(&local).unwrap();
-    std::fs::write(local.join("libone.so"), "built").unwrap();
+    std::fs::write(local.join("libforeign.so"), "foreign").unwrap();
     let store = tmp.path().join("store/tc-key");
 
     if link_libraries_dir(&target, &store).is_err() {
         return; // host cannot create directory links (unprivileged Windows)
     }
 
-    assert_eq!(
-        std::fs::read_to_string(store.join("tc/release/libone.so")).unwrap(),
-        "built"
+    assert!(
+        !store.join("tc/release/libforeign.so").exists(),
+        "soldr#4938: pre-existing local dir must not be adopted into keyed store"
     );
     let link = target.join("dylint/libraries");
     assert!(crate::platform::fs::links::is_link_or_reparse(
         &std::fs::symlink_metadata(&link).unwrap()
     ));
-    assert!(link.join("tc/release/libone.so").is_file());
     // Idempotent.
     link_libraries_dir(&target, &store).unwrap();
 }

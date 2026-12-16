@@ -69,6 +69,7 @@ pub async fn ensure_zig(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
             }
         }
     }
+    super::toolchain_lower::record_lower_miss(paths, "zig", MANAGED_ZIG_VERSION, &install_dir);
     paths.ensure_dirs()?;
 
     let stamp = install_dir.join(".complete");

@@ -123,6 +123,12 @@ pub async fn ensure_xwin_cache(
             }
         }
     }
+    super::toolchain_lower::record_lower_miss(
+        paths,
+        "xwin-cache",
+        MANAGED_XWIN_CACHE_VERSION,
+        &install_dir,
+    );
     paths.ensure_dirs()?;
     let stamp = install_dir.join(".complete");
     if stamp.is_file() && case_aliases_stamp(&install_dir).is_file() {
