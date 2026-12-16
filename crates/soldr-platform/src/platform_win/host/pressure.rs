@@ -1,7 +1,7 @@
 //! Windows host CPU utilization and memory headroom via Win32 APIs.
 
 use super::resources::memory_headroom;
-use crate::host::pressure::{CpuTicks, HostPressure, MemoryHeadroom, Pressure};
+use crate::host::pressure::{CpuTicks, HostPressure, MemoryHeadroom, Pressure, StallTotals};
 
 pub(crate) const PRESSURE_SUPPORTED: bool = true;
 
@@ -39,6 +39,11 @@ pub(crate) fn read_cpu_quota_cpus() -> Option<f64> {
 
 /// No CFS throttling counters on this platform (soldr#4937).
 pub(crate) fn read_cpu_throttle_counters() -> Option<(u64, u64)> {
+    None
+}
+
+/// No PSI stall counters on this platform (soldr#4997).
+pub(crate) fn read_stall_totals() -> Option<StallTotals> {
     None
 }
 

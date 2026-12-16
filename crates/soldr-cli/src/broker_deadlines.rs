@@ -38,6 +38,18 @@ const PRESSURE_FIRST_RESPONSE_MS: u64 = 60_000;
 const MEMORY_PSI_SOME: f64 = 4.0;
 const MEMORY_PSI_FULL: f64 = 1.0;
 
+/// I/O PSI that explains a silent broker (soldr#4997). jw22zc3 runs with I/O
+/// PSI full avg10 at 35-55 % while memory and CPU PSI sit below their
+/// thresholds, so a broker blocked on a stalled disk looked merely "silent".
+const IO_PSI_SOME: f64 = 20.0;
+const IO_PSI_FULL: f64 = 10.0;
+
+/// soldr#4997: a broker that has already answered (it sent progress, so its
+/// connection and accept path work) and then goes quiet gets this much silence
+/// in total before the client gives up, whether or not a pressure reading
+/// explains it. Bounded, and never past the route ceiling.
+const PROGRESS_SILENCE_GRACE_MS: u64 = 30_000;
+
 /// CPU PSI that explains a silent broker. Lower than admission's shrink
 /// threshold (30/3): this only buys a hung broker more waiting, it never
 /// admits more work. A 7-CPU job container throttled in 24% of periods
@@ -58,6 +70,7 @@ type Psi = soldr_platform::host::pressure::Pressure;
 pub(crate) struct PressureReading {
     pub(crate) memory: Option<Psi>,
     pub(crate) cpu: Option<Psi>,
+    pub(crate) io: Option<Psi>,
     /// Cumulative throttled share of CFS periods (`cpu.stat`), if a quota exists.
     pub(crate) cpu_throttled: Option<f64>,
 }
@@ -75,8 +88,19 @@ impl PressureReading {
         Self {
             memory: PressureSampler::sample_memory_pressure(),
             cpu: PressureSampler::sample_cpu_pressure(),
+            io: None,
             cpu_throttled: PressureSampler::sample_cpu_throttle_share(),
         }
+    }
+
+    /// Fold in the stalled share of the wait itself, `[memory, io, cpu]`,
+    /// keeping the worse of it and the `avg10` reading (soldr#4997).
+    pub(crate) fn with_window(mut self, window: [Psi; 3]) -> Self {
+        let worst = |avg: Option<Psi>, window: Psi| Some(avg.map_or(window, |avg| avg.max(window)));
+        self.memory = worst(self.memory, window[0]);
+        self.io = worst(self.io, window[1]);
+        self.cpu = worst(self.cpu, window[2]);
+        self
     }
 
     /// The pressure that explains the silence: memory, then CPU PSI, then
@@ -89,6 +113,12 @@ impl PressureReading {
         {
             return Some(Cause {
                 kind: "memory",
+                detail: psi_detail(psi),
+            });
+        }
+        if let Some(psi) = self.io.filter(|psi| psi.at_least(IO_PSI_SOME, IO_PSI_FULL)) {
+            return Some(Cause {
+                kind: "I/O",
                 detail: psi_detail(psi),
             });
         }
@@ -123,6 +153,150 @@ pub(crate) fn pressure_first_response(
             .saturating_sub(Duration::from_millis(1)),
     );
     (extended > deadlines.first_response).then_some((extended, cause))
+}
+
+/// Cumulative PSI stall counters bracketing the current wait, so the reading
+/// taken when a deadline expires covers the wait itself and not a ten-second
+/// average (soldr#4997). `mark` restarts the window at each broker frame.
+pub(crate) struct StallWatch {
+    baseline: std::cell::Cell<
+        Option<(
+            soldr_platform::host::pressure::StallTotals,
+            std::time::Instant,
+        )>,
+    >,
+}
+
+impl StallWatch {
+    pub(crate) fn start() -> Self {
+        let watch = Self {
+            baseline: std::cell::Cell::new(None),
+        };
+        watch.mark();
+        watch
+    }
+
+    pub(crate) fn mark(&self) {
+        use soldr_platform::host::pressure::PressureSampler;
+        self.baseline.set(
+            PressureSampler::sample_stall_totals()
+                .map(|totals| (totals, std::time::Instant::now())),
+        );
+    }
+
+    pub(crate) fn reading(&self) -> PressureReading {
+        use soldr_platform::host::pressure::PressureSampler;
+        let reading = PressureReading::sample();
+        let window = self.baseline.get().and_then(|(before, at)| {
+            Some(PressureSampler::sample_stall_totals()?.share_since(before, at.elapsed()))
+        });
+        window.map_or(reading, |window| reading.with_window(window))
+    }
+}
+
+/// The broker's view of one client's route wait (soldr#4997). The client logs
+/// its deadline expiries and extensions itself, which a broker-side journal
+/// never shows, so the broker names every gap between its own frames that
+/// reached the client's deadlines, and the hard route ceiling.
+pub(crate) struct RouteWatch {
+    silence: Duration,
+    grace: Duration,
+    ceiling: Duration,
+    last_frame: std::time::Instant,
+}
+
+impl RouteWatch {
+    pub(crate) fn new(deadlines: &BrokerDeadlines) -> Self {
+        Self {
+            silence: deadlines.progress_silence,
+            grace: progress_silence_grace(deadlines, PressureReading::default()).0,
+            ceiling: deadlines.route_ceiling,
+            last_frame: std::time::Instant::now(),
+        }
+    }
+
+    /// Record a frame about to be written at `now`; the message to log if the
+    /// gap since the previous one outlasted the client's silence budget.
+    pub(crate) fn gap_note(&mut self, service: &str, now: std::time::Instant) -> Option<String> {
+        let gap = now.saturating_duration_since(std::mem::replace(&mut self.last_frame, now));
+        if gap < self.silence {
+            return None;
+        }
+        let client = if gap >= self.grace {
+            format!(
+                "past the client's extended {}ms silence budget: it has given up",
+                self.grace.as_millis()
+            )
+        } else {
+            format!(
+                "past the client's {}ms progress-silence deadline: it fails unless it extends it (once, to {}ms)",
+                self.silence.as_millis(),
+                self.grace.as_millis()
+            )
+        };
+        Some(format!(
+            "soldr broker: route {service} wrote no progress frame for {}ms, {client} (broker runtime or disk stalled; soldr#4997)",
+            gap.as_millis()
+        ))
+    }
+
+    /// Log (and return) a frame gap, with whatever pressure explains it.
+    pub(crate) fn frame(&mut self, service: &str) -> Option<String> {
+        let note = self.gap_note(service, std::time::Instant::now())?;
+        let note = match PressureReading::sample().explaining() {
+            Some(cause) => format!("{note}; {} pressure ({})", cause.kind, cause.detail),
+            None => format!("{note}; no pressure reading explains it"),
+        };
+        eprintln!("{note}");
+        Some(note)
+    }
+
+    /// The hard route ceiling expired: no client extension can outlast it.
+    pub(crate) fn ceiling_expired(&self, service: &str, attempts: u32) -> String {
+        let note = format!(
+            "soldr broker: route {service} reached its {}ms route-acquisition ceiling after {attempts} attempts; refusing (soldr#4997)",
+            self.ceiling.as_millis()
+        );
+        eprintln!("{note}");
+        note
+    }
+}
+
+/// The silence budget (total, since the broker's last frame) for a broker that
+/// has already sent progress and then stalled, with the reason.
+pub(crate) fn progress_silence_grace(
+    deadlines: &BrokerDeadlines,
+    reading: PressureReading,
+) -> (Duration, Cause) {
+    let cause = reading.explaining().unwrap_or(Cause {
+        kind: "broker heartbeat stalled",
+        detail: "no pressure reading explains it; the broker answered earlier".into(),
+    });
+    let grace = Duration::from_millis(PROGRESS_SILENCE_GRACE_MS).min(
+        deadlines
+            .route_ceiling
+            .saturating_sub(Duration::from_millis(1)),
+    );
+    (grace, cause)
+}
+
+/// Extend a stalled broker's progress-silence deadline once and log why.
+pub(crate) fn stretch_progress_silence(
+    deadlines: &BrokerDeadlines,
+    reading: PressureReading,
+    context: &str,
+) -> Option<Duration> {
+    let (grace, cause) = progress_silence_grace(deadlines, reading);
+    (grace > deadlines.progress_silence).then(|| {
+        eprintln!(
+            "soldr: broker silent for {}ms after progress under {} ({}); extending the progress-silence deadline to {}ms ({context})",
+            deadlines.progress_silence.as_millis(),
+            cause.kind,
+            cause.detail,
+            grace.as_millis()
+        );
+        grace
+    })
 }
 
 /// Stretch a silent broker's first-response deadline under memory or CPU
@@ -379,6 +553,80 @@ mod tests {
     }
 
     #[test]
+    fn the_broker_names_every_frame_gap_that_reached_a_client_deadline() {
+        let d = BrokerDeadlines::defaults();
+        let mut watch = RouteWatch::new(&d);
+        let t0 = watch.last_frame;
+        let at = |ms| t0 + Duration::from_millis(ms);
+        assert!(watch.gap_note("svc", at(1_000)).is_none());
+        assert!(watch.gap_note("svc", at(5_999)).is_none());
+        let late = watch.gap_note("svc", at(11_000)).unwrap();
+        assert!(late.contains("svc") && late.contains("5001ms"), "{late}");
+        assert!(late.contains("progress-silence deadline"), "{late}");
+        assert!(late.contains("extends it (once, to 30000ms)"), "{late}");
+        let gone = watch.gap_note("svc", at(41_000)).unwrap();
+        assert!(gone.contains("it has given up"), "{gone}");
+        // The gap restarts at every frame.
+        assert!(watch.gap_note("svc", at(42_000)).is_none());
+        assert!(watch
+            .ceiling_expired("svc", 3)
+            .contains("120000ms route-acquisition ceiling after 3 attempts"));
+    }
+
+    fn io(some: f64, full: f64) -> PressureReading {
+        PressureReading {
+            io: Some(psi(some, full)),
+            ..PressureReading::default()
+        }
+    }
+
+    #[test]
+    fn io_pressure_explains_a_silent_broker() {
+        let d = BrokerDeadlines::defaults();
+        for reading in [io(20.0, 0.0), io(0.0, 10.0), io(90.0, 50.0)] {
+            let (extended, cause) = pressure_first_response(&d, reading).unwrap();
+            assert_eq!(extended, Duration::from_secs(60));
+            assert_eq!(cause.kind, "I/O");
+        }
+        assert!(pressure_first_response(&d, io(19.9, 9.9)).is_none());
+    }
+
+    #[test]
+    fn progress_silence_grace_is_bounded_and_always_available_to_a_live_broker() {
+        let d = BrokerDeadlines::defaults();
+        let (grace, cause) = progress_silence_grace(&d, io(60.0, 40.0));
+        assert_eq!(grace, Duration::from_secs(30));
+        assert_eq!(cause.kind, "I/O");
+        // No reading explains it: the broker is still alive, so still granted.
+        let (grace, cause) = progress_silence_grace(&d, PressureReading::default());
+        assert_eq!(grace, Duration::from_secs(30));
+        assert_eq!(cause.kind, "broker heartbeat stalled");
+        // Never past the route ceiling.
+        let tight = BrokerDeadlines {
+            route_ceiling: Duration::from_secs(8),
+            ..d
+        };
+        assert_eq!(
+            progress_silence_grace(&tight, PressureReading::default()).0,
+            Duration::from_millis(7_999)
+        );
+    }
+
+    #[test]
+    fn windowed_stalls_catch_a_throttle_the_avg10_average_hides() {
+        // avg10 says calm; the 5 s wait itself spent 40% of its time in I/O stall.
+        let calm = PressureReading::default();
+        let stalls = [psi(0.0, 0.0), psi(40.0, 12.0), psi(0.0, 0.0)];
+        let merged = calm.with_window(stalls);
+        assert_eq!(merged.explaining().unwrap().kind, "I/O");
+        let brief = calm.with_window([psi(0.0, 0.0), psi(3.0, 0.0), psi(0.0, 0.0)]);
+        assert!(brief.explaining().is_none());
+        // The higher of the two readings wins.
+        let hot = io(30.0, 0.0).with_window([psi(0.0, 0.0), psi(5.0, 0.0), psi(0.0, 0.0)]);
+        assert_eq!(hot.io.unwrap().some, 30.0);
+    }
+
+    #[test]
     fn pressure_stretches_the_first_response_deadline_inside_the_ceiling() {
         let d = BrokerDeadlines::defaults();
         for (reading, kind) in [
@@ -401,6 +649,7 @@ mod tests {
         let both = PressureReading {
             memory: Some(psi(9.0, 0.0)),
             cpu: Some(psi(90.0, 9.0)),
+            io: None,
             cpu_throttled: Some(0.5),
         };
         assert_eq!(pressure_first_response(&d, both).unwrap().1.kind, "memory");

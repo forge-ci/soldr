@@ -26,6 +26,45 @@ impl Pressure {
     }
 }
 
+/// Cumulative PSI stall time in microseconds, `(some, full)` per resource
+/// (soldr#4997). Two readings bracket a wait and give the exact stalled share
+/// of it, which the `avg10` averages hide for a throttle shorter than ten
+/// seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StallTotals {
+    /// Memory reclaim / `memory.high` throttling stalls.
+    pub memory: (u64, u64),
+    /// I/O stalls.
+    pub io: (u64, u64),
+    /// CPU scheduling stalls.
+    pub cpu: (u64, u64),
+}
+
+impl StallTotals {
+    /// Stalled share of `window` as percentages, per resource, between an
+    /// earlier reading and this one: `(memory, io, cpu)`.
+    #[must_use]
+    pub fn share_since(self, earlier: Self, window: std::time::Duration) -> [Pressure; 3] {
+        let window_us = window.as_micros() as f64;
+        let share = |now: (u64, u64), before: (u64, u64)| Pressure {
+            some: percent(now.0.saturating_sub(before.0), window_us),
+            full: percent(now.1.saturating_sub(before.1), window_us),
+        };
+        [
+            share(self.memory, earlier.memory),
+            share(self.io, earlier.io),
+            share(self.cpu, earlier.cpu),
+        ]
+    }
+}
+
+fn percent(stalled_us: u64, window_us: f64) -> f64 {
+    if window_us <= 0.0 {
+        return 0.0;
+    }
+    (100.0 * stalled_us as f64 / window_us).min(100.0)
+}
+
 /// Immediate memory headroom reading that does not require a CPU delta.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoryHeadroom {
@@ -100,6 +139,12 @@ impl PressureSampler {
         crate::platform_imp::host::read_memory_pressure()
     }
 
+    /// Cumulative PSI stall counters right now (`None` off Linux).
+    #[must_use]
+    pub fn sample_stall_totals() -> Option<StallTotals> {
+        crate::platform_imp::host::read_stall_totals()
+    }
+
     /// CPU PSI right now, preferring the caller's own cgroup hierarchy (where
     /// CFS quota throttling shows up as stall time) and falling back to the
     /// host. `None` where PSI is unavailable.
@@ -141,6 +186,35 @@ fn throttled_share(before: Option<(u64, u64)>, now: Option<(u64, u64)>) -> Optio
     let periods = p1.checked_sub(p0).filter(|periods| *periods > 0)?;
     let throttled = t1.saturating_sub(t0).min(periods);
     Some(throttled as f64 / periods as f64)
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use super::StallTotals;
+    use std::time::Duration;
+
+    #[test]
+    fn share_is_stalled_microseconds_over_the_window() {
+        let before = StallTotals {
+            memory: (1_000, 0),
+            io: (5_000_000, 2_000_000),
+            cpu: (0, 0),
+        };
+        let now = StallTotals {
+            memory: (1_000, 0),
+            io: (7_000_000, 3_000_000),
+            cpu: (10, 0),
+        };
+        let [memory, io, cpu] = now.share_since(before, Duration::from_secs(5));
+        assert_eq!((memory.some, memory.full), (0.0, 0.0));
+        assert_eq!((io.some, io.full), (40.0, 20.0));
+        assert!(cpu.some < 0.001);
+        // A counter reset or an empty window never reports a stall.
+        let [reset, ..] = before.share_since(now, Duration::from_secs(5));
+        assert_eq!(reset.some, 0.0);
+        let [empty, ..] = now.share_since(before, Duration::ZERO);
+        assert_eq!(empty.some, 0.0);
+    }
 }
 
 #[cfg(test)]

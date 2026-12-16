@@ -31,8 +31,10 @@ use running_process::broker::protocol_v2::{session_frame, SessionEnvVar};
 use running_process::broker::session_codec::try_decode_session_frame;
 
 mod failure;
+mod relay_probe;
 mod setup;
 use failure::connection_failure_error;
+use relay_probe::RelayProbe;
 use setup::{establish_session, HandoffTimeout};
 
 static NEXT_BROKER_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
@@ -531,11 +533,13 @@ async fn read_negotiated_with_deadlines<S>(
 where
     S: kernal_api::rt::tokio::io::AsyncRead + Unpin,
 {
+    let watch = crate::broker_deadlines::StallWatch::start();
     read_negotiated_with_pressure(
         stream,
         expected_request_id,
         deadlines,
-        crate::broker_deadlines::PressureReading::sample,
+        || watch.mark(),
+        || watch.reading(),
     )
     .await
 }
@@ -545,6 +549,7 @@ async fn read_negotiated_with_pressure<S>(
     stream: &mut S,
     expected_request_id: u64,
     deadlines: crate::broker_deadlines::BrokerDeadlines,
+    mark: impl Fn(),
     pressure: impl Fn() -> crate::broker_deadlines::PressureReading,
 ) -> io::Result<ReadyRoute>
 where
@@ -555,6 +560,10 @@ where
     let route_ceiling = started + deadlines.route_ceiling;
     let mut first_response_limit = deadlines.first_response;
     let mut response_deadline = started + first_response_limit;
+    // soldr#4997: when the broker's last frame arrived, and whether this
+    // silence has already been granted its one bounded grace.
+    let mut last_frame_at = started;
+    let mut silence_extended = false;
     let mut pending_handoff: Option<(Vec<u8>, u64, ReadyRoute)> = None;
     let mut last_progress: Option<crate::broker_server::RouteProgress> = None;
     let mut buf: Vec<u8> = Vec::new();
@@ -599,8 +608,10 @@ where
                     );
                 }
                 last_progress = Some(progress);
-                response_deadline =
-                    kernal_api::rt::tokio::time::Instant::now() + deadlines.progress_silence;
+                last_frame_at = kernal_api::rt::tokio::time::Instant::now();
+                silence_extended = false;
+                mark();
+                response_deadline = last_frame_at + deadlines.progress_silence;
                 continue;
             }
             if FrameKind::try_from(frame.kind) == Ok(FrameKind::Event)
@@ -748,11 +759,34 @@ where
                     response_deadline = started + extended;
                     continue;
                 }
+                // soldr#4997: a broker that already answered and then went
+                // quiet is stalled, not absent. One bounded grace per silence.
+                let grace = (pending_handoff.is_none()
+                    && last_progress.is_some()
+                    && !silence_extended
+                    && deadline == response_deadline)
+                    .then(|| {
+                        crate::broker_deadlines::stretch_progress_silence(
+                            &deadlines,
+                            pressure(),
+                            &context(),
+                        )
+                    })
+                    .flatten();
+                if let Some(total) = grace {
+                    silence_extended = true;
+                    response_deadline = last_frame_at + total;
+                    continue;
+                }
                 let reason = crate::broker_deadlines::handshake_timeout_reason(
                     pending_handoff.is_some(),
                     deadline == route_ceiling,
-                    response_deadline == started + first_response_limit,
-                    deadline - started,
+                    last_progress.is_none(),
+                    if last_progress.is_some() {
+                        deadline - last_frame_at
+                    } else {
+                        deadline - started
+                    },
                 );
                 let message = format!("{reason} ({})", context());
                 eprintln!("soldr: {message}");
@@ -893,94 +927,6 @@ where
             ));
         }
         buf.extend_from_slice(&chunk[..n]);
-    }
-}
-
-/// Per-invocation relay timing under `SOLDR_PROFILE_STARTUP` (soldr#3800).
-/// Disabled probes do nothing per frame beyond one branch. It only observes
-/// the bytes the pump already forwards; it never alters them.
-struct RelayProbe {
-    enabled: bool,
-    crate_name: String,
-    base: Instant,
-    req_sent: Option<Instant>,
-    req_sent_unix_ms: u128,
-    first_frame_ms: Option<u128>,
-    metadata_frame_ms: Option<u128>,
-}
-
-impl RelayProbe {
-    fn new(rustc_argv: &[String]) -> Self {
-        if !crate::startup_profile::profiling_enabled() {
-            return Self::disabled();
-        }
-        Self {
-            enabled: true,
-            crate_name: crate::startup_profile::crate_name_from_args(rustc_argv)
-                .unwrap_or_default()
-                .to_string(),
-            base: crate::startup_profile::process_start(),
-            req_sent: None,
-            req_sent_unix_ms: 0,
-            first_frame_ms: None,
-            metadata_frame_ms: None,
-        }
-    }
-
-    fn disabled() -> Self {
-        Self {
-            enabled: false,
-            crate_name: String::new(),
-            base: Instant::now(),
-            req_sent: None,
-            req_sent_unix_ms: 0,
-            first_frame_ms: None,
-            metadata_frame_ms: None,
-        }
-    }
-
-    fn ms_since_base(&self, at: Instant) -> u128 {
-        at.saturating_duration_since(self.base).as_millis()
-    }
-
-    fn on_request_sent(&mut self) {
-        if self.enabled {
-            self.req_sent = Some(Instant::now());
-            self.req_sent_unix_ms = crate::startup_profile::unix_ms_now();
-        }
-    }
-
-    fn on_frame(&mut self) {
-        if self.enabled && self.first_frame_ms.is_none() {
-            self.first_frame_ms = Some(self.ms_since_base(Instant::now()));
-        }
-    }
-
-    fn on_output(&mut self, bytes: &[u8]) {
-        if self.enabled
-            && self.metadata_frame_ms.is_none()
-            && crate::startup_profile::contains_metadata_emit(bytes)
-        {
-            self.metadata_frame_ms = Some(self.ms_since_base(Instant::now()));
-        }
-    }
-
-    fn on_exit(&self) {
-        if !self.enabled {
-            return;
-        }
-        let timings = crate::startup_profile::CompileRelayTimings {
-            crate_name: self.crate_name.clone(),
-            req_sent_ms: self.req_sent.map_or(0, |t| self.ms_since_base(t)),
-            first_frame_ms: self.first_frame_ms,
-            metadata_frame_ms: self.metadata_frame_ms,
-            exit_ms: self.ms_since_base(Instant::now()),
-            req_sent_unix_ms: self.req_sent_unix_ms,
-            exit_unix_ms: crate::startup_profile::unix_ms_now(),
-        };
-        crate::startup_profile::emit_line(&crate::startup_profile::format_compile_relay_line(
-            &timings,
-        ));
     }
 }
 
