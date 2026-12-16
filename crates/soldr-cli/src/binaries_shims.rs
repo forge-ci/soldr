@@ -20,6 +20,10 @@ pub(crate) fn rustc_wrapper_shim_binary(
         .join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
     let source = crate::shim_materialize::soldr_binary_source()?;
     crate::shim_materialize::materialize_executable(&source, &target)?;
+    // Every Cargo run resolves its wrapper here: keep this version's dir
+    // visibly in use for the stale-version GC (another soldr version
+    // sharing the root runs that GC).
+    crate::gc::touch_version_last_used(paths);
     Ok(target)
 }
 
@@ -33,6 +37,10 @@ pub(crate) fn dylint_wrapper_shim_binary(
         .join(format!("soldr-dylint{}", std::env::consts::EXE_SUFFIX));
     let source = crate::shim_materialize::soldr_binary_source()?;
     crate::shim_materialize::materialize_executable(&source, &target)?;
+    // Every Cargo run resolves its wrapper here: keep this version's dir
+    // visibly in use for the stale-version GC (another soldr version
+    // sharing the root runs that GC).
+    crate::gc::touch_version_last_used(paths);
     Ok(target)
 }
 
@@ -136,6 +144,10 @@ pub(super) fn zccache_soldr_shim_binary_at(
     let source = crate::shim_materialize::soldr_binary_source()?;
     let target = zccache_soldr_shim_target(paths, &source)?.join(file);
     crate::shim_materialize::materialize_executable(&source, &target)?;
+    // Every Cargo run resolves its wrapper here: keep this version's dir
+    // visibly in use for the stale-version GC (another soldr version
+    // sharing the root runs that GC).
+    crate::gc::touch_version_last_used(paths);
     Ok(target)
 }
 

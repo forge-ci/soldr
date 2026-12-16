@@ -56,6 +56,7 @@ pub(crate) use purge::{
     run_gc_purge_target_subtree_command,
 };
 pub(crate) use rustup_toolchain::{run_gc_purge_rustup_toolchain_command, rustup_homes_for_store};
+pub(crate) use stale_versions::touch_version_last_used;
 pub(crate) use status::run_gc_status_command;
 
 // Items the tests file reaches through `super::*`. Keeping these

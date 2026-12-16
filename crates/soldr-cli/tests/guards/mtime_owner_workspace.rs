@@ -63,6 +63,10 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "soldr-nextest-wrapper/src/guard.rs",
         "stamps the resume-spacing marker between test starts",
     ),
+    (
+        "soldr-cli/src/gc/stale_versions.rs",
+        "updates the .last-used recency marker on version directories for in-use GC (soldr#4751)",
+    ),
 ];
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
