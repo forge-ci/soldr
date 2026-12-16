@@ -1,8 +1,9 @@
-//! FIFO admission for compiler and resident leases sharing a resizable budget.
+//! Fair-share admission for compiler and resident leases sharing a resizable budget.
 
 use super::{CompileLimit, Target};
 use crate::platform::host::pressure::{HostPressure, PressureSampler};
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,11 +12,16 @@ use crate::platform::sync::Mutex;
 use kernal_api::rt::tokio::sync::{Notify, Semaphore};
 
 #[derive(Debug)]
+struct CompileWaiter {
+    id: u64,
+    session: String,
+    notify: Arc<Notify>,
+}
+
+#[derive(Debug)]
 pub(crate) struct Capacity {
     pub target: Target,
     state: Mutex<State>,
-    turn: Semaphore,
-    released: Notify,
     resident_turn: Semaphore,
     resident_released: Notify,
 }
@@ -29,6 +35,56 @@ struct State {
     reason: Cow<'static, str>,
     changed: Instant,
     quiet_since: Option<Instant>,
+    active_by_session: HashMap<String, usize>,
+    next_waiter_id: u64,
+    compile_waiters: Vec<CompileWaiter>,
+}
+
+impl State {
+    /// Choose the next compile waiter using per-session fair share (soldr#3814):
+    /// consider the FIFO head of each distinct session and pick the session with
+    /// the fewest active compile units (breaking ties by arrival order).
+    fn pick_next_waiter_index(&self) -> Option<usize> {
+        let mut seen_sessions = HashSet::new();
+        let mut best: Option<(usize, usize)> = None;
+        for (idx, waiter) in self.compile_waiters.iter().enumerate() {
+            if !seen_sessions.insert(waiter.session.as_str()) {
+                continue;
+            }
+            let active = self
+                .active_by_session
+                .get(&waiter.session)
+                .copied()
+                .unwrap_or(0);
+            if best.is_none_or(|(_, best_active)| active < best_active) {
+                best = Some((idx, active));
+            }
+        }
+        best.map(|(idx, _)| idx)
+    }
+
+    fn wake_next_compile_waiter(&self) {
+        if let Some(idx) = self.pick_next_waiter_index() {
+            self.compile_waiters[idx].notify.notify_one();
+        }
+    }
+}
+
+struct CompileWaiterGuard {
+    capacity: Arc<Capacity>,
+    id: u64,
+    armed: bool,
+}
+
+impl Drop for CompileWaiterGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self.capacity.state.lock();
+        state.compile_waiters.retain(|w| w.id != self.id);
+        state.wake_next_compile_waiter();
+    }
 }
 
 impl Capacity {
@@ -43,9 +99,10 @@ impl Capacity {
                 reason: Cow::Borrowed("startup floor"),
                 changed: Instant::now(),
                 quiet_since: None,
+                active_by_session: HashMap::new(),
+                next_waiter_id: 1,
+                compile_waiters: Vec::new(),
             }),
-            turn: Semaphore::new(1),
-            released: Notify::new(),
             resident_turn: Semaphore::new(1),
             resident_released: Notify::new(),
         }
@@ -83,26 +140,89 @@ impl Capacity {
     }
 
     pub(crate) async fn acquire(self: &Arc<Self>, requested: usize, resident: bool) -> Permit {
-        // Each FIFO semaphore gives only the head access to admission. Dropping
-        // a waiting future releases its turn, without leaving a ticket behind.
-        // A resident reservation can wait for an existing lease whose
-        // workload still needs to submit compiles, so use a separate queue.
-        let (turn, released) = if resident {
-            (&self.resident_turn, &self.resident_released)
-        } else {
-            (&self.turn, &self.released)
-        };
-        let _turn = turn.acquire().await.expect("admission turn remains open");
-        loop {
-            if let Some(permit) = self.try_acquire(requested, resident) {
-                return permit;
+        self.acquire_for_session(requested, resident, None).await
+    }
+
+    pub(crate) async fn acquire_for_session(
+        self: &Arc<Self>,
+        requested: usize,
+        resident: bool,
+        session: Option<&str>,
+    ) -> Permit {
+        // Resident reservations stay on their own FIFO queue so a waiting
+        // lease cannot block compilers submitted by an existing lease.
+        if resident {
+            let _turn = self
+                .resident_turn
+                .acquire()
+                .await
+                .expect("resident admission turn remains open");
+            loop {
+                {
+                    let mut state = self.state.lock();
+                    if let Some(permit) = self.try_acquire_locked(&mut state, requested, true, "") {
+                        return permit;
+                    }
+                }
+                self.resident_released.notified().await;
             }
-            released.notified().await;
+        }
+
+        let session_key = session.filter(|s| !s.is_empty()).unwrap_or("").to_string();
+        let (waiter_id, notify) = {
+            let mut state = self.state.lock();
+            if state.compile_waiters.is_empty() {
+                if let Some(permit) =
+                    self.try_acquire_locked(&mut state, requested, false, &session_key)
+                {
+                    return permit;
+                }
+            }
+            let id = state.next_waiter_id;
+            state.next_waiter_id = state.next_waiter_id.wrapping_add(1).max(1);
+            let notify = Arc::new(Notify::new());
+            state.compile_waiters.push(CompileWaiter {
+                id,
+                session: session_key.clone(),
+                notify: notify.clone(),
+            });
+            state.wake_next_compile_waiter();
+            (id, notify)
+        };
+
+        let mut guard = CompileWaiterGuard {
+            capacity: self.clone(),
+            id: waiter_id,
+            armed: true,
+        };
+        loop {
+            {
+                let mut state = self.state.lock();
+                let is_selected = state
+                    .pick_next_waiter_index()
+                    .is_some_and(|idx| state.compile_waiters[idx].id == waiter_id);
+                if is_selected {
+                    if let Some(permit) =
+                        self.try_acquire_locked(&mut state, requested, false, &session_key)
+                    {
+                        state.compile_waiters.retain(|w| w.id != waiter_id);
+                        state.wake_next_compile_waiter();
+                        guard.armed = false;
+                        return permit;
+                    }
+                }
+            }
+            notify.notified().await;
         }
     }
 
-    fn try_acquire(self: &Arc<Self>, requested: usize, resident: bool) -> Option<Permit> {
-        let mut state = self.state.lock();
+    fn try_acquire_locked(
+        self: &Arc<Self>,
+        state: &mut State,
+        requested: usize,
+        resident: bool,
+        session: &str,
+    ) -> Option<Permit> {
         let per_slot = self.units_per_slot();
         let total = state.limit.slots() * per_slot;
         // Leave room for one compiler alongside resident leases, including
@@ -131,6 +251,10 @@ impl Capacity {
             state.resident += units;
         } else {
             state.running += 1;
+            *state
+                .active_by_session
+                .entry(session.to_string())
+                .or_insert(0) += units;
         }
         Some(Permit {
             capacity: self.clone(),
@@ -139,8 +263,19 @@ impl Capacity {
                 && units > per_slot
                 && units == total.saturating_sub(state.resident),
             resident,
+            session: if resident {
+                String::new()
+            } else {
+                session.to_string()
+            },
             request: None,
         })
+    }
+
+    #[cfg(test)]
+    fn try_acquire(self: &Arc<Self>, requested: usize, resident: bool) -> Option<Permit> {
+        let mut state = self.state.lock();
+        self.try_acquire_locked(&mut state, requested, resident, "")
     }
 
     #[cfg(test)]
@@ -192,7 +327,7 @@ impl Capacity {
         if decision.limit != state.limit {
             state.limit = decision.limit;
             state.changed = now;
-            self.released.notify_one();
+            state.wake_next_compile_waiter();
             self.resident_released.notify_one();
         }
     }
@@ -204,6 +339,7 @@ pub(crate) struct Permit {
     pub units: usize,
     pub full_width: bool,
     resident: bool,
+    session: String,
     pub request: Option<u64>,
 }
 
@@ -226,6 +362,12 @@ impl Permit {
             .unwrap_or(1);
         let extra = (width - 1) * per;
         state.held += extra;
+        if !self.resident && extra > 0 {
+            *state
+                .active_by_session
+                .entry(self.session.clone())
+                .or_insert(0) += extra;
+        }
         self.units += extra;
         drop(state);
         if let Some(id) = self.request {
@@ -243,11 +385,17 @@ impl Drop for Permit {
             state.resident -= self.units;
         } else {
             state.running -= 1;
+            if let Some(active) = state.active_by_session.get_mut(&self.session) {
+                *active = active.saturating_sub(self.units);
+                if *active == 0 {
+                    state.active_by_session.remove(&self.session);
+                }
+            }
         }
         if let Some(request) = self.request {
             crate::admission_progress::release(request);
         }
-        self.capacity.released.notify_one();
+        state.wake_next_compile_waiter();
         self.capacity.resident_released.notify_one();
     }
 }
@@ -530,5 +678,106 @@ mod tests {
             .await
             .expect("queued resident lease proceeds after the first drops");
         assert_eq!(second.units, 1);
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn fair_share_prevents_one_session_burst_from_starving_another() {
+        let capacity = Arc::new(Capacity::new(Target {
+            floor: 2,
+            ceiling: 2,
+            memory: Default::default(),
+            logical_cpus: 2,
+        }));
+        let a1 = capacity.acquire_for_session(1, false, Some("sess-a")).await;
+        let a2 = capacity.acquire_for_session(1, false, Some("sess-a")).await;
+
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let a3 = kernal_api::rt::tokio::spawn({
+            let capacity = capacity.clone();
+            let order = order.clone();
+            async move {
+                let p = capacity.acquire_for_session(1, false, Some("sess-a")).await;
+                order.lock().push("a3");
+                p
+            }
+        });
+        let a4 = kernal_api::rt::tokio::spawn({
+            let capacity = capacity.clone();
+            let order = order.clone();
+            async move {
+                let p = capacity.acquire_for_session(1, false, Some("sess-a")).await;
+                order.lock().push("a4");
+                p
+            }
+        });
+        // Ensure a3 and a4 are queued before b1 arrives.
+        kernal_api::rt::tokio::task::yield_now().await;
+        kernal_api::rt::tokio::task::yield_now().await;
+
+        let b1 = kernal_api::rt::tokio::spawn({
+            let capacity = capacity.clone();
+            let order = order.clone();
+            async move {
+                let p = capacity.acquire_for_session(1, false, Some("sess-b")).await;
+                order.lock().push("b1");
+                p
+            }
+        });
+        kernal_api::rt::tokio::task::yield_now().await;
+        kernal_api::rt::tokio::task::yield_now().await;
+
+        // Releasing one slot from sess-a leaves sess-a with 1 active and sess-b with 0:
+        // fair-share must admit b1 ahead of a3 and a4.
+        drop(a1);
+        let p_b1 = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), b1)
+            .await
+            .expect("b1 admitted promptly ahead of sess-a burst")
+            .expect("b1 task ok");
+        assert_eq!(order.lock().as_slice(), &["b1"]);
+
+        drop((a2, p_b1));
+        let p_a3 = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), a3)
+            .await
+            .expect("a3 admitted")
+            .expect("a3 task ok");
+        let p_a4 = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), a4)
+            .await
+            .expect("a4 admitted")
+            .expect("a4 task ok");
+        drop((p_a3, p_a4));
+        assert_eq!(capacity.available_permits(), 2);
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn cancelling_selected_fair_share_waiter_wakes_next_waiter() {
+        let capacity = Arc::new(Capacity::new(Target {
+            floor: 1,
+            ceiling: 1,
+            memory: Default::default(),
+            logical_cpus: 1,
+        }));
+        let holder = capacity.acquire_for_session(1, false, Some("sess-a")).await;
+
+        let cancelled = kernal_api::rt::tokio::spawn({
+            let capacity = capacity.clone();
+            async move { capacity.acquire_for_session(1, false, Some("sess-b")).await }
+        });
+        kernal_api::rt::tokio::task::yield_now().await;
+        let next = kernal_api::rt::tokio::spawn({
+            let capacity = capacity.clone();
+            async move { capacity.acquire_for_session(1, false, Some("sess-c")).await }
+        });
+        kernal_api::rt::tokio::task::yield_now().await;
+
+        cancelled.abort();
+        let _ = cancelled.await;
+        drop(holder);
+
+        let permit = kernal_api::rt::tokio::time::timeout(Duration::from_secs(2), next)
+            .await
+            .expect("next waiter must not wedge after cancellation")
+            .expect("next task ok");
+        drop(permit);
+        assert_eq!(capacity.available_permits(), 1);
     }
 }

@@ -56,7 +56,28 @@ where
 }
 
 /// Await a compile reply with admission-aware daemon liveness checks.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F::Output> {
+    await_compile_reply_inner(None, None, work).await
+}
+
+/// Await a compile reply routed to `service_name` (soldr#3997) with periodic
+/// wait diagnostics and admission-aware daemon liveness checks.
+pub(crate) async fn await_compile_reply_for_service<F: Future>(
+    service_name: &str,
+    argv: &[String],
+    work: F,
+) -> std::io::Result<F::Output> {
+    let label = compile_wait_label(argv);
+    await_compile_reply_inner(Some(service_name), label.as_deref(), work).await
+}
+
+async fn await_compile_reply_inner<F: Future>(
+    service_name: Option<&str>,
+    compile_label: Option<&str>,
+    work: F,
+) -> std::io::Result<F::Output> {
     let Some(threshold) = stall_dump_interval(
         crate::core::EnvKey::SoldrCompileStallDumpSecs
             .var()
@@ -66,10 +87,12 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
         return Ok(work.await);
     };
     kernal_api::rt::tokio::pin!(work);
+    let started = std::time::Instant::now();
     let mut classifier = StallClassifier::default();
     let token = std::process::id().to_string();
-    let mut informed = false;
+    let mut last_notice_secs: u64 = 0;
     let mut disconnected_since = None;
+    let service_owned = service_name.map(str::to_owned);
     loop {
         kernal_api::rt::tokio::select! {
             biased;
@@ -80,7 +103,10 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
         let since = disconnected_since.unwrap_or(probe_started);
         let budget =
             crate::session_transport::compile_liveness_deadline().saturating_sub(since.elapsed());
-        let probe = kernal_api::rt::tokio::task::spawn_blocking(daemon_progress);
+        let service_for_probe = service_owned.clone();
+        let probe = kernal_api::rt::tokio::task::spawn_blocking(move || {
+            daemon_progress_for_service(service_for_probe.as_deref())
+        });
         let status = kernal_api::rt::tokio::select! {
             biased;
             output = &mut work => return Ok(output),
@@ -122,18 +148,11 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
         .ok()
         .flatten();
         let elapsed = classifier.observe(&status, &token, threshold, cpu_ticks);
-        if let Some(wait) = status
-            .admission
-            .as_ref()
-            .and_then(|a| a.waits.iter().find(|w| w.token == token && w.phase < 2))
-        {
-            if !informed && wait.waited_secs >= 60 {
-                let a = status.admission.as_ref().expect("admission exists");
-                eprintln!(
-                    "\x1b[2msoldr: queued for a compile slot (#{} of {}, {} running, waited {}s)\x1b[0m",
-                    wait.position, a.queued, a.running, wait.waited_secs
-                );
-                informed = true;
+        let waited_total = started.elapsed().as_secs();
+        if waited_total >= last_notice_secs.saturating_add(60) {
+            if let Some(notice) = format_wait_notice(&status, &token, compile_label, waited_total) {
+                eprintln!("\x1b[2m{notice}\x1b[0m");
+                last_notice_secs = waited_total;
             }
         }
         if let Some(reason) = elapsed {
@@ -148,6 +167,67 @@ pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F
             eprintln!("\x1b[31m{message}\x1b[0m");
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, message));
         }
+    }
+}
+
+/// Build a compact `compiler source` label from argv for wait diagnostics (soldr#3997).
+pub(crate) fn compile_wait_label(argv: &[String]) -> Option<String> {
+    let tool = std::path::Path::new(argv.first()?.as_str())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("compiler");
+    let source = argv
+        .iter()
+        .skip(1)
+        .rev()
+        .find(|arg| {
+            !arg.starts_with('-')
+                && (arg.ends_with(".c")
+                    || arg.ends_with(".cc")
+                    || arg.ends_with(".cpp")
+                    || arg.ends_with(".cxx")
+                    || arg.ends_with(".rs"))
+        })
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .and_then(|n| n.to_str());
+    Some(match source {
+        Some(src) => format!("{tool} {src}"),
+        None => tool.to_string(),
+    })
+}
+
+/// Format a periodic wait diagnostic for queued or long-running compiles (soldr#3997).
+fn format_wait_notice(
+    status: &crate::daemon::protocol::StatusInfo,
+    token: &str,
+    compile_label: Option<&str>,
+    waited_total_secs: u64,
+) -> Option<String> {
+    let a = status.admission.as_ref()?;
+    let label = compile_label
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" [{s}]"))
+        .unwrap_or_default();
+    if let Some(wait) = a.waits.iter().find(|w| w.token == token && w.phase < 2) {
+        return Some(format!(
+            "soldr: queued for a compile slot{label} (#{} of {}, {} running, waited {}s)",
+            wait.position, a.queued, a.running, wait.waited_secs
+        ));
+    }
+    Some(format!(
+        "soldr: still waiting on compile{label} (waited {waited_total_secs}s, {} running, {} queued, daemon admissions={} completions={})",
+        a.running, a.queued, a.admissions, a.completions
+    ))
+}
+
+pub(crate) fn daemon_progress_for_service(
+    service_name: Option<&str>,
+) -> std::io::Result<crate::daemon::protocol::StatusInfo> {
+    match service_name.filter(|s| !s.is_empty()) {
+        Some(service) => {
+            crate::broker_control_transport::with_service_override(service, daemon_progress)
+        }
+        None => daemon_progress(),
     }
 }
 
@@ -428,5 +508,46 @@ mod tests {
             },
         ));
         assert_eq!(fired.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn compile_wait_label_and_notice_cover_c_and_queued_compiles() {
+        let argv = vec![
+            "/usr/bin/clang".to_string(),
+            "-O2".to_string(),
+            "-c".to_string(),
+            "third_party/sqlite3.c".to_string(),
+        ];
+        assert_eq!(
+            compile_wait_label(&argv).as_deref(),
+            Some("clang sqlite3.c")
+        );
+
+        let mut s = status();
+        s.admission = Some(crate::core::wire::proto::WireAdmissionProgress {
+            admissions: 12,
+            completions: 10,
+            running: 2,
+            queued: 3,
+            waits: vec![crate::core::wire::proto::WireCompileWait {
+                token: "4242".to_string(),
+                position: 2,
+                waited_secs: 65,
+                phase: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let queued = format_wait_notice(&s, "4242", Some("clang sqlite3.c"), 65).unwrap();
+        assert!(queued.contains("[clang sqlite3.c]"), "{queued}");
+        assert!(queued.contains("queued for a compile slot"), "{queued}");
+
+        let running = format_wait_notice(&s, "9999", Some("clang sqlite3.c"), 120).unwrap();
+        assert!(running.contains("[clang sqlite3.c]"), "{running}");
+        assert!(running.contains("waited 120s"), "{running}");
+        assert!(
+            running.contains("admissions=12 completions=10"),
+            "{running}"
+        );
     }
 }
