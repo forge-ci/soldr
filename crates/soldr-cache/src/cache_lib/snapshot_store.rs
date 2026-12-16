@@ -461,6 +461,10 @@ impl SnapshotLedger {
 
         if !opts.dry_run && !removed_keys.is_empty() {
             let _ = reclaim_state_db_pages_in(&self.conn, &|| false);
+            let _ =
+                crate::cache_lib::sqlite_open::idle_wal_checkpoint_passive_in(&self.conn, &|| {
+                    false
+                });
         }
 
         Ok(SnapshotGcReport {
@@ -847,5 +851,77 @@ mod tests {
         assert!(!bases.join("k-old-main").exists());
         assert!(!bases.join("k-new-main").exists());
         assert!(bases.join("k-feat").exists());
+    }
+
+    #[test]
+    fn snapshot_ledger_gc_passively_checkpoints_wal_without_blocking_readers() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let db_path = dir.path().join("snapshots.sqlite3");
+        let bases = dir.path().join("bases");
+        let ledger = SnapshotLedger::open(&db_path).expect("open ledger");
+        ledger
+            .connection()
+            .execute_batch("PRAGMA wal_autocheckpoint = 0;")
+            .expect("disable autocheckpoint");
+
+        let r1 = sample_record("k1", "main", "c1", "t1", 500, 10);
+        let r2 = sample_record("k2", "main", "c2", "t2", 500, 20);
+        let r3 = sample_record("k3", "feat", "c3", "t3", 500, 30);
+        for rec in [&r1, &r2, &r3] {
+            seed_base(&bases, &rec.manifest.key_id);
+            ledger.upsert(rec).expect("upsert");
+        }
+
+        let report = ledger
+            .gc(
+                &bases,
+                SnapshotGcOptions {
+                    max_bytes: None,
+                    max_count: Some(2),
+                    dry_run: false,
+                },
+            )
+            .expect("gc 1");
+        assert_eq!(report.removed_count, 1);
+
+        let (busy, log, checkpointed): (i32, i32, i32) = ledger
+            .connection()
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .expect("check wal checkpoint");
+        assert_eq!(
+            (busy, log),
+            (0, checkpointed),
+            "snapshot_store GC must passively checkpoint WAL frames (soldr#5098)"
+        );
+
+        let reader = crate::cache_lib::sqlite_open::open_read_only(
+            &db_path,
+            std::time::Duration::from_secs(5),
+        )
+        .expect("open ro reader");
+        reader.execute_batch("BEGIN DEFERRED;").unwrap();
+        let _: i64 = reader
+            .query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        let report2 = ledger
+            .gc(
+                &bases,
+                SnapshotGcOptions {
+                    max_bytes: None,
+                    max_count: Some(1),
+                    dry_run: false,
+                },
+            )
+            .expect("gc 2 under active reader");
+        assert_eq!(report2.removed_count, 1);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "snapshot_store GC must not stall behind an active WAL reader"
+        );
+        reader.execute_batch("COMMIT;").unwrap();
     }
 }

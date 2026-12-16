@@ -73,11 +73,18 @@ use std::time::Duration;
 /// Default mmap size for high-throughput daemon event/build WAL handles (256 MiB).
 pub const DAEMON_MMAP_SIZE_BYTES: i64 = 268_435_456;
 
-const BUILDS_SCHEMA_VERSION: i32 = 101;
-const EVENTS_SCHEMA_VERSION: i32 = 102;
-const TARGETS_SCHEMA_VERSION: i32 = 103;
-const COOK_SCHEMA_VERSION: i32 = 104;
-const CLI_STATE_SCHEMA_VERSION: i32 = 105;
+/// Namespaced per-domain bitmask stored in `PRAGMA user_version` (soldr#5096).
+///
+/// The high marker bit (`0x100`) prevents colliding with the legacy flat
+/// integer versions (`101..105` / `0x65..0x69`) written by #5088: pre-#5096
+/// databases upgrade cleanly once on open, and multi-domain opens against a
+/// shared path OR their domain bits together without DDL ping-pong.
+const SCHEMA_BITMASK_MARKER: i32 = 0x100;
+const BUILDS_SCHEMA_BIT: i32 = 1 << 0;
+const EVENTS_SCHEMA_BIT: i32 = 1 << 1;
+const TARGETS_SCHEMA_BIT: i32 = 1 << 2;
+const COOK_SCHEMA_BIT: i32 = 1 << 3;
+const CLI_STATE_SCHEMA_BIT: i32 = 1 << 4;
 pub use crate::cache_lib::state_store_retention::{
     reclaim_state_db_pages, reclaim_state_db_pages_in, reclaim_state_db_pages_with_limits,
     validate_table_retention, PageReclaimReport, TableRetentionKind, TableRetentionSpec,
@@ -141,7 +148,7 @@ pub fn open_builds_db(path: &Path) -> std::io::Result<StateDbHandle> {
     open_domain(
         path,
         REQUIRED_BUSY_TIMEOUT,
-        BUILDS_SCHEMA_VERSION,
+        BUILDS_SCHEMA_BIT,
         Some(BUILDS_MMAP_SIZE_BYTES),
         ensure_builds_schema,
         Some(migrate_legacy_builds_from_state_db),
@@ -154,7 +161,7 @@ pub fn open_builds_db_best_effort(path: &Path) -> std::io::Result<StateDbHandle>
     open_domain(
         path,
         BEST_EFFORT_BUSY_TIMEOUT,
-        BUILDS_SCHEMA_VERSION,
+        BUILDS_SCHEMA_BIT,
         Some(BUILDS_MMAP_SIZE_BYTES),
         ensure_builds_schema,
         Some(migrate_legacy_builds_from_state_db),
@@ -174,7 +181,7 @@ pub fn open_events_db(path: &Path) -> std::io::Result<StateDbHandle> {
     open_domain(
         path,
         REQUIRED_BUSY_TIMEOUT,
-        EVENTS_SCHEMA_VERSION,
+        EVENTS_SCHEMA_BIT,
         Some(EVENTS_MMAP_SIZE_BYTES),
         ensure_events_schema,
         None,
@@ -187,7 +194,7 @@ pub fn open_events_db_best_effort(path: &Path) -> std::io::Result<StateDbHandle>
     open_domain(
         path,
         BEST_EFFORT_BUSY_TIMEOUT,
-        EVENTS_SCHEMA_VERSION,
+        EVENTS_SCHEMA_BIT,
         Some(EVENTS_MMAP_SIZE_BYTES),
         ensure_events_schema,
         None,
@@ -205,7 +212,7 @@ pub fn open_targets_db(path: &Path) -> std::io::Result<StateDbHandle> {
     open_domain(
         path,
         REQUIRED_BUSY_TIMEOUT,
-        TARGETS_SCHEMA_VERSION,
+        TARGETS_SCHEMA_BIT,
         None,
         ensure_targets_schema,
         Some(migrate_legacy_targets_from_state_db),
@@ -218,7 +225,7 @@ pub fn open_targets_db_best_effort(path: &Path) -> std::io::Result<StateDbHandle
     open_domain(
         path,
         BEST_EFFORT_BUSY_TIMEOUT,
-        TARGETS_SCHEMA_VERSION,
+        TARGETS_SCHEMA_BIT,
         None,
         ensure_targets_schema,
         Some(migrate_legacy_targets_from_state_db),
@@ -237,7 +244,7 @@ pub fn open_cook_db(path: &Path) -> std::io::Result<StateDbHandle> {
     open_domain(
         path,
         REQUIRED_BUSY_TIMEOUT,
-        COOK_SCHEMA_VERSION,
+        COOK_SCHEMA_BIT,
         None,
         ensure_cook_schema,
         Some(migrate_legacy_cook_from_state_db),
@@ -256,7 +263,7 @@ pub fn open_cli_state_db(path: &Path) -> std::io::Result<StateDbHandle> {
     open_domain(
         path,
         REQUIRED_BUSY_TIMEOUT,
-        CLI_STATE_SCHEMA_VERSION,
+        CLI_STATE_SCHEMA_BIT,
         None,
         ensure_cli_state_schema,
         None,
@@ -280,7 +287,7 @@ pub fn open_state_db_best_effort(path: &Path) -> std::io::Result<StateDbHandle> 
     open_domain(
         path,
         BEST_EFFORT_BUSY_TIMEOUT,
-        CLI_STATE_SCHEMA_VERSION,
+        CLI_STATE_SCHEMA_BIT,
         None,
         ensure_cli_state_schema,
         None,
@@ -328,7 +335,7 @@ fn apply_connection_local_pragmas(
 fn open_domain(
     path: &Path,
     busy: Duration,
-    schema_version: i32,
+    schema_bit: i32,
     mmap_size_bytes: Option<i64>,
     ensure: fn(&Connection) -> rusqlite::Result<()>,
     legacy_migrator: Option<LegacyMigrator>,
@@ -340,15 +347,20 @@ fn open_domain(
     let mut was_empty = false;
     // BEGIN IMMEDIATE + busy_timeout + retried WAL/pragma/schema setup +
     // corruption quarantine-and-recreate live in `sqlite_open`
-    // (soldr#3288/#3290/#4684/#4694/#5081/#5084).
+    // (soldr#3288/#3290/#4684/#4694/#5081/#5084/#5096).
     let conn = sqlite_open::open_with_setup_or_recover(path, busy, |conn| {
         apply_connection_local_pragmas(conn, mmap_size_bytes)?;
-        // Read-only fast path (soldr#5081): when the DB is already in WAL mode
-        // at the current schema version, skip DDL completely so parallel
-        // openers never contend on schema write locks.
+        // Read-only fast path (soldr#5081, soldr#5096): when the DB is already
+        // in WAL mode and its namespaced `user_version` bitmask includes this
+        // domain's bit, skip DDL completely so parallel openers never contend
+        // on schema write locks.
         let current_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let journal_mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-        if current_version == schema_version && journal_mode.eq_ignore_ascii_case("wal") {
+        let has_marker = (current_version & SCHEMA_BITMASK_MARKER) != 0;
+        if has_marker
+            && (current_version & schema_bit) != 0
+            && journal_mode.eq_ignore_ascii_case("wal")
+        {
             return Ok(());
         }
         // soldr#4703: enable incremental auto-vacuum on brand-new databases
@@ -363,7 +375,9 @@ fn open_domain(
             let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         }
         ensure(conn)?;
-        conn.execute_batch(&format!("PRAGMA user_version = {schema_version};"))?;
+        let existing_bits = if has_marker { current_version } else { 0 };
+        let next_version = existing_bits | SCHEMA_BITMASK_MARKER | schema_bit;
+        conn.execute_batch(&format!("PRAGMA user_version = {next_version};"))?;
         Ok(())
     })
     .map_err(sqlite_io)?;

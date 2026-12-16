@@ -625,6 +625,10 @@ impl DagStore {
         }
         if removed_blocks > 0 {
             let _ = crate::cache_lib::state_store::reclaim_state_db_pages_in(&self.conn, &|| false);
+            let _ =
+                crate::cache_lib::sqlite_open::idle_wal_checkpoint_passive_in(&self.conn, &|| {
+                    false
+                });
         }
         Ok(DagGcReport {
             blocks_removed: removed_blocks,
