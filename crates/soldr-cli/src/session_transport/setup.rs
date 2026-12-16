@@ -129,6 +129,16 @@ async fn negotiate_session(
         match read_negotiated(&mut candidate, request_id).await {
             Ok(_) => return Ok(candidate),
             Err(error)
+                if hello_attempt < 8
+                    && crate::daemon::service_definition::strip_refused_daemon_env_label_default(
+                        service_name,
+                        &error.to_string(),
+                    ) =>
+            {
+                // Older skewed broker rejected a newer optional `soldr-env:<KEY>`
+                // label added after that broker was built; retry without it.
+            }
+            Err(error)
                 if request_handoff && hello_attempt < 3 && broker_hello_retryable(&error) =>
             {
                 kernal_api::rt::tokio::time::sleep(busy_jitter()).await;

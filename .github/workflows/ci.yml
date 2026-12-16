@@ -1510,6 +1510,9 @@ jobs:
       - name: Scope node cache root to this soldr version
         shell: bash
         run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py scope-version --runner-temp "${{ runner.temp }}"
+      - name: Hand off bootstrap broker to source revision
+        shell: bash
+        run: soldr broker remove || true
       - name: Prove reld resolves to an absolute path and tokio_unstable survives
         run: |
           # setup-soldr defaults SOLDR_LINKER to fast; the proof must exercise
