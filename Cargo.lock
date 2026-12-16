@@ -4322,7 +4322,6 @@ dependencies = [
  "soldr-daemon",
  "soldr-fetch",
  "soldr-platform",
- "tempfile",
  "thiserror 2.0.20",
  "toml",
  "toml_edit",
@@ -4411,7 +4410,6 @@ dependencies = [
 name = "soldr-fetch"
 version = "0.9.68"
 dependencies = [
- "base64 0.22.1",
  "kernal-api",
  "n0-dns-resolver",
  "rcgen",

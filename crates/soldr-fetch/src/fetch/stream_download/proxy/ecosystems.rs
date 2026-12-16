@@ -32,7 +32,6 @@
 //! Go artifacts are verified against a trusted, operator-provisioned
 //! `go.sum`. Requests without a pin stream through to the Go client.
 
-use base64::Engine;
 use sha2::Digest;
 
 use super::routes::IndexKind;
@@ -132,7 +131,7 @@ impl Sha512 {
     }
 
     pub fn finalize_base64(self) -> String {
-        base64::engine::general_purpose::STANDARD.encode(self.0.finalize())
+        kernal_api::encoding::base64_encode(&self.0.finalize())
     }
 }
 

@@ -9,7 +9,7 @@ fn write(root: &Path, name: &str, body: &str) {
 
 #[test]
 fn finds_sh_files_and_shebang_scripts_but_not_vendored_or_python() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
     write(root, "a.sh", "echo a\n");
     write(root, "bin/tool", "#!/usr/bin/env bash\necho b\n");
@@ -31,14 +31,14 @@ fn finds_sh_files_and_shebang_scripts_but_not_vendored_or_python() {
 
 #[test]
 fn no_shell_files_means_no_steps() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write(dir.path(), "README.md", "hi\n");
     assert!(plan(dir.path(), &LintConfig::default()).unwrap().is_empty());
 }
 
 #[test]
 fn opt_out_skips_discovery() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write(dir.path(), "a.sh", "echo a\n");
     let config = LintConfig {
         shell: ShellLintSetting::Enabled(false),
@@ -49,7 +49,7 @@ fn opt_out_skips_discovery() {
 
 #[test]
 fn inexact_version_is_rejected() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write(dir.path(), "a.sh", "echo a\n");
     let config = LintConfig {
         shell: ShellLintSetting::Overrides(ShellLintConfig {
@@ -66,7 +66,7 @@ fn default_plan_pins_shellcheck_at_info_severity() {
     if resolve_tool("uv", Path::new(".")).is_none() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write(dir.path(), "a.sh", "echo a\n");
     let steps = plan(dir.path(), &LintConfig::default()).unwrap();
     let PlannedStep::Python(step) = &steps[0] else {

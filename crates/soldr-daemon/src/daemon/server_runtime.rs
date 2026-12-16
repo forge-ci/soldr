@@ -968,40 +968,17 @@ fn init_startup_db_non_fatal<E: std::fmt::Display>(
     }
 }
 
-/// Half-close, then discard whatever the peer already queued, before dropping
-/// the connection (#1853).
-///
-/// On an AF_UNIX SOCK_STREAM socket, closing while bytes remain in our receive
-/// queue makes the kernel raise `ECONNRESET` on the peer (Linux
-/// `unix_release_sock`), which a client cannot distinguish from a daemon
-/// crash — so it retries for its entire budget and then hard-fails with no
-/// fallback. Draining first turns that into a clean EOF, which every existing
-/// client already classifies as "daemon unavailable" and degrades on. That is
-/// what makes this fix reach clients that were shipped long before it.
-/// Unix only, deliberately. `ECONNRESET`-on-unread-data is an AF_UNIX /
-/// SOCK_STREAM behavior; Windows named pipes have no RST concept, so there is
-/// nothing to prevent there — and paying a shutdown/drain round trip on every
-/// rejected connection measurably slows the Windows hot path.
+/// Half-close and drain queued bytes on Unix sockets before dropping so peers
+/// observe clean EOF rather than `ECONNRESET` (#1853). No-op on Windows.
 async fn drain_then_close<S>(stream: &mut S)
 where
     S: kernal_api::rt::tokio::io::AsyncRead + kernal_api::rt::tokio::io::AsyncWrite + Unpin,
 {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        // No-op on Windows: named pipes cannot raise `ECONNRESET`, so
-        // dropping the handle already yields the clean end-of-stream the
-        // Unix path has to work for.
         return;
     }
     use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
     use kernal_api::rt::tokio::time::timeout;
-    // Half-close first so a peer still streaming a large body sees EOF and
-    // stops writing, instead of us draining against a live producer.
-    //
-    // Every step here is bounded by DRAIN_READ_TIMEOUT, not the handshake
-    // budget: this is a courtesy on a connection we have already decided to
-    // drop, so it must never become a latency source. An earlier revision
-    // used the 5s handshake timeout here and pushed
-    // `dependency_failure_cancels_sibling_lint_children` past its 5s budget.
     let _ = timeout(DRAIN_READ_TIMEOUT, stream.shutdown()).await;
     let cap =
         u64::from(crate::daemon::protocol::MAX_BODY_BYTES) + CONTROL_FRAME_HEADER_BYTES as u64;
