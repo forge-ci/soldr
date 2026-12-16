@@ -54,37 +54,75 @@ pub(crate) fn resolve_compile_route(
     })
 }
 
+/// Bounded grace window when a foreign generation's claim is still visible on
+/// disk while its broker route already reports `NotRunning` (e.g., immediately
+/// after `setup-soldr/cook` finishes and its daemon is releasing `root-owner.lock`).
+const FOREIGN_NOT_RUNNING_GRACE: Duration = Duration::from_secs(3);
+const FOREIGN_NOT_RUNNING_POLL: Duration = Duration::from_millis(50);
+
 fn resolve_compile_route_with(
     paths: &SoldrPaths,
     own_service: &str,
     probe_status: impl Fn(&str) -> Result<StatusInfo, client::ClientError>,
 ) -> ForeignRouteResolution {
-    let Some(owner) = active_foreign_generation_owner(paths, own_service) else {
-        return ForeignRouteResolution::UseOwn;
-    };
-    // If our own generation also has a live claim on this root, prefer our own.
-    if crate::daemon::other_generations::live_generation_owners(paths)
-        .iter()
-        .any(|entry| entry.generation == own_service)
-    {
-        return ForeignRouteResolution::UseOwn;
-    }
-    match probe_status(&owner.generation) {
-        Ok(info) if info.version == PROTOCOL_VERSION => ForeignRouteResolution::AdoptForeign {
-            owner,
-            info: Box::new(info),
-        },
-        Ok(info) => ForeignRouteResolution::IncompatibleForeign {
-            owner,
-            reason: format!(
-                "protocol mismatch (active daemon protocol={}, this cli protocol={})",
-                info.version, PROTOCOL_VERSION
-            ),
-        },
-        Err(err) => ForeignRouteResolution::IncompatibleForeign {
-            owner,
-            reason: format!("active root owner is not reachable for adoption ({err:?})"),
-        },
+    resolve_compile_route_with_grace(
+        paths,
+        own_service,
+        FOREIGN_NOT_RUNNING_GRACE,
+        FOREIGN_NOT_RUNNING_POLL,
+        probe_status,
+    )
+}
+
+fn resolve_compile_route_with_grace(
+    paths: &SoldrPaths,
+    own_service: &str,
+    not_running_grace: Duration,
+    poll_interval: Duration,
+    probe_status: impl Fn(&str) -> Result<StatusInfo, client::ClientError>,
+) -> ForeignRouteResolution {
+    let deadline = Instant::now() + not_running_grace;
+    loop {
+        let Some(owner) = active_foreign_generation_owner(paths, own_service) else {
+            return ForeignRouteResolution::UseOwn;
+        };
+        // If our own generation also has a live claim on this root, prefer our own.
+        if crate::daemon::other_generations::live_generation_owners(paths)
+            .iter()
+            .any(|entry| entry.generation == own_service)
+        {
+            return ForeignRouteResolution::UseOwn;
+        }
+        match probe_status(&owner.generation) {
+            Ok(info) if info.version == PROTOCOL_VERSION => {
+                return ForeignRouteResolution::AdoptForeign {
+                    owner,
+                    info: Box::new(info),
+                };
+            }
+            Ok(info) => {
+                return ForeignRouteResolution::IncompatibleForeign {
+                    owner,
+                    reason: format!(
+                        "protocol mismatch (active daemon protocol={}, this cli protocol={})",
+                        info.version, PROTOCOL_VERSION
+                    ),
+                };
+            }
+            Err(client::ClientError::NotRunning) if Instant::now() < deadline => {
+                // An exiting foreign generation (for example right after
+                // `setup-soldr/cook` completes) can transiently show a live
+                // claim while its broker route is already `NotRunning`. Poll
+                // briefly for the claim to clear before refusing.
+                std::thread::sleep(poll_interval);
+            }
+            Err(err) => {
+                return ForeignRouteResolution::IncompatibleForeign {
+                    owner,
+                    reason: format!("active root owner is not reachable for adoption ({err:?})"),
+                };
+            }
+        }
     }
 }
 
@@ -327,5 +365,38 @@ mod tests {
             panic!("should not probe when no foreign owner exists");
         });
         assert!(matches!(resolution, ForeignRouteResolution::UseOwn));
+    }
+
+    #[test]
+    fn retries_transient_not_running_until_exiting_foreign_claim_clears() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(tmp.path().join("root"));
+        write_claim(&paths, "soldr-daemon-gen-a");
+        let claim_path = crate::cache_lib::soldr_daemon_dir(&paths)
+            .join("generations")
+            .join("soldr-daemon-gen-a")
+            .join("broker-route-claim.pb");
+        let probes = std::cell::Cell::new(0usize);
+
+        let resolution = resolve_compile_route_with_grace(
+            &paths,
+            "soldr-daemon-gen-b",
+            Duration::from_millis(200),
+            Duration::from_millis(5),
+            |service| {
+                assert_eq!(service, "soldr-daemon-gen-a");
+                let count = probes.get() + 1;
+                probes.set(count);
+                if count == 2 {
+                    std::fs::remove_file(&claim_path).unwrap();
+                }
+                Err(client::ClientError::NotRunning)
+            },
+        );
+        assert!(
+            matches!(resolution, ForeignRouteResolution::UseOwn),
+            "expected UseOwn once exiting foreign claim cleared, got {resolution:?}"
+        );
+        assert_eq!(probes.get(), 2);
     }
 }

@@ -246,6 +246,12 @@ jobs:
           SOLDR_CACHE_DIR: ${{ runner.temp }}/soldr-build-under-test
         run: |
           Remove-Item Env:ZCCACHE_CACHE_DIR -ErrorAction SilentlyContinue
+          # The preceding Build step uses the bootstrap soldr (which may predate
+          # FORGE_CARGO_MIRROR_CONFIG forwarding, soldr#4729). Unsetting the
+          # mirror config here keeps the freshly built soldr on the same Cargo
+          # registry source so it reuses target/ instead of recompiling 500+
+          # dependencies single-threaded (CARGO_BUILD_JOBS=1, --no-cache).
+          Remove-Item Env:FORGE_CARGO_MIRROR_CONFIG -ErrorAction SilentlyContinue
           $binaryName = Split-Path -Leaf (Get-Command soldr).Source
           if ([string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
             $targetDir = Join-Path $PWD "target"
