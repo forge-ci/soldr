@@ -210,9 +210,7 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
         env: Some(derivation.env.clone()),
     };
     let (seen_hit, seen_miss) = (seen(true), seen(false));
-    if let Some(record) = store.lookup(&derivation.key) {
-        let _ = store.note_seen(&seen_hit);
-        replay(&record);
+    if try_replay_stored_verdict(&store, &derivation.key, &cwd, &seen_hit) {
         return Gate::Replayed(0);
     }
     // soldr#3897: a workspace run whose members mostly kept their verdicts
@@ -259,6 +257,24 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
         .collect();
     crate::core::EnvKey::SoldrVerdictNested.set_var("1");
     Gate::Armed(Box::new(armed))
+}
+
+fn try_replay_stored_verdict(store: &Store, key: &str, cwd: &Path, seen_hit: &Seen) -> bool {
+    let Some(record) = store.lookup(key) else {
+        return false;
+    };
+    if record.tool == "dylint"
+        && crate::dylint_libraries::hollow_pass_reason(cwd, record.output.as_deref()).is_some()
+    {
+        eprintln!(
+            "soldr: ignoring poisoned hollow dylint verdict {} (soldr#4175)",
+            record.key
+        );
+        return false;
+    }
+    let _ = store.note_seen(seen_hit);
+    replay(&record);
+    true
 }
 
 fn log_verdict_miss_diff(store: &Store, derivation: &super::key::Derivation) {
@@ -315,6 +331,15 @@ impl Armed {
         crate::core::EnvKey::SoldrVerdictNested.remove_var();
         let output = take_output();
         if exit_code != 0 {
+            return;
+        }
+        if self.derivation.tool == "dylint"
+            && cwd()
+                .as_deref()
+                .and_then(|dir| crate::dylint_libraries::hollow_pass_reason(dir, output.as_deref()))
+                .is_some()
+        {
+            eprintln!("soldr: refusing to record hollow dylint verdict (soldr#4175)");
             return;
         }
         let partial = self.args_override.is_some();

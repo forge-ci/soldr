@@ -1110,6 +1110,63 @@ fn non_dated_rustup_toolchain_still_applies_when_workspace_has_no_lint_libraries
 }
 
 #[test]
+fn dated_nightly_manifest_in_library_dir_beats_stable_rustup_toolchain() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _retained = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintToolchain);
+    let _configured = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintConfiguredToolchain);
+    let _rustup = EnvVarGuard::set(
+        crate::core::EnvKey::RustupToolchain,
+        "1.98.1-x86_64-unknown-linux-gnu",
+    );
+
+    // soldr#4611: cargo-dylint invokes nested cargo inside each lint library's
+    // directory, which has no [workspace.metadata.dylint] but pins its own
+    // dated nightly in rust-toolchain.toml. A job-wide stable RUSTUP_TOOLCHAIN
+    // must never displace that dated-nightly pin.
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("library tempdir");
+    std::fs::write(
+        temp.path().join("Cargo.toml"),
+        "[package]\nname = \"my_lint\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .expect("write library Cargo.toml");
+    std::fs::write(
+        temp.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"nightly-2026-08-15\"\n",
+    )
+    .expect("write library rust-toolchain.toml");
+
+    let requested = requested_toolchain_channel(None, temp.path())
+        .expect("dated-nightly rust-toolchain.toml must beat stable RUSTUP_TOOLCHAIN");
+    assert_eq!(requested.channel.as_deref(), Some("nightly-2026-08-15"));
+    assert_eq!(requested.provenance, ChannelProvenance::RootManifest);
+}
+
+#[test]
+fn enclosing_workspace_dylint_library_pin_beats_stable_rustup_toolchain_from_subdir() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _retained = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintToolchain);
+    let _configured = EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintConfiguredToolchain);
+    let _rustup = EnvVarGuard::set(
+        crate::core::EnvKey::RustupToolchain,
+        "1.98.1-x86_64-unknown-linux-gnu",
+    );
+
+    let workspace = library_workspace("nightly-2026-08-15");
+    let subcrate = workspace.path().join("crates").join("member");
+    std::fs::create_dir_all(&subcrate).expect("create subcrate");
+    std::fs::write(
+        subcrate.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .expect("write subcrate Cargo.toml");
+
+    let requested = requested_toolchain_channel(None, &subcrate)
+        .expect("enclosing workspace lint-library pin must win from subdirectory");
+    assert_eq!(requested.channel.as_deref(), Some("nightly-2026-08-15"));
+    assert_eq!(requested.provenance, ChannelProvenance::LintLibraries);
+}
+
+#[test]
 fn caller_dylint_toolchain_alone_does_not_activate_nested_dylint_scope() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let _toolchain = EnvVarGuard::set(

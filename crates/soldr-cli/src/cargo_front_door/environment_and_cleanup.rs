@@ -296,6 +296,11 @@ fn augment_aborted_cargo_error(
 fn scrub_soldr_cache_lifecycle_env_for_child_cargo(command: &mut std::process::Command) {
     command.env_remove_key(crate::core::EnvKey::SoldrCacheLifecycle);
     command.env_remove_key(crate::core::EnvKey::SoldrCacheShutdownTimeoutSecs);
+    // soldr#4175: `--porcelain` / `SOLDR_PORCELAIN` is consumed by this
+    // top-level front door. Letting Cargo inherit it turns nested shim
+    // invocations (such as `cargo-dylint`'s `cargo metadata`) into porcelain
+    // JSON reports instead of Cargo's real stdout.
+    command.env_remove_key(crate::core::EnvKey::SoldrPorcelain);
 }
 
 /// Keep panic backtraces, drop library-error backtraces, for the child Cargo.
