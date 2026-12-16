@@ -74,8 +74,24 @@ impl crate::daemon::client::ControlConnector for BrokerControlConnector {
         // for a large debug image. The route handshake gets a separate bounded
         // allowance; once accepted, restore the caller's request timeout.
         let route_timeout = route_handshake_timeout(timeout);
-        let stream = crate::platform::ipc::control::connect(endpoint.bind_endpoint, route_timeout)?;
-        let mut stream = negotiate_control_tunnel(stream, route_timeout, service_name)?;
+        let mut attempts = 0usize;
+        let mut stream = loop {
+            attempts += 1;
+            let stream = crate::platform::ipc::control::connect(
+                endpoint.bind_endpoint.clone(),
+                route_timeout,
+            )?;
+            match negotiate_control_tunnel(stream, route_timeout, service_name.clone()) {
+                Ok(stream) => break stream,
+                Err(error)
+                    if attempts < 8
+                        && crate::daemon::service_definition::strip_refused_daemon_env_label_default(
+                            &service_name,
+                            &error.to_string(),
+                        ) => {}
+                Err(error) => return Err(error),
+            }
+        };
         crate::platform::ipc::control::configure_timeouts(
             &mut stream,
             timeout.max(Duration::from_millis(200)),

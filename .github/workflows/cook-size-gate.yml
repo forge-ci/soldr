@@ -155,6 +155,10 @@ jobs:
         working-directory: soldr
         run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py scope-version --runner-temp "${{ runner.temp }}"
 
+      - name: Hand off bootstrap broker to source revision
+        shell: bash
+        run: soldr broker remove || true
+
       - name: Prepare zccache fixture path dependencies
         run: >-
           uv run --no-project --python 3.13 python

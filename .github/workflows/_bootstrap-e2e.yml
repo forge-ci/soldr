@@ -254,6 +254,14 @@ jobs:
       - name: Stop setup-soldr builder cache before bootstrap test
         uses: zackees/setup-soldr/cleanup@e8afda6905e71b904237ee6e71befdc4ee178e7e
 
+      - name: Hand off bootstrap broker to source revision
+        shell: pwsh
+        run: |
+          soldr broker remove
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "soldr broker remove exited $LASTEXITCODE (non-fatal; broker may already be stopped)"
+          }
+
       - name: Build third-party app through soldr
         shell: pwsh
         working-directory: ${{ inputs.third_party_path }}/${{ inputs.third_party_build_dir }}
