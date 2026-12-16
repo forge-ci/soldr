@@ -1850,8 +1850,12 @@ jobs:
           path: ${{ runner.temp }}/ci-summary.json
           retention-days: 7
           if-no-files-found: warn
+      # Only purge ephemeral R2 cross-build artifacts when the run succeeded.
+      # Purging on `always()` deletes attempt-1 cross-build archives needed by
+      # `gh run rerun --failed` (`--prior-attempts`), causing reruns of failed
+      # target-run shards to fail with HTTP 404. Failed runs rely on R2 TTL.
       - name: Purge ephemeral run artifacts from Forge artifact cache
-        if: ${{ always() && vars.FORGE_ARTIFACT_CACHE_URL != '' }}
+        if: ${{ success() && vars.FORGE_ARTIFACT_CACHE_URL != '' }}
         env:
           FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
         run: |

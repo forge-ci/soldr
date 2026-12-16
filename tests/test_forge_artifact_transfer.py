@@ -1790,7 +1790,10 @@ def test_ci_workflows_wire_oidc_zstd_ttl_and_purge_prefix() -> None:
         for s in summary["steps"]
         if s.get("name") == "Purge ephemeral run artifacts from Forge artifact cache"
     )
-    assert "always()" in purge_step["if"]
+    # Purge only on success so failed runs retain attempt-1 R2 cross-build
+    # artifacts for `gh run rerun --failed` (`--prior-attempts`).
+    assert "success()" in purge_step["if"]
+    assert "always()" not in purge_step["if"]
     assert "vars.FORGE_ARTIFACT_CACHE_URL != ''" in purge_step["if"]
     assert "purge-prefix --help" in purge_step["run"]
     assert "--oidc" in purge_step["run"]
