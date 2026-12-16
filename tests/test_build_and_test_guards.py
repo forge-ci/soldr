@@ -371,9 +371,9 @@ def test_host_validation_publishes_output_before_cache_shutdown() -> None:
     assert "${{ env.SOLDR_CACHE_DIR }}/logs/ci-test.log" in upload
     assert workflow.index(validation) < workflow.index(upload) < workflow.index(stop)
     assert "timeout-minutes: 2" in stop
-    assert 'time -p "$source_soldr" cache shutdown' in stop
+    assert 'timeout -k 10s 45s "$source_soldr" cache shutdown' in stop
+    assert 'timeout -k 10s 30s "$source_soldr" broker remove' in stop
     assert "--no-depgraph-save --shutdown-timeout-seconds 30 --json" in stop
-    assert 'time -p "$source_soldr" broker remove' in stop
     assert "/proc/pressure/io" in stop
     assert "shutdown-phase-" in stop
 

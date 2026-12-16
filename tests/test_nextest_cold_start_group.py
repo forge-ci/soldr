@@ -229,7 +229,7 @@ def test_the_linux_group_mirrors_the_off_linux_groups() -> None:
 
     with CONFIG.open("rb") as handle:
         groups = tomllib.load(handle)["test-groups"]
-    assert groups[LINUX_GROUP]["max-threads"] == 2
+    assert groups[LINUX_GROUP]["max-threads"] == 3
     for group in OFF_LINUX_GROUPS:
         assert groups[group]["max-threads"] == 1, group
     # soldr#3625: one Linux group. Separate Linux twins run concurrently and
