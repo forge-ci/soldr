@@ -19,12 +19,18 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
     run_captured,
 )
 
+# Forge-pool runners point npm at a local read-through proxy
+# (NPM_CONFIG_REGISTRY=http://172.17.0.1:7879/npm/). That proxy cannot accept
+# an OIDC trusted-publishing PUT, so `npm publish` failed with ENEEDAUTH and
+# 0.9.66-0.9.68 never reached npm. Always talk to the public registry here.
+NPM_REGISTRY = "https://registry.npmjs.org/"
+
 
 def run_npm(
     arguments: Sequence[str], source_dir: Path
 ) -> subprocess.CompletedProcess[str]:
     return run_captured(
-        ["npm", *arguments],
+        ["npm", *arguments, "--registry", NPM_REGISTRY],
         cwd=source_dir,
         check=False,
         capture_output=True,
