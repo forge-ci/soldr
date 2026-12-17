@@ -87,7 +87,53 @@ OK_MARKER_RE = re.compile(r"#\s*stringly-ok:\s*(\S.*)$")
 STRUCT_BASES = frozenset({"NamedTuple", "TypedDict"})
 EDGE_FUNC_RE = re.compile(r"^(main|parse_.*)$")
 
-Counts = dict[str, dict[str, int]]
+
+class RuleCounts(dict[str, int]):
+    """Rule -> hit count map for one file (PY-002)."""
+
+
+class FileCounts(dict[str, RuleCounts]):
+    """Relative file path -> rule counts map (PY-002)."""
+
+
+class AllowlistMap(dict[str, str]):
+    """Relative file path -> allowlist reason map (PY-002)."""
+
+
+class FindingsByFile(dict[str, tuple["Finding", ...]]):
+    """Relative file path -> findings tuple map (PY-002)."""
+
+
+@dataclass(frozen=True)
+class EnumNames:
+    all_enums: frozenset[str]
+    str_enums: frozenset[str]
+
+
+@dataclass(frozen=True)
+class CountsTable:
+    files: FileCounts
+
+    def get_count(self, path: str, rule: str) -> int:
+        return self.files.get(path, RuleCounts()).get(rule, 0)
+
+    def to_json_files(self) -> FileCounts:
+        return FileCounts(
+            {
+                path: RuleCounts(sorted(rules.items()))
+                for path, rules in sorted(self.files.items())
+            }
+        )
+
+
+@dataclass(frozen=True)
+class Allowlist:
+    entries: AllowlistMap
+
+
+@dataclass(frozen=True)
+class ScanFindings:
+    by_file: FindingsByFile
 
 
 @dataclass(frozen=True, order=True)
@@ -105,7 +151,7 @@ class CheckResult:
 @dataclass(frozen=True)
 class BaseBaselineResult:
     resolved: bool
-    baseline: Counts | None
+    baseline: CountsTable | None
 
 
 def is_tag(node: ast.expr) -> bool:
@@ -139,8 +185,8 @@ def _name(node: ast.expr) -> str | None:
     return None
 
 
-def enum_classes(tree: ast.AST) -> tuple[set[str], set[str]]:
-    """Return (all Enum-derived class names, StrEnum-like subset) in one module."""
+def enum_classes(tree: ast.AST) -> EnumNames:
+    """Return all Enum-derived class names and StrEnum-like subset in one module."""
     enums: set[str] = set()
     strenums: set[str] = set()
     for node in ast.walk(tree):
@@ -154,7 +200,7 @@ def enum_classes(tree: ast.AST) -> tuple[set[str], set[str]]:
         ):  # stringly-ok: python base class name
             enums.add(node.name)
             strenums.add(node.name)
-    return enums, strenums
+    return EnumNames(all_enums=frozenset(enums), str_enums=frozenset(strenums))
 
 
 def _is_struct(node: ast.ClassDef) -> bool:
@@ -192,13 +238,13 @@ class _Scanner(ast.NodeVisitor):
     def __init__(
         self,
         lines: list[str],
-        enums: set[str],
-        strenums: set[str],
+        enums: frozenset[str],
+        strenums: frozenset[str],
         known_enums: set[str],
     ) -> None:
         self.lines = lines
         self.strenums = strenums
-        self.known_enums = (known_enums | enums) - ENUM_VALUE_EXEMPT
+        self.known_enums = (known_enums | set(enums)) - ENUM_VALUE_EXEMPT
         self.found: list[Finding] = []
         self._edge_depth = 0
 
@@ -313,8 +359,13 @@ def scan_text(text: str, known_enums: set[str] | None = None) -> list[Finding]:
         tree = ast.parse(text)
     except SyntaxError:
         return []
-    enums, strenums = enum_classes(tree)
-    scanner = _Scanner(text.splitlines(), enums, strenums, known_enums or set())
+    enum_names = enum_classes(tree)
+    scanner = _Scanner(
+        text.splitlines(),
+        enum_names.all_enums,
+        enum_names.str_enums,
+        known_enums or set(),
+    )
     scanner.visit(tree)
     return sorted(scanner.found)
 
@@ -349,21 +400,19 @@ def tracked_python(root: Path = ROOT) -> list[str]:
     return files
 
 
-def load_allowlist(text: str | None) -> dict[str, str]:
-    allowed: dict[str, str] = {}
+def load_allowlist(text: str | None) -> Allowlist:
+    allowed = AllowlistMap()
     for raw in (text or "").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         path, _, reason = line.partition("#")
         allowed[path.strip()] = reason.strip()
-    return allowed
+    return Allowlist(entries=allowed)
 
 
-def scan(
-    root: Path = ROOT, allowlist: dict[str, str] | None = None
-) -> dict[str, list[Finding]]:
-    allowed = allowlist if allowlist is not None else {}
+def scan(root: Path = ROOT, allowlist: Allowlist | None = None) -> ScanFindings:
+    allowed = allowlist.entries if allowlist is not None else AllowlistMap()
     sources: dict[str, str] = {}
     for path in tracked_python(root):
         try:
@@ -373,71 +422,75 @@ def scan(
     known: set[str] = set()
     for text in sources.values():
         try:
-            known |= enum_classes(ast.parse(text))[0]
+            known |= enum_classes(ast.parse(text)).all_enums
         except SyntaxError:
             continue
-    result: dict[str, list[Finding]] = {}
+    result = FindingsByFile()
     for path, text in sources.items():
         if path in allowed:
             continue
         hits = scan_text(text, known)
         if hits:
-            result[path] = hits
-    return result
+            result[path] = tuple(hits)
+    return ScanFindings(by_file=result)
 
 
-def to_counts(found: dict[str, list[Finding]]) -> Counts:
-    counts: Counts = {}
-    for path, hits in sorted(found.items()):
+def to_counts(found: ScanFindings) -> CountsTable:
+    counts = FileCounts()
+    for path, hits in sorted(found.by_file.items()):
         per_rule = Counter(item.rule for item in hits)
-        counts[path] = {rule: per_rule[rule] for rule in RULES if per_rule[rule]}
-    return counts
+        counts[path] = RuleCounts(
+            {rule: per_rule[rule] for rule in RULES if per_rule[rule]}
+        )
+    return CountsTable(files=counts)
 
 
-def load_baseline(text: str | None) -> Counts:
+def load_baseline(text: str | None) -> CountsTable:
     if not text:
-        return {}
+        return CountsTable(files=FileCounts())
     raw: object = json.loads(text)
     if not isinstance(raw, dict):
-        return {}
+        return CountsTable(files=FileCounts())
     raw_map = cast(dict[object, object], raw)
     files_obj = raw_map.get("files")
     if not isinstance(files_obj, dict):
-        return {}
+        return CountsTable(files=FileCounts())
     files_map = cast(dict[object, object], files_obj)
-    counts: Counts = {}
+    counts = FileCounts()
     for path, rules_obj in files_map.items():
         if isinstance(path, str) and isinstance(rules_obj, dict):
             rules_map = cast(dict[object, object], rules_obj)
-            counts[path] = {
-                rule: num
-                for rule, num in rules_map.items()
-                if isinstance(rule, str) and isinstance(num, int)
-            }
-    return counts
+            counts[path] = RuleCounts(
+                {
+                    rule: num
+                    for rule, num in rules_map.items()
+                    if isinstance(rule, str) and isinstance(num, int)
+                }
+            )
+    return CountsTable(files=counts)
 
 
-def check(current: Counts, baseline: Counts) -> CheckResult:
+def check(current: CountsTable, baseline: CountsTable) -> CheckResult:
     bad: list[str] = []
     stale: list[str] = []
-    for path, rules in sorted(current.items()):
+    for path, rules in sorted(current.files.items()):
         for rule, n in sorted(rules.items()):
-            allowed = baseline.get(path, {}).get(rule, 0)
+            allowed = baseline.get_count(path, rule)
             if n > allowed:
                 bad.append(f"{path}: {rule} has {n} hit(s) (baseline {allowed})")
-    for path, rules in sorted(baseline.items()):
+    for path, rules in sorted(baseline.files.items()):
         for rule, allowed in sorted(rules.items()):
-            n = current.get(path, {}).get(rule, 0)
+            n = current.get_count(path, rule)
             if n < allowed:
                 stale.append(f"{path}: {rule} {allowed} -> {n}")
     return CheckResult(violations=tuple(bad), stale=tuple(stale))
 
 
-def ratchet_against_base(current: Counts, base: Counts) -> list[str]:
+def ratchet_against_base(current: CountsTable, base: CountsTable) -> list[str]:
     bad: list[str] = []
-    for path, rules in sorted(current.items()):
+    for path, rules in sorted(current.files.items()):
         for rule, n in sorted(rules.items()):
-            old = base.get(path, {}).get(rule)
+            old = base.files.get(path, RuleCounts()).get(rule)
             if old is None:
                 bad.append(f"{path}: new baseline entry {rule} ({n})")
             elif n > old:
@@ -445,28 +498,30 @@ def ratchet_against_base(current: Counts, base: Counts) -> list[str]:
     return bad
 
 
-def stale_allowlist(allowlist: dict[str, str], root: Path = ROOT) -> list[str]:
+def stale_allowlist(allowlist: Allowlist, root: Path = ROOT) -> list[str]:
     return [
         f"{path}: allowlisted path no longer exists"
-        for path in sorted(allowlist)
+        for path in sorted(allowlist.entries)
         if not (root / path).is_file()
     ]
 
 
-def updated_baseline(current: Counts, old: Counts | None) -> Counts:
+def updated_baseline(current: CountsTable, old: CountsTable | None) -> CountsTable:
     """Lower or drop existing entries; seed from current tree when none exists."""
     if old is None:
         return current
-    new: Counts = {}
-    for path, rules in sorted(old.items()):
-        kept = {
-            rule: min(allowed, current.get(path, {}).get(rule, 0))
-            for rule, allowed in sorted(rules.items())
-        }
-        kept = {rule: num for rule, num in kept.items() if num}
+    new = FileCounts()
+    for path, rules in sorted(old.files.items()):
+        kept = RuleCounts(
+            {
+                rule: min(allowed, current.get_count(path, rule))
+                for rule, allowed in sorted(rules.items())
+            }
+        )
+        kept = RuleCounts({rule: num for rule, num in kept.items() if num})
         if kept:
             new[path] = kept
-    return new
+    return CountsTable(files=new)
 
 
 def _git(*args: str, root: Path = ROOT) -> str | None:
@@ -494,14 +549,14 @@ def base_baseline(
     )
 
 
-def _write_baseline(counts: Counts) -> None:
+def _write_baseline(counts: CountsTable) -> None:
     payload = {
         "_comment": (
             "Python stringly-typed closed-set ratchet (soldr#5131, ported from "
             "gh-runner#1128). Counts may only go down; new files start at 0. "
             "Regenerate with `.github/scripts/lint_stringly.py --update-baseline`."
         ),
-        "files": counts,
+        "files": counts.to_json_files(),
     }
     BASELINE.write_text(
         json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -509,9 +564,9 @@ def _write_baseline(counts: Counts) -> None:
 
 
 def _evaluate_cli(
-    current: Counts,
-    baseline: Counts,
-    allowlist: dict[str, str],
+    current: CountsTable,
+    baseline: CountsTable,
+    allowlist: Allowlist,
     *,
     base_ref: str,
     require_base: bool,
@@ -547,7 +602,7 @@ def _evaluate_cli(
         )
         return 1
     print(
-        f"lint-stringly: ok ({sum(sum(r.values()) for r in current.values())} baselined)"
+        f"lint-stringly: ok ({sum(sum(r.values()) for r in current.files.values())} baselined)"
     )
     return 0
 
@@ -565,7 +620,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     found = scan(ROOT, allowlist)
     if args.report:
-        for path, hits in found.items():
+        for path, hits in found.by_file.items():
             for hit in hits:
                 print(f"{path}:{hit.line} {hit.rule}")
         return 0
@@ -575,12 +630,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.update_baseline:
         new = updated_baseline(current, old)
         _write_baseline(new)
-        total = sum(sum(rules.values()) for rules in new.values())
-        print(f"lint-stringly: baseline {len(new)} file(s), {total} hit(s)")
+        total = sum(sum(rules.values()) for rules in new.files.values())
+        print(f"lint-stringly: baseline {len(new.files)} file(s), {total} hit(s)")
         return 0
     return _evaluate_cli(
         current,
-        old or {},
+        old or CountsTable(files=FileCounts()),
         allowlist,
         base_ref=args.base_ref,
         require_base=args.require_base,

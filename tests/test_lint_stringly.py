@@ -82,20 +82,22 @@ def f(x: str) -> bool:
 
 def test_baseline_ratchet_catches_growth_and_staleness_and_base_raises() -> None:
     res = LINT.check(
-        {"ci/a.py": {"STR001": 2}, "ci/new.py": {"STR004": 1}},
-        {"ci/a.py": {"STR001": 1}, "ci/b.py": {"STR002": 3}},
+        LINT.CountsTable(files={"ci/a.py": {"STR001": 2}, "ci/new.py": {"STR004": 1}}),
+        LINT.CountsTable(files={"ci/a.py": {"STR001": 1}, "ci/b.py": {"STR002": 3}}),
     )
     assert len(res.violations) == 2
     assert res.stale == ("ci/b.py: STR002 3 -> 0",)
 
     raised = LINT.ratchet_against_base(
-        {"ci/a.py": {"STR001": 2}, "ci/added.py": {"STR001": 1}},
-        {"ci/a.py": {"STR001": 1}},
+        LINT.CountsTable(
+            files={"ci/a.py": {"STR001": 2}, "ci/added.py": {"STR001": 1}}
+        ),
+        LINT.CountsTable(files={"ci/a.py": {"STR001": 1}}),
     )
     assert len(raised) == 2
 
     shrunk = LINT.updated_baseline(
-        {"ci/a.py": {"STR001": 1}, "ci/new.py": {"STR001": 5}},
-        {"ci/a.py": {"STR001": 3}, "ci/b.py": {"STR002": 1}},
+        LINT.CountsTable(files={"ci/a.py": {"STR001": 1}, "ci/new.py": {"STR001": 5}}),
+        LINT.CountsTable(files={"ci/a.py": {"STR001": 3}, "ci/b.py": {"STR002": 1}}),
     )
-    assert shrunk == {"ci/a.py": {"STR001": 1}}
+    assert shrunk.files == {"ci/a.py": {"STR001": 1}}
