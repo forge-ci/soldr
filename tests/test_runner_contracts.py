@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -60,11 +61,41 @@ def test_cache_runtime_paths_contract_covers_soldr_daemon_runtime_state() -> Non
     assert 'paths.cache.join("soldr-daemon")' in cache_lib
 
 
-def test_forge_runner_env_contract_matches_soldr_registry() -> None:
+@dataclass(frozen=True)
+class RunnerEnvEntry:
+    name: str
+    producer: object
+    value_type: object
+    enum_values: object
+    consumers: object
+    soldr_registered: object
+
+
+def _load_runner_env_entries() -> list[RunnerEnvEntry]:
     contract = json.loads(RUNNER_ENV_CONTRACT.read_text(encoding="utf-8"))
     assert contract["schema_version"] == 1
-    variables: dict[str, dict[str, object]] = contract["variables"]
-    assert variables, "forge-runner-env.v1.json must declare runner variables"
+    raw_vars = contract["variables"]
+    assert isinstance(raw_vars, dict) and raw_vars, (
+        "forge-runner-env.v1.json must declare runner variables"
+    )
+    entries: list[RunnerEnvEntry] = []
+    for name, spec in sorted(raw_vars.items()):
+        assert isinstance(name, str) and isinstance(spec, dict)
+        entries.append(
+            RunnerEnvEntry(
+                name=name,
+                producer=spec.get("producer"),
+                value_type=spec.get("value_type"),
+                enum_values=spec.get("enum_values"),
+                consumers=spec.get("consumers"),
+                soldr_registered=spec.get("soldr_registered"),
+            )
+        )
+    return entries
+
+
+def test_forge_runner_env_contract_matches_soldr_registry() -> None:
+    entries = _load_runner_env_entries()
 
     docs_env = json.loads(DOCS_ENV_JSON.read_text(encoding="utf-8"))
     registered_names = {entry["name"] for entry in docs_env["keys"]}
@@ -73,23 +104,23 @@ def test_forge_runner_env_contract_matches_soldr_registry() -> None:
 
     py_names = {member.value for member in EnvKey}
 
-    for name, spec in sorted(variables.items()):
-        assert isinstance(spec.get("producer"), str) and spec["producer"], (
+    for entry in entries:
+        name = entry.name
+        assert isinstance(entry.producer, str) and entry.producer, (
             f"{name}: missing producer"
         )
-        assert spec["value_type"] in VALID_VALUE_TYPES, f"{name}: bad value_type"
-        if spec["value_type"] == "enum":
-            enum_values = spec.get("enum_values")
-            assert isinstance(enum_values, list) and enum_values, (
+        assert entry.value_type in VALID_VALUE_TYPES, f"{name}: bad value_type"
+        if entry.value_type == "enum":
+            assert isinstance(entry.enum_values, list) and entry.enum_values, (
                 f"{name}: enum must declare non-empty enum_values"
             )
-        consumers = spec["consumers"]
+        consumers = entry.consumers
         assert (
             isinstance(consumers, list)
             and consumers
             and all(isinstance(c, str) for c in consumers)
         ), f"{name}: empty or non-string consumers"
-        soldr_registered = spec.get("soldr_registered")
+        soldr_registered = entry.soldr_registered
         assert isinstance(soldr_registered, bool), (
             f"{name}: soldr_registered must be a bool"
         )
