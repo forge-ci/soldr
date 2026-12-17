@@ -2,7 +2,53 @@
 
 use std::fs::Metadata;
 use std::io;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
+
+/// Proof that `directory` was validated as a real directory strictly beneath
+/// `boundary` with no link or reparse-point components in between (soldr#5134).
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedOwnedDir {
+    boundary: PathBuf,
+    directory: PathBuf,
+    canonical: PathBuf,
+}
+
+impl ValidatedOwnedDir {
+    /// Original validated directory path.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.directory
+    }
+
+    /// Canonicalized directory path proven to sit inside the canonical boundary.
+    #[must_use]
+    pub fn canonical_path(&self) -> &Path {
+        &self.canonical
+    }
+
+    /// Product boundary under which this directory was validated.
+    #[must_use]
+    pub fn boundary(&self) -> &Path {
+        &self.boundary
+    }
+
+    /// Enumerate entries inside this validated owned directory.
+    pub fn read_dir(&self) -> io::Result<std::fs::ReadDir> {
+        std::fs::read_dir(&self.directory)
+    }
+
+    /// Remove this validated owned directory once it is empty.
+    pub fn remove_empty_dir(&self) -> io::Result<()> {
+        std::fs::remove_dir(&self.directory)
+    }
+}
+
+impl AsRef<Path> for ValidatedOwnedDir {
+    fn as_ref(&self) -> &Path {
+        &self.directory
+    }
+}
 
 /// True for Unix/Windows symbolic links and Windows reparse points such as
 /// directory junctions.  Destructive collectors must not follow any of them.
@@ -11,8 +57,12 @@ pub fn is_link_or_reparse(metadata: &Metadata) -> bool {
 }
 
 /// Validate that `directory` is a real directory beneath the exact selected
-/// product `boundary`, with no link/reparse component between them.
-pub fn validate_owned_directory(boundary: &Path, directory: &Path) -> io::Result<()> {
+/// product `boundary`, with no link/reparse component between them, returning
+/// a [`ValidatedOwnedDir`] witness token.
+pub fn validate_owned_directory(
+    boundary: &Path,
+    directory: &Path,
+) -> io::Result<ValidatedOwnedDir> {
     let relative = directory.strip_prefix(boundary).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -50,7 +100,11 @@ pub fn validate_owned_directory(boundary: &Path, directory: &Path) -> io::Result
             ),
         ));
     }
-    Ok(())
+    Ok(ValidatedOwnedDir {
+        boundary: boundary.to_path_buf(),
+        directory: directory.to_path_buf(),
+        canonical: canonical_directory,
+    })
 }
 
 fn validate_real_directory(path: &Path) -> io::Result<()> {

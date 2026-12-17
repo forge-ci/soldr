@@ -108,11 +108,15 @@ pub(crate) mod session_stream;
 pub mod shutdown_signal;
 /// soldr#4704 — strict ≤250 ms `SIGTERM` dirty-buffer flush to OS page cache.
 pub mod sigterm_flush;
+/// soldr#4688 / soldr#5134 — compile-time daemon startup endpoint typestate.
+pub mod startup_typestate;
 /// soldr#4534 — coalescing background writer for `RecordTargetTouch` so
 /// concurrent builds do not contend on `state.sqlite3` with per-compile opens.
 pub mod target_touch_batcher;
 pub mod unit_memory_history;
 pub mod unit_memory_kv;
+/// soldr#5134 — verified daemon process IDs, claim provenance, and lock state.
+pub mod verified_process;
 /// soldr#1838 Phase 1 -- progressive heartbeats so a long daemon wait
 /// says what it is waiting on instead of going silent to the backstop.
 pub(crate) mod wait_heartbeat;

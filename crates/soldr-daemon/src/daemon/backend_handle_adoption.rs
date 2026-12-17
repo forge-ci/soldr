@@ -164,9 +164,9 @@ pub(crate) fn resolve_daemon_image_for_route_with_current(
     }
     if let Some(owner) = crate::daemon::other_generations::live_generation_owners(paths)
         .into_iter()
-        .find(|owner| owner.exe.is_file())
+        .find(|owner| owner.exe.as_path().is_file())
     {
-        return owner.exe;
+        return owner.exe.into_path_buf();
     }
     if current.is_file() {
         return current.to_path_buf();
@@ -218,7 +218,7 @@ pub(crate) struct SoldrDaemonBackendHandle {
     pub(crate) protocol_version: u32,
     pub(crate) pid: u32,
     pub(crate) exe_path: PathBuf,
-    pub(crate) endpoint: PathBuf,
+    pub(crate) endpoint: crate::core::IpcEndpoint,
     pub(crate) route_claim: PathBuf,
     pub(crate) adoption_status: RunningProcessBackendHandleStatus,
 }
@@ -292,18 +292,15 @@ pub fn probe_error_is_transient(err: &BackendHandleError) -> bool {
 
 fn probe_soldr_daemon_once(paths: &SoldrPaths) -> ProbeOutcome {
     let expected = match read_broker_route_claim_snapshot(paths) {
-        Ok(Some(RouteClaimSnapshot {
-            claim: Ok(claim), ..
-        })) => claim,
+        Ok(Some(snapshot)) => match snapshot.claim() {
+            Ok(claim) => claim.clone(),
+            Err(_) => {
+                // soldr#3685: corrupt bytes -- prune exactly those bytes.
+                let _ = prune_broker_route_claim_if_unchanged(paths, &snapshot);
+                return ProbeOutcome::NotLive;
+            }
+        },
         Ok(None) => return ProbeOutcome::NotLive,
-        Ok(Some(RouteClaimSnapshot {
-            bytes,
-            claim: Err(_),
-        })) => {
-            // soldr#3685: corrupt bytes -- prune exactly those bytes.
-            let _ = prune_broker_route_claim_if_unchanged(paths, &bytes);
-            return ProbeOutcome::NotLive;
-        }
         // An IO error is inconclusive; never prune on it.
         Err(_) => return ProbeOutcome::NotLive,
     };
@@ -324,7 +321,10 @@ fn probe_soldr_daemon_once(paths: &SoldrPaths) -> ProbeOutcome {
         protocol_version: PROTOCOL_VERSION,
         pid: handle.daemon_process.pid,
         exe_path: handle.daemon_process.exe_path,
-        endpoint: PathBuf::from(handle.daemon_process.ipc_endpoint.path),
+        endpoint: crate::core::IpcEndpoint::from_host_wire(
+            &handle.daemon_process.ipc_endpoint.path,
+            crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows,
+        ),
         route_claim: broker_route_claim_path(paths),
         adoption_status: RUNNING_PROCESS_BACKEND_HANDLE_STATUS,
     }))
@@ -348,7 +348,7 @@ pub(crate) fn probe_soldr_daemon(paths: &SoldrPaths) -> Option<SoldrDaemonBacken
                 if attempts > 1 {
                     tracing::warn!(
                         pid = handle.pid,
-                        endpoint = %handle.endpoint.display(),
+                        endpoint = %handle.endpoint,
                         attempts,
                         elapsed_ns = started.elapsed().as_nanos(),
                         "soldr-daemon liveness probe succeeded only after retry; \
@@ -408,7 +408,33 @@ pub fn broker_route_claim_path(paths: &SoldrPaths) -> PathBuf {
     generation_state_dir(paths).join(BROKER_ROUTE_CLAIM_FILE)
 }
 
-pub fn publish_broker_route_claim(paths: &SoldrPaths, daemon: &DaemonProcess) -> io::Result<()> {
+/// Publish the broker route claim **only after** [`RootOwnershipGuard::bind_endpoints`]
+/// has synchronously bound both the private control endpoint and the SESSION
+/// listener (soldr#4688, soldr#5134).
+pub fn publish_broker_route_claim(
+    bound: &crate::daemon::startup_typestate::BoundDaemonEndpoints<'_>,
+    paths: &SoldrPaths,
+    daemon: &DaemonProcess,
+) -> io::Result<()> {
+    if paths.root != bound.root().as_path() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "BoundDaemonEndpoints root does not match publish target",
+        ));
+    }
+    publish_broker_route_claim_inner(paths, daemon)
+}
+
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
+pub fn publish_broker_route_claim_for_test(
+    paths: &SoldrPaths,
+    daemon: &DaemonProcess,
+) -> io::Result<()> {
+    publish_broker_route_claim_inner(paths, daemon)
+}
+
+fn publish_broker_route_claim_inner(paths: &SoldrPaths, daemon: &DaemonProcess) -> io::Result<()> {
     use std::io::Write as _;
 
     let directory = generation_state_dir(paths);
@@ -443,7 +469,11 @@ fn mirror_to_legacy_slot(paths: &SoldrPaths, keyed: &Path, own_pid: u32) {
     if legacy == keyed {
         return;
     }
-    if let Ok(Some((pid, _))) = read_claim_owner_identity_at(&legacy) {
+    if let Ok(Some(owner)) = read_claim_owner_identity_at(
+        &legacy,
+        crate::daemon::verified_process::GenerationSlot::Legacy,
+    ) {
+        let pid = owner.pid().get();
         if pid != own_pid
             && pid_is_alive(pid)
             && (pid_exe_stem_matches(pid, SOLDR_DAEMON_SERVICE_NAME)
@@ -476,26 +506,28 @@ pub use super::route_claim_prune::{
 
 pub fn read_broker_route_claim(paths: &SoldrPaths) -> io::Result<Option<DaemonProcess>> {
     match read_broker_route_claim_snapshot(paths)? {
-        Some(snapshot) => snapshot.claim.map(Some),
+        Some(snapshot) => snapshot.into_claim().map(Some),
         None => Ok(None),
     }
 }
 
-/// Read only the PID and executable path from a route claim for ownership
-/// diagnostics and stale-daemon displacement.
-///
-/// This deliberately does not authenticate the claim: callers must separately
-/// verify the PID's live executable before acting on it. It exists so a daemon
-/// written by a release with an obsolete identity algorithm still identifies a
-/// root-lock holder instead of appearing to be no claim at all. Authentication
-/// and broker re-adoption must continue through [`read_broker_route_claim`].
+/// Read an [`UnverifiedClaimOwner`] from this generation's route claim
+/// (soldr#5134). Callers that need termination authority must promote it via
+/// [`UnverifiedClaimOwner::verify_killable`].
 pub(crate) fn read_broker_route_claim_owner_identity(
     paths: &SoldrPaths,
-) -> io::Result<Option<(u32, PathBuf)>> {
-    read_claim_owner_identity_at(&broker_route_claim_path(paths))
+) -> io::Result<Option<crate::daemon::verified_process::UnverifiedClaimOwner>> {
+    let slot = broker_service_name()
+        .ok()
+        .and_then(crate::daemon::verified_process::GenerationSlot::keyed)
+        .unwrap_or(crate::daemon::verified_process::GenerationSlot::Legacy);
+    read_claim_owner_identity_at(&broker_route_claim_path(paths), slot)
 }
 
-pub(crate) fn read_claim_owner_identity_at(path: &Path) -> io::Result<Option<(u32, PathBuf)>> {
+pub(crate) fn read_claim_owner_identity_at(
+    path: &Path,
+    slot: crate::daemon::verified_process::GenerationSlot,
+) -> io::Result<Option<crate::daemon::verified_process::UnverifiedClaimOwner>> {
     use prost::Message as _;
 
     let bytes = match std::fs::read(path) {
@@ -505,13 +537,23 @@ pub(crate) fn read_claim_owner_identity_at(path: &Path) -> io::Result<Option<(u3
     };
     let claim = running_process::broker::protocol::DaemonProcess::decode(bytes.as_slice())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    if claim.pid == 0 || claim.exe_path.is_empty() {
+    let Some(pid) = crate::daemon::verified_process::ProcessId::try_from_raw(claim.pid) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "daemon route claim has no usable owner identity",
+            "daemon route claim has no usable owner PID",
         ));
-    }
-    Ok(Some((claim.pid, PathBuf::from(claim.exe_path))))
+    };
+    let Some(exe) =
+        crate::daemon::verified_process::ExecutablePath::try_new(PathBuf::from(claim.exe_path))
+    else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "daemon route claim has no usable executable path",
+        ));
+    };
+    Ok(Some(
+        crate::daemon::verified_process::UnverifiedClaimOwner::from_route_claim(slot, pid, exe),
+    ))
 }
 
 pub fn prune_broker_route_claim(paths: &SoldrPaths) {
@@ -637,7 +679,8 @@ mod tests {
         std::fs::create_dir_all(&paths.root).expect("create root");
         let claimed = temp.path().join("claimed-soldr-daemon");
         std::fs::write(&claimed, b"claimed-image").expect("claimed image");
-        publish_broker_route_claim(&paths, &claim_for(&paths, &claimed)).expect("publish claim");
+        publish_broker_route_claim_for_test(&paths, &claim_for(&paths, &claimed))
+            .expect("publish claim");
 
         let missing_sibling = temp.path().join("shims").join("soldr-daemon");
         let resolved = resolve_daemon_image_for_route(&paths, missing_sibling.clone());
@@ -694,11 +737,11 @@ mod tests {
         let temp = TempDir::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         let first = current_daemon_process(&paths, Some(3)).expect("first claim");
-        publish_broker_route_claim(&paths, &first).expect("publish first claim");
+        publish_broker_route_claim_for_test(&paths, &first).expect("publish first claim");
 
         let mut second = first.clone();
         second.idle_timeout_secs = Some(9);
-        publish_broker_route_claim(&paths, &second).expect("replace claim");
+        publish_broker_route_claim_for_test(&paths, &second).expect("replace claim");
 
         let observed = read_broker_route_claim(&paths)
             .expect("read claim")
@@ -737,7 +780,7 @@ mod tests {
         let temp = TempDir::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         let daemon = current_daemon_process(&paths, Some(30)).expect("daemon identity");
-        publish_broker_route_claim(&paths, &daemon).expect("publish claim");
+        publish_broker_route_claim_for_test(&paths, &daemon).expect("publish claim");
 
         let encoded = std::fs::read(broker_route_claim_path(&paths)).expect("read claim bytes");
         let current = read_broker_route_claim(&paths)
@@ -772,9 +815,12 @@ mod tests {
             read_broker_route_claim(&paths).is_err(),
             "an obsolete hash algorithm must not authenticate a route"
         );
+        let owner = read_broker_route_claim_owner_identity(&paths)
+            .expect("read owner")
+            .expect("owner identity present");
         assert_eq!(
-            read_broker_route_claim_owner_identity(&paths).expect("read owner"),
-            Some((daemon.pid, daemon.exe_path)),
+            (owner.pid().get(), owner.exe().as_path().to_path_buf()),
+            (daemon.pid, daemon.exe_path),
             "ownership recovery still needs to identify a live older daemon"
         );
     }

@@ -60,6 +60,7 @@ toml_edit = { workspace = true }
 zccache = { workspace = true, features = ["formatter", "mimalloc-allocator"] }
 
 [dev-dependencies]
+soldr-daemon = { path = "../soldr-daemon", features = ["test-support"] }
 soldr-platform = { path = "../soldr-platform" }
 serde_json = { workspace = true }
 # `start_paused = true` for cook_watchdog's non-real-time async tests.

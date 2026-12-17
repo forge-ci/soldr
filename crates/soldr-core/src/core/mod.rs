@@ -55,6 +55,8 @@ pub mod toolchain_install_tripwire;
 mod toolchain_manifest;
 mod toolchain_resolve;
 pub mod toolchain_verify;
+/// soldr#5134 — typed root/store directories and platform IPC endpoints.
+pub mod typed_paths;
 pub mod wire;
 
 /// Encode bytes as lowercase hexadecimal.
@@ -112,6 +114,7 @@ pub use toolchain_resolve::{
     apply_implicit_rustup_home, apply_implicit_toolchain_homes, find_rust_toolchain_manifest,
     probe_toolchain_binary, suppress_windows_console_window,
 };
+pub use typed_paths::{DaemonStateDir, IpcEndpoint, SoldrRoot, ZccacheStoreDir};
 
 pub const CARGO_HOME_ENV_VAR: &str = "CARGO_HOME";
 pub const RUSTUP_HOME_ENV_VAR: &str = "RUSTUP_HOME";

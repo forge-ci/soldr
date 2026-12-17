@@ -449,15 +449,10 @@ pub(crate) fn resolve_session_listener(
         let _enter = runtime.enter();
         bind_session_listener(&path)?
     };
-    Ok(Some(SessionControlListener { runtime, listener }))
+    Ok(Some(SessionControlListener::new(runtime, listener)))
 }
 
-/// A bound SESSION listener together with the dedicated runtime it is
-/// registered with.
-pub(crate) struct SessionControlListener {
-    runtime: kernal_api::rt::tokio::runtime::Runtime,
-    listener: SessionListener,
-}
+pub(crate) use crate::daemon::startup_typestate::SessionControlListener;
 
 /// The tokio local-socket listener type served by the SESSION endpoint.
 pub type SessionListener = kernal_api::ipc::raw::local_socket::tokio::Listener;
@@ -603,7 +598,9 @@ pub(crate) fn spawn_session_control_plane(
     std::thread::Builder::new()
         .name("soldr-daemon-session".to_owned())
         .spawn(move || {
-            let SessionControlListener { runtime, listener } = session;
+            let Some((runtime, listener)) = session.into_parts() else {
+                return;
+            };
             runtime.block_on(async move {
                 kernal_api::rt::tokio::select! {
                     result = serve_session_endpoint_on_control_plane(

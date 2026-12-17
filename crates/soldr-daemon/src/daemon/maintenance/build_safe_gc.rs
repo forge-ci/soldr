@@ -135,8 +135,8 @@ pub(super) fn run_if_due(
     let protected_exes: Vec<PathBuf> =
         crate::daemon::other_generations::recorded_generation_owners(paths)
             .into_iter()
-            .filter(|owner| crate::daemon::lifecycle::pid_is_alive(owner.pid))
-            .map(|owner| owner.exe)
+            .filter(|owner| crate::daemon::lifecycle::pid_is_alive(owner.pid.get()))
+            .map(|owner| owner.exe.into_path_buf())
             .collect();
     let retired = crate::cache_lib::retired_versions_gc::sweep_default(paths, now, &protected_exes);
     out.retired_versions = ComponentOutcome {

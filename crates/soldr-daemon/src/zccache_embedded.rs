@@ -712,10 +712,14 @@ fn prepare_embedded_cache_root(
     adopt::adopt_sibling_store(paths, cache_root, lineage.as_deref())?;
     std::fs::create_dir_all(cache_root)?;
     adopt::record_lineage(cache_root, lineage.as_deref());
-    crate::cache_lib::path_safety::validate_owned_directory(&paths.root, cache_root)?;
-    let version_root = cache_root.join(zccache::core::config::versioned_subdir());
+    let validated_cache_root =
+        crate::cache_lib::path_safety::validate_owned_directory(&paths.root, cache_root)?;
+    let version_root = validated_cache_root
+        .as_path()
+        .join(zccache::core::config::versioned_subdir());
     std::fs::create_dir_all(&version_root)?;
-    crate::cache_lib::path_safety::validate_owned_directory(&paths.root, &version_root)?;
+    let _validated_version_root =
+        crate::cache_lib::path_safety::validate_owned_directory(&paths.root, &version_root)?;
     Ok(())
 }
 

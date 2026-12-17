@@ -38,6 +38,20 @@ pub struct ResolvedBrokerEndpoint {
     pub lease_database_path: PathBuf,
 }
 
+impl ResolvedBrokerEndpoint {
+    /// Typed [`crate::core::IpcEndpoint`] view of this broker's bind endpoint
+    /// (soldr#5134).
+    #[must_use]
+    pub fn ipc_endpoint(&self) -> crate::core::IpcEndpoint {
+        match &self.windows_pipe_leaf {
+            Some(leaf) => crate::core::IpcEndpoint::WindowsNamedPipe {
+                bare_leaf: leaf.clone(),
+            },
+            None => crate::core::IpcEndpoint::parse(&self.bind_endpoint),
+        }
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct DoctorBrokerEndpoint {
     pub(crate) executable_path: Option<String>,

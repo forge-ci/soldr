@@ -32,8 +32,8 @@ fn another_generations_claim_is_found_and_named() {
 
     let owners = recorded_generation_owners(&paths);
     assert_eq!(owners.len(), 1);
-    assert_eq!(owners[0].generation, "soldr-daemon-0.9.25-abc");
-    assert_eq!(owners[0].pid, daemon.pid);
+    assert_eq!(owners[0].generation(), "soldr-daemon-0.9.25-abc");
+    assert_eq!(owners[0].pid.get(), daemon.pid);
 
     let text = describe_unrecorded_owner(&paths, &owners, |_| true);
     assert!(text.contains(&format!("PID {}", daemon.pid)), "{text}");
@@ -57,12 +57,16 @@ fn dead_or_absent_claims_fall_back_to_the_hedged_message() {
     }
 
     let dead = [GenerationOwner {
-        generation: "g".into(),
-        pid: 4_000_000,
-        exe: "/x".into(),
+        slot: GenerationSlot::keyed("g").expect("keyed"),
+        pid: ProcessId::try_from_raw(4_000_000).expect("pid"),
+        exe: ExecutablePath::try_new(PathBuf::from("/x")).expect("exe"),
     }];
     let text = describe_unrecorded_owner(&paths, &dead, |_| false);
     assert!(text.contains("no daemon route claim"), "{text}");
+    assert_eq!(
+        probe_lock_state_with_holders(&paths, &dead, &[], |_| false),
+        LockState::ReleasedDuringProbe
+    );
 }
 
 /// soldr#4204: when `root-owner.lock` has live OS lock holders, name them
@@ -82,4 +86,27 @@ fn live_lock_holders_are_named_even_without_route_claim() {
         "{text}"
     );
     assert!(!text.contains("no daemon route claim"), "{text}");
+}
+
+#[test]
+fn probe_lock_state_does_not_mutate_untouched_root_and_detects_held_unidentified() {
+    let temp = TempDir::new().expect("tempdir");
+    let untouched = SoldrPaths::with_root(temp.path().join("untouched"));
+    assert_eq!(
+        probe_lock_state_with_holders(&untouched, &[], &[], |_| false),
+        LockState::ReleasedDuringProbe
+    );
+    assert!(
+        !untouched.root.exists(),
+        "read-only lock state probe must not create untouched root directories"
+    );
+
+    let locked = SoldrPaths::with_root(temp.path().join("locked"));
+    let _guard = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&locked)
+        .expect("acquire lock")
+        .expect("lock available");
+    assert_eq!(
+        probe_lock_state_with_holders(&locked, &[], &[], |_| false),
+        LockState::HeldUnidentified
+    );
 }

@@ -208,17 +208,21 @@ async fn run_async_recording(
     bringup.attach_log(&paths.root);
     bringup.phase(crate::daemon::bringup::phase::RESOLVE_PATHS);
 
-    let _root_ownership = acquire_root_for_startup(&paths)?;
+    let root_ownership = acquire_root_for_startup(&paths)?;
     bringup.phase(crate::daemon::bringup::phase::ROOT_OWNERSHIP);
 
     if let Some(existing) = existing_daemon_pid(&paths) {
         return Err(ServerError::AlreadyRunning(existing));
     }
-    // Claim the control endpoint immediately after the version-blind
-    // occupancy check. Unix binds a filesystem socket; Windows creates the
-    // first owner-only named-pipe instance before the route claim is
-    // published (soldr#4688).
-    let control_listener = claim_control_endpoint(&paths)?;
+    // Synchronously claim the control endpoint and bind the broker-facing
+    // SESSION listener under `root_ownership` before route publication
+    // (soldr#4688, soldr#5134).
+    let mut bound_endpoints = root_ownership.bind_endpoints(&paths)?;
+    let control_listener = bound_endpoints.take_control_endpoint().ok_or_else(|| {
+        ServerError::Io(std::io::Error::other(
+            "bound daemon endpoints missing control listener",
+        ))
+    })?;
     bringup.phase(crate::daemon::bringup::phase::CONTROL_ENDPOINT);
 
     // soldr#4208: start the embedded compile service concurrently with
@@ -254,14 +258,12 @@ async fn run_async_recording(
     let control = ControlContext::new(daemon_identity.clone(), Arc::clone(&shutdown), state_source);
     let accept_handle = AcceptTask(spawn_control_accept_loop(control_listener, control));
 
-    // Bind before heavyweight startup; SESSION payloads await compile-service publication.
-    let session_listener = crate::daemon::session_endpoint::resolve_session_listener(&paths)?
-        .ok_or_else(|| {
-            ServerError::Io(std::io::Error::other(
-                "broker-facing SESSION endpoint was not configured",
-            ))
-        })?;
-    let handoff_endpoint = crate::daemon::session_endpoint::resolve_handoff_endpoint(&paths)?;
+    let session_listener = bound_endpoints.take_session_listener().ok_or_else(|| {
+        ServerError::Io(std::io::Error::other(
+            "broker-facing SESSION endpoint was not configured",
+        ))
+    })?;
+    let handoff_endpoint = bound_endpoints.handoff_endpoint().to_owned();
     bringup.phase(crate::daemon::bringup::phase::SESSION_LISTENER);
 
     // soldr#2436 phase 2: bound the journal, attribute any un-drained
@@ -299,7 +301,11 @@ async fn run_async_recording(
             session_identity.ipc_endpoint.namespace_id = namespace_id;
         }
     }
-    crate::daemon::backend_handle_adoption::publish_broker_route_claim(&paths, &session_identity)?;
+    crate::daemon::backend_handle_adoption::publish_broker_route_claim(
+        &bound_endpoints,
+        &paths,
+        &session_identity,
+    )?;
     // The far end of soldr#3163's unattributed gap: the front door has been
     // waiting for this claim since the broker launched this process.
     bringup.phase(crate::daemon::bringup::phase::ROUTE_CLAIM);

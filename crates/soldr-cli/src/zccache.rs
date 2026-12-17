@@ -681,7 +681,8 @@ pub(crate) fn register_broker_daemon_service() -> Result<(std::path::PathBuf, St
                     owner,
                     ..
                 } => {
-                    return Ok((owner.exe, owner.generation));
+                    let generation = owner.generation().to_string();
+                    return Ok((owner.exe.into_path_buf(), generation));
                 }
                 crate::foreign_generation_owner::ForeignRouteResolution::IncompatibleForeign {
                     owner,

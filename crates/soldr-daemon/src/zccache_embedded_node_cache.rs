@@ -57,7 +57,7 @@ pub(super) fn validate_existing_logs(boundary: &Path, logs: &Path) -> io::Result
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
         Ok(_) => {
-            validate_owned_directory(boundary, logs)?;
+            let _validated = validate_owned_directory(boundary, logs)?;
             Ok(true)
         }
     }
@@ -107,7 +107,8 @@ fn ensure_owned_dir(boundary: &Path, dir: &Path) -> io::Result<()> {
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
         Err(err) => return Err(err),
     }
-    validate_owned_directory(boundary, dir)
+    let _validated = validate_owned_directory(boundary, dir)?;
+    Ok(())
 }
 
 fn store_root(mount: &Path, identity: &HostIdentity) -> PathBuf {
