@@ -1,0 +1,596 @@
+{
+  "schema_version": 1,
+  "variables": {
+    "FORGE_ACTIONS_CACHE_GRANT_DIR": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo-cache.py"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_ACTIONS_CACHE_PEER_ENABLED": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo-cache.py"
+      ],
+      "value_type": "bool_01",
+      "soldr_registered": false
+    },
+    "FORGE_ACTIONS_CACHE_PUBLIC_URL": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo-cache.py",
+        "gh-runner/runner/entrypoint.sh"
+      ],
+      "value_type": "url",
+      "soldr_registered": false
+    },
+    "FORGE_ACTIONS_CACHE_READER_GID": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo-cache.py"
+      ],
+      "value_type": "int",
+      "soldr_registered": false
+    },
+    "FORGE_ACTIONS_CACHE_RECEIPT": {
+      "producer": "gh-runner/actions-runner-worker-patch",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_ACTIONS_CACHE_RESULTS_ORIGIN": {
+      "producer": "gh-runner/actions-runner-worker-patch",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "url",
+      "soldr_registered": false
+    },
+    "FORGE_ACTIONS_CACHE_SOCKET": {
+      "producer": "gh-runner/dispatcher/forge_dispatcher/node_cache.py",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "flag_1",
+      "soldr_registered": false
+    },
+    "FORGE_ACTIONS_CACHE_TOKEN_SHA256": {
+      "producer": "gh-runner/actions-runner-worker-patch",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "sha256",
+      "soldr_registered": false
+    },
+    "FORGE_ATTEST_BASES_ROOT": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo_cache_attest.py"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_ATTEST_CONSUME": {
+      "producer": "gh-runner/dispatcher/forge_dispatcher/node_cache.py",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "flag_1",
+      "soldr_registered": false
+    },
+    "FORGE_ATTEST_DIR": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "workflow-steps"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_ATTEST_MODE": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "workflow-steps"
+      ],
+      "value_type": "enum",
+      "enum_values": [
+        "exact-tree",
+        "branch-ancestor",
+        "cold"
+      ],
+      "soldr_registered": false
+    },
+    "FORGE_ATTEST_ROOT": {
+      "producer": "gh-runner/dispatcher/forge_dispatcher/node_cache.py",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_ATTEST_WORK": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "workflow-steps"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_BUILD_OOM": {
+      "producer": "gh-runner/modules/gh-runner-host.nix",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "gh-runner/hook/compile-shim.sh"
+      ],
+      "value_type": "flag_1",
+      "soldr_registered": false
+    },
+    "FORGE_CARGO_MIRROR": {
+      "producer": "gh-runner/modules/fallback-cache.nix",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "flag_1",
+      "soldr_registered": false
+    },
+    "FORGE_CARGO_MIRROR_CONFIG": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "soldr/.github/scripts/forge_env.py",
+        "soldr"
+      ],
+      "value_type": "path",
+      "soldr_registered": true
+    },
+    "FORGE_DISABLE_PUBLIC_RUSTUP_OVERLAY": {
+      "producer": "workflow-or-operator-override",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "gh-runner/hook/public-cache.py"
+      ],
+      "value_type": "flag_1",
+      "soldr_registered": false
+    },
+    "FORGE_EROFS_HDD_ROOT": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo_cache_overlay.py"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_EROFS_NVME_ROOT": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo_cache_overlay.py"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_EROFS_SHADOW_ROOT": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo_cache_overlay.py"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_EROFS_TIER_STORE_HELPER": {
+      "producer": "gh-runner/modules/forge-build-storage.nix",
+      "consumers": [
+        "gh-runner/scripts/erofs_tier_store.py"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_EROFS_WORKERS": {
+      "producer": "gh-runner/modules/forge-build-storage.nix",
+      "consumers": [
+        "gh-runner/scripts/erofs_snapshot.py"
+      ],
+      "value_type": "string",
+      "soldr_registered": false
+    },
+    "FORGE_EROFS_WORKERS_MAX": {
+      "producer": "gh-runner/modules/forge-build-storage.nix",
+      "consumers": [
+        "gh-runner/scripts/erofs_snapshot.py"
+      ],
+      "value_type": "int",
+      "soldr_registered": false
+    },
+    "FORGE_FALLBACK_CACHE": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "soldr/.github/scripts/forge_env.py",
+        "workflow-steps"
+      ],
+      "value_type": "enum",
+      "enum_values": [
+        "on"
+      ],
+      "soldr_registered": true
+    },
+    "FORGE_FALLBACK_CACHE_POLICY": {
+      "producer": "gh-runner/runner/job-started-trampoline.sh",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_FALLBACK_CACHE_TOOLS": {
+      "producer": "gh-runner/modules/fallback-cache.nix",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "string",
+      "soldr_registered": false
+    },
+    "FORGE_FALLBACK_CACHE_URL": {
+      "producer": "gh-runner/modules/fallback-cache.nix",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "url",
+      "soldr_registered": false
+    },
+    "FORGE_GIT_MIRROR_PORT": {
+      "producer": "gh-runner/modules/git-mirror.nix",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "int",
+      "soldr_registered": false
+    },
+    "FORGE_GIT_MIRROR_WAIT_S": {
+      "producer": "gh-runner/modules/git-mirror.nix",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "int",
+      "soldr_registered": false
+    },
+    "FORGE_JOBS_DOCKER_HOST": {
+      "producer": "gh-runner/modules/gh-runner-host.nix",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "url",
+      "soldr_registered": false
+    },
+    "FORGE_JOB_CPUS": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "gh-runner/hook/job_nproc.py",
+        "workflow-steps"
+      ],
+      "value_type": "int",
+      "soldr_registered": false
+    },
+    "FORGE_LD_SO_PRELOAD": {
+      "producer": "operator-or-test-override",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_NODE_CACHE": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "soldr/.github/scripts/forge_env.py",
+        "soldr",
+        "workflow-steps"
+      ],
+      "value_type": "flag_1",
+      "soldr_registered": true
+    },
+    "FORGE_NODE_CACHE_DISABLED_REASON": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "soldr/.github/scripts/forge_env.py",
+        "workflow-steps"
+      ],
+      "value_type": "csv",
+      "soldr_registered": true
+    },
+    "FORGE_NODE_CACHE_MOUNTINFO": {
+      "producer": "operator-or-test-override",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_NODE_CACHE_PR_SCRATCH": {
+      "producer": "gh-runner/dispatcher/forge_dispatcher/node_cache.py",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "soldr/.github/scripts/forge_env.py"
+      ],
+      "value_type": "path",
+      "soldr_registered": true
+    },
+    "FORGE_NODE_CACHE_RESTORE_LOG": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "soldr",
+        "workflow-steps"
+      ],
+      "value_type": "path",
+      "soldr_registered": true
+    },
+    "FORGE_NODE_CACHE_ROOT": {
+      "producer": "gh-runner/dispatcher/forge_dispatcher/node_cache.py",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "gh-runner/hook/public-cache.py",
+        "gh-runner/runner/public-rustup-launch.py"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_NODE_CACHE_RO_CARGO": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "soldr/.github/scripts/forge_env.py",
+        "workflow-steps"
+      ],
+      "value_type": "path",
+      "soldr_registered": true
+    },
+    "FORGE_NODE_CACHE_RO_RUSTUP": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "soldr/.github/scripts/forge_env.py",
+        "workflow-steps"
+      ],
+      "value_type": "path",
+      "soldr_registered": true
+    },
+    "FORGE_NODE_CACHE_RO_SOLDR": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "soldr/.github/scripts/forge_env.py",
+        "workflow-steps"
+      ],
+      "value_type": "path",
+      "soldr_registered": true
+    },
+    "FORGE_NODE_CACHE_TRUST": {
+      "producer": "gh-runner/dispatcher/forge_dispatcher/node_cache.py",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "soldr/.github/scripts/forge_env.py",
+        "soldr"
+      ],
+      "value_type": "enum",
+      "enum_values": [
+        "trusted",
+        "internal",
+        "fork"
+      ],
+      "soldr_registered": true
+    },
+    "FORGE_NODE_CACHE_TRUST_FALLBACK": {
+      "producer": "gh-runner/dispatcher/forge_dispatcher/node_cache.py",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "soldr/.github/scripts/forge_env.py"
+      ],
+      "value_type": "string",
+      "soldr_registered": true
+    },
+    "FORGE_PERSISTENT_RUSTUP_HOME": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "workflow-steps"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_PUBLIC_RUSTUP_JOB": {
+      "producer": "gh-runner/runner/public-rustup-launch.py",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "gh-runner/hook/public-cache.py"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_PUBLIC_RUSTUP_REQUEST": {
+      "producer": "setup-soldr",
+      "consumers": [
+        "gh-runner/hook/public-cache.py"
+      ],
+      "value_type": "json",
+      "soldr_registered": false
+    },
+    "FORGE_REPO_CACHE": {
+      "producer": "gh-runner/dispatcher/forge_dispatcher/node_cache.py",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "soldr/.github/scripts/forge_env.py"
+      ],
+      "value_type": "flag_1",
+      "soldr_registered": true
+    },
+    "FORGE_REPO_CACHE_HELPER": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo_cache_publish.py"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_REPO_CACHE_MIN_PUBLISH_INTERVAL_S": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo_cache_publish_policy.py"
+      ],
+      "value_type": "float",
+      "soldr_registered": false
+    },
+    "FORGE_REPO_CACHE_RAM_FLOOR_MIB": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo_cache_overlay.py"
+      ],
+      "value_type": "int",
+      "soldr_registered": false
+    },
+    "FORGE_REPO_CACHE_SKIPPED": {
+      "producer": "gh-runner/dispatcher/forge_dispatcher/node_cache.py",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "soldr/.github/scripts/forge_env.py"
+      ],
+      "value_type": "string",
+      "soldr_registered": true
+    },
+    "FORGE_REPO_CACHE_SLICE_FLOOR_MIB": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo_cache_overlay.py"
+      ],
+      "value_type": "int",
+      "soldr_registered": false
+    },
+    "FORGE_REPO_CACHE_TMPFS_DISK_LANES": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo_cache_overlay.py"
+      ],
+      "value_type": "csv",
+      "soldr_registered": false
+    },
+    "FORGE_REPO_CACHE_TMPFS_RESERVE_MIB": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo_cache_overlay.py"
+      ],
+      "value_type": "int",
+      "soldr_registered": false
+    },
+    "FORGE_REPO_CACHE_TMPFS_UPPER_SIZE": {
+      "producer": "gh-runner/modules/node-cache.nix",
+      "consumers": [
+        "gh-runner/scripts/repo_cache_overlay.py"
+      ],
+      "value_type": "size",
+      "soldr_registered": false
+    },
+    "FORGE_RUNTIME_DIR": {
+      "producer": "gh-runner/runner/job-started-trampoline.sh",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "path",
+      "soldr_registered": false
+    },
+    "FORGE_SLOT_NAME": {
+      "producer": "gh-runner/runner/entrypoint.sh",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "soldr/.github/scripts/forge_env.py"
+      ],
+      "value_type": "string",
+      "soldr_registered": true
+    },
+    "FORGE_SOLDR_DELTA": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "workflow-steps"
+      ],
+      "value_type": "flag_1",
+      "soldr_registered": false
+    },
+    "FORGE_SOLDR_LOWER_DIGEST": {
+      "producer": "gh-runner/dispatcher/forge_dispatcher/soldr_lower.py",
+      "consumers": [
+        "gh-runner/hook/job-started.sh"
+      ],
+      "value_type": "sha256",
+      "soldr_registered": false
+    },
+    "SETUP_SOLDR_FALLBACK_LOG": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "setup-soldr"
+      ],
+      "value_type": "path",
+      "soldr_registered": true
+    },
+    "SETUP_SOLDR_HOLDER_ID": {
+      "producer": "gh-runner/runner/entrypoint.sh",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "setup-soldr"
+      ],
+      "value_type": "string",
+      "soldr_registered": true
+    },
+    "SETUP_SOLDR_HOLDER_LOCK": {
+      "producer": "gh-runner/runner/entrypoint.sh",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "setup-soldr"
+      ],
+      "value_type": "path",
+      "soldr_registered": true
+    },
+    "SETUP_SOLDR_PUBLIC_RUSTUP_READ_ONLY": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "setup-soldr"
+      ],
+      "value_type": "flag_1",
+      "soldr_registered": true
+    },
+    "SETUP_SOLDR_SHARED_COOK_STORE": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "setup-soldr"
+      ],
+      "value_type": "path",
+      "soldr_registered": true
+    },
+    "SETUP_SOLDR_SLOT": {
+      "producer": "gh-runner/runner/entrypoint.sh",
+      "consumers": [
+        "gh-runner/hook/job-started.sh",
+        "setup-soldr"
+      ],
+      "value_type": "string",
+      "soldr_registered": true
+    },
+    "SETUP_SOLDR_SOLDR_SHA256": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "setup-soldr"
+      ],
+      "value_type": "sha256",
+      "soldr_registered": true
+    },
+    "SETUP_SOLDR_SOLDR_URL": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "setup-soldr"
+      ],
+      "value_type": "url",
+      "soldr_registered": true
+    },
+    "SETUP_SOLDR_SOLDR_VERSION": {
+      "producer": "gh-runner/hook/job-started.sh",
+      "consumers": [
+        "setup-soldr"
+      ],
+      "value_type": "string",
+      "soldr_registered": true
+    }
+  }
+}
