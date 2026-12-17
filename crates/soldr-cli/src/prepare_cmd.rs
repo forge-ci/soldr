@@ -948,10 +948,13 @@ pub(crate) fn rustup_add_targets(triples: &[String]) -> Result<(), SoldrError> {
 }
 
 pub(crate) fn run_rustup_target_add(
+    guard: &crate::core::rustup_home_lock::RustupHomeGuard,
     command: &mut std::process::Command,
     triples_label: &str,
 ) -> Result<std::process::ExitStatus, SoldrError> {
+    use crate::core::CommandEnvExt as _;
     crate::core::forbid_toolchain_install_tripwire(&format!("rustup target add {triples_label}"))?;
+    command.env_key(crate::core::EnvKey::RustupHome, guard.home());
     crate::exit_guard::run_child_command(
         command,
         &format!("rustup target add {triples_label}"),

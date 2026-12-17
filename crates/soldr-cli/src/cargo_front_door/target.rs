@@ -157,7 +157,7 @@ pub(crate) enum LinkerOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AppliedLinker {
     pub choice: linker::LinkerChoice,
-    pub target: String,
+    pub target: crate::core::TargetSpec,
     pub injection: linker::LinkerInjection,
     /// The managed `reld` binary, when this choice fetched one.
     pub reld: Option<std::path::PathBuf>,
@@ -232,9 +232,11 @@ pub(crate) async fn apply_linker_override_reporting(
         if let Some(dir) = reld.parent() {
             crate::linker_shim::prepend_command_path(command, dir)?;
         }
+        let target_spec = crate::core::TargetSpec::parse(&target)
+            .map_err(|err| SoldrError::Other(format!("invalid target triple `{target}`: {err}")))?;
         return Ok(LinkerOutcome::Applied(AppliedLinker {
             choice,
-            target,
+            target: target_spec,
             injection: linker::LinkerInjection::default(),
             reld: Some(reld),
         }));
@@ -284,9 +286,11 @@ pub(crate) async fn apply_linker_override_reporting(
             command.env_target(&rustflags_key, rustflags);
         }
     }
+    let target_spec = crate::core::TargetSpec::parse(&target)
+        .map_err(|err| SoldrError::Other(format!("invalid target triple `{target}`: {err}")))?;
     Ok(LinkerOutcome::Applied(AppliedLinker {
         choice,
-        target,
+        target: target_spec,
         injection: reported,
         reld: reld_path,
     }))

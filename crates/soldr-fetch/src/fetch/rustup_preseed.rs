@@ -29,9 +29,9 @@ use std::sync::Arc;
 use kernal_api::rt::tokio::sync::Semaphore;
 use kernal_api::rt::tokio::task::JoinSet;
 
-use crate::core::SoldrError;
+use crate::core::{Sha256Hex, SoldrError};
 
-use super::rustup_archive_store::{copy_atomic, ArchiveStore};
+use super::rustup_archive_store::{copy_atomic, ArchiveStore, VerifiedArchive};
 use super::rustup_mirror::{dist_source_path, Catalogue, Lookup};
 use super::rustup_plan::{
     fetch_manifest, manifest_url, plan_from_manifest, sidecar_digest, PlanRequest, PlannedArchive,
@@ -68,9 +68,9 @@ pub struct PreseedReport {
     pub failed: Vec<(String, String)>,
 }
 
-/// Where rustup looks for an archive with this sha256.
-pub fn seed_path(rustup_home: &Path, sha256: &str) -> PathBuf {
-    rustup_home.join("downloads").join(sha256)
+/// Where rustup looks for an archive with this validated sha256.
+pub fn seed_path(rustup_home: &Path, sha256: &Sha256Hex) -> PathBuf {
+    rustup_home.join("downloads").join(sha256.to_hex())
 }
 
 fn file_name(archive: &PlannedArchive) -> String {
@@ -142,21 +142,23 @@ async fn seed_one(
         .await
         .map_err(|error| SoldrError::Network(format!("GET {url}: {error}")))?;
     let downloaded = stream_response_to_temp_file(response, url, ASSET_IDLE_TIMEOUT).await?;
-    if !downloaded.sha256().eq_ignore_ascii_case(&archive.sha256) {
-        return Err(SoldrError::Other(format!(
-            "sha256 {} does not match the channel manifest's {}; not used",
-            downloaded.sha256(),
-            archive.sha256
-        )));
-    }
+    let actual_sha =
+        Sha256Hex::parse_ascii_case_insensitive(downloaded.sha256()).map_err(|_| {
+            SoldrError::Other(format!(
+                "downloaded archive produced malformed sha256 `{}`",
+                downloaded.sha256()
+            ))
+        })?;
+    let verified = VerifiedArchive::from_verified_digest(
+        downloaded.path().to_path_buf(),
+        actual_sha,
+        &archive.sha256,
+    )?;
     // Keeping a copy is best effort; the seed is what the install needs.
     if let Some(store) = store {
-        let _ = store.insert(&archive.sha256, downloaded.path());
+        let _ = store.insert(&verified);
     }
-    Ok(Seeded::Fetched(copy_atomic(
-        downloaded.path(),
-        &destination,
-    )?))
+    Ok(Seeded::Fetched(copy_atomic(verified.path(), &destination)?))
 }
 
 /// Place every archive of `plan` that `rustup_home/downloads` lacks: from

@@ -330,21 +330,7 @@ pub(super) fn env_component(
 
 /// `nightly-2026-05-28`, `1.89.0`, `1.89.0-x86_64-unknown-linux-gnu`.
 pub(crate) fn is_exact_channel(channel: &str) -> bool {
-    let version = channel.split('-').next().unwrap_or_default();
-    if crate::system_toolchain_pin::is_exact_version_channel(version) {
-        return true;
-    }
-    let dated = |rest: &str| {
-        let date: Vec<&str> = rest.splitn(4, '-').take(3).collect();
-        date.len() == 3
-            && date[0].len() == 4
-            && date
-                .iter()
-                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-    };
-    ["nightly-", "beta-"]
-        .iter()
-        .any(|prefix| channel.strip_prefix(prefix).is_some_and(dated))
+    crate::core::ToolchainChannel::parse(channel).is_ok_and(|parsed| parsed.is_immutable())
 }
 
 fn toolchain_file_channel(root: &Path, cwd: &Path) -> Option<String> {

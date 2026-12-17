@@ -97,7 +97,7 @@ pub(crate) fn tool_file_name(tool: &str) -> String {
 }
 
 /// Install (or re-install if stale) a single shim file. Atomic and
-/// idempotent via [`crate::shim_materialize::materialize_executable`].
+/// idempotent via [`crate::shim_materialize::materialize_multicall_shim`].
 fn install_one(target: &Path, source: &Path, tool: &str) -> Result<ToolEntry, SoldrError> {
     // soldr#1856: same guard as the transient shim dir. Without it,
     // `soldr install-shims` from a pip-installed soldr writes a broken

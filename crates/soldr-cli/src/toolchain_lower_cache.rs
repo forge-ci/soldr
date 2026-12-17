@@ -86,11 +86,7 @@ pub(crate) fn prepare(
 }
 
 fn pinned_release(channel: &str) -> bool {
-    let segments = channel.split('.').collect::<Vec<_>>();
-    segments.len() == 3
-        && segments
-            .iter()
-            .all(|segment| !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit()))
+    crate::core::ToolchainChannel::parse(channel).is_ok_and(|parsed| parsed.is_bare_pinned_semver())
 }
 
 fn public_dist_origin() -> Option<String> {

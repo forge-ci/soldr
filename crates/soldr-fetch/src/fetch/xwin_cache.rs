@@ -32,7 +32,7 @@ use kernal_api::archive::streaming;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::core::{SoldrError, SoldrPaths};
+use crate::core::{BundleLocation, ReadOnlyLowerDir, SoldrError, SoldrPaths, WritableManagedDir};
 
 use super::manifest_lookup;
 use super::xwin_header_names::CANONICAL_HEADER_NAMES;
@@ -103,7 +103,7 @@ async fn resolve_xwin_catalogue_entry(
 pub async fn ensure_xwin_cache(
     paths: &SoldrPaths,
     target_triple: &str,
-) -> Result<PathBuf, SoldrError> {
+) -> Result<BundleLocation, SoldrError> {
     let (url, expected_sha256) = xwin_bundle_spec(target_triple)?;
 
     let install_dir = paths
@@ -117,7 +117,9 @@ pub async fn ensure_xwin_cache(
     for lower_dir in super::toolchain_lower::root_candidates(paths, &install_dir) {
         if lower_dir.join(".complete").is_file() {
             if let Some(cache_dir) = resolve_xwin_cache_dir(&lower_dir) {
-                return Ok(cache_dir);
+                return Ok(BundleLocation::ReadOnlyLower(ReadOnlyLowerDir::new(
+                    cache_dir,
+                )));
             }
         }
     }
@@ -131,7 +133,7 @@ pub async fn ensure_xwin_cache(
     let stamp = install_dir.join(".complete");
     if stamp.is_file() && case_aliases_stamp(&install_dir).is_file() {
         if let Some(cache_dir) = resolve_xwin_cache_dir(&install_dir) {
-            return Ok(cache_dir);
+            return Ok(BundleLocation::WritableManaged(cache_dir));
         }
     }
 
@@ -147,9 +149,9 @@ pub async fn ensure_xwin_cache(
         if let Some(cache_dir) = resolve_xwin_cache_dir(&install_dir) {
             // Older or restored caches may still need the case-alias pass.
             if !case_aliases_stamp(&install_dir).is_file() {
-                finish_case_aliases(&install_dir, &cache_dir)?;
+                finish_case_aliases(&install_dir, &WritableManagedDir::new(cache_dir.clone()))?;
             }
-            return Ok(cache_dir);
+            return Ok(BundleLocation::WritableManaged(cache_dir));
         }
         // A stamp without a usable tree is incomplete or corrupt. Clear only
         // the marker so the verified download below repairs the installation.
@@ -196,7 +198,7 @@ pub async fn ensure_xwin_cache(
     // filesystems that include fails fatally. Materialize the aliases
     // both directions before declaring the cache usable.
     std::fs::write(staging.path().join(".complete"), MANAGED_XWIN_CACHE_VERSION)?;
-    finish_case_aliases(staging.path(), &staged_cache_dir)?;
+    finish_case_aliases(staging.path(), &WritableManagedDir::new(staged_cache_dir))?;
     super::archive::promote_staged_tool_dir(staging.path(), &install_dir)?;
     let cache_dir = resolve_xwin_cache_dir(&install_dir)
         .ok_or_else(|| SoldrError::Archive("xwin-cache vanished after atomic promotion".into()))?;
@@ -204,10 +206,13 @@ pub async fn ensure_xwin_cache(
         "soldr: extracted xwin-cache to {} (set XWIN_CACHE_DIR there)",
         cache_dir.display()
     );
-    Ok(cache_dir)
+    Ok(BundleLocation::WritableManaged(cache_dir))
 }
 
-fn finish_case_aliases(install_dir: &Path, cache_dir: &Path) -> Result<(), SoldrError> {
+fn finish_case_aliases(
+    install_dir: &Path,
+    cache_dir: &WritableManagedDir,
+) -> Result<(), SoldrError> {
     let aliases = ensure_xwin_case_aliases(cache_dir)?;
     if aliases > 0 {
         eprintln!("soldr: added {aliases} xwin-cache case aliases");
@@ -261,7 +266,8 @@ fn resolve_xwin_cache_dir(install_dir: &Path) -> Option<PathBuf> {
 ///    pass-2 referenced set with the canonical mixed-case names Microsoft
 ///    documents (`BaseTsd.h`, `WinSock2.h`, ...), because code outside the
 ///    SDK (a vendored `libssh`) includes them that way and nothing scans it.
-pub fn ensure_xwin_case_aliases(xwin_dir: &Path) -> Result<usize, SoldrError> {
+pub fn ensure_xwin_case_aliases(xwin_dir: &WritableManagedDir) -> Result<usize, SoldrError> {
+    let xwin_dir = xwin_dir.as_path();
     let roots = [
         xwin_dir.join("crt").join("include"),
         xwin_dir.join("crt").join("lib"),
@@ -573,14 +579,15 @@ mod tests {
         std::fs::write(shared.join("driverspecs.h"), b"#pragma once\n").expect("write driverspecs");
 
         let case_insensitive = is_case_insensitive_fs(tmp.path());
-        let created = ensure_xwin_case_aliases(&xwin).expect("aliases");
+        let writable = WritableManagedDir::new(xwin);
+        let created = ensure_xwin_case_aliases(&writable).expect("aliases");
         let expected = if case_insensitive { 0 } else { 1 };
         assert_eq!(created, expected, "DriverSpecs.h alias count");
         // Resolvable under the referenced casing either way.
         assert!(shared.join("DriverSpecs.h").is_file());
 
         // Idempotent on re-run.
-        let again = ensure_xwin_case_aliases(&xwin).expect("aliases again");
+        let again = ensure_xwin_case_aliases(&writable).expect("aliases again");
         assert_eq!(again, 0);
     }
 
@@ -593,7 +600,8 @@ mod tests {
         std::fs::write(include.join("Windows.h"), b"").expect("header");
         std::fs::write(root.join(".complete"), MANAGED_XWIN_CACHE_VERSION).expect("install stamp");
 
-        finish_case_aliases(root, root).expect("repair legacy cache");
+        finish_case_aliases(root, &WritableManagedDir::new(root.to_path_buf()))
+            .expect("repair legacy cache");
         assert!(include.join("windows.h").is_file());
         assert_eq!(
             root.join(CASE_ALIASES_STAMP).is_file(),
@@ -614,11 +622,12 @@ mod tests {
         std::fs::write(shared.join("winsock2.h"), b"#pragma once\n").expect("write winsock2");
 
         let case_insensitive = is_case_insensitive_fs(tmp.path());
-        let created = ensure_xwin_case_aliases(&xwin).expect("aliases");
+        let writable = WritableManagedDir::new(xwin);
+        let created = ensure_xwin_case_aliases(&writable).expect("aliases");
         assert_eq!(created, if case_insensitive { 0 } else { 2 });
         assert!(shared.join("BaseTsd.h").is_file());
         assert!(shared.join("WinSock2.h").is_file());
-        assert_eq!(ensure_xwin_case_aliases(&xwin).expect("again"), 0);
+        assert_eq!(ensure_xwin_case_aliases(&writable).expect("again"), 0);
     }
 
     #[test]
@@ -638,7 +647,7 @@ mod tests {
         std::fs::write(um.join("quuxthing.h"), b"y").expect("write quuxthing");
 
         let case_insensitive = is_case_insensitive_fs(tmp.path());
-        let created = ensure_xwin_case_aliases(&xwin).expect("aliases");
+        let created = ensure_xwin_case_aliases(&WritableManagedDir::new(xwin)).expect("aliases");
         let expected = if case_insensitive { 0 } else { 2 };
         assert_eq!(created, expected);
         assert!(um.join("BarBaz.h").is_file());

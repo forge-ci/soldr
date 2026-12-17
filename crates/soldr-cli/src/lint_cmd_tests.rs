@@ -308,7 +308,10 @@ fn explicit_target_overrides_the_declared_list() {
         "win-x64",
     ]))
     .unwrap();
-    assert_eq!(plan.explicit_targets, vec!["win-x64".to_string()]);
+    assert_eq!(
+        plan.explicit_targets,
+        vec![crate::core::TargetSpec::parse("win-x64").unwrap()]
+    );
     let cross = plan.resolve_cross_targets().unwrap();
     // The declared musl target from the fixture must NOT appear -- only
     // the explicit override, resolved through the alias table.

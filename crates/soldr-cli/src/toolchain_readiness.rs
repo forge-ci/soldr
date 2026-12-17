@@ -331,11 +331,16 @@ fn ensure_toolchain_installed_at(
     crate::toolchain_funnel::with_home_lock_at(
         rustup_home,
         &format!("install the pinned toolchain {channel}"),
-        |_guard| install_or_heal_pinned(rustup_home, channel, host),
+        |guard| install_or_heal_pinned(guard, channel, host),
     )
 }
 
-fn install_or_heal_pinned(rustup_home: &Path, channel: &str, host: &str) -> Result<(), SoldrError> {
+fn install_or_heal_pinned(
+    guard: &crate::core::rustup_home_lock::RustupHomeGuard,
+    channel: &str,
+    host: &str,
+) -> Result<(), SoldrError> {
+    let rustup_home = guard.home();
     match probe_toolchain_state_at(rustup_home, channel, host, VerifyDepth::Deep) {
         ToolchainReadiness::Ready => Ok(()),
         ToolchainReadiness::Missing => {
@@ -346,7 +351,7 @@ fn install_or_heal_pinned(rustup_home: &Path, channel: &str, host: &str) -> Resu
                 );
             }
             run_pinned_rustup(
-                rustup_home,
+                guard,
                 &["toolchain", "install", channel],
                 "toolchain-install",
             )
@@ -372,14 +377,14 @@ fn install_or_heal_pinned(rustup_home: &Path, channel: &str, host: &str) -> Resu
             // Best-effort cleanup: the partial directory is unusable, and
             // leaving it makes rustup skip the reinstall.
             let _ = run_pinned_rustup(
-                rustup_home,
+                guard,
                 &["toolchain", "uninstall", channel],
                 "toolchain-repair",
             );
             let declared = declared_install_args();
             let mut install = vec!["toolchain", "install", channel];
             install.extend(declared.iter().map(String::as_str));
-            run_pinned_rustup(rustup_home, &install, "toolchain-install")?;
+            run_pinned_rustup(guard, &install, "toolchain-install")?;
             match probe_toolchain_state_at(rustup_home, channel, host, VerifyDepth::Deep) {
                 ToolchainReadiness::Ready => Ok(()),
                 ToolchainReadiness::Missing => Err(SoldrError::Other(format!(
@@ -530,16 +535,15 @@ pub(crate) fn listed_toolchain_needs_reinstall(
 /// partial tree in soldr's managed home is uninstalled so the caller installs
 /// it again; one in a caller-selected `RUSTUP_HOME` is reported, not removed.
 pub(crate) fn discard_partial_listed(
+    guard: &crate::core::rustup_home_lock::RustupHomeGuard,
     installed_name: Option<String>,
 ) -> Result<Option<String>, SoldrError> {
     let Some(name) = installed_name else {
         return Ok(None);
     };
-    let Some(rustup_home) = crate::toolchain::effective_rustup_home() else {
-        return Ok(Some(name));
-    };
+    let rustup_home = guard.home();
     let caller_selected = ToolchainEnv::from_process().rustup_home_is_caller_selected();
-    if !listed_toolchain_needs_reinstall(&rustup_home, &name, caller_selected)? {
+    if !listed_toolchain_needs_reinstall(rustup_home, &name, caller_selected)? {
         return Ok(Some(name));
     }
     eprintln!(
@@ -550,7 +554,8 @@ pub(crate) fn discard_partial_listed(
     command.args(["toolchain", "uninstall", &name]);
     crate::apply_implicit_toolchain_homes(&mut command);
     crate::core::suppress_windows_console_window(&mut command);
-    crate::toolchain_funnel::run_mutation(
+    crate::toolchain_funnel::run_mutation_locked(
+        guard,
         &mut command,
         &format!("rustup toolchain uninstall {name}"),
     )?;
@@ -577,7 +582,12 @@ fn shared_home_partial_toolchain_error(
 /// Run a rustup subcommand under the same forced homes as
 /// [`crate::prepare_cmd::rustup_add_target`], so probe, install, and
 /// target add all act on one toolchain store.
-fn run_pinned_rustup(rustup_home: &Path, args: &[&str], kind: &str) -> Result<(), SoldrError> {
+fn run_pinned_rustup(
+    guard: &crate::core::rustup_home_lock::RustupHomeGuard,
+    args: &[&str],
+    kind: &str,
+) -> Result<(), SoldrError> {
+    let rustup_home = guard.home();
     if args.first() == Some(&"toolchain") && args.get(1) == Some(&"install") {
         // soldr#3195: an install under test would download a toolchain.
         crate::core::forbid_toolchain_install_tripwire(&format!("rustup {}", args.join(" ")))?;
@@ -591,16 +601,18 @@ fn run_pinned_rustup(rustup_home: &Path, args: &[&str], kind: &str) -> Result<()
         // soldr#4853: fetch the archives ahead of rustup, under the lock
         // the caller holds. Best effort.
         if let Some(channel) = args.get(2) {
-            crate::toolchain_preseed::preseed(
-                rustup_home,
-                crate::fetch::rustup_plan::PlanRequest {
-                    channel: (*channel).to_string(),
-                    host: crate::pyo3_detect::host_triple().to_string(),
-                    profile: None,
-                    components: Vec::new(),
-                    targets: Vec::new(),
-                },
-            );
+            if let Ok(host) = crate::core::TargetSpec::parse(crate::pyo3_detect::host_triple()) {
+                crate::toolchain_preseed::preseed(
+                    guard,
+                    crate::fetch::rustup_plan::PlanRequest {
+                        channel: (*channel).to_string(),
+                        host,
+                        profile: None,
+                        components: Vec::new(),
+                        targets: Vec::new(),
+                    },
+                );
+            }
         }
     }
     command.args(&full_args);

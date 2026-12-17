@@ -259,7 +259,10 @@ fn lint_table_absent_means_todays_behavior() {
     let p = write_fixture(tmp.path(), "[workspace]\n");
     let (config, root) = lint_config_from(&p).expect("config");
     assert_eq!(config, LintConfig::default());
-    assert_eq!(root.as_deref(), Some(tmp.path()));
+    assert_eq!(
+        root.as_ref().map(soldr_core::core::WorkspaceRoot::as_path),
+        Some(tmp.path())
+    );
 }
 
 #[test]

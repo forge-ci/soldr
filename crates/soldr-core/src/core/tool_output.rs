@@ -19,8 +19,10 @@
 //! Route new small-tool call sites through this module rather than
 //! hand-rolling forwarding or logging beside them.
 
-use super::SoldrPaths;
-use super::{command_output_with_timeout, command_output_with_timeout_duration, SoldrError};
+use super::{
+    command_output_with_timeout, command_output_with_timeout_duration, RustcVersionLine,
+    SoldrError, SoldrPaths,
+};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -150,12 +152,36 @@ pub fn run_small_tool_with_sinks(
     }
 }
 
+/// First line of `<rustc> -V` (e.g. `rustc 1.98.1 (…)`), validated as a
+/// non-empty [`RustcVersionLine`].
+pub fn rustc_version_line_validated(rustc: &Path) -> Result<RustcVersionLine, SoldrError> {
+    let mut stderr = std::io::stderr();
+    rustc_version_line_validated_with_sinks(rustc, ToolSinks::process(&mut stderr))
+}
+
+/// [`rustc_version_line_validated`] with explicit sinks.
+pub fn rustc_version_line_validated_with_sinks(
+    rustc: &Path,
+    sinks: ToolSinks<'_>,
+) -> Result<RustcVersionLine, SoldrError> {
+    let context = format!("{} -V", rustc.display());
+    let mut command = Command::new(rustc);
+    command.arg("-V");
+    let output = run_small_tool_with_sinks(&mut command, &context, None, sinks)?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    RustcVersionLine::parse(&stdout).map_err(|_| {
+        SoldrError::Other(format!(
+            "{context} printed no version line (stderr: {})",
+            stderr_excerpt(&output)
+        ))
+    })
+}
+
 /// First line of `<rustc> -V` (e.g. `rustc 1.98.1 (…)`). The one
 /// implementation shared by `soldr cook` and the cargo front door's cook
 /// hydrate pre-flight (soldr#3381).
 pub fn rustc_version_line(rustc: &Path) -> Result<String, SoldrError> {
-    let mut stderr = std::io::stderr();
-    rustc_version_line_with_sinks(rustc, ToolSinks::process(&mut stderr))
+    rustc_version_line_validated(rustc).map(RustcVersionLine::into_inner)
 }
 
 /// [`rustc_version_line`] with explicit sinks.
@@ -163,23 +189,7 @@ pub fn rustc_version_line_with_sinks(
     rustc: &Path,
     sinks: ToolSinks<'_>,
 ) -> Result<String, SoldrError> {
-    let context = format!("{} -V", rustc.display());
-    let mut command = Command::new(rustc);
-    command.arg("-V");
-    let output = run_small_tool_with_sinks(&mut command, &context, None, sinks)?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
-        .lines()
-        .next()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| SoldrError::CommandFailed {
-            message: format!(
-                "{context} printed no version line (stderr: {})",
-                stderr_excerpt(&output)
-            ),
-        })
+    rustc_version_line_validated_with_sinks(rustc, sinks).map(RustcVersionLine::into_inner)
 }
 
 fn command_argv(command: &Command) -> Vec<String> {

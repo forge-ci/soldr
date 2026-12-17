@@ -49,11 +49,15 @@ fn override_applies(target_triple: &str, feature_args: &[String]) -> bool {
     let provider =
         links_provider::resolve(&workspace_root, "mimalloc", target_triple, feature_args);
     match provider {
-        links_provider::LinksProvider::Package(name) if name == MIMALLOC_SYS_CRATE => true,
+        links_provider::LinksProbeResult::Resolved(Some(name))
+            if name.as_str() == MIMALLOC_SYS_CRATE =>
+        {
+            true
+        }
         // Nothing claims the name — the override would be inert, and
         // skipping saves materializing the sysroot too.
-        links_provider::LinksProvider::Absent => false,
-        links_provider::LinksProvider::Package(name) => {
+        links_provider::LinksProbeResult::Resolved(None) => false,
+        links_provider::LinksProbeResult::Resolved(Some(name)) => {
             if !crate::core::quiet::diagnostics_suppressed() {
                 eprintln!(
                     "soldr build: not substituting the managed mimalloc for {target_triple}: \
@@ -66,7 +70,17 @@ fn override_applies(target_triple: &str, feature_args: &[String]) -> bool {
             }
             false
         }
-        links_provider::LinksProvider::Unknown(reason) => {
+        links_provider::LinksProbeResult::Ambiguous(names) => {
+            if !crate::core::quiet::diagnostics_suppressed() {
+                eprintln!(
+                    "soldr build: not substituting the managed mimalloc for {target_triple}: \
+                     multiple packages claim `links = \"mimalloc\"` ({})",
+                    names.join(", ")
+                );
+            }
+            false
+        }
+        links_provider::LinksProbeResult::Failed(reason) => {
             if !crate::core::quiet::diagnostics_suppressed() {
                 eprintln!(
                     "soldr build: not substituting the managed mimalloc for {target_triple}: \

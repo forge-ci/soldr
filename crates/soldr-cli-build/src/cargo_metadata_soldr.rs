@@ -559,8 +559,11 @@ fn resolve_lint_checks(
 
 /// The lint table that applies to `start` (a `Cargo.toml` or a directory to
 /// walk up from), plus the directory extras run in -- the manifest's own
-/// directory. No manifest or no table means [`LintConfig::default`] and `None`.
-pub fn lint_config_from(start: &Path) -> Result<(LintConfig, Option<PathBuf>), SoldrError> {
+/// [`soldr_core::core::WorkspaceRoot`] directory. No manifest or no table means
+/// [`LintConfig::default`] and `None`.
+pub fn lint_config_from(
+    start: &Path,
+) -> Result<(LintConfig, Option<soldr_core::core::WorkspaceRoot>), SoldrError> {
     let manifest = if start.is_file() {
         start.to_path_buf()
     } else {
@@ -571,7 +574,7 @@ pub fn lint_config_from(start: &Path) -> Result<(LintConfig, Option<PathBuf>), S
     };
     let manifest = std::path::absolute(manifest)
         .map_err(|err| SoldrError::Other(format!("lint: manifest path: {err}")))?;
-    let root = manifest.parent().map(Path::to_path_buf);
+    let root = soldr_core::core::WorkspaceRoot::from_manifest_path(&manifest).ok();
     let config = match read_soldr_metadata(&manifest)?.lint {
         Some(table) => table.resolve()?,
         None => LintConfig::default(),

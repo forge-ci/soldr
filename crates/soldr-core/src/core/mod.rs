@@ -30,6 +30,7 @@ pub mod cpu_topology;
 pub mod env;
 pub mod env_family;
 pub mod env_flag;
+pub mod fs_roles;
 pub mod git;
 pub mod installer_watchdog;
 /// soldr#1761 — soldr-owned compile concurrency limit, resolved once
@@ -55,6 +56,7 @@ pub mod storage_kind;
 mod target_triple;
 mod temp;
 pub mod tool_output;
+pub mod toolchain_channel;
 pub mod toolchain_homes;
 pub mod toolchain_install_tripwire;
 mod toolchain_manifest;
@@ -62,6 +64,7 @@ mod toolchain_resolve;
 pub mod toolchain_verify;
 /// soldr#5134 — typed root/store directories and platform IPC endpoints.
 pub mod typed_paths;
+pub mod validated_types;
 pub mod wire;
 /// soldr#2545 / soldr#5133 — sealed `RUSTC_WRAPPER` effective-identity mirror.
 pub mod wrapper_identity;
@@ -94,6 +97,7 @@ pub use env_family::{
     TargetEnvKey,
 };
 pub use env_flag::{flag, flag_value, foreign_flag, foreign_flag_value, is_off_value};
+pub use fs_roles::{BundleLocation, ReadOnlyLowerDir, WritableManagedDir, WritableRustupHome};
 pub use installer_watchdog::{
     installer_safety_timeout, installer_stall_timeout, run_installer_command,
     run_installer_command_output, run_installer_command_with_stderr_tail, InstallerWatchdogConfig,
@@ -118,6 +122,7 @@ pub use temp::{
     ensure_temp_root, ensure_temp_root_for, replace_file_with_dir, temp_root, temp_root_for,
     SOLDR_TMPDIR_ENV_VAR,
 };
+pub use toolchain_channel::{ToolchainChannel, ToolchainChannelError};
 pub use toolchain_install_tripwire::{
     forbid_toolchain_install_tripwire, FORBID_TOOLCHAIN_INSTALL_ENV_VAR, TEST_RUSTUP_BIN_ENV_VAR,
 };
@@ -129,11 +134,12 @@ pub use toolchain_resolve::{
     apply_implicit_rustup_home, apply_implicit_toolchain_homes, find_rust_toolchain_manifest,
     probe_toolchain_binary, suppress_windows_console_window,
 };
-<<<<<<< HEAD
 pub use typed_paths::{DaemonStateDir, IpcEndpoint, SoldrRoot, ZccacheStoreDir};
-=======
+pub use validated_types::{
+    NonEmptyString, RustcVersionLine, Sha256Hex, TargetSpec, ValidationError, WorkspaceRelPath,
+    WorkspaceRoot,
+};
 pub use wrapper_identity::WrapperOrigin;
->>>>>>> a5db4a3cd (refactor(cli,fetch,core): enforce ManagedCommand(ChildEnvPolicy), seal RUSTC_WRAPPER mirror, and type TargetScope)
 
 pub const CARGO_HOME_ENV_VAR: &str = "CARGO_HOME";
 pub const RUSTUP_HOME_ENV_VAR: &str = "RUSTUP_HOME";
