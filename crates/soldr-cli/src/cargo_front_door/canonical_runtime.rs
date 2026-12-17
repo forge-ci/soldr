@@ -198,7 +198,8 @@ fn build_canonical_metadata_command(
     channel: Option<&str>,
     globals: &[String],
 ) -> std::process::Command {
-    let mut command = std::process::Command::new(cargo);
+    let mut command =
+        crate::core::ManagedCommand::new(cargo, crate::core::ChildEnvPolicy::Probe).into_command();
     command
         .args([
             "metadata",
@@ -217,14 +218,10 @@ fn build_canonical_metadata_command(
     if let Some(channel) = channel {
         command.env_key(crate::core::EnvKey::RustupToolchain, channel);
     }
-    // Metadata is observational: never inherit build wrappers, cross-target
-    // rustflags, or porcelain mode into the probe (soldr#4175, #4597, #4195).
+    // Metadata is observational: never inherit cross-target rustflags into the probe (soldr#4597).
     command
-        .env_remove_key(crate::core::EnvKey::RustcWrapper)
-        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper)
         .env_remove_key(crate::core::EnvKey::CargoEncodedRustflags)
-        .env_remove_key(crate::core::EnvKey::Rustflags)
-        .env_remove_key(crate::core::EnvKey::SoldrPorcelain);
+        .env_remove_key(crate::core::EnvKey::Rustflags);
     command
 }
 

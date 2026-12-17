@@ -205,7 +205,8 @@ fn build_metadata_command(
     feature_args: &[String],
     offline_locked: bool,
 ) -> Command {
-    let mut command = Command::new(cargo);
+    let mut command =
+        crate::core::ManagedCommand::new(cargo, crate::core::ChildEnvPolicy::Probe).into_command();
     command.args(["metadata", "--format-version", "1"]);
     if offline_locked {
         command.args(["--offline", "--locked"]);
@@ -216,13 +217,9 @@ fn build_metadata_command(
     // not the user's default, so carry the explicit channel across or
     // rustup reports that no default toolchain is configured.
     crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, workspace_root);
-    // Never re-enter soldr or inherit ambient cross-target global rustflags /
-    // porcelain mode from a host metadata probe (soldr#4597, soldr#4175).
-    command.env_remove_key(crate::core::EnvKey::RustcWrapper);
-    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
+    // Never inherit ambient cross-target global rustflags into a host metadata probe (soldr#4597).
     command.env_remove_key(crate::core::EnvKey::CargoEncodedRustflags);
     command.env_remove_key(crate::core::EnvKey::Rustflags);
-    command.env_remove_key(crate::core::EnvKey::SoldrPorcelain);
     if !target.is_empty() {
         command.args(["--filter-platform", target]);
     }

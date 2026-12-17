@@ -4,6 +4,73 @@ use std::path::Path;
 
 use crate::core::SoldrError;
 
+/// Host target triple for [`TargetScope`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostTriple(String);
+
+impl HostTriple {
+    pub(crate) fn new(triple: impl Into<String>) -> Self {
+        Self(triple.into())
+    }
+}
+
+/// Target triple for a cross-compilation [`TargetScope`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TargetTripleName(String);
+
+impl TargetTripleName {
+    pub(crate) fn new(triple: impl Into<String>) -> Self {
+        Self(triple.into())
+    }
+}
+
+/// Whether `soldr prepare` / `soldr env` is exporting for the host itself
+/// ([`Self::Native`]) or for a cross target ([`Self::Cross`]).
+///
+/// Global host-wide environment variables (`CC`, `CXX`, `AR`, `RANLIB`, and
+/// `CARGO_ENCODED_RUSTFLAGS`) can ONLY be emitted for [`Self::Native`].
+/// Cross-target exports keep flags target-scoped (`CARGO_TARGET_<TRIPLE>_*`)
+/// so host-only build scripts and proc-macro probes never inherit foreign
+/// target flags (soldr#4597, soldr#5133).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TargetScope {
+    Native(HostTriple),
+    Cross {
+        host: HostTriple,
+        target: TargetTripleName,
+    },
+}
+
+impl TargetScope {
+    pub(crate) fn resolve(host: &str, target: &str) -> Self {
+        if target.eq_ignore_ascii_case(host) {
+            Self::Native(HostTriple::new(host))
+        } else {
+            Self::Cross {
+                host: HostTriple::new(host),
+                target: TargetTripleName::new(target),
+            }
+        }
+    }
+
+    pub(crate) fn for_current_host(target: &str) -> Self {
+        Self::resolve(crate::pyo3_detect::host_triple(), target)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn native(triple: &str) -> Self {
+        Self::Native(HostTriple::new(triple))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cross(host: &str, target: &str) -> Self {
+        Self::Cross {
+            host: HostTriple::new(host),
+            target: TargetTripleName::new(target),
+        }
+    }
+}
+
 pub(crate) fn append_env(path: Option<&Path>, key: &str, value: &str) -> Result<(), SoldrError> {
     if let Some(path) = path {
         use std::io::Write;
@@ -30,33 +97,39 @@ pub(crate) fn append_env(path: Option<&Path>, key: &str, value: &str) -> Result<
 /// `encoded_rustflags_for_prep` merges from the process environment and
 /// callers (prepare, build) rely on the applied state. Both surfaces are
 /// short-lived CLI verbs, so the mutation is process-local by design.
+const HOST_GLOBAL_EXPORT_KEYS: &[&str] = &["CARGO_ENCODED_RUSTFLAGS", "CC", "CXX", "AR", "RANLIB"];
+
 pub(crate) fn exported_env_pairs(
     prep: &crate::blessed_build::BlessedPrep,
-    target_triple: &str,
+    scope: &TargetScope,
 ) -> Result<Vec<(String, String)>, SoldrError> {
     let mut pairs = crate::target_lifecycle::resolved_env(prep);
+    // Cross-target exports must stay strictly target-scoped: Cargo also builds
+    // host-only build scripts and proc-macros, so global CC/CXX/AR/RANLIB and
+    // global CARGO_ENCODED_RUSTFLAGS may ONLY be emitted for Native targets
+    // (soldr#4597, soldr#5133). Strip any host-global key defensively before
+    // applying to process env so a future prep producer cannot leak them.
+    if matches!(scope, TargetScope::Cross { .. }) {
+        pairs.retain(|(key, _)| !HOST_GLOBAL_EXPORT_KEYS.contains(&key.as_str()));
+    }
     crate::target_lifecycle::apply_plan_env(&pairs)?;
-    // Cross-target aliases and global rustflags must stay scoped: Cargo also
-    // builds host-only build scripts and tools run host `rustc` probes, so a
-    // global CC or CARGO_ENCODED_RUSTFLAGS with cross-target linker/sysroot
-    // flags breaks host probes (soldr#4597). Target-scoped
-    // CARGO_TARGET_<TRIPLE>_RUSTFLAGS is already exported by `resolved_env`.
-    // Native preparation can still expose the conventional aliases and
-    // CARGO_ENCODED_RUSTFLAGS to external tools.
-    if target_triple.eq_ignore_ascii_case(crate::pyo3_detect::host_triple()) {
-        for (source, alias) in [
-            ("CMAKE_C_COMPILER", "CC"),
-            ("CMAKE_CXX_COMPILER", "CXX"),
-            ("CMAKE_AR", "AR"),
-            ("CMAKE_RANLIB", "RANLIB"),
-        ] {
-            if let Some((_, value)) = prep.env.iter().find(|(key, _)| key == source) {
-                pairs.push((alias.to_string(), value.clone()));
+    match scope {
+        TargetScope::Native(_) => {
+            for (source, alias) in [
+                ("CMAKE_C_COMPILER", "CC"),
+                ("CMAKE_CXX_COMPILER", "CXX"),
+                ("CMAKE_AR", "AR"),
+                ("CMAKE_RANLIB", "RANLIB"),
+            ] {
+                if let Some((_, value)) = prep.env.iter().find(|(key, _)| key == source) {
+                    pairs.push((alias.to_string(), value.clone()));
+                }
+            }
+            if let Some(encoded) = crate::target_lifecycle::encoded_rustflags_for_prep(prep) {
+                pairs.push(("CARGO_ENCODED_RUSTFLAGS".to_string(), encoded));
             }
         }
-        if let Some(encoded) = crate::target_lifecycle::encoded_rustflags_for_prep(prep) {
-            pairs.push(("CARGO_ENCODED_RUSTFLAGS".to_string(), encoded));
-        }
+        TargetScope::Cross { .. } => {}
     }
     let mut path_dirs = prep.path_prefix();
     if !path_dirs.is_empty() {
@@ -81,9 +154,9 @@ pub(crate) fn exported_env_pairs(
 pub(crate) fn apply_blessed_prep_env(
     github_env_path: Option<&Path>,
     prep: &crate::blessed_build::BlessedPrep,
-    target_triple: &str,
+    scope: &TargetScope,
 ) -> Result<Vec<(String, String)>, SoldrError> {
-    let pairs = exported_env_pairs(prep, target_triple)?;
+    let pairs = exported_env_pairs(prep, scope)?;
     for (key, value) in &pairs {
         append_env(github_env_path, key, value)?;
     }
@@ -130,8 +203,12 @@ mod tests {
 
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let file = tmp.path().join("github.env");
-        let pairs =
-            apply_blessed_prep_env(Some(&file), &prep, "made-up-cross-triple").expect("apply");
+        let pairs = apply_blessed_prep_env(
+            Some(&file),
+            &prep,
+            &TargetScope::for_current_host("made-up-cross-triple"),
+        )
+        .expect("apply");
         let written = std::fs::read_to_string(&file).expect("read env file");
         let expected: String = pairs
             .iter()
@@ -150,8 +227,11 @@ mod tests {
             Some(value) => crate::core::EnvKey::Path.set_var(value),
             None => crate::core::EnvKey::Path.remove_var(),
         }
-        let host_pairs =
-            exported_env_pairs(&prep, crate::pyo3_detect::host_triple()).expect("pairs");
+        let host_pairs = exported_env_pairs(
+            &prep,
+            &TargetScope::for_current_host(crate::pyo3_detect::host_triple()),
+        )
+        .expect("pairs");
         assert!(host_pairs
             .iter()
             .any(|(key, value)| key == "CC" && value == "/toolchain/bin/cc"));
@@ -159,6 +239,53 @@ mod tests {
         match saved_path {
             Some(value) => crate::core::EnvKey::Path.set_var(value),
             None => crate::core::EnvKey::Path.remove_var(),
+        }
+    }
+
+    #[test]
+    fn cross_target_never_exports_global_encoded_rustflags_or_host_aliases() {
+        let _lock = ENV_LOCK.lock();
+        let target_env =
+            crate::core::EnvFamily::CargoTargetRustflags.target("x86_64-pc-windows-msvc");
+        let _target = crate::EnvVarGuard::remove(&target_env);
+        let _global = crate::EnvVarGuard::remove(crate::core::EnvKey::Rustflags);
+        let _encoded = crate::EnvVarGuard::remove(crate::core::EnvKey::CargoEncodedRustflags);
+
+        let prep = crate::blessed_build::BlessedPrep {
+            env: vec![
+                (
+                    "CMAKE_C_COMPILER".to_string(),
+                    "/toolchain/bin/clang".to_string(),
+                ),
+                (
+                    "CARGO_ENCODED_RUSTFLAGS".to_string(),
+                    "-C\u{1f}link-arg=/BAD".to_string(),
+                ),
+                ("CC".to_string(), "/toolchain/bin/clang".to_string()),
+                (
+                    target_env.name().to_string(),
+                    "-C link-arg=/LIBPATH:/soldr/sdk".to_string(),
+                ),
+            ],
+            ..Default::default()
+        };
+
+        let pairs = exported_env_pairs(
+            &prep,
+            &TargetScope::cross("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"),
+        )
+        .expect("pairs");
+        assert!(
+            !pairs
+                .iter()
+                .any(|(key, _)| key == "CARGO_ENCODED_RUSTFLAGS"),
+            "cross-target export must never emit global CARGO_ENCODED_RUSTFLAGS: {pairs:?}"
+        );
+        for forbidden in ["CC", "CXX", "AR", "RANLIB"] {
+            assert!(
+                !pairs.iter().any(|(key, _)| key == forbidden),
+                "cross-target export must never emit global {forbidden}: {pairs:?}"
+            );
         }
     }
 }

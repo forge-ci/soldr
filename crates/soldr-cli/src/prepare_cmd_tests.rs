@@ -162,8 +162,12 @@ fn apply_blessed_prep_env_exports_mingw_and_syslib_env() {
         ],
         ..Default::default()
     };
-    apply_blessed_prep_env(Some(&github_env), &prep, "x86_64-pc-windows-gnu")
-        .expect("apply prep env");
+    apply_blessed_prep_env(
+        Some(&github_env),
+        &prep,
+        &TargetScope::for_current_host("x86_64-pc-windows-gnu"),
+    )
+    .expect("apply prep env");
     assert_eq!(
         crate::core::EnvKey::MingwW64GccRoot
             .var()
@@ -238,8 +242,12 @@ fn apply_blessed_prep_env_exports_msvc_target_env() {
         ],
         ..Default::default()
     };
-    apply_blessed_prep_env(Some(&github_env), &prep, "x86_64-pc-windows-msvc")
-        .expect("apply prep env");
+    apply_blessed_prep_env(
+        Some(&github_env),
+        &prep,
+        &TargetScope::for_current_host("x86_64-pc-windows-msvc"),
+    )
+    .expect("apply prep env");
     assert_eq!(
         crate::core::EnvFamily::Cc
             .target("x86_64_pc_windows_msvc")

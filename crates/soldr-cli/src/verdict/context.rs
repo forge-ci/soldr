@@ -51,13 +51,13 @@ impl Context {
         }
         let cargo = crate::binaries::resolve_toolchain_binary("cargo")
             .map_err(|err| format!("cannot resolve cargo: {err}"))?;
-        let mut command = build_derive_crates_metadata_command(&cargo, args, cwd);
-        let output = crate::core::command_output_with_timeout_duration(
-            &mut command,
-            "verdict cargo metadata",
-            std::time::Duration::from_secs(60),
-        )
-        .map_err(|err| err.to_string())?;
+        let mut command = metadata_command(&cargo, args, cwd);
+        let output = command
+            .output_with_timeout_duration(
+                "verdict cargo metadata",
+                std::time::Duration::from_secs(60),
+            )
+            .map_err(|err| err.to_string())?;
         if !output.status.success() {
             return Err("cargo metadata failed".into());
         }
@@ -112,13 +112,13 @@ impl Context {
     }
 }
 
-fn build_derive_crates_metadata_command(
+pub(super) fn metadata_command(
     cargo: &Path,
     args: &[String],
     cwd: &Path,
-) -> std::process::Command {
+) -> crate::core::ManagedCommand {
     use crate::core::CommandEnvExt as _;
-    let mut command = std::process::Command::new(cargo);
+    let mut command = crate::core::ManagedCommand::new(cargo, crate::core::ChildEnvPolicy::Probe);
     command
         .args([
             "metadata",
@@ -129,14 +129,12 @@ fn build_derive_crates_metadata_command(
         ])
         .args(super::crates::metadata_selector(args))
         .current_dir(cwd);
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, cargo);
-    crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, cwd);
+    crate::binaries::apply_resolved_toolchain_homes(command.as_command_mut(), cargo);
+    crate::toolchain_dir_name::carry_toolchain_into_probe(command.as_command_mut(), cwd);
     command
-        .env_remove_key(crate::core::EnvKey::RustcWrapper)
-        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper)
+        .as_command_mut()
         .env_remove_key(crate::core::EnvKey::CargoEncodedRustflags)
-        .env_remove_key(crate::core::EnvKey::Rustflags)
-        .env_remove_key(crate::core::EnvKey::SoldrPorcelain);
+        .env_remove_key(crate::core::EnvKey::Rustflags);
     command
 }
 
@@ -145,26 +143,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn verdict_metadata_command_scrubs_wrappers_rustflags_and_porcelain() {
-        let cmd = build_derive_crates_metadata_command(
-            Path::new("/usr/bin/cargo"),
-            &["clippy".into(), "--workspace".into()],
-            Path::new("."),
-        );
-        let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+    fn metadata_command_scrubs_porcelain_rustflags_and_wrapper_mirror() {
+        let cmd = metadata_command(Path::new("cargo"), &["check".to_string()], Path::new("."));
+        let envs: std::collections::HashMap<_, _> = cmd
+            .as_command()
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
+            .collect();
         for key in [
-            crate::core::EnvKey::RustcWrapper,
-            crate::core::EnvKey::RustcWorkspaceWrapper,
-            crate::core::EnvKey::CargoEncodedRustflags,
-            crate::core::EnvKey::Rustflags,
-            crate::core::EnvKey::SoldrPorcelain,
+            "SOLDR_PORCELAIN",
+            "RUSTC_WRAPPER",
+            "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "RUSTFLAGS",
         ] {
-            assert_eq!(
-                envs.get(std::ffi::OsStr::new(key.name())),
-                Some(&None),
-                "verdict cargo metadata probe must remove {}",
-                key.name()
-            );
+            assert_eq!(envs.get(std::ffi::OsStr::new(key)), Some(&None));
         }
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN")),
+            Some(&Some(std::ffi::OsString::from("disabled")))
+        );
     }
 }

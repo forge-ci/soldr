@@ -277,22 +277,18 @@ fn driver_build_command(
     let cargo = path_toolchain_binary(&toolchain_root, "cargo")?;
     let rustc = path_toolchain_binary(&toolchain_root, "rustc")?;
 
-    let mut command = std::process::Command::new(&cargo);
+    // This build must never re-enter Soldr's own rustc wrapper (soldr#2432/#2484).
+    let mut command = crate::core::ManagedCommand::new(
+        &cargo,
+        crate::core::ChildEnvPolicy::ChildCargo {
+            wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+            scrub_cache_lifecycle: true,
+        },
+    )
+    .into_command();
     command.arg("build").current_dir(package);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
     crate::binaries::apply_managed_cargo_home_if_available(&mut command);
-    // This build must never re-enter Soldr's own rustc wrapper: a wrapper
-    // inherited from an ambient `soldr cargo` session would route this
-    // build's rustc invocations back through `wrapper.rs`, and
-    // `nested_dylint_driver_build` refuses exactly this crate name unless
-    // the tier-3 opt-in is set (soldr#2432/#2484). This build *is* the
-    // sanctioned, cached, one-time source build that opt-in exists to gate
-    // — it does not need to pass through that guard a second time, so it
-    // runs outside the wrapper entirely rather than setting the opt-in
-    // globally, which would also loosen unrelated nested builds elsewhere
-    // in the same process.
-    crate::wrapper_identity::remove_owned_rustc_wrapper(&mut command);
-    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     command
         .env_key(crate::core::EnvKey::RustupHome, home)
         .env_remove_key(crate::core::EnvKey::SoldrRealCargo)

@@ -647,3 +647,50 @@ fn issue_5132_cross_dylint_target_rewrite_handles_equals_and_trailing_target() {
         "{cross_dylint:?}"
     );
 }
+
+#[test]
+fn dependency_step_command_scrubs_porcelain_and_rustc_wrapper_mirror() {
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Even when the parent already carries SOLDR_INTERNAL_INHERIT_PROCESS_GROUP=1
+    // (which configure_cargo_child_for_timeout scrubs), dependency_step_command
+    // must keep "1" set on the child.
+    let _pg = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
+    let command = dependency_step_command(
+        std::path::Path::new("/usr/local/bin/soldr"),
+        &["deny".to_string(), "check".to_string()],
+        false,
+    );
+    let envs: std::collections::HashMap<_, _> = command
+        .get_envs()
+        .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
+        .collect();
+    for key in [
+        "SOLDR_PORCELAIN",
+        "RUSTC_WRAPPER",
+        "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "SOLDR_DYLINT_TOOLCHAIN",
+        "SOLDR_DYLINT_PREPARED_IDENTITY",
+        "SOLDR_DYLINT_CACHE_IDENTITY",
+    ] {
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(key)),
+            Some(&None),
+            "dependency_step_command must scrub {key}"
+        );
+    }
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN")),
+        Some(&Some(std::ffi::OsString::from("disabled")))
+    );
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("SOLDR_INTERNAL_SELF_SPAWN_EDGE")),
+        Some(&Some(std::ffi::OsString::from("1")))
+    );
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("SOLDR_INTERNAL_INHERIT_PROCESS_GROUP")),
+        Some(&Some(std::ffi::OsString::from("1")))
+    );
+}
