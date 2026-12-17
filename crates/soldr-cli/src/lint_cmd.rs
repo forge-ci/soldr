@@ -894,14 +894,8 @@ fn run_dependency_steps(
     let mut children = Vec::with_capacity(steps.len());
     for args in steps {
         let label = format!("cargo {}", args.join(" "));
-        let mut command = Command::new(&soldr);
-        command.arg("--no-cache");
-        if trust_inherited_soldr_env {
-            command.arg("--trust-inherited-soldr-env");
-        }
-        command.arg("cargo").args(args);
-        cargo_front_door::configure_cargo_child_for_timeout(&mut command);
-        command.env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
+        let mut command =
+            crate::lint_steps::cargo_step_command(&soldr, &args, false, trust_inherited_soldr_env);
         // soldr#2726: these children inherit soldr's stdio, so whatever they
         // report -- an advisory from `cargo audit`, a denied licence from
         // `cargo deny` -- reaches the user through our streams, and

@@ -392,8 +392,9 @@ fn toolchain_identity(
     }
     let rustc = crate::binaries::resolve_toolchain_binary("rustc")
         .map_err(|err| format!("cannot resolve rustc for a floating toolchain: {err}"))?;
-    let mut command = std::process::Command::new(rustc);
+    let mut command = std::process::Command::new(&rustc);
     command.arg("-vV").current_dir(cwd);
+    crate::binaries::apply_resolved_toolchain_homes(&mut command, &rustc);
     let output = probe(&mut command, "verdict rustc -vV")?;
     if !output.status.success() {
         return Err("rustc -vV failed".into());
@@ -443,6 +444,7 @@ pub(super) fn probe_command(probe_line: &str, cwd: &Path) -> Result<std::process
         .args(rest)
         .current_dir(cwd)
         .env_key(crate::core::EnvKey::SoldrVerdicts, "off")
+        .env_remove_key(EnvKey::SoldrPorcelain)
         .stdin(std::process::Stdio::null());
     Ok(command)
 }
@@ -760,4 +762,20 @@ pub(crate) fn digest_components(
             .update(b"\n");
     }
     hasher.finalize().to_hex()[..32].to_string()
+}
+
+#[cfg(test)]
+mod probe_env_tests {
+    use super::*;
+
+    #[test]
+    fn verdict_probe_command_scrubs_soldr_porcelain() {
+        let cmd = probe_command("cargo nextest --version", Path::new(".")).expect("probe cmd");
+        let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new(EnvKey::SoldrPorcelain.name())),
+            Some(&None),
+            "verdict identity probe must scrub SOLDR_PORCELAIN so stdout is not replaced by porcelain JSON"
+        );
+    }
 }
