@@ -2,7 +2,7 @@
 
 mod sweep;
 
-use crate::cache_lib::state_store::{BuildsDomain, DbPath};
+use crate::cache_lib::state_store::{BuildsDomain, DbPath, StateDbHandle};
 use crate::cache_lib::target_registry::directory_size;
 use crate::core::SoldrPaths;
 use crate::daemon::db;
@@ -149,7 +149,7 @@ pub fn sweep(
         options,
         directory_size,
         |path| db::list_builds(path, u32::MAX, None).map_err(|error| error.to_string()),
-        |path, ids| db::mark_archives_unavailable(path, ids).map_err(|error| error.to_string()),
+        |db, ids| db::mark_archives_unavailable_in(db, ids).map_err(|error| error.to_string()),
     )
 }
 
@@ -168,7 +168,7 @@ where
         options,
         &mut size_of,
         |path| db::list_builds(path, u32::MAX, None).map_err(|error| error.to_string()),
-        |path, ids| db::mark_archives_unavailable(path, ids).map_err(|error| error.to_string()),
+        |db, ids| db::mark_archives_unavailable_in(db, ids).map_err(|error| error.to_string()),
     )
 }
 
@@ -183,7 +183,7 @@ fn sweep_with_ops<F, L, M>(
 where
     F: FnMut(&Path) -> u64,
     L: FnMut(&DbPath<BuildsDomain>) -> Result<Vec<crate::daemon::protocol::BuildRecord>, String>,
-    M: FnMut(&DbPath<BuildsDomain>, &[u64]) -> Result<u64, String>,
+    M: FnMut(&StateDbHandle<BuildsDomain>, &[u64]) -> Result<u64, String>,
 {
     sweep_with_ops_and_remove(
         paths,
@@ -208,7 +208,7 @@ fn sweep_with_ops_and_remove<F, L, M, D>(
 where
     F: FnMut(&Path) -> u64,
     L: FnMut(&DbPath<BuildsDomain>) -> Result<Vec<crate::daemon::protocol::BuildRecord>, String>,
-    M: FnMut(&DbPath<BuildsDomain>, &[u64]) -> Result<u64, String>,
+    M: FnMut(&StateDbHandle<BuildsDomain>, &[u64]) -> Result<u64, String>,
     D: FnMut(&Path) -> std::io::Result<()>,
 {
     let root = history_root(paths);
@@ -238,15 +238,27 @@ where
     let legacy_migration_pending = legacy_migration_due
         && sweep::migrate_legacy(paths, db_path, &mut candidates, &mut records, &mut report);
     let selected = sweep::select(&mut candidates, options, &report, migration_due);
-    let removed_ids = sweep::remove(
-        &candidates,
-        &selected,
-        &records,
-        db_path,
-        &mut mark_unavailable,
-        &mut remove_dir,
-        &mut report,
-    );
+    // One builds connection serves every per-session update of this sweep
+    // (soldr#5148); nothing selected means nothing to open.
+    let removed_ids = if selected.is_empty() {
+        Vec::new()
+    } else {
+        match db::open_handle(db_path) {
+            Ok(db) => sweep::remove(
+                &candidates,
+                &selected,
+                &records,
+                &db,
+                &mut mark_unavailable,
+                &mut remove_dir,
+                &mut report,
+            ),
+            Err(_) => {
+                report.failed += 1;
+                Vec::new()
+            }
+        }
+    };
     sweep::finish(
         &root,
         &candidates,
@@ -658,7 +670,7 @@ mod tests {
             },
             |_| 1,
             |path| db::list_builds(path, u32::MAX, None).map_err(|error| error.to_string()),
-            |path, ids| db::mark_archives_unavailable(path, ids).map_err(|error| error.to_string()),
+            |db, ids| db::mark_archives_unavailable_in(db, ids).map_err(|error| error.to_string()),
             |_| Err(std::io::Error::other("injected unlink failure")),
         );
         assert_eq!(report.failed, 1);

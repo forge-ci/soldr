@@ -321,7 +321,18 @@ pub fn mark_archives_unavailable(
     if session_ids.is_empty() {
         return Ok(0);
     }
-    let db = open_builds(db_path)?;
+    mark_archives_unavailable_in(&open_builds(db_path)?, session_ids)
+}
+
+/// [`mark_archives_unavailable`] on a caller-owned handle, so a sweep that
+/// clears archives one session at a time keeps one connection (soldr#5148).
+pub fn mark_archives_unavailable_in(
+    db: &StateDbHandle<BuildsDomain>,
+    session_ids: &[u64],
+) -> Result<u64, RegistryError> {
+    if session_ids.is_empty() {
+        return Ok(0);
+    }
     let ids: Vec<u64> = session_ids
         .iter()
         .copied()
@@ -330,7 +341,7 @@ pub fn mark_archives_unavailable(
         .collect();
     let mut decode_err: Option<RegistryError> = None;
     let updated = crate::cache_lib::sqlite_open::retry_write_txn(
-        &db,
+        db,
         crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
         |tx| {
             let mut updated = 0_u64;

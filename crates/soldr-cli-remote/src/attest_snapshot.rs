@@ -554,6 +554,9 @@ impl SnapshotStore {
     /// are satisfied.
     pub fn gc(&self, max_snapshots: usize, max_bytes: u64) -> io::Result<GcReport> {
         let mut all = self.list(None)?;
+        // One connection for every eviction and the closing checkpoint
+        // (soldr#5148).
+        let conn = self.db()?;
         let mut evicted_superseded = Vec::new();
         let mut evicted_lru = Vec::new();
         let mut reclaimed_bytes = 0u64;
@@ -562,7 +565,7 @@ impl SnapshotStore {
         let mut active = Vec::new();
         for record in all.drain(..) {
             if record.superseded_by.is_some() {
-                self.delete_record(&record)?;
+                self.delete_record(&conn, &record)?;
                 reclaimed_bytes = reclaimed_bytes.saturating_add(record.total_bytes);
                 evicted_superseded.push(record.key_id);
             } else {
@@ -578,7 +581,7 @@ impl SnapshotStore {
             && ((active.len() - keep_start) > max_snapshots || remaining_bytes > max_bytes)
         {
             let victim = &active[keep_start];
-            self.delete_record(victim)?;
+            self.delete_record(&conn, victim)?;
             reclaimed_bytes = reclaimed_bytes.saturating_add(victim.total_bytes);
             remaining_bytes = remaining_bytes.saturating_sub(victim.total_bytes);
             evicted_lru.push(victim.key_id.clone());
@@ -586,11 +589,8 @@ impl SnapshotStore {
         }
 
         if !evicted_superseded.is_empty() || !evicted_lru.is_empty() {
-            if let Ok(conn) = self.db() {
-                let _ = crate::cache_lib::state_store::reclaim_state_db_pages_in(&conn, &|| false);
-                let _ =
-                    crate::cache_lib::sqlite_open::idle_wal_checkpoint_passive_in(&conn, &|| false);
-            }
+            let _ = crate::cache_lib::state_store::reclaim_state_db_pages_in(&conn, &|| false);
+            let _ = crate::cache_lib::sqlite_open::idle_wal_checkpoint_passive_in(&conn, &|| false);
         }
 
         Ok(GcReport {
@@ -658,7 +658,11 @@ impl SnapshotStore {
         touch_lru_in(&conn, key_id, now_ms)
     }
 
-    fn delete_record(&self, record: &SnapshotRecord) -> io::Result<()> {
+    fn delete_record(
+        &self,
+        conn: &crate::cache_lib::sqlite_open::WalReadWriteConn,
+        record: &SnapshotRecord,
+    ) -> io::Result<()> {
         if record.path.exists() {
             remove_tree(&record.path, record.backend)?;
         }
@@ -666,9 +670,8 @@ impl SnapshotStore {
         if manifest_path.exists() {
             let _ = fs::remove_file(&manifest_path);
         }
-        let conn = self.db()?;
         crate::cache_lib::sqlite_open::retry_write_txn(
-            &conn,
+            conn,
             crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
             |tx| {
                 tx.execute("DELETE FROM snapshots WHERE key_id = ?1", [&record.key_id])?;
