@@ -36,7 +36,7 @@ pub(crate) use readiness::{
     status_with_retiring_retry_and_liveness,
 };
 pub(crate) use root_ownership::root_owner_lock_path;
-pub use root_ownership::{RootAcquireOutcome, RootOwnershipGuard};
+pub use root_ownership::{RootAcquireOutcome, RootLockStatus, RootOwnershipGuard};
 #[cfg(test)]
 pub(crate) use shutdown_wait::latest_shutdown_phase;
 pub(crate) use shutdown_wait::wait_for_pid_exit;

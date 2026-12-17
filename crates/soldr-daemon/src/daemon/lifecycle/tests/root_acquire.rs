@@ -174,3 +174,39 @@ fn busy_lock_never_released_times_out_after_the_budget() {
             .expect("io ok");
     assert!(matches!(outcome, RootAcquireOutcome::TimedOut));
 }
+
+#[test]
+fn acquire_with_grace_prunes_stale_foreign_claims_and_keeps_own_generation() {
+    use prost::Message as _;
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let claim = crate::daemon::backend_handle_adoption::current_daemon_process(&paths, Some(30))
+        .expect("claim");
+    let mut encoded = Vec::new();
+    claim.to_proto().encode(&mut encoded).expect("encode");
+
+    let daemon_dir = crate::cache_lib::soldr_daemon_dir(&paths);
+    let foreign_dir = daemon_dir.join("generations").join("soldr-daemon-stale-s5");
+    let own_dir = daemon_dir.join("generations").join("soldr-daemon-own-s4");
+    std::fs::create_dir_all(&foreign_dir).expect("foreign dir");
+    std::fs::create_dir_all(&own_dir).expect("own dir");
+    let claim_file = crate::daemon::backend_handle_adoption::BROKER_ROUTE_CLAIM_FILE;
+    std::fs::write(foreign_dir.join(claim_file), &encoded).expect("write foreign claim");
+    std::fs::write(own_dir.join(claim_file), &encoded).expect("write own claim");
+
+    set_generation_override(Some("soldr-daemon-own-s4".into()));
+    let outcome =
+        RootOwnershipGuard::acquire_with_grace(&paths, Duration::from_secs(5), POLL, || None)
+            .expect("io ok");
+    set_generation_override(None);
+
+    assert!(matches!(outcome, RootAcquireOutcome::Acquired(_)));
+    assert!(
+        !foreign_dir.join(claim_file).exists(),
+        "stale foreign claim must be pruned when exclusive root ownership is acquired"
+    );
+    assert!(
+        own_dir.join(claim_file).is_file(),
+        "own generation claim must remain intact for post-acquire occupancy check"
+    );
+}

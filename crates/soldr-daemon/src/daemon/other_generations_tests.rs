@@ -114,24 +114,102 @@ fn unlocked_root_owner_lock_ignores_stale_generation_claims() {
 }
 
 #[test]
-fn recycled_pid_with_mismatched_executable_is_ignored() {
+fn recycled_pid_with_mismatched_or_missing_executable_is_ignored() {
     let temp = TempDir::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("root"));
     let mut daemon =
         crate::daemon::backend_handle_adoption::current_daemon_process(&paths, Some(30))
             .expect("daemon identity");
-    daemon.exe_path = PathBuf::from("/var/lib/obs-runner/dyn/forge-ci/s7/nonexistent/soldr-daemon");
+    daemon.exe_path = PathBuf::from("/var/lib/obs-runner/dyn/forge-ci/s5/nonexistent/soldr-daemon");
     let daemon_dir = crate::cache_lib::soldr_daemon_dir(&paths);
     write_claim(
         &daemon_dir.join("generations").join("soldr-daemon-recycled"),
         &daemon,
     );
+    // Absent lock + nonexistent cross-slot exe must still be rejected.
+    assert!(
+        live_generation_owners(&paths).is_empty(),
+        "a live PID whose executable differs from the claim is a recycled PID (absent lock)"
+    );
+
     let _guard = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths)
         .expect("acquire")
         .expect("lock acquired");
-
     assert!(
         live_generation_owners(&paths).is_empty(),
-        "a live PID whose executable differs from the claim is a recycled PID, not the daemon"
+        "a live PID whose executable differs from the claim is a recycled PID (held lock)"
     );
+}
+
+#[test]
+fn unreadable_proc_exe_rejects_nonexistent_owner_image_but_accepts_existing_image() {
+    let temp = TempDir::new().expect("tempdir");
+    let missing = GenerationOwner {
+        generation: "soldr-daemon-foreign".into(),
+        pid: 5260,
+        exe: temp.path().join("does-not-exist/soldr-daemon"),
+    };
+    assert!(
+        !owner_is_live_with(&missing, |_| true, |_| None),
+        "unreadable /proc/<pid>/exe must not treat a nonexistent cross-slot image as live"
+    );
+
+    let existing_exe = temp.path().join("soldr-daemon");
+    std::fs::write(&existing_exe, b"bin").expect("write fake exe");
+    let existing = GenerationOwner {
+        generation: "soldr-daemon-local".into(),
+        pid: 5260,
+        exe: existing_exe.clone(),
+    };
+    assert!(
+        owner_is_live_with(&existing, |_| true, |_| None),
+        "when exe inspection is unavailable but recorded image exists, keep conservative liveness"
+    );
+    assert!(
+        !owner_is_live_with(
+            &existing,
+            |_| true,
+            |_| Some(PathBuf::from("/usr/bin/python3")),
+        ),
+        "when exe inspection succeeds and mismatches, reject even if recorded image exists"
+    );
+    let deleted_proc_exe = PathBuf::from(format!("{} (deleted)", existing_exe.display()));
+    assert!(
+        owner_is_live_with(&existing, |_| true, |_| Some(deleted_proc_exe.clone())),
+        "unlinked live Linux binary with ` (deleted)` procfs suffix must still match"
+    );
+}
+
+#[test]
+fn prune_foreign_generation_claims_removes_only_other_generations() {
+    let temp = TempDir::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let daemon = crate::daemon::backend_handle_adoption::current_daemon_process(&paths, Some(30))
+        .expect("daemon identity");
+    let daemon_dir = crate::cache_lib::soldr_daemon_dir(&paths);
+
+    write_claim(&daemon_dir, &daemon);
+    write_claim(
+        &daemon_dir
+            .join("generations")
+            .join("soldr-daemon-foreign-a"),
+        &daemon,
+    );
+    write_claim(
+        &daemon_dir.join("generations").join("soldr-daemon-own"),
+        &daemon,
+    );
+
+    prune_foreign_generation_claims(&paths, Some("soldr-daemon-own"));
+
+    assert!(!daemon_dir.join(BROKER_ROUTE_CLAIM_FILE).exists());
+    assert!(!daemon_dir
+        .join("generations")
+        .join("soldr-daemon-foreign-a")
+        .exists());
+    assert!(daemon_dir
+        .join("generations")
+        .join("soldr-daemon-own")
+        .join(BROKER_ROUTE_CLAIM_FILE)
+        .is_file());
 }
