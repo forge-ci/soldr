@@ -446,11 +446,11 @@ async fn prepare_msvc(
     target: &str,
 ) -> Result<PreparedLinker, SoldrError> {
     let xwin = crate::fetch::xwin_cache::ensure_xwin_cache(paths, target).await?;
-    let lib_dirs = crate::blessed_build::xwin_lib_dirs(&xwin, target);
+    let lib_dirs = crate::blessed_build::xwin_lib_dirs(xwin.as_path(), target);
     if lib_dirs.is_empty() {
         return Err(SoldrError::Other(format!(
             "soldr link: the xwin MSVC SDK at {} has no libraries for `{target}`",
-            xwin.display()
+            xwin.as_path().display()
         )));
     }
     let llvm_bin = crate::fetch::ensure_llvm_toolchain(paths).await?;
@@ -483,7 +483,7 @@ async fn prepare_msvc(
     Ok(PreparedLinker {
         program,
         args,
-        sysroot: Some(xwin),
+        sysroot: Some(xwin.into_path_buf()),
     })
 }
 

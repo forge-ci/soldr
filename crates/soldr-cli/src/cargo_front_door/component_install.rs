@@ -227,7 +227,9 @@ fn run_component_add(component: &str, channel: Option<&str>) -> bool {
     // soldr#4836: under the lock of the home this child mutates.
     let what = format!("rustup component add {component}");
     let home = crate::toolchain_funnel::command_home(&cmd);
-    let status = crate::toolchain_funnel::with_command_home_lock(home, &what, |_guard| {
+    let status = crate::toolchain_funnel::with_command_home_lock(home, &what, |guard| {
+        use crate::core::CommandEnvExt as _;
+        cmd.env_key(crate::core::EnvKey::RustupHome, guard.home());
         Ok(crate::platform::wait::status_for(
             &mut cmd,
             crate::platform::wait::LONG_CHILD,

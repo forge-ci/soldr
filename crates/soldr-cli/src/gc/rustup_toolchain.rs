@@ -739,24 +739,13 @@ fn uninstall_toolchain(
     toolchain: &str,
     json: bool,
 ) -> Result<(), String> {
-    let mut command = std::process::Command::new(rustup);
-    command.args(["toolchain", "uninstall", toolchain]);
-    command.env_key(crate::core::EnvKey::RustupHome, rustup_home);
-    crate::core::suppress_windows_console_window(&mut command);
     // soldr#4836: never remove a toolchain while another process is
     // installing into this home, and never queue behind it. A busy home is
     // reported by name and left untouched.
     let output = crate::core::rustup_home_lock::try_with_rustup_home_lock(
         Path::new(rustup_home),
         &format!("uninstall toolchain {toolchain}"),
-        |_guard| {
-            crate::platform::wait::output_for(&mut command, crate::platform::wait::LONG_CHILD)
-                .map_err(|err| {
-                    crate::core::SoldrError::Other(format!(
-                        "failed to spawn `rustup toolchain uninstall {toolchain}`: {err}"
-                    ))
-                })
-        },
+        |guard| run_uninstall_locked(guard, rustup, toolchain),
     )
     .map_err(|error| error.to_string())?;
     // Always surface the child's streams — never swallow them. In JSON
@@ -790,6 +779,24 @@ fn uninstall_toolchain(
         }
     };
     Err(detail)
+}
+
+fn run_uninstall_locked(
+    guard: &crate::core::rustup_home_lock::RustupHomeGuard,
+    rustup: &Path,
+    toolchain: &str,
+) -> Result<std::process::Output, SoldrError> {
+    let mut command = std::process::Command::new(rustup);
+    command.args(["toolchain", "uninstall", toolchain]);
+    command.env_key(crate::core::EnvKey::RustupHome, guard.home());
+    crate::core::suppress_windows_console_window(&mut command);
+    crate::platform::wait::output_for(&mut command, crate::platform::wait::LONG_CHILD).map_err(
+        |err| {
+            crate::core::SoldrError::Other(format!(
+                "failed to spawn `rustup toolchain uninstall {toolchain}`: {err}"
+            ))
+        },
+    )
 }
 
 fn emit_output(

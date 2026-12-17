@@ -148,7 +148,7 @@ pub(crate) async fn prepare(paths: &SoldrPaths, target: &str) -> Result<ClangCro
         let xwin = crate::fetch::xwin_cache::ensure_xwin_cache(paths, target).await?;
         let resource = crate::fetch::msvc_resources::ensure(paths, &bin_dir, target).await?;
         let spec = msvc_spec(target, &xwin, &resource)?;
-        (xwin, spec, "llvm-lib")
+        (xwin.into_path_buf(), spec, "llvm-lib")
     };
     let (cc, cxx) = write_drivers(paths, target, &bin_dir, &spec)?;
     let ar = bin_dir.join(crate::platform::executable::name::native(ar));
@@ -190,12 +190,13 @@ pub(crate) fn apple_spec(target: &str, sdk: &Path) -> DriverSpec {
 
 pub(crate) fn msvc_spec(
     target: &str,
-    xwin: &Path,
+    xwin: &crate::core::BundleLocation,
     resource: &Path,
 ) -> Result<DriverSpec, SoldrError> {
     // The include/lib directory lists are shared with the cargo path
     // (`blessed_build_xwin.rs`) and `soldr link`, so the three cannot drift.
-    let include_roots = crate::blessed_build::xwin_include_dirs(xwin);
+    let xwin_path = xwin.as_path();
+    let include_roots = crate::blessed_build::xwin_include_dirs(xwin_path);
     let mut common = vec![
         format!("--target={target}"),
         "-fms-compatibility".to_string(),
@@ -225,7 +226,7 @@ pub(crate) fn msvc_spec(
     let mut config_lines = vec!["-fuse-ld=lld".to_string()];
     let mut cl_config = vec!["/clang:-fuse-ld=lld".into()];
     let mut linker_args = Vec::new();
-    let lib_dirs = crate::blessed_build::xwin_lib_dirs(xwin, target);
+    let lib_dirs = crate::blessed_build::xwin_lib_dirs(xwin_path, target);
     if let Some(overlay) = crate::blessed_build::xwin_case_overlay(xwin, &lib_dirs) {
         let flag = format!("/vfsoverlay:{}", overlay.display());
         linker_args.push(flag.clone());

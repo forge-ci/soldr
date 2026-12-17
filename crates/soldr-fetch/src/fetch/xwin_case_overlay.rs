@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use kernal_api::hash::Sha256Hasher;
 
-use crate::core::SoldrError;
+use crate::core::{BundleLocation, SoldrError};
 
 const OVERLAY_FORMAT_VERSION: &str = "v1";
 
@@ -118,19 +118,19 @@ fn collect(
 }
 
 /// Write (if absent) and return the case-insensitive overlay for
-/// `include_roots`, stored beside the SDK as
-/// `<xwin_dir>/soldr-case-overlay-v1-<digest>.yaml`. `None` when there is
-/// nothing to overlay.
+/// `include_roots`. `None` when there is nothing to overlay.
 ///
-/// The SDK dir can be read-only: a bundle served in place from
-/// `SOLDR_TOOLCHAIN_LOWER` or a host-shared tools root never gets written
-/// (soldr#4319, soldr#4744). Then the overlay goes to the writable
-/// `<cache>/xwin-case-overlay/` with absolute targets instead (soldr#4886).
+/// [`BundleLocation::ReadOnlyLower`] routes directly to the writable
+/// `<cache>/xwin-case-overlay/` directory with absolute targets without EVER
+/// attempting a write into the lower directory (soldr#4319, soldr#4886,
+/// soldr#5135). [`BundleLocation::WritableManaged`] stores the compact
+/// relative overlay beside the SDK (`<xwin_dir>/soldr-case-overlay-v1-<digest>.yaml`)
+/// and falls back to the cache directory only on an unexpected write error.
 pub fn ensure_case_overlay(
-    xwin_dir: &Path,
+    xwin_location: &BundleLocation,
     include_roots: &[PathBuf],
 ) -> Result<Option<PathBuf>, SoldrError> {
-    ensure_case_overlay_with_fallback(xwin_dir, include_roots, || {
+    ensure_case_overlay_with_fallback(xwin_location, include_roots, || {
         crate::core::SoldrPaths::new()
             .ok()
             .map(|paths| paths.cache.join("xwin-case-overlay"))
@@ -138,7 +138,7 @@ pub fn ensure_case_overlay(
 }
 
 fn ensure_case_overlay_with_fallback(
-    xwin_dir: &Path,
+    xwin_location: &BundleLocation,
     include_roots: &[PathBuf],
     fallback_dir: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<Option<PathBuf>, SoldrError> {
@@ -146,22 +146,43 @@ fn ensure_case_overlay_with_fallback(
     if tree.values().all(Vec::is_empty) {
         return Ok(None);
     }
-    let beside = match write_overlay(xwin_dir, &overlay_text(&tree, Some(xwin_dir))?) {
-        Ok(path) => return Ok(Some(path)),
-        Err(error) => error,
-    };
-    let Some(fallback_dir) = fallback_dir() else {
-        return Err(beside);
-    };
-    write_overlay(&fallback_dir, &overlay_text(&tree, None)?)
-        .map(Some)
-        .map_err(|error| {
-            SoldrError::Other(format!(
-                "write SDK case overlay beside {} ({beside}) or in {} ({error})",
-                xwin_dir.display(),
-                fallback_dir.display()
-            ))
-        })
+    match xwin_location {
+        BundleLocation::ReadOnlyLower(lower_dir) => {
+            let Some(fallback_dir) = fallback_dir() else {
+                return Err(SoldrError::Other(format!(
+                    "cannot write SDK case overlay for read-only lower {} without a writable fallback directory",
+                    lower_dir.as_path().display()
+                )));
+            };
+            write_overlay(&fallback_dir, &overlay_text(&tree, None)?)
+                .map(Some)
+                .map_err(|error| {
+                    SoldrError::Other(format!(
+                        "write SDK case overlay for read-only lower {} in {} ({error})",
+                        lower_dir.as_path().display(),
+                        fallback_dir.display()
+                    ))
+                })
+        }
+        BundleLocation::WritableManaged(xwin_dir) => {
+            let beside = match write_overlay(xwin_dir, &overlay_text(&tree, Some(xwin_dir))?) {
+                Ok(path) => return Ok(Some(path)),
+                Err(error) => error,
+            };
+            let Some(fallback_dir) = fallback_dir() else {
+                return Err(beside);
+            };
+            write_overlay(&fallback_dir, &overlay_text(&tree, None)?)
+                .map(Some)
+                .map_err(|error| {
+                    SoldrError::Other(format!(
+                        "write SDK case overlay beside {} ({beside}) or in {} ({error})",
+                        xwin_dir.display(),
+                        fallback_dir.display()
+                    ))
+                })
+        }
+    }
 }
 
 /// Write `text` to its content-addressed name in `dir` unless already there.
@@ -190,6 +211,11 @@ fn write_overlay(dir: &Path, text: &str) -> Result<PathBuf, SoldrError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::ReadOnlyLowerDir;
+
+    fn writable(path: &Path) -> BundleLocation {
+        BundleLocation::WritableManaged(path.to_path_buf())
+    }
 
     fn sdk() -> kernal_api::fs::TemporaryDirectory {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
@@ -210,7 +236,7 @@ mod tests {
     #[test]
     fn the_overlay_is_case_insensitive_and_lists_every_header() {
         let dir = sdk();
-        let path = ensure_case_overlay(dir.path(), &roots(dir.path()))
+        let path = ensure_case_overlay(&writable(dir.path()), &roots(dir.path()))
             .unwrap()
             .expect("an overlay");
         let parsed: serde_json::Value =
@@ -245,11 +271,11 @@ mod tests {
     #[test]
     fn the_overlay_is_content_addressed_stable_and_not_rewritten() {
         let dir = sdk();
-        let first = ensure_case_overlay(dir.path(), &roots(dir.path()))
+        let first = ensure_case_overlay(&writable(dir.path()), &roots(dir.path()))
             .unwrap()
             .unwrap();
         let modified = std::fs::metadata(&first).unwrap().modified().unwrap();
-        let second = ensure_case_overlay(dir.path(), &roots(dir.path()))
+        let second = ensure_case_overlay(&writable(dir.path()), &roots(dir.path()))
             .unwrap()
             .unwrap();
         assert_eq!(first, second, "same headers, same file");
@@ -265,7 +291,7 @@ mod tests {
             .join("shared")
             .join("New.h");
         std::fs::write(extra, b"#pragma once\n").unwrap();
-        let third = ensure_case_overlay(dir.path(), &roots(dir.path()))
+        let third = ensure_case_overlay(&writable(dir.path()), &roots(dir.path()))
             .unwrap()
             .unwrap();
         assert_ne!(first, third, "a changed header set is a different overlay");
@@ -274,7 +300,8 @@ mod tests {
     #[test]
     fn nothing_to_overlay_yields_none() {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let none = ensure_case_overlay(dir.path(), &[dir.path().join("absent")]).unwrap();
+        let none =
+            ensure_case_overlay(&writable(dir.path()), &[dir.path().join("absent")]).unwrap();
         assert!(none.is_none());
     }
 
@@ -302,11 +329,12 @@ mod tests {
         std::fs::write(&blocker, b"not a directory").unwrap();
         let unwritable = blocker.join("xwin");
         let fallback = dir.path().join("writable").join("xwin-case-overlay");
-        let overlay = ensure_case_overlay_with_fallback(&unwritable, &roots(dir.path()), || {
-            Some(fallback.clone())
-        })
-        .unwrap()
-        .expect("an overlay");
+        let overlay =
+            ensure_case_overlay_with_fallback(&writable(&unwritable), &roots(dir.path()), || {
+                Some(fallback.clone())
+            })
+            .unwrap()
+            .expect("an overlay");
         assert_eq!(overlay.parent(), Some(fallback.as_path()));
         let (parsed, targets) = listed_targets(&overlay);
         assert_eq!(parsed["overlay-relative"], serde_json::Value::Bool(false));
@@ -315,11 +343,12 @@ mod tests {
             targets.iter().all(|target| Path::new(target).is_file()),
             "absolute targets resolve without the overlay's dir: {targets:?}"
         );
-        let again = ensure_case_overlay_with_fallback(&unwritable, &roots(dir.path()), || {
-            Some(fallback.clone())
-        })
-        .unwrap()
-        .unwrap();
+        let again =
+            ensure_case_overlay_with_fallback(&writable(&unwritable), &roots(dir.path()), || {
+                Some(fallback.clone())
+            })
+            .unwrap()
+            .unwrap();
         assert_eq!(
             overlay, again,
             "the fallback overlay is content-addressed too"
@@ -332,11 +361,45 @@ mod tests {
         let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, b"not a directory").unwrap();
         assert!(ensure_case_overlay_with_fallback(
-            &blocker.join("xwin"),
+            &writable(&blocker.join("xwin")),
             &roots(dir.path()),
             || None
         )
         .is_err());
+    }
+
+    /// RED -> GREEN (soldr#5135): `BundleLocation::ReadOnlyLower` creates ZERO
+    /// files inside even a writable tempdir (works identically as root and on
+    /// Windows without relying on OS PermissionDenied).
+    #[test]
+    fn read_only_lower_bundle_location_never_writes_even_into_a_writable_tempdir() {
+        let dir = sdk();
+        let fallback = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let lower = BundleLocation::ReadOnlyLower(ReadOnlyLowerDir::new(dir.path().to_path_buf()));
+        let overlay = ensure_case_overlay_with_fallback(&lower, &roots(dir.path()), || {
+            Some(fallback.path().to_path_buf())
+        })
+        .unwrap()
+        .expect("an overlay");
+        assert_eq!(overlay.parent(), Some(fallback.path()));
+        let (parsed, targets) = listed_targets(&overlay);
+        assert_eq!(parsed["overlay-relative"], serde_json::Value::Bool(false));
+        assert!(targets.iter().all(|target| Path::new(target).is_file()));
+
+        let created_in_lower: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("soldr-case-overlay")
+            })
+            .collect();
+        assert!(
+            created_in_lower.is_empty(),
+            "ReadOnlyLower must create zero files inside the lower dir: {created_in_lower:?}"
+        );
     }
 
     /// soldr#4886 as seen on CI: the SDK bundle served in place from a
@@ -358,9 +421,10 @@ mod tests {
             set_read_only(false);
             return;
         }
-        let result = ensure_case_overlay_with_fallback(dir.path(), &roots(dir.path()), || {
-            Some(fallback.path().to_path_buf())
-        });
+        let result =
+            ensure_case_overlay_with_fallback(&writable(dir.path()), &roots(dir.path()), || {
+                Some(fallback.path().to_path_buf())
+            });
         set_read_only(false);
         let overlay = result.unwrap().expect("an overlay");
         assert!(
@@ -390,11 +454,12 @@ mod tests {
     fn a_writable_sdk_dir_keeps_the_overlay_beside_it() {
         let dir = sdk();
         let fallback = dir.path().join("fallback");
-        let overlay = ensure_case_overlay_with_fallback(dir.path(), &roots(dir.path()), || {
-            Some(fallback.clone())
-        })
-        .unwrap()
-        .unwrap();
+        let overlay =
+            ensure_case_overlay_with_fallback(&writable(dir.path()), &roots(dir.path()), || {
+                Some(fallback.clone())
+            })
+            .unwrap()
+            .unwrap();
         assert_eq!(overlay.parent(), Some(dir.path()));
         assert!(!fallback.exists());
     }
@@ -425,7 +490,7 @@ mod tests {
         };
         let dir = sdk();
         let shared = dir.path().join("sdk").join("include").join("shared");
-        let overlay = ensure_case_overlay(dir.path(), &roots(dir.path()))
+        let overlay = ensure_case_overlay(&writable(dir.path()), &roots(dir.path()))
             .unwrap()
             .unwrap();
         std::fs::write(dir.path().join("mixed.c"), "#include <BASETSD.h>\n").unwrap();

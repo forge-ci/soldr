@@ -555,11 +555,15 @@ pub(crate) fn auto_seed_for_workspace(
         profile,
     )?;
     let dest_cargo_home = resolve_active_cargo_home().ok()?;
+    let parsed_target = target_triple
+        .map(crate::core::TargetSpec::parse)
+        .transpose()
+        .ok()?;
     let report = seed_registry_and_git_units_from_sibling(&SiblingSeedOptions {
         sibling_workspace: sibling_workspace.clone(),
         sibling_target,
         dest_target: dest_target.to_path_buf(),
-        target_triple: target_triple.map(str::to_owned),
+        target_triple: parsed_target,
         profile: profile.to_owned(),
         dest_cargo_home,
         sibling_cargo_home: None,

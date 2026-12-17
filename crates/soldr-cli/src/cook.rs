@@ -45,7 +45,7 @@ pub(crate) struct CookArgs {
     pub release: bool,
     /// Compile against a non-default target triple. Forwarded to cargo-chef
     /// as `--target <triple>`.
-    pub target: Option<String>,
+    pub target: Option<crate::core::TargetSpec>,
     /// Build the whole workspace. Forwarded to cargo-chef as `--workspace`.
     pub workspace: bool,
     /// Explicit cargo profile (`--profile <name>`). Forwarded to cargo-chef.
@@ -128,10 +128,14 @@ pub(crate) fn parse_cook_args(args: &[String]) -> Result<CookArgs, SoldrError> {
                 let value = iter
                     .next()
                     .ok_or_else(|| SoldrError::Other("--target requires a value".into()))?;
-                out.target = Some(value.clone());
+                let parsed = crate::core::TargetSpec::parse(value)
+                    .map_err(|err| SoldrError::Other(format!("invalid --target: {err}")))?;
+                out.target = Some(parsed);
             }
             v if v.starts_with("--target=") => {
-                out.target = Some(v.trim_start_matches("--target=").to_string());
+                let parsed = crate::core::TargetSpec::parse(v.trim_start_matches("--target="))
+                    .map_err(|err| SoldrError::Other(format!("invalid --target: {err}")))?;
+                out.target = Some(parsed);
             }
             "--profile" => {
                 let value = iter
@@ -296,10 +300,11 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
 
     if let Some(from_sibling) = parsed.from_sibling.as_deref() {
         let profile = resolve_profile_name(&parsed);
+        let target_triple = parsed.target.as_ref().map(crate::core::TargetSpec::triple);
         let report = cargo_front_door::cook_sibling_seed::run_cook_from_sibling(
             &ctx.manifest_dir,
             from_sibling,
-            parsed.target.as_deref(),
+            target_triple.as_deref(),
             profile,
         )?;
         eprintln!(
@@ -329,8 +334,8 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
     crate::cargo_front_door::cook_hydrate_profile::publish_cook_profile(resolve_profile_name(
         &parsed,
     ));
-    if let Some(triple) = parsed.target.as_deref() {
-        crate::core::EnvKey::SoldrCookHydrateTarget.set_var(triple);
+    if let Some(triple) = parsed.target.as_ref() {
+        crate::core::EnvKey::SoldrCookHydrateTarget.set_var(triple.triple());
     }
 
     // Same environment `soldr build --target` applies, before any phase runs,
@@ -412,9 +417,9 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
     } else {
         compute_cook_marker(&ctx, &parsed)
     };
-    let warm_skip = matches!(
-        (&expected_marker, read_cook_marker(&cook_marker_path)),
-        (Some(expected), Some(existing)) if existing == *expected
+    let warm_skip = warm_cook_marker_matches(
+        read_cook_marker(&cook_marker_path).as_ref(),
+        expected_marker.as_ref(),
     );
     if warm_skip {
         eprintln!(
@@ -611,8 +616,8 @@ fn resolve_cook_target_dir_with(
     let profile = resolve_profile_dir_name(args);
     let mut root = crate::core::cargo_target_dir::resolve_cargo_target_dir(inputs)
         .unwrap_or_else(|| manifest_dir.join("target"));
-    if let Some(triple) = args.target.as_deref() {
-        root = root.join(triple);
+    if let Some(triple) = args.target.as_ref() {
+        root = root.join(triple.triple());
     }
     root.join(profile)
 }
@@ -632,120 +637,17 @@ fn resolve_profile_name(args: &CookArgs) -> &str {
     }
 }
 
-/// Run `rustc -V` and return the trimmed first line, e.g.
-/// `rustc 1.94.1 (abcdef0 2026-05-30)`. Returns `None` when rustc is
-/// unreachable — the caller treats this as "no rustc identity" and
-/// skips indexing (cross-repo sharing without rustc keying would be
-/// unsafe).
-/// #621 warm-cook marker. Captures the inputs that determine whether
-/// the next Phase-2 cook would do net work. When this matches a
-/// previously-persisted marker under `target/`, the cook orchestration
-/// would walk the dep graph just to confirm zccache hits at ~96% —
-/// ~5 minutes of wasted wall clock on Coverage-shape workloads.
-#[derive(Debug, PartialEq, Eq)]
-struct CookMarker {
-    /// Schema version. Bump on incompatible format changes so an old
-    /// marker doesn't accidentally satisfy a new check.
-    version: u32,
-    /// SHA-256 hex of the post-`sanitize_cargo_chef_recipe` recipe.json.
-    recipe_sha256: String,
-    /// SHA-256 of the exact Cargo selection (workspace/packages/features and
-    /// other passthrough flags). A narrower cook must never warm-skip a later
-    /// broader invocation that shares the same cargo-chef recipe.
-    selection_sha256: String,
-    /// `rustc -V` first line.
-    rustc_version: String,
-    /// `soldr --version` (CARGO_PKG_VERSION). A different soldr could
-    /// theoretically have changed the recipe sanitizer behavior.
-    soldr_version: String,
-}
-
-const COOK_MARKER_VERSION: u32 = 3;
-
-/// Read + parse the warm-cook marker at `path`. Any error (missing
-/// file, malformed JSON, missing field, version mismatch) returns
-/// `None` so the caller falls through to the normal cook path.
-/// The soldr#621 warm-cook marker `soldr cook` leaves in the cooked
-/// `target/<triple>/` directory. Its presence also tells the front door's
-/// hydrate pre-flight that this tree was cooked in place, so there is nothing
-/// an archive restore could add (soldr#3117).
-pub(crate) const COOK_MARKER_FILE_NAME: &str = ".soldr-cook-marker.json";
-
-fn read_cook_marker(path: &Path) -> Option<CookMarker> {
-    let bytes = std::fs::read(path).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let version = value.get("version")?.as_u64()? as u32;
-    if version != COOK_MARKER_VERSION {
-        return None;
-    }
-    Some(CookMarker {
-        version,
-        recipe_sha256: value.get("recipe_sha256")?.as_str()?.to_string(),
-        selection_sha256: value.get("selection_sha256")?.as_str()?.to_string(),
-        rustc_version: value.get("rustc_version")?.as_str()?.to_string(),
-        soldr_version: value.get("soldr_version")?.as_str()?.to_string(),
-    })
-}
-
-/// Write the marker as JSON. Creates the parent dir if needed.
-fn write_cook_marker(path: &Path, marker: &CookMarker) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let body = serde_json::json!({
-        "version": marker.version,
-        "recipe_sha256": &marker.recipe_sha256,
-        "selection_sha256": &marker.selection_sha256,
-        "rustc_version": &marker.rustc_version,
-        "soldr_version": &marker.soldr_version,
-    });
-    std::fs::write(path, body.to_string())
-}
-
-/// Compute the expected warm-cook marker for the current invocation.
-/// Returns `None` when any required input can't be resolved (recipe
-/// file missing — shouldn't happen post-Phase-1, but if it does we
-/// simply skip the optimization).
-fn compute_cook_marker(ctx: &CookContext, parsed: &CookArgs) -> Option<CookMarker> {
-    use kernal_api::hash::Sha256Hasher;
-    let recipe_bytes = std::fs::read(&ctx.recipe_path).ok()?;
-    let mut h = Sha256Hasher::new();
-    h.update(&recipe_bytes);
-    let recipe_sha256 = h.finalize().to_hex();
-    let selection_sha256 = cook_selection_sha256(parsed);
-    let rustc_version = match rustc_version_string(&ctx.manifest_dir) {
-        Ok(version) => version,
-        Err(error) => {
-            eprintln!("soldr cook: warning: warm-cook marker has no rustc version: {error}");
-            String::new()
-        }
-    };
-    Some(CookMarker {
-        version: COOK_MARKER_VERSION,
-        recipe_sha256,
-        selection_sha256,
-        rustc_version,
-        soldr_version: env!("CARGO_PKG_VERSION").to_string(),
-    })
-}
-
-fn cook_selection_sha256(args: &CookArgs) -> String {
-    use kernal_api::hash::Sha256Hasher;
-    let mut h = Sha256Hasher::new();
-    for arg in build_exact_cook_args(args) {
-        h.update(arg.as_bytes());
-        h.update([0]);
-    }
-    h.finalize().to_hex()
-}
-
-/// `rustc -V` for the toolchain `manifest_dir` resolves to. Failures carry
-/// the spawn error / exit status / stderr excerpt (soldr#3381).
-fn rustc_version_string(manifest_dir: &Path) -> Result<String, SoldrError> {
-    let rustc = probe_toolchain_binary("rustc", Some(manifest_dir))
-        .unwrap_or_else(|| PathBuf::from("rustc"));
-    crate::core::tool_output::rustc_version_line(&rustc)
-}
+#[path = "cook_marker.rs"]
+mod cook_marker;
+pub(crate) use cook_marker::COOK_MARKER_FILE_NAME;
+use cook_marker::{
+    compute_cook_marker, read_cook_marker, rustc_version_string, warm_cook_marker_matches,
+    write_cook_marker,
+};
+#[cfg(test)]
+use cook_marker::{
+    compute_cook_marker_with_rustc, cook_selection_sha256, CookMarker, COOK_MARKER_VERSION,
+};
 
 fn resolve_channel(manifest_dir: &Path) -> Option<String> {
     match read_rust_toolchain_manifest(manifest_dir) {
@@ -755,8 +657,8 @@ fn resolve_channel(manifest_dir: &Path) -> Option<String> {
 }
 
 fn resolve_target_triple(manifest_dir: &Path, args: &CookArgs) -> Option<String> {
-    if let Some(triple) = args.target.as_deref() {
-        return Some(triple.to_string());
+    if let Some(triple) = args.target.as_ref() {
+        return Some(triple.triple());
     }
     TargetTriple::detect_in_dir(manifest_dir)
         .ok()

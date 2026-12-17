@@ -8,11 +8,13 @@ use sha2::{Digest, Sha256};
 
 const HOST: &str = "x86_64-unknown-linux-gnu";
 
+fn sha256(bytes: &[u8]) -> Sha256Hex {
+    let raw: [u8; 32] = Sha256::digest(bytes).into();
+    Sha256Hex::from_bytes(raw)
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    sha256(bytes).to_hex()
 }
 
 /// A loopback dist server: one thread, `Connection: close`, no
@@ -137,7 +139,7 @@ minimal = ["rustc", "rust-std"]
 fn request() -> PlanRequest {
     PlanRequest {
         channel: "nightly-2026-08-15".to_string(),
-        host: HOST.to_string(),
+        host: crate::core::TargetSpec::parse(HOST).unwrap(),
         profile: None,
         components: Vec::new(),
         targets: Vec::new(),
@@ -197,7 +199,7 @@ fn a_warm_store_seeds_a_fresh_home_without_requesting_an_archive() {
     );
     for bytes in [&fixture.rustc, &fixture.std_lib] {
         assert_eq!(
-            &std::fs::read(seed_path(&second, &sha256_hex(bytes))).unwrap(),
+            &std::fs::read(seed_path(&second, &sha256(bytes))).unwrap(),
             bytes
         );
     }
@@ -212,7 +214,7 @@ fn a_warm_store_seeds_a_fresh_home_without_requesting_an_archive() {
         (offline.seeded, offline.from_store, offline.failed.len()),
         (0, 2, 0)
     );
-    assert!(seed_path(&third, &sha256_hex(&fixture.rustc)).is_file());
+    assert!(seed_path(&third, &sha256(&fixture.rustc)).is_file());
 }
 
 /// The whole plan is in `downloads/`, under the names rustup looks for and
@@ -232,7 +234,7 @@ fn the_whole_plan_is_seeded_and_a_second_pass_fetches_no_archive() {
         (fixture.rustc.len() + fixture.std_lib.len()) as u64
     );
     for bytes in [&fixture.rustc, &fixture.std_lib] {
-        let seed = seed_path(home.path(), &sha256_hex(bytes));
+        let seed = seed_path(home.path(), &sha256(bytes));
         assert_eq!(&std::fs::read(&seed).unwrap(), bytes);
     }
     let leftovers: Vec<_> = std::fs::read_dir(home.path().join("downloads"))
@@ -267,9 +269,9 @@ fn a_corrupted_body_promotes_no_seed() {
     let (name, reason) = &report.failed[0];
     assert_eq!(name, &format!("rustc-nightly-{HOST}.tar.xz"));
     assert!(reason.contains("does not match"), "{reason}");
-    assert!(!seed_path(home.path(), &sha256_hex(&fixture.rustc)).exists());
-    assert!(!seed_path(home.path(), &sha256_hex(b"tampered")).exists());
-    assert!(seed_path(home.path(), &sha256_hex(&fixture.std_lib)).is_file());
+    assert!(!seed_path(home.path(), &sha256(&fixture.rustc)).exists());
+    assert!(!seed_path(home.path(), &sha256(b"tampered")).exists());
+    assert!(seed_path(home.path(), &sha256(&fixture.std_lib)).is_file());
 }
 
 /// A missing archive is reported, not fatal. A manifest that does not match

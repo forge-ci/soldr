@@ -423,7 +423,8 @@ fn xwin_cache_case_aliases_mixed_case_sdk_files() {
     let case_insensitive = tmp.path().join("caseprobe").exists();
     std::fs::remove_file(&probe).ok();
 
-    let created = ensure_xwin_case_aliases(&xwin).expect("aliases");
+    let writable_xwin = crate::core::WritableManagedDir::new(xwin);
+    let created = ensure_xwin_case_aliases(&writable_xwin).expect("aliases");
     let expected_created = if crate::platform::host::facts::os()
         == crate::platform::host::facts::HostOs::Windows
         || case_insensitive
@@ -440,7 +441,7 @@ fn xwin_cache_case_aliases_mixed_case_sdk_files() {
     assert!(lib.join("userenv.lib").is_file());
     assert!(include.join("windows.h").is_file());
 
-    let created_again = ensure_xwin_case_aliases(&xwin).expect("aliases are idempotent");
+    let created_again = ensure_xwin_case_aliases(&writable_xwin).expect("aliases are idempotent");
     assert_eq!(created_again, 0);
 }
 

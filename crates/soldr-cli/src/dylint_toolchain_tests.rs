@@ -980,8 +980,10 @@ fn stamped_nightly_is_visible_to_readiness_in_an_explicit_rustup_home() {
     assert!(skipped_install
         .to_string()
         .contains("no toolchain directory was created"));
-    ensure_dylint_toolchain_ready_at(&home, channel, || {
-        crate::toolchain_lower::install_dylint_toolchain(channel)
+    crate::dylint_target::with_dylint_rustup_lock(&home, "install dylint test", |guard| {
+        ensure_dylint_toolchain_ready_at(guard.home(), channel, || {
+            crate::toolchain_lower::install_dylint_toolchain(guard, channel)
+        })
     })
     .expect("the stamped lower satisfies Dylint readiness");
 

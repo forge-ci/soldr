@@ -15,11 +15,7 @@ use std::sync::OnceLock;
 
 /// True for an exact `X.Y.Z` release channel.
 pub(crate) fn is_exact_version_channel(channel: &str) -> bool {
-    let parts: Vec<&str> = channel.split('.').collect();
-    parts.len() == 3
-        && parts
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    crate::core::ToolchainChannel::parse(channel).is_ok_and(|parsed| parsed.is_bare_pinned_semver())
 }
 
 /// `(release, host)` from `rustc -vV` output.

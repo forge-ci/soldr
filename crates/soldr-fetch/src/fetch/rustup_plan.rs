@@ -17,7 +17,7 @@
 
 use serde::Serialize;
 
-use crate::core::SoldrError;
+use crate::core::{Sha256Hex, SoldrError, TargetSpec};
 
 use super::stream_download::{
     asset_http_client, get_request, send_asset_request, stream_response_to_temp_file,
@@ -36,13 +36,13 @@ pub const PLAN_SCHEMA_VERSION: u32 = 1;
 pub struct PlanRequest {
     pub channel: String,
     /// Host triple the toolchain runs on.
-    pub host: String,
+    pub host: TargetSpec,
     /// rustup profile; `None` means `minimal`, which is what soldr installs.
     pub profile: Option<String>,
     /// Components beyond the profile (`clippy`, `rustfmt`, `rust-src`, ...).
     pub components: Vec<String>,
     /// Extra targets whose `rust-std` to install.
-    pub targets: Vec<String>,
+    pub targets: Vec<TargetSpec>,
 }
 
 /// One archive rustup would download.
@@ -51,9 +51,9 @@ pub struct PlannedArchive {
     pub package: String,
     pub target: String,
     pub url: String,
-    /// sha256 of the `.tar.xz`; also the file name rustup uses for it under
-    /// `<RUSTUP_HOME>/downloads/`.
-    pub sha256: String,
+    /// Validated sha256 of the `.tar.xz`; also the file name rustup uses for it
+    /// under `<RUSTUP_HOME>/downloads/`.
+    pub sha256: Sha256Hex,
 }
 
 /// The archives for one request, in install order.
@@ -158,7 +158,8 @@ pub fn plan_from_manifest(
     let fail = |message: String| SoldrError::Other(format!("rustup plan: {message}"));
     let manifest: toml::Value = toml::from_str(manifest_text)
         .map_err(|error| fail(format!("channel manifest is not valid TOML: {error}")))?;
-    let host = request.host.as_str();
+    let host_owned = request.host.triple();
+    let host = host_owned.as_str();
     let profile = request.profile.as_deref().unwrap_or("minimal");
     let components = rust_pairs(&manifest, host, "components");
     if components.is_empty() {
@@ -204,10 +205,11 @@ pub fn plan_from_manifest(
         want(pair.clone());
     }
     for target in &request.targets {
-        let pair = ("rust-std".to_string(), target.clone());
+        let target_triple = target.triple();
+        let pair = ("rust-std".to_string(), target_triple.clone());
         if !selectable.contains(&pair) {
             return Err(fail(format!(
-                "target `{target}` has no rust-std for {} on {host}",
+                "target `{target_triple}` has no rust-std for {} on {host}",
                 request.channel
             )));
         }
@@ -217,32 +219,13 @@ pub fn plan_from_manifest(
     let root = dist_root(dist_server);
     let mut archives = Vec::with_capacity(wanted.len());
     for (package, target) in wanted {
-        let entry = table(&manifest, &["pkg", &package, "target", &target]);
-        let text = |key: &str| {
-            entry
-                .and_then(|entry| entry.get(key))
-                .and_then(toml::Value::as_str)
-        };
-        let available = entry
-            .and_then(|entry| entry.get("available"))
-            .and_then(toml::Value::as_bool)
-            .unwrap_or(false);
-        let (Some(url), Some(sha256), true) = (text("xz_url"), text("xz_hash"), available) else {
-            return Err(fail(format!(
-                "{package} for {target} is not available in the manifest for {}",
-                request.channel
-            )));
-        };
-        let url = match url.strip_prefix(PUBLIC_DIST_SERVER) {
-            Some(rest) => format!("{root}{rest}"),
-            None => url.to_string(),
-        };
-        archives.push(PlannedArchive {
+        archives.push(resolve_planned_archive(
+            &manifest,
+            &request.channel,
+            root,
             package,
             target,
-            url,
-            sha256: sha256.to_string(),
-        });
+        )?);
     }
     Ok(RustupPlan {
         schema_version: PLAN_SCHEMA_VERSION,
@@ -251,9 +234,48 @@ pub fn plan_from_manifest(
             .get("date")
             .and_then(toml::Value::as_str)
             .map(str::to_string),
-        host: request.host.clone(),
+        host: host_owned,
         profile: profile.to_string(),
         archives,
+    })
+}
+
+fn resolve_planned_archive(
+    manifest: &toml::Value,
+    channel: &str,
+    root: &str,
+    package: String,
+    target: String,
+) -> Result<PlannedArchive, SoldrError> {
+    let entry = table(manifest, &["pkg", &package, "target", &target]);
+    let text = |key: &str| {
+        entry
+            .and_then(|entry| entry.get(key))
+            .and_then(toml::Value::as_str)
+    };
+    let available = entry
+        .and_then(|entry| entry.get("available"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(false);
+    let (Some(url), Some(sha256), true) = (text("xz_url"), text("xz_hash"), available) else {
+        return Err(SoldrError::Other(format!(
+            "rustup plan: {package} for {target} is not available in the manifest for {channel}"
+        )));
+    };
+    let url = match url.strip_prefix(PUBLIC_DIST_SERVER) {
+        Some(rest) => format!("{root}{rest}"),
+        None => url.to_string(),
+    };
+    let sha256 = Sha256Hex::parse_ascii_case_insensitive(sha256).map_err(|_| {
+        SoldrError::Other(format!(
+            "rustup plan: {package} for {target} in {channel} has invalid xz_hash `{sha256}`"
+        ))
+    })?;
+    Ok(PlannedArchive {
+        package,
+        target,
+        url,
+        sha256,
     })
 }
 

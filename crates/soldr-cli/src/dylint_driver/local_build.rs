@@ -196,16 +196,22 @@ fn build_and_install_driver_from_source(
     qualified_channel: &str,
     cargo_dylint_version: &str,
 ) -> Result<PathBuf, SoldrError> {
-    for component in DRIVER_BUILD_COMPONENTS {
-        let code = crate::toolchain::rustup_component_add(&plan.channel, component)?;
-        if code != 0 {
-            return Err(SoldrError::Other(format!(
-                "local Dylint driver build: `rustup component add --toolchain {} {component}` \
-                 exited with {code}",
-                plan.channel,
-            )));
-        }
-    }
+    crate::toolchain_funnel::with_home_lock(
+        &format!("add Dylint driver build components for {}", plan.channel),
+        |guard| {
+            for component in DRIVER_BUILD_COMPONENTS {
+                let code = crate::toolchain::rustup_component_add(guard, &plan.channel, component)?;
+                if code != 0 {
+                    return Err(SoldrError::Other(format!(
+                        "local Dylint driver build: `rustup component add --toolchain {} {component}` \
+                         exited with {code}",
+                        plan.channel,
+                    )));
+                }
+            }
+            Ok(())
+        },
+    )?;
 
     let tempdir = kernal_api::fs::TemporaryDirectory::new()
         .map_err(|error| SoldrError::Other(format!("driver build tempdir failed: {error}")))?;

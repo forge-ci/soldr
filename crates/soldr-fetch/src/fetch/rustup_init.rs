@@ -135,7 +135,9 @@ pub fn auto_bootstrap_if_missing_blocking(
         paths.bin.display(),
         NO_BOOTSTRAP_ENV_VAR
     );
-    let report = with_bootstrap_lock(paths, || bootstrap_rustup_blocking(paths))?;
+    let report = with_bootstrap_lock(paths, |guard| {
+        bootstrap_rustup_blocking_locked(paths, guard)
+    })?;
     eprintln!("soldr: rustup bootstrap complete");
     Ok(AutoBootstrapOutcome::Installed(report))
 }
@@ -170,7 +172,9 @@ pub async fn auto_bootstrap_if_missing(
     let report = {
         let paths_clone = SoldrPaths::with_root(paths.root.clone());
         kernal_api::rt::tokio::task::spawn_blocking(move || {
-            with_bootstrap_lock(&paths_clone, || bootstrap_rustup_blocking(&paths_clone))
+            with_bootstrap_lock(&paths_clone, |guard| {
+                bootstrap_rustup_blocking_locked(&paths_clone, guard)
+            })
         })
         .await
         .map_err(|e| SoldrError::Other(format!("rustup bootstrap task failed: {e}")))??
@@ -184,6 +188,16 @@ pub async fn auto_bootstrap_if_missing(
 /// the resulting `rustup` binary already exists short-circuits without going
 /// to the network.
 pub async fn bootstrap_rustup(paths: &SoldrPaths) -> Result<BootstrapReport, SoldrError> {
+    let paths_clone = SoldrPaths::with_root(paths.root.clone());
+    kernal_api::rt::tokio::task::spawn_blocking(move || bootstrap_rustup_blocking(&paths_clone))
+        .await
+        .map_err(|e| SoldrError::Other(format!("rustup bootstrap task failed: {e}")))?
+}
+
+async fn bootstrap_rustup_at(
+    paths: &SoldrPaths,
+    rustup_home: PathBuf,
+) -> Result<BootstrapReport, SoldrError> {
     paths.ensure_dirs()?;
 
     let rustup_path = managed_rustup_path(paths);
@@ -199,7 +213,6 @@ pub async fn bootstrap_rustup(paths: &SoldrPaths) -> Result<BootstrapReport, Sol
     let installer = download_rustup_init(&paths.cache, &url).await?;
 
     let cargo_home = managed_cargo_home(paths);
-    let rustup_home = managed_rustup_home(paths);
     std::fs::create_dir_all(&cargo_home)?;
     std::fs::create_dir_all(&rustup_home)?;
 
@@ -253,8 +266,19 @@ pub async fn bootstrap_rustup(paths: &SoldrPaths) -> Result<BootstrapReport, Sol
 /// Spawns a current-thread runtime on a dedicated worker OS thread so it
 /// composes safely whether or not the caller is already inside a tokio runtime.
 pub fn bootstrap_rustup_blocking(paths: &SoldrPaths) -> Result<BootstrapReport, SoldrError> {
+    let home = managed_rustup_home(paths);
+    crate::core::rustup_home_lock::with_rustup_home_lock(&home, "bootstrap rustup", |guard| {
+        bootstrap_rustup_blocking_locked(paths, guard)
+    })
+}
+
+fn bootstrap_rustup_blocking_locked(
+    paths: &SoldrPaths,
+    guard: &crate::core::rustup_home_lock::RustupHomeGuard,
+) -> Result<BootstrapReport, SoldrError> {
     let paths_clone = SoldrPaths::with_root(paths.root.clone());
-    run_blocking(async move { bootstrap_rustup(&paths_clone).await })
+    let locked_home = guard.home().to_path_buf();
+    run_blocking(async move { bootstrap_rustup_at(&paths_clone, locked_home).await })
 }
 
 /// Serialize concurrent bootstraps of the same soldr home (soldr#2728).
@@ -277,7 +301,9 @@ pub fn bootstrap_rustup_blocking(paths: &SoldrPaths) -> Result<BootstrapReport, 
 /// three identical downloads.
 fn with_bootstrap_lock<F>(paths: &SoldrPaths, install: F) -> Result<BootstrapReport, SoldrError>
 where
-    F: FnOnce() -> Result<BootstrapReport, SoldrError>,
+    F: FnOnce(
+        &crate::core::rustup_home_lock::RustupHomeGuard,
+    ) -> Result<BootstrapReport, SoldrError>,
 {
     with_bootstrap_lock_using(paths, discover_rustup, install)
 }
@@ -298,14 +324,16 @@ fn with_bootstrap_lock_using<D, F>(
 ) -> Result<BootstrapReport, SoldrError>
 where
     D: Fn(&SoldrPaths) -> Option<PathBuf>,
-    F: FnOnce() -> Result<BootstrapReport, SoldrError>,
+    F: FnOnce(
+        &crate::core::rustup_home_lock::RustupHomeGuard,
+    ) -> Result<BootstrapReport, SoldrError>,
 {
     // soldr#4837: the bootstrap writes the managed rustup home, so it takes
     // that home's lock like every other mutation. There is no unlocked
     // fallback: a lock that cannot be taken, or a holder that shows no
     // progress past the stall limit, is a loud error (soldr#3815).
     let home = managed_rustup_home(paths);
-    crate::core::rustup_home_lock::with_rustup_home_lock(&home, "bootstrap rustup", |_guard| {
+    crate::core::rustup_home_lock::with_rustup_home_lock(&home, "bootstrap rustup", |guard| {
         // The winner may already have finished while we queued. Re-check
         // before spending a second download on a rustup that is now present.
         if let Some(path) = discover(paths) {
@@ -315,7 +343,7 @@ where
                 source_url: None,
             });
         }
-        install()
+        install(guard)
     })
 }
 
@@ -736,7 +764,11 @@ mod bootstrap_lock_tests {
         let (_dir, paths) = temp_paths("uncontended");
         let ran = std::sync::atomic::AtomicUsize::new(0);
 
-        let report = with_bootstrap_lock_using(&paths, absent, || {
+        let report = with_bootstrap_lock_using(&paths, absent, |guard| {
+            assert_eq!(
+                guard.home(),
+                std::fs::canonicalize(managed_rustup_home(&paths)).unwrap()
+            );
             ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(BootstrapReport {
                 rustup_path: paths.bin.join("rustup"),
@@ -767,7 +799,7 @@ mod bootstrap_lock_tests {
         let report = with_bootstrap_lock_using(
             &paths,
             move |_paths| Some(found.clone()),
-            || {
+            |_guard| {
                 ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 panic!("must not install when rustup is already present");
             },
@@ -793,7 +825,7 @@ mod bootstrap_lock_tests {
         std::fs::write(managed_rustup_home(&paths), b"not a directory").expect("block home");
 
         let ran = std::sync::atomic::AtomicUsize::new(0);
-        let error = with_bootstrap_lock_using(&paths, absent, || {
+        let error = with_bootstrap_lock_using(&paths, absent, |_guard| {
             ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(BootstrapReport {
                 rustup_path: paths.bin.join("rustup"),
@@ -825,7 +857,7 @@ mod bootstrap_lock_tests {
                     with_bootstrap_lock_using(
                         &paths,
                         move |_paths| probe.is_file().then(|| probe.clone()),
-                        || {
+                        |_guard| {
                             runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             std::thread::sleep(std::time::Duration::from_millis(100));
                             std::fs::write(&marker, b"rustup").expect("install");

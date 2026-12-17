@@ -47,7 +47,7 @@ fn msvc_spec_lists_existing_sdk_dirs_only() {
     }
     let spec = msvc_spec(
         "aarch64-pc-windows-msvc",
-        xwin,
+        &crate::core::BundleLocation::WritableManaged(xwin.to_path_buf()),
         Path::new("/llvm/lib/clang/21"),
     )
     .unwrap();
@@ -140,7 +140,7 @@ fn msvc_objects_name_the_crt_and_link_only_flags_stay_in_the_config() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let spec = msvc_spec(
         "x86_64-pc-windows-msvc",
-        tmp.path(),
+        &crate::core::BundleLocation::WritableManaged(tmp.path().to_path_buf()),
         Path::new("/llvm/lib/clang/21"),
     )
     .unwrap();
@@ -156,7 +156,12 @@ fn msvc_defaultlib_case_overlay_reaches_both_drivers_and_direct_linker() {
     std::fs::create_dir_all(&libs).unwrap();
     std::fs::write(libs.join("msvcrt.lib"), "archive").unwrap();
     std::fs::write(libs.join("oldnames.lib"), "archive").unwrap();
-    let spec = msvc_spec("x86_64-pc-windows-msvc", tmp.path(), tmp.path()).unwrap();
+    let spec = msvc_spec(
+        "x86_64-pc-windows-msvc",
+        &crate::core::BundleLocation::WritableManaged(tmp.path().to_path_buf()),
+        tmp.path(),
+    )
+    .unwrap();
     let cl = spec.cl.unwrap();
     for args in [&spec.config_lines, &cl.config_lines, &cl.linker_args] {
         assert!(
@@ -185,7 +190,7 @@ fn msvc_driver_switches_to_real_cl_arguments_and_publishes_clang_cl() {
     }
     let spec = msvc_spec(
         "x86_64-pc-windows-msvc",
-        &xwin,
+        &crate::core::BundleLocation::WritableManaged(xwin.clone()),
         Path::new("/llvm/lib/clang/21"),
     )
     .unwrap();
@@ -223,7 +228,12 @@ fn msvc_resource_headers_precede_sdk_in_both_modes_and_keep_overlay() {
     std::fs::write(sdk.join("crt/include/intrin.h"), "#pragma once\n").unwrap();
     std::fs::create_dir_all(sdk.join("crt/lib/x86_64")).unwrap();
     let resource = Path::new("/LLVM with spaces/lib/clang/21");
-    let spec = msvc_spec("x86_64-pc-windows-msvc", &sdk, resource).unwrap();
+    let spec = msvc_spec(
+        "x86_64-pc-windows-msvc",
+        &crate::core::BundleLocation::WritableManaged(sdk.clone()),
+        resource,
+    )
+    .unwrap();
     let at = spec.common.iter().position(|a| a == "-isystem").unwrap();
     assert_eq!(
         spec.common[at + 1],
@@ -294,7 +304,12 @@ fn real_clang_cl_config_keeps_libpaths_out_of_compile_only_inputs() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let sdk = temp.path().join("SDK with spaces");
     std::fs::create_dir_all(sdk.join("crt/lib/x86_64")).unwrap();
-    let spec = msvc_spec("x86_64-pc-windows-msvc", &sdk, temp.path()).unwrap();
+    let spec = msvc_spec(
+        "x86_64-pc-windows-msvc",
+        &crate::core::BundleLocation::WritableManaged(sdk.clone()),
+        temp.path(),
+    )
+    .unwrap();
     let cl = spec.cl.unwrap();
     let config = temp.path().join("cl.cfg");
     std::fs::write(&config, cl.config_lines.join("\n")).unwrap();

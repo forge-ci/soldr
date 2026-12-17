@@ -918,17 +918,27 @@ pub(crate) fn cargo_install_plugin(
 }
 
 fn rustup_toolchain_install(channel: &str) -> Result<i32, SoldrError> {
-    rustup_toolchain_install_with_profile(channel, None)
+    if let Some(dir) = crate::toolchain_lower::lower_toolchain_dir(channel) {
+        eprintln!(
+            "soldr: toolchain {channel} is provided by the read-only lower {}",
+            dir.as_path().display()
+        );
+        return Ok(0);
+    }
+    crate::toolchain_funnel::with_home_lock(&format!("install toolchain {channel}"), |guard| {
+        rustup_toolchain_install_with_profile(guard, channel, None)
+    })
 }
 
 pub(crate) fn rustup_toolchain_install_with_profile(
+    guard: &crate::core::rustup_home_lock::RustupHomeGuard,
     channel: &str,
     profile: Option<&str>,
 ) -> Result<i32, SoldrError> {
     if let Some(dir) = crate::toolchain_lower::lower_toolchain_dir(channel) {
         eprintln!(
             "soldr: toolchain {channel} is provided by the read-only lower {}",
-            dir.display()
+            dir.as_path().display()
         );
         return Ok(0);
     }
@@ -944,7 +954,8 @@ pub(crate) fn rustup_toolchain_install_with_profile(
     ]);
     apply_implicit_toolchain_homes(&mut command);
     suppress_windows_console_window(&mut command);
-    let status = crate::toolchain_funnel::run_mutation(
+    let status = crate::toolchain_funnel::run_mutation_locked(
+        guard,
         &mut command,
         &format!("rustup toolchain install {channel}"),
     )?;

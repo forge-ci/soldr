@@ -41,7 +41,7 @@ struct LintPlan {
     /// `--target <triple>` values (repeatable), in the order given. Overrides
     /// the workspace's declared `[workspace.metadata.soldr].targets` list.
     /// Only meaningful for the `rust`/`all` suites (soldr#3378).
-    explicit_targets: Vec<String>,
+    explicit_targets: Vec<crate::core::TargetSpec>,
     /// `--host-only`: skip cross-target Clippy entirely, even when the
     /// workspace declares targets. Only meaningful for `rust`/`all`.
     host_only: bool,
@@ -222,7 +222,10 @@ impl LintPlan {
             return Ok(Vec::new());
         }
         let raw = if !self.explicit_targets.is_empty() {
-            self.explicit_targets.clone()
+            self.explicit_targets
+                .iter()
+                .map(crate::core::TargetSpec::triple)
+                .collect()
         } else {
             crate::cargo_metadata_soldr::declared_targets_from(&self.manifest_scope_dir()?)?
         };
@@ -392,7 +395,10 @@ impl LintPlan {
         include_extras: bool,
     ) -> Result<Vec<PlannedStep>, SoldrError> {
         let (config, root) = crate::cargo_metadata_soldr::lint_config_from(start)?;
-        let python_root = lint_python::root_from(start, root.as_deref())?;
+        let python_root = lint_python::root_from(
+            start,
+            root.as_ref().map(crate::core::WorkspaceRoot::as_path),
+        )?;
         let python_only = self.mode == LintMode::Python;
         // A repo with no Cargo manifest at all but shell scripts has no Rust steps
         // to plan; a manifest without a lint table keeps its Rust built-ins.
@@ -429,7 +435,10 @@ impl LintPlan {
             ));
         }
         if include_extras {
-            let extra_root = root.as_deref().unwrap_or(&python_root);
+            let extra_root = root
+                .as_ref()
+                .map(crate::core::WorkspaceRoot::as_path)
+                .unwrap_or(&python_root);
             if python_only {
                 if config.steps.contains(&LintStep::Python)
                     && lint_python::enabled(&python_root, &config)
@@ -550,69 +559,9 @@ fn has_target_selector(scope: &[String]) -> bool {
     })
 }
 
-/// Extract Soldr's `--target <value>` (repeatable, both `--target` /
-/// `--target=` spellings) and `--host-only` flags out of a cargo scope,
-/// leaving everything else in place and order-preserved. Values are returned
-/// raw (alias or triple, not yet resolved) so the caller can decide how to
-/// treat parse failures independently of resolution failures.
-fn extract_target_flags(scope: &mut Vec<String>) -> Result<(Vec<String>, bool), SoldrError> {
-    let mut explicit = Vec::new();
-    let mut host_only = false;
-    let mut out = Vec::with_capacity(scope.len());
-    let mut index = 0;
-    while index < scope.len() {
-        let arg = scope[index].clone();
-        if arg == "--host-only" {
-            host_only = true;
-            index += 1;
-            continue;
-        }
-        if let Some(value) = arg.strip_prefix("--target=") {
-            explicit.push(value.to_string());
-            index += 1;
-            continue;
-        }
-        if arg == "--target" {
-            let value = scope
-                .get(index + 1)
-                .cloned()
-                .ok_or_else(|| SoldrError::Other("lint: --target requires a value".into()))?;
-            explicit.push(value);
-            index += 2;
-            continue;
-        }
-        out.push(arg);
-        index += 1;
-    }
-    *scope = out;
-    if host_only && !explicit.is_empty() {
-        return Err(SoldrError::Other(
-            "lint: --host-only cannot be combined with --target".into(),
-        ));
-    }
-    Ok((explicit, host_only))
-}
-
-/// Resolve raw `--target` values (soldr aliases or bare Rust triples) to Rust
-/// triples, dropping the host's own triple (Clippy already type-checks the
-/// host natively) and de-duplicating while preserving order. An alias/triple
-/// that the resolver does not recognize is a hard error naming the bad value
-/// — soldr#3378 requires this to surface before any compile starts.
-fn resolve_target_triples(raw: &[String]) -> Result<Vec<String>, SoldrError> {
-    let host = crate::pyo3_detect::host_triple();
-    let mut resolved = Vec::with_capacity(raw.len());
-    for value in raw {
-        let target = crate::target_alias::resolve_soldr_target(value)
-            .map_err(|err| err.into_soldr_error(crate::target_alias::TargetSurface::Lint))?;
-        if target.rust_triple == host {
-            continue;
-        }
-        if !resolved.contains(&target.rust_triple) {
-            resolved.push(target.rust_triple);
-        }
-    }
-    Ok(resolved)
-}
+#[path = "lint_cmd_targets.rs"]
+mod lint_cmd_targets;
+use lint_cmd_targets::{extract_target_flags, resolve_target_triples};
 
 fn prepend(subcommand: &str, fixed: &[&str], scope: &[String]) -> Vec<String> {
     let mut args = Vec::with_capacity(1 + fixed.len() + scope.len());

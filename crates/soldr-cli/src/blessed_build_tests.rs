@@ -398,7 +398,8 @@ fn xwin_cflags_emits_imsvc_for_present_dirs() {
     std::fs::create_dir_all(root.join("crt").join("include")).unwrap();
     std::fs::create_dir_all(root.join("sdk").join("include").join("ucrt")).unwrap();
 
-    let cflags = xwin_msvc_cflags(root);
+    let loc = crate::core::BundleLocation::WritableManaged(root.to_path_buf());
+    let cflags = xwin_msvc_cflags(&loc);
     assert!(
         cflags.contains("/imsvc"),
         "cflags must contain /imsvc directive: {cflags}"
@@ -427,7 +428,8 @@ fn xwin_cflags_adds_the_case_insensitive_overlay_once_headers_exist() {
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("basetsd.h"), b"#pragma once\n").unwrap();
 
-    let cflags = xwin_msvc_cflags(root);
+    let loc = crate::core::BundleLocation::WritableManaged(root.to_path_buf());
+    let cflags = xwin_msvc_cflags(&loc);
     let (_, overlay) = cflags
         .split_once(" -vfsoverlay ")
         .unwrap_or_else(|| panic!("no -vfsoverlay in: {cflags}"));
@@ -437,7 +439,7 @@ fn xwin_cflags_adds_the_case_insensitive_overlay_once_headers_exist() {
     );
     assert_eq!(
         cflags,
-        xwin_msvc_cflags(root),
+        xwin_msvc_cflags(&loc),
         "stable for the same headers"
     );
 }
@@ -447,7 +449,8 @@ fn xwin_cflags_empty_for_empty_cache() {
     // No subtrees present → empty cflags string. Caller can detect
     // this and skip the CFLAGS_<t> env var injection entirely.
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
-    let cflags = xwin_msvc_cflags(tmp.path());
+    let loc = crate::core::BundleLocation::WritableManaged(tmp.path().to_path_buf());
+    let cflags = xwin_msvc_cflags(&loc);
     assert!(cflags.is_empty(), "expected empty cflags, got: {cflags:?}");
 }
 
@@ -456,7 +459,8 @@ fn xwin_resource_headers_are_first_for_cc_rs() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::create_dir_all(temp.path().join("crt/include")).unwrap();
     std::fs::write(temp.path().join("crt/include/intrin.h"), "#pragma once\n").unwrap();
-    let flags = xwin_msvc_resource_cflags(temp.path(), std::path::Path::new("/llvm/lib/clang/21"));
+    let loc = crate::core::BundleLocation::WritableManaged(temp.path().to_path_buf());
+    let flags = xwin_msvc_resource_cflags(&loc, std::path::Path::new("/llvm/lib/clang/21"));
     assert!(flags
         .starts_with("/clang:-resource-dir=/llvm/lib/clang/21 /imsvc/llvm/lib/clang/21/include "));
     assert!(flags.find("/imsvc/llvm/").unwrap() < flags.find("/crt/include").unwrap());
@@ -477,8 +481,9 @@ fn xwin_link_args_picks_correct_arch_subdir() {
         std::fs::create_dir_all(root.join("sdk").join("lib").join("ucrt").join(arch)).unwrap();
     }
 
+    let loc = crate::core::BundleLocation::WritableManaged(root.to_path_buf());
     let aarch64 =
-        xwin_msvc_link_args(root, "aarch64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
+        xwin_msvc_link_args(&loc, "aarch64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
     assert!(
         aarch64.contains("/arm64") || aarch64.contains("\\arm64"),
         "aarch64 must hit arm64 subdir: {aarch64}"
@@ -488,7 +493,7 @@ fn xwin_link_args_picks_correct_arch_subdir() {
         "aarch64 link args leaked x64 path: {aarch64}"
     );
 
-    let x86 = xwin_msvc_link_args(root, "x86_64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
+    let x86 = xwin_msvc_link_args(&loc, "x86_64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
     assert!(
         x86.contains("/x64") || x86.contains("\\x64"),
         "x86_64 must hit x64 subdir: {x86}"
@@ -503,8 +508,8 @@ fn xwin_link_args_picks_correct_arch_subdir() {
 fn xwin_link_args_unknown_arch_returns_empty() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     // Non-MSVC triple → empty link args.
-    let out =
-        xwin_msvc_link_args(tmp.path(), "x86_64-unknown-linux-gnu", CrtLinkage::Dynamic).unwrap();
+    let loc = crate::core::BundleLocation::WritableManaged(tmp.path().to_path_buf());
+    let out = xwin_msvc_link_args(&loc, "x86_64-unknown-linux-gnu", CrtLinkage::Dynamic).unwrap();
     assert!(
         out.is_empty(),
         "non-msvc triple must yield empty link args, got: {out:?}"
@@ -519,7 +524,8 @@ fn xwin_link_args_accepts_cargo_xwin_arch_names() {
     std::fs::create_dir_all(root.join("sdk").join("lib").join("um").join("x86_64")).unwrap();
     std::fs::create_dir_all(root.join("sdk").join("lib").join("ucrt").join("x86_64")).unwrap();
 
-    let out = xwin_msvc_link_args(root, "x86_64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
+    let loc = crate::core::BundleLocation::WritableManaged(root.to_path_buf());
+    let out = xwin_msvc_link_args(&loc, "x86_64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
     assert!(
         out.contains("/x86_64") || out.contains("\\x86_64"),
         "cargo-xwin-style x86_64 lib dirs must be accepted: {out}"
@@ -539,7 +545,8 @@ fn xwin_link_args_accepts_cargo_xwin_aarch64_arch_names() {
     std::fs::create_dir_all(root.join("sdk").join("lib").join("um").join("aarch64")).unwrap();
     std::fs::create_dir_all(root.join("sdk").join("lib").join("ucrt").join("aarch64")).unwrap();
 
-    let out = xwin_msvc_link_args(root, "aarch64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
+    let loc = crate::core::BundleLocation::WritableManaged(root.to_path_buf());
+    let out = xwin_msvc_link_args(&loc, "aarch64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
     assert!(
         out.contains("/aarch64") || out.contains("\\aarch64"),
         "cargo-xwin-style aarch64 lib dirs must be accepted: {out}"
@@ -560,7 +567,8 @@ fn xwin_link_args_format_uses_c_link_arg_pairs() {
     let root = tmp.path();
     std::fs::create_dir_all(root.join("crt").join("lib").join("arm64")).unwrap();
 
-    let out = xwin_msvc_link_args(root, "aarch64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
+    let loc = crate::core::BundleLocation::WritableManaged(root.to_path_buf());
+    let out = xwin_msvc_link_args(&loc, "aarch64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
     let tokens = out.split_whitespace().collect::<Vec<_>>();
     let libpath_indexes = tokens
         .iter()
@@ -583,7 +591,8 @@ fn xwin_link_args_select_dynamic_crt_import_libraries() {
     std::fs::create_dir_all(root.join("crt").join("lib").join("arm64")).unwrap();
     std::fs::create_dir_all(root.join("sdk").join("lib").join("ucrt").join("arm64")).unwrap();
 
-    let out = xwin_msvc_link_args(root, "aarch64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
+    let loc = crate::core::BundleLocation::WritableManaged(root.to_path_buf());
+    let out = xwin_msvc_link_args(&loc, "aarch64-pc-windows-msvc", CrtLinkage::Dynamic).unwrap();
     assert!(out.contains("linker-flavor=lld-link"), "{out}");
     assert!(out.contains("link-arg=/NODEFAULTLIB:libucrt.lib"), "{out}");
     assert!(out.contains("link-arg=/DEFAULTLIB:ucrt.lib"), "{out}");

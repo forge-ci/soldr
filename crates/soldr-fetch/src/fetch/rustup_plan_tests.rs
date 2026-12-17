@@ -2,6 +2,14 @@ use super::*;
 
 const HOST: &str = "x86_64-unknown-linux-gnu";
 
+const HASH_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const HASH_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const HASH_C: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+const HASH_D: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+const HASH_E: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const HASH_F: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+const HASH_1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
 /// A cut-down channel manifest in the real format: packages, per-target
 /// archives, the `rust` package's component and extension lists, profiles
 /// and renames.
@@ -14,22 +22,22 @@ available = true
 url = "https://static.rust-lang.org/dist/2026-08-15/rustc-nightly-x86_64-unknown-linux-gnu.tar.gz"
 hash = "00"
 xz_url = "https://static.rust-lang.org/dist/2026-08-15/rustc-nightly-x86_64-unknown-linux-gnu.tar.xz"
-xz_hash = "aaaa"
+xz_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 [pkg.cargo.target.x86_64-unknown-linux-gnu]
 available = true
 xz_url = "https://static.rust-lang.org/dist/2026-08-15/cargo-nightly-x86_64-unknown-linux-gnu.tar.xz"
-xz_hash = "bbbb"
+xz_hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 [pkg.rust-std.target.x86_64-unknown-linux-gnu]
 available = true
 xz_url = "https://static.rust-lang.org/dist/2026-08-15/rust-std-nightly-x86_64-unknown-linux-gnu.tar.xz"
-xz_hash = "cccc"
+xz_hash = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
 [pkg.rust-std.target.wasm32-unknown-unknown]
 available = true
 xz_url = "https://static.rust-lang.org/dist/2026-08-15/rust-std-nightly-wasm32-unknown-unknown.tar.xz"
-xz_hash = "dddd"
+xz_hash = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 
 [pkg.rust-std.target.riscv64gc-unknown-none-elf]
 available = false
@@ -37,17 +45,17 @@ available = false
 [pkg.clippy-preview.target.x86_64-unknown-linux-gnu]
 available = true
 xz_url = "https://static.rust-lang.org/dist/2026-08-15/clippy-nightly-x86_64-unknown-linux-gnu.tar.xz"
-xz_hash = "eeee"
+xz_hash = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
 [pkg.rust-src.target."*"]
 available = true
 xz_url = "https://static.rust-lang.org/dist/2026-08-15/rust-src-nightly.tar.xz"
-xz_hash = "ffff"
+xz_hash = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 
 [pkg.rust-docs.target.x86_64-unknown-linux-gnu]
 available = true
 xz_url = "https://static.rust-lang.org/dist/2026-08-15/rust-docs-nightly-x86_64-unknown-linux-gnu.tar.xz"
-xz_hash = "1111"
+xz_hash = "1111111111111111111111111111111111111111111111111111111111111111"
 
 [pkg.rust.target.x86_64-unknown-linux-gnu]
 available = true
@@ -75,10 +83,13 @@ to = "clippy-preview"
 fn request(components: &[&str], targets: &[&str]) -> PlanRequest {
     PlanRequest {
         channel: "nightly-2026-08-15".to_string(),
-        host: HOST.to_string(),
+        host: TargetSpec::parse(HOST).unwrap(),
         profile: None,
         components: components.iter().map(ToString::to_string).collect(),
-        targets: targets.iter().map(ToString::to_string).collect(),
+        targets: targets
+            .iter()
+            .map(|target| TargetSpec::parse(target).unwrap())
+            .collect(),
     }
 }
 
@@ -113,12 +124,12 @@ fn the_plan_for_a_pinned_set_matches_the_golden_json() {
         "host": HOST,
         "profile": "minimal",
         "archives": [
-            archive("rustc", HOST, "rustc-nightly-x86_64-unknown-linux-gnu.tar.xz", "aaaa"),
-            archive("cargo", HOST, "cargo-nightly-x86_64-unknown-linux-gnu.tar.xz", "bbbb"),
-            archive("rust-std", HOST, "rust-std-nightly-x86_64-unknown-linux-gnu.tar.xz", "cccc"),
-            archive("clippy-preview", HOST, "clippy-nightly-x86_64-unknown-linux-gnu.tar.xz", "eeee"),
-            archive("rust-src", "*", "rust-src-nightly.tar.xz", "ffff"),
-            archive("rust-std", "wasm32-unknown-unknown", "rust-std-nightly-wasm32-unknown-unknown.tar.xz", "dddd"),
+            archive("rustc", HOST, "rustc-nightly-x86_64-unknown-linux-gnu.tar.xz", HASH_A),
+            archive("cargo", HOST, "cargo-nightly-x86_64-unknown-linux-gnu.tar.xz", HASH_B),
+            archive("rust-std", HOST, "rust-std-nightly-x86_64-unknown-linux-gnu.tar.xz", HASH_C),
+            archive("clippy-preview", HOST, "clippy-nightly-x86_64-unknown-linux-gnu.tar.xz", HASH_E),
+            archive("rust-src", "*", "rust-src-nightly.tar.xz", HASH_F),
+            archive("rust-std", "wasm32-unknown-unknown", "rust-std-nightly-wasm32-unknown-unknown.tar.xz", HASH_D),
         ],
     });
     assert_eq!(serde_json::to_value(&plan).unwrap(), golden);
@@ -170,12 +181,20 @@ fn what_the_manifest_does_not_offer_is_an_error_that_names_it() {
     // Listed as an extension but `available = false`.
     assert!(error(request(&[], &["riscv64gc-unknown-none-elf"])).contains("not available"));
     let mut other_host = request(&[], &[]);
-    other_host.host = "aarch64-pc-windows-msvc".to_string();
+    other_host.host = TargetSpec::parse("aarch64-pc-windows-msvc").unwrap();
     assert!(error(other_host).contains("aarch64-pc-windows-msvc"));
     let mut profile = request(&[], &[]);
     profile.profile = Some("tiny".to_string());
     assert!(error(profile).contains("no profile `tiny`"));
     assert!(plan_from_manifest("not = [toml", &request(&[], &[]), None).is_err());
+
+    // Malformed / path-traversal xz_hash is rejected at parse time (soldr#5135).
+    let bad_hash_manifest = MANIFEST.replace(HASH_A, "../escape");
+    let bad_err = plan_from_manifest(&bad_hash_manifest, &request(&[], &[]), None)
+        .unwrap_err()
+        .to_string();
+    assert!(bad_err.contains("invalid xz_hash"), "{bad_err}");
+    let _ = HASH_1;
 }
 
 #[test]

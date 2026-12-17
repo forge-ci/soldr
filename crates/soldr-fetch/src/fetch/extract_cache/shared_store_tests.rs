@@ -224,11 +224,15 @@ fn unscoped_root_reuses_stamped_shared_bin_and_sdk_while_with_root_and_scoped_st
         .unwrap();
         assert_eq!(sysroot, shared_syslib.join("package"));
 
-        let xwin_dir =
+        let xwin_location =
             crate::fetch::xwin_cache::ensure_xwin_cache(&paths_a, "x86_64-pc-windows-msvc")
                 .await
                 .unwrap();
-        assert_eq!(xwin_dir, shared_xwin.join("xwin"));
+        assert!(
+            xwin_location.is_read_only_lower(),
+            "xwin served from shared_tools_root must be tagged ReadOnlyLower"
+        );
+        assert_eq!(xwin_location.as_path(), shared_xwin.join("xwin"));
     });
     assert!(
         !root_a.join("bin").exists() && !root_a.join("sdk").exists(),
