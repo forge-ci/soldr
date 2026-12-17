@@ -17,7 +17,7 @@ from typing import Any
 from benchmark_models import ComparisonDocument, ComparisonResult
 
 try:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw, ImageFont  # pyright: ignore[reportMissingImports]
 except ImportError as exc:  # pragma: no cover - exercised in workflow setup
     raise SystemExit(
         "Pillow is required to render benchmark JPGs. Install python3-pil."

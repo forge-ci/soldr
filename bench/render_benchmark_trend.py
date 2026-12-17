@@ -16,11 +16,11 @@ import json
 import sys
 from pathlib import Path
 
-import matplotlib
+import matplotlib  # pyright: ignore[reportMissingImports]
 from benchmark_models import HistoryRow
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+import matplotlib.pyplot as plt  # pyright: ignore[reportMissingImports]
 
 # Match bench/index.html palette so README image and Pages view are
 # visually consistent.
