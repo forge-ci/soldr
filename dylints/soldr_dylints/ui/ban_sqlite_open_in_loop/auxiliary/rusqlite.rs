@@ -29,3 +29,11 @@ impl Handle {
         self.conn.take()
     }
 }
+
+pub fn scan(_root: &str) -> bool {
+    scan_in("/proc", _root)
+}
+
+pub fn scan_in(_proc_root: &str, _dir: &str) -> bool {
+    true
+}

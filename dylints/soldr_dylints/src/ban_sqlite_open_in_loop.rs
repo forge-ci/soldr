@@ -305,7 +305,10 @@ fn call_def_id<'tcx>(typeck: &'tcx TypeckResults<'tcx>, expr: &'tcx Expr<'tcx>) 
     }
 }
 
-/// The `f_in` sibling of a free function `f`, when its module defines one.
+/// The `f_in` sibling of a free function `f`, when its module defines one
+/// that takes a connection handle. The handle check keeps unrelated `_in`
+/// names out: `executed_by_live_process_in(proc_root, dir)` means "in this
+/// directory", not "on this connection".
 fn reuse_sibling(cx: &LateContext<'_>, callee: DefId) -> Option<String> {
     if cx.tcx.def_kind(callee) != DefKind::Fn {
         return None;
@@ -319,19 +322,25 @@ fn reuse_sibling(cx: &LateContext<'_>, callee: DefId) -> Option<String> {
         return None;
     }
     let wanted = format!("{}_in", name.as_str());
-    let found = match module.as_local() {
-        Some(local) => cx
-            .tcx
-            .module_children_local(local)
-            .iter()
-            .any(|child| child.ident.name.as_str() == wanted),
-        None => cx
-            .tcx
-            .module_children(module)
-            .iter()
-            .any(|child| child.ident.name.as_str() == wanted),
+    let children = match module.as_local() {
+        Some(local) => cx.tcx.module_children_local(local),
+        None => cx.tcx.module_children(module),
     };
-    found.then(|| format!("{}_in", cx.tcx.def_path_str(callee)))
+    let sibling = children
+        .iter()
+        .find(|child| child.ident.name.as_str() == wanted)?
+        .res
+        .opt_def_id()
+        .filter(|def_id| cx.tcx.def_kind(*def_id) == DefKind::Fn)?;
+    let takes_handle = cx
+        .tcx
+        .fn_sig(sibling)
+        .skip_binder()
+        .skip_binder()
+        .inputs()
+        .iter()
+        .any(|input| owns_connection(cx, input.peel_refs(), 0));
+    takes_handle.then(|| format!("{}_in", cx.tcx.def_path_str(callee)))
 }
 
 /// Whether the call returns a newly owned SQLite connection: its peeled

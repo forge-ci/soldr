@@ -49,7 +49,14 @@ fn lazy_owner_reuses_its_handle(keys: &[u32]) {
     }
 }
 
+fn unrelated_in_sibling_is_not_an_open(dirs: &[&str]) {
+    for dir in dirs {
+        rusqlite::scan(dir);
+    }
+}
+
 fn main() {
+    unrelated_in_sibling_is_not_an_open(&["a"]);
     lazy_owner_reuses_its_handle(&[1]);
     hoisted(&[1]);
     single_call();
