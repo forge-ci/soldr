@@ -95,8 +95,8 @@ fn busy_lock_with_live_other_generation_fails_fast() {
     set_generation_override(None);
     match outcome {
         RootAcquireOutcome::HeldByOtherGeneration(owner) => {
-            assert_eq!(owner.generation, "soldr-daemon-generation-holder");
-            assert_eq!(owner.pid, std::process::id());
+            assert_eq!(owner.generation(), "soldr-daemon-generation-holder");
+            assert_eq!(owner.pid.get(), std::process::id());
         }
         _ => panic!("expected HeldByOtherGeneration"),
     }

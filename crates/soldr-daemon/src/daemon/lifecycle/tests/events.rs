@@ -28,7 +28,7 @@ mod lifecycle_event_tests {
             started_at_unix_ms: 0,
             idle_timeout_secs: None,
         };
-        crate::daemon::backend_handle_adoption::publish_broker_route_claim(paths, &claim)
+        crate::daemon::backend_handle_adoption::publish_broker_route_claim_for_test(paths, &claim)
             .expect("route claim");
     }
 

@@ -1,0 +1,16 @@
+error: direct `signal_pid(u32, ...)` bypasses verified daemon identity; verify via `UnverifiedClaimOwner::verify_killable()` and call `terminate_verified_daemon` (soldr#5134)
+  --> $DIR/disallowed_signal_pid.rs:7:5
+   |
+LL |     terminate::signal_pid(12345, false);
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_raw_pid_signal)]` on by default
+
+error: direct `signal_pid(u32, ...)` bypasses verified daemon identity; verify via `UnverifiedClaimOwner::verify_killable()` and call `terminate_verified_daemon` (soldr#5134)
+  --> $DIR/disallowed_signal_pid.rs:8:5
+   |
+LL |     terminate::terminate_pid(12345);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+

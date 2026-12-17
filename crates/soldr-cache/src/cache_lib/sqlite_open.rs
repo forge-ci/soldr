@@ -243,7 +243,52 @@ fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn quarantine_corrupt_files(db_path: &Path) {
+/// Exclusive cross-process lock proof on `<db>.recover.lock` (soldr#5095,
+/// soldr#5134).
+///
+/// [`quarantine_corrupt_files`] accepts only `&RecoveryLockGuard`, making an
+/// unlocked corruption quarantine a compile-time error:
+///
+/// ```compile_fail
+/// use std::path::Path;
+/// soldr_cache::cache_lib::sqlite_open::quarantine_corrupt_files(Path::new("/tmp/foo.sqlite3"));
+/// ```
+pub struct RecoveryLockGuard {
+    _lock: kernal_api::platform::fs::OwnedFileLock,
+    db_path: PathBuf,
+}
+
+impl RecoveryLockGuard {
+    /// Acquire the exclusive recovery lock for `db_path` within `budget`,
+    /// returning `None` (fail closed) if the lock file cannot be opened or the
+    /// lock cannot be acquired in time.
+    pub fn acquire(db_path: &Path, budget: Duration) -> Option<Self> {
+        let lock_path = recovery_lock_path(db_path);
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .ok()?;
+        let lock = kernal_api::platform::fs::lock_exclusive_owned_for(lock_file, budget).ok()?;
+        Some(Self {
+            _lock: lock,
+            db_path: db_path.to_path_buf(),
+        })
+    }
+
+    /// Database path protected by this recovery lock.
+    #[must_use]
+    pub fn db_path(&self) -> &Path {
+        &self.db_path
+    }
+}
+
+/// Quarantine `<db>` and its SQLite sidecars (`-wal`, `-shm`, `-journal`)
+/// while holding [`RecoveryLockGuard`] (soldr#5095, soldr#5134).
+pub fn quarantine_corrupt_files(guard: &RecoveryLockGuard) {
+    let db_path = guard.db_path();
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let src = sidecar_path(db_path, suffix);
         if !src.exists() {
@@ -285,24 +330,10 @@ pub fn open_with_setup_or_recover(
     match open_and_probe(path, busy_timeout, &mut setup) {
         Ok(conn) => Ok(conn),
         Err(first_err) if is_corruption(&first_err) => {
-            let lock_path = recovery_lock_path(path);
-            let Ok(lock_file) = std::fs::OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .truncate(false)
-                .open(&lock_path)
-            else {
-                // Fail closed (soldr#5095): never quarantine unlocked when the
-                // recovery lock cannot be created or opened.
-                return Err(first_err);
-            };
             let lock_budget = busy_timeout.min(Duration::from_secs(5));
-            let Ok(_guard) =
-                kernal_api::platform::fs::lock_exclusive_owned_for(lock_file, lock_budget)
-            else {
-                // Fail closed (soldr#5095): another process holds the recovery
-                // lock or lock acquisition failed — do not race and quarantine.
+            let Some(recovery_guard) = RecoveryLockGuard::acquire(path, lock_budget) else {
+                // Fail closed (soldr#5095): never quarantine unlocked when the
+                // recovery lock cannot be created or acquired.
                 return Err(first_err);
             };
             // A sibling process may already have quarantined and rebuilt the DB
@@ -315,7 +346,7 @@ pub fn open_with_setup_or_recover(
                         error = %describe_sqlite_error(&second_err),
                         "quarantining corrupt disposable SQLite store and recreating (soldr#5084)"
                     );
-                    quarantine_corrupt_files(path);
+                    quarantine_corrupt_files(&recovery_guard);
                     open_and_probe(path, busy_timeout, &mut setup)
                 }
                 Err(other) => Err(other),

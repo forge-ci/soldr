@@ -39,6 +39,9 @@ tokio-console = [
     "kernal-api/log-console",
     "zccache/tokio-console",
 ]
+# Test-only fixture helpers (e.g. `publish_broker_route_claim_for_test`),
+# enabled strictly in `[dev-dependencies]` of sibling crates (soldr#5134).
+test-support = []
 
 [dev-dependencies]
 kernal-api = { workspace = true, features = ["rt-test-util"] }

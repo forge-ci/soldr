@@ -4,7 +4,7 @@
 //! claimed daemon does not authenticate as the route's image.
 
 use super::*;
-use crate::daemon::backend_handle_adoption::publish_broker_route_claim;
+use crate::daemon::backend_handle_adoption::publish_broker_route_claim_for_test as publish_broker_route_claim;
 use crate::daemon::generation_key::set_generation_override;
 use kernal_api::fs::TemporaryDirectory as TempDir;
 

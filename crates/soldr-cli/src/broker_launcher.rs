@@ -592,7 +592,7 @@ impl SoldrBackendLauncher {
 
         // soldr#3685: corrupt claims are pruned by compare-and-delete; an IO
         // error is inconclusive and keeps the claim.
-        let (claim, claim_bytes) =
+        let (claim, claim_snapshot) =
             crate::daemon::backend_handle_adoption::read_route_claim_pruning_corrupt(
                 paths,
                 prune_invalid,
@@ -622,7 +622,12 @@ impl SoldrBackendLauncher {
                 None
             }
             Err(error @ ClaimAdoptionError::Probe(_)) => {
-                prune_route_claim_after_probe_failure(paths, &claim_bytes, &error, prune_invalid);
+                prune_route_claim_after_probe_failure(
+                    paths,
+                    &claim_snapshot,
+                    &error,
+                    prune_invalid,
+                );
                 None
             }
         }
@@ -887,7 +892,7 @@ fn configure_backend_command(
 /// Returns whether the claim was pruned.
 fn prune_route_claim_after_probe_failure(
     paths: &crate::core::SoldrPaths,
-    claim_bytes: &[u8],
+    claim_snapshot: &crate::daemon::backend_handle_adoption::RouteClaimSnapshot,
     error: &crate::daemon::backend_handle_adoption::ClaimAdoptionError,
     prune_invalid: bool,
 ) -> bool {
@@ -908,7 +913,7 @@ fn prune_route_claim_after_probe_failure(
     if prune_invalid {
         return crate::daemon::backend_handle_adoption::prune_broker_route_claim_if_unchanged(
             paths,
-            claim_bytes,
+            claim_snapshot,
         )
         .unwrap_or(false);
     }

@@ -46,22 +46,31 @@ fn claim_probe_error(
     )
 }
 
-fn seeded_claim(temp: &kernal_api::fs::TemporaryDirectory) -> (crate::core::SoldrPaths, PathBuf) {
+fn seeded_claim(
+    temp: &kernal_api::fs::TemporaryDirectory,
+) -> (
+    crate::core::SoldrPaths,
+    PathBuf,
+    crate::daemon::backend_handle_adoption::RouteClaimSnapshot,
+) {
     let paths = crate::core::SoldrPaths::with_root(temp.path().join("root"));
     let claim = crate::daemon::backend_handle_adoption::broker_route_claim_path(&paths);
     std::fs::create_dir_all(claim.parent().expect("claim parent")).expect("claim dir");
     std::fs::write(&claim, b"claim").expect("write claim");
-    (paths, claim)
+    let snapshot = crate::daemon::backend_handle_adoption::read_broker_route_claim_snapshot(&paths)
+        .expect("read snapshot")
+        .expect("claim snapshot present");
+    (paths, claim, snapshot)
 }
 
 #[test]
 fn probe_timeout_keeps_route_claim() {
     use running_process::broker::backend_lifecycle::probe::EndpointProbeError;
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let (paths, claim) = seeded_claim(&temp);
+    let (paths, claim, snapshot) = seeded_claim(&temp);
     let pruned = prune_route_claim_after_probe_failure(
         &paths,
-        b"claim",
+        &snapshot,
         &claim_probe_error(EndpointProbeError::Timeout),
         true,
     );
@@ -73,12 +82,12 @@ fn probe_timeout_keeps_route_claim() {
 fn definitive_probe_failure_prunes_route_claim() {
     use running_process::broker::backend_lifecycle::probe::EndpointProbeError;
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let (paths, claim) = seeded_claim(&temp);
+    let (paths, claim, snapshot) = seeded_claim(&temp);
     let refused =
         EndpointProbeError::Connect(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
     assert!(prune_route_claim_after_probe_failure(
         &paths,
-        b"claim",
+        &snapshot,
         &claim_probe_error(refused),
         true
     ));
@@ -151,7 +160,7 @@ fn foreign_live_route_claim_survives_replacement_preflight() {
     let incumbent =
         running_process::broker::backend_handle::DaemonProcess::current_process(endpoint, None)
             .expect("incumbent claim");
-    crate::daemon::backend_handle_adoption::publish_broker_route_claim(&paths, &incumbent)
+    crate::daemon::backend_handle_adoption::publish_broker_route_claim_for_test(&paths, &incumbent)
         .expect("publish incumbent claim");
 
     let replacement = temp.path().join("replacement").join("soldr-daemon");

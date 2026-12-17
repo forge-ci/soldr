@@ -12,6 +12,7 @@ use rustc_session::Session;
 mod ban_raw_ipc_transport;
 mod ban_raw_local_socket_name;
 mod ban_raw_network_access;
+mod ban_raw_pid_signal;
 mod ban_raw_process_creation;
 mod ban_raw_sync_primitive;
 mod ban_swallowed_child_stdio;
@@ -40,6 +41,7 @@ fn test_ui(lint: &str) {
         "ban_raw_ipc_transport",
         "ban_raw_local_socket_name",
         "ban_raw_network_access",
+        "ban_raw_pid_signal",
         "ban_raw_process_creation",
         "ban_raw_sync_primitive",
         "ban_production_barrier",

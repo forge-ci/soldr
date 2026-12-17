@@ -647,7 +647,7 @@ fn session_probe_does_not_wait_for_a_saturated_compile_runtime() {
         bind_session_listener(&isolated).expect("bind control-plane SESSION endpoint")
     };
     let control_plane = spawn_session_control_plane(
-        SessionControlListener { runtime, listener },
+        SessionControlListener::new(runtime, listener),
         readiness,
         paths,
         mux,
