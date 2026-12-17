@@ -1114,7 +1114,11 @@ async fn delegated_unavailable_mirror_leaves_github_download_url() {
     assert_eq!(f.gets.load(Ordering::Relaxed), 0);
 }
 
-#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+#[kernal_api::rt::tokio::test(
+    crate = "kernal_api::rt::tokio",
+    flavor = "multi_thread",
+    worker_threads = 2
+)]
 async fn delegated_lookup_times_out_with_warm_bytes() {
     let f = DelegatedFixture::start().await;
     let cold = f.proxy.restore("writer", "base-cache", VERSION, &[]).await;
