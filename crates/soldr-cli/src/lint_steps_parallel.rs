@@ -23,6 +23,10 @@ use std::thread::{Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 const GIB: u64 = 1024 * 1024 * 1024;
+const ESTIMATED_CROSS_TARGET_DIR_BYTES: u64 = GIB;
+const WORKSPACE_DISK_HEADROOM_BYTES: u64 = 2 * GIB;
+const CI_MAX_CROSS_TARGETS: usize = 2;
+const DEFAULT_MAX_CROSS_TARGETS: usize = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 pub(crate) const LINT_PARALLELISM_ENV: &str = "SOLDR_LINT_PARALLELISM";
 
@@ -137,6 +141,94 @@ pub(crate) fn compute_lint_parallelism(
     mem_cap.min(wave_len).max(1)
 }
 
+/// Decide whether completed ephemeral `target/lint-targets/<tool>-<target>`
+/// directories should be deleted immediately on check exit (soldr#5122).
+///
+/// Defaults ON when `CI=true`, OFF locally, and always honors an explicit
+/// `SOLDR_LINT_PRUNE_TARGETS=0|1` override.
+pub(crate) fn should_prune_lint_targets(explicit: Option<&str>, ci: Option<&str>) -> bool {
+    if let Some(value) = explicit.filter(|raw| !raw.trim().is_empty()) {
+        if crate::core::env_flag::flag_value(value) {
+            return true;
+        }
+        if crate::core::env_flag::is_off_value(value) {
+            return false;
+        }
+    }
+    ci.is_some_and(crate::core::env_flag::foreign_flag_value)
+}
+
+fn prune_lint_targets_enabled() -> bool {
+    let explicit = crate::core::EnvKey::SoldrLintPruneTargets.var().ok();
+    let ci = crate::core::EnvKey::Ci.var().ok();
+    should_prune_lint_targets(explicit.as_deref(), ci.as_deref())
+}
+
+/// Bound simultaneous disjoint `target/lint-targets/*` directories (soldr#5122)
+/// from workspace free space, CI vs local policy, and explicit override.
+pub(crate) fn compute_max_cross_targets(
+    concurrency: usize,
+    available_disk_bytes: Option<u64>,
+    is_ci: bool,
+    explicit: Option<usize>,
+) -> usize {
+    let concurrency = concurrency.max(1);
+    if let Some(cap) = explicit.filter(|&value| value > 0) {
+        return cap.min(concurrency).max(1);
+    }
+    let policy_cap = if is_ci {
+        CI_MAX_CROSS_TARGETS
+    } else {
+        DEFAULT_MAX_CROSS_TARGETS
+    };
+    let disk_cap = match available_disk_bytes {
+        Some(bytes) => {
+            let usable = bytes.saturating_sub(WORKSPACE_DISK_HEADROOM_BYTES);
+            usize::try_from((usable / ESTIMATED_CROSS_TARGET_DIR_BYTES).max(1))
+                .unwrap_or(usize::MAX)
+        }
+        None => policy_cap,
+    };
+    concurrency.min(policy_cap).min(disk_cap).max(1)
+}
+
+fn resolve_max_cross_targets(concurrency: usize, base_target_dir: &Path) -> usize {
+    let explicit = crate::core::EnvKey::SoldrLintMaxCrossTargets
+        .var()
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|&value| value > 0);
+    let is_ci = crate::core::EnvKey::Ci
+        .var()
+        .ok()
+        .is_some_and(|value| crate::core::env_flag::foreign_flag_value(&value));
+    let probe = cargo_front_door::existing_filesystem_probe_path(base_target_dir);
+    let available_disk_bytes = cargo_front_door::available_space(&probe).ok();
+    compute_max_cross_targets(concurrency, available_disk_bytes, is_ci, explicit)
+}
+
+fn disjoint_target_dir_for_step(step: &PlannedStep, base_target_dir: &Path) -> Option<PathBuf> {
+    let PlannedStep::Cargo { args, .. } = step else {
+        return None;
+    };
+    disjoint_target_dir(base_target_dir, args)
+}
+
+fn prune_ephemeral_target_dir(base_target_dir: &Path, target_dir: &Path) {
+    let lint_targets_root = base_target_dir.join("lint-targets");
+    if target_dir.parent() != Some(lint_targets_root.as_path()) {
+        return;
+    }
+    if let Err(err) = std::fs::remove_dir_all(target_dir) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!(
+                "soldr lint: warning: failed to prune ephemeral target dir {}: {err}",
+                target_dir.display()
+            );
+        }
+    }
+}
+
 /// Resolve the workspace's base target directory without spawning `cargo metadata`.
 pub(crate) fn find_base_target_dir(cwd: &Path) -> PathBuf {
     if let Some(explicit) = crate::core::EnvKey::CargoTargetDir
@@ -210,6 +302,7 @@ struct RunningStep {
     child: Child,
     output_file: File,
     started: Instant,
+    ephemeral_target_dir: Option<PathBuf>,
 }
 
 impl RunningStep {
@@ -217,11 +310,11 @@ impl RunningStep {
         self,
         exit_code: i32,
         mode: &WaveMode<'_>,
-        verbose: bool,
+        ctx: &WaveLaunchContext<'_>,
     ) -> Result<ParallelStepResult, SoldrError> {
         let elapsed = self.started.elapsed();
         let output = read_output_file(self.output_file);
-        if verbose {
+        if ctx.verbose_progress {
             eprintln!(
                 "soldr lint: `{}` finished (exit {exit_code}) in {:.2}s",
                 self.label,
@@ -235,6 +328,11 @@ impl RunningStep {
                     .map_err(|err| SoldrError::Other(format!("lint: reading verdict key: {err}")))?
             }
         };
+        if ctx.prune_ephemeral_targets {
+            if let Some(dir) = self.ephemeral_target_dir.as_deref() {
+                prune_ephemeral_target_dir(ctx.base_target_dir, dir);
+            }
+        }
         Ok(ParallelStepResult {
             index: self.index,
             outcome: StepOutcome {
@@ -257,6 +355,8 @@ struct WaveLaunchContext<'a> {
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
     concurrency: usize,
+    max_cross_targets: usize,
+    prune_ephemeral_targets: bool,
     verbose_progress: bool,
 }
 
@@ -271,10 +371,15 @@ fn spawn_wave_step(
         PlannedStep::Cargo { args, .. } => args.as_slice(),
         PlannedStep::Extra(_) | PlannedStep::Python(_) | PlannedStep::Check(_) => &[],
     };
+    let ephemeral_target_dir = if matches!(step, PlannedStep::Cargo { .. }) {
+        disjoint_target_dir(ctx.base_target_dir, args)
+    } else {
+        None
+    };
     let mut standard_command;
     let command = if let Some(child) = attestation {
         if matches!(step, PlannedStep::Cargo { .. }) {
-            if let Some(target_dir) = disjoint_target_dir(ctx.base_target_dir, args) {
+            if let Some(target_dir) = &ephemeral_target_dir {
                 child
                     .command
                     .env_key(crate::core::EnvKey::CargoTargetDir, target_dir);
@@ -293,7 +398,7 @@ fn spawn_wave_step(
             ctx.cache_enabled,
             ctx.trust_inherited_soldr_env,
         );
-        if let Some(target_dir) = disjoint_target_dir(ctx.base_target_dir, args) {
+        if let Some(target_dir) = &ephemeral_target_dir {
             standard_command.env_key(crate::core::EnvKey::CargoTargetDir, target_dir);
         }
         // soldr#4778: do not slice `CARGO_BUILD_JOBS` per step; any caller
@@ -337,6 +442,7 @@ fn spawn_wave_step(
         child,
         output_file,
         started,
+        ephemeral_target_dir,
     })
 }
 
@@ -356,12 +462,16 @@ pub(crate) fn run_parallel_wave(
     let verbose_progress = matches!(mode, WaveMode::Standard(true));
     let concurrency = concurrency.max(1);
     let base_target_dir = find_base_target_dir(cwd);
+    let max_cross_targets = resolve_max_cross_targets(concurrency, &base_target_dir);
+    let prune_ephemeral_targets = prune_lint_targets_enabled();
     let ctx = WaveLaunchContext {
         soldr,
         base_target_dir: &base_target_dir,
         cache_enabled,
         trust_inherited_soldr_env,
         concurrency,
+        max_cross_targets,
+        prune_ephemeral_targets,
         verbose_progress,
     };
 
@@ -487,6 +597,30 @@ fn prep_failure(index: usize, step: &PlannedStep, target: &str, error: &str) -> 
     }
 }
 
+fn can_launch_step(
+    step: &PlannedStep,
+    wave: &[&PlannedStep],
+    active: &[RunningStep],
+    ctx: &WaveLaunchContext<'_>,
+    attesting: bool,
+) -> bool {
+    if disjoint_target_dir_for_step(step, ctx.base_target_dir).is_some() {
+        let active_cross = active
+            .iter()
+            .filter(|child| child.ephemeral_target_dir.is_some())
+            .count();
+        if active_cross >= ctx.max_cross_targets.max(1) {
+            return false;
+        }
+    }
+    !(attesting
+        && target_lock(step, ctx.base_target_dir).is_some_and(|lock| {
+            active.iter().any(|child| {
+                target_lock(wave[child.index], ctx.base_target_dir).as_ref() == Some(&lock)
+            })
+        }))
+}
+
 fn run_ready_steps<F>(
     wave: &[&PlannedStep],
     ctx: &WaveLaunchContext<'_>,
@@ -504,7 +638,6 @@ where
     ) -> Result<RunningStep, SoldrError>,
 {
     let attesting = matches!(mode, WaveMode::Attestation(_));
-    let verbose_progress = ctx.verbose_progress;
     let concurrency = ctx.concurrency;
     let mut active: Vec<RunningStep> = Vec::with_capacity(concurrency);
     let mut completed: Vec<ParallelStepResult> = Vec::with_capacity(wave.len());
@@ -519,14 +652,7 @@ where
             {
                 let (index, target) = &pending[position];
                 let index = *index;
-                if attesting
-                    && target_lock(wave[index], ctx.base_target_dir).is_some_and(|lock| {
-                        active.iter().any(|child| {
-                            target_lock(wave[child.index], ctx.base_target_dir).as_ref()
-                                == Some(&lock)
-                        })
-                    })
-                {
+                if !can_launch_step(wave[index], wave, &active, ctx, attesting) {
                     position += 1;
                     continue;
                 }
@@ -574,10 +700,10 @@ where
                     let finished = active.swap_remove(idx);
                     let exit_code = status.code().unwrap_or(1);
                     let step_index = finished.index;
-                    completed.push(finished.finish(exit_code, mode, verbose_progress)?);
+                    completed.push(finished.finish(exit_code, mode, ctx)?);
                     if !attesting && exit_code != 0 && first_failed_index.is_none() {
                         first_failed_index = Some(step_index);
-                        cancel_active_siblings(&mut active);
+                        cancel_active_siblings(&mut active, ctx);
                         pending.clear();
                         break;
                     }
@@ -596,7 +722,7 @@ where
         Ok(())
     })();
     if scheduled.is_err() {
-        cancel_active_siblings(&mut active);
+        cancel_active_siblings(&mut active, ctx);
     }
     scheduled?;
 
@@ -617,13 +743,18 @@ fn read_output_file(mut file: File) -> Vec<u8> {
     bytes
 }
 
-fn cancel_active_siblings(active: &mut Vec<RunningStep>) {
+fn cancel_active_siblings(active: &mut Vec<RunningStep>, ctx: &WaveLaunchContext<'_>) {
     for running in active.iter_mut() {
         let _ = cargo_front_door::kill_cargo_process_tree(&mut running.child);
         if let Err(err) =
             crate::platform::wait::wait_for(&mut running.child, crate::platform::wait::PROBE)
         {
             eprintln!("soldr: sibling lint step reap failed: {err}");
+        }
+        if ctx.prune_ephemeral_targets {
+            if let Some(dir) = running.ephemeral_target_dir.as_deref() {
+                prune_ephemeral_target_dir(ctx.base_target_dir, dir);
+            }
         }
     }
     active.clear();

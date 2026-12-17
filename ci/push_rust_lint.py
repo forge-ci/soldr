@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -160,21 +161,42 @@ def clippy_scope(
     return scope
 
 
-def rust_lint_commands(
-    targets: list[str],
+def dylint_scope(
+    target: str,
     host: str,
-    *,
-    full: bool = True,
-    changed: list[str] | None = None,
-) -> Iterator[RustLintCheck]:
-    cross = tuple(dict.fromkeys(target for target in targets if target != host))
-    # The other SDKs use per-architecture process globals and PATH shims.
-    linux = tuple(
-        target
-        for target in cross
-        if host.endswith(("-unknown-linux-gnu", "-unknown-linux-musl"))
-        and target in LINUX_BATCHABLE
+    full: bool,
+    changed: list[str] | None,
+    workspace_scope: tuple[str, ...] | None = None,
+) -> tuple[str, ...]:
+    """Mirror ORTHOGONAL_CLIPPY_SCOPE for secondary-arch cross-target Dylint
+    (soldr#5122): primary ABI targets lint the workspace (`--lib --bins`),
+    while secondary architectures lint only `soldr-platform` (plus `kernal-api`
+    when it changes or the diff is unknown)."""
+    ws_scope = (
+        workspace_scope
+        if workspace_scope is not None
+        else ("--workspace", *dylint_target_flags())
     )
+    if full or target == host:
+        return ws_scope
+    scope = ORTHOGONAL_CLIPPY_SCOPE.get(target)
+    if scope == PLATFORM_SCOPE:
+        if changed is None or any(
+            path.startswith("_vender/kernal-api/") for path in changed
+        ):
+            return PLATFORM_AND_KERNAL_API_SCOPE
+        return PLATFORM_SCOPE
+    return ws_scope
+
+
+def _clippy_commands(
+    host: str,
+    cross: tuple[str, ...],
+    linux: tuple[str, ...],
+    *,
+    full: bool,
+    changed: list[str] | None,
+) -> Iterator[RustLintCheck]:
     deny_warnings = ("--", "-D", "warnings")
     clippy = ("soldr", "cargo", "clippy")
     yield RustLintCheck("clippy", host, (*clippy, *ALL_TARGETS_SCOPE, *deny_warnings))
@@ -182,7 +204,7 @@ def rust_lint_commands(
     groups: dict[tuple[str, ...], list[str]] = {}
     for target in linux:
         groups.setdefault(clippy_scope(target, host, full, changed), []).append(target)
-    batched = set()
+    batched: set[str] = set()
     for scope, members in groups.items():
         if len(members) > 1:
             # Start the shared DAG alongside the host and scalar checks.
@@ -208,24 +230,71 @@ def rust_lint_commands(
                 target,
                 (*clippy, *scope, "--target", target, *deny_warnings),
             )
-    dylint = (
-        "soldr",
-        "cargo",
-        "dylint",
-        "--all",
-        "--",
-        "--workspace",
-        *dylint_target_flags(),
-    )
-    yield RustLintCheck("dylint", host, dylint)
-    if len(linux) > 1:
-        # soldr#4779: Dylint forwards every `--target` to one `cargo check`,
-        # so the Linux cross targets share host proc-macros and build scripts.
-        batch_flags = tuple(arg for target in linux for arg in ("--target", target))
-        yield RustLintCheck("dylint", "linux-batch", (*dylint, *batch_flags), linux)
+
+
+def _dylint_commands(
+    host: str,
+    cross: tuple[str, ...],
+    linux: tuple[str, ...],
+    *,
+    full: bool,
+    changed: list[str] | None,
+) -> Iterator[RustLintCheck]:
+    dylint_prefix = ("soldr", "cargo", "dylint", "--all", "--")
+    dylint_workspace_scope = ("--workspace", *dylint_target_flags())
+    yield RustLintCheck("dylint", host, (*dylint_prefix, *dylint_workspace_scope))
+    # soldr#4779, #5122: Linux cross-target Dylint batches by scope so shared
+    # proc-macros and build scripts compile once per scope group.
+    dylint_groups: dict[tuple[str, ...], list[str]] = {}
+    for target in linux:
+        dylint_groups.setdefault(
+            dylint_scope(target, host, full, changed, dylint_workspace_scope), []
+        ).append(target)
+    dylint_batched: set[str] = set()
+    for scope, members in dylint_groups.items():
+        if len(members) > 1:
+            batch_flags = tuple(
+                arg for target in members for arg in ("--target", target)
+            )
+            name = (
+                "linux-batch"
+                if scope == dylint_workspace_scope
+                else "linux-batch-platform"
+            )
+            yield RustLintCheck(
+                "dylint",
+                name,
+                (*dylint_prefix, *scope, *batch_flags),
+                tuple(members),
+            )
+            dylint_batched.update(members)
     for target in cross:
-        if len(linux) <= 1 or target not in linux:
-            yield RustLintCheck("dylint", target, (*dylint, "--target", target))
+        if target not in dylint_batched:
+            scope = dylint_scope(target, host, full, changed, dylint_workspace_scope)
+            yield RustLintCheck(
+                "dylint",
+                target,
+                (*dylint_prefix, *scope, "--target", target),
+            )
+
+
+def rust_lint_commands(
+    targets: list[str],
+    host: str,
+    *,
+    full: bool = True,
+    changed: list[str] | None = None,
+) -> Iterator[RustLintCheck]:
+    cross = tuple(dict.fromkeys(target for target in targets if target != host))
+    # The other SDKs use per-architecture process globals and PATH shims.
+    linux = tuple(
+        target
+        for target in cross
+        if host.endswith(("-unknown-linux-gnu", "-unknown-linux-musl"))
+        and target in LINUX_BATCHABLE
+    )
+    yield from _clippy_commands(host, cross, linux, full=full, changed=changed)
+    yield from _dylint_commands(host, cross, linux, full=full, changed=changed)
 
 
 def check_cost_rank(check: RustLintCheck, host: str) -> int:
@@ -239,11 +308,11 @@ def check_cost_rank(check: RustLintCheck, host: str) -> int:
         return 0  # host --all-targets Clippy and the host Dylint
     if check.tool == "clippy" and "--all-targets" in check.command:
         return 1  # e.g. x86_64-pc-windows-msvc, full workspace + tests
-    if check.tool == "dylint":
-        return 2
+    if check.tool == "dylint" and "--workspace" in check.command:
+        return 2  # full-workspace cross-target Dylint passes
     if "--workspace" in check.command:
-        return 3  # --lib --bins full-workspace passes
-    return 4  # -p soldr-platform passes
+        return 3  # --lib --bins full-workspace Clippy passes
+    return 4  # -p soldr-platform passes (Clippy and Dylint)
 
 
 def longest_first(
@@ -350,27 +419,131 @@ def check_env_overrides(
     )
 
 
-def _run_one(
-    check: RustLintCheck,
-    host: str,
-    base_target_dir: Path,
+_GIB = 1024**3
+_ESTIMATED_CROSS_TARGET_DIR_BYTES = 1 * _GIB
+_WORKSPACE_DISK_HEADROOM_BYTES = 2 * _GIB
+_CI_MAX_CROSS_TARGETS = 2
+_DEFAULT_MAX_CROSS_TARGETS = 3
+_TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSY_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def _is_ci_env(env: Mapping[str, str] | None = None) -> bool:
+    raw = (
+        (env.get(EnvKey.CI.value, "") if env is not None else _env.get(EnvKey.CI, ""))
+        .strip()
+        .lower()
+    )
+    return raw in _TRUTHY_VALUES
+
+
+def prune_lint_targets_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """True when completed `target/lint-targets/<tool>-<target>` dirs should be
+    deleted immediately on check exit (soldr#5122).
+
+    Defaults ON when `CI=true` so CI runners stay bounded; defaults OFF locally
+    to preserve warm incremental cross-target dirs. Always overridable via
+    `SOLDR_LINT_PRUNE_TARGETS=0|1`.
+    """
+    raw = (
+        (
+            env.get(EnvKey.SOLDR_LINT_PRUNE_TARGETS.value, "")
+            if env is not None
+            else _env.get(EnvKey.SOLDR_LINT_PRUNE_TARGETS, "")
+        )
+        .strip()
+        .lower()
+    )
+    if raw in _TRUTHY_VALUES:
+        return True
+    if raw in _FALSY_VALUES:
+        return False
+    return _is_ci_env(env)
+
+
+def _available_disk_bytes(path: Path) -> int | None:
+    probe = path
+    while not probe.exists():
+        parent = probe.parent
+        if parent == probe:
+            return None
+        probe = parent
+    try:
+        return shutil.disk_usage(probe).free
+    except OSError:
+        return None
+
+
+def compute_cross_target_concurrency(
+    *,
     workers: int,
+    available_disk_bytes: int | None,
+    is_ci: bool,
+    explicit: int | None,
+) -> int:
+    """Bound simultaneous disjoint `target/lint-targets/*` directories
+    (soldr#5122) so tmpfs/disk usage stays bounded while host checks run freely."""
+    workers = max(1, workers)
+    if explicit is not None and explicit > 0:
+        return max(1, min(explicit, workers))
+    policy_cap = _CI_MAX_CROSS_TARGETS if is_ci else _DEFAULT_MAX_CROSS_TARGETS
+    if available_disk_bytes is None:
+        disk_cap = policy_cap
+    else:
+        usable = max(0, available_disk_bytes - _WORKSPACE_DISK_HEADROOM_BYTES)
+        disk_cap = max(1, usable // _ESTIMATED_CROSS_TARGET_DIR_BYTES)
+    return max(1, min(workers, policy_cap, disk_cap))
+
+
+def resolve_cross_target_concurrency(
+    workers: int,
+    base_target_dir: Path,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    raw = (
+        env.get(EnvKey.SOLDR_LINT_MAX_CROSS_TARGETS.value, "")
+        if env is not None
+        else _env.get(EnvKey.SOLDR_LINT_MAX_CROSS_TARGETS, "")
+    ).strip()
+    explicit = int(raw) if raw.isdigit() and int(raw) > 0 else None
+    return compute_cross_target_concurrency(
+        workers=workers,
+        available_disk_bytes=_available_disk_bytes(base_target_dir),
+        is_ci=_is_ci_env(env),
+        explicit=explicit,
+    )
+
+
+def _prune_ephemeral_target_dir(
+    base_target_dir: Path,
+    target_dir: Path,
+    print_lock: threading.Lock,
+) -> None:
+    lint_targets_root = base_target_dir / "lint-targets"
+    if target_dir.parent != lint_targets_root:
+        return
+    try:
+        shutil.rmtree(target_dir)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        with print_lock:
+            print(
+                f"push_rust_lint: warning: failed to prune {target_dir}: {exc}",
+                flush=True,
+            )
+
+
+def _execute_check(
+    check: RustLintCheck,
+    overrides: CheckEnvOverrides,
     base_env: dict[str, str],
     cancel: threading.Event,
     print_lock: threading.Lock,
 ) -> RustLintResult:
-    if cancel.is_set():
-        return RustLintResult(check, 0, 0.0, "")
     with print_lock:
         print(f"{check.tool} {check.target}: starting", flush=True)
     start = time.monotonic()
-    overrides = check_env_overrides(
-        check,
-        host,
-        base_target_dir,
-        workers,
-        bool(base_env.get("CARGO_BUILD_JOBS")),
-    )
     env = dict(base_env)
     if overrides.cargo_target_dir is not None:
         env["CARGO_TARGET_DIR"] = overrides.cargo_target_dir
@@ -405,6 +578,48 @@ def _run_one(
             flush=True,
         )
     return RustLintResult(check, status, elapsed, text)
+
+
+def _run_one(
+    check: RustLintCheck,
+    host: str,
+    base_target_dir: Path,
+    workers: int,
+    base_env: dict[str, str],
+    cancel: threading.Event,
+    print_lock: threading.Lock,
+    cross_target_sem: threading.BoundedSemaphore | None = None,
+) -> RustLintResult:
+    if cancel.is_set():
+        return RustLintResult(check, 0, 0.0, "")
+    overrides = check_env_overrides(
+        check,
+        host,
+        base_target_dir,
+        workers,
+        bool(base_env.get("CARGO_BUILD_JOBS")),
+    )
+    ephemeral_dir = (
+        Path(overrides.cargo_target_dir)
+        if overrides.cargo_target_dir is not None
+        else None
+    )
+    prune_targets = ephemeral_dir is not None and prune_lint_targets_enabled(base_env)
+    acquired_sem = False
+    if ephemeral_dir is not None and cross_target_sem is not None:
+        cross_target_sem.acquire()
+        acquired_sem = True
+    try:
+        if cancel.is_set():
+            return RustLintResult(check, 0, 0.0, "")
+        return _execute_check(check, overrides, base_env, cancel, print_lock)
+    finally:
+        # soldr#5122: delete ephemeral target/lint-targets/<tool>-<target>
+        # BEFORE releasing the cross-target slot so peak dirs stay <= cap.
+        if prune_targets and ephemeral_dir is not None:
+            _prune_ephemeral_target_dir(base_target_dir, ephemeral_dir, print_lock)
+        if acquired_sem and cross_target_sem is not None:
+            cross_target_sem.release()
 
 
 _PREPARE_SOLDR_BIN = "soldr"
@@ -474,6 +689,11 @@ def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
         Path(base_target_raw) if base_target_raw else Path.cwd() / "target"
     )
     base_env = _env.snapshot()
+    max_cross_targets = resolve_cross_target_concurrency(
+        workers, base_target_dir, base_env
+    )
+    prune_targets = prune_lint_targets_enabled(base_env)
+    cross_target_sem = threading.BoundedSemaphore(max_cross_targets)
     cancel = threading.Event()
     print_lock = threading.Lock()
     offline = base_env.get("CARGO_NET_OFFLINE", "").strip().lower() in {
@@ -488,7 +708,8 @@ def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
         )
     )
     print(
-        f"push_rust_lint: running {len(checks)} check(s) with concurrency={workers}",
+        f"push_rust_lint: running {len(checks)} check(s) with concurrency={workers}, "
+        f"max_cross_targets={max_cross_targets}, prune_targets={prune_targets}",
         flush=True,
     )
     first_failure = 0
@@ -507,6 +728,7 @@ def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
                 base_env,
                 cancel,
                 print_lock,
+                cross_target_sem,
             )
 
         if offline or not prep_targets:

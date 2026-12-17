@@ -158,6 +158,78 @@ def test_unknown_targets_fall_back_to_the_full_workspace(monkeypatch):
     )
 
 
+def _dylint_scopes(checks) -> list[TargetClippyScope]:
+    seen: set[str] = set()
+    scopes: list[TargetClippyScope] = []
+    for check in checks:
+        if check.tool != "dylint":
+            continue
+        args = check.command[check.command.index("--") + 1 :]
+        scope = tuple(
+            arg
+            for index, arg in enumerate(args)
+            if arg != "--target" and (index == 0 or args[index - 1] != "--target")
+        )
+        for target in check.batch_targets or (check.target,):
+            assert target not in seen, f"{target} dylinted twice"
+            seen.add(target)
+            scopes.append(TargetClippyScope(target=target, flags=scope))
+    return scopes
+
+
+def test_secondary_arch_dylint_uses_orthogonal_platform_scope(monkeypatch):
+    """soldr#5122: cross-target Dylint mirrors ORTHOGONAL_CLIPPY_SCOPE for
+    secondary architectures (-p soldr-platform --lib) while keeping full
+    workspace coverage on one target per ABI axis."""
+    runner = _runner(monkeypatch)
+    targets = _declared_targets()
+    checks = list(runner.rust_lint_commands(targets, HOST, full=False, changed=[]))
+    scopes = {s.target: s.flags for s in _dylint_scopes(checks)}
+    assert sorted(scopes) == sorted(targets)
+    assert scopes == {
+        "x86_64-unknown-linux-gnu": WORKSPACE_LIB_BINS,
+        "x86_64-pc-windows-msvc": WORKSPACE_LIB_BINS,
+        "aarch64-unknown-linux-musl": WORKSPACE_LIB_BINS,
+        "aarch64-apple-darwin": WORKSPACE_LIB_BINS,
+        "x86_64-pc-windows-gnu": WORKSPACE_LIB_BINS,
+        "aarch64-unknown-linux-gnu": PLATFORM,
+        "x86_64-unknown-linux-musl": PLATFORM,
+        "x86_64-apple-darwin": PLATFORM,
+        "aarch64-pc-windows-msvc": PLATFORM,
+    }
+    batches = [c for c in checks if c.tool == "dylint" and c.batch_targets]
+    assert [(c.target, c.batch_targets) for c in batches] == [
+        (
+            "linux-batch-platform",
+            ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"),
+        )
+    ]
+    # kernal-api changes or unknown diffs widen secondary-arch Dylint passes.
+    for changed in (["_vender/kernal-api/src/lib.rs"], None):
+        widened = {
+            s.target: s.flags
+            for s in _dylint_scopes(
+                runner.rust_lint_commands(targets, HOST, full=False, changed=changed)
+            )
+        }
+        assert widened["x86_64-apple-darwin"] == (
+            "-p",
+            "soldr-platform",
+            "-p",
+            "kernal-api",
+            "--lib",
+        )
+        assert widened["x86_64-apple-darwin"].count("--lib") == 1
+    # Full sweep restores workspace-wide Dylint on every target.
+    full_scopes = {
+        s.target: s.flags
+        for s in _dylint_scopes(
+            runner.rust_lint_commands(targets, HOST, full=True, changed=[])
+        )
+    }
+    assert set(full_scopes.values()) == {WORKSPACE_LIB_BINS}
+
+
 def test_longest_checks_queue_first(monkeypatch):
     runner = _runner(monkeypatch)
     monkeypatch.delenv("SOLDR_PUSH_RUST_LINT_FULL", raising=False)
@@ -167,8 +239,8 @@ def test_longest_checks_queue_first(monkeypatch):
     )
     order = [(check.tool, check.target) for check in plan.checks]
     # The host Clippy and host Dylint start before any cross-target check,
-    # then the Windows MSVC --all-targets Clippy, then every Dylint, and the
-    # cheap -p soldr-platform passes last.
+    # then the Windows MSVC --all-targets Clippy, then full-workspace Dylint,
+    # then full-workspace Clippy, and the cheap -p soldr-platform passes last.
     assert order[:3] == [
         ("clippy", HOST),
         ("dylint", HOST),
@@ -182,10 +254,13 @@ def test_longest_checks_queue_first(monkeypatch):
         if "soldr-platform" in check.command
     )
     assert all(
-        check.tool == "clippy" and "soldr-platform" in check.command
-        for check in plan.checks[first_platform:]
+        "soldr-platform" in check.command for check in plan.checks[first_platform:]
     )
     assert (
-        max(index for index, check in enumerate(plan.checks) if check.tool == "dylint")
+        max(
+            index
+            for index, check in enumerate(plan.checks)
+            if check.tool == "dylint" and "--workspace" in check.command
+        )
         < first_platform
     )

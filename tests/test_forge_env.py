@@ -1440,10 +1440,11 @@ def test_lint_job_uses_forge_env_probe_and_cook_contract() -> None:
     assert "forge_env.py select" in lint_job
     assert "forge_env.py release" in lint_job
     assert "cache: ${{ env.FORGE_COOK == 'on' }}" in lint_job
-    assert (
-        "prebuild-deps: ${{ env.FORGE_COOK == 'on' && 'soldr-cook' || 'none' }}"
-        in lint_job
-    )
+    # soldr#5122: Lint never compiles --release, so setup-soldr must keep
+    # prebuild-deps disabled (no dead --release soldr-cook) while retaining
+    # cache: FORGE_COOK == 'on' for the warm node zccache.
+    assert "prebuild-deps: none" in lint_job
+    assert "soldr-cook" not in lint_job
     assert lint_job.index("forge_env.py probe") < lint_job.index("zackees/setup-soldr@")
     assert lint_job.index("zackees/setup-soldr@") < lint_job.index(
         "forge_env.py select"

@@ -364,3 +364,224 @@ def test_parse_soldr_version_and_prep_change_classification(
         runner.changes_require_source_soldr(["crates/soldr-cli-build/src/lib.rs"])
         is True
     )
+
+
+def test_prune_lint_targets_defaults_on_in_ci_and_honors_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """soldr#5122: ephemeral target/lint-targets/* pruning defaults ON when
+    CI=true, OFF locally, and is always overridable via SOLDR_LINT_PRUNE_TARGETS."""
+    runner = _load_runner(monkeypatch)
+    assert runner.prune_lint_targets_enabled({}) is False
+    assert runner.prune_lint_targets_enabled({"CI": "true"}) is True
+    assert runner.prune_lint_targets_enabled({"CI": "1"}) is True
+    assert (
+        runner.prune_lint_targets_enabled(
+            {"CI": "true", "SOLDR_LINT_PRUNE_TARGETS": "0"}
+        )
+        is False
+    )
+    assert (
+        runner.prune_lint_targets_enabled(
+            {"CI": "true", "SOLDR_LINT_PRUNE_TARGETS": "false"}
+        )
+        is False
+    )
+    assert runner.prune_lint_targets_enabled({"SOLDR_LINT_PRUNE_TARGETS": "1"}) is True
+    assert (
+        runner.prune_lint_targets_enabled({"SOLDR_LINT_PRUNE_TARGETS": "true"}) is True
+    )
+
+
+@pytest.mark.parametrize("exit_code", [0, 101])
+def test_run_one_prunes_ephemeral_target_dir_on_pass_and_fail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, exit_code: int
+) -> None:
+    """soldr#5122: completed target/lint-targets/<tool>-<target> dirs are
+    deleted immediately on check exit (both pass and fail) when pruning is on."""
+    import subprocess
+    import threading
+
+    runner = _load_runner(monkeypatch)
+    host = "x86_64-unknown-linux-gnu"
+    cross = "aarch64-apple-darwin"
+    base_target = tmp_path / "target"
+    expected_dir = base_target / "lint-targets" / f"clippy-{cross}"
+    check = runner.RustLintCheck(
+        "clippy", cross, ("soldr", "cargo", "clippy", "--target", cross)
+    )
+
+    def fake_run(cmd: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess:
+        target_dir = Path(kwargs["env"]["CARGO_TARGET_DIR"])
+        (target_dir / "debug").mkdir(parents=True, exist_ok=True)
+        (target_dir / "debug" / "artifact.rmeta").write_bytes(b"data")
+        return subprocess.CompletedProcess(cmd, exit_code)
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+
+    # Pruning ON -> directory is deleted on both pass and fail.
+    result = runner._run_one(
+        check,
+        host,
+        base_target,
+        2,
+        {"CI": "true"},
+        threading.Event(),
+        threading.Lock(),
+    )
+    assert result.returncode == exit_code
+    assert not expected_dir.exists()
+
+    # Pruning OFF -> directory is preserved for warm local reuse.
+    result_kept = runner._run_one(
+        check,
+        host,
+        base_target,
+        2,
+        {"CI": "true", "SOLDR_LINT_PRUNE_TARGETS": "0"},
+        threading.Event(),
+        threading.Lock(),
+    )
+    assert result_kept.returncode == exit_code
+    assert (expected_dir / "debug" / "artifact.rmeta").is_file()
+
+
+def test_run_one_never_prunes_host_base_target_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess
+    import threading
+
+    runner = _load_runner(monkeypatch)
+    host = "x86_64-unknown-linux-gnu"
+    base_target = tmp_path / "target"
+    marker = base_target / "debug" / "keep.rmeta"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_bytes(b"host")
+    host_check = runner.RustLintCheck("clippy", host, ("soldr", "cargo", "clippy"))
+    monkeypatch.setattr(
+        runner.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0),
+    )
+    result = runner._run_one(
+        host_check,
+        host,
+        base_target,
+        2,
+        {"CI": "true", "SOLDR_LINT_PRUNE_TARGETS": "1"},
+        threading.Event(),
+        threading.Lock(),
+    )
+    assert result.returncode == 0
+    assert marker.is_file()
+
+
+def test_resolve_cross_target_concurrency_bounds_by_ci_disk_and_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """soldr#5122: simultaneous disjoint cross-target dirs stay bounded by
+    policy (CI vs local), workspace free space, and explicit override."""
+    runner = _load_runner(monkeypatch)
+    gib = 1024**3
+    # In CI with ample disk, caps at 2 even when worker pool is 10.
+    assert (
+        runner.compute_cross_target_concurrency(
+            workers=10, available_disk_bytes=50 * gib, is_ci=True, explicit=None
+        )
+        == 2
+    )
+    # Locally with ample disk, caps at 3.
+    assert (
+        runner.compute_cross_target_concurrency(
+            workers=10, available_disk_bytes=50 * gib, is_ci=False, explicit=None
+        )
+        == 3
+    )
+    # Tight disk (< 4 GiB free -> < 2 GiB after 2 GiB headroom) drops to 1.
+    assert (
+        runner.compute_cross_target_concurrency(
+            workers=10, available_disk_bytes=3 * gib, is_ci=True, explicit=None
+        )
+        == 1
+    )
+    # Never exceeds worker pool size.
+    assert (
+        runner.compute_cross_target_concurrency(
+            workers=1, available_disk_bytes=50 * gib, is_ci=False, explicit=None
+        )
+        == 1
+    )
+    # Explicit override wins (still bounded by workers).
+    assert (
+        runner.compute_cross_target_concurrency(
+            workers=10, available_disk_bytes=3 * gib, is_ci=True, explicit=4
+        )
+        == 4
+    )
+    assert (
+        runner.compute_cross_target_concurrency(
+            workers=3, available_disk_bytes=50 * gib, is_ci=True, explicit=5
+        )
+        == 3
+    )
+
+
+def test_run_checks_enforces_cross_target_cap_and_leaves_lint_targets_empty(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """soldr#5122: _run_checks enforces the simultaneous cross-target dir cap
+    and prunes each completed dir before releasing its slot so lint-targets/
+    stays bounded during execution and empty on exit."""
+    import subprocess
+    import threading
+    import time
+
+    runner = _load_runner(monkeypatch)
+    host = "x86_64-unknown-linux-gnu"
+    base_target = tmp_path / "target"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(base_target))
+    monkeypatch.setenv("CARGO_NET_OFFLINE", "1")
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("SOLDR_LINT_PARALLELISM", "6")
+    monkeypatch.setenv("SOLDR_LINT_MAX_CROSS_TARGETS", "2")
+    monkeypatch.delenv("SOLDR_LINT_PRUNE_TARGETS", raising=False)
+
+    targets = (
+        "x86_64-pc-windows-msvc",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-gnu",
+        "aarch64-unknown-linux-musl",
+    )
+    checks = tuple(
+        runner.RustLintCheck("clippy", t, ("soldr", "cargo", "clippy", "--target", t))
+        for t in targets
+    )
+
+    state_lock = threading.Lock()
+    active_cross = 0
+    peak_cross = 0
+    peak_live_dirs = 0
+
+    def fake_run(cmd: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess:
+        nonlocal active_cross, peak_cross, peak_live_dirs
+        target_dir = Path(kwargs["env"]["CARGO_TARGET_DIR"])
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / "stamp").write_text("ok", encoding="utf-8")
+        with state_lock:
+            active_cross += 1
+            peak_cross = max(peak_cross, active_cross)
+            lint_root = base_target / "lint-targets"
+            live_dirs = sum(1 for p in lint_root.iterdir() if p.is_dir())
+            peak_live_dirs = max(peak_live_dirs, live_dirs)
+        time.sleep(0.05)
+        with state_lock:
+            active_cross -= 1
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    assert runner._run_checks(checks, host) == 0
+    assert peak_cross <= 2
+    assert peak_live_dirs <= 2
+    lint_root = base_target / "lint-targets"
+    assert not lint_root.exists() or list(lint_root.iterdir()) == []

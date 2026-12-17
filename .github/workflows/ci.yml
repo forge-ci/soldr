@@ -407,11 +407,13 @@ jobs:
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
         uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
         with:
-          # Forge-ci first (soldr#4649, #4653): cook is on iff FORGE_COOK == 'on'
-          # (persistent node cache). Hosted fallback keeps every reuse layer off.
+          # Forge-ci first (soldr#4649, #4653, #5122): retain persistent node
+          # zccache when FORGE_COOK == 'on', but keep prebuild-deps disabled
+          # because Lint never compiles --release (the default cook profile
+          # left ~3.4 GiB of unused target/release/ artifacts in tmpfs).
           # A prebuilt soldr is never restored (soldr#2451).
           cache: ${{ env.FORGE_COOK == 'on' }}
-          prebuild-deps: ${{ env.FORGE_COOK == 'on' && 'soldr-cook' || 'none' }}
+          prebuild-deps: none
           build-cache: false
           target-cache: false
           cargo-registry-cache: false
@@ -431,14 +433,19 @@ jobs:
       # cleanly and keep setup-soldr's persistent SOLDR_CACHE_DIR so
       # cross-target SDKs/syslibs are reused instead of re-downloaded on
       # every hosted lint run.
+      # soldr#5122: build into an ephemeral temp target dir and remove it
+      # immediately after `install -D` so the ~1.7 GiB bootstrap tree does
+      # not persist under github.workspace/target during the lint wave.
       - name: Build Soldr for hosted attestation
         if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
         shell: bash
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          CARGO_TARGET_DIR: ${{ runner.temp }}/soldr-hosted-lint/target
         run: |
+          trap 'rm -rf "$CARGO_TARGET_DIR"' EXIT
           soldr cargo build --locked --profile dev -p soldr-cli --bin soldr --target x86_64-unknown-linux-gnu
           install -D "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/soldr" "$RUNNER_TEMP/soldr-hosted-lint/bin/soldr"
+          rm -rf "$CARGO_TARGET_DIR"
           soldr cache shutdown --shutdown-timeout-seconds 30 || soldr zccache stop
           soldr broker remove
           printf '%s\n' "$RUNNER_TEMP/soldr-hosted-lint/bin" >> "$GITHUB_PATH"
