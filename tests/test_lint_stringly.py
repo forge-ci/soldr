@@ -1,0 +1,101 @@
+"""Unit tests for `.github/scripts/lint_stringly.py` (soldr#5131)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from conftest import load_script_module
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+LINT = load_script_module(
+    REPO_ROOT / ".github" / "scripts" / "lint_stringly.py", "soldr_lint_stringly"
+)
+
+
+def test_str001_catches_tag_comparison_and_allows_edge_functions() -> None:
+    src = """
+def check(mode: str) -> bool:
+    return mode == "node"
+
+def parse_mode(raw: str) -> bool:
+    return raw == "node"
+
+# stringly: edge
+def to_wire(raw: str) -> bool:
+    return raw in ("node", "actions")
+"""
+    hits = LINT.scan_text(src)
+    assert [(h.line, h.rule) for h in hits] == [(3, "STR001")]
+
+
+def test_str002_catches_closed_set_dataclass_fields() -> None:
+    src = """
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Record:
+    mode: str
+    label: str  # "alpha" | "beta"
+    name: str
+"""
+    hits = LINT.scan_text(src)
+    assert [(h.line, h.rule) for h in hits] == [(6, "STR002"), (7, "STR002")]
+
+
+def test_str003_catches_enum_value_outside_edge_and_exempts_env_key() -> None:
+    src = """
+from enum import Enum
+
+class Mode(Enum):
+    FAST = "fast"
+
+def bad() -> str:
+    return Mode.FAST.value
+
+def ok_env() -> str:
+    return EnvKey.CI.value
+"""
+    hits = LINT.scan_text(src, known_enums={"Mode", "EnvKey"})
+    assert [(h.line, h.rule) for h in hits] == [(8, "STR003")]
+
+
+def test_str004_and_str005_and_ok_escape() -> None:
+    src = """
+from enum import StrEnum
+from typing import Literal
+
+ModeLit = Literal["a", "b"]
+
+class BadEnum(StrEnum):
+    A = "a"
+
+def f(x: str) -> bool:
+    return x == "tag"  # stringly-ok: deliberate wire check
+"""
+    hits = LINT.scan_text(src)
+    assert [(h.line, h.rule) for h in hits] == [
+        (5, "STR004"),
+        (7, "STR005"),
+        (11, "OK"),
+    ]
+
+
+def test_baseline_ratchet_catches_growth_and_staleness_and_base_raises() -> None:
+    res = LINT.check(
+        {"ci/a.py": {"STR001": 2}, "ci/new.py": {"STR004": 1}},
+        {"ci/a.py": {"STR001": 1}, "ci/b.py": {"STR002": 3}},
+    )
+    assert len(res.violations) == 2
+    assert res.stale == ("ci/b.py: STR002 3 -> 0",)
+
+    raised = LINT.ratchet_against_base(
+        {"ci/a.py": {"STR001": 2}, "ci/added.py": {"STR001": 1}},
+        {"ci/a.py": {"STR001": 1}},
+    )
+    assert len(raised) == 2
+
+    shrunk = LINT.updated_baseline(
+        {"ci/a.py": {"STR001": 1}, "ci/new.py": {"STR001": 5}},
+        {"ci/a.py": {"STR001": 3}, "ci/b.py": {"STR002": 1}},
+    )
+    assert shrunk == {"ci/a.py": {"STR001": 1}}

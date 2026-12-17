@@ -295,7 +295,7 @@ def test_the_isolated_test_run_proves_its_tree() -> None:
     """zackees/ci.yml#196: the test check carries a nonce the driver must echo
     from the tree it tests, so a run against another worktree fails the gate
     instead of attesting the wrong tree."""
-    tests = next(c for c in GATE.checks() if c.lane == "tests")
+    tests = next(c for c in GATE.checks() if c.lane is GATE.Lane.TESTS)
     assert tests.tree_nonce
     task = (ROOT / "ci" / "workspace_test.py").read_text(encoding="utf-8")
     assert '".gate-nonce"' in task and "gate-nonce: " in task
@@ -319,7 +319,7 @@ def test_the_test_suite_only_runs_isolated_locally() -> None:
     assert tuple(gate["gate"]["isolation"]["runner"]) == tests.argv
     assert all("bosn" not in check.argv[0] for check in GATE.checks())
     for check in GATE.checks():
-        if check.lane != "tests":
+        if check.lane is not GATE.Lane.TESTS:
             assert "nextest" not in check.argv and "ci-test" not in check.argv, check
 
 

@@ -136,3 +136,51 @@ def test_patch_restores_unset_empty_and_mutated_values(monkeypatch):
         _env.set_value(KEY, "changed")
         raise RuntimeError("test cleanup")
     assert _env.get(KEY) == ""
+
+
+def test_flag_and_foreign_flag_match_rust_env_flag_matrix(monkeypatch):
+    # Matches crates/soldr-core/src/core/env_flag.rs tests verbatim.
+    for value in ("1", "true", "TRUE", "Yes", "on", " 1 ", "ON"):
+        assert _env.flag_value(value), value
+        assert _env.foreign_flag_value(value), value
+        monkeypatch.setenv(KEY.value, value)
+        assert _env.flag(KEY), value
+        assert _env.foreign_flag(KEY), value
+        assert _env.flag(KEY, {KEY.value: value}), value
+
+    for value in ("0", "false", "FALSE", "no", "off", "OFF", "", "  "):
+        assert not _env.flag_value(value), value
+        assert not _env.foreign_flag_value(value), value
+        monkeypatch.setenv(KEY.value, value)
+        assert not _env.flag(KEY), value
+        assert not _env.foreign_flag(KEY), value
+
+    for value in ("maybe", "enabled", "serde", "2"):
+        assert not _env.flag_value(value), value
+        assert _env.foreign_flag_value(value), value
+        monkeypatch.setenv(KEY.value, value)
+        assert not _env.flag(KEY), value
+        assert _env.foreign_flag(KEY), value
+
+    assert not _env.is_off_value("")
+    assert not _env.is_off_value("   ")
+    for value in ("0", "false", "no", "off", "OFF", " off "):
+        assert _env.is_off_value(value), value
+
+    monkeypatch.delenv(KEY.value, raising=False)
+    assert not _env.flag(KEY)
+    assert not _env.foreign_flag(KEY)
+
+
+def test_env_map_typed_accessors():
+    env = _env.EnvMap()
+    assert env.get_key(KEY) is None
+    assert env.get_key(KEY, "default") == "default"
+    assert not env.flag(KEY)
+    env.set_key(KEY, "yes")
+    assert env.get_key(KEY) == "yes"
+    assert env.flag(KEY) is True
+    raw = env.as_process_env()
+    assert isinstance(raw, dict)
+    assert raw is not env
+    assert raw == {KEY.value: "yes"}

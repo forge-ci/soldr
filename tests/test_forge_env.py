@@ -476,8 +476,8 @@ def test_cache_disable_sets_mode_none(tmp_path: Path) -> None:
         "GITHUB_ENV": str(github_env),
     }
     contract = mod.probe(env, "x", tmp_path / "rt", tmp_path / "ws")
-    assert contract.cache_mode == "none"
-    assert contract.cook == "off"
+    assert contract.cache_mode is mod.CacheMode.NONE
+    assert contract.cook is mod.CookMode.OFF
     assert contract.seed_from_actions is False
     assert contract.save_to_actions is False
     assert contract.reason == "cache-disabled"
@@ -583,9 +583,9 @@ def test_probe_crash_falls_back_to_hosted_safe_contract(
     assert "boom during probe" in stdout
     assert contract.forge_ci is False
     assert contract.leased is False
-    assert contract.trust == "hosted"
-    assert contract.cache_mode == "actions"
-    assert contract.cook == "off"
+    assert contract.trust is mod.Trust.HOSTED
+    assert contract.cache_mode is mod.CacheMode.ACTIONS
+    assert contract.cook is mod.CookMode.OFF
     assert contract.save_to_actions is False
     assert contract.reason == "probe-error:RuntimeError"
 
@@ -614,7 +614,7 @@ def test_probe_symlinked_fallback_root_degrades_to_none_without_crashing(
     }
     contract = mod.probe(env, "x", rt, tmp_path / "ws")
     assert "::warning::" in capsys.readouterr().out
-    assert contract.cache_mode == "none"
+    assert contract.cache_mode is mod.CacheMode.NONE
     assert contract.cache_root == ""
     assert contract.seed_from_actions is False
     assert contract.save_to_actions is False
@@ -658,7 +658,7 @@ def test_legacy_shared_soldr_root_leases_slots_and_falls_back_when_busy(
             "GITHUB_ENV": str(gh_env),
         }
         contract = mod.probe(env, "x", tmp_path / f"rt{i}", tmp_path / f"ws{i}")
-        assert contract.cache_mode == "node"
+        assert contract.cache_mode is mod.CacheMode.NODE
         assert Path(contract.cache_root).parent.name == f"slot-{i}"
 
     # All 4 slots busy -> falls back to actions/cache workspace domain.
@@ -670,8 +670,8 @@ def test_legacy_shared_soldr_root_leases_slots_and_falls_back_when_busy(
         "GITHUB_ENV": str(late_env_file),
     }
     late = mod.probe(late_env, "x", tmp_path / "late", tmp_path / "wsl")
-    assert late.cache_mode == "actions"
-    assert late.cook == "off"
+    assert late.cache_mode is mod.CacheMode.ACTIONS
+    assert late.cook is mod.CookMode.OFF
     assert "slots-busy" in late.reason
     root = tmp_path / "runner-workspace" / ".soldr-host-ci" / "x"
     assert Path(late.cache_root) == root
@@ -695,7 +695,7 @@ def test_legacy_shared_soldr_root_leases_slots_and_falls_back_when_busy(
         tmp_path / "rt-reused",
         tmp_path / "ws-reused",
     )
-    assert reused.cache_mode == "node"
+    assert reused.cache_mode is mod.CacheMode.NODE
     assert Path(reused.cache_root).parent.name == "slot-0"
 
 
@@ -787,7 +787,7 @@ def test_runner_temp_cannot_claim_a_persistent_slot(tmp_path: Path) -> None:
         "GITHUB_ENV": str(github_env),
     }
     contract = mod.probe(env, "x", rt, tmp_path / "ws")
-    assert contract.cache_mode == "actions"
+    assert contract.cache_mode is mod.CacheMode.ACTIONS
     assert not (rt / mod.STATE_FILE).exists()
 
 
@@ -1079,7 +1079,7 @@ def test_cancelled_job_with_populated_zccache_store_does_not_reseed_zccache(
     }
     rt1, ws1 = tmp_path / "rt1", tmp_path / "ws1"
     contract1 = mod.probe(env, "x86_64-unknown-linux-gnu", rt1, ws1)
-    assert contract1.cache_mode == "node"
+    assert contract1.cache_mode is mod.CacheMode.NODE
     assert contract1.seed_zccache is True
     assert contract1.seed_dylint is True
 
@@ -1094,7 +1094,7 @@ def test_cancelled_job_with_populated_zccache_store_does_not_reseed_zccache(
     rt2, ws2 = tmp_path / "rt2", tmp_path / "ws2"
     contract2 = mod.probe(env, "x86_64-unknown-linux-gnu", rt2, ws2)
     got = _read_kv(github_env)
-    assert contract2.cache_mode == "node"
+    assert contract2.cache_mode is mod.CacheMode.NODE
     assert contract2.seed_zccache is False
     assert contract2.seed_dylint is True
     assert contract2.seed_from_actions is True
@@ -1231,9 +1231,9 @@ def test_dell_main_freshness_probe_reports_missing_exact_entries(
         }
     )
     captured = capsys.readouterr().out
-    assert records[0].layer == "dylint-trees"
+    assert records[0].layer is mod.CacheLayer.DYLINT_TREES
     assert records[0].actions_cache_present is False
-    assert records[1].layer == "dylint-driver"
+    assert records[1].layer is mod.CacheLayer.DYLINT_DRIVER
     assert records[1].actions_cache_present is True
     assert (
         "::warning::actions cache fallback missing on main for dylint-trees" in captured

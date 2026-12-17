@@ -53,7 +53,7 @@ def _failing_check(name: str = "fake failing check", *, nonce: bool = False) -> 
     return GATE.Check(
         name,
         (sys.executable, "-c", _FAILING_CHILD),
-        "guards",
+        GATE.Lane.GUARDS,
         tree_nonce=nonce,
     )
 
@@ -186,7 +186,7 @@ def test_a_nonce_proof_failure_persists_its_provenance(
     check = GATE.Check(
         "fake nonce check",
         (sys.executable, "-c", child),
-        "tests",
+        GATE.Lane.TESTS,
         tree_nonce=True,
     )
     monkeypatch.setattr(GATE, "checks", lambda: [check])
@@ -223,7 +223,10 @@ def test_a_different_nonce_keeps_the_other_worktree_blame(
     monkeypatch.setattr(GATE, "ROOT", tmp_path)
     child = f"print({GATE.NONCE_MARKER!r} + '{'0' * 32}')\n"
     check = GATE.Check(
-        "fake other-tree check", (sys.executable, "-c", child), "tests", tree_nonce=True
+        "fake other-tree check",
+        (sys.executable, "-c", child),
+        GATE.Lane.TESTS,
+        tree_nonce=True,
     )
     monkeypatch.setattr(GATE, "checks", lambda: [check])
 
@@ -249,7 +252,10 @@ def test_a_failed_runner_reports_its_exit_code_and_suggests_a_rerun(
     monkeypatch.setattr(GATE, "ROOT", tmp_path)
     child = "import sys\nprint('bosn run: ensure of stack cook failed (job 602)')\nsys.exit(2)\n"
     check = GATE.Check(
-        "fake dying runner", (sys.executable, "-c", child), "tests", tree_nonce=True
+        "fake dying runner",
+        (sys.executable, "-c", child),
+        GATE.Lane.TESTS,
+        tree_nonce=True,
     )
     monkeypatch.setattr(GATE, "checks", lambda: [check])
 
@@ -276,7 +282,7 @@ def test_successful_checks_write_no_logs_and_stay_concise(
     check = GATE.Check(
         "fake passing check",
         (sys.executable, "-c", _PASSING_CHILD),
-        "guards",
+        GATE.Lane.GUARDS,
     )
     monkeypatch.setattr(GATE, "checks", lambda: [check])
 

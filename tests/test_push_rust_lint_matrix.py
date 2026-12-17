@@ -31,11 +31,11 @@ class TargetClippyScope:
     flags: tuple[str, ...]
 
 
-def _clippy_scopes(checks) -> list[TargetClippyScope]:
+def _clippy_scopes(checks, runner) -> list[TargetClippyScope]:
     seen: set[str] = set()
     scopes: list[TargetClippyScope] = []
     for check in checks:
-        if check.tool != "clippy":
+        if check.tool is not runner.LintTool.CLIPPY:
             continue
         args = check.command[3 : check.command.index("--")]
         scope = tuple(
@@ -54,7 +54,7 @@ def test_every_declared_target_keeps_clippy_coverage(monkeypatch):
     runner = _runner(monkeypatch)
     targets = _declared_targets()
     checks = list(runner.rust_lint_commands(targets, HOST, full=False, changed=[]))
-    scopes = {s.target: s.flags for s in _clippy_scopes(checks)}
+    scopes = {s.target: s.flags for s in _clippy_scopes(checks, runner)}
     assert sorted(scopes) == sorted(targets)
     assert scopes == {
         "x86_64-unknown-linux-gnu": WORKSPACE_ALL,
@@ -85,7 +85,9 @@ def test_platform_only_linux_targets_share_one_batch(monkeypatch):
     checks = list(
         runner.rust_lint_commands(_declared_targets(), HOST, full=False, changed=[])
     )
-    batches = [c for c in checks if c.tool == "clippy" and c.batch_targets]
+    batches = [
+        c for c in checks if c.tool is runner.LintTool.CLIPPY and c.batch_targets
+    ]
     assert [(c.target, c.batch_targets) for c in batches] == [
         (
             "linux-batch-platform",
@@ -101,7 +103,8 @@ def test_kernal_api_changes_widen_the_platform_only_passes(monkeypatch):
         scopes = {
             s.target: s.flags
             for s in _clippy_scopes(
-                runner.rust_lint_commands(targets, HOST, full=False, changed=changed)
+                runner.rust_lint_commands(targets, HOST, full=False, changed=changed),
+                runner,
             )
         }
         assert scopes["aarch64-pc-windows-msvc"] == (
@@ -117,7 +120,8 @@ def test_kernal_api_changes_widen_the_platform_only_passes(monkeypatch):
         for s in _clippy_scopes(
             runner.rust_lint_commands(
                 targets, HOST, full=False, changed=["crates/soldr-cli/src/lib.rs"]
-            )
+            ),
+            runner,
         )
     }
     assert narrow["aarch64-pc-windows-msvc"] == PLATFORM
@@ -129,7 +133,7 @@ def test_full_sweep_lints_the_whole_workspace_on_every_target(monkeypatch):
     scopes = {
         s.target: s.flags
         for s in _clippy_scopes(
-            runner.rust_lint_commands(targets, HOST, full=True, changed=[])
+            runner.rust_lint_commands(targets, HOST, full=True, changed=[]), runner
         )
     }
     assert sorted(scopes) == sorted(targets)
@@ -142,11 +146,11 @@ def test_select_checks_uses_the_matrix_unless_full_is_requested(monkeypatch):
     monkeypatch.setenv("SOLDR_PUSH_RUST_LINT_NO_SKIP", "1")
     targets = _declared_targets()
     matrix = runner.select_checks(targets, HOST, ROOT, ["crates/soldr-cli/src/x.rs"])
-    matrix_scopes = {s.target: s.flags for s in _clippy_scopes(matrix.checks)}
+    matrix_scopes = {s.target: s.flags for s in _clippy_scopes(matrix.checks, runner)}
     assert matrix_scopes["x86_64-apple-darwin"] == PLATFORM
     monkeypatch.setenv("SOLDR_PUSH_RUST_LINT_FULL", "1")
     full = runner.select_checks(targets, HOST, ROOT, ["crates/soldr-cli/src/x.rs"])
-    full_scopes = {s.target: s.flags for s in _clippy_scopes(full.checks)}
+    full_scopes = {s.target: s.flags for s in _clippy_scopes(full.checks, runner)}
     assert full_scopes["x86_64-apple-darwin"] == WORKSPACE_ALL
 
 
@@ -154,6 +158,12 @@ def test_unknown_targets_fall_back_to_the_full_workspace(monkeypatch):
     runner = _runner(monkeypatch)
     assert (
         runner.clippy_scope("riscv64gc-unknown-linux-gnu", HOST, False, [])
+        == runner.ALL_TARGETS_SCOPE
+    )
+    assert (
+        runner.clippy_scope(
+            "riscv64gc-unknown-linux-gnu", HOST, False, []
+        ).to_cargo_args()
         == WORKSPACE_ALL
     )
 
@@ -170,9 +180,9 @@ def test_longest_checks_queue_first(monkeypatch):
     # then the Windows MSVC --all-targets Clippy, then every Dylint, and the
     # cheap -p soldr-platform passes last.
     assert order[:3] == [
-        ("clippy", HOST),
-        ("dylint", HOST),
-        ("clippy", "x86_64-pc-windows-msvc"),
+        (runner.LintTool.CLIPPY, HOST),
+        (runner.LintTool.DYLINT, HOST),
+        (runner.LintTool.CLIPPY, "x86_64-pc-windows-msvc"),
     ]
     ranks = [runner.check_cost_rank(check, HOST) for check in plan.checks]
     assert ranks == sorted(ranks)
@@ -182,10 +192,45 @@ def test_longest_checks_queue_first(monkeypatch):
         if "soldr-platform" in check.command
     )
     assert all(
-        check.tool == "clippy" and "soldr-platform" in check.command
+        check.tool is runner.LintTool.CLIPPY and "soldr-platform" in check.command
         for check in plan.checks[first_platform:]
     )
     assert (
-        max(index for index, check in enumerate(plan.checks) if check.tool == "dylint")
+        max(
+            index
+            for index, check in enumerate(plan.checks)
+            if check.tool is runner.LintTool.DYLINT
+        )
         < first_platform
     )
+
+
+def test_cargo_scope_cannot_emit_duplicate_flags_and_ranks_exhaustively(
+    monkeypatch,
+) -> None:
+    """RED -> GREEN (soldr#5131): CargoScope makes #5118 duplicate --lib unrepresentable."""
+    runner = _runner(monkeypatch)
+    widened = runner.PLATFORM_SCOPE.with_packages("kernal-api")
+    args = widened.to_cargo_args()
+    assert args == ("-p", "soldr-platform", "-p", "kernal-api", "--lib")
+    assert args.count("--lib") == 1
+    assert "--workspace" not in args
+
+    deduped = widened.with_packages("soldr-platform", "kernal-api").to_cargo_args()
+    assert deduped == ("-p", "soldr-platform", "-p", "kernal-api", "--lib")
+    assert deduped.count("-p") == 2
+
+    ws_args = runner.ALL_TARGETS_SCOPE.to_cargo_args()
+    assert ws_args == ("--workspace", "--all-targets")
+    assert ws_args.count("--workspace") == 1
+    assert "-p" not in ws_args
+
+    # Exhaustive LintTool x TargetSelection coverage in check_cost_rank.
+    for tool in runner.LintTool:
+        for selection in runner.TargetSelection:
+            scope = runner.CargoScope(packages=(), selection=selection)
+            check = runner.RustLintCheck(
+                tool, "aarch64-apple-darwin", ("soldr", "cargo"), scope=scope
+            )
+            rank = runner.check_cost_rank(check, HOST)
+            assert isinstance(rank, int) and rank >= 1

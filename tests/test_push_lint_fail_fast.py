@@ -98,7 +98,7 @@ def test_local_gate_skips_exclusive_checks_after_parallel_failure(
     fast_fail = gate.Check(
         "fast parallel failure",
         (sys.executable, "-c", "import sys; sys.exit(1)"),
-        "guards",
+        gate.Lane.GUARDS,
     )
     heavy_exclusive = gate.Check(
         "heavy exclusive check",
@@ -107,7 +107,7 @@ def test_local_gate_skips_exclusive_checks_after_parallel_failure(
             "-c",
             f"from pathlib import Path; Path({str(marker)!r}).write_text('ran')",
         ),
-        "rust",
+        gate.Lane.RUST,
         exclusive=True,
     )
     monkeypatch.setattr(gate, "checks", lambda *_a, **_kw: [fast_fail, heavy_exclusive])
@@ -130,7 +130,7 @@ def test_local_gate_runs_exclusive_checks_when_parallel_checks_pass(
     fast_ok = gate.Check(
         "fast parallel ok",
         (sys.executable, "-c", "import sys; sys.exit(0)"),
-        "guards",
+        gate.Lane.GUARDS,
     )
     heavy_exclusive = gate.Check(
         "heavy exclusive check",
@@ -139,7 +139,7 @@ def test_local_gate_runs_exclusive_checks_when_parallel_checks_pass(
             "-c",
             f"from pathlib import Path; Path({str(marker)!r}).write_text('ran')",
         ),
-        "rust",
+        gate.Lane.RUST,
         exclusive=True,
     )
     monkeypatch.setattr(gate, "checks", lambda *_a, **_kw: [fast_ok, heavy_exclusive])

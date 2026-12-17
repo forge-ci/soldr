@@ -19,11 +19,12 @@ from __future__ import annotations
 import json
 import sys
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Dict, List
 
 
-def percentile(values: List[float], pct: float) -> float:
+def percentile(values: Sequence[float], pct: float) -> float:
     if not values:
         return 0.0
     if len(values) == 1:
@@ -39,7 +40,7 @@ def percentile(values: List[float], pct: float) -> float:
 
 def main(argv: List[str]) -> int:  # noqa: C901
     if len(argv) != 2:
-        print(__doc__.strip(), file=sys.stderr)
+        print((__doc__ or "").strip(), file=sys.stderr)
         return 64
     path = Path(argv[1])
     if not path.exists():

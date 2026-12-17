@@ -91,12 +91,12 @@ def test_all_target_runner_checks_the_native_host_and_each_cross_target(
     plan = list(runner.rust_lint_commands([windows, host, mac], host))
     assert [(check.tool, check.target) for check in plan] == [
         (tool, target)
-        for tool in ("clippy", "dylint")
+        for tool in (runner.LintTool.CLIPPY, runner.LintTool.DYLINT)
         for target in (host, windows, mac)
     ]
     for check in plan:
         args = check.command
-        assert args[:3] == ("soldr", "cargo", check.tool)
+        assert args[:3] == ("soldr", "cargo", check.tool.value)
         if check.target == host:
             assert "--target" not in args
         else:
@@ -126,7 +126,7 @@ def test_push_lint_pipelines_target_prep_and_isolates_failures(monkeypatch) -> N
     def check(step, *_args):
         checked.append((step.tool, step.target))
         if step.target == ready:
-            assert ("clippy", host) in checked
+            assert (runner.LintTool.CLIPPY, host) in checked
             ready_checked.set()
         return runner.RustLintResult(step, 0, 0.0, "")
 
@@ -136,7 +136,9 @@ def test_push_lint_pipelines_target_prep_and_isolates_failures(monkeypatch) -> N
     assert runner._run_checks(plan, host) == 23
     assert sorted(prepared) == sorted([slow, ready])
     assert set(checked) == {
-        (tool, target) for tool in ("clippy", "dylint") for target in (host, ready)
+        (tool, target)
+        for tool in (runner.LintTool.CLIPPY, runner.LintTool.DYLINT)
+        for target in (host, ready)
     }
 
 
@@ -160,10 +162,10 @@ def test_push_rust_lint_skips_cross_dylint_on_non_platform_rust_changes(
     assert plan.skipped_count == 2
     # Longest first (soldr#4779): both host passes, then the matrix passes.
     assert [(c.tool, c.target) for c in plan.checks] == [
-        ("clippy", host),
-        ("dylint", host),
-        ("clippy", mac),
-        ("clippy", windows),
+        (runner.LintTool.CLIPPY, host),
+        (runner.LintTool.DYLINT, host),
+        (runner.LintTool.CLIPPY, mac),
+        (runner.LintTool.CLIPPY, windows),
     ]
 
     full = runner.select_checks(
@@ -213,9 +215,13 @@ def test_push_rust_lint_assigns_disjoint_target_dirs_only_for_cross_targets(
     windows = "x86_64-pc-windows-msvc"
     base = ROOT / "target"
 
-    host_clippy = runner.RustLintCheck("clippy", host, ("soldr", "cargo", "clippy"))
+    host_clippy = runner.RustLintCheck(
+        runner.LintTool.CLIPPY, host, ("soldr", "cargo", "clippy")
+    )
     cross_clippy = runner.RustLintCheck(
-        "clippy", windows, ("soldr", "cargo", "clippy", "--target", windows)
+        runner.LintTool.CLIPPY,
+        windows,
+        ("soldr", "cargo", "clippy", "--target", windows),
     )
     host_env = runner.check_env_overrides(host_clippy, host, base, 4, False)
     cross_env = runner.check_env_overrides(cross_clippy, host, base, 4, False)
@@ -235,12 +241,12 @@ def test_push_rust_lint_batches_linux_clippy_and_dylint(monkeypatch):
     darwin = "aarch64-apple-darwin"
     plan = list(runner.rust_lint_commands([host, *linux, darwin], host))
     assert [(check.tool, check.target) for check in plan] == [
-        ("clippy", host),
-        ("clippy", "linux-batch"),
-        ("clippy", darwin),
-        ("dylint", host),
-        ("dylint", "linux-batch"),
-        ("dylint", darwin),
+        (runner.LintTool.CLIPPY, host),
+        (runner.LintTool.CLIPPY, "linux-batch"),
+        (runner.LintTool.CLIPPY, darwin),
+        (runner.LintTool.DYLINT, host),
+        (runner.LintTool.DYLINT, "linux-batch"),
+        (runner.LintTool.DYLINT, darwin),
     ]
     batch = plan[1]
     assert batch.batch_targets == linux
@@ -270,7 +276,7 @@ def test_push_rust_lint_batches_linux_clippy_and_dylint(monkeypatch):
     covered = [
         target
         for check in plan
-        if check.tool == "dylint"
+        if check.tool is runner.LintTool.DYLINT
         for target in (check.batch_targets or (check.target,))
     ]
     assert sorted(covered) == sorted((host, *linux, darwin))
@@ -287,9 +293,9 @@ def test_a_skipped_cross_dylint_also_skips_the_linux_dylint_batch(monkeypatch):
         [host, *linux], host, ROOT, ["crates/soldr-cli/src/lint_steps.rs"]
     )
     assert [(c.tool, c.target) for c in plan.checks] == [
-        ("clippy", host),
-        ("dylint", host),
-        ("clippy", "linux-batch"),
+        (runner.LintTool.CLIPPY, host),
+        (runner.LintTool.DYLINT, host),
+        (runner.LintTool.CLIPPY, "linux-batch"),
     ]
     assert plan.skipped_count == 1
 
@@ -327,7 +333,7 @@ def test_push_dylint_checks_only_the_declared_targets(monkeypatch) -> None:
     host = "x86_64-unknown-linux-gnu"
     plan = list(runner.rust_lint_commands([host, "aarch64-apple-darwin"], host))
     for check in plan:
-        if check.tool == "dylint":
+        if check.tool is runner.LintTool.DYLINT:
             assert "--all-targets" not in check.command
             assert {"--lib", "--bins"} <= set(check.command)
         elif check.target == host:
@@ -359,7 +365,7 @@ def test_failed_dylint_batch_reports_every_member_unproven(monkeypatch, capsys):
     batch = next(
         check
         for check in runner.rust_lint_commands([host, *targets], host)
-        if check.batch_targets and check.tool == "dylint"
+        if check.batch_targets and check.tool is runner.LintTool.DYLINT
     )
     monkeypatch.setattr(
         runner.subprocess,
@@ -413,7 +419,7 @@ def test_run_rust_lint_never_stops_ambient_daemon_or_broker(
         output = f"host: {host}\n"
 
     batch = runner.RustLintCheck(
-        "clippy", host, ("soldr", "cargo", "clippy"), batch_targets=("t",)
+        runner.LintTool.CLIPPY, host, ("soldr", "cargo", "clippy"), batch_targets=("t",)
     )
     seen: dict[str, str] = {}
     monkeypatch.setattr(runner, "run_captured", lambda *_a, **_k: Done())
@@ -447,7 +453,7 @@ def test_hosted_batched_lint_reuses_the_checkout_soldr(monkeypatch, tmp_path) ->
     runner = load_script_module(ROOT / "ci" / "push_rust_lint.py")
     host = "x86_64-unknown-linux-gnu"
     batch = runner.RustLintCheck(
-        "clippy", host, ("soldr", "cargo", "clippy"), batch_targets=("t",)
+        runner.LintTool.CLIPPY, host, ("soldr", "cargo", "clippy"), batch_targets=("t",)
     )
 
     class Done:

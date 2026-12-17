@@ -1,5 +1,7 @@
 """Clippy and Dylint for the native host and every declared workspace target."""
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import hashlib
@@ -14,14 +16,16 @@ import tomllib
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
+from enum import Enum
 from pathlib import Path
+from typing import assert_never, cast
 
 from crate_graph import changed_paths
 from cross_dylint import dylint_target_flags, reaches_rust_compile, skip_reason
 from local_gate import run_captured
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -73,12 +77,93 @@ _SOURCE_SOLDR_EXACT_PATHS = frozenset(
 )
 
 
+class LintTool(Enum):
+    """Rust lint tool dispatched by `ci/push_rust_lint.py`."""
+
+    CLIPPY = "clippy"
+    DYLINT = "dylint"
+
+
+# stringly: edge
+def _tool_wire(tool: LintTool) -> str:
+    return tool.value
+
+
+class TargetSelection(Enum):
+    """Cargo target selector for a Clippy or Dylint pass."""
+
+    ALL_TARGETS = "all-targets"
+    LIB_BINS = "lib-bins"
+    LIB_ONLY = "lib"
+
+
+@dataclass(frozen=True)
+class CargoScope:
+    """Structured Cargo package + target scope (soldr#5131).
+
+    Makes soldr#5118-style duplicate `--lib`, `--workspace`, or `-p` flags
+    unrepresentable by construction.
+    """
+
+    packages: tuple[str, ...]
+    selection: TargetSelection
+
+    def with_packages(self, *extra: str) -> CargoScope:
+        """Return a scope including `extra` packages without duplicating flags."""
+        merged = tuple(dict.fromkeys((*self.packages, *extra)))
+        return CargoScope(packages=merged, selection=self.selection)
+
+    def is_workspace(self) -> bool:
+        return not self.packages
+
+    # stringly: edge
+    def to_cargo_args(self) -> tuple[str, ...]:
+        pkg_args: tuple[str, ...] = (
+            ("--workspace",)
+            if not self.packages
+            else tuple(arg for pkg in self.packages for arg in ("-p", pkg))
+        )
+        match self.selection:
+            case TargetSelection.ALL_TARGETS:
+                target_args: tuple[str, ...] = ("--all-targets",)
+            case TargetSelection.LIB_BINS:
+                target_args = ("--lib", "--bins")
+            case TargetSelection.LIB_ONLY:
+                target_args = ("--lib",)
+            case _:
+                assert_never(self.selection)
+        return (*pkg_args, *target_args)
+
+    # stringly: edge
+    def batch_name(self) -> str:
+        if not self.is_workspace():
+            return "linux-batch-platform"
+        match self.selection:
+            case TargetSelection.ALL_TARGETS:
+                return "linux-batch"
+            case TargetSelection.LIB_BINS:
+                return "linux-batch-lib-bins"
+            case TargetSelection.LIB_ONLY:
+                return "linux-batch-lib"
+            case _:
+                assert_never(self.selection)
+
+
+ALL_TARGETS_SCOPE = CargoScope(packages=(), selection=TargetSelection.ALL_TARGETS)
+LIB_BINS_SCOPE = CargoScope(packages=(), selection=TargetSelection.LIB_BINS)
+PLATFORM_SCOPE = CargoScope(
+    packages=("soldr-platform",), selection=TargetSelection.LIB_ONLY
+)
+PLATFORM_AND_KERNAL_API_SCOPE = PLATFORM_SCOPE.with_packages("kernal-api")
+
+
 @dataclass(frozen=True)
 class RustLintCheck:
-    tool: str
+    tool: LintTool
     target: str
     command: tuple[str, ...]
     batch_targets: tuple[str, ...] = ()
+    scope: CargoScope = ALL_TARGETS_SCOPE
 
 
 @dataclass(frozen=True)
@@ -110,10 +195,6 @@ LINUX_BATCHABLE = frozenset(
         "aarch64-unknown-linux-musl",
     }
 )
-ALL_TARGETS_SCOPE = ("--workspace", "--all-targets")
-LIB_BINS_SCOPE = ("--workspace", "--lib", "--bins")
-PLATFORM_SCOPE = ("-p", "soldr-platform", "--lib")
-PLATFORM_AND_KERNAL_API_SCOPE = ("-p", "soldr-platform", "-p", "kernal-api", "--lib")
 
 # soldr#4779: the orthogonal ./push Clippy matrix. Every crate outside
 # soldr-platform is cfg-free (platform_cfg_boundary_ratchet.py), so the full
@@ -123,7 +204,7 @@ PLATFORM_AND_KERNAL_API_SCOPE = ("-p", "soldr-platform", "-p", "kernal-api", "--
 # `c_char = u8` arch and the musl libc ABI in one full-workspace pass. A target
 # missing from this table falls back to the full sweep, and
 # SOLDR_PUSH_RUST_LINT_FULL=1 restores the full 9-target sweep.
-ORTHOGONAL_CLIPPY_SCOPE: dict[str, tuple[str, ...]] = {
+ORTHOGONAL_CLIPPY_SCOPE: dict[str, CargoScope] = {
     "x86_64-unknown-linux-gnu": ALL_TARGETS_SCOPE,
     "x86_64-pc-windows-msvc": ALL_TARGETS_SCOPE,
     "aarch64-unknown-linux-musl": LIB_BINS_SCOPE,
@@ -137,16 +218,12 @@ ORTHOGONAL_CLIPPY_SCOPE: dict[str, tuple[str, ...]] = {
 
 
 def full_sweep_requested() -> bool:
-    return _env.get(EnvKey.SOLDR_PUSH_RUST_LINT_FULL, "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
+    return _env.flag(EnvKey.SOLDR_PUSH_RUST_LINT_FULL)
 
 
 def clippy_scope(
     target: str, host: str, full: bool, changed: list[str] | None
-) -> tuple[str, ...]:
+) -> CargoScope:
     if full or target == host:
         return ALL_TARGETS_SCOPE
     scope = ORTHOGONAL_CLIPPY_SCOPE.get(target, ALL_TARGETS_SCOPE)
@@ -156,7 +233,7 @@ def clippy_scope(
     ):
         # kernal-api carries its own target_arch/target_env cfgs; emit one
         # `--lib` because Cargo rejects repeated `--lib` flags (soldr#5118).
-        return PLATFORM_AND_KERNAL_API_SCOPE
+        return PLATFORM_SCOPE.with_packages("kernal-api")
     return scope
 
 
@@ -176,56 +253,72 @@ def rust_lint_commands(
         and target in LINUX_BATCHABLE
     )
     deny_warnings = ("--", "-D", "warnings")
-    clippy = ("soldr", "cargo", "clippy")
-    yield RustLintCheck("clippy", host, (*clippy, *ALL_TARGETS_SCOPE, *deny_warnings))
+    clippy = ("soldr", "cargo", _tool_wire(LintTool.CLIPPY))
+    yield RustLintCheck(
+        LintTool.CLIPPY,
+        host,
+        (*clippy, *ALL_TARGETS_SCOPE.to_cargo_args(), *deny_warnings),
+        scope=ALL_TARGETS_SCOPE,
+    )
     # Linux targets batch only with targets that share their Clippy scope.
-    groups: dict[tuple[str, ...], list[str]] = {}
+    groups: dict[CargoScope, list[str]] = {}
     for target in linux:
         groups.setdefault(clippy_scope(target, host, full, changed), []).append(target)
-    batched = set()
+    batched: set[str] = set()
     for scope, members in groups.items():
         if len(members) > 1:
             # Start the shared DAG alongside the host and scalar checks.
             batch_flags = tuple(arg for t in members for arg in ("--target", t))
-            name = (
-                "linux-batch"
-                if scope == ALL_TARGETS_SCOPE
-                else "linux-batch-"
-                + ("platform" if scope[:2] == PLATFORM_SCOPE[:2] else "lib-bins")
-            )
             yield RustLintCheck(
-                "clippy",
-                name,
-                (*clippy, *scope, *batch_flags, *deny_warnings),
+                LintTool.CLIPPY,
+                scope.batch_name(),
+                (*clippy, *scope.to_cargo_args(), *batch_flags, *deny_warnings),
                 tuple(members),
+                scope=scope,
             )
             batched.update(members)
     for target in cross:
         if target not in batched:
             scope = clippy_scope(target, host, full, changed)
             yield RustLintCheck(
-                "clippy",
+                LintTool.CLIPPY,
                 target,
-                (*clippy, *scope, "--target", target, *deny_warnings),
+                (*clippy, *scope.to_cargo_args(), "--target", target, *deny_warnings),
+                scope=scope,
             )
+    dylint_flags = dylint_target_flags()
     dylint = (
         "soldr",
         "cargo",
-        "dylint",
+        _tool_wire(LintTool.DYLINT),
         "--all",
         "--",
         "--workspace",
-        *dylint_target_flags(),
+        *dylint_flags,
     )
-    yield RustLintCheck("dylint", host, dylint)
+    dylint_scope = (
+        ALL_TARGETS_SCOPE if "--all-targets" in dylint_flags else LIB_BINS_SCOPE
+    )
+    yield RustLintCheck(LintTool.DYLINT, host, dylint, scope=dylint_scope)
     if len(linux) > 1:
         # soldr#4779: Dylint forwards every `--target` to one `cargo check`,
         # so the Linux cross targets share host proc-macros and build scripts.
         batch_flags = tuple(arg for target in linux for arg in ("--target", target))
-        yield RustLintCheck("dylint", "linux-batch", (*dylint, *batch_flags), linux)
+        yield RustLintCheck(
+            LintTool.DYLINT,
+            "linux-batch",
+            (*dylint, *batch_flags),
+            linux,
+            scope=dylint_scope,
+        )
     for target in cross:
         if len(linux) <= 1 or target not in linux:
-            yield RustLintCheck("dylint", target, (*dylint, "--target", target))
+            yield RustLintCheck(
+                LintTool.DYLINT,
+                target,
+                (*dylint, "--target", target),
+                scope=dylint_scope,
+            )
 
 
 def check_cost_rank(check: RustLintCheck, host: str) -> int:
@@ -237,13 +330,29 @@ def check_cost_rank(check: RustLintCheck, host: str) -> int:
     """
     if check.target == host:
         return 0  # host --all-targets Clippy and the host Dylint
-    if check.tool == "clippy" and "--all-targets" in check.command:
-        return 1  # e.g. x86_64-pc-windows-msvc, full workspace + tests
-    if check.tool == "dylint":
-        return 2
-    if "--workspace" in check.command:
-        return 3  # --lib --bins full-workspace passes
-    return 4  # -p soldr-platform passes
+    match check.tool:
+        case LintTool.DYLINT:
+            match check.scope.selection:
+                case (
+                    TargetSelection.ALL_TARGETS
+                    | TargetSelection.LIB_BINS
+                    | TargetSelection.LIB_ONLY
+                ):
+                    return 2
+                case _:
+                    assert_never(check.scope.selection)
+        case LintTool.CLIPPY:
+            match check.scope.selection:
+                case TargetSelection.ALL_TARGETS:
+                    return 1  # e.g. x86_64-pc-windows-msvc, full workspace + tests
+                case TargetSelection.LIB_BINS:
+                    return 3  # --lib --bins full-workspace passes
+                case TargetSelection.LIB_ONLY:
+                    return 3 if check.scope.is_workspace() else 4
+                case _:
+                    assert_never(check.scope.selection)
+        case _:
+            assert_never(check.tool)
 
 
 def longest_first(
@@ -266,11 +375,7 @@ def select_checks(
         rust_lint_commands(targets, host, full=full_sweep_requested(), changed=changed)
     )
     checks = longest_first(checks, host)
-    if _env.get(EnvKey.SOLDR_PUSH_RUST_LINT_NO_SKIP, "").strip() in {
-        "1",
-        "true",
-        "yes",
-    }:
+    if _env.flag(EnvKey.SOLDR_PUSH_RUST_LINT_NO_SKIP):
         return SelectedChecks(checks=checks, skip_reason=None, skipped_count=0)
     if not reaches_rust_compile(changed):
         return SelectedChecks(
@@ -287,7 +392,7 @@ def select_checks(
     selected: list[RustLintCheck] = []
     skipped = 0
     for check in checks:
-        if check.tool == "dylint" and check.target != host:
+        if check.tool is LintTool.DYLINT and check.target != host:
             skipped += 1
             continue
         selected.append(check)
@@ -340,7 +445,11 @@ def check_env_overrides(
     (soldr#4778: soldr-daemon IPC admission governs compiler concurrency)."""
     _ = (workers, has_explicit_build_jobs)
     target_dir = (
-        str(base_target_dir / "lint-targets" / f"{check.tool}-{check.target}")
+        str(
+            base_target_dir
+            / "lint-targets"
+            / f"{_tool_wire(check.tool)}-{check.target}"
+        )
         if check.target != host
         else None
     )
@@ -361,8 +470,9 @@ def _run_one(
 ) -> RustLintResult:
     if cancel.is_set():
         return RustLintResult(check, 0, 0.0, "")
+    tool_name = _tool_wire(check.tool)
     with print_lock:
-        print(f"{check.tool} {check.target}: starting", flush=True)
+        print(f"{tool_name} {check.target}: starting", flush=True)
     start = time.monotonic()
     overrides = check_env_overrides(
         check,
@@ -393,7 +503,7 @@ def _run_one(
     with print_lock:
         if status and check.batch_targets:
             print(
-                f"{check.tool.capitalize()} unproven: {', '.join(check.batch_targets)}",
+                f"{tool_name.capitalize()} unproven: {', '.join(check.batch_targets)}",
                 flush=True,
             )
         if status and text:
@@ -401,7 +511,7 @@ def _run_one(
             if not text.endswith("\n"):
                 sys.stdout.write("\n")
         print(
-            f"{check.tool} {check.target}: exit {status} in {elapsed:.2f}s",
+            f"{tool_name} {check.target}: exit {status} in {elapsed:.2f}s",
             flush=True,
         )
     return RustLintResult(check, status, elapsed, text)
@@ -459,7 +569,7 @@ def _drain_ready_checks(
             first_failure = first_failure or failed_status
             with print_lock:
                 print(
-                    f"{item.check.tool} {item.check.target}: SDK preparation failed",
+                    f"{_tool_wire(item.check.tool)} {item.check.target}: SDK preparation failed",
                     flush=True,
                 )
         elif not cancel.is_set():
@@ -476,12 +586,7 @@ def _run_checks(checks: tuple[RustLintCheck, ...], host: str) -> int:
     base_env = _env.snapshot()
     cancel = threading.Event()
     print_lock = threading.Lock()
-    offline = base_env.get("CARGO_NET_OFFLINE", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    offline = _env.flag(EnvKey.CARGO_NET_OFFLINE, base_env)
     prep_targets: list[str] = list(
         dict.fromkeys(
             target for check in checks for target in _check_prep_deps(check, host)
@@ -619,7 +724,7 @@ def _bootstrap_cache_base(env: Mapping[str, str]) -> Path:
     xdg = env.get("XDG_CACHE_HOME", "").strip()
     if xdg:
         return Path(xdg)
-    if sys.platform == "win32":
+    if sys.platform == "win32":  # stringly-ok: sys.platform identifier
         local_app_data = env.get("LOCALAPPDATA", "").strip()
         if local_app_data:
             return Path(local_app_data)
@@ -674,35 +779,30 @@ def _source_soldr(host: str, target_dir: Path) -> Path:
     return target_dir / host / "ci-bootstrap" / "soldr"
 
 
-def _run_serial(checks: tuple[RustLintCheck, ...]) -> int:
-    for check in checks:
-        print(f"{check.tool} {check.target}: starting", flush=True)
-        start = time.monotonic()
-        status = subprocess.run(check.command, check=False).returncode
-        print(
-            f"{check.tool} {check.target}: exit {status} in {time.monotonic() - start:.2f}s",
-            flush=True,
-        )
-        if status:
-            if check.batch_targets:
-                print(
-                    f"{check.tool.capitalize()} unproven: {', '.join(check.batch_targets)}",
-                    flush=True,
-                )
-            return status
-    return 0
-
-
 def hosted_source_soldr() -> bool:
-    return any(
-        _env.get(key) == "true"
-        for key in (EnvKey.SOLDR_HOSTED_LINT_ATTESTATION, EnvKey.SOLDR_SIGNED_MAIN_LINT)
+    return _env.flag(EnvKey.SOLDR_HOSTED_LINT_ATTESTATION) or _env.flag(
+        EnvKey.SOLDR_SIGNED_MAIN_LINT
     )
 
 
+def _declared_targets(manifest_path: Path) -> list[str]:
+    manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    workspace = cast(Mapping[str, object], manifest["workspace"])
+    metadata = cast(Mapping[str, object], workspace["metadata"])
+    soldr_meta = cast(Mapping[str, object], metadata["soldr"])
+    raw_targets = soldr_meta["targets"]
+    if not isinstance(raw_targets, list):
+        raise ValueError("Cargo.toml workspace.metadata.soldr.targets must be a list")
+    targets: list[str] = []
+    for item in cast(list[object], raw_targets):
+        if not isinstance(item, str):
+            raise ValueError("Cargo.toml target entry must be a string")
+        targets.append(item)
+    return targets
+
+
 def run_rust_lint() -> int:
-    manifest = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
-    targets = manifest["workspace"]["metadata"]["soldr"]["targets"]
+    targets = _declared_targets(Path("Cargo.toml"))
     host_info = run_captured(["soldr", "rustc", "-vV"])
     if host_info.returncode:
         raise ValueError(host_info.output.strip())
@@ -730,14 +830,14 @@ def run_rust_lint() -> int:
         _env.get(EnvKey.CARGO_TARGET_DIR, "").strip() or "target"
     ).resolve()
     global _PREPARE_SOLDR_BIN
-    _PREPARE_SOLDR_BIN = "soldr"
+    _PREPARE_SOLDR_BIN = "soldr"  # pyright: ignore[reportConstantRedefinition]
     # Hosted lint already built and handed off to the checkout executable.
     # A second build profile would introduce another daemon image on the same
     # job cache root, which has a single owner across daemon generations.
     if not hosted_source_soldr() and needs_source_soldr(checks, changed):
         source = _source_soldr(host, base_target_dir / "lint-targets" / "bootstrap")
         soldr_bin = str(source)
-        _PREPARE_SOLDR_BIN = soldr_bin
+        _PREPARE_SOLDR_BIN = soldr_bin  # pyright: ignore[reportConstantRedefinition]
         # soldr#4757 / soldr#5022: the source-built soldr must never claim the
         # user's ~/.soldr (one daemon owns a root at a time; a different build
         # there locks out installed soldr builds mid-build). Share one
