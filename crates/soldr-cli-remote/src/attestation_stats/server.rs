@@ -81,6 +81,9 @@ pub async fn run(command: AttestationCommand) -> io::Result<i32> {
     Ok(0)
 }
 
+// One open per hourly prune tick: the loop is a timer, not a work loop, and
+// holding a connection for an hour between ticks buys nothing (soldr#5148).
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
 fn retain_recent_records(state: Arc<Server>) {
     kernal_api::rt::tokio::spawn(async move {
         let mut interval =
