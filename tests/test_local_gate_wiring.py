@@ -97,6 +97,15 @@ def test_hosted_attestation_lints_with_source_built_soldr() -> None:
     assert lint["steps"].index(build) < lint["steps"].index(
         steps["Local gate (lint lane)"]
     )
+    shutdown = steps["Shut down hosted lint Soldr daemon"]
+    assert shutdown["if"] == steps["Release forge environment"]["if"]
+    assert "cache shutdown" in shutdown["run"]
+    assert "broker remove" in shutdown["run"]
+    assert (
+        lint["steps"].index(steps["Local gate (lint lane)"])
+        < lint["steps"].index(shutdown)
+        < lint["steps"].index(steps["Release forge environment"])
+    )
 
 
 @pytest.mark.parametrize("failures", [[], ["missing"], ["bad-stamp"], ["malformed"]])

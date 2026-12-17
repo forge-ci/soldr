@@ -87,6 +87,10 @@ pub fn with_generation_key<R>(service_name: &str, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+pub(crate) fn current_generation_key() -> Option<String> {
+    resolved_generation_key()
+}
+
 pub(crate) fn generation_state_dir(paths: &SoldrPaths) -> PathBuf {
     let dir = soldr_daemon_dir(paths);
     match resolved_generation_key() {

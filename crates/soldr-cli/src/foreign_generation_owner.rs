@@ -117,13 +117,64 @@ fn resolve_compile_route_with_grace(
                 std::thread::sleep(poll_interval);
             }
             Err(err) => {
-                return ForeignRouteResolution::IncompatibleForeign {
-                    owner,
-                    reason: format!("active root owner is not reachable for adoption ({err:?})"),
-                };
+                let reason = describe_unreachable_foreign_owner(paths, &owner, &err);
+                return ForeignRouteResolution::IncompatibleForeign { owner, reason };
             }
         }
     }
+}
+
+fn describe_unreachable_foreign_owner(
+    paths: &SoldrPaths,
+    owner: &GenerationOwner,
+    err: &client::ClientError,
+) -> String {
+    let lock_status = crate::daemon::lifecycle::RootOwnershipGuard::lock_status(paths);
+    let exe_exists = owner.exe.exists();
+    let broker_socket = crate::broker_identity::ResolvedBrokerEndpoint::resolve()
+        .map(|endpoint| {
+            if endpoint.bind_endpoint == endpoint.logical_socket_path {
+                endpoint.bind_endpoint
+            } else {
+                format!(
+                    "{} (logical {})",
+                    endpoint.bind_endpoint, endpoint.logical_socket_path
+                )
+            }
+        })
+        .unwrap_or_else(|_| "<unresolved>".to_string());
+    describe_unreachable_foreign_owner_with(err, lock_status, exe_exists, &broker_socket)
+}
+
+fn describe_unreachable_foreign_owner_with(
+    err: &client::ClientError,
+    lock_status: crate::daemon::lifecycle::RootLockStatus,
+    exe_exists: bool,
+    broker_socket: &str,
+) -> String {
+    if matches!(err, client::ClientError::NotRunning) {
+        if lock_status == crate::daemon::lifecycle::RootLockStatus::Held && exe_exists {
+            return format!(
+                "active root owner is not reachable on this broker ({err:?}; \
+                 root-owner.lock={}, owner_exe_exists={exe_exists}, \
+                 caller_broker={broker_socket} — likely owned by a live daemon managed \
+                 by a different broker instance)",
+                lock_status.as_str(),
+            );
+        }
+        return format!(
+            "active root owner is not reachable for adoption ({err:?}; \
+             root-owner.lock={}, owner_exe_exists={exe_exists}, \
+             caller_broker={broker_socket} — possible stale or recycled-PID claim)",
+            lock_status.as_str(),
+        );
+    }
+    format!(
+        "active root owner is not reachable for adoption ({err:?}; \
+         root-owner.lock={}, owner_exe_exists={exe_exists}, \
+         caller_broker={broker_socket})",
+        lock_status.as_str(),
+    )
 }
 
 pub(crate) fn incompatible_foreign_owner_message(
@@ -398,5 +449,80 @@ mod tests {
             "expected UseOwn once exiting foreign claim cleared, got {resolution:?}"
         );
         assert_eq!(probes.get(), 2);
+    }
+
+    #[test]
+    fn not_running_diagnostic_distinguishes_different_broker_from_stale_claim() {
+        use crate::daemon::lifecycle::RootLockStatus;
+
+        let different_broker = describe_unreachable_foreign_owner_with(
+            &client::ClientError::NotRunning,
+            RootLockStatus::Held,
+            true,
+            "/tmp/s4/soldr-broker.sock",
+        );
+        assert!(
+            different_broker.contains("different broker instance"),
+            "{different_broker}"
+        );
+        assert!(
+            different_broker.contains("root-owner.lock=held"),
+            "{different_broker}"
+        );
+        assert!(
+            different_broker.contains("owner_exe_exists=true"),
+            "{different_broker}"
+        );
+        assert!(
+            different_broker.contains("caller_broker=/tmp/s4/soldr-broker.sock"),
+            "{different_broker}"
+        );
+
+        let stale_claim = describe_unreachable_foreign_owner_with(
+            &client::ClientError::NotRunning,
+            RootLockStatus::Absent,
+            false,
+            "/tmp/s4/soldr-broker.sock",
+        );
+        assert!(
+            stale_claim.contains("stale or recycled-PID claim"),
+            "{stale_claim}"
+        );
+        assert!(
+            stale_claim.contains("root-owner.lock=absent"),
+            "{stale_claim}"
+        );
+        assert!(
+            stale_claim.contains("owner_exe_exists=false"),
+            "{stale_claim}"
+        );
+    }
+
+    #[test]
+    fn resolves_not_running_with_held_lock_and_diagnostic_fields() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(tmp.path().join("root"));
+        write_claim(&paths, "soldr-daemon-gen-a");
+        let _guard = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths)
+            .expect("io ok")
+            .expect("lock acquired");
+
+        let resolution = resolve_compile_route_with_grace(
+            &paths,
+            "soldr-daemon-gen-b",
+            Duration::from_millis(20),
+            Duration::from_millis(5),
+            |_| Err(client::ClientError::NotRunning),
+        );
+        match resolution {
+            ForeignRouteResolution::IncompatibleForeign { owner, reason } => {
+                assert_eq!(owner.generation, "soldr-daemon-gen-a");
+                assert!(reason.contains("root-owner.lock=held"), "{reason}");
+                assert!(reason.contains("owner_exe_exists=true"), "{reason}");
+                assert!(reason.contains("caller_broker="), "{reason}");
+                assert!(reason.contains("different broker instance"), "{reason}");
+            }
+            other => panic!("expected IncompatibleForeign, got {other:?}"),
+        }
     }
 }

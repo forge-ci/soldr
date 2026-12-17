@@ -60,12 +60,86 @@ pub fn pid_is_alive(pid: u32) -> bool {
     crate::daemon::lifecycle::pid_is_alive(pid)
 }
 
+/// True when `owner`'s recorded PID is still alive AND — whenever the OS lets
+/// us inspect that PID's executable image — still matches the recorded daemon
+/// executable. When executable inspection is unavailable (e.g. a different UID
+/// process reusing the PID), rejects claims whose recorded image path does not
+/// even exist on disk (such as a cross-slot path baked into a read-only cache
+/// layer).
+pub(crate) fn owner_is_live(owner: &GenerationOwner) -> bool {
+    owner_is_live_with(
+        owner,
+        pid_is_alive,
+        crate::platform::process::inspect::executable_path,
+    )
+}
+
+fn normalized_exe_path(path: &std::path::Path) -> PathBuf {
+    let stripped = path
+        .to_str()
+        .and_then(|raw| raw.strip_suffix(" (deleted)"))
+        .map(PathBuf::from);
+    let candidate = stripped.as_deref().unwrap_or(path);
+    std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf())
+}
+
+pub(crate) fn owner_is_live_with(
+    owner: &GenerationOwner,
+    is_alive: impl Fn(u32) -> bool,
+    exe_path: impl Fn(u32) -> Option<PathBuf>,
+) -> bool {
+    if !is_alive(owner.pid) {
+        return false;
+    }
+    if let Some(actual) = exe_path(owner.pid) {
+        return normalized_exe_path(&actual) == normalized_exe_path(&owner.exe);
+    }
+    owner.exe.exists()
+}
+
 /// Live generation owners currently recorded under `paths` (soldr#4757).
+///
+/// If `root-owner.lock` exists on disk and is unlocked, no live daemon owns
+/// `paths.root` and every leftover route claim is stale.
 pub fn live_generation_owners(paths: &SoldrPaths) -> Vec<GenerationOwner> {
+    if !crate::daemon::lifecycle::RootOwnershipGuard::is_lock_held_if_present(paths) {
+        return Vec::new();
+    }
     recorded_generation_owners(paths)
         .into_iter()
-        .filter(|owner| pid_is_alive(owner.pid))
+        .filter(owner_is_live)
         .collect()
+}
+
+/// Remove stale `broker-route-claim.pb` files from every generation other than
+/// `own_generation` once the caller holds the exclusive `root-owner.lock`.
+///
+/// Because `root-owner.lock` is exclusive across all generations on a root,
+/// any claim left behind under another generation (for example from a prior
+/// container baked into a read-only cache layer or a crashed predecessor) is
+/// guaranteed stale and would otherwise accumulate across cache generations.
+pub(crate) fn prune_foreign_generation_claims(paths: &SoldrPaths, own_generation: Option<&str>) {
+    let daemon_dir = crate::cache_lib::soldr_daemon_dir(paths);
+    let claim_file = super::backend_handle_adoption::BROKER_ROUTE_CLAIM_FILE;
+    if own_generation.is_some() {
+        let _ = std::fs::remove_file(daemon_dir.join(claim_file));
+    }
+    let generations_dir = daemon_dir.join("generations");
+    let Ok(entries) = std::fs::read_dir(&generations_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().ok().is_some_and(|ft| ft.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let name = entry.file_name();
+        if own_generation.is_some_and(|own| name == own) {
+            continue;
+        }
+        let _ = std::fs::remove_file(path.join(claim_file));
+        let _ = std::fs::remove_dir(&path);
+    }
 }
 
 /// First live owner recorded under a different generation route than
