@@ -11,7 +11,7 @@
 //! archive for itself.
 
 use super::cook_hydrate::resolve_profile_name;
-use super::subcommand::first_cargo_subcommand_index;
+use soldr_core::cargo_args::{CargoSubcommand, ChefPhase, ParsedCargoInvocation};
 
 /// Never set by a user; `soldr cook` sets it for itself.
 const SOLDR_COOK_HYDRATE_PROFILE_ENV: &str = "SOLDR_COOK_HYDRATE_PROFILE";
@@ -24,9 +24,10 @@ pub(crate) fn publish_cook_profile(profile: &str) {
 /// The profile whose archive this front-door run should hydrate: the enclosing
 /// cook's for its `cargo chef prepare`, otherwise the one the argv names.
 pub(super) fn hydrate_profile_name(args: &[String]) -> String {
-    let is_chef_prepare = first_cargo_subcommand_index(args).is_some_and(|idx| {
-        args[idx] == "chef" && args.get(idx + 1).is_some_and(|arg| arg == "prepare")
-    });
+    let is_chef_prepare = matches!(
+        ParsedCargoInvocation::parse(args).subcommand,
+        Some(CargoSubcommand::Chef(ChefPhase::Prepare))
+    );
     if is_chef_prepare {
         if let Ok(profile) = crate::core::EnvKey::SoldrCookHydrateProfile.var() {
             if !profile.trim().is_empty() {

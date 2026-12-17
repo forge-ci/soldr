@@ -16,6 +16,7 @@
 
 use std::time::SystemTime;
 
+use crate::compiler_command::CompilerCommand;
 use crate::daemon::protocol::{CompileLifecycle, CompileRequest};
 
 /// Build a [`CompileRequest`] from a rustc-style argv (`argv[0]` is the rustc
@@ -58,7 +59,8 @@ fn build_compile_lifecycle_from(
         .1
         .parse::<u64>()
         .ok()?;
-    let rustc_args = rustc_argv.get(1..).unwrap_or_default();
+    let command = CompilerCommand::classify(rustc_argv);
+    let rustc_args = command.and_then(|cmd| cmd.rustc_args()).unwrap_or_default();
     let cargo_target_dir = env
         .iter()
         .find(|(k, _)| k == "CARGO_TARGET_DIR")
@@ -66,12 +68,17 @@ fn build_compile_lifecycle_from(
     let target_dir =
         // The client's CARGO_TARGET_DIR, never the daemon's own (soldr#3644);
         // no cwd: a relative value falls through to the out-dir walk.
+        // Only Rust invocations pass `--out-dir`; C/C++ passes empty args here.
         soldr_cache::cache_lib::target_registry::resolve_workspace_target_dir_with(
             rustc_args,
             cargo_target_dir,
             None,
         )
-        .or_else(|| target_dir_from_cachedir_tag(rustc_args))
+        .or_else(|| {
+            command
+                .and_then(|cmd| cmd.out_dir())
+                .and_then(target_dir_from_cachedir_tag)
+        })
         .or_else(|| {
             // Native compilers launched by build scripts have no --out-dir.
             // Cargo supplies the script's OUT_DIR even for an implicit target.
@@ -85,7 +92,8 @@ fn build_compile_lifecycle_from(
         })?;
     Some(CompileLifecycle {
         session_id,
-        crate_name: parse_crate_name(rustc_args)
+        crate_name: command
+            .and_then(|cmd| cmd.crate_name())
             .unwrap_or("unknown")
             .to_string(),
         target_dir: target_dir.display().to_string(),
@@ -96,38 +104,13 @@ fn build_compile_lifecycle_from(
 /// Fallback for a relocated target dir not named `target` (e.g. a custom
 /// `CARGO_TARGET_DIR` the client did not forward): walk up from `--out-dir`
 /// to the nearest ancestor holding cargo's `CACHEDIR.TAG`.
-fn target_dir_from_cachedir_tag(args: &[String]) -> Option<std::path::PathBuf> {
-    let mut iter = args.iter();
-    let mut out_dir = None;
-    while let Some(arg) = iter.next() {
-        if arg == "--out-dir" {
-            out_dir = iter.next().cloned();
-            break;
-        }
-        if let Some(rest) = arg.strip_prefix("--out-dir=") {
-            out_dir = Some(rest.to_string());
-            break;
-        }
-    }
-    let out_dir = std::path::PathBuf::from(out_dir?);
+fn target_dir_from_cachedir_tag(out_dir: &str) -> Option<std::path::PathBuf> {
+    let out_dir = std::path::PathBuf::from(out_dir);
     let found = out_dir
         .ancestors()
         .find(|dir| dir.join("CACHEDIR.TAG").is_file())?
         .to_path_buf();
     Some(std::fs::canonicalize(&found).unwrap_or(found))
-}
-
-fn parse_crate_name(args: &[String]) -> Option<&str> {
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        if arg == "--crate-name" {
-            return args.next().map(String::as_str);
-        }
-        if let Some(value) = arg.strip_prefix("--crate-name=") {
-            return Some(value);
-        }
-    }
-    None
 }
 
 fn current_unix_ms() -> i64 {

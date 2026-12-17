@@ -267,11 +267,12 @@ pub(crate) fn find_base_target_dir(cwd: &Path) -> PathBuf {
 /// Host `clippy` keeps the base target dir warm; host `dylint` already uses
 /// `<base>/dylint/target/<toolchain>` (disjoint from host `clippy`).
 pub(crate) fn disjoint_target_dir(base_target_dir: &Path, args: &[String]) -> Option<PathBuf> {
-    if has_explicit_target_dir(args) {
+    let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
+    if parsed.has_target_dir_flag {
         return None;
     }
-    let target = target_arg_value(args)?;
-    let subcommand = cargo_front_door::first_cargo_subcommand(args)?;
+    let target = parsed.first_target()?;
+    let subcommand = parsed.raw_subcommand(args)?;
     let sanitized: String = target
         .chars()
         .map(|ch| {
@@ -289,9 +290,9 @@ pub(crate) fn disjoint_target_dir(base_target_dir: &Path, args: &[String]) -> Op
     )
 }
 
+#[cfg(test)]
 fn has_explicit_target_dir(args: &[String]) -> bool {
-    args.iter()
-        .any(|arg| arg == "--target-dir" || arg.starts_with("--target-dir="))
+    soldr_core::cargo_args::ParsedCargoInvocation::parse(args).has_target_dir_flag
 }
 
 struct RunningStep {

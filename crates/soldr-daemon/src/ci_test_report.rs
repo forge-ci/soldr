@@ -4,13 +4,14 @@
 //! This module only writes a local, explicitly requested JSONL artifact; it
 //! never affects Cargo's freshness decision or the compiler result.
 
+use crate::compiler_command::CompilerCommand;
 use crate::daemon::protocol::CompileRequest;
 use kernal_api::hash::Sha256Hasher;
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use zccache::compiler::{detect_family, CompilerFamily};
+use zccache::compiler::CompilerFamily;
 
 use crate::core::{CI_TEST_REPORT_PATH_ENV_VAR, CI_TEST_STAGE_ENV_VAR};
 use crate::platform::sync::Mutex;
@@ -93,22 +94,50 @@ pub(crate) fn record(report: PreparedReport, cache_outcome: i32) {
 }
 
 fn normalized_identity(request: &CompileRequest) -> Identity {
-    let args = request.args.get(1..).unwrap_or_default();
-    let compiler = request.args.first().cloned().unwrap_or_default();
-    let (crate_name, crate_types, target, source, cfg, codegen) =
-        if let Some(family) = c_family_compiler(&compiler) {
-            let (target, source, cfg, codegen) = extract_c_identity_fields(family, args);
-            (None, Vec::new(), target, source, cfg, codegen)
-        } else {
-            let values = |flag: &str| flag_values(args, flag);
-            (
-                values("--crate-name").into_iter().next(),
-                values("--crate-type"),
-                values("--target").into_iter().next(),
-                args.iter().find(|arg| arg.ends_with(".rs")).cloned(),
-                values("--cfg"),
-                values("-C"),
-            )
+    let (compiler, crate_name, crate_types, target, source, cfg, codegen) =
+        match CompilerCommand::classify(&request.args) {
+            Some(CompilerCommand::Cxx {
+                compiler,
+                family,
+                args,
+            }) => {
+                let (target, source, cfg, codegen) = extract_c_identity_fields(family, args);
+                (
+                    compiler.to_string(),
+                    None,
+                    Vec::new(),
+                    target,
+                    source,
+                    cfg,
+                    codegen,
+                )
+            }
+            Some(CompilerCommand::Rustc { compiler, args })
+            | Some(CompilerCommand::NestedDriver {
+                driver: compiler,
+                args,
+                ..
+            }) => {
+                let values = |flag: &str| flag_values(args, flag);
+                (
+                    compiler.to_string(),
+                    values("--crate-name").into_iter().next(),
+                    values("--crate-type"),
+                    values("--target").into_iter().next(),
+                    args.iter().find(|arg| arg.ends_with(".rs")).cloned(),
+                    values("--cfg"),
+                    values("-C"),
+                )
+            }
+            None => (
+                String::new(),
+                None,
+                Vec::new(),
+                None,
+                None,
+                Vec::new(),
+                Vec::new(),
+            ),
         };
     let mut cargo_features: Vec<String> = request
         .env
@@ -151,26 +180,6 @@ fn normalized_identity(request: &CompileRequest) -> Identity {
         cargo_features,
         rustflags,
     }
-}
-
-fn c_family_compiler(compiler: &str) -> Option<CompilerFamily> {
-    if compiler.is_empty() {
-        return None;
-    }
-    let basename = compiler.rsplit(['/', '\\']).next().unwrap_or(compiler);
-    let stem = basename
-        .strip_suffix(".exe")
-        .or_else(|| basename.strip_suffix(".EXE"))
-        .unwrap_or(basename);
-    if stem == "rustdoc" || stem.starts_with("rustdoc-") {
-        return None;
-    }
-    let family = detect_family(compiler);
-    matches!(
-        family,
-        CompilerFamily::Gcc | CompilerFamily::Clang | CompilerFamily::Msvc
-    )
-    .then_some(family)
 }
 
 const C_SOURCE_EXTENSIONS: &[&str] = &["c", "cc", "cpp", "cxx", "c++", "s", "m", "mm"];

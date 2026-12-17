@@ -633,27 +633,6 @@ fn run_pre_path_hooks(
     profile.mark("gc_startup_warning");
 }
 
-/// Whether the cargo subcommand builds through a target-aware PyO3 plan.
-fn cargo_subcommand_builds_pyo3(cargo_subcommand: Option<&str>) -> bool {
-    matches!(
-        cargo_subcommand,
-        Some(
-            "b" | "build"
-                | "c"
-                | "check"
-                | "t"
-                | "test"
-                | "bench"
-                | "d"
-                | "doc"
-                | "r"
-                | "run"
-                | "clippy"
-                | "fix"
-        )
-    ) || cargo_subcommand == Some(concat!("rust", "c"))
-}
-
 /// The inputs to the child's PATH, target and linker setup.
 struct ChildPathSpec<'a> {
     args: &'a [String],
@@ -682,7 +661,11 @@ async fn apply_child_path_and_target(
     spec: ChildPathSpec<'_>,
 ) -> Result<ChildPathOutcome, SoldrError> {
     let args = spec.args;
-    let pyo3_build = cargo_subcommand_builds_pyo3(first_cargo_subcommand(args));
+    let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
+    let pyo3_build = parsed
+        .subcommand
+        .as_ref()
+        .is_some_and(soldr_core::cargo_args::CargoSubcommand::builds_pyo3);
     let dylint_shim_guard = if spec.dylint_active && crate::shim_dir::should_install_shims() {
         Some(crate::shim_dir::build_dylint_shim_dir()?)
     } else {

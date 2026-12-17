@@ -30,6 +30,7 @@ pub mod admission_progress;
 pub(crate) mod amalgamation;
 pub(crate) mod ci_test_report;
 pub(crate) mod compile_limit;
+pub mod compiler_command;
 mod compiler_exit;
 pub mod daemon;
 pub mod frontend_budget;

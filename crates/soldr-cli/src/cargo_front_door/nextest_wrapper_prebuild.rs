@@ -17,6 +17,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::core::SoldrError;
+use soldr_core::cargo_args::{CargoProfile, ParsedCargoInvocation};
 
 const WRAPPER_PACKAGE: &str = "soldr-nextest-wrapper";
 const NEXTEST_CONFIG_REL: &str = ".config/nextest.toml";
@@ -112,7 +113,10 @@ pub(super) fn plan_prebuild(
     env_target_dir: Option<&str>,
     env_target: Option<&str>,
 ) -> Option<PrebuildPlan> {
-    let parsed = parse_nextest_run_args(args)?;
+    let parsed = ParsedCargoInvocation::parse(args);
+    if !parsed.is_executing_nextest_run() {
+        return None;
+    }
     let search_start = parsed
         .manifest_path
         .as_deref()
@@ -138,12 +142,9 @@ pub(super) fn plan_prebuild(
     } else {
         cwd.join(target_dir_raw)
     };
-    let triple = parsed.target.as_deref().or(env_target);
-    let cargo_profile = parsed.cargo_profile.as_deref().unwrap_or("test");
-    let profile_dir_name = match cargo_profile {
-        "test" | "dev" => "debug",
-        other => other,
-    };
+    let triple = parsed.first_target().or(env_target);
+    let cargo_profile = parsed.effective_profile().unwrap_or(CargoProfile::Test);
+    let profile_dir_name = cargo_profile.target_dir_name();
 
     let mut profile_dir = target_dir.clone();
     if let Some(triple) = triple {
@@ -159,7 +160,7 @@ pub(super) fn plan_prebuild(
         "--bin".to_string(),
         WRAPPER_PACKAGE.to_string(),
         "--profile".to_string(),
-        cargo_profile.to_string(),
+        cargo_profile.as_str().to_string(),
     ];
     if let Some(triple) = triple {
         build_args.push("--target".to_string());
@@ -177,106 +178,6 @@ pub(super) fn plan_prebuild(
         profile_dir,
         build_args,
     })
-}
-
-#[derive(Debug, Default)]
-struct ParsedNextestRun {
-    cargo_profile: Option<String>,
-    target: Option<String>,
-    target_dir: Option<String>,
-    manifest_path: Option<String>,
-}
-
-fn parse_nextest_run_args(args: &[String]) -> Option<ParsedNextestRun> {
-    let mut iter = args.iter().enumerate();
-    let mut saw_nextest = false;
-    let mut run_index = None;
-    for (idx, arg) in &mut iter {
-        if arg == "--" {
-            return None;
-        }
-        if !saw_nextest {
-            if arg.starts_with('-') || arg.starts_with('+') {
-                continue;
-            }
-            if arg == "nextest" {
-                saw_nextest = true;
-                continue;
-            }
-            return None;
-        }
-        if arg == "run" || arg == "r" {
-            run_index = Some(idx);
-            break;
-        }
-        if !arg.starts_with('-') {
-            return None;
-        }
-    }
-    let start = run_index? + 1;
-    let mut parsed = ParsedNextestRun::default();
-    let mut i = start;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if arg == "--" {
-            break;
-        }
-        match arg {
-            "--no-run" | "--list" | "-h" | "--help" | "-V" | "--version" => return None,
-            "--archive-file" => return None,
-            s if s.starts_with("--archive-file=") => return None,
-            "-r" | "--release" => {
-                parsed.cargo_profile = Some("release".to_string());
-            }
-            "--cargo-profile" => {
-                i += 1;
-                if let Some(val) = args.get(i) {
-                    parsed.cargo_profile = Some(val.clone());
-                }
-            }
-            s if s.starts_with("--cargo-profile=") => {
-                if let Some(val) = s.strip_prefix("--cargo-profile=") {
-                    parsed.cargo_profile = Some(val.to_string());
-                }
-            }
-            "--target" => {
-                i += 1;
-                if let Some(val) = args.get(i) {
-                    parsed.target = Some(val.clone());
-                }
-            }
-            s if s.starts_with("--target=") => {
-                if let Some(val) = s.strip_prefix("--target=") {
-                    parsed.target = Some(val.to_string());
-                }
-            }
-            "--target-dir" => {
-                i += 1;
-                if let Some(val) = args.get(i) {
-                    parsed.target_dir = Some(val.clone());
-                }
-            }
-            s if s.starts_with("--target-dir=") => {
-                if let Some(val) = s.strip_prefix("--target-dir=") {
-                    parsed.target_dir = Some(val.to_string());
-                }
-            }
-            "--manifest-path" => {
-                i += 1;
-                if let Some(val) = args.get(i) {
-                    parsed.manifest_path = Some(val.clone());
-                }
-            }
-            s if s.starts_with("--manifest-path=") => {
-                if let Some(val) = s.strip_prefix("--manifest-path=") {
-                    parsed.manifest_path = Some(val.to_string());
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    Some(parsed)
 }
 
 fn find_nextest_wrapper_workspace(start: &Path) -> Option<PathBuf> {
@@ -415,5 +316,44 @@ mod tests {
             None
         )
         .is_none());
+    }
+
+    /// forge-ci/soldr#5132: leading `--manifest-path` before `nextest run` and
+    /// `--cargo-profile bench` resolving to `target/release/`.
+    #[test]
+    fn issue_5132_leading_manifest_path_and_bench_profile_dir() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        seed_workspace(tmp.path());
+        let manifest = tmp.path().join("Cargo.toml");
+        let plan = plan_prebuild(
+            &s(&[
+                "--manifest-path",
+                &manifest.to_string_lossy(),
+                "nextest",
+                "run",
+                "-p",
+                "soldr-cli",
+            ]),
+            tmp.path(),
+            None,
+            None,
+        )
+        .expect("leading --manifest-path before nextest run must produce a prebuild plan");
+        assert_eq!(
+            plan.wrapper_path,
+            tmp.path().join("target/debug/soldr-nextest-wrapper")
+        );
+
+        let bench_plan = plan_prebuild(
+            &s(&["nextest", "run", "--cargo-profile", "bench"]),
+            tmp.path(),
+            None,
+            None,
+        )
+        .expect("bench profile plan");
+        assert_eq!(
+            bench_plan.wrapper_path,
+            tmp.path().join("target/release/soldr-nextest-wrapper")
+        );
     }
 }

@@ -17,7 +17,7 @@ use crate::core::{CommandEnvExt as _, EnvKey};
 use crate::core::{SoldrError, SoldrPaths};
 use std::collections::BTreeSet;
 
-use super::subcommand::first_cargo_subcommand;
+use soldr_core::cargo_args::{CargoProfile, ParsedCargoInvocation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CargoProfileDebugDefault {
@@ -27,14 +27,19 @@ pub(crate) struct CargoProfileDebugDefault {
 }
 
 impl CargoProfileDebugDefault {
-    fn for_profile(profile: &str, value: &'static str) -> Option<Self> {
+    fn for_profile(profile: &CargoProfile, value: &'static str) -> Option<Self> {
         match profile {
-            "dev" | "debug" => Some(Self {
+            CargoProfile::Dev => Some(Self {
                 profile: "dev",
                 env_var: EnvKey::CargoProfileDevDebug,
                 value,
             }),
-            "test" => Some(Self {
+            CargoProfile::Custom(name) if name.as_str() == "debug" => Some(Self {
+                profile: "dev",
+                env_var: EnvKey::CargoProfileDevDebug,
+                value,
+            }),
+            CargoProfile::Test => Some(Self {
                 profile: "test",
                 env_var: EnvKey::CargoProfileTestDebug,
                 value,
@@ -121,20 +126,6 @@ enum WarningDecision {
     Suppress,
 }
 
-/// True when the argv is `cargo chef cook ...` (the phase that compiles), as
-/// opposed to `cargo chef prepare` or `cargo chef recipe`, which only read
-/// manifests. `chef` is the subcommand at [`first_cargo_subcommand_index`], so
-/// its phase is the next non-flag token after it.
-fn chef_phase_is_cook(args: &[String]) -> bool {
-    let Some(index) = super::subcommand::first_cargo_subcommand_index(args) else {
-        return false;
-    };
-    args[index + 1..]
-        .iter()
-        .find(|arg| !arg.starts_with('-'))
-        .is_some_and(|phase| phase == "cook")
-}
-
 fn cargo_profile_debug_default_for_args(
     args: &[String],
     msvc_target: bool,
@@ -144,12 +135,9 @@ fn cargo_profile_debug_default_for_args(
     // front door applies to the builds that later restore the layer, the
     // layer's fingerprints can never match and a HIT still recompiles every
     // external crate (forge-ci/soldr#4106). `prepare`/`recipe` build nothing,
-    // so only the `cook` phase is treated as a build.
-    let subcommand = match first_cargo_subcommand(args)? {
-        "chef" if chef_phase_is_cook(args) => "build",
-        "chef" => return None,
-        other => other,
-    };
+    // so `ParsedCargoInvocation::effective_profile` returns `None` for them.
+    let parsed = ParsedCargoInvocation::parse(args);
+    let profile = parsed.effective_profile()?;
     let value = if msvc_target {
         // soldr#2148: zccache retains the PDB beside an MSVC image, but a PDB
         // produced with debug=false contains public symbols without source
@@ -159,36 +147,7 @@ fn cargo_profile_debug_default_for_args(
     } else {
         "false"
     };
-
-    if subcommand == "nextest" {
-        if cargo_args_contain_release(args) {
-            return None;
-        }
-        if let Some(profile) = nextest_cargo_profile_arg_value(args) {
-            return CargoProfileDebugDefault::for_profile(&profile, value);
-        }
-        return CargoProfileDebugDefault::for_profile("test", value);
-    }
-
-    if cargo_args_contain_release(args) {
-        return None;
-    }
-
-    if let Some(profile) = cargo_profile_arg_value(args) {
-        return CargoProfileDebugDefault::for_profile(&profile, value);
-    }
-
-    match subcommand {
-        "t" | "test" => CargoProfileDebugDefault::for_profile("test", value),
-        "install" if cargo_install_args_contain_debug(args) => {
-            CargoProfileDebugDefault::for_profile("dev", value)
-        }
-        "install" | "bench" => None,
-        "b" | "build" | "c" | "check" | "d" | "doc" | "r" | "run" | "rustc" | "clippy" | "fix" => {
-            CargoProfileDebugDefault::for_profile("dev", value)
-        }
-        _ => None,
-    }
+    CargoProfileDebugDefault::for_profile(&profile, value)
 }
 
 fn cargo_invocation_targets_msvc(
@@ -230,7 +189,7 @@ fn cargo_config_args_build_targets(
 ) -> Result<Option<ConfiguredTargets>, SoldrError> {
     let cwd = std::env::current_dir()?;
     let mut selected = None;
-    for value in cargo_config_arg_values(args) {
+    for value in ParsedCargoInvocation::parse(args).config_overrides {
         let raw = value.trim();
         let path = std::path::Path::new(raw);
         let path = if path.is_absolute() {
@@ -375,81 +334,17 @@ fn cargo_profile_debug_env_var(profile: &str) -> Option<EnvKey> {
     }
 }
 
-fn cargo_args_contain_release(args: &[String]) -> bool {
-    args.iter()
-        .take_while(|arg| arg.as_str() != "--")
-        .any(|arg| arg == "--release" || arg == "-r")
-}
-
-fn nextest_cargo_profile_arg_value(args: &[String]) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--cargo-profile" {
-            return iter.next().cloned();
-        }
-        if let Some(value) = arg.strip_prefix("--cargo-profile=") {
-            return Some(value.to_string());
-        }
-    }
-    None
-}
-
-fn cargo_profile_arg_value(args: &[String]) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--profile" {
-            return iter.next().cloned();
-        }
-        if let Some(value) = arg.strip_prefix("--profile=") {
-            return Some(value.to_string());
-        }
-    }
-    None
-}
-
-fn cargo_install_args_contain_debug(args: &[String]) -> bool {
-    args.iter()
-        .take_while(|arg| arg.as_str() != "--")
-        .any(|arg| arg == "--debug")
-}
-
 fn cargo_config_args_specify_profile_debug(
     args: &[String],
     profiles: &[&str],
 ) -> Result<bool, SoldrError> {
     let cwd = std::env::current_dir()?;
-    for value in cargo_config_arg_values(args) {
+    for value in ParsedCargoInvocation::parse(args).config_overrides {
         if cargo_config_arg_specifies_profile_debug(&value, &cwd, profiles) {
             return Ok(true);
         }
     }
     Ok(false)
-}
-
-fn cargo_config_arg_values(args: &[String]) -> Vec<String> {
-    let mut values = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--config" {
-            if let Some(value) = iter.next() {
-                values.push(value.clone());
-            }
-            continue;
-        }
-        if let Some(value) = arg.strip_prefix("--config=") {
-            values.push(value.to_string());
-        }
-    }
-    values
 }
 
 fn cargo_config_arg_specifies_profile_debug(
@@ -570,7 +465,10 @@ pub(super) fn cargo_profile_lookup_start_dir_from(
     args: &[String],
     cwd: &std::path::Path,
 ) -> std::path::PathBuf {
-    let Some(manifest_path) = cargo_manifest_path_arg(args) else {
+    let Some(manifest_path) = ParsedCargoInvocation::parse(args)
+        .manifest_path
+        .map(std::path::PathBuf::from)
+    else {
         return cwd.to_path_buf();
     };
     let manifest_path = if manifest_path.is_absolute() {
@@ -583,22 +481,6 @@ pub(super) fn cargo_profile_lookup_start_dir_from(
         .filter(|path| !path.as_os_str().is_empty())
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| cwd.to_path_buf())
-}
-
-fn cargo_manifest_path_arg(args: &[String]) -> Option<std::path::PathBuf> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--manifest-path" {
-            return iter.next().map(std::path::PathBuf::from);
-        }
-        if let Some(value) = arg.strip_prefix("--manifest-path=") {
-            return Some(std::path::PathBuf::from(value));
-        }
-    }
-    None
 }
 
 fn find_workspace_manifest_path(start_dir: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -972,7 +854,28 @@ mod tests {
                 &["nextest".into(), "run".into(), "--cargo-profile=dev".into(),],
                 false
             ),
-            super::CargoProfileDebugDefault::for_profile("dev", "false")
+            super::CargoProfileDebugDefault::for_profile(&CargoProfile::Dev, "false")
+        );
+    }
+
+    /// forge-ci/soldr#5132: `-r` and `nextest --cargo-profile` suppress dev/test debug defaults.
+    #[test]
+    fn issue_5132_short_r_and_nextest_cargo_profile_suppress_debug_default() {
+        assert!(
+            cargo_profile_debug_default_for_args(&args(&["build", "-r"]), false).is_none(),
+            "build -r selects release and must not inject profile.dev.debug"
+        );
+        assert!(
+            cargo_profile_debug_default_for_args(&args(&["nextest", "run", "-r"]), false).is_none(),
+            "nextest run -r selects release and must not inject profile.test.debug"
+        );
+        assert!(
+            cargo_profile_debug_default_for_args(
+                &args(&["nextest", "run", "--cargo-profile", "ci-nextest"]),
+                false
+            )
+            .is_none(),
+            "nextest custom --cargo-profile must not inject profile.test.debug"
         );
     }
 }

@@ -299,3 +299,21 @@ fn canonical_dev_targets_tracks_target_breadth() {
         assert!(!select(CompilingVerb::Build, &args).dev_targets, "{args:?}");
     }
 }
+
+/// forge-ci/soldr#5132: `CompilingVerb::from_args` must recognize Cargo's
+/// short verb aliases `b`, `c`, and `t`.
+#[test]
+fn issue_5132_compiling_verb_recognizes_short_aliases() {
+    assert_eq!(
+        CompilingVerb::from_args(&["b".into()]),
+        Some(CompilingVerb::Build)
+    );
+    assert_eq!(
+        CompilingVerb::from_args(&["c".into()]),
+        Some(CompilingVerb::Check)
+    );
+    assert_eq!(
+        CompilingVerb::from_args(&["t".into()]),
+        Some(CompilingVerb::Test)
+    );
+}

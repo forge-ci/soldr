@@ -12,6 +12,9 @@ use crate::core::SoldrError;
 use crate::current_soldr_binary;
 use crate::lint_ci;
 use crate::lint_ci::model::OutputFormat;
+use crate::lint_invocation::{
+    build_dylint_steps, CargoLintInvocation, LintCargoTool, TargetKindScope, TargetTripleSpec,
+};
 use crate::lint_python::{self, PythonLintFlags};
 use crate::lint_shell;
 use crate::lint_steps::{self, PlannedStep};
@@ -296,53 +299,16 @@ impl LintPlan {
         // with `--all-targets`, because test and bench targets are full of it.
         // Precedence: explicit CLI target selectors > declarative
         // `[workspace.metadata.soldr.lint].dylint_targets` > `--all-targets`.
-        let mut dylint = vec!["dylint".into(), "--all".into(), "--".into()];
-        dylint.push("--workspace".into());
-        if !has_target_selector(&compiler_scope) {
-            if let Some(targets) = dylint_targets {
-                dylint.extend(targets.iter().map(|target| target.cargo_flag().to_string()));
-            } else {
-                dylint.push("--all-targets".into());
-            }
-        }
-        dylint.extend(compiler_scope);
-        if let Some(profile) = profile {
-            let mut dylint_scope = self.scope.clone();
-            if !has_target_selector(&dylint_scope) {
-                if let Some(targets) = dylint_targets {
-                    dylint_scope
-                        .extend(targets.iter().map(|target| target.cargo_flag().to_string()));
-                }
-            }
-            dylint = vec!["dylint".into(), "--all".into(), "--".into()];
-            dylint.extend(
-                cargo_front_door::canonical::scoped_args(
-                    profile,
-                    cargo_front_door::canonical::CompilingVerb::Check,
-                    &crate::core::TargetTriple::host()?.triple(),
-                    &dylint_scope,
-                )
-                .into_iter()
-                .skip(1),
-            );
-        }
-        if self.cross_dylint {
-            steps.push((LintStep::Dylint, "dylint".to_string(), dylint.clone()));
-            for target in cross_targets {
-                let mut cross_dylint = dylint.clone();
-                if let Some(index) = cross_dylint.iter().position(|arg| arg == "--target") {
-                    cross_dylint[index + 1] = target.clone();
-                } else {
-                    cross_dylint.extend(["--target".into(), target.clone()]);
-                }
-                steps.push((
-                    LintStep::Dylint,
-                    format!("dylint --target {target}"),
-                    cross_dylint,
-                ));
-            }
-        } else {
-            steps.push((LintStep::Dylint, "dylint".to_string(), dylint));
+        for (label, args) in build_dylint_steps(
+            &self.scope,
+            &compiler_scope,
+            cross_targets,
+            self.cross_dylint,
+            profile,
+            dylint_targets,
+            has_target_selector,
+        )? {
+            steps.push((LintStep::Dylint, label, args));
         }
 
         Ok(steps)
@@ -517,17 +483,14 @@ fn lint_clippy_args(
             scope,
         ));
     }
-    let mut args = vec![
-        "clippy".into(),
-        "--workspace".into(),
-        "--all-targets".into(),
-    ];
-    if let Some(target) = target {
-        args.extend(["--target".into(), target.into()]);
-    }
-    args.extend(scope.iter().cloned());
-    args.extend(["--".into(), "-D".into(), "warnings".into()]);
-    Ok(args)
+    let inv = CargoLintInvocation::from_scope(
+        LintCargoTool::Clippy,
+        scope,
+        TargetKindScope::AllTargets,
+        target.and_then(TargetTripleSpec::new),
+        vec!["-D".into(), "warnings".into()],
+    );
+    Ok(inv.to_cargo_args())
 }
 
 /// and the `--flag=value` spellings count.

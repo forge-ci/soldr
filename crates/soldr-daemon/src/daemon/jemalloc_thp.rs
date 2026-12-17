@@ -9,7 +9,7 @@
 //! `[never]`, when `SOLDR_DISABLE_JEMALLOC_THP=1` is set, or when the caller
 //! already supplied either variable, we leave the compile environment untouched.
 
-use std::path::Path;
+use crate::compiler_command::CompilerCommand;
 
 /// Jemalloc THP configuration injected for eligible Linux `rustc` children.
 pub const JEMALLOC_THP_MALLOC_CONF: &str = "thp:always,metadata_thp:always";
@@ -52,15 +52,7 @@ fn env_has_truthy_disable(env: &[(String, String)]) -> bool {
 }
 
 fn is_rustc_driver(rustc_argv: &[String]) -> bool {
-    let Some(program) = rustc_argv.first() else {
-        return false;
-    };
-    let stem = Path::new(program)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(program);
-    matches!(stem, "rustc" | "clippy-driver" | "dylint-driver")
-        || stem.starts_with("dylint-driver-")
+    CompilerCommand::classify(rustc_argv).is_some_and(|cmd| cmd.is_rustc_driver())
 }
 
 /// Deterministic decision + injection helper testable on every platform.
