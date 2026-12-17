@@ -764,23 +764,45 @@ fn requested_toolchain_channel(
             provenance: ChannelProvenance::Environment,
         });
     }
-    match crate::dylint_libraries::toolchain_state(workspace_root)? {
-        crate::dylint_libraries::LibraryToolchainState::Pinned { channel, .. } => {
+    if let Some((channel, from_root)) = crate::dylint_libraries::resolve_state_channel(
+        workspace_root,
+        crate::dylint_libraries::toolchain_state(workspace_root)?,
+    )? {
+        return Ok(RequestedChannel {
+            channel: Some(channel),
+            provenance: if from_root {
+                ChannelProvenance::RootManifest
+            } else {
+                ChannelProvenance::LintLibraries
+            },
+        });
+    }
+    // soldr#4611: a dated-nightly rust-toolchain.toml in the current directory
+    // (such as a lint library dir during cargo-dylint's nested build) or an
+    // enclosing workspace's library pin must beat a job-wide stable
+    // RUSTUP_TOOLCHAIN before we fall back to Tier 4.
+    let manifest = crate::core::read_rust_toolchain_manifest(workspace_root)?;
+    if let Some(channel) = manifest.channel.as_deref().filter(|c| is_dated_nightly(c)) {
+        return Ok(RequestedChannel {
+            channel: Some(channel.to_string()),
+            provenance: ChannelProvenance::RootManifest,
+        });
+    }
+    if let Some((root, state)) =
+        crate::dylint_libraries::enclosing_workspace_toolchain_state(workspace_root)?
+    {
+        if let Some((channel, from_root)) =
+            crate::dylint_libraries::resolve_state_channel(&root, state)?
+        {
             return Ok(RequestedChannel {
                 channel: Some(channel),
-                provenance: ChannelProvenance::LintLibraries,
+                provenance: if from_root {
+                    ChannelProvenance::RootManifest
+                } else {
+                    ChannelProvenance::LintLibraries
+                },
             });
         }
-        crate::dylint_libraries::LibraryToolchainState::InheritRoot { libraries } => {
-            return Ok(RequestedChannel {
-                channel: Some(crate::dylint_libraries::inherited_root_channel(
-                    workspace_root,
-                    &libraries,
-                )?),
-                provenance: ChannelProvenance::RootManifest,
-            });
-        }
-        crate::dylint_libraries::LibraryToolchainState::NoLibraries => {}
     }
     if let Some(channel) = rustup_toolchain {
         return Ok(RequestedChannel {
@@ -788,7 +810,6 @@ fn requested_toolchain_channel(
             provenance: ChannelProvenance::Environment,
         });
     }
-    let manifest = crate::core::read_rust_toolchain_manifest(workspace_root)?;
     Ok(match manifest.channel {
         Some(channel) => RequestedChannel {
             channel: Some(channel),

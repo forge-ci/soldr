@@ -132,6 +132,75 @@ pub(crate) fn toolchain_state(workspace_root: &Path) -> Result<LibraryToolchainS
     })
 }
 
+/// Resolve a non-empty [`LibraryToolchainState`] into `(channel, from_root_manifest)`.
+/// Returns `Ok(None)` when `state` is [`LibraryToolchainState::NoLibraries`].
+pub(crate) fn resolve_state_channel(
+    workspace_root: &Path,
+    state: LibraryToolchainState,
+) -> Result<Option<(String, bool)>, SoldrError> {
+    match state {
+        LibraryToolchainState::Pinned { channel, .. } => Ok(Some((channel, false))),
+        LibraryToolchainState::InheritRoot { libraries } => Ok(Some((
+            inherited_root_channel(workspace_root, &libraries)?,
+            true,
+        ))),
+        LibraryToolchainState::NoLibraries => Ok(None),
+    }
+}
+
+/// Walk enclosing workspace ancestors when `start` itself has no
+/// `[workspace.metadata.dylint]` table (soldr#4611). Returns the enclosing
+/// workspace root alongside its resolved [`LibraryToolchainState`], stopping
+/// once a workspace manifest or `.git` boundary is reached.
+pub(crate) fn enclosing_workspace_toolchain_state(
+    start: &Path,
+) -> Result<Option<(PathBuf, LibraryToolchainState)>, SoldrError> {
+    for ancestor in start.ancestors().skip(1) {
+        let manifest_path = ancestor.join("Cargo.toml");
+        if manifest_path.is_file() {
+            let state = toolchain_state(ancestor)?;
+            if !matches!(state, LibraryToolchainState::NoLibraries) {
+                return Ok(Some((ancestor.to_path_buf(), state)));
+            }
+            if std::fs::read_to_string(&manifest_path)
+                .ok()
+                .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+                .is_some_and(|value| value.get("workspace").is_some())
+            {
+                break;
+            }
+        }
+        if ancestor.join(".git").exists() {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// Detect a hollow `cargo-dylint` exit-0 run where Dylint reported
+/// `"No libraries were found."` even though this workspace declares Dylint
+/// libraries (soldr#4175).
+pub(crate) fn hollow_pass_reason(workspace_root: &Path, output: Option<&str>) -> Option<String> {
+    let text = output?;
+    if !text.contains("No libraries were found.") {
+        return None;
+    }
+    let libraries = match library_directories(workspace_root) {
+        Ok(dirs) if !dirs.is_empty() => dirs,
+        _ => enclosing_workspace_toolchain_state(workspace_root)
+            .ok()
+            .flatten()
+            .and_then(|(root, _)| library_directories(&root).ok())
+            .filter(|dirs| !dirs.is_empty())?,
+    };
+    Some(format!(
+        "cargo-dylint reported \"No libraries were found.\" while workspace {} declares {} \
+         Dylint library directory(ies) (soldr#4175); refusing hollow pass",
+        workspace_root.display(),
+        libraries.len()
+    ))
+}
+
 /// Resolve and validate the root channel inherited by the named libraries.
 ///
 /// This check deliberately happens before toolchain-map or catalogue access:
@@ -548,5 +617,43 @@ mod tests {
             "nightly-2026-11-13"
         );
         assert_eq!(canonical_channel("1.95.0"), "1.95.0");
+    }
+
+    #[test]
+    fn hollow_pass_reason_flags_no_libraries_found_when_workspace_declares_libraries() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = []\n\n[workspace.metadata.dylint]\nlibraries = [{ path = \"dylints/*\" }]\n",
+        )
+        .expect("write workspace Cargo.toml");
+        std::fs::create_dir_all(dir.path().join("dylints/demo")).expect("create lib dir");
+
+        let hollow = "Warning: failed to interpret `cargo metadata`'s json\nWarning: No libraries were found.\n";
+        let reason = hollow_pass_reason(dir.path(), Some(hollow))
+            .expect("hollow pass must be flagged when libraries are declared");
+        assert!(reason.contains("No libraries were found."), "{reason}");
+        assert!(reason.contains("soldr#4175"), "{reason}");
+
+        assert_eq!(
+            hollow_pass_reason(
+                dir.path(),
+                Some("Checking with toolchain `nightly-2026-11-13`")
+            ),
+            None,
+            "real dylint output must not be flagged"
+        );
+
+        let empty_ws = kernal_api::fs::TemporaryDirectory::new().expect("empty ws");
+        std::fs::write(
+            empty_ws.path().join("Cargo.toml"),
+            "[workspace]\nmembers = []\n",
+        )
+        .expect("write empty workspace");
+        assert_eq!(
+            hollow_pass_reason(empty_ws.path(), Some(hollow)),
+            None,
+            "workspace declaring no dylint libraries must not be flagged"
+        );
     }
 }

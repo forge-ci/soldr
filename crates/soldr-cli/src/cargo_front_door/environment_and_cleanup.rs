@@ -27,13 +27,19 @@ struct FreshSoldrWorkspaceEnvGuard {
 impl FreshSoldrWorkspaceEnvGuard {
     fn apply_unless_trusted(trust_inherited_soldr_env: bool) -> Self {
         if trust_inherited_soldr_env {
-            return Self { _hidden: Default::default() };
+            return Self {
+                _hidden: Default::default(),
+            };
         }
         let node_cache = crate::cache_lib::forge_node_zccache_dir().is_some();
-        let keys: Vec<_> = INHERITED_SOLDR_WORKSPACE_ENV_VARS.iter().copied()
+        let keys: Vec<_> = INHERITED_SOLDR_WORKSPACE_ENV_VARS
+            .iter()
+            .copied()
             .filter(|&key| !node_cache || key != crate::core::EnvKey::ZccacheCacheDir)
             .collect();
-        Self { _hidden: crate::core::env::HiddenEnvironment::hide(&keys, "SETUP_SOLDR_") }
+        Self {
+            _hidden: crate::core::env::HiddenEnvironment::hide(&keys, "SETUP_SOLDR_"),
+        }
     }
 }
 
@@ -120,7 +126,9 @@ fn strip_dylint_dependency_cook_flag(args: &[String]) -> (Vec<String>, bool) {
 /// than guess.
 fn resolve_target_dir_for_hooks(args: &[String]) -> Option<std::path::PathBuf> {
     let cwd = std::env::current_dir().ok()?;
-    crate::core::cargo_target_dir::resolve_cargo_target_dir(&crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(&cwd, args))
+    crate::core::cargo_target_dir::resolve_cargo_target_dir(
+        &crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(&cwd, args),
+    )
 }
 
 /// soldr#3203 test tripwire: refuse a build or unmediated compile whose target
@@ -170,9 +178,7 @@ fn cleanup_after_aborted_cargo_run(
 ) -> CargoAbortCleanupReport {
     let orphan_rmetas_pruned = cache_plan
         .target_dir_for_hooks(args)
-        .map(|target_dir| {
-            orphan_rmeta::prune_orphan_rmetas_after_failed_build(&target_dir)
-        })
+        .map(|target_dir| orphan_rmeta::prune_orphan_rmetas_after_failed_build(&target_dir))
         .unwrap_or(0);
     let incremental_dirs_removed = if timeout {
         cache_plan
@@ -296,6 +302,11 @@ fn augment_aborted_cargo_error(
 fn scrub_soldr_cache_lifecycle_env_for_child_cargo(command: &mut std::process::Command) {
     command.env_remove_key(crate::core::EnvKey::SoldrCacheLifecycle);
     command.env_remove_key(crate::core::EnvKey::SoldrCacheShutdownTimeoutSecs);
+    // soldr#4175: `--porcelain` / `SOLDR_PORCELAIN` is consumed by this
+    // top-level front door. Letting Cargo inherit it turns nested shim
+    // invocations (such as `cargo-dylint`'s `cargo metadata`) into porcelain
+    // JSON reports instead of Cargo's real stdout.
+    command.env_remove_key(crate::core::EnvKey::SoldrPorcelain);
 }
 
 /// Keep panic backtraces, drop library-error backtraces, for the child Cargo.
@@ -346,7 +357,9 @@ fn scrub_inherited_soldr_workspace_env_for_child_cargo(command: &mut std::proces
     if let Some(path) = node_cache {
         command.env_key(crate::core::EnvKey::ZccacheCacheDir, path);
     }
-    crate::core::env::remove_inherited_where(command, |name, _| name.to_string_lossy().starts_with("SETUP_SOLDR_"));
+    crate::core::env::remove_inherited_where(command, |name, _| {
+        name.to_string_lossy().starts_with("SETUP_SOLDR_")
+    });
 }
 
 fn maybe_apply_rustfmt_zccache_shim(
@@ -363,7 +376,8 @@ fn maybe_apply_rustfmt_zccache_shim(
 
     match crate::shim_dir::build_shim_dir() {
         Ok(guard) => {
-            command.env_key(crate::core::EnvKey::Rustfmt,
+            command.env_key(
+                crate::core::EnvKey::Rustfmt,
                 crate::shim_dir::shim_tool_path(&guard.path, "rustfmt"),
             );
             command.env_key(crate::core::EnvKey::SoldrChildShimsActive, "1");
@@ -409,5 +423,28 @@ impl ZthreadsRetryContext {
         retry_args.push(String::from("cargo"));
         retry_args.extend_from_slice(&self.original_cargo_args);
         retry_args
+    }
+}
+
+#[cfg(test)]
+mod child_cargo_env_tests {
+    use super::*;
+
+    #[test]
+    fn child_cargo_scrubs_soldr_porcelain() {
+        let mut command = std::process::Command::new("cargo");
+        command.env_key(crate::core::EnvKey::SoldrPorcelain, "1");
+
+        scrub_soldr_cache_lifecycle_env_for_child_cargo(&mut command);
+
+        let override_val = command
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new(porcelain::PORCELAIN_ENV_VAR))
+            .map(|(_, v)| v.map(std::ffi::OsStr::to_os_string));
+        assert_eq!(
+            override_val,
+            Some(None),
+            "soldr#4175: child cargo must not inherit SOLDR_PORCELAIN"
+        );
     }
 }
