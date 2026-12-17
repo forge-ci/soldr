@@ -300,6 +300,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn a_manifestless_dir_resolves_without_spawning_cargo() {
         // The point is that this returns promptly and does not depend
         // on a cargo binary being resolvable at all.

@@ -371,10 +371,9 @@ impl From<&TargetEnvKey> for EnvName {
 impl EnvName {
     /// Require a key produced by a build plan to belong to the registry.
     pub fn from_plan(name: &str) -> Result<Self, crate::core::SoldrError> {
-        Self::parse(name).ok_or_else(|| {
-            crate::core::SoldrError::Other(format!(
-                "unregistered environment key in build plan: {name:?}"
-            ))
+        Self::parse(name).ok_or_else(|| crate::core::SoldrError::UnregisteredEnvKey {
+            key: name.to_owned(),
+            message: format!("unregistered environment key in build plan: {name:?}"),
         })
     }
 

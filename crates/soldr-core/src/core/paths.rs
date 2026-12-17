@@ -477,14 +477,14 @@ fn reject_nested_cache_dir(env_root: &Path, home_root: Option<&Path>) -> Result<
 }
 
 fn nested_cache_dir_error(env_root: &Path, parent_root: &Path) -> SoldrError {
-    SoldrError::Other(format!(
-        "{SOLDR_CACHE_DIR_ENV_VAR} points to '{}', which is the cache/ subdirectory of the \
-         soldr root '{}'; set {SOLDR_CACHE_DIR_ENV_VAR} to '{}' (or unset it) instead to avoid \
-         nesting a duplicate soldr root",
-        env_root.display(),
-        parent_root.display(),
-        parent_root.display(),
-    ))
+    let (env, parent) = (env_root.display(), parent_root.display());
+    SoldrError::NestedCacheDir {
+        message: format!(
+            "{SOLDR_CACHE_DIR_ENV_VAR} points to '{env}', which is the cache/ subdirectory of the \
+             soldr root '{parent}'; set {SOLDR_CACHE_DIR_ENV_VAR} to '{parent}' (or unset it) instead to avoid \
+             nesting a duplicate soldr root"
+        ),
+    }
 }
 
 fn is_cache_leaf(path: &Path) -> bool {
@@ -518,7 +518,9 @@ fn normalize_lexical(path: &Path) -> PathBuf {
                     out.push(component.as_os_str());
                 }
             }
-            other => out.push(other.as_os_str()),
+            other @ (Component::Prefix(_) | Component::RootDir | Component::Normal(_)) => {
+                out.push(other.as_os_str())
+            }
         }
     }
     out
@@ -600,7 +602,7 @@ pub struct SoldrConfig {
     /// Accepted values: `default`, `ld`, `mold`, `rust-lld`, `reld`, `fast`.
     /// Unset defaults to `fast`, which resolves to reld (soldr#3262).
     #[serde(default)]
-    pub linker: Option<String>,
+    pub linker: Option<crate::core::LinkerKind>,
     /// Cross-repo shared `soldr cook` artifact cache (issue #578, meta
     /// #579).
     #[serde(default)]

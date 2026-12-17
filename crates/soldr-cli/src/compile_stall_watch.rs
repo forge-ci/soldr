@@ -241,6 +241,7 @@ pub(crate) fn daemon_progress() -> std::io::Result<crate::daemon::protocol::Stat
 /// means this process cannot observe the daemon the compile is routed to
 /// (broker/session routes use another root): "no information", never "daemon
 /// dead". It becomes `ErrorKind::NotFound`, which the stall loop ignores.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn probe_error(error: crate::daemon::client::ClientError) -> std::io::Error {
     match error {
         crate::daemon::client::ClientError::NotRunning => std::io::Error::new(
@@ -330,7 +331,7 @@ mod tests {
             uptime_secs: 0,
             request_count: 0,
             cook_stats: None,
-            compile_backend: "embedded".into(),
+            compile_backend: crate::daemon::protocol::CompileBackend::Embedded,
             compile_jobs: 1,
             compile_jobs_source: "test".into(),
             in_flight_compiles: Some(3),

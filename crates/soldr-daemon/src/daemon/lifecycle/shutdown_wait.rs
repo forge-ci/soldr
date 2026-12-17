@@ -79,12 +79,12 @@ pub(crate) fn latest_shutdown_phase(
             let endpoint = event
                 .get("target_endpoint")
                 .and_then(|value| value.as_str());
-            let name = event.get("event")?.as_str()?;
+            let kind = super::LifecycleEventKind::parse(event.get("event")?.as_str()?)?;
             (event_pid == pid
                 && generation == responder_generation
-                && responder_endpoint.is_none_or(|expected| endpoint == Some(expected))
-                && name.starts_with("shutdown-phase-"))
-            .then(|| name.trim_start_matches("shutdown-phase-").to_string())
+                && responder_endpoint.is_none_or(|expected| endpoint == Some(expected)))
+            .then(|| kind.shutdown_phase_name().map(str::to_owned))
+            .flatten()
         })
 }
 
@@ -113,12 +113,8 @@ pub(crate) fn pid_is_draining_in_journal(journal: &str, pid: u32) -> bool {
             self_pid || target_pid
         })
         .and_then(|event| {
-            let name = event.get("event")?.as_str()?;
-            Some(
-                name == "shutdown-requested"
-                    || name == "shutdown-cut-compiles"
-                    || name.starts_with("shutdown-phase-"),
-            )
+            let kind = super::LifecycleEventKind::parse(event.get("event")?.as_str()?)?;
+            Some(kind.is_draining_shutdown())
         })
         .unwrap_or(false)
 }

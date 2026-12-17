@@ -27,6 +27,7 @@ pub const RESOLVER_ORDER_ENV_VAR: &str = "SOLDR_RESOLVER_ORDER";
 
 /// Decoded form of [`RESOLVER_ORDER_ENV_VAR`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub struct ResolverOrder {
     pub try_embed: bool,
     pub try_live: bool,

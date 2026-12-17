@@ -278,6 +278,7 @@ fn io(path: impl Into<PathBuf>, source: std::io::Error) -> SaveLoadError {
 /// (#3533). Scoped to `NotFound` only: a permissions error or a bad disk
 /// still fails loudly, because those mean the archive would be silently
 /// incomplete.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn save_error_is_not_found(err: &SaveLoadError) -> bool {
     match err {
         SaveLoadError::Io { source, .. } | SaveLoadError::BareIo(source) => {

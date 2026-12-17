@@ -64,7 +64,9 @@ pub(super) fn sweep_pep517(
 ) -> (ComponentOutcome, ComponentOutcome) {
     let max_age = policy_actions
         .iter()
-        .find(|action| action.category_id == "pep517_targets")
+        .find(|action| {
+            action.category_id == crate::cache_lib::gc_policy::GcCategoryId::Pep517Targets
+        })
         .and_then(|action| action.older_than)
         .unwrap_or(crate::cache_lib::pep517_gc::PRESSURE_MAX_AGE);
     let targets = sweep_pep517_targets(paths, now, policy_actions);
@@ -84,7 +86,9 @@ pub(super) fn sweep_pep517_targets(
 ) -> ComponentOutcome {
     let max_age = policy_actions
         .iter()
-        .find(|action| action.category_id == "pep517_targets")
+        .find(|action| {
+            action.category_id == crate::cache_lib::gc_policy::GcCategoryId::Pep517Targets
+        })
         .and_then(|action| action.older_than)
         .unwrap_or(crate::cache_lib::pep517_gc::PRESSURE_MAX_AGE);
     let pep = crate::cache_lib::pep517_gc::sweep(paths, now, max_age);

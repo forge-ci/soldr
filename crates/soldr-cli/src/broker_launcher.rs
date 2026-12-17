@@ -133,10 +133,21 @@ impl SoldrBackendLauncher {
             .map_err(|error| error.to_string())?;
         let instance = BrokerInstanceKey::from_service_definition(&definition)
             .map_err(|error| error.to_string())?;
+        // soldr#5050 / soldr#5136: use the route definition's ServiceVersion,
+        // never hardcode the broker process's own BrokerVersion (CARGO_PKG_VERSION).
+        let service_version = definition
+            .version_allow_list
+            .iter()
+            .find_map(|v| crate::core::ServiceVersion::parse(v).ok())
+            .or_else(|| crate::core::ServiceVersion::parse(&definition.min_version).ok())
+            .map(|v| v.as_str().to_owned())
+            .unwrap_or_else(|| {
+                crate::daemon::backend_handle_adoption::SOLDR_DAEMON_SERVICE_VERSION.to_owned()
+            });
         let key = BackendKey::new(
             instance.clone(),
             service_name,
-            crate::daemon::backend_handle_adoption::SOLDR_DAEMON_SERVICE_VERSION,
+            service_version.as_str(),
             "control-re-adoption",
         );
         let trace = TraceContext::default();

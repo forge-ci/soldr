@@ -753,6 +753,7 @@ where
 /// Hold an opaque embedded-service capacity guard for the lifetime of one
 /// control connection. `Ok(true)` means the peer explicitly released it;
 /// `Ok(false)` means it sent a different frame. Transport errors include EOF.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 async fn serve_resident_capacity_lease<S, G>(
     stream: &mut S,
     permits: u32,

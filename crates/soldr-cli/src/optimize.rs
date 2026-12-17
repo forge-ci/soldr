@@ -56,6 +56,7 @@ impl OptimizeScope {
 
 /// Top-level argument struct for `clap`.
 #[derive(Debug, Args)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(crate) struct OptimizeArgs {
     /// What to optimize. Defaults to `all`.
     #[arg(long, value_enum, default_value_t = OptimizeScope::All)]
@@ -102,6 +103,7 @@ pub(crate) use crate::defender::{ActionStatus, ExclusionAction, PathAction};
 
 /// Top-level JSON shape returned by `soldr optimize --json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(crate) struct OptimizeOutput {
     pub(crate) schema_version: u32,
     pub(crate) command: String,
@@ -279,6 +281,7 @@ fn build_plan(
 /// Entry point for `soldr optimize ...`. Returns the process exit code.
 #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(crate) fn run_optimize(args: OptimizeArgs) -> Result<i32, SoldrError> {
     let platform = detect_platform();
     let scope = args.scope;

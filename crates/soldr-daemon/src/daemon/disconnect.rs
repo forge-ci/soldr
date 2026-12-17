@@ -227,11 +227,13 @@ where
                 std::task::Poll::Ready(out) => DispatchOutcome::Completed(out),
                 std::task::Poll::Pending => {
                     crate::daemon::kill_decisions::record(
-                        "cancel-on-disconnect",
+                        crate::daemon::kill_decisions::KillDecisionKind::CancelOnDisconnect,
                         None,
                         format!("client disconnect: {reason:?}"),
                     )
-                    .resolve("compile-future-dropped");
+                    .resolve(
+                        crate::daemon::kill_decisions::KillDecisionOutcome::CompileFutureDropped,
+                    );
                     DispatchOutcome::ClientDisconnected(reason)
                 }
             }
@@ -252,6 +254,7 @@ fn poll_once<F: std::future::Future>(mut fut: std::pin::Pin<&mut F>) -> std::tas
 /// Stable `'static` name for an `io::ErrorKind`, for the JSONL `detail`
 /// field. `Debug` on `ErrorKind` is already stable enough in practice,
 /// but this keeps the set explicit and allocation-free.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn io_error_kind_name(err: &std::io::Error) -> &'static str {
     use std::io::ErrorKind;
     match err.kind() {

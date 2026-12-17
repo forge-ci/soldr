@@ -14,6 +14,7 @@ fn make_launch(history: &Path, id: u64, mtime_secs: u64, journal: &str) -> PathB
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn cli_parses_logs_prune_keep_and_view() {
     let prune = Cli::try_parse_from(["soldr", "logs", "prune", "--keep", "1"]).unwrap();
     match prune.command {

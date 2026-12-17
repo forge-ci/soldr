@@ -65,6 +65,7 @@ fn the_acquired_lock_is_the_one_named_by_root_owner_lock_path() {
 /// claim, `acquire_with_grace` fails immediately instead of sitting out the
 /// full exit-grace timeout (soldr#4339).
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn busy_lock_with_live_other_generation_fails_fast() {
     use prost::Message as _;
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");

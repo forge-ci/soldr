@@ -697,6 +697,7 @@ mod extract_test_hooks {
 /// Worker-side per-entry extraction. Splits Regular vs Directory handling
 /// (Directories are created by the driver thread, so we only see Regular
 /// + the long tail of tar entry types here).
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn extract_one(job: &ExtractJob) -> Result<()> {
     if let Some(parent) = job.dest.parent() {
         // Belt-and-suspenders: tar doesn't guarantee directory entries

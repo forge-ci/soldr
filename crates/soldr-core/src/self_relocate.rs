@@ -213,32 +213,39 @@ pub fn ensure_daemon_relocated_for_route_with_version_and_digest(
         return relocate_daemon(paths, daemon_src, service_version, &mut progress, digest);
     }
 
-    let source_scripts = daemon_src.parent().ok_or_else(|| {
-        SoldrError::Other(format!(
-            "failed to determine repaired-wheel scripts directory for {}",
-            daemon_src.display()
-        ))
-    })?;
-    let scripts_name = source_scripts.file_name().ok_or_else(|| {
-        SoldrError::Other(format!(
-            "failed to determine repaired-wheel scripts name for {}",
-            daemon_src.display()
-        ))
-    })?;
-    let package_root = source_scripts.parent().ok_or_else(|| {
-        SoldrError::Other(format!(
-            "failed to determine repaired-wheel package root for {}",
-            daemon_src.display()
-        ))
-    })?;
+    let source_scripts = daemon_src
+        .parent()
+        .ok_or_else(|| SoldrError::InvalidDaemonLayout {
+            message: format!(
+                "failed to determine repaired-wheel scripts directory for {}",
+                daemon_src.display()
+            ),
+        })?;
+    let scripts_name =
+        source_scripts
+            .file_name()
+            .ok_or_else(|| SoldrError::InvalidDaemonLayout {
+                message: format!(
+                    "failed to determine repaired-wheel scripts name for {}",
+                    daemon_src.display()
+                ),
+            })?;
+    let package_root = source_scripts
+        .parent()
+        .ok_or_else(|| SoldrError::InvalidDaemonLayout {
+            message: format!(
+                "failed to determine repaired-wheel package root for {}",
+                daemon_src.display()
+            ),
+        })?;
     let package = scripts_name
         .to_str()
         .and_then(|name| name.strip_suffix(".scripts"))
-        .ok_or_else(|| {
-            SoldrError::Other(format!(
+        .ok_or_else(|| SoldrError::InvalidDaemonLayout {
+            message: format!(
                 "invalid repaired-wheel scripts directory {}",
                 source_scripts.display()
-            ))
+            ),
         })?;
 
     let runtime_root = daemon_runtime_root(paths);
@@ -248,12 +255,14 @@ pub fn ensure_daemon_relocated_for_route_with_version_and_digest(
         exe_identity_with_version_and_progress(daemon_src, service_version, &mut progress, digest)?;
     let dest_root = runtime_root.join(&identity.dir_name);
     let dest_scripts = dest_root.join(scripts_name);
-    let file_name = daemon_src.file_name().ok_or_else(|| {
-        SoldrError::Other(format!(
-            "failed to determine daemon filename from {}",
-            daemon_src.display()
-        ))
-    })?;
+    let file_name = daemon_src
+        .file_name()
+        .ok_or_else(|| SoldrError::InvalidDaemonLayout {
+            message: format!(
+                "failed to determine daemon filename from {}",
+                daemon_src.display()
+            ),
+        })?;
     let dest = dest_scripts.join(file_name);
     let complete = dest_root.join(".wheel-bundle-complete");
     if complete.is_file()
@@ -521,12 +530,14 @@ fn ensure_relocated_exe_in_with_version_and_progress(
     let dest_dir = runtime_root.join(&identity.dir_name);
     fs::create_dir_all(&dest_dir)?;
 
-    let file_name = current_exe.file_name().ok_or_else(|| {
-        SoldrError::Other(format!(
-            "failed to determine current executable filename from {}",
-            current_exe.display()
-        ))
-    })?;
+    let file_name = current_exe
+        .file_name()
+        .ok_or_else(|| SoldrError::InvalidDaemonLayout {
+            message: format!(
+                "failed to determine current executable filename from {}",
+                current_exe.display()
+            ),
+        })?;
     let dest = dest_dir.join(file_name);
 
     if exe_hash_matches_with_progress(&dest, &identity.hash_hex, progress, digest) {
@@ -964,7 +975,9 @@ fn current_unix_seconds() -> Result<u64, SoldrError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
-        .map_err(|e| SoldrError::Other(format!("system clock is before unix epoch: {e}")))
+        .map_err(|e| SoldrError::SystemClock {
+            detail: e.to_string(),
+        })
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

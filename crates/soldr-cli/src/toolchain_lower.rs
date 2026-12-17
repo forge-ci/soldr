@@ -437,6 +437,7 @@ fn same_canonical_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn home_has_distinct_toolchain(home: &Path, channel: &str, lower_dir: &Path) -> bool {
     match crate::dylint_toolchain_readiness::dylint_toolchain_readiness_at(home, channel) {
         crate::dylint_toolchain_readiness::DylintToolchainReadiness::Ready {

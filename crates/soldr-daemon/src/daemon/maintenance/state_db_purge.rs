@@ -227,7 +227,7 @@ pub(super) fn run_verdicts_sweep(
 ) -> ComponentOutcome {
     let Some(action) = policy_actions
         .iter()
-        .find(|action| action.category_id == "verdicts")
+        .find(|action| action.category_id == crate::cache_lib::gc_policy::GcCategoryId::Verdicts)
     else {
         return ComponentOutcome::default();
     };

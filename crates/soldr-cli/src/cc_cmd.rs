@@ -12,6 +12,7 @@ use std::process::Command;
 use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths};
 
 #[derive(Debug, Clone, clap::Args)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(crate) struct CcArgs {
     /// Compilation target (friendly alias or Rust triple, optionally `.2.17`)
     #[arg(long, default_value = "host", value_name = "TARGET")]

@@ -157,6 +157,7 @@ pub enum ClientError {
 }
 
 impl From<std::io::Error> for ClientError {
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn from(e: std::io::Error) -> Self {
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows
             && e.raw_os_error() == Some(crate::platform::ipc::connect::ERROR_PIPE_BUSY)
@@ -296,6 +297,7 @@ fn submit_direct_request_for_version(
 /// installed broker connector. For the broker itself (soldr#3815), which
 /// holds a route's private control endpoint and must not tunnel through
 /// itself to ask a daemon whether it is busy.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn status_direct(sock_path: &Path) -> Result<StatusInfo, ClientError> {
     match submit_direct_request_for_version(
         sock_path,
@@ -317,6 +319,7 @@ pub fn status_direct(sock_path: &Path) -> Result<StatusInfo, ClientError> {
 /// The daemon acks before draining, then flushes its compile cache (the
 /// zccache depgraph included) on the ordinary exit path. A SIGTERM would
 /// take the fast-exit path instead (soldr#3059), which skips that flush.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn shutdown_direct(sock_path: &Path) -> Result<ShutdownAck, ClientError> {
     match submit_direct_request_for_version(
         sock_path,
@@ -331,6 +334,7 @@ pub fn shutdown_direct(sock_path: &Path) -> Result<ShutdownAck, ClientError> {
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn status(sock_path: &Path) -> Result<StatusInfo, ClientError> {
     match submit_request(sock_path, &Request::Status)? {
         Response::Status(info) => Ok(info),
@@ -343,6 +347,7 @@ pub fn status(sock_path: &Path) -> Result<StatusInfo, ClientError> {
 
 /// Request a cooperative in-process diagnostics snapshot from the live daemon
 /// over a separate control connection (soldr#3813).
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn dump_diagnostics(sock_path: &Path) -> Result<String, ClientError> {
     match submit_request_with_timeout(sock_path, &Request::DumpDiagnostics, Duration::from_secs(3))?
     {
@@ -358,6 +363,7 @@ pub fn dump_diagnostics(sock_path: &Path) -> Result<String, ClientError> {
 /// counters. `soldr session start` captures a baseline and `soldr
 /// session end` diffs against it to report per-session hit/miss stats —
 /// replacing the removed managed `zccache session-end` subprocess.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn compile_stats(sock_path: &Path) -> Result<CompileStatsInfo, ClientError> {
     match submit_request(sock_path, &Request::CompileStats)? {
         Response::CompileStats(info) => Ok(info),
@@ -396,6 +402,7 @@ impl ResidentCapacityLease {
 
     /// Release the reservation explicitly and wait until the daemon confirms
     /// that its server-side permit guard has been dropped.
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     pub fn finish(mut self) -> Result<(), ClientError> {
         let mut stream = self
             .stream
@@ -432,6 +439,7 @@ pub fn acquire_resident_capacity(
     acquire_resident_capacity_on_stream(stream, permits)
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn acquire_resident_capacity_on_stream(
     mut stream: BoxedControlStream,
     permits: u32,
@@ -508,6 +516,7 @@ pub fn shutdown(sock_path: &Path) -> Result<ShutdownAck, ClientError> {
 /// state (artifact index, depgraph snapshot, metadata cache) to disk
 /// without shutting down. Used by `soldr save` / `soldr cache flush`
 /// before archiving the cache tree.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn flush_caches(sock_path: &Path) -> Result<CacheFlushInfo, ClientError> {
     // soldr#1838: the embedded flush has seven individually bounded phases
     // and can legitimately take minutes on a large cache. Report progress
@@ -528,6 +537,7 @@ pub fn flush_caches(sock_path: &Path) -> Result<CacheFlushInfo, ClientError> {
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn list_builds(
     sock_path: &Path,
     limit: u32,
@@ -542,6 +552,7 @@ pub fn list_builds(
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn list_target_registry(
     sock_path: &Path,
 ) -> Result<Vec<crate::daemon::protocol::TargetRegistryRow>, ClientError> {
@@ -558,6 +569,7 @@ pub fn list_target_registry(
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn remove_target_registry(sock_path: &Path, paths: Vec<String>) -> Result<u32, ClientError> {
     match submit_request_with_timeout(
         sock_path,
@@ -579,6 +591,7 @@ pub fn remove_target_registry(sock_path: &Path, paths: Vec<String>) -> Result<u3
 /// treat an unavailable daemon as incomplete history; they must not open the
 /// daemon-owned state database themselves.
 #[allow(clippy::type_complexity)]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn build_log_inputs(
     sock_path: &Path,
     session_id: u64,
@@ -598,6 +611,7 @@ pub fn build_log_inputs(
 /// The daemon owns the throttle state, so asking it also records the repo.
 /// When the daemon is unreachable the front door warns without a record and
 /// asks again after the build has started the daemon (soldr#3740).
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn should_warn_cargo_debug_default(
     sock_path: &Path,
     repo_root: &Path,
@@ -622,6 +636,7 @@ pub fn should_warn_cargo_debug_default(
 ///
 /// The daemon performs the whole read-modify-write under its own ownership of
 /// the table, so callers must not also open the DB on success.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn attach_build_log_history(
     sock_path: &Path,
     update: crate::daemon::protocol::BuildLogHistoryUpdate,
@@ -635,6 +650,7 @@ pub fn attach_build_log_history(
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn list_slow_builds(
     sock_path: &Path,
     threshold_ms: u64,
@@ -657,6 +673,7 @@ pub fn list_slow_builds(
 
 /// Acknowledged build-session lifecycle helper. The daemon only returns Ok
 /// after the start record and SessionStart event are persisted.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn build_session_start(
     paths: &SoldrPaths,
     session_id: u64,
@@ -700,6 +717,7 @@ pub struct DaemonCompileLimit {
 /// redb. Success therefore means the wrapper can trust the persisted
 /// aggregate instead of re-scanning the event table; any error routes
 /// the caller to the direct-redb fallback exactly like before.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn build_session_end(
     paths: &SoldrPaths,
     session_id: u64,

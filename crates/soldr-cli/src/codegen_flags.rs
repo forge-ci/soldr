@@ -6,6 +6,7 @@ use crate::core::{
 use std::{ffi::OsString, process::Command};
 
 #[derive(Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 struct Config {
     exact: bool,
     conditional: bool,

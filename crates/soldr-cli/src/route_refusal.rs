@@ -75,6 +75,7 @@ pub(crate) fn wrapper_and_service() -> (String, Option<String>) {
 /// The text of a refused Hello. Fatal refusals get one explanatory block and no
 /// retry hint; transient ones (rate limiting, shutdown) keep the raw fields,
 /// including `retry_after_ms`, because retrying is the right response.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(crate) fn describe_refusal(
     code: i32,
     reason: &str,

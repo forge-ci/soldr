@@ -47,7 +47,7 @@ impl PeerIdentity {
     /// Persist requester attribution before the daemon writes its shutdown ACK.
     pub fn record_shutdown_requested(self, paths: &crate::core::SoldrPaths, generation: u64) {
         use crate::daemon::lifecycle::{
-            append_lifecycle_event_with, LifecycleDetails, LifecycleReason,
+            append_lifecycle_event_with, LifecycleDetails, LifecycleEventKind, LifecycleReason,
         };
         // Only the Windows transport resolves the requesting executable;
         // the exe is resolved lazily here so the hot accept path never
@@ -62,7 +62,7 @@ impl PeerIdentity {
         }
         append_lifecycle_event_with(
             paths,
-            "shutdown-requested",
+            LifecycleEventKind::ShutdownRequested,
             LifecycleDetails::requested(LifecycleReason::ExplicitStop)
                 .for_target_generation(std::process::id(), generation)
                 .with_peer(peer),

@@ -241,12 +241,13 @@ pub(crate) mod compile_stall_watch;
 /// `zccache-soldr` dispatch. Owns the hang-safe retry budget contract.
 pub mod config_cmd;
 pub mod cook;
+/// Blessed target prep for `soldr cook --target`, matching `soldr build`.
+pub(crate) mod cook_mode;
 /// soldr#3117 -- keeps the daemon route alive for the whole of `soldr cook`.
 pub(crate) mod cook_route_hold;
 /// soldr#3518 -- durable journal making the in-place cook skeleton crash-safe.
 pub(crate) mod cook_source_journal;
 pub mod cook_source_snapshot;
-/// Blessed target prep for `soldr cook --target`, matching `soldr build`.
 pub(crate) mod cook_target_prep;
 pub(crate) mod cook_watchdog;
 pub(crate) mod cook_watchdog_dump;
@@ -294,6 +295,7 @@ pub mod env_cmd;
 /// soldr#1059 — `soldr exec <cmd>` PATH-prepend wrapper.
 pub mod exec_cmd;
 pub(crate) mod foreign_generation_owner;
+pub mod front_door_policy;
 /// soldr#2024 — guarantee one line when soldr exits non-zero having
 /// neither reported anything nor run a child that could have.
 pub(crate) use soldr_cli_diagnostics::exit_guard;

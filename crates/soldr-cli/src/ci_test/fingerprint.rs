@@ -149,6 +149,7 @@ mod tests {
     use kernal_api::fs::TemporaryDirectory;
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn skips_when_unchanged_and_reruns_on_change_failure_or_force() {
         let tmp = TemporaryDirectory::new().unwrap();
         let workspace = tmp.path().join("ws");

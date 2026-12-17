@@ -39,6 +39,7 @@ fn case_insensitivity() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn ambiguous_arm_rejected_with_suggestion() {
     let err = resolve_soldr_target("linux-arm").unwrap_err();
     match err {
@@ -95,6 +96,7 @@ fn glibc_suffixed_aliases_resolve_like_the_versioned_triple() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn glibc_suffix_on_a_non_gnu_alias_is_rejected() {
     for (input, base) in [
         ("mac-x64-glibc_2_17", "x86_64-apple-darwin"),
@@ -114,6 +116,7 @@ fn glibc_suffix_on_a_non_gnu_alias_is_rejected() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn glibc_suffix_with_an_unbacked_floor_is_rejected() {
     match resolve_soldr_target("linux-x64-glibc_2_28").unwrap_err() {
         AliasError::GlibcVersioned { base, version, .. } => {
@@ -140,6 +143,7 @@ fn glibc_suffixed_alias_normalizes_in_cargo_arguments_and_then_strips() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn thirty_two_bit_rejected() {
     let err = resolve_soldr_target("win-x86").unwrap_err();
     match err {
@@ -213,6 +217,7 @@ fn the_catalogue_glibc_baseline_resolves_to_the_bare_triple() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn a_floor_on_an_unenforceable_target_is_still_rejected() {
     // The floor is only meaningful where soldr links through managed zig.
     // Anywhere else soldr would have to drop the suffix and ship a binary
@@ -267,6 +272,7 @@ fn only_glibc_triples_take_the_versioned_path() {
 // called from every blessed-prep entry. These pin that the standalone
 // form agrees with the resolver in both directions.
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn the_standalone_guard_rejects_what_the_resolver_rejects() {
     // soldr#2139: the guard now splits on whether the floor can be
     // *enforced*, so it must agree with the resolver in both directions.
@@ -323,6 +329,7 @@ fn all_alias_rejected_for_build() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn unknown_input_carries_jaro_winkler_suggestion() {
     let err = resolve_soldr_target("win-arm6").unwrap_err();
     match err {

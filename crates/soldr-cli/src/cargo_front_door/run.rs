@@ -1,21 +1,12 @@
 use crate::core::CommandEnvExt as _;
 pub(crate) async fn run_cargo_front_door(
     args: &[String],
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
-    let result = match canonical_runtime::prepare(args, cache_enabled) {
+    let result = match canonical_runtime::prepare(args, policy.cache_enabled()) {
         Err(error) => Err(error),
         Ok(canonical) if canonical.refused => Ok(2),
-        Ok(canonical) => {
-            run_cargo_front_door_gated(
-                &canonical.args,
-                cache_enabled,
-                trust_inherited_soldr_env,
-                canonical.unify,
-            )
-            .await
-        }
+        Ok(canonical) => run_cargo_front_door_gated(&canonical.args, policy, canonical.unify).await,
     };
     emit_porcelain_catch_all(args, &result);
     result
@@ -48,8 +39,7 @@ fn emit_porcelain_catch_all(args: &[String], result: &Result<i32, SoldrError>) {
 
 async fn run_cargo_front_door_gated(
     args: &[String],
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
     canonical_unify: bool,
 ) -> Result<i32, SoldrError> {
     // soldr#3896: a pure check whose exact inputs already passed is replayed
@@ -65,13 +55,7 @@ async fn run_cargo_front_door_gated(
         .and_then(|armed| armed.args_override())
         .unwrap_or(args)
         .to_vec();
-    let result = run_cargo_front_door_ungated(
-        &run_args,
-        cache_enabled,
-        trust_inherited_soldr_env,
-        canonical_unify,
-    )
-    .await;
+    let result = run_cargo_front_door_ungated(&run_args, policy, canonical_unify).await;
     if let Some(armed) = armed {
         armed.finish(*result.as_ref().unwrap_or(&1));
     }
@@ -80,27 +64,28 @@ async fn run_cargo_front_door_gated(
 
 async fn run_cargo_front_door_ungated(
     args: &[String],
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
     canonical_unify: bool,
 ) -> Result<i32, SoldrError> {
     // Time the front door (#1843); a warm no-op does not invoke a rustc
     // wrapper. Zero-cost unless SOLDR_PROFILE_STARTUP is set.
     let mut profile = crate::startup_profile::WrapperProfile::new();
-    let setup = FrontDoorSetup::begin(args, cache_enabled, trust_inherited_soldr_env)?;
+    let setup = FrontDoorSetup::begin(args, policy)?;
     let normalized = match normalize_front_door_args(args)? {
         FrontDoorArgs::Executed(code) => return Ok(code),
         FrontDoorArgs::Cargo(normalized) => normalized,
     };
     if let Some(plan) = normalized.trampoline_plan.as_ref() {
         if normalized.explicit_toolchain.is_none() && !porcelain::enabled() {
-            if let Some(code) = crate::remote_build::auto::try_run(plan, cache_enabled).await? {
+            if let Some(code) =
+                crate::remote_build::auto::try_run(plan, policy.cache_enabled()).await?
+            {
                 return Ok(code);
             }
         }
     }
     let mut prepared =
-        prepare_child_cargo(&setup, &normalized, cache_enabled, &mut profile).await?;
+        prepare_child_cargo(&setup, &normalized, policy.cache_enabled(), &mut profile).await?;
     if canonical_unify {
         prepared
             .command
@@ -153,9 +138,9 @@ struct FrontDoorSetup {
 impl FrontDoorSetup {
     fn begin(
         args: &[String],
-        cache_enabled: bool,
-        trust_inherited_soldr_env: bool,
+        policy: crate::front_door_policy::FrontDoorPolicy,
     ) -> Result<Self, SoldrError> {
+        let trust_inherited_soldr_env = policy.trust_inherited_env();
         if cargo_args_use_reserved_no_cache(args) {
             return Err(SoldrError::Other(
                 "`--no-cache` must appear before `cargo`, as in `soldr --no-cache cargo build`"
@@ -184,8 +169,7 @@ impl FrontDoorSetup {
         // The stable-rustc fallback re-enters this front door. Snapshot the caller-facing
         // contract before toolchain directives and Soldr-private Cargo flags are
         // normalized so the retry performs the same processing exactly once.
-        let zthreads_retry_context =
-            ZthreadsRetryContext::new(args, cache_enabled, trust_inherited_soldr_env);
+        let zthreads_retry_context = ZthreadsRetryContext::new(args, policy);
         let fresh_workspace_env =
             FreshSoldrWorkspaceEnvGuard::apply_unless_trusted(trust_inherited_soldr_env);
 

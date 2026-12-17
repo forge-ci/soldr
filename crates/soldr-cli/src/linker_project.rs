@@ -329,7 +329,7 @@ pub fn resolve_project_choice_from_cwd(
 
     resolve_project_choice_with_lint_roots(
         env.as_deref(),
-        config.linker.as_deref(),
+        config.linker.map(crate::core::LinkerKind::as_str),
         target,
         &root,
         cargo_home.as_deref(),

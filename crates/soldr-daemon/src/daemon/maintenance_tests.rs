@@ -573,8 +573,8 @@ fn invalid_config_does_not_disable_independent_collectors() {
 
 fn disk_report(usage_after_bytes: u64) -> EmbeddedDiskMaintenanceReport {
     EmbeddedDiskMaintenanceReport {
-        kind: "full".into(),
-        pressure: "none".into(),
+        kind: crate::zccache_embedded::EmbeddedDiskMaintenanceKind::Full,
+        pressure: crate::zccache_embedded::EmbeddedDiskPressure::None,
         budget_bytes: 100 << 30,
         usage_before_bytes: usage_after_bytes,
         usage_after_bytes,
@@ -1145,7 +1145,8 @@ const FORCED_PRESSURE_BUDGET_BYTES: u64 = 1;
 fn retired_store_reclaimed(status: &MaintenanceStatus, volume: &Path) -> bool {
     let report = status.zccache.as_ref().expect("store pass report");
     assert_ne!(
-        report.pressure, "none",
+        report.pressure,
+        crate::zccache_embedded::EmbeddedDiskPressure::None,
         "forced budget must give store pressure: {status:?}"
     );
     assert_eq!(

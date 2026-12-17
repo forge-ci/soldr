@@ -4,7 +4,7 @@
 use super::*;
 use crate::daemon::protocol::{
     BuildCacheSummary, BuildLogPaths, BuildMissReason, CacheFlushInfo, CacheFlushStepInfo,
-    Response, ShutdownAck, StatusInfo,
+    CompileBackend, FlushStepStatus, Response, ShutdownAck, StatusInfo,
 };
 
 #[test]
@@ -100,6 +100,7 @@ fn resident_capacity_control_frames_round_trip() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn cache_flush_response_preserves_incomplete_step_details() {
     let info = CacheFlushInfo {
         complete: false,
@@ -108,12 +109,12 @@ fn cache_flush_response_preserves_incomplete_step_details() {
         steps: vec![
             CacheFlushStepInfo {
                 step: "artifact_store".into(),
-                status: "completed".into(),
+                status: FlushStepStatus::Completed,
                 error: None,
             },
             CacheFlushStepInfo {
                 step: "depgraph".into(),
-                status: "failed".into(),
+                status: FlushStepStatus::Failed,
                 error: Some("disk full".into()),
             },
         ],
@@ -129,6 +130,7 @@ fn cache_flush_response_preserves_incomplete_step_details() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn build_log_inputs_verb_round_trips() {
     // soldr#1814 slice 2a. Every `Event` field must survive, because the
     // build log's compile timeline is derived entirely from them — a field
@@ -179,6 +181,7 @@ fn build_log_inputs_verb_round_trips() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn attach_build_log_history_round_trips() {
     // soldr#1814 slice 2d. Every field must survive: the daemon reconstructs
     // the build record from this payload alone, so anything dropped on the
@@ -232,6 +235,7 @@ fn attach_build_log_history_round_trips() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn cargo_debug_warning_verb_round_trips() {
     // soldr#1814 slice 2c. Both boolean outcomes must survive: `false` is the
     // throttled answer, and a decode that collapsed it to the default would
@@ -255,6 +259,7 @@ fn cargo_debug_warning_verb_round_trips() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn compile_stats_verb_round_trips() {
     use crate::daemon::protocol::{CompileStatsInfo, StagedProfileInfo};
     assert!(matches!(
@@ -281,6 +286,7 @@ fn compile_stats_verb_round_trips() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn cook_lookup_round_trips_with_all_fields() {
     let req = Request::CookLookup {
         recipe_hash: [0x42; 32],
@@ -356,6 +362,7 @@ fn cook_record_round_trips_with_sha_validation() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn status_response_round_trips_with_cook_stats() {
     let info = StatusInfo {
         version: 7,
@@ -368,7 +375,7 @@ fn status_response_round_trips_with_cook_stats() {
             total_bytes: 9_999,
             hits_this_session: 1,
         }),
-        compile_backend: "embedded".to_string(),
+        compile_backend: CompileBackend::Embedded,
         compile_jobs: 12,
         compile_jobs_source: "SOLDR_JOBS".to_string(),
         in_flight_compiles: Some(5),
@@ -390,6 +397,7 @@ fn status_response_round_trips_with_cook_stats() {
 /// that was cutting a compile in flight. An idle daemon that does report the
 /// field still round-trips as `Some(0)`.
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn status_in_flight_count_distinguishes_absent_from_zero() {
     let mut info = StatusInfo {
         version: 7,
@@ -398,7 +406,7 @@ fn status_in_flight_count_distinguishes_absent_from_zero() {
         uptime_secs: 1,
         request_count: 0,
         cook_stats: None,
-        compile_backend: "embedded".to_string(),
+        compile_backend: CompileBackend::Embedded,
         compile_jobs: 1,
         compile_jobs_source: "default".to_string(),
         in_flight_compiles: None,
@@ -424,6 +432,7 @@ fn status_in_flight_count_distinguishes_absent_from_zero() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn build_session_started_round_trips_the_daemons_applied_limit() {
     // soldr#2023. The limit has to survive the wire intact: the client's
     // only job with it is an equality check against its own resolution, so
@@ -481,6 +490,7 @@ fn legacy_empty_shutdown_ack_decodes_with_zero_identity() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn cook_hit_response_round_trips() {
     let resp = Response::CookHit {
         sha256: [0xCC; 32],
@@ -524,6 +534,7 @@ fn cook_hit_response_round_trips() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn cook_miss_response_round_trips_with_multiple_hashes() {
     let resp = Response::CookMiss {
         previous_origin_recipe_hashes: vec![[1u8; 32], [2u8; 32], [3u8; 32]],
@@ -574,6 +585,7 @@ fn retiring_and_error_do_not_decode_to_each_other() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn builds_response_round_trips_with_all_optional_fields() {
     let record = BuildRecord {
         session_id: 42,

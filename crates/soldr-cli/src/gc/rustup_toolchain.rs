@@ -174,6 +174,7 @@ impl HomeSettings {
 /// rustup's own `settings.toml`. A missing file is normal (a fresh or
 /// default-less managed home); anything unreadable or malformed fails
 /// closed so a parse drift can never delete the default.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(super) fn read_home_settings(settings_toml: &Path) -> HomeSettings {
     let text = match std::fs::read_to_string(settings_toml) {
         Ok(text) => text,

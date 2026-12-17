@@ -50,6 +50,7 @@ impl CompilingVerb {
 }
 
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(crate) struct Selection {
     pub features: CanonicalFeatures,
     pub default_features: bool,

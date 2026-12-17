@@ -12,6 +12,7 @@ fn temp_config() -> (kernal_api::fs::TemporaryDirectory, std::path::PathBuf) {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn cli_parses_config_get_known_key() {
     let cli = Cli::try_parse_from(["soldr", "config", "get", "linker"]).unwrap();
     match cli.command {

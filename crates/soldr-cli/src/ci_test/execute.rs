@@ -43,11 +43,10 @@ pub(super) use super::executor_contract::{require_dependencies, validate_tail_de
 /// OPT-IN (`SOLDR_DYLINT_LIBRARY_SKIP=on`); see `dylint_library_marker`.
 pub(crate) async fn run(
     plan: &CiTestPlan,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
     validate_executor_contract(plan)?;
-    let mut factory = StageCommandFactory::new(plan, cache_enabled, trust_inherited_soldr_env)?;
+    let mut factory = StageCommandFactory::new(plan, policy)?;
     if !plan.no_run && crate::core::env_flag::flag("SOLDR_CI_TEST_STATIC_ATTESTED") {
         return run_attested_tests(&mut factory, plan).await;
     }
@@ -146,11 +145,10 @@ pub(crate) async fn run(
 // relevant to a narrowed test filter (`nextest-compile` -> `nextest`).
 pub(crate) fn run_filtered_subset(
     plan: &CiTestPlan,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
     validate_executor_contract(plan)?;
-    let factory = StageCommandFactory::new(plan, cache_enabled, trust_inherited_soldr_env)?;
+    let factory = StageCommandFactory::new(plan, policy)?;
     let compile = run_group(&factory, plan, &["nextest-compile"])?;
     if let Some(failure) = failure_code(compile) {
         return Ok(failure);
@@ -682,8 +680,7 @@ fn verify_dylint_test_targets(plan: &CiTestPlan) -> Result<(), SoldrError> {
 
 struct StageCommandFactory {
     soldr: PathBuf,
-    trust_inherited_soldr_env: bool,
-    cache_enabled: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
     cargo_build_jobs: Option<String>,
     soldr_jobs: Option<String>,
     host_triple: String,
@@ -727,8 +724,7 @@ async fn prepare_dylint(
 impl StageCommandFactory {
     fn new(
         plan: &CiTestPlan,
-        cache_enabled: bool,
-        trust_inherited_soldr_env: bool,
+        policy: crate::front_door_policy::FrontDoorPolicy,
     ) -> Result<Self, SoldrError> {
         let dylint_domain = plan
             .domains
@@ -760,11 +756,10 @@ impl StageCommandFactory {
         );
         Ok(Self {
             soldr: crate::current_soldr_binary()?,
-            trust_inherited_soldr_env,
             // The parent `--no-cache` choice is process-local. It needs to be
             // repeated for child Soldr commands, otherwise the plan would
             // silently switch wrapper identity at its first stage.
-            cache_enabled,
+            policy,
             cargo_build_jobs,
             soldr_jobs,
             host_triple: plan.host_triple.clone(),
@@ -796,10 +791,10 @@ impl StageCommandFactory {
 
     fn spawn(&self, stage: &Stage) -> Result<Child, SoldrError> {
         let mut command = Command::new(&self.soldr);
-        if !self.cache_enabled {
+        if !self.policy.cache_enabled() {
             command.arg("--no-cache");
         }
-        if self.trust_inherited_soldr_env {
+        if self.policy.trust_inherited_env() {
             command.arg("--trust-inherited-soldr-env");
         }
         command.args(stage.command.iter().skip(1));

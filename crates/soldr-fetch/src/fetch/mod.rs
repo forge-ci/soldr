@@ -652,6 +652,7 @@ async fn fetch_repo_binary_once(
 }
 
 /// The unpinned GitHub Releases API hop of [`fetch_repo_binary_once`].
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 async fn fetch_via_release_api(
     cache_name: &str,
     binary_names: &[&str],

@@ -7,11 +7,7 @@ async fn run_wheel_command(
     // soldr#2139 gap 1. Re-enter through `soldr maturin build ...` so
     // provisioning, toolchain pinning, the build lease, target prep,
     // and the PyO3 plan stay in exactly one place. See `wheel_cmd`.
-    let argv = crate::wheel_cmd::maturin_invocation(
-        args,
-        !flags.cache_enabled,
-        flags.trust_inherited_soldr_env,
-    )?;
+    let argv = crate::wheel_cmd::maturin_invocation(args, flags)?;
     guarded_exit(Box::pin(run_with_args("soldr", &argv, inherited_provenance)).await?);
 }
 
@@ -21,7 +17,9 @@ async fn run_cargo_command(mut args: Vec<String>, flags: DispatchFlags) -> Resul
         guarded_exit(code);
     }
     if let Some((verb, cargo_args)) = args.split_first() {
-        if let Some(code) = crate::remote_build::auto::try_cargo(verb, cargo_args, flags.cache_enabled).await? {
+        if let Some(code) =
+            crate::remote_build::auto::try_cargo(verb, cargo_args, flags.cache_enabled()).await?
+        {
             guarded_exit(code);
         }
     }
@@ -31,14 +29,7 @@ async fn run_cargo_command(mut args: Vec<String>, flags: DispatchFlags) -> Resul
     // `soldr cargo test` on a native Windows MSVC target also
     // succeed from a plain PowerShell without `$env:LIB`.
     ensure_msvc_host_env_for_native(&args).await;
-    guarded_exit(
-        cargo_front_door::run_cargo_front_door(
-            &args,
-            flags.cache_enabled,
-            flags.trust_inherited_soldr_env,
-        )
-        .await?,
-    );
+    guarded_exit(cargo_front_door::run_cargo_front_door(&args, flags).await?);
 }
 
 /// Keep incompatible SDK environments in separate Soldr processes.
@@ -89,12 +80,7 @@ fn run_separate_clippy_targets(
             }
         }
         eprintln!("soldr: running separate Clippy SDK group starting with {target}");
-        let mut command = crate::lint_steps::cargo_step_command(
-            &soldr,
-            &filtered,
-            flags.cache_enabled,
-            flags.trust_inherited_soldr_env,
-        );
+        let mut command = crate::lint_steps::cargo_step_command(&soldr, &filtered, flags);
         let mut child = crate::lint_steps::spawn_guarded(&mut command)?;
         let status = crate::platform::wait::wait_for(
             &mut child,
@@ -562,6 +548,7 @@ async fn run_gc_cli(
 }
 
 /// The taxonomy kind a `soldr gc purge` invocation selects.
+#[expect(clippy::fn_params_excessive_bools, reason = "baseline, soldr#5136")]
 fn gc_purge_kind(
     kind: Option<GcListKind>,
     registry_src: bool,

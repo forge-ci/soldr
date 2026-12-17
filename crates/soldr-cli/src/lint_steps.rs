@@ -128,8 +128,7 @@ pub(crate) fn extra_command(extra: &ExtraCommand) -> Command {
 /// parallelism and disjoint cross-target directories (soldr#4519).
 pub(crate) fn run_porcelain(
     steps: Vec<PlannedStep>,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
     let cwd = std::env::current_dir()
         .map_err(|e| SoldrError::Other(format!("lint: cannot resolve current directory: {e}")))?;
@@ -151,8 +150,7 @@ pub(crate) fn run_porcelain(
                     &soldr,
                     &cwd,
                     host_triple,
-                    cache_enabled,
-                    trust_inherited_soldr_env,
+                    policy,
                     &mut evidence,
                     &mut outcomes,
                 )? {
@@ -181,13 +179,8 @@ pub(crate) fn run_porcelain(
         }
         let step = &steps[index];
         index += 1;
-        let (exit_code, duration_ms, mark) = run_porcelain_single_step(
-            &mut log,
-            step,
-            &soldr,
-            cache_enabled,
-            trust_inherited_soldr_env,
-        )?;
+        let (exit_code, duration_ms, mark) =
+            run_porcelain_single_step(&mut log, step, &soldr, policy)?;
         record_step_evidence(&mut evidence, step, host_triple, exit_code, duration_ms);
         outcomes.push(StepOutcome {
             name: step.label().to_string(),
@@ -211,13 +204,12 @@ fn run_porcelain_single_step(
     log: &mut LintLog,
     step: &PlannedStep,
     soldr: &Path,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<(i32, u64, porcelain_lint::StepMark), SoldrError> {
     let mut command = match step {
         PlannedStep::Cargo { args, .. } => {
             prepare_cargo_step(args)?;
-            cargo_step_command(soldr, args, cache_enabled, trust_inherited_soldr_env)
+            cargo_step_command(soldr, args, policy)
         }
         PlannedStep::Extra(extra) | PlannedStep::Python(extra) => extra_command(extra),
         PlannedStep::Check(check) => extra_command(&check.command),
@@ -265,14 +257,13 @@ fn run_porcelain_single_step(
 pub(crate) fn cargo_step_command(
     soldr: &Path,
     args: &[String],
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Command {
     let mut command = Command::new(soldr);
-    if !cache_enabled {
+    if !policy.cache_enabled() {
         command.arg("--no-cache");
     }
-    if trust_inherited_soldr_env {
+    if policy.trust_inherited_env() {
         command.arg("--trust-inherited-soldr-env");
     }
     command.arg("cargo").args(args);
@@ -299,12 +290,11 @@ pub(crate) fn describe_command(command: &Command) -> String {
 
 pub(crate) async fn run_compile_steps(
     steps: Vec<Vec<String>>,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
     prepare_arg_targets(&steps)?;
     for args in steps {
-        let code = run_cargo_step(&args, cache_enabled, trust_inherited_soldr_env).await?;
+        let code = run_cargo_step(&args, policy).await?;
         if code != 0 {
             return Ok(code);
         }
@@ -318,8 +308,7 @@ pub(crate) async fn run_compile_steps(
 /// cross-target directories (soldr#4519).
 pub(crate) async fn run_planned_steps(
     steps: Vec<PlannedStep>,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
     let soldr = current_soldr_binary()?;
     let cwd = std::env::current_dir()
@@ -336,8 +325,7 @@ pub(crate) async fn run_planned_steps(
                     &soldr,
                     &cwd,
                     host_triple,
-                    cache_enabled,
-                    trust_inherited_soldr_env,
+                    policy,
                     &mut evidence,
                 )? {
                     record_missing_tail(&mut evidence, &steps[end..], host_triple);
@@ -367,9 +355,7 @@ pub(crate) async fn run_planned_steps(
         index += 1;
         let started = Instant::now();
         let code = match step {
-            PlannedStep::Cargo { args, .. } => {
-                run_cargo_step(args, cache_enabled, trust_inherited_soldr_env).await?
-            }
+            PlannedStep::Cargo { args, .. } => run_cargo_step(args, policy).await?,
             PlannedStep::Extra(extra) | PlannedStep::Python(extra) => {
                 crate::lint_extra::run(extra, extra_command(extra), None)?
             }
@@ -404,8 +390,7 @@ fn run_porcelain_parallel_wave(
     soldr: &Path,
     cwd: &Path,
     host_triple: &str,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
     evidence: &mut Vec<crate::remote_build::attestation_v2::StepEvidence>,
     outcomes: &mut Vec<StepOutcome>,
 ) -> Result<Option<porcelain_lint::StepMark>, SoldrError> {
@@ -415,10 +400,11 @@ fn run_porcelain_parallel_wave(
         &wave,
         soldr,
         cwd,
-        cache_enabled,
-        trust_inherited_soldr_env,
+        policy,
         concurrency,
-        crate::lint_steps_parallel::WaveMode::Standard(false),
+        crate::lint_steps_parallel::WaveMode::Standard(
+            crate::front_door_policy::ProgressVerbosity::Quiet,
+        ),
     )?;
     let mut failed_mark = None;
     for (result_pos, result) in wave_outcome.results.into_iter().enumerate() {
@@ -448,8 +434,7 @@ fn run_planned_parallel_wave(
     soldr: &Path,
     cwd: &Path,
     host_triple: &str,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
     evidence: &mut Vec<crate::remote_build::attestation_v2::StepEvidence>,
 ) -> Result<Option<i32>, SoldrError> {
     let wave: Vec<&PlannedStep> = wave_steps.iter().collect();
@@ -458,10 +443,11 @@ fn run_planned_parallel_wave(
         &wave,
         soldr,
         cwd,
-        cache_enabled,
-        trust_inherited_soldr_env,
+        policy,
         concurrency,
-        crate::lint_steps_parallel::WaveMode::Standard(true),
+        crate::lint_steps_parallel::WaveMode::Standard(
+            crate::front_door_policy::ProgressVerbosity::Verbose,
+        ),
     )?;
     let mut stderr = std::io::stderr().lock();
     for result in &wave_outcome.results {
@@ -505,6 +491,7 @@ fn check_wave_end(steps: &[PlannedStep], start: usize) -> usize {
     end
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn check_refs(steps: &[PlannedStep]) -> Vec<&crate::lint_checks::DeclaredCheck> {
     steps
         .iter()
@@ -760,16 +747,10 @@ pub(crate) fn prepare_cargo_step(args: &[String]) -> Result<(), SoldrError> {
 
 async fn run_cargo_step(
     args: &[String],
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
     prepare_cargo_step(args)?;
-    let mut command = cargo_step_command(
-        &current_soldr_binary()?,
-        args,
-        cache_enabled,
-        trust_inherited_soldr_env,
-    );
+    let mut command = cargo_step_command(&current_soldr_binary()?, args, policy);
     crate::exit_guard::mark_spoke();
     let code = spawn_guarded(&mut command)
         .and_then(|mut child| {
@@ -854,7 +835,11 @@ mod tests {
             "--target".into(),
             "x86_64-pc-windows-msvc".into(),
         ];
-        let command = cargo_step_command(Path::new("/bin/soldr"), &args, true, false);
+        let command = cargo_step_command(
+            Path::new("/bin/soldr"),
+            &args,
+            crate::front_door_policy::FrontDoorPolicy::default(),
+        );
         let argv: Vec<String> = command
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -871,8 +856,7 @@ mod tests {
         let clippy = cargo_step_command(
             Path::new("/bin/soldr"),
             &["clippy".to_string(), "--workspace".into()],
-            true,
-            false,
+            crate::front_door_policy::FrontDoorPolicy::default(),
         );
         let clippy_envs: std::collections::HashMap<_, _> = clippy.get_envs().collect();
         for key in [
@@ -890,8 +874,7 @@ mod tests {
         let dylint = cargo_step_command(
             Path::new("/bin/soldr"),
             &["dylint".to_string(), "--all".into()],
-            true,
-            false,
+            crate::front_door_policy::FrontDoorPolicy::default(),
         );
         let dylint_envs: std::collections::HashMap<_, _> = dylint.get_envs().collect();
         assert!(

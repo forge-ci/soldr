@@ -474,6 +474,7 @@ fn archive_always_excludes_cache_path(rel: &Path) -> bool {
 /// (which also covers the `.tmp-<id>` staged-store scratch and its
 /// `.tmp-crashed` marker directory) and any `*.tmp` file are excluded at
 /// any depth, before they can be stat'd or hashed at all.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn path_is_transient_runtime_file(rel: &Path) -> bool {
     let parts: Vec<String> = rel
         .components()
@@ -526,6 +527,7 @@ fn manifest_path_is_daemon_runtime(path: &str) -> bool {
 /// The executable test is deliberately lexical — "no extension, or `.exe`" —
 /// because the walk classifies paths, not file modes, and a mode check would
 /// disagree between the saving host and a cross-built tree.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn cook_profile_excludes_cache_path(rel: &Path) -> bool {
     let parts: Vec<String> = rel
         .components()
@@ -572,6 +574,7 @@ pub fn cook_profile_excludes_cache_path(rel: &Path) -> bool {
     file_name.ends_with(".exe") || !file_name.contains('.')
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn ci_profile_excludes_cache_path(rel: &Path) -> bool {
     let parts: Vec<String> = rel
         .components()
@@ -622,6 +625,7 @@ pub fn ci_profile_excludes_cache_path(rel: &Path) -> bool {
 /// Never touches the filesystem — callers separately decide whether the
 /// resolved path must exist (save does; load does not, because the link's
 /// payload may legitimately be extracted after the link is examined).
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn resolve_symlink_target_in_root(link_rel: &Path, target: &str) -> Option<PathBuf> {
     if target.is_empty() {
         return None;
@@ -667,6 +671,7 @@ fn symlink_target_to_posix(raw: &Path) -> Option<String> {
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn rel_to_posix(rel: &Path) -> String {
     rel.components()
         .filter_map(|c| match c {
@@ -691,6 +696,7 @@ fn manifest_rel_to_path(path: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn archive_rel_to_path(path: &Path) -> Result<PathBuf> {
     let mut out = PathBuf::new();
     for component in path.components() {

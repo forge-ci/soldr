@@ -455,6 +455,7 @@ opt-level = 3
 
 [workspace.lints.rust]
 unused_mut = "deny"
+unused_must_use = "deny"
 # `#[cfg_attr(dylint_lib = "...", allow(...))]` is how a site opts out of a
 # repo Dylint (soldr#3387); declare the cfg so rustc does not warn on it.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values(any()))'] }
@@ -485,3 +486,9 @@ await_holding_invalid_type = "deny"
 # Prefer `create_dir_all`; annotate intentional atomic-create / unique-slot /
 # anti-symlink sites with `#[expect(clippy::create_dir, reason = "...")]`.
 create_dir = "deny"
+# Type-safety & exhaustiveness ratchets (soldr#5136): prevent new multi-bool
+# flag soup, wildcard enum catch-alls, and manual prefix/suffix slicing.
+fn_params_excessive_bools = "warn"
+struct_excessive_bools = "warn"
+wildcard_enum_match_arm = "warn"
+manual_strip = "warn"

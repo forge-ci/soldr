@@ -45,9 +45,9 @@ fn parse_cook_args_recognises_release_and_workspace_flags() {
     assert!(parsed.workspace);
     assert!(parsed.profile.is_none());
     assert!(parsed.target.is_none());
-    assert!(!parsed.keep_recipe);
-    assert!(!parsed.prepare_only);
-    assert!(!parsed.cook_only);
+    assert!(!parsed.recipe.keeps_recipe());
+    assert!(!parsed.mode.is_prepare_only());
+    assert!(!parsed.mode.is_cook_only());
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn parse_cook_args_rejects_cook_only_without_recipe_path() {
 #[test]
 fn parse_cook_args_keep_recipe_flag() {
     let parsed = parse_cook_args(&argv(&["--keep-recipe"])).unwrap();
-    assert!(parsed.keep_recipe);
+    assert!(parsed.recipe.keeps_recipe());
 }
 
 #[test]
@@ -169,12 +169,12 @@ fn parse_cook_args_no_trim_flag() {
 fn parse_cook_args_recipe_path_in_both_forms() {
     let space = parse_cook_args(&argv(&["--recipe-path", "/tmp/r.json"])).unwrap();
     assert_eq!(
-        space.recipe_path.as_deref(),
+        space.recipe.explicit_path(),
         Some(std::path::Path::new("/tmp/r.json"))
     );
     let equals = parse_cook_args(&argv(&["--recipe-path=./out/recipe.json"])).unwrap();
     assert_eq!(
-        equals.recipe_path.as_deref(),
+        equals.recipe.explicit_path(),
         Some(std::path::Path::new("./out/recipe.json"))
     );
 }
@@ -358,7 +358,7 @@ fn build_cook_context_uses_explicit_recipe_path_relative_to_manifest_dir() {
     )
     .unwrap();
     let args = CookArgs {
-        recipe_path: Some(PathBuf::from("out/recipe.json")),
+        recipe: crate::cook_mode::RecipeDisposition::Explicit(PathBuf::from("out/recipe.json")),
         ..Default::default()
     };
     let (ctx, guard) = build_cook_context(root, &args).unwrap();
@@ -378,7 +378,7 @@ fn build_cook_context_keep_recipe_drops_recipe_in_manifest_dir() {
     )
     .unwrap();
     let args = CookArgs {
-        keep_recipe: true,
+        recipe: crate::cook_mode::RecipeDisposition::KeepAtManifestDir,
         ..Default::default()
     };
     let (ctx, guard) = build_cook_context(root, &args).unwrap();

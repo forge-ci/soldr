@@ -31,7 +31,7 @@ pub(crate) trait CompileOutputSink {
         &mut self,
         exit_code: i32,
         cached: bool,
-        cache_outcome: i32,
+        cache_outcome: crate::daemon::protocol::CacheOutcome,
         compile_id: &str,
     ) -> std::io::Result<()>;
 }

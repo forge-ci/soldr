@@ -83,6 +83,7 @@ pub struct SaveArgs {
 }
 
 #[derive(Debug, Args)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub struct LoadArgs {
     /// Archive produced by `soldr save`.
     #[arg(long, value_name = "FILE")]

@@ -868,7 +868,11 @@ fn cargo_timeout_error(
         )),
         Err(err) => message.push_str(&format!("; reap after kill failed: {err}")),
     }
-    SoldrError::Other(message)
+    SoldrError::CargoTimedOut {
+        timeout_secs,
+        env_var: CARGO_WAIT_TIMEOUT_ENV_VAR,
+        message,
+    }
 }
 
 /// Escalate straight to SIGKILL on Unix after `forward_child_termination` +

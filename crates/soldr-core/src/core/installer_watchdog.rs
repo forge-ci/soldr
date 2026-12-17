@@ -289,9 +289,10 @@ fn run_installer_command_inner(
     let mut child = {
         // soldr#3098: spawns share, staged writes exclude.
         let _spawn = super::spawn_exclusion::spawn_shared();
-        command
-            .spawn()
-            .map_err(|err| SoldrError::Other(format!("failed to invoke {context}: {err}")))?
+        command.spawn().map_err(|source| SoldrError::CommandSpawn {
+            context: context.to_owned(),
+            source,
+        })?
     };
     let (progress_tx, progress_rx) = mpsc::channel();
     let readers = match mode {
@@ -447,21 +448,23 @@ where
 fn wait_for_pipe_drain(
     reader: Option<mpsc::Receiver<std::io::Result<()>>>,
     context: &str,
-    pipe_name: &str,
+    pipe_name: &'static str,
 ) -> Result<(), SoldrError> {
     match reader {
         Some(receiver) => receiver
             .recv_timeout(PIPE_DRAIN_TIMEOUT)
-            .map_err(|_| {
-                SoldrError::Other(format!(
+            .map_err(|_| SoldrError::CommandPipe {
+                context: context.to_owned(),
+                pipe: pipe_name,
+                message: format!(
                     "{context}: {pipe_name} remained open for {} seconds after the installer exited; a descendant may still be running",
                     PIPE_DRAIN_TIMEOUT.as_secs()
-                ))
+                ),
             })?
-            .map_err(|err| {
-                SoldrError::Other(format!(
-                    "failed to forward {pipe_name} from {context}: {err}"
-                ))
+            .map_err(|err| SoldrError::CommandPipe {
+                context: context.to_owned(),
+                pipe: pipe_name,
+                message: format!("failed to forward {pipe_name} from {context}: {err}"),
             }),
         None => Ok(()),
     }
@@ -470,21 +473,23 @@ fn wait_for_pipe_drain(
 fn wait_for_capture(
     reader: Option<mpsc::Receiver<std::io::Result<Vec<u8>>>>,
     context: &str,
-    pipe_name: &str,
+    pipe_name: &'static str,
 ) -> Result<Vec<u8>, SoldrError> {
     match reader {
         Some(receiver) => receiver
             .recv_timeout(PIPE_DRAIN_TIMEOUT)
-            .map_err(|_| {
-                SoldrError::Other(format!(
+            .map_err(|_| SoldrError::CommandPipe {
+                context: context.to_owned(),
+                pipe: pipe_name,
+                message: format!(
                     "{context}: {pipe_name} remained open for {} seconds after the installer exited; a descendant may still be running",
                     PIPE_DRAIN_TIMEOUT.as_secs()
-                ))
+                ),
             })?
-            .map_err(|err| {
-                SoldrError::Other(format!(
-                    "failed to capture {pipe_name} from {context}: {err}"
-                ))
+            .map_err(|err| SoldrError::CommandPipe {
+                context: context.to_owned(),
+                pipe: pipe_name,
+                message: format!("failed to capture {pipe_name} from {context}: {err}"),
             }),
         None => Ok(Vec::new()),
     }
@@ -568,10 +573,10 @@ fn wait_for_child_with_watchdog<P: ProgressProbe>(
     let mut activity = InstallerActivity::new(started);
     let mut last_heartbeat = started;
     loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|err| SoldrError::Other(format!("wait on {context} failed: {err}")))?
-        {
+        if let Some(status) = child.try_wait().map_err(|source| SoldrError::CommandWait {
+            context: context.to_owned(),
+            source,
+        })? {
             return Ok(status);
         }
 
@@ -672,7 +677,7 @@ fn kill_for_watchdog(
         )),
         Err(err) => message.push_str(&format!("; reap after kill failed: {err}")),
     }
-    SoldrError::Other(message)
+    SoldrError::CommandTimedOut { message }
 }
 
 fn kill_installer_process_tree(child: &mut Child) -> std::io::Result<&'static str> {

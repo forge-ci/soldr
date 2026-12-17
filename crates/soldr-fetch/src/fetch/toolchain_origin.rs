@@ -184,6 +184,7 @@ impl OriginPlan {
     /// The same plan with the redirect fetch removed. Used when another
     /// explicit override is in force: an explicit endpoint must not cause a
     /// redirect manifest request.
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     pub fn without_redirect(self) -> Self {
         match self {
             Self::Redirect { .. } => Self::Builtin,

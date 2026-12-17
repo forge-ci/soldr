@@ -29,6 +29,7 @@ use crate::remote_build::attestation_v2::{
 pub(crate) const PLAN_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(crate) struct AttestPlanOptions {
     pub(crate) explain_plan: bool,
     pub(crate) json: bool,
@@ -466,8 +467,7 @@ pub(crate) fn evaluate_plan_report(
 /// Entrypoint for `soldr lint attest-plan`.
 pub(crate) async fn run(
     args: &[String],
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
     let opts = AttestPlanOptions::parse(args)?;
     let cwd = std::env::current_dir()
@@ -478,15 +478,7 @@ pub(crate) async fn run(
     if opts.explain_plan {
         return print_explain_plan(&plan, opts.json);
     }
-    let mut evidence = execute_plan_steps(
-        &plan,
-        &cwd,
-        &host,
-        &opts,
-        cache_enabled,
-        trust_inherited_soldr_env,
-    )
-    .await?;
+    let mut evidence = execute_plan_steps(&plan, &cwd, &host, &opts, policy).await?;
     if opts.python_changed == Some(false) {
         evidence.push(StepEvidence {
             gate: Some("python/all/unchanged".into()),
@@ -534,8 +526,7 @@ async fn execute_plan_steps(
     cwd: &Path,
     host: &str,
     opts: &AttestPlanOptions,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<Vec<StepEvidence>, SoldrError> {
     let rust_steps: Vec<&AttestPlanStep> = plan
         .steps
@@ -550,7 +541,7 @@ async fn execute_plan_steps(
         .collect();
     execute_with_local_steps(cwd.to_path_buf(), local_steps, async {
         if opts.remote_only {
-            return run_remote_only_rust_matrix(plan, cache_enabled).await;
+            return run_remote_only_rust_matrix(plan, policy.cache_enabled()).await;
         }
         let rust_planned: Vec<PlannedStep> = rust_steps
             .into_iter()
@@ -561,14 +552,7 @@ async fn execute_plan_steps(
             .collect();
         lint_steps::prepare_plan_targets(&rust_planned)?;
         let soldr = crate::current_soldr_binary()?;
-        execute_rust_wave(
-            &rust_planned,
-            &soldr,
-            cwd,
-            host,
-            cache_enabled,
-            trust_inherited_soldr_env,
-        )
+        execute_rust_wave(&rust_planned, &soldr, cwd, host, policy)
     })
     .await
 }
@@ -685,8 +669,7 @@ fn execute_rust_wave(
     soldr: &Path,
     cwd: &Path,
     host: &str,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<Vec<StepEvidence>, SoldrError> {
     if planned.is_empty() {
         return Ok(Vec::new());
@@ -697,10 +680,11 @@ fn execute_rust_wave(
         &refs,
         soldr,
         cwd,
-        cache_enabled,
-        trust_inherited_soldr_env,
+        policy,
         concurrency,
-        lint_steps_parallel::WaveMode::Standard(true),
+        lint_steps_parallel::WaveMode::Standard(
+            crate::front_door_policy::ProgressVerbosity::Verbose,
+        ),
     )?;
 
     let mut stderr = std::io::stderr().lock();

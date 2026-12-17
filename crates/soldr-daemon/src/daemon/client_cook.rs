@@ -41,6 +41,7 @@ pub fn cook_lookup(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn cook_lookup_with_branch_lineage(
     sock_path: &Path,
     recipe_hash: [u8; 32],
@@ -181,6 +182,7 @@ pub fn cook_record_with_branch(
 /// restore cost gate. The compatibility wrapper above intentionally leaves
 /// these at zero for old callers, which makes hydration skip conservatively.
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn cook_record_with_branch_timing(
     sock_path: &Path,
     recipe_hash: [u8; 32],

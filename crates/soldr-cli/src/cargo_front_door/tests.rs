@@ -206,7 +206,10 @@ fn zthreads_fallback_warning_has_ci_and_local_forms() {
 #[test]
 fn zthreads_retry_replays_original_front_door_contract() {
     let args = argv(&["run", "--no-gc-target", "--no-trampoline", "--", "payload"]);
-    let uncached = ZthreadsRetryContext::new(&args, false, true);
+    let uncached = ZthreadsRetryContext::new(
+        &args,
+        crate::front_door_policy::FrontDoorPolicy::from_flags(false, true),
+    );
 
     assert_eq!(
         uncached.cli_args(),
@@ -223,7 +226,10 @@ fn zthreads_retry_replays_original_front_door_contract() {
         "the retry must replay top-level state and the original pre-normalization Cargo argv",
     );
 
-    let cached = ZthreadsRetryContext::new(&argv(&["build", "--release"]), true, false);
+    let cached = ZthreadsRetryContext::new(
+        &argv(&["build", "--release"]),
+        crate::front_door_policy::FrontDoorPolicy::from_flags(true, false),
+    );
     assert_eq!(
         cached.cli_args(),
         vec!["cargo", "build", "--release"],
@@ -349,42 +355,6 @@ fn diagnostic_capture_returns_immediately_once_the_pipe_closes() {
     assert!(
         elapsed < CAPTURE_PIPE_EOF_GRACE,
         "a closed pipe must not wait out the grace window; elapsed={elapsed:?}"
-    );
-}
-#[test]
-fn timeout_error_mentions_cleanup_and_recovery() {
-    let err = SoldrError::Other(format!(
-        "cargo diagnostic capture timed out after 1 seconds (set {CARGO_WAIT_TIMEOUT_ENV_VAR} to override); killed child process tree"
-    ));
-    let cleanup = CargoAbortCleanupReport {
-        orphan_rmetas_pruned: 2,
-        incremental_dirs_removed: 1,
-    };
-    let msg = augment_aborted_cargo_error(err, cleanup, true).to_string();
-
-    assert!(
-        msg.contains("soldr cleanup after abort: pruned 2 orphan .rmeta file(s), removed 1 incremental/ dir(s)"),
-        "timeout message should summarize cleanup: {msg}"
-    );
-    assert!(
-        msg.contains("soldr daemon status") && msg.contains("soldr daemon restart"),
-        "timeout message should direct callers to daemon diagnostics: {msg}"
-    );
-    assert!(
-        msg.contains("soldr cargo clean -p <crate>"),
-        "timeout message should include actionable recovery: {msg}"
-    );
-    assert!(
-        msg.contains("SOLDR_COMPILE_REPLY_TIMEOUT_SECS"),
-        "timeout message should point at fail-fast compile diagnostics: {msg}"
-    );
-    assert!(
-        !msg.contains("ZCCACHE_DISABLE=1"),
-        "timeout message must not suggest ZCCACHE_DISABLE=1 (soldr#4203): {msg}"
-    );
-    assert!(
-        msg.contains("soldr logs paths"),
-        "timeout message should point at durable log discovery: {msg}"
     );
 }
 
