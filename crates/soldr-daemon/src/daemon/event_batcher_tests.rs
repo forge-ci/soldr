@@ -34,7 +34,10 @@ fn successful_flush_clears_the_buffer() {
     rt.block_on(async {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("state.sqlite3");
-        crate::daemon::db::ensure_initialized(&path).expect("init");
+        crate::daemon::db::ensure_initialized(&crate::cache_lib::state_store::DbPath::new(
+            path.clone(),
+        ))
+        .expect("init");
 
         let mut buf = vec![
             sample_event(9, "one", None),
@@ -59,7 +62,10 @@ fn batcher_persists_rows_after_flush() {
     rt.block_on(async {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("state.sqlite3");
-        crate::daemon::db::ensure_initialized(&path).expect("init");
+        crate::daemon::db::ensure_initialized(&crate::cache_lib::state_store::DbPath::new(
+            path.clone(),
+        ))
+        .expect("init");
         let batcher = EventBatcher::start(path.clone());
         for i in 0..5 {
             batcher
@@ -67,13 +73,23 @@ fn batcher_persists_rows_after_flush() {
                 .await;
         }
         batcher.flush().await;
-        let (count, slowest, name) = aggregate_session(&path, 99).expect("agg");
+        let (count, slowest, name) = aggregate_session(
+            &crate::cache_lib::state_store::DbPath::new(path.clone()),
+            99,
+        )
+        .expect("agg");
         assert_eq!(count, 5);
         assert_eq!(slowest, Some(1004));
         assert_eq!(name.as_deref(), Some("c4"));
         batcher.shutdown().await;
         // Build list table is untouched by the batcher.
-        assert!(list_builds(&path, 10, None).expect("list").is_empty());
+        assert!(list_builds(
+            &crate::cache_lib::state_store::DbPath::new(path.clone()),
+            10,
+            None
+        )
+        .expect("list")
+        .is_empty());
     });
 }
 
@@ -95,7 +111,10 @@ fn session_aggregate_matches_db_aggregate_and_is_consumed_once() {
     rt.block_on(async {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("state.sqlite3");
-        crate::daemon::db::ensure_initialized(&path).expect("init");
+        crate::daemon::db::ensure_initialized(&crate::cache_lib::state_store::DbPath::new(
+            path.clone(),
+        ))
+        .expect("init");
         let batcher = EventBatcher::start(path.clone());
         batcher.record(session_start_event(21)).await;
         for i in 0..4 {
@@ -112,7 +131,11 @@ fn session_aggregate_matches_db_aggregate_and_is_consumed_once() {
             .take_session_aggregate(21)
             .expect("aggregate tracked from SessionStart");
         let in_memory = agg.finalize();
-        let from_db = aggregate_session(&path, 21).expect("db agg");
+        let from_db = aggregate_session(
+            &crate::cache_lib::state_store::DbPath::new(path.clone()),
+            21,
+        )
+        .expect("db agg");
         assert_eq!(
             in_memory, from_db,
             "incremental rollup must mirror the scan"
@@ -133,7 +156,10 @@ fn session_aggregate_without_session_start_is_untrusted() {
     rt.block_on(async {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("state.sqlite3");
-        crate::daemon::db::ensure_initialized(&path).expect("init");
+        crate::daemon::db::ensure_initialized(&crate::cache_lib::state_store::DbPath::new(
+            path.clone(),
+        ))
+        .expect("init");
         let batcher = EventBatcher::start(path.clone());
         // Daemon (re)started mid-build: compiles arrive without a
         // SessionStart. Earlier events may already be in the state DB, so
@@ -154,7 +180,10 @@ fn session_end_event_does_not_resurrect_aggregate() {
     rt.block_on(async {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("state.sqlite3");
-        crate::daemon::db::ensure_initialized(&path).expect("init");
+        crate::daemon::db::ensure_initialized(&crate::cache_lib::state_store::DbPath::new(
+            path.clone(),
+        ))
+        .expect("init");
         let batcher = EventBatcher::start(path.clone());
         batcher.record(session_start_event(55)).await;
         assert!(batcher.take_session_aggregate(55).is_some());
@@ -182,7 +211,10 @@ fn batcher_batches_at_capacity_boundary() {
     rt.block_on(async {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("state.sqlite3");
-        crate::daemon::db::ensure_initialized(&path).expect("init");
+        crate::daemon::db::ensure_initialized(&crate::cache_lib::state_store::DbPath::new(
+            path.clone(),
+        ))
+        .expect("init");
         let batcher = EventBatcher::start(path.clone());
         // Push more than MAX_BATCH_ROWS to force an auto-flush before
         // we explicitly call flush().
@@ -192,7 +224,9 @@ fn batcher_batches_at_capacity_boundary() {
                 .await;
         }
         batcher.flush().await;
-        let (count, _, _) = aggregate_session(&path, 7).expect("agg");
+        let (count, _, _) =
+            aggregate_session(&crate::cache_lib::state_store::DbPath::new(path.clone()), 7)
+                .expect("agg");
         assert_eq!(count as usize, MAX_BATCH_ROWS + 7);
         batcher.shutdown().await;
     });
@@ -204,7 +238,10 @@ fn failed_flush_retains_rows_for_retry() {
     rt.block_on(async {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("state.sqlite3");
-        crate::daemon::db::ensure_initialized(&path).expect("init");
+        crate::daemon::db::ensure_initialized(&crate::cache_lib::state_store::DbPath::new(
+            path.clone(),
+        ))
+        .expect("init");
 
         // soldr#2714: the subject is retention after a failed write, not
         // SQLite's OS-owned file-lock lifetime. Fail the first writer call
@@ -231,7 +268,11 @@ fn failed_flush_retains_rows_for_retry() {
             "the injected first-write failure must fail the flush"
         );
         batcher.flush().await.expect("retry flush");
-        let (count, _, _) = aggregate_session(&path, 101).expect("aggregate");
+        let (count, _, _) = aggregate_session(
+            &crate::cache_lib::state_store::DbPath::new(path.clone()),
+            101,
+        )
+        .expect("aggregate");
         assert_eq!(count, 1, "failed batch must be retried, not dropped");
         assert!(
             !fail_once.load(std::sync::atomic::Ordering::SeqCst),
@@ -298,7 +339,10 @@ fn burst_of_flushes_opens_at_most_one_state_db_connection() {
     rt.block_on(async {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("state.sqlite3");
-        crate::daemon::db::ensure_initialized(&path).expect("init");
+        crate::daemon::db::ensure_initialized(&crate::cache_lib::state_store::DbPath::new(
+            path.clone(),
+        ))
+        .expect("init");
         let batcher = EventBatcher::start(path.clone());
         const PRODUCERS: u64 = 16;
         let mut tasks = Vec::new();
@@ -318,7 +362,11 @@ fn burst_of_flushes_opens_at_most_one_state_db_connection() {
             task.await.expect("producer");
         }
         batcher.flush().await.expect("final flush");
-        let (count, _, _) = aggregate_session(&path, 400).expect("aggregate");
+        let (count, _, _) = aggregate_session(
+            &crate::cache_lib::state_store::DbPath::new(path.clone()),
+            400,
+        )
+        .expect("aggregate");
         assert_eq!(count as u64, PRODUCERS * 5, "every row persisted");
         let opens = batcher.state_db_opens();
         assert_eq!(
@@ -458,5 +506,10 @@ async fn checkpoints_only_at_explicit_boundaries() {
 
     batcher.record(sample_event(99, "last", Some(20))).await;
     batcher.shutdown().await.unwrap();
-    assert_eq!(aggregate_session(&path, 99).unwrap().0, 2_001);
+    assert_eq!(
+        aggregate_session(&crate::cache_lib::state_store::DbPath::new(path), 99)
+            .unwrap()
+            .0,
+        2_001
+    );
 }

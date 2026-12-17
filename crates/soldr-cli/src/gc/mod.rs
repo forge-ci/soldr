@@ -108,17 +108,17 @@ pub(super) fn daemon_registry_rows(
 fn offline_registry_rows(
     paths: &SoldrPaths,
 ) -> Result<Option<Vec<crate::cache_lib::target_registry::TargetRow>>, SoldrError> {
-    let Some(_owner) =
+    let Some(owner) =
         crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths).map_err(|error| {
             SoldrError::Other(format!("acquire offline registry ownership: {error}"))
         })?
     else {
         return Ok(None);
     };
-    let db_path = crate::cache_lib::targets_db_path(paths);
-    // soldr-state-db: offline-root-owner
-    let registry = crate::cache_lib::target_registry::TargetRegistry::open(&db_path)
-        .map_err(|error| SoldrError::Other(format!("open offline target registry: {error}")))?;
+    let db_path = crate::cache_lib::targets_db(paths);
+    let registry =
+        crate::daemon::offline_state_db::open_target_registry(owner.state_db_proof(), &db_path)
+            .map_err(|error| SoldrError::Other(format!("open offline target registry: {error}")))?;
     let rows = registry
         .list()
         .map_err(|error| SoldrError::Other(format!("list offline target registry: {error}")))?;
@@ -137,7 +137,7 @@ pub(super) fn daemon_remove_registry_rows(
     match crate::daemon::client::remove_target_registry(&sock, encoded_paths.clone()) {
         Ok(removed) => Ok(removed as usize),
         Err(daemon_error) => {
-            let Some(_owner) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths)
+            let Some(owner) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths)
                 .map_err(|error| {
                     SoldrError::Other(format!("acquire offline registry ownership: {error}"))
                 })?
@@ -146,12 +146,12 @@ pub(super) fn daemon_remove_registry_rows(
                     "daemon target registry unavailable while the daemon owns this root: {daemon_error:?}"
                 )));
             };
-            let db_path = crate::cache_lib::targets_db_path(paths);
-            // soldr-state-db: offline-root-owner
-            let registry = crate::cache_lib::target_registry::TargetRegistry::open(&db_path)
-                .map_err(|error| {
-                    SoldrError::Other(format!("open offline target registry: {error}"))
-                })?;
+            let db_path = crate::cache_lib::targets_db(paths);
+            let registry = crate::daemon::offline_state_db::open_target_registry(
+                owner.state_db_proof(),
+                &db_path,
+            )
+            .map_err(|error| SoldrError::Other(format!("open offline target registry: {error}")))?;
             registry
                 .remove_many(
                     &encoded_paths

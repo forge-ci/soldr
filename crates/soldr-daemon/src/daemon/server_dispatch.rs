@@ -541,7 +541,7 @@ where
                 };
                 Ok(attach_build_log_history(
                     builds_db,
-                    events_handle.as_deref(),
+                    events_handle.as_ref(),
                     &update,
                 ))
             })

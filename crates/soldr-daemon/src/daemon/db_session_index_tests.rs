@@ -14,9 +14,9 @@ fn event(session: Option<u64>, kind: EventKind, ts_ms: i64, duration_us: Option<
     }
 }
 
-fn store() -> (kernal_api::fs::TemporaryDirectory, PathBuf) {
+fn store() -> (kernal_api::fs::TemporaryDirectory, DbPath<EventsDomain>) {
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let path = dir.path().join("events.sqlite3");
+    let path = DbPath::<EventsDomain>::new(dir.path().join("events.sqlite3"));
     ensure_events_initialized(&path).expect("init");
     (dir, path)
 }
@@ -92,10 +92,10 @@ fn legacy_unindexed_rows_are_read_then_backfilled() {
 #[test]
 fn a_store_without_the_column_is_migrated_on_open() {
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let path = dir.path().join("events.sqlite3");
+    let path = DbPath::<EventsDomain>::new(dir.path().join("events.sqlite3"));
     {
         let conn = crate::cache_lib::sqlite_open::open_read_write(
-            &path,
+            path.as_path(),
             crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
         )
         .expect("raw open");
@@ -113,7 +113,6 @@ fn a_store_without_the_column_is_migrated_on_open() {
 fn prune_events_older_than_is_chunk_bounded_for_large_tables() {
     let (_dir, path) = store();
     let db = open_events_handle(&path).expect("open");
-    let tx = db.unchecked_transaction().expect("tx");
     let old_bytes = prost_tagged_bytes(&wire::event_to_wire(&event(
         Some(1),
         EventKind::CompileEnd,
@@ -126,19 +125,21 @@ fn prune_events_older_than_is_chunk_bounded_for_large_tables() {
         10_000,
         Some(10),
     )));
-    for id in 1..=21_000_i64 {
-        let (bytes, sess) = if id <= 15_000 {
-            (&old_bytes, 1_i64)
-        } else {
-            (&new_bytes, 2_i64)
-        };
-        tx.execute(
-            "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
-            params![id, bytes, sess],
-        )
-        .expect("seed event");
-    }
-    tx.commit().expect("commit");
+    db.write_txn(crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT, |tx| {
+        for id in 1..=21_000_i64 {
+            let (bytes, sess) = if id <= 15_000 {
+                (&old_bytes, 1_i64)
+            } else {
+                (&new_bytes, 2_i64)
+            };
+            tx.execute(
+                "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
+                params![id, bytes, sess],
+            )?;
+        }
+        Ok(())
+    })
+    .expect("seed events");
     drop(db);
 
     let removed_first_tick = prune_events_older_than(&path, 5_000).expect("prune tick 1");

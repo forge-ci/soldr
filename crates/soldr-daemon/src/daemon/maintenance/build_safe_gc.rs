@@ -357,7 +357,7 @@ mod tests {
             );
             let context = MaintenanceContext {
                 paths: paths.clone(),
-                db_path: crate::cache_lib::data_db_path(&paths),
+                db_path: crate::cache_lib::builds_db(&paths),
                 compile_service: Arc::clone(&service),
                 shutdown: Arc::new(ShutdownSignal::default()),
                 activity: MaintenanceActivity::default(),

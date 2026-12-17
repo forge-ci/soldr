@@ -139,7 +139,7 @@ pub struct SnapshotGcReport {
 
 /// Standalone SQLite handle for `snapshots.sqlite3`.
 pub struct SnapshotLedger {
-    conn: Connection,
+    conn: crate::cache_lib::sqlite_open::WalReadWriteConn,
 }
 
 impl SnapshotLedger {
@@ -901,27 +901,29 @@ mod tests {
             std::time::Duration::from_secs(5),
         )
         .expect("open ro reader");
-        reader.execute_batch("BEGIN DEFERRED;").unwrap();
-        let _: i64 = reader
-            .query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))
-            .unwrap();
+        reader
+            .with_read_snapshot(|reader| {
+                let _: i64 =
+                    reader.query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))?;
 
-        let started = std::time::Instant::now();
-        let report2 = ledger
-            .gc(
-                &bases,
-                SnapshotGcOptions {
-                    max_bytes: None,
-                    max_count: Some(1),
-                    dry_run: false,
-                },
-            )
-            .expect("gc 2 under active reader");
-        assert_eq!(report2.removed_count, 1);
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "snapshot_store GC must not stall behind an active WAL reader"
-        );
-        reader.execute_batch("COMMIT;").unwrap();
+                let started = std::time::Instant::now();
+                let report2 = ledger
+                    .gc(
+                        &bases,
+                        SnapshotGcOptions {
+                            max_bytes: None,
+                            max_count: Some(1),
+                            dry_run: false,
+                        },
+                    )
+                    .expect("gc 2 under active reader");
+                assert_eq!(report2.removed_count, 1);
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(2),
+                    "snapshot_store GC must not stall behind an active WAL reader"
+                );
+                Ok(())
+            })
+            .unwrap();
     }
 }

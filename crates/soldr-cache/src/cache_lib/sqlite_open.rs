@@ -13,10 +13,123 @@
 //!    `SQLITE_BUSY` on `SHARED -> EXCLUSIVE` lock upgrades (soldr#4684).
 
 use kernal_api::log::tracing;
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, Params, Row, Statement, Transaction, TransactionBehavior};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Strictly read-only SQLite connection returned by [`open_read_only`]
+/// (soldr#5130).
+///
+/// Deliberately omits `Deref<Target = Connection>`, `DerefMut`, `execute`, and
+/// `write_txn` so a read-only handle cannot be passed to write-transaction or
+/// checkpoint helpers at compile time:
+///
+/// ```compile_fail
+/// use std::path::Path;
+/// use std::time::Duration;
+/// use soldr_cache::cache_lib::sqlite_open::{open_read_only, retry_write_txn};
+///
+/// fn cannot_write(path: &Path) -> rusqlite::Result<()> {
+///     let ro = open_read_only(path, Duration::from_secs(1))?;
+///     retry_write_txn(&ro, Duration::from_secs(1), |_| Ok(()))
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use std::path::Path;
+/// use std::time::Duration;
+/// use soldr_cache::cache_lib::sqlite_open::open_read_only;
+///
+/// fn no_write_txn_method(path: &Path) -> rusqlite::Result<()> {
+///     let ro = open_read_only(path, Duration::from_secs(1))?;
+///     ro.write_txn(Duration::from_secs(1), |_| Ok(()))
+/// }
+/// ```
+#[derive(Debug)]
+pub struct ReadOnlyConn(Connection);
+
+impl ReadOnlyConn {
+    pub fn query_row<T, P, F>(&self, sql: &str, params: P, f: F) -> rusqlite::Result<T>
+    where
+        P: Params,
+        F: FnOnce(&Row<'_>) -> rusqlite::Result<T>,
+    {
+        self.0.query_row(sql, params, f)
+    }
+
+    pub fn prepare(&self, sql: &str) -> rusqlite::Result<Statement<'_>> {
+        self.0.prepare(sql)
+    }
+
+    pub fn prepare_cached(&self, sql: &str) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {
+        self.0.prepare_cached(sql)
+    }
+
+    /// Execute `op` inside a read-only `BEGIN DEFERRED` snapshot transaction,
+    /// releasing the snapshot via an RAII `ROLLBACK;` guard on both normal
+    /// return and panic unwind.
+    pub fn with_read_snapshot<T>(
+        &self,
+        op: impl FnOnce(&Self) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        struct ReadSnapshotGuard<'a>(&'a Connection);
+        impl Drop for ReadSnapshotGuard<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.execute_batch("ROLLBACK;");
+            }
+        }
+        self.0.execute_batch("BEGIN DEFERRED;")?;
+        let _guard = ReadSnapshotGuard(&self.0);
+        op(self)
+    }
+}
+
+/// Read-write WAL SQLite connection configured with `busy_timeout` and
+/// `TransactionBehavior::Immediate` (soldr#5130).
+///
+/// Implements `Deref<Target = Connection>` for read queries, deliberately omits
+/// `DerefMut` so callers cannot downgrade `TransactionBehavior`, and funnels
+/// writes through [`Self::write_txn`] (`BEGIN IMMEDIATE` + jittered busy retry)
+/// and checkpoints through [`Self::idle_wal_checkpoint_passive`].
+#[derive(Debug)]
+pub struct WalReadWriteConn(Connection);
+
+impl Deref for WalReadWriteConn {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.0
+    }
+}
+
+impl WalReadWriteConn {
+    /// Run a `BEGIN IMMEDIATE` write transaction with bounded exponential
+    /// backoff and jitter on transient `SQLITE_BUSY` / `SQLITE_LOCKED`.
+    pub fn write_txn<T>(
+        &self,
+        budget: Duration,
+        op: impl FnMut(&Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        retry_write_txn_conn(&self.0, budget, op)
+    }
+
+    /// Run an idle-only non-blocking `PRAGMA wal_checkpoint(PASSIVE)`,
+    /// yielding immediately if `should_yield()` returns `true`.
+    pub fn idle_wal_checkpoint_passive(
+        &self,
+        should_yield: &dyn Fn() -> bool,
+    ) -> rusqlite::Result<bool> {
+        if should_yield() {
+            return Ok(false);
+        }
+        let _busy: i32 = self
+            .0
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(0))?;
+        Ok(true)
+    }
+}
 
 /// Default busy timeout for correctness-critical read-write databases.
 pub const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -148,17 +261,19 @@ pub fn retry_on_busy<T>(
     }
 }
 
-/// Run a write transaction (`BEGIN IMMEDIATE`) with bounded exponential backoff
-/// and jitter on transient `SQLITE_BUSY` / `SQLITE_LOCKED` (soldr#5083).
-///
-/// Takes `&Connection` so callers holding `StateDbHandle` (which intentionally
-/// omits `DerefMut`) can use it without changing handle signatures.
-pub fn retry_write_txn<T>(
+/// Internal `BEGIN IMMEDIATE` retried write transaction helper used by
+/// [`WalReadWriteConn::write_txn`] and setup-time legacy migrations inside
+/// `cache_lib`.
+pub(super) fn retry_write_txn_conn<T>(
     conn: &Connection,
     budget: Duration,
     mut op: impl FnMut(&Transaction<'_>) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<T> {
     retry_on_busy(budget, || {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "centralized BEGIN IMMEDIATE write-txn boundary (soldr#5083, soldr#5130)"
+        )]
         let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
         let value = op(&tx)?;
         tx.commit()?;
@@ -166,18 +281,41 @@ pub fn retry_write_txn<T>(
     })
 }
 
+/// Run a write transaction (`BEGIN IMMEDIATE`) with bounded exponential backoff
+/// and jitter on transient `SQLITE_BUSY` / `SQLITE_LOCKED` (soldr#5083).
+///
+/// Requires a [`WalReadWriteConn`] so a [`ReadOnlyConn`] is rejected at compile
+/// time (soldr#5130).
+pub fn retry_write_txn<T>(
+    conn: &WalReadWriteConn,
+    budget: Duration,
+    op: impl FnMut(&Transaction<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    conn.write_txn(budget, op)
+}
+
 /// Run an idle-only non-blocking `PRAGMA wal_checkpoint(PASSIVE)` on `conn`,
 /// yielding immediately if `should_yield()` reports an active compile or
 /// shutdown (soldr#4704, soldr#5081, soldr#5085).
+///
+/// Requires a [`WalReadWriteConn`] so a [`ReadOnlyConn`] is rejected at compile
+/// time (soldr#5130).
 pub fn idle_wal_checkpoint_passive_in(
-    conn: &Connection,
+    conn: &WalReadWriteConn,
     should_yield: &dyn Fn() -> bool,
 ) -> rusqlite::Result<bool> {
-    if should_yield() {
-        return Ok(false);
-    }
-    let _busy: i32 = conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(0))?;
-    Ok(true)
+    conn.idle_wal_checkpoint_passive(should_yield)
+}
+
+/// Open an in-memory read-write SQLite database configured with
+/// `TransactionBehavior::Immediate`, wrapped as a [`WalReadWriteConn`].
+pub fn open_in_memory_with_setup(
+    mut setup: impl FnMut(&mut Connection) -> rusqlite::Result<()>,
+) -> rusqlite::Result<WalReadWriteConn> {
+    let mut conn = Connection::open_in_memory()?;
+    conn.set_transaction_behavior(TransactionBehavior::Immediate);
+    setup(&mut conn)?;
+    Ok(WalReadWriteConn(conn))
 }
 
 /// Open a SQLite database read-write with `busy_timeout` and
@@ -217,17 +355,18 @@ pub fn open_wal_with_setup(
     path: &Path,
     busy_timeout: Duration,
     mut setup: impl FnMut(&mut Connection) -> rusqlite::Result<()>,
-) -> rusqlite::Result<Connection> {
+) -> rusqlite::Result<WalReadWriteConn> {
     open_with_setup(path, busy_timeout, |conn| {
         let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
         conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
         setup(conn)
     })
+    .map(WalReadWriteConn)
 }
 
 /// Open a WAL-mode SQLite database (`PRAGMA journal_mode=WAL; PRAGMA
 /// synchronous=NORMAL;`) with `busy_timeout` and `TransactionBehavior::Immediate`.
-pub fn open_wal(path: &Path, busy_timeout: Duration) -> rusqlite::Result<Connection> {
+pub fn open_wal(path: &Path, busy_timeout: Duration) -> rusqlite::Result<WalReadWriteConn> {
     open_wal_with_setup(path, busy_timeout, |_| Ok(()))
 }
 
@@ -275,15 +414,20 @@ fn open_and_probe(
 /// and recreating `<path>` (plus `-wal`/`-shm`/`-journal`) at most once when
 /// SQLite reports `SQLITE_CORRUPT` or `SQLITE_NOTADB` (soldr#5084).
 ///
+/// Callers using this lower-level entry point (to preserve a read-only
+/// `user_version` fast path) are responsible for ensuring `PRAGMA
+/// journal_mode=WAL` inside `setup`; callers that do not manage their own
+/// fast path should prefer [`open_wal_with_setup_or_recover`].
+///
 /// Non-corruption errors (`SQLITE_BUSY`, permissions, disk-full) are returned
 /// unchanged without touching on-disk files.
 pub fn open_with_setup_or_recover(
     path: &Path,
     busy_timeout: Duration,
     mut setup: impl FnMut(&mut Connection) -> rusqlite::Result<()>,
-) -> rusqlite::Result<Connection> {
+) -> rusqlite::Result<WalReadWriteConn> {
     match open_and_probe(path, busy_timeout, &mut setup) {
-        Ok(conn) => Ok(conn),
+        Ok(conn) => Ok(WalReadWriteConn(conn)),
         Err(first_err) if is_corruption(&first_err) => {
             let lock_path = recovery_lock_path(path);
             let Ok(lock_file) = std::fs::OpenOptions::new()
@@ -308,7 +452,7 @@ pub fn open_with_setup_or_recover(
             // A sibling process may already have quarantined and rebuilt the DB
             // while we waited for the recovery lock; retry before quarantining.
             match open_and_probe(path, busy_timeout, &mut setup) {
-                Ok(conn) => Ok(conn),
+                Ok(conn) => Ok(WalReadWriteConn(conn)),
                 Err(second_err) if is_corruption(&second_err) => {
                     tracing::warn!(
                         db = %path.display(),
@@ -316,7 +460,7 @@ pub fn open_with_setup_or_recover(
                         "quarantining corrupt disposable SQLite store and recreating (soldr#5084)"
                     );
                     quarantine_corrupt_files(path);
-                    open_and_probe(path, busy_timeout, &mut setup)
+                    open_and_probe(path, busy_timeout, &mut setup).map(WalReadWriteConn)
                 }
                 Err(other) => Err(other),
             }
@@ -330,7 +474,7 @@ pub fn open_wal_with_setup_or_recover(
     path: &Path,
     busy_timeout: Duration,
     mut setup: impl FnMut(&mut Connection) -> rusqlite::Result<()>,
-) -> rusqlite::Result<Connection> {
+) -> rusqlite::Result<WalReadWriteConn> {
     open_with_setup_or_recover(path, busy_timeout, |conn| {
         let mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
@@ -344,7 +488,7 @@ pub fn open_wal_with_setup_or_recover(
 
 /// Open an existing SQLite database strictly read-only (`SQLITE_OPEN_READ_ONLY
 /// | SQLITE_OPEN_NO_MUTEX`) with an explicit `busy_timeout`.
-pub fn open_read_only(path: &Path, busy_timeout: Duration) -> rusqlite::Result<Connection> {
+pub fn open_read_only(path: &Path, busy_timeout: Duration) -> rusqlite::Result<ReadOnlyConn> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     #[expect(
         clippy::disallowed_methods,
@@ -352,7 +496,7 @@ pub fn open_read_only(path: &Path, busy_timeout: Duration) -> rusqlite::Result<C
     )]
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(busy_timeout)?;
-    Ok(conn)
+    Ok(ReadOnlyConn(conn))
 }
 
 #[cfg(test)]
@@ -420,10 +564,12 @@ mod tests {
             .query_row("SELECT v FROM kv WHERE k = 'a'", [], |row| row.get(0))
             .expect("read row");
         assert_eq!(value, 42);
+        let write_result = ro
+            .prepare("INSERT INTO kv(k, v) VALUES('b', 99)")
+            .and_then(|mut stmt| stmt.execute([]));
         assert!(
-            ro.execute("INSERT INTO kv(k, v) VALUES('b', 99)", [])
-                .is_err(),
-            "read-only handle must reject writes"
+            write_result.is_err(),
+            "read-only handle must reject writes even via prepared statement"
         );
     }
 
@@ -580,22 +726,22 @@ mod tests {
 
         // Hold an active IMMEDIATE write transaction so a zero-budget write
         // setup fails immediately with SQLITE_BUSY (soldr#5095).
-        let tx = Transaction::new_unchecked(&holder, TransactionBehavior::Immediate)
+        holder
+            .write_txn(DEFAULT_BUSY_TIMEOUT, |tx| {
+                tx.execute("INSERT INTO kv(k) VALUES('in-flight')", [])?;
+                let err = open_with_setup_or_recover(&db_path, Duration::ZERO, |conn| {
+                    conn.execute("INSERT INTO kv(k) VALUES('contender')", [])
+                        .map(|_| ())
+                })
+                .expect_err("zero-budget contended write must return SQLITE_BUSY");
+                assert!(is_busy(&err), "expected busy error, got: {err}");
+                assert!(
+                    !sidecar_path(&db_path, ".corrupt").exists(),
+                    "SQLITE_BUSY must never quarantine or delete the database"
+                );
+                Ok(())
+            })
             .expect("hold write lock");
-        tx.execute("INSERT INTO kv(k) VALUES('in-flight')", [])
-            .expect("write in tx");
-
-        let err = open_with_setup_or_recover(&db_path, Duration::ZERO, |conn| {
-            conn.execute("INSERT INTO kv(k) VALUES('contender')", [])
-                .map(|_| ())
-        })
-        .expect_err("zero-budget contended write must return SQLITE_BUSY");
-        assert!(is_busy(&err), "expected busy error, got: {err}");
-        assert!(
-            !sidecar_path(&db_path, ".corrupt").exists(),
-            "SQLITE_BUSY must never quarantine or delete the database"
-        );
-        drop(tx);
 
         let verify = open_read_only(&db_path, DEFAULT_BUSY_TIMEOUT).expect("reopen ro");
         let kept: i64 = verify

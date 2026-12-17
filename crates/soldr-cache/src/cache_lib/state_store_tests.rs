@@ -181,41 +181,51 @@ fn immediate_transaction_avoids_snapshot_busy_on_upgrade() {
     let a = open_events_db(&db_path).expect("open a");
     let b = open_events_db(&db_path).expect("open b");
 
-    let tx = a.unchecked_transaction().expect("begin a's transaction");
-    let _seen: i64 = tx
-        .query_row("SELECT COUNT(*) FROM daemon_meta", [], |row| row.get(0))
-        .expect("a's read, pinning a snapshot under the deferred-era shape");
-
     let (done_tx, done_rx) = mpsc::channel();
-    let writer_b = std::thread::spawn(move || {
-        b.execute(
+    let mut writer_b_handle = None;
+    let mut b_finished_early = false;
+    let mut b_opt = Some(b);
+    a.write_txn(REQUIRED_BUSY_TIMEOUT, |tx| {
+        let _seen: i64 = tx
+            .query_row("SELECT COUNT(*) FROM daemon_meta", [], |row| row.get(0))
+            .expect("a's read, pinning a snapshot under the deferred-era shape");
+
+        if let Some(b_conn) = b_opt.take() {
+            let done_tx = done_tx.clone();
+            writer_b_handle = Some(std::thread::spawn(move || {
+                b_conn
+                    .execute(
+                        "INSERT INTO daemon_meta(key, value) VALUES(?1, ?2)",
+                        rusqlite::params!["from-b", 2_i64],
+                    )
+                    .expect("b's autocommit write must eventually succeed");
+                let _ = done_tx.send(());
+            }));
+        }
+
+        // Give `b` ample time to commit if it can. Under BEGIN DEFERRED it can
+        // (a holds no lock), so this returns early; under BEGIN IMMEDIATE b
+        // is blocked behind a's write lock and this times out.
+        b_finished_early = done_rx.recv_timeout(Duration::from_millis(400)).is_ok();
+
+        // Attempt a's write *before* asserting on `b`, so that a regression
+        // fails with the real production symptom — the exact error soldr#3288
+        // hit in CI, extended code included — rather than a proxy assertion.
+        if let Err(error) = tx.execute(
             "INSERT INTO daemon_meta(key, value) VALUES(?1, ?2)",
-            rusqlite::params!["from-b", 2_i64],
-        )
-        .expect("b's autocommit write must eventually succeed");
-        let _ = done_tx.send(());
-    });
-
-    // Give `b` ample time to commit if it can. Under BEGIN DEFERRED it can
-    // (a holds no lock), so this returns early; under BEGIN IMMEDIATE b
-    // is blocked behind a's write lock and this times out.
-    let b_finished_early = done_rx.recv_timeout(Duration::from_millis(400)).is_ok();
-
-    // Attempt a's write *before* asserting on `b`, so that a regression
-    // fails with the real production symptom — the exact error soldr#3288
-    // hit in CI, extended code included — rather than a proxy assertion.
-    if let Err(error) = tx.execute(
-        "INSERT INTO daemon_meta(key, value) VALUES(?1, ?2)",
-        rusqlite::params!["from-a", 1_i64],
-    ) {
-        panic!(
-            "a's read-then-write upgrade failed: {} — this is soldr#3288's \
-             `database is locked` (b committed while a's transaction was open, \
-             the BEGIN DEFERRED shape)",
-            describe_sqlite_error(&error)
-        );
-    }
-    tx.commit().expect("a commits");
+            rusqlite::params!["from-a", 1_i64],
+        ) {
+            panic!(
+                "a's read-then-write upgrade failed: {} — this is soldr#3288's \
+                 `database is locked` (b committed while a's transaction was open, \
+                 the BEGIN DEFERRED shape)",
+                describe_sqlite_error(&error)
+            );
+        }
+        Ok(())
+    })
+    .expect("a commits");
+    let writer_b = writer_b_handle.expect("writer_b spawned");
     assert!(
         !b_finished_early,
         "b's write must block behind a's still-open transaction under BEGIN IMMEDIATE"
@@ -300,66 +310,67 @@ fn split_domain_stores_operate_concurrently_without_cross_domain_blocking() {
     // blocking or returning SQLITE_BUSY.
     let events_writer = open_events_db(&events_path).expect("open events writer");
     let events_reader = open_events_db(&events_path).expect("open events reader");
-    let events_tx = events_writer
-        .unchecked_transaction()
-        .expect("begin events tx");
-    events_tx
-        .execute(
-            "INSERT INTO daemon_meta(key, value) VALUES('next_event_id', 10)",
-            [],
-        )
-        .expect("write events in tx");
+    events_writer
+        .write_txn(REQUIRED_BUSY_TIMEOUT, |events_tx| {
+            events_tx
+                .execute(
+                    "INSERT INTO daemon_meta(key, value) VALUES('next_event_id', 10)",
+                    [],
+                )
+                .expect("write events in tx");
 
-    // WAL reader on events.sqlite3 is never blocked by an open writer tx.
-    let _: i64 = events_reader
-        .query_row("SELECT COUNT(*) FROM daemon_events", [], |row| row.get(0))
-        .expect("concurrent WAL read on events.sqlite3");
+            // WAL reader on events.sqlite3 is never blocked by an open writer tx.
+            let _: i64 = events_reader
+                .query_row("SELECT COUNT(*) FROM daemon_events", [], |row| row.get(0))
+                .expect("concurrent WAL read on events.sqlite3");
 
-    // Independent domain writers never block on events.sqlite3's write tx,
-    // and every shared state DB runs in `locking_mode = normal` (soldr#5085).
-    let assert_normal_locking = |db: &StateDbHandle| {
-        let mode: String = db
-            .query_row("PRAGMA locking_mode", [], |row| row.get(0))
-            .expect("query locking_mode");
-        assert_eq!(mode.to_ascii_lowercase(), "normal");
-    };
-    assert_normal_locking(&events_writer);
+            // Independent domain writers never block on events.sqlite3's write tx,
+            // and every shared state DB runs in `locking_mode = normal` (soldr#5085).
+            let assert_normal_locking = |db: &sqlite_open::WalReadWriteConn| {
+                let mode: String = db
+                    .query_row("PRAGMA locking_mode", [], |row| row.get(0))
+                    .expect("query locking_mode");
+                assert_eq!(mode.to_ascii_lowercase(), "normal");
+            };
+            assert_normal_locking(&events_writer);
 
-    let builds = open_builds_db_best_effort(&builds_path).expect("builds unblocked");
-    assert_normal_locking(&builds);
-    builds
-        .execute(
-            "INSERT INTO daemon_builds(key, value, started_at_ms) VALUES(?1, ?2, ?3)",
-            rusqlite::params![1_i64, b"build".as_slice(), 1_000_i64],
-        )
-        .expect("builds write unblocked while events write tx is open");
+            let builds = open_builds_db_best_effort(&builds_path).expect("builds unblocked");
+            assert_normal_locking(&builds);
+            builds
+                .execute(
+                    "INSERT INTO daemon_builds(key, value, started_at_ms) VALUES(?1, ?2, ?3)",
+                    rusqlite::params![1_i64, b"build".as_slice(), 1_000_i64],
+                )
+                .expect("builds write unblocked while events write tx is open");
 
-    let targets = open_targets_db_best_effort(&targets_path).expect("targets unblocked");
-    assert_normal_locking(&targets);
-    targets
-        .execute(
-            "INSERT INTO target_registry_targets(key, value) VALUES(?1, ?2)",
-            rusqlite::params!["/work/target", 123_i64],
-        )
-        .expect("targets write unblocked");
+            let targets = open_targets_db_best_effort(&targets_path).expect("targets unblocked");
+            assert_normal_locking(&targets);
+            targets
+                .execute(
+                    "INSERT INTO target_registry_targets(key, value) VALUES(?1, ?2)",
+                    rusqlite::params!["/work/target", 123_i64],
+                )
+                .expect("targets write unblocked");
 
-    let cook = open_cook_db(&cook_path).expect("cook unblocked");
-    assert_normal_locking(&cook);
-    cook.execute(
-        "INSERT INTO cook_index_v2(key, value) VALUES(?1, ?2)",
-        rusqlite::params![b"k".as_slice(), b"v".as_slice()],
-    )
-    .expect("cook write unblocked");
+            let cook = open_cook_db(&cook_path).expect("cook unblocked");
+            assert_normal_locking(&cook);
+            cook.execute(
+                "INSERT INTO cook_index_v2(key, value) VALUES(?1, ?2)",
+                rusqlite::params![b"k".as_slice(), b"v".as_slice()],
+            )
+            .expect("cook write unblocked");
 
-    let cli = open_cli_state_db(&cli_state_path).expect("cli state unblocked");
-    assert_normal_locking(&cli);
-    cli.execute(
-        "INSERT INTO meta(key, value) VALUES(?1, ?2)",
-        rusqlite::params!["schema", 1_i64],
-    )
-    .expect("cli state write unblocked");
+            let cli = open_cli_state_db(&cli_state_path).expect("cli state unblocked");
+            assert_normal_locking(&cli);
+            cli.execute(
+                "INSERT INTO meta(key, value) VALUES(?1, ?2)",
+                rusqlite::params!["schema", 1_i64],
+            )
+            .expect("cli state write unblocked");
 
-    events_tx.commit().expect("commit events tx");
+            Ok(())
+        })
+        .expect("commit events tx");
 }
 
 #[test]
@@ -373,7 +384,12 @@ fn state_store_skips_ddl_on_already_initialized_open_and_recovers_corrupt_db() {
         let uv: i32 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(uv, SCHEMA_BITMASK_MARKER | TARGETS_SCHEMA_BIT);
+        assert_eq!(
+            uv,
+            SchemaVersionMask::default()
+                .with(SchemaVersionMask::TARGETS)
+                .to_pragma()
+        );
     }
 
     // Hold a BEGIN IMMEDIATE write transaction on one handle; a second opener
@@ -381,15 +397,19 @@ fn state_store_skips_ddl_on_already_initialized_open_and_recovers_corrupt_db() {
     // contention (soldr#5081).
     {
         let writer = open_targets_db(&targets_path).expect("writer");
-        let _tx = writer.unchecked_transaction().expect("hold write lock");
-        let reader = open_targets_db_best_effort(&targets_path)
-            .expect("reopen initialized DB must not require DDL write lock");
-        let count: i64 = reader
-            .query_row("SELECT COUNT(*) FROM target_registry_targets", [], |r| {
-                r.get(0)
+        writer
+            .write_txn(REQUIRED_BUSY_TIMEOUT, |_tx| {
+                let reader = open_targets_db_best_effort(&targets_path)
+                    .expect("reopen initialized DB must not require DDL write lock");
+                let count: i64 = reader
+                    .query_row("SELECT COUNT(*) FROM target_registry_targets", [], |r| {
+                        r.get(0)
+                    })
+                    .expect("read while writer holds lock");
+                assert_eq!(count, 0);
+                Ok(())
             })
-            .expect("read while writer holds lock");
-        assert_eq!(count, 0);
+            .expect("hold write lock");
     }
 
     // Overwrite targets.sqlite3 with garbage; open_targets_db must quarantine
@@ -448,19 +468,10 @@ fn fresh_targets_and_cook_dbs_migrate_rows_from_legacy_state_sqlite() {
 
 #[test]
 fn multi_domain_shared_path_converges_without_ddl_ping_pong_and_uses_normal_locking() {
-    type DomainOpener = fn(&Path) -> std::io::Result<StateDbHandle>;
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
 
     // Verify all 5 domain openers report `PRAGMA locking_mode == normal` (soldr#5096).
-    let domains: [(&str, DomainOpener); 5] = [
-        ("builds.sqlite3", open_builds_db),
-        ("events.sqlite3", open_events_db),
-        ("targets.sqlite3", open_targets_db),
-        ("cook.sqlite3", open_cook_db),
-        ("state.sqlite3", open_cli_state_db),
-    ];
-    for (filename, opener) in domains {
-        let db = opener(&dir.path().join(filename)).expect("open domain db");
+    let check_normal = |filename: &str, db: &sqlite_open::WalReadWriteConn| {
         let locking_mode: String = db
             .query_row("PRAGMA locking_mode", [], |r| r.get(0))
             .expect("read locking_mode");
@@ -469,7 +480,27 @@ fn multi_domain_shared_path_converges_without_ddl_ping_pong_and_uses_normal_lock
             "normal",
             "{filename} must never open with locking_mode=EXCLUSIVE (soldr#5096)"
         );
-    }
+    };
+    check_normal(
+        "builds.sqlite3",
+        &open_builds_db(&dir.path().join("builds.sqlite3")).expect("open builds"),
+    );
+    check_normal(
+        "events.sqlite3",
+        &open_events_db(&dir.path().join("events.sqlite3")).expect("open events"),
+    );
+    check_normal(
+        "targets.sqlite3",
+        &open_targets_db(&dir.path().join("targets.sqlite3")).expect("open targets"),
+    );
+    check_normal(
+        "cook.sqlite3",
+        &open_cook_db(&dir.path().join("cook.sqlite3")).expect("open cook"),
+    );
+    check_normal(
+        "state.sqlite3",
+        &open_cli_state_db(&dir.path().join("state.sqlite3")).expect("open cli_state"),
+    );
 
     // Open two domains on the same scratch DB path (plus verify upgrade from a
     // legacy flat #5088 `user_version = 103` value): both domain bits must be
@@ -489,28 +520,63 @@ fn multi_domain_shared_path_converges_without_ddl_ping_pong_and_uses_normal_lock
         .expect("read combined user_version");
     assert_eq!(
         uv,
-        SCHEMA_BITMASK_MARKER | TARGETS_SCHEMA_BIT | CLI_STATE_SCHEMA_BIT
+        SchemaVersionMask::default()
+            .with(SchemaVersionMask::TARGETS)
+            .with(SchemaVersionMask::CLI_STATE)
+            .to_pragma()
     );
 
     let writer = open_targets_db(&shared).expect("open writer");
-    let tx = writer
-        .unchecked_transaction()
-        .expect("hold BEGIN IMMEDIATE write lock");
-    let reopened_targets =
-        open_targets_db_best_effort(&shared).expect("targets warm reopen must skip DDL");
-    let reopened_cli =
-        open_state_db_best_effort(&shared).expect("cli_state warm reopen must skip DDL");
-    let _: i64 = reopened_targets
-        .query_row("SELECT COUNT(*) FROM target_registry_targets", [], |r| {
-            r.get(0)
+    writer
+        .write_txn(REQUIRED_BUSY_TIMEOUT, |_tx| {
+            let reopened_targets =
+                open_targets_db_best_effort(&shared).expect("targets warm reopen must skip DDL");
+            let reopened_cli =
+                open_state_db_best_effort(&shared).expect("cli_state warm reopen must skip DDL");
+            let _: i64 = reopened_targets
+                .query_row("SELECT COUNT(*) FROM target_registry_targets", [], |r| {
+                    r.get(0)
+                })
+                .expect("read targets under write lock");
+            let _: i64 = reopened_cli
+                .query_row("SELECT COUNT(*) FROM meta", [], |r| r.get(0))
+                .expect("read cli_state under write lock");
+            Ok(())
         })
-        .expect("read targets under write lock");
-    let _: i64 = reopened_cli
-        .query_row("SELECT COUNT(*) FROM meta", [], |r| r.get(0))
-        .expect("read cli_state under write lock");
-    drop(reopened_cli);
-    drop(reopened_targets);
-    drop(tx);
+        .expect("hold BEGIN IMMEDIATE write lock");
+}
+
+#[test]
+fn schema_version_mask_handles_legacy_user_version_105_and_preserves_multi_domain_or() {
+    // Pre-#5096 flat integer versions (101..=105 / 0x65..=0x69) lack the 0x100
+    // marker bit and must decode as empty so open upgrades cleanly once.
+    for legacy in [0, 1, 101, 103, 105, -1, i32::MAX] {
+        let mask = SchemaVersionMask::from_pragma(legacy);
+        assert_eq!(mask.bits(), 0, "legacy raw={legacy} must decode empty");
+        assert!(!mask.contains(SchemaVersionMask::BUILDS));
+        assert!(!mask.contains(SchemaVersionMask::EVENTS));
+        assert!(!mask.contains(SchemaVersionMask::TARGETS));
+        assert!(!mask.contains(SchemaVersionMask::COOK));
+        assert!(!mask.contains(SchemaVersionMask::CLI_STATE));
+    }
+
+    // Upgrading from legacy 105 stamps the marker + requested domain bit.
+    let after_builds = SchemaVersionMask::from_pragma(105).with(SchemaVersionMask::BUILDS);
+    assert!(after_builds.contains(SchemaVersionMask::BUILDS));
+    assert!(!after_builds.contains(SchemaVersionMask::TARGETS));
+    assert_eq!(after_builds.to_pragma(), 0x0101);
+
+    // Multi-domain OR preserves prior domain bits when round-tripped through PRAGMA.
+    let round_tripped = SchemaVersionMask::from_pragma(after_builds.to_pragma());
+    let combined = round_tripped
+        .with(SchemaVersionMask::TARGETS)
+        .with(SchemaVersionMask::CLI_STATE);
+    assert!(combined.contains(SchemaVersionMask::BUILDS));
+    assert!(combined.contains(SchemaVersionMask::TARGETS));
+    assert!(combined.contains(SchemaVersionMask::CLI_STATE));
+    assert!(!combined.contains(SchemaVersionMask::EVENTS));
+    assert!(!combined.contains(SchemaVersionMask::COOK));
+    assert_eq!(combined.to_pragma(), 0x0100 | 0x01 | 0x04 | 0x10);
 }
 
 fn find_forbidden_sqlite_pragmas(source: &str) -> Vec<(usize, &'static str)> {

@@ -161,7 +161,8 @@ mod tests {
             drop(batcher);
             drop(unit_history);
 
-            let events = list_events_for_session(&events_path, 77).expect("read persisted events");
+            let events_db = crate::cache_lib::state_store::DbPath::new(events_path.clone());
+            let events = list_events_for_session(&events_db, 77).expect("read persisted events");
             assert_eq!(
                 events.len(),
                 32,

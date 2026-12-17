@@ -179,7 +179,8 @@ fn persist_build_log_history_inner(
     let archive_dir = build_log_history_dir(paths, build_session_id);
     crate::daemon::history_gc::mark_history_publishing(&archive_dir)
         .map_err(|e| SoldrError::Other(format!("mark build history publishing: {e}")))?;
-    let db_path = crate::cache_lib::builds_db_path(paths);
+    let builds_db = crate::cache_lib::builds_db(paths);
+    let events_db = crate::cache_lib::events_db(paths);
 
     // The global stats file can already belong to a concurrent invocation.
     let archived_session_stats_path = session.final_stats.get().and_then(|raw| {
@@ -262,11 +263,11 @@ fn persist_build_log_history_inner(
             owner
         }
     };
-    if offline_owner.is_some() {
+    if let Some(owner) = offline_owner.as_ref() {
+        let proof = owner.state_db_proof();
         // Daemon unreachable — do the merge locally. Safe precisely because
-        // the daemon is down: with no second opener there is nobody to race.
-        // soldr-state-db: offline-root-owner
-        let mut record = crate::daemon::db::get_build(&db_path, build_session_id)
+        // `owner` holds `root-owner.lock` excluding any daemon from this root.
+        let mut record = crate::daemon::offline_state_db::get_build(proof, &builds_db, build_session_id)
             .map_err(|e| SoldrError::Other(format!("read build history: {e}")))?
             .unwrap_or_else(|| {
                 new_build_record(
@@ -281,9 +282,12 @@ fn persist_build_log_history_inner(
         // not already finalize it.
         if !daemon_finalized {
             let (crate_count, slowest_crate_us, slowest_crate_name) =
-                // soldr-state-db: offline-root-owner
-                crate::daemon::db::aggregate_session(&db_path, build_session_id)
-                    .unwrap_or((0, None, None));
+                crate::daemon::offline_state_db::aggregate_session(
+                    proof,
+                    &events_db,
+                    build_session_id,
+                )
+                .unwrap_or((0, None, None));
             record.crate_count = crate_count;
             record.slowest_crate_us = slowest_crate_us;
             record.slowest_crate_name = slowest_crate_name;
@@ -297,8 +301,7 @@ fn persist_build_log_history_inner(
                 .unwrap_or(0),
         );
         record.log_paths = Some(log_paths.clone());
-        // soldr-state-db: offline-root-owner
-        crate::daemon::db::upsert_build(&db_path, &record)
+        crate::daemon::offline_state_db::upsert_build(proof, &builds_db, &record)
             .map_err(|e| SoldrError::Other(format!("write build history: {e}")))?;
     }
     // Publish only after the DB row points at every copied payload: a
@@ -310,15 +313,19 @@ fn persist_build_log_history_inner(
     // Enforce the hard 1 GiB cap immediately after publication.  The daemon's
     // daily pass remains the owner of age retention and the one-time removal
     // of pre-redaction archives.
-    if offline_owner.is_some() {
+    if let Some(owner) = offline_owner.as_ref() {
         let retention = crate::daemon::history_gc::HistoryGcOptions {
             now: std::time::SystemTime::now(),
             max_age: std::time::Duration::MAX,
             max_bytes: crate::daemon::history_gc::DEFAULT_MAX_BYTES,
             migrate_pre_redaction: false,
         };
-        // soldr-state-db: offline-root-owner
-        let _ = crate::daemon::history_gc::sweep(paths, &db_path, &retention);
+        let _ = crate::daemon::offline_state_db::history_gc_sweep(
+            owner.state_db_proof(),
+            paths,
+            &builds_db,
+            &retention,
+        );
     }
     Ok(log_paths)
 }

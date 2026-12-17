@@ -313,7 +313,8 @@ mod cancel_on_disconnect_tests {
         session_id: u64,
     ) -> Vec<crate::daemon::db::Event> {
         batcher.flush().await;
-        crate::daemon::db::list_events_for_session(db_path, session_id).expect("list events")
+        let events_db = crate::cache_lib::state_store::DbPath::new(db_path.to_path_buf());
+        crate::daemon::db::list_events_for_session(&events_db, session_id).expect("list events")
     }
 
     #[test]

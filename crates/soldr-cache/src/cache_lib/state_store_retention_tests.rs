@@ -77,17 +77,16 @@ fn incremental_vacuum_shrinks_bloated_state_db_after_chunked_deletion() {
 
     // Seed ~4 MiB of payload across 1,024 rows so SQLite allocates >1,000 pages.
     let payload = vec![0xABu8; 4096];
-    {
-        let tx = db.unchecked_transaction().expect("tx");
+    db.write_txn(REQUIRED_BUSY_TIMEOUT, |tx| {
         for id in 1..=1024_i64 {
             tx.execute(
                 "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
                 rusqlite::params![id, &payload, 1_i64],
-            )
-            .expect("seed event");
+            )?;
         }
-        tx.commit().expect("commit");
-    }
+        Ok(())
+    })
+    .expect("seed events");
     let _: i32 = db
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
         .expect("checkpoint after seed");
@@ -162,17 +161,16 @@ fn legacy_auto_vacuum_zero_db_vacuums_when_freelist_exceeds_threshold() {
     assert_eq!(mode_before, 0, "existing legacy DB starts at auto_vacuum=0");
 
     let payload = vec![0xCDu8; 4096];
-    {
-        let tx = db.unchecked_transaction().expect("tx");
+    db.write_txn(REQUIRED_BUSY_TIMEOUT, |tx| {
         for id in 1..=256_i64 {
             tx.execute(
                 "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
                 rusqlite::params![id, &payload, 1_i64],
-            )
-            .expect("seed");
+            )?;
         }
-        tx.commit().expect("commit");
-    }
+        Ok(())
+    })
+    .expect("seed");
     db.execute("DELETE FROM daemon_events WHERE key <= 240", [])
         .expect("delete");
 
@@ -188,4 +186,24 @@ fn legacy_auto_vacuum_zero_db_vacuums_when_freelist_exceeds_threshold() {
         "DB must now be auto_vacuum=INCREMENTAL"
     );
     assert_eq!(report.freelist_after_pages, 0);
+}
+
+#[test]
+fn reclaim_pages_preserves_domain_isolation_without_polluting_non_events_db() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let builds_path = DbPath::<BuildsDomain>::new(dir.path().join("builds.sqlite3"));
+    let _db = open_db(&builds_path).expect("init builds");
+    let _report = reclaim_pages(&builds_path, &|| false).expect("reclaim builds");
+
+    let ro = sqlite_open::open_read_only(builds_path.as_path(), REQUIRED_BUSY_TIMEOUT)
+        .expect("open builds ro");
+    let uv: i32 = ro
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("read user_version");
+    let mask = SchemaVersionMask::from_pragma(uv);
+    assert!(mask.contains(SchemaVersionMask::BUILDS));
+    assert!(
+        !mask.contains(SchemaVersionMask::EVENTS),
+        "reclaim_pages::<BuildsDomain> must not inject EVENTS_SCHEMA_BIT"
+    );
 }

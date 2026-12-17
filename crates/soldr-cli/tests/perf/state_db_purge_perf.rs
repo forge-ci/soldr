@@ -7,7 +7,8 @@
 use std::time::{Duration, Instant};
 
 use prost::Message as _;
-use rusqlite::{params, Connection};
+use rusqlite::params;
+use soldr_cli::cache_lib::sqlite_open::{WalReadWriteConn, DEFAULT_BUSY_TIMEOUT};
 use soldr_cli::cache_lib::state_store::open_events_db_in_memory;
 use soldr_cli::core::wire::{prost_tagged_bytes, REDB_TAG_PROST};
 use soldr_cli::daemon::db::{Event, EventKind};
@@ -15,7 +16,7 @@ use soldr_cli::daemon::db_prune::{prune_events_chunk_in, PruneBudget};
 use soldr_cli::daemon::unit_memory_history::{UnitMemoryKv, MAX_IN_MEMORY_UNITS};
 use soldr_cli::daemon::wire;
 
-fn seed_events(db: &Connection, total: i64, old_count: i64) {
+fn seed_events(db: &WalReadWriteConn, total: i64, old_count: i64) {
     let old_bytes = prost_tagged_bytes(&wire::event_to_wire(&Event {
         ts_ms: 1_000,
         session_id: Some(1),
@@ -34,26 +35,27 @@ fn seed_events(db: &Connection, total: i64, old_count: i64) {
         target_dir: Some("/work/target".into()),
         exit_code: Some(0),
     }));
-    let tx = db.unchecked_transaction().expect("tx");
-    for id in 1..=total {
-        let (bytes, sess) = if id <= old_count {
-            (&old_bytes, 1_i64)
-        } else {
-            (&new_bytes, 2_i64)
-        };
-        tx.execute(
-            "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
-            params![id, bytes, sess],
-        )
-        .expect("seed event");
-    }
-    tx.commit().expect("commit");
+    db.write_txn(DEFAULT_BUSY_TIMEOUT, |tx| {
+        for id in 1..=total {
+            let (bytes, sess) = if id <= old_count {
+                (&old_bytes, 1_i64)
+            } else {
+                (&new_bytes, 2_i64)
+            };
+            tx.execute(
+                "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
+                params![id, bytes, sess],
+            )?;
+        }
+        Ok(())
+    })
+    .expect("seed events");
 }
 
 /// Faithful reproduction of the pre-#4703 O(N) RAM-bomb pruner: reads every
 /// row in `daemon_events`, prost-decodes every blob, and deletes matching rows
 /// one-by-one in a single transaction.
-fn legacy_on_prune_events(db: &Connection, cutoff_ms: i64) -> u64 {
+fn legacy_on_prune_events(db: &WalReadWriteConn, cutoff_ms: i64) -> u64 {
     let rows: Vec<(i64, Vec<u8>)> = {
         let mut stmt = db
             .prepare("SELECT key, value FROM daemon_events")
@@ -73,15 +75,14 @@ fn legacy_on_prune_events(db: &Connection, cutoff_ms: i64) -> u64 {
             to_delete.push(id);
         }
     }
-    let tx = db.unchecked_transaction().expect("tx");
-    let mut removed = 0_u64;
-    for id in &to_delete {
-        removed += tx
-            .execute("DELETE FROM daemon_events WHERE key = ?1", params![id])
-            .expect("delete") as u64;
-    }
-    tx.commit().expect("commit");
-    removed
+    db.write_txn(DEFAULT_BUSY_TIMEOUT, |tx| {
+        let mut removed = 0_u64;
+        for id in &to_delete {
+            removed += tx.execute("DELETE FROM daemon_events WHERE key = ?1", params![id])? as u64;
+        }
+        Ok(removed)
+    })
+    .expect("commit")
 }
 
 #[test]

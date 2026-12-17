@@ -179,9 +179,12 @@ fn reclaim_stale_targets_and_private_roots(
         }
     };
 
-    if let Ok(Some(_owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) {
-        let db_path = crate::cache_lib::targets_db_path(paths);
-        if let Ok(inventory) = crate::cache_lib::target_inventory::TargetInventory::open(&db_path) {
+    if let Ok(Some(owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) {
+        let db_path = crate::cache_lib::targets_db(paths);
+        if let Ok(inventory) = crate::daemon::offline_state_db::open_target_inventory(
+            owner.state_db_proof(),
+            &db_path,
+        ) {
             return reclaim_stale_from_inventory(
                 paths,
                 &inventory,

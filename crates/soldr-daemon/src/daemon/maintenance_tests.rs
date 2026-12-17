@@ -189,8 +189,9 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
     // SQLITE_BUSY. That proves "it must not wait at all" directly instead
     // of timing the probe against a wall-clock bound, which a loaded host
     // exceeds without any lock being held.
+    let builds_db = crate::cache_lib::builds_db(&paths);
     let result = (|| -> Result<(), String> {
-        let handle = db::open_handle(&db_path).map_err(|e| e.to_string())?;
+        let handle = db::open_handle(&builds_db).map_err(|e| e.to_string())?;
         handle
             .busy_timeout(Duration::ZERO)
             .map_err(|e| e.to_string())?;
@@ -214,7 +215,7 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
             },
         )
         .map_err(|e| e.to_string())?;
-        let events_handle = db::open_events_handle(&crate::cache_lib::events_db_path(&paths))
+        let events_handle = db::open_events_handle(&crate::cache_lib::events_db(&paths))
             .map_err(|e| e.to_string())?;
         events_handle
             .busy_timeout(Duration::ZERO)
@@ -246,7 +247,7 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
     });
     assert_eq!(exit_code, 0, "sweep child failed");
     // The record really landed, not just "the open succeeded".
-    let stored = db::get_build(&db_path, 4242).expect("read back");
+    let stored = db::get_build(&builds_db, 4242).expect("read back");
     assert_eq!(stored.expect("record persisted").session_id, 4242);
 
     // ...and the sweep really deleted a populated tree while the
@@ -505,7 +506,7 @@ fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
     )
     .unwrap();
     let db_path = crate::cache_lib::targets_db_path(&paths);
-    let telemetry_db = crate::cache_lib::builds_db_path(&paths);
+    let telemetry_db = crate::cache_lib::builds_db(&paths);
     {
         let registry = TargetRegistry::open(&db_path).unwrap();
         registry.upsert_with_time(&target, 0).unwrap();
@@ -536,7 +537,7 @@ fn invalid_config_does_not_disable_independent_collectors() {
     std::fs::write(paths.root.join("trash-C/item/stale"), b"delete").unwrap();
     std::fs::write(&paths.config_file, "[auto_gc\nenabled = true").unwrap();
     let targets_db = crate::cache_lib::targets_db_path(&paths);
-    let telemetry_db = crate::cache_lib::builds_db_path(&paths);
+    let telemetry_db = crate::cache_lib::builds_db(&paths);
     TargetRegistry::open(&targets_db).unwrap();
     db::ensure_initialized(&telemetry_db).unwrap();
 
@@ -868,7 +869,7 @@ fn a_build_holding_the_root_lease_no_longer_starves_the_store_pass() {
         );
         let context = MaintenanceContext {
             paths: paths.clone(),
-            db_path: crate::cache_lib::builds_db_path(&paths),
+            db_path: crate::cache_lib::builds_db(&paths),
             compile_service: Arc::clone(&service),
             shutdown: Arc::new(ShutdownSignal::default()),
             activity: MaintenanceActivity::default(),
@@ -1027,7 +1028,7 @@ fn status_reports_retired_store_bytes() {
             .expect("retired route artifact");
         let context = MaintenanceContext {
             paths: paths.clone(),
-            db_path: crate::cache_lib::builds_db_path(&paths),
+            db_path: crate::cache_lib::builds_db(&paths),
             compile_service: Arc::clone(&service),
             shutdown: Arc::new(ShutdownSignal::default()),
             activity: MaintenanceActivity::default(),
@@ -1084,7 +1085,7 @@ fn deferred_full_pass_escapes_starvation_after_threshold() {
         );
         let context = MaintenanceContext {
             paths: paths.clone(),
-            db_path: crate::cache_lib::builds_db_path(&paths),
+            db_path: crate::cache_lib::builds_db(&paths),
             compile_service: Arc::clone(&service),
             shutdown: Arc::new(ShutdownSignal::default()),
             activity: MaintenanceActivity::default(),
@@ -1371,7 +1372,7 @@ fn run_once_performs_build_safe_isolated_toolchain_backfill_and_gc() {
         );
         let context = MaintenanceContext {
             paths: paths.clone(),
-            db_path: crate::cache_lib::builds_db_path(&paths),
+            db_path: crate::cache_lib::builds_db(&paths),
             compile_service: Arc::clone(&service),
             shutdown: Arc::new(ShutdownSignal::default()),
             activity: MaintenanceActivity::default(),

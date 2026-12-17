@@ -7,7 +7,6 @@
 //! `EventBatcher`, `BuildSessionStart`, `logs`, and `sigterm_flush` are never
 //! starved by maintenance pruning.
 
-use std::path::Path;
 use std::time::SystemTime;
 
 use crate::cache_lib::gc_policy::{
@@ -15,7 +14,8 @@ use crate::cache_lib::gc_policy::{
     DAEMON_EVENTS_PRESSURE_AGE,
 };
 use crate::cache_lib::state_store::{
-    idle_wal_checkpoint_passive_in, open_builds_db, open_events_db, reclaim_state_db_pages_in,
+    idle_wal_checkpoint_passive_in, open_db, reclaim_state_db_pages_in, BuildsDomain,
+    CliStateDomain, CookDomain, DbDomain, DbPath, EventsDomain, StateDbHandle, TargetsDomain,
 };
 use crate::core::SoldrPaths;
 use crate::daemon::db_prune::{prune_builds_chunk_in, prune_events_chunk_in, PruneBudget};
@@ -27,10 +27,10 @@ fn unix_millis(now: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-fn purge_one_telemetry_store(
-    db: &crate::cache_lib::state_store::StateDbHandle,
+fn purge_one_telemetry_store<D: DbDomain>(
+    db: &StateDbHandle<D>,
     label: &str,
-    prune: impl FnOnce(&crate::cache_lib::state_store::StateDbHandle) -> Result<u64, String>,
+    prune: impl FnOnce(&StateDbHandle<D>) -> Result<u64, String>,
     should_yield: &impl Fn() -> bool,
     outcome: &mut ComponentOutcome,
     errors: &mut Vec<String>,
@@ -61,16 +61,16 @@ fn purge_one_telemetry_store(
 /// and passive WAL checkpointing on each store independently.
 pub(super) fn run_idle_state_db_purge(
     paths: &SoldrPaths,
-    builds_db_path: &Path,
+    builds_db_path: &DbPath<BuildsDomain>,
     kind: MaintenanceKind,
     now: SystemTime,
     under_pressure: bool,
     shutdown: &ShutdownSignal,
 ) -> ComponentOutcome {
-    let events_db_path = crate::cache_lib::events_db_path(paths);
-    let targets_db_path = crate::cache_lib::targets_db_path(paths);
-    let cook_db_path = crate::cache_lib::cook_db_path(paths);
-    let cli_state_db_path = crate::cache_lib::state_db_path(paths);
+    let events_db_path = crate::cache_lib::events_db(paths);
+    let targets_db_path = crate::cache_lib::targets_db(paths);
+    let cook_db_path = crate::cache_lib::cook_db(paths);
+    let cli_state_db_path = crate::cache_lib::cli_state_db(paths);
     if !builds_db_path.exists()
         && !events_db_path.exists()
         && !targets_db_path.exists()
@@ -101,7 +101,7 @@ pub(super) fn run_idle_state_db_purge(
     let mut errors = Vec::new();
 
     if events_db_path.exists() && !should_yield() {
-        match open_events_db(&events_db_path) {
+        match open_db::<EventsDomain>(&events_db_path) {
             Ok(db) => purge_one_telemetry_store(
                 &db,
                 "events",
@@ -125,7 +125,7 @@ pub(super) fn run_idle_state_db_purge(
     }
 
     if builds_db_path.exists() && !should_yield() {
-        match open_builds_db(builds_db_path) {
+        match open_db::<BuildsDomain>(builds_db_path) {
             Ok(db) => purge_one_telemetry_store(
                 &db,
                 "builds",
@@ -164,57 +164,41 @@ pub(super) fn run_idle_state_db_purge(
 }
 
 fn checkpoint_auxiliary_wal_stores(
-    targets_db_path: &Path,
-    cook_db_path: &Path,
-    cli_state_db_path: &Path,
+    targets_db_path: &DbPath<TargetsDomain>,
+    cook_db_path: &DbPath<CookDomain>,
+    cli_state_db_path: &DbPath<CliStateDomain>,
     should_yield: &impl Fn() -> bool,
     outcome: &mut ComponentOutcome,
     errors: &mut Vec<String>,
 ) {
-    type StateDbOpener = fn(&Path) -> std::io::Result<crate::cache_lib::state_store::StateDbHandle>;
+    checkpoint_auxiliary_wal_store("targets", targets_db_path, should_yield, outcome, errors);
+    checkpoint_auxiliary_wal_store("cook", cook_db_path, should_yield, outcome, errors);
+    checkpoint_auxiliary_wal_store("state", cli_state_db_path, should_yield, outcome, errors);
+}
 
+fn checkpoint_auxiliary_wal_store<D: DbDomain>(
+    label: &str,
+    db_path: &DbPath<D>,
+    should_yield: &impl Fn() -> bool,
+    outcome: &mut ComponentOutcome,
+    errors: &mut Vec<String>,
+) {
     // soldr#5081: passively checkpoint and reclaim freed pages on the remaining
     // WAL stores (`targets.sqlite3`, `cook.sqlite3`, `state.sqlite3`) so their
     // `-wal` files stay bounded when `wal_autocheckpoint=0` is active.
-    let stores: [(&str, &Path, StateDbOpener); 3] = [
-        (
-            "targets",
-            targets_db_path,
-            crate::cache_lib::state_store::open_targets_db,
-        ),
-        (
-            "cook",
-            cook_db_path,
-            crate::cache_lib::state_store::open_cook_db,
-        ),
-        (
-            "state",
-            cli_state_db_path,
-            crate::cache_lib::state_store::open_cli_state_db,
-        ),
-    ];
-    for (label, db_path, opener) in stores {
-        if db_path.exists() && !should_yield() {
-            match opener(db_path) {
-                Ok(db) => {
-                    if let Ok(reclaim) =
-                        crate::cache_lib::state_store::reclaim_state_db_pages_in(&db, should_yield)
-                    {
-                        outcome.bytes_reclaimed = outcome
-                            .bytes_reclaimed
-                            .saturating_add(reclaim.bytes_reclaimed);
-                    }
-                    if let Err(error) =
-                        crate::cache_lib::state_store::idle_wal_checkpoint_passive_in(
-                            &db,
-                            should_yield,
-                        )
-                    {
-                        errors.push(format!("{label}_wal_checkpoint: {error}"));
-                    }
+    if db_path.exists() && !should_yield() {
+        match open_db::<D>(db_path) {
+            Ok(db) => {
+                if let Ok(reclaim) = reclaim_state_db_pages_in(&db, should_yield) {
+                    outcome.bytes_reclaimed = outcome
+                        .bytes_reclaimed
+                        .saturating_add(reclaim.bytes_reclaimed);
                 }
-                Err(error) => errors.push(format!("{label}: {error}")),
+                if let Err(error) = idle_wal_checkpoint_passive_in(&db, should_yield) {
+                    errors.push(format!("{label}_wal_checkpoint: {error}"));
+                }
             }
+            Err(error) => errors.push(format!("{label}: {error}")),
         }
     }
 }
@@ -345,7 +329,7 @@ mod tests {
         let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(60 * 60 * 24 * 365);
         let outcome = run_idle_state_db_purge(
             &paths,
-            &builds_path,
+            &DbPath::<BuildsDomain>::new(builds_path),
             MaintenanceKind::Full,
             now,
             false,
@@ -356,5 +340,115 @@ mod tests {
             .expect("sibling writers must not fail");
         assert_eq!(outcome.error, None, "purge outcome had error: {outcome:?}");
         assert_eq!(outcome.items_removed, 65);
+    }
+
+    /// soldr#5130 regression: `maintenance::run_once` must prune `builds.sqlite3`
+    /// without opening `targets.sqlite3` as a builds store or injecting
+    /// `daemon_builds` / `BUILDS_SCHEMA_BIT` into `targets.sqlite3`.
+    #[test]
+    fn run_once_prunes_builds_db_without_polluting_targets_db() {
+        use std::sync::Arc;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+            let paths = SoldrPaths::with_root(temp.path().join("owned"));
+            std::fs::create_dir_all(&paths.root).expect("root");
+            let builds_path = crate::cache_lib::builds_db_path(&paths);
+            let targets_path = crate::cache_lib::targets_db_path(&paths);
+
+            {
+                let builds_db = open_builds_db(&builds_path).expect("open builds");
+                upsert_build_in(
+                    &builds_db,
+                    &BuildRecord {
+                        session_id: 77,
+                        repo_root: "/repo".into(),
+                        started_at_ms: 1_000,
+                        ended_at_ms: Some(1_500),
+                        exit_code: Some(0),
+                        total_wall_ms: Some(500),
+                        crate_count: 1,
+                        slowest_crate_us: Some(500),
+                        slowest_crate_name: Some("demo".into()),
+                        cache_summary: None,
+                        log_paths: None,
+                        miss_reasons: Vec::new(),
+                    },
+                )
+                .expect("seed old build");
+                let _targets_db = open_targets_db(&targets_path).expect("open empty targets");
+            }
+
+            let service = Arc::new(
+                crate::zccache_embedded::SoldrZccacheService::start(&paths)
+                    .await
+                    .expect("start embedded zccache service"),
+            );
+            let context = crate::daemon::maintenance::MaintenanceContext {
+                paths: paths.clone(),
+                db_path: crate::cache_lib::builds_db(&paths),
+                compile_service: Arc::clone(&service),
+                shutdown: Arc::new(ShutdownSignal::default()),
+                activity: crate::daemon::maintenance::MaintenanceActivity::default(),
+            };
+
+            let now = UNIX_EPOCH + Duration::from_secs(60 * 60 * 24 * 365);
+            let status =
+                crate::daemon::maintenance::run_once(&context, MaintenanceKind::Full, now).await;
+            assert_eq!(status.daemon_events.error, None, "{status:?}");
+            assert_eq!(
+                status.daemon_events.items_removed, 1,
+                "old row in builds.sqlite3 must be pruned"
+            );
+
+            let builds_ro = crate::cache_lib::sqlite_open::open_read_only(
+                &builds_path,
+                crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            )
+            .expect("open builds ro");
+            let remaining_builds: i64 = builds_ro
+                .query_row("SELECT COUNT(*) FROM daemon_builds", [], |row| row.get(0))
+                .expect("count builds");
+            assert_eq!(remaining_builds, 0, "builds.sqlite3 must be pruned to 0");
+
+            let targets_ro = crate::cache_lib::sqlite_open::open_read_only(
+                &targets_path,
+                crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
+            )
+            .expect("open targets ro");
+            let has_daemon_builds: i64 = targets_ro
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'daemon_builds'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("check targets sqlite_master");
+            assert_eq!(
+                has_daemon_builds, 0,
+                "targets.sqlite3 must NOT gain daemon_builds table"
+            );
+            let targets_uv: i32 = targets_ro
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .expect("targets user_version");
+            assert_eq!(
+                targets_uv & 1,
+                0,
+                "targets.sqlite3 user_version ({targets_uv:#x}) must NOT have BUILDS_SCHEMA_BIT set"
+            );
+
+            drop(context);
+            if let Ok(service) = Arc::try_unwrap(service) {
+                service
+                    .shutdown(zccache::embedded::ShutdownMode::Graceful)
+                    .await
+                    .expect("shutdown");
+            }
+        });
     }
 }

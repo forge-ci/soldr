@@ -12,6 +12,8 @@ disallowed-methods = [
     { path = "bincode::deserialize", reason = "use prost; see CLAUDE.md 'Serialization (issues #580 / #603)'." },
     { path = "rusqlite::Connection::open", reason = "use soldr_cache::cache_lib::sqlite_open so busy_timeout + retry_on_busy WAL/DDL setup are applied uniformly (RUST-036, soldr#4684, soldr#4694)." },
     { path = "rusqlite::Connection::open_with_flags", reason = "use soldr_cache::cache_lib::sqlite_open (e.g. open_read_only) instead of calling rusqlite directly (RUST-036, soldr#4694)." },
+    { path = "rusqlite::Connection::unchecked_transaction", reason = "use WalReadWriteConn::write_txn / sqlite_open::retry_write_txn so every write transaction uses BEGIN IMMEDIATE with jittered busy retry (soldr#5130)." },
+    { path = "rusqlite::Transaction::new_unchecked", reason = "use WalReadWriteConn::write_txn / sqlite_open::retry_write_txn outside sqlite_open.rs (soldr#5130)." },
 ]
 
 ## soldr#3856: guards that must not live across `.await`. Clippy's

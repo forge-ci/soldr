@@ -33,14 +33,16 @@ pub(super) fn reconcile_inventory_offline(
     // unscoped private `SOLDR_CACHE_DIR` (never for with_root/scoped/default).
     let _ = register_private_root_globally(paths, now_unix, 0);
 
-    let Ok(Some(_owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) else {
+    let Ok(Some(owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) else {
         return InventorySyncReport {
             skipped_daemon_owned: true,
             ..InventorySyncReport::default()
         };
     };
-    let db_path = crate::cache_lib::targets_db_path(paths);
-    let Ok(inventory) = TargetInventory::open(&db_path) else {
+    let db_path = crate::cache_lib::targets_db(paths);
+    let Ok(inventory) =
+        crate::daemon::offline_state_db::open_target_inventory(owner.state_db_proof(), &db_path)
+    else {
         return InventorySyncReport::default();
     };
     reconcile_inventory_in(paths, &inventory, now_unix)

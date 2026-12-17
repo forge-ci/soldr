@@ -81,10 +81,22 @@ pub fn builds_db_path(paths: &SoldrPaths) -> PathBuf {
     paths.root.join(BUILDS_DB_FILE)
 }
 
+/// Domain-tagged path to the concurrent WAL build-record SQLite database
+/// (`~/.soldr/builds.sqlite3`, soldr#5130).
+pub fn builds_db(paths: &SoldrPaths) -> state_store::DbPath<state_store::BuildsDomain> {
+    state_store::DbPath::from_root(paths)
+}
+
 /// Path to the concurrent WAL compile-event SQLite database
 /// (`~/.soldr/events.sqlite3`).
 pub fn events_db_path(paths: &SoldrPaths) -> PathBuf {
     paths.root.join(EVENTS_DB_FILE)
+}
+
+/// Domain-tagged path to the concurrent WAL compile-event SQLite database
+/// (`~/.soldr/events.sqlite3`, soldr#5130).
+pub fn events_db(paths: &SoldrPaths) -> state_store::DbPath<state_store::EventsDomain> {
+    state_store::DbPath::from_root(paths)
 }
 
 /// Path to the shared WAL target-tracking SQLite database
@@ -93,10 +105,22 @@ pub fn targets_db_path(paths: &SoldrPaths) -> PathBuf {
     paths.root.join(TARGETS_DB_FILE)
 }
 
+/// Domain-tagged path to the shared WAL target-tracking SQLite database
+/// (`~/.soldr/targets.sqlite3`, soldr#5130).
+pub fn targets_db(paths: &SoldrPaths) -> state_store::DbPath<state_store::TargetsDomain> {
+    state_store::DbPath::from_root(paths)
+}
+
 /// Path to the shared WAL cook-artifact index SQLite database
 /// (`~/.soldr/cook.sqlite3`).
 pub fn cook_db_path(paths: &SoldrPaths) -> PathBuf {
     paths.root.join(COOK_DB_FILE)
+}
+
+/// Domain-tagged path to the shared WAL cook-artifact index SQLite database
+/// (`~/.soldr/cook.sqlite3`, soldr#5130).
+pub fn cook_db(paths: &SoldrPaths) -> state_store::DbPath<state_store::CookDomain> {
+    state_store::DbPath::from_root(paths)
 }
 
 /// Path to the daemon-private Fjall KV directory for per-unit memory history
@@ -116,6 +140,12 @@ pub fn data_db_path(paths: &SoldrPaths) -> PathBuf {
 /// holding `cargo_debug_default_warning_repos` and `meta`).
 pub fn state_db_path(paths: &SoldrPaths) -> PathBuf {
     paths.root.join(state_db::STATE_DB_FILE)
+}
+
+/// Domain-tagged path to the shared WAL CLI state SQLite database
+/// (`~/.soldr/state.sqlite3`, soldr#5130).
+pub fn cli_state_db(paths: &SoldrPaths) -> state_store::DbPath<state_store::CliStateDomain> {
+    state_store::DbPath::from_root(paths)
 }
 
 /// Throttle marker for the once-per-day stale-target startup warning.

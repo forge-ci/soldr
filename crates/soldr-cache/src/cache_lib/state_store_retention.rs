@@ -7,7 +7,6 @@
 //! fails CI if any table is added without declaring how its growth is bounded.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use rusqlite::Connection;
 
@@ -15,7 +14,8 @@ use crate::cache_lib::gc_policy::{
     DAEMON_BUILDS_FULL_AGE, DAEMON_BUILDS_MAX_ROWS, DAEMON_EVENTS_FULL_AGE, DAEMON_EVENTS_MAX_ROWS,
     DAEMON_EVENTS_SIZE_CAP,
 };
-use crate::cache_lib::state_store::open_events_db;
+use crate::cache_lib::sqlite_open::WalReadWriteConn;
+use crate::cache_lib::state_store::{open_db, DbDomain, DbPath};
 
 /// Number of freelist pages reclaimed per idle tick via
 /// `PRAGMA incremental_vacuum(N)`. At SQLite's default 4 KiB page size,
@@ -219,7 +219,7 @@ pub struct PageReclaimReport {
 /// Reclaim freed SQLite pages during idle maintenance using the default
 /// [`INCREMENTAL_VACUUM_PAGES`] and [`LEGACY_VACUUM_THRESHOLD_BYTES`].
 pub fn reclaim_state_db_pages_in(
-    conn: &Connection,
+    conn: &WalReadWriteConn,
     should_yield: &dyn Fn() -> bool,
 ) -> rusqlite::Result<PageReclaimReport> {
     reclaim_state_db_pages_with_limits(
@@ -234,7 +234,7 @@ pub fn reclaim_state_db_pages_in(
 /// (separated so unit tests can exercise legacy `VACUUM` migration without
 /// writing >32 MiB fixtures).
 pub fn reclaim_state_db_pages_with_limits(
-    conn: &Connection,
+    conn: &WalReadWriteConn,
     incremental_pages: u32,
     legacy_vacuum_threshold_bytes: u64,
     should_yield: &dyn Fn() -> bool,
@@ -303,12 +303,16 @@ pub fn reclaim_state_db_pages_with_limits(
     })
 }
 
-/// Convenience wrapper opening `db_path` once and running
-/// [`reclaim_state_db_pages_in`].
-pub fn reclaim_state_db_pages(
-    db_path: &Path,
+/// Domain-typed convenience wrapper opening `db_path` in its own domain `D`
+/// and running [`reclaim_state_db_pages_in`] (soldr#5130).
+///
+/// Unlike the removed untyped `reclaim_state_db_pages(&Path)` (which
+/// unconditionally opened `open_events_db` and injected `EVENTS_SCHEMA_BIT`
+/// into any non-events DB), this preserves domain isolation statically.
+pub fn reclaim_pages<D: DbDomain>(
+    db_path: &DbPath<D>,
     should_yield: &dyn Fn() -> bool,
 ) -> std::io::Result<PageReclaimReport> {
-    let handle = open_events_db(db_path)?;
+    let handle = open_db::<D>(db_path)?;
     reclaim_state_db_pages_in(&handle, should_yield).map_err(std::io::Error::other)
 }

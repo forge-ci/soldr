@@ -8,11 +8,11 @@
 //! [`db_async::with_handle`] closure rather than opening the database once
 //! per step.
 
+use crate::cache_lib::state_store::{BuildsDomain, DbPath, EventsDomain, StateDbHandle};
 use crate::daemon::db::{self, Event, EventKind};
 use crate::daemon::db_async;
 use crate::daemon::event_batcher::EventBatcher;
 use crate::daemon::protocol::{BuildRecord, Response};
-use std::path::Path;
 
 pub(super) fn merge_build_session_start(
     existing: Option<BuildRecord>,
@@ -57,8 +57,8 @@ pub(super) fn merge_build_session_start(
 /// rollup never saw. In the fallback case the staged events are flushed
 /// first so the scan sees them.
 pub(super) async fn finalize_build_session(
-    builds_db_path: &Path,
-    events_db_path: &Path,
+    builds_db_path: &DbPath<BuildsDomain>,
+    events_db_path: &DbPath<EventsDomain>,
     event_batcher: &EventBatcher,
     session_id: u64,
     exit_code: i32,
@@ -125,8 +125,8 @@ pub(super) async fn finalize_build_session(
 /// read → aggregate → write triple, and opening `state.sqlite3` once per step
 /// meant three exclusive-lock acquisitions for one logical update.
 pub(super) fn attach_build_log_history(
-    builds_db: &rusqlite::Connection,
-    events_db: Option<&rusqlite::Connection>,
+    builds_db: &StateDbHandle<BuildsDomain>,
+    events_db: Option<&StateDbHandle<EventsDomain>>,
     update: &crate::daemon::protocol::BuildLogHistoryUpdate,
 ) -> Response {
     let mut record = match db::get_build_in(builds_db, update.session_id) {
@@ -246,8 +246,10 @@ mod finalize_build_session_tests {
             .expect("tokio rt");
         rt.block_on(async {
             let temp = TempDir::new().expect("tempdir");
-            let builds_path = temp.path().join("builds.sqlite3");
-            let events_path = temp.path().join("events.sqlite3");
+            let builds_path =
+                crate::cache_lib::state_store::DbPath::new(temp.path().join("builds.sqlite3"));
+            let events_path =
+                crate::cache_lib::state_store::DbPath::new(temp.path().join("events.sqlite3"));
             db::ensure_builds_initialized(&builds_path).expect("init builds");
             db::ensure_events_initialized(&events_path).expect("init events");
 
@@ -255,7 +257,7 @@ mod finalize_build_session_tests {
             // session id, planted straight into events.sqlite3. If finalization
             // scanned the table, the poison rows would inflate the
             // crate count to 5 and steal the slowest slot.
-            seed_unrelated_history(&events_path, 10_000);
+            seed_unrelated_history(events_path.as_path(), 10_000);
             let mut poison = Vec::new();
             for i in 0..3 {
                 poison.extend(compile_pair(
@@ -265,11 +267,11 @@ mod finalize_build_session_tests {
                     1_600_000_500_000 + i,
                 ));
             }
-            write_batch(&events_path, &poison).expect("seed poison");
+            write_batch(events_path.as_path(), &poison).expect("seed poison");
 
             // The daemon observed session 777 from SessionStart: two
             // real compiles.
-            let batcher = EventBatcher::start(events_path.clone());
+            let batcher = EventBatcher::start(events_path.as_path().to_path_buf());
             batcher.record(session_start(777, 1_700_000_000_000)).await;
             for event in compile_pair(777, "real-a", 1_000, 1_700_000_000_100)
                 .into_iter()
@@ -325,8 +327,10 @@ mod finalize_build_session_tests {
             .expect("tokio rt");
         rt.block_on(async {
             let temp = TempDir::new().expect("tempdir");
-            let builds_path = temp.path().join("builds.sqlite3");
-            let events_path = temp.path().join("events.sqlite3");
+            let builds_path =
+                crate::cache_lib::state_store::DbPath::new(temp.path().join("builds.sqlite3"));
+            let events_path =
+                crate::cache_lib::state_store::DbPath::new(temp.path().join("events.sqlite3"));
             db::ensure_builds_initialized(&builds_path).expect("init builds");
             db::ensure_events_initialized(&events_path).expect("init events");
 
@@ -334,12 +338,12 @@ mod finalize_build_session_tests {
             let mut rows = vec![session_start(888, 1_700_000_000_000)];
             rows.extend(compile_pair(888, "old-a", 5_000, 1_700_000_000_100));
             rows.extend(compile_pair(888, "old-b", 7_000, 1_700_000_000_200));
-            write_batch(&events_path, &rows).expect("seed prior-lifetime events");
+            write_batch(events_path.as_path(), &rows).expect("seed prior-lifetime events");
 
             // Fresh batcher = restarted daemon with no in-memory state
             // for 888: finalization must fall back to the historical
             // scan and still produce exact stats.
-            let batcher = EventBatcher::start(events_path.clone());
+            let batcher = EventBatcher::start(events_path.as_path().to_path_buf());
             finalize_build_session(
                 &builds_path,
                 &events_path,
@@ -374,13 +378,15 @@ mod finalize_build_session_tests {
         rt.block_on(async {
             for history in [0usize, 10_000, 100_000] {
                 let temp = TempDir::new().expect("tempdir");
-                let builds_path = temp.path().join("builds.sqlite3");
-                let events_path = temp.path().join("events.sqlite3");
+                let builds_path =
+                    crate::cache_lib::state_store::DbPath::new(temp.path().join("builds.sqlite3"));
+                let events_path =
+                    crate::cache_lib::state_store::DbPath::new(temp.path().join("events.sqlite3"));
                 db::ensure_builds_initialized(&builds_path).expect("init builds");
                 db::ensure_events_initialized(&events_path).expect("init events");
-                seed_unrelated_history(&events_path, history);
+                seed_unrelated_history(events_path.as_path(), history);
 
-                let batcher = EventBatcher::start(events_path.clone());
+                let batcher = EventBatcher::start(events_path.as_path().to_path_buf());
                 batcher
                     .record(session_start(9_999, 1_700_000_000_000))
                     .await;

@@ -7,6 +7,7 @@ use super::{
     SANITIZED_MIGRATION_MARKER,
 };
 use crate::{
+    cache_lib::state_store::{BuildsDomain, DbPath},
     core::SoldrPaths,
     daemon::{db, protocol::BuildRecord},
 };
@@ -130,7 +131,7 @@ where
 
 pub(super) fn migrate_legacy(
     paths: &SoldrPaths,
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     candidates: &mut [Entry],
     records: &mut HashMap<u64, BuildRecord>,
     report: &mut HistoryGcReport,
@@ -265,13 +266,13 @@ pub(super) fn remove<M, D>(
     candidates: &[Entry],
     selected: &HashMap<u64, &'static str>,
     records: &HashMap<u64, BuildRecord>,
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     mark_unavailable: &mut M,
     remove_dir: &mut D,
     report: &mut HistoryGcReport,
 ) -> Vec<u64>
 where
-    M: FnMut(&Path, &[u64]) -> Result<u64, String>,
+    M: FnMut(&DbPath<BuildsDomain>, &[u64]) -> Result<u64, String>,
     D: FnMut(&Path) -> std::io::Result<()>,
 {
     let mut removed_ids = Vec::new();

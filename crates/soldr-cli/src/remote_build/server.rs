@@ -379,11 +379,11 @@ fn run(
         &result,
         &transcript,
         id,
-        lease.as_ref(),
+        lease,
         stderr_before_postprocessing,
     )?;
     timing.publication_ms = Some(publication_started.elapsed().as_millis() as u64);
-    drop((lease, build.runner_lock));
+    drop(build.runner_lock);
     build.live_guard.finish(result_code, outcome_kind, &timing);
     record_completion(
         root,
@@ -590,7 +590,7 @@ fn publish_result(
     result: &ResultFrame,
     transcript: &Transcript,
     id: &str,
-    lease: Option<&slots::Lease>,
+    lease: Option<slots::Lease>,
     stderr_offset: usize,
 ) -> io::Result<()> {
     let output = &archive.path().join("output");

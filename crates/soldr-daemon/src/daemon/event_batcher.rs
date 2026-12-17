@@ -70,7 +70,7 @@
 //! commands queued behind an in-flight flush, along with the rows ahead of
 //! them, are folded into the next write, so one write answers all of them.
 
-use crate::cache_lib::state_store::{open_events_db, StateDbHandle};
+use crate::cache_lib::state_store::{open_events_db, EventsDomain, StateDbHandle};
 use crate::daemon::db::{Event, EventKind};
 use crate::daemon::wire::{self, prost_tagged_bytes};
 use crate::platform::sync::Mutex;
@@ -238,7 +238,7 @@ where
 /// Production sink: one long-lived connection, opened on first use. A failed
 /// write drops it (the next write reopens); see the module docs.
 struct PersistentWriter {
-    conn: Option<StateDbHandle>,
+    conn: Option<StateDbHandle<EventsDomain>>,
     stats: Arc<BatcherStats>,
 }
 
@@ -860,7 +860,7 @@ pub(crate) fn write_batch(db_path: &Path, buf: &[Event]) -> std::io::Result<()> 
 
 /// [`write_batch`] on an already open connection: the writer thread's
 /// long-lived one (soldr#4344).
-fn write_batch_on(handle: &StateDbHandle, buf: &[Event]) -> std::io::Result<()> {
+fn write_batch_on(handle: &StateDbHandle<EventsDomain>, buf: &[Event]) -> std::io::Result<()> {
     use rusqlite::{params, OptionalExtension};
 
     // soldr#3290: carry the SQLite extended code, so a `database is locked`

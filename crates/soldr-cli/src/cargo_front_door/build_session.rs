@@ -197,7 +197,7 @@ pub(super) fn persist_start_fallback_inner(
     repo_root: &Path,
     started_at_ms: i64,
 ) -> Result<(), SoldrError> {
-    let builds_path = crate::cache_lib::builds_db_path(paths);
+    let builds_path = crate::cache_lib::builds_db(paths);
     let builds_db = crate::daemon::db::open_handle(&builds_path)
         .map_err(|e| contention_aware_error("open build history", e))?;
     if crate::daemon::db::get_build_in(&builds_db, session_id)
@@ -208,7 +208,7 @@ pub(super) fn persist_start_fallback_inner(
         crate::daemon::db::upsert_build_in(&builds_db, &record)
             .map_err(|e| SoldrError::Other(format!("write build history: {e}")))?;
     }
-    let events_path = crate::cache_lib::events_db_path(paths);
+    let events_path = crate::cache_lib::events_db(paths);
     if let Ok(events_db) = crate::daemon::db::open_events_handle(&events_path) {
         let _ = crate::daemon::db::append_event_in(
             &events_db,
@@ -275,8 +275,8 @@ pub(super) fn persist_build_session_end_fallback_inner(
     exit_code: i32,
     ended_at_ms: i64,
 ) -> Result<(), SoldrError> {
-    let builds_path = crate::cache_lib::builds_db_path(paths);
-    let events_path = crate::cache_lib::events_db_path(paths);
+    let builds_path = crate::cache_lib::builds_db(paths);
+    let events_path = crate::cache_lib::events_db(paths);
     let builds_db = crate::daemon::db::open_handle(&builds_path)
         .map_err(|e| contention_aware_error("open build history", e))?;
     let mut record = crate::daemon::db::get_build_in(&builds_db, session_id)
@@ -289,7 +289,7 @@ pub(super) fn persist_build_session_end_fallback_inner(
         });
     let events_db = crate::daemon::db::open_events_handle(&events_path).ok();
     let (crate_count, slowest_crate_us, slowest_crate_name) = events_db
-        .as_deref()
+        .as_ref()
         .and_then(|db| crate::daemon::db::aggregate_session_in(db, session_id).ok())
         .unwrap_or((0, None, None));
     record.ended_at_ms = Some(ended_at_ms);
@@ -300,7 +300,7 @@ pub(super) fn persist_build_session_end_fallback_inner(
     record.slowest_crate_name = slowest_crate_name;
     crate::daemon::db::upsert_build_in(&builds_db, &record)
         .map_err(|e| SoldrError::Other(format!("write build history: {e}")))?;
-    if let Some(events_db) = events_db.as_deref() {
+    if let Some(events_db) = events_db.as_ref() {
         let _ = crate::daemon::db::append_event_in(
             events_db,
             &crate::daemon::db::Event {
@@ -350,7 +350,7 @@ mod tests {
             opens, 2,
             "the session-start fallback must acquire builds.sqlite3 and events.sqlite3 once each (soldr#2224)"
         );
-        let stored = crate::daemon::db::get_build(&crate::cache_lib::builds_db_path(&paths), 99)
+        let stored = crate::daemon::db::get_build(&crate::cache_lib::builds_db(&paths), 99)
             .expect("read back")
             .expect("record persisted");
         assert_eq!(stored.repo_root, Path::new("/repo").display().to_string());
@@ -487,7 +487,7 @@ mod tests {
     fn a_session_end_fallback_opens_the_state_db_once() {
         let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
-        let db_path = crate::cache_lib::builds_db_path(&paths);
+        let db_path = crate::cache_lib::builds_db(&paths);
 
         let before = crate::cache_lib::state_store::state_db_open_count();
         persist_build_session_end_fallback_inner(&paths, 7, 0, 5_000).expect("end fallback");
