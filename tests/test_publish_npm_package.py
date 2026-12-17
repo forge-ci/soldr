@@ -21,6 +21,21 @@ def _package(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def test_run_npm_pins_public_registry(monkeypatch, tmp_path: Path) -> None:
+    seen = []
+
+    def capture(command, **_kwargs):
+        seen.append(command)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setenv("NPM_CONFIG_REGISTRY", "http://172.17.0.1:7879/npm/")
+    monkeypatch.setattr(publish_npm, "run_captured", capture)
+
+    publish_npm.run_npm(["publish"], tmp_path)
+
+    assert seen == [["npm", "publish", "--registry", "https://registry.npmjs.org/"]]
+
+
 def test_skips_version_that_is_already_published(monkeypatch, tmp_path: Path) -> None:
     calls = []
 
