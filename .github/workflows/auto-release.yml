@@ -1371,7 +1371,13 @@ jobs:
       - smoke_macos_arm64
       - release_execution_contract
     if: always() && needs.full_ci_gate.result == 'success' && ((inputs.npm_release_ref != '' && needs.prepare.result == 'skipped') || (needs.release_execution_contract.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.prepare.outputs.should_publish_npm == 'true' && (needs.verify_github_release.result == 'success' || needs.verify_github_release.result == 'skipped') && (needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped')))
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
+    # npm rejects sigstore provenance from self-hosted runners (E422 "Only
+    # github-hosted runners are supported when publishing with provenance";
+    # soldr run 50151104205). Trusted publishing always attaches provenance and
+    # every release through 0.9.65 shipped SLSA provenance, so this one small
+    # job stays on GitHub's hosted Linux runner (named exception in
+    # tests/test_ci_runner_routing.py).
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release
     permissions:

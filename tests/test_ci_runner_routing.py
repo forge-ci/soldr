@@ -61,7 +61,7 @@ EXPECTED = {
         "publish": ROUTED,
         "verify_github_release": ROUTED,
         "publish-pypi": ROUTED,
-        "publish-npm": ROUTED,
+        "publish-npm": "ubuntu-24.04",
         "release-completeness": ROUTED,
         "dev_gate": QUICK,
         "dev_build": ROUTED,
@@ -104,6 +104,13 @@ EXPECTED = {
 }
 
 
+# Linux jobs that must run on GitHub's hosted queue, each with its reason.
+# npm accepts sigstore provenance only from github-hosted runners (E422 on a
+# Dell, soldr run 50151104205), and trusted publishing always attaches it.
+HOSTED_LINUX_EXCEPTIONS = {
+    ("auto-release.yml", "publish-npm"): "npm provenance requires a github-hosted runner",
+}
+
 def _jobs(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))["jobs"]
 
@@ -117,6 +124,7 @@ def test_literal_linux_runners_are_reserved_for_hosted_jobs() -> None:
             job_id
             for job_id, job in _jobs(workflow.name).items()
             if job.get("runs-on") in ("ubuntu-24.04", "ubuntu-latest")
+            and (workflow.name, job_id) not in HOSTED_LINUX_EXCEPTIONS
         }
         assert actual == set(), workflow.name
 
@@ -125,7 +133,11 @@ def test_literal_linux_runners_are_reserved_for_hosted_jobs() -> None:
 def test_no_linux_job_is_pinned_to_a_hosted_runner(workflow: str) -> None:
     for job_id, job in _jobs(workflow).items():
         runs_on = job.get("runs-on")
-        if isinstance(runs_on, str) and runs_on.startswith("ubuntu-"):
+        if (
+            isinstance(runs_on, str)
+            and runs_on.startswith("ubuntu-")
+            and (workflow, job_id) not in HOSTED_LINUX_EXCEPTIONS
+        ):
             pytest.fail(f"{workflow}:{job_id} is pinned to hosted {runs_on}")
 
 
