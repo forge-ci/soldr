@@ -108,8 +108,12 @@ EXPECTED = {
 # npm accepts sigstore provenance only from github-hosted runners (E422 on a
 # Dell, soldr run 50151104205), and trusted publishing always attaches it.
 HOSTED_LINUX_EXCEPTIONS = {
-    ("auto-release.yml", "publish-npm"): "npm provenance requires a github-hosted runner",
+    (
+        "auto-release.yml",
+        "publish-npm",
+    ): "npm provenance requires a github-hosted runner",
 }
+
 
 def _jobs(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))["jobs"]
