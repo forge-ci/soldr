@@ -6,6 +6,7 @@
 //! endpoint. Readers verify the live process before acting on that claim.
 
 mod displacement_policy;
+mod exit_record;
 mod journal_hygiene;
 mod legacy_endpoint;
 mod readiness;
@@ -19,6 +20,11 @@ pub(crate) use displacement_policy::{
 };
 pub use displacement_policy::{
     ALLOW_EPHEMERAL_DISPLACE_ENV_VAR, DISPLACEMENT_DRAIN_TIMEOUT_ENV_VAR,
+};
+pub use exit_record::{
+    current_route_name, has_daemon_exit_for_pid, install_daemon_panic_hook, read_last_daemon_exit,
+    read_previous_generation_exit, record_daemon_exit, record_graceful_exit, DaemonExitReason,
+    DaemonExitRecord, ExitIdentity, ShutdownCause, DAEMON_EXIT_EVENT, SIGKILL_OOM_HINT,
 };
 pub use journal_hygiene::{detect_unclean_shutdown, rotate_lifecycle_journal};
 pub use readiness::{

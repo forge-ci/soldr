@@ -18,6 +18,6 @@
 //! find the event.
 
 pub use crate::platform_imp::process::signal::{
-    forward_child_termination, kill_owned_process_group, wait_for_terminate_signal,
-    ChildTerminationGuard,
+    forward_child_termination, kill_owned_process_group, wait_for_daemon_signal,
+    wait_for_terminate_signal, ChildTerminationGuard, ReceivedSignal,
 };

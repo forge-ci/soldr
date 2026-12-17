@@ -605,7 +605,10 @@ pub fn should_warn_cargo_debug_default(
     let req = Request::ShouldWarnCargoDebugDefault {
         repo_root: repo_root.display().to_string(),
     };
-    match submit_request(sock_path, &req)? {
+    // soldr#4112: `ShouldWarnCargoDebugDefault` opens `state.sqlite3` on the
+    // daemon's blocking pool; use `STATE_DB_REPLY_TIMEOUT` (30s) rather than
+    // the 10s fast-IPC timeout so host load does not force a false fail-open.
+    match submit_request_with_timeout(sock_path, &req, STATE_DB_REPLY_TIMEOUT)? {
         Response::CargoDebugWarning { emit } => Ok(emit),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),
         other => Err(ClientError::Protocol(format!(

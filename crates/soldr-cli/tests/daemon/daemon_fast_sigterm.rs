@@ -218,6 +218,22 @@ fn sigterm_takes_the_fast_exit_path() {
         lifecycle.contains("\"event\":\"died-signal-fast\""),
         "lifecycle journal must carry the fast-exit end-of-stream marker: {lifecycle}"
     );
+    let exit_record = soldr_cli::daemon::lifecycle::read_last_daemon_exit(&paths)
+        .expect("daemon_exit record must exist after SIGTERM (soldr#4196)");
+    assert_eq!(exit_record.pid, pid);
+    assert_eq!(
+        exit_record.reason,
+        soldr_cli::daemon::lifecycle::DaemonExitReason::Signal
+    );
+    assert_eq!(exit_record.signal, Some(15));
+    assert_eq!(exit_record.signal_name.as_deref(), Some("SIGTERM"));
+    if soldr_platform::host::facts::os() != soldr_platform::host::facts::HostOs::Windows {
+        assert_eq!(
+            exit_record.sender_pid,
+            Some(std::process::id()),
+            "SIGTERM daemon_exit must record sender_pid (soldr#4196): {exit_record:?}"
+        );
+    }
 
     drop(daemon);
 }
@@ -264,6 +280,13 @@ fn ordinary_daemon_stop_still_exits_cleanly_without_the_fast_marker() {
         lifecycle.contains("\"event\":\"died-shutdown\""),
         "a graceful stop must still record died-shutdown: {lifecycle}"
     );
+    let exit_record = soldr_cli::daemon::lifecycle::read_last_daemon_exit(&paths)
+        .expect("daemon_exit record must exist after graceful stop (soldr#4196)");
+    assert_eq!(
+        exit_record.reason,
+        soldr_cli::daemon::lifecycle::DaemonExitReason::StopRequest
+    );
+    assert_eq!(exit_record.exit_code, Some(0));
     assert!(
         !lifecycle.contains("died-signal-fast"),
         "an ordinary `daemon stop` must never take the SIGTERM fast-exit path: {lifecycle}"

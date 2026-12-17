@@ -40,6 +40,7 @@ use kernal_api::rt::tokio::sync::Notify;
 pub struct ShutdownSignal {
     requested: AtomicBool,
     notify: Notify,
+    cause: soldr_platform::sync::Mutex<Option<crate::daemon::lifecycle::ShutdownCause>>,
 }
 
 impl ShutdownSignal {
@@ -47,6 +48,22 @@ impl ShutdownSignal {
     pub fn request(&self) {
         self.requested.store(true, Ordering::Release);
         self.notify.notify_waiters();
+    }
+
+    /// Record the first shutdown cause (soldr#4196), latch the request, and
+    /// wake every waiter.
+    pub fn request_with_cause(&self, cause: crate::daemon::lifecycle::ShutdownCause) {
+        let mut slot = self.cause.lock();
+        if slot.is_none() {
+            *slot = Some(cause);
+        }
+        drop(slot);
+        self.request();
+    }
+
+    /// Return the first recorded shutdown cause, if any.
+    pub fn cause(&self) -> Option<crate::daemon::lifecycle::ShutdownCause> {
+        self.cause.lock().clone()
     }
 
     /// Whether [`request`](Self::request) has been called.

@@ -56,17 +56,27 @@ async fn run_idle_watchdog(state: Arc<State>, idle_timeout: Duration) {
             missing_image.observe(Some(true));
             continue;
         }
-        if idle_exit_due(
+        let idle_due = idle_exit_due(
             state.idle_for(),
             idle_timeout,
             inflight,
             state.maintenance_activity.is_active(),
-        ) || own_image_superseded(&mut missing_image, crate::daemon::lifecycle::daemon_image_present())
-        {
+        );
+        let superseded = !idle_due
+            && own_image_superseded(
+                &mut missing_image,
+                crate::daemon::lifecycle::daemon_image_present(),
+            );
+        if idle_due || superseded {
             // Tag the exit reason BEFORE notifying so the main task's
             // post-shutdown lifecycle JSONL emit picks `died-idle`.
             state.exit_via_idle.store(true, Ordering::Relaxed);
-            state.shutdown.request();
+            let cause = if superseded {
+                crate::daemon::lifecycle::ShutdownCause::MissingImage
+            } else {
+                crate::daemon::lifecycle::ShutdownCause::IdleTimeout
+            };
+            state.shutdown.request_with_cause(cause);
             return;
         }
     }
@@ -103,7 +113,11 @@ async fn run_owner_watchdog(state: Arc<State>, owner_pid: u32) {
             // shutdown rather than a crash. The two are the same class of
             // event: the daemon decided it had no further reason to run.
             state.exit_via_idle.store(true, Ordering::Relaxed);
-            state.shutdown.request();
+            state
+                .shutdown
+                .request_with_cause(crate::daemon::lifecycle::ShutdownCause::OwnerExited {
+                    owner_pid,
+                });
             return;
         }
     }

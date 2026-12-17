@@ -1364,6 +1364,8 @@ fn cargo_front_door_defaults_non_msvc_dev_debug_off_and_warns_once_per_repo() {
         return;
     }
     let cache_root = unique_temp_dir("cargo-debug-default-off");
+    let home_root = unique_temp_dir("cargo-debug-default-home");
+    let _broker_guard = common::BrokerHomeGuard::new(&cache_root, &home_root);
     let repo = unique_temp_dir("cargo-debug-default-repo");
     fs::write(
         repo.join("Cargo.toml"),
@@ -1376,46 +1378,49 @@ fn cargo_front_door_defaults_non_msvc_dev_debug_off_and_warns_once_per_repo() {
     let log_path = cache_root.join("tool.log");
     let (cargo, rustc, _zccache) = install_fake_toolchain(&log_path);
     let cargo_home = cache_root.join("cargo-home");
+    let run_build = |label: &str| {
+        let out = common::isolated_soldr_command()
+            .args(["cargo", "build"])
+            .current_dir(&repo)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
+            .env_key(soldr_cli::core::EnvKey::Home, &home_root)
+            .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
+            .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
+            .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
+            .env_remove_key(soldr_cli::core::EnvKey::CargoProfileDevDebug)
+            .env_remove_key(soldr_cli::core::EnvKey::CargoProfileTestDebug)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
+            .output()
+            .unwrap_or_else(|e| panic!("failed to run {label} soldr cargo build: {e}"));
+        assert!(
+            out.status.success(),
+            "{label} build failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    };
 
-    let first = common::isolated_soldr_command()
-        .args(["cargo", "build"])
+    let first = run_build("first");
+    // soldr#4112: verify daemon reachability before asserting once-per-repo throttle.
+    let status = common::isolated_soldr_command()
+        .args(["daemon", "status", "--json"])
         .current_dir(&repo)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
-        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
-        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
-        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
-        .env_remove_key(soldr_cli::core::EnvKey::CargoProfileDevDebug)
-        .env_remove_key(soldr_cli::core::EnvKey::CargoProfileTestDebug)
-        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
-        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
+        .env_key(soldr_cli::core::EnvKey::Home, &home_root)
+        .env_key(soldr_cli::core::EnvKey::Userprofile, &home_root)
         .output()
-        .expect("failed to run first soldr cargo build");
+        .expect("failed to query daemon status after first build");
     assert!(
-        first.status.success(),
-        "first build failed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&first.stdout),
-        String::from_utf8_lossy(&first.stderr)
+        status.status.success()
+            && String::from_utf8_lossy(&status.stdout).contains("\"running\":true"),
+        "daemon unreachable after first build (soldr#4112)\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&status.stdout),
+        String::from_utf8_lossy(&status.stderr)
     );
-
-    let second = common::isolated_soldr_command()
-        .args(["cargo", "build"])
-        .current_dir(&repo)
-        .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &cache_root)
-        .env_key(soldr_cli::core::EnvKey::CargoHome, &cargo_home)
-        .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
-        .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
-        .env_remove_key(soldr_cli::core::EnvKey::CargoProfileDevDebug)
-        .env_remove_key(soldr_cli::core::EnvKey::CargoProfileTestDebug)
-        .env_remove_key(soldr_cli::core::EnvKey::SoldrTargetCacheMode)
-        .env_remove_key(soldr_cli::core::EnvKey::SoldrBuildCacheMode)
-        .output()
-        .expect("failed to run second soldr cargo build");
-    assert!(
-        second.status.success(),
-        "second build failed\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&second.stdout),
-        String::from_utf8_lossy(&second.stderr)
-    );
+    let second = run_build("second");
 
     let log = fs::read_to_string(&log_path).expect("failed to read fake tool log");
     assert!(

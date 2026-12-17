@@ -331,6 +331,12 @@ fn collect_log_path_entries(paths: &SoldrPaths) -> Vec<LogPathEntry> {
             "Live soldr-daemon endpoint, PID, lifecycle JSONL, database, and daemon-owned logs.",
         ),
         (
+            "soldr-daemon-lifecycle-log",
+            crate::cache_lib::daemon_lifecycle_log_path(paths),
+            "Structured JSONL daemon lifecycle and `daemon_exit` history (stop, reap, displace, \
+             signal+sender, panic, killed_by_signal, unknown_unclean_exit).",
+        ),
+        (
             "embedded-zccache-warning-logs",
             embedded_zccache_warning_logs,
             "Daily rolling `embedded-zccache.warn.log.YYYY-MM-DD` files emitted by the \

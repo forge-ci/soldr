@@ -122,6 +122,63 @@ pub fn request_graceful_terminate(pid: u32) -> io::Result<bool> {
     }
 }
 
+/// Signal delivered to the daemon, with optional sender PID (`None` on Windows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceivedSignal {
+    /// Numeric signal identifier (`15` for terminate event, `2` for Ctrl-C).
+    pub signal: i32,
+    /// Canonical signal name (`"SIGTERM"` or `"SIGINT"`).
+    pub name: &'static str,
+    /// Sender process ID when supplied by the OS (`None` on Windows).
+    pub sender_pid: Option<u32>,
+}
+
+/// Register this process's terminate event **eagerly** (at call time, not at
+/// first poll) and wait for either that named terminate event (`SIGTERM`) or
+/// Ctrl-C (`SIGINT`) (soldr#3096, soldr#4196).
+pub fn wait_for_daemon_signal() -> impl Future<Output = Option<ReceivedSignal>> + Send {
+    let event = create_terminate_event(std::process::id());
+    async move {
+        let term_rx = match event {
+            Ok(event) => {
+                let (tx, rx) = kernal_api::rt::tokio::sync::oneshot::channel::<bool>();
+                let _ = std::thread::Builder::new()
+                    .name("soldr-terminate-event".into())
+                    .spawn(move || {
+                        let signalled = wait_terminate_event(&event, INFINITE);
+                        let _ = tx.send(signalled);
+                    });
+                Some(rx)
+            }
+            Err(_) => None,
+        };
+        match term_rx {
+            Some(rx) => {
+                kernal_api::rt::tokio::select! {
+                    signalled = rx => signalled.ok().filter(|&ok| ok).map(|_| ReceivedSignal {
+                        signal: 15,
+                        name: "SIGTERM",
+                        sender_pid: None,
+                    }),
+                    ctrl = kernal_api::rt::tokio::signal::ctrl_c() => ctrl.ok().map(|()| ReceivedSignal {
+                        signal: 2,
+                        name: "SIGINT",
+                        sender_pid: None,
+                    }),
+                }
+            }
+            None => kernal_api::rt::tokio::signal::ctrl_c()
+                .await
+                .ok()
+                .map(|()| ReceivedSignal {
+                    signal: 2,
+                    name: "SIGINT",
+                    sender_pid: None,
+                }),
+        }
+    }
+}
+
 /// Register this process's terminate event **eagerly** (at call time, not
 /// at first poll) and resolve to `true` once a terminator signals it.
 ///
@@ -132,7 +189,7 @@ pub fn request_graceful_terminate(pid: u32) -> io::Result<bool> {
 /// not run. Resolves to `false` when the event cannot be created — the
 /// caller then runs without the hook, exactly as a Unix host without
 /// signal registration does.
-pub fn wait_for_terminate_signal() -> impl Future<Output = bool> {
+pub fn wait_for_terminate_signal() -> impl Future<Output = bool> + Send {
     let event = create_terminate_event(std::process::id());
     async move {
         let Ok(event) = event else {

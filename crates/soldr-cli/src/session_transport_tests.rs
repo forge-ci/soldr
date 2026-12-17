@@ -656,6 +656,10 @@ fn daemon_abort_signal_and_watchdog_cause_are_surfaced_on_disconnect() {
             signal: Some(6),
             signal_name: Some("SIGABRT".into()),
             summary: "signal SIGABRT (6)".into(),
+            reason: Some("killed_by_signal".into()),
+            sender_pid: Some(4321),
+            in_flight_compiles: Some(2),
+            hint: Some("check dmesg or journalctl -k".into()),
             watchdog_cause: Some("zccache: lock hold exceeded its budget.".into()),
             log_excerpt: Some("daemon error detail".into()),
             unix_ms: 1_000,
@@ -670,6 +674,9 @@ fn daemon_abort_signal_and_watchdog_cause_are_surfaced_on_disconnect() {
     );
     assert!(text.contains("pid=9876"), "{text}");
     assert!(text.contains("SIGABRT"), "{text}");
+    assert!(text.contains("killed_by_signal"), "{text}");
+    assert!(text.contains("sent by pid=4321"), "{text}");
+    assert!(text.contains("dmesg"), "{text}");
     assert!(text.contains("zccache: lock hold exceeded"), "{text}");
     assert!(text.contains("daemon error detail"), "{text}");
 }

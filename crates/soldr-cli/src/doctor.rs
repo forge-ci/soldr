@@ -80,6 +80,8 @@ struct DoctorOutput {
     cook: Option<DoctorCookStats>,
     /// Degenerate-cache detectors (soldr#2436 phase 4, D10).
     cache_health: crate::cache_health::CacheHealth,
+    /// Most recent `daemon_exit` event in `lifecycle.jsonl` (soldr#4196).
+    last_daemon_exit: Option<crate::daemon::lifecycle::DaemonExitRecord>,
     /// Whether this worktree builds into another checkout's target dir
     /// (soldr#3092). `None` outside a git checkout.
     worktree_target: Option<crate::worktree_target::WorktreeTarget>,
@@ -167,7 +169,9 @@ pub(crate) fn run_doctor(
     crate::startup_trace::phase(crate::startup_trace::phase::DOCTOR_COOK_STATS);
     let fallbacks = collect_fallback_rollup();
     crate::startup_trace::phase(crate::startup_trace::phase::DOCTOR_FALLBACK_ROLLUP);
-    let cache_health = crate::cache_health::assess(&SoldrPaths::new()?);
+    let doctor_paths = SoldrPaths::new()?;
+    let cache_health = crate::cache_health::assess(&doctor_paths);
+    let last_daemon_exit = crate::daemon::lifecycle::read_last_daemon_exit(&doctor_paths);
     let worktree_target = crate::worktree_target::probe(&workspace_root);
     crate::startup_trace::phase(crate::startup_trace::phase::DOCTOR_CACHE_HEALTH);
     let leaked_processes = crate::broker_inventory::scan_for_doctor();
@@ -197,6 +201,7 @@ pub(crate) fn run_doctor(
                 defender_probe: defender_for_json(defender.as_ref()),
                 cook: cook.clone(),
                 cache_health: cache_health.clone(),
+                last_daemon_exit: last_daemon_exit.clone(),
                 worktree_target: worktree_target.clone(),
             };
             print_json(&output)?;
@@ -211,6 +216,7 @@ pub(crate) fn run_doctor(
             crate::broker_deadlines::print_doctor_deadlines();
             crate::broker_identity::print_doctor_endpoint();
             print_doctor_broker_skew(broker_skew.as_ref());
+            print_doctor_last_daemon_exit(last_daemon_exit.as_ref());
             crate::broker_inventory::print_doctor_human(leaked_processes.as_ref());
             print_soldr_debug_info_human(&soldr_debug_info);
             print_defender_probe_human(defender.as_ref());
@@ -230,6 +236,7 @@ pub(crate) fn run_doctor(
             crate::broker_deadlines::print_doctor_deadlines();
             crate::broker_identity::print_doctor_endpoint();
             print_doctor_broker_skew(broker_skew.as_ref());
+            print_doctor_last_daemon_exit(last_daemon_exit.as_ref());
             crate::broker_inventory::print_doctor_human(leaked_processes.as_ref());
             print_soldr_debug_info_human(&soldr_debug_info);
             print_defender_probe_human(defender.as_ref());
@@ -312,6 +319,7 @@ pub(crate) fn run_doctor(
             defender_probe: defender_for_json(defender.as_ref()),
             cook: cook.clone(),
             cache_health: cache_health.clone(),
+            last_daemon_exit: last_daemon_exit.clone(),
             worktree_target: worktree_target.clone(),
         };
         print_json(&output)?;
@@ -336,6 +344,7 @@ pub(crate) fn run_doctor(
         crate::broker_deadlines::print_doctor_deadlines();
         crate::broker_identity::print_doctor_endpoint();
         print_doctor_broker_skew(broker_skew.as_ref());
+        print_doctor_last_daemon_exit(last_daemon_exit.as_ref());
         crate::broker_inventory::print_doctor_human(leaked_processes.as_ref());
         crate::compile_fallback_rollup::print_section(&fallbacks);
     }
@@ -915,6 +924,14 @@ fn print_doctor_broker_skew(skew: Option<&crate::broker_skew::BrokerSkew>) {
         crate::broker_skew::short_broker_identity(&skew.this_soldr)
     );
     println!("  remedy:         {}", skew.remedy);
+}
+
+fn print_doctor_last_daemon_exit(exit: Option<&crate::daemon::lifecycle::DaemonExitRecord>) {
+    let Some(exit) = exit else {
+        return;
+    };
+    println!("\nlast daemon exit:");
+    println!("  pid={} {}", exit.pid, exit.describe_short());
 }
 
 #[cfg(test)]

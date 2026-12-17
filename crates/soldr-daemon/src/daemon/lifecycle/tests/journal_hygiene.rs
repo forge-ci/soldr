@@ -89,8 +89,12 @@ mod journal_hygiene_tests {
 
         detect_unclean_shutdown(&paths);
         let lines = journal_lines(&paths);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        let record: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let exit_record: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(exit_record["event"], "daemon_exit");
+        assert_eq!(exit_record["pid"], dead_pid);
+        assert_eq!(exit_record["reason"], "unknown_unclean_exit");
+        let record: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
         assert_eq!(record["event"], "unclean-shutdown-detected");
         assert_eq!(record["target_pid"], dead_pid);
         assert!(record["soldr_version"].is_string(), "{record}");

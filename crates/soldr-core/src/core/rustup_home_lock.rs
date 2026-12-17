@@ -186,6 +186,9 @@ pub fn try_with_rustup_home_shared_lock<T>(
         .open(&lock_path)
         .map_err(|source| unavailable(&lock_path, source))?;
     let Ok(_shared) = kernal_api::platform::fs::try_lock_shared(&file) else {
+        if inherited_lock_matches(&home) {
+            return Ok(operation());
+        }
         return Err(RustupHomeLockError::Busy {
             holder: describe_holder(&home.join(HOLDER_FILE)),
             home,
@@ -198,6 +201,20 @@ fn lock_and_run<T, E, F>(
     home: &Path,
     what: &str,
     wait: Option<RustupHomeLockPolicy>,
+    operation: F,
+) -> Result<T, E>
+where
+    E: From<RustupHomeLockError>,
+    F: FnOnce(&RustupHomeGuard) -> Result<T, E>,
+{
+    lock_and_run_inner(home, what, wait, inherited_lock_matches, operation)
+}
+
+fn lock_and_run_inner<T, E, F>(
+    home: &Path,
+    what: &str,
+    wait: Option<RustupHomeLockPolicy>,
+    inherited_check: impl FnOnce(&Path) -> bool,
     operation: F,
 ) -> Result<T, E>
 where
@@ -223,6 +240,17 @@ where
         .open(&lock_path)
         .map_err(|source| unavailable(&lock_path, source))?;
     let holder_path = home.join(HOLDER_FILE);
+    // soldr#4836: when an ancestor soldr process holds the home lock and
+    // spawned this child with `SOLDR_RUSTUP_HOME_LOCK_HELD`, pass through only
+    // when the lock is genuinely held by another process; if the env var is
+    // stale (lock is free), take the real lock normally so we never run unlocked.
+    if inherited_check(&home) {
+        if kernal_api::fs_try_lock_exclusive(&file).is_err() {
+            return operation(&guard);
+        }
+        let _held = Held::enter(file, home, holder_path, what);
+        return operation(&guard);
+    }
     match wait {
         Some(policy) => acquire(&file, &lock_path, &holder_path, what, policy)?,
         None => {
@@ -377,6 +405,43 @@ impl Drop for Held {
         let _ = std::fs::remove_file(&self.holder_path);
         let _ = kernal_api::fs_unlock(&self.file);
     }
+}
+
+/// Propagate every rustup home lock held by this thread (or inherited from an
+/// ancestor) onto `command` via `SOLDR_RUSTUP_HOME_LOCK_HELD` so nested child
+/// `soldr` processes do not self-deadlock on the parent's lock (soldr#4836).
+pub fn apply_held_lock_env(command: &mut std::process::Command) {
+    use super::CommandEnvExt as _;
+    let mut held: Vec<PathBuf> = HELD_ON_THREAD.with(|slot| slot.borrow().clone());
+    if let Some(inherited) = super::EnvKey::SoldrRustupHomeLockHeld.get_os() {
+        for path in std::env::split_paths(&inherited) {
+            if !path.as_os_str().is_empty() && !held.contains(&path) {
+                held.push(path);
+            }
+        }
+    }
+    if held.is_empty() {
+        return;
+    }
+    if let Ok(joined) = std::env::join_paths(&held) {
+        command.env_key(super::EnvKey::SoldrRustupHomeLockHeld, joined);
+    }
+}
+
+fn inherited_lock_matches(canonical_home: &Path) -> bool {
+    let Some(raw) = super::EnvKey::SoldrRustupHomeLockHeld.get_os() else {
+        return false;
+    };
+    inherited_env_value_matches(&raw, canonical_home)
+}
+
+fn inherited_env_value_matches(raw: &std::ffi::OsStr, canonical_home: &Path) -> bool {
+    std::env::split_paths(raw).any(|entry| {
+        if entry == canonical_home {
+            return true;
+        }
+        std::fs::canonicalize(&entry).is_ok_and(|resolved| resolved == canonical_home)
+    })
 }
 
 /// Refresh the heartbeat of every home lock this process holds. Called by the

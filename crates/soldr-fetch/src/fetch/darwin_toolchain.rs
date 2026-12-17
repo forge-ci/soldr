@@ -16,6 +16,10 @@ const HOST: &str = super::catalogue_linux_host::GNU_BUNDLE_HOST.host;
 // Bump when the installed layout or generated CMake/JSON changes; roots are never rewritten.
 const FORMAT: &str = "darwin-swift-v1";
 
+fn llvm_major() -> &'static str {
+    LLVM_VERSION.split('.').next().unwrap_or(LLVM_VERSION)
+}
+
 fn select_units(
     index: &ManifestIndex,
     host: &str,
@@ -139,7 +143,7 @@ impl DarwinToolchain {
         let llvm = root.join("llvm/package");
         let sdk = root.join("apple/package/sdk");
         let resources = root.join("swift-resources");
-        let clang_resources = llvm.join("lib/clang/21");
+        let clang_resources = llvm.join(format!("lib/clang/{}", llvm_major()));
         let module_cache = root.join("module-cache");
         let string = |p: &Path| p.to_string_lossy().into_owned();
         let swift_compile_args = swift_compile_args(&sdk, &resources, &module_cache);
@@ -311,13 +315,14 @@ pub(super) fn extract_unit(
     resources_only: bool,
 ) -> Result<(), SoldrError> {
     let decoder = streaming::ZstdDecoder::new(std::fs::File::open(archive)?)?;
+    let clang_prefix = format!("package/lib/clang/{}", llvm_major());
     super::tar_extract::unpack_tar_filtered(
         &mut streaming::TarArchive::new(decoder),
         dest,
         |path| {
             // GNU tar producer bundles preserve a leading `./` component.
             let path = path.strip_prefix(".").unwrap_or(path);
-            Ok(resources_only && !path.starts_with("package/lib/clang/21"))
+            Ok(resources_only && !path.starts_with(&clang_prefix))
         },
     )
 }
@@ -343,24 +348,26 @@ fn compose_resources(root: &Path) -> Result<(), SoldrError> {
 }
 
 fn validate_layout(root: &Path, sdk_version: &str) -> Result<(), SoldrError> {
-    for file in [
-        "llvm/package/bin/clang",
-        "llvm/package/bin/clang++",
-        "llvm/package/bin/llvm-ar",
-        "llvm/package/bin/llvm-ranlib",
-        "llvm/package/bin/ld64.lld",
-        "llvm/package/bin/dsymutil",
-        "llvm/package/bin/llvm-dsymutil",
-        "swift/package/bin/swiftc",
-        "llvm/package/lib/clang/21/include/sanitizer/asan_interface.h",
-        "llvm/package/lib/clang/21/lib/darwin/libclang_rt.osx.a",
-        "llvm/package/lib/clang/21/lib/darwin/libclang_rt.asan_osx_dynamic.dylib",
-        "llvm/package/lib/clang/21/lib/darwin/libclang_rt.ubsan_osx_dynamic.dylib",
-        "llvm/package/lib/clang/21/lib/darwin/libclang_rt.tsan_osx_dynamic.dylib",
-        "llvm/package/lib/clang/21/lib/darwin/libclang_rt.lsan_osx_dynamic.dylib",
-        "apple/package/sdk/usr/include/stdio.h",
-    ] {
-        if !root.join(file).is_file() {
+    let major = llvm_major();
+    let required_files = [
+        "llvm/package/bin/clang".to_string(),
+        "llvm/package/bin/clang++".to_string(),
+        "llvm/package/bin/llvm-ar".to_string(),
+        "llvm/package/bin/llvm-ranlib".to_string(),
+        "llvm/package/bin/ld64.lld".to_string(),
+        "llvm/package/bin/dsymutil".to_string(),
+        "llvm/package/bin/llvm-dsymutil".to_string(),
+        "swift/package/bin/swiftc".to_string(),
+        format!("llvm/package/lib/clang/{major}/include/sanitizer/asan_interface.h"),
+        format!("llvm/package/lib/clang/{major}/lib/darwin/libclang_rt.osx.a"),
+        format!("llvm/package/lib/clang/{major}/lib/darwin/libclang_rt.asan_osx_dynamic.dylib"),
+        format!("llvm/package/lib/clang/{major}/lib/darwin/libclang_rt.ubsan_osx_dynamic.dylib"),
+        format!("llvm/package/lib/clang/{major}/lib/darwin/libclang_rt.tsan_osx_dynamic.dylib"),
+        format!("llvm/package/lib/clang/{major}/lib/darwin/libclang_rt.lsan_osx_dynamic.dylib"),
+        "apple/package/sdk/usr/include/stdio.h".to_string(),
+    ];
+    for file in required_files {
+        if !root.join(&file).is_file() {
             return Err(SoldrError::Other(format!(
                 "Darwin toolchain missing {file}"
             )));

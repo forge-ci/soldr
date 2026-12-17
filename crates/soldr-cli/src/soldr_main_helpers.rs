@@ -341,10 +341,24 @@ pub(crate) async fn run_daemon_command(command: DaemonSubcommand) -> Result<(), 
                     if !crate::foreign_generation_owner::handle_foreign_daemon_status(
                         &paths, &sock, json,
                     )? {
+                        let last_exit = crate::daemon::lifecycle::read_last_daemon_exit(&paths);
                         if json {
-                            println!("{}", serde_json::json!({"running": false}));
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "running": false,
+                                    "previous_exit": last_exit,
+                                })
+                            );
                         } else {
                             println!("soldr-daemon: not running");
+                            if let Some(exit) = &last_exit {
+                                println!(
+                                    "  previous exit: pid={} {}",
+                                    exit.pid,
+                                    exit.describe_short()
+                                );
+                            }
                         }
                     }
                     Ok(())

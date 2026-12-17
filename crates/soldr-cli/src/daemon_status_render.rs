@@ -27,6 +27,8 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
     );
     let jobs_match = info.compile_jobs as usize == local.jobs;
     let broker_skew = crate::broker_skew::probe_broker_skew();
+    let previous_exit =
+        crate::daemon::lifecycle::read_previous_generation_exit(paths, Some(info.pid));
 
     if json {
         render_json(
@@ -36,6 +38,7 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
             &local,
             jobs_match,
             &cook,
+            previous_exit.as_ref(),
         );
         return;
     }
@@ -109,6 +112,13 @@ pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
         "  cook: entries={} total_bytes={} hits_this_session={}",
         cook.entries, cook.total_bytes, cook.hits_this_session
     );
+    if let Some(exit) = &previous_exit {
+        println!(
+            "  previous exit: pid={} {}",
+            exit.pid,
+            exit.describe_short()
+        );
+    }
 }
 
 fn render_json(
@@ -118,6 +128,7 @@ fn render_json(
     local: &crate::core::jobs::ResolvedJobs,
     jobs_match: bool,
     cook: &crate::daemon::protocol::CookStats,
+    previous_exit: Option<&crate::daemon::lifecycle::DaemonExitRecord>,
 ) {
     let payload = serde_json::json!({
         "running": true,
@@ -126,6 +137,7 @@ fn render_json(
         "pkg_version_matches_cli": true,
         "cli_pkg_version": env!("CARGO_PKG_VERSION"),
         "broker_skew": broker_skew,
+        "previous_exit": previous_exit,
         "pid": info.pid,
         "generation": info.generation,
         "uptime_secs": info.uptime_secs,
