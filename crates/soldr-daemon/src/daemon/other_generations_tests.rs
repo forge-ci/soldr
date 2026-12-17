@@ -32,8 +32,8 @@ fn another_generations_claim_is_found_and_named() {
 
     let owners = recorded_generation_owners(&paths);
     assert_eq!(owners.len(), 1);
-    assert_eq!(owners[0].generation, "soldr-daemon-0.9.25-abc");
-    assert_eq!(owners[0].pid, daemon.pid);
+    assert_eq!(owners[0].generation(), "soldr-daemon-0.9.25-abc");
+    assert_eq!(owners[0].pid.get(), daemon.pid);
 
     let text = describe_unrecorded_owner(&paths, &owners, |_| true);
     assert!(text.contains(&format!("PID {}", daemon.pid)), "{text}");
@@ -57,12 +57,16 @@ fn dead_or_absent_claims_fall_back_to_the_hedged_message() {
     }
 
     let dead = [GenerationOwner {
-        generation: "g".into(),
-        pid: 4_000_000,
-        exe: "/x".into(),
+        slot: GenerationSlot::keyed("g").expect("keyed"),
+        pid: ProcessId::try_from_raw(4_000_000).expect("pid"),
+        exe: ExecutablePath::try_new(PathBuf::from("/x")).expect("exe"),
     }];
     let text = describe_unrecorded_owner(&paths, &dead, |_| false);
     assert!(text.contains("no daemon route claim"), "{text}");
+    assert_eq!(
+        probe_lock_state_with_holders(&paths, &dead, &[], |_| false),
+        LockState::ReleasedDuringProbe
+    );
 }
 
 /// soldr#4204: when `root-owner.lock` has live OS lock holders, name them
@@ -145,9 +149,9 @@ fn recycled_pid_with_mismatched_or_missing_executable_is_ignored() {
 fn unreadable_proc_exe_rejects_nonexistent_owner_image_but_accepts_existing_image() {
     let temp = TempDir::new().expect("tempdir");
     let missing = GenerationOwner {
-        generation: "soldr-daemon-foreign".into(),
-        pid: 5260,
-        exe: temp.path().join("does-not-exist/soldr-daemon"),
+        slot: GenerationSlot::keyed("soldr-daemon-foreign").expect("keyed"),
+        pid: ProcessId::new(5260).expect("pid"),
+        exe: ExecutablePath::new(temp.path().join("does-not-exist/soldr-daemon")).expect("exe"),
     };
     assert!(
         !owner_is_live_with(&missing, |_| true, |_| None),
@@ -157,9 +161,9 @@ fn unreadable_proc_exe_rejects_nonexistent_owner_image_but_accepts_existing_imag
     let existing_exe = temp.path().join("soldr-daemon");
     std::fs::write(&existing_exe, b"bin").expect("write fake exe");
     let existing = GenerationOwner {
-        generation: "soldr-daemon-local".into(),
-        pid: 5260,
-        exe: existing_exe.clone(),
+        slot: GenerationSlot::keyed("soldr-daemon-local").expect("keyed"),
+        pid: ProcessId::new(5260).expect("pid"),
+        exe: ExecutablePath::new(existing_exe.clone()).expect("exe"),
     };
     assert!(
         owner_is_live_with(&existing, |_| true, |_| None),
@@ -212,4 +216,27 @@ fn prune_foreign_generation_claims_removes_only_other_generations() {
         .join("soldr-daemon-own")
         .join(BROKER_ROUTE_CLAIM_FILE)
         .is_file());
+}
+
+#[test]
+fn probe_lock_state_does_not_mutate_untouched_root_and_detects_held_unidentified() {
+    let temp = TempDir::new().expect("tempdir");
+    let untouched = SoldrPaths::with_root(temp.path().join("untouched"));
+    assert_eq!(
+        probe_lock_state_with_holders(&untouched, &[], &[], |_| false),
+        LockState::ReleasedDuringProbe
+    );
+    assert!(
+        !untouched.root.exists(),
+        "read-only lock state probe must not create untouched root directories"
+    );
+
+    let locked = SoldrPaths::with_root(temp.path().join("locked"));
+    let _guard = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&locked)
+        .expect("acquire lock")
+        .expect("lock available");
+    assert_eq!(
+        probe_lock_state_with_holders(&locked, &[], &[], |_| false),
+        LockState::HeldUnidentified
+    );
 }

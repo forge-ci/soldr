@@ -47,12 +47,22 @@ impl RootLockStatus {
 /// a second generation fails loudly with the holder's identity and recovery
 /// steps instead of spawning duplicate slots on the same cache directory.
 pub struct RootOwnershipGuard {
+    root: crate::core::SoldrRoot,
     _lock: kernal_api::platform::fs::OwnedFileLock,
 }
 
 impl RootOwnershipGuard {
+    /// The [`crate::core::SoldrRoot`] exclusively owned by this guard.
+    #[must_use]
+    pub fn root(&self) -> &crate::core::SoldrRoot {
+        &self.root
+    }
+
     pub fn try_acquire(paths: &SoldrPaths) -> std::io::Result<Option<Self>> {
-        Self::try_acquire_in(&crate::cache_lib::soldr_daemon_dir(paths))
+        Self::try_acquire_in(
+            paths.soldr_root(),
+            &crate::cache_lib::soldr_daemon_dir(paths),
+        )
     }
 
     /// Alias for [`Self::try_acquire`]: since soldr#4339 the per-root lock and
@@ -83,15 +93,28 @@ impl RootOwnershipGuard {
         }
     }
 
-    /// Returns `false` only when `root-owner.lock` exists on disk and an
-    /// exclusive try-lock succeeds immediately (meaning no live daemon owns
-    /// `paths.root` and any leftover `generations/*/broker-route-claim.pb` file
-    /// is stale). When the lock file is absent or cannot be probed, returns
-    /// `true` so callers fall back to per-claim liveness checks.
-    pub(crate) fn is_lock_held_if_present(paths: &SoldrPaths) -> bool {
-        !matches!(Self::lock_status(paths), RootLockStatus::Unlocked)
+    /// Non-mutating lock probe for read-only diagnostics (soldr#5134).
+    ///
+    /// Never calls `create_dir_all` or `OpenOptions::create(true)`: if
+    /// `root-owner.lock` does not exist on disk, returns `Ok(false)`.
+    pub fn is_lock_held_if_present(paths: &SoldrPaths) -> std::io::Result<bool> {
+        let lock_path = root_owner_lock_path(paths);
+        let file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
+            Ok(_lock) => Ok(false),
+            Err(error) if crate::cache_lib::cargo_lock::lock_is_held(&error) => Ok(true),
+            Err(error) => Err(error),
+        }
     }
-    fn try_acquire_in(dir: &std::path::Path) -> std::io::Result<Option<Self>> {
+
+    fn try_acquire_in(
+        root: crate::core::SoldrRoot,
+        dir: &std::path::Path,
+    ) -> std::io::Result<Option<Self>> {
         fs::create_dir_all(dir)?;
         let file = OpenOptions::new()
             .create(true)
@@ -100,7 +123,7 @@ impl RootOwnershipGuard {
             .truncate(false)
             .open(dir.join(ROOT_OWNER_LOCK_NAME))?;
         match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
-            Ok(lock) => Ok(Some(Self { _lock: lock })),
+            Ok(lock) => Ok(Some(Self { root, _lock: lock })),
             Err(error) if crate::cache_lib::cargo_lock::lock_is_held(&error) => Ok(None),
             Err(error) => Err(error),
         }

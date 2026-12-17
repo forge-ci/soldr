@@ -116,19 +116,20 @@ fn resolve_compile_route_with_grace(
 ) -> ForeignRouteResolution {
     let deadline = Instant::now() + not_running_grace;
     loop {
-        let Some(owner) = active_foreign_generation_owner(paths, own_service) else {
+        let Some(owner) = active_foreign_generation_owner(paths, Some(own_service)) else {
             return ForeignRouteResolution::UseOwn;
         };
         // If our own generation also has a live claim on this root, prefer our own.
         if crate::daemon::other_generations::live_generation_owners(paths)
             .iter()
-            .any(|entry| entry.generation == own_service)
+            .any(|entry| entry.service_name() == Some(own_service))
         {
             return ForeignRouteResolution::UseOwn;
         }
-        match probe_status(&owner.generation) {
+        match probe_status(owner.generation()) {
             Ok(info) => {
-                let owner_version = owner_package_version(&info, &owner.generation, &route_version);
+                let owner_version =
+                    owner_package_version(&info, owner.generation(), &route_version);
                 let own_version = crate::broker_route_version::own_version();
                 if info.version != PROTOCOL_VERSION {
                     return ForeignRouteResolution::IncompatibleForeign {
@@ -238,7 +239,7 @@ pub(crate) fn incompatible_foreign_owner_message(
          stop it cleanly (it drains in-flight compiles first) so this soldr can own the root, \
          or set SOLDR_CACHE_DIR=<scratch dir> for an isolated root (soldr#4757, soldr#5210).",
         paths.root.display(),
-        owner.generation,
+        owner.generation(),
         owner.pid,
         owner.exe.display(),
     )
@@ -267,8 +268,11 @@ pub(crate) fn resolve_session_service_name() -> io::Result<String> {
             wanted_version,
             ..
         } => {
-            crate::broker_route_version::remember_adopted_route(&owner.generation, &wanted_version);
-            Ok(owner.generation)
+            crate::broker_route_version::remember_adopted_route(
+                owner.generation(),
+                &wanted_version,
+            );
+            Ok(owner.generation().to_owned())
         }
         ForeignRouteResolution::IncompatibleForeign { owner, reason } => Err(io::Error::new(
             io::ErrorKind::AddrInUse,
@@ -285,23 +289,23 @@ pub(crate) fn handle_foreign_daemon_status(
     sock: &Path,
     json: bool,
 ) -> Result<bool, SoldrError> {
-    let own = crate::daemon::backend_handle_adoption::broker_service_name().unwrap_or_default();
-    let Some(owner) = active_foreign_generation_owner(paths, &own) else {
+    let own = crate::daemon::backend_handle_adoption::broker_service_name().ok();
+    let Some(owner) = active_foreign_generation_owner(paths, own.as_deref()) else {
         return Ok(false);
     };
-    match with_service_override(&owner.generation, || client::status(sock)) {
+    match with_service_override(owner.generation(), || client::status(sock)) {
         Ok(mut info) => {
             // soldr#5210: report the owner's version, never this CLI's.
             info.package_version =
-                owner_package_version(&info, &owner.generation, route_admitted_version);
+                owner_package_version(&info, owner.generation(), route_admitted_version);
             if json {
                 println!(
                     "{}",
                     serde_json::json!({
                         "running": true,
                         "foreign_generation": true,
-                        "route": owner.generation,
-                        "image": owner.exe,
+                        "route": owner.generation(),
+                        "image": owner.exe.as_path(),
                         "pid": info.pid,
                         "generation": info.generation,
                         "uptime_secs": info.uptime_secs,
@@ -314,7 +318,7 @@ pub(crate) fn handle_foreign_daemon_status(
                 crate::daemon_status_render::render(&info, paths, false);
                 println!(
                     "  owner note: foreign generation route {} (image {}) owns {}",
-                    owner.generation,
+                    owner.generation(),
                     owner.exe.display(),
                     paths.root.display()
                 );
@@ -328,9 +332,9 @@ pub(crate) fn handle_foreign_daemon_status(
                         "running": true,
                         "foreign_generation": true,
                         "reachable": false,
-                        "route": owner.generation,
-                        "pid": owner.pid,
-                        "image": owner.exe,
+                        "route": owner.generation(),
+                        "pid": owner.pid.get(),
+                        "image": owner.exe.as_path(),
                         "root": paths.root,
                     })
                 );
@@ -338,7 +342,7 @@ pub(crate) fn handle_foreign_daemon_status(
                 println!(
                     "soldr-daemon: active foreign generation {} (pid={}, image={}) owns {} \
                      (control RPC unreachable; run `soldr daemon stop` to stop it)",
-                    owner.generation,
+                    owner.generation(),
                     owner.pid,
                     owner.exe.display(),
                     paths.root.display(),
@@ -356,11 +360,11 @@ pub(crate) fn handle_foreign_daemon_stop(
     paths: &SoldrPaths,
     sock: &Path,
 ) -> Result<bool, SoldrError> {
-    let own = crate::daemon::backend_handle_adoption::broker_service_name().unwrap_or_default();
-    let Some(owner) = active_foreign_generation_owner(paths, &own) else {
+    let own = crate::daemon::backend_handle_adoption::broker_service_name().ok();
+    let Some(owner) = active_foreign_generation_owner(paths, own.as_deref()) else {
         return Ok(false);
     };
-    match with_service_override(&owner.generation, || client::shutdown(sock)) {
+    match with_service_override(owner.generation(), || client::shutdown(sock)) {
         Ok(responder) => {
             let deadline = Instant::now() + crate::daemon::lifecycle::GRACEFUL_SHUTDOWN_WAIT_TIMEOUT;
             while Instant::now() < deadline
@@ -371,14 +375,15 @@ pub(crate) fn handle_foreign_daemon_stop(
             if !crate::daemon::other_generations::pid_is_alive(responder.pid) {
                 println!(
                     "soldr-daemon: stopped foreign generation {} (pid {})",
-                    owner.generation, responder.pid
+                    owner.generation(),
+                    responder.pid
                 );
                 Ok(true)
             } else {
                 Err(SoldrError::Other(format!(
                     "foreign daemon generation {} (pid {}) acknowledged shutdown but is still \
                      exiting after {}s; it was not force-killed",
-                    owner.generation,
+                    owner.generation(),
                     responder.pid,
                     crate::daemon::lifecycle::GRACEFUL_SHUTDOWN_WAIT_TIMEOUT.as_secs(),
                 )))
@@ -387,7 +392,7 @@ pub(crate) fn handle_foreign_daemon_stop(
         Err(err) => Err(SoldrError::Other(format!(
             "foreign daemon generation {} (pid {}, image {}) owns {} and could not be stopped \
              via control RPC ({err:?}); run `soldr broker remove` only if stopping all shared-broker daemons is acceptable",
-            owner.generation,
+            owner.generation(),
             owner.pid,
             owner.exe.display(),
             paths.root.display(),
@@ -591,8 +596,8 @@ mod tests {
         );
         match resolution {
             ForeignRouteResolution::AdoptForeign { owner, .. } => {
-                assert_eq!(owner.generation, "soldr-daemon-gen-a");
-                assert_eq!(owner.pid, pid);
+                assert_eq!(owner.generation(), "soldr-daemon-gen-a");
+                assert_eq!(owner.pid.get(), pid);
             }
             other => panic!("expected AdoptForeign, got {other:?}"),
         }
@@ -615,7 +620,7 @@ mod tests {
         );
         match resolution {
             ForeignRouteResolution::IncompatibleForeign { owner, reason } => {
-                assert_eq!(owner.generation, "soldr-daemon-gen-a");
+                assert_eq!(owner.generation(), "soldr-daemon-gen-a");
                 assert!(reason.contains("protocol mismatch"), "{reason}");
             }
             other => panic!("expected IncompatibleForeign, got {other:?}"),

@@ -13,8 +13,16 @@ pub type PipeServer = crate::platform::ipc::connect::BoxedAsyncStream;
 
 /// Unsupported on Linux: the private control endpoint is an AF_UNIX
 /// listener claimed through [`claim_control_endpoint_at`]
-/// (crate::platform::ipc::listener).
-pub fn create_owner_only_windows_pipe(_endpoint: &str, _first: bool) -> io::Result<PipeServer> {
+/// (`crate::platform::ipc::listener`).
+pub fn create_initial_owner_only_windows_pipe(_endpoint: &str) -> io::Result<PipeServer> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "named-pipe servers do not exist on Linux",
+    ))
+}
+
+/// Unsupported on Linux: see [`create_initial_owner_only_windows_pipe`].
+pub fn create_accept_owner_only_windows_pipe(_endpoint: &str) -> io::Result<PipeServer> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "named-pipe servers do not exist on Linux",

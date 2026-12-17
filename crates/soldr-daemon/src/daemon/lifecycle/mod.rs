@@ -221,26 +221,38 @@ pub fn describe_root_ownership_conflict(paths: &SoldrPaths) -> String {
 /// daemon from an older route-claim format. It must never authenticate a broker
 /// route; every caller here verifies the live executable before using the PID.
 pub fn read_route_claim_identity(paths: &SoldrPaths) -> Option<(u32, PathBuf)> {
+    read_route_claim_owner(paths)
+        .map(|owner| (owner.pid().get(), owner.exe().as_path().to_path_buf()))
+}
+
+pub(crate) fn read_route_claim_owner(
+    paths: &SoldrPaths,
+) -> Option<crate::daemon::verified_process::UnverifiedClaimOwner> {
     crate::daemon::backend_handle_adoption::read_broker_route_claim_owner_identity(paths)
         .ok()
         .flatten()
 }
 
-/// Read the daemon identity recorded by a release predating route claims.
-///
-/// Soldr 0.8.29 and earlier wrote two lines (`pid`, then executable path) to
-/// `daemon.pid`. Keep this reader private and read-only: new daemons publish a
-/// route claim, but an upgraded broker still needs enough verified identity to
-/// displace the old process that owns the version-independent root lock.
-fn read_legacy_daemon_pid_identity(paths: &SoldrPaths) -> Option<(u32, PathBuf)> {
+/// Read the daemon identity recorded by a release predating route claims as a
+/// discovery-only [`crate::daemon::verified_process::UnverifiedClaimOwner`]
+/// with [`crate::daemon::verified_process::ClaimSource::LegacyPidFile`]
+/// (soldr#5134).
+fn read_legacy_daemon_pid_owner(
+    paths: &SoldrPaths,
+) -> Option<crate::daemon::verified_process::UnverifiedClaimOwner> {
     let raw = fs::read_to_string(soldr_daemon_dir(paths).join("daemon.pid")).ok()?;
     let mut lines = raw.lines();
-    let pid = lines.next()?.trim().parse().ok()?;
-    let exe = lines.next()?.trim();
-    if exe.is_empty() {
-        return None;
-    }
-    Some((pid, PathBuf::from(exe)))
+    let raw_pid: u32 = lines.next()?.trim().parse().ok()?;
+    let pid = crate::daemon::verified_process::ProcessId::try_from_raw(raw_pid)?;
+    let exe = crate::daemon::verified_process::ExecutablePath::try_new(PathBuf::from(
+        lines.next()?.trim(),
+    ))?;
+    Some(crate::daemon::verified_process::UnverifiedClaimOwner::from_legacy_pid_file(pid, exe))
+}
+
+fn read_legacy_daemon_pid_identity(paths: &SoldrPaths) -> Option<(u32, PathBuf)> {
+    let owner = read_legacy_daemon_pid_owner(paths)?;
+    Some((owner.pid().get(), owner.exe().as_path().to_path_buf()))
 }
 
 fn legacy_daemon_identity_is_verified(identity: &(u32, PathBuf)) -> bool {
@@ -369,20 +381,20 @@ pub fn claimed_daemon_occupies_route(paths: &SoldrPaths) -> Option<u32> {
         .map(|(pid, _)| pid)
 }
 
-/// Only a route claim may authorize the protocol-mismatch signal fallback.
-/// A legacy PID file has no nonce or boot identity, so it is discovery-only:
-/// it may lead us to the old endpoint for graceful shutdown, never to signal a
-/// PID that the operating system could have recycled.
-fn force_terminable_claimed_daemon(paths: &SoldrPaths) -> Option<u32> {
-    let (pid, _exe) = read_route_claim_identity(paths)?;
-    pid_is_soldr_daemon(pid).then_some(pid)
+/// Only a verified route claim may authorize the protocol-mismatch signal
+/// fallback (soldr#5134). A legacy PID file has no nonce or boot identity, so
+/// [`UnverifiedClaimOwner::verify_killable`] rejects it unconditionally.
+fn force_terminable_claimed_daemon(
+    paths: &SoldrPaths,
+) -> Option<crate::daemon::verified_process::VerifiedKillableDaemon> {
+    read_route_claim_owner(paths)?.verify_killable()
 }
 
 /// PID-recycling-safe identity gate for a signalled kill: the PID must be
 /// alive, not the current process (container PID-namespace collisions on
 /// persisted node caches can hand our CLI the stale route-claim PID), and its
 /// running image must look like one of soldr's own daemon process names.
-fn pid_is_soldr_daemon(pid: u32) -> bool {
+pub(crate) fn pid_is_soldr_daemon(pid: u32) -> bool {
     pid != std::process::id()
         && pid_is_alive(pid)
         && (pid_exe_stem_matches(
@@ -515,9 +527,10 @@ fn displace_stale_daemon_for_service(
 
     // No acknowledgement: a protocol-mismatched daemon can only be stopped
     // through a currently verified Soldr process identity.
-    let Some(pid) = verified_pid else {
+    let Some(verified_target) = verified_pid else {
         return false;
     };
+    let pid = verified_target.raw_pid();
     if !pid_is_soldr_daemon(pid) {
         if !pid_is_alive(pid) {
             append_lifecycle_event_with(
@@ -545,7 +558,7 @@ fn displace_stale_daemon_for_service(
     ) {
         return draining && wait_for_pid_exit(pid, displacement_drain_timeout());
     }
-    terminate_pid(pid, None);
+    terminate_verified_daemon(verified_target, None);
     let exited = wait_for_pid_exit(pid, Duration::from_secs(5));
     append_lifecycle_event_with(
         paths,
@@ -678,7 +691,20 @@ pub fn wait_for_daemon_exit(pid: u32, timeout: Duration) -> bool {
     wait_for_pid_exit(pid, timeout)
 }
 
-fn terminate_pid(pid: u32, deadline: Option<Instant>) {
+/// Terminate a [`crate::daemon::verified_process::VerifiedKillableDaemon`]
+/// with SIGTERM followed by SIGKILL after grace (soldr#5134).
+pub fn terminate_verified_daemon(
+    target: crate::daemon::verified_process::VerifiedKillableDaemon,
+    deadline: Option<Instant>,
+) {
+    terminate_pid(target, deadline);
+}
+
+fn terminate_pid(
+    target: crate::daemon::verified_process::VerifiedKillableDaemon,
+    deadline: Option<Instant>,
+) {
+    let pid = target.raw_pid();
     if pid == std::process::id() {
         return;
     }
@@ -692,6 +718,10 @@ fn terminate_pid(pid: u32, deadline: Option<Instant>) {
         Some(pid),
         "lifecycle terminate: SIGTERM then SIGKILL after grace".to_string(),
     );
+    if !pid_is_soldr_daemon(pid) {
+        decision.resolve("pid-no-longer-soldr-daemon-before-sigterm");
+        return;
+    }
     let _ = crate::platform::process::terminate::signal_pid(pid, false);
     let grace = deadline
         .map(|deadline| deadline.saturating_duration_since(Instant::now()))
@@ -703,6 +733,10 @@ fn terminate_pid(pid: u32, deadline: Option<Instant>) {
     }
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         decision.resolve("deadline-expired");
+        return;
+    }
+    if !pid_is_soldr_daemon(pid) {
+        decision.resolve("pid-no-longer-soldr-daemon-before-sigkill");
         return;
     }
     decision.mark_escalated();

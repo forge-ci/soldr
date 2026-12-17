@@ -1,28 +1,24 @@
-//! Startup-ordering guard for soldr#4688 (RUST-036, soldr#4694).
+//! Regression guard for soldr#4688 (RUST-036, soldr#4694) & soldr#5134:
 //!
-//! Prevents clients reading a freshly published route claim from dialing a
-//! Windows control pipe before it exists (`ERROR_FILE_NOT_FOUND` ->
-//! `ClientError::NotRunning`):
+//! Startup ordering is now enforced at compile time by the
+//! `BoundDaemonEndpoints<'g>` typestate (`RootOwnershipGuard::bind_endpoints`
+//! synchronously claims the control endpoint and binds the SESSION listener,
+//! and `publish_broker_route_claim` requires `&BoundDaemonEndpoints<'_>`).
 //!
-//! 1. In `crates/soldr-daemon/src/daemon/server_runtime.rs`, both
-//!    `claim_control_endpoint(` and `resolve_session_listener(` must precede
-//!    `publish_broker_route_claim(`.
+//! This guard verifies two remaining structural boundaries:
+//! 1. `server_runtime.rs` uses the `BoundDaemonEndpoints` typestate entry point
+//!    (`bind_endpoints(` + `publish_broker_route_claim(`) and never calls the
+//!    test-only `publish_broker_route_claim_for_test` bypass.
 //! 2. Across production source in `crates/soldr-daemon/src/`,
-//!    `create_owner_only_windows_pipe(..., true)` may appear only inside the
-//!    synchronous `fn claim_control_endpoint` (never in an `async fn` or
-//!    spawned accept task).
+//!    `create_initial_owner_only_windows_pipe` appears *only* inside synchronous
+//!    `fn claim_control_endpoint` (never inside an `async fn` or accept loop).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::common;
 
-const ROUTE_CLAIM_NEEDLE: &str = "publish_broker_route_claim(";
-const REQUIRED_PRE_CLAIM_STEPS: &[(&str, &str)] = &[
-    ("claim_control_endpoint(", "control-endpoint claim"),
-    ("resolve_session_listener(", "session-listener bind"),
-];
-const PIPE_CREATOR: &str = "create_owner_only_windows_pipe(";
+const INITIAL_PIPE_CREATOR: &str = "create_initial_owner_only_windows_pipe(";
 
 fn strip_line_comment(line: &str) -> &str {
     match line.find("//") {
@@ -31,49 +27,17 @@ fn strip_line_comment(line: &str) -> &str {
     }
 }
 
-/// First 1-based line number whose non-comment code contains `needle`.
-fn code_line_of(text: &str, needle: &str) -> Option<usize> {
-    text.lines()
-        .position(|line| strip_line_comment(line).contains(needle))
-        .map(|idx| idx + 1)
-}
-
-fn check_startup_order(text: &str, label: &str) -> Result<(), String> {
-    let claim_line = code_line_of(text, ROUTE_CLAIM_NEEDLE).ok_or_else(|| {
-        format!(
-            "{label}: could not find route claim publication ({ROUTE_CLAIM_NEEDLE:?}). \
-             If renamed, update ROUTE_CLAIM_NEEDLE in {}.",
-            file!(),
-        )
-    })?;
-
-    let mut violations = Vec::new();
-    for (needle, description) in REQUIRED_PRE_CLAIM_STEPS {
-        match code_line_of(text, needle) {
-            Some(step_line) if step_line > claim_line => {
-                violations.push(format!(
-                    "  {description} (line {step_line}) runs AFTER {ROUTE_CLAIM_NEEDLE} \
-                     (line {claim_line})"
-                ));
-            }
-            Some(_) => {}
-            None => {
-                violations.push(format!(
-                    "  {description}: needle {needle:?} no longer appears in {label}"
-                ));
-            }
+fn strip_all_line_comments(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    for line in source.split_inclusive('\n') {
+        let has_newline = line.ends_with('\n');
+        let trimmed = line.strip_suffix('\n').unwrap_or(line);
+        out.push_str(strip_line_comment(trimmed));
+        if has_newline {
+            out.push('\n');
         }
     }
-
-    if violations.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "soldr#4688: daemon endpoints must be claimed/bound before publishing the \
-             broker route claim.\nIn {label}:\n{}",
-            violations.join("\n"),
-        ))
-    }
+    out
 }
 
 #[derive(Debug)]
@@ -97,21 +61,6 @@ fn matching_delimiter(source: &str, open: usize, open_byte: u8, close_byte: u8) 
         }
     }
     None
-}
-
-/// Strip `//` line comments while preserving line breaks so offsets and line
-/// numbers remain aligned with the original source.
-fn strip_all_line_comments(source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    for line in source.split_inclusive('\n') {
-        let has_newline = line.ends_with('\n');
-        let trimmed = line.strip_suffix('\n').unwrap_or(line);
-        out.push_str(strip_line_comment(trimmed));
-        if has_newline {
-            out.push('\n');
-        }
-    }
-    out
 }
 
 fn function_spans(code: &str) -> Vec<FnSpan> {
@@ -164,16 +113,7 @@ fn line_number_at(text: &str, byte_offset: usize) -> usize {
         + 1
 }
 
-/// True when the second argument of `create_owner_only_windows_pipe(a, b)` is
-/// the literal `true`.
-fn is_first_instance_pipe_call(args: &str) -> bool {
-    let Some((_, second)) = args.split_once(',') else {
-        return false;
-    };
-    second.trim().trim_end_matches(',').trim() == "true"
-}
-
-fn check_windows_pipe_first_instance_sites(files: &[(String, String)]) -> Result<(), String> {
+fn check_windows_pipe_initial_instance_sites(files: &[(String, String)]) -> Result<(), String> {
     let mut violations = Vec::new();
     let mut found_in_claim_control_endpoint = false;
 
@@ -181,61 +121,49 @@ fn check_windows_pipe_first_instance_sites(files: &[(String, String)]) -> Result
         let code = strip_all_line_comments(raw_source);
         let spans = function_spans(&code);
         let mut cursor = 0usize;
-        while let Some(rel) = code[cursor..].find(PIPE_CREATOR) {
+        while let Some(rel) = code[cursor..].find(INITIAL_PIPE_CREATOR) {
             let call_start = cursor + rel;
-            let open_paren = call_start + PIPE_CREATOR.len() - 1;
-            let Some(close_paren) = matching_delimiter(&code, open_paren, b'(', b')') else {
-                cursor = open_paren + 1;
-                continue;
-            };
-            let args = &code[open_paren + 1..close_paren];
-            if is_first_instance_pipe_call(args) {
-                let line = line_number_at(&code, call_start);
-                let enclosing = spans
-                    .iter()
-                    .find(|span| span.start <= call_start && call_start < span.end);
-                match enclosing {
-                    Some(span) if span.name == "claim_control_endpoint" && !span.is_async => {
-                        found_in_claim_control_endpoint = true;
-                    }
-                    Some(span) if span.name == "claim_control_endpoint" && span.is_async => {
-                        violations.push(format!(
-                            "  {label}:{line}: `claim_control_endpoint` must be synchronous \
-                             (found `async fn` calling create_owner_only_windows_pipe(..., true))"
-                        ));
-                    }
-                    Some(span) => {
-                        violations.push(format!(
-                            "  {label}:{line}: create_owner_only_windows_pipe(..., true) \
-                             appears inside `{}` instead of synchronous `claim_control_endpoint`",
-                            span.name
-                        ));
-                    }
-                    None => {
-                        violations.push(format!(
-                            "  {label}:{line}: create_owner_only_windows_pipe(..., true) \
-                             appears outside `claim_control_endpoint`"
-                        ));
-                    }
+            let line = line_number_at(&code, call_start);
+            let enclosing = spans
+                .iter()
+                .find(|span| span.start <= call_start && call_start < span.end);
+            match enclosing {
+                Some(span) if span.name == "claim_control_endpoint" && !span.is_async => {
+                    found_in_claim_control_endpoint = true;
+                }
+                Some(span) if span.name == "claim_control_endpoint" && span.is_async => {
+                    violations.push(format!(
+                        "  {label}:{line}: `claim_control_endpoint` must be synchronous"
+                    ));
+                }
+                Some(span) => {
+                    violations.push(format!(
+                        "  {label}:{line}: {INITIAL_PIPE_CREATOR} appears inside `{}` instead of \
+                         synchronous `claim_control_endpoint`",
+                        span.name
+                    ));
+                }
+                None => {
+                    violations.push(format!(
+                        "  {label}:{line}: {INITIAL_PIPE_CREATOR} appears outside `claim_control_endpoint`"
+                    ));
                 }
             }
-            cursor = close_paren + 1;
+            cursor = call_start + INITIAL_PIPE_CREATOR.len();
         }
     }
 
     if !found_in_claim_control_endpoint && violations.is_empty() {
-        violations.push(
-            "  did not find create_owner_only_windows_pipe(..., true) inside synchronous \
-             `claim_control_endpoint`"
-                .to_owned(),
-        );
+        violations.push(format!(
+            "  did not find {INITIAL_PIPE_CREATOR} inside synchronous `claim_control_endpoint`"
+        ));
     }
 
     if violations.is_empty() {
         Ok(())
     } else {
         Err(format!(
-            "soldr#4688: first Windows control named-pipe instance must be created only \
+            "soldr#4688: initial Windows control named-pipe instance must be created only \
              inside synchronous `claim_control_endpoint` before route publication:\n{}",
             violations.join("\n"),
         ))
@@ -261,55 +189,58 @@ fn collect_daemon_production_rs(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn read_daemon_source(relative: &str) -> Option<(PathBuf, String)> {
-    let path = common::workspace_root()
-        .join("crates")
-        .join("soldr-daemon")
-        .join("src")
-        .join(relative);
-    match fs::read_to_string(&path) {
-        Ok(text) => Some((path, text)),
-        Err(_) => {
-            eprintln!(
-                "daemon_startup_order_lint: skipping — {} is not present, so this \
-                 run is executing a pre-built test archive away from the source \
-                 tree. The lint enforces on the Lint lane and locally.",
-                path.display(),
+#[test]
+fn daemon_startup_uses_bound_endpoints_typestate() {
+    let path = common::workspace_root().join("crates/soldr-daemon/src/daemon/server_runtime.rs");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return;
+    };
+    let code = strip_all_line_comments(&raw);
+    assert!(
+        code.contains("bind_endpoints("),
+        "server_runtime.rs must construct BoundDaemonEndpoints via RootOwnershipGuard::bind_endpoints"
+    );
+    assert!(
+        code.contains("publish_broker_route_claim("),
+        "server_runtime.rs must publish route claim through the typestate-guarded publish_broker_route_claim"
+    );
+    assert!(
+        !code.contains("publish_broker_route_claim_for_test("),
+        "production server_runtime.rs must never call publish_broker_route_claim_for_test"
+    );
+    for crate_src in ["crates/soldr-daemon/src", "crates/soldr-cli/src"] {
+        let dir = common::workspace_root().join(crate_src);
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut prod_files = Vec::new();
+        collect_daemon_production_rs(&dir, &mut prod_files);
+        for file in prod_files {
+            if file.ends_with("backend_handle_adoption.rs") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let stripped = strip_all_line_comments(&text);
+            assert!(
+                !stripped.contains("publish_broker_route_claim_for_test("),
+                "production file {} must never call publish_broker_route_claim_for_test",
+                file.display()
             );
-            None
         }
     }
 }
 
 #[test]
-fn daemon_claims_endpoints_before_publishing_broker_route_claim() {
-    let Some((path, text)) = read_daemon_source("daemon/server_runtime.rs") else {
-        return;
-    };
-    let label = path.display().to_string();
-    if let Err(message) = check_startup_order(&text, &label) {
-        panic!("{message}");
-    }
-}
-
-#[test]
-fn first_windows_control_pipe_instance_is_created_only_in_claim_control_endpoint() {
-    let daemon_src = common::workspace_root()
-        .join("crates")
-        .join("soldr-daemon")
-        .join("src");
+fn initial_windows_control_pipe_instance_is_created_only_in_claim_control_endpoint() {
+    let daemon_src = common::workspace_root().join("crates/soldr-daemon/src");
     if !daemon_src.is_dir() {
-        eprintln!(
-            "daemon_startup_order_lint: skipping — {} is not present (pre-built test archive).",
-            daemon_src.display(),
-        );
         return;
     }
-
     let mut paths = Vec::new();
     collect_daemon_production_rs(&daemon_src, &mut paths);
     paths.sort();
-
     let files: Vec<(String, String)> = paths
         .into_iter()
         .filter_map(|path| {
@@ -317,52 +248,7 @@ fn first_windows_control_pipe_instance_is_created_only_in_claim_control_endpoint
             Some((path.display().to_string(), text))
         })
         .collect();
-
-    if let Err(message) = check_windows_pipe_first_instance_sites(&files) {
+    if let Err(message) = check_windows_pipe_initial_instance_sites(&files) {
         panic!("{message}");
     }
-}
-
-#[test]
-fn guard_rejects_inverted_startup_order_and_misplaced_first_pipe_instance() {
-    let broken_order = r#"
-        async fn run_async_recording() {
-            publish_broker_route_claim(&paths, &id)?;
-            let control = claim_control_endpoint(&paths)?;
-            let session = resolve_session_listener(&paths)?;
-        }
-    "#;
-    let err = check_startup_order(broken_order, "synthetic/server_runtime.rs")
-        .expect_err("route claim before endpoint claim must fail");
-    assert!(err.contains("control-endpoint claim"));
-    assert!(err.contains("session-listener bind"));
-
-    let misplaced_pipe = vec![(
-        "synthetic/server_accept.rs".to_owned(),
-        r#"
-        fn claim_control_endpoint() {
-            create_owner_only_windows_pipe(&name, true)?;
-        }
-        async fn accept_windows_pipe_instance() {
-            create_owner_only_windows_pipe(&name, true)?;
-        }
-        "#
-        .to_owned(),
-    )];
-    let err = check_windows_pipe_first_instance_sites(&misplaced_pipe)
-        .expect_err("first pipe instance outside claim_control_endpoint must fail");
-    assert!(err.contains("accept_windows_pipe_instance"));
-
-    let async_claim = vec![(
-        "synthetic/server_accept.rs".to_owned(),
-        r#"
-        async fn claim_control_endpoint() {
-            create_owner_only_windows_pipe(&name, true)?;
-        }
-        "#
-        .to_owned(),
-    )];
-    let err = check_windows_pipe_first_instance_sites(&async_claim)
-        .expect_err("async claim_control_endpoint must fail");
-    assert!(err.contains("must be synchronous"));
 }

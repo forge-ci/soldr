@@ -518,18 +518,20 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
     let root = std::fs::canonicalize(root)
         .map_err(|error| format!("canonicalize manual maintenance root: {error}"))?;
     let paths = SoldrPaths::with_root(root);
-    crate::cache_lib::path_safety::validate_owned_directory(&paths.root, &paths.root)
-        .map_err(|error| format!("unsafe manual maintenance root: {error}"))?;
+    let _validated_root =
+        crate::cache_lib::path_safety::validate_owned_directory(&paths.root, &paths.root)
+            .map_err(|error| format!("unsafe manual maintenance root: {error}"))?;
     let _root_owner = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths)
         .map_err(|error| format!("acquire root ownership: {error}"))?
         .ok_or_else(|| "refusing orphan-root maintenance: root ownership is busy".to_string())?;
     if let Some(owner) = crate::daemon::other_generations::recorded_generation_owners(&paths)
         .into_iter()
-        .find(|owner| crate::daemon::lifecycle::pid_is_alive(owner.pid))
+        .find(|owner| crate::daemon::lifecycle::pid_is_alive(owner.pid.get()))
     {
         return Err(format!(
             "refusing orphan-root maintenance: daemon pid {} still owns generation {}",
-            owner.pid, owner.generation
+            owner.pid,
+            owner.generation()
         ));
     }
     if let Some(pid) = crate::daemon::lifecycle::claimed_daemon_occupies_route(&paths) {

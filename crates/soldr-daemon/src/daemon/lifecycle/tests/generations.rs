@@ -9,7 +9,8 @@
 mod generation_tests {
     use crate::core::SoldrPaths;
     use crate::daemon::backend_handle_adoption::{
-        broker_route_claim_path, publish_broker_route_claim, read_broker_route_claim,
+        broker_route_claim_path, publish_broker_route_claim_for_test as publish_broker_route_claim,
+        read_broker_route_claim,
     };
     use crate::daemon::lifecycle::{
         claimed_daemon_occupies_route, pid_exe_stem_matches, pid_is_alive,
@@ -455,8 +456,10 @@ mod generation_tests {
                 crate::daemon::backend_handle_adoption::current_daemon_process(&paths, None)
                     .expect("identity");
             identity.exe_path = route_exe.clone();
-            crate::daemon::backend_handle_adoption::publish_broker_route_claim(&paths, &identity)
-                .expect("publish claim");
+            crate::daemon::backend_handle_adoption::publish_broker_route_claim_for_test(
+                &paths, &identity,
+            )
+            .expect("publish claim");
         });
 
         crate::daemon::backend_handle_adoption::with_generation_key(

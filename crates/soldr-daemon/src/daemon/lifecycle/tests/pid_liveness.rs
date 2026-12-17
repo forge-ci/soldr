@@ -50,12 +50,25 @@ mod pid_liveness_tests {
 
     #[test]
     fn current_process_pid_is_never_displaced_or_signaled() {
+        use crate::daemon::verified_process::{
+            ExecutablePath, GenerationSlot, ProcessId, UnverifiedClaimOwner,
+        };
         let self_pid = std::process::id();
         assert!(
             !pid_is_soldr_daemon(self_pid),
             "current process pid {self_pid} must never match pid_is_soldr_daemon"
         );
-        // Must return immediately without delivering SIGTERM to the caller.
-        terminate_pid(self_pid, Some(Instant::now()));
+        // Self PID cannot even produce a VerifiedKillableDaemon token to pass
+        // to `terminate_verified_daemon`.
+        let claim = UnverifiedClaimOwner::from_route_claim(
+            GenerationSlot::Legacy,
+            ProcessId::current(),
+            ExecutablePath::try_new(std::path::PathBuf::from("/bin/soldr-daemon"))
+                .expect("non-empty exe"),
+        );
+        assert!(
+            claim.verify_killable().is_none(),
+            "current process pid {self_pid} must never verify as killable"
+        );
     }
 }

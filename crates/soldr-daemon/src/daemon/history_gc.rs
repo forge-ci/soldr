@@ -268,8 +268,9 @@ fn remove_legacy_session_file(
     archive_dir: &Path,
     file_name: &str,
 ) -> std::io::Result<Option<u64>> {
-    crate::cache_lib::path_safety::validate_owned_directory(owned_root, archive_dir)?;
-    let path = archive_dir.join(file_name);
+    let validated =
+        crate::cache_lib::path_safety::validate_owned_directory(owned_root, archive_dir)?;
+    let path = validated.as_path().join(file_name);
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -285,8 +286,9 @@ fn remove_legacy_session_file(
     // Revalidate immediately before the destructive operation. The archive
     // was safe when enumerated, but another process may have replaced its
     // numeric directory with a symlink/junction in the meantime.
-    crate::cache_lib::path_safety::validate_owned_directory(owned_root, archive_dir)?;
-    std::fs::remove_file(&path)?;
+    let revalidated =
+        crate::cache_lib::path_safety::validate_owned_directory(owned_root, archive_dir)?;
+    std::fs::remove_file(revalidated.as_path().join(file_name))?;
     Ok(Some(bytes))
 }
 
