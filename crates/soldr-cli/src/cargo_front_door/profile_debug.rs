@@ -854,7 +854,7 @@ mod tests {
                 &["nextest".into(), "run".into(), "--cargo-profile=dev".into(),],
                 false
             ),
-            super::CargoProfileDebugDefault::for_profile(&CargoProfile::Dev, "false")
+            super::CargoProfileDebugDefault::for_profile(&super::CargoProfile::Dev, "false")
         );
     }
 
