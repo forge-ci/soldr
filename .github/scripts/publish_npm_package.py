@@ -19,7 +19,6 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
     run_captured,
 )
 
-
 # Forge-pool runners point npm at a local read-through proxy
 # (NPM_CONFIG_REGISTRY=http://172.17.0.1:7879/npm/). That proxy cannot accept
 # an OIDC trusted-publishing PUT, so `npm publish` failed with ENEEDAUTH and
