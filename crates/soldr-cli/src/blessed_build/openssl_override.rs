@@ -64,11 +64,11 @@ pub(super) async fn inject(
     target_triple: &str,
     prep: &mut BlessedPrep,
     feature_args: &[String],
-) {
+) -> Result<(), crate::core::SoldrError> {
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let provider =
         links_provider::resolve(&workspace_root, OPENSSL_LINKS, target_triple, feature_args);
-    inject_for_provider(paths, target_triple, &provider, prep).await;
+    inject_for_provider_in_workspace(paths, target_triple, &workspace_root, &provider, prep).await
 }
 
 /// The syslib overrides that also apply to a native host build (no
@@ -97,7 +97,7 @@ pub(crate) async fn inject_native_host_overrides(
     if host_triple.is_empty() {
         return;
     }
-    inject(paths, host_triple, prep, feature_args).await;
+    let _ = inject(paths, host_triple, prep, feature_args).await;
     keep_caller_pkg_config_path(prep, host_triple, |name| name.var().ok());
 }
 
@@ -145,14 +145,27 @@ fn lockfile_mentions_openssl_sys(start: &std::path::Path) -> bool {
         .is_some_and(|text| text.contains("name = \"openssl-sys\""))
 }
 
+#[cfg(test)]
 async fn inject_for_provider(
     paths: &SoldrPaths,
     target_triple: &str,
     provider: &LinksProvider,
     prep: &mut BlessedPrep,
 ) {
-    if !provider_is_openssl_sys(target_triple, provider) {
-        return;
+    let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let _ = inject_for_provider_in_workspace(paths, target_triple, &workspace_root, provider, prep)
+        .await;
+}
+
+async fn inject_for_provider_in_workspace(
+    paths: &SoldrPaths,
+    target_triple: &str,
+    workspace_root: &Path,
+    provider: &LinksProvider,
+    prep: &mut BlessedPrep,
+) -> Result<(), crate::core::SoldrError> {
+    if !classify_openssl_provider(target_triple, workspace_root, provider)? {
+        return Ok(());
     }
     if let Some(key) = caller_owned_openssl_key(target_triple) {
         if !crate::core::quiet::diagnostics_suppressed() {
@@ -161,12 +174,41 @@ async fn inject_for_provider(
                  `{key}` is already set"
             );
         }
-        return;
+        return Ok(());
     }
     match crate::fetch::openssl_sysroot::ensure_openssl_sysroot(paths, target_triple).await {
         Ok(sysroot) => add_openssl_env(prep, target_triple, &sysroot),
         Err(error) => super::log_sys_unavailable("openssl", target_triple, &error),
     }
+    Ok(())
+}
+
+fn classify_openssl_provider(
+    target_triple: &str,
+    workspace_root: &Path,
+    provider: &LinksProvider,
+) -> Result<bool, crate::core::SoldrError> {
+    if let LinksProvider::Unknown(reason) = provider {
+        // soldr#4610: a probe failure (timeout/spawn error) on *-windows-msvc
+        // when Cargo.lock references openssl-sys must fail fast instead of
+        // silently falling back to vendored `openssl-src`, which cannot
+        // cross-compile for MSVC and wastes 10+ minutes before failing.
+        let ambiguous_multi_provider = reason.contains("claim links =");
+        if !ambiguous_multi_provider
+            && target_triple.ends_with("-windows-msvc")
+            && lockfile_mentions_openssl_sys(workspace_root)
+            && caller_owned_openssl_key(target_triple).is_none()
+        {
+            return Err(crate::core::SoldrError::Other(format!(
+                "soldr build: could not determine which crate provides `links = \"openssl\"` \
+                 for {target_triple} ({reason}), while Cargo.lock references `openssl-sys`. \
+                 Refusing to fall back silently to vendored `openssl-src`, which cannot build \
+                 for `*-windows-msvc` (soldr#4610). Run `soldr cargo fetch --locked`, raise \
+                 `SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS`, or set target-scoped OpenSSL env vars."
+            )));
+        }
+    }
+    Ok(provider_is_openssl_sys(target_triple, provider))
 }
 
 fn provider_is_openssl_sys(target_triple: &str, provider: &LinksProvider) -> bool {
@@ -479,6 +521,29 @@ mod tests {
         let mut prep = BlessedPrep::default();
         runtime.block_on(inject_for_provider(&paths, MSVC, &unresolved, &mut prep));
         assert!(prep.env.is_empty(), "an unresolvable graph must not inject");
+    }
+
+    #[test]
+    fn msvc_unknown_provider_with_openssl_sys_lockfile_fails_fast() {
+        let _lock = TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _inputs = clear_openssl_inputs(MSVC_INPUTS);
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+        std::fs::write(
+            tmp.path().join("Cargo.lock"),
+            "[[package]]\nname = \"openssl-sys\"\nversion = \"0.9.117\"\n",
+        )
+        .expect("write Cargo.lock");
+
+        let probe_err = LinksProvider::Unknown(
+            "cargo metadata links produced no output for 60 seconds".to_string(),
+        );
+        let decision = classify_openssl_provider(MSVC, tmp.path(), &probe_err);
+        assert!(
+            decision.is_err(),
+            "soldr#4610: probe failure on *-windows-msvc with openssl-sys in Cargo.lock must fail fast"
+        );
     }
 
     #[test]

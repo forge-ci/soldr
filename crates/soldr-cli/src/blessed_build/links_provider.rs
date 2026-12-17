@@ -181,33 +181,64 @@ fn probe_links_map(
     }
     let cargo =
         crate::binaries::resolve_toolchain_binary("cargo").map_err(|error| error.to_string())?;
+    // soldr#4610: when a lockfile is present, try `--offline --locked` first so
+    // a cold crates.io registry on a loaded runner cannot trip the 60s
+    // no-output deadline before resolving the local lockfile.
+    if has_lockfile(workspace_root) {
+        if let Ok(map) = run_metadata_probe(&cargo, workspace_root, target, feature_args, true) {
+            return Ok(map);
+        }
+    }
+    run_metadata_probe(&cargo, workspace_root, target, feature_args, false)
+}
+
+fn has_lockfile(workspace_root: &Path) -> bool {
+    workspace_root
+        .ancestors()
+        .any(|dir| dir.join("Cargo.lock").is_file())
+}
+
+fn build_metadata_command(
+    cargo: &Path,
+    workspace_root: &Path,
+    target: &str,
+    feature_args: &[String],
+    offline_locked: bool,
+) -> Command {
     let mut command = Command::new(cargo);
     command.args(["metadata", "--format-version", "1"]);
+    if offline_locked {
+        command.args(["--offline", "--locked"]);
+    }
     command.current_dir(workspace_root);
     // Same rationale as the PyO3 probe: `cargo metadata` reaches rustc
     // through a rustup proxy, and in managed CI the pinned toolchain is
     // not the user's default, so carry the explicit channel across or
     // rustup reports that no default toolchain is configured.
     crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, workspace_root);
-    // Never re-enter soldr from a probe.
+    // Never re-enter soldr or inherit ambient cross-target global rustflags /
+    // porcelain mode from a host metadata probe (soldr#4597, soldr#4175).
     command.env_remove_key(crate::core::EnvKey::RustcWrapper);
     command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
+    command.env_remove_key(crate::core::EnvKey::CargoEncodedRustflags);
+    command.env_remove_key(crate::core::EnvKey::Rustflags);
+    command.env_remove_key(crate::core::EnvKey::SoldrPorcelain);
     if !target.is_empty() {
         command.args(["--filter-platform", target]);
     }
-    // Forward the caller's feature selection so the probed graph matches
-    // what will actually build (soldr#3270). A default-graph probe is a
-    // *subset*, not a superset: an optional `-sys` dependency enabled only
-    // by a non-default feature (e.g. `openssl` behind `--all-features`) is
-    // absent from the default graph, so the override silently did nothing
-    // and the cross-build fell back to a source build that cannot work.
-    //
-    // Forwarding the actual features keeps the fork-safety property intact:
-    // a fork enabled by a forwarded feature still shows up, and the
-    // conservative multi-provider skip (or the fork's own `links` name) still
-    // refuses the substitution. It only stops missing dependencies that the
-    // requested features pull in.
     command.args(feature_args);
+    command
+}
+
+fn run_metadata_probe(
+    cargo: &Path,
+    workspace_root: &Path,
+    target: &str,
+    feature_args: &[String],
+    offline_locked: bool,
+) -> Result<LinksMap, String> {
+    let mut command =
+        build_metadata_command(cargo, workspace_root, target, feature_args, offline_locked);
     let output = crate::core::command_output_with_timeout(&mut command, "cargo metadata links")
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
@@ -321,5 +352,36 @@ mod tests {
     #[test]
     fn malformed_metadata_is_an_error_not_a_panic() {
         assert!(links_map_from_metadata_json(b"not json").is_err());
+    }
+
+    #[test]
+    fn metadata_probe_command_scrubs_global_rustflags_and_porcelain() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+        let command = build_metadata_command(
+            Path::new("cargo"),
+            dir.path(),
+            "x86_64-pc-windows-msvc",
+            &["--all-features".to_string()],
+            true,
+        );
+        let args: Vec<_> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"--offline".to_string()), "{args:?}");
+        assert!(args.contains(&"--locked".to_string()), "{args:?}");
+        assert!(args.contains(&"--filter-platform".to_string()), "{args:?}");
+        for removed in [
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "RUSTFLAGS",
+            "SOLDR_PORCELAIN",
+        ] {
+            assert!(
+                command.get_envs().any(|(k, v)| k == removed && v.is_none()),
+                "expected {removed} to be removed from metadata probe env"
+            );
+        }
     }
 }

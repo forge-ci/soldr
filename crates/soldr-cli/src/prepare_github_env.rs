@@ -36,9 +36,13 @@ pub(crate) fn exported_env_pairs(
 ) -> Result<Vec<(String, String)>, SoldrError> {
     let mut pairs = crate::target_lifecycle::resolved_env(prep);
     crate::target_lifecycle::apply_plan_env(&pairs)?;
-    // Cross-target aliases must stay scoped: Cargo also builds host-only build
-    // scripts, and a global CC would make those use the target compiler. Native
-    // preparation can still expose the conventional aliases to external tools.
+    // Cross-target aliases and global rustflags must stay scoped: Cargo also
+    // builds host-only build scripts and tools run host `rustc` probes, so a
+    // global CC or CARGO_ENCODED_RUSTFLAGS with cross-target linker/sysroot
+    // flags breaks host probes (soldr#4597). Target-scoped
+    // CARGO_TARGET_<TRIPLE>_RUSTFLAGS is already exported by `resolved_env`.
+    // Native preparation can still expose the conventional aliases and
+    // CARGO_ENCODED_RUSTFLAGS to external tools.
     if target_triple.eq_ignore_ascii_case(crate::pyo3_detect::host_triple()) {
         for (source, alias) in [
             ("CMAKE_C_COMPILER", "CC"),
@@ -50,9 +54,9 @@ pub(crate) fn exported_env_pairs(
                 pairs.push((alias.to_string(), value.clone()));
             }
         }
-    }
-    if let Some(encoded) = crate::target_lifecycle::encoded_rustflags_for_prep(prep) {
-        pairs.push(("CARGO_ENCODED_RUSTFLAGS".to_string(), encoded));
+        if let Some(encoded) = crate::target_lifecycle::encoded_rustflags_for_prep(prep) {
+            pairs.push(("CARGO_ENCODED_RUSTFLAGS".to_string(), encoded));
+        }
     }
     let mut path_dirs = prep.path_prefix();
     if !path_dirs.is_empty() {

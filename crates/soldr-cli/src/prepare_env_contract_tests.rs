@@ -494,12 +494,14 @@ fn managed_openssl_is_exported_only_for_graphs_linking_openssl_sys() {
             format!("{{\"packages\":[{packages}]}}").as_bytes(),
         );
         let mut prep = BlessedPrep::default();
-        runtime.block_on(crate::blessed_build::inject_sys_library_overrides(
-            &paths,
-            triple,
-            &mut prep,
-            &[],
-        ));
+        runtime
+            .block_on(crate::blessed_build::inject_sys_library_overrides(
+                &paths,
+                triple,
+                &mut prep,
+                &[],
+            ))
+            .expect("inject syslib overrides");
         let github_env = root.join(format!("{triple}.env"));
         apply_blessed_prep_env(Some(&github_env), &prep, triple).expect("export prepared env");
         std::fs::read_to_string(&github_env).unwrap_or_default()
@@ -576,7 +578,8 @@ fn exported_encoded_rustflags_keep_caller_target_flags() {
     // The fixtures stage bundles under a private root; a runner's read-only
     // lower (soldr#4319) would otherwise serve its own bundles first.
     let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
-    let target_env = crate::core::EnvFamily::CargoTargetRustflags.target("x86_64-pc-windows-msvc");
+    let host_target = crate::pyo3_detect::host_triple();
+    let target_env = crate::core::EnvFamily::CargoTargetRustflags.target(host_target);
     let target_key = target_env.name();
     let _target = EnvVarGuard::set(&target_env, "-C link-arg=advapi32.lib");
     let _global = EnvVarGuard::set(crate::core::EnvKey::Rustflags, "-Dwarnings");
@@ -590,8 +593,7 @@ fn exported_encoded_rustflags_keep_caller_target_flags() {
 
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let github_env = dir.path().join("github.env");
-    apply_blessed_prep_env(Some(&github_env), &prep, "x86_64-pc-windows-msvc")
-        .expect("apply prep env");
+    apply_blessed_prep_env(Some(&github_env), &prep, host_target).expect("apply prep env");
 
     let exported = std::fs::read_to_string(&github_env).expect("read github env");
     let encoded_line = exported
@@ -616,6 +618,53 @@ fn exported_encoded_rustflags_keep_caller_target_flags() {
         tokens.contains(&"-Dwarnings"),
         "caller's global RUSTFLAGS was dropped from {tokens:?}"
     );
+}
+
+#[test]
+fn cross_target_prepare_keeps_rustflags_target_scoped_out_of_encoded() {
+    let _lock = TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _lower = EnvVarGuard::remove(crate::core::EnvKey::SoldrToolchainLower);
+    let cross_target = if crate::pyo3_detect::host_triple() == "x86_64-pc-windows-msvc" {
+        "aarch64-apple-darwin"
+    } else {
+        "x86_64-pc-windows-msvc"
+    };
+    let target_env = crate::core::EnvFamily::CargoTargetRustflags.target(cross_target);
+    let target_key = target_env.name().to_string();
+    let _target = EnvVarGuard::set(&target_env, "-C link-arg=advapi32.lib");
+    let _global = EnvVarGuard::set(crate::core::EnvKey::Rustflags, "-Dwarnings");
+    let _encoded = EnvVarGuard::remove(crate::core::EnvKey::CargoEncodedRustflags);
+
+    let mut prep = BlessedPrep::default();
+    prep.env.push((
+        target_key.clone(),
+        "-C linker-flavor=lld-link -C link-arg=/LIBPATH:/soldr/sdk".to_string(),
+    ));
+
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let github_env = dir.path().join("github.env");
+    apply_blessed_prep_env(Some(&github_env), &prep, cross_target).expect("apply prep env");
+
+    let exported = std::fs::read_to_string(&github_env).expect("read github env");
+    assert!(
+        !exported
+            .lines()
+            .any(|line| line.starts_with("CARGO_ENCODED_RUSTFLAGS=")),
+        "soldr#4597: cross-target prepare must not export target link flags into global \
+         CARGO_ENCODED_RUSTFLAGS:\n{exported}"
+    );
+    let target_line = exported
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{target_key}=")))
+        .expect("target-scoped RUSTFLAGS must still be exported");
+    assert!(
+        target_line.contains("linker-flavor=lld-link"),
+        "{target_line}"
+    );
+    assert!(target_line.contains("advapi32.lib"), "{target_line}");
+    assert!(target_line.contains("-Dwarnings"), "{target_line}");
 }
 
 /// A stamped, stub `gnu-linux-toolchain` bundle that passes `validate()`.
