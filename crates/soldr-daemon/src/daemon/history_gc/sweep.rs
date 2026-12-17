@@ -7,7 +7,7 @@ use super::{
     SANITIZED_MIGRATION_MARKER,
 };
 use crate::{
-    cache_lib::state_store::{BuildsDomain, DbPath},
+    cache_lib::state_store::{BuildsDomain, DbPath, StateDbHandle},
     core::SoldrPaths,
     daemon::{db, protocol::BuildRecord},
 };
@@ -266,13 +266,13 @@ pub(super) fn remove<M, D>(
     candidates: &[Entry],
     selected: &HashMap<u64, &'static str>,
     records: &HashMap<u64, BuildRecord>,
-    db_path: &DbPath<BuildsDomain>,
+    db: &StateDbHandle<BuildsDomain>,
     mark_unavailable: &mut M,
     remove_dir: &mut D,
     report: &mut HistoryGcReport,
 ) -> Vec<u64>
 where
-    M: FnMut(&DbPath<BuildsDomain>, &[u64]) -> Result<u64, String>,
+    M: FnMut(&StateDbHandle<BuildsDomain>, &[u64]) -> Result<u64, String>,
     D: FnMut(&Path) -> std::io::Result<()>,
 {
     let mut removed_ids = Vec::new();
@@ -280,7 +280,7 @@ where
         let Some(reason) = selected.get(&entry.session_id) else {
             continue;
         };
-        let updated = match mark_unavailable(db_path, &[entry.session_id]) {
+        let updated = match mark_unavailable(db, &[entry.session_id]) {
             Ok(updated) => {
                 report.database_rows_updated = report.database_rows_updated.saturating_add(updated);
                 updated
@@ -306,7 +306,7 @@ where
                 // archive. Restore the original record so history readers can
                 // continue using it and a later GC pass can retry.
                 if let Some(record) = records.get(&entry.session_id) {
-                    if db::upsert_build(db_path, record).is_ok() {
+                    if db::upsert_build_in(db, record).is_ok() {
                         report.database_rows_updated =
                             report.database_rows_updated.saturating_sub(updated);
                     } else {

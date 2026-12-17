@@ -63,6 +63,9 @@ impl BrokerLease {
         Self::acquire_with_ceiling(path, ACQUIRE_BUSY_CEILING)
     }
 
+    // soldr#5150: reopens per busy retry; remove this allow when the lease/registry
+    // owns a reusable connection.
+    #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
     fn acquire_with_ceiling(path: &Path, busy_ceiling: Duration) -> Result<Self, BrokerLeaseError> {
         let started = Instant::now();
         let deadline = started + busy_ceiling;

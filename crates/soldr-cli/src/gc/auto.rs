@@ -251,6 +251,9 @@ fn acquire_background_lease(
 }
 
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+// soldr#5150: inventory open per pressured volume; remove this allow when the lease/registry
+// owns a reusable connection.
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
 fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
     use crate::cache_lib::auto_gc::DiskFreeProbe as _;
     let start = std::time::Instant::now();
@@ -725,6 +728,9 @@ struct Tier2Outcome {
 /// well inside it and the budget is invisible.
 pub(super) const BLOCK_TIER_PRUNE_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
+// soldr#5150: fresh registry re-check per candidate; remove this allow when the lease/registry
+// owns a reusable connection.
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
 fn run_soldr_target_purge_background(
     paths: &SoldrPaths,
     workspace_targets: &[std::path::PathBuf],

@@ -18,7 +18,7 @@ use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents, Span};
 use crate::{
     ban_direct_state_db_open_in_cli, ban_raw_ipc_transport, ban_raw_local_socket_name,
     ban_raw_network_access, ban_raw_process_creation, ban_raw_sync_primitive,
-    ban_swallowed_child_stdio,
+    ban_sqlite_open_in_loop, ban_swallowed_child_stdio,
 };
 
 /// Every lint the merged pass emits. `register_lints` registers exactly this
@@ -37,6 +37,7 @@ pub(crate) fn late_lints() -> LintVec {
         ban_raw_sync_primitive::BAN_DISCARDED_WAIT_RESULT,
         ban_raw_sync_primitive::BAN_BLOCKING_IN_ASYNC,
         ban_swallowed_child_stdio::BAN_SWALLOWED_CHILD_STDIO,
+        ban_sqlite_open_in_loop::BAN_SQLITE_OPEN_IN_LOOP,
     ]
 }
 
@@ -99,6 +100,10 @@ pub(crate) fn kind_is_linted(kind: &ExprKind<'_>) -> bool {
 }
 
 impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
+    fn check_crate(&mut self, cx: &LateContext<'tcx>) {
+        ban_sqlite_open_in_loop::check_crate(cx);
+    }
+
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
         if !kind_is_linted(&expr.kind) {
             return;
@@ -117,6 +122,7 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
         ban_raw_process_creation::check_expr(&ctx);
         ban_raw_sync_primitive::check_expr(&ctx);
         ban_swallowed_child_stdio::check_expr(&ctx);
+        ban_sqlite_open_in_loop::check_expr(&ctx);
     }
 
     fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
@@ -166,6 +172,7 @@ const LATE_LINT_MODULES: &[&str] = &[
     "ban_raw_network_access",
     "ban_raw_process_creation",
     "ban_raw_sync_primitive",
+    "ban_sqlite_open_in_loop",
     "ban_swallowed_child_stdio",
 ];
 

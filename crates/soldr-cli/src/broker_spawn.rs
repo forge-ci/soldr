@@ -305,6 +305,9 @@ pub(crate) fn maybe_spawn_broker_front_door(raw_args: &[String]) {
 /// freshly-built checkout binary share one broker endpoint) corrupted a
 /// caller's `json.loads()` with the soldr#2549 mismatch warning.
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+// soldr#5150: lease acquire per resurrection attempt; remove this allow when the lease/registry
+// owns a reusable connection.
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
 fn ensure_stable_broker_ready(diagnostics_eligible: bool) -> Result<(), String> {
     // soldr#2571: the `startup_trace` marks below gate on their own env var,
     // NOT on `diagnostics_eligible` — see that module's doc for why folding
@@ -579,6 +582,9 @@ pub(crate) fn resurrection_wait_budget(
     }
 }
 
+// soldr#5150: lease renew per readiness poll; remove this allow when the lease/registry
+// owns a reusable connection.
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
 fn wait_for_stable_broker(
     runtime: &tokio::runtime::Runtime,
     endpoint: &str,

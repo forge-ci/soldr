@@ -3,6 +3,7 @@
 extern crate rustc_errors;
 extern crate rustc_hir;
 extern crate rustc_lint;
+extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
 
@@ -15,6 +16,7 @@ mod ban_raw_local_socket_name;
 mod ban_raw_network_access;
 mod ban_raw_process_creation;
 mod ban_raw_sync_primitive;
+mod ban_sqlite_open_in_loop;
 mod ban_swallowed_child_stdio;
 mod late_pass;
 
@@ -50,6 +52,7 @@ fn test_ui(lint: &str) {
         "ban_discarded_wait_result",
         "ban_blocking_in_async",
         "ban_swallowed_child_stdio",
+        "ban_sqlite_open_in_loop",
     ]
     .into_iter()
     .filter(|name| *name != lint)

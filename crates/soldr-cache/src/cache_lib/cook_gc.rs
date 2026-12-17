@@ -33,6 +33,10 @@ use kernal_api::log::tracing;
 use std::collections::HashMap;
 use std::time::Duration;
 
+/// One cook-index connection, opened once per eviction pass (soldr#5148).
+type CookDb =
+    crate::cache_lib::state_store::StateDbHandle<crate::cache_lib::state_store::CookDomain>;
+
 /// One GiB in bytes.
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -88,14 +92,9 @@ pub fn cook_evict_pass_with_absolute_age(
         return report;
     }
 
-    let entries = match cook_index::iter_entries(&db_path) {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "cook_evict_pass: failed to read cook_index");
-            // Continue so the quarantine sweep still runs.
-            Vec::new()
-        }
-    };
+    // One connection serves the whole pass: the read, every eviction, and
+    // the closing checkpoint (soldr#5148).
+    let (db, entries) = open_and_read_index(&db_path);
 
     // Group by origin (None lumps under a single empty key).
     let mut by_origin: HashMap<String, Vec<usize>> = HashMap::new();
@@ -138,7 +137,9 @@ pub fn cook_evict_pass_with_absolute_age(
             let configured_expired = configured_max_age_ms > 0 && age_ms > configured_max_age_ms;
             let absolute_expired = absolute_max_age_ms.is_some_and(|max| age_ms > max);
             if (!protected[idx] && configured_expired || absolute_expired)
-                && apply_eviction(&db_path, &cook_dir, entry.sha256, &mut report)
+                && db
+                    .as_ref()
+                    .is_some_and(|db| apply_eviction(db, &cook_dir, entry.sha256, &mut report))
             {
                 report.time_evicted = report.time_evicted.saturating_add(1);
                 report.bytes_freed = report.bytes_freed.saturating_add(entry.size_bytes);
@@ -165,23 +166,46 @@ pub fn cook_evict_pass_with_absolute_age(
         ));
     }
 
-    apply_size_cap(
-        &db_path,
-        &cook_dir,
-        &entries,
-        &protected,
-        evicted_indices,
-        cfg.max_total_gb.saturating_mul(GIB),
-        &mut report,
-    );
-    // soldr#5081: passively checkpoint `cook.sqlite3` WAL during CLI/daemonless
-    // cook GC passes so its `-wal` stays bounded even when no daemon is active.
-    if db_path.exists() {
-        if let Ok(db) = crate::cache_lib::state_store::open_cook_db(&db_path) {
-            let _ = crate::cache_lib::state_store::idle_wal_checkpoint_passive_in(&db, &|| false);
-        }
+    if let Some(db) = db.as_ref() {
+        apply_size_cap(
+            db,
+            &cook_dir,
+            &entries,
+            &protected,
+            evicted_indices,
+            cfg.max_total_gb.saturating_mul(GIB),
+            &mut report,
+        );
+        // soldr#5081: passively checkpoint `cook.sqlite3` WAL during
+        // CLI/daemonless cook GC passes so its `-wal` stays bounded even when
+        // no daemon is active.
+        let _ = crate::cache_lib::state_store::idle_wal_checkpoint_passive_in(db, &|| false);
     }
     report
+}
+
+/// Open the cook index once for a whole eviction pass and read its rows.
+/// A failure is logged and yields no rows, so the quarantine sweep still runs.
+fn open_and_read_index(
+    db_path: &std::path::Path,
+) -> (
+    Option<CookDb>,
+    Vec<(cook_index::CookKey, cook_index::CookEntry)>,
+) {
+    let db = match cook_index::open_handle(db_path) {
+        Ok(db) => db,
+        Err(e) => {
+            tracing::warn!(error = %e, "cook_evict_pass: failed to open cook_index");
+            return (None, Vec::new());
+        }
+    };
+    match cook_index::iter_entries_in(&db) {
+        Ok(entries) => (Some(db), entries),
+        Err(e) => {
+            tracing::warn!(error = %e, "cook_evict_pass: failed to read cook_index");
+            (Some(db), Vec::new())
+        }
+    }
 }
 
 fn cook_directory_is_safe(root: &std::path::Path, cook_dir: &std::path::Path) -> bool {
@@ -202,7 +226,7 @@ fn cook_directory_is_safe(root: &std::path::Path, cook_dir: &std::path::Path) ->
 }
 
 fn apply_size_cap(
-    db_path: &std::path::Path,
+    db: &CookDb,
     cook_dir: &std::path::Path,
     entries: &[(cook_index::CookKey, cook_index::CookEntry)],
     protected: &[bool],
@@ -234,7 +258,7 @@ fn apply_size_cap(
         let Some((idx, (_, entry))) = victim else {
             break;
         };
-        if apply_eviction(db_path, cook_dir, entry.sha256, report) {
+        if apply_eviction(db, cook_dir, entry.sha256, report) {
             report.size_evicted = report.size_evicted.saturating_add(1);
             report.bytes_freed = report.bytes_freed.saturating_add(entry.size_bytes);
         }
@@ -247,7 +271,7 @@ fn apply_size_cap(
 /// then drop its `cook_index_v2` row. Keeping the row when unlink fails lets a
 /// later pass retry instead of permanently orphaning an unindexed artifact.
 fn apply_eviction(
-    db_path: &std::path::Path,
+    db: &CookDb,
     cook_dir: &std::path::Path,
     sha256: [u8; 32],
     report: &mut CookEvictReport,
@@ -263,7 +287,7 @@ fn apply_eviction(
         }
     }
     remove_unpacked_base(cook_dir, &sha256, report);
-    match cook_index::evict(db_path, &sha256) {
+    match cook_index::evict_in(db, &sha256) {
         Ok(removed) => removed,
         Err(e) => {
             tracing::warn!(error = %e, "cook_evict_pass: redb evict failed");

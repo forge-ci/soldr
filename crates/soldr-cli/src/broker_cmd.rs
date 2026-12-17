@@ -328,6 +328,9 @@ enum VerifiedBrokerStop {
 /// immediately before signaling, so a winner can never retire a broker that
 /// replaced the one whose compatibility it classified.
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+// soldr#5150: lease renew per stop-loop poll; remove this allow when the lease/registry
+// owns a reusable connection.
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
 fn stop_verified_broker(
     socket_path: &str,
     operation: &str,
