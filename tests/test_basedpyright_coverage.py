@@ -66,3 +66,29 @@ def test_basedpyright_verbose_analyzes_dot_dir_files() -> None:
     assert "Auto-excluding **/.*" not in combined, combined
     assert f"Found {len(DOT_DIR_TARGETS)} source files" in combined, combined
     assert result.returncode == 0, combined
+
+
+def test_soldr_env_import_succeeds_in_ci_pre_sparse_checkout(tmp_path: Path) -> None:
+    """`ci-pre.yml` sparse-checks out only __init__/_env/_env_keys/_process.py."""
+    pkg = tmp_path / "src" / "soldr"
+    pkg.mkdir(parents=True)
+    for name in ("__init__.py", "_env.py", "_env_keys.py", "_process.py"):
+        shutil.copy2(REPO_ROOT / "src" / "soldr" / name, pkg / name)
+    result = run_captured(
+        [
+            "python3",
+            "-c",
+            (
+                "import sys; "
+                f"sys.path.insert(0, {str(tmp_path / 'src')!r}); "
+                "from soldr import _env; "
+                "from soldr._env import EnvKey; "
+                "assert EnvKey.CI.value == 'CI'"
+            ),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"

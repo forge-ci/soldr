@@ -39,14 +39,13 @@ from types import FrameType
 from typing import Any, BinaryIO, Iterator, Mapping, Optional, TextIO, cast
 
 if __package__ == "soldr":
-    from . import _env, _toml
+    from . import _env
     from ._env import EnvKey
     from ._process import run_captured
 else:
     # Backend fixtures load this file directly under an isolated module name.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     _env = importlib.import_module("soldr._env")
-    _toml = importlib.import_module("soldr._toml")
     EnvKey = _env.EnvKey
     run_captured = importlib.import_module("soldr._process").run_captured
 
@@ -145,6 +144,21 @@ def _strip_toml_comment(line: str) -> str:
     return line
 
 
+def _load_toml_helper() -> Any:
+    """Lazily load ``soldr._toml`` so sparse checkouts (e.g. ``ci-pre.yml``) that
+    only materialize ``__init__.py``, ``_env.py``, ``_env_keys.py``, and
+    ``_process.py`` can import ``soldr._env`` without requiring ``_toml.py``.
+    """
+    try:
+        if __package__:
+            from . import _toml as helper
+
+            return helper
+        return importlib.import_module("soldr._toml")
+    except ImportError:
+        return None
+
+
 def _toml_section_values(path: Path, section: str) -> "dict[str, str]":  # noqa: C901
     """Read the small TOML subset needed before Python 3.11's tomllib.
 
@@ -155,7 +169,8 @@ def _toml_section_values(path: Path, section: str) -> "dict[str, str]":  # noqa:
     maturin/Cargo remains responsible for reporting the authoritative TOML
     error during the build.
     """
-    document = _toml.load_file_optional(path)
+    toml_helper = _load_toml_helper()
+    document = toml_helper.load_file_optional(path) if toml_helper is not None else None
     if document is not None:
         value: object = document
         for component in section.split("."):
@@ -169,7 +184,7 @@ def _toml_section_values(path: Path, section: str) -> "dict[str, str]":  # noqa:
             for key, item in cast("dict[str, object]", value).items()
             if isinstance(item, (str, int, float, bool))
         }
-    if _toml.available():
+    if toml_helper is not None and toml_helper.available():
         return {}
 
     values: dict[str, str] = {}

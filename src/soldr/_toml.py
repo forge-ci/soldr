@@ -14,8 +14,12 @@ from pathlib import Path
 from typing import Protocol, cast
 
 
+class TomlTable(dict[str, object]):
+    """A parsed TOML table (mapping of key -> TOML value, not a record; PY-002)."""
+
+
 class _TomlModule(Protocol):
-    def loads(self, s: str, /) -> dict[str, object]: ...
+    def loads(self, s: str, /) -> TomlTable: ...
 
 
 def _load_tomllib() -> _TomlModule | None:
@@ -25,28 +29,26 @@ def _load_tomllib() -> _TomlModule | None:
         return None
 
 
-_TOMLLIB: _TomlModule | None = _load_tomllib()
-
-
 def available() -> bool:
     """True when stdlib ``tomllib`` is available in this interpreter."""
-    return _TOMLLIB is not None
+    return _load_tomllib() is not None
 
 
-def loads_optional(text: str) -> dict[str, object] | None:
+def loads_optional(text: str) -> TomlTable | None:
     """Parse TOML text with stdlib ``tomllib``, or return ``None`` when unavailable or invalid."""
-    if _TOMLLIB is None:
+    tomllib = _load_tomllib()
+    if tomllib is None:
         return None
     try:
-        parsed = _TOMLLIB.loads(text)
+        parsed = tomllib.loads(text)
     except ValueError:
         return None
-    return parsed
+    return TomlTable(parsed)
 
 
-def load_file_optional(path: Path) -> dict[str, object] | None:
+def load_file_optional(path: Path) -> TomlTable | None:
     """Read and parse a TOML file with stdlib ``tomllib``, or return ``None``."""
-    if _TOMLLIB is None:
+    if _load_tomllib() is None:
         return None
     try:
         text = path.read_text(encoding="utf-8")
