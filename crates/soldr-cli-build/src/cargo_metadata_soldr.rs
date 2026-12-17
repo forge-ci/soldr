@@ -564,7 +564,7 @@ pub fn lint_config_from(start: &Path) -> Result<(LintConfig, Option<PathBuf>), S
     let manifest = if start.is_file() {
         start.to_path_buf()
     } else {
-        match find_cargo_toml(start) {
+        match find_workspace_or_nearest_cargo_toml(start) {
             Some(path) => path,
             None => return Ok((LintConfig::default(), None)),
         }
@@ -630,6 +630,35 @@ pub fn find_cargo_toml(start_dir: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Walk up from `start_dir` looking for the enclosing workspace `Cargo.toml`
+/// (the first ancestor declaring `[workspace]`), falling back to the nearest
+/// `Cargo.toml` for single-crate repositories (soldr#5115).
+pub fn find_workspace_or_nearest_cargo_toml(start_dir: &Path) -> Option<PathBuf> {
+    let mut cur = start_dir;
+    let mut nearest: Option<PathBuf> = None;
+    loop {
+        let candidate = cur.join("Cargo.toml");
+        if candidate.is_file() {
+            if nearest.is_none() {
+                nearest = Some(candidate.clone());
+            }
+            if let Ok(body) = std::fs::read_to_string(&candidate) {
+                if toml::from_str::<CargoToml>(&body)
+                    .ok()
+                    .and_then(|parsed| parsed.workspace)
+                    .is_some()
+                {
+                    return Some(candidate);
+                }
+            }
+        }
+        match cur.parent() {
+            Some(parent) => cur = parent,
+            None => return nearest,
+        }
+    }
+}
+
 /// Read the declared cross-target marker list for `soldr lint` (soldr#3378):
 /// `[workspace.metadata.soldr].targets` (package fallback), starting from
 /// `start` — either a `Cargo.toml` file directly (so a caller can honor an
@@ -647,7 +676,7 @@ pub fn declared_targets_from(start: &Path) -> Result<Vec<String>, SoldrError> {
     let manifest = if start.is_file() {
         start.to_path_buf()
     } else {
-        match find_cargo_toml(start) {
+        match find_workspace_or_nearest_cargo_toml(start) {
             Some(path) => path,
             None => return Ok(Vec::new()),
         }
@@ -707,7 +736,7 @@ pub fn resolve_all_targets() -> Result<Vec<String>, SoldrError> {
     let cwd = std::env::current_dir()
         .map_err(|e| SoldrError::Other(format!("soldr prepare: cwd: {e}")))?;
 
-    if let Some(manifest) = find_cargo_toml(&cwd) {
+    if let Some(manifest) = find_workspace_or_nearest_cargo_toml(&cwd) {
         let meta = read_soldr_metadata(&manifest)?;
         if !meta.targets.is_empty() {
             return Ok(meta.targets);

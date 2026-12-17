@@ -418,3 +418,49 @@ fn lint_table_rejects_unknown_keys() {
     );
     assert!(lint_config_from(&p).is_err());
 }
+
+#[test]
+fn workspace_metadata_is_resolved_from_member_subdir_with_own_cargo_toml() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    write_fixture(
+        tmp.path(),
+        r#"
+[workspace]
+members = ["crates/app"]
+
+[workspace.metadata.soldr]
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+
+[workspace.metadata.soldr.lint]
+extra = [["ruff", "check", "."]]
+"#,
+    );
+    let member = tmp.path().join("crates/app");
+    std::fs::create_dir_all(&member).expect("member dir");
+    write_fixture(&member, "[package]\nname = \"app\"\nversion = \"0.1.0\"\n");
+
+    let targets = declared_targets_from(&member).expect("declared targets");
+    assert_eq!(
+        targets,
+        vec![
+            "x86_64-pc-windows-msvc".to_string(),
+            "aarch64-apple-darwin".to_string(),
+        ],
+        "declared_targets_from must walk up past member Cargo.toml to [workspace]"
+    );
+
+    let (lint_cfg, root) = lint_config_from(&member).expect("lint config");
+    assert_eq!(
+        lint_cfg.extra,
+        vec![vec![
+            "ruff".to_string(),
+            "check".to_string(),
+            ".".to_string()
+        ]],
+        "lint_config_from must walk up past member Cargo.toml to [workspace]"
+    );
+    assert_eq!(
+        root.as_deref(),
+        Some(std::path::absolute(tmp.path()).expect("abs").as_path())
+    );
+}

@@ -1137,3 +1137,19 @@ fn recipe_requests_keep_chef_enabled() {
         assert!(!can_skip_chef(&parse_cook_args(&argv(&options)).unwrap()));
     }
 }
+
+#[test]
+fn warm_cook_marker_disables_skip_when_rustc_version_probe_fails_or_is_empty() {
+    assert!(
+        checked_cook_rustc_version(Err(SoldrError::Other("probe timed out".into()))).is_none(),
+        "failed rustc version probe must disable warm-cook skip instead of writing empty version"
+    );
+    assert!(
+        checked_cook_rustc_version(Ok("   ".into())).is_none(),
+        "blank rustc version must disable warm-cook skip"
+    );
+    assert_eq!(
+        checked_cook_rustc_version(Ok("rustc 1.100.1 (abc)".into())).as_deref(),
+        Some("rustc 1.100.1 (abc)")
+    );
+}

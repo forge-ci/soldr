@@ -657,3 +657,44 @@ fn closure_cache_is_shared_through_the_store_root_not_the_target_dir() {
     let inputs = StoreInputs::resolve_cached(&root, &store_root).expect("inputs");
     assert_eq!(inputs.closure, "sentinel");
 }
+
+#[test]
+fn two_worktrees_produce_identical_closure_fingerprint() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let setup = |name: &str| {
+        let root = temp.path().join(name);
+        let library = root.join("dylints/one");
+        std::fs::create_dir_all(library.join("src")).unwrap();
+        std::fs::create_dir_all(root.join(".cargo")).unwrap();
+        std::fs::write(
+            root.join(".cargo/config.toml"),
+            "[net]\ngit-fetch-with-cli = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = []\nexclude = [\"dylints/one\"]\n[workspace.metadata.dylint]\nlibraries = [{ path = \"dylints/*\" }]\n",
+        )
+        .unwrap();
+        let manifest = library.join(KEY_FILES[0]);
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"one\"\nversion = \"0.1.0\"\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            manifest.with_extension("lock"),
+            "version = 3\n[[package]]\nname = \"one\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        (root, vec![library])
+    };
+    let (root_a, libs_a) = setup("worktree-alpha");
+    let (root_b, libs_b) = setup("worktree-beta");
+    let fp_a = closure_fingerprint(&root_a, &libs_a).expect("fp_a");
+    let fp_b = closure_fingerprint(&root_b, &libs_b).expect("fp_b");
+    assert_eq!(
+        fp_a, fp_b,
+        "identical standalone lint workspaces at different checkout paths must share .closures-v2"
+    );
+}
