@@ -455,7 +455,7 @@ def render(  # noqa: C901
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--store", type=pathlib.Path, required=True)
     parser.add_argument("--since-file", type=pathlib.Path, required=True)
     parser.add_argument(

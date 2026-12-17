@@ -1,5 +1,7 @@
 """Run the prooft push lint lane through soldr's single scheduled plan (soldr#4493)."""
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import importlib
@@ -10,21 +12,114 @@ import sys
 import tempfile
 import time
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
+from typing import Protocol, cast
 
 import local_gate
-from push_rust_lint import run_rust_lint
+from push_rust_lint import LintTool, run_rust_lint
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
+
+class StepStatus(Enum):
+    """Per-step outcome in an attestation plan report."""
+
+    PASSED = "passed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    MISSING = "missing"
+    SCOPE_MISMATCHED = "scope_mismatched"
+
+
+# stringly: edge
+def parse_step_status(raw: object) -> StepStatus | None:
+    if not isinstance(raw, str):
+        return None
+    for member in StepStatus:
+        if member.value == raw:
+            return member
+    return None
+
+
+@dataclass(frozen=True)
+class GateId:
+    """Structured attestation gate identifier (`<domain>/<target>/<check>`)."""
+
+    domain: str
+    target: str
+    check: str
+
+    # stringly: edge
+    def wire(self) -> str:
+        return f"{self.domain}/{self.target}/{self.check}"
+
+    @classmethod
+    def rust(cls, target: str, tool: LintTool) -> GateId:
+        return cls(domain="rust", target=target, check=_lint_tool_wire(tool))
+
+
+# stringly: edge
+def _lint_tool_wire(tool: LintTool) -> str:
+    return tool.value
+
+
+GENERAL_LINT_POLICY_GATE = GateId("general", "all", "lint-policy")
+PYTHON_RUFF_FORMAT_GATE = GateId("python", "all", "ruff-format")
+PYTHON_RUFF_CHECK_GATE = GateId("python", "all", "ruff-check")
+PYTHON_BASEDPYRIGHT_GATE = GateId("python", "all", "basedpyright")
+PYTHON_TESTS_GATE = GateId("python", "all", "tests")
+
+
+@dataclass(frozen=True)
+class AttestPlanStep:
+    gate: str
+    status: StepStatus | None
+    exit_code: int | None
+
+
+@dataclass(frozen=True)
+class AttestPlanReport:
+    schema_version: int
+    authorized: bool
+    steps: tuple[AttestPlanStep, ...]
+    failed_gates: object
+    skipped_gates: object
+    missing_gates: object
+    scope_mismatched_gates: object
 
 
 @dataclass(frozen=True)
 class PlanReportCheck:
     ok: bool
-    reason: str
+    reason: str  # stringly-ok: human-readable diagnostic message
+
+
+class _HasPath(Protocol):
+    @property
+    def path(self) -> str: ...
+
+
+class _CommitLike(Protocol):
+    @property
+    def sha(self) -> str: ...
+
+
+class _GitLike(Protocol):
+    def is_clean(self) -> bool: ...
+
+
+class _RepoLike(Protocol):
+    @property
+    def git(self) -> _GitLike: ...
+
+    def commit(self) -> _CommitLike: ...
+
+    def stamp(self, gates: list[str], *, secs: int) -> None: ...
 
 
 def run_python_lint() -> int:
@@ -57,47 +152,95 @@ def fetch_base(remote: str, branch: str) -> str:
 
 def declared_targets(root: Path) -> list[str]:
     manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-    targets = manifest["workspace"]["metadata"]["soldr"]["targets"]
-    if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
+    workspace = cast(Mapping[str, object], manifest["workspace"])
+    metadata = cast(Mapping[str, object], workspace["metadata"])
+    soldr_meta = cast(Mapping[str, object], metadata["soldr"])
+    targets = soldr_meta["targets"]
+    if not isinstance(targets, list):
         raise ValueError(
             "Cargo.toml workspace.metadata.soldr.targets must be a string list"
         )
-    return list(targets)
+    target_list = cast(list[object], targets)
+    if not all(isinstance(t, str) for t in target_list):
+        raise ValueError(
+            "Cargo.toml workspace.metadata.soldr.targets must be a string list"
+        )
+    return [t for t in target_list if isinstance(t, str)]
 
 
 def required_rust_gates(targets: list[str]) -> set[str]:
     return {
-        f"rust/{target}/{tool}" for target in targets for tool in ("clippy", "dylint")
+        GateId.rust(target, tool).wire()
+        for target in targets
+        for tool in (LintTool.CLIPPY, LintTool.DYLINT)
     }
+
+
+def parse_plan_report(report: object) -> AttestPlanReport | PlanReportCheck:
+    """Parse raw JSON into a typed ``AttestPlanReport`` or return a refusal."""
+    if not isinstance(report, dict):
+        return PlanReportCheck(
+            False, "attestation plan report missing schema_version=1"
+        )
+    report_map = cast(Mapping[str, object], report)
+    if report_map.get("schema_version") != 1:
+        return PlanReportCheck(
+            False, "attestation plan report missing schema_version=1"
+        )
+    raw_steps = report_map.get("steps")
+    if not isinstance(raw_steps, list):
+        return PlanReportCheck(False, "attestation plan report missing steps list")
+    parsed_steps: list[AttestPlanStep] = []
+    for raw_step in cast(list[object], raw_steps):
+        if not isinstance(raw_step, dict):
+            continue
+        step_map = cast(Mapping[str, object], raw_step)
+        gate = step_map.get("gate")
+        if not isinstance(gate, str):
+            continue
+        raw_exit = step_map.get("exit_code")
+        exit_code = (
+            raw_exit
+            if isinstance(raw_exit, int) and not isinstance(raw_exit, bool)
+            else None
+        )
+        parsed_steps.append(
+            AttestPlanStep(
+                gate=gate,
+                status=parse_step_status(step_map.get("status")),
+                exit_code=exit_code,
+            )
+        )
+    return AttestPlanReport(
+        schema_version=1,
+        authorized=report_map.get("authorized") is True,
+        steps=tuple(parsed_steps),
+        failed_gates=report_map.get("failed_gates"),
+        skipped_gates=report_map.get("skipped_gates"),
+        missing_gates=report_map.get("missing_gates"),
+        scope_mismatched_gates=report_map.get("scope_mismatched_gates"),
+    )
 
 
 def validate_plan_report(report: object, required: set[str]) -> PlanReportCheck:
     """Refuse authorization if any required gate failed, skipped, missed, or mismatched scope."""
-    if not isinstance(report, dict) or report.get("schema_version") != 1:
-        return PlanReportCheck(
-            False, "attestation plan report missing schema_version=1"
-        )
-    if report.get("authorized") is not True:
+    parsed = parse_plan_report(report)
+    if isinstance(parsed, PlanReportCheck):
+        return parsed
+    if not parsed.authorized:
         return PlanReportCheck(
             False,
             f"attestation plan refused authorization: "
-            f"failed={report.get('failed_gates')}, "
-            f"skipped={report.get('skipped_gates')}, "
-            f"missing={report.get('missing_gates')}, "
-            f"scope_mismatched={report.get('scope_mismatched_gates')}",
+            f"failed={parsed.failed_gates}, "
+            f"skipped={parsed.skipped_gates}, "
+            f"missing={parsed.missing_gates}, "
+            f"scope_mismatched={parsed.scope_mismatched_gates}",
         )
-    steps = report.get("steps")
-    if not isinstance(steps, list):
-        return PlanReportCheck(False, "attestation plan report missing steps list")
-    passed: set[str] = set()
-    for step in steps:
-        if not isinstance(step, dict):
-            continue
-        gate = step.get("gate")
-        if not isinstance(gate, str):
-            continue
-        if step.get("status") == "passed" and step.get("exit_code") == 0:
-            passed.add(gate)
+    passed: set[str] = {
+        step.gate
+        for step in parsed.steps
+        if step.status is StepStatus.PASSED and step.exit_code == 0
+    }
     missing = required - passed
     if missing:
         return PlanReportCheck(
@@ -151,18 +294,22 @@ def soldr_supports_attest_plan(_root: Path) -> bool:
     if probe.returncode != 0:
         return False
     try:
-        plan = json.loads(probe.output)
+        plan_raw: object = json.loads(probe.output)
     except json.JSONDecodeError:
         return True
-    steps = plan.get("steps")
+    if not isinstance(plan_raw, dict):
+        return True
+    steps = cast(Mapping[str, object], plan_raw).get("steps")
     if isinstance(steps, list):
-        for step in steps:
+        for step in cast(list[object], steps):
             if not isinstance(step, dict):
                 continue
-            argv = step.get("argv")
-            if isinstance(argv, list) and argv and isinstance(argv[0], str):
-                if shutil.which(argv[0]) is None:
-                    return False
+            argv = cast(Mapping[str, object], step).get("argv")
+            if isinstance(argv, list):
+                argv_list = cast(list[object], argv)
+                if argv_list and isinstance(argv_list[0], str):
+                    if shutil.which(argv_list[0]) is None:
+                        return False
     return True
 
 
@@ -195,20 +342,15 @@ def run_lint(
     run_py_tests = (
         with_python_tests
         if with_python_tests is not None
-        else _env.get(EnvKey.SOLDR_PUSH_PYTHON_TESTS, "").strip()
-        in {"1", "true", "yes"}
+        else _env.flag(EnvKey.SOLDR_PUSH_PYTHON_TESTS)
     )
     use_remote_only = (
-        remote_only
-        if remote_only is not None
-        else _env.get(EnvKey.SOLDR_REMOTE_ONLY, "").strip() in {"1", "true", "yes"}
+        remote_only if remote_only is not None else _env.flag(EnvKey.SOLDR_REMOTE_ONLY)
     )
-    if _env.get(EnvKey.SOLDR_PUSH_LEGACY_FANOUT, "").strip() in {"1", "true", "yes"}:
+    if _env.flag(EnvKey.SOLDR_PUSH_LEGACY_FANOUT):
         return _run_legacy_fanout(base, python_changed, run_py_tests)
 
-    require_plan = use_remote_only or _env.get(
-        EnvKey.SOLDR_PUSH_REQUIRE_ATTEST_PLAN, ""
-    ).strip() in {"1", "true", "yes"}
+    require_plan = use_remote_only or _env.flag(EnvKey.SOLDR_PUSH_REQUIRE_ATTEST_PLAN)
     if not require_plan and not soldr_supports_attest_plan(repo_root):
         print(
             "push_lint: installed soldr predates 'soldr lint attest-plan' (soldr#4493); "
@@ -218,17 +360,17 @@ def run_lint(
         return _run_legacy_fanout(base, python_changed, run_py_tests)
 
     targets = declared_targets(repo_root)
-    required = required_rust_gates(targets) | {"general/all/lint-policy"}
+    required = required_rust_gates(targets) | {GENERAL_LINT_POLICY_GATE.wire()}
     if python_changed:
         required.update(
             {
-                "python/all/ruff-format",
-                "python/all/ruff-check",
-                "python/all/basedpyright",
+                PYTHON_RUFF_FORMAT_GATE.wire(),
+                PYTHON_RUFF_CHECK_GATE.wire(),
+                PYTHON_BASEDPYRIGHT_GATE.wire(),
             }
         )
     if run_py_tests:
-        required.add("python/all/tests")
+        required.add(PYTHON_TESTS_GATE.wire())
 
     with tempfile.TemporaryDirectory(prefix="soldr-attest-plan-") as tmp:
         report_path = Path(tmp) / "attest-plan-report.json"
@@ -249,7 +391,7 @@ def run_lint(
                 file=sys.stderr,
             )
             return 1
-        report = json.loads(report_path.read_text(encoding="utf-8"))
+        report: object = json.loads(report_path.read_text(encoding="utf-8"))
         check = validate_plan_report(report, required)
         if not check.ok:
             print(f"push_lint: {check.reason}", file=sys.stderr)
@@ -263,21 +405,27 @@ def main() -> int:
     prooft = importlib.import_module("prooft")
     runner = importlib.import_module("prooft.runner")
     rule = importlib.import_module("ci_lint.python_attestation")
-    repo = prooft.open(".")
+    repo = cast(_RepoLike, prooft.open("."))
     if not repo.git.is_clean():
         raise ValueError("commit the working tree before running the push lint lane")
     head = repo.commit()
     remote = _env.get(EnvKey.SOLDR_PUSH_REMOTE, "origin")
-    branch = _env.get(EnvKey.SOLDR_PUSH_BASE) or runner.default_base(repo, remote)
+    branch = _env.get(EnvKey.SOLDR_PUSH_BASE) or cast(
+        str, runner.default_base(repo, remote)
+    )
     base = fetch_base(remote, branch)
-    changed = rule.python_changed(Path.cwd(), base, head.sha)
+    changed = cast(bool, rule.python_changed(Path.cwd(), base, head.sha))
     start = time.monotonic()
     status = run_lint(base, changed)
     if status:
         return status
     if repo.commit().sha != head.sha or not repo.git.is_clean():
         raise ValueError("lint changed the commit or worktree")
-    gates = rule.PYTHON_LINT if changed else (rule.PYTHON_UNCHANGED,)
+    gates: tuple[_HasPath, ...] = (
+        cast(tuple[_HasPath, ...], rule.PYTHON_LINT)
+        if changed
+        else (cast(_HasPath, rule.PYTHON_UNCHANGED),)
+    )
     repo.stamp([gate.path for gate in gates], secs=int(time.monotonic() - start))
     return 0
 

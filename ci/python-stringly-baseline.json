@@ -1,0 +1,375 @@
+{
+  "_comment": "Python stringly-typed closed-set ratchet (soldr#5131, ported from gh-runner#1128). Counts may only go down; new files start at 0. Regenerate with `.github/scripts/lint_stringly.py --update-baseline`.",
+  "files": {
+    ".github/actions/setup-soldr/ensure_rust_toolchain.py": {
+      "STR001": 13
+    },
+    ".github/actions/setup-soldr/ensure_soldr.py": {
+      "STR001": 3
+    },
+    ".github/actions/setup-soldr/install_tool_shims.py": {
+      "STR001": 1
+    },
+    ".github/actions/setup-soldr/resolve_setup.py": {
+      "STR001": 3
+    },
+    ".github/actions/setup-soldr/s3_cache.py": {
+      "STR001": 7,
+      "STR002": 2
+    },
+    ".github/actions/setup-soldr/zccache_contract.py": {
+      "STR001": 1
+    },
+    ".github/scripts/analyze_compile_journal.py": {
+      "STR001": 14,
+      "STR002": 3
+    },
+    ".github/scripts/audit_policy.py": {
+      "STR001": 1
+    },
+    ".github/scripts/build_release_sdist.py": {
+      "STR001": 3
+    },
+    ".github/scripts/build_release_wheel.py": {
+      "STR001": 4
+    },
+    ".github/scripts/cache_families.py": {
+      "STR001": 6
+    },
+    ".github/scripts/catalogue_http.py": {
+      "STR001": 2
+    },
+    ".github/scripts/check_bootstrap_zccache.py": {
+      "STR001": 1
+    },
+    ".github/scripts/check_cache_budget.py": {
+      "STR001": 15
+    },
+    ".github/scripts/check_cache_ownership.py": {
+      "STR001": 7
+    },
+    ".github/scripts/check_dylint_driver_assets.py": {
+      "STR001": 1,
+      "STR002": 1
+    },
+    ".github/scripts/check_pr_cache_keys.py": {
+      "STR001": 2
+    },
+    ".github/scripts/check_pr_workflow_triggers.py": {
+      "STR001": 1
+    },
+    ".github/scripts/check_toolchain_homes.py": {
+      "STR001": 1
+    },
+    ".github/scripts/ci_artifact_archive.py": {
+      "STR001": 1
+    },
+    ".github/scripts/ci_candidate.py": {
+      "STR001": 1
+    },
+    ".github/scripts/ci_cost_report.py": {
+      "STR001": 9
+    },
+    ".github/scripts/ci_failure_reasons.py": {
+      "STR001": 2,
+      "STR002": 1
+    },
+    ".github/scripts/ci_full_coverage.py": {
+      "STR001": 6
+    },
+    ".github/scripts/ci_mode.py": {
+      "STR001": 9,
+      "STR002": 1
+    },
+    ".github/scripts/ci_path_policy.py": {
+      "STR001": 1
+    },
+    ".github/scripts/ci_policy_provenance.py": {
+      "STR001": 2,
+      "STR002": 2
+    },
+    ".github/scripts/ci_summary.py": {
+      "STR001": 32,
+      "STR002": 1
+    },
+    ".github/scripts/collect_fixture_diagnostics.py": {
+      "STR002": 1
+    },
+    ".github/scripts/cross_stress_matrix.py": {
+      "STR001": 12,
+      "STR002": 3
+    },
+    ".github/scripts/dev_build_gate.py": {
+      "STR001": 6
+    },
+    ".github/scripts/docker_linux_cross_smoke.py": {
+      "STR002": 1
+    },
+    ".github/scripts/dylint_cache_acceptance.py": {
+      "STR001": 3
+    },
+    ".github/scripts/dylint_cook_acceptance.py": {
+      "STR001": 2
+    },
+    ".github/scripts/env_access_ratchet.py": {
+      "STR001": 3
+    },
+    ".github/scripts/env_flag_boundary.py": {
+      "STR001": 4
+    },
+    ".github/scripts/fetch_catalogued_nextest.py": {
+      "STR001": 4
+    },
+    ".github/scripts/fetch_release_support_binaries.py": {
+      "STR001": 2
+    },
+    ".github/scripts/forge_artifact_transfer.py": {
+      "STR001": 12,
+      "STR002": 4
+    },
+    ".github/scripts/forge_env.py": {
+      "OK": 4,
+      "STR001": 4
+    },
+    ".github/scripts/forge_route.py": {
+      "STR001": 6,
+      "STR002": 1
+    },
+    ".github/scripts/gnu_linux_toolchain_e2e.py": {
+      "STR001": 2
+    },
+    ".github/scripts/install_catalogued_tools.py": {
+      "STR001": 8
+    },
+    ".github/scripts/install_ci_cargo_guard.py": {
+      "STR001": 3
+    },
+    ".github/scripts/lint_stringly.py": {
+      "OK": 2,
+      "STR001": 2
+    },
+    ".github/scripts/measure_libgit2_cost.py": {
+      "STR001": 2,
+      "STR002": 3
+    },
+    ".github/scripts/measure_zccache_working_set.py": {
+      "STR001": 2
+    },
+    ".github/scripts/nextest_archive_bytes.py": {
+      "STR001": 6
+    },
+    ".github/scripts/nextest_reuse_extraction.py": {
+      "STR002": 1
+    },
+    ".github/scripts/pep517_daemon_smoke.py": {
+      "STR001": 1
+    },
+    ".github/scripts/platform_api_parity.py": {
+      "STR001": 1
+    },
+    ".github/scripts/prepare_release_wheel.py": {
+      "STR001": 1
+    },
+    ".github/scripts/release_archive_smoke.py": {
+      "STR001": 4
+    },
+    ".github/scripts/release_completeness.py": {
+      "STR001": 8
+    },
+    ".github/scripts/release_detect.py": {
+      "STR001": 1
+    },
+    ".github/scripts/release_full_ci_gate.py": {
+      "STR001": 8
+    },
+    ".github/scripts/release_promotion_gate.py": {
+      "STR001": 2
+    },
+    ".github/scripts/report_cook_outcome.py": {
+      "STR001": 1
+    },
+    ".github/scripts/report_dylint_tree_size.py": {
+      "STR001": 6
+    },
+    ".github/scripts/run_target_command.py": {
+      "STR001": 2
+    },
+    ".github/scripts/rustup_home_from_toolchain_binary.py": {
+      "STR001": 2
+    },
+    ".github/scripts/settings_audit.py": {
+      "STR001": 1,
+      "STR002": 1
+    },
+    ".github/scripts/sign_windows_release.py": {
+      "STR001": 1
+    },
+    ".github/scripts/smoke_musl_binary.py": {
+      "STR001": 2
+    },
+    ".github/scripts/smoke_release_wheel.py": {
+      "STR001": 2
+    },
+    ".github/scripts/source_wheel_shim_smoke.py": {
+      "STR001": 1
+    },
+    ".github/scripts/spawn_path_guard.py": {
+      "STR001": 2
+    },
+    ".github/scripts/stage_release_binaries.py": {
+      "STR001": 1
+    },
+    ".github/scripts/swallowed_stdio_ratchet.py": {
+      "STR001": 9
+    },
+    ".github/scripts/target_run_ownership.py": {
+      "STR001": 13,
+      "STR002": 2
+    },
+    ".github/scripts/target_run_summary.py": {
+      "STR001": 6,
+      "STR002": 1
+    },
+    ".github/scripts/toolchain_asset_query.py": {
+      "STR001": 10
+    },
+    ".github/scripts/validate_npm_release_recovery.py": {
+      "STR001": 2
+    },
+    ".github/scripts/verify_ci_job_timeouts.py": {
+      "STR001": 5
+    },
+    ".github/scripts/verify_duplicate_identity_cost.py": {
+      "STR001": 2
+    },
+    ".github/scripts/verify_release_bundle.py": {
+      "STR001": 2
+    },
+    ".github/scripts/verify_setup_soldr_pin.py": {
+      "STR001": 2
+    },
+    ".github/scripts/verify_wheel_glibc.py": {
+      "STR001": 1
+    },
+    ".github/scripts/wheel_filename_lints.py": {
+      "STR001": 2
+    },
+    ".github/scripts/wheel_lane_policy.py": {
+      "STR001": 1,
+      "STR002": 1
+    },
+    ".github/scripts/win_gnu_link_smoke.py": {
+      "STR001": 1,
+      "STR002": 1
+    },
+    ".github/scripts/windows_e2e_policy.py": {
+      "STR001": 1,
+      "STR002": 1
+    },
+    "bench/hit_counts.py": {
+      "STR001": 1
+    },
+    "bench/parent_cache_bench.py": {
+      "STR001": 7
+    },
+    "bench/render_comparison_bars.py": {
+      "STR001": 2
+    },
+    "ci/assert_nextest_archive_cacheability.py": {
+      "STR001": 2
+    },
+    "ci/bench_pep517.py": {
+      "STR001": 4
+    },
+    "ci/build_target_group.py": {
+      "STR001": 3
+    },
+    "ci/cargo_orchestration_telemetry.py": {
+      "STR001": 3,
+      "STR002": 1
+    },
+    "ci/check_linked_libs.py": {
+      "STR002": 1
+    },
+    "ci/cli_graph.py": {
+      "STR001": 6,
+      "STR002": 1
+    },
+    "ci/cli_partition.py": {
+      "STR001": 3
+    },
+    "ci/cli_score.py": {
+      "STR001": 5
+    },
+    "ci/crate_graph.py": {
+      "STR001": 1
+    },
+    "ci/cross_dylint.py": {
+      "STR001": 1
+    },
+    "ci/fleet_bench.py": {
+      "STR001": 4
+    },
+    "ci/local_gate_gc.py": {
+      "STR002": 4
+    },
+    "ci/macos_recovery_run.py": {
+      "STR001": 1,
+      "STR002": 1
+    },
+    "ci/perf_local.py": {
+      "STR001": 5
+    },
+    "ci/push_lint.py": {
+      "OK": 1
+    },
+    "ci/push_prooft.py": {
+      "STR001": 2
+    },
+    "ci/push_rust_lint.py": {
+      "OK": 1,
+      "STR002": 1
+    },
+    "ci/reclaim_runner_disk.py": {
+      "STR001": 2
+    },
+    "ci/reld_live_fetch_probe.py": {
+      "STR001": 3
+    },
+    "ci/release.py": {
+      "STR001": 7,
+      "STR002": 2
+    },
+    "ci/repair_rustlib.py": {
+      "STR001": 1
+    },
+    "ci/smoke_published_dylint.py": {
+      "STR001": 1
+    },
+    "ci/smoke_release_artifacts.py": {
+      "STR001": 5
+    },
+    "ci/windows_guest_probe.py": {
+      "STR001": 19,
+      "STR002": 3
+    },
+    "ci/wine_lane.py": {
+      "STR001": 2
+    },
+    "ci/winvm_lane.py": {
+      "STR002": 1
+    },
+    "src/soldr/__init__.py": {
+      "STR001": 15
+    },
+    "src/soldr/_bundle_bins.py": {
+      "STR001": 9
+    },
+    "src/soldr/_process.py": {
+      "STR001": 1
+    },
+    "src/soldr/_tty_quiet.py": {
+      "STR001": 1
+    }
+  }
+}

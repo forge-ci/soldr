@@ -159,10 +159,12 @@ class IntervalLike(Protocol):
     @property
     def start(self) -> int:
         """Span start, nanoseconds."""
+        ...
 
     @property
     def end(self) -> int:
         """Span end, nanoseconds."""
+        ...
 
 
 @dataclass(frozen=True)

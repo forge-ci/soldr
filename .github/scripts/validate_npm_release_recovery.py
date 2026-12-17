@@ -169,7 +169,11 @@ def validate_recovery(  # noqa: C901
     assets = release.get("assets")
     if not isinstance(assets, list):
         raise ValidationError("GitHub release assets are missing")
-    asset_names = {asset.get("name") for asset in assets if isinstance(asset, dict)}
+    asset_names: set[str] = {
+        name
+        for asset in assets
+        if isinstance(asset, dict) and isinstance((name := asset.get("name")), str)
+    }
     triples = _completeness.included_triples(
         source_dir / "ci" / "canonical-targets.json"
     )
@@ -204,10 +208,12 @@ def validate_recovery(  # noqa: C901
     pypi = get_json(pypi_url, None)
     if cast(JsonObject, pypi.get("info", {})).get("version") != version:
         raise ValidationError("PyPI release version does not match the requested tag")
-    pypi_wheels = {
-        item.get("filename")
+    pypi_wheels: set[str] = {
+        filename
         for item in cast(list[JsonValue], pypi.get("urls", []))
-        if isinstance(item, dict) and item.get("packagetype") == "bdist_wheel"
+        if isinstance(item, dict)
+        and item.get("packagetype") == "bdist_wheel"
+        and isinstance((filename := item.get("filename")), str)
     }
     missing_pypi = sorted(
         set(_completeness.expected_pypi_wheels(release_ref, triples)) - pypi_wheels

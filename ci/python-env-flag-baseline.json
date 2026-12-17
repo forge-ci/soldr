@@ -1,0 +1,23 @@
+{
+  "_comment": "Python env-flag boundary ratchet (soldr#5131). Counts may only go down; new files start at 0. Use `soldr._env.flag(EnvKey.*)` / `is_off_value` / `foreign_flag` instead of hand-rolled truthy/falsy sets or `== 'true'`. Regenerate with `.github/scripts/env_flag_boundary.py --update-python-baseline`.",
+  "files": {
+    ".github/actions/setup-soldr/install_tool_shims.py": 1,
+    ".github/actions/setup-soldr/resolve_setup.py": 3,
+    ".github/actions/setup-soldr/s3_cache.py": 3,
+    ".github/scripts/catalogue_http.py": 1,
+    ".github/scripts/check_cache_budget.py": 2,
+    ".github/scripts/check_cache_ownership.py": 1,
+    ".github/scripts/ci_full_coverage.py": 1,
+    ".github/scripts/ci_summary.py": 4,
+    ".github/scripts/cross_stress_matrix.py": 2,
+    ".github/scripts/forge_artifact_transfer.py": 1,
+    ".github/scripts/nextest_reuse_extraction.py": 1,
+    ".github/scripts/report_dylint_tree_size.py": 2,
+    ".github/scripts/sign_windows_release.py": 1,
+    ".github/scripts/verify_setup_soldr_pin.py": 1,
+    "ci/assert_nextest_archive_cacheability.py": 1,
+    "ci/perf_local.py": 2,
+    "ci/reclaim_runner_disk.py": 1,
+    "src/soldr/_tty_quiet.py": 1
+  }
+}

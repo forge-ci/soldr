@@ -55,6 +55,8 @@ fails -- as a bounded tail, with the complete output persisted under
 -- then a timing table. Exit 1 when any check fails.
 """
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import argparse
@@ -69,10 +71,12 @@ import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
+from typing import assert_never, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -95,28 +99,56 @@ def ci_lint_ref(ci_toml: Path = ROOT / "ci.toml") -> str:
 
 # The zackees/ci.yml commit whose ci_lint this repository uses.
 CI_LINT_REF = ci_lint_ref()
+
+
+class Lane(Enum):
+    """GATE-007 cacheable local-gate lanes."""
+
+    PY_STATIC = "py-static"
+    GUARDS = "guards"
+    CI_LINT = "ci-lint"
+    RUST = "rust"
+    CROSS = "cross"
+    WINE = "wine"
+    WINVM = "winvm"
+    TESTS = "tests"
+    PYTHON_TESTS = "python-tests"
+
+
+class LaneSelector(Enum):
+    """CLI `--lane` selection (either an individual lane or an alias)."""
+
+    ALL = "all"
+    LINT = "lint"
+
+
+# stringly: edge
+def lane_wire(lane: Lane | LaneSelector) -> str:
+    return lane.value
+
+
+def parse_lane_selector(raw: str) -> Lane | LaneSelector:
+    for sel in LaneSelector:
+        if lane_wire(sel) == raw:
+            return sel
+    for lane in Lane:
+        if lane_wire(lane) == raw:
+            return lane
+    raise ValueError(f"unknown lane: {raw!r}")
+
+
 # GATE-007 lanes (zackees/ci.yml#177), split along input boundaries so each
 # can be cached on its own: Python linters read only Python; guards scan the
 # whole repository; ci-lint is CI-surface and dependency policy (cheap);
 # rust compiles the workspace; tests runs the suite in a private soldr root.
-LANES = (
-    "py-static",
-    "guards",
-    "ci-lint",
-    "rust",
-    "cross",
-    "wine",
-    "winvm",
-    "tests",
-    "python-tests",
-)
+LANES: tuple[Lane, ...] = tuple(Lane)
 # zackees/ci.yml#198 phase 2: Clippy and Dylint for the non-Linux targets, run
 # from this Linux host. No ordinary PR job lints these targets, so the
 # attestation adds coverage rather than replacing a remote job (experiment X1
 # found three Windows-only clippy warnings on main that way).
 CROSS_TARGETS = ("x86_64-pc-windows-msvc", "aarch64-apple-darwin")
 # `--lane lint` is exactly the remote Lint job (GATE-001 mirror).
-LINT_ALIAS = ("py-static", "guards")
+LINT_ALIAS: tuple[Lane, ...] = (Lane.PY_STATIC, Lane.GUARDS)
 PY = ("uv", "run", "--no-project", "--python", "3.13")
 PY_DIRS = (
     "src",
@@ -142,7 +174,10 @@ PYTHON_LINT_CHECKS = (
         (
             *PY,
             "--with",
-            "basedpyright==1.40.2",
+            # Pinned to 1.40.0 (soldr#5131): 1.40.1+ embeds pyright 1.1.414,
+            # which unconditionally appends `**/.*` even with explicit `exclude`
+            # and silently skips all `.github/` and `.claude/` Python files.
+            "basedpyright==1.40.0",
             "--with",
             "pytest>=8.0",
             "--with",
@@ -159,7 +194,7 @@ PYTHON_LINT_CHECKS = (
 class Check:
     name: str
     argv: tuple[str, ...]
-    lane: str
+    lane: Lane
     # Diff ratchets compare against the PR base: they run locally and on
     # pull_request events, and are skipped on a push to main (nothing to diff).
     needs_base: bool = False
@@ -213,7 +248,7 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Line-ceiling ratchet",
             (*script("loc_ratchet.py"), "--base-ref", base),
-            "guards",
+            Lane.GUARDS,
             needs_base=True,
         ),
         # soldr#3388 (prevention half of meta soldr#3389) — don't-grow ratchet
@@ -224,18 +259,24 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Swallowed-stdio ratchet",
             (*script("swallowed_stdio_ratchet.py"), "--base-ref", base),
-            "guards",
+            Lane.GUARDS,
             needs_base=True,
         ),
         # ENV-002 checks the whole tree even in a shallow checkout.
-        Check("Raw env-access ratchet", script("env_access_ratchet.py"), "guards"),
+        Check("Raw env-access ratchet", script("env_access_ratchet.py"), Lane.GUARDS),
+        # soldr#5131: stringly-typed Python closed-set ratchet (STR001-STR005).
+        Check(
+            "Python stringly-typed closed-set ratchet",
+            (*script("lint_stringly.py"), "--base-ref", base),
+            Lane.GUARDS,
+        ),
         # soldr#2493 — the 1000-line absolute ceiling for production sources.
         # Unlike the 1500-line ratchet above, this is a hard threshold: every
         # production file under crates/*/src must be at or under 1000 lines.
         Check(
             "1000-line production ceiling",
             script("loc_ceiling.py"),
-            "guards",
+            Lane.GUARDS,
             needs_base=True,
         ),
         # soldr#2753 — the `.proto` files are the documented source of truth for
@@ -243,7 +284,7 @@ def checks(base: str | None = None) -> list[Check]:
         # and they had drifted: wire.proto referenced a message it never defined
         # (invalid protobuf), and the rust_plan mirror understated its tag space
         # by two fields. Compares (message, field, tag) triples on both sides.
-        Check("Protobuf schema drift", script("check_proto_drift.py"), "guards"),
+        Check("Protobuf schema drift", script("check_proto_drift.py"), Lane.GUARDS),
         # soldr#2752 Rule A — the manifest half of the `soldr-deps` gateway,
         # landed first because it needs no facade and no source churn. Adding a
         # third-party dependency now means amending a checked-in inventory in
@@ -253,7 +294,7 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Third-party dependency inventory",
             script("check_dependency_inventory.py"),
-            "guards",
+            Lane.GUARDS,
         ),
         # soldr#2937 (phase 5 of soldr#2931) — linked test products are never
         # cacheable. Fails when a normal workflow puts one in a cross-run store,
@@ -261,28 +302,28 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Cache ownership policy",
             script("check_cache_ownership.py", "--with", "pyyaml"),
-            "guards",
+            Lane.GUARDS,
         ),
         # soldr#3318: ci.yml is the only PR entry point. Structural YAML parsing
         # rejects both PR event kinds outside this file before any Rust work.
         Check(
             "Single pull-request workflow entry point",
             script("check_pr_workflow_triggers.py", "--with", "pyyaml"),
-            "guards",
+            Lane.GUARDS,
         ),
         # zackees/ci.yml#6: a cache saved in PR context carries `pr-<N>` in its
         # key so the ci-pre janitor can attribute and delete it.
         Check(
             "PR-context cache keys carry pr-<N>",
             script("check_pr_cache_keys.py", "--with", "pyyaml"),
-            "guards",
+            Lane.GUARDS,
         ),
         # soldr#2360/#2363 — the broker-fronted daemon design deliberately
         # keeps the wire at protocol_v2/client_v2, broken in place; a
         # protocol_v3/client_v3 module would mean two wire majors coexisting,
         # which defeats the minimum-version floor the design relies on to force
         # upgrades. Cheap static grep, no build required.
-        Check("No protocol_v3 policy", script("no_protocol_v3.py"), "guards"),
+        Check("No protocol_v3 policy", script("no_protocol_v3.py"), Lane.GUARDS),
         # soldr#1981 — `--release` costs thin-LTO + single-CU codegen, and paying
         # that on a job whose output never ships is pure waste. soldr#1982 removed
         # the offenders; this keeps them gone. Runs before the toolchain setup so
@@ -290,23 +331,25 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Release-profile policy",
             script("verify_release_profile_policy.py"),
-            "guards",
+            Lane.GUARDS,
         ),
         # soldr#2442 slice 4 — tree-level raw process-spawn guard: a new raw
         # `.spawn()` site in any production crate fails here by name until it
         # is routed through a sanctioned module or allowlisted with a
         # justification. Complements the soldr-daemon dylint boundary.
-        Check("Spawn-path guard", script("spawn_path_guard.py"), "guards"),
+        Check("Spawn-path guard", script("spawn_path_guard.py"), Lane.GUARDS),
         # soldr#4847 -- a toolchain install outside soldr in a workflow,
         # Dockerfile or shell script fails here by name until it goes through
         # soldr or is allowlisted with the reason it cannot.
         Check(
             "Toolchain-install guard",
             script("toolchain_install_guard.py"),
-            "guards",
+            Lane.GUARDS,
         ),
         Check(
-            "Nextest bare-Cargo guard", script("check_nextest_bare_cargo.py"), "guards"
+            "Nextest bare-Cargo guard",
+            script("check_nextest_bare_cargo.py"),
+            Lane.GUARDS,
         ),
         # soldr#2763 -- the v0.9.3 release died on macOS ARM64 because a release
         # script ran under the runner image's own python3, which predated the
@@ -322,7 +365,7 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Workflow Python interpreter pin",
             script("check_workflow_python_pin.py", "--with", "pyyaml"),
-            "guards",
+            Lane.GUARDS,
         ),
         # soldr#2945 — the lint library declares Dylint's nightly.
         # The guard checks that the declared nightly has drivers
@@ -335,14 +378,14 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Dylint driver published for every shipped triple",
             script("check_dylint_driver_assets.py"),
-            "guards",
+            Lane.GUARDS,
         ),
         # soldr#3284: Dylint remains authoritative but expensive; this cheap
         # source-level tripwire must run even when the ci-test lane is skipped.
         Check(
             "Enforce platform cfg boundary",
             script("platform_cfg_boundary_ratchet.py"),
-            "guards",
+            Lane.GUARDS,
             slow=True,
         ),
         # soldr#4776: the env-flag boundary moved here from a Dylint pass so
@@ -351,7 +394,7 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Enforce env-flag boundary",
             script("env_flag_boundary.py"),
-            "guards",
+            Lane.GUARDS,
         ),
         # soldr#4779: the orthogonal ./push Clippy matrix lints only
         # `-p soldr-platform` on four targets; that is sound only while the
@@ -359,7 +402,7 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "soldr-platform API parity",
             script("platform_api_parity.py"),
-            "guards",
+            Lane.GUARDS,
         ),
         # Rust compiler validation is centralized in the native host lane.
         # Its single `soldr ci-test` invocation (soldr#2868) leaves this job
@@ -367,12 +410,12 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Check npm package metadata",
             ("node", "scripts/test-npm-package.js"),
-            "guards",
+            Lane.GUARDS,
         ),
         Check(
             "Verify direct CI job timeouts",
             script("verify_ci_job_timeouts.py"),
-            "guards",
+            Lane.GUARDS,
         ),
         # Three lanes assert the glibc floor of a binary soldr builds, and
         # they arrived in three separate PRs with nothing tying them
@@ -382,7 +425,7 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Verify the per-PR glibc ceilings agree",
             script("check_glibc_ceilings.py"),
-            "guards",
+            Lane.GUARDS,
         ),
         # A `paths:` filter that matches nothing leaves its workflow silently
         # dark: it never runs, so it can never go red. `crates/soldr-cli/src/
@@ -396,12 +439,12 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Verify no folded run block hides arguments behind a comment",
             script("check_run_block_comments.py"),
-            "guards",
+            Lane.GUARDS,
         ),
         Check(
             "Verify workflow path filters still match",
             script("verify_workflow_paths.py"),
-            "guards",
+            Lane.GUARDS,
         ),
         Check(
             "Local gate mirrors the remote quick gate (GATE-001/002)",
@@ -417,7 +460,7 @@ def checks(base: str | None = None) -> list[Check]:
                 "--repo",
                 ".",
             ),
-            "guards",
+            Lane.GUARDS,
         ),
         # zackees/ci.yml PY-002/PY-003 (owner directives 2026-10-01): records
         # are typed dataclasses, and no subprocess output is captured through a
@@ -443,9 +486,9 @@ def checks(base: str | None = None) -> list[Check]:
                 "--exclude",
                 "_vender/zccache/**",
             ),
-            "guards",
+            Lane.GUARDS,
         ),
-        *(Check(name, argv, "py-static") for name, argv in PYTHON_LINT_CHECKS),
+        *(Check(name, argv, Lane.PY_STATIC) for name, argv in PYTHON_LINT_CHECKS),
         Check(
             "Python tests",
             (
@@ -469,7 +512,7 @@ def checks(base: str | None = None) -> list[Check]:
                 "--maxprocesses",
                 "8",
             ),
-            "python-tests",
+            Lane.PYTHON_TESTS,
             slow=True,
         ),
     ]
@@ -481,14 +524,18 @@ def checks(base: str | None = None) -> list[Check]:
     # license/advisory policy CI does not enforce, and a gate main cannot
     # pass attests nothing.
     rust = [
-        Check("rustfmt", ("soldr", "cargo", "fmt", "--all", "--", "--check"), "rust"),
+        Check(
+            "rustfmt", ("soldr", "cargo", "fmt", "--all", "--", "--check"), Lane.RUST
+        ),
         # soldr#4340: plain `soldr lint` now runs this scan, but it also runs
         # Clippy/Dylint (the `rust` lane's job). The light ci-lint lane keeps
         # the scan-only form until the host soldr ships `soldr lint --ci-only`
         # (soldr#4347); it prints a one-line deprecation notice on stderr.
-        Check("CI policy scan", ("soldr", "lint", "ci"), "ci-lint"),
+        Check("CI policy scan", ("soldr", "lint", "ci"), Lane.CI_LINT),
         Check(
-            "cargo deny (bans)", ("soldr", "cargo", "deny", "check", "bans"), "ci-lint"
+            "cargo deny (bans)",
+            ("soldr", "cargo", "deny", "check", "bans"),
+            Lane.CI_LINT,
         ),
         # soldr#3785: a third-party advisory must not turn unrelated PRs red.
         # The wrapper always reports; it blocks off pull requests (main,
@@ -497,17 +544,17 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "cargo audit",
             (*script("audit_policy.py"), "--base-ref", base),
-            "ci-lint",
+            Lane.CI_LINT,
         ),
         Check(
             "cargo machete",
             ("soldr", "cargo", "machete", "--skip", "./_vender/zccache"),
-            "ci-lint",
+            Lane.CI_LINT,
         ),
         Check(
             "Clippy and Dylint for all declared targets",
             (*PY, "python", "ci/push_rust_lint.py"),
-            "rust",
+            Lane.RUST,
             exclusive=True,
         ),
     ]
@@ -515,7 +562,7 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "cross targets (rust-std)",
             ("soldr", "rustup", "target", "add", *CROSS_TARGETS),
-            "cross",
+            Lane.CROSS,
         )
     ]
     for target in CROSS_TARGETS:
@@ -534,13 +581,13 @@ def checks(base: str | None = None) -> list[Check]:
                     "-D",
                     "warnings",
                 ),
-                "cross",
+                Lane.CROSS,
                 exclusive=True,
             ),
             Check(
                 f"dylint ({target})",
                 (*PY, "python", "ci/cross_dylint.py", target),
-                "cross",
+                Lane.CROSS,
                 exclusive=True,
             ),
         ]
@@ -548,7 +595,7 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "windows-msvc unit tests (wine, container)",
             (*PY, "python", "ci/wine_lane.py"),
-            "wine",
+            Lane.WINE,
             exclusive=True,
         )
     ]
@@ -558,7 +605,7 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "windows-msvc target-run (local Windows VM)",
             (*PY, "python", "ci/winvm_lane.py"),
-            "winvm",
+            Lane.WINVM,
             exclusive=True,
             optional=True,
         )
@@ -585,7 +632,7 @@ def checks(base: str | None = None) -> list[Check]:
                 "ci/workspace_test.py",
                 "--host",
             ),
-            "tests",
+            Lane.TESTS,
             exclusive=True,
             tree_nonce=True,
         )
@@ -708,7 +755,7 @@ def persist_failed_log(log_dir: Path, result: Result) -> Path | None:
         counter += 1
     header = (
         f"# local gate failed check: {result.check.name}\n"
-        f"# lane: {result.check.lane}  exit: {result.code}"
+        f"# lane: {lane_wire(result.check.lane)}  exit: {result.code}"
         f"  seconds: {result.seconds:.1f}\n"
         f"# command: {' '.join(result.check.argv)}\n"
         f"# complete output follows ({len(result.output)} chars)\n"
@@ -844,14 +891,17 @@ def _fetch_base() -> None:
 
 
 def report_results(
-    results: list[Result], lane: str, start: float, hosted_attestation: bool
+    results: list[Result],
+    lane: Lane | LaneSelector,
+    start: float,
+    hosted_attestation: bool,
 ) -> int:
     skipped = [r for r in results if _not_applicable(r)]
     failed = [r for r in results if r.code != 0 and not _not_applicable(r)]
     _print_failures(failed)
     total = time.monotonic() - start
     print(
-        f"\nlocal gate ({lane}): {len(results) - len(failed) - len(skipped)}/{len(results)} passed"
+        f"\nlocal gate ({lane_wire(lane)}): {len(results) - len(failed) - len(skipped)}/{len(results)} passed"
         f"{f', {len(skipped)} not applicable here' if skipped else ''} in {total:.0f}s"
     )
     if failed or (hosted_attestation and skipped):
@@ -925,10 +975,15 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    lane_choices = (
+        lane_wire(LaneSelector.ALL),
+        lane_wire(LaneSelector.LINT),
+        *(lane_wire(lane) for lane in LANES),
+    )
     parser.add_argument(
         "--lane",
-        choices=("all", "lint", *LANES),
-        default="all",
+        choices=lane_choices,
+        default=lane_wire(LaneSelector.ALL),
         help="one GATE-007 lane, or `lint` (= the remote Lint job: py-static + guards)",
     )
     parser.add_argument("--list", action="store_true", help="print the checks and exit")
@@ -946,38 +1001,55 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _select_lane_checks(
+    available: list[Check],
+    selector: Lane | LaneSelector,
+    *,
+    include_rust: bool,
+) -> list[Check]:
+    match selector:
+        case LaneSelector.ALL:
+            # soldr#4775: `--lane rust` (`ci/push_rust_lint.py`) already lints every
+            # declared canonical target including windows-msvc and darwin, so `--lane
+            # all` skips the redundant serial `cross` lane (still selectable via
+            # `--lane cross`).
+            return [c for c in available if c.lane is not Lane.CROSS]
+        case LaneSelector.LINT:
+            wanted: tuple[Lane, ...] = (
+                (*LINT_ALIAS, Lane.RUST) if include_rust else LINT_ALIAS
+            )
+            return [c for c in available if c.lane in wanted]
+        case Lane():
+            return [c for c in available if c.lane is selector]
+        case _:
+            assert_never(selector)
+
+
 def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    if args.prune:
+    if cast(bool, args.prune):
         return _prune_sandboxes()
 
+    lane_selector = parse_lane_selector(cast(str, args.lane))
     event = _env.get(EnvKey.GITHUB_EVENT_NAME, "")
-    wanted = LINT_ALIAS if args.lane == "lint" else (args.lane,)
-    hosted_attestation = (
-        args.lane == "lint" and _env.get(EnvKey.SOLDR_HOSTED_LINT_ATTESTATION) == "true"
+    hosted_attestation = lane_selector is LaneSelector.LINT and _env.flag(
+        EnvKey.SOLDR_HOSTED_LINT_ATTESTATION
     )
-    signed_main = (
-        args.lane == "lint" and _env.get(EnvKey.SOLDR_SIGNED_MAIN_LINT) == "true"
+    signed_main = lane_selector is LaneSelector.LINT and _env.flag(
+        EnvKey.SOLDR_SIGNED_MAIN_LINT
     )
-    if hosted_attestation or signed_main:
-        wanted = (*wanted, "rust")
-    effective_base_ref = base_ref if base_ref is not None else args.base_ref
+    arg_base_ref = cast(str | None, args.base_ref)
+    effective_base_ref = base_ref if base_ref is not None else arg_base_ref
     base_ref = lint_base(effective_base_ref, signed_main=signed_main)
     available = checks(base_ref) if base_ref else checks()
-    # soldr#4775: `--lane rust` (`ci/push_rust_lint.py`) already lints every
-    # declared canonical target including windows-msvc and darwin, so `--lane
-    # all` skips the redundant serial `cross` lane (still selectable via
-    # `--lane cross`).
-    selected = [
-        c
-        for c in available
-        if (args.lane == "all" and c.lane != "cross") or c.lane in wanted
-    ]
+    selected = _select_lane_checks(
+        available, lane_selector, include_rust=(hosted_attestation or signed_main)
+    )
     if base_ref is None and event and event != "pull_request":
         selected = [c for c in selected if not c.needs_base]
-    if args.list:
+    if cast(bool, args.list):
         for check in selected:
-            print(f"[{check.lane}] {check.name}: {' '.join(check.argv)}")
+            print(f"[{lane_wire(check.lane)}] {check.name}: {' '.join(check.argv)}")
         return 0
     if hosted_attestation:
         message = "UNATTESTED: running hosted soldr lint"
@@ -993,8 +1065,9 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     parallel = sorted(
         (c for c in selected if not c.exclusive), key=lambda c: not c.slow
     )
+    jobs = cast(int, args.jobs)
     results: list[Result] = []
-    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         for future in as_completed([pool.submit(_run, c) for c in parallel]):
             result = future.result()
             results.append(result)
@@ -1004,7 +1077,9 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
             )
     _run_exclusive_checks([c for c in selected if c.exclusive], results)
 
-    return report_results(results, args.lane, start, hosted_attestation or signed_main)
+    return report_results(
+        results, lane_selector, start, hosted_attestation or signed_main
+    )
 
 
 if __name__ == "__main__":

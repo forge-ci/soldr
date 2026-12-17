@@ -70,3 +70,31 @@ def test_tests_examples_and_benches_are_scanned(tmp_path: Path) -> None:
         assert len(_boundary.violations()) == 4
     finally:
         _boundary_dynamic.SOURCE_ROOT = original_root
+
+
+def test_python_hand_rolled_truthy_and_falsy_sets_are_caught() -> None:
+    on_src = (
+        'enabled = _env.get(EnvKey.FOO, "").strip().lower() in {"1", "true", "yes"}\n'
+    )
+    off_src = 'disabled = raw in ("0", "false", "no", "off")\n'
+    eq_src = 'hosted = _env.get(EnvKey.SOLDR_SIGNED_MAIN_LINT) == "true"\n'
+    assert len(_boundary.python_hand_rolled_flag_sets(on_src)) == 1
+    assert len(_boundary.python_hand_rolled_flag_sets(off_src)) == 1
+    assert len(_boundary.python_hand_rolled_flag_sets(eq_src)) == 1
+
+
+def test_python_env_flag_ok_escape_and_definition_site() -> None:
+    escaped = 'MODES = ("0", "false", "off", "default")  # env-flag-ok: domain mode\n'
+    assert _boundary.python_hand_rolled_flag_sets(escaped) == []
+    assert not _boundary.python_in_scope("src/soldr/_env.py")
+    assert not _boundary.python_in_scope("tests/test_env_typed_python.py")
+    assert _boundary.python_in_scope("ci/push_rust_lint.py")
+
+
+def test_python_baseline_ratchet_catches_growth_and_staleness() -> None:
+    check = _boundary.check_python_baseline(
+        _boundary.PythonFlagCounts({"ci/a.py": 2, "ci/new.py": 1}),
+        _boundary.PythonFlagCounts({"ci/a.py": 1, "ci/b.py": 2}),
+    )
+    assert len(check.violations) == 2
+    assert check.stale == ("ci/b.py: 2 -> 0",)

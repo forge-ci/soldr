@@ -43,7 +43,7 @@ def rustup_home_from(binary: str) -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("binary", help="absolute path to a provisioned cargo or rustc")
     args = parser.parse_args(argv)
     home = rustup_home_from(args.binary.strip())

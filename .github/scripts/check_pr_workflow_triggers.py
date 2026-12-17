@@ -58,7 +58,7 @@ def workflow_events(path: Path) -> set[str]:
         events = {event for event in triggers if isinstance(event, str)}
     else:
         events = set()
-    return set(PR_EVENTS) & events
+    return {event for event in PR_EVENTS if event in events}
 
 
 def check(workflows: Path) -> list[str]:
