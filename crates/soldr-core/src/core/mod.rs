@@ -34,6 +34,8 @@ pub mod installer_watchdog;
 /// soldr#1761 — soldr-owned compile concurrency limit, resolved once
 /// and shared by the admission queue and the compile semaphore.
 pub mod jobs;
+/// soldr#5133 — policy-enforced child-process construction.
+pub mod managed_command;
 /// soldr#3407 — zccache cache-hit delivery mode (`ZCCACHE_MODE`), resolved
 /// once and injected on the cargo child.
 pub mod materialization_mode;
@@ -56,6 +58,8 @@ mod toolchain_manifest;
 mod toolchain_resolve;
 pub mod toolchain_verify;
 pub mod wire;
+/// soldr#2545 / soldr#5133 — sealed `RUSTC_WRAPPER` effective-identity mirror.
+pub mod wrapper_identity;
 
 /// Encode bytes as lowercase hexadecimal.
 #[must_use]
@@ -86,6 +90,7 @@ pub use installer_watchdog::{
     DEFAULT_INSTALLER_SAFETY_TIMEOUT_SECS, DEFAULT_INSTALLER_STALL_TIMEOUT_SECS,
     INSTALLER_SAFETY_TIMEOUT_ENV_VAR, INSTALLER_STALL_TIMEOUT_ENV_VAR,
 };
+pub use managed_command::{ChildEnvPolicy, ManagedCommand, WrapperEnvAction};
 pub use paths::{
     default_root, resolve_cargo_home, resolve_rustup_home, AutoGcConfig, CookConfig, GcConfig,
     InstallConfig, PinsConfig, PruneConfig, RustupHomeAnchor, SoldrConfig, SoldrConfigLoadError,
@@ -112,6 +117,7 @@ pub use toolchain_resolve::{
     apply_implicit_rustup_home, apply_implicit_toolchain_homes, find_rust_toolchain_manifest,
     probe_toolchain_binary, suppress_windows_console_window,
 };
+pub use wrapper_identity::WrapperOrigin;
 
 pub const CARGO_HOME_ENV_VAR: &str = "CARGO_HOME";
 pub const RUSTUP_HOME_ENV_VAR: &str = "RUSTUP_HOME";

@@ -870,7 +870,14 @@ pub(crate) fn cargo_install_plugin(
 ) -> Result<i32, SoldrError> {
     crate::build_from_source_cmd::forbid_source_build_tripwire("toolchain plugin cargo install")?;
     let cargo = resolve_toolchain_binary("cargo")?;
-    let mut command = std::process::Command::new(&cargo);
+    let mut command = crate::core::ManagedCommand::new(
+        &cargo,
+        crate::core::ChildEnvPolicy::ChildCargo {
+            wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+            scrub_cache_lifecycle: true,
+        },
+    )
+    .into_command();
     command.arg("install").arg(name);
 
     let (version, locked, features, no_default_features) = match spec {
@@ -909,10 +916,6 @@ pub(crate) fn cargo_install_plugin(
 
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
     crate::binaries::apply_managed_cargo_home_if_available(&mut command);
-    command
-        .env_remove_key(crate::core::EnvKey::RustcWrapper)
-        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
-    suppress_windows_console_window(&mut command);
     let status = run_toolchain_command(&mut command, &format!("cargo install {name}"))?;
     Ok(status.code().unwrap_or(1))
 }

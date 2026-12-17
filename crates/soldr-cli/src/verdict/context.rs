@@ -50,23 +50,13 @@ impl Context {
         }
         let cargo = crate::binaries::resolve_toolchain_binary("cargo")
             .map_err(|err| format!("cannot resolve cargo: {err}"))?;
-        let mut command = std::process::Command::new(cargo);
-        command
-            .args([
-                "metadata",
-                "--no-deps",
-                "--format-version",
-                "1",
-                "--offline",
-            ])
-            .args(super::crates::metadata_selector(args))
-            .current_dir(cwd);
-        let output = crate::core::command_output_with_timeout_duration(
-            &mut command,
-            "verdict cargo metadata",
-            std::time::Duration::from_secs(60),
-        )
-        .map_err(|err| err.to_string())?;
+        let mut command = metadata_command(&cargo, args, cwd);
+        let output = command
+            .output_with_timeout_duration(
+                "verdict cargo metadata",
+                std::time::Duration::from_secs(60),
+            )
+            .map_err(|err| err.to_string())?;
         if !output.status.success() {
             return Err("cargo metadata failed".into());
         }
@@ -118,5 +108,51 @@ impl Context {
             },
             &self.snapshot,
         )
+    }
+}
+
+pub(super) fn metadata_command(
+    cargo: &Path,
+    args: &[String],
+    cwd: &Path,
+) -> crate::core::ManagedCommand {
+    let mut command = crate::core::ManagedCommand::new(cargo, crate::core::ChildEnvPolicy::Probe);
+    command
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--offline",
+        ])
+        .args(super::crates::metadata_selector(args))
+        .current_dir(cwd);
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_command_scrubs_porcelain_and_wrapper_mirror() {
+        let cmd = metadata_command(Path::new("cargo"), &["check".to_string()], Path::new("."));
+        let envs: std::collections::HashMap<_, _> = cmd
+            .as_command()
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
+            .collect();
+        for key in [
+            "SOLDR_PORCELAIN",
+            "RUSTC_WRAPPER",
+            "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+        ] {
+            assert_eq!(envs.get(std::ffi::OsStr::new(key)), Some(&None));
+        }
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN")),
+            Some(&Some(std::ffi::OsString::from("disabled")))
+        );
     }
 }

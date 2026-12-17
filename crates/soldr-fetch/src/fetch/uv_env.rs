@@ -28,10 +28,9 @@
 //! uv-env fallback), `binary` (prebuilt only, fail hard on miss),
 //! `uv` (skip the binary fetch, go straight to the uv env).
 
-use soldr_core::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
-use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths};
+use crate::core::{SoldrError, SoldrPaths};
 
 /// Selects how `soldr maturin` acquires the maturin executable.
 pub const MATURIN_PROVISIONER_ENV_VAR: &str = "SOLDR_MATURIN_PROVISIONER";
@@ -218,7 +217,18 @@ pub async fn provision_pypi_tool_via_uv(
 /// Run one uv command with soldr-scoped uv state dirs. Inherits
 /// stdout/stderr so download progress is visible to the user.
 fn uv_command(uv: &Path, paths: &SoldrPaths) -> std::process::Command {
-    let mut command = std::process::Command::new(uv);
+    // Provisioning may source-build the PyPI package. Never inherit a wrapper
+    // tied to the caller's already-finished Cargo session: its broker route is
+    // no longer valid by the time uv invokes rustc. An explicit CARGO command
+    // still controls the source build and can enter Soldr through a fresh
+    // front door of its own.
+    let mut command = soldr_core::core::ManagedCommand::new(
+        uv,
+        soldr_core::core::ChildEnvPolicy::ChildCargo {
+            wrapper: soldr_core::core::WrapperEnvAction::RemoveOwned,
+            scrub_cache_lifecycle: false,
+        },
+    );
     command.env_key(
         soldr_core::core::EnvKey::UvCacheDir,
         paths.root.join("uv-cache"),
@@ -227,15 +237,7 @@ fn uv_command(uv: &Path, paths: &SoldrPaths) -> std::process::Command {
         soldr_core::core::EnvKey::UvPythonInstallDir,
         paths.root.join("uv-python"),
     );
-    // Provisioning may source-build the PyPI package. Never inherit a wrapper
-    // tied to the caller's already-finished Cargo session: its broker route is
-    // no longer valid by the time uv invokes rustc. An explicit CARGO command
-    // still controls the source build and can enter Soldr through a fresh
-    // front door of its own.
-    command.env_remove_key(soldr_core::core::EnvKey::RustcWrapper);
-    command.env_remove_key(soldr_core::core::EnvKey::RustcWorkspaceWrapper);
-    suppress_windows_console_window(&mut command);
-    command
+    command.into_command()
 }
 
 fn run_uv(
@@ -368,9 +370,23 @@ mod tests {
             .get_envs()
             .map(|(name, value)| (name.to_owned(), value.map(ToOwned::to_owned)))
             .collect::<std::collections::HashMap<_, _>>();
-        for name in ["RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"] {
-            assert_eq!(env.get(std::ffi::OsStr::new(name)), Some(&None));
+        for name in [
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
+            "SOLDR_PORCELAIN",
+        ] {
+            assert_eq!(
+                env.get(std::ffi::OsStr::new(name)),
+                Some(&None),
+                "uv_command must remove {name}"
+            );
         }
+        assert_eq!(
+            env.get(std::ffi::OsStr::new("SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN")),
+            Some(&Some(std::ffi::OsString::from("disabled"))),
+            "uv_command must record disabled origin alongside removing RUSTC_WRAPPER"
+        );
         assert!(
             !env.contains_key(std::ffi::OsStr::new("SOLDR_RUSTC_WRAPPER")),
             "the persistent caller override must remain inherited by a fresh Soldr front door"
