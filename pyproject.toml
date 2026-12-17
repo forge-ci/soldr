@@ -51,7 +51,10 @@ dev = [
     "PyYAML>=6.0,<7",
     "types-PyYAML>=6.0,<7",
     "ruff>=0.12,<0.13",
-    "pyright>=1.1.400,<2",
+    # Pinned to 1.40.0 (soldr#5131): 1.40.1+ embeds pyright 1.1.414, which
+    # unconditionally appends `**/.*` even when `exclude` is set and silently
+    # skips all 178 Python files under `.github/` and `.claude/`.
+    "basedpyright==1.40.0",
     "matplotlib>=3.10,<4",
 ]
 
@@ -173,6 +176,8 @@ extra-standard-library = ["tomllib"]
 [tool.basedpyright]
 typeCheckingMode = "basic"
 pythonVersion = "3.13"
-include = ["src", "tests", ".github/scripts", ".github/actions", "ci", "tools", ".claude/hooks"]
-extraPaths = ["src", "ci", ".github/scripts", ".github/actions/setup-soldr"]
+reportMatchNotExhaustive = "error"
+include = ["src", "tests", ".github/scripts", ".github/actions", "ci", "tools", ".claude/hooks", "bench"]
+exclude = ["_vender", "target", ".venv", ".git", "**/__pycache__", "**/node_modules", "**/__editable__.*"]
+extraPaths = ["src", "ci", ".github/scripts", ".github/actions/setup-soldr", "bench"]
 executionEnvironments = [{ root = "src", pythonVersion = "3.10" }]

@@ -135,7 +135,7 @@ def emit_output(should_run: bool, reason: str) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
     ap.add_argument(
         "--mode",
         choices=("push", "schedule"),

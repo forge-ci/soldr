@@ -35,23 +35,32 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, BinaryIO, Iterator, Mapping, Optional, TextIO
+from types import FrameType
+from typing import Any, BinaryIO, Iterator, Mapping, Optional, TextIO, cast
 
 if __package__ == "soldr":
-    from . import _env
+    from . import _env, _toml
     from ._env import EnvKey
     from ._process import run_captured
 else:
     # Backend fixtures load this file directly under an isolated module name.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     _env = importlib.import_module("soldr._env")
+    _toml = importlib.import_module("soldr._toml")
     EnvKey = _env.EnvKey
     run_captured = importlib.import_module("soldr._process").run_captured
 
 _FAST_PROFILE_ENV = "SOLDR_PEP517_PROFILE"
 _STATS_ENV = "SOLDR_PEP517_STATS"
 _WHEEL_CACHE_ENV = "SOLDR_PEP517_WHEEL_CACHE"
-_DISABLE_PROFILE_VALUES = {"", "none", "default", "off", "false", "0"}
+_DISABLE_PROFILE_VALUES = {
+    "",
+    "none",
+    "default",
+    "off",
+    "false",
+    "0",
+}  # env-flag-ok: profile-disable domain values
 _DELEGATE_BACKEND_SECTION = "tool.soldr.pep517"
 _PEP517_ENV_KEYS = {
     EnvKey.RUSTC_WRAPPER,
@@ -146,26 +155,22 @@ def _toml_section_values(path: Path, section: str) -> "dict[str, str]":  # noqa:
     maturin/Cargo remains responsible for reporting the authoritative TOML
     error during the build.
     """
-    try:
-        # pylint: disable=import-outside-toplevel  # 3.10 has no tomllib
-        import tomllib  # type: ignore[import-not-found]
-
-        with path.open("rb") as stream:
-            document = tomllib.load(stream)
-        value: Any = document
+    document = _toml.load_file_optional(path)
+    if document is not None:
+        value: object = document
         for component in section.split("."):
             if not isinstance(value, dict):
                 return {}
-            value = value.get(component)
+            value = cast("dict[str, object]", value).get(component)
         if not isinstance(value, dict):
             return {}
         return {
             str(key): str(item)
-            for key, item in value.items()
+            for key, item in cast("dict[str, object]", value).items()
             if isinstance(item, (str, int, float, bool))
         }
-    except (ImportError, OSError, ValueError):
-        pass
+    if _toml.available():
+        return {}
 
     values: dict[str, str] = {}
     active = False
@@ -300,7 +305,7 @@ def _delegate_hook(
     fallback: Optional[str] = None,
     _config_settings: Optional[dict] = None,
     **kwargs: object,
-):
+) -> Any:
     backend = _delegate_backend()
     if backend is None:
         return None
@@ -313,6 +318,25 @@ def _delegate_hook(
     ):
         with _hold_build_lease(_env.snapshot()):
             return getattr(backend, hook_name)(*args, **kwargs)
+
+
+def _delegate_str_hook(
+    name: str,
+    *args: object,
+    fallback: Optional[str] = None,
+    _config_settings: Optional[dict] = None,
+    **kwargs: object,
+) -> Optional[str]:
+    result = _delegate_hook(
+        name,
+        *args,
+        fallback=fallback,
+        _config_settings=_config_settings,
+        **kwargs,
+    )
+    if result is None:
+        return None
+    return str(result)
 
 
 def _hash_identity_field(hasher: "hashlib._Hash", name: str, value: bytes) -> None:
@@ -476,8 +500,8 @@ def _prep_env(
     # `SOLDR_PEP517_STABLE_TARGET_DIR=0/false/no/off` disables the pin.
     project_id = _project_build_identity(identity_environment)
     env.setdefault("SOLDR_PEP517_PROJECT_ID", project_id)
-    knob = env.get("SOLDR_PEP517_STABLE_TARGET_DIR", "").strip().lower()
-    if knob not in ("0", "false", "no", "off"):
+    knob = env.get("SOLDR_PEP517_STABLE_TARGET_DIR", "")
+    if not _env.is_off_value(knob):
         env.setdefault(
             "CARGO_TARGET_DIR",
             str(_pep517_target_dir(project_id, env)),
@@ -761,7 +785,7 @@ def _explain_backend_termination(
     previous: "list[tuple[int, Any]]" = []
     reported = threading.Event()
 
-    def _report(signum: int, _frame: Any) -> None:
+    def _report(signum: int, _frame: Optional[FrameType]) -> None:
         # Signals coalesce badly: a harness often sends SIGTERM then SIGKILL,
         # and re-entering here would interleave two copies of the message.
         if not reported.is_set():
@@ -834,10 +858,9 @@ def _should_timestamp_pep517(env_value: "str | None", is_terminal: bool) -> bool
     overrides both directions.
     """
     if env_value is not None:
-        v = env_value.strip().lower()
-        if v in ("1", "true", "on"):
+        if _env.flag_value(env_value):
             return True
-        if v in ("0", "false", "off"):
+        if _env.is_off_value(env_value):
             return False
     return not is_terminal
 
@@ -1897,7 +1920,7 @@ def prepare_metadata_for_build_wheel(
     metadata_directory: str,
     config_settings: Optional[dict] = None,
 ) -> str:
-    delegated = _delegate_hook(
+    delegated = _delegate_str_hook(
         "prepare_metadata_for_build_wheel",
         metadata_directory,
         config_settings=config_settings,
@@ -1922,7 +1945,7 @@ def prepare_metadata_for_build_editable(
     metadata_directory: str,
     config_settings: Optional[dict] = None,
 ) -> str:
-    delegated = _delegate_hook(
+    delegated = _delegate_str_hook(
         "prepare_metadata_for_build_editable",
         metadata_directory,
         fallback="prepare_metadata_for_build_wheel",
@@ -1949,7 +1972,7 @@ def build_wheel(
         )
         return cached
     _emit_wheel_cache_event("wheel", config_settings, "miss", context)
-    delegated = _delegate_hook(
+    delegated = _delegate_str_hook(
         "build_wheel",
         wheel_directory,
         config_settings=config_settings,
@@ -2003,7 +2026,7 @@ def build_editable(
         )
         return cached
     _emit_wheel_cache_event("editable", config_settings, "miss", context)
-    delegated = _delegate_hook(
+    delegated = _delegate_str_hook(
         "build_editable",
         wheel_directory,
         config_settings=config_settings,
@@ -2046,7 +2069,7 @@ def build_sdist(
     sdist_directory: str,
     config_settings: Optional[dict] = None,
 ) -> str:
-    delegated = _delegate_hook(
+    delegated = _delegate_str_hook(
         "build_sdist",
         sdist_directory,
         config_settings=config_settings,

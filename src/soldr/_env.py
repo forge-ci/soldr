@@ -24,8 +24,13 @@ __all__ = [
     "EnvMap",
     "child_env",
     "delete",
+    "flag",
+    "flag_value",
+    "foreign_flag",
+    "foreign_flag_value",
     "get",
     "install_snapshot",
+    "is_off_value",
     "is_set",
     "patch",
     "require",
@@ -34,6 +39,11 @@ __all__ = [
     "target_archiver",
     "unset",
 ]
+
+# Canonical boolean environment-flag spellings, matching
+# `crates/soldr-core/src/core/env_flag.rs` (soldr#2740, soldr#5131).
+_OWNED_ON: frozenset[str] = frozenset({"1", "true", "yes", "on"})
+_EXPLICIT_OFF: frozenset[str] = frozenset({"0", "false", "no", "off"})
 
 
 @overload
@@ -67,6 +77,47 @@ def is_set(key: EnvKey) -> bool:
     return key.value in os.environ
 
 
+def flag_value(value: str) -> bool:
+    """True iff ``value`` is an owned-switch 'on' spelling (soldr#2740).
+
+    Mirrors ``soldr_core::core::env_flag::flag_value``: trimmed,
+    case-insensitive, allowlist of ``{"1", "true", "yes", "on"}``.
+    Unrecognized values default off.
+    """
+    return value.strip().lower() in _OWNED_ON
+
+
+def is_off_value(value: str) -> bool:
+    """True iff ``value`` is an explicit 'off' spelling (soldr#2740).
+
+    Mirrors ``soldr_core::core::env_flag::is_off_value``: trimmed,
+    case-insensitive, ``{"0", "false", "no", "off"}``. Empty is absent,
+    not explicitly off.
+    """
+    return value.strip().lower() in _EXPLICIT_OFF
+
+
+def foreign_flag_value(value: str) -> bool:
+    """True iff ``value`` enables a foreign env var (soldr#2740).
+
+    Mirrors ``soldr_core::core::env_flag::foreign_flag_value``: non-empty
+    and not an explicit off spelling.
+    """
+    return bool(value.strip()) and not is_off_value(value)
+
+
+def flag(key: EnvKey, env: Mapping[str, str] | None = None) -> bool:
+    """Read a soldr-owned boolean switch (absent or unrecognized is off)."""
+    raw = os.environ.get(key.value) if env is None else env.get(key.value)
+    return raw is not None and flag_value(raw)
+
+
+def foreign_flag(key: EnvKey, env: Mapping[str, str] | None = None) -> bool:
+    """Read a foreign boolean switch (absent is off; unrecognized is on)."""
+    raw = os.environ.get(key.value) if env is None else env.get(key.value)
+    return raw is not None and foreign_flag_value(raw)
+
+
 def set_value(key: EnvKey, value: str) -> None:
     """``os.environ[key] = value``."""
     os.environ[key.value] = value
@@ -87,7 +138,37 @@ class EnvMap(dict[str, str]):
 
     Callers build child environments by editing a copy, so this stays a
     ``dict``; the named type marks it as an environment map (PY-002).
+    Prefer :meth:`get_key`, :meth:`set_key`, and :meth:`flag` for typed
+    access and :meth:`as_process_env` at the subprocess edge.
     """
+
+    @overload
+    def get_key(self, key: EnvKey) -> str | None: ...
+
+    @overload
+    def get_key(self, key: EnvKey, default: str) -> str: ...
+
+    @overload
+    def get_key(self, key: EnvKey, default: None) -> str | None: ...
+
+    @overload
+    def get_key(self, key: EnvKey, default: _T) -> str | _T: ...
+
+    def get_key(self, key: EnvKey, default: object = None) -> object:
+        """Read ``key`` from this environment snapshot."""
+        return self.get(key.value, default)
+
+    def set_key(self, key: EnvKey, value: str) -> None:
+        """Write ``key`` in this environment snapshot."""
+        self[key.value] = value
+
+    def flag(self, key: EnvKey) -> bool:
+        """Read a soldr-owned boolean switch from this snapshot."""
+        return flag(key, self)
+
+    def as_process_env(self) -> EnvMap:
+        """Return a detached environment mapping for the subprocess edge."""
+        return EnvMap(self)
 
 
 def snapshot() -> EnvMap:
