@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "always_exclude_dirs": [
+    "cache/soldr-daemon"
+  ],
+  "transient_dir_names": [
+    "staging"
+  ],
+  "transient_component_substrings": [
+    ".tmp-"
+  ],
+  "transient_suffixes": [
+    ".sock",
+    ".socket",
+    ".pid",
+    ".lock",
+    ".tmp"
+  ]
+}
