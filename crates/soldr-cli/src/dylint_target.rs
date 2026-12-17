@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::core::rustup_home_lock::RustupHomeGuard;
 use crate::core::SoldrError;
 use crate::dylint_toolchain_readiness::{dylint_toolchain_readiness_at, DylintToolchainReadiness};
 
@@ -65,8 +66,8 @@ pub(crate) fn ensure_targets(channel: &str, targets: &[String]) -> Result<(), So
     }
     // The Dylint child is pinned to this same home (soldr#3567, soldr#4612).
     let home = crate::dylint_rustup_home::dylint_rustup_home()?;
-    ensure_targets_at(&home, channel, targets, |missing| {
-        crate::toolchain_lower::rustup_targets_add_for_dylint(&home, channel, missing)
+    ensure_targets_at(&home, channel, targets, |guard, missing| {
+        crate::toolchain_lower::rustup_targets_add_for_dylint(guard, channel, missing)
     })
 }
 
@@ -77,7 +78,7 @@ fn ensure_targets_at<F>(
     install_batch: F,
 ) -> Result<(), SoldrError>
 where
-    F: FnOnce(&[String]) -> Result<i32, SoldrError>,
+    F: FnOnce(&RustupHomeGuard, &[String]) -> Result<i32, SoldrError>,
 {
     let host = crate::pyo3_detect::host_triple();
     let mut missing = Vec::new();
@@ -98,15 +99,15 @@ where
     }
     if missing.len() == 1 {
         let single = &missing[0];
-        return ensure_target_at(home, channel, single, || {
-            install_batch(std::slice::from_ref(single))
+        return ensure_target_at(home, channel, single, |guard| {
+            install_batch(guard, std::slice::from_ref(single))
         });
     }
     // Multiple targets missing: acquire the home-wide rustup lock once and
     // install all still-missing targets in a single `rustup target add` call
     // so rustup downloads and unpacks them concurrently (soldr#4519).
-    with_dylint_rustup_lock(home, "install Dylint rustup targets", || {
-        let toolchain_dir = ready_toolchain_dir(home, channel, &missing[0])?;
+    with_dylint_rustup_lock(home, "install Dylint rustup targets", |guard| {
+        let toolchain_dir = ready_toolchain_dir(guard.home(), channel, &missing[0])?;
         let to_install: Vec<String> = missing
             .iter()
             .filter(|target| !target_std_installed(&toolchain_dir, target))
@@ -117,7 +118,7 @@ where
                 "soldr: installing Dylint rust-std for {} on {channel}",
                 to_install.join(", ")
             );
-            let code = install_batch(&to_install)?;
+            let code = install_batch(guard, &to_install)?;
             if code != 0 {
                 return Err(SoldrError::Other(format!(
                     "rustup failed to install rust-std for Dylint targets {} on {channel} (exit {code})",
@@ -249,7 +250,7 @@ fn ensure_target_at<F>(
     install: F,
 ) -> Result<(), SoldrError>
 where
-    F: FnOnce() -> Result<i32, SoldrError>,
+    F: FnOnce(&RustupHomeGuard) -> Result<i32, SoldrError>,
 {
     // Lock-free fast path: a published marker means a complete install.
     if let Ok(directory) = ready_toolchain_dir(home, channel, target) {
@@ -285,9 +286,9 @@ pub(crate) fn with_dylint_rustup_lock<T, F>(
     operation: F,
 ) -> Result<T, SoldrError>
 where
-    F: FnOnce() -> Result<T, SoldrError>,
+    F: FnOnce(&RustupHomeGuard) -> Result<T, SoldrError>,
 {
-    crate::toolchain_funnel::with_home_lock_at(home, description, |_guard| operation())
+    crate::toolchain_funnel::with_home_lock_at(home, description, operation)
 }
 
 /// Directory of the per-(channel, target) install locks (soldr#4317). It
@@ -310,7 +311,7 @@ fn ensure_target_locked<F>(
     install: F,
 ) -> Result<(), SoldrError>
 where
-    F: FnOnce() -> Result<i32, SoldrError>,
+    F: FnOnce(&RustupHomeGuard) -> Result<i32, SoldrError>,
 {
     let toolchain_dir = ready_toolchain_dir(home, channel, target)?;
     if target_std_complete(&toolchain_dir, target) {
@@ -382,7 +383,7 @@ mod tests {
         let target = "x86_64-pc-windows-msvc";
         let warm_tc = stub_toolchain(home.path(), warm);
         let cold_tc = stub_toolchain(home.path(), cold);
-        ensure_target_at(home.path(), warm, target, || {
+        ensure_target_at(home.path(), warm, target, |_guard| {
             fake_install(&warm_tc, target);
             Ok(0)
         })
@@ -393,7 +394,7 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let home_path = home.path().to_path_buf();
         let installer = std::thread::spawn(move || {
-            ensure_target_at(&home_path, cold, target, || {
+            ensure_target_at(&home_path, cold, target, |_guard| {
                 started_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
                 fake_install(&cold_tc, target);
@@ -404,7 +405,7 @@ mod tests {
         // The other channel is mid-install and holds its per-target lock and
         // the rustup lock; the warm probe must return without waiting.
         let begun = std::time::Instant::now();
-        ensure_target_at(home.path(), warm, target, || {
+        ensure_target_at(home.path(), warm, target, |_guard| {
             panic!("warm target must not reinstall")
         })
         .unwrap();
@@ -423,7 +424,10 @@ mod tests {
         let toolchain = stub_toolchain(home.path(), channel);
         fake_install(&toolchain, target);
         assert!(!target_std_complete(&toolchain, target));
-        ensure_target_at(home.path(), channel, target, || panic!("already present")).unwrap();
+        ensure_target_at(home.path(), channel, target, |_guard| {
+            panic!("already present")
+        })
+        .unwrap();
         assert!(target_std_complete(&toolchain, target));
     }
 
@@ -483,13 +487,13 @@ mod tests {
         )
         .unwrap();
         let expected = toolchain.join("lib/rustlib").join(target).join("lib");
-        ensure_target_at(home.path(), channel, target, || {
+        ensure_target_at(home.path(), channel, target, |_guard| {
             std::fs::create_dir_all(&expected).unwrap();
             std::fs::write(expected.join("libcore-test.rlib"), "").unwrap();
             Ok(0)
         })
         .unwrap();
-        ensure_target_at(home.path(), channel, target, || {
+        ensure_target_at(home.path(), channel, target, |_guard| {
             panic!("warm target must not reinstall")
         })
         .unwrap();
@@ -519,7 +523,7 @@ mod tests {
             "",
         )
         .unwrap();
-        let error = ensure_target_at(home.path(), channel, target, || Ok(1)).unwrap_err();
+        let error = ensure_target_at(home.path(), channel, target, |_guard| Ok(1)).unwrap_err();
         assert!(error.to_string().contains(channel));
         assert!(error.to_string().contains(target));
     }
@@ -535,7 +539,7 @@ mod tests {
             "aarch64-apple-darwin",
             "x86_64-pc-windows-msvc",
         ]);
-        ensure_targets_at(home.path(), channel, &targets, |batch| {
+        ensure_targets_at(home.path(), channel, &targets, |_guard, batch| {
             calls.set(calls.get() + 1);
             assert_eq!(batch, &["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]);
             for target in batch {
@@ -549,7 +553,7 @@ mod tests {
         assert!(target_std_complete(&toolchain, "aarch64-apple-darwin"));
 
         // Second call must hit the lock-free fast path with zero installs.
-        ensure_targets_at(home.path(), channel, &targets, |_| {
+        ensure_targets_at(home.path(), channel, &targets, |_guard, _| {
             panic!("warm targets must not invoke installer")
         })
         .unwrap();
@@ -574,11 +578,11 @@ mod tests {
         assert!(target_std_complete(&toolchain, target));
         assert!(!complete_marker(&toolchain, target).exists());
 
-        ensure_target_at(home.path(), channel, target, || {
+        ensure_target_at(home.path(), channel, target, |_guard| {
             panic!("stamped lower with target std must not invoke installer")
         })
         .unwrap();
-        ensure_targets_at(home.path(), channel, &args(&[target]), |_| {
+        ensure_targets_at(home.path(), channel, &args(&[target]), |_guard, _| {
             panic!("stamped lower batch must not invoke installer")
         })
         .unwrap();
@@ -612,7 +616,7 @@ mod tests {
         readonly.set_readonly(true);
         std::fs::set_permissions(&target_dir, readonly).unwrap();
 
-        let result = ensure_target_at(home.path(), channel, target, || {
+        let result = ensure_target_at(home.path(), channel, target, |_guard| {
             panic!("present libcore must not reinstall")
         });
 

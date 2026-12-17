@@ -6,6 +6,7 @@
 //! Nothing here can fail an install.
 
 use crate::core::env::EnvKey;
+use crate::core::rustup_home_lock::RustupHomeGuard;
 use crate::core::toolchain_homes::ToolchainEnv;
 use crate::fetch::rustup_archive_store::{ArchiveStore, DEFAULT_MAX_BYTES};
 use crate::fetch::rustup_plan::PlanRequest;
@@ -69,8 +70,9 @@ pub(crate) fn report_lines(channel: &str, report: &PreseedReport) -> Vec<String>
     lines
 }
 
-/// Pre-seed `rustup_home/downloads` for `request`. Best effort.
-pub(crate) fn preseed(rustup_home: &Path, request: PlanRequest) {
+/// Pre-seed `guard.home()/downloads` for `request`. Best effort; requires
+/// holding the home lock via `guard` so locked and mutated homes cannot diverge.
+pub(crate) fn preseed(guard: &RustupHomeGuard, request: PlanRequest) {
     let switch = EnvKey::SoldrRustupPreseed.var().ok();
     let fake_rustup = crate::core::EnvKey::SoldrTestRustupBin
         .get_os()
@@ -82,7 +84,7 @@ pub(crate) fn preseed(rustup_home: &Path, request: PlanRequest) {
     let dist_server = ToolchainEnv::from_process().explicit_dist_server();
     let quiet = crate::core::quiet::diagnostics_suppressed();
     let store = archive_store();
-    match preseed_request_blocking(request, dist_server, rustup_home.to_path_buf(), store) {
+    match preseed_request_blocking(request, dist_server, guard.home().to_path_buf(), store) {
         Ok(report) if !quiet => {
             for line in report_lines(&channel, &report) {
                 eprintln!("{line}");
@@ -115,16 +117,17 @@ pub(crate) fn channel_dir_exists(rustup_home: &Path, channel: &str) -> bool {
 /// Skipped when the home already has the channel, a read-only lower
 /// provides it, or an install is forbidden under test. Best effort; the
 /// caller holds the home lock.
-pub(crate) fn preseed_declared(channel: &str, manifest: &crate::core::RustToolchainManifest) {
+pub(crate) fn preseed_declared(
+    guard: &RustupHomeGuard,
+    channel: &str,
+    manifest: &crate::core::RustToolchainManifest,
+) {
     if crate::toolchain_lower::lower_toolchain_dir(channel).is_some()
         || crate::core::forbid_toolchain_install_tripwire("pre-fetch").is_err()
     {
         return;
     }
-    let Some(home) = crate::toolchain::effective_rustup_home() else {
-        return;
-    };
-    if channel_dir_exists(&home, channel) {
+    if channel_dir_exists(guard.home(), channel) {
         return;
     }
     let declared = crate::core::RustToolchainManifest {
@@ -134,7 +137,7 @@ pub(crate) fn preseed_declared(channel: &str, manifest: &crate::core::RustToolch
     if let Some(request) =
         crate::toolchain_ensure::plan_request(&declared, crate::pyo3_detect::host_triple())
     {
-        preseed(&home, request);
+        preseed(guard, request);
     }
 }
 

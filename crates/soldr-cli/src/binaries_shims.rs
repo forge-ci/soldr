@@ -90,14 +90,14 @@ pub(super) fn materialize_runtime_alias(stem: &str) -> Result<std::path::PathBuf
     let current = std::env::current_exe().map_err(SoldrError::from)?;
     let file = crate::platform::executable::name::native(stem);
     let (current_target, source_target) = runtime_alias_targets(&source, &current, &file)?;
-    crate::shim_materialize::materialize_executable(&source, &current_target)?;
+    crate::shim_materialize::install_standalone_binary(&source, &current_target)?;
 
     // Self-relocated wrapper invocations run from a GC-managed runtime dir,
     // while `soldr_binary_source()` intentionally points at the package-owned
     // original. Keep both layouts complete: lifecycle resolves beside
     // `current_exe`, and package commands resolve beside the original.
     if let Some(source_target) = source_target {
-        crate::shim_materialize::materialize_executable(&source, &source_target)?;
+        crate::shim_materialize::install_standalone_binary(&source, &source_target)?;
     }
     Ok(current_target)
 }

@@ -202,7 +202,7 @@ pub fn resolve_sources(
     for stem in SOLDR_REQUIRED_ARCHIVE_BINARIES {
         let binary_name = format!("{stem}{exe_suffix}");
         let source = release_dir.join(&binary_name);
-        crate::shim_materialize::materialize_executable(&soldr_binary, &source)?;
+        crate::shim_materialize::install_standalone_binary(&soldr_binary, &source)?;
         required.push(ArchiveEntry {
             archive_name: binary_name,
             source,

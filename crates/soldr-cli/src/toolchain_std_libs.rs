@@ -198,8 +198,12 @@ pub(crate) fn verify_added_target_std(
     )
 }
 
-/// Reinstall `rust-std-<triple>` for `channel` in the Soldr-managed home.
-pub(crate) fn reinstall_rust_std(channel: &str, triple: &str) -> Result<(), SoldrError> {
+/// Reinstall `rust-std-<triple>` for `channel` in the home locked by `guard`.
+pub(crate) fn reinstall_rust_std(
+    guard: &crate::core::rustup_home_lock::RustupHomeGuard,
+    channel: &str,
+    triple: &str,
+) -> Result<(), SoldrError> {
     crate::core::forbid_toolchain_install_tripwire(&format!(
         "rustup target add {triple} --toolchain {channel}"
     ))?;
@@ -213,11 +217,12 @@ pub(crate) fn reinstall_rust_std(channel: &str, triple: &str) -> Result<(), Sold
     ]);
     crate::apply_implicit_toolchain_homes(&mut remove);
     // A failed removal is not fatal: the component may already be gone.
-    let _ = crate::toolchain_funnel::run_mutation(
+    let _ = crate::toolchain_funnel::run_mutation_locked(
+        guard,
         &mut remove,
         &format!("rustup component remove rust-std-{triple} --toolchain {channel}"),
     )?;
-    let code = crate::toolchain::rustup_target_add(channel, triple)?;
+    let code = crate::toolchain::rustup_target_add(guard, channel, triple)?;
     if code == 0 {
         Ok(())
     } else {
@@ -305,11 +310,12 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
     // Serialize rustup mutation per home (rustup does not lock its own home
     // against concurrent target/component mutations): the shared home lock,
     // held through verification and any std repair (soldr#4835).
-    crate::toolchain_funnel::with_home_lock_at(&rustup_home, "add rustup targets", |_guard| {
+    crate::toolchain_funnel::with_home_lock_at(&rustup_home, "add rustup targets", |guard| {
+        let locked_home = guard.home();
         let result = (|| -> Result<Vec<String>, SoldrError> {
             // Re-check under the lock in case a sibling process just installed them.
             let still_missing =
-                missing_targets_for_add(&rustup_home, effective_channel.as_deref(), &missing);
+                missing_targets_for_add(locked_home, effective_channel.as_deref(), &missing);
             if still_missing.is_empty() {
                 return Ok(Vec::new());
             }
@@ -317,7 +323,7 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
             // writable toolchain beside it rather than a failing rustup.
             if let Some(channel) = effective_channel.as_deref() {
                 crate::toolchain_lower::provision_writable_on_lower_miss(
-                    &rustup_home,
+                    guard,
                     &homes.cargo_home.value,
                     channel,
                     &format!("target {}", still_missing.join(" ")),
@@ -331,10 +337,10 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
                 command.args(["--toolchain", channel]);
             }
             command.env_key(crate::core::EnvKey::CargoHome, &homes.cargo_home.value);
-            command.env_key(crate::core::EnvKey::RustupHome, &rustup_home);
+            command.env_key(crate::core::EnvKey::RustupHome, locked_home);
             crate::core::suppress_windows_console_window(&mut command);
             let label = still_missing.join(" ");
-            let status = crate::prepare_cmd::run_rustup_target_add(&mut command, &label)?;
+            let status = crate::prepare_cmd::run_rustup_target_add(guard, &mut command, &label)?;
             if !status.success() {
                 return Err(SoldrError::Other(format!(
                     "rustup target add {label} exited with {status}"
@@ -349,11 +355,11 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
         if let Some(channel) = effective_channel {
             for triple in &installed {
                 verify_added_target_std(
-                    &rustup_home,
+                    locked_home,
                     &channel,
                     triple,
                     caller_selected_home,
-                    &mut |triple| reinstall_rust_std(&channel, triple),
+                    &mut |triple| reinstall_rust_std(guard, &channel, triple),
                 )?;
             }
         }

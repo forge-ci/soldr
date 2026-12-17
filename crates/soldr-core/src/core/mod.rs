@@ -29,6 +29,7 @@ pub mod cpu_topology;
 pub mod env;
 pub mod env_family;
 pub mod env_flag;
+pub mod fs_roles;
 pub mod git;
 pub mod installer_watchdog;
 /// soldr#1761 — soldr-owned compile concurrency limit, resolved once
@@ -50,11 +51,13 @@ pub mod spotlight;
 mod target_triple;
 mod temp;
 pub mod tool_output;
+pub mod toolchain_channel;
 pub mod toolchain_homes;
 pub mod toolchain_install_tripwire;
 mod toolchain_manifest;
 mod toolchain_resolve;
 pub mod toolchain_verify;
+pub mod validated_types;
 pub mod wire;
 
 /// Encode bytes as lowercase hexadecimal.
@@ -80,6 +83,7 @@ pub use env_family::{
     TargetEnvKey,
 };
 pub use env_flag::{flag, flag_value, foreign_flag, foreign_flag_value, is_off_value};
+pub use fs_roles::{BundleLocation, ReadOnlyLowerDir, WritableManagedDir, WritableRustupHome};
 pub use installer_watchdog::{
     installer_safety_timeout, installer_stall_timeout, run_installer_command,
     run_installer_command_output, run_installer_command_with_stderr_tail, InstallerWatchdogConfig,
@@ -101,6 +105,7 @@ pub use temp::{
     ensure_temp_root, ensure_temp_root_for, replace_file_with_dir, temp_root, temp_root_for,
     SOLDR_TMPDIR_ENV_VAR,
 };
+pub use toolchain_channel::{ToolchainChannel, ToolchainChannelError};
 pub use toolchain_install_tripwire::{
     forbid_toolchain_install_tripwire, FORBID_TOOLCHAIN_INSTALL_ENV_VAR, TEST_RUSTUP_BIN_ENV_VAR,
 };
@@ -111,6 +116,10 @@ pub use toolchain_manifest::{
 pub use toolchain_resolve::{
     apply_implicit_rustup_home, apply_implicit_toolchain_homes, find_rust_toolchain_manifest,
     probe_toolchain_binary, suppress_windows_console_window,
+};
+pub use validated_types::{
+    NonEmptyString, RustcVersionLine, Sha256Hex, TargetSpec, ValidationError, WorkspaceRelPath,
+    WorkspaceRoot,
 };
 
 pub const CARGO_HOME_ENV_VAR: &str = "CARGO_HOME";

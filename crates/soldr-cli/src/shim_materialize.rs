@@ -231,10 +231,11 @@ fn place_file_zero_copy(ops: &dyn LinkOps, source: &Path, tmp: &Path) -> Option<
     None
 }
 
-/// Install `target` as a hardlink to `source`, falling back to a reflink, then a copy.
-/// Returns `created=false` when the existing target already has identical
-/// bytes.
-pub(crate) fn materialize_executable(
+/// Install a standalone executable binary at `target` from `source`
+/// (hardlink, then reflink, then byte copy — NEVER a shell trampoline, unlike
+/// [`materialize_multicall_shim`], soldr#5123, soldr#5135).
+/// Returns `created=false` when the existing target already has identical bytes.
+pub(crate) fn install_standalone_binary(
     source: &Path,
     target: &Path,
 ) -> Result<MaterializeResult, SoldrError> {
@@ -650,6 +651,15 @@ fn blake3_file(path: &Path) -> Result<[u8; 32], SoldrError> {
     zccache::hash::hash_file(path)
         .map(|hash| *hash.as_bytes())
         .map_err(SoldrError::Io)
+}
+
+/// Alias for [`install_standalone_binary`] kept for existing test callers.
+#[cfg(test)]
+pub(crate) fn materialize_executable(
+    source: &Path,
+    target: &Path,
+) -> Result<MaterializeResult, SoldrError> {
+    install_standalone_binary(source, target)
 }
 
 #[cfg(test)]

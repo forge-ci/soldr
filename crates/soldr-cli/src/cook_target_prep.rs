@@ -16,7 +16,7 @@ use crate::core::{SoldrError, SoldrPaths};
 /// The triple a cook must prepare, or `None` for a host cook or a custom
 /// target-spec path, which Cargo resolves itself (as `soldr build` does).
 pub(crate) fn cook_prep_triple(args: &CookArgs) -> Option<String> {
-    let mut target = vec![args.target.clone()?];
+    let mut target = vec![args.target.as_ref()?.triple()];
     crate::target_alias::normalize_target_aliases_in_args(&mut target);
     let triple = target.pop()?;
     crate::core::is_canonical(&triple).then_some(triple)

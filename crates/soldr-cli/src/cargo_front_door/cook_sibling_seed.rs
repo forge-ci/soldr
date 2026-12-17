@@ -39,7 +39,7 @@ pub struct SiblingSeedOptions {
     /// Destination `target/` root directory.
     pub dest_target: PathBuf,
     /// Optional target triple subdirectory (e.g. `x86_64-unknown-linux-gnu`).
-    pub target_triple: Option<String>,
+    pub target_triple: Option<crate::core::TargetSpec>,
     /// Cargo profile directory name (`debug`, `release`, or custom profile).
     pub profile: String,
     /// Resolved `CARGO_HOME` for the destination build.
@@ -150,14 +150,18 @@ where
     F: FnMut(&str) -> Result<(), SoldrError>,
 {
     let started = Instant::now();
+    let target_triple_str = opts
+        .target_triple
+        .as_ref()
+        .map(crate::core::TargetSpec::triple);
     let src_profile = resolve_profile_dir(
         &opts.sibling_target,
-        opts.target_triple.as_deref(),
+        target_triple_str.as_deref(),
         &opts.profile,
     );
     let dst_profile = resolve_profile_dir(
         &opts.dest_target,
-        opts.target_triple.as_deref(),
+        target_triple_str.as_deref(),
         &opts.profile,
     );
     let src_deps = src_profile.join("deps");
@@ -269,11 +273,15 @@ pub(crate) fn run_cook_from_sibling(
         .map(PathBuf::from)
         .unwrap_or_else(|| manifest_dir.join("target"));
     let dest_cargo_home = resolve_active_cargo_home()?;
+    let parsed_target = target_triple
+        .map(crate::core::TargetSpec::parse)
+        .transpose()
+        .map_err(|err| SoldrError::Other(format!("invalid sibling-seed target: {err}")))?;
     seed_registry_and_git_units_from_sibling(&SiblingSeedOptions {
         sibling_workspace,
         sibling_target,
         dest_target,
-        target_triple: target_triple.map(str::to_owned),
+        target_triple: parsed_target,
         profile: profile.to_owned(),
         dest_cargo_home,
         sibling_cargo_home: None,

@@ -100,26 +100,45 @@ fn install_requirements(
     manifest: &crate::core::RustToolchainManifest,
     summary: &mut PrepareSummary,
 ) -> Result<i32, SoldrError> {
-    crate::toolchain_preseed::preseed_declared(channel, manifest);
-    let install_code = rustup_toolchain_install_with_profile(channel, manifest.profile.as_deref())?;
-    if install_code != 0 {
-        return Ok(install_code);
-    }
-    for component in manifest.components.iter().flatten() {
-        let code = rustup_component_add(channel, component)?;
-        if code != 0 {
-            return Ok(code);
+    // Lock-free fast path when a read-only lower already serves this channel:
+    // check components and targets against the lower without trying to create a
+    // lock file inside a potentially read-only RUSTUP_HOME.
+    if crate::toolchain_lower::lower_toolchain_dir(channel).is_some()
+        && !crate::toolchain_lower::effective_home_has_distinct_toolchain(channel)
+    {
+        for component in manifest.components.iter().flatten() {
+            crate::toolchain_lower::check_lower_component(channel, component)?;
+            summary.components_added.push(component.clone());
         }
-        summary.components_added.push(component.clone());
-    }
-    for target in manifest.targets.iter().flatten() {
-        let code = rustup_target_add(channel, target)?;
-        if code != 0 {
-            return Ok(code);
+        for target in manifest.targets.iter().flatten() {
+            crate::toolchain_lower::check_lower_target(channel, target)?;
+            summary.targets_added.push(target.clone());
         }
-        summary.targets_added.push(target.clone());
+        return Ok(0);
     }
-    Ok(0)
+    crate::toolchain_funnel::with_home_lock(&format!("prepare toolchain {channel}"), |guard| {
+        crate::toolchain_preseed::preseed_declared(guard, channel, manifest);
+        let install_code =
+            rustup_toolchain_install_with_profile(guard, channel, manifest.profile.as_deref())?;
+        if install_code != 0 {
+            return Ok(install_code);
+        }
+        for component in manifest.components.iter().flatten() {
+            let code = rustup_component_add(guard, channel, component)?;
+            if code != 0 {
+                return Ok(code);
+            }
+            summary.components_added.push(component.clone());
+        }
+        for target in manifest.targets.iter().flatten() {
+            let code = rustup_target_add(guard, channel, target)?;
+            if code != 0 {
+                return Ok(code);
+            }
+            summary.targets_added.push(target.clone());
+        }
+        Ok(0)
+    })
 }
 
 /// Provision the build tools a native `soldr cargo build` would fetch

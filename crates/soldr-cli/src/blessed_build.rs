@@ -358,19 +358,20 @@ fn configure_msvc_sdk(
     target_triple: &str,
     target_u: &str,
     target_u_upper: &str,
-    xwin_result: Result<PathBuf, SoldrError>,
+    xwin_result: Result<crate::core::BundleLocation, SoldrError>,
     resource: &std::path::Path,
 ) -> Result<(), SoldrError> {
     match xwin_result {
-        Ok(cache_dir) => {
-            prep.xwin_cache_dir = Some(cache_dir.clone());
+        Ok(xwin_location) => {
+            let cache_dir = xwin_location.as_path();
+            prep.xwin_cache_dir = Some(cache_dir.to_path_buf());
             prep.env.push((
                 crate::fetch::xwin_cache::XWIN_CACHE_DIR_ENV_VAR.to_string(),
                 cache_dir.to_string_lossy().into_owned(),
             ));
 
             // cc-rs forwards these flags to the target's clang-cl (soldr#1036).
-            let cflags = xwin_msvc_resource_cflags(&cache_dir, resource);
+            let cflags = xwin_msvc_resource_cflags(&xwin_location, resource);
             if !cflags.is_empty() {
                 prep.env
                     .push((format!("CFLAGS_{target_u}"), cflags.clone()));
@@ -379,7 +380,7 @@ fn configure_msvc_sdk(
 
             // Read the caller's CRT policy at dispatch (soldr#2794).
             let linkage = requested_crt_linkage(target_triple);
-            let mut link_args = xwin_msvc_link_args(&cache_dir, target_triple, linkage)?;
+            let mut link_args = xwin_msvc_link_args(&xwin_location, target_triple, linkage)?;
             if target_triple == "x86_64-pc-windows-msvc" {
                 link_args.push_str(&format!(
                     " -C link-arg={}",
@@ -505,7 +506,9 @@ fn ensure_dsymutil_on_path(prep: &mut BlessedPrep) -> Result<(), SoldrError> {
     let status = crate::toolchain_funnel::with_command_home_lock(
         home,
         "rustup component add llvm-tools-preview",
-        |_guard| {
+        |guard| {
+            use crate::core::CommandEnvExt as _;
+            command.env_key(crate::core::EnvKey::RustupHome, guard.home());
             crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
                 .map_err(|error| {
                     SoldrError::Other(format!(

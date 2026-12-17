@@ -22,8 +22,68 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::core::{Sha256Hex, SoldrError, ToolchainChannel};
+
 /// Default bound: room for a few full toolchains with their targets.
 pub const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// A local archive file whose SHA-256 digest has been verified against its
+/// expected [`Sha256Hex`] (soldr#5135).
+///
+/// [`ArchiveStore::insert`] accepts only a [`VerifiedArchive`], making it
+/// impossible to insert an unverified file or join an unvalidated hash string
+/// into cache paths.
+#[derive(Debug, Clone)]
+pub struct VerifiedArchive {
+    path: PathBuf,
+    sha256: Sha256Hex,
+}
+
+impl VerifiedArchive {
+    /// Hash `path` on disk and construct a [`VerifiedArchive`] only if its
+    /// digest matches `expected`.
+    pub fn verify(path: PathBuf, expected: &Sha256Hex) -> Result<Self, SoldrError> {
+        let actual = sha256_of(&path)?;
+        if actual != *expected {
+            return Err(SoldrError::Other(format!(
+                "sha256 {actual} of {} does not match expected {expected}",
+                path.display()
+            )));
+        }
+        Ok(Self {
+            path,
+            sha256: actual,
+        })
+    }
+
+    /// Construct from a file whose SHA-256 was already computed while
+    /// streaming, after checking `actual == expected`.
+    pub fn from_verified_digest(
+        path: PathBuf,
+        actual: Sha256Hex,
+        expected: &Sha256Hex,
+    ) -> Result<Self, SoldrError> {
+        if actual != *expected {
+            return Err(SoldrError::Other(format!(
+                "sha256 {actual} does not match the channel manifest's {expected}; not used"
+            )));
+        }
+        Ok(Self {
+            path,
+            sha256: actual,
+        })
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn sha256(&self) -> &Sha256Hex {
+        &self.sha256
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ArchiveStore {
@@ -31,7 +91,7 @@ pub struct ArchiveStore {
     max_bytes: u64,
 }
 
-fn sha256_of(path: &Path) -> std::io::Result<String> {
+fn sha256_of(path: &Path) -> std::io::Result<Sha256Hex> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 20];
@@ -42,11 +102,8 @@ fn sha256_of(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    let digest: [u8; 32] = hasher.finalize().into();
+    Ok(Sha256Hex::from_bytes(digest))
 }
 
 /// Copy `source` to `destination` through `<destination>.partial`, so a
@@ -70,59 +127,63 @@ impl ArchiveStore {
         Self { dir, max_bytes }
     }
 
-    fn archive_path(&self, sha256: &str) -> PathBuf {
-        self.dir.join("archives").join(sha256.to_ascii_lowercase())
+    fn archive_path(&self, sha256: &Sha256Hex) -> PathBuf {
+        self.dir.join("archives").join(sha256.to_hex())
     }
 
-    fn manifest_path(&self, channel: &str) -> PathBuf {
-        self.dir.join("manifests").join(format!("{channel}.toml"))
+    fn manifest_path(&self, channel: &ToolchainChannel) -> Option<PathBuf> {
+        let stem = channel.immutable_manifest_stem()?;
+        Some(self.dir.join("manifests").join(format!("{stem}.toml")))
     }
 
     /// Copy the archive named `sha256` to `destination`. `Ok(None)` is a
     /// miss, including an entry whose content no longer hashes to its name
     /// (which is deleted).
-    pub fn restore(&self, sha256: &str, destination: &Path) -> std::io::Result<Option<u64>> {
+    pub fn restore(&self, sha256: &Sha256Hex, destination: &Path) -> std::io::Result<Option<u64>> {
         let entry = self.archive_path(sha256);
         if !entry.is_file() {
             return Ok(None);
         }
-        if !sha256_of(&entry)?.eq_ignore_ascii_case(sha256) {
+        if sha256_of(&entry)? != *sha256 {
             std::fs::remove_file(&entry)?;
             return Ok(None);
         }
         copy_atomic(&entry, destination).map(Some)
     }
 
-    /// Keep a copy of `source`, which the caller has verified hashes to
-    /// `sha256`.
-    pub fn insert(&self, sha256: &str, source: &Path) -> std::io::Result<()> {
-        let entry = self.archive_path(sha256);
+    /// Keep a copy of a [`VerifiedArchive`] whose content digest has already
+    /// been verified against its expected [`Sha256Hex`].
+    pub fn insert(&self, archive: &VerifiedArchive) -> std::io::Result<()> {
+        let entry = self.archive_path(archive.sha256());
         if entry.is_file() {
             return Ok(());
         }
-        copy_atomic(source, &entry).map(|_| ())
+        copy_atomic(archive.path(), &entry).map(|_| ())
     }
 
-    /// Whether `channel` always names the same manifest: everything but the
-    /// moving `stable`, `beta` and `nightly`.
+    /// Whether `channel` always names the same manifest: exact semver or dated
+    /// release channels only; moving channels (including host-qualified forms
+    /// like `nightly-x86_64-unknown-linux-gnu`) are never immutable.
     pub fn channel_is_immutable(channel: &str) -> bool {
-        !matches!(channel, "stable" | "beta" | "nightly")
+        ToolchainChannel::parse(channel).is_ok_and(|parsed| parsed.is_immutable())
     }
 
     /// The manifest kept for an immutable `channel`, if any.
     pub fn manifest(&self, channel: &str) -> Option<String> {
-        Self::channel_is_immutable(channel)
-            .then(|| std::fs::read_to_string(self.manifest_path(channel)).ok())
-            .flatten()
+        let parsed = ToolchainChannel::parse(channel).ok()?;
+        let path = self.manifest_path(&parsed)?;
+        std::fs::read_to_string(path).ok()
     }
 
     /// Keep `text`, a manifest already checked against its sidecar, for an
-    /// immutable `channel`. A moving channel is not kept.
+    /// immutable `channel`. A moving or invalid channel is not kept.
     pub fn save_manifest(&self, channel: &str, text: &str) -> std::io::Result<()> {
-        if !Self::channel_is_immutable(channel) {
+        let Ok(parsed) = ToolchainChannel::parse(channel) else {
             return Ok(());
-        }
-        let path = self.manifest_path(channel);
+        };
+        let Some(path) = self.manifest_path(&parsed) else {
+            return Ok(());
+        };
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
