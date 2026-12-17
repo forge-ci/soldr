@@ -448,3 +448,20 @@ fn cook_restore_elapsed_includes_archive_verification() {
         "verification delay was excluded from restore elapsed time: {elapsed_ms} ms"
     );
 }
+
+/// forge-ci/soldr#5132: `run -- --release` must not hydrate the release profile,
+/// `-r` selects release, and `nextest run --cargo-profile ci-nextest` selects `ci-nextest`.
+#[test]
+fn issue_5132_resolve_profile_name_stops_at_double_dash_and_honors_r_and_cargo_profile() {
+    let argv = |parts: &[&str]| parts.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        resolve_profile_name(&argv(&["run", "--", "--release"])),
+        "dev"
+    );
+    assert_eq!(resolve_profile_name(&argv(&["build", "-r"])), "release");
+    assert_eq!(
+        resolve_profile_name(&argv(&["nextest", "run", "--cargo-profile", "ci-nextest"])),
+        "ci-nextest"
+    );
+    assert_eq!(resolve_profile_name(&argv(&["nextest", "run"])), "test");
+}

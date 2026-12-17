@@ -311,24 +311,7 @@ pub fn effective(config: &WorkspaceConfig) -> Vec<Profile> {
 /// The cargo subcommand of a front-door argv (`["+nightly", "clippy", ...]`
 /// → `clippy`), skipping a leading toolchain directive and global flags.
 pub fn subcommand_of(args: &[String]) -> Option<&str> {
-    let mut iter = args.iter().map(String::as_str);
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            return None;
-        }
-        if arg.starts_with('+') {
-            continue;
-        }
-        if matches!(arg, "-C" | "-Z" | "--config" | "--color") {
-            iter.next();
-            continue;
-        }
-        if arg.starts_with('-') {
-            continue;
-        }
-        return Some(arg);
-    }
-    None
+    soldr_core::cargo_args::first_cargo_subcommand(args)
 }
 
 fn mentions(args: &[String], needle: &str) -> bool {

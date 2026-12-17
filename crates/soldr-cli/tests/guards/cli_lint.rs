@@ -344,7 +344,9 @@ fn assert_lint_rust_invocations(log: &Path) {
             "--check"
         ])),
     );
-    // Clippy and Dylint run concurrently after formatting.
+    // Clippy and Dylint run concurrently after formatting. Explicit `--package`
+    // scopes the lint to that package without adding a contradictory
+    // `--workspace` flag (soldr#5132).
     let mut checks: Vec<_> = invocations.collect();
     checks.sort();
     assert_eq!(
@@ -352,10 +354,9 @@ fn assert_lint_rust_invocations(log: &Path) {
         vec![
             strings(&[
                 "clippy",
-                "--workspace",
-                "--all-targets",
                 "--package",
                 "soldr-cli",
+                "--all-targets",
                 "--",
                 "-D",
                 "warnings",
@@ -364,10 +365,9 @@ fn assert_lint_rust_invocations(log: &Path) {
                 "dylint",
                 "--all",
                 "--",
-                "--workspace",
-                "--all-targets",
                 "--package",
                 "soldr-cli",
+                "--all-targets",
             ]),
         ],
         "lint rust must use its canonical fmt/clippy/dylint pipeline"

@@ -115,6 +115,7 @@ pub(crate) struct CookContext {
 pub(crate) fn parse_cook_args(args: &[String]) -> Result<CookArgs, SoldrError> {
     let mut out = CookArgs::default();
     let mut iter = args.iter();
+    let non_empty = |v: &str| (!v.is_empty()).then(|| v.to_string());
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--release" => out.release = true,
@@ -128,19 +129,19 @@ pub(crate) fn parse_cook_args(args: &[String]) -> Result<CookArgs, SoldrError> {
                 let value = iter
                     .next()
                     .ok_or_else(|| SoldrError::Other("--target requires a value".into()))?;
-                out.target = Some(value.clone());
+                out.target = non_empty(value);
             }
             v if v.starts_with("--target=") => {
-                out.target = Some(v.trim_start_matches("--target=").to_string());
+                out.target = v.strip_prefix("--target=").and_then(non_empty);
             }
             "--profile" => {
                 let value = iter
                     .next()
                     .ok_or_else(|| SoldrError::Other("--profile requires a value".into()))?;
-                out.profile = Some(value.clone());
+                out.profile = non_empty(value);
             }
             v if v.starts_with("--profile=") => {
-                out.profile = Some(v.trim_start_matches("--profile=").to_string());
+                out.profile = v.strip_prefix("--profile=").and_then(non_empty);
             }
             "--recipe-path" => {
                 let value = iter

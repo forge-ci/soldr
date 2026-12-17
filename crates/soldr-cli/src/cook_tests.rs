@@ -1153,3 +1153,10 @@ fn warm_cook_marker_disables_skip_when_rustc_version_probe_fails_or_is_empty() {
         Some("rustc 1.100.1 (abc)")
     );
 }
+
+/// forge-ci/soldr#5132: empty `--target=` must yield `None`, not `Some("")`.
+#[test]
+fn issue_5132_parse_cook_args_empty_target_equals_returns_none() {
+    let parsed = parse_cook_args(&argv(&["--target="])).unwrap();
+    assert_eq!(parsed.target, None);
+}

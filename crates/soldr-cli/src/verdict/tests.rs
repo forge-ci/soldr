@@ -967,3 +967,21 @@ fn key_policy_miss_diff_reports_changed_component() {
         vec!["env:NEXTEST_PROFILE changed"]
     );
 }
+
+/// forge-ci/soldr#5132: `subcommand_of` must skip values of `-j`/`--jobs`,
+/// `--manifest-path`, `--message-format`, and `--target-dir`.
+#[test]
+fn issue_5132_subcommand_of_skips_global_flag_values() {
+    assert_eq!(
+        profiles::subcommand_of(&argv("--manifest-path Cargo.toml clippy")),
+        Some("clippy")
+    );
+    assert_eq!(
+        profiles::subcommand_of(&argv("-j 4 clippy")),
+        Some("clippy")
+    );
+    assert_eq!(
+        profiles::subcommand_of(&argv("--target-dir /tmp/t clippy")),
+        Some("clippy")
+    );
+}

@@ -76,17 +76,10 @@ fn dylint_stage_keeps_other_selectors_without_widening() {
     let steps = plan.rust_steps(false, &[]).unwrap();
     assert_eq!(
         steps[2],
-        strings(&[
-            "dylint",
-            "--all",
-            "--",
-            "--workspace",
-            "--tests",
-            "--package",
-            "soldr-cli"
-        ])
+        strings(&["dylint", "--all", "--", "--package", "soldr-cli", "--tests"])
     );
     assert!(!steps[2].contains(&"--all-targets".to_string()));
+    assert!(!steps[2].contains(&"--workspace".to_string()));
 }
 
 #[test]
@@ -582,4 +575,74 @@ fn worker_lint_plan_skips_repo_extras_while_client_splits_them() {
     assert_eq!(mixed.len(), 1);
     assert_eq!(extras.len(), 1);
     assert_eq!(extras[0].label(), "bash lint --static-only");
+}
+
+/// forge-ci/soldr#5132: `lint_clippy_args` must not emit `--all-targets` when
+/// the scope already selects targets (like `--lib`) and must not duplicate `--workspace`.
+#[test]
+fn issue_5132_lint_clippy_with_lib_and_workspace_does_not_duplicate() {
+    let with_lib = lint_clippy_args(None, &strings(&["--lib"]), None).unwrap();
+    assert!(
+        !with_lib.contains(&"--all-targets".to_string()),
+        "clippy with --lib must not emit --all-targets: {with_lib:?}"
+    );
+    assert_eq!(
+        with_lib.iter().filter(|a| *a == "--lib").count(),
+        1,
+        "{with_lib:?}"
+    );
+
+    let with_workspace = lint_clippy_args(None, &strings(&["--workspace", "--lib"]), None).unwrap();
+    assert_eq!(
+        with_workspace
+            .iter()
+            .filter(|a| *a == "--workspace")
+            .count(),
+        1,
+        "must not duplicate --workspace: {with_workspace:?}"
+    );
+    assert!(
+        !with_workspace.contains(&"--all-targets".to_string()),
+        "{with_workspace:?}"
+    );
+}
+
+/// forge-ci/soldr#5132: cross-dylint target rewriting must handle `--target=<val>`
+/// without duplicating `--target` and must not panic on a trailing `--target`.
+#[test]
+fn issue_5132_cross_dylint_target_rewrite_handles_equals_and_trailing_target() {
+    let mut plan = LintPlan::parse(&strings(&["rust", "--cross-dylint"])).unwrap();
+    plan.scope = strings(&["--target=old-target"]);
+    let steps = plan
+        .rust_step_args(false, &strings(&["x86_64-pc-windows-msvc"]), None, None)
+        .unwrap();
+    let cross_dylint = &steps
+        .iter()
+        .find(|(_, label, _)| label == "dylint --target x86_64-pc-windows-msvc")
+        .expect("cross dylint step")
+        .2;
+    let target_flags = cross_dylint
+        .iter()
+        .filter(|a| *a == "--target" || a.starts_with("--target="))
+        .count();
+    assert_eq!(
+        target_flags, 1,
+        "cross dylint must not duplicate --target: {cross_dylint:?}"
+    );
+
+    plan.scope = strings(&["--target"]);
+    let steps = plan
+        .rust_step_args(false, &strings(&["x86_64-pc-windows-msvc"]), None, None)
+        .unwrap();
+    let cross_dylint = &steps
+        .iter()
+        .find(|(_, label, _)| label == "dylint --target x86_64-pc-windows-msvc")
+        .expect("cross dylint step")
+        .2;
+    assert!(
+        cross_dylint
+            .windows(2)
+            .any(|pair| pair == ["--target", "x86_64-pc-windows-msvc"]),
+        "{cross_dylint:?}"
+    );
 }

@@ -15,18 +15,16 @@ pub(crate) enum CompilingVerb {
 
 impl CompilingVerb {
     pub(crate) fn from_args(args: &[String]) -> Option<Self> {
-        let index = super::first_cargo_subcommand_index(args)?;
-        let verb = args[index].as_str();
-        match verb {
-            "check" => Some(Self::Check),
-            "clippy" => Some(Self::Clippy),
-            "test" => Some(Self::Test),
-            "build" => Some(Self::Build),
-            "nextest" => match super::first_nextest_verb(args, index)? {
-                "run" => Some(Self::NextestRun),
-                "archive" => Some(Self::NextestArchive),
-                _ => None,
-            },
+        use soldr_core::cargo_args::{
+            BuiltinCargoVerb, CargoSubcommand, NextestVerb, ParsedCargoInvocation,
+        };
+        match ParsedCargoInvocation::parse(args).subcommand? {
+            CargoSubcommand::Builtin(BuiltinCargoVerb::Check) => Some(Self::Check),
+            CargoSubcommand::Builtin(BuiltinCargoVerb::Clippy) => Some(Self::Clippy),
+            CargoSubcommand::Builtin(BuiltinCargoVerb::Test) => Some(Self::Test),
+            CargoSubcommand::Builtin(BuiltinCargoVerb::Build) => Some(Self::Build),
+            CargoSubcommand::Nextest(NextestVerb::Run) => Some(Self::NextestRun),
+            CargoSubcommand::Nextest(NextestVerb::Archive) => Some(Self::NextestArchive),
             _ => None,
         }
     }

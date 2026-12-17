@@ -20,6 +20,7 @@
 //! A caller-set `CARGO_PROFILE_<PROFILE>_CODEGEN_UNITS` always wins.
 
 use crate::core::{CommandTargetEnvExt as _, EnvFamily, EnvKey, EnvName, TargetEnvKey};
+use soldr_core::cargo_args::{CargoProfile, ParsedCargoInvocation};
 
 /// Why a codegen-unit count was chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +52,7 @@ pub(super) fn select(
     args: &[String],
     env: impl Fn(&EnvName) -> Option<String>,
 ) -> Option<Selection> {
-    let profile = cargo_profile(args)?;
+    let profile = ParsedCargoInvocation::parse(args).effective_profile()?;
     let env_var = profile_codegen_units_env(&profile)?;
     if env(&EnvName::Target(env_var.clone())).is_some_and(|value| !value.trim().is_empty()) {
         return None;
@@ -73,7 +74,9 @@ pub(super) fn select(
             }
         };
     }
-    if profile == "release" && env(&EnvKey::SoldrReleaseCi.into()).as_deref() == Some("1") {
+    if profile == CargoProfile::Release
+        && env(&EnvKey::SoldrReleaseCi.into()).as_deref() == Some("1")
+    {
         return Some(Selection {
             env_var,
             units: 1,
@@ -84,43 +87,8 @@ pub(super) fn select(
 }
 
 /// `CARGO_PROFILE_<NAME>_CODEGEN_UNITS`, using Cargo's env-config spelling.
-fn profile_codegen_units_env(profile: &str) -> Option<TargetEnvKey> {
-    EnvFamily::CargoProfileCodegenUnits
-        .try_with_segment(&profile.to_ascii_uppercase().replace('-', "_"))
-}
-
-/// The profile a Cargo invocation compiles with, or `None` when the
-/// subcommand does not compile (or cannot be told from its args).
-fn cargo_profile(args: &[String]) -> Option<String> {
-    let cargo_args: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .take_while(|arg| *arg != "--")
-        .collect();
-    let subcommand = cargo_args
-        .iter()
-        .copied()
-        .find(|arg| !arg.starts_with('-') && !arg.starts_with('+'))?;
-    let mut iter = cargo_args.iter().copied();
-    while let Some(arg) = iter.next() {
-        if arg == "--profile" {
-            return iter.next().map(str::to_string);
-        }
-        if let Some(value) = arg.strip_prefix("--profile=") {
-            return Some(value.to_string());
-        }
-    }
-    let release = cargo_args.contains(&"--release");
-    let profile = match subcommand {
-        _ if release => "release",
-        "install" if !cargo_args.contains(&"--debug") => "release",
-        "bench" => "bench",
-        "t" | "test" | "nextest" => "test",
-        "b" | "build" | "c" | "check" | "r" | "run" | "rustc" | "clippy" | "fix" | "d" | "doc"
-        | "install" => "dev",
-        _ => return None,
-    };
-    Some(profile.to_string())
+fn profile_codegen_units_env(profile: &CargoProfile) -> Option<TargetEnvKey> {
+    EnvFamily::CargoProfileCodegenUnits.try_with_segment(&profile.env_segment())
 }
 
 #[cfg(test)]
@@ -243,5 +211,38 @@ mod tests {
             None
         );
         assert_eq!(select_with(&["fmt"], &[("SOLDR_RELEASE_CI", "1")]), None);
+    }
+
+    /// forge-ci/soldr#5132: leading `--manifest-path`, `-r`, and nextest `--cargo-profile`.
+    #[test]
+    fn issue_5132_manifest_path_before_subcommand_short_r_and_cargo_profile() {
+        let shipping = select_with(
+            &["--manifest-path", "foo/Cargo.toml", "build", "--release"],
+            &[("SOLDR_RELEASE_CI", "1")],
+        )
+        .expect("manifest-path before build --release must select shipping release");
+        assert_eq!(
+            shipping.env_var.name(),
+            "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
+        );
+        assert_eq!(shipping.units, 1);
+        assert_eq!(shipping.reason, Reason::Shipping);
+
+        let short_r = select_with(&["build", "-r"], &[("SOLDR_RELEASE_CI", "1")])
+            .expect("build -r must select shipping release");
+        assert_eq!(
+            short_r.env_var.name(),
+            "CARGO_PROFILE_RELEASE_CODEGEN_UNITS"
+        );
+
+        let nextest = select_with(
+            &["nextest", "run", "--cargo-profile", "ci-nextest"],
+            &[("SOLDR_CODEGEN_UNITS", "4")],
+        )
+        .expect("nextest --cargo-profile must target ci-nextest");
+        assert_eq!(
+            nextest.env_var.name(),
+            "CARGO_PROFILE_CI_NEXTEST_CODEGEN_UNITS"
+        );
     }
 }

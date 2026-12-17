@@ -464,39 +464,12 @@ fn validate_zig_cross_linker(
     Ok(())
 }
 
+use soldr_core::cargo_args::first_nextest_verb_index;
+
 fn first_nextest_verb(args: &[String], nextest_idx: usize) -> Option<&str> {
     first_nextest_verb_index(args, nextest_idx)
         .and_then(|index| args.get(index))
         .map(String::as_str)
-}
-
-fn first_nextest_verb_index(args: &[String], nextest_idx: usize) -> Option<usize> {
-    let mut skip_next = false;
-    for (index, arg) in args.iter().enumerate().skip(nextest_idx + 1) {
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-        if arg == "--" {
-            return None;
-        }
-        if nextest_global_arg_takes_value(arg) {
-            skip_next = !arg.contains('=');
-            continue;
-        }
-        if arg.starts_with('-') {
-            continue;
-        }
-        return Some(index);
-    }
-    None
-}
-
-fn nextest_global_arg_takes_value(arg: &str) -> bool {
-    matches!(arg, "--color" | "--config-file" | "--tool-config-file")
-        || arg.starts_with("--color=")
-        || arg.starts_with("--config-file=")
-        || arg.starts_with("--tool-config-file=")
 }
 
 fn append_blessed_prep_to_subcommand_bootstrap(

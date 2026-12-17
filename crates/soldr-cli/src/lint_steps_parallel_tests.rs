@@ -562,3 +562,30 @@ fn run_ready_steps_caps_concurrent_cross_target_dirs_while_allowing_host_step() 
         .unwrap_or(0);
     assert_eq!(remaining, 0, "lint-targets/ must be empty after wave exit");
 }
+
+/// forge-ci/soldr#5132: `has_explicit_target_dir` must stop at `--`.
+#[test]
+fn issue_5132_has_explicit_target_dir_stops_at_double_dash() {
+    let base = PathBuf::from("/workspace/target");
+    assert!(!has_explicit_target_dir(&[
+        "clippy".into(),
+        "--target".into(),
+        "x86_64-pc-windows-msvc".into(),
+        "--".into(),
+        "--target-dir".into(),
+        "/ignored".into(),
+    ]));
+    assert_eq!(
+        disjoint_target_dir(
+            &base,
+            &[
+                "clippy".into(),
+                "--target".into(),
+                "x86_64-pc-windows-msvc".into(),
+                "--".into(),
+                "--target-dir=/ignored".into(),
+            ]
+        ),
+        Some(base.join("lint-targets/clippy-x86_64-pc-windows-msvc"))
+    );
+}

@@ -78,8 +78,8 @@ impl LibraryBuildPreplacePlan {
         cargo_args: &[String],
         fallback_toolchain: Option<&str>,
     ) -> Option<Self> {
-        let cargo_only = cargo_args_before_separator(cargo_args);
-        let target_dir = PathBuf::from(flag_value(cargo_only, "--target-dir")?);
+        let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(cargo_args);
+        let target_dir = PathBuf::from(parsed.target_dir.as_deref()?);
         let toolchain = target_dir
             .file_name()
             .and_then(|name| name.to_str())
@@ -87,9 +87,11 @@ impl LibraryBuildPreplacePlan {
             .or(fallback_toolchain)
             .filter(|name| !name.is_empty())?
             .to_string();
-        let profile = cargo_profile_dir_name(cargo_only);
+        let profile = parsed
+            .effective_profile()
+            .unwrap_or(soldr_core::cargo_args::CargoProfile::Dev);
         Some(Self {
-            profile_dir: target_dir.join(profile),
+            profile_dir: target_dir.join(profile.target_dir_name()),
             toolchain,
         })
     }
@@ -97,27 +99,6 @@ impl LibraryBuildPreplacePlan {
 
 fn looks_like_dylint_toolchain_dir(name: &str) -> bool {
     name.starts_with("nightly-") || crate::dylint_libraries::is_dated_nightly(name)
-}
-
-fn cargo_args_before_separator(args: &[String]) -> &[String] {
-    match args.iter().position(|arg| arg == "--") {
-        Some(pos) => &args[..pos],
-        None => args,
-    }
-}
-
-fn cargo_profile_dir_name(args: &[String]) -> &str {
-    if let Some(profile) = flag_value(args, "--profile") {
-        return match profile {
-            "dev" => "debug",
-            other => other,
-        };
-    }
-    if args.iter().any(|arg| arg == "--release" || arg == "-r") {
-        "release"
-    } else {
-        "debug"
-    }
 }
 
 pub(crate) fn publish_plain_libraries_as_suffixed(profile_dir: &Path, toolchain: &str) {

@@ -15,23 +15,12 @@ use serde::Serialize;
 
 use super::profile_debug::CargoProfileDebugDefault;
 
-pub(crate) fn cargo_profile(args: &[String]) -> &str {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--" {
-            break;
-        }
-        if arg == "--release" {
-            return "release";
-        }
-        if arg == "--profile" {
-            return iter.next().map(String::as_str).unwrap_or("debug");
-        }
-        if let Some(value) = arg.strip_prefix("--profile=") {
-            return value;
-        }
-    }
-    "debug"
+use soldr_core::cargo_args::{CargoProfile, ParsedCargoInvocation};
+
+pub(crate) fn cargo_profile(args: &[String]) -> CargoProfile {
+    ParsedCargoInvocation::parse(args)
+        .effective_profile()
+        .unwrap_or(CargoProfile::Dev)
 }
 
 pub(crate) use soldr_core::cargo_args::cargo_target_triple;

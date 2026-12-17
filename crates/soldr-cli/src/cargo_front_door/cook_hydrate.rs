@@ -26,6 +26,7 @@ use crate::core::{
 };
 use crate::daemon::client::{self, CookLookupOutcome};
 use kernal_api::log::tracing;
+use soldr_core::cargo_args::{CargoProfile, ParsedCargoInvocation};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -478,27 +479,21 @@ fn resolve_target_triple(manifest_dir: &Path, args: &[String]) -> Option<String>
 /// `[profile.<NAME>]`). Maps to a directory name via
 /// [`profile_dir_name`].
 pub(super) fn resolve_profile_name(args: &[String]) -> String {
-    if let Some(value) = extract_arg_value(args, "--profile") {
-        return value;
-    }
-    if has_flag(args, "--release") {
-        return "release".to_string();
-    }
-    match super::subcommand::first_cargo_subcommand(args) {
-        Some("t" | "test") => "test".to_string(),
-        Some("bench") => "bench".to_string(),
-        _ => "dev".to_string(),
-    }
+    ParsedCargoInvocation::parse(args)
+        .effective_profile()
+        .unwrap_or(CargoProfile::Dev)
+        .as_str()
+        .to_string()
 }
 
 /// Map a cargo profile name to its target/ directory name. cargo writes
 /// `dev` and `test` to `target/debug/`, and `release` and `bench` to
 /// `target/release/`; a custom profile uses its own name.
 pub(crate) fn profile_dir_name(profile: &str) -> &str {
-    match profile {
-        "dev" | "test" => "debug",
-        "bench" => "release",
-        other => other,
+    match CargoProfile::parse(profile) {
+        Some(CargoProfile::Dev | CargoProfile::Test) => "debug",
+        Some(CargoProfile::Release | CargoProfile::Bench) => "release",
+        Some(CargoProfile::Custom(_)) | None => profile,
     }
 }
 
@@ -506,10 +501,10 @@ pub(crate) fn profile_dir_name(profile: &str) -> &str {
 /// directory share a cooked tree, so `test` finds a `dev` archive and `bench`
 /// finds a `release` one (soldr#4108).
 pub(crate) fn cook_index_profile_name(profile: &str) -> &str {
-    match profile {
-        "test" => "dev",
-        "bench" => "release",
-        other => other,
+    match CargoProfile::parse(profile) {
+        Some(CargoProfile::Dev | CargoProfile::Test) => "dev",
+        Some(CargoProfile::Release | CargoProfile::Bench) => "release",
+        Some(CargoProfile::Custom(_)) | None => profile,
     }
 }
 
@@ -612,28 +607,6 @@ pub(crate) fn rustc_version_for_hydrate_with(
             None
         }
     }
-}
-
-fn extract_arg_value(args: &[String], flag: &str) -> Option<String> {
-    let prefix = format!("{flag}=");
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        // Program/test-harness args after `--` are not cargo's (soldr#3694).
-        if arg == "--" {
-            break;
-        }
-        if arg == flag {
-            return iter.next().cloned();
-        }
-        if let Some(rest) = arg.strip_prefix(&prefix) {
-            return Some(rest.to_string());
-        }
-    }
-    None
-}
-
-fn has_flag(args: &[String], flag: &str) -> bool {
-    args.iter().any(|a| a == flag)
 }
 
 #[cfg(test)]
