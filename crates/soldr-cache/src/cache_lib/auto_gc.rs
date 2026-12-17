@@ -60,8 +60,36 @@ pub enum AutoGcPathKind {
     RustupHome,
     /// `~/.soldr/cache` — soldr's own artifact cache.
     SoldrCache,
+    /// `~/.soldr/sdk` (shared tools SDKs) — counted toward quota headroom (soldr#4579).
+    SoldrSdk,
+    /// Broker-owned image copies under the singleton broker root — counted toward
+    /// quota headroom (soldr#4579).
+    BrokerCopies,
     /// A workspace `target/` directory from the soldr registry.
     WorkspaceTarget,
+}
+
+impl AutoGcPathKind {
+    /// Whether bytes stored under this path kind count toward Soldr's
+    /// configured disk quota (`[auto_gc] max_total_gb`, soldr#4579).
+    pub const fn counts_toward_quota(self) -> bool {
+        matches!(
+            self,
+            Self::SoldrCache | Self::SoldrSdk | Self::BrokerCopies | Self::WorkspaceTarget
+        )
+    }
+}
+
+/// Effective pressure headroom: `min(free_bytes, quota_headroom)` when a quota
+/// is active, or `free_bytes` when unlimited (soldr#4579).
+pub fn effective_headroom_bytes(free_bytes: u64, quota_headroom: Option<u64>) -> u64 {
+    quota_headroom.map_or(free_bytes, |quota| free_bytes.min(quota))
+}
+
+/// Remaining headroom under `max_total_gb` given `used_bytes`, or `None` when
+/// `max_total_gb == 0` (unlimited) (soldr#4579).
+pub fn quota_headroom_for_usage(max_total_gb: u64, used_bytes: u64) -> Option<u64> {
+    (max_total_gb > 0).then(|| max_total_gb.saturating_mul(GIB).saturating_sub(used_bytes))
 }
 
 /// Trait abstracting disk-free probing so tests can plug in a fixed
@@ -74,6 +102,11 @@ pub trait DiskFreeProbe {
     /// Capacity of the same volume. Unknown capacity preserves the
     /// absolute GiB thresholds, including for older custom probes.
     fn capacity_bytes(&self, _path: &Path) -> Option<u64> {
+        None
+    }
+    /// Remaining bytes under Soldr's configured disk quota for the volume
+    /// backing `path`, or `None` when no quota is configured (soldr#4579).
+    fn quota_headroom_bytes(&self, _path: &Path) -> Option<u64> {
         None
     }
 }
@@ -281,7 +314,9 @@ pub fn plan_auto_gc<D: DiskFreeProbe, V: VolumeProbe>(
         .into_iter()
         .filter_map(|(volume_key, paths)| {
             let probe_path = paths.first()?.path.clone();
-            let free_bytes = disk.free_bytes(&probe_path)?;
+            let disk_free = disk.free_bytes(&probe_path)?;
+            let free_bytes =
+                effective_headroom_bytes(disk_free, disk.quota_headroom_bytes(&probe_path));
             let (trigger_bytes, target_bytes) =
                 free_space_thresholds(config, disk.capacity_bytes(&probe_path));
             if free_bytes >= trigger_bytes {
@@ -322,6 +357,7 @@ mod tests {
         per_volume: HashMap<String, u64>,
         volume_for: HashMap<PathBuf, String>,
         capacity: Option<u64>,
+        quota_headroom: Option<u64>,
     }
 
     impl FixedDisk {
@@ -330,6 +366,7 @@ mod tests {
                 per_volume: HashMap::new(),
                 volume_for: HashMap::new(),
                 capacity: None,
+                quota_headroom: None,
             }
         }
 
@@ -353,6 +390,10 @@ mod tests {
 
         fn capacity_bytes(&self, _path: &Path) -> Option<u64> {
             self.capacity
+        }
+
+        fn quota_headroom_bytes(&self, _path: &Path) -> Option<u64> {
+            self.quota_headroom
         }
     }
 
@@ -385,6 +426,44 @@ mod tests {
         assert_eq!(plans[0].target_bytes, 300 * GIB);
         assert_eq!(next_tier(250 * GIB, plans[0].target_bytes, 1), Some(2));
         assert_eq!(next_tier(300 * GIB, plans[0].target_bytes, 1), None);
+    }
+
+    #[test]
+    fn quota_headroom_triggers_pressure_even_when_disk_has_plenty_of_free_space() {
+        let mut probe = FixedDisk::new();
+        probe.add("C", 500 * GIB).map(&p("C:/soldr"), "C");
+        probe.quota_headroom = Some(5 * GIB);
+        let plans = plan_auto_gc(
+            &AutoGcConfig::default(),
+            &[AutoGcPath {
+                kind: AutoGcPathKind::SoldrCache,
+                path: p("C:/soldr"),
+            }],
+            &probe,
+            &probe,
+        );
+        assert_eq!(
+            plans.len(),
+            1,
+            "soldr#4579: quota headroom below trigger must trigger pressure GC even with 500 GiB disk free"
+        );
+        assert_eq!(plans[0].free_bytes, 5 * GIB);
+    }
+
+    #[test]
+    fn sdk_and_broker_copies_count_toward_quota_footprint() {
+        assert!(AutoGcPathKind::SoldrCache.counts_toward_quota());
+        assert!(AutoGcPathKind::SoldrSdk.counts_toward_quota());
+        assert!(AutoGcPathKind::BrokerCopies.counts_toward_quota());
+        assert!(AutoGcPathKind::WorkspaceTarget.counts_toward_quota());
+        assert!(!AutoGcPathKind::CargoHome.counts_toward_quota());
+        assert!(!AutoGcPathKind::RustupHome.counts_toward_quota());
+
+        assert_eq!(quota_headroom_for_usage(0, 50 * GIB), None);
+        assert_eq!(quota_headroom_for_usage(100, 92 * GIB), Some(8 * GIB));
+        assert_eq!(quota_headroom_for_usage(100, 120 * GIB), Some(0));
+        assert_eq!(effective_headroom_bytes(500 * GIB, Some(8 * GIB)), 8 * GIB);
+        assert_eq!(effective_headroom_bytes(4 * GIB, Some(8 * GIB)), 4 * GIB);
     }
 
     #[test]

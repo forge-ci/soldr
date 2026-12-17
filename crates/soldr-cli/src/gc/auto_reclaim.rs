@@ -2,8 +2,7 @@ fn nightly_toolchain_available() -> bool {
     let Ok(output) = crate::platform::wait::output_for(
         std::process::Command::new("rustup").args(["toolchain", "list"]),
         crate::platform::wait::PROBE,
-    )
-    else {
+    ) else {
         return false;
     };
     if !output.status.success() {
@@ -113,6 +112,22 @@ fn enumerate_auto_gc_paths(paths: &SoldrPaths) -> Vec<crate::cache_lib::auto_gc:
         kind: crate::cache_lib::auto_gc::AutoGcPathKind::SoldrCache,
         path: paths.cache.clone(),
     });
+    // soldr#4579: account for managed SDKs and singleton broker image copies
+    // in volume grouping and quota headroom calculations.
+    let sdk_root = paths.shared_tools_root.join("sdk");
+    if sdk_root.exists() {
+        out.push(crate::cache_lib::auto_gc::AutoGcPath {
+            kind: crate::cache_lib::auto_gc::AutoGcPathKind::SoldrSdk,
+            path: sdk_root,
+        });
+    }
+    let broker_root = crate::daemon::service_definition::broker_owned_paths().root;
+    if broker_root.exists() {
+        out.push(crate::cache_lib::auto_gc::AutoGcPath {
+            kind: crate::cache_lib::auto_gc::AutoGcPathKind::BrokerCopies,
+            path: broker_root,
+        });
+    }
     if let Ok(rows) = super::daemon_registry_rows(paths) {
         for row in rows {
             if row.path.exists() {
@@ -130,6 +145,61 @@ fn enumerate_auto_gc_paths(paths: &SoldrPaths) -> Vec<crate::cache_lib::auto_gc:
 /// Unix uses the device id from `stat()`. Falls back to the canonical
 /// path's root component when neither is available.
 struct SystemVolumeProbe;
+
+/// Volume probe that layers Soldr's configured `max_total_gb` quota headroom
+/// (accounting for cache, targets, SDKs, and broker copies) onto physical
+/// volume free space (soldr#4579).
+struct QuotaAwareVolumeProbe {
+    max_total_gb: u64,
+    accounted_paths: Vec<crate::cache_lib::auto_gc::AutoGcPath>,
+}
+
+impl QuotaAwareVolumeProbe {
+    fn new(max_total_gb: u64, accounted_paths: Vec<crate::cache_lib::auto_gc::AutoGcPath>) -> Self {
+        Self {
+            max_total_gb,
+            accounted_paths,
+        }
+    }
+
+    fn accounted_usage_on_volume(&self, volume_key: &str) -> u64 {
+        use crate::cache_lib::auto_gc::VolumeProbe as _;
+        self.accounted_paths
+            .iter()
+            .filter(|entry| entry.kind.counts_toward_quota())
+            .filter(|entry| {
+                SystemVolumeProbe.volume_key(&entry.path).as_deref() == Some(volume_key)
+            })
+            .map(|entry| crate::cache_lib::target_registry::directory_size(&entry.path))
+            .fold(0u64, u64::saturating_add)
+    }
+}
+
+impl crate::cache_lib::auto_gc::DiskFreeProbe for QuotaAwareVolumeProbe {
+    fn free_bytes(&self, path: &std::path::Path) -> Option<u64> {
+        SystemVolumeProbe.free_bytes(path)
+    }
+
+    fn capacity_bytes(&self, path: &std::path::Path) -> Option<u64> {
+        SystemVolumeProbe.capacity_bytes(path)
+    }
+
+    fn quota_headroom_bytes(&self, path: &std::path::Path) -> Option<u64> {
+        if self.max_total_gb == 0 {
+            return None;
+        }
+        use crate::cache_lib::auto_gc::VolumeProbe as _;
+        let key = SystemVolumeProbe.volume_key(path)?;
+        let used = self.accounted_usage_on_volume(&key);
+        crate::cache_lib::auto_gc::quota_headroom_for_usage(self.max_total_gb, used)
+    }
+}
+
+impl crate::cache_lib::auto_gc::VolumeProbe for QuotaAwareVolumeProbe {
+    fn volume_key(&self, path: &std::path::Path) -> Option<String> {
+        SystemVolumeProbe.volume_key(path)
+    }
+}
 
 impl crate::cache_lib::auto_gc::DiskFreeProbe for SystemVolumeProbe {
     fn free_bytes(&self, path: &std::path::Path) -> Option<u64> {
@@ -153,7 +223,10 @@ fn volume_key_for_path(path: &std::path::Path) -> Option<String> {
     crate::platform::fs::volume::identity(path)
 }
 
-pub(super) fn append_auto_gc_log_line(log_path: &std::path::Path, line: &str) -> std::io::Result<()> {
+pub(super) fn append_auto_gc_log_line(
+    log_path: &std::path::Path,
+    line: &str,
+) -> std::io::Result<()> {
     if let Some(parent) = log_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
