@@ -46,7 +46,7 @@ pub(crate) struct AttestationChild {
 }
 
 pub(crate) enum WaveMode<'a> {
-    Standard(bool),
+    Standard(crate::front_door_policy::ProgressVerbosity),
     Attestation(&'a mut [AttestationChild]),
 }
 
@@ -254,8 +254,7 @@ impl RunningStep {
 struct WaveLaunchContext<'a> {
     soldr: &'a Path,
     base_target_dir: &'a Path,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
     concurrency: usize,
     verbose_progress: bool,
 }
@@ -287,12 +286,7 @@ fn spawn_wave_step(
             &mut child.command
         }
     } else {
-        standard_command = cargo_step_command(
-            ctx.soldr,
-            args,
-            ctx.cache_enabled,
-            ctx.trust_inherited_soldr_env,
-        );
+        standard_command = cargo_step_command(ctx.soldr, args, ctx.policy);
         if let Some(target_dir) = disjoint_target_dir(ctx.base_target_dir, args) {
             standard_command.env_key(crate::core::EnvKey::CargoTargetDir, target_dir);
         }
@@ -347,20 +341,21 @@ pub(crate) fn run_parallel_wave(
     wave: &[&PlannedStep],
     soldr: &Path,
     cwd: &Path,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
     concurrency: usize,
     mut mode: WaveMode<'_>,
 ) -> Result<ParallelWaveOutcome, SoldrError> {
     let attesting = matches!(mode, WaveMode::Attestation(_));
-    let verbose_progress = matches!(mode, WaveMode::Standard(true));
+    let verbose_progress = matches!(
+        mode,
+        WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Verbose)
+    );
     let concurrency = concurrency.max(1);
     let base_target_dir = find_base_target_dir(cwd);
     let ctx = WaveLaunchContext {
         soldr,
         base_target_dir: &base_target_dir,
-        cache_enabled,
-        trust_inherited_soldr_env,
+        policy,
         concurrency,
         verbose_progress,
     };

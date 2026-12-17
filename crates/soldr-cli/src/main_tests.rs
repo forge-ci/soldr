@@ -113,6 +113,7 @@ fn prepend_path_dirs_preserves_declared_priority() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn gc_cli_parses_summary_and_purge_modes() {
     let summary = Cli::try_parse_from(["soldr", "gc", "--json"]).unwrap();
     match summary.command {

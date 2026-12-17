@@ -284,6 +284,7 @@ fn release_requested_in(args: &[String]) -> bool {
 /// No I/O and no env reads — the host is injected — so this is the piece worth
 /// unit-testing, and it is the only place the wheel surface decides anything.
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn plan_for_host(args: &WheelArgs, host: &WheelHost) -> Result<WheelPlan, SoldrError> {
     let rest = args.rest.as_slice();
     let requested = args
@@ -510,8 +511,7 @@ pub fn abi3_scope_check(
 /// redirected).
 pub(crate) fn maturin_invocation(
     args: &WheelArgs,
-    no_cache: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<Vec<String>, SoldrError> {
     let plan = plan_for_host(args, &WheelHost::current())?;
 
@@ -545,10 +545,10 @@ pub(crate) fn maturin_invocation(
     }
 
     let mut argv = Vec::with_capacity(plan.argv.len() + 2);
-    if no_cache {
+    if policy.cache.is_disabled() {
         argv.push("--no-cache".to_string());
     }
-    if trust_inherited_soldr_env {
+    if policy.trust_inherited_env() {
         argv.push("--trust-inherited-soldr-env".to_string());
     }
     argv.extend(plan.argv);

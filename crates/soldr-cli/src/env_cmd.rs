@@ -65,6 +65,7 @@ pub(crate) async fn dispatch(
 /// Credential values and proxy URLs with embedded authentication must
 /// never reach diagnostics, including JSON and invalid-value messages.
 /// These keys are opaque strings, so only presence matters to the listing.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn listed_value(key: EnvKey) -> Result<String, std::env::VarError> {
     match key {
         EnvKey::ActionsIdTokenRequestToken

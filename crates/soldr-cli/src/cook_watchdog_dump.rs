@@ -248,6 +248,7 @@ pub(crate) fn run_dumps_command(command: DumpsSubcommand) -> Result<(), crate::c
 /// Terminate every descendant of this process (the cook subprocess tree).
 /// Best-effort: a process that already exited or refuses signals is simply
 /// skipped, because the caller is already returning a hard error either way.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(crate) fn terminate_cook_descendants() {
     let table = metadata::snapshot();
     let current = std::process::id();

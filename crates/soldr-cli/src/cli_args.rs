@@ -81,6 +81,7 @@ help                   Print this message or the help of the given subcommand\n\
     help_template = "{about-with-newline}\n{usage-heading} {usage}\n\n{before-help}Options:\n{options}{after-help}",
     max_term_width = 80
 )]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(crate) struct Cli {
     #[arg(
         long,

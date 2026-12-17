@@ -378,7 +378,7 @@ async fn run_once_with_lease_state(
     let zccache_pressure = status
         .zccache
         .as_ref()
-        .is_some_and(|report| report.pressure != "none");
+        .is_some_and(|report| report.pressure.is_active());
     let local_pressure = root_below_pressure_threshold(
         &context.paths,
         status.filesystem_free_bytes,
@@ -667,9 +667,9 @@ fn legacy_zccache_outcome(
     now: SystemTime,
     policy_actions: &[crate::cache_lib::gc_policy::EvictionAction],
 ) -> Option<ComponentOutcome> {
-    let action = policy_actions
-        .iter()
-        .find(|action| action.category_id == "legacy_zccache")?;
+    let action = policy_actions.iter().find(|action| {
+        action.category_id == crate::cache_lib::gc_policy::GcCategoryId::LegacyZccache
+    })?;
     let default_age = if kind == MaintenanceKind::Full {
         FULL_STALE_AGE
     } else {
@@ -721,7 +721,9 @@ fn run_local_components(
     let mut out = LocalOutcomes::default();
     let config = paths.load_config();
     let policy_actions = daemon_policy_actions(config.as_ref().cloned().unwrap_or_default(), kind);
-    let has_action = |id: &str| policy_actions.iter().any(|action| action.category_id == id);
+    use crate::cache_lib::gc_policy::GcCategoryId;
+    let has_action =
+        |id: GcCategoryId| policy_actions.iter().any(|action| action.category_id == id);
     // soldr#3329: retired stores have zero hit value, so they are reclaimed
     // before any collector that evicts live cache content.
     if let Some(legacy) = legacy_zccache_outcome(paths, kind, now, &policy_actions) {
@@ -746,13 +748,13 @@ fn run_local_components(
     out.cargo_targets = build_safe.cargo_targets;
     out.retired_versions = build_safe.retired_versions;
     match &config {
-        Ok(config) if has_action("cook") => {
+        Ok(config) if has_action(GcCategoryId::Cook) => {
             let cook = crate::cache_lib::cook_gc::cook_evict_pass_with_absolute_age(
                 paths,
                 &config.cook,
                 policy_actions
                     .iter()
-                    .find(|action| action.category_id == "cook")
+                    .find(|action| action.category_id == GcCategoryId::Cook)
                     .and_then(|action| action.older_than),
             );
             out.cook = ComponentOutcome {
@@ -789,12 +791,12 @@ fn run_local_components(
         error: (history.failed > 0).then(|| format!("{} history deletion errors", history.failed)),
     };
 
-    if has_action("pep517_targets") {
+    if has_action(GcCategoryId::Pep517Targets) {
         (out.pep517_targets, out.pep517_wheels) =
             build_safe_gc::sweep_pep517(paths, now, &policy_actions);
     }
 
-    if has_action("trash") {
+    if has_action(GcCategoryId::Trash) {
         match crate::cache_lib::trash_gc::sweep_trash(paths) {
             Ok(trash) => {
                 out.trash.items_removed = trash.removed;
@@ -806,11 +808,11 @@ fn run_local_components(
     }
 
     if let Ok(config) = &config {
-        if has_action("workspace_targets") {
+        if has_action(GcCategoryId::WorkspaceTargets) {
             out.workspace_targets = sweep_workspace_targets(paths, config, kind);
         }
     }
-    if has_action("daemon_events") {
+    if has_action(GcCategoryId::DaemonEvents) {
         // Defer scheduled background table pruning on the immediate t=0 startup
         // tick so fresh daemon bringup never races immediate CLI queries (e.g.
         // `soldr logs show`), while explicit `run_once` / `run_manual_root`

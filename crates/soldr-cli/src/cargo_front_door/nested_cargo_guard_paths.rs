@@ -46,6 +46,7 @@ pub(crate) fn canonicalish(path: &Path) -> PathBuf {
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(super) fn lexical_normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {

@@ -348,21 +348,72 @@ pub struct CompileLifecycle {
     pub started_at_ms: i64,
 }
 
+/// Typed compile cache outcome carried on [`CompileResponseBody`] and
+/// streaming `CompileDone` (soldr#5136). Wire encoding preserves `1=Hit`,
+/// `2=Miss`, `3=Error`, `0=Unknown` (infra failure sentinel).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheOutcome {
+    Hit,
+    Miss,
+    Error,
+    /// Infrastructure failure before a compile cache verdict was reached (`-1`).
+    InfraFailure,
+    #[default]
+    Unknown,
+}
+
+impl CacheOutcome {
+    #[must_use]
+    pub const fn to_wire(self) -> i32 {
+        match self {
+            Self::Hit => 1,
+            Self::Miss => 2,
+            Self::Error => 3,
+            Self::InfraFailure => -1,
+            Self::Unknown => 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_wire(raw: i32) -> Self {
+        match raw {
+            1 => Self::Hit,
+            2 => Self::Miss,
+            3 => Self::Error,
+            -1 => Self::InfraFailure,
+            _ => Self::Unknown,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Miss => "miss",
+            Self::Error => "error",
+            Self::InfraFailure => "infra_failure",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl std::fmt::Display for CacheOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A completed compile's result from the embedded service. Carries the captured rustc
 /// output verbatim so the wrapper can replay it onto its own stdout /
-/// stderr before exiting with `exit_code`. `cache_outcome` mirrors
-/// `zccache::embedded::CacheOutcome` (1=Hit, 2=Miss, 3=Error); the
-/// wrapper does not act on it today but it is forwarded so future
-/// audit/profiling work can correlate.
+/// stderr before exiting with `exit_code`.
 #[derive(Debug, Clone)]
 pub struct CompileResponseBody {
     pub exit_code: i32,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub cached: bool,
-    /// 1=Hit, 2=Miss, 3=Error. Matches the zccache `CacheOutcome`
-    /// integer encoding so we don't introduce a soldr-side enum.
-    pub cache_outcome: i32,
+    pub cache_outcome: CacheOutcome,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -499,7 +550,10 @@ impl CacheFlushInfo {
         self.complete
             && self.pending_writes_drained
             && self.index_writer_drained
-            && self.steps.iter().all(|step| step.status == "completed")
+            && self
+                .steps
+                .iter()
+                .all(|step| step.status == FlushStepStatus::Completed)
     }
 
     pub fn incomplete_reason(&self) -> String {
@@ -513,7 +567,7 @@ impl CacheFlushInfo {
         reasons.extend(
             self.steps
                 .iter()
-                .filter(|step| step.status != "completed")
+                .filter(|step| step.status != FlushStepStatus::Completed)
                 .map(|step| match &step.error {
                     Some(error) => format!("{}={} ({error})", step.step, step.status),
                     None => format!("{}={}", step.step, step.status),
@@ -526,12 +580,47 @@ impl CacheFlushInfo {
     }
 }
 
+/// Closed set of per-step cache flush statuses (soldr#5136).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlushStepStatus {
+    Completed,
+    #[default]
+    Failed,
+    TimedOut,
+}
+
+impl FlushStepStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::TimedOut => "timed_out",
+        }
+    }
+
+    #[must_use]
+    pub fn from_wire(raw: &str) -> Self {
+        match raw {
+            "completed" => Self::Completed,
+            "timed_out" => Self::TimedOut,
+            _ => Self::Failed,
+        }
+    }
+}
+
+impl std::fmt::Display for FlushStepStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Result of one named embedded-cache persistence step.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheFlushStepInfo {
     pub step: String,
-    /// Stable lowercase identifier: `completed`, `failed`, or `timed_out`.
-    pub status: String,
+    pub status: FlushStepStatus,
     pub error: Option<String>,
 }
 
@@ -561,6 +650,34 @@ pub struct StagedProfileInfo {
     pub failures: std::collections::BTreeMap<String, u64>,
 }
 
+/// Compile-dispatch backend advertised in [`StatusInfo`] (soldr#5136).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompileBackend {
+    #[default]
+    Embedded,
+}
+
+impl CompileBackend {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Embedded => COMPILE_BACKEND_EMBEDDED,
+        }
+    }
+
+    #[must_use]
+    pub fn from_wire(_raw: &str) -> Self {
+        Self::Embedded
+    }
+}
+
+impl std::fmt::Display for CompileBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusInfo {
     pub version: u32,
@@ -571,12 +688,12 @@ pub struct StatusInfo {
     pub request_count: u64,
     /// Cook-index aggregate stats (issue #576).
     pub cook_stats: Option<CookStats>,
-    /// Compile-dispatch backend label. Always [`COMPILE_BACKEND_EMBEDDED`]
+    /// Compile-dispatch backend label. Always [`CompileBackend::Embedded`]
     /// since #980 L1's second pass — the legacy "wrapped" fork-zccache.exe
     /// backend is gone. Field retained on the wire so v6 status snapshots
     /// stay stable for telemetry consumers.
     #[serde(default)]
-    pub compile_backend: String,
+    pub compile_backend: CompileBackend,
     /// soldr#2023: the compile-concurrency limit this daemon applied when it
     /// started, and the precedence tier it came from.
     ///
@@ -706,13 +823,13 @@ mod tests {
             index_writer_drained: true,
             steps: vec![CacheFlushStepInfo {
                 step: "depgraph".into(),
-                status: "completed".into(),
+                status: FlushStepStatus::Completed,
                 error: None,
             }],
             ..Default::default()
         };
         assert!(report.is_complete());
-        report.steps[0].status = "failed".into();
+        report.steps[0].status = FlushStepStatus::Failed;
         assert!(!report.is_complete());
     }
 
@@ -725,7 +842,7 @@ mod tests {
             uptime_secs: 0,
             request_count: 0,
             cook_stats: None,
-            compile_backend: COMPILE_BACKEND_EMBEDDED.to_string(),
+            compile_backend: CompileBackend::Embedded,
             compile_jobs: 8,
             compile_jobs_source: "default".to_string(),
             in_flight_compiles: Some(0),

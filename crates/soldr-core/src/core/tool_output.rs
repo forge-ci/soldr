@@ -144,7 +144,9 @@ pub fn run_small_tool_with_sinks(
     if output.status.success() {
         Ok(output)
     } else {
-        Err(SoldrError::Other(describe_tool_failure(context, &output)))
+        Err(SoldrError::CommandFailed {
+            message: describe_tool_failure(context, &output),
+        })
     }
 }
 
@@ -172,11 +174,11 @@ pub fn rustc_version_line_with_sinks(
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(str::to_string)
-        .ok_or_else(|| {
-            SoldrError::Other(format!(
+        .ok_or_else(|| SoldrError::CommandFailed {
+            message: format!(
                 "{context} printed no version line (stderr: {})",
                 stderr_excerpt(&output)
-            ))
+            ),
         })
 }
 

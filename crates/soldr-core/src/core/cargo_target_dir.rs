@@ -56,14 +56,17 @@ pub fn target_dir_holds_test_binary(dir: &Path, binary: Option<&OsStr>) -> bool 
 pub fn forbid_test_suite_target_tripwire(dir: &Path) -> Result<(), super::SoldrError> {
     let binary = crate::core::EnvKey::SoldrTestForbidTargetContaining.get_os();
     if target_dir_holds_test_binary(dir, binary.as_deref()) {
-        return Err(super::SoldrError::Other(format!(
-            "test tripwire: this build resolved Cargo target directory {}, which holds \
-             the running test binary {}; its hooks would modify the suite's own \
-             target tree. Give the fixture its own CARGO_TARGET_DIR or run it from a \
-             temporary workspace ({FORBID_TARGET_CONTAINING_ENV_VAR}, soldr#3203)",
-            dir.display(),
-            Path::new(binary.as_deref().unwrap_or_default()).display()
-        )));
+        return Err(super::SoldrError::TripwireBlocked {
+            env_var: FORBID_TARGET_CONTAINING_ENV_VAR,
+            message: format!(
+                "test tripwire: this build resolved Cargo target directory {}, which holds \
+                 the running test binary {}; its hooks would modify the suite's own \
+                 target tree. Give the fixture its own CARGO_TARGET_DIR or run it from a \
+                 temporary workspace ({FORBID_TARGET_CONTAINING_ENV_VAR}, soldr#3203)",
+                dir.display(),
+                Path::new(binary.as_deref().unwrap_or_default()).display()
+            ),
+        });
     }
     Ok(())
 }
@@ -255,6 +258,7 @@ fn excludes(workspace: &toml::Value, root: &Path, member: &Path) -> bool {
 
 /// Cargo reports a `package.workspace` root with `..` resolved, so this path
 /// is normalized; config-relative target dirs are not.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn lexically_normal(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {

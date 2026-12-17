@@ -44,7 +44,8 @@ use crate::zccache_embedded::{CompileDone, CompileOutput, SoldrZccacheService};
 /// attribute it to soldr, not to the code being compiled.
 pub(crate) const SESSION_INFRA_EXIT_CODE: i32 = 111;
 /// `cache_outcome` sentinel for an infra failure (not a real cache decision).
-const SESSION_INFRA_CACHE_OUTCOME: i32 = -1;
+const SESSION_INFRA_CACHE_OUTCOME: crate::daemon::protocol::CacheOutcome =
+    crate::daemon::protocol::CacheOutcome::InfraFailure;
 
 /// Serve one SESSION compile connection: read the opening `SessionStart`, build
 /// the request via the shared parser, and dispatch it through the embedded

@@ -27,6 +27,7 @@ pub fn submit_request_with_timeout(
 
 /// Add operation context after platform-specific error classification, so a
 /// missing daemon, busy Windows pipe, or protocol mismatch retains its meaning.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn request_transport_error(
     endpoint: &Path,
     request: &Request,
@@ -110,6 +111,7 @@ fn note_missing_ack(req: &Request, reason: &str) {
 /// Split out so it can be asserted on. The emitter cannot be: it runs in the
 /// wrapper process, and a test that captured stderr in-process would be
 /// testing the harness rather than the message.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(crate) fn missing_ack_message(req: &Request, reason: &str) -> String {
     // Named rather than `{req:?}`: the Debug of a touch carries the full
     // target path, which is the one thing a reader already knows and the one

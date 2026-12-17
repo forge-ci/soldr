@@ -90,20 +90,27 @@ impl Target {
     }
 }
 
-// Keep the raw slot count private even to the admission and capacity modules.
+// Keep the raw slot count private even to the admission and capacity modules,
+// backed by `BoundedConcurrency` so `floor <= current <= ceiling` holds by
+// construction (soldr#4968 / soldr#5136).
 mod limit {
     use super::Target;
+    use soldr_core::core::BoundedConcurrency;
+    use std::num::NonZeroUsize;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub(super) struct CompileLimit(usize);
+    pub(super) struct CompileLimit(BoundedConcurrency);
 
     impl CompileLimit {
         pub(super) fn new(slots: usize, target: Target) -> Self {
-            Self(slots.clamp(target.floor, target.ceiling))
+            let floor = NonZeroUsize::new(target.floor.max(1)).unwrap_or(NonZeroUsize::MIN);
+            let ceiling = NonZeroUsize::new(target.ceiling.max(floor.get())).unwrap_or(floor);
+            let bounded = BoundedConcurrency::at_floor(floor, ceiling).set(slots);
+            Self(bounded)
         }
 
         pub(super) fn slots(self) -> usize {
-            self.0
+            self.0.current().get()
         }
     }
 }

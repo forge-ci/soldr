@@ -71,6 +71,7 @@ pub enum StripError {
 }
 
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub struct StripTargetOptions {
     /// Path to a cargo `target/` directory to scan. Subdirectories
     /// matching profile-shaped layouts (`target/<profile>/`) are

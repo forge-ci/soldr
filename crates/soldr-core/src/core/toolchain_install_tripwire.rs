@@ -39,11 +39,14 @@ pub fn forbid_toolchain_install_tripwire(action: &str) -> Result<(), SoldrError>
         .ok();
     let fake_rustup = crate::core::EnvKey::SoldrTestRustupBin.get_os();
     if toolchain_install_forbidden(tripwire.as_deref(), fake_rustup.as_deref()) {
-        return Err(SoldrError::Other(format!(
-            "test tripwire: `{action}` would download a Rust toolchain, but \
-             {FORBID_TOOLCHAIN_INSTALL_ENV_VAR} is set; give the test a fake rustup \
-             through {TEST_RUSTUP_BIN_ENV_VAR} (soldr#3195)"
-        )));
+        return Err(SoldrError::TripwireBlocked {
+            env_var: FORBID_TOOLCHAIN_INSTALL_ENV_VAR,
+            message: format!(
+                "test tripwire: `{action}` would download a Rust toolchain, but \
+                 {FORBID_TOOLCHAIN_INSTALL_ENV_VAR} is set; give the test a fake rustup \
+                 through {TEST_RUSTUP_BIN_ENV_VAR} (soldr#3195)"
+            ),
+        });
     }
     Ok(())
 }

@@ -28,6 +28,7 @@ impl Context {
     }
 
     /// The adapter claiming `args`, if it is a pure check.
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     pub fn profile_for(&self, args: &[String]) -> Option<&profiles::Profile> {
         match profiles::match_invocation(&self.profiles, args) {
             Match::Check(profile) => Some(profile),

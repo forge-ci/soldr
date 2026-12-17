@@ -63,10 +63,54 @@ pub struct RetentionPolicy {
     pub keep_newest: u32,
 }
 
+/// Closed set of GC eviction categories (soldr#5136).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GcCategoryId {
+    Scratch,
+    Trash,
+    InstallSource,
+    DaemonEvents,
+    Verdicts,
+    History,
+    Pep517Targets,
+    Pep517Wheels,
+    Cook,
+    WorkspaceTargets,
+    ZccacheCompile,
+    LegacyZccache,
+}
+
+impl GcCategoryId {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scratch => "scratch",
+            Self::Trash => "trash",
+            Self::InstallSource => "install_source",
+            Self::DaemonEvents => "daemon_events",
+            Self::Verdicts => "verdicts",
+            Self::History => "history",
+            Self::Pep517Targets => "pep517_targets",
+            Self::Pep517Wheels => "pep517_wheels",
+            Self::Cook => "cook",
+            Self::WorkspaceTargets => "workspace_targets",
+            Self::ZccacheCompile => "zccache_compile",
+            Self::LegacyZccache => "legacy_zccache",
+        }
+    }
+}
+
+impl std::fmt::Display for GcCategoryId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// One registry entry. Adding a category is intentionally a single entry.
 #[derive(Debug, Clone, Copy)]
 pub struct GcCategory {
-    pub id: &'static str,
+    pub id: GcCategoryId,
     pub label: &'static str,
     pub cost_tier: CostTier,
     pub retention: RetentionPolicy,
@@ -90,7 +134,7 @@ pub struct GcContext {
 /// A concrete decision for an executor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvictionAction {
-    pub category_id: &'static str,
+    pub category_id: GcCategoryId,
     pub label: &'static str,
     pub cost_tier: CostTier,
     pub older_than: Option<Duration>,
@@ -161,7 +205,7 @@ fn workspace_targets(ctx: &GcContext) -> bool {
 pub fn registry() -> Vec<GcCategory> {
     vec![
         GcCategory {
-            id: "scratch",
+            id: GcCategoryId::Scratch,
             label: "scratch tmp",
             cost_tier: CostTier::Scratch,
             retention: RetentionPolicy {
@@ -176,7 +220,7 @@ pub fn registry() -> Vec<GcCategory> {
             protect: always,
         },
         GcCategory {
-            id: "trash",
+            id: GcCategoryId::Trash,
             label: "release-worktree trash",
             cost_tier: CostTier::Trash,
             retention: RetentionPolicy {
@@ -191,7 +235,7 @@ pub fn registry() -> Vec<GcCategory> {
             protect: always,
         },
         GcCategory {
-            id: "install_source",
+            id: GcCategoryId::InstallSource,
             label: "install source cache",
             cost_tier: CostTier::NetworkRefetch,
             retention: RetentionPolicy {
@@ -206,7 +250,7 @@ pub fn registry() -> Vec<GcCategory> {
             protect: always,
         },
         GcCategory {
-            id: "daemon_events",
+            id: GcCategoryId::DaemonEvents,
             label: "daemon events",
             cost_tier: CostTier::EventLog,
             retention: RetentionPolicy {
@@ -221,7 +265,7 @@ pub fn registry() -> Vec<GcCategory> {
             protect: daemon_events,
         },
         GcCategory {
-            id: "verdicts",
+            id: GcCategoryId::Verdicts,
             label: "verdict store",
             cost_tier: CostTier::EventLog,
             retention: RetentionPolicy {
@@ -236,7 +280,7 @@ pub fn registry() -> Vec<GcCategory> {
             protect: pressure_or_full,
         },
         GcCategory {
-            id: "history",
+            id: GcCategoryId::History,
             label: "build history",
             cost_tier: CostTier::BuildHistory,
             retention: RetentionPolicy {
@@ -251,7 +295,7 @@ pub fn registry() -> Vec<GcCategory> {
             protect: always,
         },
         GcCategory {
-            id: "pep517_targets",
+            id: GcCategoryId::Pep517Targets,
             label: "pep517 targets",
             cost_tier: CostTier::Pep517Build,
             retention: RetentionPolicy {
@@ -266,7 +310,7 @@ pub fn registry() -> Vec<GcCategory> {
             protect: pressure_or_full,
         },
         GcCategory {
-            id: "pep517_wheels",
+            id: GcCategoryId::Pep517Wheels,
             label: "pep517 wheels",
             cost_tier: CostTier::Pep517Build,
             retention: RetentionPolicy {
@@ -281,7 +325,7 @@ pub fn registry() -> Vec<GcCategory> {
             protect: pressure_or_full,
         },
         GcCategory {
-            id: "cook",
+            id: GcCategoryId::Cook,
             label: "cook artifacts",
             cost_tier: CostTier::CookArtifact,
             retention: RetentionPolicy {
@@ -296,7 +340,7 @@ pub fn registry() -> Vec<GcCategory> {
             protect: cook,
         },
         GcCategory {
-            id: "workspace_targets",
+            id: GcCategoryId::WorkspaceTargets,
             label: "workspace target dirs",
             cost_tier: CostTier::WorkspaceTarget,
             retention: RetentionPolicy {
@@ -311,7 +355,7 @@ pub fn registry() -> Vec<GcCategory> {
             protect: workspace_targets,
         },
         GcCategory {
-            id: "zccache_compile",
+            id: GcCategoryId::ZccacheCompile,
             label: "embedded compile cache",
             cost_tier: CostTier::CompileCache,
             retention: RetentionPolicy {
@@ -326,7 +370,7 @@ pub fn registry() -> Vec<GcCategory> {
             protect: always,
         },
         GcCategory {
-            id: "legacy_zccache",
+            id: GcCategoryId::LegacyZccache,
             label: "legacy cache roots",
             cost_tier: CostTier::LegacyRoot,
             retention: RetentionPolicy {
@@ -359,7 +403,7 @@ pub fn plan(categories: &[GcCategory], ctx: &GcContext) -> Vec<EvictionAction> {
                 label: category.label,
                 cost_tier: category.cost_tier,
                 older_than: raw_age.map(|age| age.max(category.retention.min_age_floor)),
-                larger_than_bytes: if category.id == "workspace_targets" {
+                larger_than_bytes: if category.id == GcCategoryId::WorkspaceTargets {
                     256 * 1024 * 1024
                 } else {
                     0
@@ -395,16 +439,16 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "legacy_zccache",
-                "trash",
-                "daemon_events",
-                "verdicts",
-                "history",
-                "pep517_targets",
-                "pep517_wheels",
-                "cook",
-                "workspace_targets",
-                "zccache_compile",
+                GcCategoryId::LegacyZccache,
+                GcCategoryId::Trash,
+                GcCategoryId::DaemonEvents,
+                GcCategoryId::Verdicts,
+                GcCategoryId::History,
+                GcCategoryId::Pep517Targets,
+                GcCategoryId::Pep517Wheels,
+                GcCategoryId::Cook,
+                GcCategoryId::WorkspaceTargets,
+                GcCategoryId::ZccacheCompile,
             ]
         );
     }
@@ -412,54 +456,66 @@ mod tests {
     #[test]
     fn plan_encodes_current_constants_exactly() {
         let actions = plan(&registry(), &context(Driver::Daemon, TickKind::Full));
-        let by = |id| {
+        let by = |id: GcCategoryId| {
             actions
                 .iter()
                 .find(|action| action.category_id == id)
                 .unwrap()
         };
         // soldr#3079: soldr-owned reclamation is gated at 72 h, the weekend.
-        assert_eq!(by("history").older_than, Some(STALENESS_GATE));
+        assert_eq!(by(GcCategoryId::History).older_than, Some(STALENESS_GATE));
         assert_eq!(STALENESS_GATE, Duration::from_secs(72 * HOUR));
-        assert_eq!(by("history").size_cap, Some(GIB));
+        assert_eq!(by(GcCategoryId::History).size_cap, Some(GIB));
         assert_eq!(
-            by("pep517_targets").older_than,
+            by(GcCategoryId::Pep517Targets).older_than,
             Some(Duration::from_secs(30 * DAY))
         );
-        assert_eq!(by("pep517_targets").keep_newest, 3);
-        assert_eq!(by("daemon_events").older_than, Some(DAEMON_EVENTS_FULL_AGE));
-        assert_eq!(by("daemon_events").size_cap, Some(DAEMON_EVENTS_SIZE_CAP));
-        assert_eq!(by("verdicts").older_than, Some(VERDICTS_FULL_AGE));
-        assert_eq!(by("verdicts").size_cap, Some(VERDICTS_SIZE_CAP));
-        assert_eq!(by("verdicts").keep_newest, VERDICTS_KEEP_NEWEST);
+        assert_eq!(by(GcCategoryId::Pep517Targets).keep_newest, 3);
         assert_eq!(
-            by("workspace_targets").older_than,
+            by(GcCategoryId::DaemonEvents).older_than,
+            Some(DAEMON_EVENTS_FULL_AGE)
+        );
+        assert_eq!(
+            by(GcCategoryId::DaemonEvents).size_cap,
+            Some(DAEMON_EVENTS_SIZE_CAP)
+        );
+        assert_eq!(
+            by(GcCategoryId::Verdicts).older_than,
+            Some(VERDICTS_FULL_AGE)
+        );
+        assert_eq!(by(GcCategoryId::Verdicts).size_cap, Some(VERDICTS_SIZE_CAP));
+        assert_eq!(by(GcCategoryId::Verdicts).keep_newest, VERDICTS_KEEP_NEWEST);
+        assert_eq!(
+            by(GcCategoryId::WorkspaceTargets).older_than,
             Some(Duration::from_secs(30 * DAY))
         );
-        assert_eq!(by("workspace_targets").larger_than_bytes, 256 * 1024 * 1024);
+        assert_eq!(
+            by(GcCategoryId::WorkspaceTargets).larger_than_bytes,
+            256 * 1024 * 1024
+        );
     }
 
     #[test]
     fn plan_pressure_tick_uses_pressure_ages() {
         let actions = plan(&registry(), &context(Driver::Daemon, TickKind::Pressure));
-        let by = |id| {
+        let by = |id: GcCategoryId| {
             actions
                 .iter()
                 .find(|action| action.category_id == id)
                 .unwrap()
         };
         for id in [
-            "verdicts",
-            "history",
-            "pep517_targets",
-            "pep517_wheels",
-            "workspace_targets",
-            "legacy_zccache",
+            GcCategoryId::Verdicts,
+            GcCategoryId::History,
+            GcCategoryId::Pep517Targets,
+            GcCategoryId::Pep517Wheels,
+            GcCategoryId::WorkspaceTargets,
+            GcCategoryId::LegacyZccache,
         ] {
             assert_eq!(by(id).older_than, Some(STALENESS_GATE), "{id}");
         }
         assert_eq!(
-            by("daemon_events").older_than,
+            by(GcCategoryId::DaemonEvents).older_than,
             Some(DAEMON_EVENTS_PRESSURE_AGE)
         );
     }
@@ -470,7 +526,7 @@ mod tests {
         ctx.config.auto_gc.enabled = false;
         assert!(plan(&registry(), &ctx)
             .iter()
-            .all(|action| action.category_id != "workspace_targets"));
+            .all(|action| action.category_id != GcCategoryId::WorkspaceTargets));
     }
 
     #[test]
@@ -480,12 +536,12 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "scratch",
-                "trash",
-                "install_source",
-                "daemon_events",
-                "cook",
-                "workspace_targets",
+                GcCategoryId::Scratch,
+                GcCategoryId::Trash,
+                GcCategoryId::InstallSource,
+                GcCategoryId::DaemonEvents,
+                GcCategoryId::Cook,
+                GcCategoryId::WorkspaceTargets,
             ]
         );
     }
@@ -496,6 +552,6 @@ mod tests {
         assert!(CostTier::LegacyRoot < CostTier::Scratch);
         let mut categories = registry();
         categories.sort_by_key(|category| category.cost_tier);
-        assert_eq!(categories[0].id, "legacy_zccache");
+        assert_eq!(categories[0].id, GcCategoryId::LegacyZccache);
     }
 }

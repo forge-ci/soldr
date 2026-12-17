@@ -63,6 +63,7 @@ fn install_prebuilt_and_build_conflict() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn install_bare_release_parses_as_latest() {
     // Bare `--release` must parse (default_missing_value = "").
     let cli = try_parse(&["soldr", "install", "https://github.com/o/r", "--release"])

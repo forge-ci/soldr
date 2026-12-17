@@ -40,6 +40,10 @@ use std::time::Instant;
 /// Parsed `soldr cook` invocation surface. Mirrors the relevant subset of
 /// `cargo build` knobs plus the cargo-chef-specific recipe controls.
 #[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "baseline CLI flag bag, soldr#5136"
+)]
 pub(crate) struct CookArgs {
     /// Compile dependencies in release mode (`cargo chef cook --release`).
     pub release: bool,
@@ -52,34 +56,17 @@ pub(crate) struct CookArgs {
     pub profile: Option<String>,
     /// Restrict the cook step to a specific package (`--package`/`-p`).
     pub packages: Vec<String>,
-    /// Override the recipe path. Defaults to a per-invocation temp dir so
-    /// the recipe is invisible to the project.
-    pub recipe_path: Option<PathBuf>,
-    /// When set, retain the recipe at `<cwd>/recipe.json` (or at the value
-    /// of `--recipe-path` when both are supplied) so the user can inspect
-    /// it. Without this the recipe is deleted on exit.
-    pub keep_recipe: bool,
-    /// Only run `cargo chef prepare`. Useful for Docker users who want the
-    /// recipe layer ahead of the heavy `cook` step.
-    pub prepare_only: bool,
-    /// Only run `cargo chef cook` against an existing recipe. Requires
-    /// `--recipe-path`.
-    pub cook_only: bool,
+    /// Execution mode (`Full`, `PrepareOnly`, `CookOnly`, `FromSibling`, soldr#5136).
+    pub mode: crate::cook_mode::CookMode,
+    /// Placement and retention of the `cargo chef` recipe file (soldr#5136).
+    pub recipe: crate::cook_mode::RecipeDisposition,
     /// Catch-all for tokens past `--`. Forwarded verbatim to
     /// `cargo chef cook` so users can pass `--features foo` etc.
     pub passthrough: Vec<String>,
-    /// Skip the post-cook target/ trim (issue #459). Default `false`:
-    /// cook always trims cargo-recreatable noise so the downstream
-    /// tarball ships dramatically fewer bytes.
+    /// Skip the post-cook target/ trim (issue #459).
     pub no_trim: bool,
-    /// Skip Phase 4, the cross-repo cook-index pack (soldr#3499). On an
-    /// ephemeral CI runner the index starts empty and dies with the VM, so
-    /// the pack (100-240 s for a ~120 MiB target) can never be reused. Also
-    /// set by `SOLDR_COOK_INDEX=0`.
+    /// Skip Phase 4, the cross-repo cook-index pack (soldr#3499).
     pub no_index: bool,
-    /// Seed registry/git units directly from a sibling worktree or `target/`
-    /// directory (`--from <sibling>`, forge-ci/soldr#4636).
-    pub from_sibling: Option<PathBuf>,
 }
 
 /// `SOLDR_COOK_INDEX` — an off value (`0`/`false`/`off`/`no`) skips the
@@ -114,14 +101,19 @@ pub(crate) struct CookContext {
 /// fast).
 pub(crate) fn parse_cook_args(args: &[String]) -> Result<CookArgs, SoldrError> {
     let mut out = CookArgs::default();
+    let mut keep_recipe = false;
+    let mut prepare_only = false;
+    let mut cook_only = false;
+    let mut recipe_path: Option<PathBuf> = None;
+    let mut from_sibling: Option<PathBuf> = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--release" => out.release = true,
             "--workspace" | "--all" => out.workspace = true,
-            "--keep-recipe" => out.keep_recipe = true,
-            "--prepare-only" => out.prepare_only = true,
-            "--cook-only" => out.cook_only = true,
+            "--keep-recipe" => keep_recipe = true,
+            "--prepare-only" => prepare_only = true,
+            "--cook-only" => cook_only = true,
             "--no-trim" => out.no_trim = true,
             "--no-index" => out.no_index = true,
             "--target" => {
@@ -146,19 +138,19 @@ pub(crate) fn parse_cook_args(args: &[String]) -> Result<CookArgs, SoldrError> {
                 let value = iter
                     .next()
                     .ok_or_else(|| SoldrError::Other("--recipe-path requires a value".into()))?;
-                out.recipe_path = Some(PathBuf::from(value));
+                recipe_path = Some(PathBuf::from(value));
             }
             v if v.starts_with("--recipe-path=") => {
-                out.recipe_path = Some(PathBuf::from(v.trim_start_matches("--recipe-path=")));
+                recipe_path = Some(PathBuf::from(v.trim_start_matches("--recipe-path=")));
             }
             "--from" => {
                 let value = iter
                     .next()
                     .ok_or_else(|| SoldrError::Other("--from requires a sibling path".into()))?;
-                out.from_sibling = Some(PathBuf::from(value));
+                from_sibling = Some(PathBuf::from(value));
             }
             v if v.starts_with("--from=") => {
-                out.from_sibling = Some(PathBuf::from(v.trim_start_matches("--from=")));
+                from_sibling = Some(PathBuf::from(v.trim_start_matches("--from=")));
             }
             "-p" | "--package" => {
                 let value = iter
@@ -180,25 +172,18 @@ pub(crate) fn parse_cook_args(args: &[String]) -> Result<CookArgs, SoldrError> {
                 )));
             }
             other => {
-                // Positional pre-`--` tokens go to the passthrough bag too;
-                // cargo-chef cook ignores most of them but we want to be
-                // generous (e.g. `--features foo` written without `--`).
                 out.passthrough.push(other.to_string());
             }
         }
     }
 
-    if out.prepare_only && out.cook_only {
-        return Err(SoldrError::Other(
-            "soldr cook: --prepare-only and --cook-only are mutually exclusive".into(),
-        ));
-    }
-    if out.cook_only && out.recipe_path.is_none() {
-        return Err(SoldrError::Other(
-            "soldr cook: --cook-only requires --recipe-path so cargo-chef can read the recipe"
-                .into(),
-        ));
-    }
+    out.mode =
+        crate::cook_mode::resolve_cook_mode(prepare_only, cook_only, &recipe_path, from_sibling)?;
+    out.recipe = match (recipe_path, keep_recipe) {
+        (Some(path), _) => crate::cook_mode::RecipeDisposition::Explicit(path),
+        (None, true) => crate::cook_mode::RecipeDisposition::KeepAtManifestDir,
+        (None, false) => crate::cook_mode::RecipeDisposition::Ephemeral,
+    };
 
     Ok(out)
 }
@@ -230,16 +215,15 @@ pub(crate) fn build_cook_context(
     let manifest_dir = resolve_manifest_dir(cwd)?;
 
     let lockfile = manifest_dir.join("Cargo.lock");
-    if !args.cook_only && !lockfile.is_file() {
+    if !args.mode.is_cook_only() && !lockfile.is_file() {
         eprintln!(
             "soldr cook: warning: {} is missing — cargo-chef will derive the recipe from Cargo.toml alone, which weakens content-addressability",
             lockfile.display()
         );
     }
 
-    let (recipe_path, tempdir, owned_tempdir) = match (args.recipe_path.as_ref(), args.keep_recipe)
-    {
-        (Some(path), _) => {
+    let (recipe_path, tempdir, owned_tempdir) = match &args.recipe {
+        crate::cook_mode::RecipeDisposition::Explicit(path) => {
             let absolute = if path.is_absolute() {
                 path.clone()
             } else {
@@ -247,12 +231,10 @@ pub(crate) fn build_cook_context(
             };
             (absolute, None, false)
         }
-        (None, true) => {
-            // --keep-recipe without --recipe-path: drop the recipe next to
-            // the project's Cargo.toml so it's easy to spot.
+        crate::cook_mode::RecipeDisposition::KeepAtManifestDir => {
             (manifest_dir.join("recipe.json"), None, false)
         }
-        (None, false) => {
+        crate::cook_mode::RecipeDisposition::Ephemeral => {
             let tmp = kernal_api::fs::TemporaryDirectory::new().map_err(|e| {
                 SoldrError::Other(format!("soldr cook: failed to create temp dir: {e}"))
             })?;
@@ -294,7 +276,7 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
     // reads (and hashes) the manifests.
     crate::cook_source_journal::recover_stale_cook_journals(&ctx.manifest_dir)?;
 
-    if let Some(from_sibling) = parsed.from_sibling.as_deref() {
+    if let Some(from_sibling) = parsed.mode.sibling_path() {
         let profile = resolve_profile_name(&parsed);
         let report = cargo_front_door::cook_sibling_seed::run_cook_from_sibling(
             &ctx.manifest_dir,
@@ -343,7 +325,9 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
     let skip_chef = can_skip_chef(&parsed) && real_workspace_needs_exact_cook(&ctx.manifest_dir);
 
     // Phase 1: prepare the recipe when Chef or the caller needs one.
-    if !skip_chef && !parsed.cook_only {
+    let front_door_policy =
+        crate::front_door_policy::FrontDoorPolicy::from_flags(cache_enabled, false);
+    if !skip_chef && !parsed.mode.is_cook_only() {
         let prepare_args = build_chef_prepare_args(&ctx);
         let prepare_target_dir = resolve_cook_target_dir(&ctx.manifest_dir, &parsed);
         let code = crate::cook_watchdog::run_with_watchdog(
@@ -351,7 +335,7 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
             prepare_target_dir,
             &watchdog_paths,
             watchdog_config,
-            cargo_front_door::run_cargo_front_door(&prepare_args, cache_enabled, false),
+            cargo_front_door::run_cargo_front_door(&prepare_args, front_door_policy),
         )
         .await?;
         if code != 0 {
@@ -377,7 +361,7 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
             sanitized.patches_removed
         );
     }
-    if parsed.prepare_only {
+    if parsed.mode.is_prepare_only() {
         eprintln!(
             "soldr cook: wrote recipe to {} (--prepare-only)",
             ctx.recipe_path.display()
@@ -474,7 +458,7 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
         cook_target_dir.clone(),
         &watchdog_paths,
         watchdog_config,
-        cargo_front_door::run_cargo_front_door(&cook_args, cache_enabled, false),
+        cargo_front_door::run_cargo_front_door(&cook_args, front_door_policy),
     )
     .await;
 
@@ -504,7 +488,7 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
             cook_target_dir.clone(),
             &watchdog_paths,
             watchdog_config,
-            cargo_front_door::run_cargo_front_door(&exact_args(), cache_enabled, false),
+            cargo_front_door::run_cargo_front_door(&exact_args(), front_door_policy),
         )
         .await?;
         if exact_code != 0 {
@@ -554,7 +538,7 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
 
     if skip_chef {
         eprintln!("soldr cook: deps built from the real manifests");
-    } else if parsed.keep_recipe {
+    } else if parsed.recipe.keeps_recipe() {
         eprintln!(
             "soldr cook: recipe retained at {}",
             ctx.recipe_path.display()

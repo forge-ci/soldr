@@ -372,6 +372,7 @@ fn unique_test_socket_path(temp: &std::path::Path, stem: &str) -> String {
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 async fn register_verified_test_backend(
     service_name: &str,
     service_version: &str,
@@ -779,5 +780,35 @@ fn handoff_fallback_predial_evicts_dead_backend_without_sending_fallback_ack() {
             state.registry.lock().unwrap().is_empty(),
             "stale dead backend route must be evicted from state.registry after pre-dial fails"
         );
+    });
+}
+
+#[test]
+fn control_tunnel_reply_accept_requires_connected_backend_stream() {
+    let rejected = DaemonControlTunnelReply::reject("not running", true);
+    assert!(!rejected.accepted);
+    assert!(rejected.not_running);
+    assert_eq!(rejected.error_detail, "not running");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    rt.block_on(async {
+        let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let sock_str = unique_test_socket_path(dir.path(), "backend.sock");
+        let listener = create_listener(&sock_str).expect("listener");
+        let client_name =
+            running_process::broker::server::singleton_bind::wrap_socket_name(&sock_str)
+                .expect("name");
+        let accept_task = tokio::spawn(async move { listener.accept().await });
+        let stream = crate::platform::ipc::connect::connect_local_socket(client_name)
+            .await
+            .expect("connect");
+        let _server = accept_task.await.expect("join").expect("accepted");
+        let (reply, _connected) = DaemonControlTunnelReply::accept(ConnectedBackendStream(stream));
+        assert!(reply.accepted);
+        assert!(!reply.not_running);
+        assert!(reply.error_detail.is_empty());
     });
 }

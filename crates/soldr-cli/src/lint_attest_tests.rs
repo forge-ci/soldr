@@ -222,7 +222,16 @@ async fn dirty_attestation_exits_three_before_running_commands() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     git_ok(temp.path(), &["init", "--quiet"]);
     std::fs::write(temp.path().join("Cargo.toml"), "[workspace]\n").unwrap();
-    assert_eq!(run_at(temp.path(), true, false, false).await.unwrap(), 3);
+    assert_eq!(
+        run_at(
+            temp.path(),
+            crate::front_door_policy::CacheMode::Enabled,
+            crate::front_door_policy::InheritedEnvTrust::Untrusted,
+        )
+        .await
+        .unwrap(),
+        3
+    );
 }
 
 #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
@@ -233,11 +242,26 @@ async fn bad_declaration_and_usage_exit_two() {
         "[workspace.metadata.soldr.attest]\nschema=2\nchecks=[]\n",
     )
     .unwrap();
-    assert_eq!(run_at(temp.path(), true, false, false).await.unwrap(), 2);
     assert_eq!(
-        run(&["deps".into(), "--attest".into()], true, false)
-            .await
-            .unwrap(),
+        run_at(
+            temp.path(),
+            crate::front_door_policy::CacheMode::Enabled,
+            crate::front_door_policy::InheritedEnvTrust::Untrusted,
+        )
+        .await
+        .unwrap(),
+        2
+    );
+    assert_eq!(
+        run(
+            &["deps".into(), "--attest".into()],
+            crate::front_door_policy::FrontDoorPolicy::new(
+                crate::front_door_policy::CacheMode::Enabled,
+                crate::front_door_policy::InheritedEnvTrust::Untrusted,
+            ),
+        )
+        .await
+        .unwrap(),
         2
     );
     assert_eq!(print_plan(&[]).unwrap(), 2);
@@ -315,7 +339,7 @@ fn execution_transports_verdict_keys_and_persists_each_outcome() {
                 tree.clone(),
                 state.path(),
                 &runner,
-                (true, false, false)
+                crate::front_door_policy::FrontDoorPolicy::default(),
             )
             .unwrap(),
             code
@@ -463,7 +487,7 @@ fn attestation_deduplicates_and_overlaps_disjoint_trees() {
             tree.clone(),
             state.path(),
             &runner,
-            (true, false, false)
+            crate::front_door_policy::FrontDoorPolicy::default(),
         )
         .unwrap(),
         0
@@ -490,7 +514,7 @@ fn attestation_deduplicates_and_overlaps_disjoint_trees() {
             tree.clone(),
             fresh.path(),
             &runner,
-            (true, false, false)
+            crate::front_door_policy::FrontDoorPolicy::default(),
         )
         .unwrap(),
         1
@@ -511,7 +535,7 @@ fn attestation_deduplicates_and_overlaps_disjoint_trees() {
             tree.clone(),
             changed.path(),
             &runner,
-            (true, false, false)
+            crate::front_door_policy::FrontDoorPolicy::default(),
         )
         .unwrap(),
         3

@@ -214,6 +214,7 @@ impl Role {
         matches!(self, Self::Cargo(_))
     }
 
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn hop_kind(&self) -> Option<&'static str> {
         match self {
             Self::BuildScript { .. } => Some("build script"),
@@ -222,6 +223,7 @@ impl Role {
         }
     }
 
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn hop_evidence(&self) -> Option<&Path> {
         match self {
             Self::BuildScript { evidence } | Self::Compiler { evidence } => evidence.as_deref(),
@@ -500,6 +502,7 @@ impl ProcessTree {
 
     /// Assess one observed process. `cwd_of` answers a process's working
     /// directory (only consulted for a relative `--target-dir`).
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     pub(crate) fn assess(&self, pid: u32, cwd_of: &dyn Fn(u32) -> Option<PathBuf>) -> Assessment {
         let Some(node) = self.nodes.get(&pid) else {
             return Assessment::NotCandidate;
@@ -696,6 +699,7 @@ impl NestedCargoGuard {
     }
 
     /// Feed one observer event.
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     pub(crate) fn observe(&self, event: &running_process::ObserverEvent) {
         use running_process::ObserverEventKind;
         if self.walk {
@@ -736,6 +740,7 @@ impl NestedCargoGuard {
     /// children they took longer than that (soldr#4198). So the lock is only
     /// taken to copy the tree out and to merge and claim results back; every
     /// probe and every write runs on the copy, with the lock released.
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn tick_with(&self, probes: &Probes<'_>) {
         if self.tripped.load(Ordering::Acquire) {
             return;

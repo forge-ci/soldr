@@ -67,11 +67,11 @@ pub(crate) fn prepare(request: &CompileRequest) -> Option<PreparedReport> {
 
 /// Append one observation. Diagnostics are deliberately suppressed: a report
 /// must not turn a passing compiler invocation into a failed build.
-pub(crate) fn record(report: PreparedReport, cache_outcome: i32) {
+pub(crate) fn record(report: PreparedReport, cache_outcome: crate::daemon::protocol::CacheOutcome) {
     let event = Event {
         schema_version: 1,
         stage: report.stage,
-        cache_outcome,
+        cache_outcome: cache_outcome.to_wire(),
         identity: report.identity,
     };
     let Ok(mut line) = serde_json::to_vec(&event) else {
@@ -518,7 +518,10 @@ mod tests {
                     lifecycle: None,
                     ipc_busy_retries: 0,
                 };
-                record(prepare(&request).expect("prepared report"), index);
+                record(
+                    prepare(&request).expect("prepared report"),
+                    crate::daemon::protocol::CacheOutcome::from_wire(index),
+                );
             }));
         }
         for thread in threads {

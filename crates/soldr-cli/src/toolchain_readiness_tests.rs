@@ -31,11 +31,21 @@ fn empty_host_keeps_bare_channel() {
 #[test]
 fn classification_matrix() {
     assert_eq!(
-        classify(false, false, false, true),
+        classify(ToolchainDirProbes {
+            dir_exists: false,
+            channel_manifest_exists: false,
+            rustc_exists: false,
+            host_std_exists: true,
+        }),
         ToolchainReadiness::Missing
     );
     assert_eq!(
-        classify(true, false, false, true),
+        classify(ToolchainDirProbes {
+            dir_exists: true,
+            channel_manifest_exists: false,
+            rustc_exists: false,
+            host_std_exists: true,
+        }),
         ToolchainReadiness::Partial(MissingToolchainEvidence {
             channel_manifest: true,
             native_rustc: true,
@@ -44,7 +54,12 @@ fn classification_matrix() {
         })
     );
     assert_eq!(
-        classify(true, false, true, true),
+        classify(ToolchainDirProbes {
+            dir_exists: true,
+            channel_manifest_exists: false,
+            rustc_exists: true,
+            host_std_exists: true,
+        }),
         ToolchainReadiness::Partial(MissingToolchainEvidence {
             channel_manifest: true,
             native_rustc: false,
@@ -53,7 +68,12 @@ fn classification_matrix() {
         })
     );
     assert_eq!(
-        classify(true, true, false, true),
+        classify(ToolchainDirProbes {
+            dir_exists: true,
+            channel_manifest_exists: true,
+            rustc_exists: false,
+            host_std_exists: true,
+        }),
         ToolchainReadiness::Partial(MissingToolchainEvidence {
             channel_manifest: false,
             native_rustc: true,
@@ -61,7 +81,15 @@ fn classification_matrix() {
             component_state: false,
         })
     );
-    assert_eq!(classify(true, true, true, true), ToolchainReadiness::Ready);
+    assert_eq!(
+        classify(ToolchainDirProbes {
+            dir_exists: true,
+            channel_manifest_exists: true,
+            rustc_exists: true,
+            host_std_exists: true,
+        }),
+        ToolchainReadiness::Ready
+    );
 }
 
 #[test]

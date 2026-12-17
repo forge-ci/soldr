@@ -66,8 +66,8 @@ use zccache::hash::StreamHasher;
 
 use crate::core::SoldrPaths;
 use crate::daemon::protocol::{
-    CacheFlushInfo, CacheFlushStepInfo, CompileRequest, CompileResponseBody, CompileStatsInfo,
-    StagedProfileInfo,
+    CacheFlushInfo, CacheFlushStepInfo, CacheOutcome as ProtocolCacheOutcome, CompileRequest,
+    CompileResponseBody, CompileStatsInfo, FlushStepStatus, StagedProfileInfo,
 };
 
 #[path = "zccache_shutdown_gate.rs"]
@@ -138,10 +138,53 @@ pub struct EmbeddedDiskPolicy {
     pub max_cache_percent: Option<u8>,
 }
 
+/// Typed disk maintenance kind serialized in `maintenance-status-v1.json` (soldr#5136).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbeddedDiskMaintenanceKind {
+    Pressure,
+    Full,
+}
+
+impl std::fmt::Display for EmbeddedDiskMaintenanceKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pressure => f.write_str("pressure"),
+            Self::Full => f.write_str("full"),
+        }
+    }
+}
+
+/// Typed disk pressure band serialized in `maintenance-status-v1.json` (soldr#5136).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbeddedDiskPressure {
+    None,
+    Soft,
+    Hard,
+}
+
+impl EmbeddedDiskPressure {
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+impl std::fmt::Display for EmbeddedDiskPressure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("none"),
+            Self::Soft => f.write_str("soft"),
+            Self::Hard => f.write_str("hard"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EmbeddedDiskMaintenanceReport {
-    pub kind: String,
-    pub pressure: String,
+    pub kind: EmbeddedDiskMaintenanceKind,
+    pub pressure: EmbeddedDiskPressure,
     pub budget_bytes: u64,
     pub usage_before_bytes: u64,
     pub usage_after_bytes: u64,
@@ -565,7 +608,7 @@ impl SoldrZccacheService {
         if !tail.is_empty() {
             on_output(CompileOutput::Stderr(tail));
         }
-        let cache_outcome = encode_cache_outcome(cache_outcome);
+        let cache_outcome = map_cache_outcome(cache_outcome);
         if let Some(report) = ci_test_report {
             crate::ci_test_report::record(report, cache_outcome);
         }
@@ -595,13 +638,13 @@ impl SoldrZccacheService {
                 .into_iter()
                 .map(|step| {
                     let (status, error) = match step.outcome {
-                        FlushStepOutcome::Completed => ("completed", None),
-                        FlushStepOutcome::Failed(error) => ("failed", Some(error)),
-                        FlushStepOutcome::TimedOut => ("timed_out", None),
+                        FlushStepOutcome::Completed => (FlushStepStatus::Completed, None),
+                        FlushStepOutcome::Failed(error) => (FlushStepStatus::Failed, Some(error)),
+                        FlushStepOutcome::TimedOut => (FlushStepStatus::TimedOut, None),
                     };
                     CacheFlushStepInfo {
                         step: step.step,
-                        status: status.to_owned(),
+                        status,
                         error,
                     }
                 })
@@ -654,16 +697,14 @@ impl SoldrZccacheService {
             .map_err(|error| EmbeddedServiceError::Maintenance(error.to_string()))?;
         Ok(EmbeddedDiskMaintenanceReport {
             kind: match report.kind {
-                DiskMaintenanceKind::Pressure => "pressure",
-                DiskMaintenanceKind::Full => "full",
-            }
-            .to_string(),
+                DiskMaintenanceKind::Pressure => EmbeddedDiskMaintenanceKind::Pressure,
+                DiskMaintenanceKind::Full => EmbeddedDiskMaintenanceKind::Full,
+            },
             pressure: match report.pressure {
-                DiskMaintenancePressure::None => "none",
-                DiskMaintenancePressure::Soft => "soft",
-                DiskMaintenancePressure::Hard => "hard",
-            }
-            .to_string(),
+                DiskMaintenancePressure::None => EmbeddedDiskPressure::None,
+                DiskMaintenancePressure::Soft => EmbeddedDiskPressure::Soft,
+                DiskMaintenancePressure::Hard => EmbeddedDiskPressure::Hard,
+            },
             budget_bytes: report.budget_bytes,
             usage_before_bytes: report.usage_before_bytes,
             usage_after_bytes: report.usage_after_bytes,
@@ -776,14 +817,12 @@ fn uuid_like_random_id() -> String {
     hasher.update(&nanos.to_le_bytes());
     hasher.finalize().to_hex()[..32].to_string()
 }
-/// Encode [`CacheOutcome`] as the integer protocol expects on the wire:
-/// 1=Hit, 2=Miss, 3=Error. Kept inside the embedded module so the
-/// soldr daemon layer never imports `CacheOutcome` directly.
-fn encode_cache_outcome(outcome: CacheOutcome) -> i32 {
+/// Map zccache's [`CacheOutcome`] into soldr's typed protocol [`ProtocolCacheOutcome`].
+fn map_cache_outcome(outcome: CacheOutcome) -> ProtocolCacheOutcome {
     match outcome {
-        CacheOutcome::Hit => 1,
-        CacheOutcome::Miss => 2,
-        CacheOutcome::Error => 3,
+        CacheOutcome::Hit => ProtocolCacheOutcome::Hit,
+        CacheOutcome::Miss => ProtocolCacheOutcome::Miss,
+        CacheOutcome::Error => ProtocolCacheOutcome::Error,
     }
 }
 

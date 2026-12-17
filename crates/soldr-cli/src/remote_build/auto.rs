@@ -243,12 +243,14 @@ async fn try_run_remote(
 fn artifact_executable_path(path: &Path) -> Option<String> {
     let components: Option<Vec<_>> = path
         .components()
-        .map(|component| match component {
-            std::path::Component::Normal(name) => name.to_str().filter(|name| {
+        .map(|component| {
+            let std::path::Component::Normal(name) = component else {
+                return None;
+            };
+            name.to_str().filter(|name| {
                 name.bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-            }),
-            _ => None,
+            })
         })
         .collect();
     let components = components?;

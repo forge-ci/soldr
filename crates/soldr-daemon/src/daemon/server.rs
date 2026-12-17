@@ -22,7 +22,9 @@ use crate::daemon::disconnect::DispatchOutcome;
 use crate::daemon::event_batcher::EventBatcher;
 use crate::daemon::ipc::{read_frame_async_with_prefix, write_frame_async};
 use crate::daemon::ipc_peer::PeerIdentity;
-use crate::daemon::lifecycle::{append_lifecycle_event, claimed_daemon_occupies_route, is_live};
+use crate::daemon::lifecycle::{
+    append_lifecycle_event, claimed_daemon_occupies_route, is_live, LifecycleEventKind,
+};
 use crate::daemon::protocol::{
     BuildRecord, CookStats, Request, Response, ShutdownAck, StatusInfo, CHUNK_BYTES,
     COMPILE_BACKEND_EMBEDDED, PROTOCOL_VERSION,
@@ -430,7 +432,7 @@ impl State {
             }),
             // Always "embedded" since #980 L1 second pass; field
             // retained for telemetry stability.
-            compile_backend: COMPILE_BACKEND_EMBEDDED.to_string(),
+            compile_backend: crate::daemon::protocol::CompileBackend::Embedded,
             compile_jobs,
             compile_jobs_source,
             maintenance_active: Some(self.maintenance_activity.is_active()),

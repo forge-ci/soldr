@@ -140,6 +140,7 @@ impl Drop for DefenderExclusionGuard {
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn defender_exclusion_guard_for(cache_dir: &Path) -> DefenderExclusionGuard {
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
         let _ = cache_dir;
