@@ -90,7 +90,8 @@ fn retain_recent_records(state: Arc<Server>) {
             interval.tick().await;
             let state = Arc::clone(&state);
             let result = kernal_api::rt::tokio::task::spawn_blocking(move || {
-                prune(&open(&state.database)?, unix_ms())
+                let db = open(&state.database)?;
+                prune(&db, unix_ms())
             })
             .await;
             if !matches!(result, Ok(Ok(()))) {

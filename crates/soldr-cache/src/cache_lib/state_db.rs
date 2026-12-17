@@ -3,7 +3,7 @@
 //! New state that is not relational can land here without growing ad-hoc
 //! marker files under `~/.soldr/`.
 
-use crate::cache_lib::state_store::{open_cli_state_db, StateDbHandle};
+use crate::cache_lib::state_store::{open_cli_state_db, CliStateDomain, StateDbHandle};
 use rusqlite::{params, OptionalExtension};
 use std::{
     path::{Path, PathBuf},
@@ -38,7 +38,7 @@ pub enum StateDbError {
 }
 
 pub struct StateDb {
-    db: StateDbHandle,
+    db: StateDbHandle<CliStateDomain>,
 }
 
 impl StateDb {

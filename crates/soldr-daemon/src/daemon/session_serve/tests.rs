@@ -208,7 +208,8 @@ fn session_compile_e2e_real_rustc_through_the_bridge() {
             // Before the fix the SESSION route recorded none, so every
             // `soldr daemon builds` row read `crates=0 slowest=(none)`.
             batcher.flush().await.expect("flush build-history events");
-            let events = crate::daemon::db::list_events_for_session(&db_path, SESSION_ID)
+            let events_db = crate::cache_lib::state_store::DbPath::new(db_path.clone());
+            let events = crate::daemon::db::list_events_for_session(&events_db, SESSION_ID)
                 .expect("list build-history events");
             let kinds: Vec<EventKind> = events.iter().map(|event| event.kind.clone()).collect();
             // soldr#4703: CompileStart is no longer persisted to SQLite (kept

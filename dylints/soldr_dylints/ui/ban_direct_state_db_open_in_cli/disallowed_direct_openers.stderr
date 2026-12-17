@@ -1,0 +1,28 @@
+error: direct state-DB opener `state_store::open_builds_db` is forbidden in production CLI code; use daemon IPC or `daemon::offline_state_db::*` with `RootOwnershipGuard::state_db_proof()`
+  --> $DIR/disallowed_direct_openers.rs:6:5
+   |
+LL |     mock_state_db::state_store::open_builds_db("builds.sqlite3");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_direct_state_db_open_in_cli)]` on by default
+
+error: direct state-DB opener `TargetRegistry::open` is forbidden in production CLI code; use daemon IPC or `daemon::offline_state_db::*` with `RootOwnershipGuard::state_db_proof()`
+  --> $DIR/disallowed_direct_openers.rs:7:5
+   |
+LL |     mock_state_db::TargetRegistry::open("targets.sqlite3");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: direct state-DB opener `TargetInventory::open` is forbidden in production CLI code; use daemon IPC or `daemon::offline_state_db::*` with `RootOwnershipGuard::state_db_proof()`
+  --> $DIR/disallowed_direct_openers.rs:8:5
+   |
+LL |     mock_state_db::TargetInventory::open("targets.sqlite3");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: direct state-DB opener `daemon::db::get_build` is forbidden in production CLI code; use daemon IPC or `daemon::offline_state_db::*` with `RootOwnershipGuard::state_db_proof()`
+  --> $DIR/disallowed_direct_openers.rs:9:5
+   |
+LL |     mock_state_db::daemon::db::get_build("builds.sqlite3", 1);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 4 previous errors
+

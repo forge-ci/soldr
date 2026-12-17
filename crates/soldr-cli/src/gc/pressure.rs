@@ -475,9 +475,11 @@ pub(super) fn run_pressure_reclaim_for_volume<D: DiskFreeProbe, V: VolumeProbe>(
         exclude_tree,
     };
 
-    if let Ok(Some(_owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) {
-        let db_path = crate::cache_lib::targets_db_path(paths);
-        if let Ok(inventory) = TargetInventory::open(&db_path) {
+    if let Ok(Some(owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) {
+        let db_path = crate::cache_lib::targets_db(paths);
+        if let Ok(inventory) =
+            crate::daemon::offline_state_db::open_target_inventory(owner.state_db_proof(), &db_path)
+        {
             return reclaim_volume_from_shortlist(
                 paths,
                 &inventory,

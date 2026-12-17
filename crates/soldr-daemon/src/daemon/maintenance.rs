@@ -1,6 +1,7 @@
 //! Daemon-owned, exact-root cache maintenance (#1762–#1764).
 
 use crate::cache_lib::gc::{self, GcOptions};
+use crate::cache_lib::state_store::{BuildsDomain, DbPath};
 use crate::cache_lib::target_registry::TargetRegistry;
 use crate::core::SoldrPaths;
 use crate::daemon::{db, history_gc};
@@ -56,7 +57,7 @@ const FULL_STARVATION_DEFERRALS: u32 = 12;
 #[derive(Clone)]
 pub struct MaintenanceContext {
     pub paths: SoldrPaths,
-    pub db_path: PathBuf,
+    pub db_path: DbPath<BuildsDomain>,
     pub compile_service: Arc<SoldrZccacheService>,
     pub shutdown: Arc<ShutdownSignal>,
     pub activity: MaintenanceActivity,
@@ -387,7 +388,7 @@ async fn run_once_with_lease_state(
     let do_pressure_cleanup = kind == MaintenanceKind::Full || zccache_pressure || local_pressure;
 
     let paths = context.paths.clone();
-    let db_path = crate::cache_lib::targets_db_path(&context.paths);
+    let db_path = context.db_path.clone();
     let shutdown = Arc::clone(&context.shutdown);
     let local = context
         .activity
@@ -535,7 +536,7 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
     }
     std::fs::create_dir_all(&paths.cache)
         .map_err(|error| format!("create maintenance cache root: {error}"))?;
-    let db_path = crate::cache_lib::builds_db_path(&paths);
+    let db_path = crate::cache_lib::builds_db(&paths);
     let targets_db = crate::cache_lib::targets_db_path(&paths);
     TargetRegistry::open(&targets_db)
         .map_err(|error| format!("open maintenance targets database: {error}"))?;
@@ -580,12 +581,12 @@ async fn run_eager_prune_pass(
         return;
     }
     let paths = context.paths.clone();
-    let db_path = crate::cache_lib::targets_db_path(&context.paths);
+    let targets_db = crate::cache_lib::targets_db(&context.paths);
     let shutdown = Arc::clone(&context.shutdown);
     match context
         .activity
         .worker(None, move || {
-            eager_prune::run_if_due(&paths, &db_path, now, force, &|| shutdown.is_requested())
+            eager_prune::run_if_due(&paths, &targets_db, now, force, &|| shutdown.is_requested())
         })
         .await
     {
@@ -710,7 +711,7 @@ struct LocalOutcomes {
 )]
 fn run_local_components(
     paths: &SoldrPaths,
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     kind: MaintenanceKind,
     now: SystemTime,
     pressure: bool,

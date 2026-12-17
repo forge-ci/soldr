@@ -1,0 +1,177 @@
+//! Capability-gated offline state-DB operations for CLI fallback paths
+//! (soldr#5130).
+//!
+//! The daemon is the production owner of the split SQLite state stores. A CLI
+//! command may touch those databases directly only when no daemon owns the
+//! root — proven statically by presenting a [`StateDbOwnerProof`] obtained
+//! from a live [`RootOwnershipGuard`].
+//!
+//! Calling any offline opener without a live `&RootOwnershipGuard` fails to
+//! compile:
+//!
+//! ```compile_fail
+//! use soldr_cache::cache_lib::state_store::{BuildsDomain, DbPath};
+//! use soldr_daemon::daemon::offline_state_db::get_build;
+//!
+//! fn forged_proof(path: &DbPath<BuildsDomain>) {
+//!     let _ = get_build((), path, 1);
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use soldr_daemon::daemon::offline_state_db::StateDbOwnerProof;
+//!
+//! fn cannot_construct_proof_directly() -> StateDbOwnerProof<'static> {
+//!     StateDbOwnerProof { _guard: todo!() }
+//! }
+//! ```
+
+use std::ops::Deref;
+
+use crate::cache_lib::cook_gc::{self, CookEvictReport};
+use crate::cache_lib::state_store::{BuildsDomain, DbPath, EventsDomain, TargetsDomain};
+use crate::cache_lib::target_inventory::{InventoryError, TargetInventory};
+use crate::cache_lib::target_registry::{RegistryError, TargetRegistry};
+use crate::core::{CookConfig, SoldrPaths};
+use crate::daemon::db;
+use crate::daemon::history_gc::{self, HistoryGcOptions, HistoryGcReport};
+use crate::daemon::lifecycle::RootOwnershipGuard;
+use crate::daemon::protocol::BuildRecord;
+
+/// Unforgeable proof that the caller holds a live [`RootOwnershipGuard`]
+/// excluding any daemon from owning the target `SOLDR_CACHE_DIR` (soldr#5130).
+#[derive(Clone, Copy)]
+pub struct StateDbOwnerProof<'a> {
+    _guard: &'a RootOwnershipGuard,
+}
+
+impl RootOwnershipGuard {
+    /// Mint a [`StateDbOwnerProof`] tied to the lifetime of this live
+    /// root-ownership lock guard.
+    pub fn state_db_proof(&self) -> StateDbOwnerProof<'_> {
+        StateDbOwnerProof { _guard: self }
+    }
+}
+
+/// Lifetime-bound [`TargetRegistry`] handle tied to a live
+/// [`StateDbOwnerProof`] (and therefore [`RootOwnershipGuard`]), so the
+/// handle cannot outlive the root-ownership lock at compile time (soldr#5130):
+///
+/// ```compile_fail
+/// use soldr_cache::cache_lib::state_store::{DbPath, TargetsDomain};
+/// use soldr_daemon::daemon::lifecycle::RootOwnershipGuard;
+/// use soldr_daemon::daemon::offline_state_db::open_target_registry;
+///
+/// fn cannot_outlive_guard(guard: RootOwnershipGuard, path: &DbPath<TargetsDomain>) {
+///     let reg = open_target_registry(guard.state_db_proof(), path).unwrap();
+///     drop(guard);
+///     let _ = reg.list();
+/// }
+/// ```
+pub struct OfflineTargetRegistry<'a> {
+    inner: TargetRegistry,
+    _proof: StateDbOwnerProof<'a>,
+}
+
+impl Deref for OfflineTargetRegistry<'_> {
+    type Target = TargetRegistry;
+
+    fn deref(&self) -> &TargetRegistry {
+        &self.inner
+    }
+}
+
+/// Lifetime-bound [`TargetInventory`] handle tied to a live
+/// [`StateDbOwnerProof`] (and therefore [`RootOwnershipGuard`]), preventing
+/// use after the root-ownership lock is released (soldr#5130).
+pub struct OfflineTargetInventory<'a> {
+    inner: TargetInventory,
+    _proof: StateDbOwnerProof<'a>,
+}
+
+impl Deref for OfflineTargetInventory<'_> {
+    type Target = TargetInventory;
+
+    fn deref(&self) -> &TargetInventory {
+        &self.inner
+    }
+}
+
+/// Open `targets.sqlite3` as a lifetime-bound [`OfflineTargetRegistry`] while
+/// holding root ownership.
+pub fn open_target_registry<'a>(
+    proof: StateDbOwnerProof<'a>,
+    db_path: &DbPath<TargetsDomain>,
+) -> Result<OfflineTargetRegistry<'a>, RegistryError> {
+    Ok(OfflineTargetRegistry {
+        inner: TargetRegistry::open(db_path.as_path())?,
+        _proof: proof,
+    })
+}
+
+/// Open `targets.sqlite3` as a lifetime-bound [`OfflineTargetInventory`] while
+/// holding root ownership.
+pub fn open_target_inventory<'a>(
+    proof: StateDbOwnerProof<'a>,
+    db_path: &DbPath<TargetsDomain>,
+) -> Result<OfflineTargetInventory<'a>, InventoryError> {
+    Ok(OfflineTargetInventory {
+        inner: TargetInventory::open(db_path.as_path())?,
+        _proof: proof,
+    })
+}
+
+/// Read one build record from `builds.sqlite3` while holding root ownership.
+pub fn get_build(
+    _proof: StateDbOwnerProof<'_>,
+    db_path: &DbPath<BuildsDomain>,
+    session_id: u64,
+) -> Result<Option<BuildRecord>, RegistryError> {
+    db::get_build(db_path, session_id)
+}
+
+/// Insert or update one build record in `builds.sqlite3` while holding root ownership.
+pub fn upsert_build(
+    _proof: StateDbOwnerProof<'_>,
+    db_path: &DbPath<BuildsDomain>,
+    record: &BuildRecord,
+) -> Result<(), RegistryError> {
+    db::upsert_build(db_path, record)
+}
+
+/// Aggregate session compile events from `events.sqlite3` while holding root ownership.
+pub fn aggregate_session(
+    _proof: StateDbOwnerProof<'_>,
+    db_path: &DbPath<EventsDomain>,
+    session_id: u64,
+) -> Result<(u32, Option<u64>, Option<String>), RegistryError> {
+    db::aggregate_session(db_path, session_id)
+}
+
+/// Prune expired rows from `events.sqlite3` while holding root ownership.
+pub fn prune_events_older_than(
+    _proof: StateDbOwnerProof<'_>,
+    db_path: &DbPath<EventsDomain>,
+    cutoff_ms: i64,
+) -> Result<u64, RegistryError> {
+    db::prune_events_older_than(db_path, cutoff_ms)
+}
+
+/// Run an offline cook-cache eviction pass while holding root ownership.
+pub fn cook_evict_pass(
+    _proof: StateDbOwnerProof<'_>,
+    paths: &SoldrPaths,
+    config: &CookConfig,
+) -> CookEvictReport {
+    cook_gc::cook_evict_pass(paths, config)
+}
+
+/// Sweep build-history archives against `builds.sqlite3` while holding root ownership.
+pub fn history_gc_sweep(
+    _proof: StateDbOwnerProof<'_>,
+    paths: &SoldrPaths,
+    db_path: &DbPath<BuildsDomain>,
+    options: &HistoryGcOptions,
+) -> HistoryGcReport {
+    history_gc::sweep(paths, db_path, options)
+}

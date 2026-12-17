@@ -9,6 +9,7 @@
 
 use crate::cache_lib::state_store::{
     open_targets_db, open_targets_db_best_effort, open_targets_db_in_memory, StateDbHandle,
+    TargetsDomain,
 };
 use crate::cache_lib::target_registry::{strip_verbatim_prefix, workspace_root_for_target};
 use crate::cache_lib::TARGETS_DB_FILE;
@@ -90,7 +91,7 @@ pub struct PrivateSoldrRootEntry {
 /// SQLite-backed precomputed target & private-root inventory sharing
 /// `~/.soldr/targets.sqlite3`.
 pub struct TargetInventory {
-    db: StateDbHandle,
+    db: StateDbHandle<TargetsDomain>,
     busy_budget: std::time::Duration,
 }
 
@@ -116,7 +117,7 @@ impl TargetInventory {
         })
     }
 
-    pub fn from_handle(db: StateDbHandle) -> Self {
+    pub fn from_handle(db: StateDbHandle<TargetsDomain>) -> Self {
         Self {
             db,
             busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kernal_api::crypto::ed25519;
-use rusqlite::{params, Connection};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
 use crate::attestation_v2::{decode_hex_fixed, AttestationSigner};
@@ -350,7 +350,7 @@ pub struct DagGcReport {
 pub struct DagStore {
     root: PathBuf,
     chunks: ChunkStore,
-    conn: Connection,
+    conn: crate::cache_lib::sqlite_open::WalReadWriteConn,
 }
 
 impl DagStore {

@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rusqlite::params;
+use rusqlite::{params, Connection};
 
 use super::*;
 use crate::cache_lib::state_store::{open_builds_db_in_memory, open_events_db_in_memory};
@@ -12,7 +12,13 @@ use crate::daemon::db::{Event, EventKind};
 use crate::daemon::protocol::BuildRecord;
 use crate::daemon::wire::{self, prost_tagged_bytes};
 
-fn seed_events(db: &Connection, total: i64, old_count: i64, old_ts: i64, new_ts: i64) {
+fn seed_events(
+    db: &StateDbHandle<EventsDomain>,
+    total: i64,
+    old_count: i64,
+    old_ts: i64,
+    new_ts: i64,
+) {
     let old_bytes = prost_tagged_bytes(&wire::event_to_wire(&Event {
         ts_ms: old_ts,
         session_id: Some(1),
@@ -31,20 +37,21 @@ fn seed_events(db: &Connection, total: i64, old_count: i64, old_ts: i64, new_ts:
         target_dir: None,
         exit_code: None,
     }));
-    let tx = db.unchecked_transaction().expect("tx");
-    for id in 1..=total {
-        let (bytes, sess) = if id <= old_count {
-            (&old_bytes, 1_i64)
-        } else {
-            (&new_bytes, 2_i64)
-        };
-        tx.execute(
-            "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
-            params![id, bytes, sess],
-        )
-        .expect("insert event");
-    }
-    tx.commit().expect("commit");
+    db.write_txn(crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT, |tx| {
+        for id in 1..=total {
+            let (bytes, sess) = if id <= old_count {
+                (&old_bytes, 1_i64)
+            } else {
+                (&new_bytes, 2_i64)
+            };
+            tx.execute(
+                "INSERT INTO daemon_events(key, value, session_id) VALUES(?1, ?2, ?3)",
+                params![id, bytes, sess],
+            )?;
+        }
+        Ok(())
+    })
+    .expect("seed events");
 }
 
 fn count_rows(db: &Connection, table: &str) -> u64 {
@@ -149,46 +156,46 @@ fn event_purge_yields_immediately_when_compile_arrives() {
 #[test]
 fn daemon_builds_purge_converges_to_row_cap_and_age_limit_in_bounded_chunks() {
     let db = open_builds_db_in_memory().expect("in-memory builds db");
-    let tx = db.unchecked_transaction().expect("tx");
-    // Seed 6,500 builds: 500 legacy rows with NULL started_at_ms (old),
-    // 1,000 indexed old builds, and 5,000 recent builds.
-    for i in 1..=6_500_u64 {
-        let started_at_ms = if i <= 1_500 {
-            1_000 + i as i64
-        } else {
-            100_000 + i as i64
-        };
-        let record = BuildRecord {
-            session_id: i,
-            repo_root: "/repo".into(),
-            started_at_ms,
-            ended_at_ms: Some(started_at_ms + 50),
-            exit_code: Some(0),
-            total_wall_ms: Some(50),
-            crate_count: 1,
-            slowest_crate_us: None,
-            slowest_crate_name: None,
-            cache_summary: None,
-            log_paths: None,
-            miss_reasons: Vec::new(),
-        };
-        let bytes = prost_tagged_bytes(&wire::build_record_to_wire(&record));
-        if i <= 500 {
-            // Simulate legacy rows without the started_at_ms column populated.
-            tx.execute(
-                "INSERT INTO daemon_builds(key, value) VALUES(?1, ?2)",
-                params![i as i64, bytes],
-            )
-            .expect("legacy insert");
-        } else {
-            tx.execute(
-                "INSERT INTO daemon_builds(key, value, started_at_ms) VALUES(?1, ?2, ?3)",
-                params![i as i64, bytes, started_at_ms],
-            )
-            .expect("indexed insert");
+    db.write_txn(crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT, |tx| {
+        // Seed 6,500 builds: 500 legacy rows with NULL started_at_ms (old),
+        // 1,000 indexed old builds, and 5,000 recent builds.
+        for i in 1..=6_500_u64 {
+            let started_at_ms = if i <= 1_500 {
+                1_000 + i as i64
+            } else {
+                100_000 + i as i64
+            };
+            let record = BuildRecord {
+                session_id: i,
+                repo_root: "/repo".into(),
+                started_at_ms,
+                ended_at_ms: Some(started_at_ms + 50),
+                exit_code: Some(0),
+                total_wall_ms: Some(50),
+                crate_count: 1,
+                slowest_crate_us: None,
+                slowest_crate_name: None,
+                cache_summary: None,
+                log_paths: None,
+                miss_reasons: Vec::new(),
+            };
+            let bytes = prost_tagged_bytes(&wire::build_record_to_wire(&record));
+            if i <= 500 {
+                // Simulate legacy rows without the started_at_ms column populated.
+                tx.execute(
+                    "INSERT INTO daemon_builds(key, value) VALUES(?1, ?2)",
+                    params![i as i64, bytes],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO daemon_builds(key, value, started_at_ms) VALUES(?1, ?2, ?3)",
+                    params![i as i64, bytes, started_at_ms],
+                )?;
+            }
         }
-    }
-    tx.commit().expect("commit");
+        Ok(())
+    })
+    .expect("seed builds");
 
     let budget = PruneBudget {
         max_rows_per_tick: 1_000,

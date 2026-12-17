@@ -18,6 +18,7 @@ use crate::cache_lib::path_safety::is_link_or_reparse;
 use crate::cache_lib::prune_target::{
     collect_profile_roots, prune_target_with_lease, PruneTargetOptions,
 };
+use crate::cache_lib::state_store::{DbPath, TargetsDomain};
 use crate::cache_lib::target_lease::{try_lock_target_for_gc, TargetGcLockOutcome};
 use crate::cache_lib::target_registry::TargetRegistry;
 use crate::core::SoldrPaths;
@@ -62,7 +63,7 @@ pub(super) fn is_due(paths: &SoldrPaths, now: SystemTime) -> bool {
 /// when overdue or forced. Never holds `root-maintenance.lock`.
 pub(super) fn run_if_due(
     paths: &SoldrPaths,
-    db_path: &Path,
+    db_path: &DbPath<TargetsDomain>,
     now: SystemTime,
     force: bool,
     should_stop: &dyn Fn() -> bool,
@@ -79,7 +80,7 @@ pub(super) fn run_if_due(
 
 pub(super) fn run_with_budget(
     paths: &SoldrPaths,
-    db_path: &Path,
+    db_path: &DbPath<TargetsDomain>,
     now: SystemTime,
     force: bool,
     pass_budget: Duration,
@@ -105,7 +106,7 @@ pub(super) fn run_with_budget(
     // Snapshot registered targets and release the SQLite handle before doing
     // any filesystem work (soldr#2224).
     let rows = if db_path.exists() {
-        match TargetRegistry::open(db_path).and_then(|registry| registry.list()) {
+        match TargetRegistry::open(db_path.as_path()).and_then(|registry| registry.list()) {
             Ok(rows) => rows,
             Err(error) => {
                 return ComponentOutcome {

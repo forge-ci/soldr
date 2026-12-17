@@ -193,14 +193,17 @@ fn dag_sqlite_uses_wal_incremental_vacuum_skips_ddl_and_recovers_corrupt_db() {
 
     // Hold a write txn on `store`; a concurrent opener on the already-
     // initialized DB must succeed without DDL write lock contention (soldr#5080).
-    let tx = store.conn.unchecked_transaction().expect("hold write lock");
-    let second = DagStore::open(&dag_root).expect("concurrent open must skip DDL");
-    assert!(second
-        .get_block("missing")
-        .expect("read during write")
-        .is_none());
-    drop(tx);
-    drop(second);
+    store
+        .conn
+        .write_txn(crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT, |_tx| {
+            let second = DagStore::open(&dag_root).expect("concurrent open must skip DDL");
+            assert!(second
+                .get_block("missing")
+                .expect("read during write")
+                .is_none());
+            Ok(())
+        })
+        .expect("hold write lock");
     drop(store);
 
     // Corrupt dag.sqlite3 and confirm quarantine-and-recreate recovery (soldr#5084).
@@ -250,17 +253,18 @@ fn dag_gc_passively_checkpoints_wal_without_blocking_readers() {
         std::time::Duration::from_secs(5),
     )
     .expect("open ro reader");
-    reader.execute_batch("BEGIN DEFERRED;").unwrap();
-    let _: i64 = reader
-        .query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))
-        .unwrap();
+    reader
+        .with_read_snapshot(|reader| {
+            let _: i64 = reader.query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))?;
 
-    let started = std::time::Instant::now();
-    let report2 = store.delete_block_and_gc(&b2.block_id).unwrap();
-    assert_eq!(report2.blocks_removed, 1);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
-        "dag GC must not stall behind an active WAL reader"
-    );
-    reader.execute_batch("COMMIT;").unwrap();
+            let started = std::time::Instant::now();
+            let report2 = store.delete_block_and_gc(&b2.block_id).unwrap();
+            assert_eq!(report2.blocks_removed, 1);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(2),
+                "dag GC must not stall behind an active WAL reader"
+            );
+            Ok(())
+        })
+        .unwrap();
 }

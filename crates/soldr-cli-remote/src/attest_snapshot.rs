@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::ValueEnum;
 use kernal_api::hash::Sha256Hasher;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 #[path = "attest_snapshot_cli.rs"]
@@ -220,7 +220,7 @@ impl SnapshotStore {
         Ok(store)
     }
 
-    fn db(&self) -> io::Result<Connection> {
+    fn db(&self) -> io::Result<crate::cache_lib::sqlite_open::WalReadWriteConn> {
         const ATTEST_SNAPSHOT_SCHEMA_VERSION: i32 = 1;
         // soldr#4704 + #4695 + #5081 + #5084: retried WAL open with corruption
         // recovery, user_version fast path to skip per-open DDL, and
@@ -684,7 +684,11 @@ impl SnapshotStore {
     }
 }
 
-fn touch_lru_in(conn: &Connection, key_id: &str, now_ms: u64) -> io::Result<()> {
+fn touch_lru_in(
+    conn: &crate::cache_lib::sqlite_open::WalReadWriteConn,
+    key_id: &str,
+    now_ms: u64,
+) -> io::Result<()> {
     crate::cache_lib::sqlite_open::retry_write_txn(
         conn,
         crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,

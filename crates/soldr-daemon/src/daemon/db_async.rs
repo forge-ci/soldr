@@ -17,10 +17,10 @@
 //! build if a handler in `server.rs` or `build_session_ops.rs` reaches for
 //! the sync module directly.
 
+use crate::cache_lib::state_store::{BuildsDomain, DbPath, EventsDomain, StateDbHandle};
 use crate::cache_lib::target_registry::RegistryError;
 use crate::daemon::db::{self, Event};
 use crate::daemon::protocol::BuildRecord;
-use std::path::{Path, PathBuf};
 
 /// A panic or cancellation inside the blocking pool is an I/O-shaped
 /// failure from the caller's perspective: the operation did not happen and
@@ -41,86 +41,92 @@ where
         .map_err(join_err)?
 }
 
-pub async fn ensure_initialized(db_path: &Path) -> Result<(), RegistryError> {
-    let path: PathBuf = db_path.to_path_buf();
+pub async fn ensure_initialized(db_path: &DbPath<BuildsDomain>) -> Result<(), RegistryError> {
+    let path = db_path.clone();
     blocking(move || db::ensure_initialized(&path)).await
 }
 
 pub async fn get_build(
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     session_id: u64,
 ) -> Result<Option<BuildRecord>, RegistryError> {
-    let path: PathBuf = db_path.to_path_buf();
+    let path = db_path.clone();
     blocking(move || db::get_build(&path, session_id)).await
 }
 
-pub async fn upsert_build(db_path: &Path, record: BuildRecord) -> Result<(), RegistryError> {
-    let path: PathBuf = db_path.to_path_buf();
+pub async fn upsert_build(
+    db_path: &DbPath<BuildsDomain>,
+    record: BuildRecord,
+) -> Result<(), RegistryError> {
+    let path = db_path.clone();
     blocking(move || db::upsert_build(&path, &record)).await
 }
 
-pub async fn append_event(db_path: &Path, event: Event) -> Result<(), RegistryError> {
-    let path: PathBuf = db_path.to_path_buf();
+pub async fn append_event(
+    db_path: &DbPath<EventsDomain>,
+    event: Event,
+) -> Result<(), RegistryError> {
+    let path = db_path.clone();
     blocking(move || db::append_event(&path, &event)).await
 }
 
 pub async fn aggregate_session(
-    db_path: &Path,
+    db_path: &DbPath<EventsDomain>,
     session_id: u64,
 ) -> Result<(u32, Option<u64>, Option<String>), RegistryError> {
-    let path: PathBuf = db_path.to_path_buf();
+    let path = db_path.clone();
     blocking(move || db::aggregate_session(&path, session_id)).await
 }
 
 pub async fn finalize_build(
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     session_id: u64,
     exit_code: i32,
     ended_at_ms: i64,
     aggregate: (u32, Option<u64>, Option<String>),
 ) -> Result<BuildRecord, RegistryError> {
-    let path: PathBuf = db_path.to_path_buf();
+    let path = db_path.clone();
     blocking(move || db::finalize_build(&path, session_id, exit_code, ended_at_ms, aggregate)).await
 }
 
 pub async fn list_builds(
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     limit: u32,
     since_ms: Option<i64>,
 ) -> Result<Vec<BuildRecord>, RegistryError> {
-    let path: PathBuf = db_path.to_path_buf();
+    let path = db_path.clone();
     blocking(move || db::list_builds(&path, limit, since_ms)).await
 }
 
 pub async fn list_slow_builds(
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     threshold_ms: u64,
     limit: u32,
 ) -> Result<Vec<BuildRecord>, RegistryError> {
-    let path: PathBuf = db_path.to_path_buf();
+    let path = db_path.clone();
     blocking(move || db::list_slow_builds(&path, threshold_ms, limit)).await
 }
 
 pub async fn list_events_for_session(
-    db_path: &Path,
+    db_path: &DbPath<EventsDomain>,
     session_id: u64,
 ) -> Result<Vec<Event>, RegistryError> {
-    let path: PathBuf = db_path.to_path_buf();
+    let path = db_path.clone();
     blocking(move || db::list_events_for_session(&path, session_id)).await
 }
 
-/// Run an arbitrary closure against a single caller-scoped state-DB handle
-/// on the blocking pool.
+/// Run an arbitrary closure against a single caller-scoped builds state-DB
+/// handle on the blocking pool.
 ///
 /// This is the escape hatch for multi-step handler work (read → mutate →
 /// write) that must not pay several opens: the closure receives one
 /// connection and uses the `_in` variants throughout.
-pub async fn with_handle<T, F>(db_path: &Path, work: F) -> Result<T, RegistryError>
+pub async fn with_handle<T, F>(db_path: &DbPath<BuildsDomain>, work: F) -> Result<T, RegistryError>
 where
     T: Send + 'static,
-    F: FnOnce(&rusqlite::Connection) -> Result<T, RegistryError> + Send + 'static,
+    F: FnOnce(&StateDbHandle<BuildsDomain>) -> Result<T, RegistryError> + Send + 'static,
 {
-    let path: PathBuf = db_path.to_path_buf();
+    let path = db_path.clone();
     blocking(move || {
         let handle = db::open_handle(&path)?;
         work(&handle)

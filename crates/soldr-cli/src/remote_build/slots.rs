@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension};
+
+use crate::cache_lib::sqlite_open::WalReadWriteConn;
 
 use super::manifest::Manifest;
 use super::wire::Start;
@@ -17,15 +18,19 @@ const MINIMUM_FREE: u64 = 5 * GIB;
 const BYTES_PER_AUTO_SLOT: u64 = 32 * GIB;
 const SLOTS_SCHEMA_VERSION: i32 = 1;
 
-pub(super) struct Lease {
+struct ActiveSlot {
     db_path: PathBuf,
-    finished: AtomicBool,
     session: String,
+    slot: i64,
+}
+
+pub(super) struct Lease {
+    active: Option<ActiveSlot>,
     pub(super) slot: i64,
     pub(super) workspace: PathBuf,
 }
 
-fn open_slots_db(db_path: &Path) -> io::Result<Connection> {
+fn open_slots_db(db_path: &Path) -> io::Result<WalReadWriteConn> {
     crate::cache_lib::sqlite_open::open_with_setup_or_recover(
         db_path,
         crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
@@ -201,9 +206,11 @@ impl Lease {
         // reader/connection for the entire multi-minute build (soldr#5082).
         drop(db);
         let lease = Self {
-            db_path,
-            finished: AtomicBool::new(false),
-            session: id.to_owned(),
+            active: Some(ActiveSlot {
+                db_path,
+                session: id.to_owned(),
+                slot,
+            }),
             slot,
             workspace: if generation.contains('/') {
                 root.join(generation)
@@ -215,28 +222,30 @@ impl Lease {
         Ok(lease)
     }
 
-    pub(super) fn finish(&self, exit_code: Option<i32>) -> io::Result<()> {
-        if self.finished.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let db = open_slots_db(&self.db_path)?;
-        crate::cache_lib::sqlite_open::retry_write_txn(
-            &db,
-            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
-            |tx| {
-                let updated = tx.execute(
-                    "UPDATE builds SET finished = unixepoch(), exit_code = ?1
+    fn finish_active(active: &ActiveSlot, exit_code: Option<i32>) -> io::Result<()> {
+        let db = open_slots_db(&active.db_path)?;
+        db.write_txn(crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT, |tx| {
+            let updated = tx.execute(
+                "UPDATE builds SET finished = unixepoch(), exit_code = ?1
                      WHERE session = ?2 AND finished IS NULL",
-                    params![exit_code, self.session],
-                )?;
-                if updated != 0 && exit_code.is_none() {
-                    tx.execute("DELETE FROM slots WHERE id = ?1", [self.slot])?;
-                }
-                Ok(())
-            },
-        )
-        .map_err(io::Error::other)?;
-        self.finished.store(true, Ordering::Release);
+                params![exit_code, active.session],
+            )?;
+            if updated != 0 && exit_code.is_none() {
+                tx.execute("DELETE FROM slots WHERE id = ?1", [active.slot])?;
+            }
+            Ok(())
+        })
+        .map_err(io::Error::other)
+    }
+
+    /// Consume this active lease and record its completion (soldr#5130).
+    ///
+    /// Taking `self` by value makes double-finish a compile error and leaves
+    /// `self.active == None` so [`Drop`] is statically a zero-open no-op.
+    pub(super) fn finish(mut self, exit_code: Option<i32>) -> io::Result<()> {
+        if let Some(active) = self.active.take() {
+            Self::finish_active(&active, exit_code)?;
+        }
         Ok(())
     }
 }
@@ -345,13 +354,13 @@ fn choose_slot(tx: &rusqlite::Transaction<'_>, limit: u32) -> io::Result<i64> {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if self.finished.load(Ordering::Acquire) {
+        let Some(active) = self.active.take() else {
             return;
-        }
-        if let Err(error) = self.finish(None) {
+        };
+        if let Err(error) = Self::finish_active(&active, None) {
             eprintln!(
                 "soldr remote: failed to close slot session {}: {error}",
-                self.session
+                active.session
             );
         }
     }
@@ -480,12 +489,10 @@ mod tests {
         let slot = original.slot;
         fs::write(workspace.join("marker"), "previous user data").unwrap();
         original.finish(Some(0)).unwrap();
-        drop(original);
 
         let reused = claim(root.path(), "second", 1234, 4);
         assert_eq!(reused.workspace, workspace);
         reused.finish(Some(0)).unwrap();
-        drop(reused);
 
         for user in 0..3 {
             claim(root.path(), &user.to_string(), user, 4)
@@ -619,23 +626,27 @@ mod tests {
 
     #[test]
     fn drop_after_finish_skips_slots_db_reopen_and_drop_without_finish_cleans_slot() {
-        // Case 1: after explicit finish(), Drop must NOT reopen slots.sqlite3
-        // (soldr#5097). Removing slots.sqlite3 before drop proves zero opens
-        // occur (otherwise Drop would recreate the DB file on disk).
+        // Case 1: finish() consumes the Lease and leaves `active == None`, so
+        // Drop is a zero-open no-op (soldr#5097, soldr#5130) and the completed
+        // row preserves `exit_code = 0` plus its slot affinity.
         let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let db_path = root.path().join("slots.sqlite3");
         let lease = claim(root.path(), "finished-session", 42, 4);
         lease.finish(Some(0)).expect("explicit finish");
-        for suffix in ["", "-wal", "-shm"] {
-            let mut os = db_path.as_os_str().to_os_string();
-            os.push(suffix);
-            let _ = fs::remove_file(PathBuf::from(os));
-        }
-        drop(lease);
-        assert!(
-            !db_path.exists(),
-            "Drop after finish() must be a zero-open no-op (soldr#5097)"
-        );
+        let db_done = open_slots_db(&db_path).expect("open slots db");
+        let (done_finished, done_exit_code): (Option<i64>, Option<i32>) = db_done
+            .query_row(
+                "SELECT finished, exit_code FROM builds WHERE session = 'finished-session'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("read finished row");
+        let done_slots: i64 = db_done
+            .query_row("SELECT COUNT(*) FROM slots", [], |r| r.get(0))
+            .expect("count slots");
+        assert!(done_finished.is_some());
+        assert_eq!(done_exit_code, Some(0));
+        assert_eq!(done_slots, 1, "Drop after finish() must not clear slot");
 
         // Case 2: dropping an unfinished Lease still executes finish(None),
         // marking the build finished with NULL exit_code and removing its slot.

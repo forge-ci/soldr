@@ -2124,7 +2124,7 @@ fn persist_build_log_history_trusts_daemon_finalized_aggregate() {
     // there are no events in this fresh redb).
     let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
-    let db_path = crate::cache_lib::builds_db_path(&paths);
+    let db_path = crate::cache_lib::builds_db(&paths);
     let mut record = new_build_record(4242, "/repo".to_string(), 1_000);
     record.crate_count = 7;
     record.slowest_crate_us = Some(9_000);
@@ -2241,7 +2241,7 @@ fn persist_build_log_history_excludes_stale_legacy_session_files() {
         assert!(archive_body.contains(crate_name));
         assert!(!archive_body.contains(sentinel));
 
-        let db_path = crate::cache_lib::builds_db_path(&paths);
+        let db_path = crate::cache_lib::builds_db(&paths);
         let record = crate::daemon::db::get_build(&db_path, build_session_id)
             .expect("read build")
             .expect("record");

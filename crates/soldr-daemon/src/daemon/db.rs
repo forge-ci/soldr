@@ -32,13 +32,12 @@
 //! the pre-#580 bincode-row sweep is gone because a legacy redb file is
 //! deleted whole by `state_store` on first SQLite open.
 
-use crate::cache_lib::state_store::{open_builds_db, open_events_db, StateDbHandle};
+use crate::cache_lib::state_store::{open_db, BuildsDomain, DbPath, EventsDomain, StateDbHandle};
 use crate::cache_lib::target_registry::RegistryError;
 use crate::daemon::protocol::{BuildRecord, WireDecodeError};
 use crate::daemon::wire::{self, prost_tagged_bytes, REDB_TAG_PROST};
 use prost::Message;
-use rusqlite::{params, Connection, OptionalExtension};
-use std::path::{Path, PathBuf};
+use rusqlite::{params, OptionalExtension};
 
 fn wire_err(e: WireDecodeError) -> RegistryError {
     RegistryError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
@@ -69,48 +68,77 @@ pub struct Event {
     pub exit_code: Option<i32>,
 }
 
-fn open_builds(path: &Path) -> Result<StateDbHandle, RegistryError> {
-    Ok(open_builds_db(path)?)
+fn open_builds(path: &DbPath<BuildsDomain>) -> Result<StateDbHandle<BuildsDomain>, RegistryError> {
+    Ok(open_db(path)?)
 }
 
-fn open_events(path: &Path) -> Result<StateDbHandle, RegistryError> {
-    Ok(open_events_db(path)?)
+fn open_events(path: &DbPath<EventsDomain>) -> Result<StateDbHandle<EventsDomain>, RegistryError> {
+    Ok(open_db(path)?)
 }
 
 /// Public [`open_builds`]: acquire the build-record database **once** for a
 /// caller that is about to run several build operations through the `_in`
 /// variants (soldr#2224).
-pub fn open_handle(db_path: &Path) -> Result<StateDbHandle, RegistryError> {
+pub fn open_handle(
+    db_path: &DbPath<BuildsDomain>,
+) -> Result<StateDbHandle<BuildsDomain>, RegistryError> {
     open_builds(db_path)
 }
 
 /// Public [`open_events`]: acquire the compile-event database **once** for a
 /// caller performing event operations through the `_in` variants.
-pub fn open_events_handle(db_path: &Path) -> Result<StateDbHandle, RegistryError> {
+pub fn open_events_handle(
+    db_path: &DbPath<EventsDomain>,
+) -> Result<StateDbHandle<EventsDomain>, RegistryError> {
     open_events(db_path)
 }
 
 /// Open + initialize the build-record store (`builds.sqlite3`).
-pub fn ensure_builds_initialized(db_path: &Path) -> Result<(), RegistryError> {
+pub fn ensure_builds_initialized(db_path: &DbPath<BuildsDomain>) -> Result<(), RegistryError> {
     let _db = open_builds(db_path)?;
     Ok(())
 }
 
 /// Open + initialize the compile-event store (`events.sqlite3`).
-pub fn ensure_events_initialized(db_path: &Path) -> Result<(), RegistryError> {
+pub fn ensure_events_initialized(db_path: &DbPath<EventsDomain>) -> Result<(), RegistryError> {
     let _db = open_events(db_path)?;
     Ok(())
 }
 
 /// Legacy alias initializing `builds.sqlite3`.
-pub fn ensure_initialized(db_path: &Path) -> Result<(), RegistryError> {
+pub fn ensure_initialized(db_path: &DbPath<BuildsDomain>) -> Result<(), RegistryError> {
     ensure_builds_initialized(db_path)
 }
 
 /// Append one event using a handle the caller already owns (soldr#2224,
-/// soldr#5083). Allocates the next event ID and inserts the event in one
-/// retried `BEGIN IMMEDIATE` transaction.
-pub fn append_event_in(db: &Connection, event: &Event) -> Result<(), RegistryError> {
+/// soldr#5083, soldr#5130). Allocates the next event ID and inserts the event
+/// in one retried `BEGIN IMMEDIATE` transaction.
+///
+/// Requires a [`StateDbHandle<EventsDomain>`]; passing a builds handle fails to
+/// compile:
+///
+/// ```compile_fail
+/// use soldr_cache::cache_lib::state_store::open_builds_db_in_memory;
+/// use soldr_daemon::daemon::db::{append_event_in, Event, EventKind};
+///
+/// fn wrong_handle() {
+///     let builds = open_builds_db_in_memory().unwrap();
+///     let event = Event {
+///         ts_ms: 1,
+///         session_id: None,
+///         kind: EventKind::SessionStart,
+///         crate_name: None,
+///         duration_us: None,
+///         target_dir: None,
+///         exit_code: None,
+///     };
+///     let _ = append_event_in(&builds, &event);
+/// }
+/// ```
+pub fn append_event_in(
+    db: &StateDbHandle<EventsDomain>,
+    event: &Event,
+) -> Result<(), RegistryError> {
     let bytes = prost_tagged_bytes(&wire::event_to_wire(event));
     let session_col = event_session_column(event);
     crate::cache_lib::sqlite_open::retry_write_txn(
@@ -142,13 +170,16 @@ pub fn append_event_in(db: &Connection, event: &Event) -> Result<(), RegistryErr
     Ok(())
 }
 
-pub fn append_event(db_path: &Path, event: &Event) -> Result<(), RegistryError> {
+pub fn append_event(db_path: &DbPath<EventsDomain>, event: &Event) -> Result<(), RegistryError> {
     let db = open_events(db_path)?;
     append_event_in(&db, event)
 }
 
 /// Insert-or-replace a build record using a caller-owned handle (soldr#2224).
-pub fn upsert_build_in(db: &Connection, record: &BuildRecord) -> Result<(), RegistryError> {
+pub fn upsert_build_in(
+    db: &StateDbHandle<BuildsDomain>,
+    record: &BuildRecord,
+) -> Result<(), RegistryError> {
     let bytes = prost_tagged_bytes(&wire::build_record_to_wire(record));
     crate::cache_lib::sqlite_open::retry_write_txn(
         db,
@@ -165,14 +196,17 @@ pub fn upsert_build_in(db: &Connection, record: &BuildRecord) -> Result<(), Regi
     Ok(())
 }
 
-pub fn upsert_build(db_path: &Path, record: &BuildRecord) -> Result<(), RegistryError> {
+pub fn upsert_build(
+    db_path: &DbPath<BuildsDomain>,
+    record: &BuildRecord,
+) -> Result<(), RegistryError> {
     let db = open_builds(db_path)?;
     upsert_build_in(&db, record)
 }
 
 /// Read one build record using a caller-owned handle (soldr#2224).
 pub fn get_build_in(
-    db: &Connection,
+    db: &StateDbHandle<BuildsDomain>,
     session_id: u64,
 ) -> Result<Option<BuildRecord>, RegistryError> {
     let row: Option<Vec<u8>> = db
@@ -188,13 +222,16 @@ pub fn get_build_in(
     }
 }
 
-pub fn get_build(db_path: &Path, session_id: u64) -> Result<Option<BuildRecord>, RegistryError> {
+pub fn get_build(
+    db_path: &DbPath<BuildsDomain>,
+    session_id: u64,
+) -> Result<Option<BuildRecord>, RegistryError> {
     let db = open_builds(db_path)?;
     get_build_in(&db, session_id)
 }
 
 /// Every `(session_id, value)` build row, raw.
-fn raw_build_rows(db: &Connection) -> Result<Vec<(i64, Vec<u8>)>, RegistryError> {
+fn raw_build_rows(db: &StateDbHandle<BuildsDomain>) -> Result<Vec<(i64, Vec<u8>)>, RegistryError> {
     let mut statement = db.prepare("SELECT key, value FROM daemon_builds")?;
     let rows = statement
         .query_map([], |row| Ok((row.get(0)?, row.get::<_, Vec<u8>>(1)?)))?
@@ -215,7 +252,7 @@ pub(crate) fn event_session_column(event: &Event) -> i64 {
 /// Rows that may belong to `session_id`: its indexed rows plus any row not
 /// indexed yet. Callers still filter on the decoded event.
 fn session_event_rows(
-    db: &Connection,
+    db: &StateDbHandle<EventsDomain>,
     session_id: u64,
 ) -> Result<Vec<(i64, Vec<u8>)>, RegistryError> {
     let mut statement = db.prepare(
@@ -233,7 +270,7 @@ fn session_event_rows(
 /// Index rows written before `daemon_events.session_id` existed, or by an
 /// older binary (soldr#4354). Works in short chunks so writers are never
 /// held off for long. Returns the number of rows indexed.
-pub fn backfill_event_sessions(db_path: &Path) -> Result<u64, RegistryError> {
+pub fn backfill_event_sessions(db_path: &DbPath<EventsDomain>) -> Result<u64, RegistryError> {
     const CHUNK: i64 = 20_000;
     let db = open_events(db_path)?;
     let mut indexed = 0;
@@ -278,7 +315,7 @@ pub fn backfill_event_sessions(db_path: &Path) -> Result<u64, RegistryError> {
 /// session directory.  Build timing/cache metadata remains queryable; readers
 /// see `None` instead of a dangling path (#1763).
 pub fn mark_archives_unavailable(
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     session_ids: &[u64],
 ) -> Result<u64, RegistryError> {
     if session_ids.is_empty() {
@@ -342,7 +379,7 @@ pub fn mark_archives_unavailable(
 /// history rows. Build-scoped stats and compile-journal archives remain
 /// available (#1827).
 pub fn clear_legacy_archive_paths(
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     session_ids: &[u64],
 ) -> Result<u64, RegistryError> {
     if session_ids.is_empty() {
@@ -412,7 +449,7 @@ pub fn clear_legacy_archive_paths(
 /// Read-modify-write finalization of a BuildRecord in ONE open + one
 /// transaction (soldr#1536).
 pub fn finalize_build(
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     session_id: u64,
     exit_code: i32,
     ended_at_ms: i64,
@@ -503,7 +540,7 @@ fn strip_prost_tag(bytes: &[u8]) -> Result<&[u8], RegistryError> {
 }
 
 pub fn list_builds(
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     limit: u32,
     since_ms: Option<i64>,
 ) -> Result<Vec<BuildRecord>, RegistryError> {
@@ -524,7 +561,7 @@ pub fn list_builds(
 }
 
 pub fn list_slow_builds(
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     threshold_ms: u64,
     limit: u32,
 ) -> Result<Vec<BuildRecord>, RegistryError> {
@@ -546,7 +583,7 @@ pub fn list_slow_builds(
 }
 
 pub fn list_events_for_session(
-    db_path: &Path,
+    db_path: &DbPath<EventsDomain>,
     session_id: u64,
 ) -> Result<Vec<Event>, RegistryError> {
     let db = open_events(db_path)?;
@@ -555,7 +592,7 @@ pub fn list_events_for_session(
 
 /// [`list_events_for_session`] against a caller-owned handle (soldr#2224).
 pub fn list_events_for_session_in(
-    db: &Connection,
+    db: &StateDbHandle<EventsDomain>,
     session_id: u64,
 ) -> Result<Vec<Event>, RegistryError> {
     let mut rows: Vec<Event> = Vec::new();
@@ -571,7 +608,7 @@ pub fn list_events_for_session_in(
 
 /// Walk events for `session_id`, returning `(crate_count, slowest_us, slowest_name)`.
 pub fn aggregate_session(
-    db_path: &Path,
+    db_path: &DbPath<EventsDomain>,
     session_id: u64,
 ) -> Result<(u32, Option<u64>, Option<String>), RegistryError> {
     let db = open_events(db_path)?;
@@ -580,7 +617,7 @@ pub fn aggregate_session(
 
 /// [`aggregate_session`] against a caller-owned handle (soldr#2224).
 pub fn aggregate_session_in(
-    db: &Connection,
+    db: &StateDbHandle<EventsDomain>,
     session_id: u64,
 ) -> Result<(u32, Option<u64>, Option<String>), RegistryError> {
     let mut start_count: u32 = 0;
@@ -616,7 +653,10 @@ pub fn aggregate_session_in(
 /// `cutoff_ms` or exceeding [`crate::cache_lib::gc_policy::DAEMON_EVENTS_MAX_ROWS`]
 /// using O(log N) binary search over monotonic keys (soldr#4703).
 /// Returns the number of rows removed in this tick (≤5,000).
-pub fn prune_events_older_than(db_path: &Path, cutoff_ms: i64) -> Result<u64, RegistryError> {
+pub fn prune_events_older_than(
+    db_path: &DbPath<EventsDomain>,
+    cutoff_ms: i64,
+) -> Result<u64, RegistryError> {
     let report = crate::daemon::db_prune::prune_events_chunk(
         db_path,
         cutoff_ms,
@@ -628,9 +668,9 @@ pub fn prune_events_older_than(db_path: &Path, cutoff_ms: i64) -> Result<u64, Re
 }
 
 /// Convenience wrapper used by integration tests and the CLI: derive
-/// the db path from `SoldrPaths` once.
-pub fn db_path(paths: &crate::core::SoldrPaths) -> PathBuf {
-    crate::cache_lib::builds_db_path(paths)
+/// the builds db path from `SoldrPaths` once.
+pub fn db_path(paths: &crate::core::SoldrPaths) -> DbPath<BuildsDomain> {
+    crate::cache_lib::builds_db(paths)
 }
 
 #[cfg(test)]

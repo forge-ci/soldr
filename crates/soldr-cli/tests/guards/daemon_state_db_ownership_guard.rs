@@ -1,40 +1,83 @@
-//! Source-policy guard for daemon-owned `state.sqlite3` access (soldr#2252).
+//! Source-policy guard for daemon-owned state DB access (soldr#2252, soldr#5130).
 //!
-//! The daemon is the production owner of state.sqlite3. A CLI fallback may touch
-//! it only as an explicit offline operation: it must hold the same root lock
-//! as the daemon and mark the exact opener as an audited exception. This
-//! lightweight scan keeps a future direct-open fallback from silently
-//! reintroducing competing redb owners.
+//! The daemon is the production owner of the split SQLite state stores.
+//! A CLI fallback may touch them only through `daemon::offline_state_db::*`
+//! presenting a `StateDbOwnerProof` minted from a live `&RootOwnershipGuard`.
+//!
+//! `ban_direct_state_db_open_in_cli` in `soldr_dylints` enforces this at HIR
+//! resolution time; this integration guard adds a fast text-level check across
+//! every CLI crate (`soldr-cli`, `soldr-cli-build`, `soldr-cli-diagnostics`,
+//! `soldr-cli-remote`) and ensures the retired `soldr-state-db: offline-root-owner`
+//! comment marker cannot be reintroduced.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::common;
 
-const OFFLINE_OWNER_MARKER: &str = "soldr-state-db: offline-root-owner";
+const RETIRED_COMMENT_MARKER: &str = "soldr-state-db: offline-root-owner";
 const FORBIDDEN_OPENERS: &[&str] = &[
     "TargetRegistry::open(",
+    "TargetRegistry::open_best_effort(",
+    "TargetInventory::open(",
+    "TargetInventory::open_best_effort(",
     "StateDb::open(",
+    "state_store::open_db(",
+    "state_store::open_db_best_effort(",
+    "state_store::open_builds_db(",
+    "state_store::open_builds_db_best_effort(",
+    "state_store::open_events_db(",
+    "state_store::open_events_db_best_effort(",
+    "state_store::open_targets_db(",
+    "state_store::open_targets_db_best_effort(",
+    "state_store::open_cook_db(",
+    "state_store::open_cli_state_db(",
+    "state_store::open_state_db(",
+    "state_store::open_state_db_best_effort(",
+    "state_store::reclaim_pages(",
+    "state_store_retention::reclaim_pages(",
+    "cook_index::open_handle(",
+    "cook_index::ensure_initialized(",
+    "cook_index::upsert(",
+    "cook_index::lookup(",
+    "cook_index::lookup_origin_fallback(",
+    "cook_index::drift_recipe_hashes(",
+    "cook_index::list_all(",
+    "cook_index::remove_many(",
     "db::open_handle(",
+    "db::open_events_handle(",
+    "db::ensure_builds_initialized(",
+    "db::ensure_events_initialized(",
+    "db::ensure_initialized(",
     "db::get_build(",
     "db::aggregate_session(",
     "db::upsert_build(",
+    "db::append_event(",
+    "db::finalize_build(",
+    "db::mark_archives_unavailable(",
+    "db::clear_legacy_archive_paths(",
+    "db::backfill_event_sessions(",
     "db::list_builds(",
-    "cook_evict_pass(",
+    "db::list_slow_builds(",
+    "db::list_events_for_session(",
     "db::prune_events_older_than(",
+    "db_async::",
+    "db_prune::prune_events_chunk(",
+    "db_prune::prune_builds_chunk(",
+    "cook_gc::cook_evict_pass(",
+    "cook_gc::cook_evict_pass_with_absolute_age(",
     "history_gc::sweep(",
 ];
-const OFFLINE_OWNER_FUNCTIONS: &[&str] = &[
-    "offline_registry_rows",
-    "daemon_remove_registry_rows",
-    "run_offline_cook_gc",
-    "run_offline_daemon_event_prune",
-    "persist_build_log_history_inner",
+
+const CLI_CRATES: &[&str] = &[
+    "soldr-cli",
+    "soldr-cli-build",
+    "soldr-cli-diagnostics",
+    "soldr-cli-remote",
 ];
 
 #[derive(Debug)]
 struct FunctionRange {
-    name: String,
     start: usize,
     end: usize,
 }
@@ -73,7 +116,7 @@ fn function_ranges(source: &str) -> Vec<FunctionRange> {
     while let Some(found) = source[search_from..].find("fn ") {
         let start = search_from + found;
         let after_fn = start + 3;
-        let Some(name) = source[after_fn..]
+        let Some(_name) = source[after_fn..]
             .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
             .next()
             .filter(|name| !name.is_empty())
@@ -89,7 +132,6 @@ fn function_ranges(source: &str) -> Vec<FunctionRange> {
             break;
         };
         ranges.push(FunctionRange {
-            name: name.to_string(),
             start,
             end: end + 1,
         });
@@ -149,18 +191,6 @@ fn cfg_test_module_ranges(source: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
-fn line_start(source: &str, offset: usize) -> usize {
-    source[..offset].rfind('\n').map_or(0, |index| index + 1)
-}
-
-fn marker_precedes(source: &str, offset: usize) -> bool {
-    let start = line_start(source, offset);
-    source[..start]
-        .trim_end()
-        .rsplit_once('\n')
-        .is_some_and(|(_, line)| line.trim() == format!("// {OFFLINE_OWNER_MARKER}"))
-}
-
 fn validate_source(path: &str, source: &str) -> Result<(), Vec<String>> {
     let functions = function_ranges(source);
     let test_modules = cfg_test_module_ranges(source);
@@ -169,11 +199,24 @@ fn validate_source(path: &str, source: &str) -> Result<(), Vec<String>> {
     for (line_number, raw_line) in source.split_inclusive('\n').enumerate() {
         let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
         let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.contains(RETIRED_COMMENT_MARKER) {
+            offenders.push(format!(
+                "{path}:{}: retired comment marker `{RETIRED_COMMENT_MARKER}` is forbidden; \
+                 use `daemon::offline_state_db::*` with `RootOwnershipGuard::state_db_proof()`",
+                line_number + 1
+            ));
+        }
         let code = line.split_once("//").map_or(line, |(code, _)| code);
         for opener in FORBIDDEN_OPENERS {
             let Some(column) = code.find(opener) else {
                 continue;
             };
+            if column > 0 {
+                let prev = code.as_bytes()[column - 1];
+                if prev.is_ascii_alphanumeric() || prev == b'_' {
+                    continue;
+                }
+            }
             let offset = line_offset + column;
             let function = functions
                 .iter()
@@ -184,17 +227,12 @@ fn validate_source(path: &str, source: &str) -> Result<(), Vec<String>> {
                     .iter()
                     .any(|(start, end)| *start <= offset && offset < *end);
             let allowed = in_test_source
-                || function.is_some_and(|function| {
-                    is_cfg_test_function(source, &functions, function)
-                        || (OFFLINE_OWNER_FUNCTIONS.contains(&function.name.as_str())
-                            && source[function.start..function.end]
-                                .contains("RootOwnershipGuard::try_acquire")
-                            && marker_precedes(source, offset))
-                });
+                || function
+                    .is_some_and(|function| is_cfg_test_function(source, &functions, function));
             if !allowed {
                 offenders.push(format!(
-                    "{path}:{}: {opener} must use daemon IPC; an offline exception needs \
-                     RootOwnershipGuard::try_acquire and // {OFFLINE_OWNER_MARKER}",
+                    "{path}:{}: {opener} must use daemon IPC or `daemon::offline_state_db::*` \
+                     with `RootOwnershipGuard::state_db_proof()`",
                     line_number + 1
                 ));
             }
@@ -210,27 +248,34 @@ fn validate_source(path: &str, source: &str) -> Result<(), Vec<String>> {
 
 #[test]
 fn daemon_owns_all_production_state_db_openers() {
-    let root = common::crate_root();
-    let source_root = root.join("src");
-    let mut files = Vec::new();
-    collect_rs_files(&source_root, &mut files);
-
+    let crates_root = common::crate_root()
+        .parent()
+        .expect("crates/ directory")
+        .to_path_buf();
     let mut offenders = Vec::new();
-    for file in files {
-        let relative = file
-            .strip_prefix(&root)
-            .expect("source path under crate root")
-            .to_string_lossy()
-            .replace('\\', "/");
-        let source = fs::read_to_string(&file).expect("read CLI source");
-        if let Err(mut found) = validate_source(&relative, &source) {
-            offenders.append(&mut found);
+    for crate_name in CLI_CRATES {
+        let source_root = crates_root.join(crate_name).join("src");
+        if !source_root.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        collect_rs_files(&source_root, &mut files);
+        for file in files {
+            let relative = file
+                .strip_prefix(&crates_root)
+                .expect("source path under crates root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let source = fs::read_to_string(&file).expect("read CLI source");
+            if let Err(mut found) = validate_source(&relative, &source) {
+                offenders.append(&mut found);
+            }
         }
     }
 
     assert!(
         offenders.is_empty(),
-        "daemon-only state DB ownership violations (soldr#2252):\n  {}",
+        "daemon-only state DB ownership violations (soldr#2252, soldr#5130):\n  {}",
         offenders.join("\n  ")
     );
 }
@@ -238,16 +283,19 @@ fn daemon_owns_all_production_state_db_openers() {
 #[test]
 fn guard_rejects_uncoordinated_production_open_fixture() {
     let source = "fn direct_open() { TargetRegistry::open(&db_path).unwrap(); }";
-    let error = validate_source("src/future_fallback.rs", source)
+    let error = validate_source("soldr-cli/src/future_fallback.rs", source)
         .expect_err("uncoordinated production direct-open fixture must fail");
     assert!(error[0].contains("must use daemon IPC"));
 }
 
 #[test]
-fn guard_rejects_indirect_openers_and_does_not_leak_test_attributes() {
+fn guard_rejects_split_openers_and_retired_comment_markers() {
     for source in [
         "fn direct_open() { crate::daemon::db::get_build(&db_path, 1).unwrap(); }",
         "fn direct_sweep() { crate::daemon::history_gc::sweep(paths, &db_path, options); }",
+        "fn direct_split() { crate::cache_lib::state_store::open_builds_db(&p).unwrap(); }",
+        "fn direct_inv() { TargetInventory::open(&db_path).unwrap(); }",
+        "fn legacy_marker() { // soldr-state-db: offline-root-owner\n }",
         "#[cfg(test)]\nfn prior_test() {}\nfn production() { \
          crate::daemon::db::get_build(&db_path, 1).unwrap(); }",
         "#[cfg(test)]\nconst TEST_ONLY: () = ();\nfn production() { \
@@ -256,7 +304,7 @@ fn guard_rejects_indirect_openers_and_does_not_leak_test_attributes() {
          crate::daemon::db::get_build(&db_path, 1).unwrap(); }",
     ] {
         assert!(
-            validate_source("src/future_fallback.rs", source).is_err(),
+            validate_source("soldr-cli/src/future_fallback.rs", source).is_err(),
             "fixture must be rejected: {source}"
         );
     }
@@ -266,25 +314,24 @@ fn guard_rejects_indirect_openers_and_does_not_leak_test_attributes() {
 fn guard_permits_only_a_cfg_test_module() {
     let source = "#[cfg(test)]\nmod tests {\nfn seed() { \
                   crate::daemon::db::upsert_build(&db_path, &record).unwrap();\n}\n}";
-    assert!(validate_source("src/feature/tests.rs", source).is_ok());
+    assert!(validate_source("soldr-cli/src/feature/prod.rs", source).is_ok());
+}
+
+#[test]
+fn guard_permits_offline_state_db_with_root_ownership_proof() {
+    let source = "fn offline_ok(owner: &RootOwnershipGuard) {\n\
+                  let _ = crate::daemon::offline_state_db::get_build(owner.state_db_proof(), &db, 1);\n\
+                  let _ = crate::daemon::offline_state_db::cook_evict_pass(owner.state_db_proof(), paths, cfg);\n\
+                  }\n";
+    assert!(validate_source("soldr-cli/src/gc/auto.rs", source).is_ok());
 }
 
 #[test]
 fn guard_permits_split_test_leaves() {
     let source = "fn seed() { crate::daemon::db::upsert_build(&db_path, &record).unwrap(); }";
-    assert!(validate_source("src/logs_cmd_tests.rs", source).is_ok());
+    assert!(validate_source("soldr-cli/src/logs_cmd_tests.rs", source).is_ok());
     assert!(
-        validate_source("src/logs_cmd.rs", source).is_err(),
+        validate_source("soldr-cli/src/logs_cmd.rs", source).is_err(),
         "the same opener must remain forbidden in a production leaf"
     );
-}
-
-#[test]
-fn guard_preserves_offsets_with_crlf_source() {
-    let source = "fn offline_registry_rows() {\r\n\
-                  let _guard = RootOwnershipGuard::try_acquire();\r\n\
-                  // soldr-state-db: offline-root-owner\r\n\
-                  TargetRegistry::open(&db_path);\r\n\
-                  }\r\n";
-    assert!(validate_source("src/gc/mod.rs", source).is_ok());
 }

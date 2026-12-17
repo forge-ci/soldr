@@ -161,7 +161,13 @@ fn eager_prune_respects_idle_threshold_and_15m_throttle() {
             .expect("seed idle");
     }
 
-    let first = run_if_due(&paths, &db_path, now, false, &|| false);
+    let first = run_if_due(
+        &paths,
+        &crate::cache_lib::state_store::DbPath::new(db_path.clone()),
+        now,
+        false,
+        &|| false,
+    );
     assert_eq!(first.error, None);
     assert!(
         first.items_removed >= 3,
@@ -197,7 +203,13 @@ fn eager_prune_respects_idle_threshold_and_15m_throttle() {
     // Within 15 min throttle window -> no-op even when another target becomes idle.
     let t_within = now + Duration::from_secs(5 * 60);
     assert!(!is_due(&paths, t_within));
-    let throttled = run_if_due(&paths, &db_path, t_within, false, &|| false);
+    let throttled = run_if_due(
+        &paths,
+        &crate::cache_lib::state_store::DbPath::new(db_path.clone()),
+        t_within,
+        false,
+        &|| false,
+    );
     assert_eq!(throttled, ComponentOutcome::default());
 
     // After 15 min -> due again.
@@ -227,7 +239,13 @@ fn eager_prune_honors_disabled_config() {
             .expect("seed idle");
     }
 
-    let outcome = run_if_due(&paths, &db_path, now, true, &|| false);
+    let outcome = run_if_due(
+        &paths,
+        &crate::cache_lib::state_store::DbPath::new(db_path.clone()),
+        now,
+        true,
+        &|| false,
+    );
     assert_eq!(outcome, ComponentOutcome::default());
     assert!(
         idle_old.exists(),
@@ -281,7 +299,7 @@ fn run_once_eager_prunes_idle_checkout_b_while_checkout_a_builds() {
         );
         let context = MaintenanceContext {
             paths: paths.clone(),
-            db_path: db_path.clone(),
+            db_path: crate::cache_lib::builds_db(&paths),
             compile_service: Arc::clone(&service),
             shutdown: Arc::new(ShutdownSignal::default()),
             activity: MaintenanceActivity::default(),

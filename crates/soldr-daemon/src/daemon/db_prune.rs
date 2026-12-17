@@ -16,12 +16,11 @@
 //!   bounded chunks, then deletes rows older than `cutoff_ms` and excess rows
 //!   beyond `max_rows` (5,000) in `LIMIT 1000` chunks.
 
-use std::path::Path;
 use std::time::{Duration, Instant};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension};
 
-use crate::cache_lib::state_store::{open_builds_db, open_events_db};
+use crate::cache_lib::state_store::{open_db, BuildsDomain, DbPath, EventsDomain, StateDbHandle};
 use crate::cache_lib::target_registry::RegistryError;
 use crate::daemon::db::{decode_build_row, decode_event_row};
 
@@ -86,7 +85,7 @@ pub struct PruneChunkReport {
 /// Performs at most `ceil(log2(max_key - min_key + 1)) + 1` single-row index
 /// probes (~22 lookups for 4.23M rows) with O(1) memory.
 pub fn binary_search_event_cutoff_key(
-    db: &Connection,
+    db: &StateDbHandle<EventsDomain>,
     min_key: i64,
     max_key: i64,
     cutoff_ms: i64,
@@ -158,7 +157,7 @@ pub fn binary_search_event_cutoff_key(
 /// `budget.max_rows_per_tick`, `budget.max_duration`, `should_yield()`, or no
 /// rows remain.
 pub fn prune_events_chunk_in(
-    db: &Connection,
+    db: &StateDbHandle<EventsDomain>,
     cutoff_ms: i64,
     max_rows: Option<u64>,
     budget: &PruneBudget,
@@ -253,13 +252,13 @@ pub fn prune_events_chunk_in(
 
 /// Convenience wrapper opening `db_path` once and running [`prune_events_chunk_in`].
 pub fn prune_events_chunk(
-    db_path: &Path,
+    db_path: &DbPath<EventsDomain>,
     cutoff_ms: i64,
     max_rows: Option<u64>,
     budget: &PruneBudget,
     should_yield: &dyn Fn() -> bool,
 ) -> Result<PruneChunkReport, RegistryError> {
-    let db = open_events_db(db_path)?;
+    let db = open_db(db_path)?;
     prune_events_chunk_in(&db, cutoff_ms, max_rows, budget, should_yield)
 }
 
@@ -267,7 +266,7 @@ pub fn prune_events_chunk(
 /// column is `NULL` by decoding `WireBuildRecord.started_at_ms`. Undecodable
 /// corrupt rows are deleted so backfill always makes forward progress.
 fn backfill_build_timestamps_chunk(
-    db: &Connection,
+    db: &StateDbHandle<BuildsDomain>,
     limit: usize,
 ) -> Result<(u64, u64), RegistryError> {
     let rows: Vec<(i64, Vec<u8>)> = {
@@ -309,7 +308,7 @@ fn backfill_build_timestamps_chunk(
 }
 
 fn delete_builds_before_cutoff(
-    db: &Connection,
+    db: &StateDbHandle<BuildsDomain>,
     cutoff_ms: i64,
     limit: i64,
 ) -> Result<u64, RegistryError> {
@@ -331,7 +330,10 @@ fn delete_builds_before_cutoff(
     )?)
 }
 
-fn delete_oldest_builds(db: &Connection, limit: i64) -> Result<u64, RegistryError> {
+fn delete_oldest_builds(
+    db: &StateDbHandle<BuildsDomain>,
+    limit: i64,
+) -> Result<u64, RegistryError> {
     Ok(crate::cache_lib::sqlite_open::retry_write_txn(
         db,
         crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
@@ -356,7 +358,7 @@ fn delete_oldest_builds(db: &Connection, limit: i64) -> Result<u64, RegistryErro
 /// older than `cutoff_ms` (default 14 days), deleting in bounded `LIMIT 1000`
 /// chunks while respecting `budget` and `should_yield`.
 pub fn prune_builds_chunk_in(
-    db: &Connection,
+    db: &StateDbHandle<BuildsDomain>,
     cutoff_ms: i64,
     max_rows: u64,
     budget: &PruneBudget,
@@ -449,13 +451,13 @@ pub fn prune_builds_chunk_in(
 
 /// Convenience wrapper opening `db_path` once and running [`prune_builds_chunk_in`].
 pub fn prune_builds_chunk(
-    db_path: &Path,
+    db_path: &DbPath<BuildsDomain>,
     cutoff_ms: i64,
     max_rows: u64,
     budget: &PruneBudget,
     should_yield: &dyn Fn() -> bool,
 ) -> Result<PruneChunkReport, RegistryError> {
-    let db = open_builds_db(db_path)?;
+    let db = open_db(db_path)?;
     prune_builds_chunk_in(&db, cutoff_ms, max_rows, budget, should_yield)
 }
 

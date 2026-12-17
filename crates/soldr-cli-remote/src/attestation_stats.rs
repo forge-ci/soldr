@@ -274,7 +274,7 @@ const ADDED_COLUMNS: [(&str, &str); 7] = [
     ("outcome_kind", "TEXT"),
 ];
 
-fn open(path: &Path) -> rusqlite::Result<Connection> {
+fn open(path: &Path) -> rusqlite::Result<crate::cache_lib::sqlite_open::WalReadWriteConn> {
     crate::cache_lib::sqlite_open::open_wal_with_setup_or_recover(
         path,
         crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
@@ -352,7 +352,11 @@ fn prune(database: &Connection, now: u64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn insert(database: &Connection, event: &Completion, now: u64) -> rusqlite::Result<bool> {
+fn insert(
+    database: &crate::cache_lib::sqlite_open::WalReadWriteConn,
+    event: &Completion,
+    now: u64,
+) -> rusqlite::Result<bool> {
     crate::cache_lib::sqlite_open::retry_write_txn(
         database,
         crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,

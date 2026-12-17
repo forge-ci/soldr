@@ -228,8 +228,8 @@ async fn run_async_recording(
     let early_compile_handle =
         kernal_api::rt::tokio::spawn(async move { start_compile_service(&compile_paths).await });
 
-    let db_path = builds_db_path(&paths);
-    let events_db = events_db_path(&paths);
+    let db_path = builds_db(&paths);
+    let events_db = events_db(&paths);
     let targets_db = targets_db_path(&paths);
     let cook_db = cook_db_path(&paths);
     let start_instant = Instant::now();
@@ -339,7 +339,7 @@ async fn run_async_recording(
     // a live channel. `EventBatcher` holds one persistent WAL writer on
     // `events.sqlite3`, while `TargetTouchBatcher` holds one persistent WAL
     // writer on `targets.sqlite3` — zero cross-domain contention.
-    let event_batcher = EventBatcher::start(events_db.clone());
+    let event_batcher = EventBatcher::start(events_db.as_path().to_path_buf());
     let target_touch_batcher = TargetTouchBatcher::start(targets_db.clone());
     let (compile_readiness, compile_publisher) =
         crate::daemon::session_endpoint::CompileServiceReadiness::pending(event_batcher.clone());

@@ -16,14 +16,16 @@ use rustc_lint::{LateContext, LateLintPass, LintContext, LintPass, LintVec};
 use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents, Span};
 
 use crate::{
-    ban_raw_ipc_transport, ban_raw_local_socket_name, ban_raw_network_access,
-    ban_raw_process_creation, ban_raw_sync_primitive, ban_swallowed_child_stdio,
+    ban_direct_state_db_open_in_cli, ban_raw_ipc_transport, ban_raw_local_socket_name,
+    ban_raw_network_access, ban_raw_process_creation, ban_raw_sync_primitive,
+    ban_swallowed_child_stdio,
 };
 
 /// Every lint the merged pass emits. `register_lints` registers exactly this
 /// list, and a unit test pins it against the late-lint modules.
 pub(crate) fn late_lints() -> LintVec {
     vec![
+        ban_direct_state_db_open_in_cli::BAN_DIRECT_STATE_DB_OPEN_IN_CLI,
         ban_raw_ipc_transport::BAN_RAW_IPC_TRANSPORT,
         ban_raw_local_socket_name::BAN_RAW_LOCAL_SOCKET_NAME,
         ban_raw_network_access::BAN_RAW_NETWORK_ACCESS,
@@ -108,6 +110,7 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
             is_test_crate: cx.sess().is_test_crate(),
             def_path: OnceCell::new(),
         };
+        ban_direct_state_db_open_in_cli::check_expr(&ctx);
         ban_raw_ipc_transport::check_expr(&ctx);
         ban_raw_local_socket_name::check_expr(&ctx);
         ban_raw_network_access::check_expr(&ctx);
@@ -157,6 +160,7 @@ pub(crate) fn path_ends_with(path: &[Symbol], expected: &[&str]) -> bool {
 /// Every `src/<lint>.rs` module that declares a late lint.
 #[cfg(test)]
 const LATE_LINT_MODULES: &[&str] = &[
+    "ban_direct_state_db_open_in_cli",
     "ban_raw_ipc_transport",
     "ban_raw_local_socket_name",
     "ban_raw_network_access",

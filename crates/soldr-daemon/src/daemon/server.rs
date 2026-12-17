@@ -5,10 +5,9 @@
 //! zccache pid placeholder for Phase 3).
 
 use crate::cache_lib::cook_index::{self, CookEntry, CookKey};
+use crate::cache_lib::state_store::{BuildsDomain, DbPath, EventsDomain};
 use crate::cache_lib::target_registry::TargetRegistry;
-use crate::cache_lib::{
-    builds_db_path, cook_db_path, events_db_path, soldr_daemon_dir, targets_db_path,
-};
+use crate::cache_lib::{builds_db, cook_db_path, events_db, soldr_daemon_dir, targets_db_path};
 use crate::core::SoldrPaths;
 use crate::daemon::backend_handle_adoption::{
     current_daemon_process, soldr_backend_endpoint_mux, CONTROL_FRAME_HEADER_BYTES,
@@ -343,10 +342,10 @@ impl From<crate::core::SoldrError> for ServerError {
 struct State {
     /// Path to the concurrent WAL build-record SQLite database
     /// (`~/.soldr/builds.sqlite3`: `daemon_builds`).
-    db_path: PathBuf,
+    db_path: DbPath<BuildsDomain>,
     /// Path to the concurrent WAL compile-event SQLite database
     /// (`~/.soldr/events.sqlite3`: `daemon_events`, `daemon_meta`).
-    events_db_path: PathBuf,
+    events_db_path: DbPath<EventsDomain>,
     /// Path to the shared WAL target-tracking SQLite database
     /// (`~/.soldr/targets.sqlite3`). Never contends with builds or events.
     targets_db_path: PathBuf,

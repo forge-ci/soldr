@@ -20,7 +20,7 @@
 //! <https://github.com/rust-lang/cargo/blob/master/src/cargo/core/global_cache_tracker.rs>
 
 use super::sqlite_open;
-use rusqlite::{Connection, Result as SqlResult};
+use rusqlite::Result as SqlResult;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -119,7 +119,7 @@ fn read_git_checkout_last_used_from_path(path: &Path) -> SqlResult<HashMap<GitCh
 }
 
 /// Shared read-only open used by every `.global-cache` reader.
-fn open_read_only(path: &Path) -> SqlResult<Connection> {
+fn open_read_only(path: &Path) -> SqlResult<sqlite_open::ReadOnlyConn> {
     // Read-only open: never mutates cargo's database, with a brief busy
     // timeout while cargo finishes a write.
     sqlite_open::open_read_only(path, Duration::from_millis(500))
@@ -156,6 +156,7 @@ mod tests {
     use super::*;
     use kernal_api::fs::TemporaryDirectory;
     use rusqlite::params;
+    use rusqlite::Connection;
 
     /// Build a SQLite database whose registry tables match the REAL
     /// schema a live cargo 1.94 writes (CREATE TABLE statements copied

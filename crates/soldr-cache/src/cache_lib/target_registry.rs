@@ -9,6 +9,7 @@
 
 use crate::cache_lib::state_store::{
     open_targets_db, open_targets_db_best_effort, open_targets_db_in_memory, StateDbHandle,
+    TargetsDomain,
 };
 use rusqlite::{params, OptionalExtension};
 use std::{
@@ -67,7 +68,7 @@ pub struct TargetRow {
 
 /// SQLite registry backed by `~/.soldr/targets.sqlite3` (or a caller path).
 pub struct TargetRegistry {
-    db: StateDbHandle,
+    db: StateDbHandle<TargetsDomain>,
     busy_budget: std::time::Duration,
 }
 

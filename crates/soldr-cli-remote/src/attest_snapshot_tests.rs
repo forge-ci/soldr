@@ -508,17 +508,18 @@ fn attest_snapshot_gc_passively_checkpoints_wal_without_blocking_readers() {
         std::time::Duration::from_secs(5),
     )
     .expect("open ro reader");
-    reader.execute_batch("BEGIN DEFERRED;").unwrap();
-    let _: i64 = reader
-        .query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))
-        .unwrap();
+    reader
+        .with_read_snapshot(|reader| {
+            let _: i64 = reader.query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))?;
 
-    let started = std::time::Instant::now();
-    let report2 = store.gc(1, u64::MAX).expect("gc lru under active reader");
-    assert_eq!(report2.evicted_lru.len(), 1);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
-        "attest_snapshot GC must not stall behind an active WAL reader"
-    );
-    reader.execute_batch("COMMIT;").unwrap();
+            let started = std::time::Instant::now();
+            let report2 = store.gc(1, u64::MAX).expect("gc lru under active reader");
+            assert_eq!(report2.evicted_lru.len(), 1);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(2),
+                "attest_snapshot GC must not stall behind an active WAL reader"
+            );
+            Ok(())
+        })
+        .unwrap();
 }
