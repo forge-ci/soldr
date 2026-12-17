@@ -461,6 +461,23 @@ jobs:
           SOLDR_SIGNED_MAIN_LINT: ${{ github.event_name == 'push' }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint
 
+      - name: Shut down hosted lint Soldr daemon
+        if: ${{ always() && (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true') }}
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: bash
+        run: |
+          soldr_bin="$RUNNER_TEMP/soldr-hosted-lint/bin/soldr"
+          if [ ! -x "$soldr_bin" ]; then
+            soldr_bin="$(command -v soldr || true)"
+          fi
+          if [ -n "$soldr_bin" ]; then
+            timeout -k 10s 45s "$soldr_bin" cache shutdown --shutdown-timeout-seconds 30 \
+              || timeout -k 10s 30s "$soldr_bin" zccache stop \
+              || true
+            timeout -k 10s 30s "$soldr_bin" broker remove || true
+          fi
+
       - name: Release forge environment
         if: ${{ always() && (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true') }}
         timeout-minutes: 3
