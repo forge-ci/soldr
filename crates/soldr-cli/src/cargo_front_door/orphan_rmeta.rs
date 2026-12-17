@@ -12,6 +12,19 @@
 //! build leaves orphans behind. It now takes the target directory the front
 //! door already resolves, so the sweep works for everyone.
 
+/// True when a failed or aborted Cargo invocation can leave codegen-aborted
+/// orphan `.rmeta` files behind (soldr#410). Metadata-only subcommands
+/// (`check`, `c`, `clippy`, `dylint`) emit `--emit=dep-info,metadata` without
+/// `.rlib` companions, so sweeping their target tree after a failure risks
+/// deleting valid cached check outputs and forcing warm-rerun cache misses
+/// (soldr#4131).
+pub(crate) fn should_prune_orphan_rmetas(args: &[String]) -> bool {
+    !matches!(
+        super::subcommand::first_cargo_subcommand(args),
+        Some("check" | "c" | "clippy" | "dylint")
+    )
+}
+
 pub(crate) fn prune_orphan_rmetas_after_failed_build(target_root: &std::path::Path) -> usize {
     let mut total = 0usize;
     for deps_dir in find_deps_dirs(target_root, 3) {
@@ -151,8 +164,18 @@ fn prune_orphan_rmetas_in_deps(deps_dir: &std::path::Path) -> usize {
         };
         match ext.as_str() {
             "rmeta" => rmeta_paths.push(path.clone()),
-            "rlib" | "so" | "dylib" | "dll" => {
+            "rlib" | "so" | "dylib" => {
                 companion_stems.insert(stem.to_owned());
+            }
+            // Windows `cdylib` / `proc-macro` outputs omit the `lib` prefix
+            // (`foo-<hash>.dll`) while their metadata keeps it (`libfoo-<hash>.rmeta`).
+            "dll" => {
+                companion_stems.insert(stem.to_owned());
+                if let Some(stem_str) = stem.to_str() {
+                    if !stem_str.starts_with("lib") {
+                        companion_stems.insert(std::ffi::OsString::from(format!("lib{stem_str}")));
+                    }
+                }
             }
             _ => {}
         }
@@ -189,16 +212,27 @@ fn is_metadata_only_unit(rmeta: &std::path::Path) -> bool {
         return false;
     };
     let unit = name.strip_prefix("lib").unwrap_or(name);
-    let Ok(dep_info) = std::fs::read_to_string(dir.join(format!("{unit}.d"))) else {
+    let dep_info = std::fs::read_to_string(dir.join(format!("{unit}.d"))).or_else(|_| {
+        if unit != name {
+            std::fs::read_to_string(dir.join(format!("{name}.d")))
+        } else {
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        }
+    });
+    let Ok(dep_info) = dep_info else {
         return false;
     };
     let mut lists_rmeta = false;
     for target in dep_info_targets(&dep_info) {
-        let path = std::path::Path::new(target);
-        if path.file_stem().and_then(|s| s.to_str()) != Some(name) {
+        let file_name = target.rsplit(['/', '\\']).next().unwrap_or(target);
+        let (target_stem, target_ext) = match file_name.rsplit_once('.') {
+            Some((s, e)) => (s, Some(e)),
+            None => (file_name, None),
+        };
+        if target_stem != name {
             continue;
         }
-        match path.extension().and_then(|e| e.to_str()) {
+        match target_ext {
             Some("rmeta") => lists_rmeta = true,
             Some(_) => return false,
             None => {}
@@ -299,5 +333,76 @@ mod tests {
             !orphan.exists(),
             "a codegen unit missing its .rlib is still pruned"
         );
+    }
+
+    /// soldr#4131: Windows cross-target `cdylib`/`proc-macro` outputs drop the
+    /// `lib` prefix (`foo-1111.dll`) while metadata keeps it (`libfoo-1111.rmeta`),
+    /// and Windows dep-info lines use `\` separators that Unix `Path::file_stem`
+    /// fails to split. Neither is a soldr#410 orphan and both must survive.
+    #[test]
+    fn prune_keeps_windows_dll_companion_and_backslash_dep_info_rmetas() {
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
+        let deps = root.path().join("x86_64-pc-windows-msvc/debug/deps");
+        std::fs::create_dir_all(&deps).expect("deps");
+
+        let dll = deps.join("bosn_macros-1111.dll");
+        let dll_rmeta = deps.join("libbosn_macros-1111.rmeta");
+        std::fs::write(&dll, b"dll").expect("dll");
+        std::fs::write(&dll_rmeta, b"meta").expect("dll rmeta");
+        std::fs::write(
+            deps.join("bosn_macros-1111.d"),
+            "C:\\repo\\target\\x86_64-pc-windows-msvc\\debug\\deps\\bosn_macros-1111.dll: src\\lib.rs\n\
+             C:\\repo\\target\\x86_64-pc-windows-msvc\\debug\\deps\\libbosn_macros-1111.rmeta: src\\lib.rs\n",
+        )
+        .expect("dll dep-info");
+
+        let check_rmeta = deps.join("libbosn_core-2222.rmeta");
+        std::fs::write(&check_rmeta, b"meta").expect("check rmeta");
+        std::fs::write(
+            deps.join("bosn_core-2222.d"),
+            "C:\\repo\\target\\x86_64-pc-windows-msvc\\debug\\deps\\bosn_core-2222.d: src\\lib.rs\n\n\
+             C:\\repo\\target\\x86_64-pc-windows-msvc\\debug\\deps\\libbosn_core-2222.rmeta: src\\lib.rs\n",
+        )
+        .expect("check dep-info");
+
+        assert_eq!(prune_orphan_rmetas_after_failed_build(root.path()), 0);
+        assert!(
+            dll_rmeta.exists(),
+            "Windows .dll companion (without lib prefix) must protect lib*.rmeta"
+        );
+        assert!(
+            check_rmeta.exists(),
+            "metadata-only .rmeta with Windows backslash dep-info paths must survive"
+        );
+    }
+
+    #[test]
+    fn should_prune_orphan_rmetas_skips_metadata_only_subcommands() {
+        for cmd in [
+            vec!["check".to_string()],
+            vec!["c".to_string()],
+            vec![
+                "clippy".to_string(),
+                "--target".into(),
+                "x86_64-pc-windows-msvc".into(),
+            ],
+            vec!["dylint".to_string(), "--all".into()],
+        ] {
+            assert!(
+                !should_prune_orphan_rmetas(&cmd),
+                "metadata-only subcommand {cmd:?} must not trigger orphan rmeta pruning"
+            );
+        }
+        for cmd in [
+            vec!["build".to_string()],
+            vec!["test".to_string()],
+            vec!["nextest".to_string(), "run".into()],
+            vec!["rustc".to_string()],
+        ] {
+            assert!(
+                should_prune_orphan_rmetas(&cmd),
+                "codegen subcommand {cmd:?} must keep orphan rmeta pruning"
+            );
+        }
     }
 }

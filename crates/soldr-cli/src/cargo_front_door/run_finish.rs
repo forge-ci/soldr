@@ -34,7 +34,8 @@ impl FrontDoorBuildSession {
         // BuildSessionEnd and clear build_active, so a rejected preflight cannot
         // strand daemon maintenance in the "build active" state.
         let session_id = generate_build_session_id();
-        prepared.command.env_key(crate::core::EnvKey::SoldrBuildSessionId,
+        prepared.command.env_key(
+            crate::core::EnvKey::SoldrBuildSessionId,
             session_id.to_string(),
         );
         let started_at_ms = current_unix_ms();
@@ -47,8 +48,11 @@ impl FrontDoorBuildSession {
         let target_build_lease = prepared
             .cache_plan
             .target_dir_for_hooks(&prepared.args)
-            .and_then(|target_dir| {
-                match crate::cache_lib::target_lease::TargetBuildLease::acquire(paths, &target_dir) {
+            .and_then(
+                |target_dir| match crate::cache_lib::target_lease::TargetBuildLease::acquire(
+                    paths,
+                    &target_dir,
+                ) {
                     Ok(lease) => Some(lease),
                     Err(error) => {
                         kernal_api::log::tracing::warn!(
@@ -58,8 +62,8 @@ impl FrontDoorBuildSession {
                         );
                         None
                     }
-                }
-            });
+                },
+            );
         let build_activity_lease = begin_build_activity_lease(paths, session_id)?;
         profile.mark("build_activity_lease");
         // soldr#1843: publish BuildSessionStart concurrently with cargo (its ~740 ms IPC off the critical path), joined before BuildSessionEnd below.
@@ -494,11 +498,7 @@ fn complete_cargo_run(
     if let Some(reason) = hollow_dylint_reason {
         return Err(SoldrError::Other(reason));
     }
-    if status.success() && prepared.dylint_entrypoint {
-        if let Some(plan) = prepared.dylint_plan.as_ref() {
-            crate::dylint_toolchain::write_success_marker(plan)?;
-        }
-    }
+    maybe_write_dylint_marker(&status, prepared)?;
     if !status.success() {
         if let Some(retried) = maybe_retry_without_zthreads(
             captured_stderr_for_diagnosis.as_deref(),
@@ -508,7 +508,12 @@ fn complete_cargo_run(
             return retried;
         }
     }
-    emit_final_reports(&status, prepared, session.started_at_ms, porcelain_report.as_ref());
+    emit_final_reports(
+        &status,
+        prepared,
+        session.started_at_ms,
+        porcelain_report.as_ref(),
+    );
     drop(normalized);
     Ok(status.code().unwrap_or(1))
 }
@@ -644,11 +649,29 @@ fn publish_cargo_outputs(
         // `--extern X=orphan.rmeta` to dependents and rustc cannot link
         // an rmeta-only crate. Sweep them so the next build rebuilds
         // cleanly. See soldr#410.
+        maybe_prune_orphan_rmetas(prepared);
+    }
+    Ok(())
+}
+
+fn maybe_write_dylint_marker(
+    status: &std::process::ExitStatus,
+    prepared: &PreparedCargo,
+) -> Result<(), SoldrError> {
+    if status.success() && prepared.dylint_entrypoint {
+        if let Some(plan) = prepared.dylint_plan.as_ref() {
+            crate::dylint_toolchain::write_success_marker(plan)?;
+        }
+    }
+    Ok(())
+}
+
+fn maybe_prune_orphan_rmetas(prepared: &PreparedCargo) {
+    if orphan_rmeta::should_prune_orphan_rmetas(&prepared.args) {
         if let Some(target_dir) = prepared.cache_plan.target_dir_for_hooks(&prepared.args) {
             orphan_rmeta::prune_orphan_rmetas_after_failed_build(&target_dir);
         }
     }
-    Ok(())
 }
 
 /// After cargo fails, look at whatever stderr we captured for a
