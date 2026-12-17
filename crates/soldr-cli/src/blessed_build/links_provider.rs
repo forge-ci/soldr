@@ -181,7 +181,8 @@ fn probe_links_map(
     }
     let cargo =
         crate::binaries::resolve_toolchain_binary("cargo").map_err(|error| error.to_string())?;
-    let mut command = Command::new(cargo);
+    let mut command =
+        crate::core::ManagedCommand::new(cargo, crate::core::ChildEnvPolicy::Probe).into_command();
     command.args(["metadata", "--format-version", "1"]);
     command.current_dir(workspace_root);
     // Same rationale as the PyO3 probe: `cargo metadata` reaches rustc
@@ -189,9 +190,6 @@ fn probe_links_map(
     // not the user's default, so carry the explicit channel across or
     // rustup reports that no default toolchain is configured.
     crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, workspace_root);
-    // Never re-enter soldr from a probe.
-    command.env_remove_key(crate::core::EnvKey::RustcWrapper);
-    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     if !target.is_empty() {
         command.args(["--filter-platform", target]);
     }

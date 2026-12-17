@@ -168,7 +168,8 @@ fn members(
     if let Some(members) = cache.get(&key) {
         return Ok(members.clone());
     }
-    let mut command = std::process::Command::new(&cargo);
+    let mut command =
+        crate::core::ManagedCommand::new(&cargo, crate::core::ChildEnvPolicy::Probe).into_command();
     command
         .args([
             "metadata",
@@ -187,10 +188,6 @@ fn members(
     if let Some(channel) = channel {
         command.env_key(crate::core::EnvKey::RustupToolchain, channel);
     }
-    // Metadata is observational: never inherit a build wrapper into the probe.
-    command
-        .env_remove_key(crate::core::EnvKey::RustcWrapper)
-        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     let output = command_output_with_timeout(&mut command, "canonical cargo workspace metadata")?;
     if !output.status.success() {
         return Err(SoldrError::Other(format!(

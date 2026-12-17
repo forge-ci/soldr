@@ -29,14 +29,12 @@ struct Node {
 }
 
 fn load(cargo: &Path, root: &Path) -> Result<Metadata, Box<dyn std::error::Error>> {
-    let mut command = std::process::Command::new(cargo);
+    let mut command =
+        crate::core::ManagedCommand::new(cargo, crate::core::ChildEnvPolicy::Probe).into_command();
     command
         .current_dir(root)
         .args(["metadata", "--format-version", "1"]);
     crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, root);
-    command
-        .env_remove_key(crate::core::EnvKey::RustcWrapper)
-        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     if let Some(rustc) = cargo
         .parent()
         .map(|p| p.join(crate::platform::executable::name::native("rustc")))

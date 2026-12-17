@@ -22,7 +22,7 @@
 //! target-scoped key still won.
 
 use crate::blessed_build::BlessedPrep;
-use crate::prepare_cmd::apply_blessed_prep_env;
+use crate::prepare_cmd::{apply_blessed_prep_env, TargetScope};
 use crate::{EnvVarGuard, TEST_PROCESS_ENV_LOCK};
 
 fn write_executable(path: &std::path::Path, body: &str) {
@@ -166,7 +166,12 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
     );
 
     let github_env = dir.path().join("github.env");
-    apply_blessed_prep_env(Some(&github_env), &prep, target).expect("export prepared env");
+    apply_blessed_prep_env(
+        Some(&github_env),
+        &prep,
+        &TargetScope::for_current_host(target),
+    )
+    .expect("export prepared env");
 
     let process_path =
         std::env::split_paths(&crate::core::EnvKey::Path.get_os().expect("process PATH"))
@@ -381,7 +386,12 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
         prep.path_dirs
     );
     let github_env = dir.path().join("github.env");
-    apply_blessed_prep_env(Some(&github_env), &prep, target).expect("export prepared env");
+    apply_blessed_prep_env(
+        Some(&github_env),
+        &prep,
+        &TargetScope::for_current_host(target),
+    )
+    .expect("export prepared env");
     let exported = std::fs::read_to_string(&github_env).expect("read github env");
     for key in &output_keys {
         let process_value = prepared_key(key)
@@ -501,7 +511,12 @@ fn managed_openssl_is_exported_only_for_graphs_linking_openssl_sys() {
             &[],
         ));
         let github_env = root.join(format!("{triple}.env"));
-        apply_blessed_prep_env(Some(&github_env), &prep, triple).expect("export prepared env");
+        apply_blessed_prep_env(
+            Some(&github_env),
+            &prep,
+            &TargetScope::for_current_host(triple),
+        )
+        .expect("export prepared env");
         std::fs::read_to_string(&github_env).unwrap_or_default()
     };
 
@@ -590,8 +605,12 @@ fn exported_encoded_rustflags_keep_caller_target_flags() {
 
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let github_env = dir.path().join("github.env");
-    apply_blessed_prep_env(Some(&github_env), &prep, "x86_64-pc-windows-msvc")
-        .expect("apply prep env");
+    apply_blessed_prep_env(
+        Some(&github_env),
+        &prep,
+        &TargetScope::native("x86_64-pc-windows-msvc"),
+    )
+    .expect("apply prep env");
 
     let exported = std::fs::read_to_string(&github_env).expect("read github env");
     let encoded_line = exported

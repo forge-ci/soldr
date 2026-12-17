@@ -7,9 +7,7 @@
 //! strictly newer. The guard environment variable applies to both the probe
 //! and hand-off so PATH arrangements can never recurse indefinitely.
 
-use soldr_core::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use semver::Version;
 
@@ -132,14 +130,18 @@ fn executable_in_dir(directory: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-fn probe_version(binary: &Path) -> Option<Version> {
-    let mut command = Command::new(binary);
+fn probe_version_command(binary: &Path) -> soldr_core::core::ManagedCommand {
+    let mut command =
+        soldr_core::core::ManagedCommand::new(binary, soldr_core::core::ChildEnvPolicy::Probe);
     command
         .arg("--version")
         .env_key(soldr_core::core::EnvKey::SoldrGlobalDelegating, "1");
-    crate::core::suppress_windows_console_window(&mut command);
-    let output =
-        crate::core::command_output_with_timeout(&mut command, "global soldr --version").ok()?;
+    command
+}
+
+fn probe_version(binary: &Path) -> Option<Version> {
+    let mut command = probe_version_command(binary);
+    let output = command.output_with_timeout("global soldr --version").ok()?;
     output.status.success().then_some(())?;
     parse_soldr_version(&String::from_utf8_lossy(&output.stdout))
 }
@@ -152,15 +154,15 @@ fn parse_soldr_version(output: &str) -> Option<Version> {
 }
 
 fn delegate(binary: &Path, args: &[String]) -> i32 {
-    let mut command = Command::new(binary);
-    command
-        .args(args)
-        .env_key(soldr_core::core::EnvKey::SoldrGlobalDelegating, "1");
-    crate::core::suppress_windows_console_window(&mut command);
+    let mut command = soldr_core::core::ManagedCommand::new(
+        binary,
+        soldr_core::core::ChildEnvPolicy::GlobalDelegation,
+    );
+    command.args(args);
 
     // Unix execs (replacing this image); Windows spawns and waits. Only
     // the failure path returns here on Unix.
-    match crate::platform::process::spawn::exec_or_status(&mut command) {
+    match crate::platform::process::spawn::exec_or_status(command.as_command_mut()) {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
             eprintln!(
@@ -258,5 +260,31 @@ mod tests {
         assert!(!global_is_newer(&v("0.9.68-rc.1"), &v("0.9.68")));
         assert!(global_is_newer(&v("0.9.68"), &v("0.9.68-rc.1")));
         assert!(global_is_newer(&v("0.9.68-rc.1"), &v("0.9.67")));
+    }
+
+    #[test]
+    fn probe_version_command_scrubs_porcelain_and_rustc_wrapper_mirror() {
+        let cmd = probe_version_command(Path::new("/usr/local/bin/soldr"));
+        let envs: std::collections::HashMap<_, _> = cmd
+            .as_command()
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
+            .collect();
+        for key in [
+            "SOLDR_PORCELAIN",
+            "RUSTC_WRAPPER",
+            "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+        ] {
+            assert_eq!(envs.get(std::ffi::OsStr::new(key)), Some(&None));
+        }
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN")),
+            Some(&Some(std::ffi::OsString::from("disabled")))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("SOLDR_GLOBAL_DELEGATING")),
+            Some(&Some(std::ffi::OsString::from("1")))
+        );
     }
 }

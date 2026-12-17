@@ -221,10 +221,6 @@ fn build_and_install_driver_from_source(
     let cargo = resolve_toolchain_binary_for_channel("cargo", Some(&plan.channel))?;
     let (_, toolchain_root) = dylint_toolchain_dirs(plan)?;
 
-    let mut command = std::process::Command::new(&cargo);
-    command.arg("build").current_dir(package);
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
-    crate::binaries::apply_managed_cargo_home_if_available(&mut command);
     // This build must never re-enter Soldr's own rustc wrapper: a wrapper
     // inherited from an ambient `soldr cargo` session would route this
     // build's rustc invocations back through `wrapper.rs`, and
@@ -235,9 +231,17 @@ fn build_and_install_driver_from_source(
     // runs outside the wrapper entirely rather than setting the opt-in
     // globally, which would also loosen unrelated nested builds elsewhere
     // in the same process.
-    command
-        .env_remove_key(crate::core::EnvKey::RustcWrapper)
-        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
+    let mut command = crate::core::ManagedCommand::new(
+        &cargo,
+        crate::core::ChildEnvPolicy::ChildCargo {
+            wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+            scrub_cache_lifecycle: true,
+        },
+    )
+    .into_command();
+    command.arg("build").current_dir(package);
+    crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
+    crate::binaries::apply_managed_cargo_home_if_available(&mut command);
     let rustc = resolve_toolchain_binary_for_channel("rustc", Some(&plan.channel))?;
     pin_driver_build_toolchain(&mut command, qualified_channel, &rustc);
     // Unix only: bake the *local* toolchain's lib directory into the

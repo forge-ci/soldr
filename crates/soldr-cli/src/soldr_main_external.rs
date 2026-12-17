@@ -440,7 +440,7 @@ async fn apply_maturin_wrapper_env(
             wrapper_plan.apply_to_command(command)?;
             return Ok(true);
         }
-        command.env_remove_key(crate::core::EnvKey::RustcWrapper);
+        crate::wrapper_identity::remove_owned_rustc_wrapper(command);
         return Ok(false);
     }
     if !cache_enabled {
@@ -452,10 +452,9 @@ async fn apply_maturin_wrapper_env(
         crate::core::EnvKey::RustcWrapper.get_os(),
         std::env::current_exe(),
     ) {
-        if let Some(pinned) = crate::wrapper_identity::pin_bare_soldr_wrapper(&inherited, &exe) {
-            command.env_key(crate::core::EnvKey::RustcWrapper, pinned);
-            managed = true;
-        } else if crate::wrapper_identity::inherited_identity().is_some() {
+        if crate::wrapper_identity::pin_caller_bare_soldr_wrapper(command, &inherited, &exe)
+            || crate::wrapper_identity::inherited_identity().is_some()
+        {
             managed = true;
         }
     }

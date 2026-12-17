@@ -131,15 +131,12 @@ pub(crate) fn spawn_for_blessed_build(build_args: &[String], target: &str) -> Op
         }
     };
 
-    let mut command = std::process::Command::new(&cargo);
+    // `cargo fetch` never invokes rustc for compilation, so use `Probe` to
+    // scrub the wrapper + mirror and porcelain env cleanly.
+    let mut command =
+        crate::core::ManagedCommand::new(&cargo, crate::core::ChildEnvPolicy::Probe).into_command();
     command.args(&fetch_args);
-    // `cargo fetch` never invokes rustc for compilation, but scrub the
-    // wrapper vars anyway so no inherited wrapper is consulted for
-    // probes and the prefetch provably bypasses the cache layer.
-    command.env_remove_key(crate::core::EnvKey::RustcWrapper);
-    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
-    crate::core::suppress_windows_console_window(&mut command);
     // Quiet child: progress output would interleave with blessed-prep
     // logging, and every error it could print is reproduced by the
     // main build if it actually matters.

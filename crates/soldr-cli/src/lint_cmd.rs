@@ -886,6 +886,27 @@ fn run_ci_suite(format: OutputFormat) -> Result<i32, SoldrError> {
     Ok(code)
 }
 
+pub(crate) fn dependency_step_command(
+    soldr: &std::path::Path,
+    args: &[String],
+    trust_inherited_soldr_env: bool,
+) -> Command {
+    let policy = crate::core::ChildEnvPolicy::NestedSoldr {
+        preserve_dylint_scope: false,
+        inherit_process_group: false,
+        wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+    };
+    let mut command = crate::core::ManagedCommand::new(soldr, policy).into_command();
+    command.arg("--no-cache");
+    if trust_inherited_soldr_env {
+        command.arg("--trust-inherited-soldr-env");
+    }
+    command.arg("cargo").args(args);
+    cargo_front_door::configure_cargo_child_for_timeout(&mut command);
+    command.env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
+    command
+}
+
 fn run_dependency_steps(
     steps: Vec<Vec<String>>,
     trust_inherited_soldr_env: bool,
@@ -894,30 +915,9 @@ fn run_dependency_steps(
     let mut children = Vec::with_capacity(steps.len());
     for args in steps {
         let label = format!("cargo {}", args.join(" "));
-        let mut command = Command::new(&soldr);
-        command.arg("--no-cache");
-        if trust_inherited_soldr_env {
-            command.arg("--trust-inherited-soldr-env");
-        }
-        command.arg("cargo").args(args);
-        cargo_front_door::configure_cargo_child_for_timeout(&mut command);
-        command.env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
-        // soldr#2726: these children inherit soldr's stdio, so whatever they
-        // report -- an advisory from `cargo audit`, a denied licence from
-        // `cargo deny` -- reaches the user through our streams, and
-        // `wait_for_parallel_children` adds a per-leg pid + exit status of
-        // its own. That is the "spawns a child that inherits stdio" case
-        // `exit_guard` asks callers to record. Without it every ordinary
-        // `lint deps` failure was followed by "soldr emitted no diagnostic
-        // and ran no child process ... this is a fault in soldr itself",
-        // directly under lines naming three child pids. Marked at the spawn
-        // rather than on the exit code, matching soldr#2718.
-        crate::exit_guard::mark_spoke();
-        // soldr#3098: spawns share, staged writes block. Held only across
-        // the spawn call (dropped right after), and kept as a plain statement
-        // so `tests/daemon/inherited_stdio_spawns_mark_spoke.rs` still finds
-        // the exact child-start line it pins.
-        let spawn_guard = crate::core::spawn_exclusion::spawn_shared();
+        let mut command = dependency_step_command(&soldr, &args, trust_inherited_soldr_env);
+        crate::exit_guard::mark_spoke(); // soldr#2726: inherited stdio
+        let spawn_guard = crate::core::spawn_exclusion::spawn_shared(); // soldr#3098
         let child = command.spawn();
         drop(spawn_guard);
         let child = child.map_err(|error| {

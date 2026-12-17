@@ -573,7 +573,8 @@ fn detect_workspace_pyo3(
             crate::binaries::resolve_toolchain_binary("cargo").map_err(|error| error.to_string())?
         }
     };
-    let mut command = Command::new(&cargo);
+    let mut command =
+        crate::core::ManagedCommand::new(&cargo, crate::core::ChildEnvPolicy::Probe).into_command();
     command.args(["metadata", "--format-version", "1"]);
     command.current_dir(workspace_root);
     // A direct (non-rustup-proxy) toolchain cargo resolves `rustc` from
@@ -598,8 +599,6 @@ fn detect_workspace_pyo3(
     // the eventual cargo child does. Without it rustup reports that no
     // default toolchain is configured and PyO3 detection becomes lossy.
     crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, workspace_root);
-    command.env_remove_key(crate::core::EnvKey::RustcWrapper);
-    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
     if !target.is_empty() {
         command.args(["--filter-platform", target]);
     }
