@@ -482,11 +482,12 @@ fn enumerate_cache_locations(paths: &SoldrPaths) -> Vec<GcLocationOutput> {
 }
 
 fn push_soldr_cache_locations(paths: &SoldrPaths, entries: &mut Vec<GcLocationOutput>) {
+    use crate::core::SoldrStorageKind;
     let fixed: [(&'static str, std::path::PathBuf, &'static str); 12] = [
         ("soldr_cache", paths.cache.clone(), "regenerable"),
         (
             "zccache_embedded_store",
-            paths.cache.join("zccache").join("daemon-state"),
+            paths.storage_dir(SoldrStorageKind::ZccacheDaemonState),
             "regenerable",
         ),
         (
@@ -494,23 +495,35 @@ fn push_soldr_cache_locations(paths: &SoldrPaths, entries: &mut Vec<GcLocationOu
             paths.root.join("state.sqlite3"),
             "user_action",
         ),
-        ("soldr_rustup", paths.managed_rustup_home(), "regenerable"),
-        ("soldr_bin", paths.bin.clone(), "regenerable"),
+        (
+            "soldr_rustup",
+            paths.storage_dir(SoldrStorageKind::RustupHome),
+            "regenerable",
+        ),
+        (
+            "soldr_bin",
+            paths.storage_dir(SoldrStorageKind::Bin),
+            "regenerable",
+        ),
         (
             "soldr_sdk",
-            paths.shared_tools_root.join("sdk"),
+            paths.storage_dir(SoldrStorageKind::SharedToolsSdk),
             "regenerable",
         ),
         (
             "soldr_toolchain_store",
-            paths.toolchain_store.clone(),
+            paths.storage_dir(SoldrStorageKind::Toolchains),
             "regenerable",
         ),
-        ("soldr_dylint", paths.root.join("dylint"), "regenerable"),
+        (
+            "soldr_dylint",
+            paths.storage_dir(SoldrStorageKind::Dylint),
+            "regenerable",
+        ),
         ("soldr_proxy", paths.root.join("proxy"), "regenerable"),
         (
             "soldr_cargo_target",
-            paths.root.join("cargo-target"),
+            paths.storage_dir(SoldrStorageKind::CargoTarget),
             "regenerable",
         ),
         ("soldr_cargo", paths.managed_cargo_home(), "regenerable"),

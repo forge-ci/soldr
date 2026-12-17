@@ -569,7 +569,7 @@ mod tests {
             uptime_secs: 5,
             request_count: 1,
             cook_stats: None,
-            compile_backend: crate::daemon::protocol::COMPILE_BACKEND_EMBEDDED.into(),
+            compile_backend: crate::daemon::protocol::CompileBackend::Embedded,
             compile_jobs: 4,
             compile_jobs_source: "test".into(),
             in_flight_compiles: Some(0),
@@ -580,6 +580,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn adopts_protocol_compatible_foreign_generation_without_spawning() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(tmp.path().join("root"));
@@ -604,6 +605,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn fails_fast_on_incompatible_foreign_generation_instead_of_spawning() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(tmp.path().join("root"));

@@ -54,7 +54,7 @@ mod lifecycle_event_tests {
         let temp = TempDir::new().expect("tempdir");
         let paths = SoldrPaths::with_root(temp.path().join("root"));
 
-        append_lifecycle_event(&paths, "spawn");
+        append_lifecycle_event(&paths, LifecycleEventKind::Spawn);
 
         let events = read_events(&paths);
         assert_eq!(events.len(), 1);
@@ -79,7 +79,7 @@ mod lifecycle_event_tests {
 
         append_lifecycle_event_with(
             &paths,
-            "displace-kill-fallback",
+            LifecycleEventKind::DisplaceKillFallback,
             LifecycleDetails::forced(4321, LifecycleReason::ProtocolMismatch),
         );
 
@@ -114,12 +114,12 @@ mod lifecycle_event_tests {
         let base = LifecycleDetails::forced(7, LifecycleReason::StaleVersion);
         append_lifecycle_event_with(
             &paths,
-            "displace-kill-fallback",
+            LifecycleEventKind::DisplaceKillFallback,
             base.clone().from_source(Some(LifecycleSource::Preflight)),
         );
         append_lifecycle_event_with(
             &paths,
-            "displace-kill-fallback",
+            LifecycleEventKind::DisplaceKillFallback,
             base.from_source(Some(LifecycleSource::Cli)),
         );
 
@@ -137,7 +137,7 @@ mod lifecycle_event_tests {
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         append_lifecycle_event_with(
             &paths,
-            "displace-kill-fallback",
+            LifecycleEventKind::DisplaceKillFallback,
             LifecycleDetails::forced(7, LifecycleReason::StaleVersion),
         );
         let obj = read_events(&paths)[0].as_object().expect("object").clone();
@@ -158,7 +158,7 @@ mod lifecycle_event_tests {
         };
         append_lifecycle_event_with(
             &paths,
-            "shutdown-requested",
+            LifecycleEventKind::ShutdownRequested,
             LifecycleDetails::requested(LifecycleReason::ExplicitStop)
                 .for_target_generation(4321, 9876)
                 .with_peer(peer),
@@ -202,7 +202,7 @@ mod lifecycle_event_tests {
 
         append_lifecycle_event_with(
             &paths,
-            "displace-stale-requested",
+            LifecycleEventKind::DisplaceStaleRequested,
             LifecycleDetails::requested(LifecycleReason::StaleVersion),
         );
 
@@ -223,7 +223,7 @@ mod status_retry_tests {
     use crate::daemon::lifecycle::{
         append_lifecycle_event_with, latest_shutdown_phase,
         status_after_negotiated_route_with_liveness, status_with_retiring_retry,
-        status_with_retiring_retry_and_liveness, LifecycleDetails,
+        status_with_retiring_retry_and_liveness, LifecycleDetails, LifecycleEventKind,
     };
     use crate::daemon::protocol::StatusInfo;
     use std::io::{Error, ErrorKind};
@@ -237,7 +237,7 @@ mod status_retry_tests {
             uptime_secs: 1,
             request_count: 1,
             cook_stats: None,
-            compile_backend: crate::daemon::protocol::COMPILE_BACKEND_EMBEDDED.to_string(),
+            compile_backend: crate::daemon::protocol::CompileBackend::Embedded,
             compile_jobs: 1,
             compile_jobs_source: "test".to_string(),
             in_flight_compiles: Some(0),
@@ -513,17 +513,17 @@ mod status_retry_tests {
         let pid = std::process::id();
         append_lifecycle_event_with(
             &paths,
-            "shutdown-phase-maintenance",
+            LifecycleEventKind::ShutdownPhaseMaintenance,
             LifecycleDetails::default().for_target_route(pid, 6, "route-old"),
         );
         append_lifecycle_event_with(
             &paths,
-            "shutdown-phase-compile-service",
+            LifecycleEventKind::ShutdownPhaseCompileService,
             LifecycleDetails::default().for_target_route(pid, 7, "route-wrong"),
         );
         append_lifecycle_event_with(
             &paths,
-            "shutdown-phase-event-batcher",
+            LifecycleEventKind::ShutdownPhaseEventBatcher,
             LifecycleDetails::default().for_target_route(pid, 7, "route-current"),
         );
         assert_eq!(

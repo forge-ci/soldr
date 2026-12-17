@@ -363,6 +363,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn threshold_classifier_returns_warn_between_thresholds() {
         let outcome = classify_outcome(
             7 * BYTES_PER_GIB,
@@ -382,6 +383,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn threshold_classifier_returns_block_below_block() {
         let outcome = classify_outcome(
             2 * BYTES_PER_GIB,
@@ -418,6 +420,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn check_disk_warns_with_custom_threshold() {
         let _lock = ENV_LOCK
             .lock()
@@ -437,6 +440,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn check_disk_blocks_with_custom_threshold() {
         let _lock = ENV_LOCK
             .lock()
@@ -532,6 +536,7 @@ mod tests {
     /// helped. Going through both is the point -- a test that calls the
     /// decision function directly consumes the *first* sequence entry
     /// as its re-probe and then silently asserts the wrong thing.
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn block_then_reclaim(free_sequence: &str, reclaimed: u64) -> Option<String> {
         reset_test_disk_probe_cursor();
         let _free = EnvVarGuard::set(crate::core::EnvKey::SoldrTestDiskFreeBytes, free_sequence);
@@ -627,6 +632,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn a_zero_block_threshold_warns_but_never_blocks() {
         // 2.7 GiB free is exactly the CI case that aborted the Windows lane:
         // under a zero block threshold it is a warn, not a block.

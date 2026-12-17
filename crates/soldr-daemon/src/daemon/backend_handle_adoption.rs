@@ -251,6 +251,7 @@ enum ProbeOutcome {
 /// [`EndpointProbeError::Connect`] variant, so the inner [`io::ErrorKind`] is
 /// what separates them — `TimedOut` is transient, `NotFound` /
 /// `ConnectionRefused` are definitive.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn probe_error_is_transient(err: &BackendHandleError) -> bool {
     fn io_kind_is_transient(err: &io::Error) -> bool {
         matches!(

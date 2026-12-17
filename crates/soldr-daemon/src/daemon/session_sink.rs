@@ -64,13 +64,16 @@ impl<W: AsyncWrite + Unpin> CompileOutputSink for SessionCompileSink<'_, W> {
         &mut self,
         exit_code: i32,
         _cached: bool,
-        cache_outcome: i32,
+        cache_outcome: crate::daemon::protocol::CacheOutcome,
         compile_id: &str,
     ) -> std::io::Result<()> {
         // `cached` is redundant with `cache_outcome` on this wire; carry the
         // richer discriminant plus the compile id on the terminal frame.
         let mut metadata = HashMap::new();
-        metadata.insert(META_CACHE_OUTCOME.to_string(), cache_outcome.to_string());
+        metadata.insert(
+            META_CACHE_OUTCOME.to_string(),
+            cache_outcome.to_wire().to_string(),
+        );
         metadata.insert(META_COMPILE_ID.to_string(), compile_id.to_string());
         self.write_frame(SessionFrame {
             kind: Some(session_frame::Kind::Exit(SessionExit {
@@ -89,6 +92,7 @@ mod tests {
     use running_process::broker::session_codec::try_decode_session_frame;
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn session_sink_frames_round_trip_through_session_codec() {
         kernal_api::rt::tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -100,7 +104,14 @@ mod tests {
                     let mut sink = SessionCompileSink::new(&mut buf);
                     sink.emit_stdout_chunk(b"HELLO").await.unwrap();
                     sink.emit_stderr_chunk(b"WARN").await.unwrap();
-                    sink.emit_done(7, true, 2, "c000000a").await.unwrap();
+                    sink.emit_done(
+                        7,
+                        true,
+                        crate::daemon::protocol::CacheOutcome::Miss,
+                        "c000000a",
+                    )
+                    .await
+                    .unwrap();
                 }
 
                 // Decode the three frames back off the wire and check fidelity.

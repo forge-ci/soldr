@@ -1,11 +1,10 @@
 async fn run_blessed_build(
     args: Vec<String>,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<(), SoldrError> {
     if let Some(code) = crate::remote_build::auto::try_build(
         &args,
-        cache_enabled,
+        policy.cache_enabled(),
         crate::remote_build::auto::BuildMode::Blessed,
     )
     .await? {
@@ -109,12 +108,5 @@ async fn run_blessed_build(
     // when the resolved target is non-MSVC.
     ensure_msvc_host_env_for_native(&full_args).await;
 
-    guarded_exit(
-        cargo_front_door::run_cargo_front_door(
-            &full_args,
-            cache_enabled,
-            trust_inherited_soldr_env,
-        )
-        .await?,
-    );
+    guarded_exit(cargo_front_door::run_cargo_front_door(&full_args, policy).await?);
 }

@@ -143,7 +143,7 @@ pub fn read_rust_toolchain_manifest_from_ancestors(
 /// not an error; an empty `RustToolchainManifest` is returned so callers
 /// can branch on `manifest.channel.is_none()` without juggling IO error
 /// kinds. Malformed TOML or unreadable files surface as
-/// [`SoldrError::Other`].
+/// [`SoldrError::ManifestRead`] or [`SoldrError::ManifestParse`].
 pub fn read_rust_toolchain_manifest(
     workspace_root: &Path,
 ) -> Result<RustToolchainManifest, SoldrError> {
@@ -151,18 +151,17 @@ pub fn read_rust_toolchain_manifest(
     if !path.exists() {
         return Ok(RustToolchainManifest::default());
     }
-    let text = std::fs::read_to_string(&path).map_err(|err| {
-        SoldrError::Other(format!(
-            "failed to read rust-toolchain.toml at {}: {err}",
-            path.display()
-        ))
+    let text = std::fs::read_to_string(&path).map_err(|source| SoldrError::ManifestRead {
+        kind: "rust-toolchain.toml",
+        path: path.clone(),
+        source,
     })?;
-    let parsed: RustToolchainFile = toml::from_str(&text).map_err(|err| {
-        SoldrError::Other(format!(
-            "failed to parse rust-toolchain.toml at {}: {err}",
-            path.display()
-        ))
-    })?;
+    let parsed: RustToolchainFile =
+        toml::from_str(&text).map_err(|err| SoldrError::ManifestParse {
+            kind: "rust-toolchain.toml",
+            path: path.clone(),
+            detail: err.to_string(),
+        })?;
     let soldr = parsed.soldr;
     let Some(section) = parsed.toolchain else {
         return Ok(RustToolchainManifest {

@@ -246,6 +246,7 @@ pub enum TargetAbi {
 /// returning an empty attribute set, so a typo in CI YAML surfaces
 /// loudly instead of pretending the prepare succeeded.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub struct TargetAttrs {
     /// The canonical triple as supplied.
     pub triple: String,

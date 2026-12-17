@@ -49,6 +49,7 @@ impl Context {
         }))
     }
 
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn check(&self, file: &ScannedFile, line: u32, mut args: Vec<String>) -> Option<Finding> {
         // The scanner enters only Soldr's Cargo front door (including its
         // shorthand); a bare Cargo invocation outside Soldr is another policy.

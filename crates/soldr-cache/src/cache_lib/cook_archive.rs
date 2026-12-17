@@ -89,6 +89,7 @@ pub fn unpacked_dir_for_sha(cook_dir: &Path, sha256: &[u8; 32]) -> PathBuf {
 /// Unpack `<sha256>.tar.zst` once into `<cook_dir>/unpacked/<sha256>/` via
 /// atomic immutable publication (`publish_immutable_dir`), preserving exact
 /// PAX nanosecond mtimes and writable `0644`/`0755` modes (soldr#4707).
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn ensure_unpacked_cook_base(
     archive_path: &Path,
     cook_dir: &Path,
@@ -514,6 +515,7 @@ fn discover_referenced_state_roots(
     protected
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn collect_referenced_state_roots(
     value: &toml::Value,
     key: Option<&str>,
@@ -566,6 +568,7 @@ fn protect_referenced_state_root(
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn lexical_normalize(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -778,6 +781,7 @@ pub fn quarantine_artifact(path: &Path) -> Result<PathBuf, RegistryError> {
 
 /// Reject tar entries whose normalized path either has an absolute
 /// root, walks above the destination via `..`, or is empty.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn is_unsafe_tar_path(path: &Path) -> bool {
     if path.as_os_str().is_empty() {
         return true;

@@ -25,8 +25,7 @@ pub enum CompileOutput {
 pub struct CompileDone {
     pub exit_code: i32,
     pub cached: bool,
-    /// 1=Hit, 2=Miss, 3=Error (see `CompileResponseBody::cache_outcome`).
-    pub cache_outcome: i32,
+    pub cache_outcome: crate::daemon::protocol::CacheOutcome,
 }
 
 /// Line assembler that applies [`strip_internal_soldr_fallback_notices`] to a

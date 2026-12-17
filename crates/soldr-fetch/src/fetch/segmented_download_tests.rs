@@ -1126,6 +1126,7 @@ fn stalled_segment_retry_does_not_leak_pool_permits() {
 // ---- three clocks: connect/TTFB, redirect-hop reset, slow-header/fast-body ----
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn hung_connect_trips_connect_timeout_and_releases_permit() {
     runtime().block_on(async {
         let url = serve_range_hangs_forever().await;
@@ -1163,6 +1164,7 @@ fn hung_connect_trips_connect_timeout_and_releases_permit() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn slow_header_fast_body_succeeds() {
     runtime().block_on(async {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

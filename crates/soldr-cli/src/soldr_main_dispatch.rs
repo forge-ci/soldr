@@ -1,10 +1,6 @@
-/// The global flags every subcommand handler may need, resolved once by
+/// The global policy every subcommand handler may need, resolved once by
 /// [`run_cli`].
-#[derive(Clone, Copy)]
-struct DispatchFlags {
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
-}
+type DispatchFlags = crate::front_door_policy::FrontDoorPolicy;
 
 /// Exit with a handler's exit code, or propagate its error.
 fn exit_with(result: Result<i32, SoldrError>) -> Result<(), SoldrError> {
@@ -17,17 +13,18 @@ fn resolve_dispatch_flags(cli: &Cli) -> DispatchFlags {
     // #4447: an explicit `SOLDR_CACHE_ENABLED=0` from a parent front door
     // (such as `soldr --no-cache cargo dylint` spawning nested `cargo` through
     // the Dylint shim dir) must also stay disabled instead of flipping back to 1.
-    DispatchFlags {
-        cache_enabled: !cli.no_cache
+    DispatchFlags::from_flags(
+        !cli.no_cache
             && !cargo_front_door::zccache_disable_requested()
             && crate::cache_lib::cache_enabled_in_current_process(),
-        trust_inherited_soldr_env: cli.trust_inherited_soldr_env,
-    }
+        cli.trust_inherited_soldr_env,
+    )
 }
 
 /// Dispatch pure-synchronous CLI verbs before booting the Tokio runtime
 /// (`soldr#4769`). Returns `Ok(Some(command))` when the command requires an
 /// async runtime.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn try_dispatch_pure_sync_command(
     command: Commands,
     flags: DispatchFlags,
@@ -35,7 +32,7 @@ fn try_dispatch_pure_sync_command(
     let handled = match command {
         Commands::Save(args) => guarded_exit(save_load::run_save(args)),
         Commands::Hydrate(args) => guarded_exit(save_load::run_load(args)),
-        Commands::Status { json } => run_status_command(json, flags.cache_enabled),
+        Commands::Status { json } => run_status_command(json, flags.cache_enabled()),
         Commands::Clean => cache::clear_zccache_cache(),
         Commands::Purge => cache::purge_soldr_cache(),
         Commands::Config { command } => crate::config_cmd::run_config_command(command),
@@ -67,15 +64,12 @@ async fn run_cli_parsed(
 }
 
 /// Build, compile and packaging commands. Returns any other command unhandled.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 async fn dispatch_build_command(
     command: Commands,
     flags: DispatchFlags,
     inherited_provenance: &crate::replay_nextest::InheritedProvenance,
 ) -> Result<Option<Commands>, SoldrError> {
-    let DispatchFlags {
-        cache_enabled,
-        trust_inherited_soldr_env,
-    } = flags;
     let command = crate::blaze_cmd::route_command(command);
     let handled = match command {
         Commands::Blaze { args, allow_ci } => exit_with(crate::blaze_cmd::run(&args, allow_ci)),
@@ -92,9 +86,7 @@ async fn dispatch_build_command(
         Commands::Attestation { command } => {
             exit_with(crate::attestation_stats::run(command).await.map_err(Into::into))
         }
-        Commands::Build { args } => {
-            run_blessed_build(args, cache_enabled, trust_inherited_soldr_env).await
-        }
+        Commands::Build { args } => run_blessed_build(args, flags).await,
         Commands::Cc(args) => exit_with(crate::cc_cmd::run(args, crate::cc_cmd::Language::C).await),
         Commands::Cxx(args) => {
             exit_with(crate::cc_cmd::run(args, crate::cc_cmd::Language::Cxx).await)
@@ -111,21 +103,10 @@ async fn dispatch_build_command(
         Commands::Link(args) => exit_with(crate::ld_cmd::run_link(args).await),
         Commands::Wheel(args) => run_wheel_command(&args, flags, inherited_provenance).await,
         Commands::Cargo { args } => run_cargo_command(args, flags).await,
-        Commands::Dylint { args } => exit_with(
-            Box::pin(run_dylint_command(
-                args,
-                cache_enabled,
-                trust_inherited_soldr_env,
-            ))
-            .await,
-        ),
-        Commands::Lint { args } => {
-            exit_with(lint_cmd::run_lint(&args, cache_enabled, trust_inherited_soldr_env).await)
-        }
-        Commands::Test { args } => {
-            exit_with(crate::ci_test::run(&args, cache_enabled, trust_inherited_soldr_env).await)
-        }
-        Commands::Cook { args } => exit_with(cook::run_cook(&args, cache_enabled).await),
+        Commands::Dylint { args } => exit_with(Box::pin(run_dylint_command(args, flags)).await),
+        Commands::Lint { args } => exit_with(lint_cmd::run_lint(&args, flags).await),
+        Commands::Test { args } => exit_with(crate::ci_test::run(&args, flags).await),
+        Commands::Cook { args } => exit_with(cook::run_cook(&args, flags.cache_enabled()).await),
         Commands::Exec { args } => exit_with(exec_cmd::run_exec(&args)),
         Commands::ReplayNextest { runner, args } => exit_with(crate::replay_nextest::run(
             &runner,
@@ -165,11 +146,12 @@ async fn dispatch_build_command(
 }
 
 /// Toolchain passthroughs and host setup. Returns any other command unhandled.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 async fn dispatch_toolchain_command(
     command: Commands,
     flags: DispatchFlags,
 ) -> Result<Option<Commands>, SoldrError> {
-    let cache_enabled = flags.cache_enabled;
+    let cache_enabled = flags.cache_enabled();
     let handled = match command {
         Commands::Rustc { args } => {
             exit_with(toolchain::run_rustc_like("rustc", &args, cache_enabled))
@@ -215,7 +197,7 @@ async fn dispatch_state_command(command: Commands, flags: DispatchFlags) -> Resu
         Commands::Save(args) => guarded_exit(save_load::run_save(args)),
         Commands::Hydrate(args) => guarded_exit(save_load::run_load(args)),
         Commands::Sign { command } => crate::forge_sign_in::run(command).await,
-        Commands::Status { json } => run_status_command(json, flags.cache_enabled),
+        Commands::Status { json } => run_status_command(json, flags.cache_enabled()),
         Commands::Clean => cache::clear_zccache_cache(),
         Commands::Purge => cache::purge_soldr_cache(),
         Commands::Config { command } => crate::config_cmd::run_config_command(command),

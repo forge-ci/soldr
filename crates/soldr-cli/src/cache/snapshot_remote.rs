@@ -684,6 +684,7 @@ mod tests {
     }
 
     #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     async fn bearer_auth_enforced_401_fails_fast_and_valid_token_succeeds() {
         let store: Arc<soldr_platform::sync::Mutex<HashMap<String, Vec<u8>>>> =
             Arc::new(soldr_platform::sync::Mutex::new(HashMap::new()));

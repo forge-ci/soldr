@@ -320,6 +320,7 @@ fn prepared_marker_rejected_when_toolchain_dir_missing() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn dylint_readiness_matrix_requires_manifest_and_compiler() {
     let rustup_home = kernal_api::fs::TemporaryDirectory::new().expect("manager home tempdir");
     let channel = "nightly-2026-01-18";

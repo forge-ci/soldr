@@ -36,6 +36,7 @@ enum LintMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 struct LintPlan {
     mode: LintMode,
     scope: Vec<String>,
@@ -687,17 +688,16 @@ pub(crate) fn attestation_plan(root: &std::path::Path) -> Result<Vec<PlannedStep
 
 pub(crate) async fn run_lint(
     args: &[String],
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
     if args.first().is_some_and(|arg| arg == "attest-plan") {
-        return attest_plan::run(&args[1..], cache_enabled, trust_inherited_soldr_env).await;
+        return attest_plan::run(&args[1..], policy).await;
     }
     if args.first().is_some_and(|arg| arg == "plan") {
         return crate::lint_attest::print_plan(&args[1..]);
     }
     if args.iter().any(|arg| arg == "--attest") {
-        return crate::lint_attest::run(args, cache_enabled, trust_inherited_soldr_env).await;
+        return crate::lint_attest::run(args, policy).await;
     }
     if args.first().is_some_and(|arg| arg == "gate") {
         return crate::lint_gate::run(&args[1..]);
@@ -725,7 +725,7 @@ pub(crate) async fn run_lint(
                 all_targets.extend(cross_targets.iter().cloned());
                 return crate::remote_build::auto::remote_only::run_remote_only_lint(
                     args,
-                    cache_enabled,
+                    policy.cache_enabled(),
                     &all_targets,
                     plan.cross_dylint,
                 )
@@ -734,23 +734,23 @@ pub(crate) async fn run_lint(
             let mut steps = plan.rust_plan(false, &cross_targets)?;
             if cargo_front_door::porcelain_lint::requested() {
                 // soldr#3958: one folded summary for the whole plan.
-                return lint_steps::run_porcelain(steps, cache_enabled, trust_inherited_soldr_env);
+                return lint_steps::run_porcelain(steps, policy);
             }
-            if let Some(code) =
-                try_remote_lint(args, &mut steps, cache_enabled, trust_inherited_soldr_env).await?
-            {
+            if let Some(code) = try_remote_lint(args, &mut steps, policy).await? {
                 return Ok(code);
             }
-            lint_steps::run_planned_steps(steps, cache_enabled, trust_inherited_soldr_env).await
+            lint_steps::run_planned_steps(steps, policy).await
         }
         LintMode::Python => {
             let steps = plan.rust_plan(false, &[])?;
             if cargo_front_door::porcelain_lint::requested() {
-                return lint_steps::run_porcelain(steps, cache_enabled, trust_inherited_soldr_env);
+                return lint_steps::run_porcelain(steps, policy);
             }
-            lint_steps::run_planned_steps(steps, cache_enabled, trust_inherited_soldr_env).await
+            lint_steps::run_planned_steps(steps, policy).await
         }
-        LintMode::Deps => run_dependency_steps(plan.dependency_steps()?, trust_inherited_soldr_env),
+        LintMode::Deps => {
+            run_dependency_steps(plan.dependency_steps()?, policy.trust_inherited_env())
+        }
         LintMode::Ci => run_ci_suite(plan.ci_format),
         LintMode::All => {
             // soldr#2038 — run the pure-filesystem CI policy scan first so a
@@ -761,25 +761,17 @@ pub(crate) async fn run_lint(
             }
             // soldr#3378: resolved (and validated) before any compile starts.
             let cross_targets = plan.resolve_cross_targets()?;
-            let code = lint_steps::run_planned_steps(
-                plan.rust_plan(true, &cross_targets)?,
-                cache_enabled,
-                trust_inherited_soldr_env,
-            )
-            .await?;
+            let code = lint_steps::run_planned_steps(plan.rust_plan(true, &cross_targets)?, policy)
+                .await?;
             if code != 0 {
                 return Ok(code);
             }
-            let code = run_dependency_steps(plan.dependency_steps()?, trust_inherited_soldr_env)?;
+            let code =
+                run_dependency_steps(plan.dependency_steps()?, policy.trust_inherited_env())?;
             if code != 0 {
                 return Ok(code);
             }
-            lint_steps::run_compile_steps(
-                plan.exhaustive_steps()?,
-                cache_enabled,
-                trust_inherited_soldr_env,
-            )
-            .await
+            lint_steps::run_compile_steps(plan.exhaustive_steps()?, policy).await
         }
     }
 }
@@ -800,10 +792,10 @@ fn split_extra_steps(steps: &mut Vec<PlannedStep>) -> Vec<PlannedStep> {
 async fn try_remote_lint(
     args: &[String],
     steps: &mut Vec<PlannedStep>,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<Option<i32>, SoldrError> {
-    let Some(worker) = crate::remote_build::auto::LintWorker::connect(args, cache_enabled).await?
+    let Some(worker) =
+        crate::remote_build::auto::LintWorker::connect(args, policy.cache_enabled()).await?
     else {
         return Ok(None);
     };
@@ -811,21 +803,16 @@ async fn try_remote_lint(
         .first()
         .is_some_and(|step| step.label() == lint_steps::FMT_FIX_LABEL)
     {
-        let code = lint_steps::run_planned_steps(
-            vec![steps.remove(0)],
-            cache_enabled,
-            trust_inherited_soldr_env,
-        )
-        .await?;
+        let code = lint_steps::run_planned_steps(vec![steps.remove(0)], policy).await?;
         if code != 0 {
             return Ok(Some(code));
         }
     }
     let extras = split_extra_steps(steps);
     match worker.run(args).await? {
-        Some(0) if !extras.is_empty() => Ok(Some(
-            lint_steps::run_planned_steps(extras, cache_enabled, trust_inherited_soldr_env).await?,
-        )),
+        Some(0) if !extras.is_empty() => {
+            Ok(Some(lint_steps::run_planned_steps(extras, policy).await?))
+        }
         Some(code) => Ok(Some(code)),
         None => {
             steps.extend(extras);

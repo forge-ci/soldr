@@ -108,6 +108,7 @@ pub struct TestRuntimeResult {
 }
 
 #[derive(Clone, PartialEq, Message)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub struct Capabilities {
     #[prost(string, tag = "1")]
     pub host: String,

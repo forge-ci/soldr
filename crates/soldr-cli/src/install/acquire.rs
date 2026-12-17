@@ -187,6 +187,7 @@ async fn acquire_codeload_zip(
     single_crate_root(&published)
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(super) fn acquire_shallow_clone(
     paths: &SoldrPaths,
     resolved: &ResolvedInstall,
@@ -403,6 +404,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn plan_github_with_sha_is_codeload() {
         let mut r = resolved_local(".");
         r.target = InstallTarget::GitHub {

@@ -363,6 +363,7 @@ fn elf_search_args(sysroot: &Path) -> Vec<String> {
     args
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 async fn prepare_darwin(
     paths: &SoldrPaths,
     fuse: Fuse,
@@ -403,6 +404,7 @@ fn darwin_link_args(target: &str, sdk: &Path) -> Vec<String> {
     ]
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 async fn prepare_windows_gnu(
     paths: &SoldrPaths,
     fuse: Fuse,
@@ -440,6 +442,7 @@ async fn prepare_windows_gnu(
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 async fn prepare_msvc(
     paths: &SoldrPaths,
     fuse: Fuse,

@@ -20,6 +20,106 @@ use std::path::{Path, PathBuf};
 pub const SOLDR_ROOT_SERVICE_LABEL: &str = "soldr-root";
 pub const SOLDR_DAEMON_ENV_LABEL_PREFIX: &str = "soldr-env:";
 
+/// Mandatory daemon environment variables embedded in every `.servicedef.v2`
+/// that must never be stripped for broker skew compatibility (soldr#5106 /
+/// soldr#5136).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MandatoryDaemonEnvKey {
+    BrokerService,
+    DaemonImageSource,
+}
+
+impl MandatoryDaemonEnvKey {
+    #[must_use]
+    pub const fn env_name(self) -> &'static str {
+        match self {
+            Self::BrokerService => {
+                crate::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR
+            }
+            Self::DaemonImageSource => crate::zccache_embedded::SOLDR_DAEMON_IMAGE_SOURCE_ENV_VAR,
+        }
+    }
+
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case(Self::BrokerService.env_name()) {
+            Some(Self::BrokerService)
+        } else if name.eq_ignore_ascii_case(Self::DaemonImageSource.env_name()) {
+            Some(Self::DaemonImageSource)
+        } else {
+            None
+        }
+    }
+}
+
+/// Typed representation of a `soldr-env:<KEY>` service definition label
+/// distinguishing mandatory route-identity keys from optional forwarded keys
+/// (soldr#5106 / soldr#5136).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DaemonEnvLabel {
+    Mandatory(MandatoryDaemonEnvKey),
+    Optional(String),
+}
+
+impl DaemonEnvLabel {
+    /// Construct a validated [`DaemonEnvLabel`] from an environment variable name.
+    pub fn from_env_name(name: &str) -> io::Result<Self> {
+        if name.is_empty()
+            || !crate::daemon::lifecycle::forwarded_env_name(std::ffi::OsStr::new(name))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "invalid daemon environment label \"{SOLDR_DAEMON_ENV_LABEL_PREFIX}{name}\""
+                ),
+            ));
+        }
+        if let Some(mandatory) = MandatoryDaemonEnvKey::parse(name) {
+            Ok(Self::Mandatory(mandatory))
+        } else {
+            Ok(Self::Optional(name.to_owned()))
+        }
+    }
+
+    /// Parse a raw `.servicedef.v2` label key (`soldr-env:<KEY>`). Returns
+    /// `None` for non-env labels.
+    pub fn parse_label(label: &str) -> Option<io::Result<Self>> {
+        let name = label.strip_prefix(SOLDR_DAEMON_ENV_LABEL_PREFIX)?;
+        Some(Self::from_env_name(name).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid daemon environment label {label:?}"),
+            )
+        }))
+    }
+
+    /// Parse a skewed broker's `invalid daemon environment label "soldr-env:<KEY>"`
+    /// refusal into a typed [`DaemonEnvLabel`].
+    #[must_use]
+    pub fn parse_refused(reason: &str) -> Option<Self> {
+        let key = extract_refused_env_key(reason)?;
+        Self::from_env_name(key).ok()
+    }
+
+    #[must_use]
+    pub fn env_name(&self) -> &str {
+        match self {
+            Self::Mandatory(key) => key.env_name(),
+            Self::Optional(name) => name.as_str(),
+        }
+    }
+
+    #[must_use]
+    pub fn label_key(&self) -> String {
+        format!("{SOLDR_DAEMON_ENV_LABEL_PREFIX}{}", self.env_name())
+    }
+
+    #[must_use]
+    pub const fn is_mandatory(&self) -> bool {
+        matches!(self, Self::Mandatory(_))
+    }
+}
+
 /// Stable, user-scoped storage owned by the singleton broker rather than by
 /// any daemon route.  Daemon images are content/version addressed below this
 /// root and can therefore be shared by distinct `SOLDR_CACHE_DIR` partitions;
@@ -160,18 +260,11 @@ pub fn daemon_env_from_labels(
 ) -> io::Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
     let mut env = Vec::new();
     for (label, value) in labels {
-        let Some(name) = label.strip_prefix(SOLDR_DAEMON_ENV_LABEL_PREFIX) else {
+        let Some(parsed) = DaemonEnvLabel::parse_label(label) else {
             continue;
         };
-        if name.is_empty()
-            || !crate::daemon::lifecycle::forwarded_env_name(std::ffi::OsStr::new(name))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid daemon environment label {label:?}"),
-            ));
-        }
-        env.push((name.into(), value.into()));
+        let parsed = parsed?;
+        env.push((parsed.env_name().into(), value.into()));
     }
     Ok(env)
 }
@@ -180,23 +273,21 @@ fn servicedef_io_error(err: impl std::fmt::Display) -> io::Error {
     io::Error::other(err.to_string())
 }
 
+fn extract_refused_env_key(reason: &str) -> Option<&str> {
+    const MARKER: &str = "invalid daemon environment label \"soldr-env:";
+    let rest = reason.split_once(MARKER)?.1;
+    rest.split_once('"').map(|(key, _)| key)
+}
+
 /// Parse an older broker's `invalid daemon environment label "soldr-env:<KEY>"`
 /// refusal and return `<KEY>` when it is an optional forwarded daemon env key
 /// that can be safely omitted for backward compatibility with a skewed broker.
 pub fn parse_refused_daemon_env_label(reason: &str) -> Option<&str> {
-    const MARKER: &str = "invalid daemon environment label \"soldr-env:";
-    let rest = reason.split_once(MARKER)?.1;
-    let key = rest.split_once('"')?.0;
-    if key.is_empty() || !crate::daemon::lifecycle::forwarded_env_name(std::ffi::OsStr::new(key)) {
-        return None;
+    let key = extract_refused_env_key(reason)?;
+    match DaemonEnvLabel::from_env_name(key).ok()? {
+        DaemonEnvLabel::Mandatory(_) => None,
+        DaemonEnvLabel::Optional(_) => Some(key),
     }
-    if key
-        .eq_ignore_ascii_case(crate::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR)
-        || key.eq_ignore_ascii_case(crate::zccache_embedded::SOLDR_DAEMON_IMAGE_SOURCE_ENV_VAR)
-    {
-        return None;
-    }
-    Some(key)
 }
 
 /// Strip one broker-refused optional `soldr-env:<KEY>` label from an installed

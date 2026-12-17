@@ -208,6 +208,7 @@ fn extract_targets(original: &str) -> Vec<(String, TargetKind)> {
 }
 
 /// Resolve severity + display target for a detected tool.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn evaluate(
     tool: ToolKind,
     targets: &[(String, TargetKind)],

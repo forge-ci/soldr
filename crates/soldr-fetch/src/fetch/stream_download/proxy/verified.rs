@@ -201,6 +201,7 @@ async fn fetch_verified(
 
 /// One upstream GET into a temp file, renamed to its sha256 blob only when
 /// it matches `expect`. Returns the blob's sha256.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 async fn fetch_and_store(
     inner: &Inner,
     req: &Req<'_>,

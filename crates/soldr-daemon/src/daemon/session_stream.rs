@@ -126,7 +126,7 @@ pub(crate) async fn finish_stream<W: AsyncWrite + Unpin>(
         target: "soldr::daemon::compile_stream",
         exit_code = done.exit_code,
         cached = done.cached,
-        cache_outcome = done.cache_outcome,
+        cache_outcome = done.cache_outcome.to_wire(),
         stdout_bytes = stats.stdout_bytes,
         stderr_bytes = stats.stderr_bytes,
         stdout_chunks = stats.stdout_chunks,

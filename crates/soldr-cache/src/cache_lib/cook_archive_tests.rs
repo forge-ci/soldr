@@ -247,6 +247,7 @@ fn pack_is_idempotent_on_same_content() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn pack_errors_on_missing_source_dir() {
     let dir = TempDir::new().expect("tempdir");
     let missing = dir.path().join("does-not-exist");

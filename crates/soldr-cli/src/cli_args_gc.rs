@@ -232,6 +232,7 @@ pub(crate) enum GcSubcommand {
 }
 
 #[derive(clap::Args)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(crate) struct GcTargetArgs {
     /// Filesystem root to walk. Defaults to the value of
     /// `$SOLDR_GC_TARGET_ROOT`, falling back to `~/dev`.
@@ -347,6 +348,7 @@ pub(crate) struct GcCargoArgs {
 }
 
 #[derive(clap::Args)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(crate) struct GcSweepArgs {
     /// Delete every eligible target/ candidate without prompting (used
     /// when the orchestrator runs the soldr target purge stage).

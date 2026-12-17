@@ -406,7 +406,11 @@ async fn real_rustc_hit_survives_full_and_ci_save_load_relocation() {
         String::from_utf8_lossy(&first.stderr)
     );
     assert!(!first.cached, "first compile must populate the cache");
-    assert_eq!(first.cache_outcome, 2, "first compile must be a miss");
+    assert_eq!(
+        first.cache_outcome,
+        crate::daemon::protocol::CacheOutcome::Miss,
+        "first compile must be a miss"
+    );
     // soldr#3152 step 4: a compile that ran records its measured memory under
     // the unit's `<crate name>/<cargo -C metadata>` key.
     let remembered = cold_service
@@ -501,7 +505,7 @@ async fn real_rustc_hit_survives_full_and_ci_save_load_relocation() {
         );
         assert_eq!(
             restored.cache_outcome,
-            1,
+            crate::daemon::protocol::CacheOutcome::Hit,
             "{} restored compile must report Hit",
             profile.as_str()
         );

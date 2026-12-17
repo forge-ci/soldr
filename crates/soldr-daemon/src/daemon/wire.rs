@@ -34,8 +34,8 @@
 use crate::daemon::db::{Event, EventKind};
 use crate::daemon::protocol::{
     BuildCacheSummary, BuildLogPaths, BuildMissReason, BuildRecord, CacheFlushInfo,
-    CacheFlushStepInfo, CompileStatsInfo, CookStats, Request, Response, ShutdownAck,
-    StagedProfileInfo, StatusInfo, TargetRegistryRow, WireDecodeError,
+    CacheFlushStepInfo, CompileBackend, CompileStatsInfo, CookStats, FlushStepStatus, Request,
+    Response, ShutdownAck, StagedProfileInfo, StatusInfo, TargetRegistryRow, WireDecodeError,
 };
 
 /// Back-compat re-exports: these moved to `core::wire` (#1490 Phase 0,
@@ -304,7 +304,7 @@ fn cache_flush_to_wire(info: &CacheFlushInfo) -> proto::WireCacheFlush {
             .iter()
             .map(|step| proto::WireCacheFlushStep {
                 step: step.step.clone(),
-                status: step.status.clone(),
+                status: step.status.as_str().to_owned(),
                 error: step.error.clone(),
             })
             .collect(),
@@ -323,7 +323,7 @@ fn cache_flush_from_wire(wire: proto::WireCacheFlush) -> CacheFlushInfo {
             .into_iter()
             .map(|step| CacheFlushStepInfo {
                 step: step.step,
-                status: step.status,
+                status: FlushStepStatus::from_wire(&step.status),
                 error: step.error,
             })
             .collect(),
@@ -356,7 +356,7 @@ pub fn status_info_to_wire(info: &StatusInfo) -> proto::WireStatusInfo {
         uptime_secs: info.uptime_secs,
         request_count: info.request_count,
         cook_stats: info.cook_stats.as_ref().map(cook_stats_to_wire),
-        compile_backend: info.compile_backend.clone(),
+        compile_backend: info.compile_backend.as_str().to_owned(),
         compile_jobs: info.compile_jobs,
         compile_jobs_source: info.compile_jobs_source.clone(),
         in_flight_compiles: info.in_flight_compiles,
@@ -374,7 +374,7 @@ pub fn status_info_from_wire(wire: proto::WireStatusInfo) -> StatusInfo {
         uptime_secs: wire.uptime_secs,
         request_count: wire.request_count,
         cook_stats: wire.cook_stats.map(cook_stats_from_wire),
-        compile_backend: wire.compile_backend,
+        compile_backend: CompileBackend::from_wire(&wire.compile_backend),
         compile_jobs: wire.compile_jobs,
         compile_jobs_source: wire.compile_jobs_source,
         in_flight_compiles: wire.in_flight_compiles,

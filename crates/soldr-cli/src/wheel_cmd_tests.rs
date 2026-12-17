@@ -602,13 +602,21 @@ fn global_flags_precede_the_subcommand_in_the_reentry_argv() {
         host_glibc: false,
         rest: Vec::new(),
     };
-    let argv = maturin_invocation(&args, true, true).expect("invocation should build");
+    let argv = maturin_invocation(
+        &args,
+        crate::front_door_policy::FrontDoorPolicy::from_flags(false, true),
+    )
+    .expect("invocation should build");
     assert_eq!(argv[0], "--no-cache");
     assert_eq!(argv[1], "--trust-inherited-soldr-env");
     assert_eq!(argv[2], "maturin");
     assert_eq!(argv[3], "build");
 
-    let argv = maturin_invocation(&args, false, false).expect("invocation should build");
+    let argv = maturin_invocation(
+        &args,
+        crate::front_door_policy::FrontDoorPolicy::from_flags(true, false),
+    )
+    .expect("invocation should build");
     assert_eq!(argv[0], "maturin");
 }
 

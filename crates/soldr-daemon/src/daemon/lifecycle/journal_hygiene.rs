@@ -95,10 +95,15 @@ pub fn detect_unclean_shutdown(paths: &SoldrPaths) {
     }
     let journal = fs::read_to_string(daemon_lifecycle_log_path(paths)).unwrap_or_default();
     let has_exit_record = journal.lines().any(|line| {
-        line.contains(&format!("\"pid\":{dead_pid},"))
-            && (line.contains("\"event\":\"died-")
-                || line.contains("\"event\":\"exit\"")
-                || line.contains("\"event\":\"daemon_exit\""))
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return false;
+        };
+        value.get("pid").and_then(|v| v.as_u64()) == Some(u64::from(dead_pid))
+            && value
+                .get("event")
+                .and_then(|v| v.as_str())
+                .and_then(super::LifecycleEventKind::parse)
+                .is_some_and(super::LifecycleEventKind::is_exit_record)
     });
     if has_exit_record {
         return;
@@ -108,7 +113,7 @@ pub fn detect_unclean_shutdown(paths: &SoldrPaths) {
     record_daemon_exit(paths, &exit);
     append_lifecycle_event_with(
         paths,
-        "unclean-shutdown-detected",
+        super::LifecycleEventKind::UncleanShutdownDetected,
         LifecycleDetails {
             target_pid: Some(dead_pid),
             ..LifecycleDetails::recording_daemon_identity()

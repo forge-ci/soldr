@@ -215,6 +215,7 @@ fn ldd_reports_musl_unless_loaders_decide(musl_loader: bool, glibc_loader: bool)
     !loaders_prove_glibc(musl_loader, glibc_loader) && probe_ldd_reports_musl()
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "baseline, soldr#5136")]
 fn classify_linux_libc(
     compile_time_musl: bool,
     ldd_reports_musl: bool,
@@ -327,6 +328,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn glibc_version_is_read_from_the_running_libc_on_a_gnu_build() {
         match libc() {
             HostLibc::Gnu => {

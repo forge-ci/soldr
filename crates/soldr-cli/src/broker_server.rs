@@ -777,32 +777,23 @@ async fn handle_daemon_control_tunnel(
         } else {
             None
         };
-    let (reply, backend) = if request.machine_id != local.machine_id
-        || request.boot_id != local.boot_id
-    {
-        (
-            DaemonControlTunnelReply {
-                accepted: false,
-                error_detail: "shared Soldr home points at a broker from another machine or boot; use a machine-local home".into(),
-                not_running: false,
-            },
-            None,
-        )
+    let decision = if request.machine_id != local.machine_id || request.boot_id != local.boot_id {
+        ControlTunnelDecision::Rejected(DaemonControlTunnelReply::reject(
+            "shared Soldr home points at a broker from another machine or boot; use a machine-local home",
+            false,
+        ))
     } else if let Some(endpoint) = existing_endpoint {
         dial_control_tunnel_backend(&state, &request.service_name, &endpoint).await
     } else {
-        (
-            DaemonControlTunnelReply {
-                accepted: false,
-                error_detail: format!(
-                    "daemon route {} is not running in the broker registry",
-                    request.service_name
-                ),
-                not_running: true,
-            },
-            None,
-        )
+        ControlTunnelDecision::Rejected(DaemonControlTunnelReply::reject(
+            format!(
+                "daemon route {} is not running in the broker registry",
+                request.service_name
+            ),
+            true,
+        ))
     };
+    let (reply, backend) = decision.into_parts();
     write_frame_async(
         &mut stream,
         &Frame {
@@ -818,9 +809,10 @@ async fn handle_daemon_control_tunnel(
         },
     )
     .await?;
-    let Some(mut backend) = backend else {
+    let Some(backend) = backend else {
         return Ok(());
     };
+    let mut backend = backend.into_inner();
     tokio::io::copy_bidirectional(&mut stream, &mut backend).await?;
     Ok(())
 }

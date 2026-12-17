@@ -32,6 +32,7 @@ use target::InstallTarget;
 /// surface lives beside the install logic and the hot `cli_args.rs` /
 /// dispatch arm stay tiny (soldr#2310 + soldr#1966 LOC ratchet).
 #[derive(clap::Args, Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub struct InstallArgs {
     /// Install target: a remote git URL (`https://…`, `git@…`, `ssh://…`)
     /// or a local path (`.`, `./crates/foo`, `/abs`, `~/x`). If it is not
@@ -177,6 +178,7 @@ pub(crate) async fn run_with_paths(
 /// Only consulted when a release was selected on github.com and `--build`
 /// was not given. Under the default form a lookup failure falls back to a
 /// source build with a note; under `--prebuilt` it is an error.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 async fn lookup_prebuilt(
     resolved: &ResolvedInstall,
 ) -> Result<Option<crate::fetch::install_api::release::ReleaseAsset>, SoldrError> {

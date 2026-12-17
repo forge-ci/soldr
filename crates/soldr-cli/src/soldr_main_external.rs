@@ -59,7 +59,7 @@ async fn run_external_command(args: Vec<String>, flags: DispatchFlags) -> Result
         eprintln!("soldr: did you mean: {suggestion}?");
     }
 
-    run_fetched_tool(&crate_name, &version, tool_args, flags.cache_enabled).await
+    run_fetched_tool(&crate_name, &version, tool_args, flags.cache_enabled()).await
 }
 
 /// `soldr <verb> ...` as `soldr cargo <verb> ...` (issues #683 / #685).
@@ -70,7 +70,7 @@ async fn run_cargo_shorthand(
     flags: DispatchFlags,
 ) -> Result<(), SoldrError> {
     if let Some(code) =
-        crate::remote_build::auto::try_cargo(verb, tool_args, flags.cache_enabled).await?
+        crate::remote_build::auto::try_cargo(verb, tool_args, flags.cache_enabled()).await?
     {
         guarded_exit(code);
     }
@@ -89,14 +89,7 @@ async fn run_cargo_shorthand(
         // rust-lld's `LIB` requirement.
         ensure_msvc_host_env_for_native(&cargo_args).await;
     }
-    guarded_exit(
-        cargo_front_door::run_cargo_front_door(
-            &cargo_args,
-            flags.cache_enabled,
-            flags.trust_inherited_soldr_env,
-        )
-        .await?,
-    );
+    guarded_exit(cargo_front_door::run_cargo_front_door(&cargo_args, flags).await?);
 }
 
 /// Fetch `crate_name` (or reuse the cached copy) and run it as a child,

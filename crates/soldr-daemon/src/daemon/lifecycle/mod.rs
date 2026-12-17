@@ -6,6 +6,7 @@
 //! endpoint. Readers verify the live process before acting on that claim.
 
 mod displacement_policy;
+pub mod event_kind;
 mod exit_record;
 mod journal_hygiene;
 mod legacy_endpoint;
@@ -20,6 +21,7 @@ pub(crate) use displacement_policy::{
 pub use displacement_policy::{
     ALLOW_EPHEMERAL_DISPLACE_ENV_VAR, DISPLACEMENT_DRAIN_TIMEOUT_ENV_VAR,
 };
+pub use event_kind::LifecycleEventKind;
 pub use exit_record::{
     current_route_name, has_daemon_exit_for_pid, install_daemon_panic_hook, read_last_daemon_exit,
     read_previous_generation_exit, record_daemon_exit, record_graceful_exit, DaemonExitReason,
@@ -459,7 +461,7 @@ fn displace_stale_daemon_for_service(
     let recorded_live_pid = recorded_pid.filter(|pid| pid_is_alive(*pid));
     append_lifecycle_event_with(
         paths,
-        "displace-stale-requested",
+        LifecycleEventKind::DisplaceStaleRequested,
         LifecycleDetails::requested(LifecycleReason::StaleVersion).from_current_process(source),
     );
 
@@ -488,7 +490,7 @@ fn displace_stale_daemon_for_service(
             }
             append_lifecycle_event_with(
                 paths,
-                "drain-timeout",
+                LifecycleEventKind::DrainTimeout,
                 LifecycleDetails::requested(LifecycleReason::StaleVersion)
                     .from_current_process(source),
             );
@@ -496,7 +498,7 @@ fn displace_stale_daemon_for_service(
         Err(crate::daemon::client::ClientError::NotRunning) if recorded_live_pid.is_none() => {
             append_lifecycle_event_with(
                 paths,
-                "previous-daemon-vanished-without-ack",
+                LifecycleEventKind::PreviousDaemonVanishedWithoutAck,
                 LifecycleDetails::vanished_without_ack(recorded_pid, LifecycleReason::StaleVersion)
                     .from_current_process(source),
             );
@@ -514,7 +516,7 @@ fn displace_stale_daemon_for_service(
         if wait_for_pid_exit(pid, Duration::from_millis(500)) {
             append_lifecycle_event_with(
                 paths,
-                "previous-daemon-vanished-without-ack",
+                LifecycleEventKind::PreviousDaemonVanishedWithoutAck,
                 LifecycleDetails::vanished_without_ack(
                     Some(pid),
                     LifecycleReason::ProtocolMismatch,
@@ -535,7 +537,7 @@ fn displace_stale_daemon_for_service(
         if !pid_is_alive(pid) {
             append_lifecycle_event_with(
                 paths,
-                "previous-daemon-vanished-without-ack",
+                LifecycleEventKind::PreviousDaemonVanishedWithoutAck,
                 LifecycleDetails::vanished_without_ack(
                     Some(pid),
                     LifecycleReason::ProtocolMismatch,
@@ -562,7 +564,7 @@ fn displace_stale_daemon_for_service(
     let exited = wait_for_pid_exit(pid, Duration::from_secs(5));
     append_lifecycle_event_with(
         paths,
-        "displace-kill-fallback",
+        LifecycleEventKind::DisplaceKillFallback,
         LifecycleDetails::forced(pid, LifecycleReason::ProtocolMismatch)
             .with_outcome(if exited {
                 LifecycleOutcome::Forced
@@ -636,12 +638,12 @@ fn preflight_displace_stale_daemon_inner(paths: &SoldrPaths, service: Option<&st
     let route_claim_exists =
         crate::daemon::backend_handle_adoption::broker_route_claim_path(paths).exists();
     let recorded_process_is_alive = recorded_live_pid.is_some();
-    if preflight_should_displace(
-        claim_proves_current.is_some(),
-        claimed_daemon_occupies_route(paths).is_some(),
+    if preflight_should_displace(PreflightDisplaceInput {
+        claim_proves_current: claim_proves_current.is_some(),
+        stale_daemon_occupies: claimed_daemon_occupies_route(paths).is_some(),
         recorded_process_is_alive,
-        route_claim_exists,
-    ) {
+        endpoint_artifact_exists: route_claim_exists,
+    }) {
         if ephemeral_displacement_blocked() {
             eprintln!(
                 "soldr: not displacing the running daemon: this soldr runs from a \
@@ -671,16 +673,25 @@ fn preflight_displace_stale_daemon_inner(paths: &SoldrPaths, service: Option<&st
 /// claimed process is nonetheless alive, one of ours, and publishing this
 /// exact version. When it is, no amount of endpoint occupancy justifies a
 /// displacement — the daemon is current, just unresponsive right now.
-fn preflight_should_displace(
+/// Named evidence inputs for [`preflight_should_displace`] (soldr#5136).
+#[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "pure 4-input decision matrix"
+)]
+struct PreflightDisplaceInput {
     claim_proves_current: bool,
     stale_daemon_occupies: bool,
     recorded_process_is_alive: bool,
     endpoint_artifact_exists: bool,
-) -> bool {
-    if claim_proves_current {
+}
+
+fn preflight_should_displace(input: PreflightDisplaceInput) -> bool {
+    if input.claim_proves_current {
         return false;
     }
-    stale_daemon_occupies || (recorded_process_is_alive && endpoint_artifact_exists)
+    input.stale_daemon_occupies
+        || (input.recorded_process_is_alive && input.endpoint_artifact_exists)
 }
 
 /// Wait until a daemon PID is no longer alive. A zero timeout is an
@@ -714,7 +725,7 @@ fn terminate_pid(
     // bookkeeping is lifecycle policy; the platform crate owns the
     // signaling.
     let decision = crate::daemon::kill_decisions::record(
-        "terminate-pid",
+        crate::daemon::kill_decisions::KillDecisionKind::TerminatePid,
         Some(pid),
         "lifecycle terminate: SIGTERM then SIGKILL after grace".to_string(),
     );
@@ -728,11 +739,11 @@ fn terminate_pid(
         .unwrap_or(Duration::from_secs(3))
         .min(Duration::from_secs(3));
     if grace.is_zero() || wait_for_pid_exit(pid, grace) {
-        decision.resolve("exited-within-grace");
+        decision.resolve(crate::daemon::kill_decisions::KillDecisionOutcome::ExitedWithinGrace);
         return;
     }
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        decision.resolve("deadline-expired");
+        decision.resolve(crate::daemon::kill_decisions::KillDecisionOutcome::DeadlineExpired);
         return;
     }
     if !pid_is_soldr_daemon(pid) {
@@ -741,7 +752,7 @@ fn terminate_pid(
     }
     decision.mark_escalated();
     let _ = crate::platform::process::terminate::signal_pid(pid, true);
-    decision.resolve("sigkill-sent");
+    decision.resolve(crate::daemon::kill_decisions::KillDecisionOutcome::SigkillSent);
 }
 
 /// Why a lifecycle transition happened.
@@ -938,21 +949,25 @@ impl LifecycleDetails {
 }
 
 #[derive(Serialize)]
-struct LifecycleEvent<'a> {
+struct LifecycleEvent {
     ts_ms: i64,
     pid: u32,
-    event: &'a str,
+    event: LifecycleEventKind,
     #[serde(flatten)]
     details: LifecycleDetails,
 }
 
 /// Record a lifecycle event carrying no attribution.
-pub fn append_lifecycle_event(paths: &SoldrPaths, event: &str) {
+pub fn append_lifecycle_event(paths: &SoldrPaths, event: LifecycleEventKind) {
     append_lifecycle_event_with(paths, event, LifecycleDetails::default());
 }
 
-/// Record a lifecycle event with typed attribution (soldr#1808).
-pub fn append_lifecycle_event_with(paths: &SoldrPaths, event: &str, details: LifecycleDetails) {
+/// Record a lifecycle event with typed attribution (soldr#1808, soldr#5136).
+pub fn append_lifecycle_event_with(
+    paths: &SoldrPaths,
+    event: LifecycleEventKind,
+    details: LifecycleDetails,
+) {
     let pid = std::process::id();
     let ts_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)

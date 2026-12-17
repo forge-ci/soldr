@@ -681,6 +681,7 @@ pub(crate) async fn read_control_text(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn request_failure(kind: &str, safe_url: &str, error: &std::io::Error) -> SoldrError {
     let category = match error.kind() {
         std::io::ErrorKind::TimedOut => "timed out",

@@ -81,6 +81,7 @@ fn dedupe_links_extra_homes_and_deduplicates_duplicate_paths() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn cli_parses_repeatable_dedupe_extra_flags() {
     let cli = crate::cli_args::Cli::try_parse_from([
         "soldr",

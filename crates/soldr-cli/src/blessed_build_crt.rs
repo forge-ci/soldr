@@ -146,6 +146,7 @@ pub(crate) fn cargo_config_rustflags(root: &std::path::Path, target_triple: &str
 
 /// `"-C target-feature=+crt-static"` or `["-C", "target-feature=+crt-static"]`
 /// alike, flattened to one whitespace-joined string.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn flatten_rustflags(value: &toml::Value) -> Option<String> {
     let text = match value {
         toml::Value::String(value) => value.clone(),

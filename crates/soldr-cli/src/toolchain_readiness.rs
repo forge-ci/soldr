@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const TOOLCHAIN_CHANNEL_MANIFEST: &str = "lib/rustlib/multirust-channel-manifest.toml";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(crate) struct MissingToolchainEvidence {
     pub(crate) channel_manifest: bool,
     pub(crate) native_rustc: bool,
@@ -84,19 +85,28 @@ pub(crate) fn toolchain_dir_name(channel: &str, host: &str) -> String {
     }
 }
 
-pub(crate) fn classify(
-    dir_exists: bool,
-    channel_manifest_exists: bool,
-    rustc_exists: bool,
-    host_std_exists: bool,
-) -> ToolchainReadiness {
-    if !dir_exists {
+/// Named filesystem probe inputs for [`classify`] (replaces 4 positional
+/// booleans, soldr#5136).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "pure 4-probe classification input"
+)]
+pub(crate) struct ToolchainDirProbes {
+    pub(crate) dir_exists: bool,
+    pub(crate) channel_manifest_exists: bool,
+    pub(crate) rustc_exists: bool,
+    pub(crate) host_std_exists: bool,
+}
+
+pub(crate) fn classify(probes: ToolchainDirProbes) -> ToolchainReadiness {
+    if !probes.dir_exists {
         return ToolchainReadiness::Missing;
     }
     let missing = MissingToolchainEvidence {
-        channel_manifest: !channel_manifest_exists,
-        native_rustc: !rustc_exists,
-        host_std: !host_std_exists,
+        channel_manifest: !probes.channel_manifest_exists,
+        native_rustc: !probes.rustc_exists,
+        host_std: !probes.host_std_exists,
         component_state: false,
     };
     if missing.channel_manifest || missing.native_rustc || missing.host_std {
@@ -136,6 +146,7 @@ fn has_component_defect(defects: &[ToolchainDefect]) -> bool {
 
 /// [`classify_toolchain_dir`] at a chosen depth: shallow on the `soldr cargo`
 /// path, deep where a toolchain is being prepared (soldr#4840).
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(crate) fn classify_toolchain_dir_at(
     toolchain_dir: &Path,
     depth: VerifyDepth,
@@ -151,12 +162,12 @@ pub(crate) fn classify_toolchain_dir_at(
     .is_none_or(|host| {
         crate::toolchain_std_libs::missing_std_triples(toolchain_dir, Some(&host), &[]).is_empty()
     });
-    let base = classify(
-        toolchain_dir.is_dir(),
-        channel_manifest.is_file(),
-        rustc.is_file(),
+    let base = classify(ToolchainDirProbes {
+        dir_exists: toolchain_dir.is_dir(),
+        channel_manifest_exists: channel_manifest.is_file(),
+        rustc_exists: rustc.is_file(),
         host_std_exists,
-    );
+    });
     if base == ToolchainReadiness::Missing
         || !has_component_defect(&verify_toolchain_dir(toolchain_dir, depth))
     {

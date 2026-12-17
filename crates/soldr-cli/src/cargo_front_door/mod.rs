@@ -55,6 +55,8 @@ mod darwin_embed;
 /// soldr#2546 — opt-in build process tracing (`soldr --debug`).
 pub(crate) mod debug_trace;
 mod disk;
+mod dylint_execution;
+use dylint_execution::DylintExecution;
 mod fingerprint_noise;
 mod host_tooling;
 mod inputs;
@@ -688,3 +690,5 @@ mod scrub_pool_tests;
 mod signal_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timeout_tests;

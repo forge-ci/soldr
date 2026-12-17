@@ -211,22 +211,30 @@ pub(super) fn migrate_legacy(
     legacy_migration_pending
 }
 
+/// Closed set of reasons a build history entry is selected for GC eviction (soldr#5136).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum HistoryEvictionReason {
+    Migration,
+    Age,
+    Size,
+}
+
 pub(super) fn select(
     candidates: &mut [Entry],
     options: &HistoryGcOptions,
     report: &HistoryGcReport,
     migration_due: bool,
-) -> HashMap<u64, &'static str> {
+) -> HashMap<u64, HistoryEvictionReason> {
     candidates.sort_by(|left, right| {
         left.completed_at
             .cmp(&right.completed_at)
             .then_with(|| left.session_id.cmp(&right.session_id))
     });
 
-    let mut selected = HashMap::<u64, &'static str>::new();
+    let mut selected = HashMap::<u64, HistoryEvictionReason>::new();
     for entry in candidates.iter().filter(|entry| !entry.active) {
         if migration_due && !entry.path.join(COMPLETE_MARKER).is_file() {
-            selected.insert(entry.session_id, "migration");
+            selected.insert(entry.session_id, HistoryEvictionReason::Migration);
             continue;
         }
         let age = options
@@ -234,7 +242,7 @@ pub(super) fn select(
             .duration_since(entry.completed_at)
             .unwrap_or_default();
         if age >= options.max_age {
-            selected.insert(entry.session_id, "age");
+            selected.insert(entry.session_id, HistoryEvictionReason::Age);
         }
     }
 
@@ -255,7 +263,7 @@ pub(super) fn select(
         if bytes_after_plan <= options.max_bytes {
             break;
         }
-        selected.insert(entry.session_id, "size");
+        selected.insert(entry.session_id, HistoryEvictionReason::Size);
         bytes_after_plan = bytes_after_plan.saturating_sub(entry.bytes);
     }
 
@@ -264,7 +272,7 @@ pub(super) fn select(
 
 pub(super) fn remove<M, D>(
     candidates: &[Entry],
-    selected: &HashMap<u64, &'static str>,
+    selected: &HashMap<u64, HistoryEvictionReason>,
     records: &HashMap<u64, BuildRecord>,
     db: &StateDbHandle<BuildsDomain>,
     mark_unavailable: &mut M,
@@ -295,9 +303,9 @@ where
                 removed_ids.push(entry.session_id);
                 report.bytes_reclaimed = report.bytes_reclaimed.saturating_add(entry.bytes);
                 match *reason {
-                    "migration" => report.migration_removed += 1,
-                    "age" => report.age_removed += 1,
-                    _ => report.size_removed += 1,
+                    HistoryEvictionReason::Migration => report.migration_removed += 1,
+                    HistoryEvictionReason::Age => report.age_removed += 1,
+                    HistoryEvictionReason::Size => report.size_removed += 1,
                 }
             }
             Err(_) => {
