@@ -247,6 +247,10 @@ def python_count(source: str) -> int:
 FIXTURE_SHA256 = {
     "ci/fixtures/cxx-stdlib-pin/build.rs": "96a37a984c55b135c446a1ac96a53f5e0ff94e19a2ea9c024e77bd023195a4d1",
     "crates/soldr-cli/tests/fixtures/windows-msvc-default/build.rs": "efe800e86f7e854063aeec137ce9d16e2f2306dfce35685b4dd31721e5fbe31f",
+    # Dylint UI test fixtures for `ban_direct_rustc_wrapper_env_mutation`
+    # intentionally exercise raw `.env(...)` / `.env_remove(...)` calls (soldr#5133).
+    "dylints/soldr_dylints/ui/ban_direct_rustc_wrapper_env_mutation/disallowed_direct_wrapper_mutation.rs": "5cc87e8f5a81a3e8aa81cfadf94b21d69bf6e7d66b6f63b570d626751c11fa98",
+    "dylints/soldr_dylints/ui/ban_direct_rustc_wrapper_env_mutation/allowed_other_env_keys.rs": "ea9064e7e22a0373e292281f1d846c939c0aa27a3ac7f82433061ba612d03d93",
 }
 
 
