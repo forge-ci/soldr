@@ -5,8 +5,21 @@ use std::path::{Path, PathBuf};
 
 /// Part of the run-trampoline fingerprint even before the first download.
 pub const PINS: &str = include_str!("forge-pins.json");
-const LIB: &str = "librustc_codegen_forge.so";
 const TOOL: &str = "rustc-codegen-forge";
+
+/// The plugin's file name inside a bundle, as the host's dynamic loader
+/// names it (soldr-toolchain#257, soldr#5161).
+fn lib(host: &str) -> Option<&'static str> {
+    if host.ends_with("-linux-gnu") {
+        Some("librustc_codegen_forge.so")
+    } else if host.ends_with("-apple-darwin") {
+        Some("librustc_codegen_forge.dylib")
+    } else if host.ends_with("-windows-msvc") {
+        Some("rustc_codegen_forge.dll")
+    } else {
+        None
+    }
+}
 
 #[derive(serde::Deserialize)]
 struct Pin {
@@ -50,7 +63,7 @@ pub async fn resolve(
     host: &str,
     commit: &str,
 ) -> Result<Option<(PathBuf, String)>, SoldrError> {
-    let Some(pin) = pin(host, commit) else {
+    let (Some(pin), Some(lib)) = (pin(host, commit), lib(host)) else {
         return Ok(None);
     };
     let (version, name) = asset_name(&pin);
@@ -60,7 +73,7 @@ pub async fn resolve(
         .into_iter()
         .chain([dir.clone()])
     {
-        let path = root.join(LIB);
+        let path = root.join(lib);
         if path.is_file() {
             verify(&path, &pin.plugin)?;
             return Ok(Some((path, pin.plugin)));
@@ -86,7 +99,7 @@ pub async fn resolve(
         key,
         rows[0],
         &TargetTriple::from_triple(host)?,
-        &[LIB, "LICENSE-MIT", "LICENSE-APACHE", "manifest.json"],
+        &[lib, "LICENSE-MIT", "LICENSE-APACHE", "manifest.json"],
     )
     .await?;
     verify(&path, &pin.plugin)?;
@@ -106,12 +119,27 @@ mod tests {
         let dir =
             kernal_api::fs::TemporaryDirectory::in_directory(std::env::temp_dir(), "forge-test-")
                 .unwrap();
-        let path = dir.path().join(LIB);
+        let path = dir.path().join("librustc_codegen_forge.so");
         std::fs::write(&path, b"first").unwrap();
         let digest = sha256_of(b"first");
         verify(&path, &digest).unwrap();
         std::fs::write(&path, b"other").unwrap();
         assert!(verify(&path, &digest).is_err());
+    }
+
+    /// soldr-toolchain names the plugin inside each bundle as the host's
+    /// loader does (forge_codegen.lib); a mismatch fails extraction.
+    #[test]
+    fn plugin_file_name_follows_the_host_loader() {
+        for (host, name) in [
+            ("x86_64-unknown-linux-gnu", "librustc_codegen_forge.so"),
+            ("aarch64-unknown-linux-gnu", "librustc_codegen_forge.so"),
+            ("aarch64-apple-darwin", "librustc_codegen_forge.dylib"),
+            ("x86_64-pc-windows-msvc", "rustc_codegen_forge.dll"),
+        ] {
+            assert_eq!(lib(host), Some(name), "{host}");
+        }
+        assert_eq!(lib("x86_64-unknown-linux-musl"), None);
     }
 
     /// Every pin row names one published bundle of a single upstream
@@ -123,7 +151,12 @@ mod tests {
         let pins: Vec<Pin> = serde_json::from_str(PINS).unwrap();
         let version = &pins[0].version;
         assert_eq!(version, "v0.2.2");
-        let hosts = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
+        let hosts = [
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+        ];
         let commits = [
             "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
             "58cf8f9c35b355199727627d07ae34a4e2846d67",
@@ -135,6 +168,7 @@ mod tests {
                 let row = pin(host, commit).expect("pin for every host and compiler");
                 assert_eq!(&row.version, version, "{host} {commit}");
                 assert_ne!(row.archive, row.plugin);
+                assert!(lib(host).is_some(), "{host} has a plugin file name");
                 let (cache, name) = asset_name(&row);
                 assert_eq!(cache, format!("{version}-{commit}-{host}"));
                 assert_eq!(

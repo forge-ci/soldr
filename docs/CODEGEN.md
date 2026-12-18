@@ -5,7 +5,7 @@ Soldr Cargo builds. The choice applies to dev, test and release profiles.
 
 | Value | Behavior |
 | --- | --- |
-| `auto` (default) | Select Forge for supported native GNU Linux builds. Log the reason when using LLVM elsewhere. |
+| `auto` (default) | Select Forge for supported native GNU Linux builds. Log the reason when using LLVM elsewhere, including macOS arm64, where Forge is opt-in. |
 | `llvm` | Use the standard Rust backend without downloading Forge. |
 | `forge` | Require a matching plugin. Fail if Soldr cannot select one. |
 
@@ -16,7 +16,12 @@ uses Dylint 6.6.0 with its matching driver.
 
 The [published catalogue](https://github.com/zackees/soldr-toolchain/issues/243)
 provides Forge v0.2.2 for Rust 1.99.1, 1.100.1 and nightly-2026-11-13
-on x86-64 and ARM64 GNU Linux. Soldr checks the compiler's full commit
+on x86-64 and ARM64 GNU Linux, ARM64 macOS and x86-64 Windows MSVC.
+On ARM64 macOS, select it explicitly with `SOLDR_CODEGEN_BACKEND=forge`;
+`auto` keeps LLVM there until a native evaluation supports changing the
+default (soldr#5161). Upstream marks the Windows target experimental
+(`FORGE_EXPERIMENTAL_WINDOWS`), so Soldr does not select Forge on Windows
+yet, even explicitly. Soldr checks the compiler's full commit
 and host. The archive and extracted plugin have independent SHA-256 pins.
 A matching installation in the toolchain lower can serve multiple jobs.
 When neither an installed plugin nor a catalogue entry is available,

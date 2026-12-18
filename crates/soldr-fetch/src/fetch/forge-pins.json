@@ -1,6 +1,27 @@
 [
   {
     "version": "v0.2.2",
+    "host": "aarch64-apple-darwin",
+    "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+    "archive": "53b0baaadd5750f432df46bc806ce27014d85b0d5ed075a7eb540984ac9d08e4",
+    "plugin": "009c997fab546956015aff043fc48c44e89e4c2db6183b0d0c5dd6645b9ceb00"
+  },
+  {
+    "version": "v0.2.2",
+    "host": "aarch64-apple-darwin",
+    "commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
+    "archive": "dce95d36c22bf948b3160ae272a180437132bb48966072dcbc4b53f62af011b9",
+    "plugin": "40c0a9e5e44c73937a8a8c9c115251efb9fe756192d75c6f5e57164701829cd3"
+  },
+  {
+    "version": "v0.2.2",
+    "host": "aarch64-apple-darwin",
+    "commit": "8eb778d04094d3af4b26580cab327e0413eb1e02",
+    "archive": "001e0a8ead59ed492d42ba27df94e977dfe1973837817d7bfd0d078d22fe5467",
+    "plugin": "a813f4d551bd7ea8df0c0d04d622fd9210643a020dfc356019dda3486de63a01"
+  },
+  {
+    "version": "v0.2.2",
     "host": "aarch64-unknown-linux-gnu",
     "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
     "archive": "23ac349f06aa07efd38bb8d456f261f15c207d0ff0cadcf213316e17c99f60c6",
@@ -19,6 +40,27 @@
     "commit": "8eb778d04094d3af4b26580cab327e0413eb1e02",
     "archive": "bbd7a58415ad40b3bcc21682d55e08de5beee26e0f849af6485c27c6ad5776ab",
     "plugin": "67d565814494739c6f88c1f75e5e10e4be1155fbe293be3462c67650fa3a5ac6"
+  },
+  {
+    "version": "v0.2.2",
+    "host": "x86_64-pc-windows-msvc",
+    "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+    "archive": "f1ce8af76bbd8b4babad859f9fc5d0a1c8d0b1c56ecc609c1f715fba79bb4ea4",
+    "plugin": "ee12a47c0850b72a2480a51cde671e8eaa867ab24f9cc2dc64d0a6939fa6c7b6"
+  },
+  {
+    "version": "v0.2.2",
+    "host": "x86_64-pc-windows-msvc",
+    "commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
+    "archive": "78187861c45851ab5769cd75b20d6bf42dedf7fe76e3e4c9b1bf92fb076462fe",
+    "plugin": "34770656a2cf9562e28b48822338a8097fa842ab1e5ecdf7ce95ec12495d3a90"
+  },
+  {
+    "version": "v0.2.2",
+    "host": "x86_64-pc-windows-msvc",
+    "commit": "8eb778d04094d3af4b26580cab327e0413eb1e02",
+    "archive": "fc95e8f73f7835e446c9f66048399e694d476a11818a4baf787be59bbad69fae",
+    "plugin": "d834efe368bfea7b9d54d38408e9e9d7fb195271bcaf4e53166be89458434288"
   },
   {
     "version": "v0.2.2",
