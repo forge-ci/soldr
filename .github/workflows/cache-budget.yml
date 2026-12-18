@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: zackees/ci.yml
-          ref: fccaafe4037f11af6756eac7f80710f6fbbb0c20
+          ref: 396051e5a3739cfb2d21814f9ea62f532e46ac14
           path: .ci-lint
           filter: blob:none
           persist-credentials: false
