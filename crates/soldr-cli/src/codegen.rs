@@ -29,11 +29,23 @@ fn candidate(mode: &str, verb: &str, host: &str, args: &[String]) -> Result<bool
     ) {
         return Ok(false);
     }
-    if !matches!(
-        host,
-        "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu"
-    ) {
-        return fallback(mode, &format!("no Forge plugin for {host}"));
+    match host {
+        "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" => {}
+        // Plugins are published, but `auto` keeps LLVM here until a native
+        // Forge vs LLVM evaluation backs flipping it (soldr#5161).
+        "aarch64-apple-darwin" if mode == "forge" => {}
+        "aarch64-apple-darwin" => {
+            return fallback(
+                mode,
+                &format!("Forge on {host} is opt-in; set SOLDR_CODEGEN_BACKEND=forge"),
+            );
+        }
+        // The plugin is published, but upstream gates this target behind
+        // FORGE_EXPERIMENTAL_WINDOWS; Soldr does not opt users in (soldr#5161).
+        "x86_64-pc-windows-msvc" => {
+            return fallback(mode, &format!("Forge marks {host} experimental upstream"));
+        }
+        _ => return fallback(mode, &format!("no Forge plugin for {host}")),
     }
     let target = soldr_core::cargo_args::cargo_target_triple(args, host);
     if target != host {

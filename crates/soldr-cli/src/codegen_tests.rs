@@ -27,14 +27,44 @@ fn native_linux_includes_release_and_tests() {
 #[test]
 fn unsupported_hosts_and_overrides() {
     for host in [
-        "aarch64-apple-darwin",
-        "x86_64-pc-windows-msvc",
+        "x86_64-apple-darwin",
+        "aarch64-pc-windows-msvc",
         "x86_64-unknown-linux-musl",
+        // Upstream gates Windows behind FORGE_EXPERIMENTAL_WINDOWS (soldr#5161).
+        "x86_64-pc-windows-msvc",
     ] {
         assert!(!candidate("auto", "test", host, &[]).unwrap());
         assert!(candidate("forge", "test", host, &[]).is_err());
         assert!(candidate("bogus", "test", host, &[]).is_err());
     }
+}
+
+/// macOS arm64 has a published plugin, but only explicit `forge` selects
+/// it; `auto` stays on LLVM (soldr#5161).
+#[test]
+fn darwin_arm64_is_explicit_opt_in() {
+    let host = "aarch64-apple-darwin";
+    for verb in ["build", "test", "nextest", "run"] {
+        assert!(
+            !candidate("auto", verb, host, &[]).unwrap(),
+            "{host} {verb}"
+        );
+        assert!(
+            candidate("forge", verb, host, &[]).unwrap(),
+            "{host} {verb}"
+        );
+        assert!(
+            !candidate("llvm", verb, host, &[]).unwrap(),
+            "{host} {verb}"
+        );
+    }
+    assert!(candidate(
+        "forge",
+        "build",
+        host,
+        &["--target=wasm32-unknown-unknown".into()]
+    )
+    .is_err());
 }
 
 #[test]
