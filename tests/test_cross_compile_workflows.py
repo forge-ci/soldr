@@ -1167,7 +1167,13 @@ def test_release_supports_isolated_npm_recovery_from_an_immutable_ref() -> None:
     assert "path: release-source" in publish_npm
     assert "working-directory: release-source" in publish_npm
     assert ".github/scripts/validate_npm_release_recovery.py" in publish_npm
-    assert ".github/scripts/publish_npm_package.py" in publish_npm
+    assert (
+        "uses: forge-ci/ci.yml/actions/npm-publish@"
+        "fccaafe4037f11af6756eac7f80710f6fbbb0c20"
+    ) in publish_npm
+    assert "package: release-source" in publish_npm
+    assert "runs-on: ubuntu-24.04" in publish_npm
+    assert "publish_npm_package.py" not in publish_npm
     assert "environment: release" in publish_npm
     assert "id-token: write" in publish_npm
 

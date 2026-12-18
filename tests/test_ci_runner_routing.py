@@ -111,7 +111,7 @@ HOSTED_LINUX_EXCEPTIONS = {
     (
         "auto-release.yml",
         "publish-npm",
-    ): "npm provenance requires a github-hosted runner",
+    ): "REL-013: npm provenance requires a github-hosted runner (forge-ci/ci.yml#665)",
 }
 
 
