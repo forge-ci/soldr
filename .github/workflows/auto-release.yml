@@ -1371,12 +1371,11 @@ jobs:
       - smoke_macos_arm64
       - release_execution_contract
     if: always() && needs.full_ci_gate.result == 'success' && ((inputs.npm_release_ref != '' && needs.prepare.result == 'skipped') || (needs.release_execution_contract.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.prepare.outputs.should_publish_npm == 'true' && (needs.verify_github_release.result == 'success' || needs.verify_github_release.result == 'skipped') && (needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped')))
-    # npm rejects sigstore provenance from self-hosted runners (E422 "Only
-    # github-hosted runners are supported when publishing with provenance";
-    # soldr run 50151104205). Trusted publishing always attaches provenance and
-    # every release through 0.9.65 shipped SLSA provenance, so this one small
-    # job stays on GitHub's hosted Linux runner (named exception in
-    # tests/test_ci_runner_routing.py).
+    # REL-013 (forge-ci/ci.yml docs/policy-general.md): npm trusted publishing
+    # attaches sigstore provenance, which npm accepts only from GitHub-hosted
+    # runners, so this job keeps a literal hosted runner (named exception in
+    # tests/test_ci_runner_routing.py). Publishing goes through the shared
+    # forge-ci/ci.yml/actions/npm-publish action.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release
@@ -1426,25 +1425,20 @@ jobs:
           --repository "$GITHUB_REPOSITORY"
           --release-ref "${{ inputs.npm_release_ref }}"
           --source-dir .
-      # No `registry-url`: with it, setup-node writes
-      # `//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}` into .npmrc and,
-      # with no token supplied, exports the dummy XXXXX-XXXXX-XXXXX-XXXXX.
-      # npm then sends that bogus bearer and the PUT fails with E404 instead
-      # of using OIDC trusted publishing. npm's default registry is npmjs.org.
+      # The package self-test needs node. No `registry-url` (the publish
+      # action sets up its own node and must not inherit a placeholder token).
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: "24"
-      - name: Install npm CLI with trusted publishing support
-        shell: bash
-        run: npm install --global npm@11.12.1
       - name: Validate npm package
         run: node scripts/test-npm-package.js && npm pack --dry-run
+      # `uses:` steps ignore defaults.run.working-directory, so the package
+      # path is relative to the workspace.
       - name: Publish package to npm
-        env:
-          # Surface npm's OIDC trusted-publishing exchange in the log so a
-          # failure discriminates registration problems from token problems.
-          NPM_CONFIG_LOGLEVEL: verbose
-        run: uv run --no-project --python 3.13 ../release-control/.github/scripts/publish_npm_package.py --source-dir . --environment release
+        uses: forge-ci/ci.yml/actions/npm-publish@fccaafe4037f11af6756eac7f80710f6fbbb0c20
+        with:
+          package: release-source
+          environment: release
 
   # soldr#2469 step 1.1: terminal truth check. Green must mean the whole
   # public surface (17 GitHub assets from the canonical-targets contract,

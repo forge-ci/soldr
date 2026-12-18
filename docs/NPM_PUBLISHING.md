@@ -111,16 +111,17 @@ connected to GitHub Actions OIDC.
 4. Optionally set the package to require 2FA and disallow tokens after the
    trusted publisher is configured.
 
-The workflow uses npm Trusted Publishing directly:
+The workflow publishes through the shared `forge-ci/ci.yml/actions/npm-publish`
+action (REL-013, forge-ci/ci.yml `docs/policy-general.md`), pinned by SHA:
 
 - `.github/workflows/auto-release.yml`
 - job: `publish-npm`
 - environment: `release`
 - permissions: `id-token: write`, `contents: read`
-- Node: `24`
-- npm CLI: `11.12.1`
-- idempotency: the job skips `npm publish` when an npm dist-tag already points
-  at the exact package version
+- runner: literal GitHub-hosted `ubuntu-24.04` (provenance requires it)
+- Node: `24` and npm CLI `11.12.1`, set up by the action
+- idempotency: the action skips `npm publish` when the exact package version is
+  already published, and afterwards polls the registry until it is served
 
 Do not add `NODE_AUTH_TOKEN` for this job. npm exchanges the GitHub OIDC token
 for publish credentials when the trusted publisher configuration matches.
