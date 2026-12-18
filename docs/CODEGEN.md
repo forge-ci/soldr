@@ -15,7 +15,7 @@ builds use Rust 1.100.1. The lint library declares nightly-2026-11-13 and
 uses Dylint 6.6.0 with its matching driver.
 
 The [published catalogue](https://github.com/zackees/soldr-toolchain/issues/243)
-provides Forge v0.2.0 for Rust 1.99.1, 1.100.1 and nightly-2026-11-13
+provides Forge v0.2.2 for Rust 1.99.1, 1.100.1 and nightly-2026-11-13
 on x86-64 and ARM64 GNU Linux. Soldr checks the compiler's full commit
 and host. The archive and extracted plugin have independent SHA-256 pins.
 A matching installation in the toolchain lower can serve multiple jobs.

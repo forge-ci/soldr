@@ -10,6 +10,10 @@ const TOOL: &str = "rustc-codegen-forge";
 
 #[derive(serde::Deserialize)]
 struct Pin {
+    /// Upstream Forge release the catalogue bundle was produced from.
+    /// Kept in the pin row so the asset name can never disagree with the
+    /// digests beside it (soldr#5147).
+    version: String,
     host: String,
     commit: String,
     archive: String,
@@ -20,6 +24,13 @@ fn pin(host: &str, commit: &str) -> Option<Pin> {
     let pins: Vec<Pin> = serde_json::from_str(PINS).expect("Forge pins");
     pins.into_iter()
         .find(|p| p.host == host && p.commit == commit)
+}
+
+/// The soldr-toolchain catalogue name of a pin's bundle and its cache identity.
+fn asset_name(pin: &Pin) -> (String, String) {
+    let version = format!("{}-{}-{}", pin.version, pin.commit, pin.host);
+    let name = format!("{TOOL}-{version}.tar.gz");
+    (version, name)
 }
 
 fn verify(path: &Path, digest: &str) -> Result<(), SoldrError> {
@@ -42,8 +53,7 @@ pub async fn resolve(
     let Some(pin) = pin(host, commit) else {
         return Ok(None);
     };
-    let version = format!("v0.2.0-{commit}-{host}");
-    let name = format!("{TOOL}-{version}.tar.gz");
+    let (version, name) = asset_name(&pin);
     let key = &pin.plugin;
     let dir = paths.bin.join(format!("{TOOL}-{key}"));
     for root in toolchain_lower::bin_candidates(paths, &dir)
@@ -102,5 +112,36 @@ mod tests {
         verify(&path, &digest).unwrap();
         std::fs::write(&path, b"other").unwrap();
         assert!(verify(&path, &digest).is_err());
+    }
+
+    /// Every pin row names one published bundle of a single upstream
+    /// release, and every supported host carries every compiler. A digest
+    /// bump that leaves the version behind would make `auto` silently fall
+    /// back to LLVM, because the catalogue lookup would miss (soldr#5147).
+    #[test]
+    fn pins_name_one_release_for_every_host_and_compiler() {
+        let pins: Vec<Pin> = serde_json::from_str(PINS).unwrap();
+        let version = &pins[0].version;
+        assert_eq!(version, "v0.2.2");
+        let hosts = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
+        let commits = [
+            "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+            "58cf8f9c35b355199727627d07ae34a4e2846d67",
+            "8eb778d04094d3af4b26580cab327e0413eb1e02",
+        ];
+        assert_eq!(pins.len(), hosts.len() * commits.len());
+        for host in hosts {
+            for commit in commits {
+                let row = pin(host, commit).expect("pin for every host and compiler");
+                assert_eq!(&row.version, version, "{host} {commit}");
+                assert_ne!(row.archive, row.plugin);
+                let (cache, name) = asset_name(&row);
+                assert_eq!(cache, format!("{version}-{commit}-{host}"));
+                assert_eq!(
+                    name,
+                    format!("rustc-codegen-forge-{version}-{commit}-{host}.tar.gz")
+                );
+            }
+        }
     }
 }
