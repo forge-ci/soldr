@@ -1,38 +1,44 @@
 [
   {
+    "version": "v0.2.2",
     "host": "aarch64-unknown-linux-gnu",
     "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
-    "archive": "3ac9959790d7b987fedeceb0118a8fdd2e1ddbb2288e372b226900df3de91c91",
-    "plugin": "bfca4f5627b06714e7045ec88afeb7aeb1f6a1a3bdea39fe774c1114c77a7061"
+    "archive": "23ac349f06aa07efd38bb8d456f261f15c207d0ff0cadcf213316e17c99f60c6",
+    "plugin": "5da64ab83ebde5be93e68625e6eda04ac59e7e6f0b4b3acb3928442b000375c4"
   },
   {
+    "version": "v0.2.2",
     "host": "aarch64-unknown-linux-gnu",
     "commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
-    "archive": "de29592abd821808dd2e6797e5e964173264a000948a52265597f7c881d5badd",
-    "plugin": "bd2c0eb6f804862fefee20989c07fa14ca7172d8821124e5f56a1a1d26e27fae"
+    "archive": "442ba4bfaa781af00d983646a17fe233b5201afc61b414fce94b6ce025e07874",
+    "plugin": "9a5f7ef5ea33a836aa0bfad2414165cfb65641a6eb1838cb567ac86dd3a5e0da"
   },
   {
+    "version": "v0.2.2",
     "host": "aarch64-unknown-linux-gnu",
     "commit": "8eb778d04094d3af4b26580cab327e0413eb1e02",
-    "archive": "1c05d4abb2420421b4f454610bdde3733d4ad1d1c9272a3c5555d221d2042c00",
-    "plugin": "115dc42f4791f54ac52a5953fa59bb279dba41ab8fceead7f4f88e0b351759f5"
+    "archive": "bbd7a58415ad40b3bcc21682d55e08de5beee26e0f849af6485c27c6ad5776ab",
+    "plugin": "67d565814494739c6f88c1f75e5e10e4be1155fbe293be3462c67650fa3a5ac6"
   },
   {
+    "version": "v0.2.2",
     "host": "x86_64-unknown-linux-gnu",
     "commit": "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
-    "archive": "92ac99826e7f02d88900b482678d4feac0c83cb05c8cc1737d29c2f12bc3864e",
-    "plugin": "48a6dac65f18d77f1f8fc48ebb79bf9cc2a757e6ae16a179a77d98233bcfde3a"
+    "archive": "8e8e2fcc62c6569f5d46d73a1fea9df303c6cee175e14fe7a3fb07c1bbc540a6",
+    "plugin": "34a56b01c0b3f9eebc44b4a747273a6c00facf49a02cee8d7fd70f2247ab2828"
   },
   {
+    "version": "v0.2.2",
     "host": "x86_64-unknown-linux-gnu",
     "commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
-    "archive": "560aa0c394ad771d1b2833b85fbf430437c262fb8a89d68fe6f4a4fc90585aa7",
-    "plugin": "5f9e2d804d750d3fe4d3ed795028bbb89bdccc5dc0b0241a963e6e9d82d24719"
+    "archive": "bcfbf880c5e0f093397eee96c64d6fe4d28e6d1fd7bdd3f1af6931dad07d8674",
+    "plugin": "d8b1273036d479eea65f0fba531353c43777903dadf14241c00e19142d5a892f"
   },
   {
+    "version": "v0.2.2",
     "host": "x86_64-unknown-linux-gnu",
     "commit": "8eb778d04094d3af4b26580cab327e0413eb1e02",
-    "archive": "907a4d77fb4dae4f6c83b6b2ba39f69db41f70668807dd41e752b2a9f73265bc",
-    "plugin": "4da0f2e68c496998cf6a8a6392508ff5fa0744e065be7316ff9632eee6297777"
+    "archive": "8f3aed30f7632987566993ba124dee5c71c71aeee076ef6b8f47002811163ee5",
+    "plugin": "048d3121fc5e1fb7b22834155f0c9806d352c9411003590dcea62954d5b9bf34"
   }
 ]
