@@ -137,7 +137,88 @@ fn marker_mismatches_on_schema_version_change() {
 /// wrong reason. `sample_plan()`'s channel is already fully qualified, so
 /// this needs no host-triple lookup and is deterministic on any machine.
 fn sample_driver_dir(paths: &SoldrPaths, plan: &DylintToolchainPlan) -> PathBuf {
-    driver_root(paths).join(qualified_driver_channel(plan).expect("qualified channel"))
+    driver_root(paths, pinned_version())
+        .toolchain_dir(&qualified_driver_channel(plan).expect("qualified channel"))
+}
+
+fn pinned_version() -> crate::fetch::DylintDriverVersion {
+    crate::fetch::DylintDriverVersion::pinned().expect("cargo-dylint pin parses")
+}
+
+/// gh-runner remote gate, 2026-12-19: a soldr pinning cargo-dylint 6.2.0
+/// shared a home with one pinning 6.6.0, both used
+/// `dylint/drivers/<nightly>-<host>/`, and each kept finding the other's
+/// driver. Soldr's own root is now scoped by the typed version.
+#[test]
+fn soldr_owned_driver_root_is_keyed_by_the_dylint_version() {
+    use crate::fetch::DylintDriverVersion;
+    let _g = ENV_LOCK.lock();
+    let _unset = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let old = driver_root(&paths, DylintDriverVersion::new(6, 2, 0));
+    let new = driver_root(&paths, DylintDriverVersion::new(6, 6, 0));
+    assert_eq!(old.path(), paths.root.join("dylint/drivers/v6.2.0"));
+    assert_eq!(new.path(), paths.root.join("dylint/drivers/v6.6.0"));
+    let channel = "nightly-2026-11-13-x86_64-unknown-linux-gnu";
+    assert_ne!(old.toolchain_dir(channel), new.toolchain_dir(channel));
+}
+
+#[test]
+fn caller_driver_path_overrides_the_versioned_root() {
+    let _g = ENV_LOCK.lock();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let chosen = temp.path().join("chosen");
+    let _set = crate::EnvVarGuard::set(crate::core::EnvKey::DylintDriverPath, &chosen);
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let root = driver_root(&paths, pinned_version());
+    assert_eq!(root.path(), chosen.as_path());
+    assert_eq!(root.version(), None);
+}
+
+/// A driver staged for a different cargo-dylint in the *legacy* unversioned
+/// slot must be invisible: the probe reports "no driver binary", never
+/// "driver version is 6.6.0, expected 6.2.0".
+#[test]
+fn a_legacy_unversioned_driver_is_not_picked_up() {
+    let _g = ENV_LOCK.lock();
+    let _unset = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let plan = sample_plan();
+    let channel = qualified_driver_channel(&plan).expect("qualified channel");
+    let legacy = paths.root.join("dylint").join("drivers").join(&channel);
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(
+        legacy.join("dylint-driver"),
+        b"#!/bin/sh\necho dylint-driver 0.0.1\n",
+    )
+    .unwrap();
+    let (verdict, error) = probe_prebuilt_driver(&plan, &paths).unwrap_err();
+    assert_eq!(verdict, DriverProbeVerdict::NoUsableDriver);
+    let message = error.to_string();
+    assert!(
+        message.contains("no driver binary at that path"),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("v{}", pinned_version())),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_unbuildable_driver_source_is_refused_before_any_build() {
+    use crate::fetch::DylintDriverVersion;
+    let mut plan = sample_plan();
+    plan.channel = "nightly-2026-11-13-x86_64-unknown-linux-gnu".into();
+    let message = refuse_unbuildable_driver_source(&plan, DylintDriverVersion::new(6, 2, 0))
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("rust-clippy at `master`"), "{message}");
+    assert!(message.contains("Upgrade soldr"), "{message}");
+    refuse_unbuildable_driver_source(&plan, DylintDriverVersion::new(6, 6, 0))
+        .expect("6.6.0 checks out `main`");
 }
 
 #[test]
@@ -540,7 +621,7 @@ fn unusable_driver_verdict_evicts_cached_driver_for_single_retry() {
     assert!(
         evict_cached_driver_if_unusable(
             &paths,
-            "6.6.0",
+            crate::fetch::DylintDriverVersion::new(6, 6, 0),
             "nightly-2026-05-28-x86_64-unknown-linux-gnu",
             DriverProbeVerdict::NoUsableDriver,
             &probe_err,
@@ -554,7 +635,7 @@ fn unusable_driver_verdict_evicts_cached_driver_for_single_retry() {
     assert!(
         !evict_cached_driver_if_unusable(
             &paths,
-            "6.6.0",
+            crate::fetch::DylintDriverVersion::new(6, 6, 0),
             "nightly-2026-05-28-x86_64-unknown-linux-gnu",
             DriverProbeVerdict::NoUsableDriver,
             &probe_err,
@@ -578,7 +659,7 @@ fn timed_out_probe_verdict_never_evicts_cached_driver() {
     assert!(
         !evict_cached_driver_if_unusable(
             &paths,
-            "6.6.0",
+            crate::fetch::DylintDriverVersion::new(6, 6, 0),
             "nightly-2026-05-28-x86_64-unknown-linux-gnu",
             DriverProbeVerdict::ProbeTimedOut,
             &probe_err,

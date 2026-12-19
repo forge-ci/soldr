@@ -54,6 +54,7 @@ pub use stream_download::{pypi_has_version, ForgePairingClient, ForgeSignalClien
 pub mod apple_sdk;
 pub mod archive;
 pub mod darwin_toolchain;
+pub mod dylint_driver_version;
 pub mod extract_cache;
 pub mod forge;
 /// soldr#988 Phase 4 — on-demand builds via `forge-ci/forge` when the
@@ -79,6 +80,7 @@ pub mod openssl_sysroot;
 pub mod python_sysroot;
 pub mod toolchain_assets;
 mod toolchain_lower;
+pub use dylint_driver_version::{DylintDriverRoot, DylintDriverVersion};
 mod toolchain_packaged;
 pub use toolchain_packaged::{ensure_dylint_driver, evict_cached_dylint_driver};
 /// soldr#1012 PR 5 — xwin-cache catalogue for blessed `*-pc-windows-msvc` cross.

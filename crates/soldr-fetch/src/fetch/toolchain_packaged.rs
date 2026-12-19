@@ -5,6 +5,7 @@ use super::{
 };
 use std::path::{Path, PathBuf};
 
+use super::dylint_driver_version::{DylintDriverRoot, DylintDriverVersion};
 use crate::core::{SoldrError, SoldrPaths, TargetTriple};
 
 /// Exact filename for binaries that soldr-toolchain republishes across all
@@ -144,20 +145,32 @@ pub(super) async fn try_binary(
 ///
 /// Catalogue archives use the native Windows `.exe` filename, but
 /// cargo-dylint's cross-platform cache contract is deliberately extensionless:
-/// `$DYLINT_DRIVER_PATH/<nightly>-<host>/dylint-driver`.
+/// `$DYLINT_DRIVER_PATH/<nightly>-<host>/dylint-driver`. `driver_root` is
+/// that `$DYLINT_DRIVER_PATH`; soldr's own root is scoped to
+/// `dylint_version` (see [`DylintDriverRoot`]), so this never overwrites a
+/// driver another cargo-dylint version staged.
 pub async fn ensure_dylint_driver(
     paths: &SoldrPaths,
-    dylint_version: &str,
+    dylint_version: DylintDriverVersion,
     channel: &str,
-    driver_root: &Path,
+    driver_root: &DylintDriverRoot,
 ) -> Result<Option<PathBuf>, SoldrError> {
+    if let Some(scoped) = driver_root.version() {
+        if scoped != dylint_version {
+            return Err(SoldrError::Other(format!(
+                "Dylint driver root {} is scoped to v{scoped}, refusing to stage a v{dylint_version} driver there",
+                driver_root.path().display()
+            )));
+        }
+    }
+    let driver_root = driver_root.path();
     let target = TargetTriple::host()?;
     let Some(dated_channel) = dated_nightly_prefix(channel) else {
         return Err(SoldrError::Other(format!(
             "Dylint driver catalogue lookup requires a dated nightly, got `{channel}`"
         )));
     };
-    let asset_version = format!("{}-{dated_channel}", dylint_version.trim_start_matches('v'));
+    let asset_version = format!("{dylint_version}-{dated_channel}");
     let Some(result) = try_binary(
         paths,
         "dylint-driver",
@@ -203,13 +216,13 @@ pub async fn ensure_dylint_driver(
 /// carry a dated nightly prefix).
 pub fn evict_cached_dylint_driver(
     paths: &SoldrPaths,
-    dylint_version: &str,
+    dylint_version: DylintDriverVersion,
     channel: &str,
 ) -> Result<bool, SoldrError> {
     let Some(dated_channel) = dated_nightly_prefix(channel) else {
         return Ok(false);
     };
-    let asset_version = format!("{}-{dated_channel}", dylint_version.trim_start_matches('v'));
+    let asset_version = format!("{dylint_version}-{dated_channel}");
     let tool_dir = paths.bin.join(format!("dylint-driver-{asset_version}"));
     match std::fs::remove_dir_all(&tool_dir) {
         Ok(()) => Ok(true),
@@ -789,21 +802,44 @@ mod tests {
         );
     }
 
+    /// gh-runner remote gate, 2026-12-19: a v6.6.0 driver staged into the
+    /// root another cargo-dylint reads made that one reject it and fall into
+    /// a doomed source build. A version-scoped root refuses a foreign version
+    /// before any download.
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn a_version_scoped_root_refuses_another_versions_driver() {
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(root.path().to_path_buf());
+        let scoped = DylintDriverRoot::soldr_owned(root.path(), DylintDriverVersion::new(6, 2, 0));
+        let error = ensure_dylint_driver(
+            &paths,
+            DylintDriverVersion::new(6, 6, 0),
+            "nightly-2026-11-13",
+            &scoped,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("scoped to v6.2.0"), "{error}");
+        assert!(!scoped.path().exists(), "nothing may be staged: {error}");
+    }
+
     #[test]
     fn evict_cached_dylint_driver_removes_present_cache_and_reports_absent() {
+        const V660: DylintDriverVersion = DylintDriverVersion::new(6, 6, 0);
         let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(root.path().to_path_buf());
         let cached_dir = paths.bin.join("dylint-driver-6.6.0-nightly-2026-11-13");
 
         assert!(
-            !evict_cached_dylint_driver(&paths, "6.6.0", "nightly-2026-11-13").unwrap(),
+            !evict_cached_dylint_driver(&paths, V660, "nightly-2026-11-13").unwrap(),
             "absent cache dir must return Ok(false)"
         );
 
         std::fs::create_dir_all(&cached_dir).unwrap();
         std::fs::write(cached_dir.join("dylint-driver"), b"stale").unwrap();
         assert!(
-            evict_cached_dylint_driver(&paths, "v6.6.0", "nightly-2026-11-13").unwrap(),
+            evict_cached_dylint_driver(&paths, V660, "nightly-2026-11-13").unwrap(),
             "eviction with bare channel must remove cached dir and return Ok(true)"
         );
         assert!(!cached_dir.exists());
@@ -811,19 +847,15 @@ mod tests {
         std::fs::create_dir_all(&cached_dir).unwrap();
         std::fs::write(cached_dir.join("dylint-driver"), b"stale").unwrap();
         assert!(
-            evict_cached_dylint_driver(
-                &paths,
-                "6.6.0",
-                "nightly-2026-11-13-x86_64-unknown-linux-gnu"
-            )
-            .unwrap(),
+            evict_cached_dylint_driver(&paths, V660, "nightly-2026-11-13-x86_64-unknown-linux-gnu")
+                .unwrap(),
             "eviction with host-qualified channel must remove cached dir and return Ok(true)"
         );
         assert!(!cached_dir.exists());
         assert!(
             !evict_cached_dylint_driver(
                 &paths,
-                "6.6.0",
+                V660,
                 "nightly-2026-11-13-x86_64-unknown-linux-gnu"
             )
             .unwrap(),
