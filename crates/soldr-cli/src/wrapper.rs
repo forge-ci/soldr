@@ -265,7 +265,7 @@ pub(crate) fn run_rustc_wrapper(
     // rustc see a stable real path. This keeps zccache in the loop (it can
     // hash the file normally) while preserving the correct exit code, and it
     // lets identical feature probes converge on the same cache key.
-    let stdin_tempfile = if raw_args[2..].iter().any(|a| a == "-") {
+    let stdin_tempfile = if reads_stdin_source(&raw_args[2..]) {
         Some(spill_stdin_to_content_addressed_file()?)
     } else {
         None
@@ -275,12 +275,7 @@ pub(crate) fn run_rustc_wrapper(
     // Build the effective arg list, replacing "-" with the temp file path.
     let effective_args: std::borrow::Cow<[String]> = if let Some(ref tmp) = stdin_tempfile {
         let tmp_str = tmp.path().to_string_lossy().into_owned();
-        let replaced: Vec<String> = raw_args
-            .iter()
-            .cloned()
-            .map(|a| if a == "-" { tmp_str.clone() } else { a })
-            .collect();
-        std::borrow::Cow::Owned(replaced)
+        std::borrow::Cow::Owned(replace_stdin_source(raw_args, &tmp_str))
     } else {
         std::borrow::Cow::Borrowed(raw_args)
     };
@@ -440,6 +435,35 @@ impl StdinSourceFile {
     fn path(&self) -> &std::path::Path {
         &self.path
     }
+}
+
+/// Whether `args[index]` is a `-` naming stdin as the *source*.
+///
+/// soldr#5186: in `-o -` the `-` is the output operand (stdout). Redirecting it
+/// to the shared content-addressed source made rustc overwrite that source with
+/// its output, so a concurrent identical feature probe read rmeta, failed, and
+/// reported the feature missing.
+fn is_stdin_source_operand(args: &[String], index: usize) -> bool {
+    args[index] == "-" && (index == 0 || args[index - 1] != "-o")
+}
+
+/// Whether the compiler arguments name stdin (`-`) as the source.
+fn reads_stdin_source(args: &[String]) -> bool {
+    (0..args.len()).any(|index| is_stdin_source_operand(args, index))
+}
+
+/// `args` with the stdin source operand replaced by `path`; an `-o -` output
+/// operand is kept, so the output still goes to stdout.
+fn replace_stdin_source(args: &[String], path: &str) -> Vec<String> {
+    (0..args.len())
+        .map(|index| {
+            if is_stdin_source_operand(args, index) {
+                path.to_string()
+            } else {
+                args[index].clone()
+            }
+        })
+        .collect()
 }
 
 /// Read all of stdin into a content-addressed source file and return it.
@@ -708,6 +732,39 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("DYLINT_DRIVER_PATH"), "{message}");
+    }
+
+    /// soldr#5186: a build-script feature probe (cap-primitives, cap-std,
+    /// rustix) runs `rustc --emit=metadata -o - -`. Only the trailing `-` is
+    /// the stdin source; `-o -` sends the rmeta to stdout. Replacing both made
+    /// rustc write its rmeta over the shared content-addressed source, so a
+    /// concurrent probe of the same feature read rmeta instead of Rust and
+    /// reported the feature missing.
+    #[test]
+    fn stdin_spill_replaces_the_source_operand_not_the_output_operand() {
+        let probe = args(&[
+            "soldr",
+            "/toolchain/bin/rustc",
+            "--crate-type=rlib",
+            "--emit=metadata",
+            "--target",
+            "x86_64-pc-windows-gnu",
+            "-o",
+            "-",
+            "-",
+        ]);
+        assert!(reads_stdin_source(&probe[2..]));
+        let replaced = replace_stdin_source(&probe, "/tmp/soldr-stdin-abc.rs");
+        assert_eq!(
+            replaced[6..],
+            args(&["-o", "-", "/tmp/soldr-stdin-abc.rs"])[..],
+            "only the source operand may be redirected to the shared stdin file"
+        );
+
+        // `-o -` alone writes to stdout; the source is a real file, so stdin
+        // is not read and nothing is replaced.
+        let to_stdout = args(&["--emit=metadata", "-o", "-", "src/lib.rs"]);
+        assert!(!reads_stdin_source(&to_stdout));
     }
 
     #[test]
