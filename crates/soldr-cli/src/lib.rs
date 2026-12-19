@@ -375,6 +375,7 @@ pub(crate) mod route_refusal_sentinel;
 /// fan-out, plus the explicit-file source snapshot/restore guard that
 /// protects against a killed rustfmt child leaving a file empty.
 pub(crate) mod rustfmt_admission;
+mod rustup_origin;
 pub mod save_load;
 pub mod session_transport;
 pub mod shim_dir;

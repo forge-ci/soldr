@@ -150,6 +150,7 @@ fn run(server: &DistServer, home: &Path) -> Result<PreseedReport, SoldrError> {
         Some(server.root.clone()),
         home.to_path_buf(),
         None,
+        None,
     )
 }
 
@@ -159,6 +160,7 @@ fn run_with_store(root: &str, home: &Path, store: &ArchiveStore) -> PreseedRepor
         Some(root.to_string()),
         home.to_path_buf(),
         Some(store.clone()),
+        None,
     )
     .unwrap()
 }

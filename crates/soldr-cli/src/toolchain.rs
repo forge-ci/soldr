@@ -304,6 +304,9 @@ pub(crate) fn run_rustup_passthrough(args: &[String]) -> Result<i32, SoldrError>
     }
     command.args(&final_args);
     apply_implicit_toolchain_homes(&mut command);
+    if rustup_args_would_download(&final_args) {
+        crate::rustup_origin::route(&mut command);
+    }
     crate::toolchain_run::prepare_path(&mut command, &final_args)?;
     suppress_windows_console_window(&mut command);
     // soldr#4836: a verb that changes the home runs under its lock; read-only
@@ -942,6 +945,7 @@ pub(crate) fn rustup_toolchain_install_with_profile(
         "--no-self-update",
     ]);
     apply_implicit_toolchain_homes(&mut command);
+    crate::rustup_origin::route(&mut command);
     suppress_windows_console_window(&mut command);
     let status = crate::toolchain_funnel::run_mutation(
         &mut command,

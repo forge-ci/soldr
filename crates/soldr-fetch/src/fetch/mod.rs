@@ -35,6 +35,7 @@ mod net_guard;
 pub(crate) mod retry;
 pub mod rustup_archive_store;
 pub mod rustup_init;
+pub mod rustup_mirror;
 pub mod rustup_plan;
 pub mod rustup_preseed;
 pub(crate) mod segmented_download;

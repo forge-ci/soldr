@@ -332,6 +332,7 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
             }
             command.env_key(crate::core::EnvKey::CargoHome, &homes.cargo_home.value);
             command.env_key(crate::core::EnvKey::RustupHome, &rustup_home);
+            crate::rustup_origin::route(&mut command);
             crate::core::suppress_windows_console_window(&mut command);
             let label = still_missing.join(" ");
             let status = crate::prepare_cmd::run_rustup_target_add(&mut command, &label)?;

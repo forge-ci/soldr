@@ -258,7 +258,7 @@ pub fn plan_from_manifest(
 }
 
 /// The sha256 a `.sha256` sidecar names: its first whitespace-separated token.
-fn sidecar_digest(sidecar: &str) -> Option<&str> {
+pub fn sidecar_digest(sidecar: &str) -> Option<&str> {
     sidecar
         .split_whitespace()
         .next()
