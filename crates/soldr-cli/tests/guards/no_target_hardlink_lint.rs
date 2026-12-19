@@ -84,6 +84,16 @@ fn production_hard_link_lines(text: &str) -> Vec<usize> {
         .collect()
 }
 
+/// A `#[cfg(test)]` on a single item (a test-only helper or thread_local)
+/// is not the trailing test module: production code after it must still be
+/// scanned. #5196 added such items to toolchain_store.rs, which hid its
+/// hard links and made the allowlist entry look stale.
+#[test]
+fn a_cfg_test_item_does_not_hide_later_production_hard_links() {
+    let text = "#[cfg(test)]\nfn helper() {}\n\nfn store() {\n    std::fs::hard_link(a, b)?;\n}\n\n#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod tests;\nfn after() { std::fs::hard_link(c, d); }\n";
+    assert_eq!(production_hard_link_lines(text), vec![5]);
+}
+
 #[test]
 fn hard_link_call_sites_are_reviewed_against_the_target_invariant() {
     let root = common::workspace_root();
