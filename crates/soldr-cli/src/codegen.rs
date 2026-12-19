@@ -1,7 +1,20 @@
-//! Select the backend once per Cargo command. Cargo sees a content fingerprint,
-//! while only code-generating rustc units receive the unstable plugin option.
+//! Select the backend once per Cargo command; apply it per rustc unit.
+//!
+//! Only code-generating units for the host receive the unstable plugin
+//! option. Build scripts and proc-macros keep rustc's own backend, so their
+//! output, Cargo metadata and cache keys are the same under Forge and LLVM,
+//! and a plugin bump does not touch them (soldr#5173). Cargo must still never
+//! treat a unit built by one backend as fresh for the other, so the wrapper
+//! records the backend in each code-generating unit's dep-info as an
+//! `env-dep` on `SOLDR_CODEGEN_IDENTITY`, which Cargo fingerprints for that
+//! unit alone.
 use crate::core::{CommandEnvExt, EnvKey, SoldrError, SoldrPaths, TargetTriple};
-use std::{borrow::Cow, path::Path, process::Command, time::Duration};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 fn fallback(mode: &str, reason: &str) -> Result<bool, SoldrError> {
     if mode == "forge" {
@@ -23,10 +36,15 @@ fn candidate(mode: &str, verb: &str, host: &str, args: &[String]) -> Result<bool
             )))
         }
     }
-    if !matches!(
-        verb,
-        "build" | "test" | "nextest" | "bench" | "run" | "rustc" | "install"
-    ) {
+    // `soldr cook` runs `cargo chef cook`; it selects like the build after it,
+    // or every cooked code-generating unit is rebuilt by that build.
+    let cook = verb == "chef" && args.first().is_some_and(|a| a == "cook");
+    if !cook
+        && !matches!(
+            verb,
+            "build" | "test" | "nextest" | "bench" | "run" | "rustc" | "install"
+        )
+    {
         return Ok(false);
     }
     match host {
@@ -59,7 +77,6 @@ fn candidate(mode: &str, verb: &str, host: &str, args: &[String]) -> Result<bool
 
 #[path = "codegen_flags.rs"]
 mod flags;
-use flags::Flags;
 
 pub(crate) async fn configure(
     command: &mut Command,
@@ -70,6 +87,7 @@ pub(crate) async fn configure(
     managed: bool,
 ) -> Result<(), SoldrError> {
     command.env_remove_key(EnvKey::SoldrForgePlugin);
+    command.env_remove_key(EnvKey::SoldrCodegenIdentity);
     let mode = EnvKey::SoldrCodegenBackend
         .var()
         .unwrap_or_else(|_| "auto".into());
@@ -80,15 +98,7 @@ pub(crate) async fn configure(
     if !managed {
         return fallback(&mode, "requires the managed Soldr rustc wrapper").map(drop);
     }
-    let flags = Flags::resolve(command, &host)?;
-    if matches!(flags, Flags::Ambiguous) {
-        return fallback(
-            &mode,
-            "mixed conditional and build flags must be resolved by Cargo",
-        )
-        .map(drop);
-    }
-    if matches!(flags, Flags::Explicit)
+    if flags::explicit_backend(command, &host)?
         || args
             .iter()
             .take_while(|x| *x != "--")
@@ -124,7 +134,7 @@ pub(crate) async fn configure(
     if stable && EnvKey::RustcBootstrap.get_os().is_some() {
         return fallback(&mode, "respecting existing RUSTC_BOOTSTRAP").map(drop);
     }
-    flags.apply(command, &digest);
+    command.env_key(EnvKey::SoldrCodegenIdentity, format!("forge:{digest}"));
     command.env_key(
         EnvKey::SoldrForgePlugin,
         format!(
@@ -157,34 +167,54 @@ fn assembler_driver(cc: &str) -> Option<&str> {
     cc.rsplit_once("/zccache-soldr ").map(|(_, driver)| driver)
 }
 
-pub(crate) fn inject(args: Cow<'_, [String]>) -> Cow<'_, [String]> {
-    let Ok(plugin) = EnvKey::SoldrForgePlugin.var() else {
-        return args;
+/// The rustc unit's own `--target`, when it names one.
+fn unit_target(args: &[String]) -> Option<&str> {
+    args.iter().enumerate().find_map(|(i, a)| {
+        if a == "--target" {
+            args.get(i + 1).map(String::as_str)
+        } else {
+            a.strip_prefix("--target=")
+        }
+    })
+}
+
+/// Add the selected plugin to a code-generating unit for the host.
+///
+/// Returns the unit's dep-info record when it is a code-generating unit,
+/// whichever backend built it, so the caller can stamp the backend into the
+/// dep-info Cargo reads after a successful compile.
+pub(crate) fn inject(args: Cow<'_, [String]>) -> (Cow<'_, [String]>, Option<DepInfoIdentity>) {
+    let plugin = EnvKey::SoldrForgePlugin.var().ok();
+    inject_with(args, plugin.as_deref(), crate::pyo3_detect::host_triple())
+}
+
+pub(crate) fn inject_with<'a>(
+    args: Cow<'a, [String]>,
+    plugin: Option<&str>,
+    host: &str,
+) -> (Cow<'a, [String]>, Option<DepInfoIdentity>) {
+    if !codegen_unit(&args) {
+        return (args, None);
+    }
+    let Some(path) = dep_info_path(&args) else {
+        return (args, None);
     };
-    let Some((channel, path)) = plugin.split_once(':') else {
-        return args;
+    let llvm = DepInfoIdentity { path, forge: false };
+    // Configure selects Forge only when Cargo builds for the host; a unit for
+    // another target (a nested cargo in a build script, say) keeps LLVM.
+    let host_unit = unit_target(&args).is_none_or(|target| target == host);
+    let Some((channel, path)) = plugin.and_then(|p| p.split_once(':')) else {
+        return (args, Some(llvm));
     };
-    let Some(digest) = Path::new(path)
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|p| p.to_str())
-        .and_then(|p| p.rsplit('-').next())
-    else {
-        return args;
-    };
-    if !codegen_unit(&args)
-        || !args
-            .iter()
-            .any(|a| a.strip_prefix("--cfg=soldr_forge_") == Some(digest))
-    {
-        return args;
+    if !host_unit {
+        return (args, Some(llvm));
     }
     let Some(name) = args
         .windows(2)
         .find(|w| w[0] == "--crate-name")
         .map(|w| w[1].clone())
     else {
-        return args;
+        return (args, Some(llvm));
     };
     let mut result = args.into_owned();
     if channel == "stable" {
@@ -197,7 +227,99 @@ pub(crate) fn inject(args: Cow<'_, [String]>) -> Cow<'_, [String]> {
         }
     }
     result.push(format!("-Zcodegen-backend={path}"));
-    Cow::Owned(result)
+    (
+        Cow::Owned(result),
+        Some(DepInfoIdentity {
+            forge: true,
+            ..llvm
+        }),
+    )
+}
+
+/// Where rustc writes this unit's dep-info, if it writes one.
+fn dep_info_path(args: &[String]) -> Option<PathBuf> {
+    let mut wanted = false;
+    for emit in args.iter().filter_map(|a| a.strip_prefix("--emit=")) {
+        for kind in emit.split(',') {
+            if let Some(path) = kind.strip_prefix("dep-info=") {
+                return Some(PathBuf::from(path));
+            }
+            wanted |= kind == "dep-info";
+        }
+    }
+    if !wanted {
+        return None;
+    }
+    let value = |flag: &str| {
+        args.iter().enumerate().find_map(|(i, a)| {
+            if a == flag {
+                args.get(i + 1).map(String::as_str)
+            } else {
+                a.strip_prefix(flag).and_then(|v| v.strip_prefix('='))
+            }
+        })
+    };
+    let out_dir = value("--out-dir")?;
+    let name = value("--crate-name")?;
+    let extra = args
+        .iter()
+        .enumerate()
+        .find_map(|(i, a)| {
+            let option = if a == "-C" {
+                args.get(i + 1).map(String::as_str)
+            } else {
+                a.strip_prefix("-C")
+            }?;
+            option.strip_prefix("extra-filename=")
+        })
+        .unwrap_or("");
+    Some(Path::new(out_dir).join(format!("{name}{extra}.d")))
+}
+
+const IDENTITY_DEP: &str = "# env-dep:SOLDR_CODEGEN_IDENTITY";
+
+/// The backend of one code-generating unit, stamped into its dep-info.
+#[derive(Debug)]
+pub(crate) struct DepInfoIdentity {
+    path: PathBuf,
+    pub(crate) forge: bool,
+}
+
+impl DepInfoIdentity {
+    /// Record the backend after a successful compile. Cargo reads the
+    /// dep-info once rustc exits and rebuilds the unit when the variable's
+    /// value differs on a later build.
+    pub(crate) fn record(&self) -> std::io::Result<()> {
+        let value = self
+            .forge
+            .then(|| EnvKey::SoldrCodegenIdentity.var().ok())
+            .flatten();
+        self.record_with(value.as_deref())
+    }
+
+    pub(crate) fn record_with(&self, value: Option<&str>) -> std::io::Result<()> {
+        let text = std::fs::read_to_string(&self.path)?;
+        let line = match value {
+            Some(value) => format!("{IDENTITY_DEP}={value}"),
+            None => IDENTITY_DEP.to_owned(),
+        };
+        let mut lines: Vec<&str> = text
+            .lines()
+            .filter(|l| *l != IDENTITY_DEP && !l.starts_with(&format!("{IDENTITY_DEP}=")))
+            .collect();
+        lines.push(&line);
+        let updated = lines.join("\n") + "\n";
+        if updated == text {
+            return Ok(());
+        }
+        // Replace, never append in place: the dep-info may be a hard link
+        // to a cached copy.
+        let dir = self.path.parent().unwrap_or(Path::new("."));
+        let mut temp = kernal_api::fs::TemporaryFile::new_in(dir)?;
+        std::io::Write::write_all(&mut temp, updated.as_bytes())?;
+        temp.persist(&self.path).map_err(|e| e.error)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

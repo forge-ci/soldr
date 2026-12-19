@@ -1,44 +1,32 @@
-//! Keep Cargo in charge of merging flags. A global RUSTFLAGS override would
-//! discard project flags, including Soldr's own --cfg tokio_unstable.
-use crate::core::{
-    CommandEnvExt, CommandTargetEnvExt, EnvFamily, EnvKey, SoldrError, TargetEnvKey,
-};
+//! Detect a codegen backend the caller already chose through Cargo's flags.
+//!
+//! Soldr no longer edits Cargo's flags to select Forge (soldr#5173): a
+//! RUSTFLAGS entry changes `-C metadata` and the fingerprint of every unit,
+//! build scripts and proc-macros included, so Forge and LLVM builds shared
+//! nothing. The wrapper adds the plugin to code-generating units only, and
+//! the unit's dep-info carries the backend identity (see `codegen.rs`).
+//! What remains here is refusing to fight a backend chosen in RUSTFLAGS,
+//! `CARGO_*RUSTFLAGS` or `.cargo/config.toml`.
+use crate::core::{EnvFamily, EnvKey, SoldrError};
 use std::{ffi::OsString, process::Command};
 
-#[derive(Debug, Default)]
-struct Config {
-    exact: bool,
-    conditional: bool,
-    build: bool,
-    explicit: bool,
-}
-
-impl Config {
-    fn include(&mut self, value: &toml::Value, host: &str) {
-        if let Some(build) = value.get("build").and_then(|b| b.get("rustflags")) {
-            self.build = true;
-            self.explicit |= build.to_string().contains("codegen-backend");
-        }
-        if let Some(targets) = value.get("target").and_then(toml::Value::as_table) {
-            for (key, target) in targets {
-                if let Some(flags) = target.get("rustflags") {
-                    if key == host || key.starts_with("cfg(") {
-                        self.exact |= key == host;
-                        self.conditional |= key.starts_with("cfg(");
-                        self.explicit |= flags.to_string().contains("codegen-backend");
-                    }
-                }
-            }
-        }
-    }
-}
-
-pub(super) enum Flags {
-    Global(EnvKey, OsString),
-    Target(TargetEnvKey, OsString),
-    Build(OsString),
-    Explicit,
-    Ambiguous,
+fn names_backend(value: &toml::Value, host: &str) -> bool {
+    let build = value
+        .get("build")
+        .and_then(|b| b.get("rustflags"))
+        .is_some_and(|flags| flags.to_string().contains("codegen-backend"));
+    let target = value
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|targets| {
+            targets.iter().any(|(key, target)| {
+                (key == host || key.starts_with("cfg("))
+                    && target
+                        .get("rustflags")
+                        .is_some_and(|flags| flags.to_string().contains("codegen-backend"))
+            })
+        });
+    build || target
 }
 
 fn effective(command: &Command, name: &str, inherited: Option<OsString>) -> Option<OsString> {
@@ -49,121 +37,89 @@ fn effective(command: &Command, name: &str, inherited: Option<OsString>) -> Opti
         .unwrap_or(inherited)
 }
 
-impl Flags {
-    pub(super) fn resolve(command: &Command, host: &str) -> Result<Self, SoldrError> {
-        for key in [EnvKey::CargoEncodedRustflags, EnvKey::Rustflags] {
-            if let Some(value) = effective(command, key.name(), key.get_os()) {
-                return Ok(if value.to_string_lossy().contains("codegen-backend") {
-                    Self::Explicit
-                } else {
-                    Self::Global(key, value)
-                });
-            }
-        }
-        let mut cfg = Config::default();
-        for file in crate::trampoline::discover_cargo_config_files(&std::env::current_dir()?) {
-            let text = std::fs::read_to_string(file)?;
-            if let Ok(value) = toml::from_str(&text) {
-                cfg.include(&value, host);
-            }
-        }
-        let target = EnvFamily::CargoTargetRustflags.target(host);
-        let target_value = effective(command, target.name(), target.get_os());
-        let build = EnvKey::CargoBuildRustflags;
-        let build_value = effective(command, build.name(), build.get_os());
-        if cfg.explicit
-            || [target_value.as_ref(), build_value.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|v| v.to_string_lossy().contains("codegen-backend"))
-        {
-            return Ok(Self::Explicit);
-        }
-        if cfg.exact || target_value.is_some() {
-            return Ok(Self::Target(target, target_value.unwrap_or_default()));
-        }
-        if cfg.conditional {
-            // A forced target flag would hide build.rustflags if no cfg matches.
-            if cfg.build || build_value.is_some() {
-                return Ok(Self::Ambiguous);
-            }
-            return Ok(Self::Target(target, OsString::new()));
-        }
-        Ok(Self::Build(build_value.unwrap_or_default()))
-    }
-
-    pub(super) fn apply(self, command: &mut Command, digest: &str) {
-        let append = |mut value: OsString, sep: &str| {
-            if !value.is_empty() {
-                value.push(sep);
-            }
-            value.push(format!("--cfg=soldr_forge_{digest}"));
-            value
-        };
-        match self {
-            Self::Global(key, value) => {
-                command.env_key(
-                    key,
-                    append(
-                        value,
-                        if key == EnvKey::CargoEncodedRustflags {
-                            "\x1f"
-                        } else {
-                            " "
-                        },
-                    ),
-                );
-            }
-            Self::Build(value) => {
-                command.env_key(EnvKey::CargoBuildRustflags, append(value, " "));
-            }
-            Self::Target(key, value) => {
-                command.env_target(&key, append(value, " "));
-            }
-            Self::Explicit | Self::Ambiguous => unreachable!("caller checked flag compatibility"),
+/// Whether the caller's Cargo flags already select a codegen backend.
+///
+/// Follows Cargo's precedence: `CARGO_ENCODED_RUSTFLAGS`, then `RUSTFLAGS`,
+/// replace every other source; otherwise target and build flags apply.
+pub(super) fn explicit_backend(command: &Command, host: &str) -> Result<bool, SoldrError> {
+    let mentions = |value: &OsString| value.to_string_lossy().contains("codegen-backend");
+    for key in [EnvKey::CargoEncodedRustflags, EnvKey::Rustflags] {
+        if let Some(value) = effective(command, key.name(), key.get_os()) {
+            return Ok(mentions(&value));
         }
     }
+    let target = EnvFamily::CargoTargetRustflags.target(host);
+    let build = EnvKey::CargoBuildRustflags;
+    if [
+        effective(command, target.name(), target.get_os()),
+        effective(command, build.name(), build.get_os()),
+    ]
+    .iter()
+    .flatten()
+    .any(mentions)
+    {
+        return Ok(true);
+    }
+    for file in crate::trampoline::discover_cargo_config_files(&std::env::current_dir()?) {
+        let text = std::fs::read_to_string(file)?;
+        if toml::from_str(&text).is_ok_and(|value| names_backend(&value, host)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::CommandEnvExt;
+
     #[test]
-    fn distinguish_cfg_from_exact_target_and_build_flags() {
-        let mut cfg = Config::default();
+    fn config_backends_are_found_in_build_exact_and_cfg_tables() {
         let host = "x86_64-unknown-linux-gnu";
-        cfg.include(
-            &toml::from_str(
+        let parse = |text: &str| toml::from_str::<toml::Value>(text).unwrap();
+        assert!(!names_backend(
+            &parse(
                 r#"[target.'cfg(target_os = "linux")']
-rustflags=["--cfg","project_specific"]"#,
-            )
-            .unwrap(),
-            host,
-        );
-        assert!(cfg.conditional && !cfg.exact && !cfg.build);
-        cfg.include(
-            &toml::from_str(
+rustflags=["--cfg","project_specific"]"#
+            ),
+            host
+        ));
+        assert!(names_backend(
+            &parse(
+                r#"[build]
+rustflags="-Zcodegen-backend=my_backend""#
+            ),
+            host
+        ));
+        assert!(names_backend(
+            &parse(
                 r#"[target.x86_64-unknown-linux-gnu]
-rustflags=["--cfg=another"]
-[build]
-rustflags="-Zcodegen-backend=my_backend""#,
-            )
-            .unwrap(),
-            host,
-        );
-        assert!(cfg.exact && cfg.build && cfg.explicit);
+rustflags=["-Zcodegen-backend=cranelift"]"#
+            ),
+            host
+        ));
+        assert!(!names_backend(
+            &parse(
+                r#"[target.aarch64-unknown-linux-gnu]
+rustflags=["-Zcodegen-backend=cranelift"]"#
+            ),
+            host
+        ));
     }
+
+    /// soldr#5173: selecting Forge leaves the caller's flags untouched.
     #[test]
-    fn encoded_flags_are_appended_without_retokenizing() {
+    fn environment_backends_are_explicit_and_flags_are_not_rewritten() {
         let mut cmd = Command::new("unused");
-        let key = EnvKey::CargoEncodedRustflags;
-        cmd.env_key(key, "--cfg\x1fwith_spaces=\"one two\"");
-        Flags::resolve(&cmd, "x86_64-unknown-linux-gnu")
-            .unwrap()
-            .apply(&mut cmd, "abc");
+        cmd.env_key(EnvKey::CargoEncodedRustflags, "--cfg\x1fwith_spaces");
+        assert!(!explicit_backend(&cmd, "x86_64-unknown-linux-gnu").unwrap());
         assert_eq!(
-            effective(&cmd, key.name(), None).unwrap(),
-            "--cfg\x1fwith_spaces=\"one two\"\x1f--cfg=soldr_forge_abc"
+            effective(&cmd, EnvKey::CargoEncodedRustflags.name(), None).unwrap(),
+            "--cfg\x1fwith_spaces"
         );
+        let mut cmd = Command::new("unused");
+        cmd.env_key(EnvKey::CargoEncodedRustflags, "-Zcodegen-backend=cranelift");
+        assert!(explicit_backend(&cmd, "x86_64-unknown-linux-gnu").unwrap());
     }
 }

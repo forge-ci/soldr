@@ -31,9 +31,18 @@ When neither an installed plugin nor a catalogue entry is available,
 `auto` logs the reason and uses LLVM. Explicit Forge fails in that case.
 A digest mismatch stops the build in both modes.
 
-Cargo fingerprints include the plugin digest. Soldr keeps its existing
-compiler wrapper and cache admission path. Build scripts and procedural
-macros use the compiler's standard backend. On stable, only the compiler
+Soldr does not change Cargo's flags to select Forge. Its compiler wrapper
+adds the plugin to code-generating units for the host only. Build scripts
+and procedural macros use the compiler's standard backend, so their Cargo
+metadata and cache keys are the same under Forge and LLVM, and Forge and
+LLVM builds share them; a plugin upgrade does not rebuild them
+(soldr#5173). Each code-generating unit's dep-info records the backend as
+an `env-dep` on `SOLDR_CODEGEN_IDENTITY` (`forge:<plugin sha256>`, unset
+for LLVM), which Cargo fingerprints for that unit alone: switching backends
+or plugins rebuilds those units and nothing else, and Cargo never treats a
+unit built by one backend as fresh for the other. The cache keys a plugin
+by its content, not its install path (soldr#5172). `soldr cook` selects the
+backend the same way as the build after it. On stable, only the compiler
 process for a selected crate gets the crate-specific bootstrap setting
 needed to load a plugin. The wrapper restricts unstable language features.
 
