@@ -251,9 +251,6 @@ fn acquire_background_lease(
 }
 
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
-// soldr#5150: inventory open per pressured volume; remove this allow when the lease/registry
-// owns a reusable connection.
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
 fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
     use crate::cache_lib::auto_gc::DiskFreeProbe as _;
     let start = std::time::Instant::now();
@@ -355,65 +352,22 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         return;
     }
 
-    for plan in &plans {
-        let line = format!(
-            "auto-gc volume={} free_gib={:.2} trigger_gib={} target_gib={} paths={} status=detected",
-            plan.volume_key,
-            (plan.free_bytes as f64) / (crate::cache_lib::auto_gc::GIB as f64),
-            plan.trigger_bytes / crate::cache_lib::auto_gc::GIB,
-            plan.target_bytes / crate::cache_lib::auto_gc::GIB,
-            plan.paths.len()
-        );
-        let _ = append_auto_gc_log_line(&log_path, &line);
-
-        let mut last_tier = 1u8;
+    let tier2 = run_tier2_pressure_pass(
+        &paths,
+        &plans,
+        &validated,
+        &probe,
+        &log_path,
+        has_policy_action("workspace_targets"),
+    );
+    for (plan, (mut free_bytes, mut last_tier)) in plans.iter().zip(tier2) {
         let cargo_volume_paths = plan
             .paths
             .iter()
             .filter(|p| matches!(p.kind, crate::cache_lib::auto_gc::AutoGcPathKind::CargoHome))
             .count();
-
         let probe_path = &plan.paths[0].path;
-        let mut free_bytes = probe.free_bytes(probe_path).unwrap_or(0);
         let target_bytes = plan.target_bytes;
-
-        // Tier 2 (Spec §3 & #4227): precomputed SQLite shortlist reclaim on
-        // the pressured volume — zero filesystem walks, zero network access,
-        // per-target non-blocking locking, hysteresis to 15%, <5% loud warning.
-        if has_policy_action("workspace_targets")
-            && crate::cache_lib::auto_gc::next_tier(free_bytes, target_bytes, last_tier).is_some()
-        {
-            let pressure = super::pressure::run_pressure_reclaim_for_volume(
-                &paths,
-                super::pressure::VolumePressureRequest {
-                    volume_key: &plan.volume_key,
-                    probe_path,
-                    log_path: Some(&log_path),
-                    exclude_tree: None,
-                },
-                &validated,
-                &probe,
-                &probe,
-            );
-            last_tier = 2;
-            free_bytes = pressure.free_bytes_after;
-            let _ = append_auto_gc_log_line(
-                &log_path,
-                &format!(
-                    "tier=2 volume={} reclaimed_bytes={} free_gib={:.2} removed={} skipped={} \
-                     target_reached={} cooldown={} in_flight={} critical={}",
-                    plan.volume_key,
-                    pressure.reclaimed_bytes,
-                    (free_bytes as f64) / (crate::cache_lib::auto_gc::GIB as f64),
-                    pressure.removed_targets.len(),
-                    pressure.skipped_targets.len(),
-                    pressure.target_reached,
-                    pressure.skipped_cooldown,
-                    pressure.skipped_in_flight,
-                    pressure.critical_warning_emitted,
-                ),
-            );
-        }
 
         // Tier 3: aggressive cargo GC (clamped to min_age_secs).
         if crate::cache_lib::auto_gc::next_tier(free_bytes, target_bytes, last_tier).is_some()
@@ -475,6 +429,77 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         ),
     );
     let _ = rotate_auto_gc_log_if_needed(&log_path, AUTO_GC_LOG_MAX_BYTES);
+}
+
+/// Log each pressured volume and run Tier 2 (Spec §3 & #4227) on those that
+/// need it: a precomputed SQLite shortlist reclaim -- zero filesystem walks,
+/// zero network access, per-target non-blocking locking, hysteresis to 15%,
+/// <5% loud warning. Every volume is served from one inventory handle
+/// (soldr#5150). Returns each plan's `(free_bytes, last_tier)`, in order, for
+/// the later tiers.
+fn run_tier2_pressure_pass(
+    paths: &SoldrPaths,
+    plans: &[crate::cache_lib::auto_gc::VolumePlan],
+    validated: &crate::core::AutoGcConfig,
+    probe: &QuotaAwareVolumeProbe,
+    log_path: &std::path::Path,
+    workspace_targets_enabled: bool,
+) -> Vec<(u64, u8)> {
+    use crate::cache_lib::auto_gc::DiskFreeProbe as _;
+    let mut states = Vec::with_capacity(plans.len());
+    let mut requests = Vec::new();
+    let mut request_plans = Vec::new();
+    for (index, plan) in plans.iter().enumerate() {
+        let line = format!(
+            "auto-gc volume={} free_gib={:.2} trigger_gib={} target_gib={} paths={} status=detected",
+            plan.volume_key,
+            (plan.free_bytes as f64) / (crate::cache_lib::auto_gc::GIB as f64),
+            plan.trigger_bytes / crate::cache_lib::auto_gc::GIB,
+            plan.target_bytes / crate::cache_lib::auto_gc::GIB,
+            plan.paths.len()
+        );
+        let _ = append_auto_gc_log_line(log_path, &line);
+        let probe_path = &plan.paths[0].path;
+        let free_bytes = probe.free_bytes(probe_path).unwrap_or(0);
+        states.push((free_bytes, 1u8));
+        if workspace_targets_enabled
+            && crate::cache_lib::auto_gc::next_tier(free_bytes, plan.target_bytes, 1).is_some()
+        {
+            requests.push(super::pressure::VolumePressureRequest {
+                volume_key: &plan.volume_key,
+                probe_path,
+                log_path: Some(log_path),
+                exclude_tree: None,
+            });
+            request_plans.push(index);
+        }
+    }
+    if requests.is_empty() {
+        return states;
+    }
+    let reports =
+        super::pressure::run_pressure_reclaim_for_volumes(paths, requests, validated, probe, probe);
+    for (index, pressure) in request_plans.into_iter().zip(reports) {
+        let free_bytes = pressure.free_bytes_after;
+        states[index] = (free_bytes, 2);
+        let _ = append_auto_gc_log_line(
+            log_path,
+            &format!(
+                "tier=2 volume={} reclaimed_bytes={} free_gib={:.2} removed={} skipped={} \
+                 target_reached={} cooldown={} in_flight={} critical={}",
+                plans[index].volume_key,
+                pressure.reclaimed_bytes,
+                (free_bytes as f64) / (crate::cache_lib::auto_gc::GIB as f64),
+                pressure.removed_targets.len(),
+                pressure.skipped_targets.len(),
+                pressure.target_reached,
+                pressure.skipped_cooldown,
+                pressure.skipped_in_flight,
+                pressure.critical_warning_emitted,
+            ),
+        );
+    }
+    states
 }
 
 fn run_build_safe_root_maintenance(
@@ -728,9 +753,6 @@ struct Tier2Outcome {
 /// well inside it and the budget is invisible.
 pub(super) const BLOCK_TIER_PRUNE_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
-// soldr#5150: fresh registry re-check per candidate; remove this allow when the lease/registry
-// owns a reusable connection.
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
 fn run_soldr_target_purge_background(
     paths: &SoldrPaths,
     workspace_targets: &[std::path::PathBuf],
@@ -797,6 +819,10 @@ fn run_soldr_target_purge_background(
     let deadline = std::time::Instant::now() + BLOCK_TIER_PRUNE_BUDGET;
     let mut budget_exhausted = false;
     let mut removed_rows = Vec::new();
+    // The per-candidate re-check below must read fresh rows, but it reuses
+    // one registry connection to do it (soldr#5150).
+    let registry_owner = std::cell::OnceCell::new();
+    let mut registry = super::FreshRegistryRows::new(paths, &registry_owner);
     for cand in report.candidates {
         if !on_volume.contains(cand.path.as_path()) {
             continue;
@@ -811,8 +837,7 @@ fn run_soldr_target_purge_background(
         if crate::cache_lib::target_inventory::is_pinned_target(&cand.path) {
             continue;
         }
-        if background_log.is_some()
-            && !target_still_cold(&cand.path, &options, || super::daemon_registry_rows(paths))
+        if background_log.is_some() && !target_still_cold(&cand.path, &options, || registry.rows())
         {
             continue;
         }
