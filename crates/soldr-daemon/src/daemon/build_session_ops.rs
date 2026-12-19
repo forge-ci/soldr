@@ -4,13 +4,13 @@
 //! Split out of `server.rs`, which is far over the per-file ceiling. These
 //! three are the handlers that touch `state.sqlite3`, so keeping them together
 //! also keeps the "one handle per logical operation" rule in one place: each
-//! runs its whole read-modify-write inside a single
-//! [`db_async::with_handle`] closure rather than opening the database once
-//! per step.
+//! runs its whole read-modify-write on a single pooled connection
+//! ([`RequestDbs`], soldr#5149) rather than opening the database once per
+//! step.
 
-use crate::cache_lib::state_store::{BuildsDomain, DbPath, EventsDomain, StateDbHandle};
+use crate::cache_lib::state_store::{BuildsDomain, EventsDomain, StateDbHandle};
 use crate::daemon::db::{self, Event, EventKind};
-use crate::daemon::db_async;
+use crate::daemon::db_async::RequestDbs;
 use crate::daemon::event_batcher::EventBatcher;
 use crate::daemon::protocol::{BuildRecord, Response};
 
@@ -57,8 +57,7 @@ pub(super) fn merge_build_session_start(
 /// rollup never saw. In the fallback case the staged events are flushed
 /// first so the scan sees them.
 pub(super) async fn finalize_build_session(
-    builds_db_path: &DbPath<BuildsDomain>,
-    events_db_path: &DbPath<EventsDomain>,
+    dbs: &RequestDbs,
     event_batcher: &EventBatcher,
     session_id: u64,
     exit_code: i32,
@@ -69,22 +68,19 @@ pub(super) async fn finalize_build_session(
         Some(aggregate) => aggregate.clone().finalize(),
         None => {
             event_batcher.flush().await.map_err(|err| err.to_string())?;
-            db_async::aggregate_session(events_db_path, session_id)
+            dbs.events
+                .run(move |db| db::aggregate_session_in(db, session_id))
                 .await
                 .map_err(|err| format!("aggregate build session: {err}"))?
         }
     };
     let completed = aggregate.0;
-    // One open + write txn on `builds.sqlite3` (completely isolated from
-    // `events.sqlite3`).
-    if let Err(err) = db_async::finalize_build(
-        builds_db_path,
-        session_id,
-        exit_code,
-        ended_at_ms,
-        aggregate,
-    )
-    .await
+    // One write txn on a pooled `builds.sqlite3` connection (completely
+    // isolated from `events.sqlite3`).
+    if let Err(err) = dbs
+        .builds
+        .run(move |db| db::finalize_build_in(db, session_id, exit_code, ended_at_ms, aggregate))
+        .await
     {
         if let Some(aggregate) = owned_aggregate {
             event_batcher.restore_session_aggregate(session_id, aggregate);
@@ -186,10 +182,25 @@ mod finalize_build_session_tests {
     //! event history, while keeping the stats exact.
 
     use super::finalize_build_session;
+    use crate::cache_lib::state_store::{BuildsDomain, DbPath, EventsDomain};
     use crate::daemon::db::{self, Event, EventKind};
+    use crate::daemon::db_async::{RequestDbPaths, RequestDbs};
     use crate::daemon::event_batcher::{write_batch, EventBatcher};
     use kernal_api::fs::TemporaryDirectory as TempDir;
     use std::time::Instant;
+
+    /// Request pools over the test's builds and events files. The other
+    /// databases are never leased here.
+    fn test_dbs(builds: &DbPath<BuildsDomain>, events: &DbPath<EventsDomain>) -> RequestDbs {
+        let dir = builds.as_path().parent().expect("builds db has a parent");
+        RequestDbs::new(RequestDbPaths {
+            builds: builds.clone(),
+            events: events.clone(),
+            cook: dir.join("cook.sqlite3"),
+            targets: dir.join("targets.sqlite3"),
+            cli_state: dir.join("state.sqlite3"),
+        })
+    }
 
     fn compile_pair(session: u64, name: &str, dur_us: u64, ts_ms: i64) -> [Event; 2] {
         let base = Event {
@@ -282,8 +293,7 @@ mod finalize_build_session_tests {
 
             let started = Instant::now();
             finalize_build_session(
-                &builds_path,
-                &events_path,
+                &test_dbs(&builds_path, &events_path),
                 &batcher,
                 777,
                 0,
@@ -345,8 +355,7 @@ mod finalize_build_session_tests {
             // scan and still produce exact stats.
             let batcher = EventBatcher::start(events_path.as_path().to_path_buf());
             finalize_build_session(
-                &builds_path,
-                &events_path,
+                &test_dbs(&builds_path, &events_path),
                 &batcher,
                 888,
                 1,
@@ -411,8 +420,7 @@ mod finalize_build_session_tests {
 
                 let fin_started = Instant::now();
                 finalize_build_session(
-                    &builds_path,
-                    &events_path,
+                    &test_dbs(&builds_path, &events_path),
                     &batcher,
                     9_999,
                     0,
