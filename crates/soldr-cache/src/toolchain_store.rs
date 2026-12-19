@@ -186,7 +186,41 @@ fn link_toolchain_dir_on(store: &Path, toolchain_dir: &Path, kind: VolumeKind) -
 
 #[cfg(not(test))]
 fn volume_kind(path: &Path) -> VolumeKind {
+    #[cfg(feature = "test-support")]
+    if let Some(kind) = test_support::ASSUMED_SOURCE_VOLUME.get() {
+        return *kind;
+    }
     crate::platform::fs::volume::kind(path)
+}
+
+/// Lets downstream crates' tests (soldr-cli, soldr-daemon) pick the source
+/// volume verdict, like the `#[cfg(test)]` override below does for this
+/// crate's own unit tests (soldr#5208). Without it their temp dirs are probed
+/// for real, and a disk-tier overlay workspace on a Forge Dell makes every
+/// store-linking test see a read-only source. The feature is only enabled
+/// from `[dev-dependencies]`; production builds always probe.
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    use super::VolumeKind;
+    use std::sync::OnceLock;
+
+    pub(super) static ASSUMED_SOURCE_VOLUME: OnceLock<VolumeKind> = OnceLock::new();
+
+    /// Treat every toolchain source in this process as an ordinary writable
+    /// volume. Process-wide (the daemon links from worker threads); nextest
+    /// runs each test in its own process.
+    pub fn assume_writable_sources() {
+        assume_source_volume(VolumeKind::Writable);
+    }
+
+    /// Pin the verdict every toolchain source gets in this process.
+    ///
+    /// # Panics
+    /// When an earlier call in this process pinned a different verdict.
+    pub fn assume_source_volume(kind: VolumeKind) {
+        let pinned = *ASSUMED_SOURCE_VOLUME.get_or_init(|| kind);
+        assert_eq!(pinned, kind, "source volume verdict already pinned");
+    }
 }
 
 // Unit tests must not depend on the filesystem the test temp dir happens to

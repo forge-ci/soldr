@@ -334,6 +334,8 @@ mod tests {
 
     #[test]
     fn link_prepared_toolchain_records_use_and_links_host_suffixed_dir() {
+        // soldr#5208: assert linking, not the host's workspace mount type.
+        soldr_cache::toolchain_store::test_support::assume_writable_sources();
         let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(root.path().join("soldr"));
         let rustup_home = root.path().join("rustup");
@@ -373,6 +375,8 @@ mod tests {
 
     #[test]
     fn link_prepared_toolchain_handles_bare_channel_and_deduplicates_across_homes() {
+        // soldr#5208: assert linking, not the host's workspace mount type.
+        soldr_cache::toolchain_store::test_support::assume_writable_sources();
         let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let paths = SoldrPaths::with_root(root.path().join("soldr"));
         let host = "x86_64-unknown-linux-gnu";

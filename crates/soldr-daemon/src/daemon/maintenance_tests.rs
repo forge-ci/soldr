@@ -1210,6 +1210,8 @@ fn old_status_json_without_toolchain_store_deserializes() {
 /// and drops unreferenced `nlink == 1` objects after a toolchain is deleted.
 #[test]
 fn toolchain_backfill_links_duplicates_throttles_and_gcs_unreferenced_objects() {
+    // soldr#5208: assert linking, not the host's workspace mount type.
+    soldr_cache::toolchain_store::test_support::assume_writable_sources();
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(temp.path().join("owned"));
     let managed = paths.root.join("rustup");
@@ -1283,6 +1285,8 @@ fn toolchain_backfill_stops_cooperatively_on_shutdown_without_recording_marker()
 /// objects once all referencing toolchains are gone.
 #[test]
 fn toolchain_backfill_dedupes_across_multiple_homes() {
+    // soldr#5208: assert linking, not the host's workspace mount type.
+    soldr_cache::toolchain_store::test_support::assume_writable_sources();
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let store = temp.path().join("toolchain-store");
     let caller_home = temp.path().join("caller-rustup");
@@ -1351,6 +1355,8 @@ fn toolchain_backfill_isolates_synthetic_roots_from_host_rustup_home() {
 /// strictly isolated to the synthetic root's own `rustup` and `toolchain-store`.
 #[test]
 fn run_once_performs_build_safe_isolated_toolchain_backfill_and_gc() {
+    // soldr#5208: assert linking, not the host's workspace mount type.
+    soldr_cache::toolchain_store::test_support::assume_writable_sources();
     let runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

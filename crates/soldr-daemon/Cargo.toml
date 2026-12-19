@@ -41,6 +41,8 @@ tokio-console = [
 ]
 
 [dev-dependencies]
+# soldr#5208: tests pin the toolchain-store source volume verdict.
+soldr-cache = { path = "../soldr-cache", features = ["test-support"] }
 kernal-api = { workspace = true, features = ["rt-test-util"] }
 
 [lints]

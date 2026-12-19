@@ -12,6 +12,8 @@ fn same(a: &Path, b: &Path) -> bool {
 
 #[test]
 fn dedupe_links_extra_homes_and_deduplicates_duplicate_paths() {
+    // soldr#5208: assert linking, not the host's workspace mount type.
+    soldr_cache::toolchain_store::test_support::assume_writable_sources();
     let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = root.path().join("store");
     let base_home = root.path().join("base-rustup");
