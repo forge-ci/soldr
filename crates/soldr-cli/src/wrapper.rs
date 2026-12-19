@@ -301,10 +301,12 @@ pub(crate) fn run_rustc_wrapper(
         None => compile_args,
     };
 
-    let compile_args = if tool_stem == "rustc" {
+    // soldr#5173: the backend reaches code-generating units only, and each
+    // such unit's dep-info records which backend built it.
+    let (compile_args, backend_identity) = if tool_stem == "rustc" {
         crate::codegen::inject(compile_args)
     } else {
-        compile_args
+        (compile_args, None)
     };
     // L2 cold-build skip (issue #980): some rustc invocations cargo
     // issues through RUSTC_WRAPPER can NEVER hit the cache — `--print
@@ -342,10 +344,29 @@ pub(crate) fn run_rustc_wrapper(
         //
         // Cacheable rustc invocations always use the broker SESSION route.
         // The broker owns daemon acquisition and placement; failure is hard.
-        return crate::compile_dispatch::compile_via_daemon(&daemon_args);
+        let code = crate::compile_dispatch::compile_via_daemon(&daemon_args)?;
+        return record_backend_identity(code, backend_identity.as_ref());
     }
 
-    direct_exec_tool(tool_arg, tool_stem, &compile_args, Some(profile))
+    let code = direct_exec_tool(tool_arg, tool_stem, &compile_args, Some(profile))?;
+    record_backend_identity(code, backend_identity.as_ref())
+}
+
+/// Stamp the backend into a successfully compiled unit's dep-info. Failing
+/// to write it would let Cargo treat this unit as fresh for the other
+/// backend, so the error fails the unit (soldr#5173).
+fn record_backend_identity(
+    code: i32,
+    identity: Option<&crate::codegen::DepInfoIdentity>,
+) -> Result<i32, SoldrError> {
+    if code == 0 {
+        if let Some(identity) = identity {
+            identity.record().map_err(|error| {
+                SoldrError::Other(format!("record the codegen backend in dep-info: {error}"))
+            })?;
+        }
+    }
+    Ok(code)
 }
 
 /// Direct (uncached) exec of the wrapped tool — the non-daemon path.

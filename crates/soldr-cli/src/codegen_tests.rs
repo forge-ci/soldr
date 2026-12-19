@@ -129,11 +129,15 @@ fn lib_unit(extra: &[&str]) -> Vec<String> {
 fn host_codegen_unit_gets_the_plugin_without_a_rustflags_marker() {
     let (args, unit) = inject_with(Cow::Owned(lib_unit(&[])), Some(PLUGIN), HOST);
     assert!(
-        args.iter().any(|a| a
-            == "-Zcodegen-backend=/opt/rustc-codegen-forge-abc/librustc_codegen_forge.so"),
+        args.iter().any(
+            |a| a == "-Zcodegen-backend=/opt/rustc-codegen-forge-abc/librustc_codegen_forge.so"
+        ),
         "{args:?}"
     );
-    assert!(unit.expect("a code-generating unit records its backend").forge);
+    assert!(
+        unit.expect("a code-generating unit records its backend")
+            .forge
+    );
 }
 
 /// A unit built for another target (a build script's nested cargo, say)
@@ -145,7 +149,10 @@ fn other_target_units_stay_on_llvm() {
         ["--target=aarch64-unknown-linux-gnu"].as_slice(),
     ] {
         let (args, unit) = inject_with(Cow::Owned(lib_unit(target)), Some(PLUGIN), HOST);
-        assert!(!args.iter().any(|a| a.contains("codegen-backend")), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a.contains("codegen-backend")),
+            "{args:?}"
+        );
         assert!(!unit.expect("still a code-generating unit").forge);
     }
     let (args, _) = inject_with(
@@ -191,7 +198,10 @@ fn dep_info_identity_replaces_the_file_and_is_idempotent() {
     std::fs::hard_link(&d, &cache_copy).unwrap();
 
     let mut args = lib_unit(&[]);
-    let at = args.iter().position(|a| a == "/w/target/debug/deps").unwrap();
+    let at = args
+        .iter()
+        .position(|a| a == "/w/target/debug/deps")
+        .unwrap();
     args[at] = out_dir.to_string_lossy().into_owned();
     let (_, unit) = inject_with(Cow::Owned(args.clone()), Some(PLUGIN), HOST);
     let unit = unit.unwrap();
@@ -203,7 +213,10 @@ fn dep_info_identity_replaces_the_file_and_is_idempotent() {
         1,
         "{text}"
     );
-    assert!(text.ends_with("# env-dep:SOLDR_CODEGEN_IDENTITY=forge:abc\n"), "{text}");
+    assert!(
+        text.ends_with("# env-dep:SOLDR_CODEGEN_IDENTITY=forge:abc\n"),
+        "{text}"
+    );
     assert_eq!(
         std::fs::read_to_string(&cache_copy).unwrap(),
         "demo.rlib: src/lib.rs\n\nsrc/lib.rs:\n",
@@ -214,7 +227,10 @@ fn dep_info_identity_replaces_the_file_and_is_idempotent() {
     llvm.unwrap().record_with(None).unwrap();
     let text = std::fs::read_to_string(&d).unwrap();
     assert!(!text.contains("=forge:abc"), "{text}");
-    assert!(text.ends_with("# env-dep:SOLDR_CODEGEN_IDENTITY\n"), "{text}");
+    assert!(
+        text.ends_with("# env-dep:SOLDR_CODEGEN_IDENTITY\n"),
+        "{text}"
+    );
 }
 
 /// `soldr cook` runs `cargo chef cook`; it must select the backend the build
