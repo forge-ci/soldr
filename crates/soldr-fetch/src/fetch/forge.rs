@@ -150,7 +150,7 @@ mod tests {
     fn pins_name_one_release_for_every_host_and_compiler() {
         let pins: Vec<Pin> = serde_json::from_str(PINS).unwrap();
         let version = &pins[0].version;
-        assert_eq!(version, "v0.2.2");
+        assert_eq!(version, "v0.2.3");
         let hosts = [
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",

@@ -193,11 +193,12 @@
         "cli_maturin",
         "cli_rust_analyzer",
         "fetch_crgx",
+        "forge_staticlib_lto",
         "proxy_auth",
         "toolchain_redirect"
       ],
       "disposition": "native-linux-once",
-      "reason": "These sources use file and process fixtures to assert portable resolution, upgrade, and command-line policy. toolchain_redirect's redirect-manifest cache is a plain file under a temporary directory and its failover runs against loopback servers. cli_ld_link cross-links from an x86_64 Linux host (soldr#3806), so replaying it on other hosts adds nothing."
+      "reason": "These sources use file and process fixtures to assert portable resolution, upgrade, and command-line policy. toolchain_redirect's redirect-manifest cache is a plain file under a temporary directory and its failover runs against loopback servers. cli_ld_link cross-links from an x86_64 Linux host (soldr#3806), so replaying it on other hosts adds nothing; forge_staticlib_lto builds its probe only on Linux hosts (soldr#5174)."
     },
     {
       "id": "fetch-tools-target-replay",
