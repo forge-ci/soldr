@@ -1,5 +1,6 @@
 //! Native host-validation DAG for `soldr ci-test` (soldr#2867).
 
+mod audit_policy;
 mod canonical_profile;
 mod dylint_library_marker;
 mod dylint_target_guard;

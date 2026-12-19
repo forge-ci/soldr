@@ -1094,7 +1094,12 @@ serial Dylint libraries -> workspace analysis -> UI-test branch. Doctests start
 only after both branches complete. `soldr cargo check` is not run because
 Clippy subsumes the same workspace/all-targets host scope. Dependency policy
 then fans out across `soldr cargo deny check bans`, `soldr cargo audit`, and
-`soldr cargo machete`. Nextest runs from the workspace root, so
+`soldr cargo machete`. A `cargo audit` finding follows the soldr#3785 policy
+(soldr#4134): it blocks on any non-`pull_request` `GITHUB_EVENT_NAME` and on a
+change whose diff against the merge base with `origin/$GITHUB_BASE_REF`
+(default `origin/main`) touches a `Cargo.lock` or `Cargo.toml`; otherwise it is
+reported as a warning without failing the run. An uncomputable diff blocks.
+Nextest runs from the workspace root, so
 `.config/nextest.toml` keeps its test groups, slow-test budgets, timeout grace
 period, and platform wrappers. Unset `CARGO_BUILD_JOBS` and `SOLDR_JOBS`
 remain absent from the plan and stage environments, leaving Cargo's default
