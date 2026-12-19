@@ -242,9 +242,14 @@ pub fn strip_refused_daemon_env_label_in_dir(
 /// its Hello `wanted_version`. Returns `None` when the definition is missing,
 /// unreadable, or pins no single version.
 pub fn route_admitted_version(service_root: &Path, service_name: &str) -> Option<String> {
-    // RED stub (soldr#5210).
-    let _ = (service_root, service_name);
-    None
+    let definition = ServiceDefinitionLoader::new(service_root)
+        .load(service_name)
+        .ok()?;
+    match definition.version_allow_list.as_slice() {
+        [only] if !only.is_empty() => Some(only.clone()),
+        [] if !definition.min_version.is_empty() => Some(definition.min_version),
+        _ => None,
+    }
 }
 
 /// Default-root wrapper around [`strip_refused_daemon_env_label_in_dir`] for

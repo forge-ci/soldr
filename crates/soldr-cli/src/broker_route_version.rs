@@ -19,7 +19,7 @@
 //!
 //! Any route not adopted gets the client's own version, as before.
 
-use std::sync::Mutex;
+use crate::platform::sync::Mutex;
 
 use crate::core::EnvKey;
 
@@ -33,9 +33,7 @@ pub(crate) fn own_version() -> &'static str {
 /// Record that `service` is another version's root owner whose route admits
 /// `version`, for the dials this process makes itself.
 pub(crate) fn remember_adopted_route(service: &str, version: &str) {
-    if let Ok(mut slot) = ADOPTED_ROUTE.lock() {
-        *slot = Some((service.to_string(), version.to_string()));
-    }
+    *ADOPTED_ROUTE.lock() = Some((service.to_string(), version.to_string()));
 }
 
 /// The `SOLDR_BROKER_WANTED_VERSION` value that hands an adopted route's
@@ -60,16 +58,15 @@ pub(crate) fn wanted_version_for(service: &str) -> String {
 }
 
 fn wanted_version_from(service: &str, env: Option<&str>) -> String {
-    // RED stub (soldr#5210): every route is asked for this soldr's version.
-    let _ = (
-        adopted_version(service),
-        env.map(|raw| version_from_env_value(raw, service)),
-    );
-    own_version().to_string()
+    if let Some(version) = adopted_version(service) {
+        return version;
+    }
+    env.and_then(|raw| version_from_env_value(raw, service))
+        .map_or_else(|| own_version().to_string(), str::to_string)
 }
 
 fn adopted_version(service: &str) -> Option<String> {
-    let slot = ADOPTED_ROUTE.lock().ok()?;
+    let slot = ADOPTED_ROUTE.lock();
     let (adopted, version) = slot.as_ref()?;
     (adopted == service).then(|| version.clone())
 }

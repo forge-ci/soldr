@@ -78,9 +78,10 @@ fn owner_package_version(
     service: &str,
     route_version: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    // RED stub (soldr#5210): the owner is assumed to be this soldr's version.
-    let _ = (info, route_version(service));
-    Some(crate::broker_route_version::own_version().to_string())
+    info.package_version
+        .clone()
+        .filter(|version| !version.is_empty())
+        .or_else(|| route_version(service))
 }
 
 /// Bounded grace window when a foreign generation's claim is still visible on
@@ -518,7 +519,7 @@ mod tests {
             in_flight_compiles: Some(0),
             maintenance_active: Some(false),
             admission: None,
-            package_version: None,
+            package_version: Some(crate::broker_route_version::own_version().to_string()),
         }
     }
 

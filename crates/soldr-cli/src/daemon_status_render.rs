@@ -14,9 +14,10 @@ use crate::daemon::protocol::StatusInfo;
 /// predates the field answered on this CLI's own version-partitioned route
 /// (`foreign_generation_owner` fills it in for another version's owner).
 fn reported_pkg_version(info: &StatusInfo) -> &str {
-    // RED stub (soldr#5210): this CLI's version.
-    let _ = info;
-    env!("CARGO_PKG_VERSION")
+    info.package_version
+        .as_deref()
+        .filter(|version| !version.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// Print the status block in whichever form was asked for.

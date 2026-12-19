@@ -687,6 +687,11 @@ pub(crate) fn register_broker_daemon_service() -> Result<(std::path::PathBuf, St
                         &owner.generation,
                         &wanted_version,
                     );
+                    // The front door's own control calls (BuildSessionStart/
+                    // End, compile stats) resolve the route from the process
+                    // environment; without this they dial this soldr's own,
+                    // never-started route and report `NotRunning`.
+                    crate::broker_route_version::set_process_route_env(&owner.generation);
                     return Ok((owner.exe, owner.generation));
                 }
                 crate::foreign_generation_owner::ForeignRouteResolution::IncompatibleForeign {
