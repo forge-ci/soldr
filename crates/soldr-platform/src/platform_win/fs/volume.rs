@@ -21,3 +21,10 @@ pub fn identity(path: &Path) -> Option<String> {
 pub fn free_bytes(path: &Path) -> io::Result<u64> {
     kernal_api::platform::resources::available_space(path)
 }
+
+/// Classify the filesystem holding `path` (soldr#5193). Only Linux has the
+/// overlayfs copy-up hazard; a read-only volume here fails `link` with an
+/// error the caller already counts as skipped.
+pub fn kind(_path: &Path) -> crate::platform::fs::volume::VolumeKind {
+    crate::platform::fs::volume::VolumeKind::Writable
+}

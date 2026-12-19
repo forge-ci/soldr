@@ -46,6 +46,14 @@ def _load_script():
     module = importlib.util.module_from_spec(spec)
     sys.modules["forge_env"] = module
     spec.loader.exec_module(module)
+    # soldr#5191: probe() reads the live mount table by default. A test run
+    # on a Dell sits in an overlay workspace, which would flip the runner-slot
+    # sharing decision; tests that care pass an explicit mountinfo file.
+    real_read = module.read_mountinfo
+    live = Path("/proc/self/mountinfo")
+    module.__dict__["read_mountinfo"] = lambda path: (
+        () if path == live else real_read(path)
+    )
     return module
 
 
@@ -1689,3 +1697,205 @@ def test_runner_slots_on_one_node_get_distinct_soldr_roots(tmp_path: Path) -> No
         mod, tmp_path, node, "dell-e640-dyn-forge-ci-s4-jit-0a1b2c", "c"
     )
     assert s4_again == s4
+
+
+def _mounts_module():
+    return sys.modules["forge_mounts"]
+
+
+def _repo_cache_probe(
+    mod, tmp_path: Path, node: Path, runner_name: str, tag: str, mountinfo: Path
+) -> Path:
+    github_env = tmp_path / f"github-env-{tag}"
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": runner_name,
+        "RUNNER_LABELS": '["self-hosted","lease-0123456789abcdef01234567"]',
+        "FORGE_NODE_CACHE": "1",
+        "FORGE_NODE_CACHE_TRUST": "trusted",
+        "FORGE_REPO_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(node / "soldr"),
+        "ZCCACHE_CACHE_DIR": str(node / "zccache"),
+        "CARGO_HOME": str(node / "cargo"),
+        "RUSTUP_HOME": str(node / "rustup"),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(github_env),
+    }
+    mod.probe(
+        env,
+        "x86_64-unknown-linux-gnu",
+        tmp_path / f"rt-{tag}",
+        tmp_path / f"ws-{tag}",
+        mountinfo_path=mountinfo,
+    )
+    return Path(_read_kv(github_env)["SOLDR_CACHE_DIR"])
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo paths")
+def test_repo_cache_overlay_resolves_the_unscoped_shared_lower(tmp_path: Path) -> None:
+    """soldr#5191: a repo-cache overlay must use the lower's unscoped path.
+
+    The repo-cache EROFS lower serves ``soldr-host-ci/<target>/host-ci``.
+    #5145 inserted the runner-slot name, so every job missed the 9.5 GiB lower
+    and rebuilt zccache state cold into its RAM upper.
+    """
+    mod = _load_script()
+    node = tmp_path / "node"
+    for name in ("soldr", "zccache", "cargo", "rustup"):
+        (node / name).mkdir(parents=True)
+    lower_domain = (
+        node.resolve() / "zccache" / "soldr-host-ci" / "x86_64-unknown-linux-gnu"
+    ) / "host-ci"
+    lower_domain.mkdir(parents=True)
+    (lower_domain / "warm-from-lower").write_text("1", encoding="utf-8")
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(
+        "\n".join(
+            [
+                "1 0 0:1 / / rw - overlay overlay rw,lowerdir=/l,upperdir=/u,workdir=/w",
+                f"2 1 0:2 / {(node / 'zccache').resolve()} rw - overlay forge-repo "
+                "rw,lowerdir=/var/lib/forge-build/erofs/gen-1,"
+                "upperdir=/run/forge-repo-cache/s1/upper,workdir=/run/forge-repo-cache/s1/work",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    s1 = _repo_cache_probe(
+        mod, tmp_path, node, "dell-fsx3mn2-dyn-forge-ci-1", "a", mountinfo
+    )
+    s2 = _repo_cache_probe(
+        mod, tmp_path, node, "dell-fsx3mn2-dyn-forge-ci-2", "b", mountinfo
+    )
+    assert s1 == s2 == lower_domain
+    assert (s1 / "warm-from-lower").is_file()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo paths")
+def test_shared_writable_cache_mount_keeps_per_slot_roots(tmp_path: Path) -> None:
+    """soldr#5145 stays fixed: a plain bind mount shared by slots is slot-scoped."""
+    mod = _load_script()
+    node = tmp_path / "node"
+    for name in ("soldr", "zccache", "cargo", "rustup"):
+        (node / name).mkdir(parents=True)
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(
+        "\n".join(
+            [
+                "1 0 0:1 / / rw - overlay overlay rw,lowerdir=/l,upperdir=/u,workdir=/w",
+                f"2 1 0:2 /tenant/zccache {(node / 'zccache').resolve()} rw - xfs /dev/nvme0n1 rw",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    s4 = _repo_cache_probe(
+        mod, tmp_path, node, "dell-e640-dyn-forge-ci-s4", "a", mountinfo
+    )
+    s5 = _repo_cache_probe(
+        mod, tmp_path, node, "dell-e640-dyn-forge-ci-s5", "b", mountinfo
+    )
+    assert s4 != s5
+    assert s4.parent.name == "dell-e640-dyn-forge-ci-s4"
+    assert s4.name == "host-ci"
+
+
+def test_shared_lower_root_has_no_slot_component(tmp_path: Path) -> None:
+    _load_script()
+    fm = _mounts_module()
+    shared = fm.SharedLowerRoot(tmp_path, "x86_64-unknown-linux-gnu")
+    assert shared.domain.relative_to(tmp_path).parts == (
+        "soldr-host-ci",
+        "x86_64-unknown-linux-gnu",
+        "host-ci",
+    )
+    scoped = fm.runner_slot_root(shared, fm.MountSharing.SHARED_WRITABLE, "s1")
+    assert scoped.domain == shared.base / "s1" / "host-ci"
+    assert fm.runner_slot_root(shared, fm.MountSharing.PRIVATE_OVERLAY, "s1") is shared
+    for bad in ("", "a/b", ".."):
+        with pytest.raises(ValueError):
+            fm.SharedLowerRoot(tmp_path, bad)
+    with pytest.raises(ValueError):
+        fm.SlotScopedRoot(shared, "host-ci")
+
+
+def test_fs_classification_names_overlay_on_tmpfs() -> None:
+    _load_script()
+    fm = _mounts_module()
+    mounts = fm.parse_mountinfo(
+        "\n".join(
+            [
+                "1 0 0:1 / / rw - ext4 /dev/sda1 rw",
+                "2 1 0:2 / /pool rw - tmpfs forge-ws-upper rw,size=24g",
+                "3 1 0:3 / /disk rw - xfs /dev/nvme0n1 rw",
+                "4 1 0:4 / /work rw - overlay overlay rw,lowerdir=/l,upperdir=/pool/s2/upper,workdir=/pool/s2/work",
+                "5 1 0:5 / /work2 rw - overlay overlay rw,lowerdir=/l,upperdir=/disk/s2/upper,workdir=/disk/s2/work",
+                "6 1 0:6 / /work3 rw - overlay overlay rw,lowerdir=/l",
+            ]
+        )
+    )
+    kind = fm.FsKind
+    assert fm.classify_path(Path("/pool/x"), mounts) is kind.TMPFS
+    assert (
+        fm.classify_path(Path("/work/r/.soldr-host-ci"), mounts) is kind.OVERLAY_ON_RAM
+    )
+    assert fm.classify_path(Path("/work2/r"), mounts) is kind.OVERLAY_ON_DISK
+    assert fm.classify_path(Path("/work3/r"), mounts) is kind.OVERLAY_UNKNOWN_UPPER
+    assert fm.classify_path(Path("/home"), mounts) is kind.DISK
+    for each in kind:
+        fm.is_ram_backed(each, unknown_overlay_upper_is_ram=False)
+    assert fm.is_ram_backed(kind.OVERLAY_ON_RAM, unknown_overlay_upper_is_ram=False)
+    assert fm.is_ram_backed(
+        kind.OVERLAY_UNKNOWN_UPPER, unknown_overlay_upper_is_ram=True
+    )
+    assert not fm.is_ram_backed(kind.OVERLAY_ON_DISK, unknown_overlay_upper_is_ram=True)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo paths")
+def test_dell_fallback_skips_workspace_overlay_with_ram_upper(tmp_path: Path) -> None:
+    """soldr#5191: ``overlay`` over a RAM upper escaped the tmpfs skip."""
+    mod = _load_script()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    runner_workspace = tmp_path / "work"
+    runner_temp = tmp_path / "work" / "_temp"
+    github_env = tmp_path / "github-env"
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(
+        "\n".join(
+            [
+                "1 0 0:1 / / rw - overlay overlay rw,lowerdir=/l,upperdir=/u,workdir=/w",
+                f"2 1 0:2 / {runner_workspace} rw - overlay forge-ws "
+                "rw,lowerdir=/l,upperdir=/var/lib/forge-ws/pool/s2/upper,workdir=/w",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-jw22zc3-dyn-forge-ci-2",
+        "RUNNER_LABELS": '["self-hosted","lease-0123456789abcdef01234567"]',
+        "RUNNER_WORKSPACE": str(runner_workspace),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(github_env),
+    }
+    contract = mod.probe(
+        env, "x", runner_temp, tmp_path / "ws", mountinfo_path=mountinfo
+    )
+    # The upper's mount is not visible (container view): on a Dell that counts as RAM.
+    assert Path(contract.cache_root) == runner_temp / "soldr-host-ci" / "x"
+
+
+def test_stage_save_hardlinks_instead_of_copying(tmp_path: Path) -> None:
+    mod = _load_script()
+    workspace = tmp_path / "ws"
+    cache_root = tmp_path / "root"
+    obj = cache_root / "cache" / "zccache" / "daemon-state" / "objects" / "a"
+    obj.parent.mkdir(parents=True)
+    obj.write_bytes(b"x" * 64)
+    assert mod.stage_save(workspace, cache_root, "tier-2")
+    staged = (
+        workspace / ".soldr-actions-cache" / "zccache-daemon-state" / "objects" / "a"
+    )
+    assert staged.read_bytes() == b"x" * 64
+    assert staged.stat().st_ino == obj.stat().st_ino
+    mod.cleanup_stage(workspace)
+    assert obj.read_bytes() == b"x" * 64
