@@ -437,15 +437,32 @@ impl StdinSourceFile {
     }
 }
 
-/// Whether the compiler arguments name stdin (`-`) as the source.
-fn reads_stdin_source(args: &[String]) -> bool {
-    args.iter().any(|a| a == "-")
+/// Whether `args[index]` is a `-` naming stdin as the *source*.
+///
+/// soldr#5186: in `-o -` the `-` is the output operand (stdout). Redirecting it
+/// to the shared content-addressed source made rustc overwrite that source with
+/// its output, so a concurrent identical feature probe read rmeta, failed, and
+/// reported the feature missing.
+fn is_stdin_source_operand(args: &[String], index: usize) -> bool {
+    args[index] == "-" && (index == 0 || args[index - 1] != "-o")
 }
 
-/// `args` with the stdin source operand replaced by `path`.
+/// Whether the compiler arguments name stdin (`-`) as the source.
+fn reads_stdin_source(args: &[String]) -> bool {
+    (0..args.len()).any(|index| is_stdin_source_operand(args, index))
+}
+
+/// `args` with the stdin source operand replaced by `path`; an `-o -` output
+/// operand is kept, so the output still goes to stdout.
 fn replace_stdin_source(args: &[String], path: &str) -> Vec<String> {
-    args.iter()
-        .map(|a| if a == "-" { path.to_string() } else { a.clone() })
+    (0..args.len())
+        .map(|index| {
+            if is_stdin_source_operand(args, index) {
+                path.to_string()
+            } else {
+                args[index].clone()
+            }
+        })
         .collect()
 }
 
