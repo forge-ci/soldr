@@ -1,0 +1,121 @@
+{
+  "schema": "soldr-host-contract",
+  "contract_version": 1,
+  "rules": {
+    "env": {
+      "toolchain_lower": "SOLDR_TOOLCHAIN_LOWER",
+      "shared_tools_dir": "SOLDR_SHARED_TOOLS_DIR",
+      "shared_tools_off_values": [
+        "off",
+        "0"
+      ],
+      "cache_dir": "SOLDR_CACHE_DIR",
+      "scope": "SOLDR_SCOPE",
+      "zccache_scope": "ZCCACHE_SCOPE",
+      "zccache_cache_dir": "ZCCACHE_CACHE_DIR",
+      "restore_log": "FORGE_NODE_CACHE_RESTORE_LOG",
+      "dylint_driver_path": "DYLINT_DRIVER_PATH"
+    },
+    "scope": {
+      "scoped_root": "{root}/scopes/{id}",
+      "id_charset": "[A-Za-z0-9._-]"
+    },
+    "toolchain_lower": {
+      "never_written": true,
+      "toolchain_dirs": [
+        "toolchains/{channel}",
+        "toolchains/{channel}-{host}"
+      ],
+      "toolchain_stamp": ".soldr-toolchain-complete",
+      "missing_component_is_error": true,
+      "bin_candidates": [
+        "{lower}/{rel_from_bin}",
+        "{lower}/bin/{rel_from_bin}"
+      ],
+      "root_candidates": [
+        "{lower}/{rel_from_root}"
+      ],
+      "bundle_stamp": ".complete",
+      "miss_record_event": "toolchain_lower_miss",
+      "miss_record_fields": [
+        "event",
+        "asset",
+        "version",
+        "rel_path"
+      ]
+    },
+    "shared_tools": {
+      "bin_candidates": [
+        "{shared}/bin/{rel_from_bin}"
+      ],
+      "root_candidates": [
+        "{shared}/{rel_from_root}"
+      ],
+      "scoped_roots_skip": true
+    },
+    "host_ci": {
+      "shared_lower_root": "{mount}/soldr-host-ci/{target}/host-ci",
+      "slot_scoped_root": "{mount}/soldr-host-ci/{target}/{slot}/host-ci",
+      "private_overlay_uses": "shared_lower_root",
+      "shared_writable_uses": "slot_scoped_root"
+    },
+    "dylint": {
+      "driver_root": "{soldr_root}/dylint/drivers/v{version}",
+      "driver": "{driver_root}/{toolchain}/dylint-driver"
+    },
+    "hardlink": {
+      "volume_kinds": [
+        "writable",
+        "copy-on-write-overlay",
+        "read-only"
+      ],
+      "link_from": [
+        "writable"
+      ]
+    },
+    "runtime_paths": {
+      "always_exclude_dirs": [
+        "cache/soldr-daemon"
+      ],
+      "transient_dir_names": [
+        "staging"
+      ],
+      "transient_component_substrings": [
+        ".tmp-"
+      ],
+      "transient_suffixes": [
+        ".sock",
+        ".socket",
+        ".pid",
+        ".lock",
+        ".tmp"
+      ]
+    },
+    "assets": {
+      "list_argv": [
+        "toolchain",
+        "assets",
+        "--json"
+      ],
+      "materialize_argv": [
+        "toolchain",
+        "materialize",
+        "--root",
+        "{root}",
+        "--assets",
+        "{assets_file}",
+        "--json"
+      ],
+      "list_schema_version": 1,
+      "asset_fields": [
+        "asset",
+        "version",
+        "target",
+        "install_rel_path",
+        "stamp",
+        "url",
+        "sha256"
+      ]
+    }
+  }
+}

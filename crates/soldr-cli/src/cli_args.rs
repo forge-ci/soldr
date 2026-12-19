@@ -942,6 +942,14 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: crate::cook_watchdog_dump::DumpsSubcommand,
     },
+    /// Print the soldr <-> host contract (gh-runner checks it before it pins
+    /// or images this soldr; see `contracts/soldr-host-contract.v1.json`).
+    #[command(hide = true)]
+    HostContract {
+        /// Print only the checked-in contract document (no build pins).
+        #[arg(long)]
+        file: bool,
+    },
     /// Show version
     #[command(hide = true)]
     Version {
