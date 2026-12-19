@@ -71,7 +71,10 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
 
     assert {"lint", "build-linux-x64", "owner-attestation"} <= ancestors
     assert not ancestors & {"lint-docs", "cancel-superseded"}
-    assert "if" not in jobs["owner-attestation"]
+    # Only the closing-PR run (which exists to cancel queued siblings) skips it.
+    assert (
+        jobs["owner-attestation"].get("if") == "${{ github.event.action != 'closed' }}"
+    )
     assert jobs["owner-attestation"]["with"]["check-owner-attestation"] is True
     assert pre["if"] == "${{ inputs.check-owner-attestation }}"
     assert pre["steps"][-1]["if"] == (
