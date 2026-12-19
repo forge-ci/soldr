@@ -138,7 +138,7 @@ jobs:
 
       # soldr#2763: uv must exist before the first step that uses it.
       - name: Install uv
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
 
       - name: Record result
         if: always()
@@ -179,7 +179,7 @@ jobs:
 
       # soldr#2763: uv must exist before the first step that uses it.
       - name: Install uv
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
 
       # Exits non-zero if any NON-gap cell failed — that is the regression gate.
       - name: Render grid + gate on unexpected failures

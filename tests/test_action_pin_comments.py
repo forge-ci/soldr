@@ -124,3 +124,19 @@ def test_the_scan_finds_the_pins() -> None:
 # `tests/test_setup_soldr_pins.py`, which resolves them against the live `v0`
 # tag. Adding that assertion would fail on main today, which makes it a new
 # policy rather than a regression guard, and that is not this test's job.
+
+
+# soldr#5192 follow-up: `e58605a9b6da...` is the *annotated tag object* behind
+# setup-uv's `v5` tag, not a commit. Actions happened to peel it, but a tag
+# object is not a commit pin, and a one-digit-off typo of it (soldr#5166)
+# failed CI. Pin the peeled commit (`d4b2f3b6ecc6...`, v5.4.2) instead.
+SETUP_UV_V5_TAG_OBJECT = "e58605a9b6da7c637471fab8847a5e5a6b8df081"
+
+
+def test_setup_uv_is_pinned_to_a_commit_not_a_tag_object() -> None:
+    offenders = sorted(
+        use.workflow
+        for use in _pins()
+        if use.repo == "astral-sh/setup-uv" and use.sha == SETUP_UV_V5_TAG_OBJECT
+    )
+    assert not offenders, f"setup-uv pinned to the v5 tag object in {offenders}"

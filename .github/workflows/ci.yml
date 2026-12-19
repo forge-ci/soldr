@@ -375,7 +375,7 @@ jobs:
         run: bash .github/scripts/setup_ci_swap.sh
 
       - name: Install uv
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
 
@@ -488,7 +488,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: Sign and verify the passing lint lanes
         run: ./push --sign-ci "$RUNNER_TEMP/prooft-attestations"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -512,7 +512,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
       - name: Install uv
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
       # The Nextest launch guard's tests call rg directly.
@@ -1361,7 +1361,7 @@ jobs:
       # maturin). Pre-installing one would hide a regression in that ladder.
 
       - name: Setup uv for release wheel canary
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           enable-cache: false
 
@@ -1493,7 +1493,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install uv
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Set up soldr for local driver build
@@ -1556,7 +1556,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install uv
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
       # soldr#4624: the producer hands this archive to the Forge artifact
@@ -1616,7 +1616,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install uv
-        uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
       # soldr#4624: the producer hands this archive to the Forge artifact

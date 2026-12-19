@@ -79,8 +79,9 @@ jobs:
       contents: read
       id-token: write
     with:
-      pool_runs_on: ${{ needs.route.outputs.runs-on }}
-      use_forge_pool: true
+      # soldr#5192: the Recovery guest needs /dev/kvm, which forge-pool Dell
+      # containers do not expose. Stay on the hosted ubuntu runner.
+      use_forge_pool: false
       runs_on: ubuntu-24.04
       target: x86_64-apple-darwin
       artifact_name: soldr-macos-replay-x64

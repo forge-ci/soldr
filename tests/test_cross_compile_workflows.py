@@ -205,6 +205,7 @@ def test_reusable_cross_workflows_route_dell_jobs_with_hosted_fallbacks() -> Non
     )
     assert (
         "runs-on: ${{ inputs.use_forge_pool && inputs.pool_runs_on != '' "
+        "&& inputs.target_execution != 'x86_64-recovery' "
         "&& fromJSON(inputs.pool_runs_on) || inputs.runs_on }}" in target_run
     )
 
@@ -215,10 +216,25 @@ def test_reusable_cross_workflows_route_dell_jobs_with_hosted_fallbacks() -> Non
     release_replay = _job_block(
         release, "e2e_macos_x64_replay", "release_execution_contract"
     )
-    assert _job_input(release_replay, "use_forge_pool") == "true"
+    # soldr#5192: the Recovery guest needs /dev/kvm; forge-pool Dell
+    # containers have none, so the replay stays on the hosted ubuntu runner.
+    assert _job_input(release_replay, "use_forge_pool") == "false"
+    assert _job_input(release_replay, "runs_on") == "ubuntu-24.04"
+    assert "pool_runs_on:" not in release_replay
+
+
+def test_recovery_replay_never_routes_to_the_kvm_less_forge_pool() -> None:
+    """soldr#5192: three Recovery replays (two of them release gates) landed on
+    Dell JIT runners and died at `test -c /dev/kvm`. Neither the callers nor
+    the reusable workflow may send x86_64-recovery to the pool."""
+    replay = (WORKFLOWS / "macos-recovery-replay.yml").read_text(encoding="utf-8")
+    job = replay.split("\n  replay:\n", 1)[1]
+    assert _job_input(job, "use_forge_pool") == "false"
+    assert "pool_runs_on:" not in job
+    target_run = (WORKFLOWS / "_ci-target-run.yml").read_text(encoding="utf-8")
     assert (
-        _job_input(release_replay, "pool_runs_on")
-        == "${{ needs.route.outputs.runs-on }}"
+        "inputs.target_execution != 'x86_64-recovery' && fromJSON(inputs.pool_runs_on)"
+        in target_run
     )
 
 
