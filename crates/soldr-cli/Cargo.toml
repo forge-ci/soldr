@@ -61,6 +61,8 @@ zccache = { workspace = true, features = ["formatter", "mimalloc-allocator"] }
 
 [dev-dependencies]
 soldr-platform = { path = "../soldr-platform" }
+# soldr#5208: tests pin the toolchain-store source volume verdict.
+soldr-cache = { path = "../soldr-cache", features = ["test-support"] }
 serde_json = { workspace = true }
 # `start_paused = true` for cook_watchdog's non-real-time async tests.
 kernal-api = { workspace = true, features = ["rt-test-util"] }

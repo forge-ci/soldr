@@ -832,6 +832,8 @@ fn should_link_toolchain_triggers_for_fresh_components_targets_and_repairs() {
 
 #[test]
 fn link_fresh_with_target_addition_links_newly_added_files_into_store() {
+    // soldr#5208: assert linking, not the host's workspace mount type.
+    soldr_cache::toolchain_store::test_support::assume_writable_sources();
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let store = crate::toolchain_store::note_use(&paths, "1.95.0");

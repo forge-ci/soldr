@@ -29,5 +29,10 @@ zccache = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 
+[features]
+# soldr#5208: downstream crates' tests pin the toolchain-store source volume
+# verdict. Enable only from [dev-dependencies].
+test-support = []
+
 [lints]
 workspace = true
