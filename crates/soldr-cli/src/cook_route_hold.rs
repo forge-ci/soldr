@@ -38,7 +38,7 @@ pub(crate) fn hold_daemon_route_for_cook() -> Result<String, SoldrError> {
     // (the hydrate pre-flight's status probe, CookLookup, CookRecord) and the
     // compiler re-entries cargo spawns must resolve the route this process
     // holds, not re-derive one from a sibling image or a stale route claim.
-    crate::core::EnvKey::SoldrBrokerService.set_var(&service_name);
+    crate::broker_route_version::set_process_route_env(&service_name);
     let paths = crate::core::SoldrPaths::new()?;
     let sock = crate::daemon::client::default_sock_path(&paths);
     // A route the broker has just launched answers its first control

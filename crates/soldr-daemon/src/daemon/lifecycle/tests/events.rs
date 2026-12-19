@@ -243,6 +243,7 @@ mod status_retry_tests {
             in_flight_compiles: Some(0),
             maintenance_active: Some(false),
             admission: None,
+            package_version: None,
         }
     }
 

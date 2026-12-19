@@ -204,7 +204,7 @@ pub(crate) fn apply_source_build_cache_wrapper(command: &mut std::process::Comma
             // image and pass the service name down.
             match crate::zccache::register_broker_daemon_service() {
                 Ok((_daemon, service_name)) => {
-                    command.env_key(crate::core::EnvKey::SoldrBrokerService, service_name);
+                    crate::broker_route_version::apply_route_env(command, &service_name);
                     crate::wrapper_identity::set_owned_rustc_wrapper(
                         command,
                         shim.as_os_str(),

@@ -8,14 +8,24 @@
 use crate::core::SoldrPaths;
 use crate::daemon::protocol::StatusInfo;
 
+/// The daemon's package version (soldr#5210). One daemon owns a root across
+/// versions (soldr#4339), so the route this CLI reached may be another
+/// version's owner: report what the daemon says it is. A daemon that
+/// predates the field answered on this CLI's own version-partitioned route
+/// (`foreign_generation_owner` fills it in for another version's owner).
+fn reported_pkg_version(info: &StatusInfo) -> &str {
+    info.package_version
+        .as_deref()
+        .filter(|version| !version.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 /// Print the status block in whichever form was asked for.
 pub(crate) fn render(info: &StatusInfo, paths: &SoldrPaths, json: bool) {
     // Cook-index aggregate stats (issue #576). Older daemons would emit
     // `cook_stats: None` — render as zero so the surface is stable.
     let cook = info.cook_stats_or_zero();
-    // The broker route is version-partitioned, so a successful control tunnel
-    // already proves that this CLI reached its own package-version route.
-    let claimed_pkg = env!("CARGO_PKG_VERSION");
+    let claimed_pkg = reported_pkg_version(info);
     // soldr#2023: the daemon's limit is the one it applied at startup, so
     // compare it against what this CLI would resolve now. A running daemon
     // keeps its startup limit for life, and that used to be invisible.
@@ -230,5 +240,47 @@ pub(crate) fn render_builds(
             Ok(())
         }
         Err(e) => Err(SoldrError::Other(format!("daemon builds failed: {e:?}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(package_version: Option<&str>) -> StatusInfo {
+        StatusInfo {
+            version: crate::daemon::protocol::PROTOCOL_VERSION,
+            pid: 1,
+            generation: 1,
+            uptime_secs: 0,
+            request_count: 0,
+            cook_stats: None,
+            compile_backend: crate::daemon::protocol::COMPILE_BACKEND_EMBEDDED.into(),
+            compile_jobs: 1,
+            compile_jobs_source: "test".into(),
+            in_flight_compiles: None,
+            maintenance_active: None,
+            admission: None,
+            package_version: package_version.map(str::to_string),
+        }
+    }
+
+    /// soldr#5210: a 0.9.69 CLI looking at a 0.9.68 root owner printed
+    /// `pkg version: 0.9.69`. It reports the owner's version.
+    #[test]
+    fn pkg_version_is_the_daemon_version_not_this_cli() {
+        assert_eq!(
+            reported_pkg_version(&status(Some("0.0.1-older-5210"))),
+            "0.0.1-older-5210"
+        );
+    }
+
+    /// A daemon that predates the field answered on this CLI's own route.
+    #[test]
+    fn pkg_version_of_an_unreporting_daemon_is_its_route_version() {
+        assert_eq!(
+            reported_pkg_version(&status(None)),
+            env!("CARGO_PKG_VERSION")
+        );
     }
 }

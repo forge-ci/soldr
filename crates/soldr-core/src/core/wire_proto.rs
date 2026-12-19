@@ -494,6 +494,10 @@ pub struct WireStatusInfo {
     pub maintenance_active: Option<bool>,
     #[prost(message, optional, tag = "14")]
     pub admission: Option<WireAdmissionProgress>,
+    /// soldr#5210 -- the daemon's package version. `None` from an image
+    /// that predates the field.
+    #[prost(string, optional, tag = "15")]
+    pub package_version: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Message)]

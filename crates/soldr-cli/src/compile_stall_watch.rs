@@ -347,6 +347,7 @@ mod tests {
                 }],
                 ..Default::default()
             }),
+            package_version: None,
         }
     }
     #[test]

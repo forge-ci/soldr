@@ -350,6 +350,12 @@ message WireStatusInfo {
   optional uint32 in_flight_compiles = 12;
   optional bool maintenance_active = 13;
   optional WireAdmissionProgress admission = 14;
+  // soldr#5210 -- the daemon's own package version (`CARGO_PKG_VERSION`).
+  // Wire-additive: older decoders skip the tag, and an older daemon reads as
+  // unknown. A client of another package version adopting this daemon as the
+  // root owner (soldr#4757) sends it as the broker Hello `wanted_version`,
+  // the only version the owner's route admits.
+  optional string package_version = 15;
 }
 
 message WireCookStats {
