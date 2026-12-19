@@ -54,6 +54,19 @@ pub(crate) fn report_lines(channel: &str, report: &PreseedReport) -> Vec<String>
             report.from_store
         ));
     }
+    if report.from_catalogue > 0 {
+        lines.push(format!(
+            "soldr: placed {} archive(s) for {channel} ({:.0} MiB) from the soldr-toolchain \
+             catalogue; rustup installs from them",
+            report.from_catalogue,
+            report.from_catalogue_bytes as f64 / (1024.0 * 1024.0)
+        ));
+    }
+    for (name, reason) in &report.catalogue_misses {
+        lines.push(format!(
+            "soldr: rustup origin miss for {name} ({reason}); using the dist server"
+        ));
+    }
     if report.seeded > 0 {
         lines.push(format!(
             "soldr: pre-fetched {} archive(s) for {channel} ({:.0} MiB); rustup installs from them",
@@ -82,7 +95,14 @@ pub(crate) fn preseed(rustup_home: &Path, request: PlanRequest) {
     let dist_server = ToolchainEnv::from_process().explicit_dist_server();
     let quiet = crate::core::quiet::diagnostics_suppressed();
     let store = archive_store();
-    match preseed_request_blocking(request, dist_server, rustup_home.to_path_buf(), store) {
+    let catalogue = crate::fetch::rustup_mirror::Catalogue::from_env();
+    match preseed_request_blocking(
+        request,
+        dist_server,
+        rustup_home.to_path_buf(),
+        store,
+        catalogue,
+    ) {
         Ok(report) if !quiet => {
             for line in report_lines(&channel, &report) {
                 eprintln!("{line}");
@@ -194,6 +214,7 @@ mod tests {
             from_store: 4,
             already_present: 1,
             failed: vec![("rust-std.tar.xz".to_string(), "HTTP 404".to_string())],
+            ..PreseedReport::default()
         };
         let lines = report_lines("nightly-2026-08-15", &report);
         assert_eq!(lines.len(), 3);

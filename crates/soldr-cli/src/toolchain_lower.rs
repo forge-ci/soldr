@@ -186,6 +186,7 @@ fn install_writable_after_detach(
     ]);
     command.env_key(crate::core::EnvKey::CargoHome, cargo_home);
     command.env_key(crate::core::EnvKey::RustupHome, home);
+    crate::rustup_origin::route(&mut command);
     suppress_windows_console_window(&mut command);
     let status = crate::exit_guard::run_child_command(
         &mut command,
@@ -259,6 +260,9 @@ fn build_rustup_component_command(
     let mut command = std::process::Command::new(rustup_binary());
     command.args(["component", verb, "--toolchain", channel, component]);
     apply_implicit_toolchain_homes(&mut command);
+    if verb == "add" {
+        crate::rustup_origin::route(&mut command);
+    }
     if let Some(home) = home {
         command.env_key(crate::core::EnvKey::RustupHome, home);
     }
@@ -455,6 +459,7 @@ fn build_rustup_targets_add_command(
     command.args(["target", "add", "--toolchain", channel]);
     command.args(targets);
     apply_implicit_toolchain_homes(&mut command);
+    crate::rustup_origin::route(&mut command);
     if let Some(home) = home {
         command.env_key(crate::core::EnvKey::RustupHome, home);
     }

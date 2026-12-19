@@ -612,6 +612,7 @@ fn run_pinned_rustup(rustup_home: &Path, args: &[&str], kind: &str) -> Result<()
         }
     }
     command.args(&full_args);
+    crate::rustup_origin::route(&mut command);
     command.env_key(
         crate::core::EnvKey::CargoHome,
         ToolchainHomes::provision(&ToolchainEnv::from_process(), &paths)

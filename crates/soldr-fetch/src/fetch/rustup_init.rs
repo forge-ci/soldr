@@ -420,17 +420,51 @@ async fn download_rustup_init_asset(url: &str) -> Result<DownloadedAsset, SoldrE
     stream_response_to_temp_file(resp, url, ASSET_IDLE_TIMEOUT).await
 }
 
+fn rustup_init_url_overridden() -> bool {
+    soldr_core::core::EnvKey::SoldrRustupInitUrlOverride
+        .var()
+        .is_ok_and(|value| !value.trim().is_empty())
+}
+
+/// The catalogue's newest rustup-init for this host, or `None` (logged as an
+/// origin miss) so the caller downloads `url`.
+async fn catalogue_rustup_init(url: &str) -> Option<DownloadedAsset> {
+    let catalogue = super::rustup_mirror::Catalogue::from_env()?;
+    let triple = rustup_init_host_triple().ok()?;
+    let reason = match catalogue.rustup_init(&triple).await {
+        super::rustup_mirror::Lookup::Hit(asset) => return Some(asset),
+        super::rustup_mirror::Lookup::Miss => "it is not in the soldr-toolchain catalogue".into(),
+        super::rustup_mirror::Lookup::Failed(error) => {
+            format!("the catalogue copy could not be fetched: {error}")
+        }
+    };
+    eprintln!("soldr: rustup origin miss for rustup-init ({triple}): {reason}; downloading {url}");
+    None
+}
+
 async fn download_rustup_init(cache_dir: &Path, url: &str) -> Result<PathBuf, SoldrError> {
     std::fs::create_dir_all(cache_dir)?;
     let destination = cache_dir.join(rustup_init_filename());
 
+    // soldr#5176: the soldr-toolchain catalogue mirrors rustup-init; use it
+    // unless a test or image pinned the URL.
+    let mirrored = if rustup_init_url_overridden() {
+        None
+    } else {
+        catalogue_rustup_init(url).await
+    };
     // soldr#2132: retry the download. This one runs during bootstrap, before
     // any build starts, so a blip here fails the toolchain rather than a
     // compile -- the same shape as the cmake failure that stopped the v0.8.30
     // release, one step earlier. Checksum verification stays below, outside
     // the retry.
-    let downloaded =
-        super::retry::with_asset_backoff("rustup-init", || download_rustup_init_asset(url)).await?;
+    let downloaded = match mirrored {
+        Some(asset) => asset,
+        None => {
+            super::retry::with_asset_backoff("rustup-init", || download_rustup_init_asset(url))
+                .await?
+        }
+    };
 
     let sha256 = downloaded.sha256();
 

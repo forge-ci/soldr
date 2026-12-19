@@ -367,6 +367,12 @@ fn disabled_via_env() -> bool {
     )
 }
 
+/// Whether `SOLDR_MANIFEST_DISABLE` turns the catalogue off for this
+/// process, so a caller can skip work that only serves catalogue lookups.
+pub fn catalogue_disabled() -> bool {
+    disabled_via_env()
+}
+
 /// Pure counterpart of [`disabled_via_env`] for tests.
 fn disabled_from_value(value: Option<&str>) -> bool {
     value.is_some_and(crate::core::flag_value)

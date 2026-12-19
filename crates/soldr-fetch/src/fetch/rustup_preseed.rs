@@ -8,6 +8,12 @@
 //! otherwise) and puts them where rustup looks. rustup then installs from
 //! them unchanged; soldr never unpacks or installs a component.
 //!
+//! Origins, in order (soldr#5176): soldr's archive store, then the
+//! soldr-toolchain catalogue (looked up by the archive's sha256, which is
+//! the manifest's `xz_hash`), then the dist server. A catalogue miss is
+//! reported with the archive's name and sha256. The channel manifest is
+//! read from the catalogue the same way, by path, before the dist server.
+//!
 //! Rules:
 //! - A file is promoted to `downloads/<sha256>` only after its sha256
 //!   matches the plan. It is written as `<sha256>.partial` and renamed.
@@ -26,8 +32,10 @@ use kernal_api::rt::tokio::task::JoinSet;
 use crate::core::SoldrError;
 
 use super::rustup_archive_store::{copy_atomic, ArchiveStore};
+use super::rustup_mirror::{dist_source_path, Catalogue, Lookup};
 use super::rustup_plan::{
-    fetch_manifest, manifest_url, plan_from_manifest, PlanRequest, PlannedArchive, RustupPlan,
+    fetch_manifest, manifest_url, plan_from_manifest, sidecar_digest, PlanRequest, PlannedArchive,
+    RustupPlan, PUBLIC_DIST_SERVER,
 };
 use super::stream_download::{
     asset_http_client, get_request, send_asset_request, stream_response_to_temp_file,
@@ -47,6 +55,13 @@ pub struct PreseedReport {
     pub seeded_bytes: u64,
     /// Archives copied from soldr's archive store, with no download.
     pub from_store: usize,
+    /// Archives placed from the soldr-toolchain catalogue (soldr#5176).
+    pub from_catalogue: usize,
+    /// Bytes of those archives.
+    pub from_catalogue_bytes: u64,
+    /// `(file name, sha256)` of each archive the catalogue does not mirror,
+    /// so it came from the dist server (or was left to rustup).
+    pub catalogue_misses: Vec<(String, String)>,
     /// Archives already in `downloads/`.
     pub already_present: usize,
     /// `(file name, reason)` for each archive left to rustup.
@@ -70,13 +85,42 @@ fn file_name(archive: &PlannedArchive) -> String {
 enum Seeded {
     Present,
     Restored,
+    Catalogue(u64),
     Fetched(u64),
+}
+
+/// The catalogue's copy of `archive`, verified, placed and kept in `store`.
+/// `Err` carries why the catalogue could not supply it.
+async fn seed_from_catalogue(
+    archive: &PlannedArchive,
+    destination: &Path,
+    store: Option<&ArchiveStore>,
+    catalogue: &Catalogue,
+) -> Result<u64, String> {
+    let asset = match catalogue.archive(&archive.sha256).await {
+        Lookup::Hit(asset) => asset,
+        Lookup::Miss => return Err("not in the soldr-toolchain catalogue".to_string()),
+        Lookup::Failed(error) => return Err(format!("catalogue fetch failed: {error}")),
+    };
+    if !asset.sha256().eq_ignore_ascii_case(&archive.sha256) {
+        return Err(format!(
+            "catalogue sha256 {} does not match the channel manifest's {}",
+            asset.sha256(),
+            archive.sha256
+        ));
+    }
+    if let Some(store) = store {
+        let _ = store.insert(&archive.sha256, asset.path());
+    }
+    copy_atomic(asset.path(), destination).map_err(|error| error.to_string())
 }
 
 async fn seed_one(
     archive: &PlannedArchive,
     rustup_home: &Path,
     store: Option<&ArchiveStore>,
+    catalogue: Option<&Catalogue>,
+    catalogue_miss: &mut Option<String>,
 ) -> Result<Seeded, SoldrError> {
     let destination = seed_path(rustup_home, &archive.sha256);
     if destination.is_file() {
@@ -85,6 +129,12 @@ async fn seed_one(
     // A store error is a miss: the archive is downloaded instead.
     if let Some(Ok(Some(_))) = store.map(|store| store.restore(&archive.sha256, &destination)) {
         return Ok(Seeded::Restored);
+    }
+    if let Some(catalogue) = catalogue {
+        match seed_from_catalogue(archive, &destination, store, catalogue).await {
+            Ok(bytes) => return Ok(Seeded::Catalogue(bytes)),
+            Err(reason) => *catalogue_miss = Some(reason),
+        }
     }
     let url = archive.url.as_str();
     let client = asset_http_client("rustup pre-seed")?;
@@ -110,12 +160,14 @@ async fn seed_one(
 }
 
 /// Place every archive of `plan` that `rustup_home/downloads` lacks: from
-/// `store` when it has the archive, else by download (which also fills the
-/// store). Never fails: see [`PreseedReport::failed`].
+/// `store` when it has the archive, else from `catalogue`, else by download
+/// (the last two also fill the store). Never fails: see
+/// [`PreseedReport::failed`].
 pub async fn preseed(
     plan: &RustupPlan,
     rustup_home: &Path,
     store: Option<&ArchiveStore>,
+    catalogue: Option<&Catalogue>,
 ) -> PreseedReport {
     let permits = Arc::new(Semaphore::new(PRESEED_PARALLEL_FILES));
     let mut tasks = JoinSet::new();
@@ -123,41 +175,100 @@ pub async fn preseed(
         let permits = Arc::clone(&permits);
         let home = rustup_home.to_path_buf();
         let store = store.cloned();
+        let catalogue = catalogue.cloned();
         tasks.spawn(async move {
             let _permit = permits.acquire().await;
-            let outcome = seed_one(&archive, &home, store.as_ref()).await;
-            (file_name(&archive), outcome)
+            let mut miss = None;
+            let outcome = seed_one(
+                &archive,
+                &home,
+                store.as_ref(),
+                catalogue.as_ref(),
+                &mut miss,
+            )
+            .await;
+            (file_name(&archive), archive.sha256, miss, outcome)
         });
     }
     let mut report = PreseedReport::default();
     while let Some(joined) = tasks.join_next().await {
-        match joined {
-            Ok((_, Ok(Seeded::Present))) => report.already_present += 1,
-            Ok((_, Ok(Seeded::Restored))) => report.from_store += 1,
-            Ok((_, Ok(Seeded::Fetched(bytes)))) => {
+        let (name, sha256, miss, outcome) = match joined {
+            Ok(done) => done,
+            Err(error) => {
+                report
+                    .failed
+                    .push(("<task>".to_string(), error.to_string()));
+                continue;
+            }
+        };
+        if let Some(reason) = miss {
+            report
+                .catalogue_misses
+                .push((name.clone(), format!("sha256 {sha256}: {reason}")));
+        }
+        match outcome {
+            Ok(Seeded::Present) => report.already_present += 1,
+            Ok(Seeded::Restored) => report.from_store += 1,
+            Ok(Seeded::Catalogue(bytes)) => {
+                report.from_catalogue += 1;
+                report.from_catalogue_bytes += bytes;
+            }
+            Ok(Seeded::Fetched(bytes)) => {
                 report.seeded += 1;
                 report.seeded_bytes += bytes;
             }
-            Ok((name, Err(error))) => report.failed.push((name, error.to_string())),
-            Err(error) => report
-                .failed
-                .push(("<task>".to_string(), error.to_string())),
+            Err(error) => report.failed.push((name, error.to_string())),
         }
     }
     report.failed.sort();
+    report.catalogue_misses.sort();
     if let Some(store) = store {
         store.evict();
     }
     report
 }
 
-/// The channel manifest for `request`: fetched and kept in `store`, or, when
-/// it cannot be fetched, the copy `store` kept for an immutable channel.
+/// The channel manifest at catalogue path `source`, checked against the
+/// catalogue's `.sha256` sidecar the way rustup checks it.
+async fn catalogue_manifest(catalogue: &Catalogue, source: &str) -> Result<String, String> {
+    let read = |lookup: Lookup| match lookup {
+        Lookup::Hit(asset) => std::fs::read_to_string(asset.path())
+            .map(|text| (text, asset.sha256().to_string()))
+            .map_err(|error| error.to_string()),
+        Lookup::Miss => Err("not in the soldr-toolchain catalogue".to_string()),
+        Lookup::Failed(error) => Err(format!("catalogue fetch failed: {error}")),
+    };
+    let (manifest, digest) = read(catalogue.dist_file(source).await)?;
+    let (sidecar, _) = read(catalogue.dist_file(&format!("{source}.sha256")).await)?;
+    match sidecar_digest(&sidecar) {
+        Some(expected) if expected.eq_ignore_ascii_case(&digest) => Ok(manifest),
+        _ => Err(format!(
+            "the catalogue's {source} does not match its .sha256 sidecar"
+        )),
+    }
+}
+
+/// The channel manifest for `request`: from `catalogue` when it mirrors the
+/// channel, else fetched and kept in `store`, or, when it cannot be fetched,
+/// the copy `store` kept for an immutable channel.
 async fn manifest_for(
     request: &PlanRequest,
     dist_server: Option<&str>,
     store: Option<&ArchiveStore>,
+    catalogue: Option<&Catalogue>,
 ) -> Result<String, SoldrError> {
+    let public = manifest_url(&request.channel, None)?;
+    let source = public
+        .strip_prefix(PUBLIC_DIST_SERVER)
+        .and_then(dist_source_path);
+    if let (Some(catalogue), Some(source)) = (catalogue, source) {
+        match catalogue_manifest(catalogue, &source).await {
+            Ok(text) => return Ok(text),
+            Err(reason) => eprintln!(
+                "soldr: rustup origin miss for {source}: {reason}; reading it from the dist server"
+            ),
+        }
+    }
     let url = manifest_url(&request.channel, dist_server)?;
     match fetch_manifest(&url).await {
         Ok(text) => {
@@ -181,10 +292,11 @@ pub async fn preseed_request(
     dist_server: Option<&str>,
     rustup_home: &Path,
     store: Option<&ArchiveStore>,
+    catalogue: Option<&Catalogue>,
 ) -> Result<PreseedReport, SoldrError> {
-    let manifest = manifest_for(request, dist_server, store).await?;
+    let manifest = manifest_for(request, dist_server, store, catalogue).await?;
     let plan = plan_from_manifest(&manifest, request, dist_server)?;
-    Ok(preseed(&plan, rustup_home, store).await)
+    Ok(preseed(&plan, rustup_home, store, catalogue).await)
 }
 
 /// [`preseed_request`] for synchronous callers, on a helper thread with its
@@ -194,6 +306,7 @@ pub fn preseed_request_blocking(
     dist_server: Option<String>,
     rustup_home: PathBuf,
     store: Option<ArchiveStore>,
+    catalogue: Option<Catalogue>,
 ) -> Result<PreseedReport, SoldrError> {
     super::rustup_init::run_blocking(async move {
         preseed_request(
@@ -201,6 +314,7 @@ pub fn preseed_request_blocking(
             dist_server.as_deref(),
             &rustup_home,
             store.as_ref(),
+            catalogue.as_ref(),
         )
         .await
     })

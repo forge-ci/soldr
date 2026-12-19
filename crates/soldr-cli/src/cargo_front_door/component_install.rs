@@ -221,6 +221,7 @@ fn run_component_add(component: &str, channel: Option<&str>) -> bool {
     }
     cmd.arg(component);
     apply_implicit_toolchain_homes(&mut cmd, None);
+    crate::rustup_origin::route(&mut cmd);
     // Let rustup print its install progress so users see what is
     // happening. The notice we emitted on stderr above is the
     // soldr-side framing.

@@ -496,6 +496,7 @@ fn ensure_dsymutil_on_path(prep: &mut BlessedPrep) -> Result<(), SoldrError> {
         command.args(["--toolchain", channel]);
     }
     crate::core::apply_implicit_toolchain_homes(&mut command, None);
+    crate::rustup_origin::route(&mut command);
     // reason: only stdout is discarded; rustup reports progress and every error on
     // stderr, which stays attached to the terminal, and the exit status is checked.
     #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]

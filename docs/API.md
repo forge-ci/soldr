@@ -1998,9 +1998,25 @@ install into another rustup home requests no archive. An entry is re-hashed
 on every use; one that no longer matches is deleted and downloaded again.
 Files are copied, never hardlinked. The cache is bounded by
 `SOLDR_RUSTUP_ARCHIVE_CACHE_MAX_MB` (default 4096; `0` disables it); the
-oldest archives are removed first. rustup itself still reads the channel
-manifest from the dist server, so a fully offline install also needs a
-reachable `RUSTUP_DIST_SERVER`.
+oldest archives are removed first.
+
+**Catalogue origin (soldr#5176).** soldr-toolchain mirrors the exact dist
+files of pinned toolchains (the dated channel manifest with its `.sha256`,
+component archives for the mirrored hosts and targets, and `rustup-init`)
+under `rust-dist/<date>/` and `rustup-init/<version>/<triple>/`. soldr reads
+them before any dist server. The pre-fetch looks each archive up by its
+manifest sha256 after the archive cache, and reads the channel manifest from
+the catalogue. Every rustup command soldr runs that may download (toolchain
+install, `target add`, `component add`, and `soldr rustup` verbs that
+download) gets `RUSTUP_DIST_SERVER` pointed at a loopback server in the soldr
+process. That server answers mirrored paths with verified catalogue bytes and
+redirects any other request to the dist server the caller chose
+(`RUSTUP_DIST_SERVER`, else `https://static.rust-lang.org`). A warm-catalogue
+install therefore makes no request to the dist server, including `target add`
+and `component add` onto an installed toolchain. Each catalogue miss is logged
+as `soldr: rustup origin miss for <file> ...`, with the archive sha256 where
+soldr knows it. rustup still installs and verifies everything.
+`SOLDR_MANIFEST_DISABLE=1` turns the catalogue off, and the routing with it.
 
 One-shot "make sure this host can build" verb (issue #407 Phase 2):
 
