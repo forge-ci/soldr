@@ -589,6 +589,7 @@ env_keys! {
     SoldrRemoteBuildReprobe = "SOLDR_REMOTE_BUILD_REPROBE": Bool, owned, public, "Soldr configuration variable `SOLDR_REMOTE_BUILD_REPROBE`.";
     SoldrRemoteGate = "SOLDR_REMOTE_GATE": Bool, owned, internal, "Set to 1 inside remote-gate Dell fleet workers.";
     SoldrRemoteGateHost = "SOLDR_REMOTE_GATE_HOST": String, owned, internal, "Soldr internal variable `SOLDR_REMOTE_GATE_HOST` (tests and child plumbing).";
+    SoldrRemoteGateRef = "SOLDR_REMOTE_GATE_REF": String, owned, internal, "Git ref of the gh-runner checkout `./push` runs remote-gate.py from (default `origin/main`, freshly fetched; `worktree` runs the checkout as-is).";
     SoldrRemoteOnly = "SOLDR_REMOTE_ONLY": String, owned, internal, "Soldr internal variable `SOLDR_REMOTE_ONLY` (tests and child plumbing).";
     SoldrRemoteWorkerPublicKey = "SOLDR_REMOTE_WORKER_PUBLIC_KEY": String, owned, internal, "Soldr internal variable `SOLDR_REMOTE_WORKER_PUBLIC_KEY` (tests and child plumbing).";
     SoldrRepo = "SOLDR_REPO": String, owned, internal, "Setup action repo.";
