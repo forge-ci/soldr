@@ -3,7 +3,7 @@
 use crate::core::SoldrPaths;
 use crate::prepare_cmd::{
     blessed_xwin_cache_root, classify_target, expected_state_paths, prepare_state_roots,
-    restore_prepare_state, save_prepare_state,
+    restore_prepare_state, save_prepare_state, PrepareSaveOutcome,
 };
 
 #[test]
@@ -142,4 +142,43 @@ fn prepare_state_archive_restores_to_a_different_soldr_root() {
         !restored.bin.join("zig-0.14.1/ready").exists(),
         "GNU archive must not capture unrelated Zig state"
     );
+}
+
+#[test]
+fn save_with_nothing_to_save_writes_no_archive_and_reports_no_saved_state() {
+    // #5157: xwin served from the read-only lower cache leaves no
+    // Soldr-owned dirs to archive. `prepare --save` must not claim it
+    // saved state when it wrote nothing.
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
+    let archive = tmp.path().join("prepared.tar.zst");
+
+    let outcome =
+        save_prepare_state(&archive, &paths, "aarch64-pc-windows-msvc").expect("save prepare");
+
+    assert_eq!(outcome, PrepareSaveOutcome::NothingToSave);
+    assert!(!archive.exists(), "no archive may be written");
+    let report = outcome.report(&archive);
+    assert!(
+        report.contains("soldr prepare: nothing to save"),
+        "{report}"
+    );
+    assert!(!report.contains("saved state"), "{report}");
+}
+
+#[test]
+fn save_with_state_reports_saved_state() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    let paths = SoldrPaths::with_root(tmp.path().join("soldr"));
+    let marker = paths.root.join("sdk").join("ready");
+    std::fs::create_dir_all(marker.parent().expect("sdk parent")).expect("mkdir sdk");
+    std::fs::write(&marker, b"sdk").expect("write marker");
+    let archive = tmp.path().join("prepared.tar.zst");
+
+    let outcome =
+        save_prepare_state(&archive, &paths, "aarch64-pc-windows-msvc").expect("save prepare");
+
+    assert_eq!(outcome, PrepareSaveOutcome::Saved);
+    assert!(archive.metadata().expect("archive").len() > 0);
+    assert!(outcome.report(&archive).contains("saved state to"));
 }
