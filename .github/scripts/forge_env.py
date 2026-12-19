@@ -595,7 +595,12 @@ def _acquire_node_slot(
         return SlotAcquisition(None, "temp-cache-root")
     slot: Path | None
     if runner_slot:
-        slot = root
+        # soldr#5145: every runner slot on a node has its own $HOME and so its
+        # own soldr broker; a root shared across slots shares one
+        # root-owner.lock that another slot's broker cannot adopt. Scope the
+        # writable root by the stable physical slot name so consecutive JIT
+        # runs on one slot still reuse it.
+        slot = root / _stable_slot_name(env)
         reason = "node-pr-zccache-clone" if pr_clone_slot else "node-runner-slot"
         print(f"forge_env: using runner slot {slot}")
     else:

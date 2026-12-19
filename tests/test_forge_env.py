@@ -201,7 +201,12 @@ def test_trusted_push_on_leased_dell_cold_and_warm(
     assert "::warning::" not in out
 
     expected_root = (
-        node / "zccache" / "soldr-host-ci" / "x86_64-unknown-linux-gnu" / "host-ci"
+        node
+        / "zccache"
+        / "soldr-host-ci"
+        / "x86_64-unknown-linux-gnu"
+        / "dell-e640-dyn-forge-ci-3"
+        / "host-ci"
     ).resolve()
     assert github_env.read_text(encoding="utf-8").splitlines() == [
         "FORGE_ENV_VERSION=1",
@@ -286,7 +291,11 @@ def test_same_repo_pr_with_writable_zccache_clone_uses_node_mode(
 
     got = _read_kv(github_env)
     expected_root = (
-        clone.resolve() / "soldr-host-ci" / "x86_64-unknown-linux-gnu" / "host-ci"
+        clone.resolve()
+        / "soldr-host-ci"
+        / "x86_64-unknown-linux-gnu"
+        / "dell-e640-dyn-forge-ci-4"
+        / "host-ci"
     )
     assert got["FORGE_CI"] == "1"
     assert got["FORGE_LEASED"] == "1"
@@ -754,7 +763,10 @@ def test_select_reexports_cache_root_after_setup_soldr(tmp_path: Path) -> None:
     }
     contract = mod.probe(env, "x", rt, ws)
     root = Path(contract.cache_root)
-    assert root == (node / "zccache" / "soldr-host-ci" / "x" / "host-ci").resolve()
+    assert (
+        root
+        == (node / "zccache" / "soldr-host-ci" / "x" / "local" / "host-ci").resolve()
+    )
     assert root.is_dir() and not root.is_symlink()
 
     # Simulate setup-soldr overwriting SOLDR_CACHE_DIR / ZCCACHE_CACHE_DIR.
@@ -1630,3 +1642,50 @@ def test_prune_keeps_every_live_version_and_unversioned_paths(tmp_path: Path) ->
     ]
     assert mod.has_live_zccache_version(tmp_path, ("1.15.28",))
     assert not mod.has_live_zccache_version(tmp_path, ("1.15.30",))
+
+
+def _runner_slot_root(
+    mod, tmp_path: Path, node: Path, runner_name: str, tag: str
+) -> Path:
+    github_env = tmp_path / f"github-env-{tag}"
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": runner_name,
+        "RUNNER_LABELS": '["self-hosted","lease-0123456789abcdef01234567"]',
+        "FORGE_NODE_CACHE": "1",
+        "FORGE_NODE_CACHE_TRUST": "trusted",
+        "SOLDR_CACHE_DIR": str(node / "soldr"),
+        "ZCCACHE_CACHE_DIR": str(node / "zccache"),
+        "CARGO_HOME": str(node / "cargo"),
+        "RUSTUP_HOME": str(node / "rustup"),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(github_env),
+    }
+    mod.probe(
+        env, "x86_64-unknown-linux-gnu", tmp_path / f"rt-{tag}", tmp_path / f"ws-{tag}"
+    )
+    got = _read_kv(github_env)
+    assert got["SOLDR_CACHE_DIR"] == got["FORGE_CACHE_ROOT"]
+    return Path(got["SOLDR_CACHE_DIR"])
+
+
+def test_runner_slots_on_one_node_get_distinct_soldr_roots(tmp_path: Path) -> None:
+    """soldr#5145: each runner slot has its own broker, so it needs its own root.
+
+    Concurrent slots on one Dell host shared one ``SOLDR_CACHE_DIR`` and so one
+    ``root-owner.lock``; a second slot's soldr generation then found a live
+    owner its own broker could not adopt and exited 1 (NotRunning).
+    """
+    mod = _load_script()
+    node = tmp_path / "node"
+    for name in ("soldr", "zccache", "cargo", "rustup"):
+        (node / name).mkdir(parents=True)
+    s4 = _runner_slot_root(mod, tmp_path, node, "dell-e640-dyn-forge-ci-s4", "a")
+    s5 = _runner_slot_root(mod, tmp_path, node, "dell-e640-dyn-forge-ci-s5", "b")
+    assert s4 != s5
+    assert not s4.is_relative_to(s5) and not s5.is_relative_to(s4)
+    # Consecutive JIT runners on one physical slot reuse that slot's root.
+    s4_again = _runner_slot_root(
+        mod, tmp_path, node, "dell-e640-dyn-forge-ci-s4-jit-0a1b2c", "c"
+    )
+    assert s4_again == s4
