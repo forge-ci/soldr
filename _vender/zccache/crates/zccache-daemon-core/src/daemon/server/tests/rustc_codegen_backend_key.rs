@@ -61,9 +61,15 @@ fn same_plugin_bytes_at_different_paths_share_a_key() {
     let source = tmp.path().join("lib.rs");
     write_file(&compiler, b"fake rustc");
     write_file(&source, b"pub fn f() {}");
-    let a = tmp.path().join("a/rustc-codegen-forge-1/librustc_codegen_forge.so");
-    let b = tmp.path().join("b/rustc-codegen-forge-1/librustc_codegen_forge.so");
-    let other = tmp.path().join("c/rustc-codegen-forge-2/librustc_codegen_forge.so");
+    let a = tmp
+        .path()
+        .join("a/rustc-codegen-forge-1/librustc_codegen_forge.so");
+    let b = tmp
+        .path()
+        .join("b/rustc-codegen-forge-1/librustc_codegen_forge.so");
+    let other = tmp
+        .path()
+        .join("c/rustc-codegen-forge-2/librustc_codegen_forge.so");
     write_file(&a, b"forge plugin v1");
     write_file(&b, b"forge plugin v1");
     write_file(&other, b"forge plugin v2");
@@ -72,7 +78,10 @@ fn same_plugin_bytes_at_different_paths_share_a_key() {
 
     let at_a = key(vec![format!("-Zcodegen-backend={}", a.display())]);
     let at_b = key(vec![format!("-Zcodegen-backend={}", b.display())]);
-    let split_form = key(vec!["-Z".into(), format!("codegen-backend={}", b.display())]);
+    let split_form = key(vec![
+        "-Z".into(),
+        format!("codegen-backend={}", b.display()),
+    ]);
     let changed = key(vec![format!("-Zcodegen-backend={}", other.display())]);
     let llvm = key(Vec::new());
 
