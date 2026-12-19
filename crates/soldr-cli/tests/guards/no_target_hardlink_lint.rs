@@ -67,13 +67,30 @@ fn walk_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Lines outside `#[cfg(test)] mod` blocks that call `hard_link(`. The
-/// in-file test module convention is a trailing `#[cfg(test)]`, so
-/// everything after the first one is treated as test code.
+/// Lines before the trailing `#[cfg(test)] mod` that call `hard_link(`.
+/// The in-file test module convention is a trailing `#[cfg(test)]` module,
+/// so everything after it is test code. A `#[cfg(test)]` on any other item
+/// (a helper fn, a thread_local) does not end the production code.
 fn production_hard_link_lines(text: &str) -> Vec<usize> {
-    let production = text.split("#[cfg(test)]").next().unwrap_or(text);
-    production
-        .lines()
+    let lines: Vec<&str> = text.lines().collect();
+    let test_module_start = lines
+        .iter()
+        .enumerate()
+        .find(|(index, line)| {
+            line.trim() == "#[cfg(test)]"
+                && lines[index + 1..]
+                    .iter()
+                    .map(|next| next.trim())
+                    .find(|next| !next.is_empty() && !next.starts_with("#["))
+                    .is_some_and(|item| {
+                        item.starts_with("mod ")
+                            || item.starts_with("pub mod ")
+                            || item.starts_with("pub(crate) mod ")
+                    })
+        })
+        .map_or(lines.len(), |(index, _)| index);
+    lines[..test_module_start]
+        .iter()
         .enumerate()
         .filter(|(_, line)| {
             let line = line.trim_start();
