@@ -78,8 +78,8 @@ fn forge_builds_a_thin_lto_staticlib() {
         .join("target")
         .join("release")
         .join("libforge_lto_probe.a");
-    let bytes = std::fs::read(&archive)
-        .unwrap_or_else(|e| panic!("read {}: {e}", archive.display()));
+    let bytes =
+        std::fs::read(&archive).unwrap_or_else(|e| panic!("read {}: {e}", archive.display()));
     assert!(
         bytes.windows(SYMBOL.len()).any(|w| w == SYMBOL),
         "{} does not export {}",
