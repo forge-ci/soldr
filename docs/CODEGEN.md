@@ -15,8 +15,11 @@ builds use Rust 1.100.1. The lint library declares nightly-2026-11-13 and
 uses Dylint 6.6.0 with its matching driver.
 
 The [published catalogue](https://github.com/zackees/soldr-toolchain/issues/243)
-provides Forge v0.2.2 for Rust 1.99.1, 1.100.1 and nightly-2026-11-13
+provides Forge v0.2.3 for Rust 1.99.1, 1.100.1 and nightly-2026-11-13
 on x86-64 and ARM64 GNU Linux, ARM64 macOS and x86-64 Windows MSVC.
+v0.2.3 compiles `staticlib` and `cdylib` crates with `-C lto` natively
+(0xtlt/forge#1450), so a release profile with `lto = "thin"` needs no
+LLVM pin (soldr#5174).
 On ARM64 macOS, select it explicitly with `SOLDR_CODEGEN_BACKEND=forge`;
 `auto` keeps LLVM there until a native evaluation supports changing the
 default (soldr#5161). Upstream marks the Windows target experimental
