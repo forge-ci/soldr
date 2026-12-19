@@ -21,6 +21,7 @@ use std::{
 
 use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths, TargetTriple};
 use crate::dylint_toolchain::DylintToolchainPlan;
+use crate::fetch::DylintDriverVersion;
 use crate::resolve_toolchain_binary_for_channel;
 
 use super::{
@@ -415,6 +416,30 @@ exec "$dir/dylint-driver-real" "$@"
     )
 }
 
+/// Refuse, in milliseconds instead of after minutes of compiling, a source
+/// build that cannot succeed: Dylint 6.2.x and older check out rust-clippy at
+/// `master` in `dylint_driver`'s build script, and rust-clippy's default
+/// branch is now `main`, so the build dies with "`revparse_ext` failed for
+/// `master`" for every nightly since 2025-05-14 (gh-runner remote gate on
+/// dell-jw22zc3, 2026-12-19). Upgrading soldr is the only fix.
+pub(super) fn refuse_unbuildable_driver_source(
+    plan: &DylintToolchainPlan,
+    version: DylintDriverVersion,
+) -> Result<(), SoldrError> {
+    if version.source_buildable_for(&plan.channel) {
+        return Ok(());
+    }
+    Err(SoldrError::Other(format!(
+        "refused: dylint_driver v{version} cannot be built from source for {channel}. Its build \
+         script checks out rust-clippy at `master`, which no longer exists (rust-clippy's \
+         default branch is `main`; Dylint v{first} and later use it). Upgrade soldr to one \
+         that pins cargo-dylint v{first} or later, or point DYLINT_DRIVER_PATH at a directory \
+         holding a v{version} driver for {channel}.",
+        channel = plan.channel,
+        first = DylintDriverVersion::FIRST_SOURCE_BUILDABLE,
+    )))
+}
+
 /// The marker this exact `(plan, cargo_dylint_version, host)` combination
 /// must match for a cached build to be reused.
 pub(super) fn local_driver_build_marker(
@@ -498,7 +523,7 @@ pub(super) fn driver_build_satisfied(
 pub(super) fn ensure_local_driver_build(
     plan: &DylintToolchainPlan,
     paths: &SoldrPaths,
-    cargo_dylint_version: &str,
+    version: DylintDriverVersion,
 ) -> Result<(), SoldrError> {
     if !local_driver_build_fallback_enabled() {
         return Err(SoldrError::Other(format!(
@@ -506,9 +531,12 @@ pub(super) fn ensure_local_driver_build(
         )));
     }
     refuse_local_build_under_strict_trust()?;
+    refuse_unbuildable_driver_source(plan, version)?;
 
+    let cargo_dylint_version = version.to_string();
+    let cargo_dylint_version = cargo_dylint_version.as_str();
     let qualified_channel = qualified_driver_channel(plan)?;
-    let driver_dir = driver_root(paths).join(&qualified_channel);
+    let driver_dir = driver_root(paths, version).toolchain_dir(&qualified_channel);
     let host_triple = TargetTriple::host()?.triple();
     let marker = local_driver_build_marker(plan, cargo_dylint_version, &host_triple);
 

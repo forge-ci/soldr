@@ -75,6 +75,7 @@ use std::{
 
 use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths, TargetTriple};
 use crate::dylint_toolchain::{is_fully_qualified_nightly, DylintToolchainPlan};
+use crate::fetch::{DylintDriverRoot, DylintDriverVersion};
 use crate::resolve_toolchain_binary_for_channel;
 
 /// Why the bounded `-V` probe did not hand back a usable driver.
@@ -135,7 +136,7 @@ pub(crate) fn should_evict_cached_driver(verdict: DriverProbeVerdict) -> bool {
 /// on `ProbeTimedOut` (soldr#2436).
 pub(crate) fn evict_cached_driver_if_unusable(
     paths: &SoldrPaths,
-    version: &str,
+    version: DylintDriverVersion,
     channel: &str,
     verdict: DriverProbeVerdict,
     probe_error: &SoldrError,
@@ -199,7 +200,9 @@ pub(crate) fn probe_prebuilt_driver(
     paths: &SoldrPaths,
 ) -> Result<PathBuf, (DriverProbeVerdict, SoldrError)> {
     let unusable = |error: SoldrError| (DriverProbeVerdict::NoUsableDriver, error);
-    let driver_dir = driver_root(paths).join(qualified_driver_channel(plan).map_err(unusable)?);
+    let expected = DylintDriverVersion::pinned().map_err(unusable)?;
+    let driver_dir = driver_root(paths, expected)
+        .toolchain_dir(&qualified_driver_channel(plan).map_err(unusable)?);
     let driver = ["dylint-driver", "dylint-driver.exe", "dylint-driver.cmd"]
         .into_iter()
         .map(|name| driver_dir.join(name))
@@ -212,13 +215,6 @@ pub(crate) fn probe_prebuilt_driver(
             ))
         })?;
 
-    let expected = crate::fetch::known_tools::lookup_by_crate("cargo-dylint")
-        .and_then(|spec| spec.pinned_version)
-        .ok_or_else(|| {
-            unusable(SoldrError::Other(
-                "cargo-dylint must have a registry pin".into(),
-            ))
-        })?;
     let mut command = std::process::Command::new(&driver);
     command
         .arg("-V")
@@ -247,12 +243,13 @@ pub(crate) fn probe_prebuilt_driver(
             &format!("version probe exited with {status}"),
         )));
     }
-    let actual = dylint_driver_version(&stdout);
+    let actual = DylintDriverVersion::from_driver_banner(&stdout);
     if actual != Some(expected) {
+        let actual = actual.map_or_else(|| format!("{:?}", stdout.trim()), |v| v.to_string());
         return Err(unusable(unavailable_driver_error(
             plan,
             &driver_dir,
-            &format!("driver version is {actual:?}, expected {expected:?}"),
+            &format!("driver version is {actual}, expected {expected}"),
         )));
     }
     write_cached_driver_probe(&driver_dir, &driver, plan, expected);
@@ -274,7 +271,7 @@ struct DriverProbeCache {
 fn driver_probe_stamp(
     driver: &Path,
     plan: &DylintToolchainPlan,
-    version: &str,
+    version: DylintDriverVersion,
 ) -> Option<DriverProbeCache> {
     let meta = std::fs::metadata(driver).ok()?;
     let modified = meta
@@ -296,7 +293,7 @@ fn cached_driver_probe_matches(
     driver_dir: &Path,
     driver: &Path,
     plan: &DylintToolchainPlan,
-    expected_version: &str,
+    expected_version: DylintDriverVersion,
 ) -> bool {
     let Some(expected) = driver_probe_stamp(driver, plan, expected_version) else {
         return false;
@@ -311,7 +308,7 @@ fn write_cached_driver_probe(
     driver_dir: &Path,
     driver: &Path,
     plan: &DylintToolchainPlan,
-    version: &str,
+    version: DylintDriverVersion,
 ) {
     let Some(stamp) = driver_probe_stamp(driver, plan, version) else {
         return;
@@ -409,13 +406,16 @@ fn run_version_probe(
 }
 
 /// Where cargo-dylint keeps its per-toolchain drivers. An explicit
-/// `DYLINT_DRIVER_PATH` always wins; otherwise soldr owns the location.
-fn driver_root(paths: &SoldrPaths) -> PathBuf {
+/// `DYLINT_DRIVER_PATH` always wins; otherwise soldr owns the location, and
+/// scopes it to `version` (`<root>/dylint/drivers/v<version>`), so a soldr
+/// pinning another cargo-dylint never finds, rejects or overwrites this
+/// one's drivers (gh-runner remote gate, 2026-12-19).
+pub(crate) fn driver_root(paths: &SoldrPaths, version: DylintDriverVersion) -> DylintDriverRoot {
     crate::core::EnvKey::DylintDriverPath
         .get_os()
         .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| paths.root.join("dylint").join("drivers"))
+        .map(|value| DylintDriverRoot::caller_override(PathBuf::from(value)))
+        .unwrap_or_else(|| DylintDriverRoot::soldr_owned(&paths.root, version))
 }
 
 /// cargo-dylint's driver directory name: `<nightly>-<host triple>`.
@@ -535,10 +535,8 @@ pub(crate) async fn ensure_prebuilt_driver(
     if !local_build_fallback_applies(verdict) {
         return Err(probe_error);
     }
-    let version = crate::fetch::known_tools::lookup_by_crate("cargo-dylint")
-        .and_then(|spec| spec.pinned_version)
-        .ok_or_else(|| SoldrError::Other("cargo-dylint must have a registry pin".into()))?;
-    let root = driver_root(paths);
+    let version = DylintDriverVersion::pinned()?;
+    let root = driver_root(paths, version);
     let (installed_from_catalogue, catalogue_outcome) =
         match crate::fetch::ensure_dylint_driver(paths, version, &plan.channel, &root).await {
             Ok(Some(_)) => (true, probe_prebuilt_driver(plan, paths).map(|_| ())),
@@ -578,7 +576,7 @@ pub(crate) async fn ensure_prebuilt_driver(
         return Err(catalogue_error);
     }
 
-    unpublished_driver_pin_check(plan, version)?;
+    unpublished_driver_pin_check(plan, &version.to_string())?;
 
     // Tier 2 (soldr#2349): the catalogue has no asset for this nightly +
     // host — routine on macOS/Windows, where the catalogue does not
@@ -603,7 +601,7 @@ pub(crate) async fn ensure_prebuilt_driver(
     if crate::wrapper::allow_dylint_driver_build() {
         eprintln!(
             "{}",
-            driver_source_build_warning(plan, version, &catalogue_error)
+            driver_source_build_warning(plan, &version.to_string(), &catalogue_error)
         );
         Ok(())
     } else {
@@ -751,8 +749,12 @@ pub(crate) fn apply_dylint_driver_path(command: &mut std::process::Command) {
     let Ok(paths) = crate::core::SoldrPaths::new() else {
         return;
     };
-    let driver_dir = paths.root.join("dylint").join("drivers");
-    if std::fs::create_dir_all(&driver_dir).is_err() {
+    let Ok(version) = DylintDriverVersion::pinned() else {
+        return;
+    };
+    let root = DylintDriverRoot::soldr_owned(&paths.root, version);
+    let driver_dir = root.path();
+    if std::fs::create_dir_all(driver_dir).is_err() {
         // Best-effort: if the directory cannot be created, fall back
         // to the tool's own default rather than pointing at a
         // nonexistent path.
