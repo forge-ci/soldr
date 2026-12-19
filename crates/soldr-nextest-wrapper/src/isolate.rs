@@ -65,10 +65,11 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// refused by, the runner's image.
 /// Likewise a runner's per-job Cargo mirror (`FORGE_CARGO_MIRROR_CONFIG`)
 /// would inject `--config <path>` into test-spawned `soldr cargo` argv.
-const OUTER_SESSION_ENVS: [EnvKey; 14] = [
+const OUTER_SESSION_ENVS: [EnvKey; 15] = [
     EnvKey::ForgeCargoMirrorConfig,
     EnvKey::ForgeNodeCache,
     EnvKey::SoldrBrokerService,
+    EnvKey::SoldrBrokerWantedVersion,
     EnvKey::SoldrBuildSessionId,
     EnvKey::SoldrCacheEnabled,
     EnvKey::SoldrEffectiveRustcWrapper,

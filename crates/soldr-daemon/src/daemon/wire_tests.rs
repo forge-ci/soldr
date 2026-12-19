@@ -374,6 +374,7 @@ fn status_response_round_trips_with_cook_stats() {
         in_flight_compiles: Some(5),
         maintenance_active: Some(false),
         admission: None,
+        package_version: Some("0.9.68+patch.afb40697c387".to_string()),
     };
     let resp = Response::Status(info.clone());
     let bytes = encode_response(&resp);
@@ -404,6 +405,7 @@ fn status_in_flight_count_distinguishes_absent_from_zero() {
         in_flight_compiles: None,
         maintenance_active: Some(false),
         admission: None,
+        package_version: None,
     };
     for expected in [None, Some(false), Some(true)] {
         info.maintenance_active = expected;

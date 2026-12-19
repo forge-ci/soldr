@@ -601,6 +601,13 @@ pub struct StatusInfo {
     pub maintenance_active: Option<bool>,
     #[serde(default)]
     pub admission: Option<crate::core::wire::proto::WireAdmissionProgress>,
+    /// soldr#5210: the daemon's package version (`CARGO_PKG_VERSION`). One
+    /// daemon owns a root across versions (soldr#4339), so a client of
+    /// another version must ask the owner's route for this version, and
+    /// `soldr daemon status` reports it instead of the CLI's own. `None` from
+    /// an image that predates the field: unknown, never assumed equal.
+    #[serde(default)]
+    pub package_version: Option<String>,
 }
 
 /// Canonical `compile_backend` value emitted by the daemon. The
@@ -731,6 +738,7 @@ mod tests {
             in_flight_compiles: Some(0),
             maintenance_active: Some(false),
             admission: None,
+            package_version: None,
         };
         assert_eq!(info.cook_stats_or_zero(), CookStats::default());
     }

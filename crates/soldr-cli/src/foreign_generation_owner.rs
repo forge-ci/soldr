@@ -30,9 +30,12 @@ pub(crate) enum ForeignRouteResolution {
     UseOwn,
     /// A live foreign generation owns this root and speaks our exact
     /// [`PROTOCOL_VERSION`]; callers may route directly to `owner.generation`.
+    /// Its route admits only the owner's package version, so every Hello on
+    /// it must send `wanted_version` (soldr#5210).
     AdoptForeign {
         owner: GenerationOwner,
         info: Box<StatusInfo>,
+        wanted_version: String,
     },
     /// A live foreign generation owns this root but is incompatible or
     /// unreachable on control; fail fast instead of spawning doomed children.
@@ -48,10 +51,36 @@ pub(crate) fn resolve_compile_route(
     paths: &SoldrPaths,
     own_service: &str,
 ) -> ForeignRouteResolution {
-    resolve_compile_route_with(paths, own_service, |service| {
-        let sock = client::default_sock_path(paths);
-        with_service_override(service, || client::status(&sock))
-    })
+    resolve_compile_route_with(
+        paths,
+        own_service,
+        |service| {
+            let sock = client::default_sock_path(paths);
+            with_service_override(service, || client::status(&sock))
+        },
+        route_admitted_version,
+    )
+}
+
+/// The package version `service`'s registered route admits, read from its
+/// `.servicedef.v2`. Fallback for an owner that predates
+/// [`StatusInfo::package_version`] (soldr#5210).
+fn route_admitted_version(service: &str) -> Option<String> {
+    crate::daemon::service_definition::route_admitted_version(
+        &running_process::broker::protocol_v2::service_definition_dir_v2(),
+        service,
+    )
+}
+
+/// The owner's package version: what it reports, else what its route admits.
+fn owner_package_version(
+    info: &StatusInfo,
+    service: &str,
+    route_version: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    // RED stub (soldr#5210): the owner is assumed to be this soldr's version.
+    let _ = (info, route_version(service));
+    Some(crate::broker_route_version::own_version().to_string())
 }
 
 /// Bounded grace window when a foreign generation's claim is still visible on
@@ -64,6 +93,7 @@ fn resolve_compile_route_with(
     paths: &SoldrPaths,
     own_service: &str,
     probe_status: impl Fn(&str) -> Result<StatusInfo, client::ClientError>,
+    route_version: impl Fn(&str) -> Option<String>,
 ) -> ForeignRouteResolution {
     resolve_compile_route_with_grace(
         paths,
@@ -71,6 +101,7 @@ fn resolve_compile_route_with(
         FOREIGN_NOT_RUNNING_GRACE,
         FOREIGN_NOT_RUNNING_POLL,
         probe_status,
+        route_version,
     )
 }
 
@@ -80,6 +111,7 @@ fn resolve_compile_route_with_grace(
     not_running_grace: Duration,
     poll_interval: Duration,
     probe_status: impl Fn(&str) -> Result<StatusInfo, client::ClientError>,
+    route_version: impl Fn(&str) -> Option<String>,
 ) -> ForeignRouteResolution {
     let deadline = Instant::now() + not_running_grace;
     loop {
@@ -94,19 +126,35 @@ fn resolve_compile_route_with_grace(
             return ForeignRouteResolution::UseOwn;
         }
         match probe_status(&owner.generation) {
-            Ok(info) if info.version == PROTOCOL_VERSION => {
+            Ok(info) => {
+                let owner_version = owner_package_version(&info, &owner.generation, &route_version);
+                let own_version = crate::broker_route_version::own_version();
+                if info.version != PROTOCOL_VERSION {
+                    return ForeignRouteResolution::IncompatibleForeign {
+                        owner,
+                        reason: format!(
+                            "protocol mismatch: the root owner is soldr {} (daemon protocol {}), \
+                             this is soldr {own_version} (protocol {PROTOCOL_VERSION})",
+                            owner_version.as_deref().unwrap_or("of an unknown version"),
+                            info.version,
+                        ),
+                    };
+                }
+                let Some(wanted_version) = owner_version else {
+                    return ForeignRouteResolution::IncompatibleForeign {
+                        owner,
+                        reason: format!(
+                            "the root owner speaks protocol {PROTOCOL_VERSION} like this soldr \
+                             {own_version}, but its package version is unknown (it reports none \
+                             and its route has no readable service definition), so its route \
+                             cannot be asked for"
+                        ),
+                    };
+                };
                 return ForeignRouteResolution::AdoptForeign {
                     owner,
                     info: Box::new(info),
-                };
-            }
-            Ok(info) => {
-                return ForeignRouteResolution::IncompatibleForeign {
-                    owner,
-                    reason: format!(
-                        "protocol mismatch (active daemon protocol={}, this cli protocol={})",
-                        info.version, PROTOCOL_VERSION
-                    ),
+                    wanted_version,
                 };
             }
             Err(client::ClientError::NotRunning) if Instant::now() < deadline => {
@@ -134,8 +182,9 @@ pub(crate) fn incompatible_foreign_owner_message(
     format!(
         "soldr root ownership is held by another live generation on {}: \
          route {} (pid {}, image {}): {reason}. \
-         Run `soldr daemon status` to inspect it, `soldr daemon stop` to stop it cleanly, \
-         or set SOLDR_CACHE_DIR=<scratch dir> for an isolated root (soldr#4757).",
+         Run `soldr daemon status` to inspect it, `soldr daemon stop` when it is idle to \
+         stop it cleanly (it drains in-flight compiles first) so this soldr can own the root, \
+         or set SOLDR_CACHE_DIR=<scratch dir> for an isolated root (soldr#4757, soldr#5210).",
         paths.root.display(),
         owner.generation,
         owner.pid,
@@ -161,7 +210,14 @@ pub(crate) fn resolve_session_service_name() -> io::Result<String> {
     };
     match resolve_compile_route(&paths, &own) {
         ForeignRouteResolution::UseOwn => Ok(own),
-        ForeignRouteResolution::AdoptForeign { owner, .. } => Ok(owner.generation),
+        ForeignRouteResolution::AdoptForeign {
+            owner,
+            wanted_version,
+            ..
+        } => {
+            crate::broker_route_version::remember_adopted_route(&owner.generation, &wanted_version);
+            Ok(owner.generation)
+        }
         ForeignRouteResolution::IncompatibleForeign { owner, reason } => Err(io::Error::new(
             io::ErrorKind::AddrInUse,
             incompatible_foreign_owner_message(&paths, &owner, &reason),
@@ -182,7 +238,10 @@ pub(crate) fn handle_foreign_daemon_status(
         return Ok(false);
     };
     match with_service_override(&owner.generation, || client::status(sock)) {
-        Ok(info) => {
+        Ok(mut info) => {
+            // soldr#5210: report the owner's version, never this CLI's.
+            info.package_version =
+                owner_package_version(&info, &owner.generation, route_admitted_version);
             if json {
                 println!(
                     "{}",
@@ -195,6 +254,7 @@ pub(crate) fn handle_foreign_daemon_status(
                         "generation": info.generation,
                         "uptime_secs": info.uptime_secs,
                         "protocol_version": info.version,
+                        "pkg_version": info.package_version,
                         "root": paths.root,
                     })
                 );
@@ -302,6 +362,148 @@ mod tests {
         daemon.pid
     }
 
+    fn no_servicedef(_service: &str) -> Option<String> {
+        None
+    }
+
+    fn status_with_package(version: u32, pid: u32, package: Option<&str>) -> StatusInfo {
+        StatusInfo {
+            package_version: package.map(str::to_string),
+            ..status_with_protocol(version, pid)
+        }
+    }
+
+    fn adopted_version(resolution: ForeignRouteResolution) -> String {
+        match resolution {
+            ForeignRouteResolution::AdoptForeign {
+                owner,
+                wanted_version,
+                ..
+            } => {
+                assert_eq!(owner.generation, "soldr-daemon-gen-a");
+                wanted_version
+            }
+            other => panic!("expected AdoptForeign, got {other:?}"),
+        }
+    }
+
+    /// soldr#5210: a 0.9.69-style client on a root a 0.9.68-style daemon
+    /// owns, same protocol, asks the owner's route for the owner's version
+    /// (the only one its servicedef admits), not its own.
+    #[test]
+    fn adopting_an_older_package_owner_wants_the_owner_version() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(tmp.path().join("root"));
+        let pid = write_claim(&paths, "soldr-daemon-gen-a");
+        let resolution = resolve_compile_route_with(
+            &paths,
+            "soldr-daemon-gen-b",
+            |_| {
+                Ok(status_with_package(
+                    PROTOCOL_VERSION,
+                    pid,
+                    Some("0.0.1-older-5210"),
+                ))
+            },
+            no_servicedef,
+        );
+        assert_eq!(adopted_version(resolution), "0.0.1-older-5210");
+    }
+
+    /// soldr#5210, the other direction: an older client on a root a newer
+    /// owner holds, same protocol.
+    #[test]
+    fn adopting_a_newer_package_owner_wants_the_owner_version() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(tmp.path().join("root"));
+        let pid = write_claim(&paths, "soldr-daemon-gen-a");
+        let resolution = resolve_compile_route_with(
+            &paths,
+            "soldr-daemon-gen-b",
+            |_| Ok(status_with_package(PROTOCOL_VERSION, pid, Some("99.0.0"))),
+            no_servicedef,
+        );
+        assert_eq!(adopted_version(resolution), "99.0.0");
+    }
+
+    /// An owner that predates `StatusInfo::package_version` (0.9.68 and 0.9.69
+    /// as released) is still adoptable: its route's servicedef names the
+    /// version it admits.
+    #[test]
+    fn owner_predating_package_version_is_adopted_by_its_servicedef_version() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(tmp.path().join("root"));
+        let pid = write_claim(&paths, "soldr-daemon-gen-a");
+        let resolution = resolve_compile_route_with(
+            &paths,
+            "soldr-daemon-gen-b",
+            |_| Ok(status_with_package(PROTOCOL_VERSION, pid, None)),
+            |service| {
+                assert_eq!(service, "soldr-daemon-gen-a");
+                Some("0.9.68+patch.afb40697c387".to_string())
+            },
+        );
+        assert_eq!(adopted_version(resolution), "0.9.68+patch.afb40697c387");
+    }
+
+    /// Without any way to learn the owner's version there is nothing to ask
+    /// its route for: fail fast before any Hello, naming this soldr.
+    #[test]
+    fn owner_of_unknown_package_version_fails_fast() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(tmp.path().join("root"));
+        let pid = write_claim(&paths, "soldr-daemon-gen-a");
+        let resolution = resolve_compile_route_with(
+            &paths,
+            "soldr-daemon-gen-b",
+            |_| Ok(status_with_package(PROTOCOL_VERSION, pid, None)),
+            no_servicedef,
+        );
+        match resolution {
+            ForeignRouteResolution::IncompatibleForeign { reason, .. } => {
+                assert!(reason.contains("package version is unknown"), "{reason}");
+                assert!(
+                    reason.contains(crate::broker_route_version::own_version()),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected IncompatibleForeign, got {other:?}"),
+        }
+    }
+
+    /// Incompatible protocols still fail fast, and the message names both
+    /// package versions and the remedy (soldr#5210 option B).
+    #[test]
+    fn protocol_mismatch_names_both_versions_and_the_remedy() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(tmp.path().join("root"));
+        let pid = write_claim(&paths, "soldr-daemon-gen-a");
+        let resolution = resolve_compile_route_with(
+            &paths,
+            "soldr-daemon-gen-b",
+            |_| {
+                Ok(status_with_package(
+                    PROTOCOL_VERSION + 1,
+                    pid,
+                    Some("0.0.1-older-5210"),
+                ))
+            },
+            no_servicedef,
+        );
+        let ForeignRouteResolution::IncompatibleForeign { owner, reason } = resolution else {
+            panic!("expected IncompatibleForeign, got {resolution:?}");
+        };
+        let message = incompatible_foreign_owner_message(&paths, &owner, &reason);
+        for needle in [
+            "0.0.1-older-5210",
+            crate::broker_route_version::own_version(),
+            "soldr daemon stop",
+            "SOLDR_CACHE_DIR",
+        ] {
+            assert!(message.contains(needle), "missing {needle:?} in {message}");
+        }
+    }
+
     fn status_with_protocol(version: u32, pid: u32) -> StatusInfo {
         StatusInfo {
             version,
@@ -316,6 +518,7 @@ mod tests {
             in_flight_compiles: Some(0),
             maintenance_active: Some(false),
             admission: None,
+            package_version: None,
         }
     }
 
@@ -325,10 +528,15 @@ mod tests {
         let paths = SoldrPaths::with_root(tmp.path().join("root"));
         let pid = write_claim(&paths, "soldr-daemon-gen-a");
 
-        let resolution = resolve_compile_route_with(&paths, "soldr-daemon-gen-b", |service| {
-            assert_eq!(service, "soldr-daemon-gen-a");
-            Ok(status_with_protocol(PROTOCOL_VERSION, pid))
-        });
+        let resolution = resolve_compile_route_with(
+            &paths,
+            "soldr-daemon-gen-b",
+            |service| {
+                assert_eq!(service, "soldr-daemon-gen-a");
+                Ok(status_with_protocol(PROTOCOL_VERSION, pid))
+            },
+            no_servicedef,
+        );
         match resolution {
             ForeignRouteResolution::AdoptForeign { owner, .. } => {
                 assert_eq!(owner.generation, "soldr-daemon-gen-a");
@@ -344,10 +552,15 @@ mod tests {
         let paths = SoldrPaths::with_root(tmp.path().join("root"));
         let pid = write_claim(&paths, "soldr-daemon-gen-a");
 
-        let resolution = resolve_compile_route_with(&paths, "soldr-daemon-gen-b", |service| {
-            assert_eq!(service, "soldr-daemon-gen-a");
-            Ok(status_with_protocol(PROTOCOL_VERSION + 1, pid))
-        });
+        let resolution = resolve_compile_route_with(
+            &paths,
+            "soldr-daemon-gen-b",
+            |service| {
+                assert_eq!(service, "soldr-daemon-gen-a");
+                Ok(status_with_protocol(PROTOCOL_VERSION + 1, pid))
+            },
+            no_servicedef,
+        );
         match resolution {
             ForeignRouteResolution::IncompatibleForeign { owner, reason } => {
                 assert_eq!(owner.generation, "soldr-daemon-gen-a");
@@ -361,9 +574,14 @@ mod tests {
     fn uses_own_route_when_no_foreign_live_owner_exists() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(tmp.path().join("root"));
-        let resolution = resolve_compile_route_with(&paths, "soldr-daemon-gen-b", |_| {
-            panic!("should not probe when no foreign owner exists");
-        });
+        let resolution = resolve_compile_route_with(
+            &paths,
+            "soldr-daemon-gen-b",
+            |_| {
+                panic!("should not probe when no foreign owner exists");
+            },
+            no_servicedef,
+        );
         assert!(matches!(resolution, ForeignRouteResolution::UseOwn));
     }
 
@@ -392,6 +610,7 @@ mod tests {
                 }
                 Err(client::ClientError::NotRunning)
             },
+            no_servicedef,
         );
         assert!(
             matches!(resolution, ForeignRouteResolution::UseOwn),

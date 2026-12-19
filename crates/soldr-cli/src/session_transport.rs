@@ -253,9 +253,9 @@ fn ensure_broker_route_on_runtime(service_name: &str, timeout: Duration) -> io::
                     client_min_protocol: ENVELOPE_VERSION as u32,
                     client_max_protocol: ENVELOPE_VERSION as u32,
                     service_name: service_name.to_string(),
-                    wanted_version:
-                        crate::daemon::backend_handle_adoption::SOLDR_DAEMON_SERVICE_VERSION
-                            .to_string(),
+                    // soldr#5210: an adopted cross-version root owner's
+                    // route admits only the owner's version.
+                    wanted_version: crate::broker_route_version::wanted_version_for(service_name),
                     client_version: env!("CARGO_PKG_VERSION").to_string(),
                     request_id: format!("soldr-route-{}", std::process::id()),
                     peer_pid: std::process::id(),
@@ -677,8 +677,10 @@ where
                 }
                 Some(HelloReplyResult::Refused(refused)) => {
                     let (wrapper, service) = crate::route_refusal::wrapper_and_service();
-                    let wanted =
-                        crate::daemon::backend_handle_adoption::SOLDR_DAEMON_SERVICE_VERSION;
+                    let wanted = service.as_deref().map_or_else(
+                        || crate::broker_route_version::own_version().to_string(),
+                        crate::broker_route_version::wanted_version_for,
+                    );
                     let text = crate::route_refusal::describe_refusal(
                         refused.code,
                         &refused.reason,
@@ -687,7 +689,7 @@ where
                         &crate::route_refusal::RefusalContext {
                             wrapper: &wrapper,
                             wrapper_version: env!("CARGO_PKG_VERSION"),
-                            wanted_version: wanted,
+                            wanted_version: &wanted,
                             service: service.as_deref(),
                         },
                     );

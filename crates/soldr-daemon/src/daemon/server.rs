@@ -437,6 +437,7 @@ impl State {
             in_flight_compiles: Some(
                 u32::try_from(crate::daemon::inflight_compiles::count()).unwrap_or(u32::MAX),
             ),
+            package_version: None,
         }
     }
 }
