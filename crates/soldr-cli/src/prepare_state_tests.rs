@@ -159,7 +159,10 @@ fn save_with_nothing_to_save_writes_no_archive_and_reports_no_saved_state() {
     assert_eq!(outcome, PrepareSaveOutcome::NothingToSave);
     assert!(!archive.exists(), "no archive may be written");
     let report = outcome.report(&archive);
-    assert!(report.contains("soldr prepare: nothing to save"), "{report}");
+    assert!(
+        report.contains("soldr prepare: nothing to save"),
+        "{report}"
+    );
     assert!(!report.contains("saved state"), "{report}");
 }
 
