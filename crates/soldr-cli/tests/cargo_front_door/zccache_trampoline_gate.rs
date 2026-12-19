@@ -48,22 +48,25 @@ impl EntryEnv {
         command
     }
 
+    fn caller_cache_command(&self, dir: &std::path::Path) -> std::process::Command {
+        let mut command = self.command();
+        command.env_key(soldr_cli::core::EnvKey::ZccacheCacheDir, dir);
+        command
+    }
+
     fn command(&self) -> std::process::Command {
         let mut command = common::isolated_soldr_command();
         command
             // Keep every compatibility probe inside this test's Soldr-owned
-            // root.  `ZCCACHE_CACHE_DIR` below is an inherited upstream
-            // sentinel: the command must not adopt it as the daemon root.
+            // root. A caller-set `ZCCACHE_CACHE_DIR` is honoured on every
+            // host (soldr#5171), so the default probes run without one.
             .env_key(
                 soldr_cli::core::EnvKey::SoldrCacheDir,
                 self.cache_dir.path(),
             )
             .env_key(soldr_cli::core::EnvKey::Home, self.home_dir.path())
             .env_key(soldr_cli::core::EnvKey::Userprofile, self.home_dir.path())
-            .env_key(
-                soldr_cli::core::EnvKey::ZccacheCacheDir,
-                self.cache_dir.path(),
-            )
+            .env_remove_key(soldr_cli::core::EnvKey::ZccacheCacheDir)
             .env_remove_key(soldr_cli::core::EnvKey::ForgeNodeCache);
         command
     }
@@ -126,11 +129,68 @@ fn cache_root_uses_soldr_owned_resolution() {
     assert_eq!(json["owner"], "soldr");
     let root = json["cache_root"].as_str().expect("cache root string");
     assert!(root.contains("zccache"), "root: {root}");
-    assert_ne!(
-        root,
-        env.cache_dir.path().to_string_lossy(),
-        "must ignore inherited ZCCACHE_CACHE_DIR"
+}
+
+/// soldr#5171: a caller that sets `ZCCACHE_CACHE_DIR` and persists that
+/// directory (a GitHub-hosted job's Actions cache, say) must find the
+/// embedded Rust store there on every host, not only on a Forge node. The
+/// directory need not exist yet: a cold job's restore step creates nothing.
+#[test]
+fn caller_zccache_cache_dir_hosts_the_store_on_every_host() {
+    if soldr_platform::host::facts::os() == soldr_platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let env = EntryEnv::new();
+    let parent = kernal_api::fs::TemporaryDirectory::new().expect("create caller cache parent");
+    let caller = parent.path().join("tier2-zccache");
+    let daemon = common::isolated_daemon::isolated_daemon_executable(
+        &common::soldr_daemon_bin(),
+        env.cache_dir.path(),
     );
+    let output = env
+        .caller_cache_command(&caller)
+        .args(["daemon", "start"])
+        .env_key(soldr_cli::core::EnvKey::SoldrInternalDaemonExe, daemon)
+        .output()
+        .expect("start broker-owned daemon");
+    assert!(output.status.success(), "output: {}", combined(&output));
+    assert!(
+        caller.join("daemon-state").is_dir(),
+        "the embedded store must initialize under the caller's ZCCACHE_CACHE_DIR"
+    );
+    let output = env
+        .caller_cache_command(&caller)
+        .args(["zccache", "cache-root", "--json"])
+        .output()
+        .expect("query caller cache root");
+    let text = combined(&output);
+    assert!(output.status.success(), "output: {text}");
+    let json: Value = serde_json::from_str(&text).expect("cache-root JSON");
+    let caller = caller.canonicalize().expect("canonical caller path");
+    assert_eq!(json["cache_root"], caller.to_string_lossy().as_ref());
+}
+
+/// A `ZCCACHE_CACHE_DIR` Soldr injected for its own children is not a
+/// caller's choice and keeps the Soldr-owned root.
+#[test]
+fn soldr_managed_zccache_cache_dir_is_not_a_caller_choice() {
+    let env = EntryEnv::new();
+    let managed = kernal_api::fs::TemporaryDirectory::new().expect("create managed dir");
+    let output = env
+        .caller_cache_command(managed.path())
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrManagedZccacheCacheDir,
+            managed.path(),
+        )
+        .args(["zccache", "cache-root", "--json"])
+        .output()
+        .expect("query cache root");
+    let text = combined(&output);
+    assert!(output.status.success(), "output: {text}");
+    let json: Value = serde_json::from_str(&text).expect("cache-root JSON");
+    let fallback: Value =
+        serde_json::from_slice(&env.run(&["cache-root", "--json"]).stdout).expect("JSON");
+    assert_eq!(json["cache_root"], fallback["cache_root"]);
 }
 
 #[test]

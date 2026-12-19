@@ -118,7 +118,7 @@ env_keys! {
     ForgeCargoMirrorConfig = "FORGE_CARGO_MIRROR_CONFIG": Path, foreign, public, "Runner-provided path to a per-job Cargo mirror configuration. Soldr passes it before explicit Cargo --config arguments so the caller can override it.";
     ForgeCi = "FORGE_CI": Bool, foreign, public, "Forge runner marker; 1 selects the fleet broker route deadline.";
     ForgeFallbackCache = "FORGE_FALLBACK_CACHE": Enum, foreign, public, "Forge runner fallback-cache opt-in (`on`) consumed by CI cache domain selection (gh-runner#1535).";
-    ForgeNodeCache = "FORGE_NODE_CACHE": Enum, foreign, public, "Forge runner node-cache marker; only the exact value `1` enables the inherited zccache mount.";
+    ForgeNodeCache = "FORGE_NODE_CACHE": Enum, foreign, public, "Forge runner node-cache marker; the exact value `1` requires `ZCCACHE_CACHE_DIR` to be an existing provisioned mount instead of creating it.";
     ForgeNodeCacheDisabledReason = "FORGE_NODE_CACHE_DISABLED_REASON": List, foreign, public, "Comma-separated reason list explaining why Forge runner node cache was disabled (gh-runner#1535).";
     ForgeNodeCachePrScratch = "FORGE_NODE_CACHE_PR_SCRATCH": Path, foreign, public, "Per-PR scratch directory provided by Forge runner node cache (gh-runner#1535).";
     ForgeNodeCacheRestoreLog = "FORGE_NODE_CACHE_RESTORE_LOG": Path, foreign, public, "Optional append-only JSONL log path for SOLDR_TOOLCHAIN_LOWER miss records (soldr#4826).";
@@ -777,7 +777,7 @@ env_keys! {
     XdgStateHome = "XDG_STATE_HOME": Path, foreign, public, "Per-user state directory isolated by the Nextest wrapper.";
     XwinCacheDir = "XWIN_CACHE_DIR": String, foreign, public, "Foreign variable `XWIN_CACHE_DIR` read from or set for child tools.";
     ZccacheBinary = "ZCCACHE_BINARY": String, owned, internal, "Soldr internal variable `ZCCACHE_BINARY` (tests and child plumbing).";
-    ZccacheCacheDir = "ZCCACHE_CACHE_DIR": Path, owned, public, "Cache directory used by the embedded zccache service.";
+    ZccacheCacheDir = "ZCCACHE_CACHE_DIR": Path, owned, public, "Cache directory used by the embedded zccache service. A caller-set value hosts the embedded Rust store on every host and is created when missing; a value Soldr injected for its children is ignored.";
     ZccacheCacheSizeBytes = "ZCCACHE_CACHE_SIZE_BYTES": Int, owned, public, "Maximum embedded zccache disk cache size in bytes.";
     ZccacheCacheSizePercent = "ZCCACHE_CACHE_SIZE_PERCENT": Int, owned, public, "Maximum embedded zccache disk cache size as filesystem percent.";
     ZccacheDisable = "ZCCACHE_DISABLE": Bool = "0", owned, public, "Kill-switch disabling the embedded zccache compilation cache.";

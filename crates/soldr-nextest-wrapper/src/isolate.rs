@@ -49,7 +49,9 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// inheriting them would dial the caller's daemon -- or, with its private
 /// root, a route that does not exist there ("could not connect to the soldr
 /// daemon (route ...)"). The runner cache opt-in would similarly let the
-/// test's own daemon use the caller's mount instead of the private root.
+/// test's own daemon use the caller's mount instead of the private root, and
+/// so would a caller's `ZCCACHE_CACHE_DIR`, which Soldr honours on every host
+/// (soldr#5171).
 /// A runner's extraction cache override likewise bypasses the private root.
 /// An outer `soldr --no-cache` exports `SOLDR_CACHE_ENABLED=0` for its own
 /// re-entries (soldr#4447); a test's nested soldr must not inherit it, or
@@ -63,7 +65,7 @@ pub(crate) const ISOLATED_ENV: &str = "SOLDR_TEST_ISOLATED";
 /// refused by, the runner's image.
 /// Likewise a runner's per-job Cargo mirror (`FORGE_CARGO_MIRROR_CONFIG`)
 /// would inject `--config <path>` into test-spawned `soldr cargo` argv.
-const OUTER_SESSION_ENVS: [EnvKey; 13] = [
+const OUTER_SESSION_ENVS: [EnvKey; 14] = [
     EnvKey::ForgeCargoMirrorConfig,
     EnvKey::ForgeNodeCache,
     EnvKey::SoldrBrokerService,
@@ -77,6 +79,7 @@ const OUTER_SESSION_ENVS: [EnvKey; 13] = [
     EnvKey::SoldrToolchainLower,
     EnvKey::SoldrToolchainLowerStrict,
     EnvKey::RustcWrapper,
+    EnvKey::ZccacheCacheDir,
 ];
 
 /// The caller's soldr state roots, as the code under test would resolve them
