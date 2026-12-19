@@ -42,6 +42,7 @@ fn try_dispatch_pure_sync_command(
         Commands::Logs { command } => run_logs_command(command),
         Commands::Dumps { command } => crate::cook_watchdog_dump::run_dumps_command(command),
         Commands::Version { json } => run_version_command(json),
+        Commands::HostContract { file } => run_host_contract_command(file),
         Commands::SessionEnd { id, clear, json } => cache::run_session_end_command(id, clear, json),
         Commands::Broker { command } => crate::broker_cmd::run_broker_command(command),
         Commands::Verdict { args } => exit_with(crate::verdict::cli::run(&args)),
@@ -223,6 +224,7 @@ async fn dispatch_state_command(command: Commands, flags: DispatchFlags) -> Resu
         Commands::Dumps { command } => crate::cook_watchdog_dump::run_dumps_command(command),
         Commands::Cache { json, command } => run_cache_command(json, command).await,
         Commands::Version { json } => run_version_command(json),
+        Commands::HostContract { file } => run_host_contract_command(file),
         Commands::Agent { command } => exit_with(crate::host_agent_cmd::run(command).await),
         Commands::Gc {
             dry_run,

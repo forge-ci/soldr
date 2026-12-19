@@ -63,6 +63,7 @@ pub mod forge;
 /// contract and failure surface.
 pub mod forge_dispatch;
 pub mod github;
+pub mod host_contract;
 pub mod llvm;
 pub mod llvm_background;
 /// soldr#997 — `llvm-tools-linux-x64` bundle; see module docs for the distinction from [`llvm`].

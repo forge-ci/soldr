@@ -341,6 +341,17 @@ fn run_version_command(json: bool) -> Result<(), SoldrError> {
     Ok(())
 }
 
+/// `soldr host-contract [--file]`: the soldr <-> host contract as JSON.
+fn run_host_contract_command(file: bool) -> Result<(), SoldrError> {
+    use crate::fetch::host_contract::{HostContractDump, HostContractFile};
+    if file {
+        print!("{}", HostContractFile::current().to_file_text());
+    } else {
+        cache::print_json(&HostContractDump::current()?)?;
+    }
+    Ok(())
+}
+
 fn run_logs_command(command: Option<LogsSubcommand>) -> Result<(), SoldrError> {
     match command {
         // soldr#820 / soldr#3698: list, show, paths, view, prune.

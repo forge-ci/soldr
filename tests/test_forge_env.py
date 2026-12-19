@@ -1899,3 +1899,43 @@ def test_stage_save_hardlinks_instead_of_copying(tmp_path: Path) -> None:
     assert staged.stat().st_ino == obj.stat().st_ino
     mod.cleanup_stage(workspace)
     assert obj.read_bytes() == b"x" * 64
+
+
+def test_host_ci_roots_follow_the_soldr_host_contract() -> None:
+    """contracts/soldr-host-contract.v1.json `rules.host_ci` is what gh-runner's
+    repo-cache lower serves (soldr#5191): the typed roots must spell exactly
+    those templates, and the mount sharing must pick the declared root."""
+    _load_script()
+    mounts = _mounts_module()
+    contract = json.loads(
+        (REPO_ROOT / "contracts" / "soldr-host-contract.v1.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    rules = contract["rules"]["host_ci"]
+    mount = Path("/opt/forge-cache/zccache")
+    target = "x86_64-unknown-linux-gnu"
+    slot = "dell-fsx3mn2-dyn-forge-ci-6"
+
+    def expand(template: str) -> Path:
+        return Path(
+            template.replace("{mount}", str(mount))
+            .replace("{target}", target)
+            .replace("{slot}", slot)
+        )
+
+    shared = mounts.SharedLowerRoot(mount, target)
+    assert shared.domain == expand(rules["shared_lower_root"])
+    assert mounts.SlotScopedRoot(shared, slot).domain == expand(
+        rules["slot_scoped_root"]
+    )
+    by_name = {
+        "shared_lower_root": mounts.SharedLowerRoot,
+        "slot_scoped_root": mounts.SlotScopedRoot,
+    }
+    private = mounts.runner_slot_root(shared, mounts.MountSharing.PRIVATE_OVERLAY, slot)
+    writable = mounts.runner_slot_root(
+        shared, mounts.MountSharing.SHARED_WRITABLE, slot
+    )
+    assert isinstance(private, by_name[rules["private_overlay_uses"]])
+    assert isinstance(writable, by_name[rules["shared_writable_uses"]])

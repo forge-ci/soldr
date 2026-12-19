@@ -469,3 +469,51 @@ fn writable_toolchains_are_still_deduplicated() {
     assert_eq!(stats.new_objects, 1);
     assert_eq!(link_count(&rustc).unwrap(), 2);
 }
+
+/// The soldr <-> host contract (`contracts/soldr-host-contract.v1.json`,
+/// `rules.hardlink`) says which volume kinds a toolchain may be hardlinked
+/// from. gh-runner's shared toolchain lower and runner-home overlay rely on
+/// it: every kind outside `link_from` must link nothing.
+#[test]
+fn hardlinking_follows_the_host_contract_link_from_rule() {
+    const CONTRACT: &str = include_str!("../../../contracts/soldr-host-contract.v1.json");
+    let contract: serde_json::Value = serde_json::from_str(CONTRACT).expect("contract parses");
+    let names = |key: &str| -> Vec<String> {
+        contract["rules"]["hardlink"][key]
+            .as_array()
+            .expect("string list")
+            .iter()
+            .map(|v| v.as_str().expect("string").to_owned())
+            .collect()
+    };
+    let link_from = names("link_from");
+    let all = [
+        VolumeKind::Writable,
+        VolumeKind::CopyOnWriteOverlay,
+        VolumeKind::ReadOnly,
+    ];
+    // Exhaustive: a new VolumeKind fails to compile here until the contract
+    // (soldr-fetch host_contract::volume_kind_name) names it.
+    let wire = |kind: VolumeKind| match kind {
+        VolumeKind::Writable => "writable",
+        VolumeKind::CopyOnWriteOverlay => "copy-on-write-overlay",
+        VolumeKind::ReadOnly => "read-only",
+    };
+    assert_eq!(
+        names("volume_kinds"),
+        all.iter().map(|k| wire(*k).to_owned()).collect::<Vec<_>>()
+    );
+    for kind in all {
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let store = root.path().join("store");
+        let toolchain = root.path().join("home/.rustup/toolchains/stable");
+        let rustc = toolchain.join("bin/rustc");
+        write(&rustc, b"contract-rustc");
+
+        let stats = link_toolchain_dir_on(&store, &toolchain, kind);
+
+        let allowed = link_from.iter().any(|name| name == wire(kind));
+        assert_eq!(link_count(&rustc).unwrap() > 1, allowed, "{kind:?}");
+        assert_eq!(stats.read_only_toolchains == 1, !allowed, "{kind:?}");
+    }
+}
