@@ -17,6 +17,7 @@ mod cli_rust_analyzer;
 mod cli_wheel;
 mod embed_first_resolver;
 mod fetch_crgx;
+mod forge_staticlib_lto;
 mod manifest_lookup;
 mod manifest_lookup_disable;
 mod manifest_lookup_url_override;
