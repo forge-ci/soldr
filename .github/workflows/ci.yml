@@ -28,7 +28,7 @@ on:
   # every non-PR event.
   # Label changes recompute the mode against the same PR head SHA.
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, closed]
   # GEN-022 (forge-ci/ci.yml#405/#432): main merges through a merge queue,
   # which validates the exact merge commit. ci_mode.py already selects the
   # queue head for this event.
@@ -61,10 +61,13 @@ permissions:
 # that run: auto-release.yml is dispatch-only and requires an explicit
 # `CI full <sha>` dispatch (release_full_ci_gate.py).
 concurrency:
+  # PRs key on their number and also trigger on `closed`: a merged or closed
+  # PR starts one run whose jobs all skip, which cancels its still-queued runs.
+  # A merged PR's closing run may not carry the PR ref, so cancel keys on the event.
   # run_id fallback on non-PR events: GitHub keeps at most ONE pending run
   # per group, so a ref-only group silently cancels queued main-push SHAs.
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/main' && github.run_id || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 env:
   # gh-runner#1379: use the portable public tree until managed Rustup
@@ -84,6 +87,7 @@ env:
 jobs:
   # CI Pre (zackees/ci.yml#6) runs cache maintenance independently of CI admission.
   ci-pre:
+    if: ${{ github.event.action != 'closed' }}
     name: CI Pre
     uses: ./.github/workflows/ci-pre.yml
     permissions:
@@ -93,6 +97,7 @@ jobs:
 
   # Separate from cache maintenance so admission does not wait for a sweep.
   owner-attestation:
+    if: ${{ github.event.action != 'closed' }}
     name: CI Pre (owner lint)
     uses: ./.github/workflows/ci-pre.yml
     with:
@@ -107,7 +112,7 @@ jobs:
   # so the short-lived Signal lease cannot expire while those jobs run.
   route:
     name: Route runners
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
     continue-on-error: true
@@ -261,6 +266,7 @@ jobs:
         run: PYTHONPATH=.ci-lint python3 -m ci_lint local-gate verify --repo . --trust --github-output
 
   path-selection:
+    if: ${{ github.event.action != 'closed' }}
     name: CI path selection
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 2
@@ -555,7 +561,7 @@ jobs:
     # An attested non-full run skips Lint. Use an explicit status check here
     # and in its test-tier descendants so that skip cannot suppress them.
     needs: [route, ci-mode, path-selection, lint]
-    if: ${{ !cancelled() && (needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || (needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true')) }}
+    if: ${{ github.event.action != 'closed' && (!cancelled() && (needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || (needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true'))) }}
     # zackees/ci.yml#198 phase 4: the called workflow lists cache keys
     # (GET only) to restore the nearest attested Tier-2 store.
     permissions:
@@ -1796,7 +1802,7 @@ jobs:
   ci-summary:
     name: CI summary
     needs: [route, ci-mode, owner-attestation, python-tests, lint-pool, lint, signed-lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
-    if: ${{ always() }}
+    if: ${{ always() && github.event.action != 'closed' }}
     # The single required context. Besides the tier contract, it lists every
     # job of this run attempt and fails on any that did not succeed.
     # `actions: write` lets a cancelled (superseded) attempt force-cancel this
