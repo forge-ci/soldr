@@ -41,6 +41,11 @@ fn should_inject_windows_target_inner(
 }
 
 /// Env-reading wrapper over [`should_inject_windows_target_inner`].
+///
+/// A nested `build` counts as a lint-library build when cargo-dylint marks it
+/// with `DYLINT_BUILDING_LIBRARIES=1` (Dylint <= 6.3) or when it runs inside
+/// the parent's active Dylint scope: cargo-dylint 6.6 dropped the marker from
+/// its `cargo build --release --target-dir <dir>` (soldr#5168).
 pub(super) fn should_inject_windows_target(args: &[String], dylint_requested: bool) -> bool {
     should_inject_windows_target_inner(
         args,
@@ -49,7 +54,8 @@ pub(super) fn should_inject_windows_target(args: &[String], dylint_requested: bo
         crate::core::EnvKey::DylintBuildingLibraries
             .var()
             .as_deref()
-            == Ok("1"),
+            == Ok("1")
+            || crate::dylint_toolchain::active_scope_channel().is_some(),
     )
 }
 
@@ -391,6 +397,35 @@ mod tests {
             true,
         ));
         assert!(inject(&args("test"), false, false, true));
+    }
+
+    #[test]
+    fn dylint_6_6_library_build_without_marker_keeps_the_host_output_layout() {
+        // soldr#5168: cargo-dylint 6.6 no longer sets DYLINT_BUILDING_LIBRARIES
+        // on its `cargo build --release --target-dir <dir>` library build. The
+        // nested front door still runs inside the parent's active Dylint scope,
+        // and must not inject the Windows target: cargo-dylint reads the
+        // library from `<dir>/release/`, not `<dir>/<triple>/release/`.
+        let _lock = crate::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _marker = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
+        let _build_target = crate::EnvVarGuard::remove(crate::core::EnvKey::CargoBuildTarget);
+        let _channel =
+            crate::EnvVarGuard::set(crate::core::EnvKey::SoldrDylintToolchain, "nightly-fixture");
+        let _identity = crate::EnvVarGuard::set(
+            crate::core::EnvKey::SoldrDylintPreparedIdentity,
+            "fixture-identity",
+        );
+        let library_build = args("build --release --target-dir library-target");
+        assert!(!super::should_inject_windows_target(&library_build, false));
+        // Other Cargo work in the same scope keeps the Windows default.
+        assert!(super::should_inject_windows_target(&args("test"), false));
+
+        // Outside a Dylint scope an ordinary release build still gets it.
+        let _no_identity =
+            crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintPreparedIdentity);
+        assert!(super::should_inject_windows_target(&library_build, false));
     }
 
     #[test]
