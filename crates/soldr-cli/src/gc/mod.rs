@@ -78,51 +78,89 @@ use purge::{
 pub(super) fn daemon_registry_rows(
     paths: &SoldrPaths,
 ) -> Result<Vec<crate::cache_lib::target_registry::TargetRow>, SoldrError> {
-    let sock = crate::daemon::client::default_sock_path(paths);
-    let rows = match crate::daemon::client::list_target_registry(&sock) {
-        Ok(rows) => rows,
-        Err(daemon_error) => match offline_registry_rows(paths)? {
-            Some(rows) => return Ok(rows),
-            None => {
-                return Err(SoldrError::Other(format!(
-                    "daemon target registry unavailable while the daemon owns this root: {daemon_error:?}"
-                )));
-            }
-        },
-    };
-    Ok(rows
-        .into_iter()
-        .map(|row| crate::cache_lib::target_registry::TargetRow {
-            path: std::path::PathBuf::from(row.path),
-            last_used: row.last_used,
-        })
-        .collect())
+    let owner = std::cell::OnceCell::new();
+    FreshRegistryRows::new(paths, &owner).rows()
 }
 
-/// Read the registry only when no daemon owns this Soldr root.
+/// Fresh target-registry reads for a pass that re-checks the registry once
+/// per item (soldr#5150).
 ///
-/// `RootOwnershipGuard` is the same OS lock the daemon holds for its full
-/// lifetime. Acquiring it makes this an explicit offline operation: no daemon
-/// can start, and a live daemon cannot be mistaken for an unavailable one
-/// between the failed IPC probe and the redb open.
-fn offline_registry_rows(
-    paths: &SoldrPaths,
-) -> Result<Option<Vec<crate::cache_lib::target_registry::TargetRow>>, SoldrError> {
-    let Some(owner) =
-        crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths).map_err(|error| {
-            SoldrError::Other(format!("acquire offline registry ownership: {error}"))
-        })?
-    else {
-        return Ok(None);
-    };
-    let db_path = crate::cache_lib::targets_db(paths);
-    let registry =
-        crate::daemon::offline_state_db::open_target_registry(owner.state_db_proof(), &db_path)
-            .map_err(|error| SoldrError::Other(format!("open offline target registry: {error}")))?;
-    let rows = registry
-        .list()
-        .map_err(|error| SoldrError::Other(format!("list offline target registry: {error}")))?;
-    Ok(Some(rows))
+/// Each [`Self::rows`] call reads the registry anew: through daemon IPC while a
+/// daemon owns the root, otherwise from `targets.sqlite3` directly. The
+/// offline read needs [`RootOwnershipGuard`], the same OS lock the daemon
+/// holds for its full lifetime, so it is an explicit offline operation: no
+/// daemon can start, and a live daemon cannot be mistaken for an unavailable
+/// one between the failed IPC probe and the SQLite open. The first offline
+/// read keeps the guard in `owner` and the registry connection here, and every
+/// later read reuses that connection instead of reopening it.
+///
+/// [`RootOwnershipGuard`]: crate::daemon::lifecycle::RootOwnershipGuard
+pub(super) struct FreshRegistryRows<'g> {
+    paths: &'g SoldrPaths,
+    owner: &'g std::cell::OnceCell<crate::daemon::lifecycle::RootOwnershipGuard>,
+    registry: Option<crate::daemon::offline_state_db::OfflineTargetRegistry<'g>>,
+}
+
+impl<'g> FreshRegistryRows<'g> {
+    pub(super) fn new(
+        paths: &'g SoldrPaths,
+        owner: &'g std::cell::OnceCell<crate::daemon::lifecycle::RootOwnershipGuard>,
+    ) -> Self {
+        Self {
+            paths,
+            owner,
+            registry: None,
+        }
+    }
+
+    pub(super) fn rows(
+        &mut self,
+    ) -> Result<Vec<crate::cache_lib::target_registry::TargetRow>, SoldrError> {
+        if let Some(registry) = &self.registry {
+            return registry.list().map_err(|error| {
+                SoldrError::Other(format!("list offline target registry: {error}"))
+            });
+        }
+        let sock = crate::daemon::client::default_sock_path(self.paths);
+        let daemon_error = match crate::daemon::client::list_target_registry(&sock) {
+            Ok(rows) => {
+                return Ok(rows
+                    .into_iter()
+                    .map(|row| crate::cache_lib::target_registry::TargetRow {
+                        path: std::path::PathBuf::from(row.path),
+                        last_used: row.last_used,
+                    })
+                    .collect());
+            }
+            Err(daemon_error) => daemon_error,
+        };
+        let owner: &'g std::cell::OnceCell<_> = self.owner;
+        if owner.get().is_none() {
+            let guard = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(self.paths)
+                .map_err(|error| {
+                    SoldrError::Other(format!("acquire offline registry ownership: {error}"))
+                })?;
+            if let Some(guard) = guard {
+                let _ = owner.set(guard);
+            }
+        }
+        let Some(guard) = owner.get() else {
+            return Err(SoldrError::Other(format!(
+                "daemon target registry unavailable while the daemon owns this root: {daemon_error:?}"
+            )));
+        };
+        let db_path = crate::cache_lib::targets_db(self.paths);
+        let registry =
+            crate::daemon::offline_state_db::open_target_registry(guard.state_db_proof(), &db_path)
+                .map_err(|error| {
+                    SoldrError::Other(format!("open offline target registry: {error}"))
+                })?;
+        let rows = registry
+            .list()
+            .map_err(|error| SoldrError::Other(format!("list offline target registry: {error}")))?;
+        self.registry = Some(registry);
+        Ok(rows)
+    }
 }
 
 pub(super) fn daemon_remove_registry_rows(
