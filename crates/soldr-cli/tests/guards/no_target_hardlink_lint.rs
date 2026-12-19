@@ -107,7 +107,7 @@ fn production_hard_link_lines(text: &str) -> Vec<usize> {
 /// hard links and made the allowlist entry look stale.
 #[test]
 fn a_cfg_test_item_does_not_hide_later_production_hard_links() {
-    let text = "#[cfg(test)]\nfn helper() {}\n\nfn store() {\n    std::fs::hard_link(a, b)?;\n}\n\n#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod tests;\nfn after() { std::fs::hard_link(c, d); }\n";
+    let text = "#[cfg(test)]\nfn helper() {}\n\nfn store() {\n    fs::hard_link(a, b)?;\n}\n\n#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod tests;\nfn after() { fs::hard_link(c, d); }\n";
     assert_eq!(production_hard_link_lines(text), vec![5]);
 }
 
