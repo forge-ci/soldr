@@ -13,6 +13,13 @@
 //! away. A file on another filesystem cannot be hardlinked and is left as it
 //! is, and counted.
 //!
+//! A toolchain on overlayfs or a read-only volume is never linked
+//! (soldr#5193): `link(2)` on an overlay file still in a lower layer copies
+//! the whole file up into the upper first, and on a Forge Dell that upper is
+//! the job's RAM tmpfs. Linking the runner-home base's shared rustup
+//! toolchain duplicated 615 MiB into RAM on every job. [`LinkSource`] makes
+//! the walk impossible to reach without a [`VolumeKind::Writable`] verdict.
+//!
 //! Hardlinks are safe for a toolchain's payload: install, update and
 //! uninstall create or remove those files whole, which leaves the other
 //! links untouched. rustup's own records are the exception (soldr#4848):
@@ -37,6 +44,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::core::SoldrPaths;
+use crate::platform::fs::volume::VolumeKind;
 
 /// Stamps newer than this are not rewritten, so recording use on every
 /// cargo invocation costs a `stat`, not a write.
@@ -70,6 +78,9 @@ pub struct LinkStats {
     /// rustup record files that shared an inode with another home and were
     /// given a private copy again (soldr#4848).
     pub detached_records: u64,
+    /// Toolchain directories left untouched because they sit on overlayfs or
+    /// a read-only volume, where a hard link would copy them up (soldr#5193).
+    pub read_only_toolchains: u64,
 }
 
 impl LinkStats {
@@ -81,6 +92,7 @@ impl LinkStats {
         self.skipped_files += other.skipped_files;
         self.busy_toolchains += other.busy_toolchains;
         self.detached_records += other.detached_records;
+        self.read_only_toolchains += other.read_only_toolchains;
     }
 }
 
@@ -135,9 +147,11 @@ where
             return (stats, false);
         }
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let path = entry.path();
             let (dir_stats, completed) = link_toolchain_dir_with_inodes(
                 store,
-                &entry.path(),
+                &path,
+                volume_kind(&path),
                 &mut known_inodes,
                 &mut hasher,
                 should_stop,
@@ -153,11 +167,16 @@ where
 
 /// Link every regular file under `toolchain_dir` into the store.
 pub fn link_toolchain_dir(store: &Path, toolchain_dir: &Path) -> LinkStats {
+    link_toolchain_dir_on(store, toolchain_dir, volume_kind(toolchain_dir))
+}
+
+fn link_toolchain_dir_on(store: &Path, toolchain_dir: &Path, kind: VolumeKind) -> LinkStats {
     let mut known_inodes = collect_store_inodes(store);
     let mut hasher = hash_file;
     link_toolchain_dir_with_inodes(
         store,
         toolchain_dir,
+        kind,
         &mut known_inodes,
         &mut hasher,
         &|| false,
@@ -165,9 +184,53 @@ pub fn link_toolchain_dir(store: &Path, toolchain_dir: &Path) -> LinkStats {
     .0
 }
 
+#[cfg(not(test))]
+fn volume_kind(path: &Path) -> VolumeKind {
+    crate::platform::fs::volume::kind(path)
+}
+
+// Unit tests must not depend on the filesystem the test temp dir happens to
+// sit on (a Dell CI workspace is overlayfs): they pick the verdict.
+#[cfg(test)]
+thread_local! {
+    static TEST_VOLUME_KIND: std::cell::Cell<VolumeKind> =
+        const { std::cell::Cell::new(VolumeKind::Writable) };
+}
+
+#[cfg(test)]
+fn volume_kind(_path: &Path) -> VolumeKind {
+    TEST_VOLUME_KIND.with(std::cell::Cell::get)
+}
+
+/// A toolchain directory the store may hardlink from. Only
+/// [`LinkSource::classify`] builds one, and only for a writable volume.
+#[derive(Clone, Copy)]
+struct WritableSource<'a>(&'a Path);
+
+/// A toolchain directory the store must never `link()` from (soldr#5193).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadOnlySource(VolumeKind);
+
+enum LinkSource<'a> {
+    Writable(WritableSource<'a>),
+    ReadOnly(ReadOnlySource),
+}
+
+impl<'a> LinkSource<'a> {
+    fn classify(dir: &'a Path, kind: VolumeKind) -> Self {
+        match kind {
+            VolumeKind::Writable => Self::Writable(WritableSource(dir)),
+            VolumeKind::CopyOnWriteOverlay | VolumeKind::ReadOnly => {
+                Self::ReadOnly(ReadOnlySource(kind))
+            }
+        }
+    }
+}
+
 fn link_toolchain_dir_with_inodes<F>(
     store: &Path,
     toolchain_dir: &Path,
+    kind: VolumeKind,
     known_inodes: &mut HashSet<InodeKey>,
     hasher: &mut F,
     should_stop: &dyn Fn() -> bool,
@@ -186,6 +249,13 @@ where
     {
         return (stats, true);
     }
+    let source = match LinkSource::classify(toolchain_dir, kind) {
+        LinkSource::Writable(source) => source,
+        LinkSource::ReadOnly(ReadOnlySource(_)) => {
+            stats.read_only_toolchains += 1;
+            return (stats, true);
+        }
+    };
     // soldr#4839: never relink files under a running rustup mutation. A
     // directory outside a `<home>/toolchains/` layout has no home to lock.
     let home = toolchain_dir
@@ -193,10 +263,10 @@ where
         .filter(|parent| parent.file_name().is_some_and(|name| name == "toolchains"))
         .and_then(Path::parent);
     let Some(home) = home else {
-        return walk_toolchain_dir(store, toolchain_dir, known_inodes, hasher, should_stop);
+        return walk_toolchain_dir(store, source, known_inodes, hasher, should_stop);
     };
     let walked = crate::core::rustup_home_lock::try_with_rustup_home_shared_lock(home, || {
-        walk_toolchain_dir(store, toolchain_dir, known_inodes, hasher, should_stop)
+        walk_toolchain_dir(store, source, known_inodes, hasher, should_stop)
     });
     match walked {
         Ok(result) => result,
@@ -213,7 +283,7 @@ where
 
 fn walk_toolchain_dir<F>(
     store: &Path,
-    toolchain_dir: &Path,
+    source: WritableSource<'_>,
     known_inodes: &mut HashSet<InodeKey>,
     hasher: &mut F,
     should_stop: &dyn Fn() -> bool,
@@ -221,6 +291,7 @@ fn walk_toolchain_dir<F>(
 where
     F: FnMut(&Path) -> io::Result<String>,
 {
+    let toolchain_dir = source.0;
     let mut stats = LinkStats::default();
     let mut pending = vec![toolchain_dir.to_path_buf()];
     while let Some(dir) = pending.pop() {

@@ -58,6 +58,17 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# pylint: disable-next=wrong-import-position
+from forge_mounts import (  # noqa: E402
+    SharedLowerRoot,
+    classify_path,
+    is_ram_backed,
+    mount_sharing,
+    read_mountinfo,
+    runner_slot_root,
+)
+
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
     sys.exit(
@@ -579,6 +590,7 @@ def _acquire_node_slot(
     workspace: Path,
     *,
     trust: Trust,
+    mountinfo_path: Path = Path("/proc/self/mountinfo"),
 ) -> SlotAcquisition:
     cache_enabled = enabled(env)
     full_runner_slot = cache_enabled and all(
@@ -589,18 +601,22 @@ def _acquire_node_slot(
     if not (cache_enabled or runner_slot):
         return SlotAcquisition(None, "no-node-cache")
     mount = Path(env["ZCCACHE_CACHE_DIR"] if runner_slot else env["SOLDR_CACHE_DIR"])
-    root = mount.resolve() / "soldr-host-ci" / target
+    shared = SharedLowerRoot(mount.resolve(), target)
+    root = shared.base
     if root.is_relative_to(runner_temp.resolve()):
         print(f"forge_env: ignoring temporary cache root {root}")
         return SlotAcquisition(None, "temp-cache-root")
     slot: Path | None
     if runner_slot:
-        # soldr#5145: every runner slot on a node has its own $HOME and so its
-        # own soldr broker; a root shared across slots shares one
-        # root-owner.lock that another slot's broker cannot adopt. Scope the
-        # writable root by the stable physical slot name so consecutive JIT
-        # runs on one slot still reuse it.
-        slot = root / _stable_slot_name(env)
+        # soldr#5145: slots that share one writable directory share one
+        # root-owner.lock that another slot's broker cannot adopt, so such a
+        # mount is scoped by the stable physical slot name. soldr#5191: a
+        # repo-cache mount is this slot's own overlay over the shared EROFS
+        # lower, which serves soldr-host-ci/<target>/host-ci with no slot in
+        # it; scoping there missed the lower and rebuilt 8-11 GiB in RAM.
+        sharing = mount_sharing(mount.resolve(), read_mountinfo(mountinfo_path))
+        slot = runner_slot_root(shared, sharing, _stable_slot_name(env)).base
+        print(f"forge_env: runner slot cache mount is {sharing.value}")
         reason = "node-pr-zccache-clone" if pr_clone_slot else "node-runner-slot"
         print(f"forge_env: using runner slot {slot}")
     else:
@@ -628,31 +644,6 @@ def _acquire_node_slot(
     return SlotAcquisition(slot=slot, reason=reason, warm=warm)
 
 
-def _mount_fstype(
-    path: Path, mountinfo_path: Path = Path("/proc/self/mountinfo")
-) -> str | None:
-    try:
-        mountinfo = mountinfo_path.read_text(encoding="utf-8", errors="surrogateescape")
-    except OSError:
-        return None
-    path = path.resolve()
-    best_depth = 0
-    fstype = None
-    for line in mountinfo.split("\n"):
-        mount, separator, filesystem = line.partition(" - ")
-        fields = mount.split()
-        if not separator or len(fields) < 5 or not filesystem:
-            continue
-        mountpoint = Path(
-            re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), fields[4])
-        )
-        depth = len(mountpoint.parts)
-        if depth >= best_depth and path.is_relative_to(mountpoint):
-            best_depth = depth
-            fstype = filesystem.split()[0]
-    return fstype
-
-
 def _fallback_candidates(env: Mapping[str, str], trust: Trust) -> list[Path]:
     candidates: list[Path] = []
     if trust == "internal":
@@ -675,12 +666,18 @@ def _fallback_domain(
     *,
     trust: Trust,
     mountinfo_path: Path = Path("/proc/self/mountinfo"),
+    forge_ci: bool = False,
 ) -> Path:
+    mounts = read_mountinfo(mountinfo_path)
     for base in _fallback_candidates(env, trust):
         domain = base.resolve() / ".soldr-host-ci" / target
-        fstype = _mount_fstype(domain, mountinfo_path)
-        if fstype in {"tmpfs", "ramfs"}:
-            print(f"forge_env: skipping {domain} on {fstype}")
+        kind = classify_path(domain, mounts) if mounts else None
+        fstype = kind.value if kind else None
+        # soldr#5191: an overlay whose upper is a RAM tmpfs is RAM too. A
+        # Forge Dell's workspace overlay is RAM-first (gh-runner#935) and its
+        # upper is invisible from the container, so unknown counts as RAM.
+        if kind and is_ram_backed(kind, unknown_overlay_upper_is_ram=forge_ci):
+            print(f"forge_env: skipping {domain} on {fstype} (RAM-backed)")
             continue
         if domain.is_symlink() or domain.parent.is_symlink():
             raise ValueError(f"host CI cache root uses a symlink: {domain}")
@@ -810,11 +807,23 @@ def _probe_impl(
     cache_disabled = env.get("FORGE_CACHE_DISABLE", "").strip() == "1"
     slot_acq = SlotAcquisition(None, "disabled")
     if not cache_disabled and forge_ci and trust != "fork":
-        slot_acq = _acquire_node_slot(env, target, runner_temp, workspace, trust=trust)
+        slot_acq = _acquire_node_slot(
+            env,
+            target,
+            runner_temp,
+            workspace,
+            trust=trust,
+            mountinfo_path=mountinfo_path,
+        )
 
     if cache_disabled:
         domain = _fallback_domain(
-            env, target, runner_temp, trust=trust, mountinfo_path=mountinfo_path
+            env,
+            target,
+            runner_temp,
+            trust=trust,
+            mountinfo_path=mountinfo_path,
+            forge_ci=forge_ci,
         )
         _prepare_domain_dir(domain)
         cache_mode: CacheMode = "none"
@@ -832,7 +841,12 @@ def _probe_impl(
         print(f"forge_env: selected {domain} (persistent node cache slot)")
     else:
         domain = _fallback_domain(
-            env, target, runner_temp, trust=trust, mountinfo_path=mountinfo_path
+            env,
+            target,
+            runner_temp,
+            trust=trust,
+            mountinfo_path=mountinfo_path,
+            forge_ci=forge_ci,
         )
         _prepare_domain_dir(domain)
         cache_mode = "actions"
@@ -1134,6 +1148,14 @@ def attach_restored(
     return moved
 
 
+def _link_or_copy(src: str, dst: str) -> object:
+    try:
+        os.link(src, dst)
+    except OSError:
+        return shutil.copy2(src, dst)
+    return dst
+
+
 def stage_save(
     workspace: Path,
     cache_root: Path,
@@ -1156,7 +1178,9 @@ def stage_save(
             continue
         _discard_tree(dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dst, symlinks=True)
+        # soldr#5191: the stage is read once by actions/cache, so hardlink
+        # instead of holding a second full copy (5.7 GiB) in the RAM workspace.
+        shutil.copytree(src, dst, symlinks=True, copy_function=_link_or_copy)
         if layer == "tier-2" and zccache_versions:
             _prune_report(dst, zccache_versions, "before save")
             if not has_live_zccache_version(dst, zccache_versions):

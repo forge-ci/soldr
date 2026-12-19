@@ -245,6 +245,7 @@ fn link_toolchain_dir_aborts_remaining_files_on_cross_device_error() {
     let (stats, completed) = link_toolchain_dir_with_inodes(
         &store,
         &tc,
+        VolumeKind::Writable,
         &mut known_inodes,
         &mut failing_hasher,
         &|| false,
@@ -413,4 +414,58 @@ fn home_use_stamps_are_seen_by_every_root_sharing_the_home() {
         week,
         now + week + week
     ));
+}
+
+/// soldr#5193: a toolchain on overlayfs (the runner-home base's read-only
+/// lower) or a read-only volume is never hardlinked into the store, because
+/// `link(2)` would copy every file up into the job's RAM upper.
+#[test]
+fn toolchains_on_overlay_or_read_only_volumes_are_never_hardlinked() {
+    for kind in [VolumeKind::CopyOnWriteOverlay, VolumeKind::ReadOnly] {
+        let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let store = root.path().join("store");
+        let toolchain = root.path().join("home/.rustup/toolchains/stable");
+        let rustc = toolchain.join("bin/rustc");
+        write(&rustc, b"shared-lower-rustc");
+
+        let stats = link_toolchain_dir_on(&store, &toolchain, kind);
+
+        assert_eq!(stats.read_only_toolchains, 1, "{kind:?}");
+        assert_eq!(stats.files, 0, "{kind:?}");
+        assert_eq!(stats.new_objects, 0, "{kind:?}");
+        assert_eq!(link_count(&rustc).unwrap(), 1, "{kind:?}");
+        assert!(!store.join("objects").exists(), "{kind:?}");
+    }
+}
+
+#[test]
+fn rustup_home_on_overlay_links_nothing() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = root.path().join("store");
+    let home = root.path().join("rustup");
+    let rustc = home.join("toolchains/stable/bin/rustc");
+    write(&rustc, b"shared-lower-rustc");
+
+    TEST_VOLUME_KIND.with(|kind| kind.set(VolumeKind::CopyOnWriteOverlay));
+    let stats = link_rustup_home(&store, &home);
+    TEST_VOLUME_KIND.with(|kind| kind.set(VolumeKind::Writable));
+
+    assert_eq!(stats.read_only_toolchains, 1);
+    assert_eq!(link_count(&rustc).unwrap(), 1);
+    assert!(!store.join("objects").exists());
+}
+
+#[test]
+fn writable_toolchains_are_still_deduplicated() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = root.path().join("store");
+    let toolchain = root.path().join("home/.rustup/toolchains/stable");
+    let rustc = toolchain.join("bin/rustc");
+    write(&rustc, b"writable-rustc");
+
+    let stats = link_toolchain_dir_on(&store, &toolchain, VolumeKind::Writable);
+
+    assert_eq!(stats.read_only_toolchains, 0);
+    assert_eq!(stats.new_objects, 1);
+    assert_eq!(link_count(&rustc).unwrap(), 2);
 }
