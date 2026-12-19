@@ -488,7 +488,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e6a6b8df081 # v5
+      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
       - name: Sign and verify the passing lint lanes
         run: ./push --sign-ci "$RUNNER_TEMP/prooft-attestations"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

@@ -80,6 +80,33 @@ def test_a_pinned_sha_has_one_version_comment() -> None:
     )
 
 
+def test_a_version_comment_names_one_sha() -> None:
+    """The converse: one action, one version label, one commit (soldr#5166).
+
+    `ci.yml`'s signed-lint job pinned `astral-sh/setup-uv@...5e6a6b8df081 # v5`
+    while 34 other `# v5` pins used `...5e5a6b8df081`. One hex digit off, the
+    SHA does not exist upstream, so the job could only fail when it ran -- and
+    it runs on `main` pushes alone, so no PR ever exercised it. Requiring every
+    use of the same label to pin the same bytes catches a typo in any one copy.
+    """
+    conflicts = []
+    uses = sorted(_pins(), key=lambda use: (use.repo, use.version, use.sha))
+    for (repo, version), group in itertools.groupby(
+        uses, key=lambda u: (u.repo, u.version)
+    ):
+        by_sha = [
+            (sha, sorted({use.workflow for use in same}))
+            for sha, same in itertools.groupby(group, key=lambda u: u.sha)
+        ]
+        if len(by_sha) > 1:
+            detail = "; ".join(f"{sha} in {', '.join(files)}" for sha, files in by_sha)
+            conflicts.append(f"{repo} {version} is pinned as {detail}")
+    assert not conflicts, (
+        "the same version label is pinned to different commits:\n  "
+        + "\n  ".join(conflicts)
+    )
+
+
 def test_the_scan_finds_the_pins() -> None:
     # Without this, a regex that stopped matching would make the assertion
     # above vacuously true -- the failure mode the check exists to catch.
