@@ -77,9 +77,6 @@ impl Drop for AcceptTask {
 /// filesystem socket from the platform listener leaf, which already
 /// resolved each peer's identity and current-user admission during
 /// accept.
-// soldr#5149: request handlers still open SQLite per request; the daemon
-// should own long-lived connections. Remove this allow when that lands.
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
 async fn run_accept_loop_unix(
     listener: crate::platform::ipc::listener::BoxedControlListener,
     control: ControlContext,
@@ -148,9 +145,6 @@ fn spawn_control_accept_loop(
 
 /// Accept loop for the Windows control endpoint: a self-replenishing
 /// named-pipe instance pool (see [`accept_windows_pipe_instance`]).
-// soldr#5149: request handlers still open SQLite per request; the daemon
-// should own long-lived connections. Remove this allow when that lands.
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
 async fn run_accept_loop_windows(
     pipe_name: String,
     first: crate::platform::ipc::peer::PipeServer,

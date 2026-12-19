@@ -216,10 +216,18 @@ fn raw_rows(db: &StateDbHandle<CookDomain>) -> Result<Vec<RawRow>, RegistryError
 
 /// Upsert a cook artifact entry.
 pub fn upsert(db_path: &Path, key: &CookKey, entry: &CookEntry) -> Result<(), RegistryError> {
-    let db = open_db(db_path)?;
+    upsert_in(&open_db(db_path)?, key, entry)
+}
+
+/// [`upsert`] on a caller-owned handle (soldr#5149).
+pub fn upsert_in(
+    db: &StateDbHandle<CookDomain>,
+    key: &CookKey,
+    entry: &CookEntry,
+) -> Result<(), RegistryError> {
     let key_bytes = encode_key(key);
     let value_bytes = prost_tagged_bytes(&cook_entry_to_wire(entry));
-    super::sqlite_open::retry_write_txn(&db, super::sqlite_open::DEFAULT_BUSY_TIMEOUT, |tx| {
+    super::sqlite_open::retry_write_txn(db, super::sqlite_open::DEFAULT_BUSY_TIMEOUT, |tx| {
         tx.execute(
             "INSERT INTO cook_index_v2(key, value) VALUES(?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -482,10 +490,14 @@ pub fn evict_in(db: &StateDbHandle<CookDomain>, sha256: &[u8; 32]) -> Result<boo
 /// Aggregate statistics surfaced via `Status` and `soldr daemon
 /// status`: returns `(entry_count, total_size_bytes)`.
 pub fn stats(db_path: &Path) -> Result<(u64, u64), RegistryError> {
-    let db = open_db(db_path)?;
+    stats_in(&open_db(db_path)?)
+}
+
+/// [`stats`] on a caller-owned handle (soldr#5149).
+pub fn stats_in(db: &StateDbHandle<CookDomain>) -> Result<(u64, u64), RegistryError> {
     let mut count: u64 = 0;
     let mut total: u64 = 0;
-    for (_, v_bytes) in raw_rows(&db)? {
+    for (_, v_bytes) in raw_rows(db)? {
         if let Ok(decoded) = decode_entry(&v_bytes) {
             count = count.saturating_add(1);
             total = total.saturating_add(decoded.size_bytes);

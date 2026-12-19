@@ -16,7 +16,6 @@ use crate::daemon::build_session_ops::{
     attach_build_log_history, finalize_build_session, merge_build_session_start,
 };
 use crate::daemon::db;
-use crate::daemon::db_async;
 use crate::daemon::disconnect::DispatchOutcome;
 use crate::daemon::event_batcher::EventBatcher;
 use crate::daemon::ipc::{read_frame_async_with_prefix, write_frame_async};
@@ -343,15 +342,10 @@ struct State {
     /// Path to the concurrent WAL build-record SQLite database
     /// (`~/.soldr/builds.sqlite3`: `daemon_builds`).
     db_path: DbPath<BuildsDomain>,
-    /// Path to the concurrent WAL compile-event SQLite database
-    /// (`~/.soldr/events.sqlite3`: `daemon_events`, `daemon_meta`).
-    events_db_path: DbPath<EventsDomain>,
-    /// Path to the shared WAL target-tracking SQLite database
-    /// (`~/.soldr/targets.sqlite3`). Never contends with builds or events.
-    targets_db_path: PathBuf,
-    /// Path to the shared WAL cook-artifact index SQLite database
-    /// (`~/.soldr/cook.sqlite3`). Never contends with builds or events.
-    cook_db_path: PathBuf,
+    /// Long-lived connections the request handlers lease (soldr#5149):
+    /// `builds.sqlite3`, `events.sqlite3` reads, `targets.sqlite3`,
+    /// `cook.sqlite3` and the CLI `state.sqlite3`.
+    dbs: crate::daemon::db_async::RequestDbs,
     /// Resolved `~/.soldr/` layout cached for the daemon's lifetime
     /// so cook-artifact path construction does not need to re-probe
     /// HOME/SOLDR_CACHE_DIR on every IPC request.
@@ -413,7 +407,11 @@ impl State {
     fn status(&self) -> StatusInfo {
         // `cook.sqlite3` is shared WAL (no exclusive lease), so status probes
         // never block behind `telemetry.sqlite3` writes or maintenance purges.
-        let (entries, total_bytes) = cook_index::stats(&self.cook_db_path).unwrap_or((0, 0));
+        let (entries, total_bytes) = self
+            .dbs
+            .cook
+            .run_blocking(cook_index::stats_in)
+            .unwrap_or((0, 0));
         let (compile_jobs, compile_jobs_source) =
             crate::compile_limit::wire_pair(self.compile_service.applied_jobs());
         StatusInfo {

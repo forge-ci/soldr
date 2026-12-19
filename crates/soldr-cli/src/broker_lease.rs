@@ -1,10 +1,16 @@
 //! Machine-local fenced lease used only by front-door broker resurrection.
 //!
-//! The database is disposable coordination state, never route state. Every
-//! operation opens and closes its own SQLite connection, which guarantees a
-//! broker child cannot inherit a database handle across `spawn()`.
+//! The database is disposable coordination state, never route state. One
+//! acquisition, and then the lease it produces, reuses a single SQLite
+//! connection across busy retries and renewals (soldr#5150). Corruption
+//! recovery deletes and recreates the file, so before each reuse the
+//! connection's file identity is compared with the path's and a replaced file
+//! is reopened. Callers close the connection before spawning a child
+//! ([`BrokerLease::close_connection`]), so a broker child never inherits a
+//! database handle across `spawn()`.
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,10 +20,77 @@ const ACQUIRE_BUSY_CEILING: Duration = Duration::from_secs(5);
 const JITTER_MIN_MS: u64 = 5;
 const JITTER_MAX_MS: u64 = 50;
 
+/// The lease database connection one owner reuses across loop iterations
+/// (soldr#5150). Opened lazily, so constructing it does no I/O.
+#[derive(Debug)]
+pub(crate) struct LeaseDatabase {
+    path: PathBuf,
+    open: Option<OpenLeaseDatabase>,
+    opens: u32,
+}
+
+#[derive(Debug)]
+struct OpenLeaseDatabase {
+    connection: Connection,
+    identity: Option<LeaseFileIdentity>,
+}
+
+/// Device/inode (Unix) or volume/file index (Windows) of the lease file. The
+/// length and timestamps change on every write, so they are not part of it.
+type LeaseFileIdentity = (Option<u64>, Option<u64>, Option<u64>, Option<u64>);
+
+fn lease_file_identity(path: &Path) -> Option<LeaseFileIdentity> {
+    let identity = crate::platform::fs::identity::file_identity(path)?;
+    let key = (
+        identity.dev,
+        identity.ino,
+        identity.volume_serial_number,
+        identity.file_index,
+    );
+    (key != (None, None, None, None)).then_some(key)
+}
+
+impl LeaseDatabase {
+    pub(crate) fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            open: None,
+            opens: 0,
+        }
+    }
+
+    /// The reused connection, opened on first use and reopened when the file
+    /// at `path` is no longer the one it was opened on (another contender's
+    /// corruption recovery replaced it) or its identity cannot be read.
+    fn connection(&mut self, busy_timeout: Duration) -> rusqlite::Result<&mut Connection> {
+        let current = lease_file_identity(&self.path);
+        let open = match self.open.take() {
+            Some(open) if current.is_some() && open.identity == current => open,
+            _ => {
+                let connection = open_database_with_timeout(&self.path, busy_timeout)?;
+                self.opens = self.opens.saturating_add(1);
+                OpenLeaseDatabase {
+                    connection,
+                    identity: lease_file_identity(&self.path),
+                }
+            }
+        };
+        let open = self.open.insert(open);
+        open.connection.busy_timeout(busy_timeout)?;
+        Ok(&mut open.connection)
+    }
+
+    /// Close the connection; the next use reopens it.
+    fn close(&mut self) {
+        self.open = None;
+    }
+}
+
 /// Fencing identity returned to the one front door authorized to resurrect.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct BrokerLease {
     path: PathBuf,
+    database: RefCell<LeaseDatabase>,
     pub(crate) generation: u64,
     pub(crate) nonce: [u8; 16],
     owner_pid: u32,
@@ -60,20 +133,39 @@ impl BrokerLease {
     /// immediately; expiry authorizes takeover even when the former owner is
     /// still live or SIGSTOP'd.
     pub(crate) fn acquire(path: &Path) -> Result<Self, BrokerLeaseError> {
-        Self::acquire_with_ceiling(path, ACQUIRE_BUSY_CEILING)
+        Self::acquire_in(&mut LeaseDatabase::new(path))
     }
 
-    // soldr#5150: reopens per busy retry; remove this allow when the lease/registry
-    // owns a reusable connection.
-    #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
+    /// [`Self::acquire`] through a connection the caller reuses across
+    /// attempts (soldr#5150). On success the lease takes the connection over.
+    pub(crate) fn acquire_in(database: &mut LeaseDatabase) -> Result<Self, BrokerLeaseError> {
+        Self::acquire_with_ceiling_in(database, ACQUIRE_BUSY_CEILING)
+    }
+
+    #[cfg(test)]
     fn acquire_with_ceiling(path: &Path, busy_ceiling: Duration) -> Result<Self, BrokerLeaseError> {
+        Self::acquire_with_ceiling_in(&mut LeaseDatabase::new(path), busy_ceiling)
+    }
+
+    fn acquire_with_ceiling_in(
+        database: &mut LeaseDatabase,
+        busy_ceiling: Duration,
+    ) -> Result<Self, BrokerLeaseError> {
+        let path = database.path.clone();
+        let path = path.as_path();
         let started = Instant::now();
         let deadline = started + busy_ceiling;
         let owner_pid = std::process::id();
         let owner_start_token = current_process_start_token();
         let boot_id = running_process::broker::host_identity::current().boot_id;
         let mut nonce = [0_u8; 16];
-        kernal_api::random::SecureRandom::fill(&mut nonce).map_err(BrokerLeaseError::Random)?;
+        // No `?` in this function: the Dylint `ban_sqlite_open_in_loop` reads
+        // its desugared `FromResidual::from_residual` as an opener because the
+        // `Ok` type owns a connection, which would mark every caller as
+        // opening per call.
+        if let Err(error) = kernal_api::random::SecureRandom::fill(&mut nonce) {
+            return Err(BrokerLeaseError::Random(error));
+        }
         let mut recovered_corruption = false;
         let mut last_known_holder = None;
         // The ceiling bounds *retrying*, not whether we try at all. Everything
@@ -103,7 +195,7 @@ impl BrokerLease {
             // is what lets the real error (corruption, fencing) surface instead
             // of a timeout that describes nothing.
             match acquire_once(
-                path,
+                database,
                 owner_pid,
                 owner_start_token,
                 &boot_id,
@@ -113,6 +205,13 @@ impl BrokerLease {
                 Ok(Some(generation)) => {
                     return Ok(Self {
                         path: path.to_path_buf(),
+                        // Hand the connection over, leaving the caller's
+                        // owner closed.
+                        database: RefCell::new(LeaseDatabase {
+                            path: path.to_path_buf(),
+                            open: database.open.take(),
+                            opens: std::mem::take(&mut database.opens),
+                        }),
                         generation,
                         nonce,
                         owner_pid,
@@ -127,11 +226,9 @@ impl BrokerLease {
                 {
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     if !remaining.is_zero() {
-                        last_known_holder = read_holder_summary_with_timeout(
-                            path,
-                            remaining.min(SQLITE_BUSY_TIMEOUT),
-                        )
-                        .or(last_known_holder);
+                        last_known_holder =
+                            read_holder_summary_in(database, remaining.min(SQLITE_BUSY_TIMEOUT))
+                                .or(last_known_holder);
                     }
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     if !remaining.is_zero() {
@@ -148,12 +245,12 @@ impl BrokerLease {
                     });
                 }
                 Err(_source) if !recovered_corruption => {
-                    recover_corrupt_database(path, deadline).map_err(|source| {
-                        BrokerLeaseError::Recovery {
+                    if let Err(source) = recover_corrupt_database(database, deadline) {
+                        return Err(BrokerLeaseError::Recovery {
                             path: path.to_path_buf(),
                             source,
-                        }
-                    })?;
+                        });
+                    }
                     recovered_corruption = true;
                 }
                 Err(source) => {
@@ -170,14 +267,26 @@ impl BrokerLease {
         full_jitter()
     }
 
-    /// Extend this exact fenced generation. The connection is closed before
-    /// returning, so callers can safely spawn immediately afterward.
+    /// Extend this exact fenced generation on the lease's reused connection.
     pub(crate) fn renew(&self) -> Result<(), BrokerLeaseError> {
         self.retry_on_busy(|| {
-            let connection =
-                open_database(&self.path).map_err(|source| self.database_error(source))?;
-            self.renew_on(&connection)
+            let mut database = self.database.borrow_mut();
+            let connection = database
+                .connection(SQLITE_BUSY_TIMEOUT)
+                .map_err(|source| self.database_error(source))?;
+            self.renew_on(connection)
         })
+    }
+
+    /// Close the reused connection so no database handle survives into a
+    /// child spawned next. The next lease operation reopens it.
+    pub(crate) fn close_connection(&self) {
+        self.database.borrow_mut().close();
+    }
+
+    #[cfg(test)]
+    fn connection_opens(&self) -> u32 {
+        self.database.borrow().opens
     }
 
     /// Publish a prepared image while the renewed lease fences takeovers
@@ -303,8 +412,10 @@ impl BrokerLease {
     /// Re-read the row immediately before a mutation or process spawn.
     pub(crate) fn check_fence(&self) -> Result<(), BrokerLeaseError> {
         self.retry_on_busy(|| {
-            let connection =
-                open_database(&self.path).map_err(|source| self.database_error(source))?;
+            let mut database = self.database.borrow_mut();
+            let connection = database
+                .connection(SQLITE_BUSY_TIMEOUT)
+                .map_err(|source| self.database_error(source))?;
             let matches = connection
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM broker_lease WHERE singleton=1 \
@@ -331,7 +442,8 @@ impl BrokerLease {
 
     /// Relinquish this exact generation. A newer generation is untouched.
     pub(crate) fn release(&self) {
-        let Ok(connection) = open_database(&self.path) else {
+        let mut database = self.database.borrow_mut();
+        let Ok(connection) = database.connection(SQLITE_BUSY_TIMEOUT) else {
             return;
         };
         let _ = connection.execute(
@@ -350,14 +462,14 @@ impl BrokerLease {
 }
 
 fn acquire_once(
-    path: &Path,
+    database: &mut LeaseDatabase,
     owner_pid: u32,
     owner_start_token: u64,
     boot_id: &str,
     nonce: [u8; 16],
     busy_timeout: Duration,
 ) -> rusqlite::Result<Option<u64>> {
-    let mut connection = open_database_with_timeout(path, busy_timeout)?;
+    let connection = database.connection(busy_timeout)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = unix_now_ms();
     let row = transaction
@@ -479,12 +591,13 @@ fn open_database_with_timeout(path: &Path, busy_timeout: Duration) -> rusqlite::
     Ok(connection)
 }
 
+#[cfg(test)]
 fn read_holder_summary(path: &Path) -> Option<String> {
-    read_holder_summary_with_timeout(path, SQLITE_BUSY_TIMEOUT)
+    read_holder_summary_in(&mut LeaseDatabase::new(path), SQLITE_BUSY_TIMEOUT)
 }
 
-fn read_holder_summary_with_timeout(path: &Path, busy_timeout: Duration) -> Option<String> {
-    let connection = open_database_with_timeout(path, busy_timeout).ok()?;
+fn read_holder_summary_in(database: &mut LeaseDatabase, busy_timeout: Duration) -> Option<String> {
+    let connection = database.connection(busy_timeout).ok()?;
     connection
         .query_row(
             "SELECT generation, owner_pid, owner_start_token, boot_id, expires_ms \
@@ -516,7 +629,16 @@ fn read_holder_summary_with_timeout(path: &Path, busy_timeout: Duration) -> Opti
 /// jitter are clamped to the remaining budget, and once it is exhausted the
 /// attributed timeout returns immediately — no diagnostic or validation
 /// reads after expiry.
-fn recover_corrupt_database(path: &Path, deadline: Instant) -> std::io::Result<()> {
+///
+/// The caller's connection is closed first: it may point at the corrupt file,
+/// and Windows refuses to delete a file that is still open.
+fn recover_corrupt_database(
+    database: &mut LeaseDatabase,
+    deadline: Instant,
+) -> std::io::Result<()> {
+    database.close();
+    let path = database.path.clone();
+    let path = path.as_path();
     let recovery_timeout = || {
         std::io::Error::new(
             std::io::ErrorKind::TimedOut,
@@ -550,9 +672,10 @@ fn recover_corrupt_database(path: &Path, deadline: Instant) -> std::io::Result<(
     if Instant::now() >= deadline {
         return Err(recovery_timeout());
     }
-    if open_database(path).is_ok() {
+    if database.connection(SQLITE_BUSY_TIMEOUT).is_ok() {
         return Ok(());
     }
+    database.close();
     for candidate in [
         path.to_path_buf(),
         PathBuf::from(format!("{}-journal", path.display())),
@@ -599,320 +722,5 @@ fn process_matches(pid: u32, expected_start_token: u64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::{Arc, Barrier};
-
-    #[test]
-    fn lease_is_single_winner_and_release_allows_next_generation() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = temp.path().join("lease.sqlite3");
-        let first = BrokerLease::acquire(&path).unwrap();
-        assert!(matches!(
-            BrokerLease::acquire(&path),
-            Err(BrokerLeaseError::Fenced)
-        ));
-        first.release();
-        let second = BrokerLease::acquire(&path).unwrap();
-        assert!(second.generation > first.generation);
-    }
-
-    #[test]
-    fn expired_row_is_taken_over_even_when_pid_is_live() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = temp.path().join("lease.sqlite3");
-        let first = BrokerLease::acquire(&path).unwrap();
-        let connection = open_database(&path).unwrap();
-        connection
-            .execute("UPDATE broker_lease SET expires_ms=0", [])
-            .unwrap();
-        drop(connection);
-        let second = BrokerLease::acquire(&path).unwrap();
-        assert!(second.generation > first.generation);
-        assert!(matches!(first.check_fence(), Err(BrokerLeaseError::Fenced)));
-        assert!(matches!(first.renew(), Err(BrokerLeaseError::Fenced)));
-        assert!(matches!(
-            first.publish_image(|| panic!("a fenced stager must not publish")),
-            Err(BrokerLeaseError::Fenced)
-        ));
-        first.release();
-        second
-            .check_fence()
-            .expect("a former holder cannot release its successor");
-    }
-
-    #[test]
-    fn slow_stager_can_publish_if_its_generation_is_still_current() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = temp.path().join("lease.sqlite3");
-        let image = temp.path().join("broker");
-        let lease = BrokerLease::acquire(&path).unwrap();
-        let connection = open_database(&path).unwrap();
-        connection
-            .execute("UPDATE broker_lease SET expires_ms=0", [])
-            .unwrap();
-        drop(connection);
-        assert!(matches!(lease.check_fence(), Err(BrokerLeaseError::Fenced)));
-
-        lease
-            .publish_image(|| {
-                // soldr#5082: SQLite write lock is NOT held across filesystem
-                // I/O, so readers/inspectors succeed without SQLITE_BUSY while
-                // the renewed lease still fences competing acquisitions.
-                let mut inspector =
-                    crate::cache_lib::sqlite_open::open_read_write(&path, Duration::ZERO).unwrap();
-                let tx = inspector
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .expect("SQLite write lock must not be held during publish()");
-                drop(tx);
-                assert!(read_holder_summary(&path).is_some());
-                assert!(matches!(
-                    BrokerLease::acquire_with_ceiling(&path, Duration::from_millis(50)),
-                    Err(BrokerLeaseError::Fenced)
-                ));
-                std::fs::write(&image, b"current")
-            })
-            .unwrap();
-        assert_eq!(std::fs::read(image).unwrap(), b"current");
-        let expires_ms: i64 = open_database(&path)
-            .unwrap()
-            .query_row("SELECT expires_ms FROM broker_lease", [], |row| row.get(0))
-            .unwrap();
-        assert!(expires_ms > 0);
-    }
-
-    #[test]
-    fn dead_owner_is_taken_over_before_expiry() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = temp.path().join("lease.sqlite3");
-        let first = BrokerLease::acquire(&path).unwrap();
-        let connection = open_database(&path).unwrap();
-        connection
-            .execute(
-                "UPDATE broker_lease SET owner_pid=?1, expires_ms=?2",
-                params![u32::MAX, unix_now_ms() + 60_000],
-            )
-            .unwrap();
-        drop(connection);
-
-        let second = BrokerLease::acquire(&path).expect("dead owner is immediately reclaimable");
-        assert!(second.generation > first.generation);
-    }
-
-    #[test]
-    fn reused_pid_with_wrong_start_token_is_taken_over_before_expiry() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = temp.path().join("lease.sqlite3");
-        let first = BrokerLease::acquire(&path).unwrap();
-        let connection = open_database(&path).unwrap();
-        connection
-            .execute(
-                "UPDATE broker_lease SET owner_start_token=?1, expires_ms=?2",
-                params![
-                    current_process_start_token().saturating_add(1),
-                    unix_now_ms() + 60_000
-                ],
-            )
-            .unwrap();
-        drop(connection);
-
-        let second = BrokerLease::acquire(&path).expect("reused PID is immediately reclaimable");
-        assert!(second.generation > first.generation);
-    }
-
-    #[test]
-    fn concurrent_stampede_has_exactly_one_winner() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = Arc::new(temp.path().join("lease.sqlite3"));
-        let barrier = Arc::new(Barrier::new(64));
-        let threads: Vec<_> = (0..64)
-            .map(|_| {
-                let path = Arc::clone(&path);
-                let barrier = Arc::clone(&barrier);
-                std::thread::spawn(move || {
-                    barrier.wait();
-                    BrokerLease::acquire_with_ceiling(&path, Duration::from_secs(2)).ok()
-                })
-            })
-            .collect();
-        let winners: Vec<_> = threads
-            .into_iter()
-            .filter_map(|thread| thread.join().unwrap())
-            .collect();
-        assert_eq!(winners.len(), 1);
-    }
-
-    #[test]
-    fn continuous_sqlite_busy_is_bounded_and_names_the_database() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = temp.path().join("lease.sqlite3");
-        let first = BrokerLease::acquire(&path).unwrap();
-        first.release();
-        let mut blocker = open_database(&path).unwrap();
-        let _transaction = blocker
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-
-        let started = Instant::now();
-        let error = BrokerLease::acquire_with_ceiling(&path, Duration::from_millis(40))
-            .expect_err("a continuously locked database must fail loudly");
-        assert!(started.elapsed() < Duration::from_secs(1));
-        let BrokerLeaseError::Busy {
-            path: reported,
-            waited,
-            ..
-        } = error
-        else {
-            panic!("unexpected busy error: {error}");
-        };
-        assert_eq!(reported, path);
-        assert_eq!(waited, Duration::from_millis(40));
-    }
-
-    #[test]
-    fn held_recovery_lock_respects_the_acquisition_deadline() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = temp.path().join("lease.sqlite3");
-        std::fs::write(&path, b"this is not sqlite").unwrap();
-        // Another contender is mid-recovery: the OS lock is held and never
-        // released while this acquisition runs.
-        let lock_path = temp.path().join("broker-lease-recovery.lock");
-        let held = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(lock_path)
-            .unwrap();
-        kernal_api::fs_lock_exclusive(&held).unwrap();
-
-        let started = Instant::now();
-        let error = BrokerLease::acquire_with_ceiling(&path, Duration::from_millis(200))
-            .expect_err("corrupt state behind a held recovery lock must fail, not hang");
-        // soldr#2478: recovery used to start its own five-second deadline,
-        // so a 200 ms ceiling still waited ~5 s here. The caller's ceiling
-        // is the whole wall-clock contract; 2 s leaves a 10x scheduler
-        // margin over the ceiling while sitting far below the old overrun.
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "acquisition overran its ceiling: {:?}",
-            started.elapsed()
-        );
-        assert!(
-            matches!(error, BrokerLeaseError::Recovery { .. }),
-            "unexpected error: {error}"
-        );
-    }
-
-    /// soldr#2888: an already-spent ceiling must still buy one attempt.
-    ///
-    /// `acquire_with_ceiling` starts its deadline before reading the process
-    /// start token, host identity and nonce. On a slow host that setup can
-    /// outlast a short ceiling, and the loop's first act was to return `Busy`
-    /// -- reporting that the database "never became readable" when nothing had
-    /// tried to read it.
-    ///
-    /// windows-gnu hit exactly that: `held_recovery_lock_respects_the_
-    /// acquisition_deadline` got that `Busy` in place of its `Recovery`. That
-    /// reproduction is timing-dependent, which is no way to hold a contract, so
-    /// this one states it directly -- a zero ceiling is the same condition with
-    /// the race removed, and it must still surface the real error.
-    #[test]
-    fn an_expired_ceiling_still_buys_one_attempt() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = temp.path().join("lease.sqlite3");
-        std::fs::write(&path, b"this is not sqlite").unwrap();
-
-        let error = BrokerLease::acquire_with_ceiling(&path, Duration::ZERO)
-            .expect_err("a corrupt database cannot be acquired");
-        assert!(
-            !matches!(error, BrokerLeaseError::Busy { .. }),
-            concat!(
-                "the ceiling preempted the first attempt, so the corruption ",
-                "was never seen and the error describes a wait that never ",
-                "happened: {}"
-            ),
-            error
-        );
-    }
-
-    #[test]
-    fn corrupt_disposable_database_is_deleted_and_recreated() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = temp.path().join("lease.sqlite3");
-        std::fs::write(&path, b"this is not sqlite").unwrap();
-
-        let lease = BrokerLease::acquire(&path).expect("recover corrupt coordination state");
-        assert_eq!(lease.generation, 1);
-        lease
-            .check_fence()
-            .expect("replacement database is healthy");
-
-        assert_eq!(std::fs::read(&path).unwrap()[..16], *b"SQLite format 3\0");
-    }
-
-    #[test]
-    fn incompatible_schema_is_deleted_and_recreated() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = temp.path().join("lease.sqlite3");
-        let connection = crate::cache_lib::sqlite_open::open_read_write(
-            &path,
-            crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
-        )
-        .unwrap();
-        connection
-            .execute_batch("CREATE TABLE broker_lease(singleton INTEGER PRIMARY KEY);")
-            .unwrap();
-        drop(connection);
-
-        let lease = BrokerLease::acquire(&path).expect("recover incompatible schema");
-        lease.check_fence().expect("replacement schema is healthy");
-        assert_eq!(std::fs::read(&path).unwrap()[..16], *b"SQLite format 3\0");
-    }
-
-    #[test]
-    fn renew_check_fence_and_publish_image_retry_transient_sqlite_busy() {
-        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let path = temp.path().join("lease.sqlite3");
-        let lease = BrokerLease::acquire(&path).expect("acquire lease");
-
-        let hold_brief_write_lock = |db_path: &std::path::Path| {
-            let db_path = db_path.to_path_buf();
-            let (tx, rx) = std::sync::mpsc::channel();
-            let handle = std::thread::spawn(move || {
-                let mut conn = open_database(&db_path).expect("open holder connection");
-                let lock = conn
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .expect("take immediate write lock");
-                tx.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(60));
-                drop(lock);
-            });
-            rx.recv().unwrap();
-            handle
-        };
-
-        let holder = hold_brief_write_lock(&path);
-        lease
-            .renew()
-            .expect("renew must retry transient SQLITE_BUSY beyond 10ms");
-        holder.join().unwrap();
-
-        let holder = hold_brief_write_lock(&path);
-        lease
-            .check_fence()
-            .expect("check_fence must retry transient SQLITE_BUSY beyond 10ms");
-        holder.join().unwrap();
-
-        let holder = hold_brief_write_lock(&path);
-        let mut published = 0usize;
-        lease
-            .publish_image(|| {
-                published += 1;
-                Ok(())
-            })
-            .expect("publish_image must retry transient SQLITE_BUSY beyond 10ms");
-        holder.join().unwrap();
-        assert_eq!(published, 1, "publish closure must run exactly once");
-    }
-}
+#[path = "broker_lease_tests.rs"]
+mod tests;

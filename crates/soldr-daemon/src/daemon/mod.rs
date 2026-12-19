@@ -43,8 +43,9 @@ pub(crate) mod compile_sink;
 /// the zccache#939 buffer-elimination plan failed to find.
 pub mod compile_trace;
 pub mod db;
-/// soldr#2224 — `spawn_blocking` wrappers so a contended `state.sqlite3`
-/// open never parks a tokio worker thread.
+/// soldr#2224, soldr#5149 — the request handlers' long-lived connection
+/// pools, used on the blocking pool so a contended database never parks a
+/// tokio worker thread.
 pub mod db_async;
 /// soldr#4703 — O(log N) binary-search + bounded chunked idle eventual purge
 /// for `daemon_events` and `daemon_builds`.

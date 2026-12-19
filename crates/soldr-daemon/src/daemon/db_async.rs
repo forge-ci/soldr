@@ -1,145 +1,235 @@
-//! Async wrappers around the blocking [`crate::daemon::db`] entry points
-//! (soldr#2224).
+//! Long-lived SQLite connections for the daemon's request handlers, used on
+//! the blocking pool (soldr#2224, soldr#5149).
 //!
-//! A state-store operation is still synchronous filesystem work: SQLite
-//! WAL removed redb's exclusive-open contention, but a contended write
-//! can wait out the busy timeout and every commit is real I/O. Calling
-//! the sync `db::*` functions straight from an IPC handler parks a tokio
-//! **worker** thread for that duration, starving every other connection
-//! the runtime is serving.
+//! A state-store operation is synchronous filesystem work: a contended
+//! write can wait out the busy timeout and every commit is real I/O.
+//! Calling it straight from an IPC handler parks a tokio **worker** thread
+//! for that duration, starving every other connection the runtime is
+//! serving, so every handler's state-DB touch runs on the blocking pool
+//! through [`HandlePool::run`].
 //!
-//! `event_batcher` already learned this (soldr#1669) and wraps its
-//! `write_batch` in `spawn_blocking`; the request handlers in `server.rs`
-//! did not. Every state-DB touch on an async path goes through this module
-//! so the blocking pool absorbs the wait instead of the worker pool.
+//! The handlers used to open each database once per request (soldr#5149).
+//! An open re-reads the schema and re-applies pragmas, and `builds.sqlite3`
+//! had no other holder in the daemon, so every request's close was a
+//! last-connection close that checkpointed the WAL: about 2000x a reused
+//! write in strict durability (soldr#5148). [`RequestDbs`] now owns one
+//! [`HandlePool`] per database for the daemon's life, following the
+//! long-lived-owner pattern of `event_batcher` and `target_touch_batcher`.
 //!
-//! The guard test `no_state_db_opens_on_tokio_workers` below fails the
-//! build if a handler in `server.rs` or `build_session_ops.rs` reaches for
-//! the sync module directly.
+//! A pool hands a request an idle connection, or a [`Lease`] that opens one
+//! lazily, and takes it back afterwards. The pool's lock covers only that
+//! push and pop, never SQLite work, so concurrent requests still overlap as
+//! WAL readers and no lock is held across a busy wait. A connection is
+//! closed rather than returned when its work fails, and an idle one is
+//! closed once it has gone unused for [`IDLE_CLOSE`], so a replaced or
+//! removed database file is reopened instead of served from a stale handle.
 
-use crate::cache_lib::state_store::{BuildsDomain, DbPath, EventsDomain, StateDbHandle};
-use crate::cache_lib::target_registry::RegistryError;
-use crate::daemon::db::{self, Event};
-use crate::daemon::protocol::BuildRecord;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-/// A panic or cancellation inside the blocking pool is an I/O-shaped
-/// failure from the caller's perspective: the operation did not happen and
-/// there is nothing to retry inline.
-fn join_err(error: kernal_api::rt::tokio::task::JoinError) -> RegistryError {
-    RegistryError::Io(std::io::Error::other(format!(
-        "state-store blocking task failed: {error}"
-    )))
+use crate::cache_lib::state_db::{StateDb, StateDbError};
+use crate::cache_lib::state_store::{
+    BuildsDomain, CookDomain, DbPath, EventsDomain, StateDbHandle,
+};
+use crate::cache_lib::target_registry::{RegistryError, TargetRegistry};
+use crate::daemon::db;
+use crate::platform::sync::Mutex;
+
+/// Idle connections kept per database. Handlers rarely overlap on one
+/// database; the cap bounds what a burst leaves open.
+const MAX_IDLE: usize = 4;
+
+/// Close an idle connection after this long unused, matching
+/// `target_touch_batcher`'s writer.
+pub(crate) const IDLE_CLOSE: Duration = Duration::from_secs(30);
+
+/// Opens one connection of a pool's database.
+pub(crate) type Opener<T, E> = fn(&Path) -> Result<T, E>;
+
+/// Connections to one database, reused across requests.
+pub(crate) struct HandlePool<T, E> {
+    path: PathBuf,
+    open: Opener<T, E>,
+    idle: Mutex<Vec<(T, Instant)>>,
 }
 
-async fn blocking<T, F>(work: F) -> Result<T, RegistryError>
+/// One request's use of a pooled connection. The connection opens on the
+/// first [`Lease::get`] when the pool had none idle, and goes back to the
+/// pool when the lease drops.
+pub(crate) struct Lease<'a, T, E> {
+    pool: &'a HandlePool<T, E>,
+    handle: Option<T>,
+}
+
+impl<T, E> Lease<'_, T, E> {
+    /// The leased connection. `&mut self`: the lease owns the connection it
+    /// opens and returns it to the pool.
+    pub(crate) fn get(&mut self) -> Result<&T, E> {
+        if self.handle.is_none() {
+            self.handle = Some((self.pool.open)(&self.pool.path)?);
+        }
+        Ok(self
+            .handle
+            .as_ref()
+            .expect("lease handle was opened just above"))
+    }
+
+    /// Close the connection instead of returning it to the pool.
+    fn discard(&mut self) {
+        self.handle = None;
+    }
+}
+
+impl<T, E> Drop for Lease<'_, T, E> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.pool.give_back(handle);
+        }
+    }
+}
+
+impl<T, E> HandlePool<T, E> {
+    pub(crate) fn new(path: PathBuf, open: Opener<T, E>) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            open,
+            idle: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Lease an idle connection, or an empty lease that opens on first use.
+    pub(crate) fn lease(&self) -> Lease<'_, T, E> {
+        let (handle, expired) = {
+            let mut idle = self.idle.lock();
+            let expired = take_expired(&mut idle, Instant::now());
+            (idle.pop().map(|(handle, _)| handle), expired)
+        };
+        // Closing can checkpoint the WAL: never under the pool lock.
+        drop(expired);
+        Lease { pool: self, handle }
+    }
+
+    /// Run `work` on a leased connection on the calling thread. A failed
+    /// `work` closes the connection rather than pooling it.
+    pub(crate) fn run_blocking<R>(&self, work: impl FnOnce(&T) -> Result<R, E>) -> Result<R, E> {
+        let mut lease = self.lease();
+        let result = work(lease.get()?);
+        if result.is_err() {
+            lease.discard();
+        }
+        result
+    }
+
+    /// Number of idle connections, for tests.
+    #[cfg(test)]
+    fn idle_count(&self) -> usize {
+        self.idle.lock().len()
+    }
+
+    fn give_back(&self, handle: T) {
+        let surplus = {
+            let mut idle = self.idle.lock();
+            if idle.len() < MAX_IDLE {
+                idle.push((handle, Instant::now()));
+                None
+            } else {
+                Some(handle)
+            }
+        };
+        drop(surplus);
+    }
+}
+
+impl<T, E> HandlePool<T, E>
 where
     T: Send + 'static,
-    F: FnOnce() -> Result<T, RegistryError> + Send + 'static,
+    E: From<std::io::Error> + Send + 'static,
 {
-    kernal_api::rt::tokio::task::spawn_blocking(work)
-        .await
-        .map_err(join_err)?
+    /// [`HandlePool::run_blocking`] on the blocking pool, so a contended
+    /// database never parks a tokio worker.
+    pub(crate) async fn run<R, F>(self: &Arc<Self>, work: F) -> Result<R, E>
+    where
+        R: Send + 'static,
+        F: FnOnce(&T) -> Result<R, E> + Send + 'static,
+    {
+        let pool = Arc::clone(self);
+        kernal_api::rt::tokio::task::spawn_blocking(move || pool.run_blocking(work))
+            .await
+            .map_err(|error| {
+                // A panic or cancellation inside the blocking pool: the
+                // operation did not happen and there is nothing to retry.
+                E::from(std::io::Error::other(format!(
+                    "state-store blocking task failed: {error}"
+                )))
+            })?
+    }
 }
 
-pub async fn ensure_initialized(db_path: &DbPath<BuildsDomain>) -> Result<(), RegistryError> {
-    let path = db_path.clone();
-    blocking(move || db::ensure_initialized(&path)).await
+/// Remove the idle connections unused for [`IDLE_CLOSE`] at `now`.
+fn take_expired<T>(idle: &mut Vec<(T, Instant)>, now: Instant) -> Vec<(T, Instant)> {
+    let (expired, fresh) = std::mem::take(idle)
+        .into_iter()
+        .partition(|(_, since)| now.saturating_duration_since(*since) >= IDLE_CLOSE);
+    *idle = fresh;
+    expired
 }
 
-pub async fn get_build(
-    db_path: &DbPath<BuildsDomain>,
-    session_id: u64,
-) -> Result<Option<BuildRecord>, RegistryError> {
-    let path = db_path.clone();
-    blocking(move || db::get_build(&path, session_id)).await
+/// The daemon's request-handler connections, one pool per database.
+pub(crate) struct RequestDbs {
+    /// `builds.sqlite3`.
+    pub(crate) builds: Arc<HandlePool<StateDbHandle<BuildsDomain>, RegistryError>>,
+    /// `events.sqlite3` reads. The event batcher owns the writer.
+    pub(crate) events: Arc<HandlePool<StateDbHandle<EventsDomain>, RegistryError>>,
+    /// `cook.sqlite3`.
+    pub(crate) cook: Arc<HandlePool<StateDbHandle<CookDomain>, RegistryError>>,
+    /// `targets.sqlite3` for the registry list and remove requests.
+    pub(crate) targets: Arc<HandlePool<TargetRegistry, RegistryError>>,
+    /// The CLI `state.sqlite3`.
+    pub(crate) cli_state: Arc<HandlePool<StateDb, StateDbError>>,
 }
 
-pub async fn upsert_build(
-    db_path: &DbPath<BuildsDomain>,
-    record: BuildRecord,
-) -> Result<(), RegistryError> {
-    let path = db_path.clone();
-    blocking(move || db::upsert_build(&path, &record)).await
+/// Database files [`RequestDbs`] serves.
+pub(crate) struct RequestDbPaths {
+    pub(crate) builds: DbPath<BuildsDomain>,
+    pub(crate) events: DbPath<EventsDomain>,
+    pub(crate) cook: PathBuf,
+    pub(crate) targets: PathBuf,
+    pub(crate) cli_state: PathBuf,
 }
 
-pub async fn append_event(
-    db_path: &DbPath<EventsDomain>,
-    event: Event,
-) -> Result<(), RegistryError> {
-    let path = db_path.clone();
-    blocking(move || db::append_event(&path, &event)).await
+impl RequestDbs {
+    /// Pools for `paths`. Nothing opens until a request leases a connection.
+    pub(crate) fn new(paths: RequestDbPaths) -> Self {
+        Self {
+            builds: HandlePool::new(paths.builds.as_path().to_path_buf(), open_builds),
+            events: HandlePool::new(paths.events.as_path().to_path_buf(), open_events),
+            cook: HandlePool::new(paths.cook, crate::cache_lib::cook_index::open_handle),
+            targets: HandlePool::new(paths.targets, TargetRegistry::open),
+            cli_state: HandlePool::new(paths.cli_state, StateDb::open),
+        }
+    }
 }
 
-pub async fn aggregate_session(
-    db_path: &DbPath<EventsDomain>,
-    session_id: u64,
-) -> Result<(u32, Option<u64>, Option<String>), RegistryError> {
-    let path = db_path.clone();
-    blocking(move || db::aggregate_session(&path, session_id)).await
+fn open_builds(path: &Path) -> Result<StateDbHandle<BuildsDomain>, RegistryError> {
+    db::open_handle(&DbPath::new(path.to_path_buf()))
 }
 
-pub async fn finalize_build(
-    db_path: &DbPath<BuildsDomain>,
-    session_id: u64,
-    exit_code: i32,
-    ended_at_ms: i64,
-    aggregate: (u32, Option<u64>, Option<String>),
-) -> Result<BuildRecord, RegistryError> {
-    let path = db_path.clone();
-    blocking(move || db::finalize_build(&path, session_id, exit_code, ended_at_ms, aggregate)).await
-}
-
-pub async fn list_builds(
-    db_path: &DbPath<BuildsDomain>,
-    limit: u32,
-    since_ms: Option<i64>,
-) -> Result<Vec<BuildRecord>, RegistryError> {
-    let path = db_path.clone();
-    blocking(move || db::list_builds(&path, limit, since_ms)).await
-}
-
-pub async fn list_slow_builds(
-    db_path: &DbPath<BuildsDomain>,
-    threshold_ms: u64,
-    limit: u32,
-) -> Result<Vec<BuildRecord>, RegistryError> {
-    let path = db_path.clone();
-    blocking(move || db::list_slow_builds(&path, threshold_ms, limit)).await
-}
-
-pub async fn list_events_for_session(
-    db_path: &DbPath<EventsDomain>,
-    session_id: u64,
-) -> Result<Vec<Event>, RegistryError> {
-    let path = db_path.clone();
-    blocking(move || db::list_events_for_session(&path, session_id)).await
-}
-
-/// Run an arbitrary closure against a single caller-scoped builds state-DB
-/// handle on the blocking pool.
-///
-/// This is the escape hatch for multi-step handler work (read → mutate →
-/// write) that must not pay several opens: the closure receives one
-/// connection and uses the `_in` variants throughout.
-pub async fn with_handle<T, F>(db_path: &DbPath<BuildsDomain>, work: F) -> Result<T, RegistryError>
-where
-    T: Send + 'static,
-    F: FnOnce(&StateDbHandle<BuildsDomain>) -> Result<T, RegistryError> + Send + 'static,
-{
-    let path = db_path.clone();
-    blocking(move || {
-        let handle = db::open_handle(&path)?;
-        work(&handle)
-    })
-    .await
+fn open_events(path: &Path) -> Result<StateDbHandle<EventsDomain>, RegistryError> {
+    db::open_events_handle(&DbPath::new(path.to_path_buf()))
 }
 
 #[cfg(test)]
 mod tests {
-    /// The sync `db` entry points that open `state.sqlite3` themselves. Each
-    /// takes a `&Path`; the `*_in` variants take an already-open handle and
-    /// are therefore fine to call from inside a `spawn_blocking` closure.
-    const PATH_TAKING_OPENERS: &[&str] = &[
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Calls that open a database per call. Handlers lease a pooled
+    /// connection from [`RequestDbs`] instead (soldr#5149), and a path-taking
+    /// `db::*` call would also run on a tokio worker (soldr#2224).
+    const PER_REQUEST_OPENERS: &[&str] = &[
+        "db::open_handle(",
+        "db::open_events_handle(",
         "db::get_build(",
         "db::upsert_build(",
         "db::append_event(",
@@ -151,7 +241,62 @@ mod tests {
         "db::prune_events_older_than(",
         "db::mark_archives_unavailable(",
         "db::clear_legacy_archive_paths(",
+        "StateDb::open(",
+        "TargetRegistry::open(",
+        "cook_index::open_handle(",
+        "cook_index::upsert(",
+        "cook_index::touch(",
+        "cook_index::stats(",
     ];
+
+    static OPENS: AtomicUsize = AtomicUsize::new(0);
+
+    fn counting_open(_path: &Path) -> Result<usize, std::io::Error> {
+        Ok(OPENS.fetch_add(1, Ordering::SeqCst))
+    }
+
+    #[test]
+    fn pool_reuses_one_connection_across_sequential_requests() {
+        let pool = HandlePool::new(PathBuf::from("unused"), counting_open);
+        // Each open yields a distinct counter value, so equal values mean
+        // one connection served both requests.
+        let first = pool.run_blocking(|handle| Ok(*handle)).unwrap();
+        let second = pool.run_blocking(|handle| Ok(*handle)).unwrap();
+        assert_eq!(
+            first, second,
+            "the second request reused the first connection"
+        );
+        assert_eq!(pool.idle_count(), 1);
+    }
+
+    #[test]
+    fn pool_closes_a_connection_whose_work_failed() {
+        let pool = HandlePool::new(PathBuf::from("unused"), counting_open);
+        let failed: Result<(), std::io::Error> =
+            pool.run_blocking(|_| Err(std::io::Error::other("busy")));
+        assert!(failed.is_err());
+        assert_eq!(pool.idle_count(), 0, "a failed connection is not pooled");
+    }
+
+    #[test]
+    fn pool_opens_one_connection_per_concurrent_lease() {
+        let pool = HandlePool::new(PathBuf::from("unused"), counting_open);
+        let mut first = pool.lease();
+        let mut second = pool.lease();
+        assert_ne!(*first.get().unwrap(), *second.get().unwrap());
+        drop(first);
+        drop(second);
+        assert_eq!(pool.idle_count(), 2);
+    }
+
+    #[test]
+    fn idle_connections_expire_after_idle_close() {
+        let start = Instant::now();
+        let mut idle = vec![(1_u8, start), (2_u8, start + IDLE_CLOSE)];
+        let expired = take_expired(&mut idle, start + IDLE_CLOSE);
+        assert_eq!(expired.iter().map(|(h, _)| *h).collect::<Vec<_>>(), [1]);
+        assert_eq!(idle.iter().map(|(h, _)| *h).collect::<Vec<_>>(), [2]);
+    }
 
     /// Drop every `#[cfg(test)]` item. rustfmt puts the closing brace of a
     /// top-level item in column 0, which makes the end unambiguous.
@@ -175,7 +320,8 @@ mod tests {
         kept
     }
 
-    // soldr#2224 acceptance: no `state.sqlite3` open runs on a tokio worker.
+    // soldr#2224 acceptance: no `state.sqlite3` open runs on a tokio worker,
+    // and soldr#5149: no handler opens a database per request.
     //
     // The IPC handlers are `async`, so a sync `db::*` call in one runs on
     // the worker that is polling the connection. Those calls are not
@@ -187,11 +333,12 @@ mod tests {
     // Textual, because the property is about which module a handler
     // reaches for, and that is exactly what the reviewer would check.
     #[test]
-    fn no_state_db_opens_on_tokio_workers() {
+    fn handlers_lease_pooled_connections() {
         let handler_sources = [
             (
                 "server handlers",
                 concat!(
+                    include_str!("server.rs"),
                     include_str!("server_runtime.rs"),
                     include_str!("server_accept.rs"),
                     include_str!("server_dispatch.rs"),
@@ -205,20 +352,19 @@ mod tests {
             // A scan over accidentally-empty input passes vacuously, which
             // is the one way this guard could quietly stop guarding.
             assert!(
-                code_only.contains("db_async::"),
+                code_only.contains("dbs."),
                 "{name}: the test-stripped source lost its handler code, so the \
                  scan below would prove nothing"
             );
             for (number, line) in code_only.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or(line);
-                for opener in PATH_TAKING_OPENERS {
+                for opener in PER_REQUEST_OPENERS {
                     assert!(
                         !code.contains(opener),
-                        "{name} calls `{opener}` directly (line {} of the test-stripped \
-                         source). Handlers are async, so this opens state.sqlite3 on a tokio \
-                         worker and can park it for the full 5 s contention budget. Use \
-                         `db_async::*` (or `db_async::with_handle` for multi-step work) \
-                         instead (soldr#2224).\n  {line}",
+                        "{name} calls `{opener}` (line {} of the test-stripped source), \
+                         which opens a database per request. Lease a pooled connection \
+                         from `RequestDbs` with `run` and call the `_in` variant \
+                         (soldr#2224, soldr#5149).\n  {line}",
                         number + 1,
                     );
                 }

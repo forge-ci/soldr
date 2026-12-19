@@ -400,10 +400,14 @@ async fn run_async_recording(
     bringup.phase(crate::daemon::bringup::phase::COMPILE_SERVICE);
 
     let state = Arc::new(State {
+        dbs: crate::daemon::db_async::RequestDbs::new(crate::daemon::db_async::RequestDbPaths {
+            builds: db_path.clone(),
+            events: events_db,
+            cook: cook_db,
+            targets: targets_db,
+            cli_state: crate::cache_lib::state_db_path(&paths),
+        }),
         db_path,
-        events_db_path: events_db,
-        targets_db_path: targets_db,
-        cook_db_path: cook_db,
         paths: paths.clone(),
         daemon_identity,
         start_instant,
