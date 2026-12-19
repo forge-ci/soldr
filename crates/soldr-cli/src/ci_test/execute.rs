@@ -12,6 +12,9 @@ use crate::core::SoldrError;
 #[path = "execute_branches.rs"]
 mod branches;
 use branches::*;
+#[path = "execute_stage_group.rs"]
+mod stage_group;
+use stage_group::*;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -176,6 +179,12 @@ async fn run_attested_tests(
 
 trait StageSpawner {
     fn spawn_stage(&self, stage: &Stage) -> Result<Child, SoldrError>;
+
+    /// soldr#4134: whether a failing `cargo-audit` stage blocks under the
+    /// soldr#3785 policy. Consulted only after that stage fails.
+    fn audit_finding_blocks(&self, stage: &Stage) -> bool {
+        super::audit_policy::finding_blocks_in(std::path::Path::new(&stage.working_directory))
+    }
 }
 
 impl StageSpawner for StageCommandFactory {
@@ -497,79 +506,6 @@ fn run_group(
         );
     }
     Ok(code)
-}
-
-fn run_stage_group(spawner: &impl StageSpawner, stages: &[&Stage]) -> Result<i32, SoldrError> {
-    if stages.len() == 1 {
-        return wait_one(spawner.spawn_stage(stages[0])?, stages[0]);
-    }
-    let mut children = Vec::with_capacity(stages.len());
-    for &stage in stages {
-        match spawner.spawn_stage(stage) {
-            Ok(child) => children.push((stage, child)),
-            Err(error) => {
-                cancel_remaining(&mut children, None);
-                return Err(error);
-            }
-        }
-    }
-    wait_parallel(&mut children)
-}
-
-fn wait_one(mut child: Child, stage: &Stage) -> Result<i32, SoldrError> {
-    let status = crate::platform::wait::wait_for(&mut child, crate::platform::wait::LONG_CHILD)?;
-    report_status(stage, &child, status);
-    Ok(exit_code(status))
-}
-
-fn wait_parallel(children: &mut [(&Stage, Child)]) -> Result<i32, SoldrError> {
-    let mut reported = vec![false; children.len()];
-    loop {
-        let mut complete = 0;
-        for index in 0..children.len() {
-            let failure = {
-                let polled = children[index].1.try_wait();
-                let status = match polled {
-                    Ok(status) => status,
-                    Err(error) => {
-                        cancel_remaining(children, None);
-                        return Err(error.into());
-                    }
-                };
-                let (stage, child) = &mut children[index];
-                if let Some(status) = status {
-                    complete += 1;
-                    if !reported[index] {
-                        reported[index] = true;
-                        report_status(stage, child, status);
-                    }
-                    (!status.success()).then_some((child.id(), exit_code(status)))
-                } else {
-                    None
-                }
-            };
-            if let Some((failed_pid, code)) = failure {
-                cancel_remaining(children, Some(failed_pid));
-                return Ok(code);
-            }
-        }
-        if complete == children.len() {
-            return Ok(0);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-fn cancel_remaining(children: &mut [(&Stage, Child)], failed_pid: Option<u32>) {
-    for (stage, child) in children {
-        if Some(child.id()) == failed_pid {
-            continue;
-        }
-        if child.try_wait().ok().flatten().is_some() {
-            continue;
-        }
-        cancel_child(stage, child);
-    }
 }
 
 fn cancel_child(stage: &Stage, child: &mut Child) {

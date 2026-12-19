@@ -55,7 +55,14 @@ impl StageSpawner for ScriptSpawner<'_> {
         }
         Ok(shell_child(script, Some(self.directory)))
     }
+
+    fn audit_finding_blocks(&self, _stage: &Stage) -> bool {
+        !self.scripts.contains_key(AUDIT_REPORT_ONLY)
+    }
 }
+
+/// Fixture key marking the soldr#3785 report-only audit decision.
+const AUDIT_REPORT_ONLY: &str = "__audit_report_only__";
 
 struct NoopVerifier;
 
@@ -276,7 +283,11 @@ fn parallel_failure_cancels_the_sibling_process_tree() {
         (&sibling, shell_child("sleep 30", None)),
     ];
 
-    assert_eq!(wait_parallel(&mut children).unwrap(), 73);
+    let spawner = ScriptSpawner {
+        directory: std::path::Path::new("."),
+        scripts: BTreeMap::new(),
+    };
+    assert_eq!(wait_parallel(&spawner, &mut children).unwrap(), 73);
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "the sibling process tree was not canceled promptly"
@@ -356,6 +367,54 @@ fn failed_policy_tail_stage_cancels_doctest_process_tree() {
     assert_eq!(run_stage_group(&spawner, &stage_refs).unwrap(), 73);
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!directory.path().join("doctests-finished").exists());
+}
+
+/// RED for soldr#4134: a `cargo-audit` finding on a PR that owns no
+/// dependency manifest is reported, not blocking (soldr#3785), and must not
+/// cancel the policy tail's peers.
+#[test]
+fn report_only_audit_finding_does_not_fail_the_policy_tail() {
+    if !posix_fixture_available() {
+        return;
+    }
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("audit directory");
+    let stages = [
+        test_stage("doctests"),
+        test_stage("cargo-audit"),
+        test_stage("cargo-machete"),
+    ];
+    let scripts = BTreeMap::from([
+        (
+            "doctests".into(),
+            "sleep 0.3; touch \"$FIXTURE_DIR/doctests-finished\"".into(),
+        ),
+        ("cargo-audit".into(), "exit 1".into()),
+        ("cargo-machete".into(), "exit 0".into()),
+        (AUDIT_REPORT_ONLY.into(), String::new()),
+    ]);
+    let spawner = ScriptSpawner {
+        directory: directory.path(),
+        scripts,
+    };
+    let stage_refs = stages.iter().collect::<Vec<_>>();
+
+    assert_eq!(run_stage_group(&spawner, &stage_refs).unwrap(), 0);
+    assert!(directory.path().join("doctests-finished").is_file());
+    assert_eq!(run_stage_group(&spawner, &[&stages[1]]).unwrap(), 0);
+}
+
+#[test]
+fn blocking_audit_finding_still_fails_a_lone_stage() {
+    if !posix_fixture_available() {
+        return;
+    }
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("audit directory");
+    let stage = test_stage("cargo-audit");
+    let spawner = ScriptSpawner {
+        directory: directory.path(),
+        scripts: BTreeMap::from([("cargo-audit".into(), "exit 1".into())]),
+    };
+    assert_eq!(run_stage_group(&spawner, &[&stage]).unwrap(), 1);
 }
 
 /// RED for soldr#3024: compiler-bearing stable and nightly branches may run
