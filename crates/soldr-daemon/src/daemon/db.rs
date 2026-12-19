@@ -466,11 +466,27 @@ pub fn finalize_build(
     ended_at_ms: i64,
     aggregate: (u32, Option<u64>, Option<String>),
 ) -> Result<BuildRecord, RegistryError> {
+    finalize_build_in(
+        &open_builds(db_path)?,
+        session_id,
+        exit_code,
+        ended_at_ms,
+        aggregate,
+    )
+}
+
+/// [`finalize_build`] on a caller-owned handle (soldr#5149).
+pub fn finalize_build_in(
+    db: &StateDbHandle<BuildsDomain>,
+    session_id: u64,
+    exit_code: i32,
+    ended_at_ms: i64,
+    aggregate: (u32, Option<u64>, Option<String>),
+) -> Result<BuildRecord, RegistryError> {
     let (crate_count, slowest_crate_us, slowest_crate_name) = aggregate;
-    let db = open_builds(db_path)?;
     let mut decode_err: Option<RegistryError> = None;
     let record = crate::cache_lib::sqlite_open::retry_write_txn(
-        &db,
+        db,
         crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
         |tx| {
             let existing: Option<Vec<u8>> = tx
@@ -555,9 +571,17 @@ pub fn list_builds(
     limit: u32,
     since_ms: Option<i64>,
 ) -> Result<Vec<BuildRecord>, RegistryError> {
-    let db = open_builds(db_path)?;
+    list_builds_in(&open_builds(db_path)?, limit, since_ms)
+}
+
+/// [`list_builds`] on a caller-owned handle (soldr#5149).
+pub fn list_builds_in(
+    db: &StateDbHandle<BuildsDomain>,
+    limit: u32,
+    since_ms: Option<i64>,
+) -> Result<Vec<BuildRecord>, RegistryError> {
     let mut rows: Vec<BuildRecord> = Vec::new();
-    for (_, bytes) in raw_build_rows(&db)? {
+    for (_, bytes) in raw_build_rows(db)? {
         let record = decode_build_row(&bytes)?;
         if let Some(cutoff) = since_ms {
             if record.started_at_ms < cutoff {
@@ -576,9 +600,17 @@ pub fn list_slow_builds(
     threshold_ms: u64,
     limit: u32,
 ) -> Result<Vec<BuildRecord>, RegistryError> {
-    let db = open_builds(db_path)?;
+    list_slow_builds_in(&open_builds(db_path)?, threshold_ms, limit)
+}
+
+/// [`list_slow_builds`] on a caller-owned handle (soldr#5149).
+pub fn list_slow_builds_in(
+    db: &StateDbHandle<BuildsDomain>,
+    threshold_ms: u64,
+    limit: u32,
+) -> Result<Vec<BuildRecord>, RegistryError> {
     let mut rows: Vec<BuildRecord> = Vec::new();
-    for (_, bytes) in raw_build_rows(&db)? {
+    for (_, bytes) in raw_build_rows(db)? {
         let record = decode_build_row(&bytes)?;
         if record.total_wall_ms.unwrap_or(0) >= threshold_ms {
             rows.push(record);

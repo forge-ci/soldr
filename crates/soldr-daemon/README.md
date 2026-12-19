@@ -14,8 +14,8 @@ service.
 - `src/daemon/client.rs` — the client side used by the CLI, including the
   best-effort `RecordTargetTouch` write on every rustc-wrapper call.
 - `src/daemon/db.rs` — synchronous `state.sqlite3` access for the daemon-owned
-  tables; `db_async.rs` is the `spawn_blocking` wrapper the async handlers
-  must use.
+  tables; `db_async.rs` holds the long-lived connection pools (`RequestDbs`)
+  the async handlers lease on the blocking pool (soldr#5149).
 - `src/daemon/maintenance.rs` — the scheduled pressure (5 min) and full
   (24 h) cache-maintenance passes.
 - `src/zccache_embedded/` — the embedded zccache service and its disk policy.
@@ -39,8 +39,10 @@ wait up to 5 seconds for writer contention; latency-critical wrapper bookkeeping
    alone does not serialize other connections.
 3. **Keep blocking database work off tokio workers.** SQLite opens, writes,
    and commits are synchronous; a contended writer can consume its full busy
-   budget. Async database operations use the blocking pool through `db_async`; cook
-   handlers run their cook-index operations with `spawn_blocking`.
+   budget. Request handlers run their database work on the blocking pool
+   through a `db_async::RequestDbs` pool, which keeps each database's
+   connections open across requests instead of opening one per request
+   (soldr#5149).
 
 ## Testing transaction contention
 
