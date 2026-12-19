@@ -25,7 +25,7 @@ SCRIPT = (
     / "check_workflow_python_pin.py"
 )
 
-SETUP_UV = "astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5"
+SETUP_UV = "astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2"
 SETUP_PYTHON = "actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0"
 
 

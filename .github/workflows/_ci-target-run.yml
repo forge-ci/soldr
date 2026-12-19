@@ -109,7 +109,10 @@ permissions:
 jobs:
   target-run:
     name: target-run ${{ inputs.target }} (${{ matrix.replay.label }})
-    runs-on: ${{ inputs.use_forge_pool && inputs.pool_runs_on != '' && fromJSON(inputs.pool_runs_on) || inputs.runs_on }}
+    # soldr#5192: x86_64-recovery boots a KVM guest. Forge-pool Dell
+    # containers get no /dev/kvm (gh-runner least-privilege policy), so that
+    # lane never takes the pool route and always lands on `runs_on`.
+    runs-on: ${{ inputs.use_forge_pool && inputs.pool_runs_on != '' && inputs.target_execution != 'x86_64-recovery' && fromJSON(inputs.pool_runs_on) || inputs.runs_on }}
     permissions:
       contents: read
       id-token: write
