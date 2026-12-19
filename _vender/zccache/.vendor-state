@@ -10,4 +10,5 @@ deltas = [
     {soldr_commit = "2b4a8d6d", summary = "Migrate zccache metadata to per-repo fjall keyspaces (soldr#4705)"},
     {soldr_commit = "pending", summary = "Isolate Fjall metadata store to fjall-kv/, pre-validate and catch_unwind recovery, move library_metadata open onto blocking pool with clean shutdown flush (soldr#4763)"},
     {soldr_commit = "pending", summary = "Share staged payload extents across isolated runner slots (soldr#4984)", upstream_pr = "https://github.com/forge-ci/zccache/pull/2424"},
+    {soldr_commit = "pending", summary = "Decode and re-escape rustc env-dep values in OUT_DIR/CARGO_MANIFEST_* dep-info hit rebases (soldr#5214)", upstream_pr = "https://github.com/forge-ci/zccache/pull/2459"},
 ]
