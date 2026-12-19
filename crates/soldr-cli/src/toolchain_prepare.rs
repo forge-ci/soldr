@@ -100,26 +100,32 @@ fn install_requirements(
     manifest: &crate::core::RustToolchainManifest,
     summary: &mut PrepareSummary,
 ) -> Result<i32, SoldrError> {
-    crate::toolchain_preseed::preseed_declared(channel, manifest);
-    let install_code = rustup_toolchain_install_with_profile(channel, manifest.profile.as_deref())?;
-    if install_code != 0 {
-        return Ok(install_code);
-    }
-    for component in manifest.components.iter().flatten() {
-        let code = rustup_component_add(channel, component)?;
-        if code != 0 {
-            return Ok(code);
+    // Hold one home lock across preseed + install + components + targets so
+    // concurrent `soldr toolchain prepare` processes never race in downloads/
+    // (soldr#4836 / soldr#4892).
+    crate::toolchain_funnel::with_home_lock(&format!("prepare toolchain {channel}"), |_guard| {
+        crate::toolchain_preseed::preseed_declared(channel, manifest);
+        let install_code =
+            rustup_toolchain_install_with_profile(channel, manifest.profile.as_deref())?;
+        if install_code != 0 {
+            return Ok(install_code);
         }
-        summary.components_added.push(component.clone());
-    }
-    for target in manifest.targets.iter().flatten() {
-        let code = rustup_target_add(channel, target)?;
-        if code != 0 {
-            return Ok(code);
+        for component in manifest.components.iter().flatten() {
+            let code = rustup_component_add(channel, component)?;
+            if code != 0 {
+                return Ok(code);
+            }
+            summary.components_added.push(component.clone());
         }
-        summary.targets_added.push(target.clone());
-    }
-    Ok(0)
+        for target in manifest.targets.iter().flatten() {
+            let code = rustup_target_add(channel, target)?;
+            if code != 0 {
+                return Ok(code);
+            }
+            summary.targets_added.push(target.clone());
+        }
+        Ok(0)
+    })
 }
 
 /// Provision the build tools a native `soldr cargo build` would fetch

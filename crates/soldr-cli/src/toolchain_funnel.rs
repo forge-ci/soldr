@@ -68,14 +68,39 @@ pub(crate) fn with_command_home_lock<T>(
 }
 
 /// Run a rustup command that installs, removes or changes something in a
-/// home, under that home's lock.
+/// home, under that home's lock. Retries once under the same lock when stderr
+/// reports a transient rename or network error (soldr#4841 / soldr#4892).
 pub(crate) fn run_mutation(
     command: &mut Command,
     description: &str,
 ) -> Result<ExitStatus, SoldrError> {
     with_command_home_lock(command_home(command), description, |_guard| {
-        crate::toolchain::run_toolchain_command(command, description)
+        run_with_transient_retry(description, ExitStatus::success, || {
+            crate::exit_guard::mark_spoke();
+            crate::core::run_installer_command_with_stderr_tail(
+                command,
+                description,
+                "toolchain-prepare",
+                crate::core::InstallerWatchdogConfig::from_env(
+                    crate::toolchain::TOOLCHAIN_COMMAND_TIMEOUT_ENV_VAR,
+                ),
+            )
+        })
     })
+}
+
+fn run_with_transient_retry<T: std::fmt::Debug>(
+    description: &str,
+    is_success: impl Fn(&T) -> bool,
+    mut run: impl FnMut() -> Result<(T, String), SoldrError>,
+) -> Result<T, SoldrError> {
+    let (status, stderr) = run()?;
+    if is_success(&status) || !crate::toolchain_readiness::is_transient_rustup_failure(&stderr) {
+        return Ok(status);
+    }
+    eprintln!("soldr: {description} failed with a transient error ({status:?}); retrying once");
+    let (retry_status, _) = run()?;
+    Ok(retry_status)
 }
 
 #[cfg(test)]
@@ -129,5 +154,38 @@ mod tests {
             worker.join().unwrap().unwrap();
         }
         assert!(!overlapped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn run_mutation_retries_once_on_transient_rustup_stderr() {
+        let mut attempts = 0usize;
+        let code = run_with_transient_retry(
+            "rustup target add",
+            |exit: &i32| *exit == 0,
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Ok((1, "error: could not rename downloaded file".to_string()))
+                } else {
+                    Ok((0, String::new()))
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(attempts, 2);
+
+        let mut permanent_attempts = 0usize;
+        let code = run_with_transient_retry(
+            "rustup target add",
+            |exit: &i32| *exit == 0,
+            || {
+                permanent_attempts += 1;
+                Ok((1, "error: unknown component 'bogus'".to_string()))
+            },
+        )
+        .unwrap();
+        assert_eq!(code, 1);
+        assert_eq!(permanent_attempts, 1);
     }
 }

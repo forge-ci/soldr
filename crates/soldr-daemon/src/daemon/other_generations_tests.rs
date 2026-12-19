@@ -83,3 +83,55 @@ fn live_lock_holders_are_named_even_without_route_claim() {
     );
     assert!(!text.contains("no daemon route claim"), "{text}");
 }
+
+#[test]
+fn unlocked_root_owner_lock_ignores_stale_generation_claims() {
+    let temp = TempDir::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let daemon = crate::daemon::backend_handle_adoption::current_daemon_process(&paths, Some(30))
+        .expect("daemon identity");
+    let daemon_dir = crate::cache_lib::soldr_daemon_dir(&paths);
+    write_claim(
+        &daemon_dir.join("generations").join("soldr-daemon-stale"),
+        &daemon,
+    );
+
+    // Create and release `root-owner.lock` so it exists on disk unlocked.
+    let guard = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths)
+        .expect("acquire")
+        .expect("lock acquired");
+    assert_eq!(
+        live_generation_owners(&paths).len(),
+        1,
+        "held root-owner.lock preserves matching live claim"
+    );
+    drop(guard);
+
+    assert!(
+        live_generation_owners(&paths).is_empty(),
+        "unlocked root-owner.lock must ignore leftover claims even if the PID is still alive"
+    );
+}
+
+#[test]
+fn recycled_pid_with_mismatched_executable_is_ignored() {
+    let temp = TempDir::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let mut daemon =
+        crate::daemon::backend_handle_adoption::current_daemon_process(&paths, Some(30))
+            .expect("daemon identity");
+    daemon.exe_path = PathBuf::from("/var/lib/obs-runner/dyn/forge-ci/s7/nonexistent/soldr-daemon");
+    let daemon_dir = crate::cache_lib::soldr_daemon_dir(&paths);
+    write_claim(
+        &daemon_dir.join("generations").join("soldr-daemon-recycled"),
+        &daemon,
+    );
+    let _guard = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths)
+        .expect("acquire")
+        .expect("lock acquired");
+
+    assert!(
+        live_generation_owners(&paths).is_empty(),
+        "a live PID whose executable differs from the claim is a recycled PID, not the daemon"
+    );
+}

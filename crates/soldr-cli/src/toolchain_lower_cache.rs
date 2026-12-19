@@ -37,33 +37,52 @@ pub(crate) fn prepare(
         return Ok(None);
     }
     crate::core::forbid_toolchain_install_tripwire(&format!("rustup toolchain install {channel}"))?;
-    let channel = channel.to_owned();
-    let profile = manifest.profile.clone().unwrap_or_else(|| "minimal".into());
-    let mut components = manifest.components.clone().unwrap_or_default();
-    let mut targets = manifest.targets.clone().unwrap_or_default();
-    components.sort_unstable();
-    components.dedup();
-    targets.sort_unstable();
-    targets.dedup();
-    let shared_root = extract_cache::read_through_root();
-    crate::toolchain_prepare::block_on_thread(async move {
-        let image =
-            match RustupImage::resolve(&origin, &channel, &host, &profile, &components, &targets)
+    // Hold the home lock across lower-cache image installation and re-check
+    // readiness inside so concurrent `prepare` callers never race on
+    // `<home>/toolchains/<name>` (soldr#4836 / soldr#4892).
+    crate::toolchain_funnel::with_home_lock_at(
+        &home,
+        &format!("prepare lower toolchain image {channel}"),
+        |_guard| {
+            if home.join("toolchains").join(&name).exists() || home.join("settings.toml").exists() {
+                return Ok(None);
+            }
+            let channel = channel.to_owned();
+            let profile = manifest.profile.clone().unwrap_or_else(|| "minimal".into());
+            let mut components = manifest.components.clone().unwrap_or_default();
+            let mut targets = manifest.targets.clone().unwrap_or_default();
+            components.sort_unstable();
+            components.dedup();
+            targets.sort_unstable();
+            targets.dedup();
+            let shared_root = extract_cache::read_through_root();
+            let home = home.clone();
+            crate::toolchain_prepare::block_on_thread(async move {
+                let image = match RustupImage::resolve(
+                    &origin,
+                    &channel,
+                    &host,
+                    &profile,
+                    &components,
+                    &targets,
+                )
                 .await
-            {
-                Ok(image) => image,
-                Err(error) => {
-                    eprintln!("soldr: Rustup image lookup unavailable: {error}");
-                    return Ok(None);
+                {
+                    Ok(image) => image,
+                    Err(error) => {
+                        eprintln!("soldr: Rustup image lookup unavailable: {error}");
+                        return Ok(None);
+                    }
+                };
+                if let Some(shared_root) = shared_root {
+                    return image.install_from_shared(&shared_root, &home, &name);
                 }
-            };
-        if let Some(shared_root) = shared_root {
-            return image.install_from_shared(&shared_root, &home, &name);
-        }
-        image.install(&root, &home, &name, |private_home| {
-            install_image(private_home, &channel, &profile, &components, &targets)
-        })
-    })
+                image.install(&root, &home, &name, |private_home| {
+                    install_image(private_home, &channel, &profile, &components, &targets)
+                })
+            })
+        },
+    )
 }
 
 fn pinned_release(channel: &str) -> bool {

@@ -37,6 +37,29 @@ impl RootOwnershipGuard {
         Self::try_acquire(paths)
     }
 
+    /// Non-blocking probe for whether an existing `root-owner.lock` is
+    /// currently held by a live daemon.
+    ///
+    /// Returns `false` only when `root-owner.lock` exists on disk and an
+    /// exclusive try-lock succeeds immediately (meaning no live daemon owns
+    /// `paths.root` and any leftover `generations/*/broker-route-claim` file is
+    /// stale). When the lock file does not exist yet (or cannot be probed),
+    /// returns `true` so callers fall back to per-claim liveness checks.
+    pub(crate) fn is_lock_held_if_present(paths: &SoldrPaths) -> bool {
+        let lock_path = root_owner_lock_path(paths);
+        if !lock_path.is_file() {
+            return true;
+        }
+        let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
+            return true;
+        };
+        match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
+            Ok(_lock) => false,
+            Err(error) if crate::cache_lib::cargo_lock::lock_is_held(&error) => true,
+            Err(_) => true,
+        }
+    }
+
     fn try_acquire_in(dir: &std::path::Path) -> std::io::Result<Option<Self>> {
         fs::create_dir_all(dir)?;
         let file = OpenOptions::new()
@@ -87,7 +110,7 @@ impl RootOwnershipGuard {
             }
             if let Some(owner) = recorded_generation_owners(paths)
                 .into_iter()
-                .find(|owner| super::pid_is_alive(owner.pid))
+                .find(crate::daemon::other_generations::owner_is_live)
             {
                 return Ok(RootAcquireOutcome::HeldByOtherGeneration(owner));
             }

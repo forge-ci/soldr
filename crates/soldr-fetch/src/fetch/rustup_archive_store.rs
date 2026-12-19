@@ -19,8 +19,30 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
+
+static PARTIAL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Generate a unique sibling temp path (`<name>.partial.<pid>.<seq>`) so
+/// concurrent writers in the same store directory never collide on one fixed
+/// `.partial` file (soldr#4854 / soldr#4892).
+fn unique_partial_path(destination: &Path) -> PathBuf {
+    let seq = PARTIAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = destination
+        .file_name()
+        .map_or_else(|| "file".to_string(), |n| n.to_string_lossy().into_owned());
+    let file_name = format!("{name}.partial.{pid}.{seq}");
+    destination.with_file_name(file_name)
+}
+
+fn is_partial_temp(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.contains(".partial."))
+}
 
 /// Default bound: room for a few full toolchains with their targets.
 pub const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -49,13 +71,14 @@ fn sha256_of(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
-/// Copy `source` to `destination` through `<destination>.partial`, so a
-/// reader never sees a short file.
+/// Copy `source` to `destination` through a unique sibling temp path, so a
+/// reader never sees a short file and concurrent writers never truncate each
+/// other's temp file.
 pub(crate) fn copy_atomic(source: &Path, destination: &Path) -> std::io::Result<u64> {
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let partial = destination.with_extension("partial");
+    let partial = unique_partial_path(destination);
     let copied = std::fs::copy(source, &partial)
         .and_then(|bytes| std::fs::rename(&partial, destination).map(|()| bytes));
     if copied.is_err() {
@@ -126,9 +149,13 @@ impl ArchiveStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let partial = path.with_extension("partial");
-        std::fs::write(&partial, text)?;
-        std::fs::rename(&partial, &path)
+        let partial = unique_partial_path(&path);
+        let written =
+            std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, &path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
+        written
     }
 
     /// Delete the oldest archives until the store is within its bound.
@@ -140,10 +167,14 @@ impl ArchiveStore {
                 .flatten()
                 .filter_map(Result::ok)
                 .filter_map(|entry| {
+                    let path = entry.path();
+                    if is_partial_temp(&path) {
+                        return None;
+                    }
                     let metadata = entry.metadata().ok()?;
                     metadata
                         .is_file()
-                        .then(|| Some((metadata.modified().ok()?, metadata.len(), entry.path())))?
+                        .then(|| Some((metadata.modified().ok()?, metadata.len(), path)))?
                 })
                 .collect();
         entries.sort();

@@ -194,7 +194,8 @@ fn loopback_challenge_hello_heartbeat_ping_pong_and_status() {
         eprintln!("skipped: phone-home integration requires Linux /proc boot facts");
         return;
     }
-    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
