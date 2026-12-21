@@ -22,11 +22,9 @@ use std::{
 use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths, TargetTriple};
 use crate::dylint_toolchain::DylintToolchainPlan;
 use crate::fetch::DylintDriverVersion;
-use crate::resolve_toolchain_binary_for_channel;
+use crate::toolchain_dir_name::path_toolchain_binary;
 
-use super::{
-    driver_root, dylint_toolchain_dirs, qualified_driver_channel, require_prebuilt_driver,
-};
+use super::{driver_root, qualified_driver_channel, require_prebuilt_driver};
 
 // ---------------------------------------------------------------------
 // Tier 2: cached local driver build (soldr#2349).
@@ -143,7 +141,7 @@ pub(super) fn refuse_local_build_under_strict_trust() -> Result<(), SoldrError> 
 /// package carries a `rust-toolchain` file declaring these same two
 /// components and lets rustup's proxy auto-install them lazily. Soldr
 /// instead invokes the resolved toolchain's `cargo` binary directly
-/// (bypassing the rustup proxy, consistent with [`dylint_toolchain_dirs`]),
+/// (bypassing the rustup proxy, see [`driver_build_command`]),
 /// so that auto-install never fires; ensuring the components explicitly
 /// first is the direct replacement for it.
 pub(super) const DRIVER_BUILD_COMPONENTS: &[&str] = &["rustc-dev", "llvm-tools-preview"];
@@ -197,8 +195,13 @@ fn build_and_install_driver_from_source(
     qualified_channel: &str,
     cargo_dylint_version: &str,
 ) -> Result<PathBuf, SoldrError> {
+    let home = std::path::absolute(crate::dylint_rustup_home::dylint_rustup_home()?)?;
     for component in DRIVER_BUILD_COMPONENTS {
-        let code = crate::toolchain::rustup_component_add(&plan.channel, component)?;
+        let code = crate::toolchain_lower::rustup_component_add_for_dylint(
+            &home,
+            &plan.channel,
+            component,
+        )?;
         if code != 0 {
             return Err(SoldrError::Other(format!(
                 "local Dylint driver build: `rustup component add --toolchain {} {component}` \
@@ -219,44 +222,7 @@ fn build_and_install_driver_from_source(
     std::fs::create_dir_all(&src)?;
     std::fs::write(src.join("main.rs"), DRIVER_BUILD_MAIN_RS)?;
 
-    let cargo = resolve_toolchain_binary_for_channel("cargo", Some(&plan.channel))?;
-    let (_, toolchain_root) = dylint_toolchain_dirs(plan)?;
-
-    let mut command = std::process::Command::new(&cargo);
-    command.arg("build").current_dir(package);
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
-    crate::binaries::apply_managed_cargo_home_if_available(&mut command);
-    // This build must never re-enter Soldr's own rustc wrapper: a wrapper
-    // inherited from an ambient `soldr cargo` session would route this
-    // build's rustc invocations back through `wrapper.rs`, and
-    // `nested_dylint_driver_build` refuses exactly this crate name unless
-    // the tier-3 opt-in is set (soldr#2432/#2484). This build *is* the
-    // sanctioned, cached, one-time source build that opt-in exists to gate
-    // — it does not need to pass through that guard a second time, so it
-    // runs outside the wrapper entirely rather than setting the opt-in
-    // globally, which would also loosen unrelated nested builds elsewhere
-    // in the same process.
-    crate::wrapper_identity::remove_owned_rustc_wrapper(&mut command);
-    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
-    let rustc = resolve_toolchain_binary_for_channel("rustc", Some(&plan.channel))?;
-    pin_driver_build_toolchain(&mut command, qualified_channel, &rustc);
-    // Unix only: bake the *local* toolchain's lib directory into the
-    // driver's rpath, mirroring upstream's own `-C link-args=-Wl,-rpath,...`
-    // RUSTFLAGS. Unlike the catalogue-fetched driver — built on a CI machine
-    // whose rustup layout the install host does not share (soldr#2634) —
-    // this binary is built and run on the same host, so the rpath is
-    // correct by construction. `install_local_driver` additionally wraps it
-    // in the same loader-env script the catalogue path uses, so a
-    // `RUSTUP_HOME` relocated between build and run is still covered.
-    // Skipped on Windows: DLL resolution there is PATH-based rather than
-    // rpath-based, and MSVC's linker does not accept GNU `-Wl,` syntax.
-    let rpath = toolchain_root.join("lib");
-    let rpath = (crate::platform::host::facts::os()
-        != crate::platform::host::facts::HostOs::Windows)
-        .then_some(rpath.as_path());
-    crate::dylint_toolchain::apply_driver_build_rustflags(&mut command, rpath);
-    suppress_windows_console_window(&mut command);
-
+    let mut command = driver_build_command(&home, plan, qualified_channel, package)?;
     let status = crate::exit_guard::run_child_command(
         &mut command,
         &format!("dylint driver build for {}", plan.channel),
@@ -282,6 +248,78 @@ fn build_and_install_driver_from_source(
     }
     install_local_driver(&built, driver_dir, qualified_channel)
 }
+
+fn driver_build_command(
+    home: &Path,
+    plan: &DylintToolchainPlan,
+    qualified_channel: &str,
+    package: &Path,
+) -> Result<std::process::Command, SoldrError> {
+    // The ordinary resolver honors SOLDR_REAL_* even for explicit channels.
+    // Select both binaries and the rpath from the provisioned nightly instead;
+    // clearing the child's overrides alone would be too late (#5068).
+    if qualified_channel.contains(['/', '\\']) {
+        return Err(SoldrError::Other(format!(
+            "invalid Dylint channel: {qualified_channel}"
+        )));
+    }
+    let toolchains = home.join("toolchains");
+    let mut toolchain_root = toolchains.join(qualified_channel);
+    // A stamped lower may have been linked under the bare channel name.
+    let bare = toolchains.join(&plan.channel);
+    if !toolchain_root.is_dir()
+        && bare
+            .join(crate::core::scope::LOWER_TOOLCHAIN_STAMP)
+            .is_file()
+    {
+        toolchain_root = bare;
+    }
+    let cargo = path_toolchain_binary(&toolchain_root, "cargo")?;
+    let rustc = path_toolchain_binary(&toolchain_root, "rustc")?;
+
+    let mut command = std::process::Command::new(&cargo);
+    command.arg("build").current_dir(package);
+    crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
+    crate::binaries::apply_managed_cargo_home_if_available(&mut command);
+    // This build must never re-enter Soldr's own rustc wrapper: a wrapper
+    // inherited from an ambient `soldr cargo` session would route this
+    // build's rustc invocations back through `wrapper.rs`, and
+    // `nested_dylint_driver_build` refuses exactly this crate name unless
+    // the tier-3 opt-in is set (soldr#2432/#2484). This build *is* the
+    // sanctioned, cached, one-time source build that opt-in exists to gate
+    // — it does not need to pass through that guard a second time, so it
+    // runs outside the wrapper entirely rather than setting the opt-in
+    // globally, which would also loosen unrelated nested builds elsewhere
+    // in the same process.
+    crate::wrapper_identity::remove_owned_rustc_wrapper(&mut command);
+    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
+    command
+        .env_key(crate::core::EnvKey::RustupHome, home)
+        .env_remove_key(crate::core::EnvKey::SoldrRealCargo)
+        .env_remove_key(crate::core::EnvKey::SoldrRealRustc);
+    pin_driver_build_toolchain(&mut command, qualified_channel, &rustc);
+    // Unix only: bake the *local* toolchain's lib directory into the
+    // driver's rpath, mirroring upstream's own `-C link-args=-Wl,-rpath,...`
+    // RUSTFLAGS. Unlike the catalogue-fetched driver — built on a CI machine
+    // whose rustup layout the install host does not share (soldr#2634) —
+    // this binary is built and run on the same host, so the rpath is
+    // correct by construction. `install_local_driver` additionally wraps it
+    // in the same loader-env script the catalogue path uses, so a
+    // `RUSTUP_HOME` relocated between build and run is still covered.
+    // Skipped on Windows: DLL resolution there is PATH-based rather than
+    // rpath-based, and MSVC's linker does not accept GNU `-Wl,` syntax.
+    let rpath = toolchain_root.join("lib");
+    let rpath = (crate::platform::host::facts::os()
+        != crate::platform::host::facts::HostOs::Windows)
+        .then_some(rpath.as_path());
+    crate::dylint_toolchain::apply_driver_build_rustflags(&mut command, rpath);
+    suppress_windows_console_window(&mut command);
+    Ok(command)
+}
+
+#[cfg(test)]
+#[path = "local_build_tests.rs"]
+mod tests;
 
 /// Pin the driver build to the host-qualified nightly (soldr#4002,
 /// gh-runner#488). The resolved `cargo` is the nightly's own binary, but it
