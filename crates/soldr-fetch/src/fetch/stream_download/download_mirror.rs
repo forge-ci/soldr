@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(parse_mirror("  ").unwrap(), None);
     }
 
-    use kernal_api::http::{Client, Limits};
+    use crate::fetch::stream_download::{asset_http_client, get_request};
     use kernal_api::rt::tokio::{
         self,
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -408,9 +408,9 @@ mod tests {
     async fn check_headers(scenario: Scenario) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let client = Client::new(Limits::default()).unwrap();
-        let request = PendingRequest::new(&client, Method::Get, &format!("{base}/origin"))
-            .mirror_sha256(&"a".repeat(64));
+        let client = asset_http_client("mirror fallback test").unwrap();
+        let request =
+            get_request(&client, &format!("{base}/origin")).mirror_sha256(&"a".repeat(64));
         let budget = Duration::from_secs(1);
         let target = format!("{base}/mirror");
         let strict = scenario == Scenario::Strict;
