@@ -179,10 +179,15 @@ impl PendingRequest {
     }
 
     pub(in crate::fetch) async fn send(self) -> std::io::Result<Response> {
-        self.send_with_mirror().await.map(|(response, _)| response)
+        self.send_with_mirror(None)
+            .await
+            .map(|(response, _)| response)
     }
 
-    pub(super) async fn send_with_mirror(mut self) -> std::io::Result<(Response, bool)> {
+    async fn send_with_mirror(
+        mut self,
+        header_budget: Option<Duration>,
+    ) -> std::io::Result<(Response, bool)> {
         let body = std::mem::replace(&mut self.body, Ok(Vec::new()))?;
         let Some(target) = self.mirror_target()? else {
             return self
@@ -190,20 +195,45 @@ impl PendingRequest {
                 .await
                 .map(|response| (response, false));
         };
+        self.send_via_mirror(&target, &body, strict(), header_budget)
+            .await
+    }
+
+    async fn send_via_mirror(
+        mut self,
+        target: &str,
+        body: &[u8],
+        strict: bool,
+        header_budget: Option<Duration>,
+    ) -> std::io::Result<(Response, bool)> {
         if let Some(sha256) = self.mirror_sha256.take() {
             self.headers.push((MIRROR_SHA256_HEADER, sha256));
         }
         // forge-ci/soldr#4315: one mirror attempt, then the origin once.
-        let failure = match self.execute(&target, &body).await {
+        // Reserve half the asset header budget for fallback. The outer timeout
+        // still covers both attempts; strict mirrors have no fallback to reserve for.
+        let attempt = self.execute(target, body);
+        let result = match header_budget {
+            Some(total) if !strict => kernal_api::rt::tokio::time::timeout(total / 2, attempt)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "mirror headers timed out",
+                    ))
+                }),
+            _ => attempt.await,
+        };
+        let failure = match result {
             Ok(response) if !status_falls_back(response.status()) => return Ok((response, true)),
-            Ok(response) if strict() => return Ok((response, true)),
-            Err(error) if strict() => {
+            Ok(response) if strict => return Ok((response, true)),
+            Err(error) if strict => {
                 return Err(std::io::Error::new(
                     error.kind(),
                     format!(
                         "{} {} (strict): {error}",
                         MIRROR_ENV_VAR,
-                        safe_asset_url(&target)
+                        safe_asset_url(target)
                     ),
                 ))
             }
@@ -213,12 +243,12 @@ impl PendingRequest {
         eprintln!(
             "soldr: {}: {} failed ({failure}); falling back to {} once",
             MIRROR_ENV_VAR,
-            safe_asset_url(&target),
+            safe_asset_url(target),
             safe_asset_url(&self.url),
         );
         self.headers
             .retain(|(name, _)| !name.eq_ignore_ascii_case(MIRROR_SHA256_HEADER));
-        self.execute(&self.url, &body)
+        self.execute(&self.url, body)
             .await
             .map(|response| (response, false))
     }
@@ -257,18 +287,21 @@ pub(in crate::fetch) async fn send_asset_request_with_source(
     header_timeout: Duration,
 ) -> Result<(Response, bool), SoldrError> {
     let safe_url = safe_asset_url(url);
-    kernal_api::rt::tokio::time::timeout(header_timeout, request.send_with_mirror())
-        .await
-        .map_err(|_| {
-            SoldrError::Network(format!(
-                "asset request timed out waiting for headers: {safe_url}"
-            ))
-        })?
-        .map(|(response, mirrored)| {
-            let shared = mirrored && store_read_through() && stored_blob(&response);
-            (response, shared)
-        })
-        .map_err(|error| request_failure("asset", &safe_url, &error))
+    kernal_api::rt::tokio::time::timeout(
+        header_timeout,
+        request.send_with_mirror(Some(header_timeout)),
+    )
+    .await
+    .map_err(|_| {
+        SoldrError::Network(format!(
+            "asset request timed out waiting for headers: {safe_url}"
+        ))
+    })?
+    .map(|(response, mirrored)| {
+        let shared = mirrored && store_read_through() && stored_blob(&response);
+        (response, shared)
+    })
+    .map_err(|error| request_failure("asset", &safe_url, &error))
 }
 
 #[cfg(test)]
@@ -341,6 +374,101 @@ mod tests {
             .unwrap_err()
             .contains("plain http"));
         assert_eq!(parse_mirror("  ").unwrap(), None);
+    }
+
+    use crate::fetch::stream_download::{asset_http_client, get_request};
+    use kernal_api::rt::tokio::{
+        self,
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    async fn accept_request(listener: &TcpListener, mirror: bool) -> tokio::net::TcpStream {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(socket);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+        }
+        assert_eq!(
+            headers.to_ascii_lowercase().contains(MIRROR_SHA256_HEADER),
+            mirror
+        );
+        reader.into_inner()
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Scenario {
+        Healthy,
+        StalledMirror,
+        Strict,
+        BothStalled,
+    }
+
+    async fn check_headers(scenario: Scenario) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let client = asset_http_client("mirror fallback test").unwrap();
+        let request =
+            get_request(&client, &format!("{base}/origin")).mirror_sha256(&"a".repeat(64));
+        let budget = Duration::from_secs(1);
+        let target = format!("{base}/mirror");
+        let strict = scenario == Scenario::Strict;
+        let send = request.send_via_mirror(&target, &[], strict, Some(budget));
+        let mut attempts = 0;
+        let result = tokio::select! {
+            result = tokio::time::timeout(budget, send) => result,
+            () = async {
+                let mut mirror = accept_request(&listener, true).await;
+                attempts += 1;
+                let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+                if scenario == Scenario::Healthy {
+                    mirror.write_all(ok).await.unwrap();
+                }
+                // Hold the mirror connection open without sending headers.
+                let mut origin = accept_request(&listener, false).await;
+                attempts += 1;
+                if scenario == Scenario::StalledMirror {
+                    origin.write_all(ok).await.unwrap();
+                }
+                std::future::pending::<()>().await;
+            } => unreachable!(),
+        };
+        assert_eq!(
+            attempts,
+            if strict || scenario == Scenario::Healthy {
+                1
+            } else {
+                2
+            }
+        );
+        if strict || scenario == Scenario::BothStalled {
+            assert!(result.is_err(), "shared header deadline must expire");
+        } else {
+            let (response, mirrored) = result.expect("response inside shared budget").unwrap();
+            assert_eq!(mirrored, scenario == Scenario::Healthy);
+            assert_eq!(response.status(), 200);
+        }
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn stalled_mirror_leaves_time_for_origin() {
+        check_headers(Scenario::StalledMirror).await;
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn healthy_mirror_skips_origin() {
+        check_headers(Scenario::Healthy).await;
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn strict_mirror_keeps_full_budget_without_origin() {
+        check_headers(Scenario::Strict).await;
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn stalled_origin_remains_under_shared_deadline() {
+        check_headers(Scenario::BothStalled).await;
     }
 
     #[test]
