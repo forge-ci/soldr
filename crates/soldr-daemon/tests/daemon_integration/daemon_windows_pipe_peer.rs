@@ -30,7 +30,7 @@ fn accepted_pipe_reports_the_os_observed_client() {
                 .as_nanos()
         );
         let mut server =
-            soldr_platform::ipc::peer::create_owner_only_windows_pipe(&pipe_name, true)
+            soldr_platform::ipc::peer::create_initial_owner_only_windows_pipe(&pipe_name)
                 .expect("server");
         let (connected, client) = kernal_api::rt::tokio::join!(
             soldr_platform::ipc::peer::pipe_server_connect(&mut server),

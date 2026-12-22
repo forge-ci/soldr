@@ -131,6 +131,7 @@ impl TargetTriple {
         }
     }
 
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     pub fn archive_ext(&self) -> &'static str {
         match self.os {
             Os::Windows => "zip",
@@ -138,6 +139,7 @@ impl TargetTriple {
         }
     }
 
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     pub fn binary_ext(&self) -> &'static str {
         match self.os {
             Os::Windows => ".exe",
@@ -174,6 +176,7 @@ pub(super) fn compile_time_host_os() -> Result<Os, SoldrError> {
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn compile_time_fallback_triple() -> Result<String, SoldrError> {
     let arch = match compile_time_arch()? {
         Arch::X86_64 => "x86_64",
@@ -190,6 +193,7 @@ fn compile_time_fallback_triple() -> Result<String, SoldrError> {
     Ok(triple)
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn compile_time_host_triple() -> Result<String, SoldrError> {
     let arch = match compile_time_arch()? {
         Arch::X86_64 => "x86_64",
@@ -230,6 +234,7 @@ fn compile_time_host_triple() -> Result<String, SoldrError> {
 /// 4. **Default**: glibc. Most Linux distributions ship glibc — only
 ///    musl distros need the override.
 #[cfg(test)]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(crate) fn detect_linux_libc() -> Env {
     // The ldd/linker probes and the classification table live in the
     // platform crate's Linux facts (where the host cfg belongs); this
@@ -311,6 +316,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn host_triple_uses_compile_time_target_env() {
         use crate::platform::host::facts::{libc, os, HostLibc, HostOs};
 

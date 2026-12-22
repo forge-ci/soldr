@@ -52,6 +52,7 @@ pub(super) struct PressureOptions {
 
 /// Structured outcome of one per-volume pressure reclamation pass.
 #[derive(Debug, Clone, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(super) struct PressureVolumeReport {
     pub(super) volume_key: String,
     pub(super) free_bytes_before: u64,

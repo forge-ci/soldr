@@ -1,6 +1,94 @@
 //! Physical CPU topology and host memory/process pressure.
 
+use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+/// Private non-file resident memory (`RssAnon + RssShmem` on Linux,
+/// `PrivateUsage` on Windows, `VmRSS` fallback elsewhere, soldr#5009).
+///
+/// Distinct from [`TotalRssBytes`] and [`FileMappedBytes`] so memory ceilings
+/// enforced against private heap/anonymous memory cannot accidentally be passed
+/// file-backed `VmRSS` totals at compile time (soldr#5136).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct PrivateAnonBytes(u64);
+
+impl PrivateAnonBytes {
+    /// Wrap a private non-file resident memory measurement in bytes.
+    #[must_use]
+    pub const fn new(bytes: u64) -> Self {
+        Self(bytes)
+    }
+
+    /// Convert a KiB measurement (e.g. from Linux `/proc/<pid>/status`) to bytes.
+    #[must_use]
+    pub const fn from_kib(kib: u64) -> Self {
+        Self(kib.saturating_mul(1024))
+    }
+
+    /// Return the raw byte count.
+    #[must_use]
+    pub const fn as_bytes(self) -> u64 {
+        self.0
+    }
+}
+
+/// File-backed resident memory (`RssFile` on Linux, soldr#5009 / soldr#5136).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct FileMappedBytes(u64);
+
+impl FileMappedBytes {
+    /// Wrap a file-backed resident memory measurement in bytes.
+    #[must_use]
+    pub const fn new(bytes: u64) -> Self {
+        Self(bytes)
+    }
+
+    /// Convert a KiB measurement to bytes.
+    #[must_use]
+    pub const fn from_kib(kib: u64) -> Self {
+        Self(kib.saturating_mul(1024))
+    }
+
+    /// Return the raw byte count.
+    #[must_use]
+    pub const fn as_bytes(self) -> u64 {
+        self.0
+    }
+}
+
+/// Total resident set size (`VmRSS` on Linux, `WorkingSetSize` on Windows,
+/// `ps -o rss=` on macOS, soldr#5009 / soldr#5136).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct TotalRssBytes(u64);
+
+impl TotalRssBytes {
+    /// Wrap a total resident set size measurement in bytes.
+    #[must_use]
+    pub const fn new(bytes: u64) -> Self {
+        Self(bytes)
+    }
+
+    /// Convert a KiB measurement to bytes.
+    #[must_use]
+    pub const fn from_kib(kib: u64) -> Self {
+        Self(kib.saturating_mul(1024))
+    }
+
+    /// Return the raw byte count.
+    #[must_use]
+    pub const fn as_bytes(self) -> u64 {
+        self.0
+    }
+}
 
 /// Per-process memory usage breakdown returned by [`process_memory_usage`].
 ///
@@ -26,6 +114,26 @@ pub struct ProcessMemoryUsage {
     pub rss_file_bytes: Option<u64>,
     /// Linux `RssShmem` (resident shared memory) in bytes, when available.
     pub rss_shmem_bytes: Option<u64>,
+}
+
+impl ProcessMemoryUsage {
+    /// Typed private non-file memory enforced against RSS ceilings.
+    #[must_use]
+    pub const fn private_anon(&self) -> PrivateAnonBytes {
+        PrivateAnonBytes::new(self.private_bytes)
+    }
+
+    /// Typed total resident set size (`VmRSS` / `WorkingSetSize`).
+    #[must_use]
+    pub const fn total_rss(&self) -> TotalRssBytes {
+        TotalRssBytes::new(self.vm_rss_bytes)
+    }
+
+    /// Typed file-backed resident memory (`RssFile`) when reported by the OS.
+    #[must_use]
+    pub fn file_mapped(&self) -> Option<FileMappedBytes> {
+        self.rss_file_bytes.map(FileMappedBytes::new)
+    }
 }
 
 /// `process_rss_bytes(pid)` reads one process's resident set size in bytes.

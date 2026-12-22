@@ -368,37 +368,84 @@ async fn relay_after_handoff_fallback(
     Ok(())
 }
 
+/// Connected daemon backend stream proof token (soldr#4988 / soldr#5136).
+///
+/// Only constructed after `dial_backend_with_busy_retry` succeeds; required by
+/// [`DaemonControlTunnelReply::accept`] so an `accepted: true` control tunnel
+/// reply without a connected backend stream is unrepresentable.
+pub(crate) struct ConnectedBackendStream(local_socket::Stream);
+
+impl ConnectedBackendStream {
+    pub(crate) fn into_inner(self) -> local_socket::Stream {
+        self.0
+    }
+}
+
+impl DaemonControlTunnelReply {
+    /// Construct an accepted reply paired with the already-connected backend stream.
+    #[must_use]
+    pub(crate) fn accept(backend: ConnectedBackendStream) -> (Self, ConnectedBackendStream) {
+        (
+            Self {
+                accepted: true,
+                error_detail: String::new(),
+                not_running: false,
+            },
+            backend,
+        )
+    }
+
+    /// Construct a rejected reply (never carries a backend stream).
+    #[must_use]
+    pub(crate) fn reject(error_detail: impl Into<String>, not_running: bool) -> Self {
+        Self {
+            accepted: false,
+            error_detail: error_detail.into(),
+            not_running,
+        }
+    }
+}
+
+enum ControlTunnelDecision {
+    Accepted {
+        reply: DaemonControlTunnelReply,
+        backend: ConnectedBackendStream,
+    },
+    Rejected(DaemonControlTunnelReply),
+}
+
+impl ControlTunnelDecision {
+    fn into_parts(self) -> (DaemonControlTunnelReply, Option<ConnectedBackendStream>) {
+        match self {
+            Self::Accepted { reply, backend } => (reply, Some(backend)),
+            Self::Rejected(reply) => (reply, None),
+        }
+    }
+}
+
 /// soldr#4988: connect to the daemon's private control endpoint (with bounded
 /// Windows `ERROR_PIPE_BUSY` retry) BEFORE writing `DaemonControlTunnelReply`.
 async fn dial_control_tunnel_backend(
     state: &Arc<BrokerState>,
     service_name: &str,
     endpoint: &str,
-) -> (DaemonControlTunnelReply, Option<local_socket::Stream>) {
+) -> ControlTunnelDecision {
     match dial_backend_with_busy_retry(endpoint).await {
-        Ok(backend) => (
-            DaemonControlTunnelReply {
-                accepted: true,
-                error_detail: String::new(),
-                not_running: false,
-            },
-            Some(backend),
-        ),
+        Ok(backend) => {
+            let (reply, backend) = DaemonControlTunnelReply::accept(ConnectedBackendStream(backend));
+            ControlTunnelDecision::Accepted { reply, backend }
+        }
         Err(error) => {
             eprintln!(
                 "soldr broker: control tunnel pre-dial to {endpoint} for {service_name} failed: {error}"
             );
             let still_registered = prune_dead_control_route_off_worker(state, service_name).await;
-            (
-                DaemonControlTunnelReply {
-                    accepted: false,
-                    error_detail: format!(
-                        "daemon control endpoint {endpoint} for {service_name} could not be dialed: {error}"
-                    ),
-                    not_running: !still_registered,
-                },
-                None,
-            )
+            ControlTunnelDecision::Rejected(DaemonControlTunnelReply::reject(
+                format!(
+                    "daemon control endpoint {endpoint} for {service_name} could not be dialed: {error}"
+                ),
+                !still_registered,
+            ))
         }
     }
 }

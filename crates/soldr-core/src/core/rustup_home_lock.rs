@@ -16,7 +16,6 @@
 //! fails loudly once the heartbeat is older than the stall timeout. A
 //! progressing install is never cut off, and there is no unlocked fallback.
 
-use super::SoldrError;
 use soldr_platform::sync::Mutex;
 use std::cell::RefCell;
 use std::fs::File;
@@ -74,12 +73,6 @@ pub enum RustupHomeLockError {
     /// The lock call itself failed.
     #[error("locking the rustup home at {path} failed: {source}")]
     Io { path: PathBuf, source: io::Error },
-}
-
-impl From<RustupHomeLockError> for SoldrError {
-    fn from(error: RustupHomeLockError) -> Self {
-        Self::Other(error.to_string())
-    }
 }
 
 /// Wait behaviour; tests inject short durations.

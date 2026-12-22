@@ -7,6 +7,6 @@
 //! connect, and client-pid observation.
 
 pub use crate::platform_imp::ipc::peer::{
-    create_owner_only_windows_pipe, peer_identity_of_pipe_server, pipe_server_connect,
-    process_executable, PipeServer,
+    create_accept_owner_only_windows_pipe, create_initial_owner_only_windows_pipe,
+    peer_identity_of_pipe_server, pipe_server_connect, process_executable, PipeServer,
 };

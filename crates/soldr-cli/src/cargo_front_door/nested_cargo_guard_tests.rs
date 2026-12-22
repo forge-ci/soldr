@@ -25,6 +25,7 @@ fn build_script_tree(nested: &[&str]) -> ProcessTree {
     tree
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn hazard(assessment: Assessment) -> Hazard {
     match assessment {
         Assessment::Hazard(hazard) => hazard,

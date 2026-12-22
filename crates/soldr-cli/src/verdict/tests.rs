@@ -17,6 +17,7 @@ fn argv(text: &str) -> Vec<String> {
     text.split_whitespace().map(str::to_string).collect()
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn matched(text: &str) -> Option<String> {
     let profiles = profiles::builtin();
     match match_invocation(&profiles, &argv(text)) {
@@ -60,6 +61,7 @@ fn rewriting_or_networked_invocations_are_never_checks() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn impure_adapter_is_recognised_with_a_reason() {
     let profiles = profiles::builtin();
     match match_invocation(&profiles, &argv("audit")) {

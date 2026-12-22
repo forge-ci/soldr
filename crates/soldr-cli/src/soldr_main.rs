@@ -423,8 +423,7 @@ async fn run_parsed_async(
 
 async fn run_dylint_command(
     args: Vec<String>,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
     if args.first().map(String::as_str) == Some("store") {
         return crate::dylint_library_store::run(&args[1..]);
@@ -433,13 +432,12 @@ async fn run_dylint_command(
         return crate::dylint_prepare::run(&args[1..]).await;
     }
     if args.first().map(String::as_str) == Some("cook") {
-        return dylint_cook::run(&args[1..], cache_enabled).await;
+        return dylint_cook::run(&args[1..], policy.cache_enabled()).await;
     }
     let mut forwarded = Vec::with_capacity(args.len() + 1);
     forwarded.push("dylint".to_string());
     forwarded.extend(args);
-    cargo_front_door::run_cargo_front_door(&forwarded, cache_enabled, trust_inherited_soldr_env)
-        .await
+    cargo_front_door::run_cargo_front_door(&forwarded, policy).await
 }
 
 include!("soldr_main_build.rs");

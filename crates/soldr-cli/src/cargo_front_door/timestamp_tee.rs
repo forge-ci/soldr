@@ -208,6 +208,7 @@ impl<W: Write> TimestampedTee<W> {
 }
 
 impl<W: Write> Write for TimestampedTee<W> {
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         for &byte in buf {
             let is_lf = byte == LF;

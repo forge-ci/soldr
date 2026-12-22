@@ -681,16 +681,17 @@ pub(crate) fn register_broker_daemon_service() -> Result<(std::path::PathBuf, St
                     // the compiler re-entries this front door spawns
                     // (`broker_route_version::apply_route_env`), asks for the
                     // owner's version, the only one that route admits.
+                    let generation = owner.generation().to_string();
                     crate::broker_route_version::remember_adopted_route(
-                        &owner.generation,
+                        &generation,
                         &wanted_version,
                     );
                     // The front door's own control calls (BuildSessionStart/
                     // End, compile stats) resolve the route from the process
                     // environment; without this they dial this soldr's own,
                     // never-started route and report `NotRunning`.
-                    crate::broker_route_version::set_process_route_env(&owner.generation);
-                    return Ok((owner.exe, owner.generation));
+                    crate::broker_route_version::set_process_route_env(&generation);
+                    return Ok((owner.exe.into_path_buf(), generation));
                 }
                 crate::foreign_generation_owner::ForeignRouteResolution::IncompatibleForeign {
                     owner,

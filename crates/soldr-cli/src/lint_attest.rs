@@ -398,15 +398,18 @@ fn aggregate(results: &[ResultRow], normal: i32) -> i32 {
     0
 }
 
-pub(crate) async fn run(args: &[String], cache: bool, trust: bool) -> Result<i32, SoldrError> {
+pub(crate) async fn run(
+    args: &[String],
+    policy: crate::front_door_policy::FrontDoorPolicy,
+) -> Result<i32, SoldrError> {
     let mut options = args.iter().skip(1).map(String::as_str);
     let mut valid = args.first().map(String::as_str) == Some("rust");
-    let mut no_cache = false;
+    let mut cache = policy.cache;
     while let Some(option) = options.next() {
         valid &= match option {
             "--attest" | "--check" | "--format=json" => true,
             "--no-cache" => {
-                no_cache = true;
+                cache = crate::front_door_policy::CacheMode::Disabled;
                 true
             }
             "--format" => options.next() == Some("json"),
@@ -418,10 +421,15 @@ pub(crate) async fn run(args: &[String], cache: bool, trust: bool) -> Result<i32
         return Ok(2);
     }
     let cwd = std::env::current_dir().map_err(error)?;
-    run_at(&cwd, cache, trust, no_cache).await
+    run_at(&cwd, cache, policy.inherited_env).await
 }
 
-async fn run_at(cwd: &Path, cache: bool, trust: bool, no_cache: bool) -> Result<i32, SoldrError> {
+async fn run_at(
+    cwd: &Path,
+    cache: crate::front_door_policy::CacheMode,
+    inherited_env: crate::front_door_policy::InheritedEnvTrust,
+) -> Result<i32, SoldrError> {
+    let policy = crate::front_door_policy::FrontDoorPolicy::new(cache, inherited_env);
     let (root, work) = match load(cwd) {
         Ok(value) => value,
         Err(err) => {
@@ -454,15 +462,7 @@ async fn run_at(cwd: &Path, cache: bool, trust: bool, no_cache: bool) -> Result<
         }
     };
     let soldr = crate::current_soldr_binary()?;
-    execute(
-        &root,
-        normal_steps,
-        work,
-        tree,
-        &dir,
-        &soldr,
-        (cache, trust, no_cache),
-    )
+    execute(&root, normal_steps, work, tree, &dir, &soldr, policy)
 }
 
 fn offline_child(command: &mut Command) {
@@ -518,12 +518,10 @@ impl AttestationJobs {
         root: &Path,
         dir: &Path,
         soldr: &Path,
-        (cache, trust): (bool, bool),
+        policy: crate::front_door_policy::FrontDoorPolicy,
     ) -> Result<usize, SoldrError> {
         let mut command = match &step {
-            PlannedStep::Cargo { args, .. } => {
-                lint_steps::cargo_step_command(soldr, args, cache, trust)
-            }
+            PlannedStep::Cargo { args, .. } => lint_steps::cargo_step_command(soldr, args, policy),
             PlannedStep::Extra(extra) | PlannedStep::Python(extra) => {
                 lint_steps::extra_command(extra)
             }
@@ -579,12 +577,12 @@ fn run_declared_checks_for_attest(
     dir: &Path,
     tree: &str,
     declared_checks: &[crate::lint_checks::DeclaredCheck],
-    no_cache: bool,
+    cache: crate::front_door_policy::CacheMode,
     normal_code: &mut i32,
 ) -> Result<Vec<crate::lint_checks::CheckAttestRow>, SoldrError> {
     let refs: Vec<&crate::lint_checks::DeclaredCheck> = declared_checks.iter().collect();
     let (checks, checks_code) =
-        crate::lint_checks::execute_checks_for_attest(root, dir, tree, &refs, no_cache)?;
+        crate::lint_checks::execute_checks_for_attest(root, dir, tree, &refs, cache.is_disabled())?;
     if *normal_code == 0 && checks_code != 0 {
         *normal_code = checks_code;
     }
@@ -598,7 +596,7 @@ fn collect_consumer_jobs(
     root: &Path,
     dir: &Path,
     soldr: &Path,
-    flags: (bool, bool),
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<Vec<(String, Option<usize>)>, SoldrError> {
     let mut consumers = Vec::with_capacity(work.len());
     for item in work {
@@ -617,7 +615,7 @@ fn collect_consumer_jobs(
                     root,
                     dir,
                     soldr,
-                    flags,
+                    policy,
                 )
             })
             .transpose()?;
@@ -636,6 +634,7 @@ fn write_evidence(dir: &Path, tree: &str, evidence: &Evidence) -> Result<(), Sol
     Ok(())
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn execute(
     root: &Path,
     normal_steps: Vec<crate::lint_steps::PlannedStep>,
@@ -643,9 +642,8 @@ fn execute(
     tree: String,
     dir: &Path,
     soldr: &Path,
-    flags: (bool, bool, bool),
+    policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
-    let (cache, trust, no_cache) = flags;
     let (mut normal, mut extras, mut python_indices, mut declared_checks) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut jobs = AttestationJobs::default();
@@ -656,7 +654,7 @@ fn execute(
             other => {
                 let py_label =
                     matches!(other, PlannedStep::Python(_)).then(|| other.label().to_owned());
-                let idx = jobs.add(other, root, dir, soldr, (cache, trust))?;
+                let idx = jobs.add(other, root, dir, soldr, policy)?;
                 normal.push(idx);
                 if let Some(label) = py_label {
                     python_indices.push((label, idx));
@@ -665,11 +663,11 @@ fn execute(
         }
     }
     let host = crate::pyo3_detect::host_triple();
-    let consumers = collect_consumer_jobs(&mut jobs, work, host, root, dir, soldr, (cache, trust))?;
+    let consumers = collect_consumer_jobs(&mut jobs, work, host, root, dir, soldr, policy)?;
     let cargo_count = jobs.steps.len();
     let extras = extras
         .into_iter()
-        .map(|step| jobs.add(step, root, dir, soldr, (cache, trust)))
+        .map(|step| jobs.add(step, root, dir, soldr, policy))
         .collect::<Result<Vec<_>, _>>()?;
 
     let wave: Vec<_> = jobs.steps[..cargo_count].iter().collect();
@@ -677,8 +675,7 @@ fn execute(
         &wave,
         soldr,
         root,
-        cache,
-        trust,
+        policy,
         lint_steps_parallel::resolve_lint_parallelism(wave.len()),
         WaveMode::Attestation(&mut jobs.children[..cargo_count]),
     )?;
@@ -698,7 +695,7 @@ fn execute(
         dir,
         &tree,
         &declared_checks,
-        no_cache,
+        policy.cache,
         &mut normal_code,
     )?;
     let python: Vec<PythonResult> = python_indices

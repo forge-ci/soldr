@@ -6,6 +6,7 @@ pub use crate::cargo_args_types::{
 
 /// Canonical parse of a `cargo ...` argument vector.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub struct ParsedCargoInvocation {
     /// Leading rustup `+toolchain` directive (without `+`), if present.
     pub toolchain: Option<String>,

@@ -25,18 +25,38 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// long-lived daemon.
 const RECENT_CAPACITY: usize = 32;
 
+/// Closed set of kill/cancel decision categories (soldr#5136).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum KillDecisionKind {
+    TerminatePid,
+    CancelOnDisconnect,
+}
+
+/// Closed set of kill/cancel decision outcomes (soldr#5136).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum KillDecisionOutcome {
+    ExitedWithinGrace,
+    DeadlineExpired,
+    SigkillSent,
+    PidNoLongerSoldrDaemonBeforeSigterm,
+    PidNoLongerSoldrDaemonBeforeSigkill,
+    CompileFutureDropped,
+    Dropped,
+}
+
 /// One kill/cancel decision, as seen by a breach dump reader.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct KillDecision {
     pub id: u64,
-    /// `"terminate-pid"` | `"cancel-on-disconnect"`.
-    pub kind: String,
+    pub kind: KillDecisionKind,
     pub target_pid: Option<u32>,
     pub reason: String,
     pub escalated_to_sigkill: bool,
     pub decided_at_ms: i64,
     pub resolved_at_ms: Option<i64>,
-    pub outcome: Option<String>,
+    pub outcome: Option<KillDecisionOutcome>,
 }
 
 /// Snapshot of the registry: decisions still open, and the most recent
@@ -50,7 +70,7 @@ pub(crate) struct KillDecisionsSnapshot {
 /// Registry entry. Mutable in place so `mark_escalated`/`resolve` do not
 /// need to re-insert.
 struct Entry {
-    kind: String,
+    kind: KillDecisionKind,
     target_pid: Option<u32>,
     reason: String,
     escalated_to_sigkill: bool,
@@ -61,7 +81,7 @@ impl Entry {
     fn to_pending(&self, id: u64) -> KillDecision {
         KillDecision {
             id,
-            kind: self.kind.clone(),
+            kind: self.kind,
             target_pid: self.target_pid,
             reason: self.reason.clone(),
             escalated_to_sigkill: self.escalated_to_sigkill,
@@ -105,11 +125,11 @@ impl KillDecisionGuard {
 
     /// Resolve the decision with the given outcome, moving it from
     /// `pending` into the `recent` ring.
-    pub(crate) fn resolve(mut self, outcome: &str) {
+    pub(crate) fn resolve(mut self, outcome: KillDecisionOutcome) {
         self.resolve_with(outcome);
     }
 
-    fn resolve_with(&mut self, outcome: &str) {
+    fn resolve_with(&mut self, outcome: KillDecisionOutcome) {
         if self.resolved {
             return;
         }
@@ -122,7 +142,7 @@ impl KillDecisionGuard {
 
         let mut decision = entry.to_pending(self.id);
         decision.resolved_at_ms = Some(unix_millis());
-        decision.outcome = Some(outcome.to_string());
+        decision.outcome = Some(outcome);
 
         let mut recent = RECENT.lock();
         recent.push_back(decision);
@@ -137,17 +157,21 @@ impl Drop for KillDecisionGuard {
         // Poison-proof for the same reason as `inflight_compiles::Drop`:
         // this can run during unwind while the process is already in a bad
         // state, and a panic here would only make things worse.
-        self.resolve_with("dropped");
+        self.resolve_with(KillDecisionOutcome::Dropped);
     }
 }
 
 /// Record a new kill/cancel decision and return a guard. Call
 /// [`KillDecisionGuard::resolve`] on every reachable return path; a guard
-/// dropped without resolving is recorded with outcome `"dropped"`.
-pub(crate) fn record(kind: &str, target_pid: Option<u32>, reason: String) -> KillDecisionGuard {
+/// dropped without resolving is recorded with outcome [`KillDecisionOutcome::Dropped`].
+pub(crate) fn record(
+    kind: KillDecisionKind,
+    target_pid: Option<u32>,
+    reason: String,
+) -> KillDecisionGuard {
     let id = SEQ.fetch_add(1, Ordering::Relaxed);
     let entry = Entry {
-        kind: kind.to_string(),
+        kind,
         target_pid,
         reason,
         escalated_to_sigkill: false,
@@ -202,7 +226,7 @@ mod tests {
     #[test]
     fn record_shows_in_pending() {
         let guard = record(
-            "terminate-pid",
+            KillDecisionKind::TerminatePid,
             Some(4242),
             "t-record-pending: unique reason".to_string(),
         );
@@ -212,23 +236,23 @@ mod tests {
             .into_iter()
             .find(|d| d.reason == "t-record-pending: unique reason")
             .expect("recorded decision must appear in pending");
-        assert_eq!(found.kind, "terminate-pid");
+        assert_eq!(found.kind, KillDecisionKind::TerminatePid);
         assert_eq!(found.target_pid, Some(4242));
         assert!(!found.escalated_to_sigkill);
         assert!(found.resolved_at_ms.is_none());
         assert!(found.outcome.is_none());
 
-        guard.resolve("test-cleanup");
+        guard.resolve(KillDecisionOutcome::ExitedWithinGrace);
     }
 
     #[test]
     fn resolve_moves_to_recent_with_outcome() {
         let guard = record(
-            "cancel-on-disconnect",
+            KillDecisionKind::CancelOnDisconnect,
             None,
             "t-resolve-recent: unique reason".to_string(),
         );
-        guard.resolve("compile-future-dropped");
+        guard.resolve(KillDecisionOutcome::CompileFutureDropped);
 
         let still_pending = snapshot()
             .pending
@@ -241,7 +265,10 @@ mod tests {
             .into_iter()
             .find(|d| d.reason == "t-resolve-recent: unique reason")
             .expect("resolved decision must appear in recent");
-        assert_eq!(found.outcome.as_deref(), Some("compile-future-dropped"));
+        assert_eq!(
+            found.outcome,
+            Some(KillDecisionOutcome::CompileFutureDropped)
+        );
         assert!(found.resolved_at_ms.is_some());
     }
 
@@ -249,7 +276,7 @@ mod tests {
     fn drop_without_resolve_yields_dropped_outcome() {
         {
             let _guard = record(
-                "terminate-pid",
+                KillDecisionKind::TerminatePid,
                 Some(9999),
                 "t-drop-yields-dropped: unique reason".to_string(),
             );
@@ -261,14 +288,15 @@ mod tests {
             .into_iter()
             .find(|d| d.reason == "t-drop-yields-dropped: unique reason")
             .expect("dropped decision must appear in recent");
-        assert_eq!(found.outcome.as_deref(), Some("dropped"));
+        assert_eq!(found.outcome, Some(KillDecisionOutcome::Dropped));
     }
 
     #[test]
     fn recent_ring_is_bounded_at_capacity() {
         let prefix = "t-ring-bounded: unique reason ";
         for i in 0..(RECENT_CAPACITY + 5) {
-            record("terminate-pid", None, format!("{prefix}{i}")).resolve("ok");
+            record(KillDecisionKind::TerminatePid, None, format!("{prefix}{i}"))
+                .resolve(KillDecisionOutcome::ExitedWithinGrace);
         }
 
         let count = snapshot()
@@ -285,7 +313,7 @@ mod tests {
     #[test]
     fn mark_escalated_is_reflected_in_pending_and_recent() {
         let guard = record(
-            "terminate-pid",
+            KillDecisionKind::TerminatePid,
             Some(5555),
             "t-mark-escalated: unique reason".to_string(),
         );
@@ -298,7 +326,7 @@ mod tests {
             .expect("decision must still be pending after mark_escalated");
         assert!(pending.escalated_to_sigkill);
 
-        guard.resolve("sigkill-sent");
+        guard.resolve(KillDecisionOutcome::SigkillSent);
 
         let recent = snapshot()
             .recent
@@ -306,5 +334,13 @@ mod tests {
             .find(|d| d.reason == "t-mark-escalated: unique reason")
             .expect("resolved decision must appear in recent");
         assert!(recent.escalated_to_sigkill);
+        assert_eq!(
+            serde_json::to_string(&recent.kind).expect("serialize kind"),
+            "\"terminate-pid\""
+        );
+        assert_eq!(
+            serde_json::to_string(&recent.outcome).expect("serialize outcome"),
+            "\"sigkill-sent\""
+        );
     }
 }

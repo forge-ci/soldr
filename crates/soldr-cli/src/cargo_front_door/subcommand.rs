@@ -90,7 +90,11 @@ fn subcommand_engages_build_hooks(subcommand: &CargoSubcommand) -> bool {
     match subcommand {
         CargoSubcommand::Watch { inner } => inner.iter().any(subcommand_engages_build_hooks),
         CargoSubcommand::Unknown(name) => crate::fetch::wraps_inner_cargo_build(name),
-        other => other.engages_build_hooks(),
+        other @ (CargoSubcommand::Builtin(_)
+        | CargoSubcommand::Nextest(_)
+        | CargoSubcommand::Chef(_)
+        | CargoSubcommand::Dylint
+        | CargoSubcommand::KnownTool(_)) => other.engages_build_hooks(),
     }
 }
 
@@ -108,7 +112,13 @@ pub(crate) fn cargo_args_may_compile_unmediated(args: &[String]) -> bool {
         {
             crate::fetch::wraps_inner_cargo_build(name)
         }
-        other => other.may_compile_unmediated(),
+        other @ (CargoSubcommand::Builtin(_)
+        | CargoSubcommand::Nextest(_)
+        | CargoSubcommand::Chef(_)
+        | CargoSubcommand::Dylint
+        | CargoSubcommand::Watch { .. }
+        | CargoSubcommand::KnownTool(_)
+        | CargoSubcommand::Unknown(_)) => other.may_compile_unmediated(),
     }
 }
 

@@ -168,7 +168,7 @@ impl CargoAbortCleanupReport {
 }
 
 fn cargo_run_error_is_timeout(err: &SoldrError) -> bool {
-    matches!(err, SoldrError::Other(message) if message.contains(CARGO_WAIT_TIMEOUT_ENV_VAR) && message.contains("timed out after"))
+    matches!(err, SoldrError::CargoTimedOut { .. })
 }
 
 fn cleanup_after_aborted_cargo_run(
@@ -278,29 +278,47 @@ fn collect_incremental_dir_candidates(
     }
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn augment_aborted_cargo_error(
     err: SoldrError,
     cleanup: CargoAbortCleanupReport,
     timeout: bool,
 ) -> SoldrError {
-    let SoldrError::Other(mut message) = err else {
-        return err;
+    let append_notes = |message: &mut String| {
+        message.push_str(&format!(
+            "; soldr cleanup after abort: {}",
+            cleanup.summary()
+        ));
+        if timeout {
+            // soldr#4203: never recommend ZCCACHE_DISABLE=1 on daemon/compile stalls.
+            message.push_str(
+                "; if the next build still stalls, check `soldr daemon status` or run \
+                 `soldr daemon restart`, run `soldr cargo clean -p <crate>` or remove \
+                 the affected target/*/incremental directory; use `soldr logs paths` to \
+                 inspect durable logs, and lower `SOLDR_CARGO_WAIT_TIMEOUT_SECS` or \
+                 `SOLDR_COMPILE_REPLY_TIMEOUT_SECS` while diagnosing",
+            );
+        }
     };
-    message.push_str(&format!(
-        "; soldr cleanup after abort: {}",
-        cleanup.summary()
-    ));
-    if timeout {
-        // soldr#4203: never recommend ZCCACHE_DISABLE=1 on daemon/compile stalls.
-        message.push_str(
-            "; if the next build still stalls, check `soldr daemon status` or run \
-             `soldr daemon restart`, run `soldr cargo clean -p <crate>` or remove \
-             the affected target/*/incremental directory; use `soldr logs paths` to \
-             inspect durable logs, and lower `SOLDR_CARGO_WAIT_TIMEOUT_SECS` or \
-             `SOLDR_COMPILE_REPLY_TIMEOUT_SECS` while diagnosing",
-        );
+    match err {
+        SoldrError::CargoTimedOut {
+            timeout_secs,
+            env_var,
+            mut message,
+        } => {
+            append_notes(&mut message);
+            SoldrError::CargoTimedOut {
+                timeout_secs,
+                env_var,
+                message,
+            }
+        }
+        SoldrError::Other(mut message) => {
+            append_notes(&mut message);
+            SoldrError::Other(message)
+        }
+        other => other,
     }
-    SoldrError::Other(message)
 }
 
 fn scrub_soldr_cache_lifecycle_env_for_child_cargo(command: &mut std::process::Command) {
@@ -399,29 +417,26 @@ fn maybe_apply_rustfmt_zccache_shim(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ZthreadsRetryContext {
     original_cargo_args: Vec<String>,
-    cache_enabled: bool,
-    trust_inherited_soldr_env: bool,
+    policy: crate::front_door_policy::FrontDoorPolicy,
 }
 
 impl ZthreadsRetryContext {
     fn new(
         original_cargo_args: &[String],
-        cache_enabled: bool,
-        trust_inherited_soldr_env: bool,
+        policy: crate::front_door_policy::FrontDoorPolicy,
     ) -> Self {
         Self {
             original_cargo_args: original_cargo_args.to_vec(),
-            cache_enabled,
-            trust_inherited_soldr_env,
+            policy,
         }
     }
 
     fn cli_args(&self) -> Vec<String> {
         let mut retry_args = Vec::with_capacity(self.original_cargo_args.len() + 3);
-        if !self.cache_enabled {
+        if !self.policy.cache_enabled() {
             retry_args.push(String::from("--no-cache"));
         }
-        if self.trust_inherited_soldr_env {
+        if self.policy.trust_inherited_env() {
             retry_args.push(String::from("--trust-inherited-soldr-env"));
         }
         retry_args.push(String::from("cargo"));

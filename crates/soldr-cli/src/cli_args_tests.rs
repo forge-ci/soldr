@@ -285,6 +285,7 @@ fn debug_flag_publishes_the_env_var() {
 // meaning (`cargo install --debug`). After `cargo`, args are raw
 // passthrough and belong to cargo byte-for-byte.
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn debug_flag_must_precede_the_cargo_passthrough() {
     let after = Cli::parse_from(["soldr", "cargo", "install", "--debug", "cargo-audit"]);
     assert!(!after.debug, "--debug after `cargo` belongs to cargo");
@@ -370,6 +371,7 @@ fn zccache_mode_flag_is_global_and_rejects_unknown_modes() {
 // probe would try to fetch a crate called "agent" instead of reading a
 // capability document, so the parse must land on the variant.
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn the_agent_capability_verb_parses_to_its_own_variant() {
     let parsed = Cli::parse_from(["soldr", "agent", "capabilities", "--json"]);
     match &parsed.command {

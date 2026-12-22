@@ -280,7 +280,8 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         &crate::cache_lib::gc_policy::registry(),
         &cli_policy_context,
     );
-    let has_policy_action = |id: &str| {
+    use crate::cache_lib::gc_policy::GcCategoryId;
+    let has_policy_action = |id: GcCategoryId| {
         cli_policy_actions
             .iter()
             .any(|action| action.category_id == id)
@@ -303,9 +304,9 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
 
     let needs_offline_maintenance = crate::daemon::lifecycle::claimed_daemon_occupies_route(&paths)
         .is_none()
-        && ((has_policy_action("daemon_events")
+        && ((has_policy_action(GcCategoryId::DaemonEvents)
             && crate::cache_lib::data_db_path(&paths).exists())
-            || has_policy_action("cook"));
+            || has_policy_action(GcCategoryId::Cook));
     if needs_offline_maintenance {
         if let Some(maintenance_lease) = acquire_background_lease(&paths, &log_path) {
             let maintenance_started = std::time::Instant::now();
@@ -323,7 +324,7 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
 
     // `release-worktree` trash sweep (#710 follow-up). Runs every throttle
     // window without holding the root-wide build lease.
-    if has_policy_action("trash") {
+    if has_policy_action(GcCategoryId::Trash) {
         if let Ok(report) = crate::cache::sweep_trash(&paths) {
             if report.removed > 0 || report.retained > 0 {
                 let _ = append_auto_gc_log_line(
@@ -358,7 +359,7 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
         &validated,
         &probe,
         &log_path,
-        has_policy_action("workspace_targets"),
+        has_policy_action(GcCategoryId::WorkspaceTargets),
     );
     for (plan, (mut free_bytes, mut last_tier)) in plans.iter().zip(tier2) {
         let cargo_volume_paths = plan
@@ -506,9 +507,10 @@ fn run_build_safe_root_maintenance(
     paths: &SoldrPaths,
     log_path: &std::path::Path,
     full_config: &crate::core::SoldrConfig,
-    has_policy_action: &dyn Fn(&str) -> bool,
+    has_policy_action: &dyn Fn(crate::cache_lib::gc_policy::GcCategoryId) -> bool,
 ) {
-    let scratch_removed = if has_policy_action("scratch") {
+    use crate::cache_lib::gc_policy::GcCategoryId;
+    let scratch_removed = if has_policy_action(GcCategoryId::Scratch) {
         sweep_stale_scratch(
             paths,
             std::time::SystemTime::now()
@@ -528,7 +530,7 @@ fn run_build_safe_root_maintenance(
     super::stale_versions::run_and_log(paths, log_path);
     super::orphan_roots::run_and_log(paths, log_path);
 
-    let install_source_removed = if has_policy_action("install_source") {
+    let install_source_removed = if has_policy_action(GcCategoryId::InstallSource) {
         crate::install::cache::sweep_with_config(paths, full_config.install.source_ttl_days)
     } else {
         0
@@ -545,10 +547,11 @@ fn run_offline_root_wide_maintenance(
     paths: &SoldrPaths,
     log_path: &std::path::Path,
     cook_config: &crate::core::CookConfig,
-    has_policy_action: &dyn Fn(&str) -> bool,
+    has_policy_action: &dyn Fn(crate::cache_lib::gc_policy::GcCategoryId) -> bool,
 ) {
+    use crate::cache_lib::gc_policy::GcCategoryId;
     let db_path = crate::cache_lib::events_db_path(paths);
-    if has_policy_action("daemon_events")
+    if has_policy_action(GcCategoryId::DaemonEvents)
         && db_path.exists()
         && crate::daemon::lifecycle::claimed_daemon_occupies_route(paths).is_none()
     {
@@ -573,7 +576,7 @@ fn run_offline_root_wide_maintenance(
         }
     }
 
-    if has_policy_action("cook") {
+    if has_policy_action(GcCategoryId::Cook) {
         match crate::daemon::lifecycle::claimed_daemon_occupies_route(paths) {
             Some(pid) => {
                 let _ = append_auto_gc_log_line(

@@ -135,8 +135,10 @@ pub(crate) fn adopt_sibling_store_within(
         );
         return Ok(());
     };
-    crate::cache_lib::path_safety::validate_owned_directory(boundary, parent)?;
-    let candidates = sibling_stores_largest_first(parent, stable_root, lineage)?;
+    let validated_parent =
+        crate::cache_lib::path_safety::validate_owned_directory(boundary, parent)?;
+    let candidates =
+        sibling_stores_largest_first(validated_parent.as_path(), stable_root, lineage)?;
     if candidates.is_empty() {
         eprintln!(
             "soldr-daemon: store adoption found no sibling of lineage {lineage}: {}",

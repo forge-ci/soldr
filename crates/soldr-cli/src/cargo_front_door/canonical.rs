@@ -25,7 +25,13 @@ impl CompilingVerb {
             CargoSubcommand::Builtin(BuiltinCargoVerb::Build) => Some(Self::Build),
             CargoSubcommand::Nextest(NextestVerb::Run) => Some(Self::NextestRun),
             CargoSubcommand::Nextest(NextestVerb::Archive) => Some(Self::NextestArchive),
-            _ => None,
+            CargoSubcommand::Builtin(_)
+            | CargoSubcommand::Nextest(_)
+            | CargoSubcommand::Chef(_)
+            | CargoSubcommand::Dylint
+            | CargoSubcommand::Watch { .. }
+            | CargoSubcommand::KnownTool(_)
+            | CargoSubcommand::Unknown(_) => None,
         }
     }
 
@@ -48,6 +54,7 @@ impl CompilingVerb {
 }
 
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(crate) struct Selection {
     pub features: CanonicalFeatures,
     pub default_features: bool,

@@ -24,9 +24,22 @@ const GENERATIONS_SUBDIR: &str = "generations";
 /// version-independent slot apply. A new generation never adopts that slot
 /// as its own, so an older daemon living there is neither overwritten nor
 /// seen as this generation's daemon.
+/// Validate that a generation directory key is a safe single path segment
+/// (never empty, never `"legacy"`, never containing path separators or `..`,
+/// soldr#5136).
+fn is_safe_generation_key(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.eq_ignore_ascii_case("legacy")
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 fn resolved_generation_key() -> Option<String> {
     if let Some(key) = GENERATION_OVERRIDE.with(|key| key.borrow().clone()) {
-        return Some(key).filter(|value| !value.is_empty());
+        return Some(key).filter(|value| is_safe_generation_key(value));
     }
     // Unit tests never fall through to the process environment, which every
     // other claim test in this binary reads concurrently.
@@ -36,9 +49,9 @@ fn resolved_generation_key() -> Option<String> {
     let key = soldr_core::core::EnvKey::SoldrBrokerService
         .var()
         .ok()
-        .filter(|value| !value.is_empty())
+        .filter(|value| is_safe_generation_key(value))
         .or_else(derive_generation_key);
-    key.filter(|value| !value.is_empty())
+    key.filter(|value| is_safe_generation_key(value))
 }
 
 /// Derive this binary's own generation when `SOLDR_BROKER_SERVICE` is not
@@ -85,6 +98,10 @@ pub fn with_generation_key<R>(service_name: &str, f: impl FnOnce() -> R) -> R {
         GENERATION_OVERRIDE.with(|key| key.borrow_mut().replace(service_name.to_string()));
     let _restore = Restore(previous);
     f()
+}
+
+pub(crate) fn current_generation_key() -> Option<String> {
+    resolved_generation_key()
 }
 
 pub(crate) fn generation_state_dir(paths: &SoldrPaths) -> PathBuf {

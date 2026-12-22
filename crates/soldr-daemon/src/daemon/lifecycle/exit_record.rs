@@ -7,7 +7,7 @@
 //! line to `<root>/cache/soldr-daemon/lifecycle.jsonl`.
 
 use super::journal_hygiene::with_lifecycle_journal_lock;
-use super::{append_lifecycle_event_with, LifecycleDetails, LifecycleReason};
+use super::{append_lifecycle_event_with, LifecycleDetails, LifecycleEventKind, LifecycleReason};
 use crate::cache_lib::daemon_lifecycle_log_path;
 use crate::core::SoldrPaths;
 use crate::platform::process::signal::ReceivedSignal;
@@ -361,7 +361,7 @@ pub fn install_daemon_panic_hook(paths: SoldrPaths, identity: ExitIdentity) {
         record_daemon_exit(&paths, &record);
         append_lifecycle_event_with(
             &paths,
-            "died-panic",
+            LifecycleEventKind::DiedPanic,
             LifecycleDetails {
                 reason: Some(LifecycleReason::Panic),
                 ..LifecycleDetails::recording_daemon_identity()
@@ -469,7 +469,7 @@ mod tests {
 
         append_lifecycle_event_with(
             &paths,
-            "broker-reap-requested",
+            LifecycleEventKind::BrokerReapRequested,
             LifecycleDetails {
                 target_pid: Some(5150),
                 ..LifecycleDetails::default()
@@ -482,7 +482,7 @@ mod tests {
 
         append_lifecycle_event_with(
             &paths,
-            "displace-stale-requested",
+            LifecycleEventKind::DisplaceStaleRequested,
             LifecycleDetails {
                 target_pid: Some(5150),
                 ..LifecycleDetails::default()

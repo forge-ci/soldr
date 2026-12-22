@@ -95,10 +95,15 @@ pub fn detect_unclean_shutdown(paths: &SoldrPaths) {
     }
     let journal = fs::read_to_string(daemon_lifecycle_log_path(paths)).unwrap_or_default();
     let has_exit_record = journal.lines().any(|line| {
-        line.contains(&format!("\"pid\":{dead_pid},"))
-            && (line.contains("\"event\":\"died-")
-                || line.contains("\"event\":\"exit\"")
-                || line.contains("\"event\":\"daemon_exit\""))
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return false;
+        };
+        value.get("pid").and_then(|v| v.as_u64()) == Some(u64::from(dead_pid))
+            && value
+                .get("event")
+                .and_then(|v| v.as_str())
+                .and_then(super::LifecycleEventKind::parse)
+                .is_some_and(super::LifecycleEventKind::is_exit_record)
     });
     if has_exit_record {
         return;
@@ -108,10 +113,55 @@ pub fn detect_unclean_shutdown(paths: &SoldrPaths) {
     record_daemon_exit(paths, &exit);
     append_lifecycle_event_with(
         paths,
-        "unclean-shutdown-detected",
+        super::LifecycleEventKind::UncleanShutdownDetected,
         LifecycleDetails {
             target_pid: Some(dead_pid),
             ..LifecycleDetails::recording_daemon_identity()
         },
     );
+}
+
+#[derive(Serialize)]
+struct LifecycleEvent {
+    ts_ms: i64,
+    pid: u32,
+    event: LifecycleEventKind,
+    #[serde(flatten)]
+    details: LifecycleDetails,
+}
+
+/// Record a lifecycle event carrying no attribution.
+pub fn append_lifecycle_event(paths: &SoldrPaths, event: LifecycleEventKind) {
+    append_lifecycle_event_with(paths, event, LifecycleDetails::default());
+}
+
+/// Record a lifecycle event with typed attribution (soldr#1808, soldr#5136).
+pub fn append_lifecycle_event_with(
+    paths: &SoldrPaths,
+    event: LifecycleEventKind,
+    details: LifecycleDetails,
+) {
+    let pid = std::process::id();
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let line = match serde_json::to_string(&LifecycleEvent {
+        ts_ms,
+        pid,
+        event,
+        details,
+    }) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let path = daemon_lifecycle_log_path(paths);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    with_lifecycle_journal_lock(&path, || {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(f, "{line}");
+        }
+    });
 }

@@ -205,6 +205,7 @@ fn publish_complete_marker(toolchain_dir: &Path, target: &str) -> std::io::Resul
     Ok(())
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn ready_toolchain_dir(
     home: &Path,
     channel: &str,

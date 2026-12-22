@@ -289,7 +289,35 @@ impl BuiltinCargoVerb {
             Self::Test => Some(CargoProfile::Test),
             Self::Bench => Some(CargoProfile::Bench),
             Self::Install => Some(CargoProfile::Release),
-            _ => None,
+            Self::Miri
+            | Self::Package
+            | Self::Publish
+            | Self::Fmt
+            | Self::Clean
+            | Self::Metadata
+            | Self::Tree
+            | Self::Fetch
+            | Self::Update
+            | Self::Add
+            | Self::Remove
+            | Self::Config
+            | Self::GenerateLockfile
+            | Self::Help
+            | Self::Info
+            | Self::Init
+            | Self::LocateProject
+            | Self::Login
+            | Self::Logout
+            | Self::New
+            | Self::Owner
+            | Self::Pkgid
+            | Self::Report
+            | Self::Search
+            | Self::Uninstall
+            | Self::Vendor
+            | Self::VerifyProject
+            | Self::Version
+            | Self::Yank => None,
         }
     }
 }
@@ -432,7 +460,12 @@ impl CargoSubcommand {
             Self::Builtin(verb) => verb.is_metadata_only(),
             Self::Chef(ChefPhase::Prepare | ChefPhase::Recipe)
             | Self::Nextest(NextestVerb::ShowConfig) => true,
-            _ => false,
+            Self::Nextest(_)
+            | Self::Chef(_)
+            | Self::Dylint
+            | Self::Watch { .. }
+            | Self::KnownTool(_)
+            | Self::Unknown(_) => false,
         }
     }
 
@@ -448,7 +481,12 @@ impl CargoSubcommand {
             Self::Builtin(verb) => verb.default_profile(),
             Self::Nextest(verb) if verb.accepts_cargo_config() => Some(CargoProfile::Test),
             Self::Chef(ChefPhase::Cook) => Some(CargoProfile::Dev),
-            _ => None,
+            Self::Nextest(_)
+            | Self::Chef(_)
+            | Self::Dylint
+            | Self::Watch { .. }
+            | Self::KnownTool(_)
+            | Self::Unknown(_) => None,
         }
     }
 
@@ -467,7 +505,12 @@ impl CargoSubcommand {
             Self::Watch { inner } => inner
                 .iter()
                 .any(|sub| matches!(sub, Self::Builtin(BuiltinCargoVerb::Fmt))),
-            _ => false,
+            Self::Builtin(_)
+            | Self::Nextest(_)
+            | Self::Chef(_)
+            | Self::Dylint
+            | Self::KnownTool(_)
+            | Self::Unknown(_) => false,
         }
     }
 

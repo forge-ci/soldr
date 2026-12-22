@@ -157,10 +157,12 @@ pub async fn ensure_dylint_driver(
 ) -> Result<Option<PathBuf>, SoldrError> {
     if let Some(scoped) = driver_root.version() {
         if scoped != dylint_version {
-            return Err(SoldrError::Other(format!(
-                "Dylint driver root {} is scoped to v{scoped}, refusing to stage a v{dylint_version} driver there",
-                driver_root.path().display()
-            )));
+            return Err(SoldrError::InvalidConfiguration {
+                message: format!(
+                    "Dylint driver root {} is scoped to v{scoped}, refusing to stage a v{dylint_version} driver there",
+                    driver_root.path().display()
+                ),
+            });
         }
     }
     let driver_root = driver_root.path();

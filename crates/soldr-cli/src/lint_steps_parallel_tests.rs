@@ -23,8 +23,7 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
     let ctx = WaveLaunchContext {
         soldr: &executable,
         base_target_dir: dir.path(),
-        cache_enabled: true,
-        trust_inherited_soldr_env: false,
+        policy: crate::front_door_policy::FrontDoorPolicy::default(),
         concurrency: 1,
         max_cross_targets: 2,
         prune_ephemeral_targets: false,
@@ -42,7 +41,7 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
             ("slow".into(), Preparation::Running(slow)),
             ("fast".into(), Preparation::Done(Ok(()))),
         ]);
-        let mut mode = WaveMode::Standard(false);
+        let mut mode = WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet);
         let outcome = run_ready_steps(
             &wave,
             &ctx,
@@ -175,8 +174,7 @@ fn standard_wave_step_does_not_inject_per_step_build_jobs() {
     let cmd = cargo_step_command(
         Path::new("soldr"),
         &["clippy".into(), "--workspace".into()],
-        true,
-        false,
+        crate::front_door_policy::FrontDoorPolicy::default(),
     );
     let has_jobs = cmd
         .get_envs()
@@ -257,8 +255,7 @@ fn attestation_runs_cross_target_steps_concurrently() {
     let ctx = WaveLaunchContext {
         soldr: &executable,
         base_target_dir: dir.path(),
-        cache_enabled: true,
-        trust_inherited_soldr_env: false,
+        policy: crate::front_door_policy::FrontDoorPolicy::default(),
         concurrency: 2,
         max_cross_targets: 2,
         prune_ephemeral_targets: false,
@@ -380,14 +377,13 @@ fn run_ready_steps_prunes_ephemeral_target_dirs_on_pass_and_fail() {
         let ctx = WaveLaunchContext {
             soldr: &executable,
             base_target_dir: dir.path(),
-            cache_enabled: true,
-            trust_inherited_soldr_env: false,
+            policy: crate::front_door_policy::FrontDoorPolicy::from_flags(true, false),
             concurrency: 2,
             max_cross_targets: 2,
             prune_ephemeral_targets: prune_enabled,
             verbose_progress: false,
         };
-        let mut mode = WaveMode::Standard(false);
+        let mut mode = WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet);
         let outcome = run_ready_steps(
             &wave,
             &ctx,
@@ -497,8 +493,7 @@ fn run_ready_steps_caps_concurrent_cross_target_dirs_while_allowing_host_step() 
     let ctx = WaveLaunchContext {
         soldr: &executable,
         base_target_dir: dir.path(),
-        cache_enabled: true,
-        trust_inherited_soldr_env: false,
+        policy: crate::front_door_policy::FrontDoorPolicy::from_flags(true, false),
         concurrency: 4,
         max_cross_targets: 2,
         prune_ephemeral_targets: true,
@@ -512,7 +507,7 @@ fn run_ready_steps_caps_concurrent_cross_target_dirs_while_allowing_host_step() 
     });
     let mut launch_order = Vec::new();
     let mut live_dirs_at_third_cross = None;
-    let mut mode = WaveMode::Standard(false);
+    let mut mode = WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet);
     let outcome = run_ready_steps(
         &wave,
         &ctx,

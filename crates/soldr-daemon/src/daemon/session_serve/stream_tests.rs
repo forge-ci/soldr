@@ -17,7 +17,7 @@ use crate::zccache_embedded::{CompileDone, CompileOutput, SoldrZccacheService};
 const DONE: CompileDone = CompileDone {
     exit_code: 0,
     cached: false,
-    cache_outcome: 2,
+    cache_outcome: crate::daemon::protocol::CacheOutcome::Miss,
 };
 
 fn runtime() -> kernal_api::rt::tokio::runtime::Runtime {
@@ -199,6 +199,7 @@ struct Observed {
     exit: Option<SessionExit>,
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 async fn observe_compile(
     service: &SoldrZccacheService,
     paths: &SoldrPaths,

@@ -698,6 +698,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn auto_bootstrap_reports_opted_out_when_env_var_set() {
         // Take the env lock BEFORE the PATH probe so the two
         // `which_on_path` invocations (one here, one inside

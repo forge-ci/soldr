@@ -345,7 +345,7 @@ fn session_compile_panic_emits_infra_stderr_and_exit_instead_of_silent_close() {
                 Ok(crate::zccache_embedded::CompileDone {
                     exit_code: 0,
                     cached: false,
-                    cache_outcome: 0,
+                    cache_outcome: crate::daemon::protocol::CacheOutcome::Unknown,
                 })
             });
             let (_output_tx, output_rx) = kernal_api::rt::tokio::sync::mpsc::unbounded_channel();

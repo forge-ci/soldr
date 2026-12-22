@@ -14,7 +14,7 @@ use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents, Span};
 
 use crate::{
     ban_direct_state_db_open_in_cli, ban_raw_ipc_transport, ban_raw_local_socket_name,
-    ban_raw_network_access, ban_raw_process_creation, ban_raw_sync_primitive,
+    ban_raw_network_access, ban_raw_pid_signal, ban_raw_process_creation, ban_raw_sync_primitive,
     ban_sqlite_open_in_loop, ban_swallowed_child_stdio,
 };
 
@@ -26,6 +26,7 @@ pub(crate) fn late_lints() -> LintVec {
         ban_raw_ipc_transport::BAN_RAW_IPC_TRANSPORT,
         ban_raw_local_socket_name::BAN_RAW_LOCAL_SOCKET_NAME,
         ban_raw_network_access::BAN_RAW_NETWORK_ACCESS,
+        ban_raw_pid_signal::BAN_RAW_PID_SIGNAL,
         ban_raw_process_creation::BAN_RAW_PROCESS_CREATION,
         ban_raw_sync_primitive::BAN_RAW_SYNC_PRIMITIVE,
         ban_raw_sync_primitive::BAN_PRODUCTION_BARRIER,
@@ -116,6 +117,7 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
         ban_raw_ipc_transport::check_expr(&ctx);
         ban_raw_local_socket_name::check_expr(&ctx);
         ban_raw_network_access::check_expr(&ctx);
+        ban_raw_pid_signal::check_expr(&ctx);
         ban_raw_process_creation::check_expr(&ctx);
         ban_raw_sync_primitive::check_expr(&ctx);
         ban_swallowed_child_stdio::check_expr(&ctx);
@@ -167,6 +169,7 @@ const LATE_LINT_MODULES: &[&str] = &[
     "ban_raw_ipc_transport",
     "ban_raw_local_socket_name",
     "ban_raw_network_access",
+    "ban_raw_pid_signal",
     "ban_raw_process_creation",
     "ban_raw_sync_primitive",
     "ban_sqlite_open_in_loop",

@@ -622,6 +622,30 @@ fn sample_tick(pid: u32, ceiling_bytes: u64, status: &mut RssCeilingStatus) -> T
     )
 }
 
+/// Evaluate whether private non-file memory (`RssAnon + RssShmem` on Linux,
+/// `PrivateUsage` on Windows) exceeds the configured RSS ceiling (soldr#5009 /
+/// soldr#5136).
+///
+/// Accepts only [`soldr_platform::host::resources::PrivateAnonBytes`] so a
+/// caller cannot accidentally enforce the ceiling against file-backed
+/// [`soldr_platform::host::resources::TotalRssBytes`]:
+///
+/// ```compile_fail,E0308
+/// use soldr_daemon::daemon::rss_ceiling::enforce_rss_ceiling;
+/// use soldr_platform::host::resources::{PrivateAnonBytes, TotalRssBytes};
+///
+/// let vm_rss = TotalRssBytes::new(8 * 1024 * 1024 * 1024);
+/// let ceiling = PrivateAnonBytes::new(4 * 1024 * 1024 * 1024);
+/// let _ = enforce_rss_ceiling(vm_rss, ceiling);
+/// ```
+#[must_use]
+pub const fn enforce_rss_ceiling(
+    private_anon: crate::platform::host::resources::PrivateAnonBytes,
+    ceiling: crate::platform::host::resources::PrivateAnonBytes,
+) -> bool {
+    private_anon.as_bytes() > ceiling.as_bytes()
+}
+
 fn sample_tick_with_usage(
     usage: Option<crate::platform::host::resources::ProcessMemoryUsage>,
     ceiling_bytes: u64,
@@ -630,7 +654,9 @@ fn sample_tick_with_usage(
     let Some(usage) = usage else {
         return Tick::Unreadable;
     };
-    let rss = usage.private_bytes;
+    let private_anon = usage.private_anon();
+    let ceiling = crate::platform::host::resources::PrivateAnonBytes::new(ceiling_bytes);
+    let rss = private_anon.as_bytes();
     status.sample_count += 1;
     status.last_rss_bytes = rss;
     status.peak_rss_bytes = status.peak_rss_bytes.max(rss);
@@ -642,7 +668,7 @@ fn sample_tick_with_usage(
     status.mimalloc_heap_committed_bytes = Some(mimalloc.heap.committed as u64);
     status.mimalloc_stats_detailed = mimalloc.heap.detailed;
     status.updated_at_ms = unix_millis();
-    if rss > ceiling_bytes && !status.breached {
+    if enforce_rss_ceiling(private_anon, ceiling) && !status.breached {
         status.breached = true;
         status.first_breach_at_ms = Some(unix_millis());
         Tick::Breach {

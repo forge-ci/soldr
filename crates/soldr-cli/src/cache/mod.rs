@@ -151,6 +151,7 @@ pub(crate) struct CacheOutput {
 }
 
 #[derive(Serialize)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(super) struct ZccacheStatusSnapshot {
     cache_dir: String,
     state_dir: String,

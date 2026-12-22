@@ -20,6 +20,7 @@ pub fn env_routing(enabled: bool, verb: &str) -> bool {
     enabled && matches!(verb, "build" | "run" | "test" | "bench" | "check")
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(crate) fn route_command(command: Commands) -> Commands {
     let enabled = env_flag::flag("SOLDR_BLAZE");
     match command {

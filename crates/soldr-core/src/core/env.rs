@@ -209,6 +209,7 @@ impl EnvValue for f64 {
 }
 
 impl EnvValue for Duration {
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn parse_env(key: EnvKey, raw: &str) -> Result<Self, EnvParseError> {
         let count = raw.trim().parse::<u64>().map_err(|_| EnvParseError {
             key,
@@ -358,38 +359,46 @@ macro_rules! env_keys {
 include!("env_keys.rs");
 
 impl EnvKey {
-    /// Verdict-key classification for this variable (soldr#4952).
+    /// Verdict-key classification for this variable (soldr#4952, soldr#5136).
     #[must_use]
     pub fn verdict_class(self) -> VerdictKeyClass {
-        let meta = self.meta();
-        let name = meta.name;
         if matches!(
-            name,
-            "RUSTFLAGS"
-                | "CARGO_ENCODED_RUSTFLAGS"
-                | "RUSTDOCFLAGS"
-                | "CARGO_ENCODED_RUSTDOCFLAGS"
-                | "RUSTUP_TOOLCHAIN"
-                | "RUSTC_BOOTSTRAP"
-                | "CARGO_BUILD_TARGET"
-                | "CARGO_BUILD_RUSTFLAGS"
-                | "CARGO_BUILD_RUSTDOCFLAGS"
-                | "CARGO_RESOLVER_FEATURE_UNIFICATION"
-                | "SOLDR_LINKER"
-                | "SOLDR_CODEGEN_UNITS"
-                | "SOLDR_ALLOW_FEATURES"
-                | "NEXTEST_PROFILE"
-        ) || name.starts_with("CARGO_PROFILE_")
-            || name.starts_with("CARGO_UNSTABLE_")
-            || name.starts_with("SOLDR_GNU_LINUX_")
-            || name.starts_with("SOLDR_MUSL_LINUX_")
-        {
+            self,
+            Self::Rustflags
+                | Self::CargoEncodedRustflags
+                | Self::Rustdocflags
+                | Self::CargoEncodedRustdocflags
+                | Self::RustupToolchain
+                | Self::RustcBootstrap
+                | Self::CargoBuildTarget
+                | Self::CargoBuildRustflags
+                | Self::CargoBuildRustdocflags
+                | Self::CargoResolverFeatureUnification
+                | Self::SoldrLinker
+                | Self::SoldrCodegenUnits
+                | Self::CargoProfileDevCodegenUnits
+                | Self::CargoProfileDevDebug
+                | Self::CargoProfileDevIncremental
+                | Self::CargoProfileDevLto
+                | Self::CargoProfileDevOptLevel
+                | Self::CargoProfileDevRustflags
+                | Self::CargoProfileReleaseRustflags
+                | Self::CargoProfileReleaseSplitDebuginfo
+                | Self::CargoProfileTestDebug
+                | Self::CargoUnstableProfileRustflags
+                | Self::SoldrGnuLinuxSysroot
+                | Self::SoldrGnuLinuxToolchainRoot
+                | Self::SoldrMuslLinuxSysroot
+                | Self::SoldrMuslLinuxToolchainRoot
+        ) {
             return VerdictKeyClass::Semantic;
         }
+        let meta = self.meta();
         if matches!(meta.kind, EnvValueKind::Path)
-            && !matches!(name, "CARGO_TARGET_DIR" | "CARGO_BUILD_TARGET_DIR")
-            && !name.starts_with("SOLDR_")
-            && !name.starts_with("ZCCACHE_")
+            && !matches!(self, Self::CargoTargetDir | Self::CargoBuildTargetDir)
+            && !matches!(meta.owner, EnvOwner::Owned)
+            && !meta.name.starts_with("SOLDR_")
+            && !meta.name.starts_with("ZCCACHE_")
         {
             return VerdictKeyClass::Path;
         }
@@ -458,11 +467,58 @@ impl EnvKey {
         }
     }
 
+    /// Closed set of accepted lowercase values for [`EnvValueKind::Enum`] keys
+    /// (soldr#5136).
+    #[must_use]
+    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
+    pub fn allowed_enum_values(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::ForgeNodeCache => Some(&["", "0", "1"]),
+            Self::SoldrAdmissionPriority => Some(&[
+                "high",
+                "interactive",
+                "gate",
+                "normal",
+                "background",
+                "low",
+                "bg",
+            ]),
+            Self::SoldrCodegenBackend => Some(&["auto", "forge", "llvm"]),
+            Self::SoldrLinker => Some(crate::core::linker_kind::LinkerKind::ALLOWED_VALUES),
+            Self::SoldrTrustMode => Some(&["", "permissive", "strict"]),
+            Self::SoldrZccacheMode | Self::ZccacheMode => Some(&[
+                "",
+                "auto",
+                "link",
+                "copy",
+                "reflink",
+                "reflink_or_link_or_copy",
+            ]),
+            _ => None,
+        }
+    }
+
     /// Validate a raw string against this key's declared [`EnvValueKind`].
     pub fn validate_raw(self, raw: &str) -> Result<(), EnvParseError> {
         match self.meta().kind {
             EnvValueKind::Bool => <bool as EnvValue>::parse_env(self, raw).map(|_| ()),
-            EnvValueKind::String | EnvValueKind::Enum => Ok(()),
+            EnvValueKind::String => Ok(()),
+            EnvValueKind::Enum => {
+                if let Some(allowed) = self.allowed_enum_values() {
+                    let trimmed = raw.trim();
+                    if allowed.iter().any(|v| trimmed.eq_ignore_ascii_case(v)) {
+                        Ok(())
+                    } else {
+                        Err(EnvParseError {
+                            key: self,
+                            raw: raw.to_owned(),
+                            expected: "one of the declared enum values for this key",
+                        })
+                    }
+                } else {
+                    Ok(())
+                }
+            }
             EnvValueKind::Path => <PathBuf as EnvValue>::parse_env(self, raw).map(|_| ()),
             EnvValueKind::Int => <i64 as EnvValue>::parse_env(self, raw).map(|_| ()),
             EnvValueKind::Float => <f64 as EnvValue>::parse_env(self, raw).map(|_| ()),
@@ -794,5 +850,35 @@ mod tests {
         assert_eq!(parsed["schema_version"], 1);
         let keys = parsed["keys"].as_array().expect("keys array");
         assert_eq!(keys.len(), EnvKey::ALL.len());
+    }
+
+    #[test]
+    fn enum_env_keys_validate_allowed_values_and_reject_unknown() {
+        assert!(EnvKey::SoldrLinker.validate_raw("reld").is_ok());
+        assert!(EnvKey::SoldrLinker.validate_raw("rust-lld").is_ok());
+        assert!(EnvKey::SoldrLinker.validate_raw("bogus-linker").is_err());
+
+        assert!(EnvKey::SoldrCodegenBackend.validate_raw("forge").is_ok());
+        assert!(EnvKey::SoldrCodegenBackend.validate_raw("llvm").is_ok());
+        assert!(EnvKey::SoldrCodegenBackend
+            .validate_raw("cranelift")
+            .is_err());
+
+        assert!(EnvKey::SoldrTrustMode.validate_raw("strict").is_ok());
+        assert!(EnvKey::SoldrTrustMode.validate_raw("permissive").is_ok());
+        assert!(EnvKey::SoldrTrustMode.validate_raw("relaxed").is_err());
+
+        assert!(EnvKey::SoldrZccacheMode.validate_raw("REFLINK").is_ok());
+        assert!(EnvKey::SoldrZccacheMode.validate_raw("symlink").is_err());
+
+        assert_eq!(EnvKey::Rustflags.verdict_class(), VerdictKeyClass::Semantic);
+        assert_eq!(
+            EnvKey::SoldrLinker.verdict_class(),
+            VerdictKeyClass::Semantic
+        );
+        assert_eq!(
+            EnvKey::CargoTargetDir.verdict_class(),
+            VerdictKeyClass::Ignore
+        );
     }
 }

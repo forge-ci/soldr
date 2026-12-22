@@ -37,6 +37,7 @@ def test_required_ci_runs_root_dylint_policy() -> None:
         "ban_raw_ipc_transport",
         "ban_swallowed_child_stdio",
         "ban_raw_sync_primitive",
+        "ban_raw_pid_signal",
     ):
         assert f"mod {name};" in registry
         assert (library / "src" / f"{name}.rs").is_file()

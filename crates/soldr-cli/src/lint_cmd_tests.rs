@@ -375,6 +375,7 @@ fn an_unknown_target_names_the_lint_surface_exactly_once() {
 }
 
 #[test]
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn canonical_lint_clippy_argv_equals_the_front_door_command() {
     use crate::cargo_front_door::canonical::{command, CompilingVerb};
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();

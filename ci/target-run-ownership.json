@@ -234,6 +234,7 @@
         "no_timed_test_guard",
         "piped_child_drain_lint",
         "runtime_alias_identity",
+        "soldr_error_other_ratchet",
         "static_liblzma",
         "target_hygiene"
       ],

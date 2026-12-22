@@ -13,12 +13,23 @@ use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 /// facade functions below and the generic async frame codec.
 pub type PipeServer = kernal_api::rt::tokio::net::windows::named_pipe::NamedPipeServer;
 
-/// Create the owner-only named-pipe server for the private control
-/// endpoint. `first` marks the first pool instance (Windows then fails
-/// a second create under the same name while this instance is not
-/// connected). Owner+SYSTEM access is enforced through a security
-/// descriptor so other users cannot dial the daemon control endpoint.
-pub fn create_owner_only_windows_pipe(endpoint: &str, first: bool) -> io::Result<PipeServer> {
+/// Create the **initial** owner-only named-pipe server instance
+/// (`first_pipe_instance = true`; soldr#4688, soldr#5134).
+///
+/// Called synchronously during endpoint claim *before* route publication so
+/// the pipe exists before any client dials and Windows fails a second initial
+/// bind under the same name.
+pub fn create_initial_owner_only_windows_pipe(endpoint: &str) -> io::Result<PipeServer> {
+    create_owner_only_windows_pipe_inner(endpoint, true)
+}
+
+/// Create a subsequent accept-loop owner-only named-pipe server instance
+/// (`first_pipe_instance = false`; soldr#4688, soldr#5134).
+pub fn create_accept_owner_only_windows_pipe(endpoint: &str) -> io::Result<PipeServer> {
+    create_owner_only_windows_pipe_inner(endpoint, false)
+}
+
+fn create_owner_only_windows_pipe_inner(endpoint: &str, first: bool) -> io::Result<PipeServer> {
     use kernal_api::rt::tokio::net::windows::named_pipe::ServerOptions;
 
     let descriptor = ParsedPipeSecurityDescriptor::new("D:P(A;;GA;;;OW)(A;;GA;;;SY)")?;

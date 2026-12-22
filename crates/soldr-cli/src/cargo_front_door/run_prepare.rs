@@ -4,6 +4,7 @@ use crate::core::CommandEnvExt as _;
 // plan, and the build-like preflight checks.
 
 /// Everything the child cargo run and its completion need.
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 struct PreparedCargo {
     /// The final cargo arguments, subcommand-tool global args included.
     args: Vec<String>,
@@ -30,24 +31,11 @@ struct PreparedCargo {
     _dylint_library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
 }
 
-/// The Dylint scope of this invocation.
-struct DylintScope {
-    requested: bool,
-    /// Only the process that introduces the Dylint scope owns the
-    /// setup-soldr success signal.
-    entrypoint: bool,
-    plan: Option<crate::dylint_toolchain::DylintToolchainPlan>,
-    /// The subcommand-tool bootstrap already resolved for an entrypoint.
-    early_bootstrap: Option<SubcommandToolBootstrap>,
-    /// Per-key lease on the shared Dylint library store (soldr#4488).
-    library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
-}
-
 /// The toolchain the child cargo runs under.
 struct ResolvedCargoToolchain {
     build_like_cargo: bool,
     paths: SoldrPaths,
-    dylint: DylintScope,
+    dylint: DylintExecution,
     cargo: PathBuf,
     rustc: PathBuf,
     cargo_bin_dir: PathBuf,
@@ -90,9 +78,9 @@ async fn prepare_child_cargo(
     // If the user invoked a known ecosystem subcommand (e.g. `cargo nextest`),
     // fetch the corresponding `cargo-<sub>` binary and prepend its directory to
     // PATH so cargo's subcommand dispatch finds it. Also collect transitive
-    // bootstrap env (e.g. SDKROOT for explicit legacy
-    // `cargo zigbuild --target *-apple-darwin`).
-    let mut subcommand_tool_bootstrap = match dylint.early_bootstrap {
+    let (dylint_requested, dylint_entrypoint, dylint_plan, early_bootstrap, library_key_lease) =
+        dylint.into_parts();
+    let mut subcommand_tool_bootstrap = match early_bootstrap {
         Some(bootstrap) => bootstrap,
         None => ensure_known_subcommand_tool(&normalized.args, &paths).await?,
     };
@@ -110,7 +98,7 @@ async fn prepare_child_cargo(
         trust_inherited_soldr_env: setup.trust_inherited_soldr_env,
         build_like_cargo,
         explicit_toolchain: explicit,
-        dylint_plan: dylint.plan.as_ref(),
+        dylint_plan: dylint_plan.as_ref(),
         dylint_dependency_cook: normalized.dylint_dependency_cook,
         transitive_env_overrides: &subcommand_tool_bootstrap.env,
     })?;
@@ -143,8 +131,8 @@ async fn prepare_child_cargo(
             cargo_bin_dir,
             extra_bin_dirs: subcommand_tool_bootstrap.bin_dirs,
             existing_path,
-            dylint_active: dylint.plan.is_some(),
-            dylint_requested: dylint.requested,
+            dylint_active: dylint_plan.is_some(),
+            dylint_requested,
             cache_enabled_for_cargo: cache_enabled,
             build_like_cargo,
         },
@@ -155,13 +143,13 @@ async fn prepare_child_cargo(
         cache_plan_prefetch,
         cache_enabled,
         child_path.native_cache_target.as_deref(),
-        dylint.plan.is_some(),
+        dylint_plan.is_some(),
         &paths,
         profile,
     )
     .await?;
-    let codegen = (build_like_cargo && !dylint.requested && dylint.plan.is_none()).then_some(rustc.as_path());
-    prepare_compilers(&mut command, &paths, &args, codegen, &cache_plan, dylint.plan.is_some(), profile).await?;
+    let codegen = (build_like_cargo && !dylint_requested && dylint_plan.is_none()).then_some(rustc.as_path());
+    prepare_compilers(&mut command, &paths, &args, codegen, &cache_plan, dylint_plan.is_some(), profile).await?;
     let capture_cargo_artifacts = run_pre_spawn_checks(
         &mut command,
         &cache_plan,
@@ -185,8 +173,8 @@ async fn prepare_child_cargo(
         cache_plan,
         build_like_cargo,
         cache_enabled_for_cargo: cache_enabled,
-        dylint_entrypoint: dylint.entrypoint,
-        dylint_plan: dylint.plan,
+        dylint_entrypoint,
+        dylint_plan,
         cargo_job_budget,
         capture_cargo_artifacts,
         capture_for_diagnostics,
@@ -194,7 +182,7 @@ async fn prepare_child_cargo(
         unrecorded_debug_warning: child_path.unrecorded_debug_warning,
         _rustfmt_shim_guard: child_path.rustfmt_shim_guard,
         _dylint_shim_guard: child_path.dylint_shim_guard,
-        _dylint_library_key_lease: dylint.library_key_lease,
+        _dylint_library_key_lease: library_key_lease,
     })
 }
 
@@ -285,11 +273,12 @@ async fn resolve_cargo_toolchain(
     paths.ensure_dirs()?;
     let dylint = prepare_dylint_scope(args, explicit_toolchain, &paths).await?;
     profile.mark("prepare_dylint_scope");
-    let effective_toolchain = dylint
-        .plan
-        .as_ref()
-        .map(|plan| plan.channel.as_str())
-        .or(explicit_toolchain);
+    let effective_toolchain = match &dylint {
+        DylintExecution::Entrypoint { plan, .. } | DylintExecution::NestedInherited { plan, .. } => {
+            Some(plan.channel.as_str())
+        }
+        DylintExecution::Inactive => explicit_toolchain,
+    };
     let cargo = resolve_toolchain_binary_for_channel("cargo", effective_toolchain)?;
     let rustc = resolve_toolchain_binary_for_channel("rustc", effective_toolchain)?;
     crate::startup_trace::phase(crate::startup_trace::phase::CARGO_FRONT_DOOR_TOOLCHAIN_RESOLVED);
@@ -314,27 +303,20 @@ async fn prepare_dylint_scope(
     args: &[String],
     explicit_toolchain: Option<&str>,
     paths: &SoldrPaths,
-) -> Result<DylintScope, SoldrError> {
+) -> Result<DylintExecution, SoldrError> {
     let dylint_requested = first_cargo_subcommand(args) == Some("dylint");
     let dylint_targets = crate::dylint_target::requested_targets_for_cargo(args)?;
     let dylint_scope_already_active = crate::dylint_toolchain::active_scope_channel().is_some();
-    // Only the process that introduces the Dylint scope owns the setup-soldr
-    // success signal. Recursive cargo-dylint invocations inherit the scope but
-    // must never publish completion for their parent.
-    let dylint_entrypoint = dylint_requested && !dylint_scope_already_active;
-    let dylint_scoped = dylint_requested || dylint_scope_already_active;
-    if dylint_entrypoint {
-        crate::dylint_toolchain::clear_success_marker()?;
+    if !dylint_requested && !dylint_scope_already_active {
+        return Ok(DylintExecution::Inactive);
     }
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    // Resolve release-packaged Dylint binaries before preparing nightly.
-    let early_dylint = if dylint_entrypoint {
-        let bootstrap = ensure_known_subcommand_tool(args, paths).await?;
+    if dylint_requested && !dylint_scope_already_active {
+        crate::dylint_toolchain::clear_success_marker()?;
+        let early_bootstrap = ensure_known_subcommand_tool(args, paths).await?;
         let plan =
             crate::dylint_toolchain::resolve_plan(explicit_toolchain, &workspace_root).await?;
         crate::dylint_driver::ensure_prebuilt_driver(&plan, paths).await?;
-        // soldr#4030: one library build tree per toolchain + lint deps,
-        // shared by every worktree, instead of ~350 MB per worktree.
         let target_dir = crate::core::cargo_target_dir::resolve_cargo_target_dir(
             &crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(
                 &workspace_root,
@@ -348,30 +330,19 @@ async fn prepare_dylint_scope(
             &plan.channel,
             args,
         );
-        Some((bootstrap, plan, library_key_lease))
-    } else {
-        None
-    };
-    let dylint_plan = if let Some((_, plan, _)) = early_dylint.as_ref() {
-        Some(crate::dylint_toolchain::prepare_resolved(plan.clone())?)
-    } else if dylint_scoped {
-        Some(crate::dylint_toolchain::prepare(explicit_toolchain, &workspace_root).await?)
-    } else {
-        None
-    };
-    if let Some(plan) = dylint_plan.as_ref() {
+        let plan = crate::dylint_toolchain::prepare_resolved(plan)?;
         crate::dylint_target::ensure_targets(&plan.channel, &dylint_targets)?;
+        return Ok(DylintExecution::Entrypoint {
+            plan,
+            early_bootstrap,
+            library_key_lease,
+        });
     }
-    let (early_bootstrap, library_key_lease) = match early_dylint {
-        Some((bootstrap, _, lease)) => (Some(bootstrap), lease),
-        None => (None, None),
-    };
-    Ok(DylintScope {
+    let plan = crate::dylint_toolchain::prepare(explicit_toolchain, &workspace_root).await?;
+    crate::dylint_target::ensure_targets(&plan.channel, &dylint_targets)?;
+    Ok(DylintExecution::NestedInherited {
         requested: dylint_requested,
-        entrypoint: dylint_entrypoint,
-        plan: dylint_plan,
-        early_bootstrap,
-        library_key_lease,
+        plan,
     })
 }
 
@@ -632,6 +603,7 @@ fn run_pre_path_hooks(
 }
 
 /// The inputs to the child's PATH, target and linker setup.
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 struct ChildPathSpec<'a> {
     args: &'a [String],
     paths: &'a SoldrPaths,

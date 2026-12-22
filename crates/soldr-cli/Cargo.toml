@@ -60,6 +60,7 @@ toml_edit = { workspace = true }
 zccache = { workspace = true, features = ["formatter", "mimalloc-allocator"] }
 
 [dev-dependencies]
+soldr-daemon = { path = "../soldr-daemon", features = ["test-support"] }
 soldr-platform = { path = "../soldr-platform" }
 # soldr#5208: tests pin the toolchain-store source volume verdict.
 soldr-cache = { path = "../soldr-cache", features = ["test-support"] }

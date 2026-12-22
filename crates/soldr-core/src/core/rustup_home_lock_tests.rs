@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::SoldrError;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::Arc;
 

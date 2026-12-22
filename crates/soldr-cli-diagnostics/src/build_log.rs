@@ -759,7 +759,7 @@ fn build_compile_items(
                     cache,
                 });
             }
-            _ => {}
+            EventKind::SessionStart | EventKind::SessionEnd => {}
         }
     }
     let wall_ms = match (min_start, max_end) {
@@ -894,24 +894,22 @@ fn read_cargo_toml_profile(cwd: &Path, profile: &str) -> Option<toml::Value> {
 }
 
 fn opt_level_to_string(value: &toml::Value) -> String {
-    match value {
-        toml::Value::Integer(n) => n.to_string(),
-        toml::Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
+    value
+        .as_integer()
+        .map(|n| n.to_string())
+        .or_else(|| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| value.to_string())
 }
 
 fn normalize_lto(value: &toml::Value) -> String {
-    match value {
-        toml::Value::Boolean(false) => "off".to_string(),
-        toml::Value::Boolean(true) => "fat".to_string(),
-        toml::Value::String(s) => match s.as_str() {
-            "off" | "false" => "off".to_string(),
-            "true" | "fat" => "fat".to_string(),
-            "thin" => "thin".to_string(),
-            other => other.to_string(),
-        },
-        _ => "off".to_string(),
+    if let Some(b) = value.as_bool() {
+        return if b { "fat" } else { "off" }.to_string();
+    }
+    match value.as_str() {
+        Some("off" | "false") | None => "off".to_string(),
+        Some("true" | "fat") => "fat".to_string(),
+        Some("thin") => "thin".to_string(),
+        Some(other) => other.to_string(),
     }
 }
 

@@ -210,17 +210,21 @@ async fn run_async_recording(
     bringup.attach_log(&paths.root);
     bringup.phase(crate::daemon::bringup::phase::RESOLVE_PATHS);
 
-    let _root_ownership = acquire_root_for_startup(&paths)?;
+    let root_ownership = acquire_root_for_startup(&paths)?;
     bringup.phase(crate::daemon::bringup::phase::ROOT_OWNERSHIP);
 
     if let Some(existing) = existing_daemon_pid(&paths) {
         return Err(ServerError::AlreadyRunning(existing));
     }
-    // Claim the control endpoint immediately after the version-blind
-    // occupancy check. Unix binds a filesystem socket; Windows creates the
-    // first owner-only named-pipe instance before the route claim is
-    // published (soldr#4688).
-    let control_listener = claim_control_endpoint(&paths)?;
+    // Synchronously claim the control endpoint and bind the broker-facing
+    // SESSION listener under `root_ownership` before route publication
+    // (soldr#4688, soldr#5134).
+    let mut bound_endpoints = root_ownership.bind_endpoints(&paths)?;
+    let control_listener = bound_endpoints.take_control_endpoint().ok_or_else(|| {
+        ServerError::Io(std::io::Error::other(
+            "bound daemon endpoints missing control listener",
+        ))
+    })?;
     bringup.phase(crate::daemon::bringup::phase::CONTROL_ENDPOINT);
 
     // soldr#4208: start the embedded compile service concurrently with
@@ -256,23 +260,22 @@ async fn run_async_recording(
     let control = ControlContext::new(daemon_identity.clone(), Arc::clone(&shutdown), state_source);
     let accept_handle = AcceptTask(spawn_control_accept_loop(control_listener, control));
 
-    // Bind before heavyweight startup; SESSION payloads await compile-service publication.
-    let session_listener = crate::daemon::session_endpoint::resolve_session_listener(&paths)?
-        .ok_or_else(|| {
-            ServerError::Io(std::io::Error::other(
-                "broker-facing SESSION endpoint was not configured",
-            ))
-        })?;
-    let handoff_endpoint = crate::daemon::session_endpoint::resolve_handoff_endpoint(&paths)?;
+    let session_listener = bound_endpoints.take_session_listener().ok_or_else(|| {
+        ServerError::Io(std::io::Error::other(
+            "broker-facing SESSION endpoint was not configured",
+        ))
+    })?;
+    let handoff_endpoint = bound_endpoints.handoff_endpoint().to_owned();
     bringup.phase(crate::daemon::bringup::phase::SESSION_LISTENER);
 
     // soldr#2436: bound the lifecycle journal, attribute any un-drained
     // predecessor, then record this start with version + exe identity.
     crate::daemon::lifecycle::rotate_lifecycle_journal(&paths);
     crate::daemon::lifecycle::detect_unclean_shutdown(&paths);
+    use crate::daemon::lifecycle::LifecycleEventKind;
     crate::daemon::lifecycle::append_lifecycle_event_with(
         &paths,
-        "spawn",
+        LifecycleEventKind::Spawn,
         crate::daemon::lifecycle::LifecycleDetails::recording_daemon_identity(),
     );
     // A panic previously left no exit record at all (soldr#2436, soldr#4196).
@@ -293,7 +296,11 @@ async fn run_async_recording(
             session_identity.ipc_endpoint.namespace_id = namespace_id;
         }
     }
-    crate::daemon::backend_handle_adoption::publish_broker_route_claim(&paths, &session_identity)?;
+    crate::daemon::backend_handle_adoption::publish_broker_route_claim(
+        &bound_endpoints,
+        &paths,
+        &session_identity,
+    )?;
     // The far end of soldr#3163's unattributed gap: the front door has been
     // waiting for this claim since the broker launched this process.
     bringup.phase(crate::daemon::bringup::phase::ROUTE_CLAIM);
@@ -557,10 +564,10 @@ fn acquire_root_for_startup(
     }
 }
 
-fn record_shutdown_phase(paths: &SoldrPaths, state: &State, name: &str) {
+fn record_shutdown_phase(paths: &SoldrPaths, state: &State, event: LifecycleEventKind) {
     crate::daemon::lifecycle::append_lifecycle_event_with(
         paths,
-        name,
+        event,
         crate::daemon::lifecycle::LifecycleDetails::default().for_target_route(
             std::process::id(),
             state.daemon_identity.started_at_unix_ms,
@@ -577,7 +584,7 @@ async fn flush_shutdown_stores(paths: &SoldrPaths, state: &Arc<State>) {
     // L4 (issue soldr#980): drain whatever the background event flusher
     // has staged in memory before the daemon process exits so the final
     // SQLite write txn completes; `shutdown()` awaits the drain task's ack.
-    record_shutdown_phase(paths, state, "shutdown-phase-event-batcher");
+    record_shutdown_phase(paths, state, LifecycleEventKind::ShutdownPhaseEventBatcher);
     if let Err(error) = state.event_batcher.shutdown().await {
         warn_shutdown_error("state database shutdown checkpoint failed", error);
     }
@@ -587,9 +594,9 @@ async fn flush_shutdown_stores(paths: &SoldrPaths, state: &Arc<State>) {
 
     // Issue #977 / #980 L1: drain the embedded zccache service before
     // any other shutdown work so pending writes flush through.
-    record_shutdown_phase(paths, state, "shutdown-phase-compile-service");
+    record_shutdown_phase(paths, state, LifecycleEventKind::ShutdownPhaseCompileService);
     shutdown_compile_service(state).await;
-    record_shutdown_phase(paths, state, "shutdown-phase-durability");
+    record_shutdown_phase(paths, state, LifecycleEventKind::ShutdownPhaseDurability);
     if let Err(error) = soldr_platform::durability::flush_process().await {
         warn_shutdown_error("daemon durability drain failed", error);
     }
@@ -608,7 +615,7 @@ async fn finish_graceful_shutdown(
     // soldr#3377: let running compiles finish before the process goes away,
     // so their wrappers get an `Exit` frame instead of a closed stream.
     drain_inflight_compiles(paths, "graceful-shutdown").await;
-    record_shutdown_phase(paths, state, "shutdown-phase-maintenance");
+    record_shutdown_phase(paths, state, LifecycleEventKind::ShutdownPhaseMaintenance);
     // The maintenance pass and RSS watchdog observe shutdown and may
     // still be writing. Wait for both before releasing root ownership.
     for handle in [Some(maintenance_handle), rss_ceiling_handle]
@@ -630,9 +637,9 @@ async fn finish_graceful_shutdown(
     let cause = state.shutdown.cause();
     crate::daemon::lifecycle::record_graceful_exit(paths, &state.exit_identity(), cause.as_ref());
     let event = if state.exit_via_idle.load(Ordering::Relaxed) {
-        "died-idle"
+        LifecycleEventKind::DiedIdle
     } else {
-        "died-shutdown"
+        LifecycleEventKind::DiedShutdown
     };
     append_lifecycle_event(paths, event);
 }
@@ -676,7 +683,7 @@ fn record_compiles_cut(paths: &SoldrPaths, reason: &str) {
         cut.len(),
         units.join(", ")
     );
-    crate::daemon::lifecycle::append_lifecycle_event(paths, "shutdown-cut-compiles");
+    append_lifecycle_event(paths, LifecycleEventKind::ShutdownCutCompiles);
 }
 
 /// SIGTERM fast-exit path with strict ≤250 ms dirty-buffer flush (soldr#3059 /
@@ -707,7 +714,7 @@ async fn fast_exit_on_signal(
     exit.sender_pid = sig.sender_pid;
     exit.exit_code = Some(1);
     crate::daemon::lifecycle::record_daemon_exit(paths, &exit);
-    crate::daemon::lifecycle::append_lifecycle_event(paths, "died-signal-fast");
+    append_lifecycle_event(paths, LifecycleEventKind::DiedSignalFast);
     eprintln!(
         "soldr-daemon: {} received (pid {pid}, sender_pid={:?}); bounded fast-flush \
          (soldr#4704) elapsed_ms={} events_flushed={} unit_memory_flushed={} \
@@ -786,7 +793,7 @@ fn arm_shutdown_watchdog(
             exit.exit_code = Some(SHUTDOWN_WATCHDOG_EXIT_CODE);
             exit.detail = Some(format!("shutdown grace {}s expired", grace.as_secs()));
             crate::daemon::lifecycle::record_daemon_exit(&paths, &exit);
-            crate::daemon::lifecycle::append_lifecycle_event(&paths, "shutdown-watchdog-expired");
+            append_lifecycle_event(&paths, LifecycleEventKind::ShutdownWatchdogExpired);
             std::process::exit(SHUTDOWN_WATCHDOG_EXIT_CODE);
         })
         .ok();

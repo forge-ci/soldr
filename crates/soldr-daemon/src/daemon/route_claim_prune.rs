@@ -9,13 +9,28 @@ use running_process::broker::backend_handle::DaemonProcess;
 
 /// One read of the route claim: the exact bytes observed plus their decode.
 ///
-/// soldr#3685: callers that prune must prune *these* bytes, never "whatever
-/// is at the path now" -- a daemon may have atomically published a fresh
-/// claim between the read and the prune.
+/// soldr#3685 & soldr#5134: callers that prune must pass this token to
+/// [`prune_broker_route_claim_if_unchanged`] rather than raw bytes, proving
+/// the expected payload came from an actual route-claim read.
 pub struct RouteClaimSnapshot {
-    pub bytes: Vec<u8>,
+    bytes: Vec<u8>,
     /// `Err` is always `InvalidData`: the bytes were read but are not a claim.
-    pub claim: io::Result<DaemonProcess>,
+    claim: io::Result<DaemonProcess>,
+}
+
+impl RouteClaimSnapshot {
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn claim(&self) -> &io::Result<DaemonProcess> {
+        &self.claim
+    }
+
+    pub fn into_claim(self) -> io::Result<DaemonProcess> {
+        self.claim
+    }
 }
 
 /// Read the route claim. An IO error (including a Windows sharing violation
@@ -41,16 +56,17 @@ fn decode_broker_route_claim(bytes: &[u8]) -> io::Result<DaemonProcess> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// Remove the route claim only if it still holds `expected` (soldr#3685).
+/// Remove the route claim only if it still holds `expected` (soldr#3685,
+/// soldr#5134).
 ///
 /// The claim is first renamed to a unique tombstone, which atomically takes
-/// exactly one version of it. If that version is not `expected`, a newer
-/// claim was published after the caller's read: it is restored with a
+/// exactly one version of it. If that version is not `expected.as_bytes()`, a
+/// newer claim was published after the caller's read: it is restored with a
 /// no-clobber hard link (a still newer claim at the path wins) and kept.
 /// Returns whether the expected claim was removed.
 pub fn prune_broker_route_claim_if_unchanged(
     paths: &SoldrPaths,
-    expected: &[u8],
+    expected: &RouteClaimSnapshot,
 ) -> io::Result<bool> {
     let claim_path = broker_route_claim_path(paths);
     let Some(directory) = claim_path.parent() else {
@@ -70,7 +86,7 @@ pub fn prune_broker_route_claim_if_unchanged(
         Err(error) => return Err(error),
     }
     let taken = std::fs::read(&tombstone);
-    if matches!(&taken, Ok(bytes) if bytes.as_slice() == expected) {
+    if matches!(&taken, Ok(bytes) if bytes.as_slice() == expected.as_bytes()) {
         std::fs::remove_file(&tombstone)?;
         return Ok(true);
     }
@@ -90,13 +106,13 @@ pub fn prune_broker_route_claim_if_unchanged(
     taken.map(|_| false)
 }
 
-/// Read the claim for adoption: `Some((claim, bytes))` when it decodes.
+/// Read the claim for adoption: `Some((claim, snapshot))` when it decodes.
 /// Corrupt bytes are pruned (compare-and-delete) when `prune_invalid`; an IO
 /// error is inconclusive and leaves the claim in place.
 pub fn read_route_claim_pruning_corrupt(
     paths: &SoldrPaths,
     prune_invalid: bool,
-) -> Option<(DaemonProcess, Vec<u8>)> {
+) -> Option<(DaemonProcess, RouteClaimSnapshot)> {
     let path = broker_route_claim_path(paths);
     let snapshot = match read_broker_route_claim_snapshot(paths) {
         Ok(snapshot) => snapshot?,
@@ -108,15 +124,15 @@ pub fn read_route_claim_pruning_corrupt(
             return None;
         }
     };
-    match snapshot.claim {
-        Ok(claim) => Some((claim, snapshot.bytes)),
+    match snapshot.claim() {
+        Ok(claim) => Some((claim.clone(), snapshot)),
         Err(error) => {
             eprintln!(
                 "soldr broker: pruning corrupt daemon route claim {}: {error}",
                 path.display()
             );
             if prune_invalid {
-                let _ = prune_broker_route_claim_if_unchanged(paths, &snapshot.bytes);
+                let _ = prune_broker_route_claim_if_unchanged(paths, &snapshot);
             }
             None
         }

@@ -18,17 +18,51 @@ pub(crate) fn root_owner_lock_path(paths: &SoldrPaths) -> std::path::PathBuf {
     crate::cache_lib::soldr_daemon_dir(paths).join(ROOT_OWNER_LOCK_NAME)
 }
 
+/// Observed state of `root-owner.lock` from a non-blocking probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootLockStatus {
+    /// `root-owner.lock` exists and is currently held by another process.
+    Held,
+    /// `root-owner.lock` exists on disk and is unlocked (no live daemon holds it).
+    Unlocked,
+    /// `root-owner.lock` does not exist on disk.
+    Absent,
+    /// `root-owner.lock` exists but could not be opened or probed.
+    Unreadable,
+}
+
+impl RootLockStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::Unlocked => "unlocked",
+            Self::Absent => "absent",
+            Self::Unreadable => "unreadable",
+        }
+    }
+}
+
 /// Exclusive ownership of one `SOLDR_CACHE_DIR` root across all daemon
 /// generations (soldr#4339). Only one daemon is live per root at a time;
 /// a second generation fails loudly with the holder's identity and recovery
 /// steps instead of spawning duplicate slots on the same cache directory.
 pub struct RootOwnershipGuard {
+    root: crate::core::SoldrRoot,
     _lock: kernal_api::platform::fs::OwnedFileLock,
 }
 
 impl RootOwnershipGuard {
+    /// The [`crate::core::SoldrRoot`] exclusively owned by this guard.
+    #[must_use]
+    pub fn root(&self) -> &crate::core::SoldrRoot {
+        &self.root
+    }
+
     pub fn try_acquire(paths: &SoldrPaths) -> std::io::Result<Option<Self>> {
-        Self::try_acquire_in(&crate::cache_lib::soldr_daemon_dir(paths))
+        Self::try_acquire_in(
+            paths.soldr_root(),
+            &crate::cache_lib::soldr_daemon_dir(paths),
+        )
     }
 
     /// Alias for [`Self::try_acquire`]: since soldr#4339 the per-root lock and
@@ -37,30 +71,50 @@ impl RootOwnershipGuard {
         Self::try_acquire(paths)
     }
 
-    /// Non-blocking probe for whether an existing `root-owner.lock` is
-    /// currently held by a live daemon.
-    ///
-    /// Returns `false` only when `root-owner.lock` exists on disk and an
-    /// exclusive try-lock succeeds immediately (meaning no live daemon owns
-    /// `paths.root` and any leftover `generations/*/broker-route-claim` file is
-    /// stale). When the lock file does not exist yet (or cannot be probed),
-    /// returns `true` so callers fall back to per-claim liveness checks.
-    pub(crate) fn is_lock_held_if_present(paths: &SoldrPaths) -> bool {
+    /// Non-blocking probe for the current state of `root-owner.lock`.
+    pub fn lock_status(paths: &SoldrPaths) -> RootLockStatus {
         let lock_path = root_owner_lock_path(paths);
-        if !lock_path.is_file() {
-            return true;
-        }
-        let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
-            return true;
+        let file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return RootLockStatus::Absent;
+            }
+            Err(error) if crate::cache_lib::cargo_lock::lock_is_held(&error) => {
+                return RootLockStatus::Held;
+            }
+            Err(_) => return RootLockStatus::Unreadable,
         };
         match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
-            Ok(_lock) => false,
-            Err(error) if crate::cache_lib::cargo_lock::lock_is_held(&error) => true,
-            Err(_) => true,
+            Ok(_lock) => RootLockStatus::Unlocked,
+            Err(error) if crate::cache_lib::cargo_lock::lock_is_held(&error) => {
+                RootLockStatus::Held
+            }
+            Err(_) => RootLockStatus::Unreadable,
         }
     }
 
-    fn try_acquire_in(dir: &std::path::Path) -> std::io::Result<Option<Self>> {
+    /// Non-mutating lock probe for read-only diagnostics (soldr#5134).
+    ///
+    /// Never calls `create_dir_all` or `OpenOptions::create(true)`: if
+    /// `root-owner.lock` does not exist on disk, returns `Ok(false)`.
+    pub fn is_lock_held_if_present(paths: &SoldrPaths) -> std::io::Result<bool> {
+        let lock_path = root_owner_lock_path(paths);
+        let file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
+            Ok(_lock) => Ok(false),
+            Err(error) if crate::cache_lib::cargo_lock::lock_is_held(&error) => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn try_acquire_in(
+        root: crate::core::SoldrRoot,
+        dir: &std::path::Path,
+    ) -> std::io::Result<Option<Self>> {
         fs::create_dir_all(dir)?;
         let file = OpenOptions::new()
             .create(true)
@@ -69,7 +123,7 @@ impl RootOwnershipGuard {
             .truncate(false)
             .open(dir.join(ROOT_OWNER_LOCK_NAME))?;
         match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
-            Ok(lock) => Ok(Some(Self { _lock: lock })),
+            Ok(lock) => Ok(Some(Self { root, _lock: lock })),
             Err(error) if crate::cache_lib::cargo_lock::lock_is_held(&error) => Ok(None),
             Err(error) => Err(error),
         }
@@ -103,6 +157,11 @@ impl RootOwnershipGuard {
         let mut waited = false;
         loop {
             if let Some(guard) = Self::try_acquire(paths)? {
+                let own = crate::daemon::generation_key::current_generation_key();
+                crate::daemon::other_generations::prune_foreign_generation_claims(
+                    paths,
+                    own.as_deref(),
+                );
                 return Ok(RootAcquireOutcome::Acquired(guard));
             }
             if let Some(pid) = is_serving() {

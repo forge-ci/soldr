@@ -143,6 +143,7 @@ pub fn artifact_key(url: &str) -> Option<String> {
 }
 
 /// Digests from indexes whose entries are relative to the origin index URL.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(super) fn parse_index_at(
     kind: IndexKind,
     host: &str,
@@ -248,6 +249,7 @@ fn crates(text: &str) -> Vec<(String, Expect)> {
     out
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn github(text: &str) -> Vec<(String, Expect)> {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
         return Vec::new();

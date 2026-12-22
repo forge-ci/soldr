@@ -388,6 +388,7 @@ pub(crate) fn run_observed_inheriting_stdio(
 }
 
 /// Shared descendant-event renderer for both observation modes.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn handle_descendant_event(
     context: &str,
     event: &running_process::ObserverEvent,

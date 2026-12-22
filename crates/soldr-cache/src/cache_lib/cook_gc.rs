@@ -211,7 +211,7 @@ fn open_and_read_index(
 fn cook_directory_is_safe(root: &std::path::Path, cook_dir: &std::path::Path) -> bool {
     match std::fs::symlink_metadata(cook_dir) {
         Ok(_) => match crate::cache_lib::path_safety::validate_owned_directory(root, cook_dir) {
-            Ok(()) => true,
+            Ok(_) => true,
             Err(error) => {
                 tracing::warn!(error = %error, dir = %cook_dir.display(), "cook_evict_pass: unsafe cook root");
                 false

@@ -226,6 +226,7 @@ pub fn resolve_for_target(
 
 /// Same as [`resolve_for_target`] but with the reld-on-PATH probe injected so
 /// tests can exercise both branches of `fast`.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn resolve_for_target_with_probe(
     choice: LinkerChoice,
     target: &str,
@@ -494,6 +495,7 @@ fn target_config_value_in_root(root: &Path, target: &str, key: &str) -> Option<S
 /// cfg expressions (`cfg(unix)`, …) are still not evaluated: soldr has no
 /// cfg matcher, and a wrong guess would suppress — or fail to suppress —
 /// the automatic default for an unrelated project build.
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(crate) fn target_config_value_in_files(
     config_files: &[PathBuf],
     target: &str,

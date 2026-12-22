@@ -41,6 +41,7 @@ struct SessionEndOutput {
 }
 
 #[derive(Serialize)]
+#[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 struct CacheShutdownOutput {
     schema_version: u32,
     command: &'static str,
@@ -165,27 +166,37 @@ fn mint_session_id() -> String {
     hasher.finalize().to_hex()[..24].to_string()
 }
 
-const MAX_SESSION_ID_LEN: usize = 128;
+/// Validate a session identifier via [`crate::core::SessionId`] before using it in any filesystem path.
+fn validate_session_id(session_id: &str) -> Result<crate::core::SessionId, SoldrError> {
+    crate::core::SessionId::parse(session_id).map_err(|err| SoldrError::Other(err.to_string()))
+}
 
-/// Validate a session identifier before using it in any filesystem path.
-///
-/// IDs are intentionally portable across Unix and Windows archive paths.
-fn validate_session_id(session_id: &str) -> Result<(), SoldrError> {
-    let valid = !session_id.is_empty()
-        && session_id.len() <= MAX_SESSION_ID_LEN
-        && session_id != "."
-        && session_id != ".."
-        && session_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
-    if valid {
-        Ok(())
-    } else {
-        Err(SoldrError::Other(format!(
-            "invalid session id {session_id:?}: use 1-{MAX_SESSION_ID_LEN} ASCII letters, \
-             digits, '.', '_', or '-', excluding '.' and '..'"
-        )))
-    }
+/// Typestate proof that live session stats were persisted before requesting
+/// daemon shutdown (soldr#4615 / soldr#5136).
+struct PersistedShutdownStats {
+    session_id: Option<String>,
+}
+
+fn persist_shutdown_stats_before_stop(
+    zccache_dir: &std::path::Path,
+    env_session_id: Option<&crate::core::SessionId>,
+    live_stats: Option<&CompileStatsInfo>,
+    notes: &mut Vec<String>,
+) -> Result<PersistedShutdownStats, SoldrError> {
+    let session_id = resolve_shutdown_session_and_persist_stats(
+        zccache_dir,
+        env_session_id.map(crate::core::SessionId::as_str),
+        live_stats,
+        notes,
+    )?;
+    Ok(PersistedShutdownStats { session_id })
+}
+
+fn shutdown_daemon_after_stats(
+    _stats: &PersistedShutdownStats,
+    sock: &std::path::Path,
+) -> Result<crate::daemon::protocol::ShutdownAck, crate::daemon::client::ClientError> {
+    crate::daemon::client::shutdown(sock)
 }
 
 /// Query the soldr-daemon embedded zccache service for its cumulative
@@ -723,23 +734,23 @@ pub(crate) async fn run_cache_shutdown_command(
         .var()
         .ok()
         .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-    if let Some(session_id) = env_session_id.as_deref() {
-        validate_session_id(session_id)?;
-    }
+        .filter(|v| !v.is_empty())
+        .map(|raw| validate_session_id(&raw))
+        .transpose()?;
 
-    // End the active session (consume its stats baseline) so a following
-    // `session end` is a clean no-op.
+    // End the active session (consume its stats baseline) BEFORE stopping the
+    // daemon so a following `session end` is a clean no-op (soldr#4615).
     let live_stats = daemon_pid
         .is_some()
         .then(|| embedded_compile_stats(&paths))
         .flatten();
-    output.session_id = resolve_shutdown_session_and_persist_stats(
+    let persisted_stats = persist_shutdown_stats_before_stop(
         &zccache_dir,
-        env_session_id.as_deref(),
+        env_session_id.as_ref(),
         live_stats.as_ref(),
         &mut notes,
     )?;
+    output.session_id = persisted_stats.session_id.clone();
 
     let sock = crate::daemon::server::server_sock_path(&paths);
     if no_depgraph_save {
@@ -773,7 +784,7 @@ pub(crate) async fn run_cache_shutdown_command(
         output.daemon_exited = true;
         notes.push("soldr-daemon was already stopped".into());
     } else {
-        match crate::daemon::client::shutdown(&sock) {
+        match shutdown_daemon_after_stats(&persisted_stats, &sock) {
             Ok(responder) => {
                 output.daemon_was_running = true;
                 output.shutdown_requested = true;
@@ -834,7 +845,7 @@ pub(crate) async fn run_cache_shutdown_command(
             let session_id = output
                 .session_id
                 .clone()
-                .or_else(|| env_session_id.clone())
+                .or_else(|| env_session_id.as_ref().map(|id| id.as_str().to_owned()))
                 .unwrap_or_else(|| "no-session".to_string());
             validate_session_id(&session_id)?;
             let target = archive_root.join(&session_id);

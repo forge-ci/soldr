@@ -137,6 +137,7 @@ fn current_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn annotate_release_fetch_error(
     err: SoldrError,
     repo: &github::RepoInfo,

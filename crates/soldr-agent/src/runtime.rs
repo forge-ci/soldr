@@ -116,6 +116,7 @@ async fn connect(config: &Config, key: &HostKey, url: &str) -> Result<Socket> {
         .await
         .map_err(|_| "signal handshake timed out after 15s")?
 }
+#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 fn connection_error(error: tokio_tungstenite::tungstenite::Error) -> crate::Error {
     use tokio_tungstenite::tungstenite::Error;
     match error {
