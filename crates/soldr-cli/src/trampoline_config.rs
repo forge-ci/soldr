@@ -1,35 +1,18 @@
-//! `.cargo/config.toml` walker + content digest for the trampoline
-//! fingerprint (issue #346).
-//!
-//! The trampoline previously hashed only `RUSTFLAGS` from the environment.
-//! Cargo also reads rustflags (and a pile of other build-affecting
-//! settings) from `.cargo/config.toml`. Editing the config file silently
-//! left the fingerprint untouched, so the trampoline kept fast-pathing
-//! the stale binary.
-//!
-//! Mirroring cargo's full config resolution (precedence, target tables,
-//! `--config` CLI overrides, etc.) is a non-trivial amount of code. The
-//! issue (#346) explicitly accepts a simpler tradeoff for slice 2 of
-//! #342: hash the raw bytes of every `.cargo/config.toml` cargo could
-//! see, mix the digest into the fingerprint, and accept that editing an
-//! unrelated section (`[net]`, `[registries]`, etc.) will also bust the
+//! `.cargo/config.toml` walker and raw-byte content digest for the trampoline
 //! fingerprint.
 //!
-//! Walk order matches cargo's documented hierarchical lookup:
-//!   1. From the manifest dir upward to filesystem root, checking
-//!      `.cargo/config.toml` and the legacy `.cargo/config` at each
-//!      level.
-//!   2. `$CARGO_HOME/config.toml` (and legacy `$CARGO_HOME/config`),
-//!      where `CARGO_HOME` defaults to `~/.cargo`.
+//! Computes a blake3 digest over the sorted `(canonical-path, raw-bytes)` pairs
+//! of every Cargo config file visible to the build, without TOML parsing (so
+//! editing unrelated sections conservatively invalidates the fingerprint).
 //!
-//! Files that don't exist contribute nothing — appearing or disappearing
-//! changes the digest exactly as if their bytes changed.
+//! Walk order matches Cargo's hierarchical lookup:
+//! 1. From `manifest_dir` upward to filesystem root, checking
+//!    `.cargo/config.toml` and legacy `.cargo/config` at each level.
+//! 2. `$CARGO_HOME/config.toml` and legacy `$CARGO_HOME/config` (defaulting
+//!    `CARGO_HOME` to `~/.cargo`).
 //!
-//! The digest is intentionally cheap: blake3 over a sorted list of
-//! `(canonical-path, bytes)` pairs. No TOML parsing, no canonical
-//! re-serialization. We pay the cost of reading a handful of small
-//! config files on every trampoline check — small change compared to
-//! either spawning cargo or recompiling.
+//! Missing files contribute nothing; adding or removing a config file changes
+//! the digest just like editing its bytes.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

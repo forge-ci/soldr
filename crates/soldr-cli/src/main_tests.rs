@@ -583,11 +583,9 @@ fn cargo_builtin_shorthand_covers_every_verb_in_the_const() {
     // hard-coded — adding a new cargo verb to the const without
     // also adding it here is the kind of drift this test catches.
     let expected = [
-        // `build` deliberately not in this list: soldr#1012 PR 1
-        // promoted `build` to a soldr-native verb (clap-captured before
-        // External). It joins clean/config/version as a collision verb.
-        // `test` deliberately not in this list: soldr#4811 promoted `test`
-        // to `Commands::Test` (with `ci-test` as an alias).
+        // `build` and `test` are deliberately omitted: both are soldr-native
+        // clap verbs (`Commands::Build`, `Commands::Test` with `ci-test` alias)
+        // alongside `clean`/`config`/`version`.
         "check",
         "run",
         "bench",

@@ -1,35 +1,18 @@
-//! `soldr wheel` honours `[tool.soldr.pep517] bundle-bins` (zackees/soldr#3468).
+//! Stages `[tool.soldr.pep517] bundle-bins` binaries into wheels built by
+//! `soldr wheel`.
 //!
-//! The PEP 517 backend (`src/soldr/__init__.py`) has staged auxiliary Cargo
-//! `[[bin]]` targets into its wheels since soldr#3239: after maturin writes the
-//! extension wheel, each entry is built through `soldr build` and added under
-//! `<dist>.data/scripts/` (or its `dest`) with a regenerated `RECORD`.
-//! `soldr wheel` used to skip that step, so a release wheel had the glibc-2.17
-//! floor from soldr#3432 but not the bundled CLI, and a consumer could not get
-//! both.
+//! After maturin writes the wheel, each declared Cargo `[[bin]]` is built via
+//! `soldr build` and added under `<dist>.data/scripts/` (or its `dest`) with a
+//! regenerated `RECORD`.
 //!
-//! # One implementation, not two
-//!
-//! The staging logic lives in `src/soldr/_bundle_bins.py` and nowhere else.
-//! This module embeds that exact file and, after a successful maturin build,
-//! runs its `stage` command with a Python interpreter. Re-implementing the
-//! `bundle-bins` parser, the Cargo JSON scan and the `RECORD` rewrite in Rust
-//! would give the two entry points two readings of one configuration table,
-//! which is the drift CLAUDE.md warns about ("a green CI lane only proves the
-//! verb CI runs").
-//!
-//! A Python interpreter is required only when `bundle-bins` is declared;
-//! projects without it never start one. It is found as `$PYO3_PYTHON`, then
-//! `python3`, then `python`.
-//!
-//! # Matching the extension's toolchain
-//!
-//! [`BundleBuild`] is decided by the pure wheel planner: when the maturin path
-//! prepared the target (a cross build, or a host-target release `*-linux-gnu`
-//! wheel built against the catalogue glibc 2.17 sysroot), each bin is built
-//! with `soldr build --target <triple>`, which prepares the same catalogue
-//! target, so the bundled executable has the same glibc floor as the
-//! extension the wheel tag describes. Otherwise both are native host builds.
+//! - **Single implementation:** embeds `src/soldr/_bundle_bins.py` verbatim and
+//!   invokes its `stage` command so `soldr wheel` and the PEP 517 backend
+//!   cannot drift. Python (`$PYO3_PYTHON`, then `python3`, then `python`) is
+//!   only invoked when `bundle-bins` is declared.
+//! - **Toolchain matching:** [`BundleBuild`] builds each bin with
+//!   `soldr build --target <triple>` whenever the extension prepared a
+//!   catalogue target (preserving its glibc floor), or natively on the host
+//!   otherwise.
 
 use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};

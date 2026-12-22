@@ -10,17 +10,12 @@ async fn run_external_command(args: Vec<String>, flags: DispatchFlags) -> Result
     let (crate_name, version) = parse_tool_spec(&args[0]);
     let tool_args = &args[1..];
 
-    // Issue #683 (parent #682, phase 1): bare cargo-subcommand
-    // shorthand. When the typed verb (sans `@version`) is one
-    // soldr already prebuilds as a cargo subcommand
-    // (`KNOWN_TOOLS::lookup_by_cargo_subcommand`), route through
-    // the cargo front door — `soldr nextest run` becomes
-    // `soldr cargo nextest run`. This avoids the doomed
-    // crates.io fetch for a literally-named `nextest` crate.
-    // Version-pinned forms (`soldr nextest@0.9.x`) keep the
-    // existing External path; cargo-subcommand pins are
-    // managed in the soldr registry and the front door has no
-    // per-invocation knob.
+    // Bare cargo-subcommand shorthand: when the typed verb (without `@version`)
+    // is a prebuilt cargo subcommand (`KNOWN_TOOLS::lookup_by_cargo_subcommand`),
+    // route through the cargo front door (`soldr nextest run` -> `soldr cargo
+    // nextest run`) instead of fetching a nonexistent crates.io crate.
+    // Version-pinned forms (`soldr nextest@0.9.x`) keep the External fetch path;
+    // cargo-subcommand pins live in the soldr registry.
     if matches!(version, VersionSpec::Latest)
         && crate::fetch::lookup_by_cargo_subcommand(&crate_name).is_some()
     {

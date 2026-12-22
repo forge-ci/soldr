@@ -1,10 +1,8 @@
-//! Busybox-style argv[0] dispatch for shim identities.
+//! Busybox-style argv[0] dispatch for multicall shim identities.
 //!
-//! The release archive no longer ships `soldr-shim`,
-//! `soldr-clang-shim`, or `zccache-soldr` sidecar binaries. Instead,
-//! shim installers hardlink/copy the main `soldr` binary under each
-//! shim name and this module selects the tiny fast path before
-//! clap/tokio startup.
+//! Shim installers hardlink, symlink, or copy the single `soldr` binary under
+//! each shim name (`cargo`, `rustc`, `soldr-daemon`, `zccache-soldr`, etc.),
+//! and this module selects the fast path before clap/tokio startup.
 
 use std::borrow::Cow;
 use std::env;

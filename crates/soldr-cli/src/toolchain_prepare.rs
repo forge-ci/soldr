@@ -39,11 +39,10 @@ pub(crate) struct LinkerSummary {
 }
 
 /// Shared inner driver for `prepare` / `ensure`. Returns the rustup /
-/// cargo exit code (0 on success) plus a [`PrepareSummary`] of what was
-/// actually attempted (we report every declared component/target/plugin
-/// rustup didn't error on; for now we cannot cheaply diff "already
-/// installed" from "newly installed" without parsing rustup output,
-/// which is fragile across versions).
+/// cargo exit code (0 on success) plus a [`PrepareSummary`] of every
+/// declared component/target/plugin that succeeded (intentionally reporting
+/// declared items rather than diffing "already installed" vs "newly
+/// installed" by parsing version-sensitive rustup output).
 pub(crate) fn run_prepare_inner(
     channel: &str,
     manifest: &crate::core::RustToolchainManifest,

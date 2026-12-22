@@ -1,25 +1,13 @@
 //! Precedence contract for the flags `soldr prepare --github-env` exports.
 //!
-//! Lives in its own module rather than in `prepare_cmd`'s test block because
-//! that file is already over the LOC ratchet's ceiling and may not grow.
-//!
-//! ## What is being pinned
-//!
 //! `apply_blessed_prep_env` exports `CARGO_ENCODED_RUSTFLAGS`, which outranks
 //! both `RUSTFLAGS` and `CARGO_TARGET_<triple>_RUSTFLAGS` in Cargo's
-//! precedence order. Whatever it writes there is therefore the *only* thing
-//! that takes effect, so anything the caller had already put in the
-//! lower-precedence variables has to be folded in rather than shadowed.
+//! precedence order. Anything the caller already set in those lower-precedence
+//! variables must therefore be folded into `CARGO_ENCODED_RUSTFLAGS` rather
+//! than silently shadowed.
 //!
-//! `apply_to_process` has covered the in-process half of this since
-//! `applying_target_flags_consumes_higher_precedence_globals`
-//! (`target_lifecycle`). The `--github-env` half — the one CI actually runs —
-//! had no equivalent.
-//!
-//! zackees/clud#732 is why this is worth a test: a bump that moved the MSVC
-//! link configuration into the encoded variable cost that consumer a CI cycle,
-//! because the precedence rule was not written down and its guard assumed the
-//! target-scoped key still won.
+//! Pairs with `applying_target_flags_consumes_higher_precedence_globals` in
+//! `target_lifecycle`, which covers the in-process `apply_to_process` half.
 
 use crate::blessed_build::BlessedPrep;
 use crate::prepare_cmd::apply_blessed_prep_env;

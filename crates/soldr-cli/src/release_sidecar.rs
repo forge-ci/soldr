@@ -1,18 +1,11 @@
-//! Release-archive debug sidecar classification (issue #786).
+//! Release-archive debug sidecar classification.
 //!
-//! When `auto-release.yml` stages a soldr release archive, it bundles
-//! every debug-symbol sidecar the platform build emits so post-mortem
-//! symbolication works on every target — not just the Windows
-//! `soldr.pdb` case PR #782 covered first. This module is the
-//! platform-independent classifier the manifest writer consults to
-//! tag each staged sidecar with the right `format` field.
-//!
-//! Centralizing the file-suffix → format mapping here lets unit tests
-//! lock the manifest schema even though the actual staging logic
-//! lives in a workflow `bash` step that isn't directly testable.
-//! Anyone touching the YAML can use the same constant strings the
-//! classifier returns, eliminating drift between the workflow's
-//! `format` value and what installers/validators expect.
+//! Maps platform debug-symbol sidecar file suffixes (`.pdb`, `.dSYM`, `.dwp`,
+//! `.dwo`) to the `format` field emitted in release `manifest.json`
+//! (`<component>.debug_info[].format`) when `auto-release.yml` stages release
+//! archives. Centralizing the suffix-to-format strings here lets unit tests
+//! lock the manifest schema against drift with workflow staging and
+//! installer/validator expectations.
 
 /// Format tag emitted in `manifest.json` under
 /// `<component>.debug_info[].format`. Versioned implicitly via the

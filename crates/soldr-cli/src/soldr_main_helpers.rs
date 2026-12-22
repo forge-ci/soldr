@@ -240,37 +240,18 @@ pub(crate) async fn run_daemon_command(command: DaemonSubcommand) -> Result<(), 
             let daemon = crate::binaries::soldr_daemon_binary()?;
             let installed = register_daemon_service(&daemon)?;
             crate::daemon::lifecycle::preflight_displace_stale_daemon(&paths);
-            // Normal SESSION route acquisition remains bounded by
-            // `BrokerDeadlines::route_ceiling`: 15s off fleet and 120s on fleet, configurable
-            // with `SOLDR_ROUTE_ACQUIRE_CEILING_MS`. This explicit `daemon
-            // start` command has a separate enclosing caller safeguard because
-            // a cold root legitimately covers image staging (a multi-hundred-MB
-            // copy), spawn, and the broker launcher's own 45s readiness window.
-            // On slow hosts (emulated ARM target-run lanes) the whole chain
-            // measures ~32s — real bounded work, not a hang. Formerly, a 30s
-            // caller budget fired first with a generic timeout, masking the
-            // launcher's more precise attribution. This is a deliberate
-            // lifecycle command, not a compile hot path, so the wider safeguard
-            // costs nothing when healthy and still fails fast enough when not.
+            // Normal SESSION route acquisition uses `BrokerDeadlines::route_ceiling`
+            // (15s off-fleet / 120s on-fleet, `SOLDR_ROUTE_ACQUIRE_CEILING_MS`).
+            // Explicit `daemon start` uses `DAEMON_START_ROUTE_BUDGET` (180s)
+            // because cold start covers multi-hundred-MB image staging, spawn,
+            // and the broker launcher's 45s readiness window without masking
+            // launcher timeout attribution.
             //
-            // soldr#2883: 60s was still too tight for windows-gnu, which is
-            // the slowest lane by a wide margin — rustc has no debug-info
-            // sidecar for that target (`--print split-debuginfo` → `off`), so
-            // its images are ~124 MiB against msvc's ~56 MiB and every process
-            // start pays for it. Measured on the target-run lane: the same
-            // chain that msvc completes in 20.6s took 64s once (passing at
-            // 65.2s overall) and 60.2s+ on the runs that failed, always with
-            // `command_dispatch` holding the whole span and
-            // `broker_stage_image`/`broker_spawn_wait` each finishing in about
-            // a second. That is the budget clipping real, bounded work — the
-            // same shape that raised the former explicit-start caller safeguard
-            // from 30s, one lane slower.
-            //
-            // Deliberately not sized to the measurement plus epsilon: 65s
-            // observed against a 60s bound is the failure, so a 70s bound
-            // would just move the cliff. 180s is chosen to be uninteresting on
-            // a healthy host and still bounded, and the launcher keeps its own
-            // more precise attribution for anything genuinely wedged.
+            // Measured cold-start timings on slow healthy lanes: ~32s on
+            // emulated ARM and ~64-65s on `windows-gnu` (which lacks
+            // split-debuginfo sidecars, so its ~124 MiB image vs MSVC's
+            // ~56 MiB slows every process launch). 180s leaves clear headroom
+            // above real bounded work while remaining finite for genuine hangs.
             await_daemon_route(
                 &paths,
                 &sock,

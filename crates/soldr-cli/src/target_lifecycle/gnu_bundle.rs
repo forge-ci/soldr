@@ -22,31 +22,20 @@ pub(crate) enum GnuBundleDecision {
 /// Decide, from host shape and target shape, whether the catalogue GNU
 /// bundle applies.
 ///
-/// soldr#2874: the same class of bug as soldr#2437, one level down. That
-/// guard asks whether the host *OS* can execute a Linux ELF; this asks
-/// whether the host *architecture* (and, soldr#3435, the OS libc) can. Both catalogue bundles are
-/// x86_64-hosted -- `linux-arm64-gnu` is a cross compiler that emits ARM64,
-/// not an ARM64-hosted native one -- so selecting by target shape alone
-/// handed a native `ubuntu-24.04-arm` runner an x86_64 compiler, which died
-/// with `Exec format error (os error 8)` hundreds of megabytes and one
-/// `-sys` crate later.
+/// Both catalogue GNU bundles are x86_64-glibc-hosted (including the ARM64
+/// cross-compiler), so host OS, architecture, and libc fitness must all be
+/// verified before selecting the bundle — otherwise non-x86_64 or non-glibc
+/// hosts fail later with `Exec format error`.
 ///
-/// `force_runnable` is the existing `SOLDR_WINDOWS_LINUX_CROSS_GUARD=off`
-/// test seam, not a second one. Its whole purpose is already "this host is
-/// pretending it can run the Linux bundle": `cli_build_fetch_overlap` and
-/// `prepare_env_contract_tests` both seed a fake bundle out of `#!/bin/sh`
-/// stubs and exercise the catalogue path from hosts that could never execute
-/// a real one -- macOS and Windows lanes for the first, and a native ARM64
-/// runner for the second, whose fixture deliberately targets the other
-/// architecture. That is the same claim this function evaluates, so it takes
-/// the same switch rather than growing a parallel one.
+/// `force_runnable` reuses the `SOLDR_WINDOWS_LINUX_CROSS_GUARD=off` test seam
+/// so tests seeding fake `#!/bin/sh` bundles (`cli_build_fetch_overlap`,
+/// `prepare_env_contract_tests`) can exercise the catalogue path on macOS,
+/// Windows, or native ARM64 runners without a second override flag.
 ///
-/// Pure, and taking the host's fitness as an argument rather than reading
-/// `cfg!`, because the hosts this has to be correct for -- native ARM64
-/// Linux, Alpine -- are not the hosts soldr's tests run on. The impure edge
-/// computes `fitness` with
+/// Pure and parameterized by `fitness` (computed at the impure edge via
 /// [`catalogue_linux_host::bundle_host_fitness`](crate::fetch::catalogue_linux_host::bundle_host_fitness)
-/// and [`GNU_BUNDLE_HOST`].
+/// and [`GNU_BUNDLE_HOST`]) so native ARM64 and Alpine decisions are testable
+/// on any host.
 pub(crate) fn decide_gnu_bundle(
     fitness: BundleHostFitness,
     host_triple: &str,
