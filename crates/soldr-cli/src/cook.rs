@@ -853,11 +853,9 @@ where
             "soldr cook: could not resolve rustc version for cook-index key: {error}"
         ))
     })?;
-    // PR 3 (#578): the cook-index recipe hash is the workspace
-    // content-fingerprint computed by
-    // `cook_archive::compute_recipe_hash_proxy` so PR 3's cargo-front-
-    // door pre-flight can compute the same key cheaply (no
-    // cargo-chef invocation in the hot path).
+    // Use `cook_archive::compute_recipe_hash_proxy` as the cook-index recipe
+    // hash so the cargo front-door pre-flight can compute the same key
+    // cheaply without invoking `cargo-chef` on the hot path (soldr#578).
     let recipe_hash =
         cook_archive::compute_recipe_hash_proxy(&ctx.manifest_dir).ok_or_else(|| {
             SoldrError::Other(

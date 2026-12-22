@@ -1,4 +1,4 @@
-//! soldr#2442 slice 3 — multi-process kill-matrix (Unix / Docker Linux).
+//! Multi-process kill-matrix (Unix / Docker Linux, soldr#2442).
 //!
 //! The broker-fronted design's correctness contract: killing or upgrading
 //! any process has bounded, tested behavior. The in-process halves already

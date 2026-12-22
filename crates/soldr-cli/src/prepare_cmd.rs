@@ -1,30 +1,17 @@
 //! `soldr prepare --target <triple>` — uniform cross-compile toolchain bootstrap.
 //!
-//! Single CLI surface for every cross-compile target: same invocation
-//! shape, only `--target` varies. Internally dispatches based on the
-//! target triple:
-//!
-//! - `*-pc-windows-msvc` -> prepare the blessed MSVC toolchain stack,
-//!   including LLVM, xwin SDK cache, and target-scoped compiler/linker
-//!   env for `soldr build`, deferred `soldr cook`, and cargo-xwin
-//!   consumers that honor `XWIN_CACHE_DIR`.
-//! - `x86_64-pc-windows-gnu` on Windows x64 -> ensure managed
-//!   MinGW-w64 GCC, prepend it to PATH, export target-scoped
-//!   Cargo/cc-rs env, and materialize GNU-shaped syslib rows when
-//!   present. Other hosts fail visibly instead of falling back to
-//!   cargo-zigbuild for this target.
-//! - `*-apple-darwin` → ensure the target-shaped Apple SDK and print
-//!   `SDKROOT=<path>` so the caller can plumb it into `$GITHUB_ENV`.
-//!   `soldr build --target` is the blessed Darwin cross-build path.
+//! Dispatches by target triple:
+//! - `*-pc-windows-msvc`: blessed MSVC stack (LLVM, xwin SDK cache, target-scoped
+//!   compiler/linker env for `soldr build`, deferred `soldr cook`, and
+//!   `XWIN_CACHE_DIR` consumers).
+//! - `x86_64-pc-windows-gnu` (Windows x64): managed MinGW-w64 GCC on `PATH`,
+//!   target-scoped Cargo/cc-rs env, and GNU syslib rows; other hosts fail visibly
+//!   rather than falling back to `cargo-zigbuild`.
+//! - `*-apple-darwin`: target-shaped Apple SDK and `SDKROOT=<path>`.
 //! - All targets: `rustup target add <triple>`.
 //!
-//! Designed to collapse the per-step ad-hoc downloads in
-//! `cross-compile-all-targets.yml` into a single "Preparing Cross
-//! Compile Toolchain" step.
-//!
-//! Output goes to stdout (human-readable). When `--github-env` is set,
-//! also appends `KEY=VALUE` lines (e.g. `SDKROOT=/opt/...`) to that
-//! file so a GitHub-Actions runner can pick them up in $GITHUB_ENV.
+//! Writes a human-readable summary to stdout, and when `--github-env` is set
+//! appends `KEY=VALUE` exports to that file for `$GITHUB_ENV`.
 
 use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};

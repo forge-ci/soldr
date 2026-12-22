@@ -1,55 +1,17 @@
-//! Reproduction test for the daemon RSS ceiling watchdog (soldr#3038).
+//! Integration tests for the daemon RSS ceiling watchdog (soldr#3038, soldr#3057,
+//! soldr#3059, soldr#3128).
 //!
-//! The motivating observation: a canonical `soldr-daemon` on production
-//! hardware reached 11.7 GiB of private anonymous memory over ~90 minutes of
-//! continuous building. This test cannot reproduce that scale inside a
-//! nextest budget -- it drives a small, hermetic, dependency-chained
-//! workspace through a real daemon instead of a multi-hour production
-//! fleet -- so it is not a reproduction of the 11.7 GiB growth. What it *is*
-//! a real regression gate for: the owner's stated target, "the daemon should
-//! operate below half a gigabyte of RAM" (`CEILING_BYTES` below), exercised
-//! against a real `soldr-daemon` process serving a real (if small) compile
-//! workload end to end -- daemon spawn, wrapped `rustc` invocations routed
-//! through the embedded zccache service, and an in-process RSS sample taken
-//! by the daemon about itself.
-//!
-//! Uses the daemon's own `SOLDR_DAEMON_RSS_CEILING_BYTES` watchdog
-//! (`soldr_cli::daemon::rss_ceiling`) rather than sampling RSS from outside
-//! the process: an external poller can miss a spike between samples, and a
-//! breach here must produce a legible assertion message (process role,
-//! pid, ceiling, observed peak, dump path) rather than a bare "connection
-//! refused" from a daemon that died mid-build.
-//!
-//! soldr#3057 reversed the original soldr#3038 "record and keep running"
-//! decision: on breach, the daemon now dumps its memory state and exits
-//! non-zero immediately (`soldr_cli::daemon::rss_ceiling::die_on_breach`,
-//! private to that module -- reached through `run_watchdog`).
-//! [`daemon_stays_under_the_512mib_target_while_serving_a_chained_build`]
-//! is the "must not breach in ordinary use" regression gate, and
-//! [`daemon_dies_and_dumps_memory_when_the_ceiling_is_breached`] is the
-//! "when it does breach, the failure must be legible" gate --
-//! [`assert_build_succeeded_or_report_breach`] is the shared helper both
-//! could use that checks for a breach dump *before* trusting a transport
-//! error to mean anything.
-//! [`daemon_rss_retention_rate_per_compile_stays_within_budget`] is the
-//! `#[ignore]`d rate instrument for soldr#3059.
-//!
-//! soldr#3128 added two more, which test this fixture rather than the daemon:
-//! [`a_timed_out_fixture_child_is_reaped_with_its_tree_and_its_output`] and
-//! [`a_fixture_child_that_exits_on_its_own_reports_status_and_output`]. They
-//! exist because the gates above can only report what they observe, and their
-//! own deadline used to be unenforceable -- `Child::kill()` ends one process
-//! while the whole build tree holds the pipes, so `wait_with_output()` never
-//! returned and the panic carrying the diagnostic never ran. On the Windows
-//! target-run lanes that turned every failure of this file into a bare
-//! `TIMEOUT [> 300s]` with empty output. See `common::tracked_child`.
-//!
-//! `SOLDR_*` variables are forwarded wholesale into a broker-spawned daemon
-//! (`crate::daemon::lifecycle::spawn_env::FORWARDED_ENV_PREFIX`), so setting
-//! `SOLDR_DAEMON_RSS_CEILING_BYTES` on the first `soldr cargo build` in this
-//! test is enough to arm the watchdog in the daemon it spawns -- no direct
-//! daemon control plumbing is needed here, unlike the IPC-query fixtures in
-//! `cli_daemon_builds.rs`.
+//! Exercises a real broker-spawned `soldr-daemon` serving a hermetic chained
+//! workspace build with `SOLDR_DAEMON_RSS_CEILING_BYTES` forwarded via
+//! `FORWARDED_ENV_PREFIX`:
+//! - [`daemon_stays_under_the_512mib_target_while_serving_a_chained_build`]
+//!   enforces the 512 MiB steady-state ceiling (`CEILING_BYTES`).
+//! - [`daemon_dies_and_dumps_memory_when_the_ceiling_is_breached`] verifies
+//!   that a breach writes a legible memory dump and exits non-zero.
+//! - [`daemon_rss_retention_rate_per_compile_stays_within_budget`] is the
+//!   `#[ignore]`d per-compile retention rate instrument.
+//! - The `tracked_child` self-tests verify bounded tree-reaping and output
+//!   capture so deadline failures surface diagnostics instead of silent hangs.
 
 #![allow(clippy::print_stdout)]
 
@@ -726,45 +688,14 @@ fn daemon_stays_under_the_512mib_target_while_serving_a_chained_build() {
     drop(cleanup);
 }
 
-/// Budget for [`daemon_rss_retention_rate_per_compile_stays_within_budget`],
-/// in bytes retained per compile served.
+/// Per-compile RSS retention budget for
+/// [`daemon_rss_retention_rate_per_compile_stays_within_budget`] (soldr#3059).
 ///
-/// soldr#3059 measured the daemon retaining ~407 KiB/compile in the field
-/// (10.09 GiB -> 12.43 GiB across 6,034 compiles in the compile journal,
-/// RSS flat across a subsequent 55s idle sample -- growth tracks compile
-/// volume, not wall clock). This test's own measured window (27 compiles,
-/// see [`daemon_rss_retention_rate_per_compile_stays_within_budget`])
-/// corroborates that field number directly on this defect: four repeated
-/// runs on the development host that wrote this test landed at 438.5,
-/// 467.3, 472.6, and 914.7 KiB/compile -- same order of magnitude as the
-/// field figure (within ~2.2x on the high end), on a completely different,
-/// much smaller workload. The spread across runs (438-915 KiB/compile) is
-/// wide enough that this is a noisy signal, not a precise one -- expected
-/// at 27 compiles on a shared, contended dev host -- but every run is
-/// roughly an order of magnitude over the budget below, which is the
-/// property this test actually needs. (That was the unfixed daemon; see the
-/// test's `#[ignore]` reason for the warm-baseline rates measured on main
-/// since.) (One caveat: this test forwards a
-/// ceiling env var to arm the watchdog for `pid` discovery, and that also
-/// starts `mimalloc-pprof`'s sampled profiler -- a source of extra
-/// retention the field measurement did not carry. Distinguishing "the same
-/// leak" from "the same leak plus a profiler tax" needs a heap profile,
-/// which is exactly the follow-up soldr#3059 asks for.)
-///
-/// 32 KiB is chosen from the DEFECT side only, deliberately: it sits about
-/// 14-15x below every measured rate above (so this gate trips immediately on
-/// the real leak and keeps tripping on a partial fix that only shaves the
-/// rate down). What it is explicitly NOT chosen from is a measured
-/// healthy-daemon noise floor: no fixed daemon exists yet to measure one
-/// against, so "a healthy daemon should retain close to zero bytes per
-/// compile" is a working assumption, not a verified baseline -- and 32 KiB
-/// multiplied out over this test's 27-compile window is only a ~864 KiB
-/// total allowance, which is not obviously above mimalloc's own segment
-/// granularity (segments are multi-MiB), so a fixed daemon could plausibly
-/// still trip this budget on legitimate allocator noise rather than a real
-/// per-compile leak. If that happens, raise the budget using that fixed
-/// daemon's own measured rate as the new floor -- do not lower it
-/// pre-emptively for a leak that has not been fixed yet.
+/// Sits well below the ~407 KiB/compile historical field leak so linear
+/// retention regressions trip immediately. Because mimalloc allocates in
+/// multi-MiB segments and forwarding the watchdog env also enables
+/// `mimalloc-pprof` sampling, see the test's `#[ignore]` note for current
+/// warm-baseline measurements before adjusting or un-ignoring.
 const RETENTION_RATE_BUDGET_BYTES_PER_COMPILE: u64 = 32 * 1024;
 
 /// Rebuild passes measured by
@@ -788,29 +719,11 @@ const RATE_WINDOW_TOUCHES: [usize; 8] = [
 /// observed an ~80 MiB drop with the old one-crate warm-up.
 const BASELINE_SHRINK_TOLERANCE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Count records in the daemon's own compile journal
-/// (`compile_journal.jsonl` under `embedded_compile_journal_path`) rather
-/// than assuming a compile count from the workload shape (e.g.
-/// "CRATE_COUNT compiles"). The journal is the daemon's own accounting of
-/// what it actually served -- exactly the population soldr#3059 attributes
-/// the RSS growth to -- so it is the honest denominator; a hand-counted
-/// "N crates were touched" figure would silently drift from reality the
-/// moment a cache-hit/miss/link split stops being 1:1 with "one crate".
-///
-/// Confirmed empirically (`ts`, `outcome`, `compiler`, `args`, `cwd`,
-/// `exit_code`, ... fields present) and against the zccache source: exactly
-/// one `CompileJournal::log()` call per `handle_compile_ephemeral`
-/// invocation in the embedded backend (`daemon/server/embedded.rs`) --  the
-/// only backend soldr uses (the IPC `connection.rs` journal block is a
-/// separate, unused-by-soldr path) -- so one line is one compile-or-link
-/// unit dispatched to the wrapper, never a sub-phase record. `outcome` does
-/// include dedicated `link_hit`/`link_miss` values, so a link step that
-/// actually goes through the wrapper gets its own line rather than folding
-/// into its compile's -- this workload's `write_workload_crate` produces
-/// lib crates only, with no separate link step to record, which is why its
-/// journal count (27) matches "one line per rustc invocation" exactly; a
-/// workload with binaries would legitimately see more journal lines than
-/// crates.
+/// Count records in the daemon's own `compile_journal.jsonl`
+/// (`embedded_compile_journal_path`) so the rate denominator reflects compiles
+/// actually served rather than an assumed crate count. The embedded backend
+/// logs one journal line per dispatched compile-or-link unit (lib-only
+/// fixtures emit one line per `rustc` invocation).
 fn count_compile_journal_lines(cache_root: &Path) -> u64 {
     let paths = SoldrPaths::with_root(cache_root.to_path_buf());
     let journal_path = soldr_cli::zccache_embedded::embedded_compile_journal_path(&paths);
@@ -820,43 +733,16 @@ fn count_compile_journal_lines(cache_root: &Path) -> u64 {
     }
 }
 
-/// soldr#3059: the daemon retains memory *linearly in compiles served*, not
-/// on a timer. [`daemon_stays_under_the_512mib_target_while_serving_a_chained_build`]
-/// above is an absolute-ceiling instrument: at the measured ~407 KiB/compile
-/// rate it needs ~1,289 compiles to trip the 512 MiB ceiling. The ceiling
-/// test's own workload (one cold 12-crate build plus three rebuild passes)
-/// serves only 27 compiles by the daemon's own journal count -- NOT the ~45
-/// the originating issue assumed from the workload's shape; hand-counting
-/// crates touched is exactly the kind of assumption
-/// [`count_compile_journal_lines`]'s doc comment explains this test avoids
-/// -- so that reproduction was always going to pass, not because the
-/// workload is the wrong shape, but because the ceiling is the wrong
-/// instrument for a linear leak (roughly 48x too small to reach it at 27
-/// compiles). This test asserts the RATE instead: bytes retained per
-/// compile served, sampled directly via
-/// `soldr_platform::host::resources::process_rss_bytes` -- the same
-/// function the daemon's own watchdog samples itself with (see
-/// `rss_ceiling::sample_tick`) -- rather than through the ceiling
-/// watchdog's own 2s-cadence peak tracking, and bracketing that same
-/// 27-compile workload with the cold build folded into the measured window
-/// instead of spent on warm-up (warm-up here is a single trivial crate
-/// instead -- see the test body for why that matters for a per-compile
-/// rate). See [`RETENTION_RATE_BUDGET_BYTES_PER_COMPILE`] for the budget
-/// and [`count_compile_journal_lines`] for the denominator.
+/// Measures daemon RSS retained per served compile via
+/// `soldr_platform::host::resources::process_rss_bytes` and
+/// [`count_compile_journal_lines`] against
+/// [`RETENTION_RATE_BUDGET_BYTES_PER_COMPILE`] (soldr#3059).
 ///
-/// # Ignored, with a valid instrument (soldr#3059)
-///
-/// This used to fail on the unfixed daemon at 438-915 KiB/compile. On main
-/// (2026-09-13), with the warm-up baseline below, ten local runs measured
-/// 9-73 KiB/compile. RSS growth is bimodal and one run in ten crossed the
-/// budget, so the test stays `#[ignore]` (this repo's convention for a
-/// documented regression instrument kept in-tree; see `cli_cargo_basic.rs`'s
-/// `cargo_front_door_defaults_non_msvc_dev_debug_off_and_warns_once_per_repo`)
-/// rather than becoming a flaky gate. Run it explicitly with
-/// `soldr cargo nextest run -p soldr-cli --test daemon --run-ignored all
-/// -E 'test(daemon_rss_retention_rate_per_compile_stays_within_budget)'`. Do
-/// not un-ignore it by loosening the budget: first explain the ~6 MiB tail
-/// with a heap profile.
+/// An absolute 512 MiB ceiling cannot detect linear per-compile retention inside
+/// a short integration workload, so this instrument samples RSS across warm
+/// rebuild passes instead. Kept `#[ignore]` while bimodal tail spikes remain
+/// under investigation; run explicitly with:
+/// `soldr cargo nextest run -p soldr-cli --test daemon --run-ignored all -E 'test(daemon_rss_retention_rate_per_compile_stays_within_budget)'`.
 #[test]
 #[ignore = "soldr#3059: not a CI gate yet. With a warm baseline on main \
     (2026-09-13) the rate is 9-73 KiB/compile (ten local runs: 40 compiles \
@@ -1038,53 +924,20 @@ fn daemon_rss_retention_rate_per_compile_stays_within_budget() {
 /// already allow an empty in-flight compile list.
 const GUARANTEED_BREACH_CEILING_BYTES: u64 = 8 * 1024 * 1024;
 
-/// soldr#3057: reproduces the reversed decision -- on breach, the daemon
-/// dumps its memory state and exits immediately, and a caller driving a
-/// build through it must see a legible message (role, pid, ceiling,
-/// observed peak, dump path), not a bare transport error.
+/// Verifies that an RSS ceiling breach causes the daemon to write a legible
+/// memory dump (role, pid, ceiling, peak, dump path) and exit immediately
+/// (soldr#3057).
 ///
-/// Two builds against a shared `home_root` but two distinct cache roots:
+/// Uses two cache roots under one `home_root`:
+/// 1. A trivial build against `cache_root_a` with `SOLDR_DAEMON_RSS_CEILING_BYTES`
+///    unset primes the `soldr-broker` singleton without arming the broker's own
+///    watchdog (the broker reads the env var once at startup).
+/// 2. The 12-crate build against `cache_root_b` with the tight ceiling set
+///    spawns a watched daemon for that route so the daemon's breach arm runs.
 ///
-/// 1. A trivial single-crate build against `cache_root_a` with the ceiling
-///    env var *removed* entirely. This is what spawns (or discovers) the
-///    `soldr-broker` singleton for `home_root` -- and because the broker
-///    reads `SOLDR_DAEMON_RSS_CEILING_BYTES` exactly once, at its own
-///    startup (`broker_server.rs`'s `serve_loop`), a broker spawned here
-///    never arms its own watchdog and cannot breach later no matter how
-///    large its own RSS gets serving other routes. Without this priming
-///    build, an earlier version of this test found the *broker* breaching
-///    first in practice (its own transient RSS spikes while verifying and
-///    placing a fresh daemon image can exceed a tight ceiling before the
-///    daemon ever gets a sample) -- a real demonstration of the exact same
-///    contract, but not a targeted one, and it left the daemon's own
-///    `run_watchdog` breach arm (as opposed to the broker's use of the
-///    same loop) with no integration coverage of its own.
-/// 2. The real 12-crate chained build against a SECOND, fresh
-///    `cache_root_b` -- a distinct route, so a brand new daemon is
-///    launched for it -- with the ceiling set. `SOLDR_*` env vars forward
-///    wholesale into a broker-spawned daemon per route
-///    (`daemon::lifecycle::spawn_env::FORWARDED_ENV_PREFIX`), so this
-///    daemon (and only this daemon) gets the ceiling and breaches once its
-///    real compile-driven peak clears it.
-///
-/// This test asserts on the dump directly ([`wait_for_breach_summary`])
-/// rather than on build 2's own exit status: the watchdog samples every
-/// [`rss_ceiling::RSS_SAMPLE_INTERVAL`] (2s), so a fast build can finish
-/// with a fully successful, client-visible result before the daemon's
-/// *next* tick notices the breach and dies moments later. That race does
-/// not make the breach any less real, or the dump any less legible -- it
-/// just means "the client saw a failure" is not a safe thing to assert on
-/// here. [`assert_build_succeeded_or_report_breach`]'s "check for the dump
-/// before trusting a transport error" contract is what a caller uses when
-/// a breach genuinely does land mid-build and the client DOES see a
-/// failure -- demonstrated directly by [`newest_breach_summary`] finding a
-/// *broker*-role dump during manual reproduction of this exact scenario
-/// while building soldr#3057 (a broker's own transient RSS spike while
-/// verifying and placing a fresh daemon image can breach a tight ceiling
-/// before the daemon ever gets a sample -- exactly why build 1 below
-/// primes an un-watched broker first, so this test targets the daemon's
-/// own breach arm specifically rather than leaving it to chance which of
-/// the two breaches first).
+/// Asserts on the dump via [`wait_for_breach_summary`] rather than build 2's
+/// exit status, because the 2s [`rss_ceiling::RSS_SAMPLE_INTERVAL`] tick can
+/// fire right after a fast build finishes.
 #[test]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn daemon_dies_and_dumps_memory_when_the_ceiling_is_breached() {

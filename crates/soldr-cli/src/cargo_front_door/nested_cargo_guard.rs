@@ -1,58 +1,24 @@
-//! soldr#2924 — fail fast when a direct nested Cargo would self-lock.
+//! Fail-fast guard for direct nested Cargo invocations that would deadlock on
+//! the outer Cargo's build-directory lock (soldr#2924).
 //!
-//! A build script (or a compiler it drives) that runs
-//! `Command::new($CARGO) build` against the outer build's target directory
-//! waits forever: the outer Cargo holds the build-directory lock for its whole
-//! compile phase, and the nested Cargo blocks on it. The nested process runs
-//! the real toolchain Cargo, never Soldr, so the `IN_SOLDR_PID` entry guard
-//! ([`crate::reentrancy_guard`]) is structurally unable to see it — that guard
-//! owns nested *Soldr* entries; this one owns direct Cargo descendants that
-//! bypass Soldr entirely.
+//! Direct `$CARGO` calls from build scripts or compilers bypass Soldr (and
+//! thus [`crate::reentrancy_guard`]). Using the descendant observer shared
+//! with `--debug`, a descendant is a hazard when all three hold:
+//! 1. Its Cargo verb may take the build lock ([`super::nested_cargo::classify_cargo_descendant`];
+//!    unknown verbs/aliases fail closed).
+//! 2. Its ancestry reaches a lock-held phase (build script or compiler under
+//!    Cargo) with no intervening Soldr process — keeping `cargo clippy -> cargo check`,
+//!    nested Soldr fixtures, and test binaries (run after Cargo releases the lock)
+//!    out of scope.
+//! 3. Its argv lacks an explicit `--target-dir` distinct from every lock holder's
+//!    target dir (derived from the build script path or compiler `--out-dir`;
+//!    `CARGO_TARGET_DIR` and `--config` are not portably observable and never guessed safe).
 //!
-//! # What counts as a hazard
-//!
-//! The front door already observes its Cargo child's tree through the
-//! running-process descendant monitor (the same backend `--debug` tracing
-//! uses; one observer per run feeds both). A descendant is a hazard when all
-//! of these hold:
-//!
-//! 1. it is a Cargo invocation whose verb may take the build lock
-//!    ([`super::nested_cargo::classify_cargo_descendant`]; unknown verbs and
-//!    aliases fail closed);
-//! 2. its ancestry reaches a *lock-held phase* — a build script or compiler
-//!    whose parent is a Cargo process — with no Soldr process in between. A
-//!    Soldr process owns its own subtree: the nested front door runs its own
-//!    guard and the re-entrancy guard;
-//! 3. its command line does not prove a target directory distinct from every
-//!    such lock holder's. Only an explicit `--target-dir` is proof; the lock
-//!    holder's target is read from the build script's own path (or the
-//!    compiler's `--out-dir`), which always lies inside it. An env-only
-//!    `CARGO_TARGET_DIR` or a `--config` override is not observable portably
-//!    and is never guessed as safe.
-//!
-//! Anchoring on the lock-held phase, rather than on "any Cargo below the
-//! direct child", keeps three legitimate shapes out: `cargo clippy` running
-//! `cargo check` through `$CARGO` (no build script between them), nested Soldr
-//! fixtures (a Soldr boundary), and test bodies that build a scratch project
-//! (a test binary is not a lock-held phase — Cargo releases the build lock
-//! before it runs test binaries, verified on Linux with Cargo 1.88/1.94/1.98).
-//!
-//! # Modes
-//!
-//! `SOLDR_NESTED_CARGO` on the outer invocation selects the response:
-//! unset / `enforce` terminates the Cargo tree and fails the run with exit 1;
-//! `report` records and warns without terminating; `allow` is the explicit
-//! permit for a nested build isolated some way the observer cannot prove.
-//! Every hazard writes a redacted record under `<soldr root>/logs/nested-cargo/`.
-//! The front door strips the variable from Cargo's environment, so the permit
-//! is scoped to one outer Cargo run and never reaches a nested Soldr entry.
-//!
-//! # Platform coverage
-//!
-//! Linux and macOS report each descendant's parent pid, which the ancestry
-//! rule needs. Windows discovers descendants through the Job Object wired at
-//! spawn: the post-hoc attach used by the capture modes observes nothing there
-//! and its events carry no parent pid, so the guard is not armed on Windows.
+//! `SOLDR_NESTED_CARGO` selects action: unset/`enforce` kills the tree and
+//! exits 1; `report` warns; `allow` permits (stripped from child env so it
+//! never leaks into nested Soldr runs). Hazards write redacted records under
+//! `<soldr root>/logs/nested-cargo/`. Active on Linux/macOS only; Windows
+//! post-hoc Job Object attach provides no parent PIDs, so the guard is unarmed there.
 
 use crate::core::CommandEnvExt as _;
 use crate::platform::sync::Mutex;

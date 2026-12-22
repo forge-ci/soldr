@@ -1,42 +1,21 @@
-//! `soldr cargo run` trampoline (issue #342).
+//! `soldr cargo run` trampoline.
 //!
-//! Intercepts `soldr cargo run` before the normal cargo front door spawns
-//! cargo. If a sidecar at
-//! `<target-dir>/<target?>/<profile>/.soldr-trampoline/<bin>.toml` proves
-//! that the binary + every recorded source file is content-identical to
-//! the recorded build, the trampoline `exec`s the binary directly. Any
-//! uncertainty falls through to real cargo. After a successful cargo run
-//! on the fall-through path, the sidecar is refreshed by walking the
-//! `.d` dep-info file cargo wrote.
+//! Intercepts `soldr cargo run` before spawning cargo. When a sidecar at
+//! `<target-dir>/<target?>/<profile>/.soldr-trampoline/<bin>.toml` proves the
+//! binary and every recorded source file are content-identical to the recorded
+//! build, the trampoline `exec`s the binary directly; any uncertainty falls
+//! through to cargo and refreshes the sidecar from cargo's `.d` dep-info file.
 //!
-//! **Oracle: content hash, with mtime+size as a fast skip-hint.**
+//! **Oracle: content hash, with `mtime`+`size` as a fast skip-hint only.**
 //!
-//! The earlier slice (#344) used mtime+size as the authoritative
-//! freshness signal — same model cargo uses. Several real-world
-//! scenarios produce mtime orderings that lie about whether the binary
-//! is up-to-date: tarballs that normalize all mtimes to a fixed epoch
-//! (Docker, reproducible builds, distro packagers); clock skew across
-//! machines; filesystem granularity (NTFS 2-second, FAT, network
-//! filesystems); build systems that `touch` outputs post-build;
-//! restored older sources with mtime preserved; cache restore that
-//! rewrites binary mtime but leaves source mtimes fresh. All of these
-//! produce **false hits** if mtime is authoritative.
+//! 1. **Binary:** matching `mtime` and `size` trusts `sidecar.binary_hash`; on
+//!    divergence, re-hash content — refresh `mtime`+`size` on match, fall
+//!    through on mismatch.
+//! 2. **Sources:** same skip-hint + content-hash check per recorded source file.
 //!
-//! New algorithm (issue #342):
-//!
-//! 1. **Binary fast-skip**: if on-disk `mtime` AND `size` both match
-//!    the sidecar, trust the cached `binary_hash` without re-reading.
-//! 2. **Binary slow-check**: if either diverges, compute the binary's
-//!    content hash; compare to `sidecar.binary_hash`. Match → record
-//!    the new mtime+size into the sidecar so the next invocation hits
-//!    the fast-skip path. Mismatch → fall through.
-//! 3. **Source fast-skip**: same pattern per recorded source file.
-//! 4. **Source slow-check**: same pattern — content hash is the
-//!    authority, mtime is only a skip-hint.
-//!
-//! Mtime spoofing (`touch -d 'old date'`), tar-with-`--mtime=epoch`
-//! restores, and same-second edits all stay correct because content
-//! hash is never load-bearing-on-mtime.
+//! Because content hash is authoritative, normalized tar epochs, clock skew,
+//! coarse filesystem mtime granularity, and `touch`/cache-restore mtime shifts
+//! cannot produce false hits.
 
 use crate::core::SoldrError;
 use crate::resolve_toolchain_binary;

@@ -1,31 +1,13 @@
-//! `timed_test!` must not come back (soldr#2493).
+//! Guard banning reintroduction of the removed `timed_test!` macro across
+//! `crates/` (soldr#2493).
 //!
-//! This file is the inversion of the old `timed_test_lint.rs`, which walked
-//! every workspace crate and failed the build when a *new* test used a bare
-//! `#[test]` instead of the macro. The macro is gone, so the rule flips: a
-//! bare `#[test]` is now correct everywhere, and any reappearance of
-//! `timed_test` is the regression.
-//!
-//! Why a guard at all, when deleting the macro already makes `timed_test!(…)`
-//! a compile error? Because the failure this protects against is not a stray
-//! call site — it is someone reintroducing a hand-rolled per-test watchdog
-//! because they did not know why this one was removed. The two reasons are
-//! worth restating where a future author will hit them:
-//!
-//!   1. The diagnostic is invisible. A watchdog reports through `eprintln!`,
-//!      libtest captures that, and a captured buffer is only printed when
-//!      libtest reports a result — which `abort()` guarantees never happens.
-//!      CI sees a bare `signal: 6, SIGABRT`.
-//!   2. The blast radius is the whole binary. `abort()` takes down every other
-//!      test in the process, including ones nowhere near their own budget.
-//!
-//! Per-test timeouts belong to cargo-nextest, configured in
-//! `.config/nextest.toml` via `slow-timeout` / `terminate-after`. nextest runs
-//! each test in its own process, so a timeout names one test, preserves its
-//! output, and kills only that test.
-//!
-//! The walker is deliberately the same shape as the lint it replaces: every
-//! `.rs` file under `crates/`, no allowlist to maintain.
+//! Bare `#[test]` is required everywhere; per-test timeouts belong in
+//! `.config/nextest.toml` (`slow-timeout` / `terminate-after`). In-process
+//! watchdog macros calling `std::process::abort()` fail in two unfixable ways:
+//! 1. **Invisible diagnostics:** `eprintln!` is captured by libtest and never
+//!    flushed on `abort()`, leaving CI with a bare `SIGABRT`.
+//! 2. **Whole-binary blast radius:** `abort()` kills every concurrent test in
+//!    the process, whereas nextest runs each test in its own process.
 
 use crate::common;
 

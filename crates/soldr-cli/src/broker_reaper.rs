@@ -1,75 +1,24 @@
 //! Owner-death reaping for broker routes (soldr#3054).
 //!
-//! # Why the broker owns this
+//! The broker watches requester lifetimes on behalf of all routes rather than
+//! relying on per-daemon self-watches: it receives kernel-verified peer PIDs
+//! (`SO_PEERCRED` on Unix, `GetNamedPipeClientProcessId` on Windows), runs a
+//! single watcher instead of N daemon timers, is the parent process (able to
+//! signal and reap on Unix), and can terminate wedged daemons. Unix has no
+//! general kernel mechanism tying an unrelated process to a caller's death
+//! (`PR_SET_PDEATHSIG` binds only to the immediate parent thread), so a
+//! broker-side watcher is required across platforms.
 //!
-//! A broker route is keyed on the canonicalized soldr root, so every caller
-//! with its own `SOLDR_CACHE_DIR` -- every test fixture, notably -- gets a
-//! route and a daemon of its own. When such a caller is killed rather than
-//! allowed to shut down, nothing ever stops that daemon. One measured run of
-//! this repository's suite left 63 resident daemons behind.
+//! ## Identity & liveness invariants
 //!
-//! The daemon can watch its own owner (`soldr-daemon --owner-pid`), and does,
-//! but the broker is the better place for four reasons:
-//!
-//! 1. **It already knows who asked.** `PeerIdentity.pid` comes from platform
-//!    IPC credentials -- `SO_PEERCRED` on Unix, `GetNamedPipeClientProcessId`
-//!    on Windows. Nothing is declared by the caller, so nothing can be
-//!    mis-declared or lost when an environment variable fails to propagate.
-//! 2. **One watcher instead of N.** Sixty-three daemons each running a timer
-//!    to answer one question is sixty-three timers.
-//! 3. **It is the parent.** It can signal the daemon and, on Unix, reap it.
-//!    A self-watch cannot help with either.
-//! 4. **A wedged daemon is exactly the one a self-watch cannot reap**, and
-//!    exactly the one worth reaping.
-//!
-//! # Why Unix forces this shape
-//!
-//! There is no general Unix mechanism by which the kernel kills process B
-//! when unrelated process A exits. `PR_SET_PDEATHSIG` binds a process to its
-//! own immediate parent -- which for a broker-launched daemon is the broker,
-//! not the caller -- and additionally fires on parent *thread* exit. A PID
-//! namespace does bind lifetimes in the kernel, but only to the namespace's
-//! own init, which means restructuring the process tree. `cgroup.kill` and
-//! FreeBSD's reaper make a kill reliable once something decides to issue it;
-//! neither makes it automatic. Windows alone can enforce the binding, through
-//! a job object.
-//!
-//! So on two of three platforms a watcher is not a fallback, it is the
-//! implementation, and it belongs somewhere singular and long-lived. That is
-//! the broker.
-//!
-//! # Portability
-//!
-//! Liveness and signalling go through `running_process`, whose
-//! `verify_pid::process_is_alive` opens a handle rather than testing a number
-//! -- a pidfd on Linux, a kqueue subscription on macOS, a process handle on
-//! Windows. A handle cannot silently retarget when the kernel reuses a PID,
-//! which a bare `kill(pid, 0)` poll can. No `cfg` fan-out appears in this
-//! module.
-//!
-//! # PID-Key, not bare PID
-//!
-//! A handle-based liveness probe closes one reuse window but not the one
-//! that matters here: the requester table is a long-lived map keyed on a
-//! `u32` the kernel is free to hand to an unrelated process the moment the
-//! original requester exits. A bare-PID table would then read that unrelated
-//! process's liveness as proof the original requester is still around, and
-//! keep a route alive (or worse, in a differently-shaped table, direct an
-//! action at the wrong process) indefinitely.
-//!
-//! The fix is the same identity pairing `broker_lease` and
-//! `terminate::is_same_process` already use for the same reason: `(pid,
-//! start_token)`, where `start_token` is the process's creation time,
-//! resolved through `platform::process::inspect::process_start_token` *at
-//! the moment the requester is recorded*, while it is known to be alive
-//! because it is the peer of the connection making the request. Liveness
-//! later means "a process with this pid exists AND its start token still
-//! equals the recorded one" -- see [`requester_is_alive`].
-//!
-//! A start token that cannot be resolved at record time is not treated as
-//! "assume dead" or "assume alive": it is [`RequesterKey::Unidentified`],
-//! and a route holding one is permanently exempt from [`RouteVerdict::Reap`].
-//! See that variant's docs for why.
+//! * Handle-based probes go through `running_process::verify_pid::process_is_alive`
+//!   (pidfd on Linux, kqueue on macOS, process handle on Windows).
+//! * Requesters are keyed by [`PidKey`] (`(pid, start_token)` resolved at
+//!   record time via `platform::process::inspect::process_start_token`), so
+//!   kernel PID reuse cannot keep a dead route alive ([`requester_is_alive`]).
+//! * If `start_token` cannot be resolved at record time, the entry is stored
+//!   as [`RequesterKey::Unidentified`], permanently exempting the route from
+//!   [`RouteVerdict::Reap`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

@@ -1,7 +1,7 @@
-//! soldr#2442 slice 2 — `soldr broker status` queries the running broker over
-//! its control socket and prints an admin STATUS snapshot; with no broker
-//! bound it prints a clean "not running" line and exits 0 so scripts can probe
-//! without starting anything.
+//! `soldr broker status` queries the running broker over its control socket
+//! and prints an admin STATUS snapshot; with no broker bound it prints a clean
+//! "not running" line and exits 0 so scripts can probe without starting
+//! anything (soldr#2442).
 
 use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;

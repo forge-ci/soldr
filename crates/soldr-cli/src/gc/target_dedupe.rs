@@ -1,53 +1,25 @@
-//! Content-addressed dedupe of workspace-independent `target/` outputs
-//! across worktrees (soldr#4033, follow-up to soldr#4031).
+//! Offline content-addressed (blake3) dedupe of workspace-independent
+//! `target/` outputs across worktrees (soldr#4033).
 //!
-//! zccache already links cached rlib/rmeta into each worktree when the
-//! probed pair supports it, but two classes of output still get one full
-//! copy per worktree:
+//! Collapses already-produced byte-identical `deps/*.rlib`, `deps/*.rmeta`,
+//! and `build/*/out/**` files into a shared store without attempting unsound
+//! build-script caching (Cargo still decides when build scripts rerun).
 //!
-//! 1. build-script outputs (`target/<profile>/build/<pkg>-<hash>/out/**`),
-//!    which are not rustc invocations and so never pass through the
-//!    wrapper; and
-//! 2. dependency artifacts delivered by plain COPY (ext4 without reflink,
-//!    or cache and target on different volumes).
+//! ## Safety invariants
 //!
-//! # Why an offline dedupe pass, not build-script caching
-//!
-//! Caching build scripts as a unit is unsound in general: a build script
-//! may read any file or env var, probe the host (pkg-config, compilers),
-//! and its `rerun-if-*` directives are advisory and often absent. Keying a
-//! cache on "crate id + script hash + declared inputs" would replay stale
-//! output whenever an undeclared input changed. Deduplicating the bytes a
-//! build script *already produced* has none of that risk: cargo still
-//! decides when to rerun it, and we only collapse files that are already
-//! byte-identical (blake3) into one stored copy.
-//!
-//! # Safety rules
-//!
-//! * Only immutable artifacts are touched: `deps/*.rlib` / `deps/*.rmeta`
-//!   (rustc writes these to a temp file and renames, never in place) and
-//!   files under `build/*/out/`.
-//! * Every artifact is only ever *reflinked* (copy-on-write). Build
-//!   scripts commonly rewrite `OUT_DIR` files in place with `fs::write`,
-//!   which on a hardlink would corrupt every other worktree (zccache#1791).
-//!   A reflink gives each path its own inode, so an in-place write only
-//!   un-shares that one file.
-//! * `deps/` artifacts are never hardlinked (soldr#4333). rustc opens an
-//!   existing `.rmeta`/`.rlib` for writing when it rebuilds the unit, so a
-//!   read-only shared inode made the next rebuild of that unit fail with
-//!   "Permission denied". On a volume without reflink (ext4) `deps/` is
-//!   simply not deduplicated. A `deps/` file an older soldr hardlinked to
-//!   the `hard/` store is detached back into a private writable copy; the
-//!   store blob itself is never chmod-ed, and is pruned once unreferenced.
-//! * A target with a live cargo build is skipped; for the rest, every
-//!   `.cargo-lock` is held for the whole pass so no build can start
-//!   mid-rewrite. Files younger than `min_age_secs`, smaller than
-//!   `min_size`, or changed while being hashed are left alone.
-//! * Hardlinks never cross volumes: the store is only used for files on
-//!   the same device as the store.
-//!
-//! Needs device/inode/link-count identity from `soldr_platform`; where the
-//! host has none (Windows) the pass reports `unsupported`.
+//! * **Reflink (CoW) only — never hardlink:** build scripts rewrite `OUT_DIR`
+//!   in place (`fs::write` on a hardlink corrupts other worktrees,
+//!   zccache#1791), and rustc opens existing `.rmeta`/`.rlib` for writing on
+//!   rebuild (read-only shared inodes fail with `EACCES`, soldr#4333).
+//!   Volumes without reflink (e.g. ext4) skip `deps/`; legacy `hard/`
+//!   hardlinks are detached into private writable copies without chmod-ing
+//!   store blobs.
+//! * **Locking & eligibility:** targets with a live cargo build are skipped;
+//!   `.cargo-lock` is held across the pass; files younger than `min_age_secs`,
+//!   smaller than `min_size`, or modified during hashing are skipped. Same-
+//!   device checks restrict `deps/` store deduplication to the store's
+//!   filesystem; hosts without device/inode/link-count identity (Windows)
+//!   report `unsupported`.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};

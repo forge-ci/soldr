@@ -101,7 +101,7 @@ pub struct InstallArgs {
     /// Print the resolution plan and exit without fetching/building.
     #[arg(long)]
     pub dry_run: bool,
-    /// Record a trust-on-first-use sha256 pin (Phase 3 honors it fully).
+    /// Forward `--locked` when building from source via `cargo install`.
     #[arg(long)]
     pub locked: bool,
 }

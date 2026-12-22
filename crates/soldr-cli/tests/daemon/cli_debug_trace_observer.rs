@@ -1,7 +1,6 @@
-//! soldr#2546 slice 2 — GREEN fixture: `soldr --debug cargo build` records
-//! the direct cargo child AND at least one live descendant through the
-//! running-process observer (`with_observer_and_command`,
-//! running-process#1023).
+//! `soldr --debug cargo build` records the direct cargo child AND at least one
+//! live descendant through the running-process observer
+//! (`with_observer_and_command`, running-process#1023, soldr#2546).
 //!
 //! The fake cargo spawns a short-lived grandchild (`sleep` / `ping`), so the
 //! observed tree is soldr -> fake cargo -> grandchild — the depth the
@@ -80,8 +79,8 @@ fn debug_build_records_the_direct_child_and_a_descendant() {
     );
 
     // Headless --debug builds take the diagnostic capture mode on Unix
-    // (post-hoc attach, slice 3); Windows keeps the observed
-    // inherited-stdio spawn, whose Job Object discovers descendants.
+    // (post-hoc attach); Windows keeps the observed inherited-stdio spawn,
+    // whose Job Object discovers descendants.
     let windows = matches!(
         soldr_platform::host::facts::os(),
         soldr_platform::host::facts::HostOs::Windows
@@ -179,12 +178,11 @@ fn without_debug_the_observed_path_is_not_used() {
     );
 }
 
-/// soldr#2546 slice 3: the capture front-door modes own their pipes, so
-/// descendant observation attaches to the spawned cargo pid post-hoc
-/// (running-process#1026's `observe_launched_tree`). A real cached
-/// compile through a private daemon proves the attach end-to-end: rustc
-/// shim processes are cargo's descendants and must appear in the
-/// capture-mode timeline.
+/// Capture front-door modes own their pipes, so descendant observation attaches
+/// to the spawned cargo pid post-hoc (running-process#1026's
+/// `observe_launched_tree`, soldr#2546). A real cached compile through a
+/// private daemon proves the attach end-to-end: rustc shim processes are
+/// cargo's descendants and must appear in the capture-mode timeline.
 #[test]
 fn debug_cached_capture_mode_records_descendants() {
     // The post-hoc attach rides the Unix polling monitors; Windows'

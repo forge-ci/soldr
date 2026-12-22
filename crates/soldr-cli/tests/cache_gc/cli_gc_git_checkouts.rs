@@ -1,4 +1,4 @@
-//! Integration tests for the cargo_git_checkouts walker (#323 slice 3).
+//! Integration tests for the `cargo_git_checkouts` walker (#323).
 //!
 //! Sandbox `$CARGO_HOME` to a tempdir so the walker never touches the
 //! developer's real `~/.cargo`.

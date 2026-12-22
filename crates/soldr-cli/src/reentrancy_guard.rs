@@ -1,47 +1,18 @@
-//! Process re-entrancy guard (soldr#2547 / soldr#2566, first slice).
+//! Process re-entrancy guard.
 //!
-//! Every Soldr process stamps `IN_SOLDR_PID=<its pid>` into the environment
-//! its children inherit. An ordinary Soldr CLI entry that inherits a foreign
-//! marker is a `soldr -> tool -> ... -> soldr` re-entry — the class behind
-//! months of hang-shaped incidents (a broker probing `soldr --version`,
-//! delegation spawn storms, nested daemon launches). Sanctioned re-entries
-//! are mechanically distinguishable: compiler-wrapper invocations, multicall
-//! shim identities, and internal spawn edges that already carry their own
-//! marker variables.
+//! Every Soldr process exports `IN_SOLDR_PID=<pid>` unconditionally so child
+//! processes can judge their parentage. Enforcement is **on by default**: an
+//! ordinary CLI entry inheriting a foreign marker prints a diagnostic and exits 1
+//! unless it is a sanctioned re-entry (compiler wrapper, multicall shim identity,
+//! or an internal spawn edge carrying [`SANCTIONED_EDGE_ENV_VARS`]).
 //!
-//! **Enforcement is on by default** (soldr#2739, closing soldr#2547's
-//! endgame): an unsanctioned re-entry is an immediate diagnostic + exit 1
-//! rather than a silent recursive process tree. Marker stamping happens
-//! unconditionally so a child can always judge its parentage, whichever mode
-//! the parent ran under.
+//! `SOLDR_REENTRANCY_GUARD=off` is the sole emergency escape hatch; unrecognized
+//! values are a hard error and never silently fall back.
 //!
-//! Per-lane opt-in was fragile in exactly the way default-on fixes.
-//! soldr#2566 enabled the guard by exporting `strict` from eleven workflows;
-//! soldr#2698 then found a lane that had escaped that sweep, i.e. the
-//! configuration silently did not apply where it was most needed. A default
-//! cannot be missed off a new workflow.
-//!
-//! `SOLDR_REENTRANCY_GUARD=off` is the single escape hatch, and it is
-//! emergency-only: it exists so a user blocked by a false positive can make
-//! progress while the false positive is reported, not as a supported
-//! configuration. **An unrecognised value is a hard error**, never a silent
-//! fallback in either direction — a typo like `SOLDR_REENTRANCY_GUARD=strck`
-//! must not quietly disable a safety check, and under the old opt-in default
-//! it would have.
-//!
-//! ### Why the role set is three, not seven
-//!
-//! soldr#2547 item 2 sketched seven roles; [`Role`] implements three
-//! (`FrontDoor`, `Wrapper`, `Broker`). This is deliberate: `soldr-daemon` is
-//! dispatched as a multicall shim identity (`shim_identity` in [`decide`])
-//! and exempted before role-based edge checks, so a separate `Daemon` role
-//! variant is not needed. The remaining three — version-probe,
-//! version-trampoline and self-relocate — are *edges*, not identities: they
-//! describe how a single process was entered, they already carry their own
-//! marker variables, and they are matched as such by
-//! [`SANCTIONED_EDGE_ENV_VARS`]. Modelling them as roles would mean a process
-//! claiming to *be* a trampoline, which is not a thing that outlives the
-//! exec.
+//! [`Role`] intentionally models three roles (`FrontDoor`, `Wrapper`, `Broker`):
+//! `soldr-daemon` is exempted via `shim_identity` in [`decide`], while
+//! version-probe, version-trampoline, and self-relocate are single-hop spawn
+//! edges matched through [`SANCTIONED_EDGE_ENV_VARS`].
 
 mod mode;
 
@@ -138,24 +109,13 @@ pub(crate) fn own_role(raw_args: &[String], wrapper_invocation: bool) -> Role {
     Role::FrontDoor
 }
 
-/// soldr#2547 item 4's matrix, as a deny-list of one.
+/// Parent-role / edge policy matrix (deny-list by design so other sanctioned
+/// edges remain allowed).
 ///
-/// Written this way on purpose. The guard runs strict in soldr's own CI, so a
-/// matrix that enumerated what is *allowed* would reject every edge nobody
-/// thought to list — turning an unfinished table into a broad outage. Every
-/// pair keeps today's behaviour except the one the incident named.
-///
-/// That pair: a **broker** must never authorize a user-facing global-version
-/// probe. `probe_version` spawns `<global soldr> --version` carrying
-/// `SOLDR_GLOBAL_DELEGATING`, which the flat allowlist accepted from anyone —
-/// so `soldr-broker broker serve -> soldr --version`, the exact shape that
-/// consumed a core for 17 s and pushed broker readiness past its deadline,
-/// was *sanctioned*. A top-level front door probing the global version stays
-/// legitimate, which is why the rule keys on the parent's role rather than on
-/// the edge alone.
-///
-/// `is_delegation_exempt` already stops a broker from reaching the probe, so
-/// this is the structural backstop for that policy, not its only enforcement.
+/// - `LINT_EXTRA_EDGE`: permitted only from a `FrontDoor` parent.
+/// - `GLOBAL_DELEGATION_EDGE`: denied from a `Broker` parent (structural
+///   backstop behind `is_delegation_exempt` so `soldr-broker` cannot spawn
+///   `<global soldr> --version`), while front-door probes remain allowed.
 fn edge_permitted(parent_role: Option<Role>, edge: &str) -> bool {
     match edge {
         LINT_EXTRA_EDGE => parent_role == Some(Role::FrontDoor),

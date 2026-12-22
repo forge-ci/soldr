@@ -1,65 +1,18 @@
-//! A spawned fixture child whose deadline is real on every OS (soldr#3128).
+//! Spawned fixture child with enforceable deadlines on every OS (soldr#3128,
+//! soldr#3197).
 //!
-//! The shape this replaces, written out because it looks correct and is not:
-//!
-//! ```ignore
-//! let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-//! if try_wait_for(&mut child, budget)?.is_none() {
-//!     let _ = child.kill();
-//!     let output = child.wait_with_output()?;   // <-- can block forever
-//!     panic!("timed out\nstdout:\n{}", ...);    // <-- therefore never runs
-//! }
-//! ```
-//!
-//! Two independent defects, both observed on the Windows target-run lanes in
-//! soldr#3128, where the fixture's own 100 s panic never printed and nextest
-//! reported a bare 300 s `TIMEOUT` with empty captured output:
-//!
-//! 1. **`kill()` is one process, the deadline covers a tree.** On Windows
-//!    `Child::kill` is `TerminateProcess` on the direct child only; on Unix it
-//!    is `SIGKILL` to one pid. A `soldr cargo build` fixture has a cargo child
-//!    and rustc/shim grandchildren, and every one of them inherited the piped
-//!    stdout/stderr handles. Killing the root leaves the pipe *open*, because
-//!    a pipe reaches EOF only when the last writer closes it.
-//! 2. **Collection is unbounded.** `wait_with_output()` reads both pipes to
-//!    EOF, so with a surviving grandchild holding a write handle it never
-//!    returns -- and the panic that carries the diagnostic is on the line
-//!    after it. The normal-exit path has the same exposure: a build that
-//!    exits 0 while a lingering descendant holds the pipe hangs there too.
-//!
-//! So this module fixes both halves at once:
-//!
-//! * pipes are drained by threads started at spawn time into shared buffers,
-//!   so the child can never stall on a full pipe and a *snapshot* of whatever
-//!   arrived is available at any instant without blocking on EOF;
-//! * the timeout path terminates the whole process tree through
-//!   [`soldr_platform::process::terminate::terminate_tree`] -- the same verified
-//!   leaves-first walk (Windows) / process-group signal (Unix) the cargo front
-//!   door uses for its own timeouts -- and then waits only a bounded grace for
-//!   the drains to settle before returning what it has.
-//!
-//! On Unix the group signal only reaches descendants if the root is a group
-//! leader, so [`spawn_tracked`] applies
-//! [`soldr_platform::process::command::configure_process_group`]. A fixture
-//! spawning `soldr cargo ...` should additionally set
-//! `SOLDR_INTERNAL_INHERIT_PROCESS_GROUP=1`
-//! (`cargo_front_door::INHERIT_PARENT_PROCESS_GROUP_ENV`) so the front door
-//! keeps its cargo descendant in that same group instead of opening a new one
-//! of its own -- see `cli_cargo_doc_routes.rs`, which does the same.
-//!
-//! # A third defect: waiting before reading (soldr#3197)
-//!
-//! One process and no descendants is not enough either. `wait_timeout`
-//! followed by `wait_with_output` reads nothing until the child exits, so a
-//! child that writes more than the pipe buffer (64 KB on Linux) blocks in
-//! `write(2)` forever and the fixture reports a timeout with the output
-//! already sent. `run_soldr_with_timeout` hit exactly that when
-//! `soldr doctor --json` briefly grew to ~100 KB. Draining from spawn closes
-//! it, which is why [`TrackedChild::try_status`],
-//! [`TrackedChild::wait_for_exit`] and [`TrackedChild::wait_for_stdout`] exist:
-//! a fixture that must poll a child, or time its exit, can do so without ever
-//! holding an undrained pipe. `guards/piped_child_drain_lint.rs` fails the build
-//! when a test spawns a child with a piped stream it does not drain.
+//! Avoids three pipe/teardown deadlocks in `Child::kill()` + `wait_with_output()`:
+//! 1. **Tree termination:** `Child::kill` kills one PID while descendants hold
+//!    inherited stdio pipes. Timeouts call
+//!    [`soldr_platform::process::terminate::terminate_tree`] (leaves-first on
+//!    Windows; process-group signal on Unix via `configure_process_group`).
+//!    Fixtures running `soldr cargo ...` should set
+//!    `SOLDR_INTERNAL_INHERIT_PROCESS_GROUP=1` so cargo stays in that group.
+//! 2. **Bounded drain:** background threads drain pipes into shared buffers so
+//!    a lingering descendant cannot hang EOF.
+//! 3. **Drain from spawn:** reading starts immediately so output past the OS
+//!    pipe buffer (64 KB on Linux) cannot deadlock `write(2)` before exit;
+//!    enforced by `guards/piped_child_drain_lint.rs`.
 
 use std::io::Read;
 use std::process::{Child, Command, ExitStatus, Stdio};

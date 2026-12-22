@@ -461,13 +461,11 @@ fn emit_descendant_summary(
     );
 }
 
-/// soldr#2546 slice 3: descendant observation for the capture front-door
-/// modes, which own their pipe plumbing and therefore cannot route through
-/// [`run_observed_inheriting_stdio`]'s owned spawn. running-process#1026's
-/// `observe_launched_tree` attaches the per-OS descendant monitor to the
-/// already-spawned cargo pid; timeline and summary match the
-/// inherited-stdio mode's. Windows' monitor is spawn-tied upstream, so
-/// this attach observes nothing there today.
+/// Descendant observation for capture front-door modes, which own their pipe
+/// plumbing and cannot route through [`run_observed_inheriting_stdio`]'s
+/// owned spawn. Uses `observe_launched_tree` (running-process#1026) to attach
+/// the per-OS monitor post-hoc; Windows' monitor is spawn-tied upstream, so
+/// post-hoc attach observes nothing there.
 pub(crate) struct DescendantObservation {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pump: std::thread::JoinHandle<()>,

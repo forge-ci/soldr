@@ -225,10 +225,9 @@ fn two_daemons_against_one_root_never_coexist() {
 
 #[test]
 fn losing_daemon_leaves_the_state_db_openable() {
-    // The failure mode #1814 is really about: a coexisting second daemon
-    // holds `state.sqlite3`, so the incumbent's own opens start failing with
-    // `DatabaseAlreadyOpen`. With the guard holding, a rejected second
-    // daemon must leave the state DB exactly as openable as before.
+    // Issue #1814: a rejected second daemon must not disrupt the incumbent's
+    // state-DB handles (`targets.sqlite3` / `builds.sqlite3`) or leave the
+    // SQLite databases locked or unopenable.
     let cache_root = unique_temp_dir("single-instance-db-cache");
     let home_root = unique_temp_dir("single-instance-db-home");
     // soldr#3193: stop the broker this HOME spawns when the test ends.
@@ -241,27 +240,50 @@ fn losing_daemon_leaves_the_state_db_openable() {
     );
 
     let second = spawn_daemon(&cache_root, &home_root);
-    let _ = second.wait_bounded(LOSER_EXIT_TIMEOUT);
+    let loser = second.wait_bounded(LOSER_EXIT_TIMEOUT);
+    if loser.timed_out {
+        stop_daemon(&cache_root, first);
+        panic!(
+            "second daemon did not exit within {LOSER_EXIT_TIMEOUT:?} ({})\nstdout:\n{}\nstderr:\n{}",
+            loser.disposition(),
+            loser.stdout_lossy(),
+            loser.stderr_lossy()
+        );
+    }
 
-    // The incumbent still answers, which is only possible if its own
-    // state-DB access never lost the file lock to the rejected daemon.
+    // The incumbent still answers both status and DB-backed target-registry
+    // queries after rejecting the challenger.
     let sock = direct_sock(&cache_root);
     assert!(
         settled(|| soldr_cli::daemon::client::status(&sock)).is_ok(),
         "incumbent daemon stopped serving after a second daemon was rejected"
     );
-
-    // And no contention was ever recorded against the state DB. This is the
-    // #1814 acceptance criterion ("zero DatabaseAlreadyOpen errors") applied
-    // to the two-daemon scenario specifically.
-    let contention_log = cache_root.join("logs").join("redb-contention.jsonl");
-    let contention = std::fs::read_to_string(&contention_log).unwrap_or_default();
     assert!(
-        !contention.contains("budget-exhausted"),
-        "a rejected second daemon must not cause state-DB open failures; \
-             {} contained:\n{contention}",
-        contention_log.display()
+        settled(|| soldr_cli::daemon::client::list_target_registry(&sock)).is_ok(),
+        "incumbent daemon failed DB-backed target registry query after rejecting second daemon"
     );
 
-    stop_daemon(&cache_root, first);
+    // Stop the incumbent cleanly and verify its stderr recorded no SQLite lock
+    // errors and `targets.sqlite3` / `builds.sqlite3` remain openable on disk.
+    let _ = soldr_cli::daemon::client::shutdown(&sock);
+    let incumbent = first.wait_bounded(Duration::from_secs(5));
+    let incumbent_stderr = incumbent.stderr_lossy();
+    assert!(
+        !incumbent_stderr.contains("SQLITE_BUSY")
+            && !incumbent_stderr.contains("database is locked"),
+        "a rejected second daemon must not cause SQLite lock errors in the incumbent;\nstderr:\n{incumbent_stderr}"
+    );
+
+    let registry = soldr_cli::cache_lib::target_registry::TargetRegistry::open(
+        &cache_root.join("targets.sqlite3"),
+    )
+    .expect("targets.sqlite3 must remain openable after second daemon is rejected");
+    registry
+        .list()
+        .expect("targets.sqlite3 must remain queryable after second daemon is rejected");
+
+    let builds_db =
+        soldr_cli::cache_lib::state_store::DbPath::new(cache_root.join("builds.sqlite3"));
+    soldr_cli::daemon::db::open_handle(&builds_db)
+        .expect("builds.sqlite3 must remain openable after second daemon is rejected");
 }

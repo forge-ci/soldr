@@ -99,8 +99,8 @@ fn run_command_capturing_cargo_json(
     let _signals = prepare_cargo_child(command)?;
     let mut child = debug_trace::spawn_traced(command, "cargo JSON capture")
         .map_err(|err| SoldrError::Other(format!("spawn cargo for JSON capture failed: {err}")))?;
-    // soldr#2546 slice 3: capture modes own their pipes, so descendant
-    // observation attaches to the spawned pid post-hoc.
+    // Capture modes own their pipes, so descendant observation attaches to
+    // the spawned pid post-hoc.
     let observation =
         debug_trace::DescendantObservation::attach(child.id(), "cargo JSON capture", guard.cloned());
     let stamp = line_stamp_anchor(std::io::IsTerminal::is_terminal(&std::io::stdout()));
@@ -277,10 +277,10 @@ fn run_command_inheriting_stdio(
     guard: Option<&Arc<NestedCargoGuard>>,
 ) -> Result<std::process::ExitStatus, SoldrError> {
     if debug_trace::enabled() {
-        // soldr#2546 slice 2: under --debug the inherited-stdio mode runs
-        // through the running-process observer so the timeline records
-        // descendants (rustc, build scripts) rather than only the direct
-        // cargo child. running-process owns containment for this spawn.
+        // Under `--debug` the inherited-stdio mode runs through the
+        // running-process observer so the timeline records descendants
+        // (rustc, build scripts) rather than only the direct cargo child.
+        // running-process owns containment for this spawn.
         return debug_trace::run_observed_inheriting_stdio(
             command,
             "cargo",
@@ -338,7 +338,7 @@ fn run_command_capturing_diagnostic_tail(
     let mut child = debug_trace::spawn_traced(command, "cargo diagnostic capture").map_err(|err| {
         SoldrError::Other(format!("spawn cargo for diagnostic capture failed: {err}"))
     })?;
-    // soldr#2546 slice 3: same post-hoc descendant attach as JSON capture.
+    // Same post-hoc descendant attach as JSON capture.
     let observation = debug_trace::DescendantObservation::attach(
         child.id(),
         "cargo diagnostic capture",

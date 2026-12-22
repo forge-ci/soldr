@@ -1,55 +1,20 @@
-//! `soldr archive` - bundle a built `soldr` binary plus `soldr-daemon`
-//! and bundled tools (`crgx`, `cargo-chef`) into
-//! a single deployable `.tar.zst` archive.
+//! `soldr archive` — bundle a built `soldr` binary, its `soldr-daemon`
+//! multicall alias, optional bundled tools (`crgx`, `cargo-chef`), and
+//! `manifest.json` into a deployable `.tar.zst` archive (issue #858).
 //!
-//! Issue #858 (sub-issue of #853): the release workflow used to hand-roll
-//! this packaging in a long YAML shell step that fetched the matching
-//! zccache release, source-built crgx + cargo-chef, staged everything
-//! under `dist/package/`, and piped a `tar` into `zstd -19`.
-//! That logic is brittle (cross-platform `find`/`sed`/`tar` flag drift)
-//! and hard to test outside CI. This subcommand ports the staging +
-//! compression half into Rust so any developer can locally produce a
-//! deployable bundle with:
+//! ## Archive layout & resolution
 //!
-//! ```text
-//! soldr cargo build --release --target x86_64-pc-windows-msvc
-//! soldr archive --target x86_64-pc-windows-msvc \
-//!     --output dist/soldr-vX.Y.Z-x86_64-pc-windows-msvc.tar.zst
-//! ```
+//! Entries are flat at the archive root (one level deep, matching
+//! `setup-soldr`): `soldr[.exe]`, `soldr-daemon[.exe]`, optional
+//! `crgx[.exe]` and `cargo-chef[.exe]`, and `manifest.json` (soldr version,
+//! target, embedded zccache version, entry list).
 //!
-//! ## What lands inside
-//!
-//! Output is a flat tar.zst with the following entries at the archive
-//! root (every entry is intentionally one level deep — matches the
-//! release-workflow contract `setup-soldr` already consumes):
-//!
-//! - `soldr` / `soldr.exe` - the staged binary.
-//! - `soldr-daemon` / `soldr-daemon.exe` - multicall alias of soldr.
-//! - `crgx` / `crgx.exe` - bundled crgx (optional).
-//! - `cargo-chef` / `cargo-chef.exe` - bundled cargo-chef (optional).
-//! - `manifest.json` - minimal descriptor (soldr version + target +
-//!   embedded zccache version + entry list).
-//!
-//! ## Bundled binary resolution
-//!
-//! `soldr-daemon` is materialized from `soldr` in the same build target
-//! directory. The toolchain, clang, and native-cache shim
-//! names are materialized from `soldr` at install time, so no shim binaries
-//! are staged. `crgx` and `cargo-chef` are looked up under the managed-
-//! cache layout `<SoldrPaths::bin>/<crate>-<version>/<binary>`. Both
-//! bundled tools are optional: a missing tool is simply omitted, never
-//! network-fetched, which keeps `soldr archive` hermetic and testable.
-//!
-//! Tests inject fake binaries via the `ArchiveSources` struct so the
-//! whole pipeline can be exercised without touching `~/.soldr`.
-//!
-//! ## Compression
-//!
-//! Uses the same `kernal_api::archive::streaming::ZstdEncoder` as
-//! `cache_lib::save::save` but at level **19** (the release-workflow
-//! default — substantially smaller archives at the cost of CPU during
-//! `soldr archive` itself). zstd's built-in multithreading is enabled
-//! so the level-19 cost lands on every available core.
+//! `soldr-daemon` is materialized from `soldr` in the same target dir; shims
+//! are created at install time and not staged. Optional tools are read from
+//! `<SoldrPaths::bin>/<crate>-<version>/<binary>` and omitted if absent
+//! (never network-fetched; tests inject binaries via `ArchiveSources`).
+//! Compressed with multithreaded zstd level 19 via
+//! `kernal_api::archive::streaming::ZstdEncoder`.
 
 use kernal_api::archive::streaming;
 use std::fs::File;

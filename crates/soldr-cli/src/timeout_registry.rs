@@ -1,28 +1,12 @@
-//! One place that knows every timeout soldr honours (soldr#1838 Phase 3).
+//! Central registry of every timeout soldr honours.
 //!
-//! # Why
+//! Each entry stores a **function pointer to the production resolver** rather
+//! than restating defaults or parsing logic, so reported values cannot drift
+//! from runtime behavior.
 //!
-//! The timeout constants live in six files with no shared convention, and
-//! nothing reports the values actually in force. A user who sets
-//! `SOLDR_COMPILE_REPLY_TIMEOUT_SECS=600` has no way to confirm it took
-//! effect, and #1838's own table had to be assembled by hand from source.
-//!
-//! # Drift is the design constraint
-//!
-//! A registry that restates the defaults would be worse than none: it would
-//! agree with the code on the day it was written and quietly diverge after.
-//! So every entry holds a **function pointer to the real resolver** — the
-//! same call the production path makes. The registry cannot report a value
-//! the code does not use, because it is asking the code.
-//!
-//! # The one thing it can tell you that the resolver cannot
-//!
-//! Whether an override was *honoured*. Every parser here follows the rule
-//! #1837 established — a malformed override falls back to the default,
-//! never to "disabled" — which is the safe behaviour, but it is also
-//! silent. `SOLDR_COMPILE_REPLY_TIMEOUT_SECS=30m` looks set and does
-//! nothing. [`TimeoutSource::InvalidOverride`] is how `soldr doctor` says
-//! so.
+//! Timeout parsers fall back to their default on malformed overrides (never to
+//! "disabled"). [`TimeoutSource::InvalidOverride`] lets `soldr doctor` surface
+//! overrides that are set in the environment but ignored due to parse errors.
 
 use std::time::Duration;
 

@@ -64,31 +64,9 @@ pub(crate) const LINKER_ENV_VAR: &str = "SOLDR_LINKER";
 /// which meant it never ran on a default build and vanished entirely when the
 /// target cache was removed. This is its own gate.
 pub(crate) const EMBED_PACKED_DWARF_ENV_VAR: &str = "SOLDR_EMBED_PACKED_DWARF";
-/// Filename of the file-list manifest written next to the thin-slice bundle so
-/// downstream tooling can prove what landed in the slice without unpacking it.
-pub(crate) const THIN_MANIFEST_FILENAME: &str = "manifest.v2.json";
-/// Flag controlling the warm-restore short-circuit (issue #229). Default-on:
-/// after a successful `rust-plan save` soldr writes a sentinel describing the
-/// plan/job, and on the next `soldr cargo ...` invocation the matching
-/// `rust-plan restore` is skipped if the sentinel proves the `target/` tree
-/// is already in the exact state restore would produce. This preserves
-/// Cargo's mtime-based fingerprints across split CI steps. Set to a falsy
-/// value (`0` / `false` / `no` / `off` / empty, case-insensitive) to opt out;
-/// unset or any other value keeps the short-circuit enabled.
-pub(crate) const SKIP_WARM_RESTORE_ENV_VAR: &str = "SOLDR_RUST_PLAN_SKIP_WARM_RESTORE";
 /// Opt-in escape hatch for advanced workflows that intentionally inject
 /// soldr/zccache workspace-pinned state into `soldr cargo ...`.
 pub(crate) const TRUST_INHERITED_SOLDR_ENV_VAR: &str = "SOLDR_TRUST_INHERITED_ENV";
-/// Filename of the sentinel written next to the thin-slice bundle root after
-/// a successful `rust-plan save`. Read on the next invocation by
-/// `should_skip_warm_restore` to decide whether `rust-plan restore` would be
-/// a no-op-but-touches-mtimes operation against an already-warm `target/`.
-pub(crate) const WARM_RESTORE_SENTINEL_FILENAME: &str = "last-save.json";
-/// Maximum age of a warm-restore sentinel before it is treated as stale and
-/// ignored. Five minutes comfortably covers a normal `cargo test --no-run`
-/// followed by `cargo test` step pair on GitHub Actions while keeping the
-/// short-circuit from kicking in on later, unrelated jobs.
-pub(crate) const WARM_RESTORE_MAX_AGE_SECONDS: u64 = 5 * 60;
 
 /// Pin a specific soldr version to handle this invocation. Explicit
 /// `--as <version>` flag takes precedence over this env var.
@@ -96,32 +74,14 @@ const SOLDR_AS_ENV_VAR: &str = "SOLDR_AS";
 
 /// Collect argv as UTF-8, reporting a non-UTF-8 argument instead of panicking.
 ///
-/// soldr#2658 item 2: this used to be `std::env::args().collect()`, and
-/// `std::env::args` *panics* mid-iteration on an argument that is not valid
-/// Unicode. On Unix that is reachable with ordinary input -- paths are bytes,
-/// so `soldr cargo build --manifest-path <non-utf8-path>` was a raw Rust
-/// panic at `std/src/env.rs` with a backtrace note and no mention of soldr.
+/// `std::env::args()` panics mid-iteration on non-UTF-8 bytes (reachable on
+/// Unix with raw path bytes). The CLI dispatch layer is `&str`-typed and
+/// forwards argv to cargo, where lossy conversion would silently mangle paths
+/// into a wrong build, so non-UTF-8 arguments are refused with their index and
+/// raw bytes.
 ///
-/// Verified on the Docker Linux runner before this change:
-///
-/// ```text
-/// $ soldr $'--ÿþ-not-utf8'
-/// thread 'soldr-cli' panicked at library/std/src/env.rs:864:51:
-/// called `Result::unwrap()` on an `Err` value: "--ÿþ-not-utf8"
-/// ```
-///
-/// The rest of the CLI is `&str`-typed -- clap parsing, shim-identity and
-/// wrapper-invocation checks, the re-entrancy guard's argv classification --
-/// so genuinely carrying `OsString` end to end is a separate change. Lossy
-/// conversion would be worse than either: soldr mostly *forwards* argv to
-/// cargo, and a silently mangled path would produce a wrong build rather than
-/// a failed one. So this refuses, names the offending position, and shows the
-/// bytes.
-///
-/// Note the asymmetry with the environment, which was measured at the same
-/// time and needs no such handling: non-UTF-8 env var *values and names* both
-/// round-trip cleanly, because soldr inherits the environment rather than
-/// parsing it.
+/// Environment variables need no equivalent check: soldr inherits them without
+/// parsing, so non-UTF-8 env var names and values round-trip cleanly.
 fn collect_utf8_args(
     args: impl Iterator<Item = std::ffi::OsString>,
 ) -> Result<Vec<String>, String> {

@@ -1,23 +1,7 @@
-//! Garbage-collect stale Cargo `target/` directories and orchestrate
-//! the auto-GC tiers. Extracted from `main.rs` as part of issue #339;
-//! split into sub-modules in 2026-05 once the production surface
-//! crossed 2k LOC.
-//!
-//! Sub-module map:
-//!
-//! - [`walks`] — filesystem walkers for `cargo_registry_src` and
-//!   `cargo_git_checkouts` plus the shared directory sizer.
-//! - [`purge`] — confirmation prompt, parallel deletion worker pool,
-//!   `gc purge --registry-src` / `--git-checkouts` commands, and the
-//!   per-summary helpers used by the top-level dispatch entry.
-//! - [`rustup_toolchain`] — `gc purge --kind rustup_toolchain`
-//!   (soldr#3507): enumeration of the caller + managed rustup homes,
-//!   the protected-name selection rails, and the delegation to
-//!   `rustup toolchain uninstall`.
-//! - [`cargo_native`] — `gc cargo`, `gc locations`, `gc sweep` and
-//!   the nightly-cargo wrapper `invoke_cargo_native_gc`.
-//! - [`auto`] — auto-GC background machinery driven by the cargo
-//!   front door (`maybe_kick_auto_gc`).
+//! Garbage-collect stale Cargo `target/` directories, caches, and
+//! toolchains, and orchestrate the auto-GC tiers. See the submodule
+//! declarations below for the individual walkers, purge workers, and
+//! disk-pressure policies.
 
 use crate::cache::print_json;
 use crate::core::{SoldrError, SoldrPaths};
@@ -258,9 +242,9 @@ pub(super) const KIND_RUSTUP_TOOLCHAIN: &str = "rustup_toolchain";
 pub(super) const PURGE_SAFETY_DERIVED: &str = "derived";
 pub(super) const PURGE_SAFETY_PRIMARY: &str = "primary";
 
-/// Taxonomy kinds accepted by `gc list --kind` / `gc purge --kind`
-/// (#323 slice 2). The CLI's clap `ValueEnum` converts into this so the
-/// gc module owns its own taxonomy without re-exporting clap types.
+/// Taxonomy kinds accepted by `gc list --kind` / `gc purge --kind`.
+/// The CLI's clap `ValueEnum` converts into this so the gc module owns its
+/// own taxonomy without re-exporting clap types.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GcListKindFilter {
     CargoTarget,
@@ -329,10 +313,8 @@ impl GcListKindFilter {
 }
 
 // gc list / gc summary entries follow their own schema version,
-// independent of the global JSON_SCHEMA_VERSION used by other commands.
-// Bumped from 1 to 2 in #323 slice 1 when kind + purge_safety were added.
-// Bumped to 3 in soldr#2134 when `in_worktree` was added, following the
-// same convention slice 1 used for `kind` + `purge_safety`.
+// independent of the global JSON_SCHEMA_VERSION used by other commands:
+// v2 added `kind` + `purge_safety` (#323); v3 added `in_worktree` (soldr#2134).
 pub(super) const GC_JSON_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone, Copy)]
@@ -554,7 +536,7 @@ pub(super) struct GcListEntryOutput {
     pub(super) in_worktree: Option<bool>,
     /// `<name>@<version>` parsed from the directory name. Present on
     /// `cargo_registry_src` entries and omitted (via `skip_serializing_if`)
-    /// on `cargo_target` entries that lack the concept (#323 slice 2).
+    /// on `cargo_target` entries that lack the concept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) owner_crate: Option<String>,
     /// Workspace owning a target-derived entry.

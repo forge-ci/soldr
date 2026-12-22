@@ -1085,8 +1085,8 @@ fn soldr_workspace_metadata_dogfood() {
 // For each triple we assert:
 //   - If it's in soldr's supported subset ({x86_64, aarch64} ×
 //     {pc-windows-msvc, apple-darwin, unknown-linux-gnu,
-//     unknown-linux-musl}) → classify_target returns Ok with the
-//     expected attrs.
+//     unknown-linux-musl}, plus x86_64-pc-windows-gnu) →
+//     classify_target returns Ok with the expected attrs.
 //   - Otherwise → returns Err. This protects against the fuzzy
 //     matcher silently routing some `wasm32-...` or
 //     `riscv64gc-...` to one of the supported arms.

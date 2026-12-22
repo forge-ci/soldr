@@ -10,7 +10,7 @@ description = "Tiny crate used by examples/docker-cross-win to prove a Linux Doc
 # mostly test the registry, not the cross-compile path.
 [dependencies]
 
-# Match soldr's release profile shape so the produced .exe is small.
+# Compact release profile for the cross-compile demo .exe.
 [profile.release]
 opt-level = "z"
 lto = true

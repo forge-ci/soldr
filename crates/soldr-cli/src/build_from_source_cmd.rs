@@ -1,45 +1,20 @@
 //! `soldr build-from-source <tool> --target <triple>` — source-build a
-//! whitelisted soldr-managed tool (today: `crgx`, `cargo-chef`) for an
-//! arbitrary Rust target triple and deposit the resulting binary into
-//! `~/.soldr/bin/<tool>-from-source/<version>/<triple>/<tool>[.exe]`
-//! with a sha256 sidecar.
+//! whitelisted bundled tool (`crgx`, `cargo-chef`) for a target triple into
+//! `~/.soldr/bin/<tool>-from-source/<version>/<triple>/<tool>[.exe]` with a
+//! sha256 sidecar (issue #859).
 //!
-//! Sub-issue #859 of meta #853. Motivation: the release pipeline already
-//! source-builds these tools in some lanes via inline shell because
-//! upstream does not always ship prebuilt binaries for every target
-//! (notably `aarch64-apple-darwin` for cargo-chef per CLAUDE.md). This
-//! command lifts that shell into a first-class soldr verb so any
-//! developer can locally produce a cross-compiled tool binary with:
+//! ## Rules
 //!
-//! ```text
-//! soldr build-from-source crgx --target aarch64-apple-darwin
-//! soldr build-from-source cargo-chef --target aarch64-apple-darwin
-//! ```
-//!
-//! Modelled on the former managed-zccache source-build path for
-//! the retry budget, staging dir handling, and sha256 sidecar shape.
-//!
-//! ## Hard rules
-//!
-//! - **Whitelisted tools only.** Anything outside the whitelist errors
-//!   with a directive listing the supported names. This keeps the verb
-//!   focused on tools soldr actually bundles — generic `cargo install`
-//!   passthrough belongs in `soldr cargo install`, not here.
-//! - **Direct cargo invocation, cached rustc.** Resolves cargo via
-//!   `binaries::resolve_toolchain_binary("cargo")` and clears inherited
-//!   `RUSTC_WRAPPER` / `RUSTC_WORKSPACE_WRAPPER` so the spawn never
-//!   re-enters soldr's cargo front-door machinery recursively — see
-//!   `crates/soldr-cli/src/toolchain.rs`'s `cargo_install_plugin` for
-//!   the same pattern. It then opts back into compile caching by
-//!   pointing `RUSTC_WRAPPER` at soldr's compiler-named zccache
-//!   wrapper shim (issue #1788), so tool source builds hit the shared
-//!   object cache instead of recompiling every dependency cold on each
-//!   fresh machine/container. `SOLDR_SOURCE_BUILD_CACHE=off` (or the
-//!   standard `ZCCACHE_DISABLE=1`) restores the fully-uncached spawn.
-//! - **Default version comes from the registry.** `version: None`
-//!   resolves through `known_tools::lookup_by_crate(tool).pinned_version`
-//!   so the default matches what every other soldr resolution path uses
-//!   for that crate. An explicit `--version` wins.
+//! * **Whitelisted tools only:** unknown crate names error with the supported
+//!   list (generic source installs use `soldr cargo install`).
+//! * **Direct cargo, cached rustc:** resolves cargo via
+//!   `binaries::resolve_toolchain_binary("cargo")`, clears inherited
+//!   `RUSTC_WRAPPER`/`RUSTC_WORKSPACE_WRAPPER` to avoid recursive front-door
+//!   entry, then sets `RUSTC_WRAPPER` to soldr's compiler-named zccache shim
+//!   (issue #1788). `SOLDR_SOURCE_BUILD_CACHE=off` or `ZCCACHE_DISABLE=1`
+//!   disables caching.
+//! * **Version resolution:** `version: None` uses
+//!   `known_tools::lookup_by_crate(tool).pinned_version`; `--version` wins.
 
 use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};

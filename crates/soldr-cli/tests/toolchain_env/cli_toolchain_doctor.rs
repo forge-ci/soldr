@@ -1,8 +1,6 @@
-//! Integration tests for `soldr toolchain doctor [--json]` (issue #407
-//! Phase 4). The subcommand exposes env-detection probes that
-//! setup-soldr#133 will consume to delegate its TS modules
-//! (`detect-musl-cc.ts`, `detect-shared-target-warning.ts`,
-//! env-detection helpers from `diagnostics.ts`) to the soldr binary.
+//! Integration tests for `soldr toolchain doctor [--json]` (issue #407).
+//! Exposes env-detection probes (`detect-musl-cc`, shared-target warning,
+//! host diagnostics) consumed by setup-soldr#133.
 
 #![allow(unused_imports)]
 

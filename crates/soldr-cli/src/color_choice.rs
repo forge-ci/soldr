@@ -1,60 +1,16 @@
-//! The canonical stderr/stdout color rule (soldr#3437, unifying the six predicates).
-//!
-//! # The ruling
+//! Canonical stderr/stdout ANSI color gate and paint helper (soldr#3437).
 //!
 //! ```text
-//! color = NO_COLOR unset AND (GITHUB_ACTIONS is set OR the surface's own
-//!                              stream is a terminal)
+//! color = NO_COLOR unset AND (GITHUB_ACTIONS is set OR stream is a terminal)
 //! ```
 //!
-//! soldr#3437 found six hand-rolled "should this surface be colored"
-//! predicates, and they disagreed about GitHub Actions, so one build log
-//! carried green HIT/MISS lines and a green `soldr install` resolution block
-//! beside a plain low-disk warning and a plain log-path summary. Same class of
-//! defect as soldr#2740's five environment-truthiness parsers: every predicate
-//! looked correct in isolation, the defect lived only *between* them.
+//! * **`NO_COLOR`** wins unconditionally (`var_os(..).is_some()`, including empty).
+//! * **`GITHUB_ACTIONS`** enables color without a TTY (runner logs render ANSI)
+//!   and is parsed through `core::foreign_flag` so `GITHUB_ACTIONS=false` stays off.
+//! * **`TERM=dumb`** is deliberately not consulted.
 //!
-//! | Site | Before soldr#3437 |
-//! |---|---|
-//! | `cargo_front_door::disk::stderr_should_use_color` | `NO_COLOR` honored, TTY required, plain under Actions |
-//! | `cargo_front_door::cache_states::use_color` | `NO_COLOR` honored, colors under Actions (soldr#2302) |
-//! | `cargo_front_door::log_summary::use_color` | `NO_COLOR` honored, TTY required, explicitly plain under Actions |
-//! | `cargo_front_door::output_capture::emit_zthreads_fallback_warning` | `NO_COLOR` honored, TTY required, plain under Actions |
-//! | `install::plan::use_color` | `NO_COLOR` honored, colors under Actions, but read `GITHUB_ACTIONS` raw so `GITHUB_ACTIONS=false` counted as on |
-//! | `ci_test::test_targets::use_color` | delegated to `cache_states` |
-//!
-//! ## Why each clause
-//!
-//! * **`NO_COLOR` wins over everything** (no-color.org): any value, including
-//!   the empty string, disables — `var_os(..).is_some()`, unchanged from all
-//!   six originals.
-//! * **`GITHUB_ACTIONS` implies color without a terminal**: a runner's output
-//!   is captured and rendered with ANSI by the viewer. Three of the six
-//!   already did this (soldr#2302 argued it deliberately for the cache states,
-//!   where green/yellow is the whole point of the feature on CI); the ruling
-//!   adopts that as the rule rather than keeping three named exceptions.
-//! * **`GITHUB_ACTIONS` is read through `core::foreign_flag`** (soldr#2740's
-//!   denylist rule for variables soldr does not own), so `GITHUB_ACTIONS=false`
-//!   is off. `install/plan.rs` used to treat any value, `false` included, as
-//!   on — that spelling drift dies here with the predicate.
-//! * **`TERM=dumb` is deliberately not consulted.** No surface checked it
-//!   before this unification; adding it would be new semantics, not
-//!   unification. The rule is the *union* of the existing behavior.
-//!
-//! # What stays per-surface
-//!
-//! Only **which stream** the surface paints. Every one of the six writes to
-//! stderr, so [`stderr_enabled`] is the one convenience wrapper; the pure
-//! [`enabled`] takes the caller's own stream-terminal bit, so a future
-//! stdout surface passes `stdout().is_terminal()` instead. Nothing here
-//! decides *where* output goes.
-//!
-//! # One paint helper
-//!
-//! [`GREEN`] / [`YELLOW`] / [`DIM`] / [`RESET`] and [`paint`] live here too:
-//! the same six sites (plus `cook`, `cook_hydrate`, `line_endings`, `wheel`)
-//! each carried their own copy of the escape constants. A surface paints with
-//! [`paint`] and asks [`stderr_enabled`] for the gate; that is the whole API.
+//! Callers check [`stderr_enabled`] (or [`enabled`] with their own stream's
+//! terminality) and format text with [`paint`] and [`GREEN`]/[`YELLOW`]/[`DIM`]/[`RESET`].
 
 use std::io::IsTerminal;
 

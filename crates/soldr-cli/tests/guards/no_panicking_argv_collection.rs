@@ -1,36 +1,11 @@
-//! The CLI entry point must not collect argv with `std::env::args()`
-//! (soldr#2658 item 2).
+//! Guard ensuring the CLI entry point (`soldr_main.rs`) never uses
+//! `std::env::args()`, which panics on non-UTF-8 OS arguments (soldr#2658).
 //!
-//! `std::env::args` **panics** mid-iteration on an argument that is not valid
-//! Unicode. On Unix that is reachable with ordinary input, because paths are
-//! bytes: a `--manifest-path` naming a non-UTF-8 file was enough. Measured on
-//! the Docker Linux runner against the pre-fix binary:
-//!
-//! ```text
-//! $ soldr $'--\xff\xfe-not-utf8'
-//! thread 'soldr-cli' panicked at library/std/src/env.rs:864:51:
-//! called `Result::unwrap()` on an `Err` value: "--\xFF\xFE-not-utf8"
-//! note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
-//! ```
-//!
-//! A raw panic with a backtrace note, from a std path, never naming soldr.
-//! After the fix the same invocation exits 1 with a two-line diagnostic that
-//! names the argument's position and shows its bytes.
-//!
-//! Why a source guard rather than a behavioral test: constructing a non-UTF-8
-//! `OsString` requires `std::os::unix::ffi::OsStringExt` (or an unpaired
-//! surrogate via `std::os::windows::ffi`), and `platform_cfg_boundary_ratchet`
-//! forbids both host `#[cfg]` and native `std::os::*` markers outside
-//! `crates/soldr-platform`'s three concrete trees — with no allowlist. The
-//! namespaces in that crate are fixed at five by soldr#2493, and "make me an
-//! invalid `OsString`" is not one of them, so the invariant is worth more than
-//! the convenience. This guard is fully portable and catches the actual
-//! regression: someone reaching for `env::args()` again without knowing why it
-//! was replaced.
-//!
-//! Scoped to the entry point deliberately. Other `env::args()` call sites run
-//! after dispatch, on paths whose arguments soldr has already seen; this is the
-//! one that must survive whatever the OS hands it.
+//! `soldr_main.rs` must collect `std::env::args_os()` and emit a clean exit-1
+//! diagnostic on invalid UTF-8. Enforced as a portable source guard because
+//! synthesizing non-UTF-8 `OsString`s requires `std::os::*` APIs banned outside
+//! `crates/soldr-platform` by `platform_cfg_boundary_ratchet`. Scoped to the
+//! entry point, which receives raw OS argv before dispatch.
 
 use crate::common;
 

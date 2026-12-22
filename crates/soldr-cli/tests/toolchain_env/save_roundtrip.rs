@@ -1009,7 +1009,7 @@ fn parallel_extract_surfaces_worker_errors() {
 /// the load report and file contents must match what a normal load
 /// would produce. We can't easily assert the exact stderr line in this
 /// test runner (cargo captures it), but we can assert load() doesn't
-/// panic / error / corrupt output when the flag is on. (#575 phase 2)
+/// panic / error / corrupt output when the flag is on (#575).
 #[test]
 fn profile_extract_flag_does_not_break_load() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();

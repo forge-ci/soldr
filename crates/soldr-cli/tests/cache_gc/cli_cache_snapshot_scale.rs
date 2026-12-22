@@ -1,4 +1,4 @@
-//! Phase-2 Snapshot Scale RED -> GREEN tests (soldr#4708):
+//! Snapshot-scale integration tests (soldr#4708):
 //! 1. `zccache-artifact/src/layout.rs:405` reflink export + `#1947` `.cowhash-*`
 //!    sidecar verification across `export_store_snapshot` -> `import_snapshot`.
 //! 2. EROFS + OverlayFS host-helper transcoder probe, mount argv contract, and

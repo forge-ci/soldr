@@ -100,38 +100,13 @@ mode          = "off"
 max-age-hours = 24
 
 # ── Cache ────────────────────────────────────────────────────────────────────
-# THE cache-family declaration for this repository (soldr#3618). Every live
-# Actions-cache prefix is declared here exactly once, with its size; nothing
-# else in the tree carries a per-family byte number. Two readers:
-#
-# * ci-lint (CACHE-001/004/029, `ci-lint cache janitor`) reads it as-is;
-# * .github/scripts/check_cache_budget.py -- the janitor that actually deletes
-#   (ci-pre.yml, `actions: write`) and the budget verdict -- reads it through
-#   .github/scripts/cache_families.py. Its allocation for a family is the same
-#   footprint CACHE-004 computes (`max x cardinality`, or the sum of `shapes`).
-#
-# What ci/cache-ownership.json still holds is NOT a size: `family_groups` maps
-# these families onto the ownership groups whose `entries` its guard checks,
-# and records the janitor eviction policy (`newest`, `newest-per-lineage`, or
-# none) that this schema's `evict` (only "lru") cannot spell. A group's budget
-# is the SUM of its members' footprints, so the janitor still pools, e.g., the
-# nine experiment-lane prefixes under one allocation.
-#
-# `[cache].budget` is the hard ceiling (formerly `fail_total_bytes`, 9.5 GiB;
-# sizes here are binary, "1GB" = 1 GiB, as ci-lint parses them). CACHE-004's
-# worst case is steady + the lockfile-change peak (no writer flow pre-prunes;
-# see [flow.main]) + [cache.pr].budget. The janitor's own target is
-# steady <= 8.5 GiB -- the old `total_max_bytes`.
-# They sum to 8598 MiB (8.40 GiB) after the 2026-11-25 cook-layer rebalance. Sized 2026-10-09 from the live listing
-# (`gh api 'repos/zackees/soldr/actions/caches?per_page=100' --paginate`,
-# 93 entries, 7.39 GiB); re-measure before retuning.
-#
-# Every family declares `evict = "lru"` so ci-lint's janitor bounds it at its
-# footprint (CACHE-029) rather than keeping only the newest entry per prefix,
-# which would delete warm entries of multi-shape families (cook's five flag
-# shapes, xwin's two targets). Each footprint sits at or above its live size.
-# Never list a live prefix in `[cache].retired` to silence a finding: that is
-# CACHE-009 and tells every janitor to DELETE warm caches.
+# Authoritative Actions-cache family sizing (soldr#3618), read by `ci-lint`
+# (CACHE-001/004/029) and `.github/scripts/check_cache_budget.py`.
+# `ci/cache-ownership.json` maps families onto ownership groups and janitor
+# eviction policies (`newest`, `newest-per-lineage`, or none). Sizes are binary
+# ("1GB" = 1 GiB); `[cache].budget` is the hard 9.5 GiB ceiling (steady target
+# <= 8.5 GiB). Every family declares `evict = "lru"` so multi-shape families
+# retain warm entries. Never list a live prefix in `[cache].retired` (CACHE-009).
 [cache]
 budget   = "9.5GB"
 write-on = ["main", "nightly"]

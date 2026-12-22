@@ -442,10 +442,10 @@ fn gc_list_json_reports_built_project_target_dir() {
     let cache_root = unique_temp_dir("gc-list-build");
     let home_root = unique_temp_dir("gc-list-build-home");
     let project_dir = unique_temp_dir("gc-list-project");
-    // #323 slice 2: sandbox CARGO_HOME so the registry_src walker
-    // doesn't see the developer's real `~/.cargo` and inject
-    // cargo_registry_src entries into this test's assertions. Also
-    // sandbox RUSTUP_HOME now that `gc list` reports rustup toolchains.
+    // Sandbox CARGO_HOME so the registry_src walker doesn't see the
+    // developer's real `~/.cargo` and inject cargo_registry_src entries into
+    // this test's assertions. Also sandbox RUSTUP_HOME now that `gc list`
+    // reports rustup toolchains.
     let sandbox_cargo_home = unique_temp_dir("gc-list-build-cargo-home");
     let sandbox_rustup_home = unique_temp_dir("gc-list-build-rustup-home");
 
@@ -720,9 +720,9 @@ fn gc_list_json_entries_include_kind_and_purge_safety_defaults() {
 fn gc_list_json_prunes_missing_registry_rows_in_one_pass() {
     let cache_root = unique_temp_dir("gc-list-prune");
     let dev_root = cache_root.join("dev-root");
-    // #323 slice 2: sandbox CARGO_HOME so the registry_src walker
-    // doesn't contribute extra entries to entry_count assertions. Also
-    // sandbox RUSTUP_HOME now that `gc list` reports rustup toolchains.
+    // Sandbox CARGO_HOME so the registry_src walker doesn't contribute extra
+    // entries to entry_count assertions. Also sandbox RUSTUP_HOME now that
+    // `gc list` reports rustup toolchains.
     let sandbox_cargo_home = unique_temp_dir("gc-list-prune-cargo-home");
     let sandbox_rustup_home = unique_temp_dir("gc-list-prune-rustup-home");
     let sandbox_home = unique_temp_dir("gc-list-prune-home");

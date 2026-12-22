@@ -1,4 +1,4 @@
-//! Integration tests for the cargo_registry_src walker (#323 slice 2).
+//! Integration tests for the `cargo_registry_src` walker (#323).
 //!
 //! These tests sandbox `$CARGO_HOME` to a tempdir so the walker never
 //! touches the developer's real `~/.cargo`.

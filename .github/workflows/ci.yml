@@ -562,11 +562,8 @@ jobs:
     # and in its test-tier descendants so that skip cannot suppress them.
     needs: [route, ci-mode, path-selection, lint]
     if: ${{ github.event.action != 'closed' && (!cancelled() && (needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || (needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true'))) }}
-    # zackees/ci.yml#198 phase 4: the called workflow lists cache keys
-    # (GET only) to restore the nearest attested Tier-2 store.
     permissions:
       contents: read
-      actions: read
     uses: ./.github/workflows/_build-and-test.yml
     with:
       runs_on: ${{ needs.route.outputs.runs-on }}
@@ -629,16 +626,6 @@ jobs:
           soldr-mini-cache: false
           solo-toolchain-cache: false
           zccache-seed-strict: true
-
-      # soldr#3047 retired this cache. Measured 2026-09-01, the pep517 family
-      # held 3.98 GiB across 10 entries (0.82 GiB live on `main` alone across
-      # the two shared keys), which is the single largest remaining consumer
-      # after the cross-build retirement, and holding it would have forced
-      # Phase 0's Tier-2 object store (soldr#3041) below the 2.0 GiB reserved
-      # for it in soldr#3039. This is a leaf smoke job on no other lane's
-      # critical path, so the cost is a cold `maturin build` here rather than
-      # a re-litigated Tier-2 allocation. Note the sibling deletion in
-      # `_ci-target-run.yml`, which shares the same key shape.
 
       # soldr#3123: build the wheel under test through the checked-out PEP 517
       # backend (`PYTHONPATH=src`, no build isolation) with the profile and

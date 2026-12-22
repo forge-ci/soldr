@@ -299,40 +299,21 @@ fn write_shim_with_ops(
     crate::shim_materialize::materialize_multicall_shim_with_ops(ops, soldr_bin, &path).map(|_| ())
 }
 
-/// The exact text of a trampoline shim.
+/// Exact text of a POSIX `#!/bin/sh` trampoline shim.
 ///
-/// Split out so the persistent installer can compare against it for
-/// idempotency instead of byte-comparing a script to a Mach-O, which would
-/// rewrite the shim on every invocation and defeat the memo fast path
-/// (soldr#1831).
+/// Split out so the persistent installer checks idempotency against the script
+/// body directly rather than byte-comparing it to the native binary.
 ///
-/// Single-quoted with `'\''` escaping: a wheel path can sit under a venv with
-/// spaces, and the pre-0.8.10 double-quoted form would still expand `$` and
-/// backticks inside the path.
-///
-/// # Why the identity travels in the environment (soldr#1934)
-///
-/// The obvious body — `exec <soldr> <tool> "$@"` — shipped in 0.8.26 and broke
-/// every wheel install. A hardlinked shim carries its identity in **argv[0]**
-/// and leaves `"$@"` alone; putting the tool name in argv[1] instead shifts
-/// every remaining argument right by one. `RUSTC_WRAPPER` dispatch is
-/// positional on argv[1] (`wrapper.rs`: `tool_arg = raw_args[1]`), so cargo's
-/// `<shim> <real-rustc> <args…>` became `<soldr> rustc <real-rustc> <args…>`
-/// and the compiler path was handed to rustc as a source file:
-/// `error: multiple input filenames provided`.
-///
-/// So the tool name goes out of band and `"$@"` stays untouched.
-/// [`crate::multicall::apply_shim_argv0_override`] puts it back into argv[0],
-/// which makes every downstream index — and the `PATH` scrub, which also reads
-/// argv[0] — identical to the hardlink shape by construction rather than by
-/// remembering to special-case each caller.
-///
-/// `$0` rather than the literal tool name: it is the shim's own path, exactly
-/// what argv[0] would have held. `exec -a` would say the same thing directly
-/// but is not POSIX — `/bin/sh` is `dash` on most Linux distributions.
-///
-/// The body no longer varies by tool — `$0` supplies that — so every
-/// trampoline in a shim dir is byte-identical.
+/// Invariants:
+/// - `soldr_bin` is single-quoted with `'\''` escaping so venv paths with
+///   spaces, `$`, or backticks stay literal.
+/// - Shim identity travels out-of-band via [`crate::multicall::SHIM_ARGV0_ENV`]
+///   (`"$0"`), restored into argv[0] by
+///   [`crate::multicall::apply_shim_argv0_override`]. Putting the tool name in
+///   argv[1] would shift `"$@"` and break positional `RUSTC_WRAPPER` dispatch
+///   (`wrapper.rs`: `raw_args[1]`) and `PATH` scrubbing.
+/// - Uses `$0` instead of non-POSIX `exec -a` (`/bin/sh` is `dash` on many
+///   Linux distros), making every trampoline in a shim dir byte-identical.
 pub(crate) fn trampoline_shim_body(soldr_bin: &Path) -> String {
     let quoted = format!("'{}'", soldr_bin.to_string_lossy().replace('\'', r"'\''"));
     format!(

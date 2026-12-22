@@ -1,17 +1,16 @@
-//! soldr#981 Phase 5c contract: the compile env filter.
+//! Contract for the compile env filter (`compile_dispatch::is_compile_env_var`,
+//! soldr#981).
 //!
-//! `compile_dispatch::is_compile_env_var` forwards the compile-relevant env
-//! (rustc / cc-rs / zccache / MSVC-host (soldr#1079) vars AND arbitrary
-//! build-script `cargo:rustc-env` vars — see the linux-arm-musl crgx
-//! regression) while dropping known interactive-session noise (`PROMPT`,
-//! `DISPLAY`, `XDG_*`, ...). It is a noise DENYLIST: an allowlist can never
-//! enumerate `cargo:rustc-env` names, and dropping one hard-fails `env!()` in
-//! the daemon-spawned rustc.
+//! Forwards compile-relevant env (rustc / cc-rs / zccache / MSVC-host
+//! (soldr#1079) vars AND arbitrary build-script `cargo:rustc-env` vars — see
+//! the linux-arm-musl crgx regression) while dropping known interactive-session
+//! noise (`PROMPT`, `DISPLAY`, `XDG_*`, ...). It is a noise DENYLIST: an
+//! allowlist can never enumerate `cargo:rustc-env` names, and dropping one
+//! hard-fails `env!()` in the daemon-spawned rustc.
 //!
-//! The Phase 5b chunked-reply and Phase 5d request-encoding contracts that
-//! used to live here went with the direct-IPC compile verb in soldr#2424.
-//! Compile output now streams as SESSION frames, covered by `soldr-daemon`'s
-//! `session_serve` tests.
+//! Compile output streaming and request framing live in `soldr-daemon`'s
+//! `session_serve` tests (the direct-IPC compile verb was removed in
+//! soldr#2424).
 
 #[test]
 fn is_compile_env_var_drops_cargo_pkg_noise() {

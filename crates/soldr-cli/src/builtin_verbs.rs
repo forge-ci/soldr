@@ -4,8 +4,7 @@
 /// `soldr <verb>` — should be routed through soldr's cargo front
 /// door (`soldr cargo <verb> ...`) instead of falling through
 /// `Commands::External` and attempting a doomed crates.io fetch
-/// for a literally-named crate (`build`, `test`, etc. are not
-/// real crates). Issue #685, phase 2 of #682.
+/// for a literally-named crate (issue #685).
 ///
 /// The collision verbs `clean`, `config`, and `version` are
 /// deliberately EXCLUDED — those map to soldr-native built-ins
@@ -18,12 +17,10 @@
 /// output of first-party commands; new cargo verbs (rare) need an
 /// explicit add here.
 pub(crate) const CARGO_BUILTIN_VERBS: &[&str] = &[
-    // `build` is intentionally NOT here. As of soldr#1012 PR 1, `build`
-    // is a soldr-native verb (`Commands::Build`) — clap captures it
-    // before the External arm runs. It joins `clean`, `config`, and
-    // `version` as a collision verb whose meaning is owned by soldr.
-    // `soldr cargo build` is the explicit legacy-passthrough escape
-    // hatch; `soldr build` is the blessed default.
+    // `build` is intentionally NOT here: `build` is a soldr-native verb
+    // (`Commands::Build`, soldr#1012), captured by clap before External runs.
+    // `soldr cargo build` is the explicit legacy-passthrough escape hatch;
+    // `soldr build` is the blessed default.
     // `test` is intentionally NOT here: soldr#4811 promoted `test` to
     // `Commands::Test` (with `ci-test` as an alias). `soldr cargo test`
     // remains the explicit passthrough escape hatch.
@@ -121,7 +118,7 @@ pub(crate) const SOLDR_BUILTIN_VERBS: &[&str] = &[
     "purge",
     "config",
     "cache",
-    // soldr#820 phase 1 — `soldr logs` discoverable runtime-log API
+    // soldr#820 — `soldr logs` discoverable runtime-log API
     "logs",
     // soldr#3813 — `soldr dumps` cooperative stall-dump inspection/ack
     "dumps",
@@ -141,9 +138,6 @@ pub(crate) const SOLDR_BUILTIN_VERBS: &[&str] = &[
     "shims",
     "optimize",
     "defender-exclusions",
-    // pre-existing drift caught by the SOLDR_BUILTIN_VERBS gate while
-    // landing soldr#1012 PR 1 — `Commands::Env` was added but never
-    // registered in this const. Belongs here next to other verbs.
     "env",
     "session-start",
     "session-end",
@@ -157,6 +151,6 @@ pub(crate) const SOLDR_BUILTIN_VERBS: &[&str] = &[
     "prepare",
     "build-from-source",
     "daemon",
-    "broker", // soldr#2361 Phase 2 (Commands::Broker)
+    "broker", // Commands::Broker
     "shims",
 ];
