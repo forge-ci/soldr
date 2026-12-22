@@ -707,11 +707,6 @@ fn exe_hash_matches_with_progress(
         && digest(path, "placed-hash", progress).is_ok_and(|actual| actual == expected_hash)
 }
 
-#[cfg(test)]
-fn hash_file(path: &Path) -> Result<String, SoldrError> {
-    hash_file_with_progress(path, "hash", &mut |_, _, _| {})
-}
-
 fn hash_file_with_progress(
     path: &Path,
     stage: &'static str,
@@ -965,6 +960,11 @@ fn path_is_under(path: &Path, root: &Path) -> bool {
         (Ok(path), Ok(root)) => path.starts_with(root),
         _ => path.starts_with(root),
     }
+}
+
+#[cfg(test)]
+fn hash_file(path: &Path) -> Result<String, SoldrError> {
+    hash_file_with_progress(path, "hash", &mut |_, _, _| {})
 }
 
 #[cfg(test)]

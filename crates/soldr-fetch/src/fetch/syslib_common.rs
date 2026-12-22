@@ -9,7 +9,7 @@
 //!    ([`super::manifest_lookup`]); if absent, returns a catalogue-miss error
 //!    so callers can fall back to the crate's vendored build.
 //! 3. Downloads, SHA-256-verifies, and extracts the `tar.zst` bundle into
-//!    `~/.soldr/sdk/syslib/<lib>/<version>/<slug>/` behind a `.complete`
+//!    `~/.soldr/bin/syslib/<lib>/<version>/<slug>/` behind a `.complete`
 //!    sentinel so subsequent calls are a stat check.
 //! 4. Returns the extracted sysroot root (`lib/`, `include/`,
 //!    `lib/pkgconfig/`).

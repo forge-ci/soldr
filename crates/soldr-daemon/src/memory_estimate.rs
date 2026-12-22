@@ -334,19 +334,6 @@ struct Row<'a> {
     history_samples: Option<u64>,
 }
 
-/// Append one row. Best-effort: a diagnostic must never fail a compile, so
-/// every error (unwritable directory, full disk, serialization) is dropped.
-#[cfg(test)]
-pub(crate) fn record(
-    log: &Path,
-    args: &[String],
-    features: &UnitFeatures,
-    estimate_bytes: u64,
-    exclusive: bool,
-) {
-    record_with_history(log, args, features, estimate_bytes, exclusive, None);
-}
-
 /// `record` plus the unit's remembered peak, when there is one.
 pub(crate) fn record_with_history(
     log: &Path,
@@ -390,14 +377,6 @@ pub(crate) fn record_with_history(
     }
 }
 
-/// Shadow-mode hook: estimate and log a Rust compiler child without changing
-/// its admission. Non-Rust compilers are skipped; their shape is judged by
-/// `amalgamation::detect` today.
-#[cfg(test)]
-pub(crate) fn shadow(log: &Path, is_rustc: bool, args: &[String], exclusive: bool) {
-    shadow_with_history(log, is_rustc, args, exclusive, None);
-}
-
 /// `shadow` that also records the unit's remembered peak from `history`,
 /// looked up by [`unit_key`] (soldr#3152 step 4, shadow mode).
 pub(crate) fn shadow_with_history(
@@ -421,6 +400,27 @@ pub(crate) fn shadow_with_history(
         exclusive,
         remembered,
     );
+}
+
+/// Append one row. Best-effort: a diagnostic must never fail a compile, so
+/// every error (unwritable directory, full disk, serialization) is dropped.
+#[cfg(test)]
+pub(crate) fn record(
+    log: &Path,
+    args: &[String],
+    features: &UnitFeatures,
+    estimate_bytes: u64,
+    exclusive: bool,
+) {
+    record_with_history(log, args, features, estimate_bytes, exclusive, None);
+}
+
+/// Shadow-mode hook: estimate and log a Rust compiler child without changing
+/// its admission. Non-Rust compilers are skipped; their shape is judged by
+/// `amalgamation::detect` today.
+#[cfg(test)]
+pub(crate) fn shadow(log: &Path, is_rustc: bool, args: &[String], exclusive: bool) {
+    shadow_with_history(log, is_rustc, args, exclusive, None);
 }
 
 #[cfg(test)]

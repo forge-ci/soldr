@@ -264,7 +264,7 @@ pub enum WireResponseKind {
     #[prost(message, tag = "14")]
     CacheFlushed(WireCacheFlush),
     /// Build-log inputs served by the daemon so the CLI does not open
-    /// daemon tables in `state.sqlite3` directly.
+    /// `builds.sqlite3` and `events.sqlite3` directly.
     #[prost(message, tag = "15")]
     BuildLogInputs(WireBuildLogInputs),
     /// Reply to `ShouldWarnCargoDebugDefault`.

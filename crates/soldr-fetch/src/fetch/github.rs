@@ -427,15 +427,6 @@ fn github_auth_token_for_repo_env(
     }
 }
 
-/// Pick the best asset for our target triple.
-#[cfg(test)]
-pub(super) fn match_asset<'a>(
-    assets: &'a [AssetInfo],
-    target: &TargetTriple,
-) -> Result<&'a AssetInfo, SoldrError> {
-    match_asset_for_binaries(assets, target, &[])
-}
-
 pub(super) fn match_asset_for_binaries<'a>(
     assets: &'a [AssetInfo],
     target: &TargetTriple,
@@ -542,6 +533,15 @@ pub(super) fn asset_name_matches_any_binary(asset_name: &str, binary_names: &[&s
     binary_names
         .iter()
         .any(|binary_name| asset_name.starts_with(&binary_name.to_lowercase()))
+}
+
+/// Pick the best asset for our target triple.
+#[cfg(test)]
+pub(super) fn match_asset<'a>(
+    assets: &'a [AssetInfo],
+    target: &TargetTriple,
+) -> Result<&'a AssetInfo, SoldrError> {
+    match_asset_for_binaries(assets, target, &[])
 }
 
 #[cfg(test)]
