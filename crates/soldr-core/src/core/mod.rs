@@ -251,6 +251,9 @@ pub enum SoldrError {
     /// System clock error (soldr#5136).
     #[error("system clock is before unix epoch: {detail}")]
     SystemClock { detail: String },
+    /// Invalid toolchain, plugin, or driver configuration/version pin (soldr#5136).
+    #[error("{message}")]
+    InvalidConfiguration { message: String },
     #[error("{0}")]
     Other(String),
     /// An install would write into the read-only `SOLDR_TOOLCHAIN_LOWER`

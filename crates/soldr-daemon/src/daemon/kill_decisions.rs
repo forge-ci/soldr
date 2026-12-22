@@ -40,6 +40,8 @@ pub(crate) enum KillDecisionOutcome {
     ExitedWithinGrace,
     DeadlineExpired,
     SigkillSent,
+    PidNoLongerSoldrDaemonBeforeSigterm,
+    PidNoLongerSoldrDaemonBeforeSigkill,
     CompileFutureDropped,
     Dropped,
 }

@@ -180,7 +180,7 @@ fn describe_unreachable_foreign_owner(
     err: &client::ClientError,
 ) -> String {
     let lock_status = crate::daemon::lifecycle::RootOwnershipGuard::lock_status(paths);
-    let exe_exists = owner.exe.exists();
+    let exe_exists = owner.exe.as_path().exists();
     let broker_socket = crate::broker_identity::ResolvedBrokerEndpoint::resolve()
         .map(|endpoint| {
             if endpoint.bind_endpoint == endpoint.logical_socket_path {
@@ -437,10 +437,13 @@ mod tests {
                 wanted_version,
                 ..
             } => {
-                assert_eq!(owner.generation, "soldr-daemon-gen-a");
+                assert_eq!(owner.generation(), "soldr-daemon-gen-a");
                 wanted_version
             }
-            other => panic!("expected AdoptForeign, got {other:?}"),
+            other @ (ForeignRouteResolution::UseOwn
+            | ForeignRouteResolution::IncompatibleForeign { .. }) => {
+                panic!("expected AdoptForeign, got {other:?}")
+            }
         }
     }
 
@@ -524,7 +527,10 @@ mod tests {
                     "{reason}"
                 );
             }
-            other => panic!("expected IncompatibleForeign, got {other:?}"),
+            other @ (ForeignRouteResolution::UseOwn
+            | ForeignRouteResolution::AdoptForeign { .. }) => {
+                panic!("expected IncompatibleForeign, got {other:?}")
+            }
         }
     }
 
@@ -580,7 +586,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn adopts_protocol_compatible_foreign_generation_without_spawning() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(tmp.path().join("root"));
@@ -600,12 +605,14 @@ mod tests {
                 assert_eq!(owner.generation(), "soldr-daemon-gen-a");
                 assert_eq!(owner.pid.get(), pid);
             }
-            other => panic!("expected AdoptForeign, got {other:?}"),
+            other @ (ForeignRouteResolution::UseOwn
+            | ForeignRouteResolution::IncompatibleForeign { .. }) => {
+                panic!("expected AdoptForeign, got {other:?}")
+            }
         }
     }
 
     #[test]
-    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
     fn fails_fast_on_incompatible_foreign_generation_instead_of_spawning() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(tmp.path().join("root"));
@@ -625,7 +632,10 @@ mod tests {
                 assert_eq!(owner.generation(), "soldr-daemon-gen-a");
                 assert!(reason.contains("protocol mismatch"), "{reason}");
             }
-            other => panic!("expected IncompatibleForeign, got {other:?}"),
+            other @ (ForeignRouteResolution::UseOwn
+            | ForeignRouteResolution::AdoptForeign { .. }) => {
+                panic!("expected IncompatibleForeign, got {other:?}")
+            }
         }
     }
 
@@ -740,16 +750,20 @@ mod tests {
             Duration::from_millis(20),
             Duration::from_millis(5),
             |_| Err(client::ClientError::NotRunning),
+            |_| None,
         );
         match resolution {
             ForeignRouteResolution::IncompatibleForeign { owner, reason } => {
-                assert_eq!(owner.generation, "soldr-daemon-gen-a");
+                assert_eq!(owner.generation(), "soldr-daemon-gen-a");
                 assert!(reason.contains("root-owner.lock=held"), "{reason}");
                 assert!(reason.contains("owner_exe_exists=true"), "{reason}");
                 assert!(reason.contains("caller_broker="), "{reason}");
                 assert!(reason.contains("different broker instance"), "{reason}");
             }
-            other => panic!("expected IncompatibleForeign, got {other:?}"),
+            other @ (ForeignRouteResolution::UseOwn
+            | ForeignRouteResolution::AdoptForeign { .. }) => {
+                panic!("expected IncompatibleForeign, got {other:?}")
+            }
         }
     }
 }

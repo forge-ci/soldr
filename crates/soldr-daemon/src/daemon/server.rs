@@ -19,8 +19,7 @@ use crate::daemon::ipc::{read_frame_async_with_prefix, write_frame_async};
 use crate::daemon::ipc_peer::PeerIdentity;
 use crate::daemon::lifecycle::{append_lifecycle_event, is_live, LifecycleEventKind};
 use crate::daemon::protocol::{
-    CookStats, Request, Response, ShutdownAck, StatusInfo, COMPILE_BACKEND_EMBEDDED,
-    PROTOCOL_VERSION,
+    CookStats, Request, Response, ShutdownAck, StatusInfo, PROTOCOL_VERSION,
 };
 use crate::daemon::target_touch_batcher::TargetTouchBatcher;
 use crate::zccache_embedded::SoldrZccacheService;

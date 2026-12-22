@@ -8,7 +8,7 @@
 
 use crate::core::SoldrPaths;
 use crate::daemon::verified_process::{
-    ClaimSource, ExecutablePath, GenerationSlot, HolderIdentity, LockState, ProcessId,
+    ExecutablePath, GenerationSlot, HolderIdentity, LockState, ProcessId,
 };
 use std::path::PathBuf;
 

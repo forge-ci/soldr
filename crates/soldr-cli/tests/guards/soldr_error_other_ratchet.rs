@@ -99,11 +99,15 @@ fn soldr_error_other_count_never_grows_and_soldr_core_stays_zero() {
         seen_crates += 1;
         let mut files = Vec::new();
         collect_production_sources(&src_dir, &mut files);
-        let count_self = crate_name == "soldr-core";
         let actual: usize = files
             .iter()
-            .filter_map(|p| std::fs::read_to_string(p).ok())
-            .map(|body| count_other_occurrences(&body, count_self))
+            .filter_map(|p| {
+                let count_self =
+                    crate_name == "soldr-core" && p.ends_with(Path::new("core").join("mod.rs"));
+                std::fs::read_to_string(p)
+                    .ok()
+                    .map(|body| count_other_occurrences(&body, count_self))
+            })
             .sum();
         let max_allowed = ceilings.get(crate_name).copied().unwrap_or(0);
         if actual > max_allowed {

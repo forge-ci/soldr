@@ -27,7 +27,10 @@ pub use exit_record::{
     read_previous_generation_exit, record_daemon_exit, record_graceful_exit, DaemonExitReason,
     DaemonExitRecord, ExitIdentity, ShutdownCause, DAEMON_EXIT_EVENT, SIGKILL_OOM_HINT,
 };
-pub use journal_hygiene::{detect_unclean_shutdown, rotate_lifecycle_journal};
+pub use journal_hygiene::{
+    append_lifecycle_event, append_lifecycle_event_with, detect_unclean_shutdown,
+    rotate_lifecycle_journal,
+};
 pub use readiness::{
     status_after_negotiated_route, status_after_route_ready, NegotiatedRouteError,
     START_STATUS_READY_TIMEOUT, STATUS_RETIRING_RETRY_TIMEOUT,
@@ -730,7 +733,9 @@ fn terminate_pid(
         "lifecycle terminate: SIGTERM then SIGKILL after grace".to_string(),
     );
     if !pid_is_soldr_daemon(pid) {
-        decision.resolve("pid-no-longer-soldr-daemon-before-sigterm");
+        decision.resolve(
+            crate::daemon::kill_decisions::KillDecisionOutcome::PidNoLongerSoldrDaemonBeforeSigterm,
+        );
         return;
     }
     let _ = crate::platform::process::terminate::signal_pid(pid, false);
@@ -747,7 +752,9 @@ fn terminate_pid(
         return;
     }
     if !pid_is_soldr_daemon(pid) {
-        decision.resolve("pid-no-longer-soldr-daemon-before-sigkill");
+        decision.resolve(
+            crate::daemon::kill_decisions::KillDecisionOutcome::PidNoLongerSoldrDaemonBeforeSigkill,
+        );
         return;
     }
     decision.mark_escalated();
@@ -946,51 +953,6 @@ impl LifecycleDetails {
             ..Self::default()
         }
     }
-}
-
-#[derive(Serialize)]
-struct LifecycleEvent {
-    ts_ms: i64,
-    pid: u32,
-    event: LifecycleEventKind,
-    #[serde(flatten)]
-    details: LifecycleDetails,
-}
-
-/// Record a lifecycle event carrying no attribution.
-pub fn append_lifecycle_event(paths: &SoldrPaths, event: LifecycleEventKind) {
-    append_lifecycle_event_with(paths, event, LifecycleDetails::default());
-}
-
-/// Record a lifecycle event with typed attribution (soldr#1808, soldr#5136).
-pub fn append_lifecycle_event_with(
-    paths: &SoldrPaths,
-    event: LifecycleEventKind,
-    details: LifecycleDetails,
-) {
-    let pid = std::process::id();
-    let ts_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let line = match serde_json::to_string(&LifecycleEvent {
-        ts_ms,
-        pid,
-        event,
-        details,
-    }) {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    let path = daemon_lifecycle_log_path(paths);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    journal_hygiene::with_lifecycle_journal_lock(&path, || {
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = writeln!(f, "{line}");
-        }
-    });
 }
 
 pub(crate) fn pid_is_alive(pid: u32) -> bool {

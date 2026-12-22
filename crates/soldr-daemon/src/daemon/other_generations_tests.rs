@@ -150,8 +150,8 @@ fn unreadable_proc_exe_rejects_nonexistent_owner_image_but_accepts_existing_imag
     let temp = TempDir::new().expect("tempdir");
     let missing = GenerationOwner {
         slot: GenerationSlot::keyed("soldr-daemon-foreign").expect("keyed"),
-        pid: ProcessId::new(5260).expect("pid"),
-        exe: ExecutablePath::new(temp.path().join("does-not-exist/soldr-daemon")).expect("exe"),
+        pid: ProcessId::try_from_raw(5260).expect("pid"),
+        exe: ExecutablePath::try_new(temp.path().join("does-not-exist/soldr-daemon")).expect("exe"),
     };
     assert!(
         !owner_is_live_with(&missing, |_| true, |_| None),
@@ -162,8 +162,8 @@ fn unreadable_proc_exe_rejects_nonexistent_owner_image_but_accepts_existing_imag
     std::fs::write(&existing_exe, b"bin").expect("write fake exe");
     let existing = GenerationOwner {
         slot: GenerationSlot::keyed("soldr-daemon-local").expect("keyed"),
-        pid: ProcessId::new(5260).expect("pid"),
-        exe: ExecutablePath::new(existing_exe.clone()).expect("exe"),
+        pid: ProcessId::try_from_raw(5260).expect("pid"),
+        exe: ExecutablePath::try_new(existing_exe.clone()).expect("exe"),
     };
     assert!(
         owner_is_live_with(&existing, |_| true, |_| None),

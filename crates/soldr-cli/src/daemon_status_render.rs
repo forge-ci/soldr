@@ -255,7 +255,7 @@ mod tests {
             uptime_secs: 0,
             request_count: 0,
             cook_stats: None,
-            compile_backend: crate::daemon::protocol::COMPILE_BACKEND_EMBEDDED.into(),
+            compile_backend: crate::daemon::protocol::CompileBackend::Embedded,
             compile_jobs: 1,
             compile_jobs_source: "test".into(),
             in_flight_compiles: None,

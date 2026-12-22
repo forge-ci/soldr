@@ -59,9 +59,11 @@ impl DylintDriverVersion {
         };
         match (next(), next(), next(), parts.next()) {
             (Some(major), Some(minor), Some(patch), None) => Ok(Self::new(major, minor, patch)),
-            _ => Err(SoldrError::Other(format!(
-                "invalid Dylint version `{text}`: expected `<major>.<minor>.<patch>`"
-            ))),
+            _ => Err(SoldrError::InvalidConfiguration {
+                message: format!(
+                    "invalid Dylint version `{text}`: expected `<major>.<minor>.<patch>`"
+                ),
+            }),
         }
     }
 
@@ -69,7 +71,9 @@ impl DylintDriverVersion {
     pub fn pinned() -> Result<Self, SoldrError> {
         let pin = crate::fetch::known_tools::lookup_by_crate("cargo-dylint")
             .and_then(|spec| spec.pinned_version)
-            .ok_or_else(|| SoldrError::Other("cargo-dylint must have a registry pin".into()))?;
+            .ok_or_else(|| SoldrError::InvalidConfiguration {
+                message: "cargo-dylint must have a registry pin".into(),
+            })?;
         Self::parse(pin)
     }
 

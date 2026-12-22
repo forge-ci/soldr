@@ -844,8 +844,11 @@ fn run_dependency_steps(
     let mut children = Vec::with_capacity(steps.len());
     for args in steps {
         let label = format!("cargo {}", args.join(" "));
-        let mut command =
-            crate::lint_steps::cargo_step_command(&soldr, &args, false, trust_inherited_soldr_env);
+        let mut command = crate::lint_steps::cargo_step_command(
+            &soldr,
+            &args,
+            crate::front_door_policy::FrontDoorPolicy::from_flags(false, trust_inherited_soldr_env),
+        );
         // soldr#2726: these children inherit soldr's stdio, so whatever they
         // report -- an advisory from `cargo audit`, a denied licence from
         // `cargo deny` -- reaches the user through our streams, and

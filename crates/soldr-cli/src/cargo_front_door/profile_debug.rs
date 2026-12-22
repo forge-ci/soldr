@@ -44,7 +44,7 @@ impl CargoProfileDebugDefault {
                 env_var: EnvKey::CargoProfileTestDebug,
                 value,
             }),
-            _ => None,
+            CargoProfile::Release | CargoProfile::Bench | CargoProfile::Custom(_) => None,
         }
     }
 
