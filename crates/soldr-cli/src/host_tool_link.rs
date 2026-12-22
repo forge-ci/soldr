@@ -1,4 +1,4 @@
-//! Build-script and proc-macro links use the system `cc` (soldr#3801, PR 2).
+//! Build-script and proc-macro links use the system `cc` (soldr#3801).
 //!
 //! Cargo applies the target's `-C linker=` to host tools too, so on a native
 //! build the first build script links through the managed clang shim within a

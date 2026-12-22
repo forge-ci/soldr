@@ -48,7 +48,7 @@ struct DoctorOutput {
     drift: bool,
     missing_components: Vec<String>,
     missing_targets: Vec<String>,
-    /// Effective value and provenance of every timeout with an env override (soldr#1838 Phase 3).
+    /// Effective value and provenance of every timeout with an env override (soldr#1838).
     timeouts: Vec<crate::timeout_registry::DoctorTimeout>,
     /// Stable-broker route acquisition deadlines and their environment provenance (soldr#2476).
     broker_deadlines: Vec<crate::broker_deadlines::DoctorBrokerDeadline>,
@@ -61,8 +61,8 @@ struct DoctorOutput {
     /// other than the invoking one (soldr#3193). `None` when HOME is unset.
     leaked_processes: Option<crate::broker_inventory::DoctorInventory>,
     /// Rollup of compile-daemon fallback events -- builds that ran
-    /// uncached via direct rustc (soldr#1838 Phase 4). Empty means the
-    /// cache was never bypassed.
+    /// uncached via direct rustc (soldr#1838). Empty means the cache
+    /// was never bypassed.
     fallbacks: crate::compile_fallback_rollup::FallbackRollup,
     /// Embedded zccache backend + version (soldr#1368).
     zccache: DoctorZccache,
@@ -78,7 +78,7 @@ struct DoctorOutput {
     /// paths). Otherwise populated with whatever subset was
     /// available. (#590)
     cook: Option<DoctorCookStats>,
-    /// Degenerate-cache detectors (soldr#2436 phase 4, D10).
+    /// Degenerate-cache detectors (soldr#2436).
     cache_health: crate::cache_health::CacheHealth,
     /// Most recent `daemon_exit` event in `lifecycle.jsonl` (soldr#4196).
     last_daemon_exit: Option<crate::daemon::lifecycle::DaemonExitRecord>,
@@ -353,8 +353,8 @@ pub(crate) fn run_doctor(
 }
 
 /// Read the compile-daemon fallback journal for the running soldr root
-/// (soldr#1838 Phase 4). Best-effort: if the soldr paths cannot be
-/// resolved, report an empty rollup rather than failing `doctor`.
+/// (soldr#1838). Best-effort: if the soldr paths cannot be resolved,
+/// report an empty rollup rather than failing `doctor`.
 fn collect_fallback_rollup() -> crate::compile_fallback_rollup::FallbackRollup {
     match SoldrPaths::new() {
         Ok(paths) => crate::compile_fallback_rollup::collect(

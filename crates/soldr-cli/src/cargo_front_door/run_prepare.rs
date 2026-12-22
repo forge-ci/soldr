@@ -606,12 +606,10 @@ fn run_pre_path_hooks(
         component_install::maybe_install_component_for_subcommand(args, paths);
     }
 
-    // PR 3 (#578, meta #579): cross-repo cook-index pre-flight hydrate.
-    // Best-effort — every failure path is silent so a missing daemon,
-    // missing Cargo.lock, mismatched sha, or extract error never
-    // breaks the cargo build. Only fires for build-like cargo
-    // commands; `cargo metadata` / `cargo search` / etc. don't need
-    // target/ to be populated.
+    // Cross-repo cook-index pre-flight hydrate (soldr#578). Best-effort —
+    // failures stay silent so a missing daemon, missing Cargo.lock, mismatched
+    // sha, or extract error never breaks the build. Only fires for build-like
+    // cargo commands (`cargo metadata`, `cargo search`, etc. don't need target/).
     if build_like_cargo {
         cook_hydrate::maybe_hydrate(args, paths, rustc);
     }

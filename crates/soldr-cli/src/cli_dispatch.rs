@@ -163,9 +163,8 @@ pub(crate) async fn ensure_msvc_host_env_for_native(args: &[String]) {
     }
 }
 
-/// soldr#1012 PR 5 — prepend `dir` to the current process's `PATH`
-/// env var. Idempotent in the sense that if `dir` is already first
-/// on PATH, the value is unchanged (PATH stays clean).
+/// Prepend `dir` to the current process's `PATH` env var. Idempotent when
+/// `dir` is already first on `PATH`.
 pub(crate) fn prepend_to_path_env(dir: &std::path::Path) {
     let dir = dir.to_path_buf();
     prepend_path_dirs_to_env(std::slice::from_ref(&dir));

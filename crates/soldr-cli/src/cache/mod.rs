@@ -127,8 +127,8 @@ pub(crate) struct StatusOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     adaptive_admission: Option<crate::core::wire::proto::WireAdaptiveAdmission>,
     /// Rollup of compile-daemon fallback events -- builds that ran
-    /// uncached via direct rustc (soldr#1838 Phase 4). Empty means the
-    /// cache was never bypassed. Mirrors the `soldr doctor` field.
+    /// uncached via direct rustc (soldr#1838). Empty means the cache
+    /// was never bypassed. Mirrors the `soldr doctor` field.
     fallbacks: crate::compile_fallback_rollup::FallbackRollup,
     /// Rollup of explicit `ZCCACHE_DISABLE=1` cache-bypass sessions (soldr#4203).
     cache_bypasses: crate::cache_bypass::BypassRollup,

@@ -1,5 +1,5 @@
-//! soldr#3801 PR 2: which links are rewritten to the system `cc`, what is
-//! stripped from them, and that the result never depends on the fetch.
+//! Tests for `host_tool_link` (soldr#3801): which links are rewritten to
+//! the system `cc`, what is stripped from them, and fetch-state independence.
 
 use super::*;
 use crate::core::SoldrPaths;

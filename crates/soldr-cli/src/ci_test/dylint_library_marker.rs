@@ -1,66 +1,25 @@
 //! Input-keyed stage-skip marker for the `dylint-libraries` domain (soldr#2349).
 //!
-//! `soldr ci-test` normally runs the lint library build stage even when its
-//! inputs are unchanged and Cargo can reuse the existing cdylib. This module
-//! is the same discipline `dylint_cook.rs` already uses for the dependency
-//! layer (semantic input hash -> cache key -> marker file next to the
-//! target tree, atomic replace, hit requires marker equality *and* real
-//! payload on disk) applied to the library-build target tree instead.
+//! Follows the same atomic marker discipline as `dylint_cook.rs`: a hit
+//! requires both a matching semantic hash marker next to the target tree and
+//! the expected cdylib payload on disk.
 //!
-//! # What is hashed
+//! ## Hashed inputs
 //!
-//! Everything under `dylints/**` that can change a built cdylib: each
-//! lint's `src/**` sources, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
-//! and `.cargo/config.toml` (the file that carries the
-//! `-C linker=dylint-link` rustflag). `dylints/*/ui/**` fixtures are
-//! deliberately **excluded** — they are compiled by the separate
-//! `dylint-test-*` stages, not by the library build this marker gates, and
-//! [`visit_semantic_files`] never descends into them (it only walks each
-//! lint's `src/` directory, plus a fixed set of top-level manifest files).
-//! The nightly compiler identity (channel + release + commit), the
-//! [`relevant_environment`] slice (`RUSTFLAGS` / `CARGO_ENCODED_RUSTFLAGS` /
-//! `CARGO_BUILD_TARGET` / `SOLDR_RUSTC_WRAPPER` / `CARGO_PROFILE_*` /
-//! `CARGO_TARGET_*` -- the exact predicate `dylint_cook.rs::semantic_input_hash`
-//! applies to its own marker, kept identical on purpose since both build
-//! `--profile release` through the same soldr wrapper), and, best effort,
-//! the resolved Dylint driver's identity round out the key.
+//! Each lint's `src/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
+//! and `.cargo/config.toml` (which carries `-C linker=dylint-link`), plus
+//! nightly compiler identity, [`relevant_environment`] (identical to
+//! `dylint_cook.rs::semantic_input_hash`), and best-effort Dylint driver
+//! identity. `dylints/*/ui/**` fixtures are excluded ([`visit_semantic_files`])
+//! because they are compiled by `dylint-test-*`, not the library build.
 //!
-//! # The skip is OPT-IN (soldr#3038 review)
+//! ## Opt-in policy (soldr#3132)
 //!
-//! `SOLDR_DYLINT_LIBRARY_SKIP=on` enables the stage skip; **absent or any
-//! unrecognised value leaves it OFF**, which is the ordinary
-//! soldr-owned-switch-that-defaults-off rule ([`crate::core::flag_value`],
-//! soldr#2740).
-//!
-//! It ships off deliberately. Three consecutive warm CI runs of the Linux
-//! x64 host lane failed with the skip on while the cold run passed, each a
-//! different shape (a nested-cargo fixture test timing out, a compiler
-//! SIGTERM'd at a 14.02 GiB cgroup peak with `oom_kill=0`, and an `ETXTBSY`
-//! exec race in the shared `target/dylint/tests` tree). The mechanism was
-//! proven every time -- the marker hit and the six stages were skipped --
-//! but removing ~5 minutes of serialized library builds moved the Dylint
-//! UI-test branch, whose dependency compiles are heavy and always cold,
-//! into Fresh Nextest's resident-memory peak. The skip did not create that
-//! hole; it removed the accidental staggering that was hiding it.
-//!
-//! # It stays opt-in: the five minutes it saved are gone (soldr#3132)
-//!
-//! soldr#3042 (Phase 3 of soldr#3039) has since landed the cook of the
-//! `target/dylint/tests` dependency layer, and the flip was meant to follow a
-//! warm host-lane run. Measuring first showed there is nothing left to buy.
-//! On the three most recent green `main` gates the six `dylint-library-*`
-//! stages took **7.1 s, 7.7 s and 11.4 s in total** (runs 34727854309,
-//! 34730203487, 34732041931), and the 11.4 s run had missed the
-//! `dylint-foundation` cache. The serialized minutes the skip was built to
-//! remove are now paid by the per-unit zccache store and the cook instead.
-//!
-//! Turning the skip on by default would save at most about twelve seconds
-//! while re-opening the exposure the three failed warm runs above showed:
-//! finishing the library stages early pulls the Dylint UI-test branch forward
-//! into Fresh Nextest's resident-memory peak. That is a bad trade, so the
-//! default stays off. Revisit only if the library stages regress back to
-//! minutes; the marker is still recorded on every run, so an opt-in run hits
-//! immediately.
+//! `SOLDR_DYLINT_LIBRARY_SKIP=on` enables skipping; absent or unrecognised
+//! values leave it OFF ([`crate::core::flag_value`]). With zccache and the
+//! UI-test cook warm, library builds take seconds, whereas skipping them pulls
+//! Dylint UI-test work forward into Fresh Nextest's resident-memory peak.
+//! The marker is still written on every run so opt-in hits immediately.
 
 use crate::core::{SoldrError, SoldrPaths};
 use crate::dylint_toolchain::DylintToolchainPlan;

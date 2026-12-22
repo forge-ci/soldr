@@ -1,58 +1,21 @@
-//! soldr#1543 — overlap the Cargo dependency fetch with blessed SDK
-//! preparation on the `soldr build --target <T>` surface.
+//! Overlap `cargo fetch --locked --target <T>` with [`crate::blessed_build::prepare`]
+//! on `soldr build --target <T>` (soldr#1543).
 //!
-//! `soldr build --target <T>` spends its first seconds (or minutes, on
-//! a cold `~/.soldr`) inside [`crate::blessed_build::prepare`] —
-//! catalogue download plus sysroot materialization — while cargo has
-//! not even started acquiring crate dependencies. The two activities
-//! are independent network/IO work, so a bounded
-//! `cargo fetch --target <T>` child process is spawned right
-//! before prep starts and joined right after prep finishes. Fresh
-//! build wall time approaches `max(fetch, prepare)` instead of their
-//! sum.
+//! Spawns a bounded `cargo fetch` before SDK/catalogue preparation starts and
+//! joins it before the main cargo build runs, so fresh build wall time
+//! approaches `max(fetch, prepare)`. Triggered only by blessed `soldr build`
+//! (never `soldr cargo build`; pinned by `tests/broker/cli_build_fetch_overlap.rs`).
 //!
-//! ## Correctness properties
+//! ## Invariants
 //!
-//! * **Best effort.** Any prefetch failure (spawn error, non-zero
-//!   exit, stale lockfile, network outage) is logged and ignored —
-//!   the main cargo build performs, and surfaces errors from, its own
-//!   dependency acquisition exactly as before.
-//! * **`--locked`.** The prefetch never rewrites `Cargo.lock`. When
-//!   the lockfile is stale relative to the manifests, `cargo fetch
-//!  ` fails fast instead of racing the main build's resolver,
-//!   and the failure is swallowed per the previous bullet.
-//! * **Package-cache coordination is cargo-native.** Both the prefetch
-//!   child and the eventual build serialize downloads through cargo's
-//!   own package-cache file locks, and the child is joined before the
-//!   build spawns anyway, so the two cargos never race.
-//! * **Auth/config parity.** The child is the same cargo binary the
-//!   front door resolves (honoring `SOLDR_TEST_CARGO_BIN` and the
-//!   managed toolchain homes), inherits the caller's environment and
-//!   cwd, and receives the caller's `--manifest-path` — so registry
-//!   auth, `.cargo/config.toml` source replacement, and proxy settings
-//!   all apply identically to prefetch and build.
-//! * **Never through the rustc wrapper.** `cargo fetch` compiles
-//!   nothing; `RUSTC_WRAPPER` / `RUSTC_WORKSPACE_WRAPPER` are scrubbed
-//!   from the child explicitly so no inherited wrapper is ever
-//!   consulted.
-//! * **Cancellation.** The child is spawned with `kill_on_drop`, so a
-//!   prep error (which propagates with `?` before the join point) or
-//!   any other early exit reaps the prefetch instead of leaking it.
-//!
-//! ## When the overlap is skipped
-//!
-//! * The caller asked for offline semantics: `--offline` / `--frozen`
-//!   in the build args, or a truthy `CARGO_NET_OFFLINE`.
-//! * No `Cargo.lock` exists at or above the manifest directory —
-//!   `cargo fetch` would just error, and prefetching an
-//!   unlocked resolve could race the main build's lockfile write.
-//! * The kill switch [`FETCH_OVERLAP_ENV_VAR`] is set to a falsy
-//!   value.
-//!
-//! Only the blessed `soldr build` surface triggers the prefetch —
-//! `soldr cargo build` (the explicit legacy passthrough) and every
-//! other soldr command spawn no fetch subprocess. That property is
-//! pinned by `tests/broker/cli_build_fetch_overlap.rs`.
+//! * **Best effort & `--locked`:** failures are logged and ignored (the main
+//!   build surfaces real errors); `--locked` never mutates `Cargo.lock`, and
+//!   joining before build ensures Cargo's package-cache locks never race.
+//! * **Parity & no wrapper:** uses the resolved cargo binary, caller env/cwd,
+//!   and `--manifest-path`, with `RUSTC_WRAPPER`/`RUSTC_WORKSPACE_WRAPPER`
+//!   scrubbed; spawned with `kill_on_drop` so early prep errors reap it.
+//! * **Skipped when:** `--offline`/`--frozen` or truthy `CARGO_NET_OFFLINE`,
+//!   no `Cargo.lock` exists, or [`FETCH_OVERLAP_ENV_VAR`] is falsy.
 
 use crate::core::CommandEnvExt as _;
 use kernal_api::log::tracing;

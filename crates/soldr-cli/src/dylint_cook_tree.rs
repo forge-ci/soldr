@@ -95,41 +95,19 @@ impl CookTree {
     }
 }
 
-/// Apply the same environment `ci_test/execute.rs` (`StageCommandFactory::spawn`)
-/// gives every `dylint-*` stage to the *current process*, so a `--tree tests`
-/// cook compiles under the identical environment the UI-test stage will later
-/// reuse the cooked artifacts under (soldr#3042, FACT 3).
+/// Apply the exact `dylint-*` stage environment from `ci_test/execute.rs`
+/// (`StageCommandFactory::spawn`) to the current process before
+/// [`crate::cargo_front_door::run_cargo_front_door`] spawns cargo, so
+/// `--tree tests` produces artifacts with matching fingerprints (soldr#3042).
 ///
-/// `ci_test/execute.rs` builds a fresh `std::process::Command` per stage and
-/// calls `Command::env` on it directly. `soldr dylint cook` instead calls
-/// [`crate::cargo_front_door::run_cargo_front_door`], which spawns its
-/// child cargo from the *current process's* environment, so the equivalent
-/// here is `std::env::set_var` rather than `Command::env` — mirroring the
-/// style of the other production `set_var("PATH", ...)` call sites,
-/// `multicall.rs`'s `strip_self_from_path` and `prepare_github_env.rs`'s
-/// `exported_env_pairs`.
-///
-/// Every piece mirrored is set in `ci_test/execute.rs`
-/// (`StageCommandFactory::spawn`):
-///   - `bootstrap.bin_dirs` prepended to `PATH`: this is where `dylint-link`
-///     comes from — `dylints/*/.cargo/config.toml` sets
-///     `rustflags = ["-C", "linker=dylint-link"]`, so the cook's
-///     build-script and dummy-cdylib links need it on PATH.
-///   - `bootstrap.env`: the resolved `dylint`/`dylint-link` bootstrap
-///     environment (mirrors `self.dylint_env` there).
-///   - `SOLDR_LINKER=default`: not cosmetic. soldr's linker injection
-///     changes RUSTFLAGS, and RUSTFLAGS are in every unit's fingerprint, so
-///     a cook without it produces artifacts cargo rejects as stale.
-///   - `SOLDR_NO_GC_TARGET=1`: matches the UI-test stage so the cooked tree
-///     is not swept mid-cook.
-///
-/// These assignments deliberately **override** an inherited value rather
-/// than deferring to the caller, exactly as the UI-test stage's
-/// `Command::env` does. A caller-wins rule would fail in the one case the
-/// mirror exists for: someone with `SOLDR_LINKER=mold` exported would get a
-/// cook whose RUSTFLAGS differ from the stage that has to reuse it, so every
-/// cooked unit would be recompiled and the cook would be pure cost. The
-/// scope is one process that is about to exec cargo and exit.
+/// Mirrors four entries and deliberately overrides inherited values (e.g.
+/// `SOLDR_LINKER=mold` would change `RUSTFLAGS` and invalidate every cooked
+/// unit):
+/// * `bootstrap.bin_dirs` prepended to `PATH` (exposes `dylint-link` for
+///   `-C linker=dylint-link`);
+/// * `bootstrap.env` (`dylint` / `dylint-link` bootstrap env);
+/// * `SOLDR_LINKER=default` (keeps `RUSTFLAGS` fingerprints identical);
+/// * `SOLDR_NO_GC_TARGET=1` (prevents mid-cook sweeping of the cooked tree).
 pub(crate) fn apply_dylint_ui_test_environment(
     bootstrap: &crate::cargo_front_door::SubcommandToolBootstrap,
 ) -> Result<(), SoldrError> {

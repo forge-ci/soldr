@@ -28,7 +28,7 @@ impl FrontDoorBuildSession {
         prepared: &mut PreparedCargo,
         profile: &mut crate::startup_profile::WrapperProfile,
     ) -> Result<Self, SoldrError> {
-        // Phase 2: start session correlation only after every fallible pre-cargo
+        // Start session correlation only after every fallible pre-cargo
         // preparation step (especially no-cache ownership detachment) succeeds.
         // From here, the cargo runner's success/error paths always pair this with
         // BuildSessionEnd and clear build_active, so a rejected preflight cannot
@@ -191,24 +191,19 @@ fn run_child_cargo(prepared: &mut PreparedCargo, setup: &FrontDoorSetup) -> Carg
         run_command_capturing_cargo_json(command, &target_dir, cargo_wait_timeout, guard)
             .map(|(status, captured, paths)| (status, Some(captured), Some(paths), None))
     } else if prepared.capture_for_diagnostics && !debug_trace::observed_spawn_required() {
-        // soldr#2546 slice 3: the diagnostic-tail capture observes
-        // descendants by attaching the monitor to the spawned pid
-        // post-hoc (running-process#1026), so on Unix the slice-2 trade —
-        // which skipped this mode under --debug and with it the
-        // post-failure diagnostics summary — is repaid: headless --debug
-        // builds keep both the diagnostics and the descendant timeline.
-        // Windows keeps the observed inherited-stdio spawn under --debug
-        // instead: its descendant discovery is the Job Object wired at
-        // spawn, so a post-hoc attach observes nothing there.
+        // Diagnostic-tail capture attaches the descendant monitor post-hoc
+        // on Unix (running-process#1026), keeping both diagnostics and the
+        // descendant timeline under headless `--debug`. Windows uses the
+        // observed inherited-stdio spawn instead because its Job Object
+        // discovery must be wired at spawn.
         run_command_capturing_diagnostic_tail(command, cargo_wait_timeout, guard)
             .map(|(status, captured)| (status, Some(captured), None, None))
     } else {
-        // soldr#2546 slice 2: under --debug on a terminal, builds run
-        // inherited-stdio through the running-process observer
-        // (`with_observer_and_command`) so the timeline records
-        // descendants without touching cargo's TTY output. The JSON
-        // artifact-capture mode above keeps its load-bearing pipe
-        // plumbing and observes via the same post-hoc attach.
+        // Under `--debug` on a terminal, builds run inherited-stdio through
+        // the running-process observer (`with_observer_and_command`) so the
+        // timeline records descendants without touching cargo's TTY output.
+        // The JSON artifact-capture mode above keeps its pipe plumbing and
+        // observes via post-hoc attach.
         run_command_inheriting_stdio(command, cargo_wait_timeout, guard)
             .map(|status| (status, None, None, None))
     }

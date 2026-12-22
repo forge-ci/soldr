@@ -1,69 +1,22 @@
-//! The Dylint *driver* half of what used to be one `dylint_toolchain.rs`
-//! (soldr#2945).
+//! Dylint driver discovery, provisioning, verification, and runtime library
+//! environment (`PATH` / `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH`) for a
+//! settled [`DylintToolchainPlan`].
 //!
-//! `dylint_toolchain.rs` answers a single question — *which nightly does this
-//! workspace's Dylint run against, and who decided that?* — and hands back a
-//! [`DylintToolchainPlan`]. Everything in this file starts where that answer
-//! ends: given a settled plan, it locates the matching `dylint-driver` binary
-//! on disk, proves the binary is the one the pinned cargo-dylint expects,
-//! fetches it from the soldr-toolchain catalogue when it is absent, and builds
-//! the runtime environment (`PATH` / `LD_LIBRARY_PATH` / `DYLD_LIBRARY_PATH`)
-//! the driver needs to load the nightly's `rustc_private` shared libraries.
-//! The two halves share only the plan type and the "is this a fully-qualified
-//! nightly name?" predicate, which is what made the seam obvious once the file
-//! had to be cut.
+//! ## Policies
 //!
-//! The cut itself was forced: `.github/scripts/loc_ceiling.py` enforces a
-//! **hard** 1,000-physical-line ceiling on every production source under
-//! `crates/*/src/`, and unlike `loc_ratchet.py` there is no grandfathering and
-//! no "it was already over" escape — a violating file fails the `Lint` job
-//! whether or not the PR touched it. soldr#2945 took `dylint_toolchain.rs` from
-//! 987 lines to 1,265 by threading `ChannelProvenance` through the resolver
-//! and rewriting the driver-gate diagnostic, which put it 265 lines over. This
-//! module is that overage, moved rather than trimmed: nothing here changed
-//! behaviour on the way across.
-//!
-//! Three policies live here and are easy to break by accident, so they are
-//! stated once, loudly:
-//!
-//! * **Binary-or-exit, amended by a cached local build (soldr#2432/#2484,
-//!   soldr#2349).** Upstream cargo-dylint silently builds a missing or stale
-//!   driver from source, uncached, every time. Soldr's original policy was to
-//!   refuse outright; [`require_prebuilt_driver`] preflights the *same*
-//!   version signal cargo-dylint would have checked so the refusal happens at
-//!   Soldr's front door rather than several minutes into a nested build.
-//!   soldr#2349 amends "refuse" to "resolve in two tiers": the catalogue
-//!   prebuilt stays tier 1, unchanged; when it has no asset for this
-//!   (nightly, host) pair — routine on macOS and Windows, since the catalogue
-//!   does not backfill every dated nightly for every triple —
-//!   [`ensure_prebuilt_driver`] now builds the driver itself as tier 2,
-//!   *once*, into the same `driver_root` layout, behind a schema-versioned
-//!   marker keyed on the exact compiler + cargo-dylint + host identity (see
-//!   [`DylintDriverBuildMarker`]) so every later resolution with a matching
-//!   marker and a still-probe-verified binary skips the build entirely. This
-//!   is on by default — `SOLDR_DYLINT_DRIVER_FALLBACK=off` restores the
-//!   original strict binary-or-exit behavior for hosts that must stay
-//!   prebuilt-only. `wrapper::ALLOW_DYLINT_DRIVER_BUILD_ENV_VAR` is
-//!   unchanged and now tier 3: the pre-existing escape that lets
-//!   cargo-dylint build the driver inline, uncached, the moment it runs —
-//!   reached only when tier 2 declined or failed. It is deliberately the same
-//!   variable the nested-build guard in `wrapper.rs` honours, so a user who
-//!   turns that policy off is not stopped a second time by a guard that
-//!   disagrees about which switch turns it off.
-//! * **`DYLINT_DRIVER_PATH` belongs to the caller when the caller sets it.**
-//!   Every path decision in this file consults it first and never clobbers it.
-//! * **A local build's trust is `unverified`, and `SOLDR_TRUST_MODE=strict`
-//!   refuses it (soldr#2349).** See the doc comment on
-//!   [`refuse_local_build_under_strict_trust`] for the full rationale — in
-//!   short, strict's contract is "matches a pinned sha256 of the installed
-//!   bytes", and a local build's output has no such pin even though its
-//!   top-level input version does.
-//!
-//! Unit coverage for this module lives in `dylint_toolchain_tests.rs` beside
-//! the resolver tests it shares its `EnvVarGuard` / sample-plan scaffolding
-//! with, and reaches these items through `crate::dylint_driver::…`. The
-//! soldr#2349 local-build-fallback additions have their own coverage in the
-//! sibling `dylint_driver_tests.rs`, included at the bottom of this file.
+//! * **Tiered resolution (`soldr#2432`, `soldr#2349`):** Tier 1 fetches the
+//!   catalogue prebuilt (`require_prebuilt_driver` preflights the same version
+//!   signal cargo-dylint checks). When no prebuilt exists for `(nightly, host)`,
+//!   Tier 2 (`ensure_prebuilt_driver`) builds the driver once into `driver_root`
+//!   behind a schema-versioned [`DylintDriverBuildMarker`] keyed on compiler +
+//!   cargo-dylint + host; `SOLDR_DYLINT_DRIVER_FALLBACK=off` restores strict
+//!   prebuilt-only behaviour. Tier 3 (`wrapper::ALLOW_DYLINT_DRIVER_BUILD_ENV_VAR`)
+//!   is the inline cargo-dylint escape hatch shared with `wrapper.rs`.
+//! * **`DYLINT_DRIVER_PATH` belongs to the caller:** consulted first and never
+//!   clobbered when set.
+//! * **Strict trust refuses local builds:** local driver outputs have
+//!   `unverified` trust (no pinned sha256) and are refused under
+//!   `SOLDR_TRUST_MODE=strict` ([`refuse_local_build_under_strict_trust`]).
 
 use crate::core::CommandEnvExt as _;
 use std::{
