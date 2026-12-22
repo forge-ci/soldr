@@ -178,12 +178,3 @@ jobs:
           args=(--event-name "$EVENT_NAME" --ref "$REF")
           if [[ "$REQUIRE_LIVE" == "true" ]]; then args+=(--require-live --prune-over-budget --max-deletes 40); fi
           python3 .github/scripts/check_cache_budget.py "${args[@]}"
-
-  # Retired (soldr#4415 follow-up): the `attestations` job ("Publish
-  # ci-attestations", zackees/ci.yml#198 GATE-010) and its `fleet` selector
-  # copy. It saved one `att1` cache side entry per stamp-valid
-  # `Ci-Attestation:` trailer; prooft pushes attest only rust/all/lint, so its
-  # one consumer (_build-and-test.yml's `ci-lint attest resolve --require-gate
-  # .../test`) never matched again. ci-mode reads the trailers straight from
-  # the commit, so admission never depended on these entries. Leftover
-  # `att1` entries age out under check_cache_budget.py RETIRED_PREFIXES.

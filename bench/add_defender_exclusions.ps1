@@ -28,7 +28,11 @@ $paths = @(
     (Join-Path $home_dir ".soldr\dylint"),
     (Join-Path $home_dir ".soldr\bench"),
     (Join-Path $home_dir ".soldr\runtime"),
-    (Join-Path $home_dir ".soldr\state.redb")
+    (Join-Path $home_dir ".soldr\builds.sqlite3"),
+    (Join-Path $home_dir ".soldr\events.sqlite3"),
+    (Join-Path $home_dir ".soldr\targets.sqlite3"),
+    (Join-Path $home_dir ".soldr\cook.sqlite3"),
+    (Join-Path $home_dir ".soldr\state.sqlite3")
 )
 if ($local_app_data) {
     $paths += (Join-Path $local_app_data "dylint")

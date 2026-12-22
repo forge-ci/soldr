@@ -90,57 +90,14 @@ jobs:
       SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '2147483648' || '' }}
       SOLDR_CI_TEST_MEMORY_RESERVE_MIB: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '8192' || '' }}
       SOLDR_CI_TEST_PER_TEST_MEMORY_MIB: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '2048' || '' }}
-      # zccache 1.13.17+ gives registered Rust amalgamations and large native
-      # C/C++ units exclusive compiler admission. Keep Cargo/Soldr job counts
-      # unset: ordinary compilation uses the hosted runner's full parallelism,
-      # while known heavyweight units run alone. An OOM is an admission bug,
-      # not a reason to cap the entire host-validation DAG.
-      # soldr#2996 Phase 8, measured over 3 runs against 6 baseline runs.
-      #
-      # Expectations are bounded: the hot modules stay serial within
-      # .config/nextest.toml's test groups. Windows-target cold builds retain
-      # full-pool reservation; native Linux permits unrelated tests beside
-      # the one-at-a-time cold-build family. Compiler work launched by those
-      # tests still enters Soldr's canonical shared/exclusive admission gate.
-      #
-      # Median nextest stage: 1,441,985 ms at 1 thread (6 samples) ->
-      # 1,200,200 ms at 2 (3 samples), a 4.0 min saving, with every
-      # threads=2 sample faster than every baseline sample and zero TIMEOUT
-      # lines. soldr#3024 measured 4 threads on 4-vCPU hosted runners after
-      # compiler-admission and Cargo-orchestration OOM fixes.
-      #
-      # soldr#4519: leave NEXTEST_TEST_THREADS unset so `soldr ci-test`'s own
-      # memory-and-CPU-aware admission (`test_admission.rs`) sizes concurrency
-      # automatically: 4 on 4-vCPU GitHub-hosted runners (throttling down if
-      # memory is tight to prevent OOM), 4 on hard-quota `--cpus=4` containers,
-      # and up to 12 on 64-CPU soft-quota Dell runners (honoring host hints via
-      # `SOLDR_NEXTEST_MAX_THREADS`, `SOLDR_RUNNER_CPUS`, or
-      # `SETUP_SOLDR_PERSISTENT_DESCRIPTOR`). Nested compilers remain bounded
-      # by Soldr's canonical admission gate.
-      # soldr#3138 -- paired with `[test-groups.soldr-cold-start-linux]
-      # max-threads = 2` in `.config/nextest.toml`. The two must move together.
-      #
-      # Raising that group to two concurrent members lets two broker/daemon cold
-      # starts overlap, and the measured effect of overlap is ~1.7x on each
-      # (63-78s in isolation reaching 121s when racing). Against the FIXED 120s
-      # `BrokerDeadlines::route_ceiling` that is a threshold breach, not a
-      # slowdown -- which is the entire reason the group was serial.
-      #
-      # This raises the ceiling so the extra concurrency cannot manufacture a
-      # failure. It is safe because the ceiling is NOT the hang detector:
-      # `first_response` (10s) and `progress_silence` (5s) catch a dead or
-      # stalled broker and are untouched, while `route_ceiling` fires only on
-      # "alive, progressing, but slow" -- pinned by
-      # `continuous_progress_is_still_bounded_by_route_ceiling` in
-      # `crates/soldr-cli/src/session_transport.rs`. What is given up is the
-      # ability to distinguish "slow" from "very slow" during route
-      # acquisition, on this lane only.
-      #
-      # 300s rather than unbounded: nextest's own per-test budget (120s default,
-      # 300s for the widened entries) still bounds every test, so this stops the
-      # route ceiling being the *first* thing to fire without removing any
-      # bound. Scoped to this workflow -- no other lane and no developer machine
-      # sees it.
+      # Keep Cargo/Soldr job counts and NEXTEST_TEST_THREADS unset (soldr#4519):
+      # `soldr ci-test` sizes Nextest threads from CPU/RAM (`test_admission.rs`)
+      # and zccache handles exclusive compiler admission for heavyweight units.
+      # An OOM is an admission bug, not a reason to cap the DAG.
+      # Paired with `[test-groups.soldr-cold-start-linux]` in `.config/nextest.toml`:
+      # raise route-acquire ceiling to 300s so concurrent cold starts never trip
+      # the fixed 120s ceiling while `first_response` (10s) and `progress_silence`
+      # (5s) still detect real stalls (soldr#3138).
       SOLDR_ROUTE_ACQUIRE_CEILING_MS: "300000"
 
     steps:
@@ -172,37 +129,9 @@ jobs:
         shell: bash
         run: bash .github/scripts/ensure_linux_build_tools.sh
 
-      # soldr#1178 — dropped the dtolnay/rust-toolchain step: setup-soldr
-      # below installs the same 1.98.1 toolchain, so running dtolnay
-      # first duplicated ~8 s of install work per CI run. The host target
-      # (x86_64-unknown-linux-gnu) is rustup's default so no explicit
-      # `rustup target add` is required. Components are installed further
-      # down via the "Install requested Rust components" step.
-      #
-      # soldr#2996: cook was not yet wired into this lane, and
-      # Swatinem/rust-cache was the target/ restore in use here -- but it was
-      # removed in soldr#3047, not kept. Its `ws-dev-*` key held 2.15 GiB
-      # across 5 entries for a 0% hit rate (its environment hash covered every
-      # toolchain in `rustup toolchain list`, so it flipped with the Dylint
-      # nightly). The replacement is the Tier-2 object store in soldr#3041
-      # (the workflow-level `soldr cook` step soldr#3043 added beside it was
-      # retired by soldr#3396).
-      # The older soldr#1248 wording here claimed cook restore was being
-      # "reintroduced in the cross/release lanes first"; that has pointed the
-      # wrong way since soldr#2867.
-      # The setup action prepares the pinned toolchain through Soldr.
-
-      # soldr#2349: resolve the Dylint nightly + cargo-dylint version once, from
-      # the same authority soldr's own resolver uses, so the cache key below,
-      # the driver-cache key further down, and the `dylint-toolchain:` /
-      # `cargo-dylint-version:` / `dylint-link-version:` inputs passed to
-      # setup-soldr never carry a second, independently-hand-edited copy of
-      # either value. CLAUDE.md: "The Dylint nightly is declared by the lint
-      # library, never derived" (soldr#2945). A workflow literal that drifted
-      # from `dylints/soldr_dylints/rust-toolchain.toml` would make CI cache a nightly the
-      # `ci-test` Dylint plan no longer resolves, silently wasting the cache
-      # without ever going red. `dylint_toolchain_channel.py` is a thin wrapper
-      # around `check_dylint_driver_assets.py`'s existing library/pin readers.
+      # Resolve the Dylint nightly + cargo-dylint version from
+      # `dylints/soldr_dylints/rust-toolchain.toml` and `known_tools.rs` so
+      # cache keys and setup-soldr inputs stay in lockstep (soldr#2349).
       - name: Resolve Dylint nightly + cargo-dylint version
         id: dylint_identity
         shell: bash
@@ -298,45 +227,11 @@ jobs:
           echo "SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS=30" >> "$GITHUB_ENV"
           echo "CARGO_LOG=cargo::core::compiler::fingerprint=info" >> "$GITHUB_ENV"
 
-      # soldr#3039 Phase 0 (soldr#3041): the Tier-2 per-unit object store
-      # under this canonical domain is the only compiler cache this lane has,
-      # and the job-local domain was discarded every run -- 1,447 of 1,567 compiles
-      # missed with `context_not_found` in the run-33536940076 baseline. The
-      # step above exists for ISOLATION (one domain, one wrapper, one compiler
-      # cache), not for ephemerality, so persisting it changes nothing about
-      # that contract, and no setup-soldr reuse layer is re-enabled
-      # (soldr#2451 toggles are untouched).
-      #
-      # Path shape is a deliberate reference fix against soldr#3041's literal
-      # text, recorded in soldr#3039: the issue proposed caching
-      # `cache/zccache` with `!.../logs` and `!.../history` negations.
-      # actions/cache globs `path` with `implicitDescendants: false` and then
-      # hands the matched DIRECTORY to tar, which recurses -- so a `!subdir`
-      # negation removes nothing, the compile journals would ride along, every
-      # warm-run measurement would double-count prior runs, and the entry would
-      # grow without bound. Positive selection is exact instead: the embedded
-      # service's object store lives under
-      # `cache/zccache/daemon-state/embedded-v1/v<VERSION>/`
-      # (crates/soldr-daemon/src/zccache_embedded.rs), while the journals
-      # (`cache/zccache/history/`) and session logs (`cache/zccache/logs/`)
-      # that `Upload build log artifacts` ships are siblings OUTSIDE it.
-      #
-      # The `github.run_id` suffix plus `restore-keys` is load-bearing:
-      # actions/cache never re-saves on an exact-key hit, so a key without it
-      # freezes the store after the first save. The lockfile+toolchain hash
-      # prefers a same-graph entry; the bare prefix still restores something
-      # after a dependency bump. soldr#3102: the save is an explicit main-only
-      # step after `Stop canonical host CI cache` and the scrub below (a
-      # restore/save split, as the Dylint trees already do) -- every PR run
-      # used to write its own ~1.3 GiB generation on its own ref, three of
-      # which breach the repository's cache ceiling, while PRs restore main's
-      # generation through the prefix restore-key anyway.
-      # Plain prefix restore: GitHub scopes PR-written cache entries to the
-      # PR's ref, so a PR restores main's (or its own) generation and can
-      # never poison main or another PR. The attestation lineage resolver
-      # (ci-lint `attest` `resolve --require-gate .../test`, zackees/ci.yml#198
-      # phase 4) is retired: prooft pushes attest only rust/all/lint, so it
-      # never matched and always fell back to these same restore-keys.
+      # Restore the Tier-2 per-unit zccache object store (soldr#3039, #3041, #3102).
+      # Positive path selection targets only `daemon-state/` (excluding sibling
+      # `history/` and `logs/` because actions/cache `!subdir` negations do not
+      # exclude tarred descendants). `github.run_id` + `restore-keys` lets main
+      # save fresh generations while PRs restore main's generation read-only.
       - name: Restore Tier-2 zccache object store (soldr#3039)
         if: env.FORGE_SEED_ZCCACHE == '1'
         id: zccache_unit_store
@@ -755,30 +650,8 @@ jobs:
           python3 .github/scripts/check_toolchain_homes.py "$SOLDR_CACHE_DIR/logs/builds" \
             --managed-root "$HOME/.soldr" --managed-root "$HOME/.soldr-dev"
 
-      # soldr#2996 Phase 6 proposes persisting `target/dylint/` -- the only
-      # mechanism that reaches the 638s Dylint block, since Swatinem/rust-cache
-      # deletes those trees at save time and a per-unit object cache alone
-      # still misses. The directive that admitted at most one cache family
-      # beyond `soldr cook` against a flat 5 GB budget is superseded by
-      # soldr#3039: the Tier-2 per-unit object store persisted above is NOT a
-      # new family -- ci/cache-ownership.json already defines `zccache-unit`
-      # as durable and deliberately live in normal lanes -- and the flat
-      # figure is replaced by the per-family allocations in `ci.toml`
-      # (`[cache.family]`, soldr#3618).
-      # The Dylint tree carve-out still has to be costed and nobody has the
-      # number; this reports it.
-      #
-      # `always()` because the sizes are just as interesting when ci-test
-      # failed, and the script reports rather than fails, so it can never be
-      # the reason this lane goes red.
-      #
-      # soldr#2349: also report whether each Dylint-related cache layer
-      # restored or was rebuilt, using the `cache-hit` output each
-      # `actions/cache` step already produces, plus the per-library
-      # stage-skip marker snapshotted before `ci-test` above. This is what
-      # turns "we added caches" into "CI can show the caches are working" --
-      # without it, a cache key typo that always misses looks identical to a
-      # healthy lane.
+      # Report Dylint tree sizes and cache-hit / skip-marker state (report-only,
+      # `always()` so diagnostics appear on failure too; soldr#2349).
       - name: Report Dylint tree sizes
         if: always()
         continue-on-error: true
@@ -859,27 +732,9 @@ jobs:
           time -p timeout -k 10s 30s "$source_soldr" broker remove || true
           exit "$status"
 
-      # soldr#3039 Phase 0: the `actions/cache` post-step tars the object store
-      # after every main step, and Soldr's OWN archive transport already refuses
-      # to collect part of that tree -- `archive_always_excludes_cache_path`
-      # (crates/soldr-cache/src/cache_lib/save_inventory.rs) drops any path with
-      # a `staging` component plus every `.lock` / `.sock` / `.socket` / `.pid`
-      # file "regardless of the requested save profile". That rule was written
-      # from a bench-lane failure in this exact directory: `soldr save` walked
-      # `daemon-state/embedded-v1/v*/staging/<session>/.active.lock`, the daemon
-      # deleted it before the stat, and the save died. tar has the same race, and
-      # a cache save that fails is only a WARNING -- the entry would silently
-      # never be written and the whole point of persisting the store would be
-      # lost with the lane still green.
-      #
-      # Restoring the files is the second half of the problem: a stale lock or
-      # socket landing in a later run's root is what that module documents as
-      # preventing the compile daemon from starting, and staging holds
-      # partially-written publishes by construction, so none of it is payload.
-      # Deleting it here is safe by the same evidence -- a `soldr load` restore
-      # never contains these files, so the service already has to tolerate their
-      # absence. The daemon is stopped by the step above, and this reports
-      # rather than fails so it can never redden the lane.
+      # Scrub transient `staging/`, `.lock`, `.sock`, `.socket`, and `.pid` files
+      # before `actions/cache/save` tars the object store (mirrors
+      # `save_inventory.rs::archive_always_excludes_cache_path`, soldr#3039).
       - name: Scrub runtime coordination state from the object store (soldr#3039)
         if: always() && steps.host_ci_cache_stop.outcome == 'success' && env.FORGE_SAVE_TO_ACTIONS == '1'
         timeout-minutes: 2
