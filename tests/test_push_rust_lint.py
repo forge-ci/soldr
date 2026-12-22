@@ -410,7 +410,9 @@ def test_run_one_prunes_ephemeral_target_dir_on_pass_and_fail(
     base_target = tmp_path / "target"
     expected_dir = base_target / "lint-targets" / f"clippy-{cross}"
     check = runner.RustLintCheck(
-        "clippy", cross, ("soldr", "cargo", "clippy", "--target", cross)
+        runner.LintTool.CLIPPY,
+        cross,
+        ("soldr", "cargo", "clippy", "--target", cross),
     )
 
     def fake_run(cmd: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess:
@@ -460,7 +462,9 @@ def test_run_one_never_prunes_host_base_target_dir(
     marker = base_target / "debug" / "keep.rmeta"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_bytes(b"host")
-    host_check = runner.RustLintCheck("clippy", host, ("soldr", "cargo", "clippy"))
+    host_check = runner.RustLintCheck(
+        runner.LintTool.CLIPPY, host, ("soldr", "cargo", "clippy")
+    )
     monkeypatch.setattr(
         runner.subprocess,
         "run",
@@ -556,7 +560,9 @@ def test_run_checks_enforces_cross_target_cap_and_leaves_lint_targets_empty(
         "aarch64-unknown-linux-musl",
     )
     checks = tuple(
-        runner.RustLintCheck("clippy", t, ("soldr", "cargo", "clippy", "--target", t))
+        runner.RustLintCheck(
+            runner.LintTool.CLIPPY, t, ("soldr", "cargo", "clippy", "--target", t)
+        )
         for t in targets
     )
 

@@ -798,7 +798,9 @@ def _acquire_node_slot(
         # lower, which serves soldr-host-ci/<target>/host-ci with no slot in
         # it; scoping there missed the lower and rebuilt 8-11 GiB in RAM.
         sharing = mount_sharing(mount.resolve(), read_mountinfo(mountinfo_path))
-        slot = NodeSlotDir(runner_slot_root(shared, sharing, _stable_slot_name(env)).base)
+        slot = NodeSlotDir(
+            runner_slot_root(shared, sharing, _stable_slot_name(env)).base
+        )
         print(f"forge_env: runner slot cache mount is {sharing.value}")
         reason = "node-pr-zccache-clone" if pr_clone_slot else "node-runner-slot"
         print(f"forge_env: using runner slot {slot}")

@@ -128,7 +128,7 @@
       "STR002": 4
     },
     ".github/scripts/forge_env.py": {
-      "OK": 4,
+      "OK": 3,
       "STR001": 4
     },
     ".github/scripts/forge_route.py": {

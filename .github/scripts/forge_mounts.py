@@ -108,6 +108,7 @@ class FsKind(Enum):
 _RAM_FSTYPES = frozenset({"tmpfs", "ramfs"})
 
 
+# stringly: edge
 def _plain_kind(fstype: str) -> FsKind:
     if fstype == "tmpfs":
         return FsKind.TMPFS
@@ -116,6 +117,7 @@ def _plain_kind(fstype: str) -> FsKind:
     return FsKind.DISK
 
 
+# stringly: edge
 def classify_entry(entry: MountEntry, mounts: tuple[MountEntry, ...]) -> FsKind:
     if entry.fstype != "overlay":
         return _plain_kind(entry.fstype)
@@ -168,6 +170,7 @@ class MountSharing(Enum):
     SHARED_WRITABLE = "shared-writable"
 
 
+# stringly: edge
 def mount_sharing(path: Path, mounts: tuple[MountEntry, ...]) -> MountSharing:
     entry = covering_mount(path, mounts)
     if (

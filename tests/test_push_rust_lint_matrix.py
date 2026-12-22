@@ -168,11 +168,11 @@ def test_unknown_targets_fall_back_to_the_full_workspace(monkeypatch):
     )
 
 
-def _dylint_scopes(checks) -> list[TargetClippyScope]:
+def _dylint_scopes(checks, runner) -> list[TargetClippyScope]:
     seen: set[str] = set()
     scopes: list[TargetClippyScope] = []
     for check in checks:
-        if check.tool != "dylint":
+        if check.tool is not runner.LintTool.DYLINT:
             continue
         args = check.command[check.command.index("--") + 1 :]
         scope = tuple(
@@ -194,7 +194,7 @@ def test_secondary_arch_dylint_uses_orthogonal_platform_scope(monkeypatch):
     runner = _runner(monkeypatch)
     targets = _declared_targets()
     checks = list(runner.rust_lint_commands(targets, HOST, full=False, changed=[]))
-    scopes = {s.target: s.flags for s in _dylint_scopes(checks)}
+    scopes = {s.target: s.flags for s in _dylint_scopes(checks, runner)}
     assert sorted(scopes) == sorted(targets)
     assert scopes == {
         "x86_64-unknown-linux-gnu": WORKSPACE_LIB_BINS,
@@ -207,7 +207,9 @@ def test_secondary_arch_dylint_uses_orthogonal_platform_scope(monkeypatch):
         "x86_64-apple-darwin": PLATFORM,
         "aarch64-pc-windows-msvc": PLATFORM,
     }
-    batches = [c for c in checks if c.tool == "dylint" and c.batch_targets]
+    batches = [
+        c for c in checks if c.tool is runner.LintTool.DYLINT and c.batch_targets
+    ]
     assert [(c.target, c.batch_targets) for c in batches] == [
         (
             "linux-batch-platform",
@@ -219,7 +221,8 @@ def test_secondary_arch_dylint_uses_orthogonal_platform_scope(monkeypatch):
         widened = {
             s.target: s.flags
             for s in _dylint_scopes(
-                runner.rust_lint_commands(targets, HOST, full=False, changed=changed)
+                runner.rust_lint_commands(targets, HOST, full=False, changed=changed),
+                runner,
             )
         }
         assert widened["x86_64-apple-darwin"] == (
@@ -234,7 +237,8 @@ def test_secondary_arch_dylint_uses_orthogonal_platform_scope(monkeypatch):
     full_scopes = {
         s.target: s.flags
         for s in _dylint_scopes(
-            runner.rust_lint_commands(targets, HOST, full=True, changed=[])
+            runner.rust_lint_commands(targets, HOST, full=True, changed=[]),
+            runner,
         )
     }
     assert set(full_scopes.values()) == {WORKSPACE_LIB_BINS}

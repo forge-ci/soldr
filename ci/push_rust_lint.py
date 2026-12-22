@@ -312,6 +312,8 @@ def _clippy_commands(
                 (*clippy, *scope.to_cargo_args(), "--target", target, *deny_warnings),
                 scope=scope,
             )
+
+
 def _dylint_commands(
     host: str,
     cross: tuple[str, ...],
@@ -344,9 +346,14 @@ def _dylint_commands(
             batch_flags = tuple(
                 arg for target in members for arg in ("--target", target)
             )
+            name = (
+                "linux-batch"
+                if scope == dylint_workspace_scope
+                else "linux-batch-platform"
+            )
             yield RustLintCheck(
                 LintTool.DYLINT,
-                scope.batch_name(),
+                name,
                 (*dylint_prefix, *scope.to_cargo_args(), *batch_flags),
                 tuple(members),
                 scope=scope,
@@ -525,17 +532,10 @@ _ESTIMATED_CROSS_TARGET_DIR_BYTES = 1 * _GIB
 _WORKSPACE_DISK_HEADROOM_BYTES = 2 * _GIB
 _CI_MAX_CROSS_TARGETS = 2
 _DEFAULT_MAX_CROSS_TARGETS = 3
-_TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
-_FALSY_VALUES = frozenset({"0", "false", "no", "off"})
 
 
 def _is_ci_env(env: Mapping[str, str] | None = None) -> bool:
-    raw = (
-        (env.get(EnvKey.CI.value, "") if env is not None else _env.get(EnvKey.CI, ""))
-        .strip()
-        .lower()
-    )
-    return raw in _TRUTHY_VALUES
+    return _env.flag(EnvKey.CI, env)
 
 
 def prune_lint_targets_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -547,17 +547,13 @@ def prune_lint_targets_enabled(env: Mapping[str, str] | None = None) -> bool:
     `SOLDR_LINT_PRUNE_TARGETS=0|1`.
     """
     raw = (
-        (
-            env.get(EnvKey.SOLDR_LINT_PRUNE_TARGETS.value, "")
-            if env is not None
-            else _env.get(EnvKey.SOLDR_LINT_PRUNE_TARGETS, "")
-        )
-        .strip()
-        .lower()
-    )
-    if raw in _TRUTHY_VALUES:
+        env.get(EnvKey.SOLDR_LINT_PRUNE_TARGETS.value, "")
+        if env is not None
+        else _env.get(EnvKey.SOLDR_LINT_PRUNE_TARGETS, "")
+    ).strip()
+    if _env.flag_value(raw):
         return True
-    if raw in _FALSY_VALUES:
+    if _env.is_off_value(raw):
         return False
     return _is_ci_env(env)
 
