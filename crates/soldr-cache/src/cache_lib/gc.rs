@@ -179,9 +179,9 @@ pub fn scan_released(db_path: &Path, options: &GcOptions) -> Result<GcReport, Re
 
 /// Scan an already-owned registry snapshot received from the daemon.
 ///
-/// The caller has no database handle: the daemon remains the sole process
-/// that reads or mutates `state.sqlite3`, while the CLI retains the filesystem
-/// sizing and safety-guard work that must run in the caller's environment.
+/// The caller has no database handle: the daemon performs the `targets.sqlite3`
+/// read/mutation, while the CLI retains the filesystem sizing and safety-guard
+/// work that must run in the caller's environment.
 pub fn scan_daemon_snapshot(
     rows: Vec<TargetRow>,
     dropped_missing: usize,

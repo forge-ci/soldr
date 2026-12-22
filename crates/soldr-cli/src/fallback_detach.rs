@@ -1,16 +1,12 @@
 //! COW-detach declared rustc outputs before a direct compiler invocation.
 //!
-//! The wrapper also uses this transition when caching is explicitly disabled
-//! or an invocation is not cacheable. Those paths can overwrite outputs from
-//! an earlier cached build just as a mid-build fallback can (issue #1817).
-//!
-//! When the compile daemon becomes unavailable *mid-build*, soldr falls back to
-//! running rustc directly. The build began with a managed zccache session, so
+//! Used by the wrapper when caching is explicitly disabled or an invocation is
+//! not cacheable, and by direct toolchain passthroughs (`toolchain.rs`). Those
+//! paths can overwrite outputs from an earlier cached build (issue #1817) when
 //! the front door's whole-tree no-cache preflight
-//! (`no_cache_detach::prepare_target_for_unmediated_build`) was skipped — it
-//! only runs when the finalized plan has no session. The outputs already in
-//! `target/` are therefore still zccache's protected read-only hardlinks, and
-//! the direct compiler dies before compiling anything:
+//! (`no_cache_detach::prepare_target_for_unmediated_build`) did not run. The
+//! outputs already in `target/` may still be zccache's protected read-only
+//! hardlinks, causing direct rustc to fail before compiling anything:
 //!
 //! ```text
 //! error: ...\libindexmap-<hash>.rmeta is not writeable

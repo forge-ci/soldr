@@ -340,20 +340,6 @@ mod tests {
         assert_eq!(target.triple(), format!("{expected_arch}-pc-windows-msvc"));
     }
 
-    // -----------------------------------------------------------------
-    // Linux libc detection for prebuilt asset routing (issue #806).
-    //
-    // The pure helpers `ldd_output_mentions_musl` are exercised
-    // platform-independently; the end-to-end `detect_linux_libc()` /
-    // `TargetTriple::detect()` invariants are gated on the host the
-    // test binary was built for so only the right CI lane asserts each
-    // one. The musl-gated test below is what catches the original bug:
-    // on a musl host (Alpine docker harness from
-    // `zackees/running-process#514`), soldr's fallback triple must
-    // resolve to `*-unknown-linux-musl` so cargo-nextest et al. are
-    // downloaded as musl ELFs.
-    // -----------------------------------------------------------------
-
     // The ldd banner helpers and the classification table moved to
     // soldr-platform's Linux facts, where their tests now live beside
     // the implementation.

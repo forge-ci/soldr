@@ -447,7 +447,7 @@ where
                 .map_err(|err| format!("persist build session start: {err}"))?;
                 // L4 (issue soldr#980): route the SessionStart event through
                 // the batcher so we don't compete with the build's first
-                // compile-event burst for the redb writer.
+                // compile-event burst for the SQLite event writer.
                 state
                     .event_batcher
                     .record(db::Event {
@@ -499,7 +499,7 @@ where
             };
             // soldr#1536: acknowledge the finalization. When the wrapper
             // sees this Ack, the BuildRecord aggregate is persisted and
-            // every staged session event is durable in redb, so it can
+            // every staged session event is durable in SQLite, so it can
             // skip its own full-table aggregate re-scan.
             let _ = write_frame_async(&mut stream, &response).await;
         }

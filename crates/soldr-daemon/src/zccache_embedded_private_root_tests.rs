@@ -270,8 +270,8 @@ fn save_load_restores_the_selected_private_subtree() {
     );
 }
 
-// The executable fake-compiler probe moved to
-// `tests/daemon_zccache_embedded.rs` (`#![cfg(unix)]`) — it needs a
+// The executable fake-compiler probe lives in
+// `tests/daemon_integration/daemon_zccache_embedded.rs` — it needs a
 // Unix shebang and 0o755 (#2493).
 
 #[test]

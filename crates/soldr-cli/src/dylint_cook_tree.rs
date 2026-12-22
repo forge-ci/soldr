@@ -95,9 +95,9 @@ impl CookTree {
     }
 }
 
-/// Apply the same environment `ci_test/execute.rs:848-861` gives every
-/// `dylint-*` stage to the *current process*, so a `--tree tests` cook
-/// compiles under the identical environment the UI-test stage will later
+/// Apply the same environment `ci_test/execute.rs` (`StageCommandFactory::spawn`)
+/// gives every `dylint-*` stage to the *current process*, so a `--tree tests`
+/// cook compiles under the identical environment the UI-test stage will later
 /// reuse the cooked artifacts under (soldr#3042, FACT 3).
 ///
 /// `ci_test/execute.rs` builds a fresh `std::process::Command` per stage and
@@ -109,7 +109,8 @@ impl CookTree {
 /// `multicall.rs`'s `strip_self_from_path` and `prepare_github_env.rs`'s
 /// `exported_env_pairs`.
 ///
-/// Every piece mirrored is named at `ci_test/execute.rs:848-861`:
+/// Every piece mirrored is set in `ci_test/execute.rs`
+/// (`StageCommandFactory::spawn`):
 ///   - `bootstrap.bin_dirs` prepended to `PATH`: this is where `dylint-link`
 ///     comes from — `dylints/*/.cargo/config.toml` sets
 ///     `rustflags = ["-C", "linker=dylint-link"]`, so the cook's

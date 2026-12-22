@@ -134,42 +134,6 @@ max-threads = 1
 [test-groups.soldr-cold-start-linux]
 max-threads = 3
 
-# soldr#3138 (history; its two-thread Linux twin is now
-# `soldr-cold-start-linux` above): same membership, two threads, Linux only.
-#
-# `max-threads = 1` on `soldr-runtime` is NOT an OOM crutch. Classifying all
-# 15 documented incidents (soldr#2336/#2517/#2624/#2696/#2697/#2720/#2729/
-# #2737/#2867/#2883/#2934/#2944/#3038/#3059/#3096) found none memory-related,
-# and two concurrent daemon lifecycles at the 512 MiB `daemon_rss_ceiling`
-# target are trivial on a 16 GB runner carrying 14 GB of swap. What it protects
-# is a *threshold*: a cold start slowed by contention crossing
-# `BrokerDeadlines::route_ceiling`, a FIXED 120s wall-clock deadline
-# (`crates/soldr-cli/src/broker_deadlines.rs`).
-#
-# Two facts make raising it on Linux the right trade:
-#
-#   1. Every one of those incidents was on windows-gnu/msvc, ARM/GNU, or
-#      macOS-Rosetta, where cold start is already several times slower. None was
-#      on the Linux gate. Those lanes keep `max-threads = 1` through the
-#      ungated override that follows each Linux-gated one below.
-#   2. The ceiling is not the hang detector. `first_response` (2s) and
-#      `progress_silence` (5s) catch a dead or stalled broker; `route_ceiling`
-#      fires only on "alive, progressing, but slow" -- exactly the contention
-#      this introduces. `continuous_progress_is_still_bounded_by_route_ceiling`
-#      (crates/soldr-cli/src/session_transport.rs) pins that semantics, which is
-#      why `_build-and-test.yml` raises SOLDR_ROUTE_ACQUIRE_CEILING_MS alongside
-#      this change: it gives up "slow" vs "very slow" discrimination and keeps
-#      hang detection at 5s.
-#
-# Measured contention is ~1.7x per test (63-78s in isolation reaching 121s when
-# racing, per the entries below), so 2x concurrency is a net ~1.18x throughput
-# win rather than a loss. The 68 members sum to 961s of serial work inside a
-# 1046s stage -- they ARE the stage's floor -- so this is the only lever that
-# lowers that floor instead of repacking around it.
-#
-# Deliberately 2, not more: the measurement supports one additional concurrent
-# cold start, not an uncapped group. `soldr-cargo-cold-builds` stays at 1.
-
 # soldr#3138 -- scheduling was investigated here and REJECTED. Do not retry it
 # without new evidence.
 #
@@ -321,50 +285,8 @@ test-group = 'soldr-runtime'
 # tests in that module only parse phases or budgets (and the direct rustdoc
 # passthrough has no Cargo cold route), so naming the whole module would
 # unnecessarily serialize them.
-#
-# soldr#2934 note: this entry previously named
-# `test(=exec_cargo_build_routes_through_child_shims_and_zccache)`, a test that
-# does not exist anywhere in the tree -- the `_and_zccache` suffix was dropped
-# from the function at some point and the filter was never updated, so the
-# reservation described above had silently not been in effect. Repaired to the
-# real name.
 [test-groups.soldr-cargo-cold-builds]
 max-threads = 1
-
-# soldr#3138 follow-up to #3161 (history; soldr#3625 folded this Linux twin,
-# `soldr-cargo-cold-builds-linux`, into `soldr-cold-start-linux`): same
-# membership, two threads, Linux only.
-#
-# After #3161 raised `soldr-runtime` on Linux, THIS group became the gate's
-# serial tail. Measured on run 34086777738: t+812..t+983 of a 983s stage ran
-# at concurrency 1 -- 171s, one test at a time -- and every member cost a
-# near-identical ~15.7s (15.87 / 15.37 / 15.48 / 15.82 / 15.62 / 15.67 / 15.77
-# / 15.83). That uniformity is the cold broker+daemon start itself, now that
-# soldr#2521/#2996 made the executable image hash a cache hit; it is real work,
-# not a stall, and it is the same shape #3161 addressed one group over.
-#
-# Two things make raising it here specifically safe:
-#
-#   1. This file already records that Linux is the less constrained platform
-#      for this group -- "Linux does not need that full-runner reservation:
-#      retaining it there left the second CI test thread idle for 708 measured
-#      test-seconds and made Fresh Nextest take 26m57s". The full-runner
-#      reservation was already relaxed on Linux for exactly this reason; this
-#      continues that, and the Windows reservation above is untouched.
-#   2. soldr#3024 attempt 2's regression (18m11 -> 26m14) was `priority` on this
-#      group -- a DISPATCH-ORDER change that front-loaded these tests against
-#      cold nested builds. This is a CAPACITY change and adds no reordering;
-#      `priority` remains absent and guarded.
-#
-# Paired with the same SOLDR_ROUTE_ACQUIRE_CEILING_MS raise #3161 added to
-# `_build-and-test.yml`, for the same reason: two concurrent cold starts slow
-# each other, and the 120s `route_ceiling` is a threshold rather than a hang
-# detector.
-#
-# Expect less than half the 171s back. #3161 measured total test-seconds rising
-# 19% when its group went two-wide -- the contention tax is real and partly
-# cancels the packing win. This is worth doing anyway because the tail is
-# strictly serial today, but it is not a 2x.
 
 [[profile.default.overrides]]
 filter = '(binary(cargo_front_door) & test(/^(cli_cargo_basic|cli_cargo_linker|cli_cargo_run_trampoline|cli_cargo_wrappers|cli_cargo_canonical|cli_dylint_wrapper)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_doc_routes::(cargo_doc_keeps_rustc_wrapped_but_rustdoc_direct|bare_doc_keeps_rustc_wrapped_but_rustdoc_direct|cargo_doc_route_deadline_kills_wrapper_hold_tree|bare_doc_route_deadline_kills_rustdoc_hold_tree|cargo_doc_tests_keep_rustc_wrapped_but_rustdoc_direct|rustdoc_path_shim_reenters_direct_passthrough_without_zccache)$/)) + test(=cli_wrapper::cargo_front_door_forces_msvc_target_even_with_polluted_path) + test(=cli_exec::exec_cargo_build_routes_through_child_shims)'
@@ -443,11 +365,6 @@ slow-timeout = { period = "60s", terminate-after = 5, grace-period = "30s" }
 
 # 240s: daemon single-instance races, which spin up two daemons and wait for
 # one to lose.
-#
-# soldr#2934: this entry also named `no_spawn_guard_leaves_no_daemon_runtime_copy`,
-# which does not exist anywhere in the workspace under that or any near name --
-# it had been dead well before the consolidation. Dropped rather than left as a
-# no-op term. If that test is reintroduced, re-add it module-qualified.
 [[profile.default.overrides]]
 filter = 'test(=cli_daemon_single_instance::two_daemons_against_one_root_never_coexist) + test(=cli_daemon_single_instance::losing_daemon_leaves_the_state_db_openable)'
 slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }

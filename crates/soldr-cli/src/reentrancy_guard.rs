@@ -32,16 +32,16 @@
 //! ### Why the role set is three, not seven
 //!
 //! soldr#2547 item 2 sketched seven roles; [`Role`] implements three
-//! (`FrontDoor`, `Wrapper`, `Broker`). This is deliberate and is the final
-//! shape for the default-on flip. A role is only meaningful if some process
-//! can *set* it: `soldr-daemon` is a separate binary that never reaches
-//! [`enforce_and_mark`], so a `Daemon` variant would be a label nothing could
-//! produce. The remaining three — version-probe, version-trampoline and
-//! self-relocate — are *edges*, not identities: they describe how a single
-//! process was entered, they already carry their own marker variables, and
-//! they are matched as such by [`SANCTIONED_EDGE_ENV_VARS`]. Modelling them
-//! as roles would mean a process claiming to *be* a trampoline, which is not
-//! a thing that outlives the exec.
+//! (`FrontDoor`, `Wrapper`, `Broker`). This is deliberate: `soldr-daemon` is
+//! dispatched as a multicall shim identity (`shim_identity` in [`decide`])
+//! and exempted before role-based edge checks, so a separate `Daemon` role
+//! variant is not needed. The remaining three — version-probe,
+//! version-trampoline and self-relocate — are *edges*, not identities: they
+//! describe how a single process was entered, they already carry their own
+//! marker variables, and they are matched as such by
+//! [`SANCTIONED_EDGE_ENV_VARS`]. Modelling them as roles would mean a process
+//! claiming to *be* a trampoline, which is not a thing that outlives the
+//! exec.
 
 mod mode;
 
@@ -99,9 +99,8 @@ const SANCTIONED_EDGE_ENV_VARS: &[crate::core::EnvKey] = &[
 
 /// What kind of Soldr process this is, as far as the guard needs to care.
 ///
-/// Only the roles this entry point can actually *be*: `soldr-daemon` is a
-/// different binary and never reaches `enforce_and_mark`, so inventing a
-/// `Daemon` variant here would be a label nothing could ever set.
+/// `soldr-daemon` is exempted as a multicall shim identity before role-based
+/// edge checks, so no `Daemon` variant is needed here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {
     FrontDoor,

@@ -27,17 +27,13 @@ async fn run_external_command(args: Vec<String>, flags: DispatchFlags) -> Result
         return run_cargo_shorthand(&crate_name, tool_args, false, flags).await;
     }
 
-    // Issue #685 (parent #682, phase 2): bare cargo built-in
-    // shorthand. When the typed verb is one of cargo's own
-    // first-party verbs (`build`, `test`, `check`, `clippy`,
-    // `fmt`, ...), route through the cargo front door —
-    // `soldr build --release` becomes `soldr cargo build
-    // --release`. The collision verbs `clean` / `config` /
-    // `version` are captured by clap before reaching this
-    // arm; see `is_cargo_builtin_verb` for the explicit
-    // exclusion list. Version-pinned forms keep the existing
-    // External fetch path so `soldr build@1.0` parses
-    // exactly like `soldr <unknown-tool>@1.0` does today.
+    // Bare cargo built-in shorthand: route first-party cargo verbs
+    // (`check`, `clippy`, `fmt`, `run`, ...) through the cargo front door
+    // (for example, `soldr check --release` becomes `soldr cargo check
+    // --release`). Soldr-native verbs (`build`, `test`, `install`, `clean`,
+    // `config`, `version`) are captured by clap before reaching this arm;
+    // see `is_cargo_builtin_verb` for the explicit exclusion list.
+    // Version-pinned forms (`soldr check@1.0`) keep the External fetch path.
     if matches!(version, VersionSpec::Latest) && is_cargo_builtin_verb(&crate_name) {
         return run_cargo_shorthand(&crate_name, tool_args, true, flags).await;
     }
@@ -218,13 +214,11 @@ struct Pep517Build {
 
 /// soldr#1264: `soldr maturin ...` is the engine behind the PEP
 /// 517 build backend (src/soldr/__init__.py). maturin spawns
-/// `cargo` itself, and on Windows the #493 `.cmd` PATH shims
-/// below are invisible to Rust-spawned children (CreateProcess
-/// resolves only `cargo.exe`, never `.cmd`), so on a
-/// PATH-poisoned machine (e.g. a chocolatey GNU cargo ahead of
-/// rustup's proxies) maturin silently builds the wrong toolchain
-/// and cmake-based *-sys deps explode in "MSYS Makefiles" flag
-/// mangling. Pin the child's toolchain + build tools before exec:
+/// `cargo` itself, so on a PATH-poisoned machine (e.g. a
+/// chocolatey GNU cargo ahead of rustup's proxies) maturin can
+/// silently build with the wrong toolchain and cmake-based *-sys
+/// deps explode in "MSYS Makefiles" flag mangling. Pin the
+/// child's toolchain + build tools before exec:
 ///   * `CARGO` -> soldr's resolved rustup cargo (honors
 ///     rust-toolchain.toml + MSVC-on-Windows); maturin reads it
 ///     before falling back to bare PATH lookup (caller-provided

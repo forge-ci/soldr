@@ -68,10 +68,10 @@
 //! ## Why a separate file from per-tool manifests?
 //!
 //! soldr-toolchain also publishes human-friendly per-tool manifests at
-//! `<origin>/<tool>/manifest.json`. `catalogue.v1.json` is the flat,
-//! sha-bearing index used by runtime fetches that need a single
-//! `(owner, repo, tag, asset)` lookup before falling back to the live
-//! GitHub Releases API.
+//! `<origin>/<tool>/manifest.json`. `catalogue.v2.json` (with
+//! `catalogue.v1.json` fallback) is the flat, sha-bearing index used by
+//! runtime fetches that need a single `(owner, repo, tag, asset)` lookup
+//! before falling back to the live GitHub Releases API.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;

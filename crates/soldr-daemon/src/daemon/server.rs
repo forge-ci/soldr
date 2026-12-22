@@ -1,8 +1,7 @@
 //! Tokio-based soldr-daemon server. Accepts connections on a platform
 //! socket / named pipe, decodes one frame per connection, dispatches
-//! through the redb-backed target registry, and tracks lightweight
-//! per-process state (request count, last activity, optional linked
-//! zccache pid placeholder for Phase 3).
+//! through the SQLite-backed state stores, and tracks lightweight
+//! per-process state (request count, last activity).
 
 use crate::cache_lib::cook_index::{self, CookEntry, CookKey};
 use crate::cache_lib::state_store::{BuildsDomain, DbPath, EventsDomain};
@@ -35,8 +34,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Upper bound on the drift diagnostic returned in [`Response::CookMiss`].
 /// Keeps the body well under [`crate::daemon::protocol::MAX_BODY_BYTES`]
-/// and matches PR 3's expectation of "most recent N prior recipe
-/// hashes for this origin+target".
+/// and caps the number of prior recipe hashes reported for this
+/// origin+target.
 const COOK_DRIFT_LIMIT: usize = 8;
 
 // soldr#1782 made this `Duration::MAX` so the daemon would stay resident to
@@ -365,14 +364,14 @@ struct State {
     /// this daemon's last startup. Surfaced via [`Request::Status`]
     /// for `soldr daemon status` and `soldr doctor`. Resets across
     /// daemon restarts by design — long-lived totals belong in the
-    /// redb `cook_index_v1` table, not in process-local state.
+    /// SQLite `cook_index_v2` table, not in process-local state.
     cook_hits_this_session: AtomicU64,
     shutdown: Arc<crate::daemon::maintenance::ShutdownSignal>,
     maintenance_activity: crate::daemon::maintenance::MaintenanceActivity,
     /// L4 (issue soldr#980) — background drain task that coalesces
-    /// per-compile redb event writes. The SESSION compile handler
-    /// pushes into a tokio mpsc instead of opening redb directly. See
-    /// [`crate::daemon::event_batcher`] for the batching contract.
+    /// per-compile SQLite event writes. The SESSION compile handler
+    /// pushes into a tokio mpsc instead of opening `events.sqlite3` directly.
+    /// See [`crate::daemon::event_batcher`] for the batching contract.
     event_batcher: EventBatcher,
     /// soldr#4534 — background drain task that coalesces per-compile
     /// `RecordTargetTouch` writes onto one dedicated writer connection.

@@ -76,11 +76,8 @@ tokio-console = ["soldr-daemon/tokio-console"]
 [lints]
 workspace = true
 
-# Thin library entry that re-exports the modules consumed by integration
-# tests under `tests/`. Production code goes through the `[[bin]]` target
-# below; lib.rs only exists so `tests/toolchain_env/save_roundtrip.rs` & co. can keep
-# `use soldr_cli::cache_lib::save::*`-style imports after the four-crate
-# collapse landed.
+# Library crate owning CLI modules and re-exporting the extracted internal
+# crates; `src/main.rs` delegates straight into `soldr_cli::run()`.
 [lib]
 name = "soldr_cli"
 path = "src/lib.rs"

@@ -23,7 +23,7 @@
 //!    evict the unprotected entry with the smallest
 //!    `last_used_unix_ms` until under cap.
 //!
-//! Every file / redb error is logged via `kernal_api::log::tracing::warn!` but does
+//! Every file / SQLite error is logged via `kernal_api::log::tracing::warn!` but does
 //! not bubble up — the pass is best-effort.
 
 use crate::cache_lib::cook_archive::{artifact_path_for_sha, cook_cache_dir, unpacked_dir_for_sha};
@@ -61,14 +61,14 @@ pub struct CookEvictReport {
     /// Sum of `size_bytes` reclaimed across `time_evicted` +
     /// `size_evicted` (quarantine sizes are not tracked).
     pub bytes_freed: u64,
-    /// Best-effort error counter — I/O failures, redb failures,
+    /// Best-effort error counter — I/O failures, SQLite failures,
     /// missing-on-disk artifacts, etc.
     pub errors: u32,
 }
 
 /// Run the `[cook]` auto-GC eviction pass against `paths`.
 ///
-/// Returns a [`CookEvictReport`] for diagnostics. All disk + redb
+/// Returns a [`CookEvictReport`] for diagnostics. All disk + SQLite
 /// errors are absorbed (`kernal_api::log::tracing::warn!`) — the pass never panics or
 /// bubbles a failure.
 pub fn cook_evict_pass(paths: &SoldrPaths, cfg: &CookConfig) -> CookEvictReport {

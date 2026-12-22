@@ -25,8 +25,9 @@ pub const RUSTUP_DIST_SERVER_ENV_VAR: &str = "RUSTUP_DIST_SERVER";
 /// `RUSTUP_UPDATE_ROOT`: where rustup downloads itself from.
 pub const RUSTUP_UPDATE_ROOT_ENV_VAR: &str = "RUSTUP_UPDATE_ROOT";
 
-/// The six toolchain variables, read once. `None` is unset; an empty value is
-/// kept as `Some("")` because today's rules treat the two differently.
+/// The six toolchain variables, read once. `None` is unset; raw empty values
+/// are preserved as `Some("")` on the snapshot and treated as unset by the
+/// accessors (soldr#4843).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolchainEnv {
     pub rustup_home: Option<OsString>,

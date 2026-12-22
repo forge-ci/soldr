@@ -1,20 +1,5 @@
-//! Built-in verb lists, split out of `cli_args.rs` (soldr#2361 Phase 2 --
-//! `cli_args.rs` is over the repo's loc_ratchet ceiling and adding
-//! `Commands::Broker` there needed room; this pair of consts plus their
-//! predicate is self-contained enough to relocate without touching the
-//! `Commands` enum itself).
+//! Built-in verb lists for `soldr` and `cargo` subcommand routing.
 
-/// Flat list of every built-in soldr verb that clap recognizes,
-/// PLUS aliases (for example, `purge-targets` for `gc`). Used by the
-/// fuzzy-match suggestion
-/// path in `Commands::External` (issue #412) to detect typos /
-/// pre-rename verbs that fell through to the external-tool fetch.
-///
-/// Must stay in sync with the `Commands` enum + `#[command(alias = ...)]`
-/// attributes below. A unit test in `main_tests.rs` walks the const
-/// against clap's discovered subcommands and fails when they drift,
-/// so adding a new verb here without updating the enum (or vice
-/// versa) trips the build.
 /// Cargo's own first-party verbs that — when typed bare as
 /// `soldr <verb>` — should be routed through soldr's cargo front
 /// door (`soldr cargo <verb> ...`) instead of falling through
@@ -83,6 +68,15 @@ pub(crate) fn is_cargo_builtin_verb(verb: &str) -> bool {
     CARGO_BUILTIN_VERBS.contains(&verb)
 }
 
+/// Flat list of every built-in soldr verb that clap recognizes,
+/// PLUS aliases (for example, `purge-targets` for `gc`). Used by the
+/// fuzzy-match suggestion path in `Commands::External` (issue #412) to
+/// detect typos / pre-rename verbs that fell through to external-tool
+/// fetch.
+///
+/// Must stay in sync with the `Commands` enum + `#[command(alias = ...)]`
+/// attributes in `cli_args.rs`. A unit test in `main_tests.rs` walks the
+/// const against clap's discovered subcommands and fails when they drift.
 pub(crate) const SOLDR_BUILTIN_VERBS: &[&str] = &[
     // soldr#1012: `build` is a soldr-native verb (the blessed-default
     // surface). It layers catalogue-driven sysroot prep on top of the

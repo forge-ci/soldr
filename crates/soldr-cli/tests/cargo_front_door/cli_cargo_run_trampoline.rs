@@ -27,7 +27,6 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 fn soldr_bin() -> std::path::PathBuf {
-    // soldr#1039 phase 1.
     common::soldr_bin()
 }
 

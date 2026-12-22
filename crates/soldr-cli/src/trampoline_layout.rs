@@ -117,9 +117,9 @@ pub(crate) fn find_nearest_manifest() -> Option<PathBuf> {
     }
 }
 
-/// Resolve the `[bin]` name to build. Slice 1 only handles unambiguous
-/// cases: explicit `--bin <NAME>`, a manifest default, or one binary.
-/// Returns `Ok(None)` when ambiguity forces fall-through.
+/// Resolve the `[bin]` name to build for unambiguous cases: explicit
+/// `--bin <NAME>`, a manifest default, or a single binary. Returns `Ok(None)`
+/// when ambiguity forces fall-through.
 pub(crate) fn resolve_bin_name(parsed: &ParsedRunArgs) -> Result<Option<String>, SoldrError> {
     if let Some(name) = parsed.bin.as_ref() {
         return Ok(Some(name.clone()));

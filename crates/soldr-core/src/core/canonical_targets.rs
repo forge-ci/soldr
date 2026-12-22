@@ -15,14 +15,13 @@
 //!
 //! ## Why this lives in `crate::core`
 //!
-//! Three call sites need the same constant — `--target all` fallback
-//! (soldr#937), the `examples/docker-cross-all/` recipe scripts, and
-//! the future `soldr targets` discovery subcommand. Previously the
-//! list lived in `[workspace.metadata.soldr].targets` in the root
-//! `Cargo.toml`; reading that requires `cargo metadata` which is
-//! unavailable in containerized image-build contexts. Promoting the
-//! list to a compile-time constant in `core` lets every soldr call
-//! site reach it without runtime metadata.
+//! Multiple call sites need the same constant (including `--target all`
+//! fallback, soldr#937). Previously the list lived only in
+//! `[workspace.metadata.soldr].targets` in the root `Cargo.toml`;
+//! reading that requires `cargo metadata` which is unavailable in
+//! containerized image-build contexts. Promoting the list to a
+//! compile-time constant in `core` lets every soldr call site reach it
+//! without runtime metadata.
 //!
 //! The workspace metadata block is **kept** (`Cargo.toml`
 //! `[workspace.metadata.soldr]`) as the project-pinned form. A unit

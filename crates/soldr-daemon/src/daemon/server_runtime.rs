@@ -573,9 +573,8 @@ fn warn_shutdown_error(context: &str, error: impl std::fmt::Display) {
 
 async fn flush_shutdown_stores(paths: &SoldrPaths, state: &Arc<State>) {
     // L4 (issue soldr#980): drain whatever the background event flusher
-    // has staged in memory before the daemon process exits. Must run
-    // BEFORE the redb file lock is released so the final write txn
-    // succeeds; `shutdown()` awaits the drain task's ack.
+    // has staged in memory before the daemon process exits so the final
+    // SQLite write txn completes; `shutdown()` awaits the drain task's ack.
     record_shutdown_phase(paths, state, "shutdown-phase-event-batcher");
     if let Err(error) = state.event_batcher.shutdown().await {
         warn_shutdown_error("state database shutdown checkpoint failed", error);
@@ -871,8 +870,8 @@ mod endpoint_occupancy_tests {
 }
 
 // The Unix endpoint exclusivity and retirement-fence tests live in
-// `tests/daemon_unix_endpoint.rs` (`#![cfg(unix)]`) — they exercise
-// the platform listener leaf now that server.rs is host-neutral.
+// `crates/soldr-platform/src/platform_{linux,macos}/ipc/listener.rs` — they
+// exercise the platform listener leaf now that server.rs is host-neutral.
 
 /// The embedded zccache service runs in-process, so its `kernal_api::log::tracing::warn!`
 /// events otherwise have no durable destination in the normal daemon mode.

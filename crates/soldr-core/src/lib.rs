@@ -3,8 +3,8 @@
 //! Owns the shared types every other soldr crate reaches for: target
 //! triple resolution, `~/.soldr/` layout (`SoldrPaths` / `SoldrConfig`),
 //! `SoldrError`, the daemon wire schema (`core::wire`), the shared
-//! Windows Defender exclusion plumbing, and shared per-test
-//! watchdog. No I/O beyond config files.
+//! Windows Defender exclusion plumbing, and shared test helpers
+//! (`test_util`). No I/O beyond config files.
 //!
 //! The `core` tree stays nested as `pub mod core;` (not flattened) so
 //! `crate::core::…` paths inside the moved files — and

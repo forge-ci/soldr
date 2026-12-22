@@ -248,25 +248,16 @@ fn reclaim_bytes(volume_path: &Path) -> u64 {
     crate::gc::auto::reclaim_target_dirs_for_block(volume_path)
 }
 
-/// Try to reclaim space before aborting the build, and report whether
-/// aborting is still necessary (soldr#2134).
-///
-/// Returns `None` when the reclaim freed enough to proceed, or the
-/// message to fail with when it did not. Splitting the decision here
-/// rather than at the call site keeps the front door's arm a single
-/// branch, and keeps every disk-threshold judgement in one module.
-///
-/// The hard block becomes the backstop it was meant to be: reached only
-/// when there is genuinely nothing left to reclaim.
+/// Emit the warn line and then reclaim proactively. Both halves of the
+/// warn outcome live in one call so the front door does not orchestrate
+/// disk policy directly.
+pub(crate) fn warn_and_reclaim(volume_path: &Path, free_bytes: u64, threshold_gib: u64) {
+    eprintln!("{}", render_warn_line(free_bytes, threshold_gib));
+    reclaim_at_warn(volume_path, free_bytes);
+}
+
 /// Reclaim proactively once free space crosses the *warn* threshold
 /// (soldr#2134).
-///
-/// The issue's first defect: auto-prune fired on the wrong side of the
-/// failure. The build aborted at the 5 GiB block threshold, prune then ran
-/// and freed 57 GB, and the developer re-ran a command that soldr was
-/// already capable of not failing. Disk pressure builds gradually, so there
-/// is a large window between "getting tight" and "cannot build" in which
-/// reclaiming is free.
 ///
 /// Reclaiming here makes the hard block the backstop rather than the
 /// trigger: by the time free space reaches 5 GiB, reclaim has already been
@@ -275,17 +266,9 @@ fn reclaim_bytes(volume_path: &Path) -> u64 {
 /// Best-effort and never fatal -- the build continues either way. This
 /// widens *when* reclaim runs, not *what* it may delete: the candidate set
 /// is unchanged, so every staleness threshold and safety guard still
-/// applies. Once the cold targets are gone this returns 0 and the warn line
-/// is all that remains, so it converges rather than deleting on every build.
-/// Emit the warn line and then reclaim. Both halves of the warn outcome in
-/// one call, so the front door does not orchestrate disk policy -- and so
-/// `cargo_front_door/mod.rs`, which is over the per-file line ceiling, swaps
-/// one line for one line rather than growing.
-pub(crate) fn warn_and_reclaim(volume_path: &Path, free_bytes: u64, threshold_gib: u64) {
-    eprintln!("{}", render_warn_line(free_bytes, threshold_gib));
-    reclaim_at_warn(volume_path, free_bytes);
-}
-
+/// applies. Once the cold targets are gone `reclaim_bytes` returns 0 and
+/// the warn line is all that remains, so it converges rather than deleting
+/// on every build.
 pub(crate) fn reclaim_at_warn(volume_path: &Path, free_bytes: u64) {
     let reclaimed = reclaim_bytes(volume_path);
     if reclaimed == 0 {
@@ -299,6 +282,8 @@ pub(crate) fn reclaim_at_warn(volume_path: &Path, free_bytes: u64) {
     );
 }
 
+/// Try to reclaim space before aborting the build, returning an error if
+/// free space is still below the hard block threshold (soldr#2134).
 pub(crate) fn reclaim_then_block(
     volume_path: &Path,
     free_bytes: u64,
@@ -310,8 +295,10 @@ pub(crate) fn reclaim_then_block(
     }
 }
 
-/// The decision itself, split out so tests can assert on the message
-/// without constructing an error.
+/// Try to reclaim space before aborting the build, and return `None` when
+/// the reclaim freed enough to proceed or the failure message when it did
+/// not (soldr#2134). Split out so tests can assert on the message without
+/// constructing an error.
 pub(crate) fn reclaim_then_block_message(
     volume_path: &Path,
     free_bytes: u64,

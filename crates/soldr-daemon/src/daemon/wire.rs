@@ -1,33 +1,27 @@
 //! Rust ↔ wire conversions for the daemon wire schema (issue #580).
 //!
 //! The pure-data half — the hand-written prost message types
-//! (`proto`), the `.proto` schema file, the redb row-tag helpers, and
+//! (`proto`), the `.proto` schema file, the prost row-tag helpers, and
 //! `WireDecodeError` — lives in [`crate::core::wire`] (#1490 Phase 0,
 //! edge E2) and is re-exported here at its historical paths. The
 //! `.proto` schema lives beside the prost types as
-//! `src/core/wire.proto`; keep the two in sync.
+//! `crates/soldr-core/src/core/wire.proto`; keep the two in sync.
 //!
 //! ## Why hand-written instead of `prost-build`
 //!
-//! The repo already uses this pattern in `src/rust_plan_proto.rs`. It
-//! avoids the build.rs / `prost-build` toolchain dep, keeps generated
-//! source out of `OUT_DIR` (CI-visible), and matches the existing
-//! style. The schema is small enough that drift between the .proto
-//! and the .rs is caught by the round-trip unit tests below — every
+//! Hand-written prost types avoid a `build.rs` / `prost-build` toolchain
+//! dep and keep the schema definitions CI-visible rather than under
+//! `OUT_DIR`. The schema is small enough that drift between the `.proto`
+//! and the `.rs` is caught by the round-trip unit tests — every
 //! Rust ↔ wire ↔ Rust conversion is asserted equal.
 //!
-//! ## Backwards compatibility
+//! ## Encoding format
 //!
-//! * **Wire path**: bumped `PROTOCOL_VERSION` from 4 to 5 in
-//!   [`crate::daemon::protocol`]. Old (v4 / bincode-bodied) frames
-//!   are rejected by the IPC version check before they reach
-//!   bincode-decode, so there is no silent format confusion.
-//! * **Redb path**: the persistent rows added by this issue use a
-//!   one-byte tag prefix — `0x01` means "prost-encoded body
-//!   follows". The read path tries the tagged decode first; on tag
-//!   mismatch (or any decode failure) it falls back to the legacy
-//!   bincode decoder so rows written before this migration still
-//!   round-trip.
+//! * **Wire path**: length-prefixed frames carry a `PROTOCOL_VERSION`
+//!   header and a prost-encoded body ([`crate::daemon::protocol`]).
+//! * **Persistent SQLite rows**: rows use a one-byte tag prefix (`0x01`,
+//!   [`REDB_TAG_PROST`]) followed by a prost-encoded body; there is no
+//!   legacy bincode fallback.
 //!
 //! ## Sha32 type-safety
 //!
@@ -45,7 +39,7 @@ use crate::daemon::protocol::{
 };
 
 /// Back-compat re-exports: these moved to `core::wire` (#1490 Phase 0,
-/// edge E2) so `cache_lib` can persist prost-tagged redb rows without
+/// edge E2) so `cache_lib` can persist prost-tagged rows without
 /// an upward edge into `daemon`.
 pub use crate::core::wire::{prost_tagged_bytes, proto, REDB_TAG_PROST};
 

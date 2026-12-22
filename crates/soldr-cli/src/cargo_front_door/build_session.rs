@@ -182,14 +182,9 @@ pub(super) fn contention_aware_error(context: &str, error: impl std::fmt::Displa
     ))
 }
 
-/// Acquires the state database **exactly once** (soldr#2224).
-///
-/// This ran three separate `open`s — `get_build`, `upsert_build`,
-/// `append_event` — and each one is a full acquire/release of redb's
-/// exclusive whole-file lock with its own 5 s contention budget. Under a
-/// concurrent build that is up to three independent stalls for one logical
-/// session-start, any of which can lose the record outright. One handle,
-/// three `_in` operations.
+/// Reuses a single `builds.sqlite3` handle for `get_build_in` and
+/// `upsert_build_in`, then opens `events.sqlite3` once for `append_event_in`
+/// (soldr#2224) rather than opening a fresh `builds.sqlite3` handle per step.
 #[cfg(test)]
 pub(super) fn persist_start_fallback_inner(
     paths: &SoldrPaths,

@@ -205,16 +205,15 @@ fn terminate_observed_on_signal(
     )))
 }
 
-/// soldr#2546 slice 2: run an inherited-stdio cargo child under the
-/// running-process observer so the timeline includes descendants
-/// (grandchildren: rustc, build scripts, linkers spawned by cargo).
+/// Run an inherited-stdio cargo child under the running-process observer
+/// so the timeline includes descendants (grandchildren: rustc, build
+/// scripts, linkers spawned by cargo; soldr#2546).
 ///
-/// Only the inherited-stdio front-door mode routes here, and only when
-/// tracing is enabled — the capture modes keep slice 1's direct-child
-/// timeline until their pipe plumbing is adapted. Timeout semantics
-/// mirror `wait_for_cargo_child_with_heartbeat`: a heartbeat line per
-/// interval, and on deadline the observed tree is killed through
-/// running-process containment.
+/// Capture modes own their pipe plumbing and observe descendants via
+/// [`DescendantObservation::attach`] instead. Timeout semantics mirror
+/// `wait_for_cargo_child_with_heartbeat`: a heartbeat line per interval,
+/// and on deadline the observed tree is killed through running-process
+/// containment.
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub(crate) fn run_observed_inheriting_stdio(
     command: &mut Command,

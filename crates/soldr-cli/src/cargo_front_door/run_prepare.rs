@@ -933,13 +933,6 @@ fn detach_target_for_unmediated_build(
 }
 
 fn scrub_stale_fallback_notices(cache_plan: &CargoCachePlan, args: &[String]) {
-    // Target-registry memoization for the wrapper hot path (#440).
-    // Without this, every rustc invocation re-opens redb and writes
-    // the same target row (~14 ms p50 on Windows in the issue #440
-    // profile). The cargo front door runs once per build session and
-    // already knows the target dir, so do the upsert here and
-    // propagate a recorded-marker env var that lets the wrapper skip
-    // its own redb work + daemon target-touch IPC.
     let target_dir_for_memo: Option<std::path::PathBuf> = cache_plan.target_dir_for_hooks(args);
     if let Some(dir) = target_dir_for_memo.as_deref() {
         match scrub_cached_fallback_diagnostics_once(dir) {

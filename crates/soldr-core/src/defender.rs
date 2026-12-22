@@ -1,18 +1,11 @@
 //! Shared Windows Defender exclusion plumbing.
 //!
-//! Both the `soldr optimize` CLI flow (bin-only modules
-//! `optimize`, `optimize_windows`, `optimize_detect`) and the
+//! Used by both the `soldr optimize` CLI flow and the
 //! `soldr load --auto-defender-exclude` flow inside
-//! `cache_lib::save::load` need to invoke
-//! `Add-MpPreference` / `Remove-MpPreference` through PowerShell.
-//!
-//! The CLI surface used to own all of this directly, but `cache_lib`
-//! lives in both the bin and lib trees while the optimize modules are
-//! bin-only. To let `cache_lib` reuse the same primitives without
-//! pulling the entire CLI optimize surface into `lib.rs`, the minimal
-//! shared pieces (data types, admin detection, PowerShell discovery,
-//! exclusion list query / apply, and the test seams) are extracted
-//! here and re-declared in both `lib.rs` and `main.rs`.
+//! `cache_lib::save::load` to invoke `Add-MpPreference` /
+//! `Remove-MpPreference` through PowerShell. Houses the shared data
+//! types, admin detection, PowerShell discovery, exclusion list
+//! query / apply helpers, and test seams.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

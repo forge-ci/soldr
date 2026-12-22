@@ -2,7 +2,7 @@
 //!
 //! Every other production crate aliases this crate as `crate::platform`
 //! and calls only the neutral capability facades (`process`, `fs`, `ipc`,
-//! `executable`, `host`). No other production source file may choose the
+//! `executable`, `host`, `sync`, `wait`). No other production source file may choose the
 //! host with `#[cfg]`, `#[cfg_attr]`, or `cfg!()`, and no other crate may
 //! name the concrete implementation trees.
 //!

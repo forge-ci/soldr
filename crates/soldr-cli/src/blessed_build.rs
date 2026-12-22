@@ -192,9 +192,7 @@ pub async fn prepare(
         // llvm`. The darwin arm sets AR=llvm-ar / RANLIB=llvm-ranlib /
         // CC=clang / linker=clang -fuse-ld=lld — put the managed LLVM
         // binutils (from zackees/clang-tool-chain-bins) on PATH so those
-        // resolve on a bare Linux runner. (msvc gets LLVM via its
-        // downstream `cargo xwin` subcommand; darwin dispatches to plain
-        // cargo, so without this it never gets llvm-ar — soldr#1309.)
+        // resolve on a bare Linux runner (soldr#1309).
         let managed_llvm_available = ensure_llvm_on_path(paths, &mut prep, target_triple).await;
 
         // Rust's packed Darwin debuginfo invokes `dsymutil` after linking.
@@ -550,11 +548,11 @@ fn find_dsymutil_in_rustup() -> Option<PathBuf> {
 }
 
 /// Env var that opts out of the managed cmake/ninja injection and
-/// leaves cmake resolution to the system PATH. Set to any non-empty
-/// value (other than `"0"`) to trigger. Unlike the removed
-/// `SOLDR_USE_LEGACY_{XWIN,ZIGBUILD}` toggles, this one stays inside the
-/// trust boundary: it selects a system cmake rather than an unpinned
-/// third-party SDK download.
+/// leaves cmake resolution to the system PATH. Set to a truthy value
+/// (`1`/`true`/`yes`/`on`, parsed via `crate::core::flag_value`) to
+/// trigger. Unlike the removed `SOLDR_USE_LEGACY_{XWIN,ZIGBUILD}`
+/// toggles, this one stays inside the trust boundary: it selects a
+/// system cmake rather than an unpinned third-party SDK download.
 pub const USE_SYSTEM_CMAKE_ENV_VAR: &str = "SOLDR_USE_SYSTEM_CMAKE";
 
 fn system_cmake_opt_out() -> bool {
@@ -771,8 +769,9 @@ fn log_cmake_unavailable(tool: &str, host: &str, err: &SoldrError) {
 }
 
 /// Env var that opts out of the entire `*-sys` catalogue-substitution
-/// path and falls through to each crate's vendored compile. Set to any
-/// non-empty value (other than `"0"`) to trigger. Unlike the removed
+/// path and falls through to each crate's vendored compile. Set to a
+/// truthy value (`1`/`true`/`yes`/`on`, parsed via
+/// `crate::core::flag_value`) to trigger. Unlike the removed
 /// `SOLDR_USE_LEGACY_{XWIN,ZIGBUILD}` toggles, this one stays inside the
 /// trust boundary: it falls back to each crate's own vendored source
 /// rather than to an unpinned third-party SDK download.

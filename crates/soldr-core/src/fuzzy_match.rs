@@ -32,7 +32,7 @@
 //! The matcher is intentionally caller-agnostic. The two callsites
 //! that consume it are:
 //!
-//! - `main.rs Commands::External` → matches against the soldr
+//! - `soldr_main.rs Commands::External` → matches against the soldr
 //!   built-in verb list (including clap aliases).
 //! - `cargo_front_door::ensure_known_subcommand_tool` → matches
 //!   against the `cargo_subcommand` field of `KNOWN_TOOLS`.

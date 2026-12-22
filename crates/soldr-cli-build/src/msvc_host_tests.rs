@@ -10,7 +10,7 @@
 //! tests on Linux CI lanes too.
 //!
 //! The acceptance test for the issue is in
-//! `tests/toolchain_env/msvc_host_discovery_windows.rs` (an
+//! `crates/soldr-cli/tests/toolchain_env/msvc_host_discovery_windows.rs` (an
 //! integration test, so nextest runs its env-mutation in a process
 //! of its own and it cannot race other tests).
 

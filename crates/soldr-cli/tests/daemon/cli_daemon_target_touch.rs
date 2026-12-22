@@ -1,6 +1,7 @@
-//! Verify the wrapper-side fast path (daemon present → IPC) and the
-//! fallback path (daemon absent → direct redb) both populate the
-//! target registry with the workspace `target/` row.
+//! Verify wrapper target-touch routing: when the daemon is present,
+//! IPC populates `targets.sqlite3` with the workspace `target/` row;
+//! when the daemon is absent, the client does not create or open the
+//! state database directly.
 
 #![allow(clippy::print_stdout)]
 
@@ -150,9 +151,9 @@ impl Drop for DaemonProc {
 }
 
 fn registry_row_exists(cache_root: &Path, target_path: &Path) -> Option<i64> {
-    // Tolerant of a lock-contended open: the live daemon's per-write handle
-    // takes the same exclusive redb lock, so a failed open during a poll
-    // means "no observation this round", not a test failure.
+    // Tolerant of transient `SQLITE_BUSY` contention or an uncreated
+    // `targets.sqlite3` before the daemon's first write: a failed open during
+    // a poll means "no observation this round", not a test failure.
     let db_path = cache_root.join("targets.sqlite3");
     let registry = TargetRegistry::open(&db_path).ok()?;
     registry

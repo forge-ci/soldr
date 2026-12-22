@@ -1,4 +1,4 @@
-//! Cargo-front-door pre-flight: probe the daemon's `cook_index_v1`
+//! Cargo-front-door pre-flight: probe the daemon's `cook_index_v2`
 //! for a match and hydrate the workspace `target/` tree on hit
 //! (issue #578, meta #579).
 //!

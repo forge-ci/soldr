@@ -1,13 +1,11 @@
 //! `soldr toolchain link --shim-dir <path>` — write PATH shim executables
 //! that re-route `cargo` / `rustfmt` / `clippy-driver` / `rustc` /
-//! `rustdoc` back through `soldr <tool>`. Port of setup-soldr's
-//! `ensure-shims.ts` into the soldr binary (issue #407 Phase 3).
+//! `rustdoc` back through `soldr <tool>`.
 //!
 //! The shims are native multicall hardlinks/copies of the running soldr
 //! binary, matching `crate::shim_dir` and `soldr shims`. `toolchain link`
 //! writes them to a caller-chosen directory and supports idempotent re-runs
-//! plus `--force` overwrites. Setup-soldr#133 will delegate its TS shim
-//! installer to this verb on the soldr-managed side.
+//! plus `--force` overwrites.
 
 use crate::core::CommandEnvExt as _;
 use serde::Serialize;

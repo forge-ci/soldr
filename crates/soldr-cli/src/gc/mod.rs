@@ -236,25 +236,21 @@ fn remove_target_dir(dir: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-// Slice 1 of #323: scaffold the kind/purge_safety discriminator on gc JSON
-// entries. Every entry emitted today is a workspace target/ dir, so every
-// entry is tagged `cargo_target` / `derived`. Later slices add walkers that
-// emit entries with other kinds (registry-src, git-checkouts, in-target
-// subtrees, …) without further schema churn.
+// Taxonomy `kind` and `purge_safety` discriminators for gc JSON entries (#323).
 pub(super) const KIND_CARGO_TARGET: &str = "cargo_target";
 pub(super) const KIND_CARGO_TARGET_INCREMENTAL: &str = "cargo_target_incremental";
 pub(super) const KIND_CARGO_TARGET_BUILD_SCRIPT_BINARIES: &str =
     "cargo_target_build_script_binaries";
 pub(super) const KIND_CARGO_TARGET_DOC: &str = "cargo_target_doc";
 pub(super) const KIND_CARGO_TARGET_SUBCOMMAND_CACHES: &str = "cargo_target_subcommand_caches";
-// Slice 2 of #323: `$CARGO_HOME/registry/src/<reg>/<crate>-<vers>/` extracted
-// crate sources. `purge_safety: derived` — cargo regenerates from the
-// matching `.crate` tarball in `registry/cache/` on demand.
+// `$CARGO_HOME/registry/src/<reg>/<crate>-<vers>/` extracted crate sources.
+// `purge_safety: derived` — cargo regenerates from the matching `.crate`
+// tarball in `registry/cache/` on demand.
 pub(super) const KIND_CARGO_REGISTRY_SRC: &str = "cargo_registry_src";
 pub(super) const KIND_CARGO_REGISTRY_CACHE: &str = "cargo_registry_cache";
-// Slice 3 of #323: `$CARGO_HOME/git/checkouts/<repo>/<commit>/` git-source
-// crate checkouts. `purge_safety: derived` — cargo regenerates by re-checking
-// out the bare repo in `$CARGO_HOME/git/db/<repo>/` on demand.
+// `$CARGO_HOME/git/checkouts/<repo>/<commit>/` git-source crate checkouts.
+// `purge_safety: derived` — cargo regenerates by re-checking out the bare
+// repo in `$CARGO_HOME/git/db/<repo>/` on demand.
 pub(super) const KIND_CARGO_GIT_CHECKOUTS: &str = "cargo_git_checkouts";
 pub(super) const KIND_CARGO_GIT_DB: &str = "cargo_git_db";
 pub(super) const KIND_CARGO_INSTALLED_BINARIES: &str = "cargo_installed_binaries";
@@ -364,10 +360,9 @@ pub(super) struct GcCandidateOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) skip_reason: Option<&'static str>,
     pub(super) reason: Option<String>,
-    /// Taxonomy discriminator (#323 slice 1). Always `cargo_target` for
-    /// now — later slices emit other kinds from new walkers.
+    /// Taxonomy discriminator (`cargo_target` for target-dir candidates).
     pub(super) kind: &'static str,
-    /// Safety class for purge (#323 slice 1). Always `derived` for now.
+    /// Safety class for purge (`derived` for target-dir candidates).
     pub(super) purge_safety: &'static str,
 }
 
@@ -547,10 +542,9 @@ pub(super) struct GcListEntryOutput {
     pub(super) size_bytes: u64,
     pub(super) size_human: String,
     pub(super) file_count: u64,
-    /// Taxonomy discriminator (#323 slice 1). `cargo_target` is the
-    /// only kind today; slice 2 also emits `cargo_registry_src`.
+    /// Taxonomy discriminator (`KIND_*` constant for the entry's walker).
     pub(super) kind: &'static str,
-    /// Safety class for purge (#323 slice 1). Always `derived` for now.
+    /// Safety class for purge (`derived` or `primary`).
     pub(super) purge_safety: &'static str,
     /// Whether this target belongs to a linked git worktree (soldr#2134).
     /// Eviction takes these before primary checkouts, so surfacing it is
@@ -601,22 +595,14 @@ pub(super) struct GcListEntryOutput {
 pub(crate) fn emit_startup_target_warning_if_due() {
     let Ok(paths) = SoldrPaths::new() else { return };
     let marker = crate::cache_lib::gc_warning_marker_path(&paths);
-    // Check the 24 h throttle before asking the daemon for a registry snapshot
-    // (#1843).
+    // Check the 24 h throttle before reading `config.toml` and asking the
+    // daemon for a registry snapshot (#1843).
     //
-    // `maybe_build_startup_warning` evaluates this same condition, but only
-    // after we have already opened the registry — and `TargetRegistry::open`
-    // is not a read-only open: `init_schema` runs a durable write transaction
-    // (with an fsync) on every open just to ensure the table exists. So on the
-    // ~24-hours-out-of-24 where no warning is due, the front door paid a redb
-    // create + commit, plus a `config.toml` read in `resolve_gc_dev_roots`,
-    // purely to discover it had nothing to say. Measured at 37-42 ms per
-    // `soldr cargo` invocation.
-    //
-    // `startup_warning_due` is a single `fs::metadata`, and treats a missing
-    // or unreadable marker as due, so hoisting it preserves the cold-path
-    // semantics exactly — `maybe_build_startup_warning` still re-checks and
-    // still owns touching the marker.
+    // `startup_warning_due` is a single `fs::metadata` (treating a missing
+    // or unreadable marker as due), so hoisting it avoids `resolve_gc_dev_roots`
+    // and the `daemon_gc_scan` IPC round-trip on the common non-due path
+    // while `maybe_build_startup_warning` still re-checks and owns touching
+    // the marker.
     if !crate::cache_lib::gc::startup_warning_due(&marker).unwrap_or(true) {
         return;
     }

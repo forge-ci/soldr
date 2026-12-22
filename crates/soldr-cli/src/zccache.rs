@@ -384,12 +384,10 @@ impl ZccacheChildEnv {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ManagedZccacheWrapperPlan {
-    /// Parent-side build session carrier (soldr#1368). It no longer
-    /// tracks an external zccache daemon — rustc compiles are cached by
-    /// the soldr-daemon embedded service — but it still carries the
-    /// zccache cache dir + per-build paths that the in-process rust-plan
-    /// save/restore (rust_plan.rs) and native-C caching (native_cc.rs)
-    /// need. `wrapper_path` is a compiler-named soldr multicall shim so the
+    /// Parent-side build session carrier (soldr#1368). Carries the shared
+    /// zccache cache dir plus per-build session log, journal, and stats
+    /// paths for the embedded cache service hosted by `soldr-daemon`.
+    /// `wrapper_path` is a compiler-named soldr multicall shim so the
     /// wrapper contract cannot be confused with a different multicall verb.
     pub(crate) session: BuildCacheSession,
     pub(crate) child_env: ZccacheChildEnv,

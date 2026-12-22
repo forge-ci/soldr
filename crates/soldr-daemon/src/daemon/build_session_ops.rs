@@ -53,7 +53,7 @@ pub(super) fn merge_build_session_start(
 /// session) — and only falls back to the historical
 /// [`db::aggregate_session`] full-table scan when this daemon did not
 /// observe the session from its `SessionStart` (daemon restart or late
-/// auto-start mid-build), where redb may hold events the in-memory
+/// auto-start mid-build), where `events.sqlite3` may hold events the in-memory
 /// rollup never saw. In the fallback case the staged events are flushed
 /// first so the scan sees them.
 pub(super) async fn finalize_build_session(
@@ -231,7 +231,7 @@ mod finalize_build_session_tests {
     }
 
     /// Seed `n` events belonging to other, historical sessions in one
-    /// redb transaction.
+    /// SQLite transaction.
     fn seed_unrelated_history(db_path: &std::path::Path, n: usize) {
         let mut rows = Vec::with_capacity(n);
         for i in 0..n {

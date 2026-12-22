@@ -1,10 +1,7 @@
 [workspace]
 resolver = "2"
-# Internal publish=false crate split (#1490, reversing the 2026-05
-# monocrate collapse): `soldr-core` is the foundation crate; the
-# remaining trees split out phase by phase (fetch, cache, daemon).
-# soldr publishes no crates, so workspace membership has no external
-# surface — the old monocrate_guard test was deleted with the split.
+# Internal publish=false workspace crates (soldr publishes no crates on
+# crates.io, so workspace membership has no external surface).
 members = [
     "crates/soldr-agent",
     "crates/soldr-cli",
@@ -378,7 +375,7 @@ opt-level = 3
 # rationale as ci-bootstrap but applied to Stage B of
 # `_ci-cross-build-linux.yml` where `soldr build --profile ci-release --target X`
 # spends 5+ min per lane, most of it in single-threaded LLVM codegen +
-# link for the soldr-cli monocrate. CI cross-build artifacts are
+# link for soldr-cli. CI cross-build artifacts are
 # `soldr-ci-e2e-*` — consumed only by `_ci-target-run.yml` for
 # nextest smoke runs; NOT the shipped `release-soldr-*` /
 # `pypi-soldr-*` artifacts produced by `auto-release.yml` (which

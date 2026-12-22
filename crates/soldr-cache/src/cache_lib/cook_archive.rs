@@ -1,4 +1,4 @@
-//! tar + zstd:9 packer for cross-repo `soldr cook` artifacts (issue
+//! tar + zstd packer for cross-repo `soldr cook` artifacts (issue
 //! #577, meta #579).
 //!
 //! Layout of `~/.soldr/cache/cook/`:
@@ -14,10 +14,10 @@
 //! and cook artifacts default to level 3. `SOLDR_ZSTD_LEVEL` overrides
 //! the level. Cook uses the long window from level 10 up.
 //!
-//! The packer never reads or writes `cook_index_v1` itself — PR 3's
-//! pre-flight hydrate is what looks up entries via the daemon, and
-//! PR 2's `soldr cook` is what calls `CookRecord` after this packer
-//! returns the resolved sha256.
+//! The packer never reads or writes `cook_index_v2` itself — the
+//! cargo-front-door pre-flight hydrate looks up entries via the daemon,
+//! and `soldr cook` calls `CookRecord` after this packer returns the
+//! resolved sha256.
 
 use crate::cache_lib::target_registry::RegistryError;
 use crate::core::hex_lower;
@@ -60,7 +60,7 @@ pub struct PackedCookArchive {
     pub path: PathBuf,
     /// SHA-256 digest of the compressed bytes. Filename is the lower-
     /// case hex form of this; verifying the file == filename is the
-    /// integrity check PR 3's pre-flight runs before extraction.
+    /// integrity check pre-flight hydration runs before extraction.
     pub sha256: [u8; 32],
     /// On-disk size of the compressed artifact.
     pub size_bytes: u64,
@@ -68,7 +68,7 @@ pub struct PackedCookArchive {
 
 /// Resolve the `~/.soldr/cache/cook/` directory under the supplied
 /// `paths`. Created lazily by [`pack_cook_archive`] but exposed
-/// separately so PR 3 can find existing artifacts without re-packing.
+/// separately so pre-flight hydration can find existing artifacts without re-packing.
 pub fn cook_cache_dir(paths: &crate::core::SoldrPaths) -> PathBuf {
     paths.cache.join("cook")
 }
@@ -193,7 +193,7 @@ pub fn detect_packed_cargo_home(unpacked_base: &Path) -> Option<PathBuf> {
 /// (after `cargo chef cook` + `StripTargetOptions::cook()`). The
 /// archive entries are recorded with paths *relative to* the
 /// parent of `source_dir` — i.e. they start with the profile name
-/// (`release/`, `debug/`, ...) so PR 3 can extract straight into
+/// (`release/`, `debug/`, ...) so pre-flight hydration can extract straight into
 /// `target/` without an extra rename.
 ///
 /// Errors:
@@ -415,10 +415,10 @@ pub fn sha_abbrev(sha256: &[u8; 32]) -> String {
 ///   path, `target/` and `.git/` excluded).
 /// * `rust-toolchain.toml` `[toolchain] channel` if declared.
 ///
-/// **Important:** PR 2's `soldr cook` records this hash via
-/// `CookRecord`, and PR 3's cargo-front-door pre-flight queries by
-/// it. Both sides MUST go through this single function so the
-/// recorded key matches the lookup key.
+/// **Important:** `soldr cook` records this hash via `CookRecord`,
+/// and the cargo-front-door pre-flight queries by it. Both sides MUST
+/// go through this single function so the recorded key matches the
+/// lookup key.
 ///
 /// Returns `None` when `Cargo.lock` is missing — pre-flight callers
 /// short-circuit silently in that case.
@@ -649,7 +649,7 @@ fn hex_lower_short(bytes: &[u8; 32]) -> String {
 }
 
 /// Re-hash the file at `path` and compare against `expected`. Used by
-/// PR 3's pre-flight hydrate to integrity-check the artifact before
+/// pre-flight hydration to integrity-check the artifact before
 /// extracting (issue #578). On mismatch the caller is expected to move
 /// the file to `<sha>.tar.zst.quarantine` and fall through to a normal
 /// cargo build.
@@ -674,8 +674,8 @@ pub struct ExtractReport {
 }
 
 /// Stream-extract `<sha256>.tar.zst` into `dest_root`, **skipping** any
-/// file path that already exists. Hydration is additive: PR 3's
-/// pre-flight runs this BEFORE cargo invokes rustc, and we must
+/// file path that already exists. Hydration is additive: pre-flight
+/// hydration runs this BEFORE cargo invokes rustc, and we must
 /// never overwrite a fresher artifact the user already produced.
 ///
 /// `dest_root` is expected to be the project's `target/` directory.

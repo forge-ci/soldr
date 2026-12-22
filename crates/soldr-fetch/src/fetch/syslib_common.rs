@@ -6,7 +6,7 @@
 //! tuple. The helper:
 //!
 //! 1. Resolves the catalogue URL via [`asset_url_for`].
-//! 2. Looks up the matching `sha256` in the v1 toolchain catalogue
+//! 2. Looks up the matching `sha256` in the toolchain catalogue
 //!    (already cached process-wide by [`super::manifest_lookup`]).
 //!    If the catalogue doesn't list the URL yet, the helper returns
 //!    the existing "not yet ingested" error so callers fall through

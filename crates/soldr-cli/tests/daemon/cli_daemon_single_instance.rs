@@ -1,11 +1,12 @@
 //! Issue #1814 — two soldr-daemons must never coexist against one root.
 //!
 //! The reliability audit that produced zccache#1223 observed **two live
-//! `soldr-daemon` processes** on a dev host. That is the root availability
-//! failure the whole meta hangs off: two daemons both open `~/.soldr/state.sqlite3`,
-//! so one loses the exclusive redb file lock, its embedded compile service
-//! reports `NotRunning`, and the wrapper falls back into the read-only
-//! hardlinked-artifact collision that surfaced as `.rmeta is not writeable`.
+//! `soldr-daemon` processes** on a dev host. Under the pre-SQLite store, two
+//! daemons opening the same root caused one to lose the exclusive lock, leave
+//! its embedded compile service `NotRunning`, and send the wrapper into the
+//! read-only hardlinked-artifact collision that surfaced as `.rmeta is not
+//! writeable`. Single-instance ownership is enforced by `RootOwnershipGuard`
+//! and the layers below.
 //!
 //! Three layers are supposed to prevent that (all in
 //! `soldr-daemon/src/daemon/{lifecycle,server}.rs`):

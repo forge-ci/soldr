@@ -168,10 +168,7 @@ pub fn daemon_lifecycle_log_path(paths: &SoldrPaths) -> PathBuf {
     soldr_daemon_dir(paths).join("lifecycle.jsonl")
 }
 
-/// Catch-all stderr log for the detached daemon (tracing + panics).
-/// Reserved for Phase 2 when the soldr-daemon bin redirects its stderr
-/// here on detached spawn; for now the helper exists so callers can
-/// settle on a stable path without changing call sites later.
+/// Path to the daemon stderr log file under `soldr-daemon/`.
 #[allow(dead_code)]
 pub fn daemon_stderr_log_path(paths: &SoldrPaths) -> PathBuf {
     soldr_daemon_dir(paths).join("daemon.log")

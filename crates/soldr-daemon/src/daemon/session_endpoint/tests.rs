@@ -37,9 +37,9 @@ use crate::zccache_embedded::SoldrZccacheService;
 const PROBE_NONCE_BYTES: usize = 32;
 
 // The macOS bind-then-tighten permission test and the Unix
-// missing-parent bind test live in `tests/daemon_session_endpoint.rs`
-// (`#![cfg(unix)]` / `#![cfg(target_os = "macos")]`) — they exercise
-// host-specific bind mechanics now owned by the platform listener leaf.
+// missing-parent bind test live in
+// `crates/soldr-platform/src/platform_{linux,macos}/ipc/listener.rs` — they
+// exercise host-specific bind mechanics now owned by the platform listener leaf.
 
 #[test]
 fn private_endpoints_are_sibling_names_of_the_daemon_session_path() {

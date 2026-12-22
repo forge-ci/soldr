@@ -1,27 +1,22 @@
 //! Wrapper hot-path target-registry routing.
 //!
-//! Issue #474 introduced two routing paths for the per-invocation
-//! `target/` registry write the wrapper performs:
+//! Each `RUSTC_WRAPPER` invocation records its workspace `target/` directory
+//! for `soldr gc` through two active paths:
 //!
-//! - **Fast path** — `SOLDR_BUILD_SESSION_ID` is NOT set in the env
-//!   (i.e. this rustc invocation didn't come from `soldr cargo …`).
-//!   The wrapper writes the row directly to redb and returns. No
-//!   daemon IPC, no route-claim probe, no spawn attempt.
-//! - **Slow path** — the session id IS set. The wrapper sends the
-//!   target-touch IPC and opportunistically auto-spawns the daemon.
+//! - **Memo-skipped** (`SOLDR_TARGET_REGISTRY_RECORDED=<dir>` matches the
+//!   resolved `target/`): the cargo front door already upserted the directory
+//!   for this build session, so the wrapper skips target-touch IPC and
+//!   registry writes entirely (issue #440).
+//! - **Daemon-first** (soldr#2249): routes the target touch through the daemon
+//!   IPC (`record_target_touch_or_fallback`), skipping with a warning (without
+//!   opening `targets.sqlite3` locally) if the daemon is unavailable.
 //!
-//! Issue #440 added a third return path: when the cargo front door
-//! has already recorded the same `target/` dir for the current build
-//! session (signalled via `SOLDR_TARGET_REGISTRY_RECORDED=<dir>`),
-//! the wrapper skips redb and the daemon target-touch IPC entirely.
-//! Per-crate timing data rides the compile's own SESSION connection
-//! rather than opening standalone telemetry connections (soldr#1537,
-//! soldr#3224).
+//! Per-crate timing data rides the compile's own SESSION connection rather
+//! than opening standalone telemetry connections (soldr#1537, soldr#3224).
 //!
-//! Lives in its own module so the lib tree exposes it for the
-//! integration tests under `tests/cargo_front_door/cli_wrapper_perf.rs` without
-//! dragging the full `wrapper.rs` (which depends on bin-only modules)
-//! into the lib's compile.
+//! Exposed as a standalone module so integration tests under
+//! `tests/cargo_front_door/cli_wrapper_perf.rs` can drive
+//! [`record_target_dir_in_registry`] directly.
 
 use crate::core::SoldrPaths;
 use std::path::{Path, PathBuf};
@@ -29,14 +24,12 @@ use std::path::{Path, PathBuf};
 /// Env var the cargo front door sets after recording the workspace
 /// `target/` dir for the build session. When present and matching
 /// the resolved target dir on a wrapper invocation, the registry
-/// write is short-circuited (issue #440 — eliminates ~14 ms of redb
-/// open + upsert per rustc invocation on Windows).
+/// write and daemon target-touch IPC are short-circuited (issue #440).
 pub const TARGET_REGISTRY_RECORDED_ENV_VAR: &str = "SOLDR_TARGET_REGISTRY_RECORDED";
 
 /// Outcome of a single `record_target_dir_in_registry` call. Used by
 /// `wrapper::run_rustc_wrapper` to emit a phase marker matching the
-/// path taken, and by the unit tests in this crate to assert that
-/// the fast / slow path was selected for the right reason.
+/// path taken, and by tests to assert which routing path was selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetTouchPath {
     /// No workspace `target/` dir resolvable from the rustc arg list.
@@ -44,12 +37,12 @@ pub enum TargetTouchPath {
     /// `SoldrPaths::new()` failed (no `$HOME` / `$USERPROFILE` / cache
     /// dir resolvable).
     NoPaths,
-    /// Daemon routing is always used (soldr#2249).
-    /// in the environment — direct redb write only.
+    /// Routed through the daemon target-touch IPC (skipped with a warning if
+    /// the daemon is unavailable; soldr#2249).
     DaemonFirst,
     /// `SOLDR_TARGET_REGISTRY_RECORDED` matches the resolved target
     /// dir — the cargo front door already upserted for this build
-    /// session. Issue #440. No redb open, no target-touch IPC; the
+    /// session (issue #440). No target-touch IPC or registry write; the
     /// compile request still carries lifecycle telemetry when in-session.
     MemoSkipped,
 }
@@ -57,7 +50,7 @@ pub enum TargetTouchPath {
 /// Best-effort upsert of the workspace `target/` dir into the soldr
 /// state registry on every wrapper invocation. Silent on failure.
 ///
-/// See module docs for the three-path routing.
+/// See module docs for memo-skip and daemon-first routing.
 pub fn record_target_dir_in_registry(rustc_args: &[String]) -> TargetTouchPath {
     let Some(target) = crate::cache_lib::target_registry::resolve_workspace_target_dir(rustc_args)
     else {
@@ -68,10 +61,9 @@ pub fn record_target_dir_in_registry(rustc_args: &[String]) -> TargetTouchPath {
     };
 
     // Memoization (issue #440): if the cargo front door already
-    // upserted this target dir for this build session, the redb open
-    // + write is pure repetition. Skip both the direct redb write
-    // and the daemon target-touch IPC. Per-crate telemetry is attached
-    // later to the compile request itself.
+    // upserted this target dir for this build session, skip the daemon
+    // target-touch IPC. Per-crate telemetry is attached later to the
+    // compile request itself.
     let memo_hit = target_registry_memo_matches(&target);
 
     if memo_hit {
@@ -81,8 +73,8 @@ pub fn record_target_dir_in_registry(rustc_args: &[String]) -> TargetTouchPath {
     }
 
     // Target touches always route through the daemon (soldr#2249).
-    // Slow path: in-session, daemon for target-touch. Compile lifecycle
-    // telemetry rides the subsequent SESSION compile connection.
+    // Compile lifecycle telemetry rides the subsequent SESSION compile
+    // connection.
     crate::daemon::client::record_target_touch_or_fallback(&paths, &target);
 
     // Compile dispatch owns bounded daemon startup and recovery. Starting it
@@ -112,17 +104,7 @@ pub(crate) fn target_registry_memo_matches(resolved: &Path) -> bool {
     )
 }
 
-/// Issue #1814: the fast path must never inherit the 5 s cross-process open
-/// budget. This write is GC bookkeeping — a `target/` last-used timestamp that
-/// the next rustc invocation re-touches — so under contention from another
-/// wrapper, the daemon, or a GC pass we skip it rather than park a compile
-/// behind someone else's redb handle. `open_best_effort` already emits the
-/// loud + durable contention record, so the skip is never silent.
-///
-/// Deliberately *not* routed through the daemon IPC: this path is chosen
-/// precisely when `SOLDR_BUILD_SESSION_ID` is unset (a bare `cargo` run with
-/// `RUSTC_WRAPPER=soldr`), where there may be no daemon at all and #474 exists
-/// to avoid paying a connect attempt per invocation.
+/// Parse `SOLDR_BUILD_SESSION_ID` from the environment, if present and valid.
 pub fn read_build_session_id_env() -> Option<u64> {
     crate::core::EnvKey::SoldrBuildSessionId
         .var()

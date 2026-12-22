@@ -1053,7 +1053,7 @@ fn toolchain_ensure_takes_channel_profile_component_and_rust_target_flags() {
 // ===========================================================================
 
 /// Platform-aware shim filename. Mirrors `toolchain_link::shim_path` so
-/// the integration tests don't have to depend on the bin-tree module.
+/// the integration tests don't have to expose that private helper.
 /// Shims are native multicall executables, so Windows gets `<tool>.exe`.
 fn expected_shim_path(dir: &Path, tool: &str) -> PathBuf {
     dir.join(format!("{tool}{}", std::env::consts::EXE_SUFFIX))

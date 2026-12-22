@@ -26,9 +26,9 @@ pub use soldr_core::{core, self_relocate};
 
 mod adaptive_admission;
 pub mod admission_progress;
-/// soldr#2023 — the daemon's single resolution of the compile limit.
 pub(crate) mod amalgamation;
 pub(crate) mod ci_test_report;
+/// soldr#2023 — the daemon's single resolution of the compile limit.
 pub(crate) mod compile_limit;
 pub mod compiler_command;
 mod compiler_exit;

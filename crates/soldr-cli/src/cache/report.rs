@@ -46,8 +46,8 @@ pub(super) struct CacheReportOutput {
     /// Output of `zccache analyze --json` over the per-session journal,
     /// when an analyzer surface is available. `null` otherwise.
     rollups: Option<serde_json::Value>,
-    /// Empty for now — populated by future rule passes that turn the
-    /// session + rollups into AI-readable diagnoses.
+    /// Rule-derived diagnoses produced from the session stats (e.g.
+    /// `add_publication_diagnosis`).
     diagnoses: Vec<serde_json::Value>,
     /// Why a particular field came back null, when relevant. Each entry
     /// is a short string the user can search the soldr docs for.

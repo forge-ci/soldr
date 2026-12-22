@@ -1,14 +1,10 @@
-//! Regression coverage for issue #474 — wrapper hot-path routing.
+//! Regression coverage for wrapper target-registry routing (soldr#474,
+//! soldr#440, soldr#2249).
 //!
-//! Asserts the Option A invariant: when `SOLDR_BUILD_SESSION_ID` is
-//! NOT set in the environment, `record_target_dir_in_registry` writes
-//! the target row to redb directly and skips the daemon entirely (no
-//! socket connect, no route-claim probe, no spawn attempt). When it IS
-//! set, the function takes the daemon path.
-//!
-//! Also pins a coarse latency budget for the fast path so an
-//! accidental re-introduction of per-invocation IPC or fs walks
-//! shows up as a test failure rather than a silent perf regression.
+//! Asserts that `record_target_dir_in_registry` always routes through the
+//! daemon-owned path (`DaemonFirst`) rather than opening `targets.sqlite3`
+//! directly, short-circuits on `SOLDR_TARGET_REGISTRY_RECORDED` memo hits
+//! (`MemoSkipped`), and stays within a coarse latency budget.
 
 #![allow(clippy::print_stdout)]
 
@@ -198,12 +194,11 @@ fn fast_path_when_no_session_id() {
         "without SOLDR_BUILD_SESSION_ID the wrapper must still use the daemon-owned path",
     );
 
-    // Hard latency budget for the fast path. The function does:
+    // Hard latency budget for the target-touch path. The function does:
     //   1. resolve_workspace_target_dir (string parse)
     //   2. SoldrPaths::new (env reads)
-    //   3. read_build_session_id_env (env read, returns None)
-    //   4. TargetRegistry::open (redb open, ~ms)
-    //   5. registry.upsert (single write txn)
+    //   3. target_registry_memo_matches (env read)
+    //   4. record_target_touch_or_fallback (daemon-first routing; no direct DB open)
     // Empirically <2 ms on Linux dev boxes; ~5-20 ms on shared GHA
     // runners. The original 50 ms ceiling tripped a flaky failure on
     // Windows x86_64 runners under contention (#692 follow-up). The
@@ -305,9 +300,9 @@ fn memo_path_skips_redb_when_env_matches_resolved_target() {
     // Issue #440: when the cargo front door has already recorded the
     // target dir for the build session (signalled via
     // SOLDR_TARGET_REGISTRY_RECORDED), the wrapper must return
-    // MemoSkipped and NOT touch redb. Verifies the registry stays
-    // empty after a memo hit so we know the redb write was actually
-    // skipped, not just no-op'd.
+    // MemoSkipped and skip the target registry entirely. Verifies the
+    // registry stays empty after a memo hit so we know the write was
+    // actually skipped, not just no-op'd.
     use soldr_cli::cache_lib::target_registry::TargetRegistry;
 
     let cache_root = unique_temp_dir("perf-memo-cache");
@@ -319,7 +314,7 @@ fn memo_path_skips_redb_when_env_matches_resolved_target() {
     let workspace = unique_temp_dir("perf-memo-workspace");
     // Seed the target dir so the resolver's canonicalization
     // succeeds, but DO NOT prepopulate the registry — we want to
-    // prove the memo path stays out of redb.
+    // prove the memo path never touches `targets.sqlite3`.
     let target = workspace.join("target");
     std::fs::create_dir_all(&target).expect("seed target");
     let canon = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
@@ -344,10 +339,10 @@ fn memo_path_skips_redb_when_env_matches_resolved_target() {
     );
 
     // Critical: the registry must be empty because the memo path
-    // skipped both the direct redb write and the daemon target-touch
-    // IPC. The cargo front door is responsible for the one-time
-    // upsert in production; the test simulates that by not touching
-    // the registry itself.
+    // skipped both any direct `targets.sqlite3` write and the daemon
+    // target-touch IPC. The cargo front door is responsible for the
+    // one-time upsert in production; the test simulates that by not
+    // touching the registry itself.
     let registry_path = cache_root.join("targets.sqlite3");
     if registry_path.exists() {
         let registry = TargetRegistry::open(&registry_path).expect("open registry");

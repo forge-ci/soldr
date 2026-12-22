@@ -228,15 +228,13 @@ jobs:
             --target "${{ inputs.target }}" --runner-temp "${{ runner.temp }}" \
             --workspace "$GITHUB_WORKSPACE"
 
-      # soldr#1799: pin the soldr that builds us. This prevents action-default
-      # drift from changing build or catalogue behavior between lanes.
-      #
-      # soldr#3458: the pin must embed the SAME zccache as the workspace. The
-      # bootstrap compiles the ci-test driver against the Tier-2 object store
-      # the source-built soldr saves, and zccache keeps one tree per version:
-      # 0.9.16 (zccache 1.13.22) against a 1.14.14 store was 0 HIT / 381 MISS
-      # on every run, a 139 s step. tests/test_bootstrap_zccache_pin.py fails
-      # when Cargo.toml's zccache pin moves without this declaration.
+      # soldr#3458: setup-soldr's default soldr release must embed the SAME
+      # zccache as the workspace. The bootstrap compiles the ci-test driver
+      # against the Tier-2 object store the source-built soldr saves, and
+      # zccache keeps one tree per version: 0.9.16 (zccache 1.13.22) against a
+      # 1.14.14 store was 0 HIT / 381 MISS on every run, a 139 s step.
+      # tests/test_bootstrap_zccache_pin.py fails when Cargo.toml's zccache pin
+      # moves without this declaration.
       # bootstrap-embeds-zccache: 1.15.29
       - name: Setup pinned soldr toolchain
         uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
@@ -765,8 +763,8 @@ jobs:
       # soldr#3039: the Tier-2 per-unit object store persisted above is NOT a
       # new family -- ci/cache-ownership.json already defines `zccache-unit`
       # as durable and deliberately live in normal lanes -- and the flat
-      # figure is replaced by the per-family allocation in that manifest's
-      # `budget` map (soldr#3047), of which this store's share is 2.0 GiB.
+      # figure is replaced by the per-family allocations in `ci.toml`
+      # (`[cache.family]`, soldr#3618).
       # The Dylint tree carve-out still has to be costed and nobody has the
       # number; this reports it.
       #

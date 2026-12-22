@@ -5,13 +5,12 @@ const COOK_REPLY_TIMEOUT: Duration =
     crate::cache_lib::state_store::REQUIRED_BUSY_TIMEOUT.saturating_mul(4)
         .saturating_add(REPLY_TIMEOUT);
 
-/// PR 1 cook-index client surface (#576). PR 2 (`soldr cook`) and PR 3
-/// (cargo-front-door pre-flight) consume these; PR 1 ships dormant so
-/// the helpers here are unused outside integration tests.
+/// Cook-index client surface (#576), consumed by `soldr cook` and the
+/// cargo-front-door hydration pre-flight.
 ///
 /// The reply is a [`CookLookupOutcome`]:
-/// * `Hit { sha256, path, size_bytes, origin_url_normalized }` — PR 3
-///   verifies `sha256` against the bytes at `path` before extracting.
+/// * `Hit { sha256, path, size_bytes, origin_url_normalized, .. }` — the
+///   caller verifies `sha256` against the bytes at `path` before extracting.
 /// * `Miss { previous_origin_recipe_hashes }` — used as a drift
 ///   diagnostic when the pre-flight misses.
 ///
@@ -94,7 +93,7 @@ pub fn cook_lookup_with_branch_lineage(
     }
 }
 
-/// Strongly-typed reply for [`cook_lookup`] / [`cook_lookup_full`].
+/// Strongly-typed reply for [`cook_lookup`] / [`cook_lookup_with_branch_lineage`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CookLookupOutcome {
     Hit {
@@ -113,11 +112,10 @@ pub enum CookLookupOutcome {
     },
 }
 
-/// Register a cook artifact with the daemon. PR 2's `soldr cook`
-/// worker calls this after writing `<sha256>.tar.zst` to
-/// `~/.soldr/cache/cook/`. Blocks for the daemon's `Ack` reply
-/// because PR 2 wants to know whether the indexing succeeded before
-/// emitting its `soldr cook: indexed` line.
+/// Register a cook artifact with the daemon. `soldr cook` calls this
+/// after writing `<sha256>.tar.zst` to `~/.soldr/cache/cook/`. Blocks
+/// for the daemon's `Ack` reply before emitting its `soldr cook: indexed`
+/// line.
 #[allow(clippy::too_many_arguments)]
 pub fn cook_record(
     sock_path: &Path,

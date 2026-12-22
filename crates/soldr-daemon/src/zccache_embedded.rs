@@ -866,9 +866,9 @@ pub use adopt::{image_lineage, image_lineage_from_env, SOLDR_DAEMON_IMAGE_SOURCE
 pub use legacy::sweep_legacy_cache_roots;
 pub use legacy::{measure_retired_stores, RetiredStoresUsage};
 
-// The broken-symlink retention test moved to `tests/daemon_zccache_embedded.rs`
-// (`#![cfg(unix)]`) — creating a dangling link is inherently host-specific
-// (#2493).
+// The dangling-symlink sweep test lives in
+// `tests/daemon_integration/daemon_zccache_embedded.rs` — creating a
+// dangling link is inherently host-specific (#2493, #3365).
 
 fn private_zccache_cache_root(paths: &SoldrPaths, identity: &HostIdentity) -> std::path::PathBuf {
     paths

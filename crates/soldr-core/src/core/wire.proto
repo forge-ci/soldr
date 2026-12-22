@@ -1,18 +1,14 @@
-// Wire schema for soldr-daemon IPC + redb-backed persistent state
-// (issue #580). The Rust types in `crates/soldr-cli/src/daemon/wire.rs`
-// are hand-written `#[derive(prost::Message)]` structs that mirror
-// this schema. The .proto file is the documentation source of truth;
-// keep the two in sync.
+// Wire schema for soldr-daemon IPC + SQLite-backed persistent state
+// (issue #580). The Rust types in `crates/soldr-core/src/core/wire_proto.rs`
+// (re-exported via `crates/soldr-core/src/core/wire.rs`) are hand-written
+// `#[derive(prost::Message)]` structs that mirror this schema. The .proto
+// file is the documentation source of truth; keep the two in sync.
 //
-// Wire format (issue #580 migration):
+// Wire format:
 // * IPC frames carry a prost-encoded `WireRequest` or `WireResponse`.
-//   Old bincode frames are rejected by the IPC layer's
-//   `PROTOCOL_VERSION` check (bumped from 4 to 5 when this lands).
-// * redb values are written as `[u8 tag][prost bytes]` where
-//   `tag == 0x01` means "prost-encoded". The read path first tries
-//   to interpret the row as tagged; on tag-byte mismatch it falls
-//   back to the legacy bincode decoder for backwards-compat with
-//   rows written before this migration.
+// * Persistent state-store values are written as `[u8 tag][prost bytes]`
+//   where `tag == 0x01` (`REDB_TAG_PROST`) means "prost-encoded".
+//   Reads require that tag byte and reject untagged or unknown rows.
 
 syntax = "proto3";
 
@@ -50,7 +46,7 @@ message WireRequest {
     // compile counters (for `soldr session start/end` stats).
     WireUnit compile_stats = 15;
     // v19 / soldr#1814 slice 2a — ask the daemon for the build-log inputs it
-    // already owns, instead of the CLI opening state.redb itself.
+    // already owns, instead of the CLI opening builds.sqlite3 / events.sqlite3 directly.
     WireBuildLogInputsRequest build_log_inputs = 16;
     WireShouldWarnCargoDebugDefault should_warn_cargo_debug_default = 17;
     WireBuildLogHistoryUpdate attach_build_log_history = 18;

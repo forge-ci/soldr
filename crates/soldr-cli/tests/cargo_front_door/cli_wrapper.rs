@@ -228,9 +228,6 @@ fn cargo_front_door_forces_msvc_target_even_with_polluted_path() {
     .expect("failed to write fake rustc.cmd");
 
     let target_dir = unique_temp_dir("target-dir");
-    // soldr#1040 phase 2: resolve fixtures via SOLDR_TEST_FIXTURES_DIR
-    // with CARGO_MANIFEST_DIR fallback so a runner that downloaded
-    // fixtures alongside the test binary works without code changes.
     let fixture = common::fixtures_dir().join("windows-msvc-default");
     if !fixture.is_dir() {
         panic!(

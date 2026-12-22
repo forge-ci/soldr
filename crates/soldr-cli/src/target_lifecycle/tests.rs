@@ -129,12 +129,6 @@ fn the_reported_linux_plans_match_the_catalogue_lifecycle() {
     assert_eq!(musl.platform.kind, "musl-linux-sysroot");
 }
 
-// soldr#2519 deleted `only_explicit_legacy_musl_can_reach_zig_fallback` and
-// `normal_musl_never_reaches_legacy_zig` with the helper they called. There
-// is no longer an explicit-legacy branch for them to distinguish: the Zig
-// musl fallback and its `SOLDR_USE_LEGACY_ZIGBUILD` gate are both gone, so
-// every musl target takes the catalogue path asserted just above.
-
 #[test]
 fn unsupported_noncanonical_targets_have_no_capability_plan() {
     let error = plan("i686-unknown-linux-gnu").unwrap_err();

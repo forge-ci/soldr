@@ -11,11 +11,8 @@
 //!
 //! ## Serialization (post-#603)
 //!
-//! Bincode is gone. Every binary surface — IPC body + redb persistent
-//! rows — is prost-only. Pre-#580 redb rows are evicted on first
-//! daemon startup by the migration in `crate::daemon::db::ensure_initialized`
-//! and `crate::cache_lib::cook_index::ensure_initialized`; there is no
-//! decode-time fallback anymore.
+//! Every binary surface — IPC body and persistent SQLite rows — is
+//! prost-only; there is no bincode fallback.
 
 use serde::{Deserialize, Serialize};
 
@@ -132,17 +129,9 @@ pub const PROTOCOL_VERSION: u32 = 29;
 /// into `CHUNK_BYTES`-sized frames before sending.
 pub const CHUNK_BYTES: usize = 64 * 1024;
 
-/// Maximum prost body size. 4 MiB is comfortably above the largest
-/// realistic Compile response (rustc stdout/stderr — typically tens of
-/// KiB; pathological warning storms a few hundred KiB; tests that
-/// emit MB-scale output are vanishingly rare). Bumped from 64 KiB in
-/// #977 Phase 5 to accommodate the `Compile` verb's stdout+stderr
-/// payload; non-Compile requests stay tiny (hundreds of bytes).
-///
-/// Streaming the compile output is a Phase 5+ follow-up; until then
-/// any compile that exceeds this cap returns an `InvalidData` error
-/// to the wrapper which then transparently falls back to the legacy
-/// fork-zccache path.
+/// Maximum prost body size (4 MiB) for control-IPC frames. Compiles stream
+/// over the broker SESSION route, so control-IPC messages stay well below
+/// this cap (large diagnostics or build-history replies are the main users).
 pub const MAX_BODY_BYTES: u32 = 4 * 1024 * 1024;
 
 /// Back-compat re-export: the decode-error type moved to `core::wire`
@@ -168,7 +157,7 @@ pub enum Request {
     /// activity) over a separate control connection when a stall watchdog fires.
     DumpDiagnostics,
     /// Request-response: ask the daemon to drain and exit. Used by
-    /// `soldr daemon stop` and (Phase 3) linked-zccache shutdown.
+    /// `soldr daemon stop` and stale-daemon displacement.
     Shutdown,
     /// Request-response: open a build session. Issued by the cargo
     /// front door immediately before spawning cargo; the Ack means the
@@ -214,8 +203,8 @@ pub enum Request {
         origin_url_normalized: Option<String>,
         branch_lineage: Vec<String>,
     },
-    /// Request-response: register a cook artifact written by PR 2's
-    /// `soldr cook` worker at `~/.soldr/cache/cook/<sha256>.tar.zst`.
+    /// Request-response: register a cook artifact written by
+    /// `soldr cook` at `~/.soldr/cache/cook/<sha256>.tar.zst`.
     /// Replies with [`Response::Ack`] on success.
     CookRecord {
         recipe_hash: [u8; 32],
@@ -395,7 +384,7 @@ pub enum Response {
     Retiring,
     /// Reply to [`Request::CookLookup`] on hit. Carries the on-disk
     /// path to the `<sha256>.tar.zst` artifact, the recorded sha256
-    /// (PR 3 verifies it before extraction), the byte size for
+    /// (verified by the caller before extraction), the byte size for
     /// hydration reporting, the recorded origin URL hint, and whether
     /// the hit was exact or a same-origin fallback seed.
     CookHit {
@@ -445,7 +434,7 @@ pub enum Response {
     ///
     /// `record` is `None` when the daemon holds no row for the session, which
     /// is a normal outcome rather than an error — the CLI renders the log
-    /// without it, exactly as the direct-redb path did.
+    /// without it, exactly as the direct SQLite path did.
     BuildLogInputs {
         events: Vec<crate::daemon::db::Event>,
         /// Boxed so this variant does not dominate the size of every

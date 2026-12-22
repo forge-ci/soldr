@@ -65,7 +65,7 @@ on:
   #   branches:
   #     - main
   #   paths:
-  #     - "crates/soldr-cli/src/cache_lib/**"
+  #     - "crates/soldr-cache/src/cache_lib/**"
   #     - "crates/soldr-cli/src/zccache.rs"
   #     - ".github/workflows/parent-cache-bench.yml"
   #     - "bench/parent_cache_bench.py"

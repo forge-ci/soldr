@@ -264,6 +264,11 @@ async fn append_subcommand_transitive_bin_dirs(
             }
         }
     }
+    if let Some(triple) = nextest_archive_zig_target(args) {
+        let zig_dir = crate::fetch::ensure_zig(paths).await?;
+        extra_bin_dirs.push(zig_dir);
+        append_zigbuild_env_overrides(paths, triple, extra_env)?;
+    }
     // `soldr cargo xwin build --target *-pc-windows-msvc` needs a
     // `clang` shim that forces `--driver-mode=cl`. ring's build.rs
     // hard-codes `c.compiler("clang")` for the aarch64 target which
@@ -274,25 +279,14 @@ async fn append_subcommand_transitive_bin_dirs(
     //
     // In addition, the same lane needs a real LLVM toolchain on PATH
     // — clang-cl / lld-link / llvm-lib — for cargo-xwin's link step
-    // to succeed on a stock Linux runner that doesn't have `apt install
-    // llvm clang lld` baked in. soldr fetches the toolchain from
-    // `zackees/clang-tool-chain-bins` (closes #855, sub of meta #853)
+    // to succeed on a stock Linux runner without apt-installed LLVM.
+    // soldr fetches the toolchain from `zackees/clang-tool-chain-bins`
     // and prepends its `bin/` to PATH alongside the clang shim. Env
     // overrides for CC_<triple> / CXX_<triple> / AR_<triple> / LD_<triple>
     // are set to absolute paths inside the fetched bin dir so cc-rs
-    // and rustc can find the right driver even if PATH ordering shifts.
-    //
-    // On hosts not in the managed LLVM matrix (today: macOS), we log
-    // and skip — those hosts ship Apple's `clang` via Xcode, and the
-    // xwin lane is not a primary mac flow. Workflow-side YAML hedges
-    // (apt-installed llvm/clang/lld) remain in place; sub-issue #857
-    // removes them once this auto-bootstrap proves out across the
-    // matrix.
-    if let Some(triple) = nextest_archive_zig_target(args) {
-        let zig_dir = crate::fetch::ensure_zig(paths).await?;
-        extra_bin_dirs.push(zig_dir);
-        append_zigbuild_env_overrides(paths, triple, extra_env)?;
-    }
+    // and rustc find the right driver even if PATH ordering shifts.
+    // On hosts not in the managed LLVM matrix (macOS), we log and fall
+    // back to system clang/lld-link/llvm-lib on PATH.
     if sub == "xwin" {
         if let Some(triple) = subcommand::cargo_args_target(args) {
             if triple.ends_with("-pc-windows-msvc") {

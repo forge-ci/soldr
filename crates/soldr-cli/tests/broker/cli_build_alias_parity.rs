@@ -1,17 +1,9 @@
-//! soldr#1012 PR 1 — parity test for the `soldr build` blessed verb.
+//! Surface-contract tests for the `soldr build` blessed verb (soldr#1012).
 //!
-//! The user-facing contract: today `soldr build` is functionally an
-//! alias for `soldr cargo build`. Both surfaces invoke the same
-//! `cargo_front_door::run_cargo_front_door` pipeline; the only
-//! difference is that the `Commands::Build` handler prepends `"build"`
-//! to the arg list before forwarding.
-//!
-//! These tests pin that contract so future #1012 PRs can layer
-//! catalogue-driven sysroot prep on top without accidentally diverging
-//! the legacy behavior. When PR 5 adds blessed cross-compile, the
-//! contract becomes "byte-identical artifacts when `SOLDR_USE_LEGACY_*`
-//! env vars opt out of the catalogue path"; until then it's
-//! byte-identical unconditionally.
+//! Verifies that `soldr build` resolves through clap (not the External
+//! crate-fetch arm), reaches cargo's manifest handling alongside
+//! `soldr cargo build`, advertises the blessed surface in `--help`, and
+//! resolves canonical target aliases through the CLI.
 
 #![allow(unused_imports)]
 
