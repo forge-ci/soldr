@@ -1,10 +1,9 @@
-//! Integration tests for PR 2 (#577): `soldr cook`'s cross-repo
-//! shared-artifact indexing.
+//! Integration tests for `soldr cook`'s cross-repo shared-artifact indexing
+//! (#577).
 //!
-//! These tests spawn the real `soldr-daemon` binary against a
-//! sandboxed `~/.soldr/` and drive the PR-2 flow end-to-end via the
-//! public packer (`cache_lib::cook_archive`) + client IPC helpers
-//! (`daemon::client::cook_record` / `cook_lookup`).
+//! Spawns `soldr-daemon` against a sandboxed `~/.soldr/` and drives the
+//! indexing flow end-to-end via the public packer (`cache_lib::cook_archive`)
+//! and client IPC helpers (`daemon::client::cook_record` / `cook_lookup`).
 //!
 //! Docker harness gate: every test short-circuits unless
 //! `SOLDR_COOK_DOCKER_HARNESS=1` is set. The supported runner is

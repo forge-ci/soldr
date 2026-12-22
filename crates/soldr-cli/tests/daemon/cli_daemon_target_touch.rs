@@ -257,11 +257,9 @@ fn daemon_path_writes_via_ipc_when_available() {
     }
     assert!(submitted, "fire-and-forget submit never succeeded");
 
-    // soldr#4704: while the daemon is running it holds `PRAGMA locking_mode = EXCLUSIVE`
-    // on `state.sqlite3`, so external test-process reads wait until clean daemon
-    // shutdown releases the OS lock. Submit an acknowledged touch, round-trip a
-    // status probe to confirm the control loop is live, shut the daemon down
-    // cleanly, and then read the persisted row from `state.sqlite3`.
+    // Submit an acknowledged touch, round-trip a status probe to confirm the
+    // control loop is live, shut the daemon down cleanly so buffered writes
+    // flush, and then read the persisted row from `targets.sqlite3`.
     let receipt = client::submit_awaiting_receipt(
         &sock,
         &Request::RecordTargetTouch {
@@ -363,7 +361,7 @@ fn a_touch_during_daemon_bringup_is_acknowledged_before_serving_starts() {
     // Receipt is not the whole contract: once bringup finishes and the daemon
     // starts serving, the queued touch must be persisted. Wait for status to
     // succeed (proving serving started), then cleanly shut down the daemon so
-    // `PRAGMA locking_mode = EXCLUSIVE` (soldr#4704) releases `state.sqlite3`.
+    // the batcher flushes to `targets.sqlite3`.
     let serve_deadline = Instant::now() + SERVE_PAUSE + Duration::from_secs(20);
     while Instant::now() < serve_deadline && client::status(&sock).is_err() {
         std::thread::sleep(Duration::from_millis(100));

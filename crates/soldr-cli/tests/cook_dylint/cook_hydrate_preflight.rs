@@ -1,5 +1,4 @@
-//! Integration tests for PR 3 (#578): cargo-front-door pre-flight
-//! auto-hydrate.
+//! Integration tests for cargo-front-door pre-flight auto-hydrate (#578).
 //!
 //! These tests spawn `soldr-daemon` against a sandboxed `~/.soldr/`
 //! and drive the hydrate flow end-to-end via the public surfaces:

@@ -664,12 +664,12 @@ fn toolchain_prepare_plugin_without_version_uses_no_version_flag() {
 }
 
 // ===========================================================================
-// Tests for `soldr toolchain ensure` — issue #407 Phase 2.
+// Tests for `soldr toolchain ensure` (issue #407).
 //
 // `ensure` is `prepare` + a smoke verify (`cargo --version` / `rustc
-// --version`), with an optional `--json` output that setup-soldr will
-// consume. The schema is locked at version 1; bumping it requires a
-// version bump in `ToolchainEnsureOutput` AND in the consumers.
+// --version`), with an optional `--json` output consumed by setup-soldr.
+// The schema is locked at version 1; bumping it requires a version bump in
+// `ToolchainEnsureOutput` AND in the consumers.
 // ===========================================================================
 
 #[test]
@@ -1043,13 +1043,13 @@ fn toolchain_ensure_takes_channel_profile_component_and_rust_target_flags() {
 }
 
 // ===========================================================================
-// Tests for `soldr toolchain link --shim-dir <path>` — issue #407 Phase 3.
+// Tests for `soldr toolchain link --shim-dir <path>` (issue #407).
 //
 // `link` writes platform-specific shim files (cargo, rustfmt,
 // clippy-driver, rustc, rustdoc) into <shim-dir> so PATH-resolved
 // invocations of those tools route back through `soldr <tool>`. The
 // `--json` payload follows the same `schema_version: 1` style as
-// `ensure` so setup-soldr#133 can consume both with one parser.
+// `ensure` so setup-soldr#133 consumes both with one parser.
 // ===========================================================================
 
 /// Platform-aware shim filename. Mirrors `toolchain_link::shim_path` so

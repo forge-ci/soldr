@@ -1,49 +1,17 @@
 #![allow(unused_imports)]
 
-//! End-to-end proof that a rustup child which explained its own failure is
-//! not re-attributed to soldr (soldr#2946, on top of soldr#2024).
+//! End-to-end proof that a rustup child explaining its own failure is not
+//! re-attributed to soldr by the silent-exit guard (soldr#2946, soldr#2024).
 //!
-//! ## The failure this pins
+//! Unit tests on `exit_guard::needs_annotation(code, spoke)` cannot verify the
+//! runtime wiring: `run_toolchain_command` must call `mark_spoke()` on the
+//! rustup passthrough so non-zero child exits do not trigger soldr's
+//! "exiting N — soldr emitted no diagnostic and ran no child process" fault
+//! banner.
 //!
-//! `soldr rustup component remove rust-src --toolchain <nightly>` produced,
-//! verbatim:
-//!
-//! ```text
-//! component target should be known
-//! note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
-//! soldr: exiting 101 — soldr emitted no diagnostic and ran no child process, so nothing has explained this failure.
-//! soldr: this is a fault in soldr itself, not a compile error in your project; please report it with the command you ran (soldr#2024).
-//! ```
-//!
-//! The first two lines are *rustup's own panic output*, which soldr had
-//! already teed to its stderr. Two lines later soldr claimed there had been
-//! no diagnostic and no child process, and sent the reader off to file a
-//! soldr bug for what was a corrupted rustup component manifest. Both
-//! sentences were false, and the second one is actively harmful: it
-//! relabels somebody else's failure as ours.
-//!
-//! ## Why the unit tests are not enough
-//!
-//! `exit_guard`'s own tests exercise `needs_annotation(code, spoke)` — the
-//! pure policy function. They cannot observe the thing that actually broke,
-//! which was not the policy but the *wiring*: `run_toolchain_command` called
-//! `core::run_installer_command` directly, so nothing on the rustup
-//! passthrough ever called `mark_spoke()`, and `spoke` was still false at
-//! the exit funnel. A test that passes `true` for `spoke` asserts the
-//! conclusion the bug denied us. The only way to prove the wiring is to
-//! drive a real child through the real passthrough and read what a user
-//! would have read.
-//!
-//! ## Why this is deterministic
-//!
-//! No network, no real rustup, no timing. `SOLDR_TEST_RUSTUP_BIN` is the
-//! first branch of `binaries::rustup_binary()`, so a fake script on disk
-//! short-circuits discovery, the managed-bin lookup, and the `rustup-init`
-//! auto-bootstrap entirely. `--toolchain` is passed explicitly, so
-//! `scope_rustup_args_to_pin` returns early and never reads
-//! `rust-toolchain.toml` — the temp workspace deliberately has none. The
-//! child writes two lines and exits immediately, so the installer
-//! watchdog's stall and safety timers are never in play.
+//! Deterministic with no network or real rustup: `SOLDR_TEST_RUSTUP_BIN`
+//! short-circuits rustup discovery to a fake script, and passing `--toolchain`
+//! explicitly skips `rust-toolchain.toml` lookup.
 
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;

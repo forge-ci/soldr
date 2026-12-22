@@ -1,4 +1,4 @@
-//! Integration tests for report-only primary GC kinds (#323 slice 5).
+//! Integration tests for report-only primary GC kinds (#323).
 
 #![allow(unused_imports)]
 

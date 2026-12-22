@@ -79,19 +79,12 @@ fn soldr_bin() -> std::path::PathBuf {
     common::soldr_bin()
 }
 
-/// Issue #692: the four `run_soldr_cargo_build`-based tests in this
-/// file hang on Windows (`STATUS_STACK_BUFFER_OVERRUN` on test-binary
-/// teardown) AND on macOS GHA runners (60+ minute open-ended hang in
-/// the "Run CLI smoke tests" step). Root cause appears to be
-/// daemon-handle lifecycle — the child soldr's spawned `zccache-daemon`
-/// / `soldr-daemon` keep stdout/stderr handles open past test exit, so
-/// `Command::output()` waits forever for the captured pipes to close.
-/// Windows manifests as a hard crash; macOS manifests as an infinite
-/// hang that takes out the whole CI matrix.
-///
-/// Until the daemon-spawn layer is fixed to detach inherited stdio,
-/// skip the affected tests on Windows AND macOS. Linux still exercises
-/// the full path, so the assertions retain their coverage value.
+/// Issue #692: the `run_soldr_cargo_build`-based tests in this file historically
+/// crashed on Windows (`STATUS_STACK_BUFFER_OVERRUN` on teardown) and hung on
+/// macOS runners while `Command::output()` waited for captured pipes to close.
+/// Keep them skipped on Windows and macOS until `#692` verifies
+/// `run_soldr_cargo_build` stdio teardown on both platforms under `ci-full`.
+/// Linux continues to exercise the full path.
 fn skip_on_windows(test_name: &str) -> bool {
     if matches!(
         soldr_platform::host::facts::os(),
@@ -106,9 +99,8 @@ fn skip_on_windows(test_name: &str) -> bool {
             "macOS"
         };
         eprintln!(
-            "skipping {test_name} on {plat}: daemon-handle lifecycle hang \
-             (see #692; restore once the spawned daemon stops inheriting \
-             the test runner's stdio handles)"
+            "skipping {test_name} on {plat}: tracked by #692 pending verification \
+             of run_soldr_cargo_build stdio teardown on Windows/macOS"
         );
         true
     } else {

@@ -1,40 +1,14 @@
-//! Regression guard for soldr#1667: the build session must not start
-//! until every fallible pre-cargo preparation step has succeeded.
+//! Regression guard for soldr#1667: the build session must not start until
+//! every fallible pre-cargo preparation step has succeeded.
 //!
-//! ## What went wrong
+//! Calling `begin_build_activity_lease` before a step that returns `Err` leaves
+//! an unfinished session and `build_active` flag in the daemon, suppressing
+//! daemon maintenance until another session or idle timeout clears it.
 //!
-//! The cargo front door used to call `begin_build_activity_lease` — which
-//! acquires the build-activity lease, sets the process-wide
-//! `build_active` flag, and sends `BuildSessionStart` to the daemon —
-//! *before* several preparation steps that can fail: PyO3 compatibility
-//! materialization, linker override setup, cache-plan finalization and
-//! application, artifact restoration, and the no-cache ownership
-//! detachment.
-//!
-//! Any of those returning `Err` exited the function before the paired
-//! end path, so the daemon kept an unfinished session record and an
-//! active flag until another session or its idle timeout cleared it.
-//! Daemon maintenance is suppressed while a build is active, so a
-//! single rejected preflight could park maintenance indefinitely.
-//!
-//! ## Why a source-order lint
-//!
-//! The fix is an *ordering* invariant, and ordering is what regresses:
-//! someone adds a new fallible setup step and reaches for the nearest
-//! spot, which may be below the session start. That is invisible to a
-//! behavioural test unless it injects a failure into each individual
-//! step — six separate seams through an `async` function that spawns
-//! cargo, for a property that is checkable directly.
-//!
-//! So this asserts the invariant where it actually lives: every known
-//! fallible pre-spawn step appears above the session start. If you add
-//! a fallible step, put it above `begin_build_activity_lease` and add it
-//! to [`FALLIBLE_PRE_SPAWN_STEPS`]. If a step genuinely must run after
-//! the session starts, it has to carry its own cleanup on the error
-//! path, and you should say so here.
-//!
-//! The complementary half — that both post-cargo exit arms clear the
-//! flag and emit a terminal record — is asserted below too.
+//! Enforces statically that every entry in [`FALLIBLE_PRE_SPAWN_STEPS`] appears
+//! before `begin_build_activity_lease` (add new fallible preflight steps there,
+//! or give post-start steps explicit error cleanup), and that both post-cargo
+//! exit arms clear the active flag and emit a terminal record.
 
 use std::fs;
 use std::path::{Path, PathBuf};

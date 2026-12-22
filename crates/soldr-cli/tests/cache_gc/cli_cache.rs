@@ -144,9 +144,9 @@ fn status_json_reports_stable_machine_fields() {
     assert_eq!(json["zccache"]["binary_path"], Value::Null);
     assert_eq!(json["zccache"]["binary_fetched"], false);
     assert_eq!(json["zccache"]["binary_source"], "in-process");
-    // soldr#1838 Phase 4: the compile-daemon fallback rollup is always
-    // present (empty on a fresh root), mirroring `soldr doctor`, so a
-    // consumer can read it unconditionally.
+    // The compile-daemon fallback rollup is always present (empty on a fresh
+    // root), mirroring `soldr doctor`, so a consumer can read it
+    // unconditionally (soldr#1838).
     assert!(
         json["fallbacks"]["total"].is_number(),
         "status --json must carry a fallbacks rollup: {json}"

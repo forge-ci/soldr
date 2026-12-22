@@ -1,13 +1,12 @@
-//! Restart warmth end-to-end for soldr#2436 phase 6.
+//! End-to-end restart warmth verification (soldr#2436).
 //!
-//! Phase 5 embedded zccache durability work: the dependency graph is
-//! saved on a registration-count trigger and drained on graceful daemon
-//! shutdown, so a daemon restart must not orphan the contexts the previous
-//! generation learned. This test proves it through the real front door:
-//! a cold `soldr cargo check` populates the cache, the daemon is stopped
-//! gracefully, and a second build against a fresh target directory must be
-//! served warm by the restarted daemon — with zero `context_not_found`
-//! attributions in the compile journal after the restart.
+//! Embedded zccache saves its dependency graph on a registration-count trigger
+//! and drains it on graceful daemon shutdown, so a daemon restart must not
+//! orphan contexts learned by the previous generation. This test proves it
+//! through the real front door: a cold `soldr cargo check` populates the cache,
+//! the daemon is stopped gracefully, and a second build against a fresh target
+//! directory must be served warm by the restarted daemon — with zero
+//! `context_not_found` attributions in the compile journal after the restart.
 
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
@@ -97,8 +96,8 @@ impl Drop for DaemonGuard {
 #[test]
 fn graceful_daemon_restart_serves_the_next_build_warm() {
     // The daemon-restart mechanics are portable, but the Windows and macOS
-    // lanes already carry known daemon-spawn timing flakes (soldr#2624);
-    // phase 6's acceptance lane is Linux, so keep the new coverage there.
+    // lanes carry known daemon-spawn timing flakes (soldr#2624); keep this
+    // end-to-end coverage on Linux.
     if !matches!(
         soldr_platform::host::facts::os(),
         soldr_platform::host::facts::HostOs::Linux
@@ -183,7 +182,7 @@ fn graceful_daemon_restart_serves_the_next_build_warm() {
 
     // Stop again so the restarted generation's journal writes are flushed,
     // then attribute every post-restart compile: a `context_not_found`
-    // after a graceful restart is exactly the miss storm phase 5 fixed.
+    // after a graceful restart indicates a depgraph-durability regression.
     guard.stop_and_assert_exited();
     let all_lines = journal_lines(&journal);
     let restarted = &all_lines[session_one_lines..];
@@ -411,14 +410,13 @@ fn u64_field(stats: &Value, key: &str) -> u64 {
         .unwrap_or_else(|| panic!("missing or non-u64 `{key}` in {stats:#?}"))
 }
 
-/// soldr#2645 (deferred from #2436 phase 6): SIGKILL loss bound.
+/// SIGKILL loss bound (soldr#2645).
 ///
-/// The embedded zccache saves the dependency graph once ≥32 new contexts
-/// have registered (DEPGRAPH_SAVE_BATCH, polled every 5s), so a hard kill
-/// may orphan at most one save batch. A fixture with 30+ compile units is
-/// what makes the bound falsifiable: pre-phase-5, a kill after any wait
-/// lost EVERY context and the rebuild attributed them all as
-/// `context_not_found`.
+/// Embedded zccache saves the dependency graph once ≥32 new contexts have
+/// registered (`DEPGRAPH_SAVE_BATCH`, polled every 5s), so a hard kill may
+/// orphan at most one save batch. A fixture with 30+ compile units makes the
+/// bound falsifiable (without periodic saves, a kill loses every context and
+/// attributes the rebuild as `context_not_found`).
 #[test]
 fn hard_killed_daemon_loses_at_most_one_save_batch() {
     if !matches!(

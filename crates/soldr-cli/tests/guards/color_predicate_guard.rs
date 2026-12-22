@@ -1,29 +1,10 @@
-//! soldr#3437: `NO_COLOR` is read in exactly one file, and the ANSI palette is
-//! declared in exactly one file.
+//! Source guard for soldr#3437 enforcing two workspace-wide color invariants:
 //!
-//! # Why a source scan
-//!
-//! The unit tests in `color_choice_tests.rs` prove the *rule* is right; they
-//! cannot prove that every surface actually asks for it. Six hand-rolled
-//! predicates coexisted for months precisely because each one looked correct
-//! in isolation — the defect lived only *between* them, so no test of any one
-//! of them could see it. A source scan is the only check with the same shape
-//! as the defect.
-//!
-//! # The two rules
-//!
-//! 1. **`NO_COLOR` is read only by `color_choice.rs`.** A surface that reads
-//!    it itself has re-founded a predicate, and the whole point of the
-//!    unification is that there is one.
-//! 2. **The escape palette (`GREEN` / `YELLOW` / `DIM` / `RESET`) is declared
-//!    only by `color_choice.rs`.** The six sites each carried their own copy;
-//!    a `const` outside the canonical module is the same duplication coming
-//!    back through the constants rather than the predicate.
-//!
-//! Neither rule is an allowlist to maintain: rule 1 is a literal substring
-//! that only a real read spells, and rule 2 only matches `const` initializers,
-//! so assertions inside test modules (which compare against escape strings)
-//! are not offences.
+//! 1. **`NO_COLOR` is read only by `color_choice.rs`** — prevents duplicate
+//!    hand-rolled color predicates from drifting across CLI surfaces.
+//! 2. **The ANSI escape palette (`GREEN` / `YELLOW` / `DIM` / `RESET`) is
+//!    declared only by `color_choice.rs`** — matches `const` initializers so
+//!    test assertions comparing against escape sequences are unaffected.
 
 use std::fs;
 use std::path::{Path, PathBuf};

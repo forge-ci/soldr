@@ -1,29 +1,16 @@
-//! Regression guard for soldr#4688 (RUST-036, soldr#4694): the daemon must
-//! claim its control endpoint and bind its session listener *before*
-//! publishing the broker route claim, and the first Windows owner-only named
-//! pipe instance (`create_owner_only_windows_pipe(..., true)`) must be created
-//! only inside synchronous `claim_control_endpoint`.
+//! Startup-ordering guard for soldr#4688 (RUST-036, soldr#4694).
 //!
-//! ## What went wrong in soldr#4688
-//!
-//! On Windows, the daemon previously published `broker-route-claim` before the
-//! control named-pipe accept task had executed `create_owner_only_windows_pipe
-//! (&pipe_name, true)`. A client that read the freshly published route claim
-//! and immediately dialed the control pipe hit `ERROR_FILE_NOT_FOUND` ->
-//! `ClientError::NotRunning`, failing readiness negotiation.
-//!
-//! ## Why a source-order lint
-//!
-//! Following `build_session_order_lint.rs`, the fix is a startup-ordering
-//! invariant across `server_runtime.rs` and `server_accept.rs`:
+//! Prevents clients reading a freshly published route claim from dialing a
+//! Windows control pipe before it exists (`ERROR_FILE_NOT_FOUND` ->
+//! `ClientError::NotRunning`):
 //!
 //! 1. In `crates/soldr-daemon/src/daemon/server_runtime.rs`, both
 //!    `claim_control_endpoint(` and `resolve_session_listener(` must precede
 //!    `publish_broker_route_claim(`.
 //! 2. Across production source in `crates/soldr-daemon/src/`,
-//!    `create_owner_only_windows_pipe(..., true)` may appear *only* inside the
-//!    synchronous `fn claim_control_endpoint` (never inside an `async fn` or
-//!    spawned accept loop).
+//!    `create_owner_only_windows_pipe(..., true)` may appear only inside the
+//!    synchronous `fn claim_control_endpoint` (never in an `async fn` or
+//!    spawned accept task).
 
 use std::fs;
 use std::path::{Path, PathBuf};

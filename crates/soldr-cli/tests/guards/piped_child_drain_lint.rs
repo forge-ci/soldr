@@ -1,33 +1,16 @@
-//! soldr#3197: a test must never spawn a child with a piped stdout/stderr it
-//! does not drain.
+//! Source guard for soldr#3197: tests must never spawn a child with piped
+//! stdout/stderr they do not drain.
 //!
-//! A pipe holds ~64 KB. A child that writes past that blocks in `write(2)`
-//! until somebody reads, so the fixture shape
+//! OS pipes buffer ~64 KB; waiting on a child before reading (`try_wait_for`
+//! followed by `wait_with_output`) deadlocks in `write(2)` once output exceeds
+//! the buffer and surfaces as a timeout.
 //!
-//! ```text
-//! let mut child = cmd.stdout(Stdio::piped()).spawn()?;
-//! try_wait_for(&mut child, budget)?;             // nobody is reading yet
-//! let output = child.wait_with_output()?;  // too late
-//! ```
-//!
-//! deadlocks once the output grows, and reports the deadlock as a timeout.
-//! `run_soldr_with_timeout` did exactly that when `soldr doctor --json` briefly
-//! carried a ~100 KB process inventory. Nothing about the shape looks wrong
-//! until the output crosses a size no fixture author thinks about, and ten more
-//! fixtures had it -- mostly long-lived brokers and daemons whose piped stderr
-//! nobody ever read.
-//!
-//! The rule, per function as rustfmt lays functions out: a function that
-//! spawns a child and pipes its stdout or stderr must drain that stream itself
-//! -- through `common::tracked_child::spawn_tracked`, by taking the pipe
-//! (`.stdout.take()` / `.stderr.take()`), or with `wait_with_output()` and no
-//! wait on the child before it. `Command::output()` never spawns a handle and
-//! always drains, so it is not affected.
-//!
-//! It is a source heuristic, not a proof: a pipe taken and then abandoned still
-//! passes. The two behavioural tests at the bottom pin the failure itself --
-//! one proves the old shape really deadlocks on a large writer, the other that
-//! `spawn_tracked` collects the same output.
+//! Per function, any `spawn()` with piped stdout/stderr must drain it via
+//! `common::tracked_child::spawn_tracked`, `.stdout.take()` / `.stderr.take()`,
+//! or `wait_with_output()` with no preceding wait (`Command::output()` always
+//! drains and is unaffected). This is a source heuristic rather than a full
+//! proof; the two behavioural tests at the bottom verify both the deadlock and
+//! `spawn_tracked`'s fix directly.
 
 use std::fs;
 use std::path::{Path, PathBuf};
