@@ -470,23 +470,10 @@ def _prep_env(
     for environment_key, (cargo_key, default) in _FAST_DEV_PROFILE_DEFAULTS.items():
         if cargo_key not in project_dev_options:
             env.setdefault(environment_key, default)
-    # Stable CARGO_TARGET_DIR for PEP 517 isolated builds. When pip/uv
-    # build from an sdist they copy the sources to a throwaway temp dir,
-    # so `<srcdir>/target/` is discarded after every build and cargo
-    # runs cold each time (25-30s+ per `pip install`). Pinning the
-    # target dir to a stable per-user path keeps cargo's incremental
-    # fingerprint cache hot across isolated builds.
-    #
-    # Ingested from FastLED/fbuild's setup.py (`WHEEL_BUILD_TARGET_DIR`,
-    # FastLED/fbuild#829): keep PEP builds separate from any dev
-    # `<repo>/target/` so `pip install` and the dev CLI do not invalidate
-    # each other's artifacts. The namespace is content-derived from the
-    # project build configuration, so temporary PEP source directories
-    # reuse the same target while unrelated projects do not share state.
-    #
-    # Escape hatches: a caller-provided CARGO_TARGET_DIR always wins
-    # (setdefault), and SOLDR_PEP517_STABLE_TARGET_DIR=0 (or false/no/
-    # off) skips the pin entirely.
+    # Pin a stable, content-namespaced CARGO_TARGET_DIR for isolated PEP 517
+    # builds so throwaway sdist temp dirs reuse incremental artifacts without
+    # invalidating dev `<repo>/target/`. Caller `CARGO_TARGET_DIR` always wins;
+    # `SOLDR_PEP517_STABLE_TARGET_DIR=0/false/no/off` disables the pin.
     project_id = _project_build_identity(identity_environment)
     env.setdefault("SOLDR_PEP517_PROJECT_ID", project_id)
     knob = env.get("SOLDR_PEP517_STABLE_TARGET_DIR", "").strip().lower()

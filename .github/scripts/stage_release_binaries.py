@@ -167,33 +167,10 @@ def mark_executable(path: Path) -> None:
         pass
 
 
-# --------------------------------------------------------------------------
-# Cross-target binutils selection (soldr#3085)
-#
-# soldr#3038 (landed as 6f5b0f1b, after v0.9.11 was cut) made this script run
-# `objcopy`/`strip` over the staged binary. Those bare names resolve to the
-# HOST's GNU binutils, and half the release matrix cross-builds on an x86_64
-# Linux runner:
-#
-#   * `aarch64-unknown-linux-gnu` has ALWAYS been an x86_64-hosted cross lane.
-#     Ubuntu's stock binutils is single-target, so it rejects the aarch64 ELF:
-#     "objcopy: Unable to recognise the format of the input file".
-#   * `*-apple-darwin` moved from macOS runners to Linux ones in soldr#3073.
-#     GNU binutils cannot read Mach-O at ALL, at any architecture:
-#     "strip: dist/package/soldr: file format not recognized".
-#
-# Both were observed in release run 33820395040 (v0.9.12) and both are
-# reproducible locally against a clang-built aarch64 ELF / arm64 Mach-O.
-#
-# The fix is to pick a tool that can read what this lane just BUILT rather
-# than what this lane happens to RUN ON. `llvm-objcopy` / `llvm-strip` are
-# target-agnostic by construction (one binary, every LLVM object format), so
-# they are the first choice for any foreign target; they implement the exact
-# GNU options this carve-out uses ("compatible with GNU objcopy"), including
-# `--add-gnu-debuglink` and Mach-O `-x`. Host GNU binutils is still used
-# verbatim when the target IS the host, so the lanes that work today keep
-# byte-for-byte the same tooling.
-
+# Cross-target binutils selection (soldr#3085): host GNU objcopy/strip cannot
+# read foreign ELF arches or Mach-O binaries, so foreign targets prefer
+# target-agnostic `llvm-objcopy`/`llvm-strip` while native host builds keep
+# GNU binutils.
 GNU_OBJCOPY = "objcopy"
 GNU_STRIP = "strip"
 LLVM_OBJCOPY = "llvm-objcopy"

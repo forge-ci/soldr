@@ -383,7 +383,7 @@ def test_nextest_config_wraps_unix_tests_with_a_bounded_grace_period() -> None: 
     ]
     assert len(linux_overrides) == 1, "expected exactly one Linux cold-builds override"
     assert 'target_os = "linux"' in linux_overrides[0], (
-        "the two-thread cold-start group must stay platform-gated to Linux; "
+        "the Linux cold-start group must stay platform-gated to Linux; "
         "every documented incident it protects against was on windows-gnu/msvc, "
         "ARM/GNU or macOS-Rosetta"
     )
@@ -404,7 +404,7 @@ def test_nextest_config_wraps_unix_tests_with_a_bounded_grace_period() -> None: 
     )
     assert "priority =" not in linux_overrides[0], (
         "soldr#3024 attempt 2 regressed Fresh Nextest 18m11 -> 26m14 by giving "
-        "this group priority; the two-thread change is capacity, not ordering"
+        "this group priority; the Linux cold-start group caps concurrency, not ordering"
     )
     cold_filter = _filter_expressions(cold_override)
     # Per member, not as one contiguous literal. The literal also pinned the
@@ -524,38 +524,23 @@ def test_nextest_config_wraps_unix_tests_with_a_bounded_grace_period() -> None: 
         "env_dedup_micro_benchmark",
     ):
         assert deleted not in config
-    assert config.count('threads-required = "num-cpus"') == 2
-    # Every raised budget must carry the explicit grace period.
-    #
-    # The count below used to be the whole check, and its comment claimed it
-    # "stops one being added without one" -- which it never did. A block added
-    # *with* no grace period leaves the count unchanged and passes; only
-    # adding one and forgetting to bump the number failed, i.e. exactly
-    # backwards from the stated intent. Verified by adding a bare
-    # `terminate-after` block: the old assertion did not notice.
+    non_comment_lines = [
+        line for line in config.splitlines() if not line.lstrip().startswith("#")
+    ]
+    assert (
+        sum(1 for line in non_comment_lines if 'threads-required = "num-cpus"' in line)
+        == 1
+    )
+    # Every raised budget must carry an explicit grace period.
     for block in config.split("[[profile.default.overrides]]")[1:]:
         if "terminate-after" not in block:
             continue
         assert 'grace-period = "30s"' in block, (
             f"a raised budget with no explicit grace period:\n{block}"
         )
-    # Kept beside it: the count still makes an addition deliberate rather than
-    # incidental. 16 = the default profile + thirteen measured per-test override
-    # blocks (soldr#3038 added `daemon_rss_ceiling`'s 300s budget, the ninth;
-    # soldr#3059 added the retention-rate gate's 300s budget, the tenth;
-    # soldr#3096 gave the ceiling-breach sibling the same 300s, the eleventh;
-    # soldr#4918 gave the concurrent known-bad-broker retirement 180s, the
-    # twelfth; v0.9.68 Windows CI gave
-    # `cargo_front_door_forces_msvc_target_even_with_polluted_path` 240s on
-    # Windows where building `cc` + `hello.c` with `--no-cache` takes ~74s on
-    # ARM64 and >120s on `windows-2025`, the thirteenth) + two on
-    # `[profile.target-run]`. Both target-run blocks are scoped Rosetta
-    # exceptions, preserving the 120s deadline on native lanes.
-    #
-    # The block above walks `[[profile.default.overrides]]` only, so the
-    # grace-period-with-every-raised-budget rule is not enforced for
-    # `target-run` blocks; this count is what makes one visible.
-    assert config.count('grace-period = "30s"') == 16
+    # Count non-comment grace-period entries (1 default + 13 default overrides +
+    # 2 target-run Rosetta overrides) so new target-run budgets stay explicit.
+    assert sum(1 for line in non_comment_lines if 'grace-period = "30s"' in line) == 16
     assert "test(=cli_cargo_native_cc::no_cache_global_disables_native_too)" in config
 
 

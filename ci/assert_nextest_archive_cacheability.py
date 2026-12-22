@@ -134,21 +134,9 @@ report_warm_misses() {
 }
 
 explain_report() {
-  # soldr#2824: the miss *list* was added in soldr#2825 and closed with the
-  # line "the per-unit reason is in the compile journal named above". No
-  # journal was named anywhere in this harness, so that sentence pointed at
-  # nothing and the group under it printed only its own header.
-  #
-  # The reason was never missing -- it was being discarded. `soldr cache
-  # report --json` already carries the journal's path, zccache's own analysis
-  # of it, the staged counters (plan_unsupported, publication_failure,
-  # publication_conflict, salvage_failure, materialize_failure ...) and any
-  # diagnoses. This harness captured the whole report and read four integers
-  # out of it.
-  #
-  # The cold report matters as much as the warm one: publication happens on
-  # the cold run, so a unit that missed warm most often failed to *publish*
-  # cold, and only the cold report can say that.
+  # Surface journal path, zccache analysis, staged counters, and diagnoses for
+  # both cold and warm reports (warm misses often stem from cold publication
+  # failures; soldr#2824).
   local label="$1"
   local report="$2"
   python3 /work/ci/assert_nextest_archive_cacheability.py \

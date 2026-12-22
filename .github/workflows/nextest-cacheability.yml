@@ -1,39 +1,12 @@
-# Warm-dependency cacheability across a full nextest archive build.
-#
-# soldr#2937 (phase 5 of soldr#2931) replaced the invariant this lane used to
-# assert. soldr#1391 required the full LINKED test archive to be warm-cacheable
-# at positive hits and zero misses; soldr#2931 inverted that -- a linked test
-# product is never cacheable, because its identity key moves with every source
-# edit while its size is among the largest the build produces.
-#
-# What is asserted now is the half that was always valuable: on a warm rebuild,
-# dependency compilation units must hit the compiler cache. Test-harness LINK
-# products are reported and are explicitly NOT required to be hits.
+# Warm-dependency cacheability across a full nextest archive build (soldr#2937).
+# Asserts dependency compilation units hit the compiler cache on a warm rebuild;
+# linked test-harness products are reported and not required to hit.
 name: Nextest Cacheability
 
 on:
   workflow_dispatch:
-  # Deliberately NOT triggered by pushes or PRs (soldr#1985).
-  #
-  # The acceptance runs inside the `ci/perf_local.py` Docker runner, whose
-  # value is a *reusable* local container with warm volumes. A GitHub Actions
-  # runner is an ephemeral VM with nothing to reuse, so the container costs a
-  # full `docker build` every run and collects none of the benefit. The job is
-  # ~39-47 minutes, of which >99% is one opaque step.
-  #
-  # soldr#1907's follow-up removed the PR trigger and kept push-to-main, on the
-  # grounds that main would stay verified. That stopped being true when
-  # soldr#1985's concurrency group landed: consecutive merges now cancel each
-  # other, so only the last merge of a burst is ever checked. On 2026-07-28,
-  # 7 of 12 push-triggered runs were cancelled -- each having occupied a runner
-  # first, while a release sat queued for over an hour (soldr#1978).
-  #
-  # This is a cacheability acceptance, not a correctness gate: a regression
-  # here is a performance regression, and weekly plus on-demand detection is
-  # proportionate. Per-merge signal would first require making the job cheap --
-  # dropping the container on Actions, where the VM already supplies the
-  # isolation it stands in for, and splitting the single step into observable
-  # phases (soldr#1978 item 4).
+  # Weekly + on-demand only (soldr#1985): ephemeral Actions VMs pay a cold
+  # ~40-min Docker build on every run, so push/PR triggers waste runners.
   schedule:
     - cron: "0 6 * * 1"
 

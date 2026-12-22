@@ -131,23 +131,8 @@ petgraph = { path = "_vender/petgraph" }
 protox-parse = { path = "_vender/protox-parse" }
 # soldr#2406: bump hashlink hashbrown 0.14→0.17 to converge.
 hashlink = { path = "_vender/hashlink" }
-# Release profile size optimization (#920). soldr ships as a template
-# binary that every CI consumer downloads via setup-soldr / actions/
-# cache@v4 / cross-build-artifact passing — leaner binary = faster
-# CI cycles for every consumer. The cargo defaults (`strip = "none"`,
-# `lto = false`, `codegen-units = 16`) leave ~50% on the table for a
-# pure-CLI binary that doesn't need user-side debuggability. Numbers:
-# pre-change shipped 16.3 MB uncompressed for soldr v0.7.59.
-# soldr#1985 — the dev profile had no override, so it used Cargo's default
-# `debug = 2` (full DWARF). The two heaviest ubuntu-24.04 CI jobs both build
-# with it — `_build-and-test.yml`'s `cargo build --workspace --tests --bins`
-# (8m09s observed) and `ci.yml`'s `cargo clippy --workspace --all-targets` —
-# and full debuginfo is a large share of that in codegen, link, and disk I/O.
-#
-# `line-tables-only` is the same trade soldr#1168 already made for the
-# `ci-nextest` profile: panics and backtraces still resolve to file:line,
-# only debugger variable inspection is lost. Applies to local `cargo build`
-# too, which is the point — dev builds get faster as well.
+# Line tables only in dev (soldr#1985): panics/backtraces keep file:line
+# without full DWARF codegen, link, and disk overhead.
 [profile.dev]
 debug = "line-tables-only"
 
@@ -177,25 +162,8 @@ debug = false
 # shipping builds. See docs/BUILD_PROFILE_LEVERS.md ("codegen units").
 # `version_lockstep.rs` guards that no profile reintroduces the pin.
 
-# soldr#3138: blake3 must be optimized even in the dev/test profiles.
-#
-# Soldr hashes its own ~100 MB executable image on every cold broker route
-# (`broker_spawn`'s `StreamHasher` -> `zccache::hash` -> blake3). Unoptimized,
-# blake3 runs at roughly 17 MB/s, so that hash takes **6.0 seconds** --
-# measured directly with `SOLDR_STARTUP_TRACE=1` against a fresh home:
-#
-#   broker_image_hash  ms=6020
-#   broker_stage_image ms=106
-#   broker_spawn_wait  ms=55
-#
-# The hash is 98% of a cold broker bringup and dwarfs the image copy beside
-# it. Optimized, blake3 runs at GB/s and the same hash is a rounding error.
-#
-# A single codegen unit does NOT imply optimization -- `opt-level` is
-# still 0 for dev -- which is why this needs saying separately. Scoped to the
-# one crate that does the work, so the rest of the workspace keeps its fast
-# unoptimized builds and its debuggability. `constant_time_eq` and `arrayvec`
-# are blake3's hot-path dependencies and get the same treatment.
+# soldr#3138: optimize blake3 (+ hot deps) even in dev/test; soldr hashes its
+# ~100 MB image on every cold broker route (~6.0s unoptimized vs ~8ms at -O3).
 [profile.dev.package.blake3]
 opt-level = 3
 
@@ -205,32 +173,8 @@ opt-level = 3
 [profile.dev.package.arrayvec]
 opt-level = 3
 
-# soldr#3163: sha2 must be optimized in the dev/test profiles, for exactly
-# the reason blake3 above must be -- and found the same way, by measuring.
-#
-# `running-process`'s `DaemonProcess::current_process` hashes soldr's own
-# ~110 MB executable TWICE on every daemon cold start: once with BLAKE3 for
-# `exe_hash`, and again with SHA-256 for the `legacy_exe_sha256` field kept for
-# the process-probe wire contract. Timed directly against the real binary:
-#
-#   blake3=8.3ms   sha256=2871ms   host_identity=0.18ms
-#
-# BLAKE3 is already fast here -- it is optimized above AND uses
-# `update_mmap_rayon`. SHA-256 was doing 110 MB at ~38 MB/s unoptimized, and it
-# is 97% of the `daemon_identity` bringup phase, which is itself 97% of a cold
-# start. Optimized it runs in 128ms, a 22x cut, taking `soldr daemon start`
-# from 6.2s to ~1.0s end-to-end.
-#
-# This is the cost roughly forty integration tests each pay independently for
-# their own isolated root (soldr#3163), so it is test-suite wall time, not just
-# a developer-loop annoyance. `cpufeatures` is sha2's runtime CPU-detection
-# dependency and gets the same treatment for the same reason `constant_time_eq`
-# and `arrayvec` do for blake3.
-#
-# Found by the daemon bringup breadcrumbs added in the same change: the phase
-# table named `daemon_identity` immediately, after three earlier rounds of
-# hypothesising had blamed the 110 MB staging copy, zccache init, and the
-# state store -- all three measured wrong.
+# soldr#3163: optimize sha2 (+ cpufeatures) in dev/test; DaemonProcess hashes
+# the ~110 MB image with SHA-256 on cold daemon start (~2.9s unoptimized vs 128ms at -O3).
 [profile.dev.package.sha2]
 opt-level = 3
 
@@ -274,42 +218,13 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-# soldr#786 / linux+macOS follow-up, revised by soldr#3038: a crash or heap
-# profile from a released daemon must be symbolizable on every platform, not
-# just Windows (MSVC's PDB was always a free by-product of the link step;
-# Linux and macOS shipped with no debug info at all -- there was nothing to
-# strip because `debug` was never set, so `strip = "symbols"` alone used to
-# be the size story here).
-#
-# `debug = "line-tables-only"` emits function names, file names and line
-# numbers -- what a backtrace or pprof heap profile needs -- without full
-# DWARF type info, at a fraction of the size of `debug = true`. This is still
-# what makes soldr's OWN crates carry any debug info at all; the precompiled
-# std and every C dependency built through the `cc` crate (`ring`,
-# `zstd-sys`, `lzma-sys`, `libsqlite3-sys`, mimalloc-pprof) embed their own
-# DWARF in the final link regardless of this setting.
-#
-# `split-debuginfo` deliberately stays `"off"` here -- soldr#3038 found that
-# `"packed"` only splits the per-crate DWARF rustc itself compiles in this
-# build. It cannot see the debug info std and the `cc`-built C dependencies
-# contribute during the link, so that portion stayed embedded in the shipped
-# binary *in addition to* being duplicated into the `.dwp` for the crates
-# `"packed"` could see -- soldr's own release binary went from 21.3 MiB
-# (stripped) to 73.8 MiB (packed, "split") while the `.dwp` beside it held
-# another 48.5 MiB: debug info duplicated, not moved. `strip` stays `"none"`
-# for the same reason it did under `"packed"`: the release-lane packaging
-# script (`stage_release_binaries.py::stage_debug_symbols`) needs the fully
-# linked, undisturbed binary as its input. It runs a post-link
-# `objcopy --only-keep-debug` / `strip --strip-debug` /
-# `objcopy --add-gnu-debuglink` sequence instead, which operates on the
-# COMPLETE linked binary -- every source of DWARF in one pass, no
-# duplication -- and produces the shipped, stripped binary plus a `.debug`
-# sidecar in the same `-symbols.tar.zst` asset the `.dwp` used to ride in.
-# See docs/DEBUG_SIDECARS.md for the measured before/after size table and the
-# macOS asymmetry (dsymutil's `.dSYM` model does not have this duplication
-# problem, so macOS keeps `split-debuginfo = "packed"` -- injected only for
-# darwin targets via `CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO` in
-# auto-release.yml / native_release_build.py, not here).
+# soldr#786 / soldr#3038: keep line-tables-only debug info so crash/pprof
+# backtraces symbolize on all platforms. `split-debuginfo` stays `"off"` and
+# `strip` stays `"none"` so `stage_release_binaries.py::stage_debug_symbols`
+# runs post-link `objcopy --only-keep-debug` / `strip --strip-debug` /
+# `objcopy --add-gnu-debuglink` across rustc + std + C deps without DWP
+# duplication (macOS injects `split-debuginfo = "packed"` in release scripts;
+# see docs/DEBUG_SIDECARS.md).
 debug = "line-tables-only"
 split-debuginfo = "off"
 strip = "none"
@@ -371,25 +286,9 @@ opt-level = 3
 # Cargo's jobserver and its LLVM codegen threads take Cargo's tokens
 # (soldr#4014) -- no per-crate pin is needed.
 
-# soldr#1357 — fast-compile profile for CI cross-build lanes. Same
-# rationale as ci-bootstrap but applied to Stage B of
-# `_ci-cross-build-linux.yml` where `soldr build --profile ci-release --target X`
-# spends 5+ min per lane, most of it in single-threaded LLVM codegen +
-# link for soldr-cli. CI cross-build artifacts are
-# `soldr-ci-e2e-*` — consumed only by `_ci-target-run.yml` for
-# nextest smoke runs; NOT the shipped `release-soldr-*` /
-# `pypi-soldr-*` artifacts produced by `auto-release.yml` (which
-# stays on `--release` for shipped-binary quality). Keep a light
-# optimizer pass so CI still catches optimized-codegen issues without
-# paying full release opt-level 3 on every cross/PEP smoke build.
-# Keeps `strip = "symbols"` so archive size stays comparable.
-# soldr#786 linux+macOS follow-up: also keeps `debug = false` explicitly --
-# `[profile.release]` now generates `line-tables-only` debug info for
-# shipped-binary symbolication, but these are throwaway cross-build/smoke
-# artifacts (not the shipped release), so inheriting that cost would only
-# slow this lane down for no benefit. `[profile.ci-nextest]` below re-opts-in
-# to debug info for its own reason (target-run backtraces) by setting `debug`
-# itself, so this does not affect it.
+# soldr#1357: fast-compile profile for CI cross-build smoke lanes (`soldr-ci-e2e-*`
+# only; shipped releases use `--release`). Keeps `opt-level = 1` + `strip = "symbols"`
+# with `debug = false` explicitly so it does not inherit release debuginfo.
 [profile.ci-release]
 inherits = "release"
 opt-level = 1

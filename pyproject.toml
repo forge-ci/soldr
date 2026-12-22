@@ -148,28 +148,9 @@ line-length = 88
 # Vendored third-party trees keep their upstream formatting.
 extend-exclude = ["_vender"]
 
-# soldr#2102. ruff ran on its default rule set (E4/E7/E9 + F), which is a
-# narrow slice of what it can catch. These four families were measured against
-# the tree before being enabled, and all four now report zero:
-#
-#   B    flake8-bugbear -- real bug patterns. Found two: a `zip()` without
-#        `strict=`, which silently truncates to the shorter operand, and a
-#        `setattr` with a constant name.
-#   C4   comprehension misuse -- already clean.
-#   RET  return-path smells -- already clean.
-#   RUF  ruff's own checks. Found a dead `# noqa` for a rule that is not
-#        enabled, i.e. a suppression suppressing nothing.
-#
-# Deliberately NOT enabled, having measured them: PL (69 findings, 42 of them
-# magic-value comparisons in tests), SIM (34, mostly nested `with`), UP (47,
-# mostly Optional -> `|` rewrites). Those are style migrations, not defects,
-# and each would need its own reviewed diff rather than riding along here.
-#
-#   C901 the function-complexity ratchet (zackees/ci.yml#229, PY-004): every
-#        function stays at or under mccabe's default complexity of 10. The
-#        functions already over carry a line-level `# noqa: C901` on their
-#        `def`; RUF100 flags one that stops suppressing anything, so a refactor
-#        deletes it in the same change and the list only shrinks.
+# Bug-pattern rules (B, C4, RET, RUF; soldr#2102) plus C901 complexity ratchet
+# (max 10; existing exemptions use `# noqa: C901` so RUF100 flags stale ones).
+# Style-only rule sets (PL, SIM, UP) are intentionally omitted.
 [tool.ruff.lint]
 # Flake8 requires E402 annotations after source-relative sys.path setup;
 # Ruff recognizes that setup itself, so retain the external tool's annotation.

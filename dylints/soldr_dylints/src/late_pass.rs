@@ -1,12 +1,9 @@
-//! The single late lint pass that drives every soldr late lint (soldr#4776).
+//! Single merged late lint pass driving all soldr late lints (soldr#4776).
 //!
-//! The six late lints used to register six passes, and each one resolved the
-//! source filename of every expression in the crate before looking at what
-//! the expression was. Here the work is shared: the pass returns early on
-//! expression kinds no lint inspects, then looks up and normalizes the
-//! filename once, resolves the callee's def path at most once, and hands the
-//! same context to each lint. Every lint keeps its own scope rule and its
-//! own diagnostics, so the merge does not change what is reported.
+//! Returns early on uninspected expression kinds, then resolves the normalized
+//! source filename and callee def path at most once per expression before
+//! dispatching to every registered late lint. Each lint retains its own scope
+//! rules and diagnostics.
 
 use std::cell::OnceCell;
 

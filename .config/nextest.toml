@@ -1,34 +1,10 @@
 experimental = ["wrapper-scripts"]
 
-# Per-test timeouts live here now (soldr#2493 follow-up).
-#
-# They used to live in `timed_test!`, a macro that ran each body on a worker
-# thread and called `std::process::abort()` when the body outlived its budget.
-# That had two failures that no amount of tuning fixes:
-#
-#   1. The diagnostic was invisible. The banner went through `eprintln!`, which
-#      libtest *captures*; the captured buffer is only printed when libtest
-#      reports a result, and `abort()` guarantees it never does. CI saw a bare
-#      `signal: 6, SIGABRT` and nothing else. The macro's own docs said to
-#      re-run with `--nocapture` to see it -- not an option for a CI failure
-#      that already happened.
-#   2. The blast radius was the whole binary. `abort()` kills every other test
-#      in the process. In soldr#2517's Linux lane a 60s test's expiry killed a
-#      120s test that was only 60s in and had done nothing wrong.
-#
-# nextest runs each test in its own process, so a timeout kills exactly one
-# test and the run summary names it. On Unix, the wrapper below catches
-# nextest's SIGTERM, terminates its child process group, and drains both
-# captured pipes to EOF before returning. Linux also dumps the test's threads;
-# other Unix hosts currently perform termination and draining only. The
-# explicit grace period bounds that diagnostic work before nextest escalates
-# to SIGKILL. Windows nextest timeouts kill the job object immediately and
-# cannot run a graceful diagnostic hook.
-#
-# Targets without the native wrapper use a 120s wall-clock budget (60s x 2).
-# The first matching Unix override keeps the slow notice and lets the wrapper
-# terminate tests based on output silence. Longer budgets below apply where
-# there is no native wrapper.
+# Per-test timeouts live in nextest so each timeout kills only one test process
+# and reports its name (soldr#2493). On Unix, the native wrapper below catches
+# SIGTERM, kills the child process group, drains pipes to EOF, and dumps threads
+# on Linux before the grace period escalates to SIGKILL. Non-Unix targets use a
+# 120s wall-clock default (60s x 2).
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 2, grace-period = "30s" }
 
@@ -38,42 +14,14 @@ slow-timeout = { period = "60s", terminate-after = 2, grace-period = "30s" }
 platform = { target = "cfg(unix)" }
 slow-timeout = { period = "60s" }
 
-# =====================================================================
-# soldr#2934 -- READ THIS BEFORE EDITING ANY `filter = ` LINE BELOW.
-#
-# The 98 standalone integration-test files under `crates/soldr-cli/tests/`
-# were consolidated into 8 linked test binaries -- `broker`, `daemon`,
-# `cargo_front_door`, `cache_gc`, `cook_dylint`, `fetch_tools`,
-# `toolchain_env`, `guards`. Each former file is now a `mod` declared by its
-# category's `main.rs`, which changes both halves of every filter here:
-#
-#   * `binary(cli_broker_routes)` names nothing anymore. The binary is
-#     `broker`; the old file is the module `cli_broker_routes` inside it.
-#   * libtest now reports those tests as `<module>::<test_name>`, so a bare
-#     `test(=some_test_name)` no longer matches either.
-#
-# A filter that matches nothing IS NOT AN ERROR IN NEXTEST. It is silently
-# ignored: the test drops back to the default 60s x 2 = 120s budget, and the
-# failure surfaces weeks later as a bogus TIMEOUT with nothing pointing at
-# this file. So whenever a test is renamed, or moves between modules, or a
-# module is renamed, re-verify every filter naming it. `cargo nextest list
-# -E '<filter>'` prints the selected set; an empty set means the filter is
-# dead and the budget below is not being granted to anything.
-#
-# Module-prefix form used below: `binary(<category>) & test(/^<module>::/)`.
-# `test(/.../)` is nextest's regex matcher (alongside `=` exact-match and `~`
-# substring); `^` anchors the module name to the start of the test name so it
-# cannot match mid-path. The `binary(...)` conjunct is not strictly required
-# -- module names are unique across the tree -- but it tightens the match and
-# documents which `--test <name>` binary to reach for when reproducing.
-# Individual tests keep the exact form, now module-qualified:
-# `test(=<module>::<test_name>)`.
-#
-# Tests in `crates/soldr-daemon/tests/` and `crates/soldr-cache/tests/` did
-# NOT move and keep their own per-file binaries, so their filters are bare
-# names. Unit tests living in a crate's `src/` are named by their full module
-# path (e.g. `daemon::session_serve::tests::<test_name>`) and always were.
-# =====================================================================
+# Filter naming rule (soldr#2934): `crates/soldr-cli/tests/` builds into 8
+# category binaries (`broker`, `daemon`, `cargo_front_door`, `cache_gc`,
+# `cook_dylint`, `fetch_tools`, `toolchain_env`, `guards`), so module filters
+# use `binary(<cat>) & test(/^<mod>::/)` and single tests use
+# `test(=<mod>::<name>)`. Nextest silently ignores unmatched filters, so
+# verify edits with `cargo nextest list -E '<filter>'`.
+# `crates/soldr-daemon/tests/` and `crates/soldr-cache/tests/` keep per-file
+# binaries; crate unit tests use full Rust module paths.
 
 # These tests cold-start or directly control the broker/daemon runtime. They
 # must share one group: separate one-thread groups still run concurrently and
@@ -81,81 +29,16 @@ slow-timeout = { period = "60s" }
 [test-groups.soldr-runtime]
 max-threads = 1
 
-# soldr#3625: ONE Linux group for every cold broker/daemon start, two wide.
-#
-# Linux used to carry two separate two-thread twins (`soldr-runtime-linux`
-# for this group's membership, `soldr-cargo-cold-builds-linux` for the
-# cold-build family below), and the front-door modules with the same shape --
-# `cli_cargo_zccache_mode`, `cli_maturin`, `cli_rust_analyzer`, ... -- sat in
-# no group at all. Separate groups run concurrently, so up to four grouped
-# cold starts plus any number of ungrouped ones overlapped. Every recorded
-# soldr#3625 failure is that overlap: `broker progress-silence deadline
-# exceeded` (limit ~5-6s) on a fresh root's first SESSION compile, with four
-# cold starts in flight --
-#   * `daemon_restart_warmth::{hard_killed_daemon_loses_at_most_one_save_batch,
-#     graceful_daemon_restart_serves_the_next_build_warm}` beside two
-#     `cli_dylint_wrapper` tests;
-#   * `cli_cargo_zccache_mode::the_flag_wins_over_config_and_the_users_own_variable`
-#     beside a second `cli_cargo_zccache_mode` test and two `cli_cargo_linker`;
-#   * `cli_maturin::direct_maturin_build_routes_nested_cargo_through_zccache`
-#     beside both `daemon_restart_warmth` tests and `cli_rust_analyzer`.
-# So soldr#3138's premise below ("`progress_silence` ... untouched" by the
-# extra concurrency) holds for two overlapping cold starts and not for four.
-#
-# Why a per-group cap, given CLAUDE.md's "concurrency caps are a last resort":
-#   * It is not a global cap. CARGO_BUILD_JOBS / SOLDR_JOBS / NEXTEST_TEST_THREADS
-#     are untouched; ~3,600 other tests keep the full pool. Only tests with one
-#     specific shape are capped -- a Soldr front door handed a cacheable compile
-#     on a fresh SOLDR_CACHE_DIR (or one that drives the broker/daemon runtime
-#     directly) -- and `tests/test_nextest_cold_start_group.py` derives that
-#     shape from the test sources, so membership is enforced, not remembered.
-#   * Exclusive admission (rung 2) cannot express it: the contended work is the
-#     broker spawn, route acquisition and daemon bring-up for a fresh root,
-#     which all happen BEFORE any compile reaches the embedded service's
-#     admission gate. There is no gate yet to ask. Rung 1 -- a cheaper cold
-#     start -- is soldr#3152/#3163's work and does not exist today.
-#   * SOLDR_BROKER_PROGRESS_SILENCE_MS stays where it is. It is the stall
-#     detector; raising it would hide the real broker stalls it exists to catch.
-#
-# Why two and not one: before #3161 Linux ran this group and the cold-build
-# group at one thread each -- two overlapping cold starts -- and none of the 15
-# incidents listed below was on Linux. Replaying three 2026-10-09 gate logs
-# (8 test threads) through a list scheduler with the measured per-test times:
-# today's layout 163-287s, one group at 2 threads 280-528s, at 1 thread
-# 535-1035s. One thread would triple the tests lane for no observed benefit
-# over two. The replay uses durations measured WHILE four cold starts
-# contended, so the two-thread figure is an upper bound.
-#
-# Other platforms keep the two one-thread groups (`soldr-runtime`,
-# `soldr-cargo-cold-builds`), which is the same at-most-two invariant; the
-# windows/ARM/Rosetta history below is why they do not go wider.
-# soldr#4621: raised from 2 to 3 threads on Linux after broker/SQLite hardening
-# (#4999, #5088) to cut the Linux cold-start critical path by ~33%.
+# Unified Linux cold-start group (soldr#3625, raised to 3 in soldr#4621 after
+# broker/SQLite hardening in #4999/#5088). Caps only tests that cold-start a
+# broker/daemon on a fresh `SOLDR_CACHE_DIR` (membership enforced by
+# `tests/test_nextest_cold_start_group.py`); all other tests keep the full pool.
+# Do not add `priority`: soldr#3024 measured front-loading regressed Fresh
+# Nextest from 18m11 to 26m14 (guarded by `test_nextest_timeout_wrapper.py`).
+# Non-Linux platforms keep the two 1-thread groups (`soldr-runtime`,
+# `soldr-cargo-cold-builds`).
 [test-groups.soldr-cold-start-linux]
 max-threads = 3
-
-# soldr#3138 -- scheduling was investigated here and REJECTED. Do not retry it
-# without new evidence.
-#
-# The measurement is real: the 68 `soldr-runtime` members sum to 961s of
-# strictly serial work inside a 1046s stage, nextest reaches them late, and the
-# last 300s of a gate run executes 32 tests totalling 483 test-seconds --
-# effective concurrency 1.6 on a 4-thread runner, with the longest test
-# (`daemon_rss_ceiling::daemon_dies_...`, 45.9s) starting at t+963 of t+1048.
-# Longest-job-last is genuinely the worst order for a serial chain, and
-# `priority` (nextest >= 0.9.91; this repo runs 0.9.143) would reorder it.
-#
-# It has been tried and it lost. soldr#3024 attempt 2 promoted the cold-builds
-# group to priority 100 and Fresh Nextest regressed from an 18m11 median to
-# 26m14 -- front-loading the constrained tests makes them contend with cold
-# nested builds from the very start, and that costs more than the idle tail
-# saves. `tests/test_nextest_timeout_wrapper.py` guards against reintroducing
-# it, which is how this attempt was caught.
-#
-# The idle tail is therefore a symptom, not the bug. The 961s chain is 92% of
-# the stage, so no reordering can beat it -- the only lever that moves this
-# number is making each of those 68 tests cheaper (broker/daemon cold start),
-# which needs the per-child instrumentation soldr#3152 asks for.
 
 [[profile.default.overrides]]
 filter = '(binary(cache_gc) & test(/^(agent_worktree_share|cli_cache_snapshot|cli_cache_snapshot_scale|c_out_dir_cross_target|out_dir_cross_worktree)::/)) + (binary(daemon) & test(/^(cli_daemon_builds|cli_daemon_flush_caches|cli_daemon_lifecycle|cli_daemon_single_instance|cli_daemon_target_touch|daemon_cache_maintenance|daemon_fast_sigterm|daemon_restart_warmth|daemon_rss_ceiling)::/)) + (binary(cook_dylint) & test(/^daemon_cook_index::/)) + (binary(toolchain_env) & test(/^(cli_toolchain_doctor|rustup_tree_reuse)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_signal_diagnostics::/)) + (binary(fetch_tools) & test(/^forge_staticlib_lto::/))'
@@ -235,56 +118,13 @@ test-group = 'soldr-cold-start-linux'
 filter = 'test(=cli_toolchain::toolchain_link_writes_every_routed_tool_into_shim_dir) + test(=cli_toolchain::toolchain_link_is_idempotent_when_rerun_with_same_soldr_binary) + test(=cli_toolchain::toolchain_link_emits_schema_v1_json_payload) + test(=cli_toolchain::toolchain_link_force_overwrites_user_modified_shim) + test(=cli_toolchain_home_boundary::cargo_fmt_host_toolchain_does_not_mix_in_managed_rustup_home)'
 test-group = 'soldr-runtime'
 
-# These modules run real Cargo front doors from isolated homes. Keep their
-# shared pressure serial without coupling them to broker/daemon lifecycle tests.
-# On hosted Windows, launching even one beside unrelated test processes has
-# produced clusters of 120s timeouts (soldr#2697), so the first override also
-# reserves the complete Windows-target Nextest pool. Linux does not need that
-# full-runner reservation: retaining it there left the second CI test thread
-# idle for 708 measured test-seconds and made Fresh Nextest take 26m57s. The
-# duplicated filter is guarded for exact equality in
-# tests/test_nextest_timeout_wrapper.py so membership cannot drift.
-#
-# The second windows-gnu replay named two more members of the same family
-# (run 32470380389): `cargo_without_timeout_allows_progress_cpu_and_lock_waits`
-# runs three back-to-back isolated-HOME front doors, and
-# `cargo_front_door_forces_msvc_target_even_with_polluted_path` runs a real
-# fixture build with a scrubbed PATH. Both timed out at exactly 120s while
-# 852 siblings passed, so they join the reservation rather than getting a
-# larger private budget.
-#
-# soldr#2737 promoted `cli_cargo_basic` from a per-test entry to the whole
-# unit (then the `cli_cargo_basic` binary, now the `cli_cargo_basic` module of
-# `cargo_front_door`): 19 of its 21 tests drive `isolated_soldr_command`, so it
-# has the same profile as the three modules above rather than being a mixed bag
-# with a few cold builds in it. `cli_dylint_wrapper` has the same shape: its
-# fake compiler chains still cold-start isolated Soldr front doors, and the
-# prescribed `soldr ci-test` run measured two of them at 121s when they raced
-# each other versus 63-78s in isolation (soldr#2867). Three separate rounds
-# had already added the `cli_cargo_basic` tests one at a time (soldr#2696,
-# then two more timing out at 120s on
-# job 97088274620) -- that drip was the signal. The subsumed per-test entry
-# for `cargo_without_timeout_allows_progress_cpu_and_lock_waits` is gone with
-# it. The remaining `test(=...)` entries stay per-test on purpose: they live
-# in modules that are NOT predominantly cold front doors, and a fast test
-# added to one of those should not inherit a whole-runner reservation.
-#
-# soldr#2720 named the next one on a docs-only PR (run 32530365077):
-# `cli_exec::exec_cargo_build_routes_through_child_shims` drives
-# `isolated_soldr_command` for `soldr exec cargo build`, so it cold-starts
-# its own broker and daemon. Its cargo/rustc/zccache are fake scripts, so
-# the 120.208s was soldr cold-start under contention, not tool work.
-# Test-scoped rather than module-scoped: that module holds one test today,
-# but a fast test added to it later should not inherit a whole-runner
-# reservation.
-#
-# soldr#2944 split the bounded doc-route harness into
-# `cli_cargo_doc_routes`. Six real front-door tests there use the same isolated
-# homes as these modules, so they retain the full-runner reservation after the
-# module move rather than running beside the cold-build family. The other
-# tests in that module only parse phases or budgets (and the direct rustdoc
-# passthrough has no Cargo cold route), so naming the whole module would
-# unnecessarily serialize them.
+# Isolated-HOME Cargo front-door tests (soldr#2697, #2720, #2737, #2867, #2944).
+# Serial on non-Linux (`max-threads = 1`); on Windows the override below also
+# reserves `threads-required = "num-cpus"` to prevent 120s contention timeouts.
+# Exact filter parity between the Windows, Linux, and default overrides is
+# enforced by `tests/test_nextest_timeout_wrapper.py`. Mixed modules stay
+# per-test (`cli_cargo_doc_routes`, `cli_wrapper`, `cli_exec`) so fast unit
+# tests in those modules do not inherit the reservation.
 [test-groups.soldr-cargo-cold-builds]
 max-threads = 1
 
@@ -302,24 +142,9 @@ test-group = 'soldr-cold-start-linux'
 filter = '(binary(cargo_front_door) & test(/^(cli_cargo_basic|cli_cargo_linker|cli_cargo_run_trampoline|cli_cargo_wrappers|cli_cargo_canonical|cli_dylint_wrapper)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_doc_routes::(cargo_doc_keeps_rustc_wrapped_but_rustdoc_direct|bare_doc_keeps_rustc_wrapped_but_rustdoc_direct|cargo_doc_route_deadline_kills_wrapper_hold_tree|bare_doc_route_deadline_kills_rustdoc_hold_tree|cargo_doc_tests_keep_rustc_wrapped_but_rustdoc_direct|rustdoc_path_shim_reenters_direct_passthrough_without_zccache)$/)) + test(=cli_wrapper::cargo_front_door_forces_msvc_target_even_with_polluted_path) + test(=cli_exec::exec_cargo_build_routes_through_child_shims)'
 test-group = 'soldr-cargo-cold-builds'
 
-# soldr#3625: front-door modules with the cold-start shape that were in no
-# group. Each hands a Soldr front door a cacheable compile (`cargo build`,
-# `cargo clippy`, `maturin build`, `wheel`, `rust-analyzer`'s spawned cargo)
-# on a fresh SOLDR_CACHE_DIR, so its first compile pays a broker spawn plus a
-# daemon bring-up. Two of them failed soldr#3625 (`cli_cargo_zccache_mode`,
-# `cli_maturin`), and `cli_rust_analyzer` was a contender in the third.
-# The `cli_wrapper` compiler-identity tests each bootstrap a broker and daemon
-# in a fresh root and compile under a 30 s bound; six of them cold-starting at
-# once in a full host run all timed out together (each passes alone in ~13 s).
-# `tests/test_nextest_cold_start_group.py` derived this list from the sources
-# and fails when a module with the shape is missing from every cold-start
-# group, or when a name below stops being a real module.
-#
-# Kept as its own filter rather than appended to the cold-build filter above:
-# that filter is shared verbatim with the Windows full-runner reservation
-# (every CPU's worth of threads), which none of these has earned. Off Linux
-# they join the one-thread `soldr-cargo-cold-builds` group they share a shape
-# with.
+# Remaining cold-start front-door modules (soldr#3625; membership enforced by
+# `tests/test_nextest_cold_start_group.py`). Kept separate from the cold-build
+# filter above so they do not inherit its Windows `num-cpus` reservation.
 [[profile.default.overrides]]
 filter = '(binary(cargo_front_door) & test(/^(cli_cargo_clippy_fixture|cli_cargo_dylint_link|cli_cargo_native_cc|cli_cargo_zccache_mode|cold_first_compile|contributor_mode)::/)) + (binary(daemon) & test(/^cli_debug_trace_observer::/)) + (binary(fetch_tools) & test(/^(cli_maturin|cli_rust_analyzer|cli_wheel)::/)) + (binary(toolchain_env) & test(/^cli_save::/)) + (binary(cargo_front_door) & test(/^cli_wrapper::(cached_bare_|cold_native_|native_compilers_survive_actual_)/))'
 platform = { target = 'cfg(target_os = "linux")' }
@@ -375,22 +200,7 @@ slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }
 filter = 'test(=cli_cargo_wrappers::cargo_front_door_invalidates_toolchain_preparation_memo) + test(=cli_toolchain::rustup_passthrough_forwards_args_unchanged_for_unscoped_subcommands) + test(=daemon_cache_maintenance::prod_dev_daemons_and_manual_orphan_maintenance_are_isolated) + (package(soldr-daemon) & test(/^daemon::target_touch_batcher::/))'
 slow-timeout = { period = "60s", terminate-after = 3, grace-period = "30s" }
 
-# soldr#3138: this entry used to also carry `threads-required = "num-cpus"`,
-# reserving the ENTIRE runner for one test. It was the only tuning decision in
-# this file with no comment saying why, and it was measured costing 25.1s of
-# whole-runner idle on the Linux gate (t+88s..t+113s of a 1046s stage) -- three
-# of four threads parked.
-#
-# Removed rather than documented, because the reservation does not buy this test
-# anything the group already gives it. It is a member of `soldr-runtime`
-# (`binary(broker) & test(/^cli_broker_resurrection::/)` above), so it already
-# never runs beside another broker/daemon lifecycle test. What it measures is a
-# SIGSTOPped owner's lease *expiring*, which is wall-clock: unrelated CPU load
-# on other threads does not shorten or lengthen a lease.
-#
-# If this does turn out to need more than group isolation, the fix is to say so
-# here -- an uncommented whole-runner reservation is how 25s went missing
-# unnoticed in the first place.
+# 180s: SIGSTOP lease-expiry test (group-isolated under `soldr-runtime`).
 [[profile.default.overrides]]
 filter = 'test(=cli_broker_resurrection::issue_2476_sigstop_owner_is_fenced_after_lease_expiry)'
 slow-timeout = { period = "60s", terminate-after = 3, grace-period = "30s" }
@@ -402,18 +212,7 @@ slow-timeout = { period = "60s", terminate-after = 3, grace-period = "30s" }
 filter = 'test(=cli_broker_resurrection::issue_2920_concurrent_newer_clients_retire_one_known_bad_broker)'
 slow-timeout = { period = "60s", terminate-after = 3, grace-period = "30s" }
 
-# 240s: two complete isolated-HOME soldr runs back to back (the cargo-fmt and
-# bare-fmt labels), each paying a cold broker+daemon start. When this budget
-# was set that included a full executable image hash per start (soldr#2517);
-# the broker's blake3 is now memoized per inode (soldr#2521/#2996) and the
-# daemon's per-start SHA-256 fell from ~2.9s to ~0.13s (soldr#3173), so what
-# remains is spawn, route acquisition and bringup -- per phase in
-# `daemon-bringup.jsonl` (soldr#3163). soldr#2624 observations 3-4, taken
-# before those fixes: timed out at exactly
-# 120s twice on contended windows-msvc target-runs while stub siblings in the
-# same module legitimately ran 49-85s — the length is real cold-start work
-# x2, not a hang (the second strike's retained output shows the first soldr
-# child still executing, and the run passed on a quieter runner).
+# 240s: two sequential isolated-HOME cold broker+daemon starts (soldr#2517, #2624).
 [[profile.default.overrides]]
 filter = 'test(=cli_cargo_wrappers::cargo_fmt_routes_rustfmt_through_zccache_formatter)'
 slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }
@@ -427,25 +226,8 @@ slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }
 filter = 'binary(cargo_front_door) & test(/^cli_dylint_wrapper::/)'
 slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }
 
-# 240s: the `toolchain link` pair and the cargo-fmt home-boundary test, for
-# the same reason as `cargo_fmt_routes_rustfmt_through_zccache_formatter`
-# above -- each is a full isolated-HOME soldr run paying a cold broker+daemon
-# start (image hashing is no longer the dominant term; see that entry), and
-# the idempotency test runs `toolchain link` twice.
-#
-# The length is measured, not assumed: on the windows-gnu replay lane
-# `toolchain_link_writes_every_routed_tool_into_shim_dir` PASSED at 116.202s
-# -- 3.8s inside the 120s wall -- while its strictly-more-work sibling
-# `toolchain_link_is_idempotent_when_rerun_with_same_soldr_binary` timed out
-# at exactly 120s. Their env-plumbing neighbours in the same modules finished
-# in 1.8s and 3.0s, so this is cold-start cost on the slowest lane, not a hang.
-#
-# soldr#2729: the same lane later named the other two members of that
-# module on `main` itself (run 32536450196) --
-# `toolchain_link_emits_schema_v1_json_payload` at 120.251s and
-# `toolchain_link_force_overwrites_user_modified_shim` at 120.223s. Same
-# `isolated_soldr_command` cold start, same treatment: they were simply
-# not among the two observed when the pair above was measured.
+# 240s: isolated-HOME cold broker+daemon starts for `toolchain link` and
+# `cargo fmt` home-boundary tests; measured at 116-120s on windows-gnu (soldr#2729).
 [[profile.default.overrides]]
 filter = 'test(=cli_toolchain::toolchain_link_writes_every_routed_tool_into_shim_dir) + test(=cli_toolchain::toolchain_link_is_idempotent_when_rerun_with_same_soldr_binary) + test(=cli_toolchain::toolchain_link_emits_schema_v1_json_payload) + test(=cli_toolchain::toolchain_link_force_overwrites_user_modified_shim) + test(=cli_toolchain_home_boundary::cargo_fmt_host_toolchain_does_not_mix_in_managed_rustup_home)'
 slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }
