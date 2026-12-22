@@ -649,7 +649,12 @@ fn cross_target_prepare_keeps_rustflags_target_scoped_out_of_encoded() {
 
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let github_env = dir.path().join("github.env");
-    apply_blessed_prep_env(Some(&github_env), &prep, cross_target).expect("apply prep env");
+    apply_blessed_prep_env(
+        Some(&github_env),
+        &prep,
+        &TargetScope::for_current_host(cross_target),
+    )
+    .expect("apply prep env");
 
     let exported = std::fs::read_to_string(&github_env).expect("read github env");
     assert!(

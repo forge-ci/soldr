@@ -463,7 +463,7 @@ extra = [["ruff", "check", "."]]
         "lint_config_from must walk up past member Cargo.toml to [workspace]"
     );
     assert_eq!(
-        root.as_deref(),
+        root.as_ref().map(|r| r.as_path()),
         Some(std::path::absolute(tmp.path()).expect("abs").as_path())
     );
 }

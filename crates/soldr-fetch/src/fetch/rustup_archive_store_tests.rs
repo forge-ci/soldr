@@ -126,14 +126,13 @@ fn concurrent_inserts_and_manifest_saves_use_unique_temp_files() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = ArchiveStore::new(tmp.path().join("store"), DEFAULT_MAX_BYTES);
     let bytes = b"concurrent-archive-payload".repeat(256);
-    let sha = hex(&bytes);
+    let sha = digest(&bytes);
     let source = file(tmp.path(), "source", &bytes);
     let manifest_body = "manifest-version = \"2\"\n".repeat(64);
 
     let workers: Vec<_> = (0..8)
         .map(|_| {
             let store = store.clone();
-            let sha = sha.clone();
             let source = source.clone();
             let manifest_body = manifest_body.clone();
             std::thread::spawn(move || {

@@ -79,8 +79,10 @@ fn overlay_text(tree: &HeaderTree, relative_to: Option<&Path>) -> Result<String,
         "overlay-relative": relative_to.is_some(),
         "roots": roots,
     });
-    serde_json::to_string(&document)
-        .map_err(|error| SoldrError::Other(format!("serialize SDK case overlay: {error}")))
+    serde_json::to_string(&document).map_err(|source| SoldrError::JsonSerialize {
+        context: "SDK case overlay",
+        source,
+    })
 }
 
 fn collect(
@@ -92,7 +94,7 @@ fn collect(
         // A missing include tree (catalogue drift) is simply not overlaid.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
-            return Err(SoldrError::Other(format!(
+            return Err(SoldrError::Archive(format!(
                 "read SDK include dir {}: {error}",
                 directory.display()
             )))
@@ -149,15 +151,17 @@ fn ensure_case_overlay_with_fallback(
     match xwin_location {
         BundleLocation::ReadOnlyLower(lower_dir) => {
             let Some(fallback_dir) = fallback_dir() else {
-                return Err(SoldrError::Other(format!(
-                    "cannot write SDK case overlay for read-only lower {} without a writable fallback directory",
-                    lower_dir.as_path().display()
-                )));
+                return Err(SoldrError::InvalidConfiguration {
+                    message: format!(
+                        "cannot write SDK case overlay for read-only lower {} without a writable fallback directory",
+                        lower_dir.as_path().display()
+                    ),
+                });
             };
             write_overlay(&fallback_dir, &overlay_text(&tree, None)?)
                 .map(Some)
                 .map_err(|error| {
-                    SoldrError::Other(format!(
+                    SoldrError::Archive(format!(
                         "write SDK case overlay for read-only lower {} in {} ({error})",
                         lower_dir.as_path().display(),
                         fallback_dir.display()
@@ -175,7 +179,7 @@ fn ensure_case_overlay_with_fallback(
             write_overlay(&fallback_dir, &overlay_text(&tree, None)?)
                 .map(Some)
                 .map_err(|error| {
-                    SoldrError::Other(format!(
+                    SoldrError::Archive(format!(
                         "write SDK case overlay beside {} ({beside}) or in {} ({error})",
                         xwin_dir.display(),
                         fallback_dir.display()

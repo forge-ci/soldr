@@ -2,6 +2,7 @@
 //! mutate the rustup home, run under the per-home lock (soldr#4835).
 
 use super::CargoPrepareMemoKey;
+use crate::core::rustup_home_lock::RustupHomeGuard;
 use crate::core::{RustToolchainManifest, SoldrError, SoldrPaths};
 use std::path::Path;
 

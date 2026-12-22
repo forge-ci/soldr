@@ -97,20 +97,22 @@ async fn seed_from_catalogue(
     store: Option<&ArchiveStore>,
     catalogue: &Catalogue,
 ) -> Result<u64, String> {
-    let asset = match catalogue.archive(&archive.sha256).await {
+    let expected_hex = archive.sha256.to_hex();
+    let asset = match catalogue.archive(&expected_hex).await {
         Lookup::Hit(asset) => asset,
         Lookup::Miss => return Err("not in the soldr-toolchain catalogue".to_string()),
         Lookup::Failed(error) => return Err(format!("catalogue fetch failed: {error}")),
     };
-    if !asset.sha256().eq_ignore_ascii_case(&archive.sha256) {
+    if !asset.sha256().eq_ignore_ascii_case(&expected_hex) {
         return Err(format!(
-            "catalogue sha256 {} does not match the channel manifest's {}",
-            asset.sha256(),
-            archive.sha256
+            "catalogue sha256 {} does not match the channel manifest's {expected_hex}",
+            asset.sha256()
         ));
     }
     if let Some(store) = store {
-        let _ = store.insert(&archive.sha256, asset.path());
+        if let Ok(verified) = VerifiedArchive::verify(asset.path().to_path_buf(), &archive.sha256) {
+            let _ = store.insert(&verified);
+        }
     }
     copy_atomic(asset.path(), destination).map_err(|error| error.to_string())
 }

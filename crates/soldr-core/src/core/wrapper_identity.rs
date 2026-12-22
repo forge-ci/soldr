@@ -195,16 +195,18 @@ fn drift_error(
             .map(|v| v.to_string_lossy().into_owned())
             .unwrap_or_else(|| "<unset>".to_string())
     };
-    SoldrError::Other(format!(
-        "soldr-owned RUSTC_WRAPPER identity drifted (observed at {boundary}): \
-         {EFFECTIVE_WRAPPER_ENV}={} ({EFFECTIVE_WRAPPER_ORIGIN_ENV}={origin}) but \
-         RUSTC_WRAPPER={}. Cargo fingerprints the wrapper path, so continuing \
-         would silently invalidate every warm artifact and recompile the \
-         workspace (soldr#2545). Fix whatever mutated one of the pair without \
-         the other; Soldr never does.",
-        show(mirror),
-        show(actual),
-    ))
+    SoldrError::InvalidConfiguration {
+        message: format!(
+            "soldr-owned RUSTC_WRAPPER identity drifted (observed at {boundary}): \
+             {EFFECTIVE_WRAPPER_ENV}={} ({EFFECTIVE_WRAPPER_ORIGIN_ENV}={origin}) but \
+             RUSTC_WRAPPER={}. Cargo fingerprints the wrapper path, so continuing \
+             would silently invalidate every warm artifact and recompile the \
+             workspace (soldr#2545). Fix whatever mutated one of the pair without \
+             the other; Soldr never does.",
+            show(mirror),
+            show(actual),
+        ),
+    }
 }
 
 /// Resolve a caller-owned `RUSTC_WRAPPER` spelled as the bare name `soldr`

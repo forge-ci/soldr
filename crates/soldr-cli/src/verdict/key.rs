@@ -770,7 +770,11 @@ mod probe_env_tests {
     #[test]
     fn probe_command_scrubs_porcelain_and_rustc_wrapper_mirror() {
         let cwd = Path::new(".");
-        for probe_line in ["cargo --version", "rustc --version", "cargo nextest --version"] {
+        for probe_line in [
+            "cargo --version",
+            "rustc --version",
+            "cargo nextest --version",
+        ] {
             let command = probe_command(probe_line, cwd).expect("probe command");
             let envs: std::collections::HashMap<_, _> = command
                 .get_envs()

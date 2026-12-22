@@ -16,7 +16,7 @@
 //! fails loudly once the heartbeat is older than the stall timeout. A
 //! progressing install is never cut off, and there is no unlocked fallback.
 
-use super::{SoldrError, WritableRustupHome};
+use super::WritableRustupHome;
 use soldr_platform::sync::Mutex;
 use std::cell::RefCell;
 use std::fs::File;

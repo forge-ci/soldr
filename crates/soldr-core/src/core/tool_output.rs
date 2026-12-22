@@ -169,11 +169,11 @@ pub fn rustc_version_line_validated_with_sinks(
     command.arg("-V");
     let output = run_small_tool_with_sinks(&mut command, &context, None, sinks)?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    RustcVersionLine::parse(&stdout).map_err(|_| {
-        SoldrError::Other(format!(
+    RustcVersionLine::parse(&stdout).map_err(|_| SoldrError::CommandFailed {
+        message: format!(
             "{context} printed no version line (stderr: {})",
             stderr_excerpt(&output)
-        ))
+        ),
     })
 }
 

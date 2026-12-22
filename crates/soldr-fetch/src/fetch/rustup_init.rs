@@ -177,7 +177,9 @@ pub async fn auto_bootstrap_if_missing(
             })
         })
         .await
-        .map_err(|e| SoldrError::Other(format!("rustup bootstrap task failed: {e}")))??
+        .map_err(|e| SoldrError::CommandFailed {
+            message: format!("rustup bootstrap task failed: {e}"),
+        })??
     };
     eprintln!("soldr: rustup bootstrap complete");
     Ok(AutoBootstrapOutcome::Installed(report))
@@ -191,7 +193,9 @@ pub async fn bootstrap_rustup(paths: &SoldrPaths) -> Result<BootstrapReport, Sol
     let paths_clone = SoldrPaths::with_root(paths.root.clone());
     kernal_api::rt::tokio::task::spawn_blocking(move || bootstrap_rustup_blocking(&paths_clone))
         .await
-        .map_err(|e| SoldrError::Other(format!("rustup bootstrap task failed: {e}")))?
+        .map_err(|e| SoldrError::CommandFailed {
+            message: format!("rustup bootstrap task failed: {e}"),
+        })?
 }
 
 async fn bootstrap_rustup_at(

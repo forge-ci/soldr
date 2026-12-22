@@ -67,7 +67,7 @@ impl VerifiedArchive {
     pub fn verify(path: PathBuf, expected: &Sha256Hex) -> Result<Self, SoldrError> {
         let actual = sha256_of(&path)?;
         if actual != *expected {
-            return Err(SoldrError::Other(format!(
+            return Err(SoldrError::Archive(format!(
                 "sha256 {actual} of {} does not match expected {expected}",
                 path.display()
             )));
@@ -86,7 +86,7 @@ impl VerifiedArchive {
         expected: &Sha256Hex,
     ) -> Result<Self, SoldrError> {
         if actual != *expected {
-            return Err(SoldrError::Other(format!(
+            return Err(SoldrError::Archive(format!(
                 "sha256 {actual} does not match the channel manifest's {expected}; not used"
             )));
         }

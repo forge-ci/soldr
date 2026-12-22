@@ -1193,18 +1193,31 @@ fn recipe_requests_keep_chef_enabled() {
 
 #[test]
 fn warm_cook_marker_disables_skip_when_rustc_version_probe_fails_or_is_empty() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let recipe_path = tmp.path().join("recipe.json");
+    std::fs::write(&recipe_path, "{}").unwrap();
+    let ctx = CookContext {
+        manifest_dir: tmp.path().to_path_buf(),
+        recipe_path,
+        recipe_owned_tempdir: false,
+    };
+    let parsed = parse_cook_args(&argv(&[])).unwrap();
     assert!(
-        checked_cook_rustc_version(Err(SoldrError::Other("probe timed out".into()))).is_none(),
+        compute_cook_marker_with_rustc(
+            &ctx,
+            &parsed,
+            Err(SoldrError::Other("probe timed out".into())),
+        )
+        .is_none(),
         "failed rustc version probe must disable warm-cook skip instead of writing empty version"
     );
     assert!(
-        checked_cook_rustc_version(Ok("   ".into())).is_none(),
-        "blank rustc version must disable warm-cook skip"
+        crate::core::RustcVersionLine::parse("   ").is_err(),
+        "blank rustc version must be rejected before warm-cook marker creation"
     );
-    assert_eq!(
-        checked_cook_rustc_version(Ok("rustc 1.100.1 (abc)".into())).as_deref(),
-        Some("rustc 1.100.1 (abc)")
-    );
+    let ok_ver = crate::core::RustcVersionLine::parse("rustc 1.100.1 (abc)").unwrap();
+    let marker = compute_cook_marker_with_rustc(&ctx, &parsed, Ok(ok_ver)).unwrap();
+    assert_eq!(marker.rustc_version.as_str(), "rustc 1.100.1 (abc)");
 }
 
 /// forge-ci/soldr#5132: empty `--target=` must yield `None`, not `Some("")`.

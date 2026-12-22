@@ -161,7 +161,7 @@ async fn inject_for_provider_in_workspace(
     paths: &SoldrPaths,
     target_triple: &str,
     workspace_root: &Path,
-    provider: &LinksProvider,
+    provider: &LinksProbeResult,
     prep: &mut BlessedPrep,
 ) -> Result<(), crate::core::SoldrError> {
     if !classify_openssl_provider(target_triple, workspace_root, provider)? {
@@ -186,16 +186,14 @@ async fn inject_for_provider_in_workspace(
 fn classify_openssl_provider(
     target_triple: &str,
     workspace_root: &Path,
-    provider: &LinksProvider,
+    provider: &LinksProbeResult,
 ) -> Result<bool, crate::core::SoldrError> {
-    if let LinksProvider::Unknown(reason) = provider {
+    if let LinksProbeResult::Failed(reason) = provider {
         // soldr#4610: a probe failure (timeout/spawn error) on *-windows-msvc
         // when Cargo.lock references openssl-sys must fail fast instead of
         // silently falling back to vendored `openssl-src`, which cannot
         // cross-compile for MSVC and wastes 10+ minutes before failing.
-        let ambiguous_multi_provider = reason.contains("claim links =");
-        if !ambiguous_multi_provider
-            && target_triple.ends_with("-windows-msvc")
+        if target_triple.ends_with("-windows-msvc")
             && lockfile_mentions_openssl_sys(workspace_root)
             && caller_owned_openssl_key(target_triple).is_none()
         {
@@ -544,7 +542,7 @@ mod tests {
         )
         .expect("write Cargo.lock");
 
-        let probe_err = LinksProvider::Unknown(
+        let probe_err = LinksProbeResult::Failed(
             "cargo metadata links produced no output for 60 seconds".to_string(),
         );
         let decision = classify_openssl_provider(MSVC, tmp.path(), &probe_err);

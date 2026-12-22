@@ -121,14 +121,25 @@ pub(crate) fn parse_cook_args(args: &[String]) -> Result<CookArgs, SoldrError> {
                 let value = iter
                     .next()
                     .ok_or_else(|| SoldrError::Other("--target requires a value".into()))?;
-                let parsed = crate::core::TargetSpec::parse(value)
-                    .map_err(|err| SoldrError::Other(format!("invalid --target: {err}")))?;
-                out.target = Some(parsed);
+                out.target = if value.is_empty() {
+                    None
+                } else {
+                    Some(
+                        crate::core::TargetSpec::parse(value)
+                            .map_err(|err| SoldrError::Other(format!("invalid --target: {err}")))?,
+                    )
+                };
             }
             v if v.starts_with("--target=") => {
-                let parsed = crate::core::TargetSpec::parse(v.trim_start_matches("--target="))
-                    .map_err(|err| SoldrError::Other(format!("invalid --target: {err}")))?;
-                out.target = Some(parsed);
+                let raw = v.trim_start_matches("--target=");
+                out.target = if raw.is_empty() {
+                    None
+                } else {
+                    Some(
+                        crate::core::TargetSpec::parse(raw)
+                            .map_err(|err| SoldrError::Other(format!("invalid --target: {err}")))?,
+                    )
+                };
             }
             "--profile" => {
                 let value = iter

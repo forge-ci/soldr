@@ -69,3 +69,40 @@ pub(super) fn parse_compiler_host(output: &str) -> Result<String, SoldrError> {
         .map(str::to_string)
         .ok_or_else(|| SoldrError::Other("compiler identity lacks a host triple".into()))
 }
+
+pub(super) fn verify_installed_identity(
+    plan: &super::DylintToolchainPlan,
+) -> Result<(), SoldrError> {
+    verify_installed_identity_and_host(plan).map(|_| ())
+}
+
+pub(super) fn verify_installed_identity_and_host(
+    plan: &super::DylintToolchainPlan,
+) -> Result<String, SoldrError> {
+    let binary = resolve_toolchain_binary_for_channel(concat!("rust", "c"), Some(&plan.channel))?;
+    let verbose = observe_compiler_verbose_output(&binary, &plan.channel)?;
+    let observed = parse_compiler_verbose(&verbose)?;
+    if observed.0 != plan.compiler_release || observed.1 != plan.compiler_commit {
+        return Err(SoldrError::Other(format!(
+            "installed {} differs from catalogue: expected {} {}, got {} {}",
+            plan.channel, plan.compiler_release, plan.compiler_commit, observed.0, observed.1
+        )));
+    }
+    parse_compiler_host(&verbose)
+}
+
+pub(super) fn major_minor(value: &str) -> Option<String> {
+    let value = value
+        .strip_prefix(concat!("rust", "c", " "))
+        .unwrap_or(value);
+    let version = value
+        .split_whitespace()
+        .next()?
+        .trim_end_matches("-nightly");
+    let mut parts = version.split('.');
+    let major = parts.next()?;
+    let minor = parts.next()?;
+    (major.bytes().all(|byte| byte.is_ascii_digit())
+        && minor.bytes().all(|byte| byte.is_ascii_digit()))
+    .then(|| format!("{major}.{minor}"))
+}

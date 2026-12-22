@@ -90,7 +90,8 @@ fn changed_paths(workspace_root: &Path, base_ref: &str) -> Option<Vec<String>> {
 }
 
 fn git_stdout(workspace_root: &Path, args: &[&str]) -> Option<String> {
-    let mut command = std::process::Command::new("git");
+    let mut command =
+        crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe).into_command();
     command.arg("-C").arg(workspace_root).args(args);
     let output = match crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE)
     {
