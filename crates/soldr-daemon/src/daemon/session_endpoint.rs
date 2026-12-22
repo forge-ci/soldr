@@ -1,35 +1,21 @@
-//! Daemon SESSION `0x5350` per-connection handler (soldr#2388 Step 6d / #2386
-//! Option A).
+//! Daemon SESSION `0x5350` per-connection handler (soldr#2388).
 //!
-//! The audit correction (soldr#2365 comment 5233624686) rules #2386 **Option
-//! A**: soldr-daemon serves SESSION `0x5350` on the **separate broker-facing
-//! backend endpoint** the broker binds and hands over, running the codec-bridge
-//! [`serve_session_compile`](crate::daemon::session_serve::serve_session_compile)
-//! behind it. `handle_connection` (the private control endpoint) is unchanged — its
-//! `Payload{0x5350} → drain_then_close` stays as the defensive default.
+//! Serves broker-relayed SESSION `0x5350` compiles on the dedicated
+//! broker-facing backend endpoint, keeping `handle_connection` (the private
+//! control endpoint) unchanged with `Payload{0x5350} → drain_then_close`.
 //!
-//! That endpoint carries three traffic kinds (see running-process
-//! `backend_sdk::mux`): the daemon's control wire (none here — SESSION is a
-//! dedicated endpoint), `BackendHandle` **liveness probes**, and `0x5350`
-//! payload frames. So this handler drives the **full**
-//! [`BackendEndpointMux`]: it answers probe frames with
-//! [`MuxPoll::ProbeAnswered`] and, on a `0x5350`
-//! [`MuxPoll::Payload`](running_process::broker::backend_sdk::MuxPoll::Payload),
-//! **takes over** the connection as a streaming SESSION compile.
+//! Drives [`BackendEndpointMux`] to answer `BackendHandle` liveness probes
+//! ([`MuxPoll::ProbeAnswered`]) and hand off `0x5350` payloads
+//! ([`MuxPoll::Payload`](running_process::broker::backend_sdk::MuxPoll::Payload))
+//! to [`serve_session_compile`](crate::daemon::session_serve::serve_session_compile).
 //!
-//! # Handoff — replay, do not drain
-//!
-//! `mux.poll` is request/reply and pure: it decodes the frame and reports how
-//! many bytes it *would* consume, but never advances the buffer. SESSION is a
-//! streaming takeover, and [`serve_session_compile`] re-reads the opening
-//! `SessionStart` itself via `session_codec`. So on a `0x5350` frame this
-//! handler does **not** drain — it hands the still-buffered bytes (the
-//! `SessionStart` frame plus any trailing bytes) followed by the live stream to
-//! [`serve_session_compile`] through a [`ReplayReader`]. The mux and
-//! `session_codec` decode the byte-identical `[1][u32 len][Frame{0x5350}]`
-//! envelope, so the re-read is correct and cheap. This mirrors running-process's
-//! proven `session_takeover_from_buffered`, minus its child-spawn (soldr owns
-//! execution via the embedded zccache service — fable5 answer-A ruling).
+//! **Handoff invariant (replay, do not drain):** `mux.poll` peeks without
+//! advancing the buffer, and `serve_session_compile` decodes the opening
+//! `SessionStart` via `session_codec` over the identical
+//! `[1][u32 len][Frame{0x5350}]` envelope. Pass the still-buffered bytes plus
+//! the live stream through [`ReplayReader`] instead of draining. Execution
+//! runs through the embedded zccache service, with no child spawn at the
+//! session layer.
 
 use kernal_api::log::tracing;
 use std::io;
@@ -837,7 +823,6 @@ async fn accept_handoff_offer_async(
     offer: &running_process::broker::protocol::HandoffOffer,
 ) -> io::Result<()> {
     use kernal_api::rt::tokio::io::AsyncWriteExt as _;
-    use prost::Message as _;
     use running_process::broker::protocol::HandoffAck;
 
     let ack = HandoffAck {

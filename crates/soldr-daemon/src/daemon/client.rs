@@ -13,7 +13,6 @@ use crate::daemon::ipc::{
 use crate::daemon::protocol::{
     BuildRecord, CacheFlushInfo, CompileStatsInfo, Request, Response, ShutdownAck, StatusInfo,
 };
-use kernal_api::log::tracing;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -83,12 +82,11 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(10_000);
 /// index writer, and up to five persistence saves), so its IPC budget must be
 /// longer than the generic status/shutdown request timeout.
 const CACHE_FLUSH_REPLY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// Reply budget for requests the daemon answers from `state.sqlite3`
-/// (target-registry list/remove). The daemon's handler opens the store
-/// with `REQUIRED_BUSY_TIMEOUT` (5 s) and may legitimately wait that long
-/// on a concurrent writer, so the generic 2 s [`REPLY_TIMEOUT`] gave up on
-/// a healthy daemon and failed `soldr gc` under load. 30 s matches the
-/// client liveness deadline (`CONNECTION_LIVENESS_DEADLINE`, soldr#3815).
+/// Reply budget for requests backed by the daemon's SQLite stores
+/// (`targets.sqlite3`, `builds.sqlite3`, `events.sqlite3`, `cook.sqlite3`, and
+/// CLI `state.sqlite3`). Handlers use `REQUIRED_BUSY_TIMEOUT` (5 s) and may
+/// wait on a concurrent writer, so 30 s matches `CONNECTION_LIVENESS_DEADLINE`
+/// (soldr#3815).
 const STATE_DB_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Historical protocols that must remain able to retire their daemon during
 /// an in-place upgrade. v28 is the immediately preceding daemon protocol;
@@ -98,7 +96,7 @@ const SHUTDOWN_COMPAT_PROTOCOL_VERSIONS: &[u32] = &[28, 27, 26, 25, 24, 17];
 /// Default compile-dispatch timeout — rustc may take minutes for a release
 /// build of a large crate, so the default stays generous (30 minutes): a
 /// stuck rustc cannot wedge the wrapper forever, but any legitimate compile
-/// inside that bound runs to completion. Issue #977 Phase 5 / #980 L1.
+/// inside that bound runs to completion.
 pub const DEFAULT_REPLY_TIMEOUT_SECS: u64 = 30 * 60;
 
 /// Env override for [`compile_reply_timeout`] (issue #1364). Lets an
@@ -242,31 +240,6 @@ fn write_awaiting_receipt_ack<S: Read + Write>(
 /// Submit `req`, wait for one `Response`, return it.
 pub fn submit_request(sock_path: &Path, req: &Request) -> Result<Response, ClientError> {
     submit_request_with_timeout(sock_path, req, REPLY_TIMEOUT)
-}
-
-fn submit_request_for_version(
-    sock_path: &Path,
-    req: &Request,
-    protocol_version: u32,
-) -> Result<Response, ClientError> {
-    if let Some(mut stream) = connect_through_override(sock_path, REPLY_TIMEOUT)? {
-        write_frame_sync_for_version(&mut stream, req, protocol_version)?;
-        return read_frame_sync_for_version(&mut stream, protocol_version)
-            .map_err(ClientError::from);
-    }
-    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        submit_request_windows_with_timeout_and_version(
-            sock_path,
-            req,
-            REPLY_TIMEOUT,
-            protocol_version,
-        )
-    } else {
-        let mut stream = connect(sock_path, REPLY_TIMEOUT)?;
-        write_frame_sync_for_version(&mut stream, req, protocol_version)?;
-        let resp: Response = read_frame_sync_for_version(&mut stream, protocol_version)?;
-        Ok(resp)
-    }
 }
 
 /// Compatibility-only direct request. A stable broker cannot route a daemon
@@ -593,7 +566,7 @@ pub fn build_log_inputs(
 }
 
 /// Ask the daemon whether to emit the cargo-debug-default warning for
-/// `repo_root` (soldr#1814 slice 2c).
+/// `repo_root` (soldr#1814).
 ///
 /// The daemon owns the throttle state, so asking it also records the repo.
 /// When the daemon is unreachable the front door warns without a record and
@@ -605,9 +578,10 @@ pub fn should_warn_cargo_debug_default(
     let req = Request::ShouldWarnCargoDebugDefault {
         repo_root: repo_root.display().to_string(),
     };
-    // soldr#4112: `ShouldWarnCargoDebugDefault` opens `state.sqlite3` on the
-    // daemon's blocking pool; use `STATE_DB_REPLY_TIMEOUT` (30s) rather than
-    // the 10s fast-IPC timeout so host load does not force a false fail-open.
+    // soldr#4112: `ShouldWarnCargoDebugDefault` queries the CLI `state.sqlite3`
+    // pool on the daemon's blocking pool; use `STATE_DB_REPLY_TIMEOUT` (30s)
+    // rather than the 10s fast-IPC timeout so host load does not force a false
+    // fail-open.
     match submit_request_with_timeout(sock_path, &req, STATE_DB_REPLY_TIMEOUT)? {
         Response::CargoDebugWarning { emit } => Ok(emit),
         Response::Error(msg) => Err(ClientError::Protocol(msg)),

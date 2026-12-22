@@ -15,19 +15,6 @@ use std::time::Duration;
 
 use kernal_api::platform::fs::OwnedFileLock;
 
-/// Disable the cross-daemon host compile slot pool when set to an explicit off
-/// value (`0`, `false`, `no`, `off`). Enabled by default.
-pub const HOST_SLOT_POOL_ENV_VAR: &str = "SOLDR_HOST_SLOT_POOL";
-
-/// Override the host-wide slot-lock directory (useful for isolated tests or
-/// container-scoped pools).
-pub const HOST_SLOT_POOL_DIR_ENV_VAR: &str = "SOLDR_HOST_SLOT_POOL_DIR";
-
-/// Optional explicit cap on concurrent compilers across *all* soldr daemons on
-/// this host. When unset, each daemon uses its own live adaptive/configured
-/// slot limit as the shared slot-index bound.
-pub const HOST_MAX_PARALLEL_COMPILES_ENV_VAR: &str = "SOLDR_HOST_MAX_PARALLEL_COMPILES";
-
 /// Admission priority class (`high`/`interactive`/`gate`, `normal`, or
 /// `background`/`low`). Background callers leave reserved headroom for
 /// interactive and gate builds under contention.
@@ -106,6 +93,7 @@ pub(crate) struct HostSlotPool {
 #[derive(Debug)]
 pub(crate) struct HostSlotPermit {
     _lock: Option<OwnedFileLock>,
+    #[cfg(test)]
     slot_index: Option<usize>,
 }
 
@@ -178,6 +166,7 @@ impl HostSlotPool {
                 Ok(lock) => {
                     return Ok(Some(HostSlotPermit {
                         _lock: Some(lock),
+                        #[cfg(test)]
                         slot_index: Some(idx),
                     }));
                 }
@@ -212,6 +201,7 @@ impl HostSlotPool {
                 );
                 Some(HostSlotPermit {
                     _lock: None,
+                    #[cfg(test)]
                     slot_index: None,
                 })
             }

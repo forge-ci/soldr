@@ -1,12 +1,9 @@
 //! Strict ≤250 ms `SIGTERM` dirty-buffer flush (soldr#4704).
 //!
-//! Previously, `SIGTERM` called `fast_exit_on_signal` (#3059) and discarded
-//! every buffered event and unit-memory row because full graceful drains were
-//! unbounded. Now that `state.sqlite3` runs with `locking_mode=EXCLUSIVE` and
-//! `synchronous=OFF`, flushing only in-RAM dirty buffers sequentially to the
-//! OS page cache takes a few milliseconds (zero compaction, zero `fsync`, zero
-//! WAL checkpoint, zero waiting on maintenance deletion workers) and is
-//! strictly bounded by [`SIGTERM_FAST_FLUSH_BUDGET`] (250 ms).
+//! Flushes only in-RAM dirty buffers (`EventBatcher` → `events.sqlite3` and
+//! `UnitMemoryHistory` → `unit-memory-kv`) sequentially to the OS page cache
+//! within [`SIGTERM_FAST_FLUSH_BUDGET`] (250 ms), with zero compaction, zero
+//! `fsync`, zero WAL checkpoint, and zero waiting on maintenance workers.
 
 use std::time::{Duration, Instant};
 

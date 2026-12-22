@@ -16,117 +16,27 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Protocol version bump rationale:
+/// Current wire protocol version for the control-IPC framing header.
 ///
-/// * v1–v2: pre-PID-file lifecycle.
-/// * v3: target-touch + build-session correlation + linked-zccache.
-/// * v4: cook-index IPC (CookLookup, CookRecord, CookTouch) +
-///   `cook_stats` on `StatusInfo`. Bincode-bodied wire frames.
-/// * v5 (#580): wire body switches from bincode to prost (Protocol
-///   Buffers). The header layout is unchanged so the IPC version
-///   check still triggers on cross-version traffic.
-/// * v5 retained in #603: the wire format did not change — #603 only
-///   drops the bincode fallback at the redb layer. Old (v4) clients
-///   trying to talk to a v5 daemon (and vice versa) still get a
-///   clean "protocol version mismatch" error.
-/// * v6 (#977 Phase 5 / #980 L1): adds `Request::Compile` and
-///   `Response::CompileResponse` so the rustc-wrapper dispatches every
-///   compile to the daemon's embedded `ZccacheService`. The legacy
-///   fork-zccache.exe path is gone (#980 L1 second pass) — wrappers
-///   that can't reach a v6 daemon hard-error instead of falling back.
-/// * v7 (#983 Phase 5b): the daemon stops emitting the single-frame
-///   `Response::Compile` for `Request::Compile`. Instead it streams a
-///   sequence of `Response::CompileStdoutChunk` / `CompileStderrChunk`
-///   frames followed by exactly one terminal `Response::CompileDone`
-///   frame. Wrapper-side memory drops from "full rustc stdout+stderr
-///   buffered before display" to "at most one chunk in flight". The
-///   v6 `CompileResponse` slot is kept on the wire for one release
-///   cycle so cross-version traffic still errors as a clean version
-///   mismatch instead of a silent oneof mis-decode.
-/// * v8 (#1286 F1): adds `Request::FlushCaches` so `soldr save` /
-///   `soldr cache flush` can checkpoint the embedded zccache state
-///   (artifact index, depgraph snapshot, metadata cache) to disk
-///   without shutting the daemon down. Before v8 that state was
-///   memory-only until a graceful daemon exit, so archives taken from
-///   a live daemon restored with zero rustc hits.
-/// * v9 (soldr#1368): adds `Request::CompileStats` so `soldr session
-///   end` can read the embedded zccache service's cumulative
-///   hit/miss/time-saved counters over IPC and diff them against a
-///   session-start baseline — replacing the old `zccache session-end`
-///   subprocess against the (removed) managed binary.
-/// * v10 (soldr#820): extends `BuildRecord` with optional cache summary,
-///   log/archive paths, and miss-reason rollups for `soldr logs`.
-/// * v11 (soldr#1467): removes `Request::LinkZccache`,
-///   `ZccacheDaemonLink`, and `StatusInfo.linked_zccache` — the
-///   external managed-zccache daemon the link tracked was deleted in
-///   soldr#1368, so there is nothing left to stop on daemon shutdown.
-/// * v12 (soldr#1537): carries optional build-session lifecycle metadata
-///   on `CompileRequest`, eliminating two hot-path telemetry IPC calls.
-/// * v13 (soldr#1536): `Request::BuildSessionEnd` becomes
-///   request-response — the daemon finalizes the session from its
-///   in-memory per-session aggregate and replies [`Response::Ack`] once
-///   the BuildRecord and every staged session event are durable. No
-///   message body changed shape, but the interaction pattern did: a v13
-///   client would wait on a reply a v12 daemon never sends, so the bump
-///   makes cross-version traffic fail fast (and displace the stale
-///   daemon) instead of stalling out the reply timeout.
-/// * v14: `CompileStatsInfo` carries zccache phase-profile telemetry so
-///   session reports can gate staged-output behavior.
-/// * v15 (#1675): `BuildSessionStart` is request-response so persistence
-///   failures cannot be acknowledged as successful.
-/// * v16 (soldr#1735): a bounded Windows IPC queue reports backpressure
-///   and exposes its burst counters through daemon status.
-/// * v17: `FlushCaches` returns a structured persistence report instead
-///   of an empty Ack, preserving pending/index drain failures and each
-///   embedded zccache save step's completed/failed/timed-out outcome.
-/// * v18: shutdown acknowledgements and status both carry the daemon
-///   generation that accepted the request. Callers can now wait for that
-///   exact responder without trusting a PID sampled before the request or
-///   signalling a successor after PID reuse.
-/// * v19 (soldr#1814 criterion 2 — the daemon becomes the single owner of
-///   its own tables): adds `BuildLogInputs`, so the daemon serves the event
-///   rows and build record `build_log` previously read by opening
-///   `state.sqlite3` itself (slice 2a); and `ShouldWarnCargoDebugDefault`, so
-///   the cargo-debug-default read-modify-write stops making every front-door
-///   invocation another opener (slice 2c); and `AttachBuildLogHistory`, so the
-///   front-door tail stops doing its own get/mutate/upsert of the build
-///   record (slice 2d).
-/// * v20 (soldr#1838 Phase 2): adds `Retiring`, so a daemon that is shutting
-///   down can distinguish graceful retirement from an internal compile error.
-///   Mandatory broker clients surface either condition as a hard failure.
-/// * v21 (soldr#2023): `StatusInfo` publishes the compile limit the daemon
-///   actually applied at startup, and `BuildSessionStart` is acknowledged
-///   with `BuildSessionStarted` (carrying the same pair) instead of a bare
-///   `Ack`. A running daemon keeps its startup limit, so changing
-///   `SOLDR_JOBS` used to be a silent no-op; publishing the applied value is
-///   what lets a client notice and say so.
-/// * v22 (soldr#2251): daemon-owned target registry snapshot/removal IPC.
-/// * v23 (soldr#2866): cook record/hit messages carry the prior compile and
-///   archive-save timings used by the conservative restore cost gate.
-/// * v24 (soldr#3024): adds a connection-scoped resident-capacity lease.
-///   Acquisition reserves embedded compile permits until the same control
-///   stream releases them or disconnects.
-/// * v25 (soldr#2424): deletes the legacy direct-IPC compile verb. `Compile`,
-///   its streamed `CompileStdoutChunk` / `CompileStderrChunk` / `CompileDone`
-///   replies, the deprecated single-frame `Compile` reply, `Backpressure`, and
-///   the status `ipc_burst_stats` counters only that verb populated are gone.
-///   Every compile travels the broker SESSION route.
-/// * v26: status reports maintenance activity through blocking-worker completion.
-/// * v27: status reports admission queue entries and daemon progress counters.
-/// * v28 (soldr#4966): BuildSessionEnd acknowledges with session-scoped
-///   CompileStats when complete, or a bare Ack when unavailable.
-/// * v29 (soldr#3813): adds `Request::DumpDiagnostics` /
-///   `Response::DiagnosticsDump` for cooperative daemon-side stall dumps over
-///   a separate control connection.
+/// The 8-byte frame header (`[u32 LE body_len][u32 LE protocol_version]`) is
+/// frozen across versions so cross-version peers fail fast with a clean
+/// version-mismatch error instead of mis-decoding prost payloads. Bump on any
+/// incompatible wire-schema or request/response interaction-pattern change;
+/// keep historical shutdown compatibility versions listed in
+/// `client::SHUTDOWN_COMPAT_PROTOCOL_VERSIONS` so in-place upgrades can retire
+/// older daemons cleanly.
+///
+/// Recent highlights: v25 (soldr#2424) removed direct-IPC compiles (all
+/// compiles travel the broker SESSION route); v26–v27 added maintenance and
+/// admission-queue status fields; v28 (soldr#4966) returns session-scoped
+/// `CompileStats` from `BuildSessionEnd`; v29 (soldr#3813) adds
+/// `DumpDiagnostics` / `DiagnosticsDump`.
 pub const PROTOCOL_VERSION: u32 = 29;
 
-/// Chunk granularity for streamed compile output (#983 Phase 5b), now
-/// emitted as SESSION frames. 64 KiB is the same buffer size cargo's own pipe readers use
-/// and matches the typical SO_SNDBUF on a Unix socket / named-pipe.
-/// Each frame's prost overhead is a handful of bytes so chunk-size is
-/// effectively the IPC frame size on the wire; rustc emits stdout /
-/// stderr in much smaller increments, but the daemon coalesces those
-/// into `CHUNK_BYTES`-sized frames before sending.
+/// Chunk granularity for streamed compile output, emitted as SESSION frames.
+/// 64 KiB matches cargo's pipe readers and typical Unix socket / named-pipe
+/// `SO_SNDBUF`; the daemon coalesces smaller rustc writes into chunks up to
+/// this size before sending.
 pub const CHUNK_BYTES: usize = 64 * 1024;
 
 /// Maximum prost body size (4 MiB) for control-IPC frames. Compiles stream
@@ -134,8 +44,8 @@ pub const CHUNK_BYTES: usize = 64 * 1024;
 /// this cap (large diagnostics or build-history replies are the main users).
 pub const MAX_BODY_BYTES: u32 = 4 * 1024 * 1024;
 
-/// Back-compat re-export: the decode-error type moved to `core::wire`
-/// alongside the prost message types (#1490 Phase 0, edge E2).
+/// Re-export of the wire decode error defined alongside the prost types in
+/// `core::wire`.
 pub use crate::core::wire::WireDecodeError;
 
 #[derive(Debug, Clone)]
@@ -144,7 +54,8 @@ pub enum Request {
     /// in the soldr target registry. The wrapper hot path uses this.
     RecordTargetTouch { path: String, unix_seconds: i64 },
     /// Request-response: snapshot daemon-owned target-registry rows for a
-    /// CLI filesystem scan. The daemon remains the only state.sqlite3 opener.
+    /// CLI filesystem scan. The daemon remains the primary `targets.sqlite3`
+    /// owner.
     ListTargetRegistry,
     /// Request-response: remove registry rows after a CLI has confirmed its
     /// target directories are absent or successfully deleted.
@@ -238,39 +149,24 @@ pub enum Request {
     /// diff against it (soldr#1368). Replies with
     /// [`Response::CompileStats`].
     CompileStats,
-    /// Request-response: return the build-log inputs the daemon already owns
-    /// for `session_id` — its event rows plus the build record.
-    ///
-    /// soldr#1814 slice 2a. `build_log` used to read these by opening
-    /// `state.sqlite3` itself, making the CLI a second opener of daemon-owned
-    /// tables on every build. Two back-to-back `Required` opens (5 s budget
-    /// each) is also what exceeded a 10 s test deadline under parallel test
-    /// processes. Replies with [`Response::BuildLogInputs`].
+    /// Request-response: return the build-log inputs for `session_id` — its
+    /// event rows (`events.sqlite3`) plus the build record (`builds.sqlite3`) —
+    /// so the CLI avoids opening daemon-owned SQLite stores directly
+    /// (soldr#1814). Replies with [`Response::BuildLogInputs`].
     BuildLogInputs { session_id: u64 },
     /// Request-response: should the front door emit the cargo-debug-default
-    /// warning for `repo_root`?
-    ///
-    /// soldr#1814 slice 2c. This is a read-modify-write against
-    /// `state_db`'s tables — it records the repo and prunes expired rows — so
-    /// having the front door perform it directly made every `soldr cargo`
-    /// invocation another opener of `state.sqlite3`. Replies with
+    /// warning for `repo_root`? Performs the throttle read-modify-write in the
+    /// daemon's pooled CLI `state.sqlite3` handle (soldr#1814). Replies with
     /// [`Response::CargoDebugWarning`].
     ShouldWarnCargoDebugDefault { repo_root: String },
     /// Request-response: attach this build's log-history results to the
-    /// daemon's record for `session_id`, creating the row if absent.
+    /// daemon's record for `session_id` in `builds.sqlite3`, creating the row
+    /// if absent (soldr#1814).
     ///
-    /// soldr#1814 slice 2d — the last non-fallback CLI opener of the daemon
-    /// tables. `persist_build_log_history_inner` used to do
-    /// `get_build` → mutate → `upsert_build` (plus `aggregate_session`) itself,
-    /// three opens at the cargo front-door tail on every build.
-    ///
-    /// Deliberately expressed as *intent* rather than as separate get/upsert
-    /// verbs: splitting a read-modify-write across two IPC calls would let two
-    /// processes interleave and lose one another's fields, reintroducing the
-    /// race that single-ownership exists to remove. The daemon applies the
-    /// whole merge under its own lock, preserving the same
-    /// "first writer wins for ended_at_ms / exit_code" semantics the local
-    /// path had. Replies with [`Response::Ack`].
+    /// Expressed as intent rather than separate get/upsert verbs so the daemon
+    /// applies the full read-modify-write atomically under its own ownership,
+    /// preserving first-writer-wins semantics for `ended_at_ms` / `exit_code`.
+    /// Replies with [`Response::Ack`].
     AttachBuildLogHistory(Box<BuildLogHistoryUpdate>),
     /// Begin a connection-scoped reservation of the embedded compiler's
     /// capacity. The daemon replies only after all requested permits are held.

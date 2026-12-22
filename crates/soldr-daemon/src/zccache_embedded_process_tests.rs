@@ -25,7 +25,3 @@ pub(super) fn bounded_output(command: Command) -> io::Result<running_process::Ru
     running_process::run_std_command_bounded(command, Some(Duration::from_secs(30)), 64 * 1024)
         .map_err(|error| io::Error::other(error.to_string()))
 }
-
-pub(super) fn contained_status(command: Command) -> io::Result<i32> {
-    bounded_output(command).map(|output| output.exit_code)
-}

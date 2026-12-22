@@ -21,12 +21,14 @@ fn tokio_console_requested() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(any(feature = "tokio-console", test))]
 fn parse_tokio_console_publish_interval(raw: Option<&str>) -> Option<Duration> {
     raw.and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|millis| *millis > 0)
         .map(Duration::from_millis)
 }
 
+#[cfg(feature = "tokio-console")]
 fn tokio_console_publish_interval() -> Option<Duration> {
     parse_tokio_console_publish_interval(
         soldr_core::core::EnvKey::SoldrDaemonTokioConsolePublishIntervalMs.var()
@@ -264,7 +266,7 @@ async fn run_async_recording(
     let handoff_endpoint = crate::daemon::session_endpoint::resolve_handoff_endpoint(&paths)?;
     bringup.phase(crate::daemon::bringup::phase::SESSION_LISTENER);
 
-    // soldr#2436 phase 2: bound the journal, attribute any un-drained
+    // soldr#2436: bound the lifecycle journal, attribute any un-drained
     // predecessor, then record this start with version + exe identity.
     crate::daemon::lifecycle::rotate_lifecycle_journal(&paths);
     crate::daemon::lifecycle::detect_unclean_shutdown(&paths);
@@ -725,24 +727,12 @@ async fn fast_exit_on_signal(
 /// the backstop cannot be disabled (soldr#3648).
 pub const SHUTDOWN_WATCHDOG_ENV_VAR: &str = "SOLDR_SHUTDOWN_WATCHDOG_SECS";
 
-/// How long teardown may run before the process exits regardless.
+/// How long graceful teardown may run before the watchdog exits the process.
 ///
-/// Deliberately under `GRACEFUL_SHUTDOWN_WAIT_TIMEOUT` (300s) so the process
-/// is gone before the client gives up and reports failure.
-///
-/// soldr#3059: SIGTERM no longer goes through this budget at all —
-/// `fast_exit_on_signal` above exits within milliseconds, before
-/// `state.shutdown.wait()` even needs to return. This grace period now
-/// guards only the triggers that still take the graceful path: idle
-/// timeout, owner-process death, an explicit `soldr daemon stop`, and
-/// SIGINT. None of those race an external supervisor's kill deadline the
-/// way SIGTERM did (container ~10s, systemd default ~90s) — they are
-/// either self-paced (idle, owner death) or bounded from the client side by
-/// the 300s `GRACEFUL_SHUTDOWN_WAIT_TIMEOUT` this constant was already
-/// sized against. So there is no forcing function to lower 240s in this
-/// pass, and it is left unchanged; if `soldr daemon stop` wants a tighter
-/// bound in the future that is a question about the CLI-side timeout, not
-/// this watchdog.
+/// Kept under `GRACEFUL_SHUTDOWN_WAIT_TIMEOUT` (300 s) so the process exits
+/// before the client gives up. Guards graceful triggers (idle timeout, owner
+/// death, `soldr daemon stop`, SIGINT); `SIGTERM` bypasses this budget via
+/// `fast_exit_on_signal` (soldr#3059).
 pub const SHUTDOWN_WATCHDOG_GRACE: Duration = Duration::from_secs(240);
 
 pub(crate) fn shutdown_watchdog_grace() -> Option<Duration> {
@@ -763,38 +753,15 @@ pub(crate) fn parse_watchdog_grace(raw: Option<&str>) -> Option<Duration> {
     }
 }
 
-/// Guarantee the process exits once teardown has started.
+/// Guarantee the process exits once graceful teardown starts (idle timeout,
+/// owner death, `soldr daemon stop`, SIGINT; `SIGTERM` exits directly via
+/// `fast_exit_on_signal`).
 ///
-/// Covers only the graceful shutdown triggers (idle timeout, owner death,
-/// `soldr daemon stop`, SIGINT) — SIGTERM bypasses this backstop entirely
-/// by exiting from `fast_exit_on_signal` before `state.shutdown.wait()`
-/// even returns (soldr#3059; see that function's and
-/// [`SHUTDOWN_WATCHDOG_GRACE`]'s doc comments).
-///
-/// Every step the graceful path still takes after this point is a
-/// best-effort flush, and several are unbounded: the maintenance join
-/// waits out an in-flight pass whose `spawn_blocking` deletion worker
-/// cannot be cancelled, the embedded zccache drain takes an untimed
-/// publication write barrier and joins its index writer, and dropping the
-/// multi-thread runtime waits for every outstanding blocking task. Any one
-/// of them wedging left a daemon alive forever holding the route claim and
-/// endpoints — and the CLI deliberately never force-kills a daemon that
-/// acknowledged shutdown, so nothing else bounded it.
-///
-/// A detached OS thread, NOT a tokio task: it has to fire even when the
-/// runtime is stalled or its blocking pool is fully occupied, which is
-/// exactly the situation it exists for.
-///
-/// soldr#3059: this originally called `std::process::exit(0)` on expiry,
-/// telling a supervisor, a test, or a CI lane that watched the exit status
-/// that a daemon which blew its entire [`SHUTDOWN_WATCHDOG_GRACE`] exited
-/// cleanly. A first pass changed that to a distinctive `124` (the GNU
-/// `timeout(1)` convention); the owner then asked for plain
-/// [`SHUTDOWN_WATCHDOG_EXIT_CODE`] (`1`) instead — see that constant's doc
-/// comment for what that costs and why it was still the right call. A
-/// clean drain (the normal `Ok(())` return from the caller) still reaches
-/// the process's ordinary `main` exit path and still exits 0; only this
-/// expiry arm changes.
+/// Several teardown steps (maintenance deletion join, embedded zccache drain,
+/// runtime blocking-pool drop) are unbounded, and the CLI never force-kills a
+/// daemon that acknowledged shutdown. Runs on a detached OS thread — never a
+/// tokio task — so it still fires if the runtime or blocking pool is wedged.
+/// Exits with [`SHUTDOWN_WATCHDOG_EXIT_CODE`] on expiry (a clean drain exits 0).
 fn arm_shutdown_watchdog(
     paths: SoldrPaths,
     identity: crate::daemon::lifecycle::ExitIdentity,
@@ -827,20 +794,11 @@ fn arm_shutdown_watchdog(
 
 /// Non-zero exit code for a watchdog-forced exit (soldr#3059).
 ///
-/// A first pass set this to `124` (the GNU coreutils `timeout(1)`
-/// convention) specifically so it would read as distinct from
-/// `rss_ceiling::die_on_breach`'s plain `1` for a memory-ceiling breach.
-/// The owner overruled that: this is `1` too. Exit code alone therefore no
-/// longer distinguishes "a stuck graceful drain" from "an over-budget
-/// process" (or, since soldr#3059, from `fast_exit_on_signal`'s own `1` on
-/// a fast SIGTERM exit) — that collapse is the owner's deliberate call, not
-/// an oversight reintroduced by accident. A caller that needs to tell
-/// these apart reads the lifecycle JSONL or the stderr line instead of the
-/// exit code: `shutdown-watchdog-expired` (this path) vs.
-/// `daemon_rss_ceiling_breach_dump_written` / a `memory-breach-*` dump
-/// directory (`die_on_breach`) vs. `died-signal-fast`
-/// (`fast_exit_on_signal`) are each unambiguous, and the process never
-/// writes more than one of them.
+/// Intentionally `1` (matching `rss_ceiling::die_on_breach` and
+/// `fast_exit_on_signal`). Callers distinguish exit causes via the lifecycle
+/// JSONL or stderr (`shutdown-watchdog-expired` vs.
+/// `daemon_rss_ceiling_breach_dump_written` / `memory-breach-*` vs.
+/// `died-signal-fast`) rather than by exit status alone.
 const SHUTDOWN_WATCHDOG_EXIT_CODE: i32 = 1;
 
 fn existing_daemon_pid(paths: &SoldrPaths) -> Option<u32> {

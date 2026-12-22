@@ -1,11 +1,8 @@
-//! Displacement drain + ephemeral-image policy (soldr#2436 phase 3):
-//! the D7 drain budget and the D8 disposable-build-dir guard. Split from
-//! `mod.rs` for the #2493 1,000-line production ceiling.
+//! Displacement drain budget (D7) and disposable-build-dir guard (D8)
+//! (soldr#2436).
 
 use crate::core::SoldrPaths;
 use std::time::Duration;
-
-pub(crate) const SOLDR_DAEMON_DISPLACE_ENV: &str = "SOLDR_DAEMON_DISPLACE";
 
 /// Normal upper bound for an acknowledged graceful shutdown.
 pub(crate) fn displacement_enabled() -> bool {

@@ -1,35 +1,14 @@
-//! Progressive "still waiting" heartbeats for long daemon IPC waits (#1838).
+//! Progressive "still waiting" heartbeats on stderr for long daemon IPC waits
+//! (soldr#1838).
 //!
-//! # The problem this addresses
+//! Runs on a separate watchdog thread rather than shortening the socket read
+//! timeout, so `read_frame_sync` never receives spurious `WouldBlock`/`TimedOut`
+//! mid-frame and a heartbeat cannot fail a healthy slow compile.
 //!
-//! A compile dispatched to the daemon waits up to
-//! `SOLDR_COMPILE_REPLY_TIMEOUT_SECS` (default 30 minutes) for a reply, and
-//! until now said nothing for the whole of it. #1838 puts the point
-//! precisely: three daemon-lifecycle defects all presented to the user the
-//! same way — *the build stopped making progress, and nothing said why until
-//! a multi-minute backstop expired*. The bound is not the bug; the silence
-//! is.
-//!
-//! # Why a watchdog thread rather than a shorter read timeout
-//!
-//! The obvious alternative is to shorten the socket read timeout and loop.
-//! That changes IPC semantics: `read_frame_sync` would start returning
-//! `WouldBlock`/`TimedOut` mid-frame, and every caller would need to
-//! distinguish "no reply yet" from "the daemon died". A thread that only
-//! prints leaves the transport untouched, so a heartbeat can never turn a
-//! healthy slow compile into a failed one.
-//!
-//! # Message shape
-//!
-//! Deliberately identical to the cargo front door's existing heartbeat
-//! (`cargo_front_door::cargo_wait_heartbeat_message`): operation, elapsed
-//! seconds, the active deadline, and the env var that controls it. #1838
-//! calls that shape out as prior art to reuse rather than reinvent, and
-//! matching it means one format to learn. It is not shared code because
-//! `soldr-daemon` cannot depend on `soldr-cli` — the dependency runs the
-//! other way.
-//!
-//! Output goes to **stderr**, which keeps `--json` modes on stdout intact.
+//! Message format intentionally matches `cargo_front_door::cargo_wait_heartbeat_message`
+//! (operation, elapsed seconds, active deadline, controlling env var); it is
+//! duplicated rather than shared because `soldr-daemon` cannot depend on
+//! `soldr-cli`. Writes to stderr so stdout (`--json`) stays clean.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -242,9 +221,8 @@ mod tests {
 
     #[test]
     fn message_carries_the_corrective_action_inline() {
-        // #1838 Phase 2: the remedy belongs in the message, not only in
-        // CLAUDE.md, because the person reading a stalled build is not
-        // reading the repo docs.
+        // The remedy belongs in the heartbeat message itself so an operator
+        // seeing a stalled build does not have to look up repo docs.
         let msg = heartbeat_message(
             "daemon compile reply",
             Duration::from_secs(60),
@@ -274,11 +252,9 @@ mod tests {
 
     #[test]
     fn a_slow_operation_fires_repeated_heartbeats() {
-        // #1838 Phase 1 box 5: assert the heartbeat actually EMITS once the
-        // interval elapses — the message tests above only cover wording. A
-        // sink captures the emissions so the assertion never touches process
-        // stderr. `STOP_POLL` (100 ms) bounds how often the loop can fire, so
-        // ~400 ms comfortably yields at least two.
+        // Assert the heartbeat actually emits once the interval elapses (via a
+        // sink so stderr stays untouched). `STOP_POLL` (100 ms) bounds how
+        // often the loop can fire, so ~400 ms comfortably yields at least two.
         let emitted: Arc<crate::platform::sync::Mutex<Vec<String>>> =
             Arc::new(crate::platform::sync::Mutex::new(Vec::new()));
         let sink_target = Arc::clone(&emitted);

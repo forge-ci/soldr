@@ -1,40 +1,20 @@
 //! Shadow-mode per-unit peak-memory estimate for compiler admission (soldr#3152).
 //!
-//! soldr#3152 set out to replace the admission name lists
-//! (`SOLDR_HEAVY_TEST_LINKS`, `SOLDR_RUST_EXCLUSIVE_NON_LINKING_UNITS`) with an
-//! estimate of a unit's peak memory from its command line. Measured against
-//! 1,161 CI units, that estimate barely predicted peak memory (R² 0.09 on
-//! `--extern` bytes), so admission spends a per-unit *measured* history
-//! instead (`history_admission`), and the name lists remain as the cold-start
-//! fallback. This module stays as shadow-mode telemetry beside that history.
+//! Appends one telemetry row per compiler child to `admission-estimate.jsonl`
+//! alongside zccache's measured `child_peak_rss_bytes`. Admission itself uses
+//! measured per-unit history (`history_admission`) plus cold-start name lists,
+//! not this estimate.
 //!
-//! This module is step 3 of that plan, *shadow mode*. For every compiler child
-//! zccache is about to admit, it computes the estimate and appends one row to
-//! `admission-estimate.jsonl`. Admission itself does not read the estimate.
-//! zccache 1.13.23 journals each compile's measured `child_peak_rss_bytes`,
-//! and [`unit_key`] is the join key between the two files, so the
-//! coefficients below can be fitted and under-prediction measured before any
-//! semaphore spends them.
-//!
-//! The key is not a hash of the whole command line. zccache hands admission
-//! the argument vector it is about to execute, which it may have rewritten, but
-//! journals the client's original arguments; the first CI data joined only 92
-//! of 1,235 estimates on [`args_digest`]. Cargo's `-C metadata=` is unique per
-//! unit and survives in both, so `<crate name>/<metadata>` pairs them.
-//!
-//! The coefficients are **uncalibrated placeholders**. They are deliberately
-//! monotone in every feature: fitting may change their magnitude, but more
-//! link input, fat LTO, or more concurrent codegen threads must never predict
-//! *less*.
-//!
-//! soldr#4014: codegen units are priced as LLVM fan-out. A daemon-spawned
-//! rustc does not share Cargo's jobserver -- the daemon receives the client's
-//! `CARGO_MAKEFLAGS` as text over IPC, not the fds it names, and zccache
-//! deliberately drops it (`client_env_var_is_safe_to_replay`) -- so rustc runs
-//! up to `min(codegen units, cores)` LLVM workers on its own. Each concurrent
-//! worker holds its own module, so the estimate adds a per-thread working set
-//! instead of the manifest pinning large units to one thread. (Schema 3 priced
-//! a single unit *above* the default, which inverted the fan-out cost.)
+//! Key invariants:
+//! - **Join key:** [`unit_key`] uses `<crate name>/<metadata>` (from Cargo's
+//!   `-C metadata=`), not a raw argv hash, because zccache may rewrite the
+//!   argument vector it passes to admission while journaling original args.
+//! - **Monotone placeholders:** coefficients are uncalibrated but monotone in
+//!   link input, LTO, and concurrent codegen threads.
+//! - **LLVM fan-out (soldr#4014):** daemon-spawned `rustc` does not inherit
+//!   Cargo's jobserver (`CARGO_MAKEFLAGS` is stripped), so rustc spawns up to
+//!   `min(codegen_units, cores)` LLVM workers and the estimate adds a
+//!   per-thread working set.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -356,6 +336,7 @@ struct Row<'a> {
 
 /// Append one row. Best-effort: a diagnostic must never fail a compile, so
 /// every error (unwritable directory, full disk, serialization) is dropped.
+#[cfg(test)]
 pub(crate) fn record(
     log: &Path,
     args: &[String],
@@ -366,7 +347,7 @@ pub(crate) fn record(
     record_with_history(log, args, features, estimate_bytes, exclusive, None);
 }
 
-/// [`record`] plus the unit's remembered peak, when there is one.
+/// `record` plus the unit's remembered peak, when there is one.
 pub(crate) fn record_with_history(
     log: &Path,
     args: &[String],
@@ -412,11 +393,12 @@ pub(crate) fn record_with_history(
 /// Shadow-mode hook: estimate and log a Rust compiler child without changing
 /// its admission. Non-Rust compilers are skipped; their shape is judged by
 /// `amalgamation::detect` today.
+#[cfg(test)]
 pub(crate) fn shadow(log: &Path, is_rustc: bool, args: &[String], exclusive: bool) {
     shadow_with_history(log, is_rustc, args, exclusive, None);
 }
 
-/// [`shadow`] that also records the unit's remembered peak from `history`,
+/// `shadow` that also records the unit's remembered peak from `history`,
 /// looked up by [`unit_key`] (soldr#3152 step 4, shadow mode).
 pub(crate) fn shadow_with_history(
     log: &Path,

@@ -1,6 +1,5 @@
-//! Journal hygiene for the daemon lifecycle log (soldr#2436 phase 2):
-//! the rotation bound and successor-side unclean-shutdown detection.
-//! Split from `mod.rs` for the #2493 1,000-line production ceiling.
+//! Journal hygiene for the daemon lifecycle log (soldr#2436): rotation bound
+//! and successor-side unclean-shutdown detection.
 
 use super::*;
 
