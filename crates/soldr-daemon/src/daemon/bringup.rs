@@ -1,51 +1,17 @@
 //! Per-phase timing for daemon cold start (soldr#3163).
 //!
-//! [`crate::daemon::server_runtime::run`] used to announce nothing between the
-//! broker launching it and the route claim appearing. Everything that can make
-//! a daemon cold start slow -- acquiring root ownership (which has its own
-//! retry budget), claiming the control endpoint, resolving listeners, rotating
-//! the lifecycle journal, opening the state store, and initializing the
-//! embedded zccache service -- happened inside that silent gap.
+//! Mirrors `soldr_cli::broker_bringup` so broker and daemon startup phases read
+//! identically. Each phase is appended immediately on completion (never
+//! buffered to the end, so a hang mid-bringup leaves the last completed phase
+//! on disk) to two unconditional sinks:
+//! - **stderr** (redirected by the broker launcher into `daemon-spawn.log`);
+//! - **`daemon-bringup.jsonl`** in the daemon directory.
 //!
-//! soldr#3163 measured a **~3.5 s gap between daemon launch and route claim**
-//! on a cold start, with roughly forty tests paying it independently, and could
-//! not attribute a single millisecond of it. Three hypotheses were proposed for
-//! where it went; all three were measured and all three were wrong. The
-//! conclusion was that the instrument had to come before any more guessing.
-//!
-//! This is that instrument, and it is deliberately the same one
-//! [`soldr_cli::broker_bringup`] already gives the broker, so the two halves of
-//! a cold start read the same way. Every phase is reported the moment it
-//! completes, to two places:
-//!
-//! - **stderr**, which the broker's launcher redirects into `daemon-spawn.log`,
-//!   so a production daemon nobody is watching still leaves the timings beside
-//!   the spawn record that already exists; and
-//! - **`daemon-bringup.jsonl`** in the same directory, machine-readable, for
-//!   the CI analysis this was built to enable.
-//!
-//! Records are appended as each phase ends rather than buffered until the end,
-//! so a daemon that hangs mid-bringup still leaves behind everything it
-//! completed. **The last line written names the phase that was entered but
-//! never finished** -- which is the whole point, and the property a summary
-//! printed at the end cannot have.
-//!
-//! # Why this is not gated behind an env var
-//!
-//! [`soldr_cli::startup_trace`] is opt-in because it writes to a *front door's*
-//! stderr, which is a user's terminal. A daemon's stderr is a log file nobody
-//! reads interactively, so the same argument that makes `broker_bringup`
-//! unconditional applies here: the cost is a dozen lines per process start, and
-//! a cold start that has to be reproduced before it can be diagnosed is exactly
-//! the failure soldr#3163 spent three rounds of measurement on.
-//!
-//! # Why the log is opened late
-//!
-//! The first two phases complete before `SoldrPaths` is resolved, and path
-//! resolution is itself a candidate phase. [`BringupRecorder::resuming`] exists
-//! for that: the clock starts at process entry and the file is attached once
-//! there is a directory to put it in, so the early phases are still timed and
-//! still reach stderr.
+//! Unlike front-door `startup_trace`, daemon bringup logging is always on
+//! because daemon stderr is a log file, not an interactive terminal.
+//! [`BringupRecorder::resuming`] starts the clock at process entry and attaches
+//! the JSONL file once `SoldrPaths` is resolved, so pre-path phases are timed
+//! and still reach stderr.
 
 use std::io::Write as _;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};

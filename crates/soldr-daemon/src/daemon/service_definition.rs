@@ -63,19 +63,6 @@ pub(crate) fn default_daemon_binary() -> io::Result<PathBuf> {
     Ok(sibling_daemon_binary(&current))
 }
 
-/// Build the soldr-daemon v2 `SHARED_BROKER` service definition. The
-/// `per_version_binary_dir` allow-list root is the directory holding the
-/// (canonicalized) daemon binary — matching soldr's version-rooted
-/// runtime relocation tree — and the version policy pins exactly this
-/// build's `CARGO_PKG_VERSION` so the broker refuses any other version's
-/// Hello.
-pub(crate) fn soldr_daemon_service_definition(
-    daemon_binary: &Path,
-) -> io::Result<ServiceDefinition> {
-    let paths = crate::core::SoldrPaths::new().map_err(|err| io::Error::other(err.to_string()))?;
-    soldr_daemon_service_definition_for_paths(&paths, daemon_binary)
-}
-
 pub(crate) fn soldr_daemon_service_definition_for_paths(
     paths: &crate::core::SoldrPaths,
     daemon_binary: &Path,
@@ -341,6 +328,16 @@ fn write_service_definition_v2_atomic(
         return Err(error);
     }
     Ok(path)
+}
+
+/// Build the soldr-daemon v2 `SHARED_BROKER` service definition using the
+/// ambient `SoldrPaths`.
+#[cfg(test)]
+pub(crate) fn soldr_daemon_service_definition(
+    daemon_binary: &Path,
+) -> io::Result<ServiceDefinition> {
+    let paths = crate::core::SoldrPaths::new().map_err(|err| io::Error::other(err.to_string()))?;
+    soldr_daemon_service_definition_for_paths(&paths, daemon_binary)
 }
 
 #[cfg(test)]

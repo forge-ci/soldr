@@ -11,6 +11,7 @@
 //! overrides the cold-start name and extern-size rules in `amalgamation.rs`,
 //! which only apply to a unit the machine has not measured yet.
 
+#[cfg(test)]
 use soldr_platform::host::resources::HostResourceSnapshot;
 
 use crate::daemon::unit_memory_history::UnitMemory;
@@ -47,6 +48,7 @@ pub(crate) fn worth_probing(unit: Option<UnitMemory>) -> bool {
 /// Memory available to compilers right now: the smaller of cgroup headroom
 /// (reclaimable page cache excluded, soldr#4012) and `MemAvailable`, either
 /// alone when only one can be read. `None` when neither can be read.
+#[cfg(test)]
 pub(crate) fn available_bytes(snapshot: &HostResourceSnapshot) -> Option<u64> {
     match (snapshot.cgroup_headroom(), snapshot.system_available_bytes) {
         (Some(cgroup), Some(host)) => Some(cgroup.min(host)),

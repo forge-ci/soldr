@@ -1,49 +1,21 @@
-//! Embedded zccache service wrapper (issue #977 / #980 L1).
+//! Embedded zccache service wrapper (soldr#977).
 //!
-//! This module is the **only** soldr-side import site for the
-//! `zccache::embedded::*` API. Everything else in soldr talks to
-//! [`SoldrZccacheService`] so the upstream-API blast radius is bounded
-//! to one file. As of the #980 L1 "no backwards compatibility" pass
-//! the embedded service is mandatory — the daemon always instantiates
-//! it at boot and the wrapper always dispatches through the
-//! broker SESSION route. The legacy fork-zccache.exe path is
-//! gone.
+//! Sole soldr-side import boundary for `zccache::embedded::*`; all other
+//! modules talk to [`SoldrZccacheService`].
 //!
-//! ## Design constraint: daemon-only
-//!
-//! Per issue #977 (and the user's explicit instruction in the goal
-//! prompt), the embedded `ZccacheService` lives **inside the long-lived
-//! soldr-daemon process and nowhere else**. Transient rustc-wrapper
-//! invocations (which live for the lifetime of a single rustc command)
-//! must not pay `ZccacheService::start` cost — that would defeat the
-//! whole point of "one process, one tokio runtime, one console-subscriber
-//! pane". Wrappers always talk to the daemon over the
-//! broker SESSION route, which ferries the compile to the
-//! embedded backend without a `Command::new("zccache")` fork.
-//!
-//! ## Tokio runtime sharing (the tokio-console story)
-//!
-//! `RuntimeHooks` accepts an explicit Tokio handle. Soldr starts the service
-//! from inside its daemon runtime, so the ambient handle owns zccache's index
-//! writer. Soldr explicitly owns the five-minute/24-hour maintenance schedule
-//! so only one build-aware scanner runs. `console-subscriber` sees the union
-//! of soldr and zccache tasks.
-//!
-//! Identity: product `soldr`, with the broker route in `instance_id` so
-//! daemon images sharing a root have distinct zccache writer locks.
-//! `workspace_id` defaults to the same route identity; compile calls set it
-//! through `AuditContext`.
-//!
-//! ## Cache root
-//!
-//! `<soldr_cache_root>/zccache/` per the issue text. Created at start.
-//!
-//! ## Audit context
-//!
-//! Filled per compile by [`SoldrZccacheService::compile`]. Each call
-//! gets a synthetic per-invocation `AuditId`; durable correlation with
-//! the soldr `BuildSession{Start,End}` events is a follow-up tracked
-//! in #977 open questions.
+//! Invariants:
+//! - **Daemon-only:** instantiated exclusively inside the long-lived
+//!   `soldr-daemon` process; transient compiler wrappers dispatch compiles
+//!   through the broker SESSION route rather than starting a local service.
+//! - **Shared runtime & maintenance:** started on the daemon's Tokio handle so
+//!   `console-subscriber` sees soldr and zccache tasks together, while soldr
+//!   owns the 5-minute / 24-hour disk-maintenance schedule.
+//! - **Identity & cache root:** uses product `soldr`, broker route as
+//!   `instance_id` (giving distinct writer locks per daemon image), and cache
+//!   root `<soldr_cache_root>/zccache/`.
+//! - **Audit context:** [`SoldrZccacheService::compile`] assigns a synthetic
+//!   per-invocation `AuditId` (build-session correlation lives in daemon
+//!   `BuildSession{Start,End}` events).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -188,13 +160,13 @@ pub enum EmbeddedServiceError {
     Maintenance(String),
     #[error("resident compile capacity failed: {0}")]
     ResidentCapacity(String),
-    /// Issue #977 Phase 5 / #980 L1 — surfaced by [`SoldrZccacheService::compile`].
-    /// Maps to a soldr-side `Response::Error`; the mandatory broker route
-    /// propagates the compile-service failure without changing execution mode.
+    /// Surfaced by [`SoldrZccacheService::compile`]; propagated over the
+    /// mandatory broker route as an infrastructure failure without changing
+    /// execution mode.
     #[error("zccache embedded compile failed: {0}")]
     Compile(String),
-    /// Issue #977 Phase 5 — the wrapper sent a `CompileRequest` with an
-    /// empty args list; we have no rustc path to invoke.
+    /// The wrapper sent a `CompileRequest` with an empty args list, so there is
+    /// no rustc path to invoke.
     #[error("Compile request missing compiler path (args[0])")]
     EmptyArgs,
     #[error("io while preparing zccache cache root: {0}")]
@@ -418,19 +390,11 @@ impl SoldrZccacheService {
     }
 
     /// Dispatch a soldr [`CompileRequest`] through the embedded zccache
-    /// service (issue #977 Phase 5 / #980 L1).
+    /// service.
     ///
-    /// The conversion lives here so `daemon::server::handle_connection`
-    /// stays oblivious to `zccache::embedded::*` types. The default
-    /// [`AuditContext`] uses synthetic per-call ids — durable audit
-    /// correlation between soldr's build session and zccache compiles is
-    /// a Phase 5+ follow-up tracked in #977 open questions.
-    ///
-    /// `args[0]` from the soldr request is the rustc binary path; we
-    /// pass it as `CompileRequest::compiler` and forward `args[1..]` as
-    /// the actual rustc argument list, matching the wrapper's existing
-    /// `args[2..]` convention (where soldr's argv[0] is the soldr
-    /// binary and argv[1] is the tool path).
+    /// Keeps `zccache::embedded::*` types confined to this module. Uses a
+    /// synthetic per-call [`AuditContext`]. `args[0]` is forwarded as
+    /// `CompileRequest::compiler` and `args[1..]` as the compiler arguments.
     pub async fn compile(
         &self,
         req: CompileRequest,
@@ -747,11 +711,8 @@ fn ensure_complete_shutdown(
     )))
 }
 
-/// Build the default per-call `AuditContext` for soldr-issued compiles
-/// (issue #977 Phase 5). Each call gets a fresh synthetic run_id +
-/// trace_id; the daemon already carries build-session correlation via
-/// `BuildSessionStart`/`End`, so threading it through here is a Phase
-/// 5+ refinement.
+/// Build a synthetic per-call `AuditContext` (`run_id` + `trace_id`) for
+/// soldr-issued compiles.
 fn default_audit_context() -> AuditContext {
     use zccache::audit::AuditId;
     let id = uuid_like_random_id();

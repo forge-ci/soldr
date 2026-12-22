@@ -1,19 +1,16 @@
-//! SESSION `0x5350` compile serve — the codec-bridge (soldr#2388 Step 6c / #2365).
+//! SESSION `0x5350` compile serve — codec-bridge (soldr#2388).
 //!
-//! fable5's answer-A ruling: a SESSION compile is a **transport swap**, not a new
-//! execution path. This handler reads the opening `SessionStart` (raw rustc argv +
-//! env + cwd carried on the wire), converts it with the *shared* daemon-side
-//! parser ([`build_compile_request_from`]), runs it through the **embedded zccache
-//! service** — the same execution the retired direct-IPC compile verb used — and streams
-//! stdout/stderr back as `SessionFrame`s *while the compile runs* (soldr#3800, via
-//! [`forward_while_compiling`]), then the terminal `Exit`, through a
-//! [`SessionCompileSink`]. There is **no spawned child at the session layer**;
+//! Reads the opening `SessionStart` (raw rustc argv + env + cwd), builds a
+//! `CompileRequest` via the shared [`build_compile_request_from`], executes it
+//! through the embedded zccache service, and streams stdout/stderr as
+//! `SessionFrame`s while the compile runs (soldr#3800, via
+//! [`forward_while_compiling`]) followed by the terminal `Exit` through
+//! [`SessionCompileSink`]. No child process is spawned at the session layer;
 //! zccache owns any rustc child internally.
 //!
-//! Failure attribution (no-silent-fallback invariant): a compile-service error is
-//! rendered as a `SessionFrame::Stderr` diagnostic plus a terminal `Exit` carrying
-//! the distinct [`SESSION_INFRA_EXIT_CODE`] — never a silent close, and never a
-//! bare compiler verdict.
+//! Failure attribution (no-silent-fallback invariant): a compile-service error
+//! emits a `SessionFrame::Stderr` diagnostic plus a terminal `Exit` with
+//! [`SESSION_INFRA_EXIT_CODE`] — never a silent close or a compiler verdict.
 
 use kernal_api::log::tracing;
 use kernal_api::rt::tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
@@ -273,7 +270,7 @@ where
         }
         DispatchOutcome::Completed(PumpOutcome::Finished(Ok(Err(err)))) => {
             // Infra failure — report it to the client, never a silent close and
-            // never a compiler verdict (fable5 no-silent-fallback / infra≠verdict).
+            // never a compiler verdict (no-silent-fallback / infra != verdict).
             // Output already streamed stays; the infra Exit follows it.
             let msg = format!(
                 "soldr: SESSION compile could not run (infrastructure error, not a \

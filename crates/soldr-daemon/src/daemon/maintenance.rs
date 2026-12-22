@@ -4,7 +4,9 @@ use crate::cache_lib::gc::{self, GcOptions};
 use crate::cache_lib::state_store::{BuildsDomain, DbPath};
 use crate::cache_lib::target_registry::TargetRegistry;
 use crate::core::SoldrPaths;
-use crate::daemon::{db, history_gc};
+#[cfg(test)]
+use crate::daemon::db;
+use crate::daemon::history_gc;
 use kernal_api::log::tracing;
 
 /// The shared cooperative shutdown primitive, re-exported at its original
@@ -15,7 +17,9 @@ use crate::zccache_embedded::{
     EmbeddedDiskMaintenanceReport, EmbeddedDiskPolicy, SoldrZccacheService,
 };
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(test)]
 use std::time::UNIX_EPOCH;

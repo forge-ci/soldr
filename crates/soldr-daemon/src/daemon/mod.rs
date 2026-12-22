@@ -6,14 +6,12 @@
 //! Dispatched via the `soldr` multicall binary (`argv[0]` = `soldr-daemon`),
 //! entering [`server::run`].
 
-#![allow(dead_code, unused_imports)]
-
 pub mod backend_handle_adoption;
 /// soldr#3053 — best-effort on-CPU / off-CPU / task-inventory breach artifacts.
 pub(crate) mod breach_forensics;
 pub mod bringup;
-/// soldr#2224 — the three IPC handlers that touch `state.sqlite3`, split
-/// out of the oversized `server.rs`.
+/// soldr#2224 — IPC handlers for build-session state (`builds.sqlite3` and
+/// `events.sqlite3`), split out of `server.rs`.
 pub mod build_session_ops;
 pub mod client;
 /// soldr#1857 — always-on JSONL record of compiles the daemon ran but
@@ -100,11 +98,11 @@ pub mod shutdown_signal;
 /// soldr#4704 — strict ≤250 ms `SIGTERM` dirty-buffer flush to OS page cache.
 pub mod sigterm_flush;
 /// soldr#4534 — coalescing background writer for `RecordTargetTouch` so
-/// concurrent builds do not contend on `state.sqlite3` with per-compile opens.
+/// concurrent builds do not contend on `targets.sqlite3` with per-compile opens.
 pub mod target_touch_batcher;
 pub mod unit_memory_history;
 pub mod unit_memory_kv;
-/// soldr#1838 Phase 1 -- progressive heartbeats so a long daemon wait
+/// soldr#1838 — progressive heartbeats so a long daemon wait
 /// says what it is waiting on instead of going silent to the backstop.
 pub(crate) mod wait_heartbeat;
 pub mod wire;

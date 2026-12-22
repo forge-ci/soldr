@@ -171,35 +171,16 @@ impl DisconnectReason {
     }
 }
 
-/// Drive `fut` to completion while concurrently watching `reader` for a
-/// client disconnect. Returns instantly (within the OS's EOF surfacing
-/// latency — microseconds on Unix sockets and Windows named pipes) when
-/// the client closes its end of the IPC channel, dropping `fut` so any
-/// inflight work it owns is cancelled at the same instant.
+/// Drive `fut` to completion while watching `reader` for a client disconnect.
 ///
-/// The protocol contract on a compile exchange is strictly
-/// request-response: once the client sends its compile request it sits
-/// blocked waiting for the daemon's response, so any byte arriving on
-/// `reader` mid-compile is also treated as a disconnect (it can only
-/// be a protocol violation or a stale-frame leftover, and either way
-/// the safe action is to abort and close).
+/// Drops `fut` immediately when `reader` hits EOF, errors, or yields
+/// unexpected bytes (the wire is strictly request-response, so mid-compile
+/// inbound bytes indicate a protocol violation).
 ///
-/// The `biased` `select!` is intentional: when the reader and the
-/// compile-future are ready in the same poll tick, prefer the
-/// disconnect branch so we don't accidentally write a response into a
-/// half-closed pipe.
-///
-/// **But bias must not destroy work that is already done** (soldr#1857).
-/// `biased` polls the reader first on *every* tick, so a compile future
-/// that became ready in the same tick as the disconnect signal was
-/// discarded — the compile had run to completion, zccache had journaled
-/// `exit_code: 0`, and the daemon threw the result away. The wrapper
-/// then saw an unexplained failure for a compile that had succeeded,
-/// which is exactly the shape #1857 reports. So when the reader branch
-/// wins, give `fut` one final poll: if it is already `Ready`, that
-/// result is real and gets shipped (writing into a half-closed pipe
-/// merely errors, which the caller already handles). Only a genuinely
-/// still-pending compile is cancelled.
+/// `biased` prefers the disconnect branch so we avoid writing into a
+/// half-closed stream, but when `reader` wins it gives `fut` one final poll
+/// (soldr#1857): if `fut` is already `Ready` in the same tick, return that
+/// completed result instead of discarding finished compile work.
 pub(crate) async fn race_against_disconnect<R, F>(
     reader: &mut R,
     fut: F,
@@ -358,7 +339,7 @@ mod cancel_on_disconnect_tests {
             assert!(matches!(outcome, DispatchOutcome::Completed(Ok(7))));
             let events = flushed_events(&batcher, &db_path, 101).await;
             // soldr#4703: CompileStart stays in the bounded in-memory ring
-            // buffer; only CompileEnd is persisted to state.sqlite3.
+            // buffer; only CompileEnd is persisted to `events.sqlite3`.
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].kind, crate::daemon::db::EventKind::CompileEnd);
             assert!(events[0].duration_us.is_some());
@@ -436,38 +417,14 @@ mod cancel_on_disconnect_tests {
         });
     }
 
-    /// How long disconnect detection may take before the test fails.
+    /// Disconnect-detection ceiling for the in-memory `duplex` test (soldr#2775).
     ///
-    /// soldr#2775: this used to be a bare `500` in the assertion with the
-    /// number repeated in prose in two places, and they had already drifted
-    /// -- the module doc claimed 250ms. One constant, referenced everywhere,
-    /// so the budget and the text describing it cannot disagree again.
-    /// It was 500ms, and a loaded win-gnu runner produced 597ms with every
-    /// other assertion in the test passing. Widened, because the tight value
-    /// could not have been buying anything: [`race_against_disconnect`] is a
-    /// bare `kernal_api::rt::tokio::select!` over `reader.read()` with **no timer anywhere in
-    /// the path**, so a regression cannot make detection merely *slow*. It has
-    /// exactly two reachable states --
-    ///
-    ///   * still readiness-driven, in which case the elapsed time is tokio
-    ///     scheduler noise plus this test's deliberate 50ms head-start; or
-    ///   * serialized behind the inner future, in which case it waits out a
-    ///     3600s sleep, never returns, and nextest kills the test.
-    ///
-    /// There is no intermediate mode -- no poll interval to lengthen, no
-    /// backoff to misconfigure -- so every budget strictly between "scheduler
-    /// noise" and "one hour" discriminates identically, and the only thing a
-    /// tight one changes is how often a busy runner fails a test that found no
-    /// defect. Verified by mutation: serializing the probe hangs the test
-    /// outright rather than producing a large number.
-    ///
-    /// Note too that this harness measures `kernal_api::rt::tokio::io::duplex`, an in-memory
-    /// pipe. It never touches the named pipe or Unix socket the daemon really
-    /// serves, so the figure is not the product's disconnect latency and
-    /// cannot stand in for an SLO on it. No such SLO is documented in-tree.
-    ///
-    /// If a timer is ever introduced into that path, an intermediate mode
-    /// becomes reachable and this constant should be tightened to bound it.
+    /// [`race_against_disconnect`] is a readiness-driven `tokio::select!` over
+    /// `reader.read()` with no timer in the path, so behavior is binary: either
+    /// EOF wakes immediately (50 ms test head-start + scheduler noise) or a
+    /// serialized regression hangs on the 3600 s sleep. 5 s avoids loaded-runner
+    /// false positives while still catching serialization; tighten if a timer
+    /// is ever added to the path. Not a production transport SLO.
     const DETECTION_BUDGET: Duration = Duration::from_secs(5);
 
     /// A future that flips `aborted` to `true` if it is dropped before

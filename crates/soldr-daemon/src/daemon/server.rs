@@ -4,8 +4,7 @@
 //! per-process state (request count, last activity).
 
 use crate::cache_lib::cook_index::{self, CookEntry, CookKey};
-use crate::cache_lib::state_store::{BuildsDomain, DbPath, EventsDomain};
-use crate::cache_lib::target_registry::TargetRegistry;
+use crate::cache_lib::state_store::{BuildsDomain, DbPath};
 use crate::cache_lib::{builds_db, cook_db_path, events_db, soldr_daemon_dir, targets_db_path};
 use crate::core::SoldrPaths;
 use crate::daemon::backend_handle_adoption::{
@@ -15,19 +14,18 @@ use crate::daemon::build_session_ops::{
     attach_build_log_history, finalize_build_session, merge_build_session_start,
 };
 use crate::daemon::db;
-use crate::daemon::disconnect::DispatchOutcome;
 use crate::daemon::event_batcher::EventBatcher;
 use crate::daemon::ipc::{read_frame_async_with_prefix, write_frame_async};
 use crate::daemon::ipc_peer::PeerIdentity;
-use crate::daemon::lifecycle::{append_lifecycle_event, claimed_daemon_occupies_route, is_live};
+use crate::daemon::lifecycle::{append_lifecycle_event, is_live};
 use crate::daemon::protocol::{
-    BuildRecord, CookStats, Request, Response, ShutdownAck, StatusInfo, CHUNK_BYTES,
-    COMPILE_BACKEND_EMBEDDED, PROTOCOL_VERSION,
+    CookStats, Request, Response, ShutdownAck, StatusInfo, COMPILE_BACKEND_EMBEDDED,
+    PROTOCOL_VERSION,
 };
 use crate::daemon::target_touch_batcher::TargetTouchBatcher;
 use crate::zccache_embedded::SoldrZccacheService;
-use kernal_api::log::{tracing, tracing_appender, tracing_subscriber};
-use std::path::{Path, PathBuf};
+use kernal_api::log::tracing;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

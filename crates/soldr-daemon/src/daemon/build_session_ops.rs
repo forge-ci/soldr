@@ -1,15 +1,12 @@
 //! Build-session IPC handlers: session start merge, session end
-//! finalization, and the build-log history attach (soldr#2224).
+//! finalization, and build-log history attach (soldr#2224).
 //!
-//! Split out of `server.rs`, which is far over the per-file ceiling. These
-//! three are the handlers that touch `state.sqlite3`, so keeping them together
-//! also keeps the "one handle per logical operation" rule in one place: each
-//! runs its whole read-modify-write on a single pooled connection
-//! ([`RequestDbs`], soldr#5149) rather than opening the database once per
-//! step.
+//! Each handler runs its read-modify-write against `builds.sqlite3` and
+//! `events.sqlite3` on a single pooled connection ([`RequestDbs`], soldr#5149)
+//! rather than opening the database once per step.
 
 use crate::cache_lib::state_store::{BuildsDomain, EventsDomain, StateDbHandle};
-use crate::daemon::db::{self, Event, EventKind};
+use crate::daemon::db;
 use crate::daemon::db_async::RequestDbs;
 use crate::daemon::event_batcher::EventBatcher;
 use crate::daemon::protocol::{BuildRecord, Response};
@@ -117,9 +114,9 @@ pub(super) async fn finalize_build_session(
 /// a live socket. Mirrors what `persist_build_log_history_inner` used to do
 /// CLI-side, but under the daemon's sole ownership of the table.
 ///
-/// Takes a handle rather than a path (soldr#2224): the merge is a
-/// read → aggregate → write triple, and opening `state.sqlite3` once per step
-/// meant three exclusive-lock acquisitions for one logical update.
+/// Takes handles rather than paths (soldr#2224): the merge is a
+/// read → aggregate → write triple across `builds.sqlite3` and `events.sqlite3`,
+/// so reusing pooled connections avoids repeated opens per logical update.
 pub(super) fn attach_build_log_history(
     builds_db: &StateDbHandle<BuildsDomain>,
     events_db: Option<&StateDbHandle<EventsDomain>>,

@@ -1,59 +1,20 @@
-//! On-CPU/off-CPU profile and task-inventory artifacts for a breach dump
-//! (soldr#3053 remaining scope). The cgroup.json + in-flight compile list
-//! half of #3053 already landed in `rss_ceiling.rs`
-//! (`cgroup_and_inflight_json`, soldr#3281); this module carries the rest of
-//! that issue's acceptance criteria: an on-CPU profile artifact (or a
-//! manifest naming why one could not be produced), an off-CPU
-//! approximation (or a manifest recording the kernel-capability finding),
-//! a tokio task inventory (or a manifest reason), and — via
-//! [`ArtifactOutcome`] itself — a uniform "pending kill decision" shape a
-//! caller can serialize alongside `summary.json` without inventing a new
-//! ad hoc `Option<PathBuf>` per artifact.
+//! Best-effort breach-dump forensics: on-CPU profile, off-CPU approximation,
+//! and tokio task inventory alongside `cgroup.json` / `summary.json` (soldr#3053).
 //!
-//! ## Design decisions
-//!
-//! - **On-CPU sampling shells out to `perf`, rather than vendoring
-//!   `perf_event_open`.** A hand-rolled `perf_event_open` + ring-buffer
-//!   reader is a second, competing implementation of exactly what `perf
-//!   record` already does, and it would need its own privilege probing,
-//!   symbolization, and buffer management. `perf record -g` is the same
-//!   capability soldr's own tracing docs point operators at manually, so
-//!   shelling out keeps this module's job to invocation, timeout
-//!   enforcement, and turning `perf`'s own failure modes (missing binary,
-//!   `perf_event_paranoid`, timeout) into a legible [`ArtifactOutcome`].
-//! - **Off-CPU tracing is approximated, not measured.** True off-CPU
-//!   (`sched_switch`) tracing needs eBPF or ftrace, both of which require
-//!   `CAP_PERFMON`/`CAP_SYS_ADMIN` or a readable tracefs mount — capabilities
-//!   an unprivileged `soldr-daemon` does not have and must not assume it can
-//!   acquire. [`capture_off_cpu_approximation`] substitutes a windowed delta
-//!   of each thread's own `/proc/self/task/<tid>/schedstat` (on-CPU run time
-//!   and run-queue wait time), from which "was this thread neither running
-//!   nor runnable" is inferred as the remainder of the window. This is a
-//!   strictly weaker signal than a real `sched_switch` trace — it cannot say
-//!   *why* a thread was off-CPU (I/O wait vs. lock contention vs. voluntary
-//!   sleep), only that it was — but it needs no elevated capability and is
-//!   always available to an unprivileged daemon. The kernel-capability gap
-//!   is recorded verbatim in the output JSON so a reader never mistakes the
-//!   approximation for the real thing.
-//! - **Task inventory has two tiers.** `kernal_api::rt::tokio::runtime::Handle::metrics()`
-//!   is stable, needs no feature flag, and always answers "how many workers,
-//!   how many alive tasks, how deep is the global queue" when this process
-//!   is inside a tokio runtime. Per-task detail (which task, how long
-//!   blocked, its poll history) is what `tokio-console` records, and that
-//!   requires the daemon to have been built with the (non-default)
-//!   `tokio-console` feature and a `console-subscriber` recording already in
-//!   progress — see `server_runtime.rs`'s `TOKIO_CONSOLE_ENV_VAR` /
-//!   `TOKIO_CONSOLE_RECORD_PATH_ENV_VAR`. When that recording is not
-//!   available this function still writes the runtime-wide counters and
-//!   returns an `unavailable` outcome naming the missing per-task detail,
-//!   rather than silently reporting "written" for a strictly smaller
-//!   artifact than the caller asked for.
-//! - **No `#[cfg(target_os = ...)]` anywhere.** Every platform gap
-//!   (`/proc` absence, missing `perf`, an unreadable tracefs mount) is a
-//!   runtime probe, matching `rss_ceiling.rs`'s `copy_proc_snapshot`
-//!   convention and `docs/CI_MODES.md`'s platform-cfg-boundary rule — a
-//!   Linux-only artifact degrades to a named `unavailable_reason` on any
-//!   other host rather than failing to compile there.
+//! Every collector returns a uniform [`ArtifactOutcome`] naming either the
+//! written artifact path or the concrete reason it could not be produced:
+//! - **On-CPU:** shells out to `perf record -g` under [`PERF_TIMEOUT`] rather
+//!   than re-implementing `perf_event_open`, classifying missing binary,
+//!   `perf_event_paranoid`, or timeout into `unavailable`.
+//! - **Off-CPU approximation:** reads a windowed delta of
+//!   `/proc/self/task/<tid>/schedstat` without elevated privileges; records
+//!   the missing eBPF/ftrace (`sched_switch`) kernel-capability gap verbatim so
+//!   the approximation is never mistaken for a true trace.
+//! - **Task inventory:** always records stable `tokio::runtime::Handle::metrics()`
+//!   counters, and reports `unavailable` for per-task detail unless a
+//!   `tokio-console` recording is active.
+//! - **No `#[cfg(target_os = ...)]`:** all OS gaps degrade via runtime probes
+//!   to `unavailable_reason`.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

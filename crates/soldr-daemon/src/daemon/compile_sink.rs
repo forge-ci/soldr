@@ -1,16 +1,12 @@
-//! Output sink for streamed compile results (soldr#2388 Step 5 / soldr#2365).
+//! Output sink for streamed compile results (soldr#2388).
 //!
-//! The daemon runs the embedded-zccache compile **once** and streams the
-//! captured stdout/stderr/exit through a [`CompileOutputSink`]. Its
-//! implementation is the SESSION `0x5350` sink
-//! (`session_sink::SessionCompileSink`), which encodes
-//! `SessionFrame::Stdout/Stderr/Exit` via running-process `session_codec` and
-//! carries `cache_outcome` / `compile_id` on `SessionExit.metadata`. The legacy
-//! direct-IPC sink was deleted with that wire in soldr#2424.
+//! Streams an embedded-zccache compile's stdout, stderr, and exit through
+//! [`CompileOutputSink`]. Its implementation (`session_sink::SessionCompileSink`)
+//! encodes `SessionFrame::Stdout/Stderr/Exit` via `session_codec` with
+//! `cache_outcome` / `compile_id` on `SessionExit.metadata`.
 //!
-//! Execution model (fable5 ruling on #2365, answer A): soldr owns execution via
-//! the embedded zccache service; this sink is transport-only. Per-compile
-//! telemetry (`compile_trace`, tracing) stays in the caller, not the sink.
+//! Transport-only: execution stays in the embedded zccache service, and
+//! per-compile telemetry (`compile_trace`, tracing) stays in the caller.
 
 /// Transport for one compile's streamed output. The daemon's compile engine is
 /// generic over this so the embedded-zccache execution is shared across wires.

@@ -10,7 +10,7 @@ use kernal_api::rt::tokio::sync::{mpsc, oneshot};
 use running_process::broker::protocol_v2::{session_frame, SessionExit, SessionFrame};
 use running_process::broker::session_codec::{encode_session_frame, try_decode_session_frame};
 
-use super::{pinned_session_env, rustc_lib_args, test_daemon_identity};
+use super::{pinned_session_env, rustc_lib_args};
 use crate::core::SoldrPaths;
 use crate::zccache_embedded::{CompileDone, CompileOutput, SoldrZccacheService};
 

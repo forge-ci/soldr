@@ -153,6 +153,7 @@ pub fn sweep(
     )
 }
 
+#[cfg(test)]
 fn sweep_with_size<F>(
     paths: &SoldrPaths,
     db_path: &DbPath<BuildsDomain>,

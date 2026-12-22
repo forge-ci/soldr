@@ -29,7 +29,6 @@ use std::time::Duration;
 
 pub(crate) struct HostShapedStores {
     pub retired: PathBuf,
-    pub current: PathBuf,
     /// `nlink == 1`, ages 4-20 d: must be purged eagerly (age doesn't matter,
     /// but they're also past the pressure gate so an age-only implementation
     /// would remove them too — see `fresh_unlinked` for the case that tells
@@ -272,7 +271,6 @@ pub(crate) fn host_shaped_stores(paths: &SoldrPaths, now: SystemTime) -> HostSha
 
     HostShapedStores {
         retired,
-        current,
         cold_unlinked,
         fresh_unlinked,
         cold_linked,

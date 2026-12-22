@@ -16,7 +16,6 @@ mod spawn_env;
 pub(crate) use displacement_policy::{
     current_version_claim_matches, current_version_claim_matches_service,
     displacement_drain_timeout, displacement_enabled, ephemeral_displacement_blocked,
-    SOLDR_DAEMON_DISPLACE_ENV,
 };
 pub use displacement_policy::{
     ALLOW_EPHEMERAL_DISPLACE_ENV_VAR, DISPLACEMENT_DRAIN_TIMEOUT_ENV_VAR,
@@ -49,7 +48,7 @@ use crate::core::SoldrPaths;
 use crate::platform::process::inspect::find_file_holders;
 use kernal_api::log::tracing;
 use serde::Serialize;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -430,7 +429,7 @@ fn classify_shutdown_observation(
 /// its graceful flush for the whole D7 drain budget
 /// (`SOLDR_DISPLACEMENT_DRAIN_TIMEOUT_SECS`, default 120 s); only on
 /// budget expiry — recorded as `drain-timeout` — does the kill fallback
-/// engage (soldr#2436 phase 3).
+/// engage (soldr#2436).
 /// `source` attributes the request, so two `displace-kill-fallback`
 /// records from different entry points stay distinguishable (soldr#1808).
 pub fn displace_stale_daemon(paths: &SoldrPaths, source: Option<LifecycleSource>) -> bool {
@@ -465,12 +464,11 @@ fn displace_stale_daemon_for_service(
     };
     match crate::daemon::client::shutdown(&sock) {
         Ok(responder) => {
-            // soldr#2436 phase 3 (D7): an acknowledged shutdown gets the
-            // whole drain budget, not a 5 s proof-wait — a real drain
-            // (depgraph snapshot, event flush) can take minutes, and
-            // racing it was the #1814 two-daemons window that loses
-            // in-memory compile contexts. On expiry, record the timeout
-            // and fall through to the existing kill fallback below.
+            // soldr#2436 (D7): an acknowledged shutdown gets the whole drain
+            // budget, not a 5 s proof-wait — a real drain (depgraph snapshot,
+            // event flush) can take minutes, and racing it risks two daemons
+            // dropping in-memory compile contexts. On expiry, record the
+            // timeout and fall through to the kill fallback below.
             if wait_for_shutdown_responder(paths, &sock, responder, displacement_drain_timeout())
                 .is_complete()
             {
@@ -729,8 +727,8 @@ pub enum LifecycleReason {
     ProtocolMismatch,
     /// A spawn deadline expired while a stale daemon still held the endpoint.
     StartupDeadline,
-    /// The daemon process panicked (soldr#2436 phase 2: every restart must
-    /// be attributable; a panic previously left no exit record at all).
+    /// The daemon process panicked (soldr#2436: every restart must be
+    /// attributable).
     Panic,
 }
 
@@ -823,7 +821,7 @@ impl LifecycleDetails {
     }
 
     /// Version + executable identity of the recording daemon, for the
-    /// `spawn` and panic exit records (soldr#2436 phase 2).
+    /// `spawn` and panic exit records (soldr#2436).
     pub fn recording_daemon_identity() -> Self {
         Self {
             requester_pid: Some(std::process::id()),

@@ -220,7 +220,7 @@ pub(super) async fn run_deferred_build_safe_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::maintenance::tests::{completed_pass, store_test_daemon_identity};
+    use crate::daemon::maintenance::tests::completed_pass;
     use crate::daemon::maintenance::{run_once, MaintenanceActivity, ShutdownSignal};
     use crate::zccache_embedded::SoldrZccacheService;
     use std::path::Path;

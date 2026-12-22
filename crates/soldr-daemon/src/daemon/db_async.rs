@@ -320,7 +320,7 @@ mod tests {
         kept
     }
 
-    // soldr#2224 acceptance: no `state.sqlite3` open runs on a tokio worker,
+    // soldr#2224 acceptance: no SQLite DB open runs on a tokio worker,
     // and soldr#5149: no handler opens a database per request.
     //
     // The IPC handlers are `async`, so a sync `db::*` call in one runs on
