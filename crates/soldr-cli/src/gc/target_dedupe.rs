@@ -17,8 +17,9 @@
 //! * **Locking & eligibility:** targets with a live cargo build are skipped;
 //!   `.cargo-lock` is held across the pass; files younger than `min_age_secs`,
 //!   smaller than `min_size`, or modified during hashing are skipped. Same-
-//!   device checks guard hardlink detachment; hosts without device/inode/
-//!   link-count identity (Windows) report `unsupported`.
+//!   device checks restrict `deps/` store deduplication to the store's
+//!   filesystem; hosts without device/inode/link-count identity (Windows)
+//!   report `unsupported`.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
