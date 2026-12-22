@@ -59,7 +59,12 @@ pub(crate) fn record_lower_miss(
     record_lower_miss_to_path(&log_path, asset, version, &rel_path);
 }
 
-fn record_lower_miss_to_path(log_path: &Path, asset: &str, version: &str, rel_path: &str) {
+pub(crate) fn record_lower_miss_to_path(
+    log_path: &Path,
+    asset: &str,
+    version: &str,
+    rel_path: &str,
+) {
     static SEEN: OnceLock<soldr_platform::sync::Mutex<HashSet<(String, String, String)>>> =
         OnceLock::new();
     let key = (asset.to_string(), version.to_string(), rel_path.to_string());

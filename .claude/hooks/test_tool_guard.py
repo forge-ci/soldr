@@ -7,6 +7,7 @@ Run via uv (sibling-module resolution works because cwd is the hook dir):
 """
 
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 
 from tool_guard import (  # type: ignore[import-not-found]
@@ -20,36 +21,42 @@ DEV_LOOP_SCRIPTS = ("lint", "test", "install")
 UV_RUN_GUARDS = ("--no-project", "--no-sync", "--frozen")
 
 
+@dataclass(frozen=True)
+class _Blocked:
+    tool: str
+    reason: str
+
+
 class ToolGuardTests(unittest.TestCase):
-    def test_blocks_bare_rust_tool(self):
-        result = check_command("cargo test")
+    def _require_blocked(self, command: str) -> _Blocked:
+        result = check_command(command)
         self.assertIsNotNone(result)
-        self.assertEqual(result[0], "cargo")
+        assert result is not None
+        return _Blocked(tool=result[0], reason=result[1])
+
+    def test_blocks_bare_rust_tool(self):
+        result = self._require_blocked("cargo test")
+        self.assertEqual(result.tool, "cargo")
 
     def test_blocks_bare_rustc(self):
-        result = check_command("rustc --version")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "rustc")
+        result = self._require_blocked("rustc --version")
+        self.assertEqual(result.tool, "rustc")
 
     def test_blocks_bare_rustfmt(self):
-        result = check_command("rustfmt --check src/lib.rs")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "rustfmt")
+        result = self._require_blocked("rustfmt --check src/lib.rs")
+        self.assertEqual(result.tool, "rustfmt")
 
     def test_blocks_bare_clippy_driver(self):
-        result = check_command("clippy-driver --version")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "clippy-driver")
+        result = self._require_blocked("clippy-driver --version")
+        self.assertEqual(result.tool, "clippy-driver")
 
     def test_blocks_bare_cargo_clippy(self):
-        result = check_command("cargo-clippy --version")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "cargo-clippy")
+        result = self._require_blocked("cargo-clippy --version")
+        self.assertEqual(result.tool, "cargo-clippy")
 
     def test_blocks_bare_cargo_fmt(self):
-        result = check_command("cargo-fmt --check")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "cargo-fmt")
+        result = self._require_blocked("cargo-fmt --check")
+        self.assertEqual(result.tool, "cargo-fmt")
 
     def test_blocks_uv_run_rust_tool_shim(self):
         commands = (
@@ -65,9 +72,8 @@ class ToolGuardTests(unittest.TestCase):
         )
         for command in commands:
             with self.subTest(command=command):
-                result = check_command(command)
-                self.assertIsNotNone(result)
-                self.assertEqual(result[0], "cargo")
+                result = self._require_blocked(command)
+                self.assertEqual(result.tool, "cargo")
 
     def test_allows_soldr_wrapped_rust_tool(self):
         self.assertIsNone(check_command("soldr cargo test"))
@@ -80,14 +86,12 @@ class ToolGuardTests(unittest.TestCase):
         )
 
     def test_blocks_bare_python(self):
-        result = check_command("python ci/script.py")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "python")
+        result = self._require_blocked("python ci/script.py")
+        self.assertEqual(result.tool, "python")
 
     def test_blocks_bare_python3(self):
-        result = check_command("python3 ci/script.py")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "python3")
+        result = self._require_blocked("python3 ci/script.py")
+        self.assertEqual(result.tool, "python3")
 
     def test_blocks_unguarded_uv_run_script(self):
         for command in (
@@ -97,10 +101,9 @@ class ToolGuardTests(unittest.TestCase):
             "uv run soldr cargo check",
         ):
             with self.subTest(command=command):
-                result = check_command(command)
-                self.assertIsNotNone(result)
-                self.assertEqual(result[0], "uv run")
-                self.assertIn("--no-project", result[1])
+                result = self._require_blocked(command)
+                self.assertEqual(result.tool, "uv run")
+                self.assertIn("--no-project", result.reason)
 
     def test_allows_guarded_uv_run_script(self):
         self.assertIsNone(check_command("uv run --no-project script.py"))
@@ -123,16 +126,14 @@ class ToolGuardTests(unittest.TestCase):
         self.assertEqual([], failures)
 
     def test_blocks_bare_pip(self):
-        result = check_command("pip install foo")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "pip")
+        result = self._require_blocked("pip install foo")
+        self.assertEqual(result.tool, "pip")
         # Suggestion should mention `uv pip install foo`.
-        self.assertIn("uv pip install foo", result[1])
+        self.assertIn("uv pip install foo", result.reason)
 
     def test_blocks_bare_pip3(self):
-        result = check_command("pip3 install foo")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "pip3")
+        result = self._require_blocked("pip3 install foo")
+        self.assertEqual(result.tool, "pip3")
 
     def test_allows_uv_pip(self):
         self.assertIsNone(check_command("uv pip install foo"))
@@ -166,26 +167,22 @@ class ToolGuardTests(unittest.TestCase):
 
     def test_blocks_compound_command(self):
         # A bare cargo invocation hidden behind && must still trip the guard.
-        result = check_command("git status && cargo test")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "cargo")
+        result = self._require_blocked("git status && cargo test")
+        self.assertEqual(result.tool, "cargo")
 
     def test_blocks_bare_rustup(self):
-        result = check_command("rustup target add x86_64-pc-windows-msvc")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "rustup")
+        result = self._require_blocked("rustup target add x86_64-pc-windows-msvc")
+        self.assertEqual(result.tool, "rustup")
 
     def test_blocks_bare_rustdoc(self):
-        result = check_command("rustdoc --output target/doc src/lib.rs")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "rustdoc")
+        result = self._require_blocked("rustdoc --output target/doc src/lib.rs")
+        self.assertEqual(result.tool, "rustdoc")
 
     def test_blocks_bare_rust_gdb_lldb_analyzer(self):
         for tool in ("rust-gdb", "rust-lldb", "rust-analyzer"):
             with self.subTest(tool=tool):
-                result = check_command(f"{tool} --version")
-                self.assertIsNotNone(result)
-                self.assertEqual(result[0], tool)
+                result = self._require_blocked(f"{tool} --version")
+                self.assertEqual(result.tool, tool)
 
     def test_allows_soldr_rustup_rustdoc(self):
         self.assertIsNone(
@@ -204,14 +201,12 @@ class ToolGuardTests(unittest.TestCase):
         )
         for command in cases:
             with self.subTest(command=command):
-                result = check_command(command)
-                self.assertIsNotNone(result)
-                self.assertEqual(result[0], "cargo")
+                result = self._require_blocked(command)
+                self.assertEqual(result.tool, "cargo")
 
     def test_blocks_env_prefixed_bare_rustup(self):
-        result = check_command("RUSTUP_HOME=/tmp/h rustup show")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "rustup")
+        result = self._require_blocked("RUSTUP_HOME=/tmp/h rustup show")
+        self.assertEqual(result.tool, "rustup")
 
     def test_allows_env_prefixed_soldr_invocation(self):
         # Env-var assignments before soldr are fine -- the policy is about
@@ -225,15 +220,13 @@ class ToolGuardTests(unittest.TestCase):
         )
 
     def test_blocks_env_prefixed_bare_python(self):
-        result = check_command("PYTHONPATH=/foo python ci/script.py")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "python")
+        result = self._require_blocked("PYTHONPATH=/foo python ci/script.py")
+        self.assertEqual(result.tool, "python")
 
     def test_blocks_env_prefixed_in_compound(self):
         # Env-prefixed bare cargo on the right side of && must still trip.
-        result = check_command("git status && RUSTUP_TOOLCHAIN=foo cargo build")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "cargo")
+        result = self._require_blocked("git status && RUSTUP_TOOLCHAIN=foo cargo build")
+        self.assertEqual(result.tool, "cargo")
 
     # ── Quoting respect ───────────────────────────────────────────────
     # The hook splits unquoted shell operators but must NOT split on
@@ -283,32 +276,28 @@ class ToolGuardTests(unittest.TestCase):
     def test_blocks_cargo_after_quoted_wrapper(self):
         # Mixing styles: a quoted wrapper segment followed by a real
         # bare cargo invocation must still trip on the second segment.
-        result = check_command("bash -c 'echo ok' && cargo test")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "cargo")
+        result = self._require_blocked("bash -c 'echo ok' && cargo test")
+        self.assertEqual(result.tool, "cargo")
 
     def test_blocks_cargo_when_operator_unquoted(self):
         # Unquoted `;` is still a segment separator: `echo hi ; cargo build`
         # exposes `cargo build` as a bare host command and must trip.
-        result = check_command("echo hi ; cargo build")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "cargo")
+        result = self._require_blocked("echo hi ; cargo build")
+        self.assertEqual(result.tool, "cargo")
 
     def test_blocks_cargo_with_trailing_background_amp(self):
         # `cargo build &` — `&` is a control operator but `cargo` is
         # still the head of the segment.
-        result = check_command("cargo build &")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "cargo")
+        result = self._require_blocked("cargo build &")
+        self.assertEqual(result.tool, "cargo")
 
     def test_malformed_quoting_falls_back_safely(self):
         # An unclosed quote shouldn't crash the hook AND shouldn't open
         # a backdoor. The legacy regex fallback inspects every rough
         # segment so a bare cargo on either side of the broken quote
         # still trips.
-        result = check_command("echo 'unclosed && cargo build")
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], "cargo")
+        result = self._require_blocked("echo 'unclosed && cargo build")
+        self.assertEqual(result.tool, "cargo")
 
 
 if __name__ == "__main__":

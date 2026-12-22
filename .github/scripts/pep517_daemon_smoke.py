@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import io
 import os
 import shutil
 import subprocess
@@ -32,9 +33,9 @@ OUTER_SOLDR_ENV = (
     "SOLDR_INTERNAL_DAEMON_EXE",
 )
 
-if hasattr(sys.stdout, "reconfigure"):
+if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-if hasattr(sys.stderr, "reconfigure"):
+if isinstance(sys.stderr, io.TextIOWrapper):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 

@@ -45,7 +45,7 @@ def test_run_rust_lint_reuses_installed_soldr_and_ambient_cache_when_capable(
         return _Captured(1, f"unexpected command: {argv}")
 
     batch = runner.RustLintCheck(
-        "clippy",
+        runner.LintTool.CLIPPY,
         "linux-batch",
         (
             "soldr",
@@ -112,7 +112,7 @@ def test_run_rust_lint_builds_source_soldr_when_installed_soldr_predates_batch_p
         return _Captured(1, f"unexpected command: {argv}")
 
     batch = runner.RustLintCheck(
-        "clippy",
+        runner.LintTool.CLIPPY,
         "linux-batch",
         ("soldr", "cargo", "clippy"),
         batch_targets=("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"),
@@ -190,7 +190,7 @@ def test_run_rust_lint_builds_source_soldr_when_prep_or_dispatch_changed(
         return _Captured(1, f"unexpected command: {argv}")
 
     batch = runner.RustLintCheck(
-        "clippy",
+        runner.LintTool.CLIPPY,
         "linux-batch",
         ("soldr", "cargo", "clippy"),
         batch_targets=("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl"),
@@ -302,7 +302,9 @@ def test_check_env_overrides_delegates_concurrency_to_daemon_admission(
     monkeypatch.setattr(runner.os, "cpu_count", lambda: cpus)
     host = "x86_64-unknown-linux-gnu"
     cross = "aarch64-unknown-linux-gnu"
-    check = runner.RustLintCheck("clippy", cross, ("soldr", "cargo", "clippy"))
+    check = runner.RustLintCheck(
+        runner.LintTool.CLIPPY, cross, ("soldr", "cargo", "clippy")
+    )
 
     overrides = runner.check_env_overrides(
         check, host, tmp_path / "target", workers, False
@@ -408,7 +410,9 @@ def test_run_one_prunes_ephemeral_target_dir_on_pass_and_fail(
     base_target = tmp_path / "target"
     expected_dir = base_target / "lint-targets" / f"clippy-{cross}"
     check = runner.RustLintCheck(
-        "clippy", cross, ("soldr", "cargo", "clippy", "--target", cross)
+        runner.LintTool.CLIPPY,
+        cross,
+        ("soldr", "cargo", "clippy", "--target", cross),
     )
 
     def fake_run(cmd: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess:
@@ -458,7 +462,9 @@ def test_run_one_never_prunes_host_base_target_dir(
     marker = base_target / "debug" / "keep.rmeta"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_bytes(b"host")
-    host_check = runner.RustLintCheck("clippy", host, ("soldr", "cargo", "clippy"))
+    host_check = runner.RustLintCheck(
+        runner.LintTool.CLIPPY, host, ("soldr", "cargo", "clippy")
+    )
     monkeypatch.setattr(
         runner.subprocess,
         "run",
@@ -554,7 +560,9 @@ def test_run_checks_enforces_cross_target_cap_and_leaves_lint_targets_empty(
         "aarch64-unknown-linux-musl",
     )
     checks = tuple(
-        runner.RustLintCheck("clippy", t, ("soldr", "cargo", "clippy", "--target", t))
+        runner.RustLintCheck(
+            runner.LintTool.CLIPPY, t, ("soldr", "cargo", "clippy", "--target", t)
+        )
         for t in targets
     )
 

@@ -330,8 +330,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.redirect_temp:
         current_temp = Path(tempfile.gettempdir())
         if volume_identity(current_temp) != chosen.identity:
-            temp_dir = extract_root / "tmp"
-            temp_dir.mkdir(parents=True, exist_ok=True)
+            redirected = extract_root / "tmp"
+            redirected.mkdir(parents=True, exist_ok=True)
+            temp_dir = redirected
         else:
             print(
                 "target-run volume: temp already lives on the chosen volume "

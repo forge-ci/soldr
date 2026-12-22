@@ -62,6 +62,7 @@ pub mod forge;
 /// misses. See module doc for the env-var contract and failure surface.
 pub mod forge_dispatch;
 pub mod github;
+pub mod host_contract;
 pub mod llvm;
 pub mod llvm_background;
 pub mod llvm_host_libs;

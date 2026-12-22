@@ -540,7 +540,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     func: object = args.func
     assert callable(func)
-    return int(func(args))
+    code = func(args)
+    assert isinstance(code, int)
+    return code
 
 
 if __name__ == "__main__":
