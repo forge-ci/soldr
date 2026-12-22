@@ -222,6 +222,23 @@ pub fn strip_refused_daemon_env_label_in_dir(
     Ok(Some(key.to_string()))
 }
 
+/// The package version the route `service_name` admits, from its installed
+/// `.servicedef.v2` (soldr#5210). Every soldr route pins exactly one version
+/// (`min_version` + a one-entry `version_allow_list`, above), so a client of
+/// another version that adopts this route as the root owner must send it as
+/// its Hello `wanted_version`. Returns `None` when the definition is missing,
+/// unreadable, or pins no single version.
+pub fn route_admitted_version(service_root: &Path, service_name: &str) -> Option<String> {
+    let definition = ServiceDefinitionLoader::new(service_root)
+        .load(service_name)
+        .ok()?;
+    match definition.version_allow_list.as_slice() {
+        [only] if !only.is_empty() => Some(only.clone()),
+        [] if !definition.min_version.is_empty() => Some(definition.min_version),
+        _ => None,
+    }
+}
+
 /// Default-root wrapper around [`strip_refused_daemon_env_label_in_dir`] for
 /// broker client handshake loops. Logs once when an unsupported optional key
 /// is stripped and returns `true` to signal an immediate redial.
@@ -374,6 +391,29 @@ mod tests {
             Some("soldr"),
         );
         assert!(definition.labels.contains_key(SOLDR_ROOT_SERVICE_LABEL));
+    }
+
+    /// soldr#5210: another version's root-owner route is asked for the
+    /// version its servicedef pins, read back from disk, for owners that
+    /// predate `StatusInfo::package_version`.
+    #[test]
+    fn route_admitted_version_reads_the_pinned_version_back() {
+        let temp = TempDir::new().expect("tempdir");
+        let service_root = temp.path().join("services");
+        let definition =
+            ServiceDefinitionBuilder::shared_broker("soldr-daemon-owner-5210", "/bin/d")
+                .min_version("0.9.68+patch.afb40697c387")
+                .version_allow_list(["0.9.68+patch.afb40697c387"])
+                .build();
+        write_service_definition_v2_atomic(&service_root, &definition).expect("write");
+        assert_eq!(
+            route_admitted_version(&service_root, "soldr-daemon-owner-5210").as_deref(),
+            Some("0.9.68+patch.afb40697c387"),
+        );
+        assert_eq!(
+            route_admitted_version(&service_root, "soldr-daemon-missing-5210"),
+            None
+        );
     }
 
     #[test]

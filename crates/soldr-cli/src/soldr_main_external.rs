@@ -450,7 +450,7 @@ async fn apply_maturin_wrapper_env(
     }
     match crate::zccache::register_broker_daemon_service() {
         Ok((_daemon, service_name)) => {
-            command.env_key(crate::core::EnvKey::SoldrBrokerService, service_name);
+            crate::broker_route_version::apply_route_env(command, &service_name);
         }
         Err(err) => eprintln!(
             "soldr warning: could not register the broker daemon route for the \

@@ -363,6 +363,7 @@ env_keys! {
     SoldrBrokerProgressSilenceMs = "SOLDR_BROKER_PROGRESS_SILENCE_MS": DurationMs, owned, internal, "Soldr configuration variable `SOLDR_BROKER_PROGRESS_SILENCE_MS`.";
     SoldrBrokerReplaceOnSkew = "SOLDR_BROKER_REPLACE_ON_SKEW": Bool, owned, public, "Permit a verified broker image handoff in an exclusively owned job home.";
     SoldrBrokerService = "SOLDR_BROKER_SERVICE": String, owned, internal, "Soldr configuration variable `SOLDR_BROKER_SERVICE`.";
+    SoldrBrokerWantedVersion = "SOLDR_BROKER_WANTED_VERSION": String, owned, internal, "Internal: `<service>@<version>` handing an adopted cross-version root owner's route version to compiler re-entries (soldr#5210).";
     SoldrBuildCacheMode = "SOLDR_BUILD_CACHE_MODE": String, owned, internal, "Soldr configuration variable `SOLDR_BUILD_CACHE_MODE`.";
     SoldrBuildCommit = "SOLDR_BUILD_COMMIT": String, owned, internal, "Soldr configuration variable `SOLDR_BUILD_COMMIT`.";
     SoldrBuildFromSourceInstallTimeoutSecs = "SOLDR_BUILD_FROM_SOURCE_INSTALL_TIMEOUT_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_BUILD_FROM_SOURCE_INSTALL_TIMEOUT_SECS`.";

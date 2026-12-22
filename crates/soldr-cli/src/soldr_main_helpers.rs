@@ -430,7 +430,7 @@ fn register_daemon_service(
                 daemon.display()
             ))
         })?;
-    crate::core::EnvKey::SoldrBrokerService.set_var(&installed.definition.service_name);
+    crate::broker_route_version::set_process_route_env(&installed.definition.service_name);
     Ok(installed)
 }
 

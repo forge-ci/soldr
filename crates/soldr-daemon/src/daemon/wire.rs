@@ -362,6 +362,7 @@ pub fn status_info_to_wire(info: &StatusInfo) -> proto::WireStatusInfo {
         in_flight_compiles: info.in_flight_compiles,
         maintenance_active: info.maintenance_active,
         admission: info.admission.clone(),
+        package_version: info.package_version.clone(),
     }
 }
 
@@ -379,6 +380,7 @@ pub fn status_info_from_wire(wire: proto::WireStatusInfo) -> StatusInfo {
         in_flight_compiles: wire.in_flight_compiles,
         maintenance_active: wire.maintenance_active,
         admission: wire.admission,
+        package_version: wire.package_version,
     }
 }
 
