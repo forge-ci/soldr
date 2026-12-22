@@ -148,8 +148,8 @@ pub async fn run(
     // can plug into `actions/cache@v4`'s save step. Subsequent CI runs
     // pass the same path to `--restore` and skip the live downloads.
     if let Some(archive) = save.as_deref() {
-        save_prepare_state(archive, &paths, &target)?;
-        eprintln!("soldr prepare: saved state to {}", archive.display());
+        let outcome = save_prepare_state(archive, &paths, &target)?;
+        eprintln!("{}", outcome.report(archive));
     }
 
     eprintln!("soldr prepare: done");
@@ -775,11 +775,32 @@ pub(crate) fn prepare_state_roots(paths: &SoldrPaths) -> Result<Vec<PathBuf>, So
 /// Pack the prepare-managed dirs into a tar.zst at `archive`. Paths
 /// inside the tar are relative to the selected Soldr root so restore
 /// can replay them under a different `SOLDR_CACHE_DIR`.
+/// What `prepare --save` wrote (#5157). A toolchain served from a
+/// read-only lower cache leaves no Soldr-owned state, so no archive is
+/// written; setup-soldr keys its cache skip on the `nothing to save` line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrepareSaveOutcome {
+    Saved,
+    NothingToSave,
+}
+
+impl PrepareSaveOutcome {
+    pub(crate) fn report(self, archive: &Path) -> String {
+        match self {
+            Self::Saved => format!("soldr prepare: saved state to {}", archive.display()),
+            Self::NothingToSave => format!(
+                "soldr prepare: nothing to save; no archive written to {}",
+                archive.display()
+            ),
+        }
+    }
+}
+
 pub(crate) fn save_prepare_state(
     archive: &Path,
     paths: &SoldrPaths,
     target: &str,
-) -> Result<(), SoldrError> {
+) -> Result<PrepareSaveOutcome, SoldrError> {
     let roots = prepare_state_roots(paths)?;
     // A GNU prepare archive must be self-contained without also inheriting a
     // previous target's Zig/Apple/MSVC state from the shared Soldr root.
@@ -797,7 +818,7 @@ pub(crate) fn save_prepare_state(
     };
     if roots.is_empty() {
         eprintln!("soldr prepare: nothing to save (no zig/llvm/reld/apple-sdk/mingw/gnu-linux/musl-linux/xwin dirs found)");
-        return Ok(());
+        return Ok(PrepareSaveOutcome::NothingToSave);
     }
 
     if let Some(parent) = archive.parent() {
@@ -844,7 +865,7 @@ pub(crate) fn save_prepare_state(
     builder
         .finish()
         .map_err(|e| SoldrError::Archive(format!("tar finish: {e}")))?;
-    Ok(())
+    Ok(PrepareSaveOutcome::Saved)
 }
 
 /// Extract a previously-saved tar.zst back onto disk. New entries are
