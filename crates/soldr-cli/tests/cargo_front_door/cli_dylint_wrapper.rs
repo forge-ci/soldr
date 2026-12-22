@@ -482,6 +482,9 @@ fn missing_prebuilt_driver_fails_before_cargo_dylint_launch() {
         ),
     );
     command.env_key(soldr_cli::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
+    // Isolate RUSTUP_HOME so fallback driver compilation cannot discover a
+    // real host nightly toolchain and build dylint-driver from source.
+    command.env_key(soldr_cli::core::EnvKey::RustupHome, root.join("rustup"));
 
     let output = command
         .args(["dylint", "--all"])
