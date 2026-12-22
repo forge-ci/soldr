@@ -198,34 +198,17 @@ fn defender_exclusion_guard_for(cache_dir: &Path) -> DefenderExclusionGuard {
     }
 }
 
-// soldr#3289 (zccache#1595): the per-file SOURCE mtime replay decision
-// (size check, content hash, set-times) is no longer reimplemented here.
-// It delegates to `zccache::fingerprint::mtime_replay::replay_one`, which
-// is re-exported unconditionally by the amalgamated `zccache` crate (no
-// zccache feature required — see the Cargo.toml comment at the
-// `zccache` dependency). Preserved safety properties, carried over from
-// the deleted soldr implementation:
+// Per-file source mtime replay delegates to `zccache::fingerprint::mtime_replay::replay_one`
+// (called fully qualified so it does not collide with the local `replay_one` adapter):
+// - checks file size before hashing;
+// - leaves the fresh mtime untouched (never `Applied`) on hash mismatch,
+//   missing/non-regular file, symlink, workspace-escaping path, or stamp error,
+//   biasing every failure toward a safe rebuild;
+// - stamps mtime only via `zccache::core::mtime` (atime is unused).
 //
-// * size is checked BEFORE hashing, so a resized file is never re-hashed;
-// * a hash mismatch, an unsafe/unsafe-shaped path, a missing/non-regular
-//   file, or a failed mtime stamp all leave the file's CURRENT
-//   (fresh) mtime untouched — never `Applied` — biasing every failure
-//   mode toward an extra rebuild rather than a wrong one;
-// * only mtime is stamped, through `zccache::core::mtime` (#3462), the one
-//   owner of materialized-output mtime policy; nothing in soldr reads
-//   these files' atime;
-// * a source path that is a symlink (or escapes the workspace) is
-//   reported `Missing` and never stamped through, which is strictly more
-//   conservative than the deleted implementation. #1548 in-workspace
-//   symlinked sources still get the right effective mtime because their
-//   target is a regular file with its own manifest entry.
-//
-// Archive/manifest format is unchanged: soldr's protobuf `SourceFile`
-// (ms mtime, raw 32-byte blake3) is adapted to zccache's `MtimeEntry`
-// (ns mtime, lowercase hex blake3) at this boundary, so every existing
-// `.tar.zst` in users' caches still hydrates. zccache's `replay_one` is
-// always called fully qualified so it cannot collide with soldr's own
-// `replay_one` adapter below.
+// Protobuf `SourceFile` (ns/ms mtime, raw 32-byte blake3) is adapted to
+// `MtimeEntry` (ns mtime, lowercase hex blake3) below so existing `.tar.zst`
+// archives continue to hydrate unchanged.
 
 /// Adapt a soldr [`SourceFile`] manifest entry into the [`MtimeEntry`]
 /// shape zccache's `replay_one` expects.

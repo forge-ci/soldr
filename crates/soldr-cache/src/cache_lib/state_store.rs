@@ -1,66 +1,23 @@
-//! SQLite-backed domain-scoped state stores for soldr (`builds.sqlite3`,
+//! SQLite-backed domain-scoped WAL state stores (`builds.sqlite3`,
 //! `events.sqlite3`, `targets.sqlite3`, `cook.sqlite3`, `state.sqlite3`).
 //!
-//! Replaces the redb store (and the whole `redb_lock` retry/breaker
-//! apparatus that compensated for it). redb's `Database::open` takes an
-//! exclusive whole-file lock, so every concurrent reader — a `soldr gc
-//! list` racing the daemon, two IPC handlers on different tokio workers,
-//! the per-compile wrapper touch racing either — was a lock-contention
-//! incident that needed retries, backoff, circuit breakers, forensics
-//! logs, and daemon-mediated read routing to paper over. SQLite in WAL
-//! mode gives concurrent readers alongside a single writer natively, and
-//! `busy_timeout` makes writer-vs-writer contention a bounded wait inside
-//! the library instead of a failed open:
+//! Replaced the legacy exclusive-lock redb store; WAL mode provides concurrent
+//! readers alongside a single writer with bounded `busy_timeout` waits, and any
+//! pre-SQLite `state.redb` sibling is deleted on first open (disposable local
+//! bookkeeping; on-disk cook artifacts are unaffected). Each domain creates its
+//! tables on open via `DbDomain::ensure_schema` so read paths never need write
+//! transactions.
 //!
-//! * Readers never block writers and writers never block readers (WAL).
-//! * A second writer waits up to the busy timeout, then errors — no
-//!   silent drop, no per-caller retry loop.
-//! * Handles are cheap per-operation connections; there is no process-wide
-//!   open mutex and no cross-process "database already open" failure mode.
+//! ## `BEGIN IMMEDIATE` invariant
 //!
-//! Each domain's tables are created on open via `DbDomain::ensure_schema`,
-//! so no read path ever needs a write transaction to guarantee a table
-//! exists (the soldr#2224 concern the old module handled with per-module
-//! `read_table` dances).
-//!
-//! ## Every transaction on this store is `BEGIN IMMEDIATE` (soldr#3288/#3290)
-//!
-//! WAL mode permits exactly one writer at a time. rusqlite's default
-//! `unchecked_transaction()` opens with `BEGIN DEFERRED`, which takes no
-//! lock at all: a transaction that first reads (pinning a WAL snapshot)
-//! and later writes has to *upgrade* mid-transaction, and that upgrade can
-//! fail with `SQLITE_BUSY_SNAPSHOT` (extended code 517) the instant another
-//! connection commits in between. Critically, SQLite does **not** invoke
-//! the busy handler for that upgrade — `busy_timeout` is bypassed entirely,
-//! not exceeded — so the failure is immediate no matter how generous the
-//! timeout is, and rusqlite renders it as the same "database is locked"
-//! text as a real timeout. That is soldr#3288: an intra-process race
-//! between two connections in `soldr-daemon`, not a slow lock holder.
-//!
-//! [`sqlite_open::open_with_setup_or_recover`] fixes this centrally by
-//! setting `TransactionBehavior::Immediate` on every connection this
-//! module opens. `Connection::unchecked_transaction` reads that setting,
-//! so every existing (and future) `unchecked_transaction()` call against
-//! a handle from this store takes the write lock at `BEGIN`, where
-//! `busy_timeout` *does* apply — turning an unavoidable instant failure
-//! into a bounded wait. `StateDbHandle` only implements `Deref`
-//! (no `DerefMut`), so a caller cannot reach back into the `Connection` and
-//! flip the behavior back to deferred.
-//!
-//! Trade-off, stated plainly: writers that used to interleave (a deferred
-//! reader-then-writer could run alongside another writer right up to the
-//! upgrade) now serialize from `BEGIN`. That is acceptable here because
-//! every transaction on this store is short and holds no I/O, network
-//! call, or subprocess — see `write_batch` in `event_batcher.rs` for the
-//! representative shape.
-//!
-//! ## Legacy `state.redb`
-//!
-//! A sibling `state.redb` written by pre-SQLite soldr is deleted on first
-//! open. All of its contents are disposable local bookkeeping (target
-//! recency rows, build history snapshots, cook index rows — the on-disk
-//! cook artifacts are unaffected and re-index on the next `soldr cook`),
-//! matching the precedent of the #580/#603 row-format migrations.
+//! [`sqlite_open::open_with_setup_or_recover`] configures
+//! `TransactionBehavior::Immediate` on every opened connection. Under WAL, a
+//! `BEGIN DEFERRED` read-then-write upgrade fails immediately with
+//! `SQLITE_BUSY_SNAPSHOT` (bypassing `busy_timeout`) if another connection
+//! commits in between; taking the write lock at `BEGIN` turns that race into a
+//! bounded wait. `StateDbHandle` implements `Deref` only (no `DerefMut`) so
+//! callers cannot flip transactions back to deferred; keep transactions short
+//! with no I/O, network, or subprocess work.
 
 use super::sqlite_open::{self, ReadOnlyConn, WalReadWriteConn};
 pub use super::sqlite_open::{
@@ -348,9 +305,6 @@ fn sqlite_io(error: rusqlite::Error) -> std::io::Error {
     std::io::Error::other(format!("sqlite: {}", describe_sqlite_error(&error)))
 }
 
-pub(crate) fn sqlite_io_pub(error: rusqlite::Error) -> std::io::Error {
-    sqlite_io(error)
-}
 const BUILDS_MMAP_SIZE_BYTES: i64 = 64 * 1024 * 1024;
 const EVENTS_MMAP_SIZE_BYTES: i64 = DAEMON_MMAP_SIZE_BYTES;
 

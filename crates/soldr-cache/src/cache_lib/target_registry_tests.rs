@@ -141,7 +141,7 @@ fn remove_many_on_empty_input_is_a_noop() {
 #[test]
 fn open_persists_to_disk() {
     let dir = TemporaryDirectory::new().unwrap();
-    let db_path = dir.path().join("state.sqlite3");
+    let db_path = dir.path().join("targets.sqlite3");
     {
         let registry = TargetRegistry::open(&db_path).unwrap();
         registry
@@ -157,7 +157,7 @@ fn open_persists_to_disk() {
 }
 
 #[test]
-fn open_in_memory_uses_isolated_redb_backend() {
+fn open_in_memory_uses_isolated_sqlite_backend() {
     let first = TargetRegistry::open_in_memory().unwrap();
     let second = TargetRegistry::open_in_memory().unwrap();
     first
@@ -481,7 +481,7 @@ fn strip_verbatim_prefix_leaves_unc_and_plain_paths_alone() {
 #[test]
 fn upsert_many_batches_and_concurrent_upserts_succeed_without_sqlite_busy() {
     let dir = TemporaryDirectory::new().unwrap();
-    let db_path = dir.path().join("state.sqlite3");
+    let db_path = dir.path().join("targets.sqlite3");
 
     // Verify batch upsert semantics first.
     let reg = TargetRegistry::open(&db_path).unwrap();

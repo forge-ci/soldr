@@ -203,7 +203,7 @@ fn make_workspace(root: &Path, name: &str, size_bytes: u64) -> (PathBuf, PathBuf
 #[test]
 fn snapshot_releases_the_handle_before_long_work() {
     let dir = TemporaryDirectory::new().unwrap();
-    let db = dir.path().join("state.sqlite3");
+    let db = dir.path().join("targets.sqlite3");
     let (_, target) = make_workspace(dir.path(), "repo-a", 512);
     {
         let registry = TargetRegistry::open(&db).unwrap();
@@ -233,7 +233,7 @@ fn snapshot_releases_the_handle_before_long_work() {
     match rx.recv_timeout(Duration::from_secs(10)) {
         Ok(result) => result.expect("concurrent state write must succeed"),
         Err(_) => panic!(
-            "state.sqlite3 was still locked while GC did its filesystem work — \
+            "targets.sqlite3 was still locked while GC did its filesystem work — \
                  the scan is holding its handle across the long phase (#1681)",
         ),
     }

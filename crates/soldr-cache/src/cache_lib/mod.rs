@@ -168,12 +168,6 @@ pub fn daemon_lifecycle_log_path(paths: &SoldrPaths) -> PathBuf {
     soldr_daemon_dir(paths).join("lifecycle.jsonl")
 }
 
-/// Path to the daemon stderr log file under `soldr-daemon/`.
-#[allow(dead_code)]
-pub fn daemon_stderr_log_path(paths: &SoldrPaths) -> PathBuf {
-    soldr_daemon_dir(paths).join("daemon.log")
-}
-
 /// Environment variable used to carry cache enable/disable state from the
 /// front-door cargo command into child processes.
 pub const CACHE_ENABLED_ENV_VAR: &str = "SOLDR_CACHE_ENABLED";

@@ -1,52 +1,19 @@
-//! Native C/C++ compiler caching via zccache (issue #310).
+//! Native C/C++ compiler caching via the `zccache-soldr` wrapper shim.
 //!
-//! Wires `CC` / `CXX` (and target-specific `CC_<triple>` / `CXX_<triple>`)
-//! through zccache wrapper-mode so cc-rs invocations from cargo build
-//! scripts hit the same managed cache that rustc invocations do. Without
-//! this, fixtures like `rusqlite[bundled]` (which calls cc-rs from
-//! `libsqlite3-sys`'s `build.rs` to compile ~50 C source files) bypass
-//! zccache entirely and force a full C recompile on every warm build —
-//! the regression behind soldr#491.
+//! Prepends the `zccache-soldr` shim to `CC`/`CXX` and target-specific
+//! `CC_<triple>`/`CXX_<triple>` env vars so `cc-rs` build scripts share the
+//! managed compile cache alongside `rustc`.
 //!
-//! zccache already accepts the wrapper-mode invocation `zccache <compiler>
-//! <args>` (see `compiler/detect.rs` in zackees/zccache — gcc, clang, and
-//! MSVC are first-class families). The soldr-side change is just env-var
-//! plumbing: prepend the zccache binary path to the user's chosen C
-//! compiler so cc-rs spawns `zccache cc -c foo.c -o foo.o` instead of
-//! `cc -c foo.c -o foo.o`.
+//! ## Policy
 //!
-//! ## Default-on with safe escape hatches
-//!
-//! Native caching is **default-on** when:
-//! 1. `soldr --no-cache cargo …` is NOT set (the global cache kill-switch).
-//! 2. `SOLDR_NATIVE_CACHE` is unset or set to a truthy value.
-//! 3. zccache wrapper mode is the resolved `RUSTC_WRAPPER` choice (i.e.
-//!    not `SOLDR_RUSTC_WRAPPER=sccache` or `SOLDR_RUSTC_WRAPPER=disabled`).
-//!
-//! Opt-outs:
-//! - `SOLDR_NATIVE_CACHE=0` / `false` / `off` — disables only the native
-//!   compiler wrapping; rustc-side zccache caching stays on.
-//! - `soldr --no-cache cargo …` — disables both.
-//!
-//! ## No-double-wrap
-//!
-//! When the user has already set `CC="sccache clang"` (or ccache /
-//! cachepot / zccache itself), we leave the existing value untouched.
-//! Re-wrapping would yield `CC="zccache sccache clang"`, which sccache
-//! doesn't recognize. The known-wrapper set is intentionally narrow so
-//! a future wrapper not on the list falls through to the wrap path and
-//! the user can opt out via `SOLDR_NATIVE_CACHE=0` if needed.
-//!
-//! ## Windows scope
-//!
-//! v1 wraps **user-explicit** `CC` / `CXX` on every platform, but only
-//! synthesises a default (bare `cc` / `c++`) on Unix. On Windows we don't
-//! inject a default because there's no canonical `cc` on PATH — cc-rs
-//! does vcvars autodetection to find `cl.exe`, and clobbering that with
-//! `CC="zccache cc"` would break builds. Windows users who want the
-//! native-cache benefit set `CC=cl.exe` (or `CC=clang-cl`) explicitly,
-//! and the wrapper kicks in. The opt-out via `SOLDR_NATIVE_CACHE=0`
-//! works the same on every platform.
+//! - **Default-on** whenever zccache is the active `RUSTC_WRAPPER`, global
+//!   caching is enabled, and `SOLDR_NATIVE_CACHE` is unset or truthy. Setting
+//!   `SOLDR_NATIVE_CACHE=0` (`false`/`off`/`no`) disables only native wrapping.
+//! - **No double-wrap**: values already starting with a recognized wrapper
+//!   (`KNOWN_WRAPPERS`) are left untouched.
+//! - **Windows**: wraps user-explicit `CC`/`CXX` values only and never
+//!   synthesizes a default `cc`/`c++`, preserving `cc-rs`'s `vcvars`
+//!   autodetection for `cl.exe`. Unix synthesizes bare `cc`/`c++` when unset.
 
 use crate::core::SoldrError;
 use soldr_core::core::{CommandEnvExt as _, CommandTargetEnvExt as _, EnvFamily, EnvKey, EnvName};
