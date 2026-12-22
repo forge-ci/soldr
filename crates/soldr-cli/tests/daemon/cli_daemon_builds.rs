@@ -285,7 +285,7 @@ fn gc_list_uses_daemon_owned_registry_while_the_daemon_holds_the_lock() {
     let output = run_soldr(&["gc", "list", "--json"], &cache_root, &home_root);
     assert!(
         output.status.success(),
-        "gc list failed while daemon owns state.sqlite3: {}",
+        "gc list failed while daemon owns targets.sqlite3: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     let body: Value = serde_json::from_slice(&output.stdout).expect("gc list json");
@@ -348,7 +348,7 @@ fn logs_queries_use_the_daemon_while_it_owns_the_build_history_lock() {
     let list = run_soldr(&["logs", "list", "--json"], &cache_root, &home_root);
     assert!(
         list.status.success(),
-        "logs list failed while the daemon owns state.sqlite3: {}",
+        "logs list failed while the daemon owns builds.sqlite3: {}",
         String::from_utf8_lossy(&list.stderr)
     );
     let list_body: Value = serde_json::from_slice(&list.stdout).expect("logs list json");
@@ -361,7 +361,7 @@ fn logs_queries_use_the_daemon_while_it_owns_the_build_history_lock() {
     );
     assert!(
         show.status.success(),
-        "logs show failed while the daemon owns state.sqlite3: {}",
+        "logs show failed while the daemon owns builds.sqlite3 and events.sqlite3: {}",
         String::from_utf8_lossy(&show.stderr)
     );
     let show_body: Value = serde_json::from_slice(&show.stdout).expect("logs show json");

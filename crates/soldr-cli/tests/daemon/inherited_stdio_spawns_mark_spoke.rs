@@ -1,33 +1,13 @@
-//! Paths that hand stdio to a child must not be labelled a soldr fault
-//! (soldr#2718, soldr#2726).
+//! Source guard ensuring exit-bearing paths that spawn children with inherited
+//! stdio call `exit_guard::mark_spoke()` near the spawn (soldr#2718,
+//! soldr#2726).
 //!
-//! `exit_guard` annotates a non-zero exit with "soldr emitted no diagnostic
-//! and ran no child process ... this is a fault in soldr itself ... please
-//! report it" whenever nothing called `mark_spoke()`. Its module docs ask
-//! callers to mark "wherever it spawns a child that inherits stdio", because
-//! that child may have done the explaining.
-//!
-//! Two paths have now been caught missing it, both user-visible:
-//!
-//! * soldr#2718 -- the Windows -> Linux Docker delegation. Every failing
-//!   delegated build printed the container soldr's diagnostic and was then
-//!   told to file a bug for it.
-//! * soldr#2726 -- `lint deps`. It names three child processes *by pid* on
-//!   the lines immediately above the annotation, then states it ran none of
-//!   them.
-//!
-//! Why source guards rather than behavioural tests: reaching the real Docker
-//! spawn needs a Windows host with a running Docker Linux engine, the
-//! combination soldr#2693 records as unavailable on hosted runners. And
-//! `mark_spoke()` sets a process-global one-way latch, so a same-binary test
-//! asserting on `spoke()` would depend on which other tests ran first. These
-//! are portable, order-independent, and catch the real regression: someone
-//! deleting a call without knowing why it is there.
-//!
-//! This guard is deliberately a list, not a sweep. Several other files spawn
-//! children without marking and are *not* defects -- they capture output
-//! rather than inheriting it, or do not sit on an exit-bearing path. Entries
-//! are added when a path is shown to need one, not by grepping for `spawn`.
+//! Without `mark_spoke()`, a child's non-zero exit triggers `exit_guard`'s
+//! "soldr emitted no diagnostic and ran no child process" fault banner even
+//! though the child already printed its error to inherited stdio. Enforced as
+//! a curated allowlist of proven call sites (rather than a blanket spawn grep)
+//! because paths that capture output or do not drive process exit do not need
+//! it, and `mark_spoke()` is a process-global one-way latch.
 
 use crate::common;
 

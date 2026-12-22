@@ -1,28 +1,11 @@
-//! End-to-end coverage of the catalogue *configuration* contract: which
-//! document a `get_or_fetch` call resolves to, and how many times the origin
-//! is asked for it.
+//! End-to-end coverage of the catalogue configuration cache contract
+//! (soldr#2951): URL overrides, disabled-state isolation, distinct-URL cache
+//! separation, single-flight coalescing across concurrent callers, and bounded
+//! cache capacity.
 //!
-//! soldr#2951 reopened: the first fix keyed the process cache on a string
-//! derived from the environment, but re-read the environment after dropping
-//! the lock to decide what to fetch. These tests pin the properties that
-//! window violated.
-//!
-//!   * `catalogue_url_override_env_var_works` —
-//!     `SOLDR_TOOLCHAIN_CATALOGUE_URL` points the fetcher at an alternate URL,
-//!     and a second call is served from the cache rather than the network.
-//!   * `url_then_disabled_then_url_is_deterministic` — "disabled" is its own
-//!     identity, never satisfied by a URL's cached entry, and the URL's entry
-//!     survives the round trip.
-//!   * `a_second_url_gets_its_own_index` — a different URL is fetched, not
-//!     served from the first URL's entry.
-//!   * `concurrent_callers_share_one_fetch` — N parallel callers on one
-//!     configuration produce exactly ONE origin request.
-//!   * `distinct_configurations_stay_bounded` — more configurations than the
-//!     cache holds do not grow it.
-//!
-//! Every test takes `common::catalogue_env::CatalogueEnvGuard`: they mutate
-//! process environment, and since soldr#2934 they share a process with every
-//! other module in the `fetch_tools` binary.
+//! Every test takes `common::catalogue_env::CatalogueEnvGuard` because these
+//! tests mutate process environment while sharing the `fetch_tools` test
+//! binary.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

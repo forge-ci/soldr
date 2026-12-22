@@ -143,39 +143,9 @@ fn materialize_runtime_alias(soldr: &Path, stem: &str) {
 
 /// Whether `left` and `right` already hold the same bytes.
 ///
-/// # The identity short-circuit (soldr#3168)
-///
-/// `materialize_runtime_alias` creates the alias with `std::fs::hard_link`, so
-/// in the steady state these two paths are **the same file**:
-///
-/// ```text
-/// $ stat -c 'ino=%i nlink=%h %n' target/debug/soldr target/debug/soldr-daemon
-/// ino=11042743 nlink=35 target/debug/soldr
-/// ino=11042743 nlink=35 target/debug/soldr-daemon
-/// ```
-///
-/// Without the check below this reads 110 MB twice -- 220 MB -- to conclude a
-/// file equals itself, and it does so once per test **process**: the
-/// `MATERIALIZED_ALIAS_PAIRS` memo above is per-process, and nextest gives
-/// every test its own. Measured at ~24 ms per test on a warm page cache.
-///
-/// `soldr_platform::fs::identity::same_file` answers that in O(1) and is
-/// strictly *more* correct than the byte scan for this caller's question: two
-/// paths to one inode cannot disagree, and the scan only ever confirmed that
-/// the long way round. It already existed -- the host-specific comparison
-/// belongs behind the `soldr-platform` boundary, not in a test helper.
-///
-/// The byte comparison stays as the fallback, which is the case it was written
-/// for -- a distinct file whose contents may or may not match.
-///
-/// # Honest scope
-///
-/// soldr#3168 first measured this as a 15.7% suite win and that was wrong: a
-/// cold-vs-warm comparison, where page-cache warming accounted for nearly all
-/// of it. A warm-vs-warm A/B/A put the real effect at ~1.4%, inside run-to-run
-/// noise on a 16-core box. It is kept because it is O(1) replacing O(size) and
-/// because a 4-vCPU CI runner is the case the local measurement flatters, not
-/// because the local number justifies it.
+/// Short-circuits in O(1) via `soldr_platform::fs::identity::same_file` for
+/// hard-linked runtime aliases (soldr#3168), falling back to a streaming byte
+/// comparison when the two paths refer to distinct files.
 pub(crate) fn files_equal(left: &Path, right: &Path) -> bool {
     if soldr_platform::fs::identity::same_file(left, right) {
         return true;
@@ -2131,40 +2101,15 @@ fn retry_while_text_file_busy<T>(
     }
 }
 
-/// Spawn a command whose program was just materialized by this test run.
+/// Spawn a command whose program was just materialized by this test run,
+/// retrying Linux `ETXTBSY` (`ExecutableFileBusy`, soldr#2854).
 ///
-/// soldr#2854: staging an executable and immediately spawning it intermittently
-/// fails on Linux with
-///
-/// ```text
-/// Os { code: 26, kind: ExecutableFileBusy, message: "Text file busy" }
-/// ```
-///
-/// The window is Rust's fork -> exec gap. Between the two the child holds a
-/// copy of every descriptor the parent had -- `CLOEXEC` only takes effect *at*
-/// exec -- so while one thread is still inside `fs::copy` with a write
-/// descriptor open, another thread's forked child transiently holds that
-/// descriptor too, and the kernel refuses to exec a file anybody can write.
-///
-/// ## Why this retries instead of staging more carefully
-///
-/// The tidier fix is to materialize to a sibling and rename into place, which
-/// this repo already does in `materialize_runtime_alias` and `isolated_daemon`.
-/// It was measured and **it does not close this window** -- rename republishes
-/// the *same inode* the write descriptor refers to. Under a stress harness of
-/// 40 rounds x 16 threads on the Linux runner:
-///
-/// ```text
-/// plain copy (before)          ETXTBSY = 97
-/// copy aside + atomic rename   ETXTBSY = 66
-/// bounded retry                ETXTBSY =  0
-/// ```
-///
-/// Recorded so the better-reading fix is not proposed again on its looks.
-///
-/// Only the busy condition is retried. Every other spawn failure returns
-/// immediately and unchanged, so a missing binary still fails fast with its own
-/// diagnostic.
+/// Between another thread's `fork()` and `exec()` (before `CLOEXEC` closes
+/// descriptors), the child transiently inherits any open write FD held by a
+/// concurrent `fs::copy`, causing the kernel to reject `exec` with `ETXTBSY`.
+/// Atomic sibling rename does not close this window because rename republishes
+/// the same inode still referenced by that write FD; bounded retry eliminates
+/// it. Only `ETXTBSY` is retried — all other spawn errors return immediately.
 pub fn spawn_staged(command: &mut Command) -> std::io::Result<std::process::Child> {
     retry_while_text_file_busy(|| command.spawn())
 }

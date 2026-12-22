@@ -1,28 +1,13 @@
-//! Per-site rewording of `AliasError` messages must not come back (soldr#3390).
+//! Source guard banning per-site string-patching of `AliasError` messages
+//! (soldr#3390).
 //!
-//! `target_alias::AliasError`'s `Display` deliberately carries no command
-//! verb — it is shared by every `--target`-accepting surface (`build`,
-//! `prepare`, `env`, `cc`/`c++`, `wheel`, `lint`). A caller names the surface
-//! it actually is by rendering the error through `AliasError::render` /
+//! `target_alias::AliasError`'s `Display` is verb-neutral; callers render
+//! surface-specific messages through `AliasError::render` or
 //! `AliasError::into_soldr_error` with a `target_alias::TargetSurface`.
 //!
-//! Before soldr#3390, five call sites instead patched the resolver's own
-//! (then build-worded) message with a `.replace(...)` / `.replacen(...)` call
-//! hard-coded to look for the literal `"soldr build --target"` prefix. Every
-//! one of those shapes drifted independently: `wheel_cmd.rs` doubled the
-//! verb, `lint_cmd.rs` doubled the input, `env_cmd.rs` and
-//! `target_lifecycle.rs`'s `resolve_prepare_targets` never reworded at all,
-//! and `AliasError::AllNotBuildable`'s body named `soldr build` regardless of
-//! the prefix fix. A silent-no-op-on-miss string patch is exactly the drift
-//! CLAUDE.md's code-smell rule describes: nothing failed to compile, and
-//! nothing noticed.
-//!
-//! This guard fails the build if any file under `crates/` (other than this
-//! one) still contains a `.replace(` / `.replacen(` call whose first argument
-//! is the string literal `"soldr build --target"`. Whitespace (including
-//! newlines, so the multi-line `replacen(\n    "soldr build --target",` form
-//! is caught too) is normalized away before matching, since Rust doesn't care
-//! how a call is wrapped.
+//! Fails if any non-exempt file under `crates/` calls `.replace(` or
+//! `.replacen(` with `"soldr build --target"` as its first argument
+//! (whitespace-normalized so multiline calls are caught too).
 
 use crate::common;
 

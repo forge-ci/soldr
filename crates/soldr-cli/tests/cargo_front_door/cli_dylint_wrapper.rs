@@ -180,9 +180,9 @@ fn dylint_command_for_channel(root: &Path, nightly: &str) -> std::process::Comma
             soldr_cli::core::EnvKey::SoldrDylintPreparedIdentity,
             identity,
         )
-        // soldr#2436 phase 1 (D9): every dylint containment test carries
-        // the tripwire, so any surviving implicit source-build path fails
-        // with a distinctive message instead of silently compiling.
+        // Dylint containment tripwire (soldr#2436): any surviving implicit
+        // source-build path fails with a distinctive message instead of
+        // silently compiling.
         .env_key(soldr_cli::core::EnvKey::SoldrTestForbidSourceBuild, "1");
     command
 }
@@ -514,9 +514,9 @@ fn missing_prebuilt_driver_fails_before_cargo_dylint_launch() {
     );
 }
 
-/// soldr#2436 phase 1 (A3): a driver whose version probe hangs must be
-/// killed AND reaped within the probe's deadline and its one retry — bounded
-/// failure, no orphaned child, no compiler process spawned.
+/// A driver whose version probe hangs must be killed and reaped within the
+/// probe's deadline and its one retry — bounded failure, no orphaned child,
+/// no compiler process spawned (soldr#2436).
 #[test]
 fn hanging_driver_probe_is_killed_and_reaped() {
     if matches!(
@@ -584,11 +584,11 @@ fn hanging_driver_probe_is_killed_and_reaped() {
     );
 }
 
-/// soldr#2436 phase 1 (A6): an inherited Dylint scope is trusted — a
-/// recursive invocation whose parent already established the scope must
-/// NOT re-run the driver preflight (its parent owns that verdict), while
-/// the entrypoint case without a driver stays a hard failure (covered by
-/// missing_prebuilt_driver_fails_before_cargo_dylint_launch above).
+/// An inherited Dylint scope is trusted — a recursive invocation whose parent
+/// already established the scope must NOT re-run the driver preflight (its
+/// parent owns that verdict), while the entrypoint case without a driver stays
+/// a hard failure (covered by
+/// `missing_prebuilt_driver_fails_before_cargo_dylint_launch` above; soldr#2436).
 #[test]
 fn inherited_dylint_scope_skips_the_driver_preflight() {
     if matches!(
@@ -628,9 +628,9 @@ fn inherited_dylint_scope_skips_the_driver_preflight() {
     );
 }
 
-/// soldr#2436 phase 6 (fact 6): one successful fake-tool dylint run must
-/// leave the prepared marker behind, so the second run takes the warm path
-/// (cached identity, no catalogue fetch).
+/// One successful fake-tool dylint run must leave the prepared marker behind
+/// so the second run takes the warm path (cached identity, no catalogue fetch;
+/// soldr#2436).
 #[test]
 fn dylint_run_writes_the_prepared_marker_for_the_warm_path() {
     if matches!(

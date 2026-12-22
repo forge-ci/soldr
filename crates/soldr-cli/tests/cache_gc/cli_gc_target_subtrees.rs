@@ -1,4 +1,4 @@
-//! Integration tests for the in-target subtree GC kinds (#323 slice 4).
+//! Integration tests for the in-target subtree GC kinds (#323).
 
 #![allow(unused_imports)]
 

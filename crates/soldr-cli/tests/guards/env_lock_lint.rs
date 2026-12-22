@@ -1,40 +1,14 @@
-//! Regression guard for soldr#1663: no environment variable may be
-//! mutated under two different barriers.
+//! Regression guard for soldr#1663: no environment variable may be mutated
+//! under two different barriers across workspace unit tests.
 //!
-//! ## What went wrong
+//! Unit tests in a crate share one process, so mutating the same env var under
+//! two different `Mutex<()>` statics provides no mutual exclusion. Collapsing
+//! every private barrier into `TEST_PROCESS_ENV_LOCK` causes starvation behind
+//! long-held guards, so modules touching disjoint variables keep their own
+//! lock while shared variables must agree on a single barrier.
 //!
-//! Rust runs a crate's unit tests in one process, so a module-local
-//! `static ENV_LOCK: Mutex<()>` serialises only that module. Two
-//! modules mutated `SOLDR_USE_LEGACY_XWIN`: `blessed_build` under the
-//! crate-wide `TEST_PROCESS_ENV_LOCK`, `main_tests` under a private
-//! mutex of its own.
-//!
-//! Two mutexes guarding one variable provide **no mutual exclusion at
-//! all**. Both tests took *a* lock, so each reads as correct in
-//! isolation — you have to notice the locks are different objects.
-//!
-//! ## Why this shape of lint
-//!
-//! The obvious fix is "make every module use one crate-wide lock", and
-//! I tried it: all 19 private barriers aliased to
-//! `TEST_PROCESS_ENV_LOCK`. The suite then failed with
-//! `TEST HUNG (>5s): compile_daemon_fallback_count_recovers_from_log_replacement`,
-//! and passed under `--test-threads=1`.
-//!
-//! It was starvation, not deadlock. `compile_dispatch`'s `EnvVarGuard`
-//! holds its mutex for the guard's whole lifetime, so once every
-//! env-mutating test in the crate shares one mutex, a test carrying a
-//! short custom deadline queues behind all of them. Collapsing
-//! fine-grained locks over *disjoint* variables into one global barrier
-//! costs suite latency and buys no correctness.
-//!
-//! So the rule enforced here is the one that actually matters: a given
-//! variable must be mutated under a single barrier. Modules that guard
-//! variables nobody else touches keep their own lock.
-//!
-//! This is a source lint because the defect is *identity* — "these two
-//! locks are not the same object" — which no passing test can observe,
-//! and the race it enables is timing-dependent.
+//! Enforced statically because barrier identity is invisible to passing tests
+//! and the race is timing-dependent.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -349,32 +323,12 @@ fn no_env_var_is_guarded_by_two_different_barriers() {
     );
 }
 
-// Separate from the identity lint above, deliberately.
-//
-// #1899 raised poison policy while reviewing #1896 and chose not to
-// fold it into that lint, on the grounds that it enforces barrier
-// *identity* and mixing in a second property would blur reasoning that
-// is currently very clear. That judgement stands — so this is its own
-// check with its own argument.
-//
-// The argument: a `Mutex` poisons when a thread panics while holding
-// it, and every later `lock()` returns `Err`. While a barrier is
-// module-private that is contained — only a panic in that module can
-// poison it, so one failure stays one failure. Once modules *share* a
-// barrier, a panic anywhere under it poisons the lock for everyone,
-// and each bare `.unwrap()` converts an unrelated failure into another
-// one. #1899 fixed seven such sites in `main_tests`; this catches the
-// next batch before it lands.
-//
-// The convention is `.lock().unwrap_or_else(|e| e.into_inner())`:
-// these barriers serialise access, they do not protect an invariant
-// inside the guarded data (it is `()`), so a poisoned lock carries no
-// information worth propagating.
-//
-// Scoped to files that actually alias the shared barrier. A private
-// barrier keeps its blast radius, so a bare unwrap there is a style
-// question rather than a correctness one, and flagging ~60 of them
-// would bury the signal.
+// Separate poison-recovery check for files aliasing a shared `Mutex<()>`
+// barrier (soldr#1899). A shared barrier only serializes env access (it guards
+// `()`), so a panic in one test must not cascade `PoisonError` failures into
+// unrelated modules via bare `.lock().unwrap()`. Shared-barrier acquisitions
+// must use `.lock().unwrap_or_else(|e| e.into_inner())`. Scoped to shared
+// barriers so private single-module locks keep a contained blast radius.
 #[test]
 fn shared_barrier_acquisitions_recover_from_poisoning() {
     let roots = crate_src_roots();

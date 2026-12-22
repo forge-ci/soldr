@@ -317,32 +317,14 @@ pub(crate) fn isolated_daemon_executable(source: &Path, root: &Path) -> PathBuf 
     executable
 }
 
-/// One daemon copy per volume, shared by every isolated-daemon test.
+/// Stage one shared daemon copy on the destination volume so per-test
+/// `hard_link` calls succeed when the workspace and temp root are on different
+/// volumes (soldr#2734; prevents `StorageFull` from N concurrent binary copies
+/// on Windows `D:`/`C:` runners).
 ///
-/// soldr#2734: on the win-gnu target-run lane the workspace is `D:` and the
-/// test roots are on `C:`. A hard link cannot cross volumes, so the `copy`
-/// fallback above stopped being a fallback -- it ran for *every* isolated-daemon
-/// test, and nextest runs them concurrently. Measured on that lane: the
-/// workspace volume did not move (143.40 GiB free before and after) while temp
-/// went from 31.03 GiB to 13.60 GiB. **17.4 GiB, all of it duplicate copies of
-/// one binary**, ending in `Os { code: 112, kind: StorageFull }`.
-///
-/// Staging one copy on the destination volume makes the link apply again,
-/// because both ends are then on that volume. N copies become 1 plus N
-/// directory entries.
-///
-/// ## Why not move the tests' temp root instead
-///
-/// That was tried and reverted. Pointing `RUNNER_TEMP` at the build volume is
-/// the more obvious fix and it broke Windows toolchain resolution on both msvc
-/// lanes -- `rustup could not choose a version of cargo to run` -- for reasons
-/// that were never explained, including after moving the redirect into a
-/// dedicated subdirectory. This change stays inside the test harness and does
-/// not touch the OS temp root, so it cannot reproduce that.
-///
-/// Returns `None` if a shared copy cannot be established, leaving the caller on
-/// the per-test copy path. Degrading to today's behaviour is always correct
-/// here; failing a test over a caching optimisation would not be.
+/// Kept inside the test harness rather than redirecting `RUNNER_TEMP` to the
+/// build volume, which broke Windows `rustup` toolchain resolution. Returns
+/// `None` if staging fails so callers safely fall back to a per-test copy.
 pub(crate) fn shared_daemon_copy(source: &Path, root: &Path) -> Option<PathBuf> {
     // A sibling of the per-test root, so it is on the same volume as the root
     // (which is what makes the link possible) but outside it (so it outlives
@@ -405,29 +387,10 @@ fn report_shared_copy_in_use(shared: &Path) {
     );
 }
 
-/// Say, once per process, that the hard link did not apply.
-///
-/// soldr#2734: the `hard_link` above is the cheap path and the `copy` is meant
-/// to be the exception. A hard link cannot cross volumes, so when the daemon
-/// binary and the test root are on different ones the exception becomes the
-/// rule -- every isolated-daemon test writes a *full* daemon binary into the
-/// test root, and nextest runs them concurrently. On the win-gnu target-run
-/// lane that shows up as `Os { code: 112, kind: StorageFull }` from the
-/// `.expect` below, with nothing saying where the space went.
-///
-/// This now fires only when [`shared_daemon_copy`] *also* failed, so reaching
-/// it means neither the direct link nor the shared-copy link applied and the
-/// per-test copy is genuinely unavoidable. That is the state the issue
-/// described, and it should now be rare rather than routine.
-///
-/// The Docker harness does not hit the cross-volume case at all: it sets
-/// `TMPDIR=/target/tmp`, putting the test root on the same device as the build
-/// output, so the direct link applies and neither fallback runs.
-///
-/// Reported once rather than per test: the condition is a property of the two
-/// paths, so it holds for every test in the process, and one line per test
-/// would bury it. The size is included because attributing the consumption is
-/// the open question on that issue.
+/// Log once per process when both the direct hard link and
+/// [`shared_daemon_copy`] failed, making unavoidable per-test binary copies
+/// and their byte size visible if a cross-volume runner hits `StorageFull`
+/// (soldr#2734).
 fn report_daemon_copy_fallback(source: &Path, destination: &Path, error: &std::io::Error) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static REPORTED: AtomicBool = AtomicBool::new(false);
