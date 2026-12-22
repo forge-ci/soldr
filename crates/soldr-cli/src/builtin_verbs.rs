@@ -101,6 +101,7 @@ pub(crate) const SOLDR_BUILTIN_VERBS: &[&str] = &[
     // soldr#3924 — the machine-readable capability document a consumer
     // (clud) negotiates the failure-first contract with.
     "agent",
+    "host-contract",
     "test",
     "ci-test",
     // soldr#1059 — PATH-prepending escape hatch for cargo extensions.
