@@ -1,6 +1,6 @@
-//! forge-ci/soldr#4316 slice 3: named endpoints, ecosystem index verifiers
-//! (PyPI, npm, crates, GitHub), Go pass-through, negative caching, stale
-//! indexes and per-route stats, against loopback fake upstreams.
+//! Integration tests for `soldr proxy` named endpoints, ecosystem index
+//! verifiers (PyPI, npm, crates, GitHub), Go pass-through, negative caching,
+//! stale indexes, and per-route stats against loopback fake upstreams.
 
 use kernal_api::rt::tokio;
 use soldr_core::core::CommandEnvExt as _;

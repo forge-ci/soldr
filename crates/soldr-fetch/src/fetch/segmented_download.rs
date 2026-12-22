@@ -15,21 +15,14 @@ use kernal_api::rt::tokio::task::JoinSet;
 
 pub(crate) const SEGMENTED_DOWNLOAD_ENV_VAR: crate::core::EnvKey =
     crate::core::EnvKey::SoldrSegmentedDownload;
+#[cfg(test)]
 pub(crate) const SEGMENTED_DOWNLOAD_N_ENV_VAR: crate::core::EnvKey =
     crate::core::EnvKey::SoldrSegmentedDownloadN;
-pub(crate) const CONNECT_TIMEOUT_ENV_VAR: &str = "SOLDR_DOWNLOAD_CONNECT_TIMEOUT_SECS";
-pub(crate) const STALL_TIMEOUT_ENV_VAR: &str = "SOLDR_DOWNLOAD_STALL_TIMEOUT_SECS";
-pub(crate) const SEGMENT_RETRIES_ENV_VAR: &str = "SOLDR_DOWNLOAD_SEGMENT_RETRIES";
 pub(crate) const GLOBAL_TIMEOUT_ENV_VAR: &str = "SOLDR_DOWNLOAD_TIMEOUT_SECS";
 pub(crate) const MAX_SOCKETS_ENV_VAR: crate::core::EnvKey =
     crate::core::EnvKey::SoldrDownloadMaxSockets;
 pub(crate) const QUICK_POOL_ENV_VAR: crate::core::EnvKey =
     crate::core::EnvKey::SoldrDownloadQuickPool;
-pub(crate) const QUICK_THRESHOLD_ENV_VAR: &str = "SOLDR_DOWNLOAD_QUICK_THRESHOLD_BYTES";
-/// Bearer token attached to every probe-free segment request. Forward-prep
-/// for a future private MSVC bundle origin; none of today's public
-/// catalogue/xwin-cache/release-asset origins require it.
-pub(crate) const AUTH_TOKEN_ENV_VAR: &str = "SOLDR_TOOLCHAIN_AUTH_TOKEN";
 
 const MAX_SEGMENTS: u32 = 16;
 const DEFAULT_SEGMENT_COUNT: u32 = 16;

@@ -1,20 +1,16 @@
-//! Auto-bootstrap a `zig` binary for `cargo zigbuild` to consume.
+//! Auto-bootstrap a managed `zig` binary for cross-compilation.
 //!
-//! cargo-zigbuild shells out to a `zig` executable to do the cross-link
-//! step. Until this module existed, `soldr cargo zigbuild ...` would
-//! fetch `cargo-zigbuild` from `known_tools` but leave zig itself
-//! missing — every cross-compile lane on a fresh runner exploded with
-//! `Error: Failed to find zig / cannot find binary path` (observed in
-//! `cross-compile-all-targets.yml` run 27893281530). The fix lives in
-//! soldr, not the workflow, because soldr advertises itself as the
-//! bootstrapper for cross builds (CLAUDE.md "Pre-built first") and
-//! every consumer of `soldr cargo zigbuild` benefits.
+//! Used by both:
+//! * blessed GNU-Linux cross-builds (`soldr build --target *-unknown-linux-gnu`),
+//!   which invoke managed `zig` directly through soldr-generated compiler/linker
+//!   wrappers; and
+//! * the explicit legacy `soldr cargo zigbuild` passthrough.
 //!
-//! Resolution order, mirroring cargo-zigbuild's own logic:
-//!   1. `ZIG` env var pointing at an existing file → use it.
-//!   2. `zig` (or `zig.exe`) already on `PATH` → use it.
-//!   3. Managed fetch from `https://ziglang.org/download/...`, cached
-//!      at `~/.soldr/bin/zig-<MANAGED_ZIG_VERSION>/`.
+//! Resolution order:
+//! 1. `ZIG` env var pointing at an existing file.
+//! 2. `zig` (or `zig.exe`) on `PATH`.
+//! 3. Managed fetch from `https://ziglang.org/download/...`, cached under
+//!    `~/.soldr/bin/zig-<MANAGED_ZIG_VERSION>/`.
 
 use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
@@ -42,7 +38,6 @@ use super::trust;
 /// zigbuild whenever zig 0.15+ becomes the floor downstream needs.
 pub const MANAGED_ZIG_VERSION: &str = "0.14.1";
 
-const ZIG_ENV_VAR: &str = "ZIG";
 const ZIG_DOWNLOAD_ATTEMPTS: u32 = 4;
 const ZIG_DOWNLOAD_INITIAL_BACKOFF: Duration = Duration::from_secs(5);
 

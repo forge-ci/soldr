@@ -428,6 +428,7 @@ fn github_auth_token_for_repo_env(
 }
 
 /// Pick the best asset for our target triple.
+#[cfg(test)]
 pub(super) fn match_asset<'a>(
     assets: &'a [AssetInfo],
     target: &TargetTriple,

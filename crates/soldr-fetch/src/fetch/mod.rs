@@ -58,9 +58,8 @@ pub mod darwin_toolchain;
 pub mod dylint_driver_version;
 pub mod extract_cache;
 pub mod forge;
-/// soldr#988 Phase 4 — on-demand builds via `forge-ci/forge` when the
-/// toolchain catalogue lookup misses. See module doc for the env-var
-/// contract and failure surface.
+/// On-demand builds via `forge-ci/forge` when the toolchain catalogue lookup
+/// misses. See module doc for the env-var contract and failure surface.
 pub mod forge_dispatch;
 pub mod github;
 pub mod llvm;
@@ -71,7 +70,7 @@ pub mod llvm_tools_bundle;
 pub mod manifest_lookup;
 pub mod manifest_v6;
 pub mod msvc_resources;
-/// soldr#997 Phase A — Node.js node.lib bundle for Windows MSVC cross (#944).
+/// Node.js `node.lib` bundle for Windows MSVC cross-builds.
 pub mod nodelib;
 /// soldr#3246 — managed static, source-built OpenSSL sysroot.
 pub mod openssl_sysroot;
@@ -84,40 +83,29 @@ mod toolchain_lower;
 pub use dylint_driver_version::{DylintDriverRoot, DylintDriverVersion};
 mod toolchain_packaged;
 pub use toolchain_packaged::{ensure_dylint_driver, evict_cached_dylint_driver};
-/// soldr#1012 PR 5 — xwin-cache catalogue for blessed `*-pc-windows-msvc` cross.
+/// `xwin-cache` catalogue fetcher for blessed `*-pc-windows-msvc` cross-builds.
 pub mod xwin_cache;
 pub mod xwin_case_overlay;
 mod xwin_header_names;
-// soldr#1064 Phase B — *-sys C library catalogue distribution.
-// Each module is a stub-until-ingested consumer modeled on
-// openssl_sysroot.rs. Once the soldr-toolchain forge dispatches
-// land the assets, blessed_build::prepare wires the corresponding
-// _SYSTEM / _OVERRIDE env vars onto the child cargo invocation so
-// the *-sys crate's build.rs skips its vendored compile.
+// Prebuilt `*-sys` C library catalogue consumers wired into blessed builds.
 pub mod bzip2_sysroot;
 pub mod catalogue_linux_host;
-/// Managed CMake + Ninja host-tool bundles — blessed builds export
-/// `CMAKE` / `CMAKE_GENERATOR=Ninja` from these instead of trusting
-/// whatever cmake/make the system PATH resolves. Stub-until-ingested
-/// consumer like the *-sys sysroots below.
+/// Managed CMake + Ninja host-tool bundles exported as `CMAKE` and
+/// `CMAKE_GENERATOR=Ninja` by blessed builds.
 pub mod cmake_tools;
 pub mod gnu_linux_toolchain;
 pub mod libuuid_sysroot;
 pub mod lzma_sysroot;
 pub mod mimalloc_sysroot;
 pub mod mingw_w64_gcc;
-/// soldr#2292 / soldr#1079 — managed MSVC toolset bundle, the
-/// download-fallback half of native Windows MSVC host discovery.
-/// Stub-until-ingested consumer like the *-sys sysroots and
-/// [`cmake_tools`] above; see `soldr_cli::msvc_host` for the caller
-/// that decides host-vs-download.
+/// Managed MSVC toolset bundle — download fallback for native Windows MSVC
+/// host discovery (see `soldr_cli::msvc_host`).
 pub mod msvc_toolset;
 pub mod musl_linux_toolchain;
 pub mod reld;
 pub mod sqlite_sysroot;
-/// soldr#1064 Phase B — shared download + extract for the six
-/// *-sys C library catalogue bundles. The per-lib modules each
-/// call this helper with their own `(lib, version, slug)` tuple.
+/// Shared download and extraction helper for `*-sys` C library catalogue
+/// bundles.
 pub mod syslib_common;
 /// soldr#2300 — tar extraction that materializes symlink entries with
 /// the correct NTFS flavor on Windows (dir links must be `symlink_dir`
@@ -184,7 +172,7 @@ pub struct FetchResult {
     pub cached: bool,
 }
 
-/// Back-compat re-export: the const lives in `core` (no `core`->`fetch` edge, #1490).
+/// Re-export of [`crate::core::MANAGED_SHIM_VERSION`].
 pub use crate::core::MANAGED_SHIM_VERSION;
 /// Pinned crgx version bundled by soldr's release pipeline. Also surfaced
 /// via `lookup_by_crate("crgx").pinned_version` so the

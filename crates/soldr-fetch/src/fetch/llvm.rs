@@ -1,55 +1,21 @@
-//! Auto-bootstrap an LLVM toolchain (clang, clang-cl, lld-link, llvm-lib,
-//! llvm-ar, llvm-objcopy, llvm-strip, …) for cross-compile lanes that
-//! cannot rely on a stock `apt install clang lld llvm` being on the
-//! runner.
-//!
-//! The primary consumers are the blessed `soldr build --target
-//! *-pc-windows-msvc` path and the explicit `cargo xwin build`
-//! fallback. Both need `clang-cl` (the MSVC-compat clang driver),
-//! `lld-link` (LLD's PE/COFF linker), and `llvm-lib` (for static
-//! archive creation). On a stock GitHub Linux runner those binaries
-//! either don't exist or are mismatched versions across the toolchain
-//! — which previously forced the workflow to `apt install llvm clang
-//! lld` ahead of every job.
-//!
-//! Mirrors PR #841 (`ensure_zig`) and PR #862 (`ensure_apple_sdk`):
-//! soldr is the bootstrapper (CLAUDE.md "Pre-built first"), so every
-//! consumer of `soldr build --target *-pc-windows-msvc` or explicit
-//! `soldr cargo xwin build --target *-pc-windows-msvc` Just Works on a
-//! stock device. Closes #855 (sub of meta #853).
+//! Managed LLVM toolchain bootstrap (`clang`, `clang-cl`, `lld-link`,
+//! `llvm-lib`, `llvm-ar`, `llvm-objcopy`, `llvm-strip`, …) for
+//! `soldr build --target *-pc-windows-msvc` and `soldr cargo xwin build`.
 //!
 //! Resolution order:
-//!   1. `SOLDR_LLVM_DIR` env var pointing at an existing directory →
-//!      use it verbatim (escape hatch for advanced users + reproducibility
-//!      pin in CI lanes that build LLVM from source).
-//!   2. Managed fetch through the verified v2 soldr-toolchain catalogue.
-//!      The legacy Git LFS URL remains only as the pinned logical identity;
-//!      bytes come from ordinary-Git multipart objects on the publication's
-//!      orphan `public-a` or `public-b` branch and are cached at
-//!      `~/.soldr/bin/llvm-<MANAGED_LLVM_VERSION>-<MANAGED_LLVM_REVISION>/`.
+//! 1. `SOLDR_LLVM_DIR` pointing at an existing directory (used verbatim).
+//! 2. Verified v2 soldr-toolchain catalogue fetch, cached under
+//!    `~/.soldr/bin/llvm-<MANAGED_LLVM_VERSION>-<MANAGED_LLVM_REVISION>/`.
 //!
 //! Supported managed hosts (see `host_llvm_asset`):
-//!   - `x86_64-unknown-linux-gnu` (the GHA-hosted xwin lane)
-//!   - `aarch64-unknown-linux-gnu`
-//!   - `x86_64-pc-windows-msvc`
+//! * `x86_64-unknown-linux-gnu`
+//! * `aarch64-unknown-linux-gnu`
+//! * `x86_64-pc-windows-msvc`
 //!
-//! Linux musl hosts are intentionally not mapped to the glibc Linux
-//! archive. That binary can start under Alpine's `gcompat`, but `lld-link`
-//! currently requires glibc symbols such as `mallinfo2`; use a glibc host or
-//! provide `SOLDR_LLVM_DIR` until a musl LLVM archive exists.
-//!
-//! macOS hosts (Apple Silicon + Intel) are at a slightly newer LLVM
-//! release upstream (21.1.6 vs 21.1.5). Rather than pin two versions,
-//! the macOS case is **not** wired through managed fetch today — those
-//! hosts already ship Apple's `clang` via Xcode, and the xwin → MSVC
-//! cross-compile is not a primary mac lane. If a future caller needs
-//! it, add a per-host version constant and a second pin row to
-//! `host_llvm_asset`. The current behavior on those hosts is "log +
-//! return Ok(None)-ish from `host_llvm_asset` so `ensure_llvm_toolchain`
-//! surfaces an UnsupportedPlatform error" — callers that gate this
-//! bootstrap behind a target-triple check (e.g. only on
-//! `--target *-pc-windows-msvc`) will not reach the error path on a
-//! non-cross build.
+//! Linux musl hosts are excluded because `lld-link` requires glibc symbols
+//! (such as `mallinfo2`); provide `SOLDR_LLVM_DIR` on musl hosts. macOS hosts
+//! are not wired through managed fetch and return `UnsupportedPlatform` from
+//! `ensure_llvm_toolchain`.
 
 use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};

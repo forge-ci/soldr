@@ -1,39 +1,21 @@
-//! Segmented-download experiment harness (setup-soldr feat/segmented-download-experiment).
-//!
-//! Standalone measurement tool -- deliberately NOT wired into the
-//! production `syslib_common.rs` / `xwin_cache.rs` paths. It answers one
-//! empirical question: does N-way HTTP Range segmentation beat soldr's
-//! current single-stream download against the CDNs soldr actually talks
-//! to (media.githubusercontent.com LFS-style assets, GitHub release
-//! signed-URL redirects)?
+//! Standalone download benchmark comparing single-stream, N-way HTTP `Range`
+//! segmentation, and `aria2c` against CDN origins (LFS assets and GitHub
+//! release signed-URL redirects).
 //!
 //! Run with:
-//!   CMAKE_GENERATOR=Ninja soldr --no-cache cargo run -p soldr-fetch \
-//!     --example dl_bench -- [--repeats N] [--urls all|xwin|musl|mingw] \
-//!     [--n-list 2,4,8,16] [--skip-aria2] [--skip-segmented]
+//! ```text
+//! CMAKE_GENERATOR=Ninja soldr --no-cache cargo run -p soldr-fetch \
+//!   --example dl_bench -- [--repeats N] [--urls all|xwin|musl|mingw] \
+//!   [--n-list 2,4,8,16] [--skip-aria2] [--skip-segmented]
+//! ```
 //!
-//! Methodology notes (see module docs in the PR description for the full
-//! writeup):
-//! - Every request (probe + segment + single-stream) goes through the
-//!   ORIGINAL url and follows redirects. This means
-//!   a per-request signed URL (GitHub release assets redirect to
-//!   objects.githubusercontent.com with a short-lived SAS token) is
-//!   re-resolved independently for every single HTTP request, which is
-//!   the safe thing to do -- no stale-token risk from caching a resolved
-//!   URL across segments or across repeats.
-//! - Configs are interleaved per repeat (all configs run once, then the
-//!   cycle repeats) rather than run back-to-back, to spread CDN warm/cold
-//!   effects evenly across methods instead of concentrating them on
-//!   whichever config runs last.
-//! - The timed window covers the transfer AND a `sync_all()` durability
-//!   flush. sha256 verification happens strictly after the clock stops,
-//!   identically for every method, so hashing cost never enters the
-//!   measurement and every method's output is checked against the same
-//!   reference digest.
-//! - The one-time Range/Accept-Ranges/Content-Length preflight probe for
-//!   segmented configs IS counted in that config's total (it's a real
-//!   cost a production caller would pay every invocation in this
-//!   prototype -- no cross-run caching).
+//! Methodology:
+//! - Every request resolves redirects independently from the original URL so
+//!   short-lived signed redirect URLs are never reused across requests.
+//! - Configurations are interleaved per repeat to spread CDN caching effects.
+//! - Timed windows cover the HTTP transfer plus `sync_all()`; SHA-256
+//!   verification runs after the clock stops.
+//! - Segmented runs include the initial `Range` / `Content-Length` preflight.
 
 use std::collections::BTreeMap;
 use std::io::Read;

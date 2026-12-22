@@ -62,13 +62,8 @@ pub fn default_root() -> Result<PathBuf, SoldrError> {
 }
 
 /// The soldr version segment used by per-version `~/.soldr/v<X.Y.Z>/**`
-/// state. Source of truth for `SoldrPaths::versioned_root` and
-/// `SoldrPaths::versioned_shims_dir`. See zackees/soldr#743 for the
-/// layout RFC and zackees/soldr#742 for the first consumer.
-///
-/// Lives in `core` (not `fetch`, its historical home) so that `core`
-/// has no upward edge into `fetch` (#1490 Phase 0, edge E1);
-/// `fetch::MANAGED_SHIM_VERSION` remains as a re-export.
+/// state (`SoldrPaths::versioned_root`, `SoldrPaths::versioned_shims_dir`).
+/// Re-exported as `fetch::MANAGED_SHIM_VERSION`.
 pub const MANAGED_SHIM_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone)]

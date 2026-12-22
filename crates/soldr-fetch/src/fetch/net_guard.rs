@@ -1,58 +1,18 @@
-//! Make "this test performs no network I/O" an enforced invariant
-//! rather than a comment (soldr#2159).
+//! Test-only guard enforcing zero outbound HTTP activity.
 //!
-//! `cli_build_fetch_overlap` is built on the premise that its target
-//! needs no catalogue or network work. That premise held when the file
-//! was written and then silently stopped holding four separate times:
+//! When `SOLDR_TEST_NO_NETWORK=1` is set, constructing an HTTP client returns
+//! an immediate error naming the caller. Enforcing the check at HTTP client
+//! construction covers every fetch path—including modules with custom retry
+//! loops that do not route through [`super::retry::with_backoff`].
 //!
-//! | hole | closed by |
-//! |---|---|
-//! | `*-sys` catalogue + cmake/ninja | `SOLDR_USE_LEGACY_VENDORED_SYS`, `SOLDR_USE_SYSTEM_CMAKE` |
-//! | toolchain catalogue | `SOLDR_MANIFEST_DISABLE` (#2158) |
-//! | managed zig, host-native gnu | `SOLDR_NATIVE_GNU_LINK=0` (#2161) |
-//! | managed zig, cross gnu | stub `ZIG` (#2169) |
+//! The environment variable propagates to child `soldr` processes under
+//! `isolated_soldr_command`.
 //!
-//! Each fix was locally sufficient and globally incomplete, because the
-//! invariant was enforced by a growing list of opt-outs that had to be
-//! kept in step with production by hand. Nothing made a *new* fetch
-//! path fail; it just made the suite slow, and then it aborted against
-//! the 120s watchdog with no output naming the cause.
-//!
-//! This inverts that. `SOLDR_TEST_NO_NETWORK=1` makes constructing an
-//! HTTP client a hard error, so a fifth hole fails immediately and says
-//! which fetch opened it.
-//!
-//! The HTTP client is the chokepoint on purpose: it is the one thing
-//! every fetch needs, and unlike [`super::retry::with_backoff`] it has
-//! no bypass — `zig.rs` and `forge_dispatch.rs` keep their own retry
-//! loops, so a guard in the retry helper would have missed exactly the
-//! hole #2169 closed.
-//!
-//! # Which suites may arm this
-//!
-//! It propagates to child `soldr` processes: `isolated_soldr_command`
-//! does not `env_clear`, and this var is not in its removal list, so
-//! setting it on the parent reaches the children that actually fetch.
-//!
-//! Two boundaries make it wrong for most suites, both found by trying:
-//!
-//! **It cannot tell localhost from the internet.** It refuses *client
-//! construction*, not a destination. `manifest_lookup.rs` and
-//! `manifest_lookup_url_override.rs` spin up one-shot local HTTP
-//! servers and point soldr at them deliberately — arming the guard
-//! there would fail tests that are behaving exactly as intended.
-//!
-//! **A pass on a warm machine is not proof.** `cli_cargo_basic` passes
-//! with the guard armed here, but that is warm-cache evidence: a suite
-//! that would fetch a tool once on a cold runner turns into a hard CI
-//! failure the moment it is armed, because this errors rather than
-//! degrading. Arming a suite therefore needs an audit of what it can
-//! fetch on a *cold* machine, not a green local run.
-//!
-//! `cli_build_fetch_overlap` qualifies because it stubs cargo, rustc,
-//! rustup and zig, and every remaining fetch path it touches has an
-//! explicit opt-out — the four that #2158/#2161/#2169 had to find one
-//! at a time. That audit is what earns the guard, not the green run.
+//! Boundaries:
+//! * Blocks *all* HTTP client construction, including localhost test servers;
+//!   do not arm it in suites that intentionally query a local mock server.
+//! * Arm only in suites audited to perform no network fetches on a cold cache;
+//!   a passing local run on a warm cache is not sufficient proof.
 
 use crate::core::SoldrError;
 

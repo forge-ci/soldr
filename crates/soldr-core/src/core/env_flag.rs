@@ -1,48 +1,19 @@
-//! The one definition of "is this environment variable on" (soldr#2740).
+//! Boolean environment-variable parsing split by variable ownership.
 //!
-//! # Why this module exists
-//!
-//! soldr had five hand-rolled truthy parsers plus two inline spellings,
-//! mutually disagreeing, and the disagreement landed on trust boundaries:
-//!
-//! * `SOLDR_USE_SYSTEM_CMAKE=false` **enabled** the flag, routing around the
-//!   pinned, sha256-verified SDK to an unpinned system tool. That parser's
-//!   falsy set was `{empty, "0"}` -- it never excluded the word `false`.
-//! * `ZCCACHE_DISABLE=off` **disabled** the cache. That parser excluded `0`
-//!   and `false` but not `no`/`off`, so it disagreed with itself on a
-//!   variable whose name is the word "disable".
-//!
-//! Each parser looked correct in isolation. The defect existed only *between*
-//! them, which is why it survived review for so long.
-//!
-//! # Two populations, two rules
-//!
-//! One rule cannot serve both, and picking either one globally reintroduces a
-//! bug. The split is by *who owns the variable's value space*:
-//!
-//! | | Rule | Unknown value | For |
+//! | Function | Rule | Unknown value | Use for |
 //! |---|---|---|---|
-//! | [`flag`] | allowlist | **off** | `SOLDR_*`, `ZCCACHE_*` -- ours |
+//! | [`flag`] | allowlist | **off** | `SOLDR_*`, `ZCCACHE_*` (soldr-owned switches) |
 //! | [`foreign_flag`] | denylist | **on** | `RUSTC_BOOTSTRAP`, `GITHUB_ACTIONS`, `NO_COLOR` |
 //!
-//! **Owned switches must default unknown to off.** `ZCCACHE_DISABLE=maybe`
-//! silently turning the cache off is the failure mode, and it is worse for
-//! anything named `NO_*` or `*_DISABLE`, where an unrecognised value must
-//! never mean "disable". `SOLDR_NO_BOOTSTRAP` is the sharpest case: unknown
-//! reading as "on" would leave a user with no toolchain.
+//! Owned switches default unknown values to off so typos (e.g.,
+//! `ZCCACHE_DISABLE=maybe` or `SOLDR_NO_BOOTSTRAP=maybe`) never silently
+//! trigger a disable or security-boundary opt-out.
 //!
-//! **Foreign variables must default unknown to on**, because we do not get to
-//! define their value space. `RUSTC_BOOTSTRAP`'s real convention is `1` *or a
-//! crate name* (`RUSTC_BOOTSTRAP=serde`); an allowlist would read every
-//! crate-name form as unset. This is also why "reject unrecognised values
-//! loudly" was considered and rejected -- it would hard-fail soldr on a
-//! correct thing for a user to set.
+//! Foreign variables default unknown values to on because external tools define
+//! their own value spaces (for example, `RUSTC_BOOTSTRAP=serde` is truthy).
 //!
-//! # Choosing
-//!
-//! Per *variable*, at its call site, and deliberately. If you are adding a
-//! `SOLDR_*` switch, you want [`flag`]. Reach for [`foreign_flag`] only when
-//! the variable is defined by something outside this project.
+//! Choose per variable at the call site: use [`flag`] for any `SOLDR_*` /
+//! `ZCCACHE_*` switch and [`foreign_flag`] only for externally defined vars.
 
 /// Spellings that turn an owned switch on. Nothing else does.
 const OWNED_ON: &[&str] = &["1", "true", "yes", "on"];

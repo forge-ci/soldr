@@ -1,18 +1,11 @@
-//! Managed MSVC toolset bundle fetcher — the download-fallback half of
-//! soldr#1079 / soldr#2292.
+//! Managed MSVC toolset bundle fetcher.
 //!
-//! `soldr_cli_build::msvc_host` (re-exported by `soldr-cli`) probes the host for an installed
-//! Visual Studio C++ toolset via `vswhere.exe` first, and only reaches
-//! for this module when that probe comes back empty or the discovered
-//! toolset fails the ABI-compatibility check (see
-//! `msvc_host::is_compatible_vc_tools_version`). This module supplies
-//! the "or download it" half: a soldr-managed MSVC toolset bundle,
-//! repackaged the same way the `cmake`/`ninja` bundles in
-//! [`super::cmake_tools`] are — pinned version, sha256-verified,
-//! extracted under `~/.soldr/bin/syslib/msvc/<version>/<slug>/package/`.
-//!
-//! Bundle layout (forge recipe `msvc-<shape>` on
-//! zackees/soldr-toolchain), mirroring a real MSVC toolset root:
+//! Used as the download fallback by `soldr_cli_build::msvc_host` (re-exported
+//! by `soldr-cli`) when `vswhere.exe` finds no compatible Visual Studio C++
+//! toolset. Fetches a pinned, SHA-256-verified `msvc-<shape>` bundle from the
+//! soldr-toolchain catalogue (via [`super::syslib_common`]) into
+//! `~/.soldr/bin/syslib/msvc/<version>/<slug>/package/` with the standard
+//! `VC\Tools\MSVC\<ver>\` layout:
 //!
 //! ```text
 //! package/bin/Hostx64/x64/cl.exe
@@ -20,22 +13,9 @@
 //! package/lib/x64/...
 //! ```
 //!
-//! `msvc_host::MsvcHostLayout::synthesize_env_x64` treats this
-//! `package/` directory the same way it treats a `VC\Tools\MSVC\<ver>\`
-//! directory under a real VS install — same relative layout, same
-//! synthesis logic, just a different root.
-//!
-//! Only the `windows-x64` slug is published as of this writing; an
-//! `aarch64-pc-windows-msvc` host falls through to the catalogue-miss
-//! error naturally (no special-casing needed here — see
-//! [`host_slug_for`]).
-//!
-//! Stub-until-ingested, same as every other catalogue consumer in this
-//! module tree: when the soldr-toolchain catalogue has no row yet for
-//! `(msvc, MANAGED_MSVC_VERSION, slug)`, [`ensure_msvc_bundle`] surfaces
-//! the "not yet ingested" error from [`super::syslib_common`] and the
-//! caller decides how to report that (see `msvc_host`'s combined
-//! host-probe + download-failure error).
+//! Unsupported hosts (see [`host_slug_for`]) or missing catalogue rows return
+//! an error from [`ensure_msvc_bundle`] for `msvc_host` to report alongside
+//! its host-probe diagnostic.
 
 use std::path::{Path, PathBuf};
 
@@ -48,15 +28,10 @@ use crate::core::{SoldrError, SoldrPaths};
 /// See soldr#2292.
 pub const MANAGED_MSVC_VERSION: &str = "14.44.35207";
 
-/// Host triple → catalogue shape slug. MSVC is a HOST tool (it
-/// compiles for `*-pc-windows-msvc` targets but runs on the build
-/// machine), so the table keys on the host, not `--target` — same
-/// convention as [`super::cmake_tools::CMAKE_TOOL_HOSTS`].
-///
-/// Only `windows-x64` is published today. `aarch64-pc-windows-msvc` is
-/// deliberately absent: publishing that shape is tracked separately,
-/// and an absent table row is a clean "unsupported host" error instead
-/// of a table entry pointing at a bundle that doesn't exist yet.
+/// Host triple → catalogue shape slug. MSVC is a host tool, so the table keys
+/// on the host triple rather than `--target` (same convention as
+/// [`super::cmake_tools::CMAKE_TOOL_HOSTS`]). Unlisted hosts (such as
+/// `aarch64-pc-windows-msvc`) return an unsupported-host error.
 pub const MSVC_TOOL_HOSTS: &[(&str, &str)] = &[("x86_64-pc-windows-msvc", "windows-x64")];
 
 /// Catalogue slug for a host triple, if the host is supported.

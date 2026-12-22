@@ -229,7 +229,7 @@ fn cache_promotion_never_exposes_interrupted_temp_files() {
         .is_none());
 }
 
-// soldr#988 Phase 2: catalogue origin resolution.
+// Catalogue origin resolution.
 
 #[test]
 fn catalogue_url_defaults_to_pages_origin() {
@@ -245,9 +245,8 @@ fn catalogue_url_defaults_to_pages_origin() {
 
 #[test]
 fn catalogue_v1_json_parses_through_manifest_index() {
-    // Phase 2 must accept the v1 wire shape transparently — the
-    // top-level extras (schema_version, generated_at, origin)
-    // are unknown fields ManifestIndex must ignore.
+    // Accept the v1 wire shape transparently, ignoring top-level metadata
+    // fields (`schema_version`, `generated_at`, `origin`).
     let v1 = r#"{
             "schema_version": 1,
             "generated_at": "2026-06-27T00:00:00Z",

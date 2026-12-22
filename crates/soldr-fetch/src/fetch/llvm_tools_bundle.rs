@@ -1,36 +1,18 @@
-//! LLVM toolchain bundle fetcher — Phase A of soldr#997 (closes #934 +
-//! #942).
+//! Managed LLVM binutils bundle fetcher (`llvm-tools`).
 //!
-//! Distinct from [`crate::fetch::llvm`]: that module pulls the existing
-//! `zackees/clang-tool-chain-bins` LLVM build (the MSVC cross-compile
-//! bootstrap for blessed `soldr build` and explicit cargo-xwin
-//! fallback). This module
-//! consumes the **new** `recipes/llvm-tools-linux-x64/` catalogue row
-//! that bundles the same upstream LLVM 20.1.7 release archive
-//! whitelist-extracted to just the binutils we actually need:
+//! Consumes the soldr-toolchain `recipes/llvm-tools-linux-x64/` catalogue
+//! bundle (upstream LLVM `20.1.7`, filtered to the required cross-compile
+//! tools and C/C++ headers):
 //!
 //! ```text
 //! bin/{clang, clang++, clang-cl, lld, lld-link, llvm-lib, llvm-rc,
 //!      llvm-dlltool, llvm-strip, llvm-objcopy, llvm-ar, llvm-readobj}
 //! lib/libLLVM.so.<ver>
-//! lib/clang/<ver>/include/   ← cc-rs C/C++ headers
+//! lib/clang/<ver>/include/
 //! ```
 //!
-//! Why two LLVM modules?
-//!   * `llvm.rs` — MSVC-specific, version-pinned at 21.1.5, ships
-//!     pre-compressed `.tar.zst` per-host from
-//!     `clang-tool-chain-bins`. It pre-dates the `soldr-toolchain`
-//!     Phase A pipeline.
-//!   * `llvm_tools_bundle.rs` (this file) — the soldr#997 Phase A
-//!     bundle. Comes from soldr-toolchain's forge-built recipes; one
-//!     row per cross-compile-driver host (today: linux-x64 only;
-//!     linux-arm64 / macos-arm64 hosts to follow when soldr's
-//!     bootstrap supports them as drivers).
-//!
-//! Eventually `llvm.rs` and `llvm_tools_bundle.rs` should consolidate
-//! into a single module, but that needs a catalogue migration. Keep
-//! them separate until soldr#997 closes and the xwin lane proves the
-//! new pipeline is healthy.
+//! Separate from [`crate::fetch::llvm`], which fetches the `21.1.5` MSVC
+//! cross-compile toolchain from `clang-tool-chain-bins`.
 
 use std::path::PathBuf;
 
@@ -40,10 +22,7 @@ use crate::core::{SoldrError, SoldrPaths};
 /// recipe pins. Must match `LLVM_VERSION_DEFAULT` in the recipe file.
 pub const MANAGED_LLVM_TOOLS_VERSION: &str = "20.1.7";
 
-/// Catalogue layout: cross-compile-driver host → recipe slug. Today
-/// only linux x86_64 is wired. Linux arm64 + macOS arm64 hosts can
-/// be added when soldr's bootstrap matrix supports them as drivers
-/// (today the docker image is linux x86_64 only — see soldr#997).
+/// Cross-compile-driver host triple → catalogue recipe slug.
 pub const LLVM_TOOLS_HOSTS: &[(&str, &str)] = &[("x86_64-unknown-linux-gnu", "linux-x64-gnu")];
 
 /// Catalogue slug for a host triple.

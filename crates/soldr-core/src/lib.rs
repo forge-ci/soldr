@@ -1,20 +1,16 @@
-//! soldr-core — the foundation crate of the #1490 workspace split.
+//! `soldr-core` — shared foundation library for soldr workspace crates.
 //!
-//! Owns the shared types every other soldr crate reaches for: target
-//! triple resolution, `~/.soldr/` layout (`SoldrPaths` / `SoldrConfig`),
-//! `SoldrError`, the daemon wire schema (`core::wire`), the shared
-//! Windows Defender exclusion plumbing, and shared test helpers
-//! (`test_util`). No I/O beyond config files.
+//! Owns shared types, target triple resolution, `~/.soldr/` layout
+//! (`SoldrPaths` / `SoldrConfig`), `SoldrError`, daemon wire schema
+//! (`core::wire`), Windows Defender exclusion plumbing, binary relocation,
+//! and shared test helpers (`test_util`). No network I/O; filesystem access
+//! is limited to local config, state paths, and binary relocation.
 //!
-//! The `core` tree stays nested as `pub mod core;` (not flattened) so
-//! `crate::core::…` paths inside the moved files — and
-//! `soldr_cli::core::…` paths via the facade re-export — resolve
-//! unchanged (#1490 mechanics rule M1).
+//! `core` is exposed as a nested module (`pub mod core`) so internal crates
+//! and the `soldr-cli` facade share consistent `core::…` paths.
 
-#![allow(dead_code)]
-
-/// Neutral host-platform facade (#2493): the single selection site lives
-/// in `soldr-platform`; this crate calls only `crate::platform::…`.
+/// Neutral host-platform facade: OS selection lives in `soldr-platform`,
+/// and this crate accesses platform APIs through `crate::platform::…`.
 pub(crate) use soldr_platform as platform;
 
 pub mod build_log_meta;

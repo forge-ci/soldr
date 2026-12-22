@@ -1,77 +1,25 @@
-//! Toolchain-catalogue first asset resolver.
+//! Toolchain-catalogue asset resolver.
 //!
-//! Before consulting `api.github.com/repos/<owner>/<repo>/releases/...`
-//! the release-asset resolver consults the catalogue published by
-//! `zackees/soldr-toolchain` and served over GitHub Pages, for example:
+//! Resolves release and toolchain assets from the soldr-toolchain catalogue
+//! (`catalogue.v2.json`, with `catalogue.v1.json` fallback) before falling back
+//! to the live GitHub Releases API. Origins are ordered by `toolchain_origin`
+//! (redirect manifest, on-disk cache, built-in fallbacks) and fail over on
+//! network errors, timeouts, HTTP 404, or 5xx; content and integrity errors
+//! never fail over.
 //!
-//! ```text
-//! https://forge-ci.github.io/soldr-toolchain/catalogue.v2.json
-//! https://zackees.github.io/soldr-toolchain/catalogue.v2.json
-//! ```
+//! Entries are flat `(owner, repo, tag, asset)` rows carrying a required
+//! `sha256` pin plus either direct URLs (v1/v2) or multipart segments bound to
+//! a v2 `schema_version`, `generation`, and `publication_state`. Every hit must
+//! pass SHA-256 verification regardless of `SOLDR_TRUST_MODE`. Fetched indices
+//! are cached in a bounded, single-flight process-wide LRU per resolved config;
+//! unavailable catalogues degrade to an empty index.
 //!
-//! The origin is not a single constant: `toolchain_origin` resolves
-//! an ordered origin list from the redirect manifest (with an on-disk cache
-//! and a built-in fallback list), and a catalogue fetch fails over to the
-//! next origin on a network error, timeout, HTTP 404 or 5xx. Content and
-//! integrity errors never fail over.
-//!
-//! Migration (soldr#988): the legacy manifest-branch origin and its
-//! nightly job were retired in Phase 5. A catalogue miss on every origin
-//! degrades straight to the live GitHub Releases API. Use the catalogue's own
-//! producer (`scripts/build_catalogue_v1.py` on `zackees/soldr-toolchain`)
-//! to publish new entries.
-//!
-//! Schema (intentionally flat — one row per (owner, repo, tag, asset) —
-//! so the lookup is a single linear scan and the file is grep-friendly):
-//!
-//! ```json
-//! {
-//!   "entries": [
-//!     {
-//!       "owner": "zackees",
-//!       "repo":  "zccache",
-//!       "tag":   "1.12.9",
-//!       "asset": "zccache-x86_64-pc-windows-msvc.zip",
-//!       "url":   "https://github.com/zackees/zccache/releases/download/1.12.9/zccache-x86_64-pc-windows-msvc.zip",
-//!       "sha256": "0000...64hex"
-//!     }
-//!   ]
-//! }
-//! ```
-//!
-//! The index is fetched at most once per *resolved configuration* and
-//! cached in a bounded, single-flight, process-wide LRU keyed on that
-//! configuration (soldr#2951). Any failure — HTTP error, parse error,
-//! timeout, network — degrades silently to an empty index so the
-//! resolver falls back to the live GitHub Releases API. The integrity
-//! invariant ("a hit MUST sha256-verify against the manifest's pin") is
-//! the same trust posture as `apple_sdk` / `zig`: a mismatched download
-//! is a hard error regardless of `SOLDR_TRUST_MODE`.
-//!
-//! ## Env-var seams
-//!
-//! * `SOLDR_TOOLCHAIN_ORIGIN` — use exactly this catalogue origin (the
-//!   resolver builds `{origin}/catalogue.v2.json`); skips the redirect
-//!   manifest.
-//! * `SOLDR_TOOLCHAIN_CATALOGUE_URL` — override the full v1 URL (testing
-//!   + air-gapped mirrors). When set takes precedence over
-//!     `SOLDR_TOOLCHAIN_ORIGIN` and skips the redirect manifest.
-//! * `SOLDR_TOOLCHAIN_CATALOGUE_V2_URL` — override the full v2 URL; the v1
-//!   fallback uses `SOLDR_TOOLCHAIN_ORIGIN` or the built-in origins, never
-//!   the redirect manifest.
-//! * `SOLDR_TOOLCHAIN_REDIRECT_URL` / `SOLDR_TOOLCHAIN_REDIRECT=0` — see
-//!   `toolchain_origin`.
-//! * `SOLDR_MANIFEST_DISABLE=1` — skip the catalogue lookup entirely (and
-//!   with it the redirect manifest); the resolver falls through to the live
-//!   GitHub Releases API.
-//!
-//! ## Why a separate file from per-tool manifests?
-//!
-//! soldr-toolchain also publishes human-friendly per-tool manifests at
-//! `<origin>/<tool>/manifest.json`. `catalogue.v2.json` (with
-//! `catalogue.v1.json` fallback) is the flat, sha-bearing index used by
-//! runtime fetches that need a single `(owner, repo, tag, asset)` lookup
-//! before falling back to the live GitHub Releases API.
+//! Env-var overrides:
+//! * `SOLDR_TOOLCHAIN_ORIGIN` — pin catalogue origin (skips redirect manifest).
+//! * `SOLDR_TOOLCHAIN_CATALOGUE_V2_URL` — explicit v2 catalogue URL.
+//! * `SOLDR_TOOLCHAIN_CATALOGUE_URL` — explicit v1 catalogue URL (overrides origin).
+//! * `SOLDR_TOOLCHAIN_REDIRECT_URL` / `SOLDR_TOOLCHAIN_REDIRECT=0` — see `toolchain_origin`.
+//! * `SOLDR_MANIFEST_DISABLE=1` — disable catalogue lookup and redirect fetch.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -89,11 +37,9 @@ use super::toolchain_origin::{
 use crate::core::{SoldrError, SoldrPaths};
 use crate::platform::sync::Mutex;
 
-/// soldr#988 Phase 5 — full-URL override for the catalogue endpoint.
-/// When set takes precedence over the origin+filename composition
-/// (including `SOLDR_TOOLCHAIN_ORIGIN` and the redirect manifest). Test seam — lets integration tests
-/// point at a one-shot HTTP listener whose path doesn't match the
-/// canonical `/catalogue.v1.json`.
+/// Full-URL override for the v1 catalogue endpoint.
+/// When set, takes precedence over `SOLDR_TOOLCHAIN_ORIGIN` and the redirect
+/// manifest (used by air-gapped mirrors and one-shot test HTTP listeners).
 pub const TOOLCHAIN_CATALOGUE_URL_ENV_VAR: &str = "SOLDR_TOOLCHAIN_CATALOGUE_URL";
 
 /// Catalogue document name. Producers on `zackees/soldr-toolchain`
@@ -260,34 +206,16 @@ impl CatalogueConfig {
 /// exactly one; a test binary walks through a handful.
 pub const MAX_CACHED_CONFIGS: usize = 8;
 
-/// Parsed catalogues, most-recently-used first, keyed by the configuration
-/// that produced them.
+/// Bounded MRU cache of parsed catalogues, keyed by resolved configuration.
 ///
-/// soldr#2951: this was `OnceLock<Mutex<HashMap<String, &'static
-/// ManifestIndex>>>` -- unbounded, with caller-selected string keys, and a
-/// fresh `Box::leak` on every miss. Two concurrent misses each fetched and
-/// each leaked a duplicate. `Arc` in a bounded `Vec` means an eviction
-/// actually frees, and the bound is not a function of what callers ask for.
+/// Each configuration owns a [`CatalogueSlot`] (`OnceCell`) initialized once by
+/// the first caller; concurrent callers on the same configuration await that
+/// slot, while distinct configurations fetch concurrently. The cache mutex is
+/// held only for slot lookup/insertion and never across [`fetch_for`].
 ///
-/// # Single-flight without a lock held across the fetch (soldr#3836)
-///
-/// Each configuration owns a [`CatalogueSlot`], a `OnceCell` initialised by
-/// whichever caller reaches it first; concurrent callers on one configuration
-/// await that one fetch and the second finds a hit. The cache lock itself is
-/// a `soldr_platform::sync` critical section held only to find or insert the
-/// slot -- never across [`fetch_for`], whose network retries can outlast the
-/// lock watchdog's hold limit. It previously was a `crate::platform::sync::AsyncMutex` held
-/// across the fetch, which serialised distinct configurations behind one
-/// network round trip and would have deadlocked silently on re-entry.
-///
-/// Re-entry is still forbidden for one configuration: nothing reachable from
-/// `fetch_for` may call [`get_or_fetch`] for the configuration it is
-/// fetching, or that caller would await its own cell. Distinct
-/// configurations no longer serialise against each other.
-///
-/// Most-recently-used first, so eviction is `truncate` and a hit is a
-/// `remove` + `insert(0)`. Evicting a slot whose fetch is still in flight is
-/// harmless: its waiters hold their own `Arc` and still receive the result.
+/// Re-entry for the same configuration is forbidden (nothing reachable from
+/// `fetch_for` may call [`get_or_fetch`] for the same configuration). Evicting
+/// a slot with an in-flight fetch is safe because waiters retain their `Arc`.
 type CatalogueEntries = Vec<(CatalogueConfig, CatalogueSlot)>;
 
 /// One configuration's catalogue, fetched at most once per residency.
@@ -464,9 +392,8 @@ async fn fetch_for(config: &CatalogueConfig) -> FetchedCatalogue {
     }
 }
 
-/// One attempt at the configured catalogue, used by [`fetch_for`] under the
-/// retry wrapper. soldr#988 Phase 5: the legacy `manifest`-branch fallback was
-/// removed along with its origin and refresh workflow.
+/// One attempt at the configured catalogue, invoked by [`fetch_for`] under the
+/// retry wrapper.
 async fn fetch_configured_once(
     config: &CatalogueConfig,
     origins: &[String],
@@ -677,10 +604,9 @@ async fn fetch_v2_index_from(url: &str) -> Result<ManifestIndex, SoldrError> {
     Ok(index)
 }
 
-/// soldr#988 Phase 2 — `soldr toolchain catalogue` verb. Resolves the
-/// origin list (redirect manifest, cache, built-ins), GETs the v1 catalogue
-/// from the first origin that serves it, and prints either a human-readable
-/// summary or the stable JSON form.
+/// `soldr toolchain catalogue` verb: resolves the origin list (redirect
+/// manifest, cache, built-ins), fetches the catalogue from the first available
+/// origin, and prints either a human-readable summary or JSON output.
 pub async fn run_toolchain_catalogue(json: bool) -> Result<i32, SoldrError> {
     let mut plan = OriginPlan::from_env();
     let explicit_url = trimmed_env(crate::core::EnvKey::SoldrToolchainCatalogueUrl);

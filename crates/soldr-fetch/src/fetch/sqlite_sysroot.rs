@@ -1,7 +1,6 @@
-//! SQLite (libsqlite3) sysroot fetcher — soldr#1064 Phase B.
+//! SQLite (`libsqlite3`) sysroot fetcher.
 //!
-//! Consumes the soldr-toolchain `recipes/sqlite-<platform>/` catalogue
-//! rows. Each row ships:
+//! Consumes the soldr-toolchain `recipes/sqlite-<platform>/` catalogue rows:
 //!
 //! ```text
 //! lib/libsqlite3.{a,lib}
@@ -9,15 +8,10 @@
 //! include/{sqlite3.h, sqlite3ext.h}
 //! ```
 //!
-//! When `libsqlite3-sys` is in the transitive deps and the catalogue
-//! row is ingested, the blessed path exports:
-//!
-//!   * `LIBSQLITE3_SYS_USE_PKG_CONFIG=1`
-//!   * `PKG_CONFIG_PATH=<sysroot>/lib/pkgconfig:$PKG_CONFIG_PATH`
-//!
-//! This is the highest-cost crate in the in-scope list (35-47s per
-//! lane for the SQLite amalgamation compile). Mirrors
-//! [`super::openssl_sysroot`]'s stub-until-ingested shape.
+//! When `libsqlite3-sys` is in the transitive dependencies, blessed builds
+//! export `LIBSQLITE3_SYS_USE_PKG_CONFIG=1` and
+//! `PKG_CONFIG_PATH=<sysroot>/lib/pkgconfig` so `libsqlite3-sys` links the
+//! precompiled archive instead of compiling the SQLite amalgamation.
 
 use std::path::PathBuf;
 
@@ -93,10 +87,4 @@ mod tests {
         assert!(u.contains("/sqlite/3.46.0/linux-arm64-musl/"));
         assert!(u.ends_with("/bundle.tar.zst"));
     }
-
-    // The original `ensure_sqlite_sysroot_returns_not_yet_ingested` test
-    // was removed in the soldr#1064 phase B follow-up: sqlite 3.46.0 IS
-    // ingested into the live catalogue, so this function now returns a
-    // real sysroot path or a network error. End-to-end coverage runs in
-    // the cross-compile lanes that build against `libsqlite3-sys`.
 }

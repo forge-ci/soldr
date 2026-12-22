@@ -1,37 +1,20 @@
-//! Managed CMake + Ninja bundle fetchers — soldr's answer to "use
-//! whatever cmake/make happens to be on PATH".
+//! Managed CMake and Ninja host-tool bundle fetchers.
 //!
-//! Motivation (2026-07-01): a `pip install soldr` build on a Windows
-//! dev box died inside `libz-ng-sys`'s cmake configure step because
-//! the system PATH resolved `cmake` to a pip-installed wheel and
-//! `make` to the MSYS-flavored binary bundled by an unrelated pip
-//! package (`zcmds_win32`). CMake picked the "MSYS Makefiles"
-//! generator, the MSYS make path-mangled MSVC flags (`/nologo` →
-//! `C:\Program Files\Git\nologo.obj`), and the try-compile exploded.
-//! None of that is soldr's PATH to fix — but soldr builds should
-//! never have been at its mercy in the first place.
+//! Fetches pinned upstream Kitware CMake and Ninja binaries from the
+//! soldr-toolchain catalogue (`cmake-<shape>` / `ninja-<shape>`) so blessed
+//! `soldr build` can export a known-good `CMAKE` and `CMAKE_GENERATOR=Ninja`
+//! to cmake-based `*-sys` build scripts rather than depending on ambient
+//! `PATH` tools. See `blessed_build::inject_cmake_tooling` for env injection.
 //!
-//! These fetchers pull pinned upstream-official binaries (Kitware
-//! CMake, ninja-build ninja) repackaged as soldr-toolchain catalogue
-//! bundles, so the blessed `soldr build` path can export a known-good
-//! `CMAKE` + `CMAKE_GENERATOR=Ninja` combination to every cmake-based
-//! `*-sys` build script (libz-ng-sys, zstd-sys, ...) instead of
-//! trusting the machine. See `blessed_build::inject_cmake_tooling`
-//! for the env-injection side.
-//!
-//! Bundle layout (forge recipes `cmake-<shape>` / `ninja-<shape>` on
-//! zackees/soldr-toolchain):
+//! Bundle layout:
 //!
 //! ```text
 //! cmake bundle: bin/cmake(.exe) bin/ctest(.exe) bin/cpack(.exe)
-//!               share/cmake-<major.minor>/...   ← module tree
+//!               share/cmake-<major.minor>/...
 //! ninja bundle: bin/ninja(.exe)
 //! ```
 //!
-//! Stub-until-ingested: like every other catalogue consumer, when the
-//! catalogue has no row for (tool, version, slug) the ensure fns error
-//! and the caller falls through to system cmake — nothing breaks
-//! before the assets land.
+//! If no catalogue row exists for the host, callers fall back to system CMake.
 
 use std::path::{Path, PathBuf};
 
