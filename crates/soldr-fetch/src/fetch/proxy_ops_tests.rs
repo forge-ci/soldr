@@ -1,6 +1,6 @@
-//! forge-ci/soldr#4316 slice 2: routes, the URL -> digest index, per-route
-//! verifiers and mutable-index revalidation, through a real `soldr proxy`
-//! over a loopback upstream that counts requests per path.
+//! Integration tests for `soldr proxy` routes, URL -> digest index,
+//! per-route verifiers, and mutable-index revalidation over a loopback
+//! upstream counting requests per path.
 
 use kernal_api::rt::tokio;
 use std::collections::HashMap;

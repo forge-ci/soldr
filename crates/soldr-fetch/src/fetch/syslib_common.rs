@@ -1,31 +1,18 @@
-//! Shared download + extract for soldr#1064 Phase B `*-sys` C library
-//! catalogue distribution.
+//! Shared download and extraction helper for prebuilt `*-sys` C library
+//! catalogue bundles.
 //!
-//! Each `<lib>_sysroot.rs` consumer module calls
-//! [`ensure_syslib_bundle`] with its own `(lib_name, version, slug)`
-//! tuple. The helper:
+//! Each `<lib>_sysroot.rs` consumer calls [`ensure_syslib_bundle`] with its
+//! `(lib_name, version, slug)` tuple. The helper:
 //!
 //! 1. Resolves the catalogue URL via [`asset_url_for`].
-//! 2. Looks up the matching `sha256` in the toolchain catalogue
-//!    (already cached process-wide by [`super::manifest_lookup`]).
-//!    If the catalogue doesn't list the URL yet, the helper returns
-//!    the existing "not yet ingested" error so callers fall through
-//!    to the crate's vendored compile, exactly like the original
-//!    `openssl_sysroot.rs` stub did.
-//! 3. Downloads + sha256-verifies + extracts the `tar.zst` bundle
-//!    into `~/.soldr/sdk/syslib/<lib>/<version>/<slug>/` under a
-//!    `.complete` sentinel file. Re-invocations after a successful
-//!    extract are a stat call.
-//! 4. Returns the sysroot root path (the directory containing
-//!    `package/` from the forge artifact, lifted up so callers see
-//!    `lib/` + `include/` + `lib/pkgconfig/` directly).
-//!
-//! Why a shared helper instead of inlining in each consumer module?
-//! The six `*-sys` libs ship the exact same payload shape (forge
-//! produces `package/lib/...`, `package/include/...`,
-//! `package/lib/pkgconfig/...` for every one). Hard-coding the
-//! same flow six times would just be six copies of the same bug
-//! site.
+//! 2. Looks up the matching `sha256` in the process-wide toolchain catalogue
+//!    ([`super::manifest_lookup`]); if absent, returns a catalogue-miss error
+//!    so callers can fall back to the crate's vendored build.
+//! 3. Downloads, SHA-256-verifies, and extracts the `tar.zst` bundle into
+//!    `~/.soldr/sdk/syslib/<lib>/<version>/<slug>/` behind a `.complete`
+//!    sentinel so subsequent calls are a stat check.
+//! 4. Returns the extracted sysroot root (`lib/`, `include/`,
+//!    `lib/pkgconfig/`).
 
 use kernal_api::archive::streaming;
 use kernal_api::hash::Sha256Hasher;

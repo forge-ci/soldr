@@ -24,12 +24,10 @@ pub const MINGW_W64_GCC_SLUG: &str = "windows-x64-gnu";
 /// mingw versions agree.
 pub const MINGW_W64_SYSROOT_TOOL: &str = "mingw-w64-sysroot";
 
-/// Linux-hosted MinGW-w64 **cross** gcc toolchain (soldr-toolchain#114
-/// Phase 2 / soldr#2336). A relocatable `x86_64-w64-mingw32-{gcc,g++,ar,
-/// ranlib,dlltool,windres,ld}` toolchain built from conda-forge, so a
-/// Linux host can compile + link win-gnu with a real gcc driver (the
-/// maintainer-chosen path — gcc kept, not zig). Published under the HOST
-/// platform slug (where the toolchain runs), like `gnu-linux-toolchain`.
+/// Linux-hosted MinGW-w64 **cross** gcc toolchain. A relocatable
+/// `x86_64-w64-mingw32-{gcc,g++,ar,ranlib,dlltool,windres,ld}` toolchain built
+/// from conda-forge so a Linux host can compile and link win-gnu with gcc.
+/// Published under the host platform slug, like `gnu-linux-toolchain`.
 pub const MINGW_W64_CROSS_TOOL: &str = "mingw-w64-cross";
 pub const MINGW_W64_CROSS_VERSION: &str = "mingw-w64-gcc-15.3.0";
 pub const MINGW_W64_CROSS_HOST_SLUG: &str = "linux-x64-gnu";
@@ -41,9 +39,8 @@ pub fn current_host_supports_mingw_w64_gcc() -> bool {
         && crate::platform::host::facts::arch() == crate::platform::host::facts::HostArch::X86_64
 }
 
-/// The Linux-hosted mingw cross toolchain is published for the
-/// `linux-x64-gnu` host only (Phase 2). Other non-Windows hosts (macOS,
-/// linux-arm) have no cross bundle yet.
+/// Returns `true` when the host has a published Linux-hosted MinGW cross
+/// toolchain bundle (`linux-x64-gnu`).
 pub fn current_host_supports_mingw_w64_cross() -> bool {
     crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux
         && crate::platform::host::facts::arch() == crate::platform::host::facts::HostArch::X86_64
@@ -108,10 +105,9 @@ pub fn mingw_w64_sysroot_asset_url_for(version: &str, slug: &str) -> String {
     super::syslib_common::asset_url_for(MINGW_W64_SYSROOT_TOOL, version, slug)
 }
 
-/// Fetch the Linux-hosted mingw cross gcc toolchain
-/// (soldr-toolchain#114 Phase 2). Returns the bundle root; the cross
-/// tools live under `bin/x86_64-w64-mingw32-*` and the toolchain carries
-/// its own mingw sysroot, so the gcc driver resolves headers/CRT itself.
+/// Fetch the Linux-hosted MinGW cross gcc toolchain. Returns the bundle root;
+/// cross tools live under `bin/x86_64-w64-mingw32-*` with an embedded mingw
+/// sysroot so the gcc driver resolves headers and CRT directly.
 pub async fn ensure_mingw_w64_cross(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
     super::syslib_common::ensure_syslib_bundle(
         paths,
@@ -167,13 +163,10 @@ pub fn cross_env_for_target(bundle_root: &Path, target_triple: &str) -> Vec<(Str
 }
 
 /// Prepare the compiler/linker env for `soldr build --target
-/// x86_64-pc-windows-gnu` (soldr#2336). Windows x64 host → managed
-/// WinLibs gcc bundle; Linux x64 host → managed conda-forge mingw
-/// **cross** toolchain (soldr-toolchain#114 Phase 2, PE-link-proven);
-/// any other host → a clear error. Returns the `bin/` dir to prepend to
-/// PATH plus the target-scoped cc-rs/cargo env pairs — so the blessed
-/// build's host-branch stays a single call and this policy lives in the
-/// fetch crate beside the bundles it selects.
+/// x86_64-pc-windows-gnu`. Windows x64 hosts use the managed WinLibs gcc
+/// bundle; Linux x64 hosts use the managed conda-forge MinGW cross toolchain;
+/// other hosts return an error. Returns the `bin/` dir to prepend to `PATH`
+/// plus target-scoped cc-rs/cargo env pairs.
 pub async fn prepare_win_gnu_env(
     paths: &SoldrPaths,
     target_triple: &str,
@@ -426,8 +419,8 @@ mod tests {
 
     #[test]
     fn cross_env_points_at_mingw32_prefixed_drivers() {
-        // soldr-toolchain#114 Phase 2: Linux-host cross toolchain uses
-        // `bin/x86_64-w64-mingw32-*`, not a Windows `bin/gcc.exe`.
+        // Linux-host cross toolchain uses `bin/x86_64-w64-mingw32-*`, not a
+        // Windows `bin/gcc.exe`.
         let root = Path::new("/soldr/mingw-cross");
         let env = cross_env_for_target(root, "x86_64-pc-windows-gnu");
         for (key, _) in &env {

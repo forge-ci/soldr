@@ -1,7 +1,6 @@
-//! bzip2 (libbz2) sysroot fetcher — soldr#1064 Phase B.
+//! bzip2 (`libbz2`) sysroot fetcher.
 //!
-//! Consumes the soldr-toolchain `recipes/bzip2-<platform>/` catalogue
-//! rows. Each row ships:
+//! Consumes the soldr-toolchain `recipes/bzip2-<platform>/` catalogue rows:
 //!
 //! ```text
 //! lib/libbz2.{a,lib}
@@ -9,14 +8,9 @@
 //! include/bzlib.h
 //! ```
 //!
-//! When `bzip2-sys` is in the transitive deps and the catalogue row is
-//! ingested, the blessed path exports `PKG_CONFIG_PATH` pointing at the
-//! materialized `lib/pkgconfig/` directory so `bzip2-sys`' build.rs
-//! uses pkg-config to locate the precompiled libbz2 instead of
-//! recompiling the in-tree bzip2 sources (1-3s).
-//!
-//! Lowest-cost crate in the in-scope list — included for completeness
-//! since the recipe pattern is identical.
+//! When `bzip2-sys` is in the transitive dependencies, blessed builds export
+//! `PKG_CONFIG_PATH` pointing at `lib/pkgconfig/` so `bzip2-sys` links the
+//! precompiled `libbz2` instead of compiling in-tree sources.
 
 use std::path::PathBuf;
 

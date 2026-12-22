@@ -39,7 +39,6 @@ pub const MANAGED_APPLE_SDK_URL: &str =
 pub const MANAGED_APPLE_SDK_SHA256: &str =
     "6f9dec0ac082309c4a2ee25733c2c40324f5d059e89b1e073db53462d62d2ff4";
 
-const SDKROOT_ENV_VAR: &str = "SDKROOT";
 const LEGACY_APPLE_SDK_VERSION: &str = "11.3";
 const APPLE_SDK_EXTRACTION_FORMAT: &str = "apple-sdk-extract-v2";
 

@@ -4,8 +4,6 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-const CHILD_ROOT: &str = "SOLDR_TEST_EXTRACT_CHILD_ROOT";
-const CHILD_DEST: &str = "SOLDR_TEST_EXTRACT_CHILD_DEST";
 const CHILD_TEST: &str = "fetch::extract_cache::process_tests::killed_extraction_recovers";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 

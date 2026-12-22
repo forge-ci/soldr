@@ -1,36 +1,12 @@
-//! Per-phase startup timing emitted to stderr when
-//! `SOLDR_PROFILE_STARTUP=1` is set. The hot user-visible path —
-//! `RUSTC_WRAPPER=soldr` invoked by cargo 100+ times per build —
-//! pays ~47 ms per invocation post-zccache-1.9.0 (issue #440). To
-//! pick which lever (process startup, ensure_dirs, registry upsert,
-//! IPC connect, …) actually matters, the wrapper code marks each
-//! phase boundary; this module prints the deltas at exit.
+//! Per-phase startup and per-invocation compile timing emitted to stderr when
+//! `SOLDR_PROFILE_STARTUP` is set to a non-empty value.
 //!
-//! Zero cost when the env var is unset: `WrapperProfile::new()`
-//! returns a `disabled` instance whose `mark()` and `finish()`
-//! short-circuit immediately. No allocation, no `Instant::now()` —
-//! we don't want the diagnostic itself to skew measurements.
+//! Zero cost when unset: [`WrapperProfile::new`] returns a disabled instance
+//! whose `mark()` and `finish()` short-circuit without allocating or calling
+//! `Instant::now()`.
 //!
-//! The output goes to stderr (where cargo's own progress lines
-//! live) and is prefixed with `soldr-profile:` so downstream
-//! scrapers can grep for it without false matches against ordinary
-//! soldr log lines:
-//!
-//! ```text
-//! soldr-profile: wrapper invocation breakdown (process_pid=12345)
-//! soldr-profile:                 main_entry  +    87 µs
-//! soldr-profile:           args_collected  +    21 µs
-//! soldr-profile:         relocate_checked  +    18 µs
-//! soldr-profile:     wrapper_dispatch_in  +     3 µs
-//! soldr-profile:    record_target_dir_done  +   412 µs
-//! soldr-profile:        before_zccache_exec  +    72 µs
-//! soldr-profile:                       total       613 µs
-//! ```
-//!
-//! See issue #440 acceptance criterion #1 — "A measurement of
-//! soldr's per-invocation overhead on Linux, broken into: process
-//! startup, arg parse, env read, IPC connect, request marshal,
-//! response decode, exit."
+//! All output lines are prefixed with `soldr-profile:` and flushed with a
+//! single `stderr` write so parallel compiler invocations do not interleave.
 
 use std::time::Instant;
 
@@ -169,8 +145,8 @@ impl WrapperProfile {
 }
 
 // ---------------------------------------------------------------------------
-// Per-invocation compile timing (soldr#3800 PR 1). Same gate as
-// `WrapperProfile`, same `soldr-profile:` stderr prefix, one line per compile.
+// Per-invocation compile timing. Same gate as `WrapperProfile`, same
+// `soldr-profile:` stderr prefix, one line per compile.
 // ---------------------------------------------------------------------------
 
 /// Marker rustc's JSON diagnostics carry on the line that announces the

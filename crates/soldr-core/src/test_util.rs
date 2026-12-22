@@ -15,29 +15,13 @@
 //! What remains here is the Windows leaked-daemon diagnostic (issue #780) and
 //! the shared process-env lock.
 // ---------------------------------------------------------------------------
-// Windows leaked-daemon diagnostic (issue #780).
+// Windows leaked-daemon diagnostic.
 //
-// During PR #779 validation, the soldr-cli lib test binary on Windows
-// exited with STATUS_STACK_BUFFER_OVERRUN (0xc0000409) AFTER all
-// individual tests reported success. The working hypothesis is that
-// one of soldr's spawned subprocesses (zccache-daemon, soldr-daemon)
-// keeps a stdio handle inherited from the captured test process
-// alive past test teardown, and Windows' fast-fail mechanism trips
-// at DLL_PROCESS_DETACH. Issue #692 documents an analogous earlier
-// instance with `cli_cargo_native_cc` skips still in place.
-//
-// `tasklist_snapshot_soldr_daemons` is the diagnostic primitive #780's
-// acceptance criteria asked for: a CI-callable helper that surfaces
-// any leftover soldr-managed daemon process so a `0xc0000409` exit is
-// actionable instead of opaque. The parser is deliberately tolerant
-// of `tasklist` quirks ("INFO: No tasks…" header, CSV quoting,
-// trailing CR/LF) so a CI snippet like
-//
-//   if: failure()
-//   run: cargo test ... ; powershell -Command "tasklist /FI 'IMAGENAME eq zccache-daemon.exe'"
-//
-// remains a backstop while the in-process call gives Rust tests the
-// same data without shelling out themselves.
+// `tasklist_snapshot_soldr_daemons` enumerates lingering soldr-managed daemon
+// processes via `tasklist /FO CSV /NH` so Windows test teardowns can surface
+// processes holding inherited stdio handles open. The CSV parser tolerates
+// `tasklist` quirks (`INFO: No tasks…` notices, CSV quoting, and CR/LF).
+// ---------------------------------------------------------------------------
 
 /// One row from a `tasklist /FO CSV /NH` enumeration.
 #[derive(Debug, Clone, PartialEq, Eq)]

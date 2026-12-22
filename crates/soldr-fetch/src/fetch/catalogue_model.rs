@@ -102,6 +102,8 @@ pub(super) struct WireV2Catalogue {
     schema_version: u32,
     generation: String,
     publication_state: PublicationStateBinding,
+    // Accepted under #[serde(deny_unknown_fields)] wire contract.
+    #[allow(dead_code)]
     #[serde(default)]
     generated_at: Option<String>,
     #[serde(default)]
@@ -149,13 +151,6 @@ pub(super) struct PublicationState {
     published_at: u64,
     retained_generations: Vec<RetainedGeneration>,
     parts_by_sha256: std::collections::BTreeMap<String, PublishedPartIndex>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GitObject {
-    commit: String,
-    tree: String,
 }
 
 #[derive(Deserialize)]

@@ -1,4 +1,4 @@
-//! Source-tree acquisition via GitHub codeload zips (soldr#2310, Phase 1).
+//! Source-tree acquisition via GitHub codeload zips.
 //!
 //! Unlike [`super::archive`], which is binary-name oriented and writes a
 //! single named binary into `paths.bin/<name>-<ver>/`, this module streams

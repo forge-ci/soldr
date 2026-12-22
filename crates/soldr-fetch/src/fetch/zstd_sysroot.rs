@@ -1,7 +1,6 @@
-//! zstd (libzstd) sysroot fetcher — soldr#1064 Phase B.
+//! zstd (`libzstd`) sysroot fetcher.
 //!
-//! Consumes the soldr-toolchain `recipes/zstd-<platform>/` catalogue
-//! rows. Each row ships:
+//! Consumes the soldr-toolchain `recipes/zstd-<platform>/` catalogue rows:
 //!
 //! ```text
 //! lib/libzstd.{a,lib}
@@ -9,21 +8,11 @@
 //! include/{zstd.h, zdict.h, zstd_errors.h}
 //! ```
 //!
-//! When the workspace's transitive deps include `zstd-sys` and the
-//! catalogue row for the active target is ingested, the blessed build
-//! path exports:
-//!
-//!   * `ZSTD_SYS_USE_PKG_CONFIG=1`
-//!   * `PKG_CONFIG_PATH=<sysroot>/lib/pkgconfig:$PKG_CONFIG_PATH`
-//!
-//! so `zstd-sys`' build script links against the precompiled libzstd
-//! instead of recompiling 11-15s of C source on every fresh checkout.
-//!
-//! Mirrors [`super::openssl_sysroot`]'s stub-until-ingested shape.
-//! Asset population happens via the soldr-toolchain forge pipeline;
-//! until those rows land, `ensure_zstd_sysroot` returns the
-//! "not yet ingested" error and the caller falls through to the
-//! crate's vendored compile.
+//! When `zstd-sys` is in the transitive dependencies, blessed builds export
+//! `ZSTD_SYS_USE_PKG_CONFIG=1` and `PKG_CONFIG_PATH=<sysroot>/lib/pkgconfig`
+//! so `zstd-sys` links the precompiled archive instead of compiling C sources.
+//! If no catalogue row exists for the target, callers fall back to the crate's
+//! vendored build.
 
 use std::path::PathBuf;
 
@@ -126,12 +115,4 @@ mod tests {
         assert!(u.contains("/zstd/1.5.7/linux-x64-musl/"));
         assert!(u.ends_with("/bundle.tar.zst"));
     }
-
-    // The original `ensure_zstd_sysroot_returns_not_yet_ingested` unit
-    // test was removed in the soldr#1064 phase B follow-up: now that the
-    // zstd 1.5.7 bundle IS ingested into the live catalogue, this
-    // function returns either a real sysroot path (catalogue reachable)
-    // or a network error (catalogue unreachable). Neither is a stable
-    // unit-test signal. The end-to-end smoke is exercised in the cross-
-    // compile lanes that run `cargo build` against the *-sys crate.
 }

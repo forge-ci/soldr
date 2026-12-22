@@ -1,5 +1,4 @@
-//! Distinguishes genuine CI-released `soldr` binaries from dev/manual
-//! builds (soldr#1597 Phase 2).
+//! Distinguishes CI-released `soldr` binaries from local dev builds.
 //!
 //! `build.rs` turns a CI-only `SOLDR_RELEASE_CI=1` env var (set solely by
 //! `auto-release.yml`'s publish step) into a compile-time

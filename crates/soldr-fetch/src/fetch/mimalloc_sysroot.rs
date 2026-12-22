@@ -1,24 +1,17 @@
-//! mimalloc sysroot fetcher — soldr#1064 Phase B.
+//! mimalloc sysroot fetcher.
 //!
-//! Consumes the soldr-toolchain `recipes/mimalloc-<platform>/`
-//! catalogue rows. Each row ships:
+//! Consumes the soldr-toolchain `recipes/mimalloc-<platform>/` catalogue rows:
 //!
 //! ```text
 //! lib/libmimalloc.{a,lib}
 //! include/mimalloc.h
 //! ```
 //!
-//! When `libmimalloc-sys` is in the transitive deps and the catalogue
-//! row is ingested, the blessed path injects Cargo build-script
-//! override config for `links = "mimalloc"`:
-//!
-//!   * `target.<triple>.mimalloc.rustc-link-lib=["static=mimalloc"]`
-//!   * `target.<triple>.mimalloc.rustc-link-search=["<sysroot>/lib"]`
-//!   * `target.<triple>.mimalloc.metadata_include_dir="<sysroot>/include"`
-//!
-//! That target-scoped Cargo config skips `libmimalloc-sys`' build.rs
-//! entirely. This is deliberately not an environment variable:
-//! `libmimalloc-sys` v0.1.49 has no `MIMALLOC_OVERRIDE` hook.
+//! When `libmimalloc-sys` is in the transitive dependencies, blessed builds
+//! inject Cargo build-script override config for `links = "mimalloc"`
+//! (`rustc-link-lib=["static=mimalloc"]`, `rustc-link-search=["<sysroot>/lib"]`,
+//! `metadata_include_dir="<sysroot>/include"`), skipping `build.rs` because
+//! `libmimalloc-sys` has no env-var override hook.
 
 use std::path::PathBuf;
 

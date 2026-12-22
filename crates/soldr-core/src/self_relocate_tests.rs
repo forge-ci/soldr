@@ -78,10 +78,8 @@ fn ensure_relocated_exe_copies_to_hash_keyed_runtime_dir() {
 
 #[test]
 fn relocation_dir_name_is_hash_free_only_for_official_builds() {
-    // soldr#1597 Phase 3: dev/manual builds keep the hash-keyed name
-    // unconditionally (same-version-different-content safety); only
-    // an official (auto-release.yml-stamped) build gets the
-    // hash-free, version-rooted name.
+    // Dev builds keep the hash-keyed name unconditionally; only official
+    // release builds use the hash-free `v{VERSION}` name.
     assert_eq!(relocation_dir_name("1.2.3", "deadbeef"), "v1.2.3-deadbeef");
 }
 
@@ -407,12 +405,9 @@ fn runtime_gc_removes_stale_dirs_and_skips_current_and_fresh() {
 
 #[test]
 fn runtime_gc_treats_hash_free_dirs_identically_to_hash_keyed_dirs() {
-    // soldr#1597 Phase 4: purge_stale_runtime_copies operates on any
-    // directory under the runtime root by ledger stamp alone, with no
-    // dependence on the naming scheme. A hash-free `v{VERSION}/` dir
-    // (official builds, Phase 3) must GC exactly like a hash-keyed
-    // `v{VERSION}-{hash}/` dir (dev builds) — no code change needed
-    // here, this locks that in as a regression test.
+    // `purge_stale_runtime_copies` inspects ledger stamps regardless of
+    // directory naming, so hash-free `v{VERSION}/` (official) and hash-keyed
+    // `v{VERSION}-{hash}/` (dev) directories are collected identically.
     let temp = TempDir::new().expect("tempdir");
     let root = temp.path().join("runtime").join("soldr-daemon");
     fs::create_dir_all(&root).expect("create runtime root");

@@ -1,34 +1,16 @@
-//! Soldr-owned compile concurrency limit (soldr#1761).
+//! Single resolution point for soldr's compile concurrency limit.
 //!
-//! # Why this exists
-//!
-//! The real gate on concurrent rustc processes is the embedded zccache
-//! daemon's semaphore, and soldr never set it: `zccache_embedded.rs`
-//! passed `ServiceLimits::default()`, so the vendored default always
-//! governed. The only knob was `ZCCACHE_MAX_PARALLEL_COMPILES` — a
-//! zccache-namespaced variable that has to be present in the
-//! environment the *long-lived daemon* inherited, which is easy to get
-//! wrong and impossible to discover from soldr's own surface.
-//!
-//! Worse, two layers sized themselves from two different expressions:
-//! zccache's semaphore defaulted to `available_parallelism() - 1` while
-//! soldr's outer `expected_compile_slots()` defaulted to
-//! `available_parallelism()` with no `- 1`. The admission queue and the
-//! thing it admits into disagreed about how many slots existed.
-//!
-//! This module is the single resolution point. Both layers now size
-//! from [`resolve_compile_jobs`], so there is exactly one number.
+//! Both the admission layer and the embedded zccache compile service size
+//! their semaphore from [`resolve_compile_jobs`], keeping slot counts
+//! consistent across layers.
 //!
 //! # Precedence
+//! 1. `SOLDR_JOBS`
+//! 2. `[jobs] max_parallel_compiles` in `config.toml`
+//! 3. `ZCCACHE_MAX_PARALLEL_COMPILES` (compatibility fallback)
+//! 4. [`default_compile_jobs`]
 //!
-//! 1. `SOLDR_JOBS` — soldr's own knob.
-//! 2. `[jobs] max_parallel_compiles` in `config.toml`.
-//! 3. `ZCCACHE_MAX_PARALLEL_COMPILES` — compatibility with the
-//!    pre-#1761 setup, so existing configurations keep working.
-//! 4. [`default_compile_jobs`].
-//!
-//! Values are clamped to at least 1: a limit of zero would deadlock
-//! every compile, and silently correcting it beats refusing to build.
+//! Resolved values are clamped to at least `1` to prevent zero-slot deadlocks.
 
 use serde::Deserialize;
 

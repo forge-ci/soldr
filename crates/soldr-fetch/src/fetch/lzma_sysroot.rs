@@ -1,7 +1,6 @@
-//! lzma (xz / liblzma) sysroot fetcher — soldr#1064 Phase B.
+//! lzma (`xz` / `liblzma`) sysroot fetcher.
 //!
-//! Consumes the soldr-toolchain `recipes/lzma-<platform>/` catalogue
-//! rows. Each row ships:
+//! Consumes the soldr-toolchain `recipes/lzma-<platform>/` catalogue rows:
 //!
 //! ```text
 //! lib/liblzma.{a,lib}
@@ -10,15 +9,10 @@
 //! include/lzma/*.h
 //! ```
 //!
-//! When `lzma-sys` is in the transitive deps and the catalogue row is
-//! ingested, the blessed path exports:
-//!
-//!   * `LZMA_API_STATIC=1`
-//!   * `PKG_CONFIG_PATH=<sysroot>/lib/pkgconfig:$PKG_CONFIG_PATH`
-//!
-//! so `lzma-sys`' build.rs uses pkg-config to locate the precompiled
-//! liblzma static archive instead of recompiling its in-tree xz copy
-//! (5-10s).
+//! When `lzma-sys` is in the transitive dependencies, blessed builds export
+//! `LZMA_API_STATIC=1` and `PKG_CONFIG_PATH=<sysroot>/lib/pkgconfig` so
+//! `lzma-sys` links the precompiled static archive instead of compiling xz
+//! from source.
 
 use std::path::PathBuf;
 

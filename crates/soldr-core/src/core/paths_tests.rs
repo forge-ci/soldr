@@ -50,8 +50,7 @@ fn scoped_paths_move_every_writable_path_under_the_scope_root() {
 #[test]
 fn test_paths() {
     let paths = SoldrPaths::from_env_values(None, None).unwrap();
-    // soldr#1597 Phase 1: the test binary is always a dev build, so
-    // this resolves to the dev-default root, not the official one.
+    // The test binary is a dev build, so it resolves to the dev-default root.
     assert!(paths.root.ends_with(default_home_dir_name()));
     assert!(paths.bin.ends_with("bin"));
     assert!(paths.cache.ends_with("cache"));
@@ -504,10 +503,7 @@ fn soldr_root_override_ignores_empty_env() {
 }
 
 // ---------------------------------------------------------------------
-// Per-version layout helpers (zackees/soldr#743 Phase A).
-//
-// Tests covering the just-added accessors. Per-test timeouts come from
-// cargo-nextest (`.config/nextest.toml`), not from anything declared here.
+// Per-version layout helpers.
 // ---------------------------------------------------------------------
 
 #[test]
