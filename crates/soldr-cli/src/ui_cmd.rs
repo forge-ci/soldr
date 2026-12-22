@@ -95,4 +95,18 @@ mod startup_tests {
         let args = ["soldr", "cargo", "run", "--", "ui"].map(str::to_string);
         assert!(!super::is_invocation(&args));
     }
+
+    #[test]
+    fn soldr_ui_argv0_preserves_ui_arguments() {
+        for argv0 in ["/opt/soldr/soldr-ui", "soldr-ui.exe"] {
+            assert!(crate::multicall::is_shim_identity(argv0));
+            assert_eq!(
+                crate::multicall::maybe_dispatch(&[argv0.into(), "--window".into()]),
+                Some(crate::multicall::MulticallDispatch::SoldrArgs(vec![
+                    "ui".into(),
+                    "--window".into(),
+                ]))
+            );
+        }
+    }
 }

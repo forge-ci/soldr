@@ -1,5 +1,6 @@
 //! Bounded child processes with retained stdout and stderr.
 use crate::model::Reply;
+use kernal_api::rt::tokio;
 use soldr_platform::sync::Mutex;
 use std::{sync::Arc, time::Duration};
 use tokio::process::Command;
@@ -13,16 +14,16 @@ pub fn set_executable(path: std::path::PathBuf) -> Result<(), &'static str> {
 }
 
 pub async fn command(args: &[&str]) -> Reply {
+    use soldr_core::core::{CommandEnvExt as _, EnvKey};
     use std::process::Stdio;
-    let mut child = match Command::new(EXECUTABLE.get().expect("configured by soldr ui"))
+    let mut std_cmd = std::process::Command::new(EXECUTABLE.get().expect("configured by soldr ui"));
+    std_cmd
         .args(args)
-        .env(crate::COMMAND_EDGE_ENV, "1")
-        .kill_on_drop(true)
+        .env_key(EnvKey::SoldrInternalUiCommand, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+        .stderr(Stdio::piped());
+    let mut child = match Command::from(std_cmd).kill_on_drop(true).spawn() {
         Ok(child) => child,
         Err(e) => {
             return Reply {

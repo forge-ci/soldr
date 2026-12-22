@@ -397,6 +397,8 @@ fn render(state: State, mode: Mode, tab: Tab) -> bool {
                 "No adapter",
                 "no adapter",
                 "No suitable adapter",
+                "Parent device is lost",
+                "Device is lost",
             ]
             .iter()
             .any(|s| text.contains(s))

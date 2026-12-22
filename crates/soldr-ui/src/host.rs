@@ -5,6 +5,7 @@ use crate::{
     view::{self, HostEvent, HostEvents, Mode, Panel},
     worker::{self, Shared},
 };
+use kernal_api::rt::tokio;
 use kernal_api::{
     gfx,
     global_hotkey::{Chord, HotkeyEvent, HotkeyHandle, HotkeyOptions},

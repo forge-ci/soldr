@@ -5,13 +5,13 @@ use crate::{
     worker::{self, Shared},
 };
 use kernal_api::gfx::{self, App, Event, Frame, Key, Support, WindowOptions};
+use kernal_api::rt::tokio::sync::mpsc::Sender;
 use soldr_platform::sync::Mutex;
 use std::{
     path::Path,
     sync::{mpsc, Arc},
     time::Duration,
 };
-use tokio::sync::mpsc::Sender;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -47,7 +47,13 @@ pub fn confirmation(state: &State, action: Action) -> Option<Confirm> {
         {
             Some(Confirm::Stop)
         }
-        _ => None,
+        Action::Start
+        | Action::Stop
+        | Action::Restart
+        | Action::Logs
+        | Action::Diagnostics
+        | Action::Share(_)
+        | Action::Pair => None,
     }
 }
 pub type HostEvents = Arc<Mutex<mpsc::Receiver<HostEvent>>>;
@@ -82,6 +88,10 @@ pub fn options(state: &State, mode: Mode, fallback: bool, scale: f32) -> WindowO
         .always_on_top(!full && !fallback && caps.always_on_top != Support::Unsupported)
         .theme(ui::theme(state, scale))
 }
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent UI panel view flags"
+)]
 pub struct Panel {
     pub state: State,
     pub shared: Option<Shared>,
@@ -256,13 +266,18 @@ impl Panel {
             match self.state.daemon() {
                 DaemonState::Stopped => f.heading("Ready when you are"),
                 DaemonState::Connecting | DaemonState::Starting => {}
-                _ => f.heading("Your next build starts here"),
+                DaemonState::Ready
+                | DaemonState::Building { .. }
+                | DaemonState::NeedsAttention { .. } => f.heading("Your next build starts here"),
             }
         }
         match self.state.daemon() {
             DaemonState::Stopped => f.label("soldr starts automatically on your next build."),
             DaemonState::NeedsAttention { reason } => f.label(&reason),
-            _ => {}
+            DaemonState::Ready
+            | DaemonState::Building { .. }
+            | DaemonState::Starting
+            | DaemonState::Connecting => {}
         }
     }
     pub fn controls(&mut self, f: &mut Frame<'_>, full: bool) {
@@ -322,7 +337,10 @@ impl Panel {
                 (Some(Action::Restart), "Restart daemon")
             }
             DaemonState::NeedsAttention { .. } => (Some(Action::Diagnostics), "Copy diagnostics"),
-            _ => (None, "Open dashboard"),
+            DaemonState::Ready
+            | DaemonState::Building { .. }
+            | DaemonState::Starting
+            | DaemonState::Connecting => (None, "Open dashboard"),
         };
         if full {
             self.more_actions(f);
@@ -355,7 +373,10 @@ impl Panel {
                     }
                 }
             }
-            _ => {
+            DaemonState::Ready
+            | DaemonState::Building { .. }
+            | DaemonState::Starting
+            | DaemonState::Connecting => {
                 match ui::row_buttons(f, &[label, "Logs", "More…"], self.scale) {
                     Some(0) => {
                         if let Some(action) = primary {
@@ -452,7 +473,7 @@ impl Panel {
                     self.dismiss();
                 }
             }
-            _ => {}
+            ActionState::Idle | ActionState::Pending { .. } => {}
         }
         if self.mode == Mode::Panel
             && matches!(
@@ -499,7 +520,7 @@ impl Panel {
                             f.label(stderr);
                         }
                     }
-                    _ => {}
+                    ActionState::Idle | ActionState::Pending { .. } => {}
                 }
             }
         }
@@ -533,7 +554,17 @@ impl Panel {
                 {
                     f.close()
                 }
-                _ => {}
+                Event::Key { .. }
+                | Event::Text(_)
+                | Event::PointerMoved { .. }
+                | Event::PointerButton { .. }
+                | Event::PointerLeft
+                | Event::Scroll { .. }
+                | Event::Focused(_)
+                | Event::PanelDismissed
+                | Event::Monitor { .. }
+                | Event::Screenshot { .. }
+                | _ => {}
             }
         }
         let host = self

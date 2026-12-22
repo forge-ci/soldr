@@ -323,7 +323,9 @@ impl State {
             self.sharing.awaiting_refresh = false;
             let (stdout, stderr) = match &self.action {
                 ActionState::Succeeded { stdout, stderr, .. } => (stdout.clone(), stderr.clone()),
-                _ => (String::new(), String::new()),
+                ActionState::Idle | ActionState::Pending { .. } | ActionState::Failed { .. } => {
+                    (String::new(), String::new())
+                }
             };
             self.action = ActionState::Failed {
                 action: Action::Share(requested),
@@ -379,7 +381,10 @@ impl State {
                     action: Action::Stop,
                     ..
                 } => return DaemonState::Stopped,
-                _ => {}
+                ActionState::Idle
+                | ActionState::Pending { .. }
+                | ActionState::Succeeded { .. }
+                | ActionState::Failed { .. } => {}
             }
         }
         if self.running() == Some(false) {
@@ -450,7 +455,7 @@ impl State {
                         Pairing::Generating | Pairing::AwaitingPeer { .. }
                     )
             }
-            _ => true,
+            Action::Logs | Action::Diagnostics | Action::Clean => true,
         }
     }
     pub fn begin(&mut self, action: Action) -> bool {

@@ -24,7 +24,9 @@ pub fn foreground(state: &State) -> Color {
         DaemonState::Ready => Color::rgb(171, 230, 193),
         DaemonState::Building { .. } => Color::rgb(165, 205, 255),
         DaemonState::NeedsAttention { .. } => Color::rgb(255, 216, 151),
-        _ => Color::rgb(224, 232, 238),
+        DaemonState::Stopped | DaemonState::Starting | DaemonState::Connecting => {
+            Color::rgb(224, 232, 238)
+        }
     }
 }
 pub fn theme(state: &State, scale: f32) -> Theme {

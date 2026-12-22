@@ -151,8 +151,7 @@ fn nodes(panel: &Panel, f: &mut Frame<'_>, limit: usize) {
             f.label("Checking distributed builds…");
             return;
         }
-        DistCapability::Off => {}
-        _ => {}
+        DistCapability::Off | DistCapability::Client | DistCapability::Node => {}
     }
     f.heading("Distributed builds");
     if panel.state.dist == DistCapability::Off {
@@ -322,6 +321,6 @@ fn raw_details(panel: &Panel, f: &mut Frame<'_>) {
                 f.label(stderr);
             }
         }
-        _ => {}
+        ActionState::Idle | ActionState::Pending { .. } => {}
     }
 }

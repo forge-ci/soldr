@@ -27,7 +27,7 @@ pub struct Options {
 }
 pub fn run(
     args: Options,
-    runtime: &tokio::runtime::Handle,
+    runtime: &kernal_api::rt::tokio::runtime::Handle,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if !args.text_scale.is_finite() || !(1.0..=2.0).contains(&args.text_scale) {
         return Err("--text-scale must be between 1 and 2".into());

@@ -160,6 +160,11 @@ ALLOWLIST: tuple[AllowedSpawns, ...] = (
         "detached self-relocation helper",
     ),
     AllowedSpawns(
+        "crates/soldr-ui/src/process.rs",
+        1,
+        "soldr-ui bounded live CLI child command (35s timeout + kill_on_drop + pipe drain)",
+    ),
+    AllowedSpawns(
         "crates/soldr-platform/src/platform/wait.rs",
         3,
         "the timeout-only output_for/status_for facade (soldr#3836) plus the "

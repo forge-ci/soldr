@@ -985,22 +985,3 @@ fn zccache_soldr_resolves_bare_compiler_on_path_and_preserves_explicit_paths() {
         "./clang"
     );
 }
-
-#[cfg(test)]
-mod ui_tests {
-    use super::*;
-
-    #[test]
-    fn soldr_ui_argv0_preserves_ui_arguments() {
-        for argv0 in ["/opt/soldr/soldr-ui", "soldr-ui.exe"] {
-            assert_eq!(classify_argv0(argv0), Some(ShimIdentity::SoldrUi));
-            assert_eq!(
-                maybe_dispatch(&[argv0.into(), "--window".into()]),
-                Some(MulticallDispatch::SoldrArgs(vec![
-                    "ui".into(),
-                    "--window".into()
-                ]))
-            );
-        }
-    }
-}

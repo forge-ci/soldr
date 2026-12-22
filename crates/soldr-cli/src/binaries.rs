@@ -22,13 +22,13 @@ pub(crate) use shims::{
     current_soldr_binary, dylint_wrapper_shim_binary, ensure_daemon_executable_handoff,
     rustc_wrapper_shim_binary, soldr_agent_binary, soldr_daemon_binary, zccache_soldr_shim_binary,
 };
-#[cfg(feature = "ui")]
-pub(crate) use shims::{ui_cli_binary, ui_shim_binary};
 #[allow(unused_imports)]
 use shims::{
     materialize_runtime_alias, runtime_alias_targets, sibling_binary, zccache_soldr_shim_binary_at,
     zccache_soldr_shim_target,
 };
+#[cfg(feature = "ui")]
+pub(crate) use shims::{ui_cli_binary, ui_shim_binary};
 
 /// Escape hatch: `SOLDR_TOOLCHAIN_BIN_CACHE=off` disables both the
 /// in-process memo and the on-disk cache for channel-scoped

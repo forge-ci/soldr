@@ -9,11 +9,11 @@ publish = false
 description = "Soldr desktop quick-launch library"
 
 [dependencies]
+soldr-core = { path = "../soldr-core" }
 soldr-platform = { path = "../soldr-platform" }
-kernal-api = { workspace = true, features = ["json", "gfx-egui", "system-tray", "global-hotkey"] }
+kernal-api = { workspace = true, features = ["json", "rt", "gfx-egui", "system-tray", "global-hotkey"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
 png = "0.18"
 arboard = { version = "3", default-features = false }
 open = "5"

@@ -1,5 +1,6 @@
 //! One actor owns refreshes and actions. Older generations cannot overwrite intent.
 use crate::{model::*, process::command};
+use kernal_api::rt::tokio;
 use soldr_platform::sync::Mutex;
 use std::{
     sync::Arc,
@@ -340,7 +341,7 @@ async fn perform(
             outcome
         }
         Action::Logs => open_logs().await,
-        _ => {
+        Action::Start | Action::Stop | Action::Clean | Action::Share(_) | Action::Pair => {
             let (args, message): (&[&str], &str) = match action {
                 Action::Start => (&["daemon", "start"], "Soldr started."),
                 Action::Stop => (&["daemon", "stop"], "Soldr stopped."),
@@ -348,7 +349,7 @@ async fn perform(
                 Action::Share(true) => (&["dist", "enable"], "Sharing requested."),
                 Action::Share(false) => (&["dist", "disable"], "Stop sharing requested."),
                 Action::Pair => (&["dist", "pair"], "Share this code with your other device."),
-                _ => unreachable!(),
+                Action::Restart | Action::Logs | Action::Diagnostics => unreachable!(),
             };
             let reply = command(args).await;
             let message = if reply.success {
@@ -362,7 +363,9 @@ async fn perform(
                         "Couldn't confirm sharing. The last confirmed setting is shown."
                     }
                     Action::Pair => "Couldn't generate a pairing code.",
-                    _ => "The action didn't finish.",
+                    Action::Restart | Action::Logs | Action::Diagnostics => {
+                        "The action didn't finish."
+                    }
                 }
             };
             Outcome::reply(reply, message)

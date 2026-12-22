@@ -105,6 +105,14 @@
       "serde_json",
       "thiserror",
       "windows-sys"
+    ],
+    "soldr-ui": [
+      "arboard",
+      "kernal-api",
+      "open",
+      "png",
+      "serde",
+      "serde_json"
     ]
   }
 }
