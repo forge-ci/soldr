@@ -1,3 +1,9 @@
+//! Unit tests for `cook_archive`.
+//!
+//! Unix executable-bit preservation (`+x` on `build-script-build` binaries when
+//! hydrating via skip-existing `File::create`, #1880) is covered by the
+//! integration test `crates/soldr-cache/tests/cook_archive_executable_bit.rs`.
+
 use super::*;
 use kernal_api::archive::streaming;
 use kernal_api::fs::TemporaryDirectory as TempDir;
@@ -333,21 +339,6 @@ fn extract_preserves_fractional_mtime_for_cargo_fingerprints() {
     );
 }
 
-// #1880: cargo's `build-script-build` binaries must come back
-// executable. The extractor hand-copies bytes into a fresh
-// `File::create` (to honor skip-existing), which lands at the
-// umask default and silently drops `+x` unless the tar header's
-// mode is applied explicitly.
-//
-// The consequence in the field is badly disguised: cargo reports
-// `could not execute process ... (never executed)` /
-// `Permission denied (os error 13)` naming whichever build script
-// it happened to reach first, so the failure looks like a flaky
-// problem with an unrelated third-party crate.
-//
-// The regression test for this lives in
-// `tests/cook_archive_executable_bit.rs` (Unix-only, since mode
-// bits only exist there).
 #[test]
 fn extract_skips_existing_files() {
     let dir = TempDir::new().expect("tempdir");

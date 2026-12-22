@@ -40,32 +40,15 @@ pub fn is_process_init_failure(exit_code: i32) -> bool {
     crate::platform::process::exit::is_init_failure(exit_code)
 }
 
-/// The advisory printed when a compiler dies at process init.
+/// Build the advisory printed when a child exits with `STATUS_DLL_INIT_FAILED`.
 ///
 /// Kept separate from the writer so tests can assert the wording without
-/// capturing stderr.
-///
-/// # Why this names no single cause
-///
-/// The first version of this message asserted handle / paged-pool
-/// exhaustion. That was wrong, and shipped: `0xC0000142` was then observed
-/// on a host with **205,910 total handles and a 8,356-handle top holder** --
-/// entirely healthy. Several distinct resources produce this same code:
-///
-/// - **desktop heap** (`SharedSection` in the `SubSystems` registry value) --
-///   a fixed shared section consumed per-process and *unrelated* to the
-///   handle table. A build spawning many short-lived compilers exhausts it
-///   while handles stay flat, which is exactly the observed case.
-/// - **handle / paged-pool exhaustion** -- typically one leaking process
-///   holding hundreds of thousands of handles.
-/// - a genuinely missing or incompatible DLL, which is *not* a resource
-///   condition at all and would not pass on retry.
-///
-/// So the note reports what is certain -- the OS refused to start the
-/// process, and the "repair your build tools" advice above it is a false
-/// lead -- and then lists what to check. Asserting a cause the tool has not
-/// measured sends people to fix the wrong thing, which is the exact failure
-/// this module exists to prevent.
+/// capturing stderr. The note intentionally lists candidate causes rather than
+/// asserting one unmeasured cause, because `0xC0000142` can stem from:
+/// - **desktop heap** (`SharedSection` exhaustion under high process churn,
+///   independent of handle count);
+/// - **handle / paged-pool exhaustion**; or
+/// - a missing or incompatible DLL (not transient, fails on retry).
 pub fn process_init_failure_note(tool: &str) -> String {
     format!(
         "soldr: {tool} exited 0x{:08X} (STATUS_DLL_INIT_FAILED) -- the OS refused to \

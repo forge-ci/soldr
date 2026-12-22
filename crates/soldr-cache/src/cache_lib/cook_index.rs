@@ -537,7 +537,7 @@ mod tests {
     #[test]
     fn round_trip_upsert_lookup() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         let key = sample_key(1);
         let entry = sample_entry(0xAA, 1024, Some("https://github.com/zackees/soldr"));
         upsert(&path, &key, &entry).expect("upsert");
@@ -548,7 +548,7 @@ mod tests {
     #[test]
     fn lookup_returns_none_when_missing() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         let key = sample_key(2);
         assert_eq!(lookup(&path, &key).expect("lookup"), None);
     }
@@ -556,7 +556,7 @@ mod tests {
     #[test]
     fn per_target_safety_isolates_rows() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         let mut a = sample_key(3);
         a.target_triple = "x86_64-unknown-linux-gnu".into();
         let mut b = sample_key(3);
@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn per_profile_safety_isolates_rows() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         let mut release = sample_key(4);
         release.profile = "release".into();
         let mut debug = sample_key(4);
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn drift_collects_other_recipe_hashes_with_same_origin_and_target() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         let origin = "https://github.com/zackees/soldr";
         let key_a = sample_key(5);
         let key_b = sample_key(6);
@@ -610,7 +610,7 @@ mod tests {
     #[test]
     fn drift_skips_other_targets_and_other_origins() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         let origin = "https://github.com/zackees/soldr";
         let mut same_origin_diff_triple = sample_key(10);
         same_origin_diff_triple.target_triple = "aarch64-apple-darwin".into();
@@ -634,7 +634,7 @@ mod tests {
     #[test]
     fn fallback_prefers_branch_lineage_before_newer_unrelated_branch() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         let origin = "https://github.com/zackees/soldr";
 
         let main_key = sample_key(60);
@@ -662,7 +662,7 @@ mod tests {
     #[test]
     fn fallback_keeps_legacy_unbranched_entries_when_lineage_is_known() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         let origin = "https://github.com/zackees/soldr";
 
         let old_key = sample_key(70);
@@ -688,7 +688,7 @@ mod tests {
     #[test]
     fn fallback_uses_newest_same_origin_when_lineage_is_empty() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         let origin = "https://github.com/zackees/soldr";
 
         let old_key = sample_key(80);
@@ -713,7 +713,7 @@ mod tests {
     #[test]
     fn drift_returns_empty_without_origin_hint() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         upsert(
             &path,
             &sample_key(20),
@@ -729,7 +729,7 @@ mod tests {
     #[test]
     fn touch_bumps_last_used_ms() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         let key = sample_key(30);
         let mut entry = sample_entry(0xFF, 1, None);
         entry.last_used_unix_ms = 1;
@@ -742,14 +742,14 @@ mod tests {
     #[test]
     fn touch_returns_false_when_sha_unknown() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         assert!(!touch(&path, &[0x00; 32], 1).expect("touch"));
     }
 
     #[test]
     fn stats_sums_entries_and_sizes() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         upsert(&path, &sample_key(40), &sample_entry(0x40, 1_024, None)).expect("a");
         upsert(&path, &sample_key(41), &sample_entry(0x41, 2_048, None)).expect("b");
         upsert(&path, &sample_key(42), &sample_entry(0x42, 4_096, None)).expect("c");
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn ensure_initialized_is_idempotent() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         ensure_initialized(&path).expect("init 1");
         ensure_initialized(&path).expect("init 2");
         let (count, total) = stats(&path).expect("stats");
@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn value_blobs_carry_the_prost_tag() {
         let dir = TempDir::new().expect("tempdir");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         upsert(&path, &sample_key(50), &sample_entry(0x50, 1, None)).expect("upsert");
         let db = open_db(&path).expect("open");
         for (_, value) in raw_rows(&db).expect("rows") {
@@ -787,7 +787,7 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let legacy = dir.path().join("state.redb");
         std::fs::write(&legacy, b"pre-sqlite bytes").expect("seed legacy");
-        let path = dir.path().join("state.sqlite3");
+        let path = dir.path().join("cook.sqlite3");
         ensure_initialized(&path).expect("ensure");
         assert!(
             !legacy.exists(),

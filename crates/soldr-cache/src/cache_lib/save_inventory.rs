@@ -442,38 +442,13 @@ fn archive_always_excludes_cache_path(rel: &Path) -> bool {
     path_is_transient_runtime_file(rel)
 }
 
-/// Locks, sockets, PID files, and in-flight staging scratch, at any depth.
+/// Exclude live coordination and in-flight scratch files at any depth.
 ///
-/// The doc above says these are "never cache payload, regardless of the
-/// requested save profile", but only the top-level `soldr-daemon/` tree was
-/// actually excluded that way -- the lock/socket/pid rules lived solely in
-/// the `ci` profile. So a full-profile `soldr save` archived the embedded
-/// cache's live coordination files, and hit the obvious consequence:
-///
-/// ```text
-/// soldr save: io error at .../embedded-v1/v1.12.17/staging/2492-0-.../.active.lock:
-///   No such file or directory (os error 2)
-/// ```
-///
-/// The daemon deleted its own lock between the directory walk and the stat.
-/// Archiving it was never wanted -- restoring a stale lock or socket into a
-/// different root is exactly what the doc warns prevents the compile daemon
-/// from starting -- so the fix is to stop collecting it, not to widen the
-/// error handling around it.
-///
-/// `staging/` is included by directory name because its contents are
-/// partially-written files by construction: a publish in flight is not cache
-/// payload, and its name is not predictable enough to match by suffix.
-///
-/// zccache's atomic-rename scratch files are the same story under another
-/// name (#3533): the daemon writes `.{name}.tmp-<pid>[-<seq>]` (the exact
-/// failure was `.metadata.bin.tmp-2869-6`) and renames it into place, so a
-/// full-profile save used to walk-and-hash a file that could be renamed
-/// away mid-save. These files are by construction half-written and about to
-/// disappear — never payload — so any path component containing `.tmp-`
-/// (which also covers the `.tmp-<id>` staged-store scratch and its
-/// `.tmp-crashed` marker directory) and any `*.tmp` file are excluded at
-/// any depth, before they can be stat'd or hashed at all.
+/// Locks, sockets, PID files, `staging/` trees, `.tmp-` components (zccache
+/// atomic-rename scratch `.{name}.tmp-<pid>[-<seq>]` and `.tmp-crashed`
+/// markers), and `*.tmp` files are transient runtime state, never cache
+/// payload. Filtering them before `stat`/hashing prevents ENOENT races against
+/// a live daemon and avoids restoring stale locks/sockets into another root.
 fn path_is_transient_runtime_file(rel: &Path) -> bool {
     let parts: Vec<String> = rel
         .components()

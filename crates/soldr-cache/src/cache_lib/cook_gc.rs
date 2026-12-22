@@ -290,7 +290,7 @@ fn apply_eviction(
     match cook_index::evict_in(db, &sha256) {
         Ok(removed) => removed,
         Err(e) => {
-            tracing::warn!(error = %e, "cook_evict_pass: redb evict failed");
+            tracing::warn!(error = %e, "cook_evict_pass: SQLite evict failed");
             report.errors = report.errors.saturating_add(1);
             false
         }

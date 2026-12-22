@@ -1,47 +1,19 @@
 //! Strip cargo-recreatable noise from a cargo `target/` directory.
 //!
-//! Complement to [`super::prune_target`]: where `prune_target` deletes
-//! orphan hash-suffixed siblings, this module removes whole categories
-//! of files that cargo can rebuild cheaply from cached artifacts. The
-//! intent is to shrink a `target/` snapshot before it is tarred up for
-//! transport across CI runners, so the rehydrate ships dramatically
-//! fewer bytes.
+//! Complements [`super::prune_target`] by removing whole categories of cheaply
+//! rebuilt files before tarring `target/` for transport or cook caching. Every
+//! rule is opt-in (`StripTargetOptions::none()` is a no-op):
 //!
-//! Every rule is opt-in. Default `StripTargetOptions::none()` produces
-//! a no-op walk. Callers select rules explicitly.
+//! - Large build-script `stderr` above [`STDERR_KEEP_BELOW_BYTES`] (legacy and `build-dir` layouts)
+//! - Build-script binaries and `.exe`/`.pdb`/`.dSYM` siblings
+//! - Profile subdirs (`examples/`, `doc/`, `tests/`)
+//! - Debug sidecars (`.dwo`, `.pdb`, `.dSYM/`) under `deps/`
+//! - Incremental state (`incremental/`)
+//! - Top-level synthetic stub binaries (safe for `soldr cook` output only)
 //!
-//! Categories
-//! ----------
-//!
-//! - **Large build-script stderr** (`target/<profile>/build/*/stderr` in the
-//!   legacy layout and `target/<profile>/build/<pkg>/<hash>/run/stderr` in
-//!   Cargo's `build-dir` layout, above [`STDERR_KEEP_BELOW_BYTES`]). Crates
-//!   like `ring`, `bindgen`, `aws-lc-sys` dump tens of MB of inline-asm
-//!   logspam here. Cargo never reads it. Files below the threshold are
-//!   preserved so a human can still grep them.
-//! - **Build-script-build binaries** (`target/<profile>/build/*/build-script-build*`
-//!   in the legacy layout, `target/<profile>/build/<pkg>/<hash>/out/build_script_*`
-//!   in Cargo's `build-dir` layout, and their `.exe`/`.pdb`/`.dSYM` siblings;
-//!   soldr#4910). Cargo recompiles these from cached `.rlib`s in seconds.
-//! - **Profile subdirs** (`target/<profile>/{examples,doc,tests}/`).
-//!   Useful for local dev, dead weight for CI cache archives.
-//! - **Debug sidecars** (`.dwo`, `.pdb`, `.dSYM/` under
-//!   `target/<profile>/deps/`). Cargo regenerates these on the next
-//!   build that asks for debuginfo.
-//! - **Incremental dirs** (`target/<profile>/incremental/`). Cargo's
-//!   incremental compilation state. Tied to specific source files;
-//!   downstream builds against different sources discard it anyway.
-//!   Safe to drop from snapshot tarballs (cook output, CI caches).
-//! - **Stub binaries** (top-level executables at `target/<profile>/`).
-//!   Cargo-chef builds a synthetic stub project whose executable lands
-//!   here; the downstream user's real binary has a different name and
-//!   this artifact is dead weight in a cook tarball. Use sparingly:
-//!   only enable in contexts where you know the only top-level
-//!   binary is the stub (e.g. cook output).
-//!
-//! Before scanning or deleting, this module probes and holds every
-//! `.cargo-lock` sentinel under `target_dir` via [`super::cargo_lock::probe`]
-//! (soldr#4487) so stripping can never race a live Cargo build.
+//! Probes and holds every `.cargo-lock` sentinel under `target_dir` via
+//! [`super::cargo_lock::probe`] before scanning or deleting so stripping never
+//! races a live Cargo build.
 
 use std::{
     fs,

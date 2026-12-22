@@ -1,99 +1,21 @@
-//! Always-on hierarchical per-build XML log (issue #1790).
+//! Always-on hierarchical per-build XML log (`schema_version="1"`).
 //!
-//! Every managed `soldr cargo ...` build writes one XML file to
-//! `<soldr root>/logs/builds/<timestamp>-<sanitized-cwd>.xml` — a flat
-//! directory, newest-first by filename (the timestamp prefix sorts
-//! lexically = chronologically). The file is a self-contained,
-//! best-effort snapshot of the build: header (argv, cwd, timing,
-//! exit code), derived `[profile.*]` metadata, and a three-section
-//! hierarchy (`download` / `compile` / `link`) built from whatever
-//! the daemon build-history DB and the zccache compile journal have
-//! recorded for the session.
+//! Every managed `soldr cargo ...` build writes one best-effort XML snapshot to
+//! `<soldr root>/logs/builds/<timestamp>-<sanitized-cwd>.xml` (lexical timestamp
+//! order = chronological). Data sources (daemon DB, compile journal) degrade to
+//! empty sections when unavailable; callers treat [`write_build_log`] errors as
+//! non-fatal to the build.
 //!
-//! ## Why XML (owner decision, issue #1790 follow-up)
+//! Schema: root `<build schema_version="1" soldr_version cwd started_at_ms ended_at_ms
+//! duration_ms exit_code>` containing `<args>`, `<fingerprint_dirty>`, `<steps>`
+//! (`<download>`, `<compile>`, `<link>`), and `<totals>`.
 //!
-//! The log is dominated by repeated attribute-blocks inside group
-//! nodes — every `compile` / `link` item is a flat, fixed-shape record
-//! and the derived `[profile.*]` settings are stamped once per group
-//! rather than once per item. XML's attribute-on-element shape
-//! expresses that more naturally (and more compactly) than JSON's
-//! object-per-item repetition, so the log was converted from JSON to
-//! XML. The emitter is hand-rolled (no new dependency) since the
-//! shape is small and fixed.
-//!
-//! ## Never fails the build
-//!
-//! [`write_build_log`] returns a `Result` so callers can log a warning
-//! on failure, but internally every data source (daemon DB, compile
-//! journal) is read best-effort: a missing or unreadable source yields
-//! an empty section rather than an error. Only directory-creation /
-//! final-file-write failures propagate — callers must treat even those
-//! as non-fatal to the build itself.
-//!
-//! ## Schema (stable, `schema_version: 1`)
-//!
-//! ```xml
-//! <?xml version="1.0" encoding="UTF-8"?>
-//! <build schema_version="1" soldr_version="0.8.21" cwd="C:\Users\niteris\dev\soldr2" started_at_ms="0" ended_at_ms="0" duration_ms="0" exit_code="0">
-//!   <args>
-//!     <arg>cargo</arg>
-//!     <arg>build</arg>
-//!     <arg>--release</arg>
-//!   </args>
-//!   <fingerprint_dirty>
-//!     <unit name="serde" version="1.0.0" reason="the config settings changed"/>
-//!   </fingerprint_dirty>
-//!   <steps>
-//!     <download wall_ms="0" cpu_ms="0">
-//!       <item name="cargo-nextest" source="github-release" started_at_ms="0" duration_ms="0"/>
-//!     </download>
-//!     <compile wall_ms="0" cpu_ms="0" target="x86_64-pc-windows-msvc" profile="release" debug="false" opt_level="3" lto="off">
-//!       <item crate="foo" duration_ms="0" cache="hit"/>
-//!     </compile>
-//!     <link wall_ms="0" cpu_ms="0" derived="true" target="x86_64-pc-windows-msvc" profile="release" debug="false" opt_level="3" lto="off">
-//!       <item crate="foo" duration_ms="0"/>
-//!     </link>
-//!   </steps>
-//!   <totals wall_ms="0" cpu_ms="0" crate_count="0" cache_hits="0" cache_misses="0"/>
-//! </build>
-//! ```
-//!
-//! The top-level `build` element carries only header data
-//! (`schema_version`, `soldr_version`, `cwd`, `started_at_ms`,
-//! `ended_at_ms`, `duration_ms`, `exit_code`) — there is no separate
-//! `<settings>` element. The derived `[profile.*]` metadata
-//! (`target` / `profile` / `debug` / `opt_level` / `lto`) is instead
-//! stamped as attributes on BOTH the `compile` and `link` group nodes
-//! — that duplication is intentional (the owner's load-bearing
-//! requirement): each group is meant to be readable/greppable on its
-//! own without cross-referencing a separate settings block.
-//!
-//! ## Derived-link caveat
-//!
-//! v1 has no dedicated "link" event from the daemon. The `link` section
-//! is *derived*: the compile event with the latest `CompileEnd` end
-//! timestamp is treated as the linking crate. That crate's entry
-//! therefore appears in BOTH the `compile` section AND the derived
-//! `link` section — this is intentional (v1 does not subtract it out
-//! of `compile`), and every `link` item is tagged `derived: true` so
-//! consumers can tell it apart from a real, independently-measured
-//! link phase.
-//!
-//! ## `cpu_ms` caveat
-//!
-//! `cpu_ms` in every section is *aggregate busy time summed across
-//! (possibly parallel) units* — e.g. the sum of every compile's
-//! `duration_us`, converted to milliseconds — NOT OS-reported CPU
-//! time. On a build with N-way parallelism, `cpu_ms` can comfortably
-//! exceed `wall_ms`. Rename with caution if a future version wires up
-//! real `getrusage`-style CPU accounting.
-//!
-//! ## RUSTFLAGS out of scope
-//!
-//! [`derive_build_meta`] reads `[profile.<name>]` out of the target
-//! `Cargo.toml` for `opt-level` / `debug` / `lto`. It does NOT account
-//! for `RUSTFLAGS` / `CARGO_PROFILE_*` environment overrides — those
-//! can silently change the effective values. Follow-up work, not v1.
+//! - Derived `[profile.*]` attributes (`target`, `profile`, `debug`, `opt_level`, `lto`, from
+//!   [`derive_build_meta`] without `RUSTFLAGS`/`CARGO_PROFILE_*` overrides) are stamped on both
+//!   `<compile>` and `<link>` so each group is self-contained and greppable.
+//! - `<link derived="true">` is derived from the latest `CompileEnd` crate (which also remains
+//!   in `<compile>`).
+//! - `cpu_ms` is aggregate busy time summed across parallel units, not OS-reported CPU time.
 
 use crate::build_log_meta::{fetch_timing, sanitize_cwd_slug, utc_compact_timestamp};
 use crate::core::{SoldrError, SoldrPaths, TargetTriple};
