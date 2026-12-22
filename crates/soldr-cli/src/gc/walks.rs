@@ -92,7 +92,7 @@ pub(super) fn fast_directory_size_and_files(path: &std::path::Path) -> (u64, u64
 }
 
 // ---------------------------------------------------------------------------
-// cargo_registry_src walker (#323 slice 2).
+// cargo_registry_src walker.
 // ---------------------------------------------------------------------------
 
 /// Walk `$CARGO_HOME/registry/src/<registry-hash-dir>/<crate>-<vers>/`
@@ -241,7 +241,7 @@ pub(super) fn parse_crate_owner(dir_name: &str) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// cargo_git_checkouts walker (#323 slice 3).
+// cargo_git_checkouts walker.
 // ---------------------------------------------------------------------------
 
 /// Walk `$CARGO_HOME/git/checkouts/<repo>/<commit>/` and produce a
@@ -375,7 +375,7 @@ pub(super) fn resolve_git_checkout_last_used(
 }
 
 // ---------------------------------------------------------------------------
-// Tracked target subtree walkers (#323 slice 4).
+// Tracked target subtree walkers.
 // ---------------------------------------------------------------------------
 
 pub(super) fn walk_cargo_target_subtrees(
@@ -548,7 +548,7 @@ fn is_build_script_binary(name: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Report-only global walkers (#323 slice 5).
+// Report-only global walkers.
 // ---------------------------------------------------------------------------
 
 pub(super) fn walk_cargo_report_only(

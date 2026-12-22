@@ -1,77 +1,22 @@
-//! `--porcelain` / `SOLDR_PORCELAIN` machine-readable cargo front door
-//! (agent-harness context).
+//! `--porcelain` / `SOLDR_PORCELAIN` machine-readable cargo front door.
 //!
-//! An autonomous agent harness invokes soldr for builds and tests and
-//! reads back *all* of soldr's stdout/stderr. The default front door
-//! relays the child's entire cargo/nextest stream into that transcript,
-//! which is the single largest source of wasted agent context and cost.
+//! When [`enabled`] is true (via `--porcelain` or [`PORCELAIN_ENV_VAR`]),
+//! replaces live terminal relay with one JSON summary line on stdout while
+//! preserving complete child stdout+stderr under `<soldr root>/logs/porcelain/`
+//! (referenced by `log_path` and pruned via [`prune_porcelain_logs`] during
+//! auto-GC). When disabled, default streaming behaviour is unchanged.
 //!
-//! Porcelain replaces that relay with exactly ONE line of JSON on
-//! stdout, while the child's complete stdout+stderr is preserved in a
-//! durable log under `<soldr root>/logs/porcelain/` (readable afterwards
-//! via the emitted `log_path`).
+//! ## Contract
 //!
-//! ## Where this sits in the existing architecture
-//!
-//! * Enabled by the `--porcelain` flag (published as
-//!   [`PORCELAIN_ENV_VAR`] by `Cli::export_global_env`, the same
-//!   mechanism `--debug` / `--timestamp-lines` use) OR by setting
-//!   [`PORCELAIN_ENV_VAR`] directly -- the env var is what a harness
-//!   sets, the flag is for humans.
-//! * The capture itself reuses the pipe-tee primitives in
-//!   [`super::output_capture`] (`CapturePipeMessage`, the pipe readers,
-//!   `drain_capture_pipe_after_child_exit`, `wait_for_cargo_child_guarded`,
-//!   `debug_trace::spawn_traced`, `finish_observation_after_wait`) --
-//!   it is the cargo-JSON capture machinery with the terminal tee
-//!   removed, not a parallel capture stack.
-//! * The child's bytes land next to the always-on build logs, and their
-//!   retention rides the same auto-GC sweeper
-//!   (`gc::run_gc_auto_sweep_command`) that already prunes the build
-//!   logs -- see [`prune_porcelain_logs`].
-//! * The `summary` digest is derived from what soldr already parses out
-//!   of the child stream: cargo's JSON message stream
-//!   (`strip_diagnostics::merge_cargo_json_diagnostics` reads the same
-//!   shape) for `--message-format=json` runs, and the existing
-//!   `cargo_diagnostics` / `strip_diagnostics` classifiers for soldr's
-//!   own failure attribution.
-//!
-//! ## Default behaviour is unchanged
-//!
-//! Nothing here is consulted unless [`enabled`] is true, so a CI run
-//! without the flag or the variable streams exactly as it does today.
-//!
-//! ## `exit_code` always equals `$?`
-//!
-//! The emitted `exit_code` is the code this process exits with, including
-//! the two cases that have no plain `ExitStatus::code`:
-//!
-//! * a child killed by a signal -- the process exits [`FAILURE_EXIT_CODE`]
-//!   (see [`process_exit_code`]); the durable log keeps the signal evidence;
-//! * soldr failing before a child status exists -- the report carries
-//!   [`FAILURE_EXIT_CODE`], which is what `report_and_exit` exits with.
-//!
-//! A harness can therefore branch on either the process status or the JSON
-//! field and get the same answer.
-//!
-//! ## soldr's own annotations go to the log too
-//!
-//! Suppressing the child's streams is only half the contract: soldr prints its
-//! own per-unit `soldr[cache] <crate> [HIT!/MISS]` annotations (soldr#2302) to
-//! stderr, and those leaked into a `--porcelain` caller's transcript even
-//! though its JSON already carries the counts. They are now deferred by
-//! [`super::cache_annotations::CacheLineSink::for_capture`] and appended to the run
-//! log as their own labelled section
-//! ([`append_deferred_annotations`]) — preserved, not dropped, and identified
-//! as a separate source because their order is the compile journal's rather
-//! than the child stream's.
-//!
-//! ## Digest is colour-blind
-//!
-//! `summary` is scanned out of the child's captured bytes, including runs
-//! where the caller forces ANSI colour (`CARGO_TERM_COLOR=always`,
-//! `--color always`). Escape sequences are stripped per line before the
-//! error scan ([`without_ansi`]), so a coloured `error[E0308]` still counts
-//! and its identity carries no escape bytes.
+//! * Reuses [`super::output_capture`] pipe capture without terminal teeing,
+//!   and derives `summary` from cargo JSON / diagnostic classifiers.
+//! * `exit_code` always equals `$?`: signal kills and pre-child Soldr errors
+//!   exit [`FAILURE_EXIT_CODE`] ([`process_exit_code`]) and emit the same code.
+//! * Soldr's own cache annotations are deferred via
+//!   [`super::cache_annotations::CacheLineSink::for_capture`] and appended to
+//!   the run log ([`append_deferred_annotations`]) instead of writing to stderr.
+//! * Digest scanning strips ANSI escapes per line ([`without_ansi`]) before
+//!   matching errors, so coloured diagnostics still count cleanly.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

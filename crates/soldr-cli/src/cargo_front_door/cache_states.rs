@@ -1,52 +1,18 @@
-//! soldr#2302 — surface compile-cache HIT/MISS in the build stream, plus a
-//! one-line automatic cache-stats summary at the build tail.
+//! Per-unit compile-cache HIT/MISS/[NC] annotations and one-line build-tail
+//! cache-stats summary (soldr#2302, soldr#4966).
 //!
-//! # Two surfaces
-//!
-//! - **Per-unit lines.** While cargo builds, a background thread tails the
-//!   embedded zccache compile journal (`compile_journal.jsonl`) from the byte
-//!   offset captured at build start and prints a `soldr[cache] <crate> [HIT!]`
-//!   / `[MISS]` line as each compile resolves — or `[NC]` when zccache
-//!   refused the compile by design rather than failing to serve it — so you
-//!   can watch the cache kick in and see *for what*. This is the achievable
-//!   form of "annotate the Compiling/Checking line": cargo prints
-//!   `Compiling X` *before* rustc runs, so the outcome is not yet known at
-//!   that point — the honest signal is a soldr-owned line emitted once the
-//!   compile resolves.
-//! - **Stats summary.** At the tail, one line reports hits/misses/hit-rate and
-//!   the time the cache saved when available. Finalization returns counters
-//!   keyed to the build lifecycle (soldr#4966). The latest stats file is
-//!   fixed-name and shared by every invocation, so it is keyed to the session
-//!   that wrote it: a file from an earlier build prints
-//!   `no stats for this session` instead of the previous build's numbers
-//!   (soldr#3540).
-//!
-//! # Correlation
-//!
-//! Embedded compiles are journaled in the *ephemeral* shape: the `session_id`
-//! field is always `null` and there is no `crate_name` field (the name is
-//! derived from `--crate-name` in `args`). The journal is daemon-wide, so the
-//! only correlation available is the **byte-offset window** from build start
-//! to end, and that window also holds every other build sharing the daemon: a
-//! second repository on a dev box, or `soldr ci-test`'s Dylint stages running
-//! beside `nextest-compile`. Left unfiltered those foreign lines made the
-//! per-unit stream disagree with the build-scoped summary, which read as the
-//! summary miscounting (soldr#3143). Each record's rustc `--out-dir` lies under
-//! the target directory of the build that ran it, so lines are scoped to this
-//! build's target root -- see [`BuildScope`] and [`ScopedLines`] for why a
-//! wrong resolution can delay a line but never hide one.
-//!
-//! # Color on CI (deliberate)
-//!
-//! Unlike the dim log-paths summary (which used to never colorize under
-//! GitHub Actions), the HIT/MISS annotations *do* colorize on CI: a GitHub
-//! Actions log renders ANSI, and green/yellow is the whole point of the
-//! feature there. That soldr#2302 carve-out became the general rule in
-//! soldr#3437 — see [`crate::color_choice`] — which is why every surface now
-//! resolves color the same way.
-//!
-//! Lives in its own file so `cargo_front_door/mod.rs` does not grow further
-//! (house style, post-#339).
+//! * **Per-unit lines:** a background thread tails the daemon-wide
+//!   `compile_journal.jsonl` from the build-start byte offset and prints
+//!   `soldr[cache] <crate> [HIT!]` / `[MISS]` / `[NC]` as each compile
+//!   resolves. Because embedded compiles have `session_id: null` and no
+//!   `crate_name`, names come from `--crate-name` and records are filtered to
+//!   this build's target root via `--out-dir` ([`BuildScope`], [`ScopedLines`],
+//!   soldr#3143) so concurrent builds sharing the daemon do not bleed into
+//!   each other's output.
+//! * **Stats summary:** prints build-scoped hit/miss/saved-time counters at
+//!   the tail; the shared latest-stats file is session-keyed so stale numbers
+//!   from an earlier build print `no stats for this session` (soldr#3540).
+//! * **Color:** follows [`crate::color_choice`] (soldr#3437).
 
 use std::io::{IsTerminal, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};

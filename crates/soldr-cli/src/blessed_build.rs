@@ -1,36 +1,20 @@
-//! soldr#1012 PR 5 — blessed cross-compile sysroot preparation for
-//! `soldr build --target <T>`.
+//! Blessed cross-compile sysroot preparation for `soldr build --target <T>`.
 //!
-//! When `Commands::Build` (soldr#1013) detects a canonical cross-
-//! compile target, this module materializes the per-target sysroot
-//! from the soldr-toolchain catalogue, sets the env vars cargo + cc-rs
-//! + linker tools need, and installs the clang shim ahead of the
-//! system clang on PATH.
+//! Materializes pinned, sha256-verified per-target sysroots from the
+//! soldr-toolchain catalogue, injects the Cargo/cc-rs/linker environment,
+//! and prepends the multicall clang shim to `PATH` unconditionally (no
+//! legacy opt-out; see `docs/TRUST_BOUNDARIES.md`).
 //!
 //! ## Target coverage
 //!
-//! * `*-pc-windows-msvc` — xwin-cache + multicall clang shim (sidesteps
-//!   the ring 0.17.14:563 oversight described in
-//!   [`crate::fetch::xwin_cache`])
-//! * `x86_64-pc-windows-gnu` on Windows x64 hosts - managed
-//!   MinGW-w64 GCC from the soldr-toolchain catalogue, prepended to
-//!   PATH with target-scoped Cargo/cc-rs env.
-//! * `*-apple-darwin` — target-aware Apple SDK provisioning plus
-//!   clang/SDK env injection through
-//!   [`crate::fetch::apple_sdk::ensure_apple_sdk`].
+//! * `*-pc-windows-msvc` — catalogue xwin-cache + multicall clang shim
+//!   ([`crate::fetch::xwin_cache`]).
+//! * `x86_64-pc-windows-gnu` on Windows x64 hosts — managed MinGW-w64 GCC
+//!   and target-scoped Cargo/cc-rs env.
+//! * `*-apple-darwin` — Apple SDK + clang/lld env injection
+//!   ([`crate::fetch::apple_sdk::ensure_apple_sdk`]).
 //!
-//! Linux GNU/musl preparation is layered on by `target_lifecycle`; this
-//! low-level platform module remains responsible for SDK/catalogue families.
-//!
-//! ## There is no opt-out
-//!
-//! `SOLDR_USE_LEGACY_XWIN` / `SOLDR_USE_LEGACY_ZIGBUILD` used to suppress the
-//! blessed prep and fall through to cargo-xwin's or cargo-zigbuild's own live
-//! toolchain download. Both are removed (soldr#2519). The blessed asset is
-//! pinned and sha256-verified per `docs/TRUST_BOUNDARIES.md`; the legacy paths
-//! fetched an unpinned SDK from a third-party CDN, so "diagnostic toggle" was
-//! really "leave the trust boundary". `target_lifecycle.rs` had already
-//! scheduled the Zig half for removal in 0.9.0.
+//! Linux GNU/musl preparation is layered on by `target_lifecycle`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -100,8 +84,7 @@ impl BlessedPrep {
 
 /// Prepare the blessed sysroot for `target`. Returns `Ok(prep)` on
 /// success; `Ok(BlessedPrep::default())` if `target` doesn't need
-/// any prep (or if the caller opted into legacy via env vars);
-/// `Err(_)` only on actual fetch / extract failures.
+/// any prep; `Err(_)` on fetch/extract failures.
 ///
 /// Caller is responsible for applying `prep.env` and prepending
 /// `prep.shim_path_dir` to `PATH` on the child cargo invocation.
@@ -135,17 +118,12 @@ pub async fn prepare(
         let shim_dir = install_clang_shim(paths)?;
         prep.shim_path_dir = Some(shim_dir);
 
-        // Now try to materialize xwin-cache too. If the catalogue row
-        // for this arch is ingested, we set XWIN_CACHE_DIR so cargo-
-        // xwin transparently uses our cache instead of triggering a
-        // fresh live download, AND we inject the `/imsvc` include flags
-        // + `/LIBPATH:` linker args via `CFLAGS_<t>` / `CXXFLAGS_<t>` /
-        // `CARGO_TARGET_<T>_RUSTFLAGS` so the blessed path works
-        // natively without cargo-xwin in the loop (soldr#1036 — make
-        // soldr build a true cargo-xwin replacement, not just a wrapper
-        // that delegates to it). On a transient catalogue failure,
-        // `soldr build` can still fall through to cargo-xwin's live SDK
-        // download; nextest archive callers require this cache explicitly.
+        // Materialize the catalogue xwin-cache alongside managed LLVM. On
+        // success, configure_msvc_sdk sets `XWIN_CACHE_DIR` and injects the
+        // `/imsvc` include flags and `/LIBPATH:` linker args natively
+        // (soldr#1036). On catalogue failure, `configure_msvc_sdk` logs a
+        // warning and continues without `XWIN_CACHE_DIR` (requiring caller-
+        // supplied MSVC SDK env while keeping the clang shim active).
         let (llvm_result, xwin_result) = kernal_api::rt::tokio::join!(
             crate::fetch::ensure_llvm_toolchain(paths),
             crate::fetch::xwin_cache::ensure_xwin_cache(paths, target_triple)
@@ -324,8 +302,7 @@ pub async fn prepare(
             }
             Err(e) => {
                 eprintln!("soldr build: apple SDK unavailable for {target_triple}: {e}");
-                // Don't hard-fail; zigbuild may still locate an SDK
-                // via cargo-zigbuild's own mechanism.
+                // Don't hard-fail; a caller-supplied SDKROOT may still satisfy the build.
             }
         }
     }
@@ -396,9 +373,8 @@ fn configure_msvc_sdk(
         Err(e) => {
             eprintln!("soldr build: catalogue xwin-cache unavailable for {target_triple}: {e}");
             eprintln!(
-                "soldr build: continuing without XWIN_CACHE_DIR — \
-                     cargo-xwin's live download will produce the SDK \
-                     (clang shim is still active for ring's compile fix)"
+                "soldr build: continuing without catalogue XWIN_CACHE_DIR — \
+                     caller-supplied MSVC SDK env required (clang shim remains active)"
             );
         }
     }

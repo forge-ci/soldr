@@ -124,8 +124,8 @@ pub(crate) struct CiTestPlan {
     pub(crate) test_target_count: u64,
     pub(crate) test_target_warn_threshold: u64,
     pub(crate) dylint_target_trees: DylintTargetTrees,
-    /// Counts are intentionally present before Phase 6 enforces them. Cargo
-    /// remains freshness authority, so explain mode cannot invent outcomes.
+    /// Planned compiler execution groups by compile domain. Cargo remains the
+    /// freshness authority, so explain mode cannot invent outcomes.
     pub(crate) compiler_execution_groups: Vec<CompilerExecutionGroup>,
     pub(crate) observability: Observability,
 }

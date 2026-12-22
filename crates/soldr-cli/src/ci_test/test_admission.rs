@@ -1,31 +1,18 @@
 //! Memory-aware Nextest admission for `soldr ci-test` (soldr#2885).
 //!
-//! `ci-test` used to freeze Nextest at one test process whenever
-//! `NEXTEST_TEST_THREADS` was unset: a safe floor, but a permanent one, and
-//! blind to the machine. The Bosn report behind soldr#2885 hit `ENOMEM` at
-//! Nextest's host default of four threads on a 4-CPU / 8 GiB Docker Desktop
-//! VM whose container reported `memory.max=max` -- while other containers in
-//! the same VM held the memory. So the admission is now *measured*:
+//! * **Initial concurrency (plan time):** `min(logical CPUs, per-test budgets
+//!   fitting in available memory after a fixed reserve)`, where available
+//!   memory is the tighter of host `MemAvailable` and finite cgroup headroom
+//!   (`memory.max=max` never means unlimited; falls back to 1 when memory is
+//!   unobservable).
+//! * **Run-time pressure (`test_pressure`):** hysteresis marks pause and
+//!   resume new test admissions while Nextest runs.
+//! * **Per-test ceiling:** frozen here and enforced on Unix by
+//!   `crates/soldr-nextest-wrapper`.
 //!
-//! * **Initial concurrency** (this module, at plan time): the smaller of the
-//!   logical CPU count and how many per-test budgets fit in the memory that is
-//!   available right now after a fixed reserve. Available memory is the
-//!   *tighter* of host `MemAvailable` and finite cgroup headroom -- a
-//!   `memory.max` of `max` never means unlimited, and a finite cgroup limit
-//!   never hides a VM that is short. When memory cannot be observed at all,
-//!   the historical one-test fallback is kept.
-//! * **Run-time pressure** (`test_pressure`): hysteresis marks derived from
-//!   the same budget pause and resume new test admissions while Nextest runs.
-//! * **Per-test ceiling**: frozen here, enforced by the Nextest wrapper
-//!   (`crates/soldr-nextest-wrapper`) on Unix.
-//!
-//! An explicit `NEXTEST_TEST_THREADS` stays authoritative and is frozen
-//! verbatim. When the measurement says it cannot fit, planning warns (stderr
-//! and the `--explain-plan` JSON) instead of rewriting the operator's value.
-//!
-//! None of this touches `CARGO_BUILD_JOBS` or `SOLDR_JOBS`: test processes are
-//! outside compiler admission, and compiler work keeps the daemon's canonical
-//! shared/exclusive gate.
+//! Explicit `NEXTEST_TEST_THREADS` stays authoritative verbatim (warning on
+//! stderr and `--explain-plan` JSON if memory cannot fit). Never touches
+//! `CARGO_BUILD_JOBS` or `SOLDR_JOBS`.
 
 use crate::platform::host::resources::HostResourceSnapshot;
 use serde::Serialize;

@@ -1,9 +1,7 @@
-//! `soldr shims` — install the per-version shim dir + emit a stable
-//! JSON describing where the shims live. See zackees/soldr#742 for the
-//! full design including the file-lock + native-binary + recursion-
-//! guard reasoning.
+//! `soldr shims` — install the per-version shim dir and emit stable JSON
+//! describing where the shims live (soldr#742, soldr#743).
 //!
-//! Layout (per zackees/soldr#743 / PR #744):
+//! Layout:
 //!
 //! ```text
 //! ~/.soldr/v<MANAGED_SHIM_VERSION>/shims/
@@ -14,15 +12,11 @@
 //!     rustdoc{,.exe}
 //! ```
 //!
-//! `soldr shims --json` ensures the dir is populated and prints the
-//! JSON consumed by [`clud`](https://github.com/zackees/clud/issues/343)
-//! and other downstream callers.
-//!
-//! v1 scope: hardlink-first materialization with copy fallback, no daemon
-//! RPC, no cross-process file lock. Concurrent first-runs are safe via
-//! per-pid tmp suffix + atomic rename + content idempotency (every writer
-//! produces identical content; last rename wins benignly). Daemon RPC +
-//! in-memory mutex is tracked as the next iteration in #742.
+//! `soldr shims --json` ensures the dir is populated and prints the JSON
+//! consumed by `clud` and other downstream callers. Shims materialize
+//! hardlink-first with copy fallback, with no daemon RPC or cross-process
+//! file lock; concurrent runs stay safe via per-pid temporary files,
+//! atomic rename, and identical content idempotency.
 
 use crate::core::{SoldrError, SoldrPaths};
 use crate::fetch::MANAGED_SHIM_VERSION;

@@ -510,32 +510,20 @@ pub(crate) fn cook_index_profile_name(profile: &str) -> &str {
 
 /// Resolve the extraction root for a hydrated cook archive.
 ///
-/// The packed archive (PR 2) records entries with the profile dir
-/// as the leading component (`release/`, `debug/`, ...). With no
-/// `--target`, that means the bare `target/` directory is the right
-/// extraction root and the packed paths fall into place. But with
-/// `--target X`, `soldr cook`'s pack source is `target/X/<profile>`
-/// (see `resolve_cook_target_dir` in `cook.rs`), so the extraction
-/// root must be `target/X` for the same entries to land where cargo
-/// actually reads them (soldr#3043). We key this off the LITERAL
-/// presence of `--target` in argv, not [`resolve_target_triple`],
-/// because that is what determined the packer's source directory.
+/// Packed archives record entries with the profile directory as the leading
+/// component (`release/`, `debug/`, ...). Without `--target`, bare `target/`
+/// is the extraction root; with `--target X`, `soldr cook` packs from
+/// `target/X/<profile>` (`resolve_cook_target_dir` in `cook.rs`), so the
+/// extraction root must be `target/X` (soldr#3043). Keyed off the literal
+/// `--target` in argv (with [`SOLDR_COOK_HYDRATE_TARGET_ENV`] as the fallback
+/// via [`explicit_target_scope`] for `soldr cook`'s `cargo chef prepare`),
+/// not [`resolve_target_triple`].
 ///
-/// The one caller whose argv cannot carry `--target` is `soldr cook`'s
-/// own Phase-1 `cargo chef prepare`; it announces the cook's target
-/// scope through [`SOLDR_COOK_HYDRATE_TARGET_ENV`] instead, which
-/// [`explicit_target_scope`] consults after the argv.
-///
-/// Residual asymmetry this does NOT fix: [`resolve_target_triple`]
-/// (used to build the index LOOKUP key) falls back to the detected
-/// host triple when `--target` is absent, so a plain `cargo build`
-/// on a host machine can still match an archive that was cooked with
-/// `--target <host>` and extract it at bare `target/` instead of
-/// `target/<host>/`. For a plain `cargo build` that IS the directory
-/// cargo reads, so the restore is still useful; closing the key/scope
-/// mismatch properly needs an archive-format or index-schema decision,
-/// not a fix here. Should be filed as a `research:` issue per
-/// CLAUDE.md's Agent Code-Smell Reporting Rule.
+/// Known key/scope asymmetry: [`resolve_target_triple`] (used for index
+/// lookup) falls back to the host triple when `--target` is absent, so a
+/// plain `cargo build` can match an archive cooked with `--target <host>`
+/// and extract it into bare `target/` (where cargo reads for an unscoped
+/// host build). Closing that mismatch requires an index/archive-schema change.
 fn resolve_target_dir(manifest_dir: &Path, args: &[String]) -> PathBuf {
     let root = if let Some(env_dir) = crate::core::EnvKey::CargoTargetDir.get_os() {
         let p = PathBuf::from(&env_dir);

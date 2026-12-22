@@ -1,31 +1,13 @@
-//! Per-phase timing for broker cold start (soldr#2493 follow-up).
+//! Per-phase cold-start timing for `soldr broker serve` (soldr#2493).
 //!
-//! `soldr broker serve` used to announce two things and nothing in between:
-//! `binding stable endpoint …` before any work, and `stable endpoint bound
-//! at …` after all of it. Everything that can make cold start slow — securing
-//! directories, building the Tokio runtime, resolving the peer policy, hashing
-//! the executable image (including any wait on another process's hash lock),
-//! and the bind itself — happened inside that silent gap.
+//! Each startup phase (securing directories, Tokio runtime, peer policy,
+//! image hashing, endpoint bind) is flushed as soon as it finishes to both:
+//! * **stderr**, for captured test/panic diagnostics; and
+//! * **`broker-bringup.jsonl`** beside `broker-spawn.log`, for detached
+//!   production brokers.
 //!
-//! A CI failure in that gap is therefore undiagnosable: the broker is alive,
-//! has printed `binding`, and will never say why it has not printed `bound`.
-//! That is exactly how soldr#2493's Linux lane failed, and reading the code
-//! afterwards could not distinguish the five candidate phases.
-//!
-//! This module closes that gap. Every phase is reported the moment it
-//! completes, to two places:
-//!
-//! - **stderr**, so a test that captures the child's output (or a panic
-//!   message that dumps it) contains the timings without needing any artifact
-//!   to be uploaded; and
-//! - **`broker-bringup.jsonl`** beside `broker-spawn.log`, so a production
-//!   broker spawned by the front door — whose stderr nobody is reading —
-//!   leaves a durable, machine-readable record.
-//!
-//! Records are appended as each phase ends rather than buffered until the end,
-//! so a broker that hangs mid-bringup still leaves behind everything it
-//! completed. The last line written names the phase that was entered but never
-//! finished.
+//! Appending incrementally ensures a hang mid-bringup leaves every completed
+//! phase on disk, pinpointing the phase that stalled.
 
 use std::io::Write as _;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};

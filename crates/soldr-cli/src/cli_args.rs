@@ -860,8 +860,7 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: DaemonSubcommand,
     },
-    /// Manage the v2 broker (soldr#2361 Phase 2; the front door spawns this
-    /// unconditionally — soldr#2388)
+    /// Manage the v2 broker
     Broker {
         #[command(subcommand)]
         command: BrokerSubcommand,
