@@ -325,10 +325,8 @@ fn unwritable_state_db_keeps_buffer_bounded_and_backs_off() {
     });
 }
 
-// soldr#4344: under load each flush reopened `state.sqlite3`, so a burst
-// of flushes became a convoy of SQLite connections asleep in the busy
-// handler (11 `flush_batch` threads in one gdb dump). A burst of
-// concurrent flushes must reuse one long-lived writer connection.
+// soldr#4344: a burst of concurrent flushes to `events.sqlite3` must reuse one
+// long-lived writer connection rather than opening a fresh connection per flush.
 #[test]
 fn burst_of_flushes_opens_at_most_one_state_db_connection() {
     let rt = Builder::new_multi_thread()

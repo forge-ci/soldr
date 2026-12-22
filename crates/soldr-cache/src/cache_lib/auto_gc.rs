@@ -1,34 +1,21 @@
-//! Auto-GC under disk pressure (issue #323).
+//! Pure disk-pressure auto-GC policy (no filesystem or subprocess I/O).
 //!
-//! This module owns the pure policy:
+//! Groups soldr-owned paths by volume, selects volumes below the configured
+//! free-space/quota trigger, computes the clamped age floor, and advances
+//! tiers until the target headroom is reached. Disk probing and execution live
+//! in the CLI layer (`docs/API.md`).
 //!
-//! * group soldr-relevant paths by volume,
-//! * decide whether any volume is below the configured trigger,
-//! * compute the clamped age floor that every tier must respect,
-//! * advance through tiers stopping as soon as the target free-space
-//!   threshold is reached.
+//! Tiers (see [`TIER1_AGES`], [`TIER3_AGES`], and [`next_tier`]):
+//! - **Tier 1**: `cargo clean gc` with conservative cargo-default ages.
+//! - **Tier 2**: soldr `target/` purge (`older_than = max(1h, min_age_secs)`,
+//!   `larger_than = 256 MiB`).
+//! - **Tier 3**: `cargo clean gc` with aggressive ages (7d src/git-co/download,
+//!   14d crate, 30d index/git-db).
+//! - **Tier 4**: warn and stop (further cleanup requires explicit
+//!   `soldr gc sweep --aggressive`).
 //!
-//! It does **not** perform any disk operations. Disk-free probing, the
-//! shell-out to `cargo -Zgc clean gc`, and the soldr target purge live
-//! in the CLI layer. That separation keeps this module unit-testable
-//! with a mocked disk-free probe and path enumerator.
-//!
-//! See `docs/API.md` and `gh issue 323 zackees/soldr` for the
-//! user-facing brief.
-//!
-//! ```text
-//! Tier 1 — cargo `clean gc` with conservative ages (cargo defaults).
-//! Tier 2 — soldr target/ purge (older_than = max(1h, config min_age),
-//!          larger_than = 256MiB).
-//! Tier 3 — cargo `clean gc` with aggressive ages
-//!          (`--max-src-age=7d --max-crate-age=14d --max-git-co-age=7d`).
-//! Tier 4 — warn and stop. Anything more aggressive requires explicit
-//!          `soldr gc sweep --aggressive`.
-//! ```
-//!
-//! All tier ages are clamped to be ≥ `min_age_secs` before being passed
-//! to cargo or the soldr purge so we never accidentally torch a build
-//! mid-flight.
+//! Every tier age is clamped to `>= min_age_secs` so active builds are never
+//! swept mid-flight.
 
 use crate::core::AutoGcConfig;
 use std::{

@@ -1,33 +1,22 @@
-//! Which directory Cargo builds into (soldr#3203).
+//! Authoritative resolution of Cargo's target directory.
 //!
-//! soldr answered this in at least seven places, and they disagreed: one took
-//! the nearest `Cargo.toml` rather than the workspace root, several ignored
-//! `.cargo/config.toml`, one read nothing but `CARGO_TARGET_DIR`. A wrong answer
-//! is silent -- hooks, cleanup and the per-unit cache lines just look at a
-//! `target/` Cargo never writes.
+//! Precedence matches `cargo metadata`'s `target_directory` (verified by
+//! `crates/soldr-cli/tests/toolchain_env/cargo_target_dir_parity.rs`):
 //!
-//! This is the one implementation. Its rules were measured against the
-//! `target_directory` that `cargo metadata` reports rather than recalled, and
-//! `crates/soldr-cli/tests/toolchain_env/cargo_target_dir_parity.rs` keeps them
-//! measured:
+//! 1. `--target-dir DIR` (relative to working directory).
+//! 2. `CARGO_TARGET_DIR` (relative to working directory).
+//! 3. `--config build.target-dir=VALUE` (relative to working directory).
+//! 4. `CARGO_BUILD_TARGET_DIR` (relative to working directory).
+//! 5. `build.target-dir` from the nearest `.cargo/config[.toml]` walking up
+//!    from the **working directory** (not the manifest), then
+//!    `$CARGO_HOME/config[.toml]` (relative values resolve against the parent
+//!    of `.cargo` / `$CARGO_HOME` without normalization).
+//! 6. `<workspace root>/target`: manifest `[workspace]`, else
+//!    `package.workspace`, else nearest ancestor `[workspace]` not excluding
+//!    the manifest, else the manifest's directory.
 //!
-//! 1. `--target-dir DIR`, relative to the working directory.
-//! 2. `CARGO_TARGET_DIR`, relative to the working directory.
-//! 3. `--config build.target-dir=VALUE`, relative to the working directory.
-//! 4. `CARGO_BUILD_TARGET_DIR`, relative to the working directory.
-//! 5. `build.target-dir` from the nearest `.cargo/config[.toml]` found walking
-//!    up from the **working directory** (not the manifest), then
-//!    `$CARGO_HOME/config[.toml]`. A relative value is relative to the
-//!    directory holding `.cargo` -- for `$CARGO_HOME`, its parent -- and is not
-//!    normalized, exactly as Cargo reports it.
-//! 6. `<workspace root>/target`: the manifest's own `[workspace]`, else its
-//!    `package.workspace` path, else the nearest ancestor `Cargo.toml` declaring
-//!    a `[workspace]` that does not exclude it, else the manifest's directory.
-//!
-//! Not modelled: `--config <file>` (a config file on the command line) and
-//! workspace membership globs, which only matter for manifests Cargo itself
-//! rejects. A caller that needs Cargo's exact answer can still ask
-//! `cargo metadata`, as the no-cache detach does.
+//! `--config <file>` and workspace membership globs are not modelled; callers
+//! requiring Cargo's exact answer for those cases can invoke `cargo metadata`.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};

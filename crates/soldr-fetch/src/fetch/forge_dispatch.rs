@@ -1,37 +1,18 @@
-//! soldr#988 Phase 4 — on-demand builds via `forge-ci/forge`.
+//! On-demand asset builds via GitHub `workflow_dispatch` (`forge-ci/forge`).
 //!
-//! When the toolchain catalogue lookup misses (`fetch_catalogue` returns
-//! 404 or the requested entry is absent), soldr can ask `forge-ci/forge`
-//! to build the missing asset by POST-ing a `workflow_dispatch` event
-//! and polling the resulting run until success or timeout.
-//!
-//! ## Env-var surface
+//! On a toolchain catalogue miss, `request_forge_build` posts a
+//! `workflow_dispatch` event and `poll_forge_run` locates the spawned run from
+//! recent workflow runs (since GitHub returns `204 No Content` with no run ID)
+//! and polls with exponential backoff until completion or timeout. All
+//! failures surface actionable [`ForgeError`] variants.
 //!
 //! | Env var | Default | Effect |
 //! |---|---|---|
-//! | `SOLDR_FORGE_TOKEN` | unset | PAT scoped `actions:write` on the dispatch repo. Without it the dispatcher refuses to run with a clear error. |
-//! | `SOLDR_FORGE_DISPATCH_REPO` | `zackees/soldr-toolchain` | `owner/repo` that hosts the dispatch endpoint. forge writes its build artifact back to the same repo's `assets` branch. |
-//! | `SOLDR_FORGE_DISPATCH_WORKFLOW` | `forge-build.yml` | Workflow filename (basename) of the `workflow_dispatch` entrypoint inside `SOLDR_FORGE_DISPATCH_REPO`. |
-//! | `SOLDR_FORGE_DISPATCH_REF` | `main` | Branch / tag / sha the dispatched workflow runs against. |
-//! | `SOLDR_FORGE_TIMEOUT_SECS` | `1800` (30 min) | Wall-clock ceiling on the poll loop. |
-//!
-//! ## Failure surface
-//!
-//! `request_forge_build` and `poll_forge_run` both return concrete
-//! [`ForgeError`] variants so the caller (the catalogue-miss handler)
-//! can map each kind to an actionable user-facing message. No silent
-//! fallback to manual mode — every failure prints a hint that ends in
-//! a concrete next step (set the token / open a forge recipe PR / try
-//! a different version).
-//!
-//! ## Why dispatch + poll instead of an HTTP wait
-//!
-//! GitHub's `workflow_dispatch` REST endpoint returns `204 No Content`
-//! immediately — it does not give us the new run id. We discover the
-//! id by listing the workflow's recent runs and matching on the
-//! workflow filename + `head_sha` + `created_at > now()`. The poll
-//! loop hits `repos/<owner>/<repo>/actions/runs/<id>` on exponential
-//! backoff until `status: completed` or the timeout fires.
+//! | `SOLDR_FORGE_TOKEN` | unset | Required PAT with `actions:write` on the dispatch repo |
+//! | `SOLDR_FORGE_DISPATCH_REPO` | `zackees/soldr-toolchain` | Target `owner/repo` hosting the workflow |
+//! | `SOLDR_FORGE_DISPATCH_WORKFLOW` | `forge-build.yml` | Workflow filename for `workflow_dispatch` |
+//! | `SOLDR_FORGE_DISPATCH_REF` | `main` | Git ref to run the workflow against |
+//! | `SOLDR_FORGE_TIMEOUT_SECS` | `1800` | Wall-clock poll ceiling (seconds) |
 
 use std::time::Duration;
 

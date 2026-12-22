@@ -1,4 +1,4 @@
-//! Per-compile daemon timing under `SOLDR_PROFILE_STARTUP` (soldr#3800 PR 1).
+//! Per-compile daemon timing under `SOLDR_PROFILE_STARTUP` (soldr#3800).
 //!
 //! The SESSION serve path opens a [`scope`] around one compile when the
 //! request's forwarded environment turns profiling on (the shim sends its whole

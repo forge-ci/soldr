@@ -6,10 +6,6 @@
 use super::*;
 use soldr_core::core::CommandEnvExt as _;
 
-/// Fixture directory shared between the sweep child process and the
-/// probing parent — see [`sweep_never_holds_state_db_across_filesystem_work`].
-pub(super) const FS_BARRIER_DIR_ENV: &str = "SOLDR_TEST_SWEEP_FS_BARRIER_DIR";
-const FS_BARRIER_ROOT_ENV: &str = "SOLDR_TEST_SWEEP_FIXTURE_ROOT";
 const SWEEP_CHILD_TEST: &str = "daemon::maintenance::tests::sweep_fs_phase_child_holds_the_barrier";
 
 #[test]
@@ -48,7 +44,7 @@ fn pressure_uses_capacity_headroom_and_preserves_custom_absolute_config() {
 
 // The child half of the cross-process regression test.
 //
-// Inert unless the parent set [`FS_BARRIER_ROOT_ENV`], so a normal
+// Inert unless the parent set `SOLDR_TEST_SWEEP_FIXTURE_ROOT`, so a normal
 // suite run treats it as a no-op case.
 #[test]
 fn sweep_fs_phase_child_holds_the_barrier() {
@@ -82,7 +78,8 @@ fn sweep_fs_phase_child_holds_the_barrier() {
 }
 
 // soldr#2224 acceptance: the daemon's maintenance sweep must not hold
-// `state.sqlite3` across its filesystem phase.
+// SQLite locks (`targets.sqlite3` / `builds.sqlite3` / `events.sqlite3`)
+// across its filesystem phase.
 //
 // A real child process parks at the filesystem-phase barrier while the
 // parent verifies that an independent connection can write. This checks
@@ -185,10 +182,10 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
     // door when the daemon is unreachable: one handle, three ops.
     //
     // The probe's busy timeout is zero, so if the parked sweep held any
-    // lock on state.sqlite3 the writes below fail at once with
-    // SQLITE_BUSY. That proves "it must not wait at all" directly instead
-    // of timing the probe against a wall-clock bound, which a loaded host
-    // exceeds without any lock being held.
+    // write lock on `builds.sqlite3` or `events.sqlite3`, the writes below
+    // fail at once with SQLITE_BUSY. That proves "it must not wait at all"
+    // directly instead of timing the probe against a wall-clock bound, which
+    // a loaded host exceeds without any lock being held.
     let builds_db = crate::cache_lib::builds_db(&paths);
     let result = (|| -> Result<(), String> {
         let handle = db::open_handle(&builds_db).map_err(|e| e.to_string())?;
@@ -807,16 +804,6 @@ fn full_pass_markers_are_keyed_by_the_embedded_zccache_version() {
     let own = shared.join(zccache::core::config::versioned_subdir());
     assert!(full_marker_path(&paths).starts_with(&own));
     assert!(full_attempt_marker_path(&paths).starts_with(&own));
-}
-
-pub(super) fn store_test_daemon_identity() -> running_process::broker::backend_handle::DaemonProcess
-{
-    let endpoint = running_process::broker::protocol::Endpoint {
-        namespace_id: "shared".into(),
-        path: "soldr-maintenance-store-pass".into(),
-    };
-    running_process::broker::backend_handle::DaemonProcess::current_process(endpoint, Some(30))
-        .expect("current-process identity")
 }
 
 /// Age every entry under `root`, directories included, so the retired-store

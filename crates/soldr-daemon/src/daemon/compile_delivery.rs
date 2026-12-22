@@ -1,28 +1,9 @@
-//! Durable forensics for compiles the daemon ran but never delivered
-//! (soldr#1857).
+//! Always-on append-only JSONL record of compiles the daemon ran but could
+//! not deliver back to the wrapper (soldr#1857).
 //!
-//! Issue #1857 is "a dispatched compile exits 1 with no diagnostics on
-//! Windows". The decisive evidence, gathered by matching `-C metadata=`
-//! hashes between cargo's failing command line and zccache's compile
-//! journal, is that the failing units were journaled `exit_code: 0` —
-//! the compile *succeeded* and the wrapper still reported failure to
-//! cargo. Whatever consumes that success does so between the compile
-//! future completing and the bytes landing in the wrapper's stdio, and
-//! **nothing in that window left a durable trace**:
-//!
-//! - a mid-compile client disconnect only reached
-//!   [`crate::daemon::compile_trace`], which is inert unless
-//!   `SOLDR_DAEMON_TRACE` is set — off in every real build;
-//! - a failure writing the reply frames returned `Err` up to a
-//!   `kernal_api::log::tracing::warn!` that goes nowhere on a detached daemon.
-//!
-//! So the one artifact that would distinguish "rustc rejected your
-//! code" from "soldr lost a compile it had already finished" did not
-//! exist. This module is that artifact: an always-on, append-only JSONL
-//! log of every compile whose result the daemon produced but could not
-//! hand back. It is deliberately modelled on zccache's
-//! `child-terminations.jsonl` (zccache#1249) — a dedicated file, one
-//! event per line, countable without grepping an interleaved log.
+//! Distinguishes "rustc rejected the code" from "the daemon lost a finished
+//! compile" (mid-compile client disconnect or reply write error) without
+//! requiring `SOLDR_DAEMON_TRACE`.
 //!
 //! Output format (one JSON object per line):
 //! ```jsonl
@@ -31,8 +12,7 @@
 //!  "target_dir":"…","elapsed_ms":131700,"exit_code":null}
 //! ```
 //!
-//! Writes are best-effort and never block or fail a compile: a
-//! diagnostic that can break a build is worse than no diagnostic.
+//! Writes are best-effort and never block or fail a compile.
 
 use std::fs::OpenOptions;
 use std::io::Write;

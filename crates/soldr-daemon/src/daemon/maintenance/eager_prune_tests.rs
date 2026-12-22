@@ -8,15 +8,6 @@ use crate::daemon::maintenance::{
 use crate::zccache_embedded::SoldrZccacheService;
 use std::sync::Arc;
 
-fn test_daemon_identity() -> running_process::broker::backend_handle::DaemonProcess {
-    let endpoint = running_process::broker::protocol::Endpoint {
-        namespace_id: "shared".into(),
-        path: "soldr-maintenance-eager-prune".into(),
-    };
-    running_process::broker::backend_handle::DaemonProcess::current_process(endpoint, Some(30))
-        .expect("current-process identity")
-}
-
 fn seed_prunable_target(
     target: &Path,
     crate_name: &str,

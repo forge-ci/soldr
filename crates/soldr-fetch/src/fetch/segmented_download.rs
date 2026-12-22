@@ -15,21 +15,14 @@ use kernal_api::rt::tokio::task::JoinSet;
 
 pub(crate) const SEGMENTED_DOWNLOAD_ENV_VAR: crate::core::EnvKey =
     crate::core::EnvKey::SoldrSegmentedDownload;
+#[cfg(test)]
 pub(crate) const SEGMENTED_DOWNLOAD_N_ENV_VAR: crate::core::EnvKey =
     crate::core::EnvKey::SoldrSegmentedDownloadN;
-pub(crate) const CONNECT_TIMEOUT_ENV_VAR: &str = "SOLDR_DOWNLOAD_CONNECT_TIMEOUT_SECS";
-pub(crate) const STALL_TIMEOUT_ENV_VAR: &str = "SOLDR_DOWNLOAD_STALL_TIMEOUT_SECS";
-pub(crate) const SEGMENT_RETRIES_ENV_VAR: &str = "SOLDR_DOWNLOAD_SEGMENT_RETRIES";
 pub(crate) const GLOBAL_TIMEOUT_ENV_VAR: &str = "SOLDR_DOWNLOAD_TIMEOUT_SECS";
 pub(crate) const MAX_SOCKETS_ENV_VAR: crate::core::EnvKey =
     crate::core::EnvKey::SoldrDownloadMaxSockets;
 pub(crate) const QUICK_POOL_ENV_VAR: crate::core::EnvKey =
     crate::core::EnvKey::SoldrDownloadQuickPool;
-pub(crate) const QUICK_THRESHOLD_ENV_VAR: &str = "SOLDR_DOWNLOAD_QUICK_THRESHOLD_BYTES";
-/// Bearer token attached to every probe-free segment request. Forward-prep
-/// for a future private MSVC bundle origin; none of today's public
-/// catalogue/xwin-cache/release-asset origins require it.
-pub(crate) const AUTH_TOKEN_ENV_VAR: &str = "SOLDR_TOOLCHAIN_AUTH_TOKEN";
 
 const MAX_SEGMENTS: u32 = 16;
 const DEFAULT_SEGMENT_COUNT: u32 = 16;
@@ -40,16 +33,17 @@ const MAX_SEGMENT_RETRIES: u32 = 10;
 const DEFAULT_MAX_SOCKETS: usize = 16;
 const DEFAULT_QUICK_POOL_SIZE: usize = 4;
 /// Same threshold doubles as the Quick-pool routing cutoff AND the
-/// segmentation minimum -- see module docs "Two connection pools". Lowered
-/// under `cfg(test)` so unit tests can exercise the segmented path without
-/// transferring megabytes over localhost; production default is 4 MiB.
+/// segmentation minimum -- see `docs/STREAM_DOWNLOAD.md` ("Two connection
+/// pools"). Lowered under `cfg(test)` so unit tests can exercise the
+/// segmented path without transferring megabytes over localhost; production
+/// default is 4 MiB.
 #[cfg(not(test))]
 const DEFAULT_QUICK_THRESHOLD_BYTES: u64 = 4 * 1024 * 1024;
 #[cfg(test)]
 const DEFAULT_QUICK_THRESHOLD_BYTES: u64 = 256;
 /// Redirect-hop ceiling for the segmented client's manual redirect
-/// following (see module docs "Three clocks"). Matches the HTTP client's
-/// default auto-redirect limit.
+/// following (see `docs/STREAM_DOWNLOAD.md`, "Three clocks"). Matches the
+/// HTTP client's default auto-redirect limit.
 const MAX_REDIRECT_HOPS: u32 = 5;
 /// If a whole-operation deadline (`SOLDR_DOWNLOAD_TIMEOUT_SECS`) expires
 /// with less than this much budget left, a single-stream fallback attempt
@@ -149,9 +143,9 @@ fn parse_global_timeout() -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-/// `0` is the explicit "unconditional" sentinel (module docs "Three
-/// switches"), returned as `None`; a valid positive integer caps at that
-/// value (`Some`); unset or unparseable fails safe to `default` --
+/// `0` is the explicit "unconditional" sentinel (`docs/STREAM_DOWNLOAD.md`,
+/// "Three switches"), returned as `None`; a valid positive integer caps at
+/// that value (`Some`); unset or unparseable fails safe to `default` --
 /// capped, never unconditional, so junk input can never silently remove
 /// the cap.
 fn parse_pool_size_env(var: crate::core::EnvKey, default: usize) -> Option<usize> {
@@ -185,8 +179,8 @@ pub(crate) fn parse_quick_threshold() -> u64 {
 /// Whether `response`'s headers alone (no extra request) indicate a
 /// resource worth segmenting: the server advertises `Accept-Ranges: bytes`
 /// and a `Content-Length` strictly above `threshold` (at/below threshold
-/// routes to the Quick pool instead and is never segmented -- module docs
-/// "Two connection pools").
+/// routes to the Quick pool instead and is never segmented --
+/// `docs/STREAM_DOWNLOAD.md`, "Two connection pools").
 pub(crate) fn segmentable_total_len(
     response: &kernal_api::http::Response,
     threshold: u64,
@@ -215,8 +209,8 @@ const SCHEDULER_TICK: Duration = Duration::from_secs(1);
 static BULK_POOL: OnceLock<Arc<SocketPool>> = OnceLock::new();
 static QUICK_POOL: OnceLock<Arc<SocketPool>> = OnceLock::new();
 
-/// The process-wide Bulk payload-transfer pool. See module docs "Two
-/// connection pools", "Permit preemption", and "Three switches" (`0` ==
+/// The process-wide Bulk payload-transfer pool. See `docs/STREAM_DOWNLOAD.md`
+/// ("Two connection pools", "Permit preemption", and "Three switches"; `0` ==
 /// unconditional).
 pub(crate) fn bulk_pool() -> Arc<SocketPool> {
     Arc::clone(BULK_POOL.get_or_init(|| match parse_max_sockets() {
@@ -234,8 +228,8 @@ pub(crate) fn bulk_pool_capacity() -> Option<usize> {
 }
 
 /// The process-wide Quick pool for control-plane requests and small
-/// downloads. See module docs "Two connection pools" and "Three
-/// switches" (`0` == unconditional).
+/// downloads. See `docs/STREAM_DOWNLOAD.md` ("Two connection pools" and
+/// "Three switches"; `0` == unconditional).
 pub(crate) fn quick_pool() -> Arc<SocketPool> {
     Arc::clone(QUICK_POOL.get_or_init(|| match parse_quick_pool_size() {
         Some(n) => SocketPool::new(n),
@@ -261,12 +255,12 @@ struct PoolInner {
 /// (first payload byte received, permanently non-preemptible) so a
 /// background scheduler tick can steal a PENDING slot for a FIFO waiter
 /// under contention -- Bulk uses this; Quick holders just mark themselves
-/// STREAMING immediately and are never preemption candidates. See module
-/// docs "Permit preemption" for the full policy.
+/// STREAMING immediately and are never preemption candidates. See
+/// `docs/STREAM_DOWNLOAD.md` ("Permit preemption") for the full policy.
 pub(crate) struct SocketPool {
-    /// `None` means unconditional (module docs "Three switches"): no
-    /// bookkeeping, no scheduler tick, [`SocketPool::acquire`] returns a
-    /// detached permit immediately every time.
+    /// `None` means unconditional (`docs/STREAM_DOWNLOAD.md`, "Three
+    /// switches"): no bookkeeping, no scheduler tick, [`SocketPool::acquire`]
+    /// returns a detached permit immediately every time.
     capacity: Option<usize>,
     inner: Mutex<PoolInner>,
     wake: Notify,
@@ -279,8 +273,8 @@ impl SocketPool {
     }
 
     /// Fully unconditional -- the literal pre-branch, no-pool-at-all
-    /// behavior, not merely a very large capacity. See module docs
-    /// "Three switches: slicing / capping / QoS".
+    /// behavior, not merely a very large capacity. See
+    /// `docs/STREAM_DOWNLOAD.md` ("Three switches: slicing / capping / QoS").
     pub(crate) fn unbounded() -> Arc<Self> {
         Self::with_capacity(None)
     }

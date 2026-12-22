@@ -1,31 +1,19 @@
-//! Coalescing background batcher for `Request::RecordTargetTouch` (soldr#4534).
+//! Coalescing background batcher for `Request::RecordTargetTouch` against
+//! `targets.sqlite3` (soldr#4534).
 //!
-//! ## Problem
-//!
-//! Previously, every `RecordTargetTouch` IPC request (one per `rustc`
-//! invocation) spawned a `kernal_api::rt::tokio::task::spawn_blocking` task that opened a
-//! fresh `TargetRegistry` SQLite connection and ran a single-row upsert.
-//! Under concurrent sessions on multi-core hosts, dozens of concurrent opens
-//! and autocommit writes contended on `state.sqlite3`, starving past SQLite's
-//! busy timeout and emitting thousands of `SQLITE_BUSY` errors in
-//! `daemon-spawn.log` while dropping touches.
-//!
-//! ## Design
-//!
-//! Mirrors [`crate::daemon::event_batcher`] (soldr#4344):
-//! * Hot path ([`TargetTouchBatcher::record`]) pushes `(PathBuf, i64)` onto a
-//!   bounded channel without touching the filesystem or blocking pool.
-//! * The drain task coalesces touches by path (keeping the newest timestamp)
-//!   and flushes every [`MAX_BATCH_LATENCY`] (or when [`MAX_BATCH_PATHS`]
-//!   distinct paths accumulate, or on explicit [`TargetTouchBatcher::flush`] /
-//!   [`TargetTouchBatcher::shutdown`]).
-//! * One dedicated `soldr-target-touch-writer` OS thread owns one long-lived
-//!   [`TargetRegistry`] handle (closed after [`WRITER_IDLE_CLOSE`] of quiet,
-//!   on error, or on shutdown) and commits each batch in a single
-//!   `BEGIN IMMEDIATE` transaction via [`TargetRegistry::upsert_many`].
-//! * On a transient failure (e.g. `SQLITE_BUSY`), the batch is merged back
-//!   into the pending map and retried with exponential backoff; diagnostics
-//!   are rate-limited rather than printed per compile.
+//! Mirrors [`crate::daemon::event_batcher`] (soldr#4344) so concurrent builds
+//! do not contend on `targets.sqlite3` with per-compile opens:
+//! - [`TargetTouchBatcher::record`] pushes `(PathBuf, i64)` onto a bounded
+//!   channel off the hot path.
+//! - The drain task coalesces touches by path (keeping the newest timestamp)
+//!   and flushes on [`MAX_BATCH_LATENCY`], [`MAX_BATCH_PATHS`], or explicit
+//!   [`TargetTouchBatcher::flush`] / [`TargetTouchBatcher::shutdown`].
+//! - One dedicated `soldr-target-touch-writer` OS thread owns a single
+//!   long-lived [`TargetRegistry`] handle (closed after [`WRITER_IDLE_CLOSE`]
+//!   of quiet, on error, or on shutdown) and commits batches via
+//!   [`TargetRegistry::upsert_many`].
+//! - Transient write failures merge the batch back and retry with exponential
+//!   backoff and rate-limited diagnostics.
 
 use crate::cache_lib::target_registry::{RegistryError, TargetRegistry};
 use kernal_api::rt::tokio::sync::{mpsc, oneshot};
@@ -432,17 +420,16 @@ mod tests {
     async fn concurrent_target_touches_coalesce_and_succeed_without_sqlite_busy() {
         let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let db_path = dir.path().join("state.sqlite3");
-        // The daemon opens state.sqlite3 at startup, long before the first
-        // touch, so start from an initialized WAL database. Without this the
-        // reader's and writer's first opens race the cold schema/WAL setup,
-        // which is not what this test measures and was its only failure mode
-        // under a loaded full host run (soldr#4918).
+        // The daemon initializes `targets.sqlite3` at startup, long before the
+        // first touch, so start from an initialized WAL database. Without this
+        // the reader's and writer's first opens race cold schema/WAL setup,
+        // which is not what this test measures (soldr#4918).
         drop(TargetRegistry::open(&db_path).expect("initialize state db"));
         let batcher = TargetTouchBatcher::start(db_path.clone());
 
         // Simulate 16 concurrent sessions each issuing 40 overlapping touches
         // (640 total requests across 16 target dirs), alongside concurrent
-        // readers polling the same state.sqlite3.
+        // readers polling the same `targets.sqlite3` store.
         let mut handles = Vec::new();
         for session in 0..16_usize {
             let batcher = batcher.clone();

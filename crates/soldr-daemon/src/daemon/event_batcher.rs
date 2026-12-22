@@ -1,74 +1,21 @@
-//! L4 (issue soldr#980): coalesce per-compile state-DB transactions into a
-//! background flusher.
+//! Background event batcher for `events.sqlite3` (soldr#980, soldr#1536,
+//! soldr#3688, soldr#4344).
 //!
-//! ## Problem
-//!
-//! Pre-L4, every `Request::RecordCompile` IPC call landed in
-//! [`crate::daemon::db::append_event`], which opens the shared
-//! `state.sqlite3`, runs a write txn to bump `next_event_id` (fsync #1) and
-//! a second write txn to insert the event row (fsync #2). The cold
-//! profile recorded 171 compile misses ≈ ~342 fsyncs ≈ ~3.4 s of
-//! pure-sync wait on Windows/WSL2 at ~10 ms/fsync. None of those events
-//! is critical-path for the build itself; they are diagnostics consumed
-//! by `soldr daemon status` and `soldr daemon ls-builds` after the build
-//! finishes.
-//!
-//! ## Design
-//!
-//! [`EventBatcher::start`] spawns one background tokio task that owns the
-//! SQLite writer. The hot path ([`EventBatcher::record`]) just pushes a
-//! [`crate::daemon::db::Event`] onto a bounded mpsc channel — a few
-//! microseconds at most. The drain task batches up to
-//! [`MAX_BATCH_ROWS`] rows OR up to [`MAX_BATCH_LATENCY`] of wall time
-//! before opening a single SQLite write txn that allocates a contiguous
-//! range of event IDs and inserts every staged row in one fsync.
-//!
-//! On `BuildSessionEnd` and on daemon shutdown the server sends an
-//! explicit [`BatcherCmd::Flush`] with a oneshot acknowledgement so the
-//! caller can confirm every staged row landed before the session is
-//! treated as finalized.
-//!
-//! soldr#1536: the batcher additionally maintains an in-memory
-//! [`SessionAggregate`] per build session, updated synchronously in
-//! [`EventBatcher::record`]. `BuildSessionEnd` consumes it via
-//! [`EventBatcher::take_session_aggregate`] so finalization is
-//! proportional to the current session instead of scanning (and
-//! prost-decoding) the entire retained `daemon_events` table; the
-//! historical `aggregate_session` scan remains only as the fallback for
-//! sessions this daemon process did not observe from their start.
-//!
-//! ## Race window
-//!
-//! A reader querying the state DB between two flushes (e.g. a `soldr daemon
-//! status` racing with an in-progress build) sees a snapshot that does
-//! NOT include rows still buffered in memory. This is acceptable for the
-//! per-compile diagnostic path — at worst the operator sees one or two
-//! fewer events than the daemon will eventually persist; the next
-//! interval tick / batch-fullness trip will flush the rest. Shutdown and
-//! `BuildSessionEnd` both force a flush before they complete.
-//!
-//! ## Unwritable state DB (soldr#3688)
-//!
-//! A failed write keeps its rows for retry, but at most
-//! [`MAX_RETAINED_ROWS`]; beyond that the oldest rows are dropped and
-//! counted ([`EventBatcher::dropped_events`], logged at `warn`).
-//! Opportunistic flushes (batch-full / heartbeat) back off exponentially
-//! from [`INITIAL_RETRY_BACKOFF`] to [`MAX_RETRY_BACKOFF`] after a failure;
-//! explicit `Flush` / `Shutdown` always try.
-//!
-//! ## One writer connection (soldr#4344)
-//!
-//! Every write goes to one dedicated `soldr-event-writer` thread that keeps
-//! one long-lived state-DB connection. Before this, each flush ran
-//! `open_state_db` on a fresh `spawn_blocking` thread. On a loaded host those
-//! opens piled up as separate SQLite connections asleep in the busy handler
-//! (a gdb dump of v0.9.62 had 11 `flush_batch` threads in `open_state_db`,
-//! with 15 `store_successful_compile` threads waiting behind them). The
-//! writer drops its connection after a failed write, so the next try opens a
-//! fresh one. It also drops it after [`WRITER_IDLE_CLOSE`] of quiet and on
-//! shutdown, so an idle daemon holds no handle on `state.sqlite3`. `Flush`
-//! commands queued behind an in-flight flush, along with the rows ahead of
-//! them, are folded into the next write, so one write answers all of them.
+//! Coalesces per-compile diagnostic events off the hot path:
+//! - [`EventBatcher::record`] updates an in-memory per-session
+//!   [`SessionAggregate`] synchronously (so `BuildSessionEnd` avoids a full
+//!   `daemon_events` scan when this daemon observed `SessionStart`) and pushes
+//!   onto a bounded channel.
+//! - A drain task flushes to `events.sqlite3` when [`MAX_BATCH_ROWS`] or
+//!   [`MAX_BATCH_LATENCY`] is reached, or immediately on explicit `Flush` /
+//!   `Shutdown` (`BuildSessionEnd` and daemon shutdown wait for acknowledgement).
+//! - One dedicated `soldr-event-writer` thread owns a single long-lived
+//!   connection, closing it on write error, shutdown, or after
+//!   [`WRITER_IDLE_CLOSE`] of quiet so an idle daemon holds no handle.
+//! - On write failure, staged rows are retained up to [`MAX_RETAINED_ROWS`]
+//!   (oldest dropped and counted in [`EventBatcher::dropped_events`]) with
+//!   exponential backoff for opportunistic flushes; explicit `Flush`/`Shutdown`
+//!   always attempt a write and fold queued flushes into one commit.
 
 use crate::cache_lib::state_store::{open_events_db, EventsDomain, StateDbHandle};
 use crate::daemon::db::{Event, EventKind};
@@ -113,7 +60,7 @@ pub(crate) const MAX_TRACKED_SESSIONS: usize = 128;
 
 /// Upper bound on per-unit compile events (`CompileStart` / `CompileEnd`) kept
 /// in the daemon's in-memory diagnostic ring buffer (soldr#4703).
-/// `CompileStart` rows are no longer persisted to `state.sqlite3`, cutting
+/// `CompileStart` rows are not persisted to `events.sqlite3`, cutting
 /// SQLite event write volume in half while keeping recent per-unit compile
 /// lifecycle events inspectable in memory.
 const MAX_RECENT_COMPILE_EVENTS: usize = 1024;
@@ -413,7 +360,7 @@ pub struct EventBatcher {
     aggregates: SessionAggregates,
     /// soldr#4703: bounded in-memory ring buffer for fine-grained per-unit
     /// compile events (`CompileStart` / `CompileEnd`). `CompileStart` rows
-    /// live here and in `aggregates` rather than bloating `state.sqlite3`.
+    /// live here and in `aggregates` rather than bloating `events.sqlite3`.
     recent_compile_events: RecentCompileEvents,
     stats: Arc<BatcherStats>,
 }
@@ -435,8 +382,9 @@ impl EventBatcher {
     }
 
     /// Start the drain task with its persistence operation. Production always
-    /// uses [`write_batch`]; tests use a deterministic one-shot failure to
+    /// uses `write_batch`; tests use a deterministic one-shot failure to
     /// prove that the same staged batch is retained for a later retry.
+    #[cfg(test)]
     fn start_with_batch_writer(db_path: PathBuf, writer: BatchWriter) -> Self {
         Self::start_inner(db_path, writer, Arc::new(BatcherStats::default()))
     }
@@ -854,11 +802,12 @@ fn settle_flush(
 ///
 /// `pub(crate)` so tests (soldr#1536 finalization-scaling guards) can
 /// seed large event histories in a single transaction.
+#[cfg(test)]
 pub(crate) fn write_batch(db_path: &Path, buf: &[Event]) -> std::io::Result<()> {
     write_batch_on(&open_events_db(db_path)?, buf)
 }
 
-/// [`write_batch`] on an already open connection: the writer thread's
+/// `write_batch` on an already open connection: the writer thread's
 /// long-lived one (soldr#4344).
 fn write_batch_on(handle: &StateDbHandle<EventsDomain>, buf: &[Event]) -> std::io::Result<()> {
     use rusqlite::{params, OptionalExtension};

@@ -10,11 +10,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(crate) const RELOCATED_EXE_ENV_VAR: &str = "SOLDR_RELOCATED_EXE";
-
 /// One-hop marker for a first-party soldr-spawns-soldr edge (soldr#2739).
 ///
-/// Distinct from [`RELOCATED_EXE_ENV_VAR`] on purpose. That one is
+/// Distinct from `SOLDR_RELOCATED_EXE` on purpose. That one is
 /// deliberately *persistent* -- `relocation_guard_active` reads it to
 /// avoid relocating a second time -- so it is inherited by every
 /// descendant. Sanctioning the guard on it would exempt the entire
@@ -686,30 +684,17 @@ fn exe_identity_with_version_and_progress(
     Ok(ExeIdentity { dir_name, hash_hex })
 }
 
-/// soldr#1597 Phase 3: official (`auto-release.yml`-published) builds
-/// relocate to a hash-free `v{VERSION}/` directory. Dev/manual builds
-/// keep the hash-keyed `v{VERSION}-{hash}` name unconditionally — the
-/// hash is the only thing that distinguishes two dev rebuilds sharing a
-/// version but differing in content, and without it a rebuild could try
-/// to overwrite a locked, running daemon binary on Windows. Broker v2
-/// discovery is pointer-file-based (PID file + `.servicedef.v2`), never
-/// directory-scanning, so this naming choice is invisible to it either
-/// way — no broker changes are needed.
+/// Official (`auto-release.yml`-published) builds relocate to a hash-free
+/// `v{VERSION}/` directory. Dev builds keep the hash-keyed
+/// `v{VERSION}-{hash}` name so two rebuilds sharing a version never collide on
+/// a locked, running daemon binary on Windows. Broker v2 discovery uses
+/// pointer files (PID file + `.servicedef.v2`), not directory scanning.
 fn relocation_dir_name(version: &str, hash_hex: &str) -> String {
     if crate::build_provenance::is_official_build() {
         format!("v{version}")
     } else {
         format!("v{version}-{hash_hex}")
     }
-}
-
-fn exe_hash_matches(path: &Path, expected_hash: &str) -> bool {
-    exe_hash_matches_with_progress(
-        path,
-        expected_hash,
-        &mut |_, _, _| {},
-        hash_file_with_progress,
-    )
 }
 
 fn exe_hash_matches_with_progress(
@@ -720,10 +705,6 @@ fn exe_hash_matches_with_progress(
 ) -> bool {
     path.is_file()
         && digest(path, "placed-hash", progress).is_ok_and(|actual| actual == expected_hash)
-}
-
-fn hash_file(path: &Path) -> Result<String, SoldrError> {
-    hash_file_with_progress(path, "hash", &mut |_, _, _| {})
 }
 
 fn hash_file_with_progress(
@@ -979,6 +960,11 @@ fn path_is_under(path: &Path, root: &Path) -> bool {
         (Ok(path), Ok(root)) => path.starts_with(root),
         _ => path.starts_with(root),
     }
+}
+
+#[cfg(test)]
+fn hash_file(path: &Path) -> Result<String, SoldrError> {
+    hash_file_with_progress(path, "hash", &mut |_, _, _| {})
 }
 
 #[cfg(test)]

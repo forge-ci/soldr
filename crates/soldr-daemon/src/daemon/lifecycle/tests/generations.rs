@@ -80,7 +80,6 @@ mod generation_tests {
     /// spawning a real soldr-daemon.
     const FAKE_DAEMON_SLEEPER: &str =
         "daemon::lifecycle::tests::generations::generation_tests::fake_daemon_sleeper";
-    const FAKE_DAEMON_SLEEP_ENV: &str = "SOLDR_TEST_FAKE_DAEMON_SLEEP_SECS";
 
     /// Body of the fake daemon spawned by `spawn_fake_daemon`: holds the
     /// process alive for the requested seconds. Without the variable it is

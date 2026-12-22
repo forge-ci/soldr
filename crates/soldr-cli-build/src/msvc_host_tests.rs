@@ -16,17 +16,10 @@
 
 use super::*;
 
-// Runtime-gated to Windows hosts: the assertions look for
-// backslash-joined path segments (`VC\Tools\MSVC\...`) which only
-// appear when
-// `PathBuf::display()` runs on Windows. The function under test
-// (`synthesize_env_x64`) uses `PathBuf::display()` and so produces
-// platform-native separators — on Linux that's forward slashes.
-// Issue #1105 surfaced this by running the suite under Docker
-// Linux for the first time. Fixing `synthesize_env_x64` itself to
-// always emit backslashes is a separate concern; for now we keep
-// the existing Windows-only coverage and ensure the test no longer
-// panics on Linux CI / Linux Docker runs.
+// Runtime-gated to Windows hosts: `synthesize_env_x64` joins paths with
+// `PathBuf::display()` (platform-native separators) because MSVC host
+// discovery only runs on Windows, so the backslash assertions
+// (`VC\Tools\MSVC\...`) only hold on Windows hosts.
 #[test]
 fn synthesize_env_x64_builds_canonical_paths() {
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {

@@ -153,25 +153,6 @@ pub fn sweep(
     )
 }
 
-fn sweep_with_size<F>(
-    paths: &SoldrPaths,
-    db_path: &DbPath<BuildsDomain>,
-    options: &HistoryGcOptions,
-    mut size_of: F,
-) -> HistoryGcReport
-where
-    F: FnMut(&Path) -> u64,
-{
-    sweep_with_ops(
-        paths,
-        db_path,
-        options,
-        &mut size_of,
-        |path| db::list_builds(path, u32::MAX, None).map_err(|error| error.to_string()),
-        |db, ids| db::mark_archives_unavailable_in(db, ids).map_err(|error| error.to_string()),
-    )
-}
-
 fn sweep_with_ops<F, L, M>(
     paths: &SoldrPaths,
     db_path: &DbPath<BuildsDomain>,
@@ -313,6 +294,26 @@ fn system_time_from_millis(value: i64) -> Option<SystemTime> {
     u64::try_from(value)
         .ok()
         .map(|millis| UNIX_EPOCH + Duration::from_millis(millis))
+}
+
+#[cfg(test)]
+fn sweep_with_size<F>(
+    paths: &SoldrPaths,
+    db_path: &DbPath<BuildsDomain>,
+    options: &HistoryGcOptions,
+    mut size_of: F,
+) -> HistoryGcReport
+where
+    F: FnMut(&Path) -> u64,
+{
+    sweep_with_ops(
+        paths,
+        db_path,
+        options,
+        &mut size_of,
+        |path| db::list_builds(path, u32::MAX, None).map_err(|error| error.to_string()),
+        |db, ids| db::mark_archives_unavailable_in(db, ids).map_err(|error| error.to_string()),
+    )
 }
 
 #[cfg(test)]

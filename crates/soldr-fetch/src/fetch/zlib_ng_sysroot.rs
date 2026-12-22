@@ -1,7 +1,6 @@
-//! zlib-ng sysroot fetcher — soldr#1064 Phase B.
+//! `zlib-ng` sysroot fetcher.
 //!
-//! Consumes the soldr-toolchain `recipes/zlib-ng-<platform>/`
-//! catalogue rows. Each row ships:
+//! Consumes the soldr-toolchain `recipes/zlib-ng-<platform>/` catalogue rows:
 //!
 //! ```text
 //! lib/libz-ng.{a,lib}
@@ -9,11 +8,9 @@
 //! include/zlib-ng.h
 //! ```
 //!
-//! When `libz-ng-sys` is in the transitive deps and the catalogue row
-//! is ingested, the blessed path exports `PKG_CONFIG_PATH` pointing at
-//! the materialized `lib/pkgconfig/` directory so `libz-ng-sys`'
-//! build.rs uses pkg-config to locate the precompiled libz-ng instead
-//! of triggering its cmake build (10-20s).
+//! When `libz-ng-sys` is in the transitive dependencies, blessed builds export
+//! `PKG_CONFIG_PATH` pointing at `lib/pkgconfig/` so `libz-ng-sys` links the
+//! precompiled `libz-ng` instead of running its CMake build.
 
 use std::path::PathBuf;
 

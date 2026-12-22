@@ -1,18 +1,17 @@
-//! Shared argv → `CompileRequest` parser (soldr#2388 Step 6 / #2365 Q2).
+//! Shared argv → `CompileRequest` parser (soldr#2388).
 //!
-//! fable5's ruling: a SESSION `SessionStart` carries the raw rustc argv + env +
-//! cwd, and the argv→`CompileRequest` conversion lives daemon-side in **one**
-//! shared function so the `RUSTC_WRAPPER` client and the daemon's SESSION
-//! codec-bridge can never disagree on parsing.
+//! A SESSION `SessionStart` carries raw rustc argv + env + cwd, and the
+//! argv → `CompileRequest` conversion lives in one shared function so the
+//! `RUSTC_WRAPPER` client (`soldr_cli::compile_dispatch`) and the daemon's
+//! SESSION codec-bridge parse identically.
 //!
-//! - The wrapper reads its own `std::env` cwd/vars and calls
-//!   [`build_compile_request_from`] (see `soldr_cli::compile_dispatch`).
-//! - The SESSION endpoint (Step 6) passes the `SessionStart`'s carried cwd/env,
-//!   never the daemon's own process env.
+//! - The wrapper passes its own `std::env` cwd/vars into
+//!   [`build_compile_request_from`].
+//! - The SESSION endpoint passes `SessionStart`'s carried cwd/env, never the
+//!   daemon's own process env.
 //!
-//! The env is filtered by [`is_compile_env_var`] exactly as the legacy wrapper
-//! path — the surface is never widened (fable5 Q2 condition 1). The filter is
-//! idempotent, so passing an already-filtered env is safe.
+//! Environment variables are filtered by [`is_compile_env_var`] (idempotent;
+//! the forwarded env surface is never widened).
 
 use std::time::SystemTime;
 

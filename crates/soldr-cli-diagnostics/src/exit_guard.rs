@@ -1,32 +1,14 @@
-//! One guaranteed line when soldr exits non-zero having explained nothing
-//! (soldr#2024).
+//! Guarantee at least one diagnostic line when soldr exits non-zero silently.
 //!
-//! A `soldr` invocation that exits non-zero with no output is
-//! indistinguishable, from the outside, from a build that failed — by CI,
-//! by `pip install`, and by the person reading the terminal. #2024 observed
-//! exactly that: `soldr --no-cache cargo test …` exiting 1 having written
-//! **zero bytes**, not even soldr's own unconditional no-cache preflight
-//! line.
+//! Soldr cannot count bytes written by a child to inherited stdio, so this
+//! module tracks only two knowable facts:
+//! 1. soldr emitted a diagnostic through its own reporting path, or
+//! 2. soldr handed stdio to a child process.
 //!
-//! The guarantee here is deliberately narrow, because a broad one would be
-//! a lie. soldr cannot count bytes a child wrote to the inherited stdio, so
-//! "did anything reach the terminal" is not knowable. What *is* knowable is
-//! the two things this module tracks, and the message claims only those:
-//!
-//! 1. soldr routed a diagnostic through its own reporting path, and
-//! 2. soldr handed its stdio to a child process, which may have spoken.
-//!
-//! If neither happened and the exit code is non-zero, nothing anywhere has
-//! explained the failure, and [`guarded_exit`] says so. If either happened, it stays
-//! quiet — so an ordinary failing build gains no noise, which is the whole
-//! reason this is not simply an unconditional print at the exit funnel.
-//!
-//! Note what this cannot cover: a process that dies during initialisation
-//! (`STATUS_DLL_INIT_FAILED`, the leading explanation for #2024's original
-//! sighting) never reaches any of this. That case needs the OS-level story,
-//! not a message. The value here is that it *separates* the two: with this
-//! in place, a silent non-zero exit means the process really did die before
-//! `main`, rather than leaving that an open question.
+//! On non-zero exit, [`guarded_exit`] emits an annotation only when neither
+//! occurred — adding zero noise to ordinary failing builds. Note that a process
+//! dying before `main` (e.g. `STATUS_DLL_INIT_FAILED`) never reaches this guard,
+//! so a truly silent non-zero exit isolates pre-`main` OS init failures.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -50,32 +32,13 @@ pub fn spoke() -> bool {
     SPOKE.load(Ordering::Relaxed)
 }
 
-/// Run a child through the installer watchdog, recording that soldr has
-/// delegated its output before the child can write a word.
+/// Run a child through the installer watchdog after marking output delegated.
 ///
-/// soldr#2946. `run_installer_command` pipes the child's stdout and stderr
-/// and *tees* them to soldr's own — so a child that explains its failure has
-/// explained it to the terminal, through soldr. That is precisely the
-/// "delegated" case this module exists to recognise, and the four call sites
-/// were not recording it. The visible cost was a rustup panic being reported
-/// as soldr's fault:
-///
-/// ```text
-/// component target should be known
-/// note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
-/// soldr: exiting 101 — soldr emitted no diagnostic and ran no child process, …
-/// soldr: this is a fault in soldr itself, not a compile error in your project
-/// ```
-///
-/// Two lines of rustup's own diagnostic, immediately above soldr claiming
-/// there weren't any and that no child ran. The reader is then sent to file
-/// a soldr bug for what was a corrupted rustup component manifest.
-///
-/// Marking happens *before* the spawn, not after: the module's contract is
-/// that under-calling costs a spurious warning while over-calling costs only
-/// a missed one, so a child that dies before writing anything should still
-/// suppress the annotation — soldr did hand off, and the exit code is the
-/// child's.
+/// `run_installer_command` pipes and tees the child's stdout/stderr to soldr's
+/// own streams, so any failure output comes from the child rather than soldr.
+/// [`mark_spoke`] runs *before* spawning: over-calling costs only a missed
+/// warning while under-calling produces a spurious soldr-fault annotation if
+/// the child exits non-zero before or after writing.
 pub fn run_child_command(
     command: &mut std::process::Command,
     context: &str,

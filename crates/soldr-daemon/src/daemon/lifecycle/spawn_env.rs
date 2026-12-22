@@ -1,60 +1,25 @@
-//! Environment composition for the detached daemon spawn.
+//! Environment composition for detached daemon spawns.
 //!
-//! All three spawn paths build the child environment the same way:
-//! `running-process`'s scrubbed user-baseline environment, with a narrow
-//! allowlist overlaid on top. The baseline deliberately is *not* the caller's
-//! environment, so a variable reaches the daemon only if the allowlist admits
-//! it. See the constants below for why each non-`SOLDR_` exception exists.
-
-//! Env-var name prefix forwarded from the spawning process into the
-//! detached daemon on top of running-process's user-baseline environment.
-//!
-//! running-process 4.6.1 rebuilds a scrubbed login environment on Unix
-//! (Windows has always done so via `CreateEnvironmentBlock`), which
-//! silently dropped `SOLDR_CACHE_DIR`: the daemon bound its socket under
-//! the default `~/.soldr` root while wrappers polled
-//! `$SOLDR_CACHE_DIR/cache/soldr-daemon/sock`, hit `NotRunning` for the
-//! full spawn-retry budget, and every compile fell back to direct
-//! uncached rustc (the soldr#1657 degradation path firing on all of CI).
-//! All soldr-owned configuration must survive the spawn boundary, so the
-//! whole `SOLDR_*` namespace is overlaid onto the baseline. The exceptions
-//! below carry settings read by the embedded cache.
-//! The shared policy lives in soldr-core so the broker validates the same names.
+//! All spawn paths start from `running-process`'s scrubbed user-baseline
+//! environment and overlay `SOLDR_*` plus the explicit `ZCCACHE_*` allowlist
+//! shared with `soldr-core` (so `SOLDR_CACHE_DIR` and daemon-side cache knobs
+//! survive the scrub; soldr#1657).
 
 /// A validated Forge mount carried in the namespace understood by older brokers.
 pub(crate) const SOLDR_FORGE_NODE_CACHE_DIR_ENV: &str = "SOLDR_FORGE_NODE_CACHE_DIR";
-/// The `ZCCACHE_*` names that must survive the scrub, and why each one does.
+/// `ZCCACHE_*` variables forwarded into the detached daemon.
 ///
-/// The rule is not "zccache variables are forwarded" -- `ZCCACHE_DISABLE` is
-/// deliberately dropped, and `spawn_env_tests.rs` asserts that. The rule is
-/// narrower: **a variable crosses when the daemon's own process is what reads
-/// it.** Anything consumed by the caller before it ever spawns a daemon has
-/// no reason to cross, and forwarding it would only widen the surface.
-///
-/// - `ZCCACHE_INNER_TRACE` -- opt-in write-only diagnostic trace. The embedded
-///   backend runs *inside* soldr-daemon, so the trace the caller asked for is
-///   only producible on the far side of the spawn.
-/// - `ZCCACHE_MAX_PARALLEL_COMPILES` -- soldr#1931. `core::jobs` resolves the
-///   compile limit in the daemon process (`daemon/server.rs`,
-///   `zccache_embedded.rs`), reading this name with `std::env::var`. Scrubbed,
-///   that resolver tier can never fire on the auto-spawn path -- which is the
-///   only path normal use takes -- so a machine tuned before soldr#1902
-///   silently reverts to the default. Forwarded under its real name rather
-///   than promoted to `SOLDR_JOBS` at the boundary: promotion would let a
-///   legacy export outrank `[jobs].max_parallel_compiles`, inverting the
-///   documented precedence. Precedence stays resolved in exactly one place.
-/// - `ZCCACHE_STAGING_DIR` -- soldr#2188. The embedded service reads this
-///   override inside the detached daemon so Windows compilers receive a short
-///   private output path even when `SOLDR_CACHE_DIR` is deeply nested.
-/// - `ZCCACHE_CACHE_SIZE_BYTES` / `ZCCACHE_CACHE_SIZE_PERCENT` -- soldr#3503;
-///   the embedded maintenance loop resolves the artifact budget inside the
-///   daemon, so scrubbed the documented knob is inert on the auto-spawn path
-///   (same class as soldr#1931).
-/// - `ZCCACHE_LOCK_WATCHDOG` -- the watchdog reads its setting inside the daemon.
-/// - `ZCCACHE_SHARED_DIR` -- soldr#4707. Enables zccache-daemon-core's
-///   `SharedTier::from_env()` inside auto-spawned daemons without scrubbing it.
-/// - `ZCCACHE_STAGED_REFLINK_DIR` -- soldr#4984. Shares staged payload extents
-///   between embedded daemons on a reflink-enabled volume.
+/// Only variables read *inside* the daemon cross (`ZCCACHE_DISABLE` is
+/// deliberately dropped; asserted by `spawn_env_tests.rs`):
+/// - `ZCCACHE_INNER_TRACE`: opt-in trace produced by the embedded backend.
+/// - `ZCCACHE_MAX_PARALLEL_COMPILES` (soldr#1931): read by `core::jobs` in the
+///   daemon under its original name so it never outranks `[jobs].max_parallel_compiles`.
+/// - `ZCCACHE_STAGING_DIR` (soldr#2188): short private staging root on Windows.
+/// - `ZCCACHE_CACHE_SIZE_BYTES` / `ZCCACHE_CACHE_SIZE_PERCENT` (soldr#3503):
+///   embedded disk-budget overrides read by the maintenance loop.
+/// - `ZCCACHE_LOCK_WATCHDOG`: daemon-side lock-watchdog setting.
+/// - `ZCCACHE_SHARED_DIR` (soldr#4707): enables `SharedTier::from_env()`.
+/// - `ZCCACHE_STAGED_REFLINK_DIR` (soldr#4984): shared reflink staging dir.
 #[cfg(test)]
 pub(crate) const FORWARDED_ZCCACHE_ENV: &[&str] = &[
     "ZCCACHE_INNER_TRACE",
@@ -66,12 +31,6 @@ pub(crate) const FORWARDED_ZCCACHE_ENV: &[&str] = &[
     zccache::artifact::SHARED_DIR_ENV,
     soldr_core::core::EnvKey::ZccacheStagedReflinkDir.name(),
 ];
-
-/// The environment overlay applied on top of `running-process`'s user
-/// baseline. `running-process` adds its positive daemon declaration itself.
-pub(crate) fn daemon_spawn_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    forwarded_soldr_env()
-}
 
 pub(crate) fn forwarded_soldr_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     route_env(

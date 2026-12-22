@@ -227,10 +227,6 @@ impl SoldrDaemonBackendHandle {
     pub(crate) fn pid(&self) -> u32 {
         self.pid
     }
-
-    pub(crate) fn is_alive(&self) -> bool {
-        pid_is_alive(self.pid) && pid_exe_stem_matches(self.pid, SOLDR_DAEMON_SERVICE_NAME)
-    }
 }
 
 /// Outcome of a single `BackendHandle` probe attempt.

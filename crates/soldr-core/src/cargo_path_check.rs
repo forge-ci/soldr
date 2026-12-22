@@ -1,41 +1,15 @@
-//! Detect when a standalone (Chocolatey/scoop/manual) `cargo` shadows
-//! rustup's proxy on PATH — issue #1059.
+//! Detect when a standalone `cargo` (Chocolatey, Scoop, or manual install)
+//! shadows rustup's proxy on `PATH`.
 //!
-//! ## What this catches
+//! Standalone `cargo` binaries ignore per-crate `rust-toolchain.toml`
+//! overrides, which breaks tools (`cargo-dylint`, `cargo-binstall`, etc.) that
+//! invoke `"cargo"` directly in subprocesses.
 //!
-//! When a Windows host has both a Chocolatey-installed standalone Rust
-//! and a rustup-managed toolchain, `~/.cargo/bin/` may be missing a
-//! `cargo.exe` proxy (rustup ships one but the package can be removed,
-//! corrupted, or simply absent on a Chocolatey-first setup). In that
-//! state, `PATH` resolves bare `cargo` to
-//! `C:\ProgramData\chocolatey\bin\cargo.exe` — a standalone 1.94.1
-//! cargo that IGNORES per-crate `rust-toolchain.toml` overrides.
-//!
-//! soldr's own bash/PowerShell hook refuses bare `cargo` from the user
-//! and routes through `soldr cargo ...`. But it cannot catch
-//! subprocess invocations from already-built tools (`cargo-dylint`,
-//! `cargo-binstall`, `cargo-make`, etc.) that hard-code `"cargo"` and
-//! find the Chocolatey shim themselves. The user-visible symptom is
-//! a `cargo-dylint` subprocess failing with `E0554` /
-//! `can't find crate for rustc_driver` because the nightly switch
-//! from `dylints/X/rust-toolchain.toml` never happened.
-//!
-//! This module:
-//!
-//!   * Resolves the first `cargo` on PATH.
-//!   * Decides whether that path is a Chocolatey/scoop/standalone shim
-//!     that doesn't honor `rust-toolchain.toml`.
-//!   * Emits a structured [`CargoOnPathFinding`] consumed by
-//!     `toolchain_doctor` (probe row) and `toolchain_ensure`
-//!     (one-line warning).
-//!
-//! ## Why not "fix" PATH automatically
-//!
-//! The fix is genuinely user-side: either uninstall the standalone
-//! Rust (`choco uninstall rust`) or prepend `~/.cargo/bin` to PATH so
-//! the rustup proxy wins. soldr can't reorder system PATH safely. The
-//! best soldr can do is *flag the problem clearly* + offer a
-//! subprocess-safe escape hatch (`soldr exec <cmd>`).
+//! This module resolves the first `cargo` on `PATH`, classifies whether it
+//! honors `rust-toolchain.toml`, and returns a structured
+//! [`CargoOnPathFinding`] for `toolchain_doctor` and `toolchain_ensure`.
+//! Because soldr cannot safely reorder system `PATH`, callers report the
+//! finding and advise user-side PATH fixes or `soldr exec <cmd>`.
 
 use std::path::{Path, PathBuf};
 

@@ -229,6 +229,7 @@ fn compile_time_host_triple() -> Result<String, SoldrError> {
 ///    drops a musl linker onto an otherwise glibc host.
 /// 4. **Default**: glibc. Most Linux distributions ship glibc — only
 ///    musl distros need the override.
+#[cfg(test)]
 pub(crate) fn detect_linux_libc() -> Env {
     // The ldd/linker probes and the classification table live in the
     // platform crate's Linux facts (where the host cfg belongs); this

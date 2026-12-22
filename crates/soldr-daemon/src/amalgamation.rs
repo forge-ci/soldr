@@ -30,10 +30,6 @@ pub(crate) const DEFAULT_EXCLUSIVE_BELOW_AVAILABLE_GIB: u64 = 16;
 /// `0`, `false`, `no`). Enabled by default (soldr#4452).
 pub const EXCLUSIVE_GATE_ENV_VAR: &str = "SOLDR_EXCLUSIVE_GATE";
 
-/// Override `[jobs].exclusive_below_available_gib` from the environment
-/// (soldr#4452).
-pub const EXCLUSIVE_BELOW_AVAILABLE_GIB_ENV_VAR: &str = "SOLDR_EXCLUSIVE_BELOW_AVAILABLE_GIB";
-
 const GIB: u64 = 1024 * 1024 * 1024;
 
 /// Whether the exclusive resource gate is enabled (`SOLDR_EXCLUSIVE_GATE` is
@@ -184,46 +180,19 @@ const KNOWN_AMALGAMATIONS: &[&str] = &["sqlite3.c", "zstd.c", "rocksdb.cc"];
 /// exclusivity on top of them, never remove it.
 const SOLDR_RUST_EXCLUSIVE_NON_LINKING_UNITS: &[&str] = &["kernal_api", "soldr_cli"];
 
-/// Summed `--extern` rlib bytes at or above which a Rust `--test` link is
-/// treated as heavy enough to need exclusive admission (soldr#3150).
+/// Summed `--extern` rlib bytes at or above which a Rust `--test` link gets
+/// exclusive admission (soldr#3150).
 ///
-/// This is the Rust analogue of [`AMALGAMATION_BYTES`], and it exists for the
-/// same reason that constant does: a name table only catches the units someone
-/// remembered to add. [`SOLDR_HEAVY_TEST_LINKS`] listed `soldr_cli` and
-/// `soldr_daemon`, which are the *lib* unit-test links -- the tests below still
-/// pin that, and both name `src/lib.rs`. But since soldr#2934 consolidated the
-/// integration tests, the heaviest links in the workspace are eight *separate*
-/// binaries (`broker`, `cache_gc`, `cargo_front_door`, `cook_dylint`, `daemon`,
-/// `fetch_tools`, `guards`, `toolchain_env`), each compiled as
-/// `--crate-name=<target> --test`, and none of those names matched. Per
-/// soldr#2931 those are precisely the binaries that "each link the full soldr
-/// graph into its own binary".
+/// Covers all consolidated integration-test binaries without maintaining a
+/// per-binary name table (the Rust analogue of [`AMALGAMATION_BYTES`]).
+/// Calibrated from compile journals: full-graph `--test` links sum 147–231 MB
+/// across 42–43 externs vs. a few MB for trivial harnesses, placing 64 MiB in
+/// an order-of-magnitude gap.
 ///
-/// Measuring instead of naming fixes all eight at once and stays correct when a
-/// ninth is added or one is renamed.
-///
-/// The threshold is calibrated, not guessed. Over a real compile journal, a
-/// full-graph `--test` link sums 147-231 MB of `--extern` rlibs across 42-43
-/// externs (max single rlib 83.9 MB), while trivial test binaries carry 0-4
-/// externs and sum to a few MB. 64 MiB sits in an order-of-magnitude gap, so
-/// nothing delicate depends on the exact value.
-///
-/// Deliberately narrow: only `--test` links are measured. That is the shape the
-/// documented invariant is about ("these measured heavy links must not overlap
-/// any other compiler child") and where the observed kills happened. Ordinary
-/// `--crate-type lib` compiles list their externs without linking them and have
-/// a much flatter profile, so they keep shared admission. soldr#3152 measured a
-/// command-line estimate for wider use and rejected it (R² 0.09 on `--extern`
-/// bytes across 1,161 CI units); heavy `bin` links are covered instead by the
-/// per-unit measured history once a machine has compiled them twice.
+/// Intentionally `--test`-only: `--crate-type lib` compiles list externs
+/// without linking them (keeping shared admission), and heavy `bin` links rely
+/// on per-unit measured history (`history_admission`).
 const HEAVY_TEST_LINK_EXTERN_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Override for [`HEAVY_TEST_LINK_EXTERN_BYTES`], in bytes.
-///
-/// A machine much larger or much smaller than a hosted runner may want a
-/// different boundary, and an operator debugging an OOM needs to be able to
-/// lower it without a rebuild.
-const HEAVY_TEST_LINK_BYTES_ENV: &str = "SOLDR_HEAVY_TEST_LINK_BYTES";
 
 /// First-party test links measured to exceed the safe parallel-memory envelope.
 ///

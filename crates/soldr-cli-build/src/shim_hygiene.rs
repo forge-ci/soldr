@@ -111,34 +111,15 @@ pub enum RemovalOutcome {
     Failed { path: PathBuf, reason: String },
 }
 
-/// Remove the shadowing file, if there is one.
+/// Remove or rename the shadowing bare `soldr` file, if present.
 ///
-/// soldr#1979. #1983 shipped detection only, and was explicit about why it
-/// stopped there: "removing a binary from `PATH` behind the user's back is
-/// the kind of action that must not be a side effect of a diagnostic."
-///
-/// That objection is to *implicitness*, not to removal — so this is reachable
-/// only from `soldr doctor --remove-shadowing-shim`, which a user types. It
-/// never runs as part of a plain `doctor`.
-///
-/// **Deleting outright usually fails, by construction.** Windows holds an
-/// exclusive lock on a running image, and the shadowing file is precisely
-/// what is running — that is the whole mechanism: it wins the bare `soldr`
-/// lookup, so it is the binary executing this code. A plain
-/// `std::fs::remove_file` therefore returns `Access is denied. (os error 5)`.
-/// Verified end to end; the first version of this function did exactly that
-/// and repaired nothing.
-///
-/// Renaming a running image *is* permitted, and it is sufficient: the file
-/// only shadows because it is named `soldr`, so moving it aside fixes the
-/// machine immediately even though the bytes are still on disk. This is the
-/// same technique Windows self-updaters use.
-///
-/// So: try the clean delete first — it succeeds when this is invoked *via*
-/// the installed `.exe`, where the orphan is not the running image — and fall
-/// back to renaming. A failure at both is reported rather than swallowed,
-/// because a silent no-op would leave the user believing they had fixed a
-/// machine that is still broken.
+/// Invoked only via explicit `soldr doctor --remove-shadowing-shim` (never
+/// during plain `doctor`). Tries `remove_file` first — which succeeds when run
+/// through the installed `.exe` — and falls back to `rename` on
+/// `PermissionDenied`: Windows locks a running executable image against
+/// deletion (`os error 5`), but permits renaming it aside, which immediately
+/// stops it from winning bare `soldr` PATH lookup. Returns
+/// [`RemovalOutcome::Failed`] if both fail rather than silently no-oping.
 pub fn remove_shadowing_at(current: &Path) -> RemovalOutcome {
     let Some(found) = detect_shadowing_at(current) else {
         return RemovalOutcome::NothingToDo;

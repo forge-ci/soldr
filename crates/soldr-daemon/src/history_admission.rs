@@ -11,8 +11,6 @@
 //! overrides the cold-start name and extern-size rules in `amalgamation.rs`,
 //! which only apply to a unit the machine has not measured yet.
 
-use soldr_platform::host::resources::HostResourceSnapshot;
-
 use crate::daemon::unit_memory_history::UnitMemory;
 
 /// Measurements a unit needs before its history drives admission. A first
@@ -42,16 +40,6 @@ pub(crate) fn is_trusted(unit: Option<UnitMemory>) -> bool {
 /// Whether a remembered unit is large enough to be worth a memory probe.
 pub(crate) fn worth_probing(unit: Option<UnitMemory>) -> bool {
     trusted(unit).is_some_and(|unit| unit.tree_peak_rss_bytes >= PROBE_THRESHOLD_BYTES)
-}
-
-/// Memory available to compilers right now: the smaller of cgroup headroom
-/// (reclaimable page cache excluded, soldr#4012) and `MemAvailable`, either
-/// alone when only one can be read. `None` when neither can be read.
-pub(crate) fn available_bytes(snapshot: &HostResourceSnapshot) -> Option<u64> {
-    match (snapshot.cgroup_headroom(), snapshot.system_available_bytes) {
-        (Some(cgroup), Some(host)) => Some(cgroup.min(host)),
-        (cgroup, host) => cgroup.or(host),
-    }
 }
 
 /// Assumed tree peak for a cold-start heavy unit (soldr#4331): no trusted
@@ -97,6 +85,19 @@ pub(crate) fn history_weight(
     let per_slot = (available / u64::from(max)).max(1);
     let slots = needed.div_ceil(per_slot).clamp(1, u64::from(max));
     Some(u32::try_from(slots).unwrap_or(max))
+}
+
+/// Memory available to compilers right now: the smaller of cgroup headroom
+/// (reclaimable page cache excluded, soldr#4012) and `MemAvailable`, either
+/// alone when only one can be read. `None` when neither can be read.
+#[cfg(test)]
+pub(crate) fn available_bytes(
+    snapshot: &soldr_platform::host::resources::HostResourceSnapshot,
+) -> Option<u64> {
+    match (snapshot.cgroup_headroom(), snapshot.system_available_bytes) {
+        (Some(cgroup), Some(host)) => Some(cgroup.min(host)),
+        (cgroup, host) => cgroup.or(host),
+    }
 }
 
 #[cfg(test)]

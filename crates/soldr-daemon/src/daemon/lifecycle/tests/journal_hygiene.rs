@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod journal_hygiene_tests {
-    //! soldr#2436 phase 2: rotation bound, successor-side unclean-shutdown
-    //! detection, and the identity fields on start records.
+    //! soldr#2436: rotation bound, successor-side unclean-shutdown detection,
+    //! and identity fields on start records.
 
     use crate::core::SoldrPaths;
     use crate::daemon::lifecycle::*;

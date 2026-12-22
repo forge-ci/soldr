@@ -1,9 +1,7 @@
-//! Prost wire message + oneof definitions for the daemon IPC schema
-//! (soldr#580). Extracted from `wire.rs` (soldr#1368) to keep files under
-//! the 1,000-LOC guard; moved to `core` with the rest of the pure wire
-//! schema in #1490 Phase 0. Declared as `#[path = "wire_proto.rs"] pub mod
-//! proto;` from `core/wire.rs`; the `.proto` schema lives beside it as
-//! `wire.proto`.
+//! Prost wire message and oneof definitions for the daemon IPC schema.
+//!
+//! Declared as `#[path = "wire_proto.rs"] pub mod proto;` from `core/wire.rs`;
+//! the `.proto` schema lives beside it as `wire.proto`.
 
 use prost::{Message, Oneof};
 
@@ -265,15 +263,14 @@ pub enum WireResponseKind {
     /// v17 — structured reply to FlushCaches.
     #[prost(message, tag = "14")]
     CacheFlushed(WireCacheFlush),
-    /// v19 / soldr#1814 slice 2a — build-log inputs served by the daemon so
-    /// the CLI stops opening the daemon tables in state.sqlite3 directly.
+    /// Build-log inputs served by the daemon so the CLI does not open
+    /// `builds.sqlite3` and `events.sqlite3` directly.
     #[prost(message, tag = "15")]
     BuildLogInputs(WireBuildLogInputs),
-    /// v19 / soldr#1814 slice 2c — reply to ShouldWarnCargoDebugDefault.
+    /// Reply to `ShouldWarnCargoDebugDefault`.
     #[prost(message, tag = "16")]
     CargoDebugWarning(WireCargoDebugWarning),
-    /// v20 / soldr#1838 Phase 2 — the daemon is retiring and will not serve
-    /// this request.
+    /// The daemon is retiring and will not serve this request.
     #[prost(message, tag = "17")]
     Retiring(WireRetiring),
     /// v21 / soldr#2023 — the acknowledgement for `BuildSessionStart`,

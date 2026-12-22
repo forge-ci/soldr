@@ -46,7 +46,6 @@ pub struct DylintLibrariesGcReport {
 struct LibraryEntry {
     name: String,
     path: PathBuf,
-    prefix: String,
     age: Duration,
 }
 
@@ -157,14 +156,9 @@ fn scan_groups(
         let age = now.duration_since(latest).unwrap_or_default();
         let prefix = toolchain_triple_prefix(&name).to_string();
         groups
-            .entry(prefix.clone())
+            .entry(prefix)
             .or_default()
-            .push(LibraryEntry {
-                name,
-                path,
-                prefix,
-                age,
-            });
+            .push(LibraryEntry { name, path, age });
     }
     (groups, report)
 }

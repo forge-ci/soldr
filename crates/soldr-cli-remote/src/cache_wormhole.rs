@@ -5,7 +5,7 @@
 //! (zero mandatory external `wormhole` binary or public mailbox dependency on
 //! default builds) plus structured JSON benchmark metrics (`rendezvous_ms`,
 //! `ttfb_ms`, `path_kind`, `throughput_mb_s`, `bytes_transferred`,
-//! `dedup_ratio`) to guide Phase 2 `signal.forge-ci.com` wire parameters.
+//! `dedup_ratio`) for evaluating `signal.forge-ci.com` transfer parameters.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};

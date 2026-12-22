@@ -1,16 +1,11 @@
-//! SESSION `0x5350` output sink (soldr#2388 Step 6 / #2365).
+//! SESSION `0x5350` output sink (soldr#2388).
 //!
-//! The [`CompileOutputSink`](crate::daemon::compile_sink::CompileOutputSink)
-//! implementation for the SESSION wire: it renders the embedded-zccache
-//! compile's captured stdout/stderr/exit as running-process `SessionFrame`s,
-//! encoded with `session_codec` onto the `[1][u32 len][Frame{0x5350}]` wire the
-//! broker relays transparently. The terminal `Exit` frame carries `cache_outcome`
-//! and `compile_id` on `SessionExit.metadata` (running-process#934), so the
-//! SESSION path preserves the observability the retired `CompileDone` frame gave
-//! (build history, `soldr doctor`, perf-gate attribution).
-//!
-//! Execution is unchanged — soldr owns it via the embedded zccache service; this
-//! sink only re-frames the *output* (fable5's answer-A ruling on #2365).
+//! [`CompileOutputSink`](crate::daemon::compile_sink::CompileOutputSink)
+//! implementation for the SESSION wire: encodes embedded-zccache stdout,
+//! stderr, and exit as `SessionFrame`s on `[1][u32 len][Frame{0x5350}]` and
+//! attaches `cache_outcome` and `compile_id` on `SessionExit.metadata`
+//! (running-process#934). Transport-only; execution stays in the embedded
+//! zccache service.
 
 use std::collections::HashMap;
 
@@ -91,7 +86,6 @@ impl<W: AsyncWrite + Unpin> CompileOutputSink for SessionCompileSink<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::compile_sink::CompileOutputSink as _;
     use running_process::broker::session_codec::try_decode_session_frame;
 
     #[test]

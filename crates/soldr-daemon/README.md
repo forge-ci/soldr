@@ -13,16 +13,19 @@ service.
   handlers, split out of `server.rs` for the per-file LOC ratchet.
 - `src/daemon/client.rs` — the client side used by the CLI, including the
   best-effort `RecordTargetTouch` write on every rustc-wrapper call.
-- `src/daemon/db.rs` — synchronous `state.sqlite3` access for the daemon-owned
-  tables; `db_async.rs` holds the long-lived connection pools (`RequestDbs`)
-  the async handlers lease on the blocking pool (soldr#5149).
+- `src/daemon/db.rs` — synchronous SQLite access for the daemon-owned
+  `builds.sqlite3` and `events.sqlite3` stores; `db_async.rs` holds the
+  long-lived connection pools (`RequestDbs`) the async handlers lease on the
+  blocking pool (soldr#5149).
 - `src/daemon/maintenance.rs` — the scheduled pressure (5 min) and full
   (24 h) cache-maintenance passes.
 - `src/zccache_embedded/` — the embedded zccache service and its disk policy.
 
 ## State-database discipline
 
-`~/.soldr/state.sqlite3` is shared by the Cargo front door, compiler wrappers,
+Persistent state is split across per-domain SQLite WAL stores under `~/.soldr/`
+(`builds.sqlite3`, `events.sqlite3`, `targets.sqlite3`, `cook.sqlite3`, plus
+the CLI's `state.sqlite3`), shared by the Cargo front door, compiler wrappers,
 the daemon, and reporting commands. SQLite WAL permits concurrent readers and
 one writer. Connections do not hold an exclusive file lock or a process-wide
 open mutex for their lifetime. Write transactions use `BEGIN IMMEDIATE` and

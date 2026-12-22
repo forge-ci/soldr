@@ -1,19 +1,9 @@
-//! "Did you mean?" suggestion engine for the external-subcommand
-//! fallthrough path (issue #412).
+//! Advisory "did you mean?" Levenshtein matcher for unrecognized commands.
 //!
-//! When clap doesn't recognize a soldr verb, the dispatch falls
-//! through to `Commands::External` which fetches `<verb>` from
-//! crates.io / GitHub Releases as an arbitrary tool. The same
-//! happens inside the cargo front door: when the cargo subcommand
-//! the user typed isn't in `known_tools`, soldr quietly skips the
-//! prebuilt-binary path. Either way, an ordinary typo or a verb
-//! rename that didn't ship a clap alias surfaces as either a
-//! network error ("tool not found") or a cargo external-command
-//! error ("no such subcommand: cago"). Neither names the actual
-//! cause.
-//!
-//! This module wraps a tiny Levenshtein distance calculation and a
-//! single user-facing call:
+//! Used by `soldr_main.rs` (`Commands::External`, against built-in verbs and
+//! aliases) and `cargo_front_door::ensure_known_subcommand_tool` (against
+//! `KNOWN_TOOLS` cargo subcommands) to emit an advisory hint before normal
+//! fallthrough continues.
 //!
 //! ```ignore
 //! let candidates = ["build-from-source", "doctor"];
@@ -21,28 +11,9 @@
 //! // => Some("build-from-source")
 //! ```
 //!
-//! Threshold per issue #412 (acceptance criteria):
-//!
-//!   max(2, ceil(0.3 × len(query)))
-//!
-//! That gives `ntest` → `nextest` (dist 2, threshold 2) and
-//! `update-zccacheee` → `update-zccache` (dist 3, threshold 5) while
-//! rejecting `completely-made-up-name` (no neighbour within 10).
-//!
-//! The matcher is intentionally caller-agnostic. The two callsites
-//! that consume it are:
-//!
-//! - `soldr_main.rs Commands::External` → matches against the soldr
-//!   built-in verb list (including clap aliases).
-//! - `cargo_front_door::ensure_known_subcommand_tool` → matches
-//!   against the `cargo_subcommand` field of `KNOWN_TOOLS`.
-//!
-//! Both add an `eprintln!` hint and then continue with the fetch —
-//! the suggestion is purely advisory.
-//!
-//! Cost: Levenshtein over a ~20-entry list at startup is
-//! sub-microsecond on any host soldr runs on. No measurable
-//! invocation overhead added (#412 acceptance criterion).
+//! Maximum edit distance threshold: `max(2, ceil(0.3 * len(query)))` (e.g.,
+//! `ntest` → `nextest` at distance 2 / threshold 2, `toolchian` → `toolchain`
+//! at distance 2 / threshold 3, while rejecting distant unrelated names).
 
 /// Compute the Levenshtein edit distance between two ASCII-ish
 /// strings. Operates byte-by-byte, which is correct for the
