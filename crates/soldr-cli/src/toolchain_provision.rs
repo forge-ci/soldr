@@ -79,24 +79,82 @@ fn provision(
     if let Some(key) = memo_key {
         let toolchain_dirs = super::discover_toolchain_dirs(&key, None);
         if toolchain_dirs.len() == 1 {
-            // soldr#3376: rustup's component list is a claim; check the files.
-            let mut repaired = false;
-            crate::toolchain_std_libs::repair_missing_std_libs(
+            // soldr#3376 / soldr#4841: rustup's component list is a claim;
+            // check the files and escalate to a full managed reinstall if
+            // per-target rust-std repair cannot restore them.
+            let repaired = std::cell::Cell::new(false);
+            let toolchain_dir = toolchain_dirs[0].clone();
+            crate::toolchain_std_libs::repair_missing_std_libs_or_reinstall(
                 channel,
-                &toolchain_dirs[0],
-                super::toolchain_host(&toolchain_dirs[0]).as_deref(),
+                &toolchain_dir,
+                super::toolchain_host(&toolchain_dir).as_deref(),
                 &key.targets,
                 crate::core::toolchain_homes::ToolchainEnv::from_process()
                     .rustup_home
                     .is_some_and(|home| !home.is_empty()),
                 &mut |triple| {
-                    repaired = true;
+                    repaired.set(true);
                     crate::toolchain_std_libs::reinstall_rust_std(channel, triple)
                 },
+                &mut || {
+                    repaired.set(true);
+                    reinstall_managed_toolchain(channel, &toolchain_dir, manifest)
+                },
             )?;
-            let link = super::should_link_toolchain(installed_name.is_none(), manifest, repaired);
-            crate::toolchain_store::link_fresh(store, link, &toolchain_dirs[0]);
-            super::write_cargo_prepare_memo(paths, key, &toolchain_dirs[0]);
+            let link =
+                super::should_link_toolchain(installed_name.is_none(), manifest, repaired.get());
+            crate::toolchain_store::link_fresh(store, link, &toolchain_dir);
+            super::write_cargo_prepare_memo(paths, key, &toolchain_dir);
+        }
+    }
+    Ok(())
+}
+
+/// Uninstall and cleanly reinstall a managed toolchain under the caller's
+/// already-held rustup home lock (soldr#4841 / soldr#4892).
+fn reinstall_managed_toolchain(
+    channel: &str,
+    toolchain_dir: &Path,
+    manifest: &RustToolchainManifest,
+) -> Result<(), SoldrError> {
+    let toolchain_name = toolchain_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(channel);
+    let mut uninstall = std::process::Command::new(super::rustup_binary());
+    uninstall.args(["toolchain", "uninstall", toolchain_name]);
+    super::apply_implicit_toolchain_homes(&mut uninstall);
+    crate::core::suppress_windows_console_window(&mut uninstall);
+    let _ = crate::toolchain_funnel::run_mutation(
+        &mut uninstall,
+        &format!("rustup toolchain uninstall {toolchain_name}"),
+    )?;
+    crate::toolchain_preseed::preseed_declared(channel, manifest);
+    let code = super::rustup_toolchain_install_with_profile(channel, manifest.profile.as_deref())?;
+    if code != 0 {
+        return Err(SoldrError::Other(format!(
+            "toolchain reinstall {channel} exited with code {code}"
+        )));
+    }
+    if let Some(components) = manifest.components.as_deref() {
+        for component in components {
+            let code = super::rustup_component_add(channel, component)?;
+            if code != 0 {
+                return Err(SoldrError::Other(format!(
+                    "component add {component} exited with code {code}"
+                )));
+            }
+        }
+    }
+    if let Some(targets) = manifest.targets.as_deref() {
+        if !targets.is_empty() {
+            let code = crate::toolchain_lower::rustup_targets_add(channel, targets)?;
+            if code != 0 {
+                return Err(SoldrError::Other(format!(
+                    "target add {} exited with code {code}",
+                    targets.join(" ")
+                )));
+            }
         }
     }
     Ok(())

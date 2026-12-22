@@ -112,9 +112,9 @@ async fn connect(config: &Config, key: &HostKey, url: &str) -> Result<Socket> {
         send(&mut socket, &FromHost::Hello(hello)).await?;
         Ok(socket)
     };
-    kernal_api::rt::tokio::time::timeout(Duration::from_secs(5), handshake)
+    kernal_api::rt::tokio::time::timeout(Duration::from_secs(15), handshake)
         .await
-        .map_err(|_| "signal handshake timed out after 5s")?
+        .map_err(|_| "signal handshake timed out after 15s")?
 }
 fn connection_error(error: tokio_tungstenite::tungstenite::Error) -> crate::Error {
     use tokio_tungstenite::tungstenite::Error;
