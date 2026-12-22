@@ -22,10 +22,9 @@
 #     for URL + SHA256; falling back to the hardcoded ziglang.org URL
 #     keeps the harness functional if soldr-toolchain CDN is briefly
 #     unreachable, but the verified-SHA path runs through the catalogue.
-#   - cargo-zigbuild: installed via `cargo install` for now. A future
-#     pass will route this through the soldr-toolchain catalogue too
-#     (cargo-zigbuild's entry already exists at
-#     soldr-toolchain/assets/cargo-zigbuild/manifest.json).
+#   - cargo-zigbuild: fetched via the soldr-toolchain catalogue
+#     (raw.githubusercontent.com/zackees/soldr-toolchain/assets/cargo-zigbuild/manifest.json)
+#     with the upstream GitHub release tarball as fallback.
 #
 # Purpose (per user directive 2026-06-28): all soldr cross-compile
 # changes that touch the release pipeline MUST be validated locally

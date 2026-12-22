@@ -76,7 +76,6 @@ fn toml_string(path: &Path) -> String {
 }
 
 fn soldr_bin() -> std::path::PathBuf {
-    // soldr#1039 phase 1.
     common::soldr_bin()
 }
 

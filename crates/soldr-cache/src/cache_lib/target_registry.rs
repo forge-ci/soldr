@@ -5,7 +5,7 @@
 //! current unix timestamp. The `soldr gc` command later scans the
 //! registry to find stale candidates for reclamation.
 //!
-//! The store lives in `~/.soldr/state.sqlite3` alongside other soldr state.
+//! The store lives in `~/.soldr/targets.sqlite3`.
 
 use crate::cache_lib::state_store::{
     open_targets_db, open_targets_db_best_effort, open_targets_db_in_memory, StateDbHandle,

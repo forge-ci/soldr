@@ -1,4 +1,4 @@
-//! Build script for `soldr-cli`.
+//! Build script for `soldr-fetch`.
 //!
 //! Compresses the checked-in `embed/manifest.json` into
 //! `${OUT_DIR}/manifest.json.zst` for `src/fetch/manifest_v6.rs` to

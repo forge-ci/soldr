@@ -1,7 +1,5 @@
-//! Thin binary shim (#1490 Phase 1). The whole CLI — mode detection,
-//! clap dispatch, multicall — lives in the library crate
-//! (`src/soldr_main.rs`), so the lib and bin no longer compile the
-//! same ~40K LOC module tree twice per build.
+//! Thin binary shim; the CLI — mode detection, clap dispatch, and multicall —
+//! lives in the library crate (`crates/soldr-cli/src/soldr_main.rs`).
 
 /// Stack for the thread that actually runs the CLI (soldr#1802).
 ///

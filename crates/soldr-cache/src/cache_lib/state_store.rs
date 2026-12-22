@@ -1,4 +1,5 @@
-//! SQLite-backed shared state store for soldr (`~/.soldr/state.sqlite3`).
+//! SQLite-backed domain-scoped state stores for soldr (`builds.sqlite3`,
+//! `events.sqlite3`, `targets.sqlite3`, `cook.sqlite3`, `state.sqlite3`).
 //!
 //! Replaces the redb store (and the whole `redb_lock` retry/breaker
 //! apparatus that compensated for it). redb's `Database::open` takes an
@@ -17,9 +18,10 @@
 //! * Handles are cheap per-operation connections; there is no process-wide
 //!   open mutex and no cross-process "database already open" failure mode.
 //!
-//! Every table in the store is created here at open, so no read path ever
-//! needs a write transaction to guarantee a table exists (the soldr#2224
-//! concern the old module handled with per-module `read_table` dances).
+//! Each domain's tables are created on open via `DbDomain::ensure_schema`,
+//! so no read path ever needs a write transaction to guarantee a table
+//! exists (the soldr#2224 concern the old module handled with per-module
+//! `read_table` dances).
 //!
 //! ## Every transaction on this store is `BEGIN IMMEDIATE` (soldr#3288/#3290)
 //!
@@ -35,13 +37,13 @@
 //! text as a real timeout. That is soldr#3288: an intra-process race
 //! between two connections in `soldr-daemon`, not a slow lock holder.
 //!
-//! [`open_with`] fixes this centrally by calling
-//! `set_transaction_behavior(TransactionBehavior::Immediate)` on every
-//! connection this module opens. `Connection::unchecked_transaction`
-//! reads that setting, so every existing (and future) `unchecked_transaction()`
-//! call against a handle from this store takes the write lock at `BEGIN`,
-//! where `busy_timeout` *does* apply — turning an unavoidable instant
-//! failure into a bounded wait. `StateDbHandle` only implements `Deref`
+//! [`sqlite_open::open_with_setup_or_recover`] fixes this centrally by
+//! setting `TransactionBehavior::Immediate` on every connection this
+//! module opens. `Connection::unchecked_transaction` reads that setting,
+//! so every existing (and future) `unchecked_transaction()` call against
+//! a handle from this store takes the write lock at `BEGIN`, where
+//! `busy_timeout` *does* apply — turning an unavoidable instant failure
+//! into a bounded wait. `StateDbHandle` only implements `Deref`
 //! (no `DerefMut`), so a caller cannot reach back into the `Connection` and
 //! flip the behavior back to deferred.
 //!
@@ -49,8 +51,8 @@
 //! reader-then-writer could run alongside another writer right up to the
 //! upgrade) now serialize from `BEGIN`. That is acceptable here because
 //! every transaction on this store is short and holds no I/O, network
-//! call, or subprocess — see `write_batch` in `event_batcher.rs` and
-//! `unit_memory_history.rs` for the two representative shapes.
+//! call, or subprocess — see `write_batch` in `event_batcher.rs` for the
+//! representative shape.
 //!
 //! ## Legacy `state.redb`
 //!

@@ -10,21 +10,13 @@ pub(crate) struct CargoCachePlan {
     rustc_wrapper: Option<RustcWrapperPlan>,
 }
 
-/// Handle to an in-flight zccache wrapper-plan prefetch, kicked off at
-/// the earliest decision point in the cargo front door so the binary
-/// fetch + extract + redb init overlaps cargo's own startup (manifest
-/// parse, dep-graph resolution).
+/// Handle to an in-flight wrapper-plan preparation, kicked off at the
+/// earliest decision point in the cargo front door so cache-root setup,
+/// broker route resolution, and session-plan construction overlap with
+/// subcommand bootstrap and environment preparation (soldr#980).
 ///
-/// L3 optimization from soldr#980: on cold builds where the managed
-/// zccache binary is not yet on disk, [`prepare_rustc_wrapper_plan`]
-/// can spend ~14 s pulling the GitHub release and initializing the
-/// daemon. None of that work depends on the cargo manifest, so we
-/// background it the moment we know a build is going to spawn.
-/// The `.await` happens just before the wrapper env is injected,
-/// which is also just before cargo is spawned.
-///
-/// Warm path (binary already cached): the inner future resolves
-/// effectively immediately, so the join is free.
+/// The `.await` happens just before the wrapper env is injected onto the
+/// cargo command. On the warm path the inner future resolves immediately.
 pub(crate) enum CargoCachePlanPrefetch {
     /// Caching disabled — no fetch was scheduled.
     Disabled,

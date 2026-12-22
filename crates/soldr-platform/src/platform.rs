@@ -13,6 +13,7 @@
 //! - [`executable`] — name, search, image, materialize
 //! - [`host`] — facts, resources, dirs, user
 //! - [`sync`] — bounded-wait locks, sync and async (critical-section and timeout flavors)
+//! - [`wait`] — timeout-only blocking waits
 
 pub mod executable;
 pub mod fs;

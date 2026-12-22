@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn soldr_bin() -> std::path::PathBuf {
-    // soldr#1039 phase 1.
     common::soldr_bin()
 }
 

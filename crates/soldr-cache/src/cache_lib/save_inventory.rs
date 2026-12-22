@@ -505,11 +505,6 @@ fn manifest_path_is_daemon_runtime(path: &str) -> bool {
         .is_some_and(|rel| archive_always_excludes_cache_path(&rel))
 }
 
-/// Return true when a cache-relative path is intentionally omitted from
-/// the `ci` / `minimal` save profile. This is intentionally conservative:
-/// it only drops runtime diagnostics, scratch files, locks/sockets, and
-/// top-level soldr-managed tool/binary trees that are re-materialized by
-/// the installer rather than consumed by rustc cache lookups.
 /// Cook payload exclusions for a cargo target directory (soldr#2996).
 ///
 /// Keeps the dependency graph: `deps/*.rlib` / `*.rmeta` / `*.so` / `*.dylib`
@@ -572,6 +567,11 @@ pub fn cook_profile_excludes_cache_path(rel: &Path) -> bool {
     file_name.ends_with(".exe") || !file_name.contains('.')
 }
 
+/// Return true when a cache-relative path is intentionally omitted from
+/// the `ci` / `minimal` save profile. This is intentionally conservative:
+/// it only drops runtime diagnostics, scratch files, locks/sockets, and
+/// top-level soldr-managed tool/binary trees that are re-materialized by
+/// the installer rather than consumed by rustc cache lookups.
 pub fn ci_profile_excludes_cache_path(rel: &Path) -> bool {
     let parts: Vec<String> = rel
         .components()

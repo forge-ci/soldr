@@ -2121,7 +2121,7 @@ fn persist_build_log_history_trusts_daemon_finalized_aggregate() {
     // persisted record already carries the finalized aggregate. The
     // wrapper must keep it verbatim instead of re-deriving it with a
     // full `daemon_events` scan (which here would zero it out —
-    // there are no events in this fresh redb).
+    // there are no events in this fresh SQLite state DB).
     let root = kernal_api::fs::TemporaryDirectory::new().expect("temp root");
     let paths = SoldrPaths::with_root(root.path().join("soldr"));
     let db_path = crate::cache_lib::builds_db(&paths);

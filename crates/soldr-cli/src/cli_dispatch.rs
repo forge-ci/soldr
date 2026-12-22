@@ -54,16 +54,6 @@ pub(crate) fn extract_target_from_args(args: &[String]) -> Option<String> {
         .map(|(_, target)| target.to_owned())
 }
 
-// soldr#2519 removed `pick_cross_subcommand` /
-// `pick_cross_subcommand_for_host` / `rewrite_build_args_for_subcommand`
-// (added by soldr#882). They existed to route a cross build through
-// `cargo xwin` or `cargo zigbuild`, which only ever happened when
-// `SOLDR_USE_LEGACY_XWIN` / `SOLDR_USE_LEGACY_ZIGBUILD` was set. With those
-// toggles gone every branch returned `None`, so the single production caller
-// in `soldr_main_build.rs` could never rewrite argv. soldr now always builds
-// cross targets with plain `cargo build` against the blessed,
-// sha256-verified sysroot.
-
 pub(crate) fn insert_cargo_config_args(
     mut args: Vec<String>,
     cargo_config_args: &[String],

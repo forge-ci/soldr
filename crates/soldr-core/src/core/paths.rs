@@ -770,7 +770,7 @@ pub struct CookConfig {
     pub keep_per_origin: u32,
     /// zstd compression level for cook artifacts. The default matches
     /// `cache_lib::cook_archive::COOK_ZSTD_LEVEL`. Surface here lets
-    /// power users tune the trade-off; PR 3 reads the constant.
+    /// power users tune the trade-off.
     #[serde(default = "CookConfig::default_zstd_level")]
     pub zstd_level: i32,
     /// zstd `--long=N` window log. The default matches

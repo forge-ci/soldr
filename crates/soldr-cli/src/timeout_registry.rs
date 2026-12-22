@@ -128,8 +128,7 @@ pub(crate) struct DoctorTimeout {
     pub effective_secs: u64,
     pub source: &'static str,
     /// True when a variable is set but did not take effect. Broken out as
-    /// its own field so CI can assert on it without string-matching
-    /// `source` — #1838 Phase 4 wants exactly this shape.
+    /// its own field so CI can assert on it without string-matching `source`.
     pub override_ignored: bool,
 }
 

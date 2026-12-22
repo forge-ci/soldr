@@ -1,8 +1,8 @@
-//! Integration coverage for the Phase 2 build-session pipeline.
+//! Integration coverage for the build-session query pipeline.
 //!
-//! Seeds events + builds directly via `daemon::db` helpers (which open
-//! the same `state.sqlite3` the daemon uses), then runs
-//! `soldr daemon builds list --json` / `... slow --threshold-ms <ms>`
+//! Seeds events and builds directly via `daemon::db` helpers (which open
+//! the same `builds.sqlite3` / `events.sqlite3` stores the daemon uses),
+//! then runs `soldr daemon builds list --json` / `... slow --threshold-ms <ms>`
 //! through the CLI and asserts the JSON payload shape and filters.
 
 #![allow(clippy::print_stdout)]
@@ -185,9 +185,8 @@ fn builds_list_returns_seeded_records_via_daemon_query() {
     seed_build(&cache_root, 2, 2_000, 250, 0);
     seed_build(&cache_root, 3, 3_000, 10_000, 1);
 
-    // Daemon must NOT be running when we seed — redb refuses concurrent
-    // multi-process opens. After seeding, start the daemon for the
-    // query path.
+    // Seed build rows before starting the daemon so the daemon serves them
+    // immediately on the query path below.
     let _daemon = DaemonProc::spawn(&cache_root, &home_root);
 
     let out = run_soldr(

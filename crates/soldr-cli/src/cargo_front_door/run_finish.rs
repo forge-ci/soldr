@@ -443,11 +443,11 @@ fn complete_cargo_run(
         deferred_cache_lines,
     );
 
-    // Phase 2: send BuildSessionEnd before the success/failure
-    // branches do any further work. Best-effort — never affects the
-    // build's own outcome. soldr#1536: the daemon acknowledges once the
-    // finalized aggregate and every session event are durable; on any
-    // error we fall back to the direct-redb finalization below.
+    // Send BuildSessionEnd before the success/failure branches do any
+    // further work. Best-effort — never affects the build's own outcome.
+    // soldr#1536: the daemon acknowledges once the finalized aggregate
+    // and every session event are durable; on any error we fall back to
+    // the direct SQLite finalization below.
     let ended_at_ms = current_unix_ms();
     let (daemon_finalized, end_stats) =
         end_build_session(paths, session.session_id, effective_exit_code, ended_at_ms);

@@ -38,10 +38,7 @@
 //! `REFLINK_OR_LINK_OR_COPY` ships in zccache 1.15.0 as the new explicit
 //! spelling of the old `AUTO` chain; soldr accepts it as a valid explicit
 //! user/soldr value and simply forwards it, but never *injects* it itself
-//! (it injects the probed, single mode instead). `REFLINK`, `LINK`, and
-//! `COPY` already exist in the pinned zccache `=1.14.14`, so probing and
-//! injecting one of those three needs no zccache version bump — see
-//! soldr#3440 for the compatibility finding.
+//! (it injects the probed, single mode instead).
 //!
 //! Unlike [`crate::core::jobs`], an unrecognised value is an error rather
 //! than a fall-through: silently delivering hardlinks to someone who asked

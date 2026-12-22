@@ -13,19 +13,13 @@
 //! v0.7.65 run (#28338586417) burned for ~10 minutes diagnosing this
 //! on a Friday afternoon — exactly the failure shape this test
 //! prevents.
-//!
-//! The test is a single integration binary (lives under `tests/` so it
-//! gets its own process, no race with other lib tests touching env)
-//! and runs on every `cargo test` invocation.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::common;
 
-/// Locate the soldr repo root from the CARGO_MANIFEST_DIR convention.
-/// `CARGO_MANIFEST_DIR` points at `<repo>/crates/soldr-cli`; we want
-/// `<repo>/`.
+/// Locate the soldr repo root via runtime workspace resolution.
 fn repo_root() -> PathBuf {
     common::workspace_root()
 }

@@ -1,8 +1,8 @@
 //! Cross-repo shared `soldr cook` artifact index (issue #576, meta
-//! #579). This module owns the `cook_index_v2` table inside the shared
-//! `~/.soldr/state.sqlite3` and gives the daemon a per-request-open
+//! #579). This module owns the `cook_index_v2` table inside
+//! `~/.soldr/cook.sqlite3` and gives the daemon a per-request-open
 //! surface to look up, record, touch, and stat cook artifacts. Heavy
-//! I/O (tar+zstd packing) lives in the PR 2 `soldr cook` worker;
+//! I/O (tar+zstd packing) lives in the `soldr cook` worker;
 //! this module never reads or writes the artifact bytes themselves —
 //! it only tracks where they are and how big they are.
 //!
@@ -50,8 +50,8 @@ pub struct CookKey {
     pub rustc_version: String,
 }
 
-/// Stored value for a cook artifact entry. PR 2 writes these via
-/// `CookRecord`; PR 3 reads them via `CookLookup` + `CookTouch`.
+/// Stored value for a cook artifact entry. `soldr cook` writes these via
+/// `CookRecord`; pre-flight hydration reads them via `CookLookup` + `CookTouch`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CookEntry {
     pub sha256: [u8; 32],
@@ -83,10 +83,9 @@ fn wire_err(e: WireDecodeError) -> RegistryError {
     RegistryError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
-/// Open the shared state store. The `cook_index_v2` table (with every
-/// other table in the store) is created by the open itself, so there is
-/// no per-module init and no legacy-table migration: a legacy redb file
-/// is deleted whole by `state_store` on first open.
+/// Open the cook-index SQLite store (`cook.sqlite3`). The `cook_index_v2`
+/// table is created on open by `state_store`, so there is no per-module
+/// init; any legacy `state.redb` sibling is removed on first open.
 fn open_db(path: &Path) -> Result<StateDbHandle<CookDomain>, RegistryError> {
     Ok(open_cook_db(path)?)
 }

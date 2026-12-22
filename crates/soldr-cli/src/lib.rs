@@ -384,13 +384,13 @@ pub mod shim_materialize;
 /// soldr#2571 — opt-in per-phase startup breadcrumbs for the front door,
 /// so a client that wedges before its first byte still names the phase.
 pub mod startup_trace;
-/// soldr#1838 Phase 3 -- every timeout soldr honours, resolved through
-/// the real production resolvers so the report cannot drift.
 pub(crate) mod system_toolchain_pin;
 /// soldr#997 — friendly target aliases + Rust-triple passthrough.
 /// See module doc for the `soldr build --target <alias>` UX contract.
 pub mod target_alias;
 pub mod target_lifecycle;
+/// Every timeout soldr honours, resolved through the real production
+/// resolvers so `soldr doctor` cannot drift (soldr#1838).
 pub(crate) mod timeout_registry;
 pub mod toolchain;
 pub(crate) mod toolchain_assets_cmd;
@@ -431,9 +431,8 @@ pub mod wrapper_target;
 pub mod zccache;
 pub mod zccache_compat;
 
-// #1490 Phase 2 facade (mechanics rule M3): every module that was
-// ever a `mod` in soldr-cli stays reachable as `soldr_cli::<name>` /
-// `crate::<name>` via these re-exports of the extracted soldr-core
+// Facade re-exports so extracted internal crates remain reachable at their
+// historical `soldr_cli::<name>` / `crate::<name>` paths (#1490).
 pub use soldr_cache::cache_lib;
 pub use soldr_core::{
     build_log_meta, cargo_path_check, core, defender, defender_probe, fuzzy_match, self_relocate,

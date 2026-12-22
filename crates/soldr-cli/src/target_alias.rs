@@ -26,15 +26,14 @@
 //! `apple-silicon`, `musl-x64`, …) all resolve silently through
 //! [`SYNONYMS`].
 //!
-//! ## CLAUDE.md policy
+//! ## Routing policy
 //!
-//! Bare cargo built-in verbs (`build`, `test`, `check`, `run`,
-//! `bench`, `doc`, `fmt`, `clippy`) become soldr-native **only when
-//! `--target` is present**. Without it they remain shorthand for
-//! `cargo <verb>`. The explicit escape hatch is `soldr cargo <verb>`
-//! which is always pure passthrough regardless of `--target`. See
-//! the documentation in `crate::main` for where the routing decision
-//! is made.
+//! `build`, `test`, and `install` are soldr-native commands (`Commands::Build`,
+//! `Commands::Test`, `Commands::Install`). Other bare cargo built-in verbs
+//! (`check`, `run`, `bench`, `doc`, `fmt`, `clippy`, …) route to `cargo <verb>`
+//! via `soldr_main_external.rs`. The explicit escape hatch is
+//! `soldr cargo <verb>`, which is always pure passthrough regardless of
+//! `--target`.
 
 /// Canonical alias → Rust target triple table. 9 entries; matches
 /// `crate::core::canonical_targets::CANONICAL_TARGETS` 1:1.
@@ -556,9 +555,6 @@ pub fn split_glibc_floor(raw: &str) -> Option<(&str, &str)> {
     looks_like_version.then_some((base, version))
 }
 
-/// Detect 32-bit-named inputs and suggest the 64-bit replacement.
-/// Soldr deliberately doesn't ship 32-bit triples.
-///
 /// Reject `<triple>.<major>.<minor>` when the floor cannot be honoured.
 ///
 /// Callable independently of full alias resolution, because the two surfaces
@@ -588,6 +584,8 @@ pub fn reject_glibc_versioned(raw: &str) -> Result<(), AliasError> {
     }
 }
 
+/// Detect 32-bit-named inputs and suggest the 64-bit replacement.
+/// Soldr deliberately doesn't ship 32-bit triples.
 fn check_thirty2_bit(input: &str) -> Option<&'static str> {
     match input {
         "win-x86" | "windows-x86" | "win-i686" | "win-i386" => Some("win-x64"),

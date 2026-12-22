@@ -349,8 +349,6 @@ fn no_env_var_is_guarded_by_two_different_barriers() {
     );
 }
 
-// Plain `//`, not `///`: a doc comment cannot attach to a macro
-// invocation and `-D warnings` makes `unused_doc_comments` fatal.
 // Separate from the identity lint above, deliberately.
 //
 // #1899 raised poison policy while reviewing #1896 and chose not to

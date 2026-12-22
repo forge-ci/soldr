@@ -1,10 +1,11 @@
-//! Daemon wire schema — the pure-data half (issue #1490 Phase 0, edge E2).
+//! Daemon wire schema — the pure-data half.
 //!
 //! Owns the hand-written prost message types ([`proto`], schema
-//! documented next door in [`wire.proto`](./wire.proto)), the redb
-//! row-tag helpers, and [`WireDecodeError`]. Moved here from
-//! `daemon::wire` so `cache_lib` (which persists prost-tagged redb
-//! rows via `cook_index`) does not need an upward edge into `daemon`.
+//! documented next door in [`wire.proto`](./wire.proto)), the
+//! state-store row-tag helpers, and [`WireDecodeError`]. Lives in
+//! `core` so `cache_lib` (which persists prost-tagged rows in the
+//! SQLite state store via `cook_index`) does not need an upward edge
+//! into `daemon`.
 //!
 //! The Rust ↔ wire conversions between these messages and the daemon's
 //! public `Request` / `Response` types stay in `crate::daemon::wire`,
@@ -44,9 +45,8 @@ pub enum WireDecodeError {
 /// (or any other byte) is rejected as invalid data.
 pub const REDB_TAG_PROST: u8 = 0x01;
 
-/// Prepend [`REDB_TAG_PROST`] to a prost-encoded body. Used by every
-/// writer that lands a row into a redb table participating in the
-/// #580 migration.
+/// Prepend [`REDB_TAG_PROST`] to a prost-encoded body. Used by state-store
+/// writers persisting prost-encoded rows.
 pub fn prost_tagged_bytes<M: prost::Message>(message: &M) -> Vec<u8> {
     let mut out = Vec::with_capacity(1 + message.encoded_len());
     out.push(REDB_TAG_PROST);

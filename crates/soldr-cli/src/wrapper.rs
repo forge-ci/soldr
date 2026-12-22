@@ -232,15 +232,11 @@ pub(crate) fn run_rustc_wrapper(
     }
 
     // Per-build target/ tracking for `soldr gc`. Best-effort: if we
-    // can't resolve a workspace target dir cheaply, or the redb
+    // can't resolve a workspace target dir cheaply, or the registry
     // upsert fails for any reason, skip silently — never fail a build.
-    //
-    // The phase emitted afterwards tells SOLDR_PROFILE_STARTUP=1
-    // consumers which routing path fired — explicitly distinguishing
-    // the daemon path from the fast direct-redb path proves the
-    // Option-A invariant from #474: outside a soldr-cargo session,
-    // no `daemon`/`is_live`/`socket`/`record_target_touch_or_fallback`
-    // phase appears in the profile.
+    // The phase emitted afterwards tells `SOLDR_PROFILE_STARTUP=1`
+    // consumers which target-touch path fired (`no_target`, `no_paths`,
+    // `daemon`, or `memo`).
     if tool_stem == "rustc" {
         let path = record_target_dir_in_registry(&raw_args[2..]);
         let mark = match path {
@@ -677,22 +673,8 @@ fn try_publish_stdin_source(path: &std::path::Path, bytes: &[u8]) -> Result<bool
 
 // Routing logic + `TargetTouchPath` live in `wrapper_target.rs` so the
 // integration tests in `tests/cargo_front_door/cli_wrapper_perf.rs` can drive
-// `record_target_dir_in_registry` in-process via the lib's
-// `pub mod wrapper_target;` declaration. Re-exported here so existing
-// bin-side call sites in this file keep working unchanged.
+// `record_target_dir_in_registry` in-process via `pub mod wrapper_target;`.
 pub(crate) use crate::wrapper_target::{record_target_dir_in_registry, TargetTouchPath};
-
-// =========================================================================
-// L1 daemon-embedded compile path (issue #977 / #980 L1)
-// =========================================================================
-//
-// As of issue #1081 the `compile_via_daemon` body and the
-// `is_compile_env_var` env filter were lifted into
-// `crate::compile_dispatch` so multicall `zccache-soldr` dispatch can
-// share them. The wrapper-entry dispatch site above now calls
-// `compile_dispatch::compile_via_daemon` directly. Nothing remains in
-// this file beyond the cargo-arg-shape predicates + stdin spill
-// helper.
 
 #[cfg(test)]
 mod tests {

@@ -12,7 +12,7 @@ use serde::Serialize;
 /// populate when the directory is reachable.
 #[derive(Serialize, Clone)]
 pub(crate) struct DoctorCookStats {
-    /// Rows in the daemon's `cook_index_v1` redb table. `None` when
+    /// Rows in the daemon's `cook_index_v2` SQLite table. `None` when
     /// the daemon isn't running (the on-disk scan still appears).
     entries: Option<u64>,
     /// Sum of `size_bytes` across the daemon's index rows. `None`
@@ -39,7 +39,7 @@ pub(crate) struct DoctorCookStats {
 ///    `None` and we still produce the on-disk view.
 /// 2. Walk `<paths.cache>/cook/` and count `*.tar.zst` files,
 ///    skipping `.tmp/` and `.quarantine`. Catches drift between the
-///    redb index and the artifacts on disk.
+///    SQLite index and the artifacts on disk.
 ///
 /// Returns `None` only when `SoldrPaths::new` fails (which would
 /// already be visible elsewhere in the doctor output). Any other

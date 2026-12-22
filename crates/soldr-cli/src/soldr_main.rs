@@ -1,6 +1,5 @@
-//! CLI entry logic — everything that used to be `main.rs`'s crate root
-//! (#1490 Phase 1). The binary shim at `src/main.rs` calls [`run`]; `lib.rs`
-//! glob-re-exports this module at the crate root so historical `crate::<item>` paths keep resolving.
+//! CLI entry logic for `soldr`. The binary shim at `crates/soldr-cli/src/main.rs`
+//! calls [`run`]; `lib.rs` glob-re-exports this module at the crate root.
 use clap::Parser;
 use std::io::Write;
 
@@ -162,8 +161,7 @@ pub fn is_fast_wrapper_entry() -> bool {
     crate::wrapper_role::explicit_callback(first)
 }
 
-/// Full soldr CLI entry — the `src/main.rs` shim calls this and never
-/// returns control flow decisions of its own (#1490 Phase 1).
+/// Full soldr CLI entry invoked by the `crates/soldr-cli/src/main.rs` shim.
 pub fn run() -> std::process::ExitCode {
     let raw_args = match collect_utf8_args(std::env::args_os()) {
         Ok(args) => args,

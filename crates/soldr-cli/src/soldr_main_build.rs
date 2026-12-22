@@ -69,14 +69,9 @@ async fn run_blessed_build(
         let cargo_args = prep.cargo_args.clone();
         crate::target_lifecycle::apply_to_process(&prep)?;
 
-        // soldr#2519: every cross target now builds with plain `cargo build`
-        // against the blessed sysroot. The old soldr#882 hop that rewrote argv
-        // into `cargo xwin build` / `cargo zigbuild` only ever fired when
-        // `SOLDR_USE_LEGACY_{XWIN,ZIGBUILD}` was set, and those toggles are
-        // gone -- they routed around soldr's pinned, sha256-verified SDK to an
-        // unpinned third-party download. `target_lifecycle::prepare_for_invocation`
-        // above already failed loudly if the blessed SDK could not be
-        // materialized, so there is nothing left to fall back to.
+        // Every cross target builds with plain `cargo build` against the
+        // blessed sysroot; `prepare_for_invocation` fails loudly if the
+        // blessed SDK cannot be materialized.
         full_args = insert_cargo_config_args(full_args, &cargo_args);
 
         // Join the overlapped dependency prefetch before the

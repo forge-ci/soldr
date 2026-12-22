@@ -571,13 +571,8 @@ fn gc_purge_kind(
     doc: bool,
     subcommand_caches: bool,
 ) -> Option<GcListKind> {
-    // #323 slice 2: --registry-src is a shorthand for
-    // --kind cargo_registry_src; clap already enforces
-    // mutual exclusion.
-    // #323 slice 3: --git-checkouts is a shorthand for
-    // --kind cargo_git_checkouts.
-    // #323 slice 4: in-target subtree shorthands map to
-    // their explicit taxonomy kinds.
+    // Map explicit shorthand flags to their `GcListKind`; clap enforces
+    // mutual exclusion with `--kind`.
     if registry_src {
         Some(GcListKind::CargoRegistrySrc)
     } else if git_checkouts {

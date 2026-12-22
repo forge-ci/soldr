@@ -1,7 +1,7 @@
 //! Managed MSVC toolset bundle fetcher — the download-fallback half of
 //! soldr#1079 / soldr#2292.
 //!
-//! `crate::msvc_host` (soldr-cli) probes the host for an installed
+//! `soldr_cli_build::msvc_host` (re-exported by `soldr-cli`) probes the host for an installed
 //! Visual Studio C++ toolset via `vswhere.exe` first, and only reaches
 //! for this module when that probe comes back empty or the discovered
 //! toolset fails the ABI-compatibility check (see

@@ -1,5 +1,6 @@
 //! Daemon-side state tables for build session correlation, stored in the
-//! shared `~/.soldr/state.sqlite3`.
+//! split SQLite databases `~/.soldr/builds.sqlite3` and
+//! `~/.soldr/events.sqlite3`.
 //!
 //! ## Open once, not once per operation (soldr#2224)
 //!
@@ -17,10 +18,10 @@
 //! whole-file lock, the cause of the soldr#2223 lock storm), but because
 //! one connection open per logical operation is simply cheaper.
 //!
-//! Tables live alongside the existing `target_registry_targets`:
-//! - `daemon_builds`        : u64 session_id → tagged-byte BuildRecord
-//! - `daemon_events`        : u64 event_id   → tagged-byte Event
-//! - `daemon_meta`          : `&str` key     → u64 (next event id, ...)
+//! Tables across the split daemon SQLite databases:
+//! - `builds.sqlite3` / `daemon_builds` : u64 session_id → tagged-byte BuildRecord
+//! - `events.sqlite3` / `daemon_events` : u64 event_id   → tagged-byte Event
+//! - `events.sqlite3` / `daemon_meta`   : `&str` key     → u64 (next event id, ...)
 //!
 //! `u64` ids are stored bit-cast as SQLite `INTEGER` (i64); only equality
 //! is used on them, which the bit-cast preserves.

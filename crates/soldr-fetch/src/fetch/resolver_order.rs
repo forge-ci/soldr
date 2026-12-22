@@ -18,10 +18,11 @@ use crate::core::SoldrError;
 /// `binstall` (soldr#3726) runs just before `quickinstall` under the same
 /// conditions and trust posture, from the crate's own binstall `pkg-url`.
 ///
-/// The `api` hop is always last when listed — there is no way to
-/// re-order the hops, only to disable them. This keeps the trust
-/// posture intact: a hit from the embed/live manifest is sha-pinned;
-/// a hit from the api path is not. Promoting the api path above either
+/// Hops always run in the fixed `embed` → `live` → `api` → `binstall` →
+/// `quickinstall` order — there is no way to re-order them, only to
+/// disable them. This keeps the trust posture intact: a hit from the
+/// embed/live manifest is sha-pinned; a hit from the api/binstall/
+/// quickinstall paths is not. Promoting an unpinned path above either
 /// manifest path would silently downgrade integrity.
 pub const RESOLVER_ORDER_ENV_VAR: &str = "SOLDR_RESOLVER_ORDER";
 

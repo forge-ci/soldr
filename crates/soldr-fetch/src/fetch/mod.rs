@@ -1,6 +1,6 @@
 //! Binary resolution and download for soldr.
 //!
-//! Resolution chain (Phase 1 MVP):
+//! Resolution chain:
 //! 1. Local cache (`~/.soldr/bin/<tool>-<version>/`)
 //! 2. GitHub Releases (repository URL from crates.io, or override from `known_tools`)
 //! 3. The crate's `[package.metadata.binstall]` pkg-url ([`binstall`], soldr#3726)
@@ -28,10 +28,10 @@ pub use trust::{
     CHECKSUMS_FILE_ENV_VAR, TRUST_MODE_ENV_VAR,
 };
 
-/// soldr#2132: shared retry-with-backoff for network fetches.
 /// soldr#2310 — GitHub ref/release resolution for `soldr install`.
 pub mod install_api;
 mod net_guard;
+/// soldr#2132: shared retry-with-backoff for network fetches.
 pub(crate) mod retry;
 pub mod rustup_archive_store;
 pub mod rustup_init;
@@ -65,8 +65,8 @@ pub mod forge_dispatch;
 pub mod github;
 pub mod llvm;
 pub mod llvm_background;
-/// soldr#997 — `llvm-tools-linux-x64` bundle; see module docs for the distinction from [`llvm`].
 pub mod llvm_host_libs;
+/// soldr#997 — `llvm-tools-linux-x64` bundle; see module docs for the distinction from [`llvm`].
 pub mod llvm_tools_bundle;
 pub mod manifest_lookup;
 pub mod manifest_v6;
@@ -95,11 +95,11 @@ mod xwin_header_names;
 // _SYSTEM / _OVERRIDE env vars onto the child cargo invocation so
 // the *-sys crate's build.rs skips its vendored compile.
 pub mod bzip2_sysroot;
+pub mod catalogue_linux_host;
 /// Managed CMake + Ninja host-tool bundles — blessed builds export
 /// `CMAKE` / `CMAKE_GENERATOR=Ninja` from these instead of trusting
 /// whatever cmake/make the system PATH resolves. Stub-until-ingested
 /// consumer like the *-sys sysroots below.
-pub mod catalogue_linux_host;
 pub mod cmake_tools;
 pub mod gnu_linux_toolchain;
 pub mod libuuid_sysroot;
@@ -186,9 +186,7 @@ pub struct FetchResult {
 
 /// Back-compat re-export: the const lives in `core` (no `core`->`fetch` edge, #1490).
 pub use crate::core::MANAGED_SHIM_VERSION;
-/// Pinned crgx version that soldr's release pipeline source-builds and
-/// bundles into the combined `.tar.zst` archive (see PR follow-up to
-/// #434 — combined archive now ships zccache + crgx). Also surfaced
+/// Pinned crgx version bundled by soldr's release pipeline. Also surfaced
 /// via `lookup_by_crate("crgx").pinned_version` so the
 /// `fetch_repo_binary` fallback resolves the same version when the
 /// bundled binary is not available.

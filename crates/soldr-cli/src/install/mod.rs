@@ -1,11 +1,12 @@
 //! `soldr install <github-url|path>` — prebuilt-first tool install
-//! (soldr#2310, Phase 1).
+//! (soldr#2310, soldr#3697).
 //!
 //! Analog of `pip install .` / `cargo install --git`: install a Rust tool
-//! from a GitHub URL or a local path. Phase 1 implements the source-build
-//! lanes (local path, codeload zip, `git clone --depth 1` fallback) that
-//! ride soldr's compile cache; prebuilt release assets and run-artifact
-//! installs are Phase 2/3.
+//! from a GitHub URL or a local path. Resolves matching prebuilt release
+//! assets first on github.com releases, falling back to source-build lanes
+//! (local path, codeload zip, `git clone --depth 1`) that ride soldr's
+//! compile cache. Run-artifact (`/actions/runs/<id>`) installs are not yet
+//! wired.
 //!
 //! Flow: classify TARGET → resolve ref/release to a commit sha → build the
 //! acquisition + resolution plan → (`--dry-run`? print : acquire → build →

@@ -183,9 +183,8 @@ fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
 /// mid-compile closes its end of the relayed SESSION connection; the daemon
 /// sees EOF and drops the zccache future at the `select!` boundary, so the
 /// rustc child it owns is reaped instead of running to completion for output
-/// no one will read. Without this the SESSION path — the one Phase 2 wants to
-/// make the default — silently violated "kill client mid-compile → daemon
-/// cancels that unit" while the control path honored it.
+/// no one will read. Without this the SESSION path would silently violate
+/// "kill client mid-compile → daemon cancels that unit".
 async fn dispatch_compile_session<IO>(
     compile_service: &SoldrZccacheService,
     paths: &SoldrPaths,

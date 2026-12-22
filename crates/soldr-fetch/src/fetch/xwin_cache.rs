@@ -1,10 +1,10 @@
-//! soldr#1012 PR 5 — xwin-cache materialization for the blessed
-//! `*-pc-windows-msvc` cross-compile path.
+//! xwin-cache materialization for the blessed `*-pc-windows-msvc`
+//! cross-compile path.
 //!
-//! Loads the pre-compressed MSVC SDK bundle from the soldr-toolchain
-//! catalogue (`https://zackees.github.io/soldr-toolchain/...`),
-//! verifies sha256, extracts under `~/.soldr/sdk/<triple>/xwin/`, and
-//! returns the local path. Cached after first call — subsequent
+//! Resolves the pre-compressed MSVC SDK bundle from the soldr-toolchain
+//! catalogue via [`super::manifest_lookup`], verifies its pinned sha256,
+//! extracts under `~/.soldr/sdk/<triple>/xwin/`, and returns the local
+//! path. Cached after first call — subsequent
 //! `soldr build --target *-pc-windows-msvc` invocations are
 //! filesystem-only after the cache is warm.
 //!
@@ -14,7 +14,6 @@
 //!
 //! * `xwin-cache/<date>/windows-x86_64-msvc/xwin-cache.tar.zst`
 //! * `xwin-cache/<date>/windows-aarch64-msvc/xwin-cache.tar.zst`
-//!   (soldr-toolchain PR #30 / soldr#1012 PR 3)
 //!
 //! Soldr's `Commands::Build` arm calls [`ensure_xwin_cache`] before
 //! invoking cargo for those targets; the bundle is materialized, and
@@ -24,11 +23,10 @@
 //!
 //! ## Pinned versions
 //!
-//! For now we ship hardcoded asset URLs + sha256s per target. This
-//! mirrors the `apple_sdk.rs` pattern. A future refactor (#1010
-//! Phase 4) routes everything through `catalogue.v1.json` resolution
-//! at runtime, but the immediate goal of this PR is "win-arm64
-//! works"; hardcoded sha256s are the minimum-blast-radius first cut.
+//! Each supported target pins its logical catalogue asset URL and expected
+//! sha256; [`resolve_xwin_catalogue_entry`] looks up the matching row in
+//! the runtime toolchain catalogue and rejects any digest mismatch before
+//! downloading.
 
 use kernal_api::archive::streaming;
 use std::collections::{HashMap, HashSet};
@@ -244,17 +242,13 @@ fn resolve_xwin_cache_dir(install_dir: &Path) -> Option<PathBuf> {
 /// created (0 on a case-insensitive filesystem or when everything is
 /// already materialized — the pass is idempotent).
 ///
-/// Two passes:
+/// Three alias sources across two passes:
 ///
 /// 1. **Lowercase aliases** — for every mixed-case file under
 ///    `crt/{include,lib}` + `sdk/{include,lib}`, hardlink a lowercase
 ///    sibling (`Kernel32.Lib` → `kernel32.lib`). Covers lowercase
 ///    `#include <windows.h>` / `-lkernel32`-style references to
 ///    mixed-case files.
-/// 3. **Documented-spelling aliases** (soldr#3415) -- the same mechanism,
-///    seeded with the canonical mixed-case names Microsoft documents
-///    (`BaseTsd.h`, `WinSock2.h`, ...), because code outside the SDK (a
-///    vendored `libssh`) includes them that way and nothing scans it.
 /// 2. **Include-referenced aliases** (cross-run 28574600982 fix) — scan every file
 ///    under the include trees for `#include` directives and, for each
 ///    referenced name that only matches an on-disk file
@@ -263,6 +257,10 @@ fn resolve_xwin_cache_dir(install_dir: &Path) -> Option<PathBuf> {
 ///    `kernelspecs.h` which winnt.h pulls into every `windows.h`
 ///    compile). This is the reverse direction of pass 1 and is what
 ///    xwin's own `--symlinks` mode does at splat time.
+/// 3. **Documented-spelling aliases** (soldr#3415) -- seeded into the
+///    pass-2 referenced set with the canonical mixed-case names Microsoft
+///    documents (`BaseTsd.h`, `WinSock2.h`, ...), because code outside the
+///    SDK (a vendored `libssh`) includes them that way and nothing scans it.
 pub fn ensure_xwin_case_aliases(xwin_dir: &Path) -> Result<usize, SoldrError> {
     let roots = [
         xwin_dir.join("crt").join("include"),

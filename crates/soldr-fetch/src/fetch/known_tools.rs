@@ -58,7 +58,7 @@ pub struct ToolSpec {
 }
 
 pub const KNOWN_TOOLS: &[ToolSpec] = &[
-    // Phase 2 — test + security.
+    // Test + security cargo subcommands.
     ToolSpec {
         crate_name: "cargo-nextest",
         cargo_subcommand: Some("nextest"),
@@ -95,7 +95,7 @@ pub const KNOWN_TOOLS: &[ToolSpec] = &[
         pinned_version: None,
         wraps_inner_cargo_build: true, // runs `cargo test`/`build` + chains RUSTC_WRAPPER
     },
-    // Phase 3 — dev ergonomics.
+    // Dev ergonomics cargo subcommands.
     ToolSpec {
         crate_name: "cargo-udeps",
         cargo_subcommand: Some("udeps"),
@@ -157,7 +157,7 @@ pub const KNOWN_TOOLS: &[ToolSpec] = &[
         pinned_version: None,
         wraps_inner_cargo_build: false, // generates workspace-hack Cargo.toml via cargo metadata
     },
-    // Phase 4 — build + docs. None of these are cargo subcommands — they are
+    // Build + docs. None of these are cargo subcommands — they are
     // top-level tools invoked as `soldr cross ...`, `soldr mdbook ...`, etc.
     ToolSpec {
         crate_name: "cross",
@@ -254,7 +254,7 @@ pub const KNOWN_TOOLS: &[ToolSpec] = &[
         pinned_version: None,
         wraps_inner_cargo_build: false, // filesystem + regex scan, no compilation
     },
-    // Phase 5 — web/wasm + cache. Top-level tools invoked directly.
+    // Dylint, web/wasm, and cache tools.
     // `cargo-dylint` is the compiler-plugin runner used by `soldr lint`.
     // Dylint resolution is binary-only (soldr#2432): an absent or unusable
     // archive is an actionable error, never an implicit source build.

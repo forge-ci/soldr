@@ -160,7 +160,7 @@ def normalize_bool_input(value: str, *, name: str, default: bool) -> bool:
     on invalid input so a typo doesn't silently flip policy.
 
     The accepted truthy/falsy spellings mirror those honored by
-    `SOLDR_NATIVE_CACHE` on the runtime side (`crates/soldr-cli/src/
+    `SOLDR_NATIVE_CACHE` on the runtime side (`crates/soldr-cli-build/src/
     native_cc.rs::env_is_falsy`) so the action input and the env-var
     opt-out agree.
     """
@@ -323,7 +323,7 @@ def main() -> None:
         build_cache_key = f"{build_cache_key}-{sanitized_suffix}"
 
     # Native compiler cache policy (issue #311). Default-on at the action
-    # level mirrors the runtime default-on in `soldr-cli-build/src/native_cc.rs`.
+    # level mirrors the runtime default-on in `crates/soldr-cli-build/src/native_cc.rs`.
     # When the input is explicitly false, write SOLDR_NATIVE_CACHE=0 to
     # GITHUB_ENV so every later `soldr cargo ...` step in the job skips
     # CC / CXX wrapping. When true, we don't write the env var: the

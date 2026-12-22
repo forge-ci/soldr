@@ -7,19 +7,10 @@
 //! `LIB` is populated — i.e. the user no longer needs the
 //! `$env:LIB = '...'` workaround documented in the issue.
 //!
-//! ## Why a separate integration binary
-//!
-//! cargo runs unit tests in parallel by default, so any test that
-//! mutates process-global env vars can race other tests. Integration
-//! tests under `tests/` each compile to their own binary with their
-//! own process — mutation here cannot leak into the lib `cargo test`
-//! workers. We put exactly ONE test in this file and accept the
-//! single-test cost of a fresh binary in exchange for safety.
-//!
 //! ## Skip behavior
 //!
-//! - Non-Windows: the whole file is `cfg(target_os = "windows")` — it
-//!   compiles to an empty test binary on Linux/macOS lanes.
+//! - Non-Windows: returns early at runtime via
+//!   `soldr_platform::host::facts::os()`.
 //! - Windows without VS C++ tools: the test skips with a clear stderr
 //!   message instead of failing. CI Windows runners without the VC++
 //!   workload (rare but possible) shouldn't fail this gate; the

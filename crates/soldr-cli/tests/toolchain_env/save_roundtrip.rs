@@ -461,8 +461,7 @@ fn cache_only_archive_skips_mtime_replay() {
     assert_eq!(r.mtimes_applied, 0);
 }
 
-// ---- mtimes-only mode (setup-soldr's preserve-source-mtimes feature
-// promoted into the soldr CLI; see plan PR 2). ----
+// ---- mtimes-only mode ----
 
 #[test]
 fn mtimes_only_save_and_load_roundtrip() {

@@ -38,17 +38,6 @@ static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 static ALIAS_LOCK: Mutex<()> = Mutex::new(());
 static MATERIALIZED_ALIAS_PAIRS: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
 
-/// Resolve the soldr binary path for tests. Prefers the `SOLDR_BIN`
-/// env var so a runner that downloaded a pre-built artifact can point
-/// the tests at it; falls back to `env!("CARGO_BIN_EXE_soldr")` so
-/// local `cargo test` keeps working without setup.
-///
-/// soldr#1039 / #1038 phase 1: `env!` expands at compile time, baking
-/// the build-machine's absolute path into the test binary. On a target
-/// runner that downloaded the test artifact from a Linux builder,
-/// that path doesn't exist. This helper centralizes the lookup so
-/// production CI can set `SOLDR_BIN` explicitly without touching any
-/// test code.
 /// soldr#1766: integration fixtures build in bare temp workspaces that
 /// deliberately carry no `rust-toolchain.toml`, and the pin search walks
 /// ancestors, which cannot reach one from under the OS temp dir.
@@ -76,6 +65,10 @@ fn allow_unpinned_fixtures() {
     });
 }
 
+/// Resolve the soldr binary path for tests. Prefers the `SOLDR_BIN`
+/// env var so a runner that downloaded a pre-built artifact can point
+/// the tests at it; falls back to `env!("CARGO_BIN_EXE_soldr")` so
+/// local `cargo test` keeps working without setup (soldr#1039).
 pub(crate) fn soldr_bin() -> PathBuf {
     allow_unpinned_fixtures();
     let soldr = soldr_cli::core::EnvKey::SoldrBin
@@ -96,8 +89,8 @@ pub(crate) fn cargo_bin() -> std::ffi::OsString {
 }
 
 /// Companion to `soldr_bin` for tests that need the daemon binary.
-/// Prefers `SOLDR_DAEMON_BIN`; falls back to the in-crate compile-time
-/// path. soldr#1039.
+/// Prefers `SOLDR_DAEMON_BIN`; falls back to the multicall `soldr-daemon`
+/// runtime alias materialized next to `soldr_bin()`.
 #[allow(dead_code)]
 pub(crate) fn soldr_daemon_bin() -> PathBuf {
     if let Some(p) = soldr_cli::core::EnvKey::SoldrDaemonBin.get_os() {
@@ -251,8 +244,8 @@ pub(crate) fn crate_root() -> PathBuf {
 
 /// Resolve the test-fixtures directory. Prefers `SOLDR_TEST_FIXTURES_DIR`
 /// (set by the cross-build CI when fixtures are packaged separately
-/// from the test binary); falls back to `<CARGO_MANIFEST_DIR>/tests/fixtures`
-/// for local-dev. soldr#1040 / #1038 phase 2.
+/// from the test binary); falls back to `<crate_root>/tests/fixtures`
+/// via [`workspace_root`].
 #[allow(dead_code)]
 pub(crate) fn fixtures_dir() -> PathBuf {
     if let Some(p) = soldr_cli::core::EnvKey::SoldrTestFixturesDir.get_os() {

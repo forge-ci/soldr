@@ -7,9 +7,10 @@
 //! time, and re-validated at load time so a crafted manifest can never make
 //! `load` create a link that points outside the restore root.
 //!
-//! Gated #[cfg(unix)]: creating symlinks on Windows requires either admin or
-//! Developer Mode, so CI Windows lanes can't exercise creation reliably. The
-//! pure validation logic has cross-platform unit tests inside save.rs.
+//! Skipped at runtime on Windows: creating symlinks on Windows requires either
+//! admin or Developer Mode, so CI Windows lanes can't exercise creation
+//! reliably. The pure validation logic has cross-platform unit tests inside
+//! save.rs.
 //! ---------------------------------------------------------------------------
 //!
 //! Split out of `save_roundtrip.rs` (soldr#2493): converting the retired

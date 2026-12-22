@@ -3,7 +3,7 @@
 //!
 //! Keeps reclaim candidates, per-volume placement, soldr's authoritative
 //! last-build timestamps, allocated byte footprints, linked-worktree status,
-//! and verified merge evidence in `state.sqlite3` so disk-pressure handling can
+//! and verified merge evidence in `targets.sqlite3` so disk-pressure handling can
 //! query an ordered shortlist in milliseconds with **zero filesystem walks**
 //! and **zero network access**.
 
@@ -24,8 +24,7 @@ use thiserror::Error;
 pub const GC_PIN_FILE: &str = ".soldr-gc-pin";
 
 /// Subdirectory under `~/.soldr/` used to spool private `SOLDR_CACHE_DIR`
-/// registrations when `~/.soldr/state.sqlite3` is held exclusively by a live
-/// home daemon.
+/// registrations when `~/.soldr/targets.sqlite3` is busy.
 pub const PRIVATE_ROOTS_INBOX_DIR: &str = "private-roots-inbox";
 
 #[derive(Debug, Error)]
@@ -504,7 +503,7 @@ impl TargetInventory {
     }
 
     /// Ingest any spooled private-root registrations written to
-    /// `<home_root>/private-roots-inbox/` while `state.sqlite3` was busy.
+    /// `<home_root>/private-roots-inbox/` while `targets.sqlite3` was busy.
     pub fn drain_private_root_inbox(&self, home_root: &Path) -> usize {
         let inbox = home_root.join(PRIVATE_ROOTS_INBOX_DIR);
         let Ok(entries) = std::fs::read_dir(&inbox) else {
@@ -532,13 +531,13 @@ impl TargetInventory {
     }
 }
 
-/// Register a private `SOLDR_CACHE_DIR` root globally in `~/.soldr/state.sqlite3`
+/// Register a private `SOLDR_CACHE_DIR` root globally in `~/.soldr/targets.sqlite3`
 /// when `paths` represents an unscoped private root (NEVER for `with_root`,
 /// `scoped`, or the default `~/.soldr`).
 ///
-/// Best-effort and non-blocking: if `~/.soldr/state.sqlite3` is held
-/// exclusively by a live home daemon, spools a tiny registration file under
-/// `~/.soldr/private-roots-inbox/` for later ingestion.
+/// Best-effort and non-blocking: if `~/.soldr/targets.sqlite3` is busy,
+/// spools a tiny registration file under `~/.soldr/private-roots-inbox/`
+/// for later ingestion.
 pub fn register_private_root_globally(
     paths: &SoldrPaths,
     now_unix: i64,

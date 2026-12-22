@@ -1,9 +1,9 @@
 //! Standalone Git-DAG compiler-cache snapshot ledger (`snapshots.sqlite3`,
 //! soldr#4707).
 //!
-//! Isolated from `state.sqlite3` (which uses `locking_mode=EXCLUSIVE` in the
-//! daemon since #4704) so CLI capture/restore/list/gc commands never contend
-//! with daemon build telemetry. Opened with `auto_vacuum=INCREMENTAL`,
+//! Isolated from the daemon's domain SQLite stores so CLI
+//! capture/restore/list/gc commands never contend with daemon build
+//! telemetry. Opened with `auto_vacuum=INCREMENTAL`,
 //! `journal_mode=WAL`, `synchronous=OFF`, and `busy_timeout=5000`.
 
 use std::collections::{BTreeMap, HashSet};

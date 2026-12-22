@@ -273,7 +273,8 @@ pub struct TargetAttrs {
     /// `*-pc-windows-msvc`.
     pub needs_xwin_cache: bool,
     /// Needs the soldr-managed LLVM toolchain (clang / lld-link /
-    /// llvm-lib). True for `*-pc-windows-msvc` (cargo-xwin uses it).
+    /// llvm-lib). True for `*-pc-windows-msvc` (used by blessed MSVC
+    /// builds and cargo-xwin consumers).
     pub needs_llvm_toolchain: bool,
     /// Needs the soldr-managed MinGW-w64 GCC toolchain on supported
     /// hosts. True for `x86_64-pc-windows-gnu`.

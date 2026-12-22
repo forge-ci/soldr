@@ -9,7 +9,7 @@
 # diagnosed with per-line elapsed-second prefixes (run_with_ts.py).
 #
 # Toolchain stack:
-#   - soldr v0.9.6 (a catalogue-v2-capable published bootstrap)
+#   - latest published soldr (installed via `uv tool install`)
 #   - clang on PATH (the blessed `soldr build` surface installs
 #     soldr-managed clang shims ahead of system clang so ring 0.17.x's
 #     hardcoded `c.compiler("clang")` routes to clang-cl for MSVC)
@@ -79,9 +79,8 @@ RUN set -eu; \
 
 ENV PATH=/opt/soldr:$PATH
 
-# Pre-install cargo-xwin (the legacy cross-MSVC path) for comparison.
-# `soldr build --target *-pc-windows-msvc` will resolve cargo-xwin via
-# the catalogue; this baked-in copy avoids a per-build fetch.
+# Pre-install cargo-xwin (the legacy `soldr cargo build` / `soldr cargo xwin`
+# cross-MSVC path) for comparison runs without a per-build fetch.
 RUN /root/.cargo/bin/rustup toolchain install stable --profile minimal --no-self-update \
  && /root/.cargo/bin/cargo +stable install cargo-xwin --version 0.18.6 \
  && cargo-xwin --version

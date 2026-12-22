@@ -11,7 +11,7 @@ pub(crate) fn next_compile_id() -> String {
 /// Best-effort resolver for the `~/.soldr/cache/cook/<sha256>.tar.zst`
 /// path. Returns the canonical content-addressed file even when the
 /// file does not yet exist on disk — the path is informational only;
-/// PR 3 (`Response::CookHit` consumer) is responsible for verifying
+/// the `Response::CookHit` consumer is responsible for verifying
 /// the sha256 of the bytes it reads.
 fn cook_artifact_path(paths: &SoldrPaths, sha256: &[u8; 32]) -> PathBuf {
     paths

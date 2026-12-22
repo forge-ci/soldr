@@ -46,7 +46,7 @@ fn fingerprint(path: &Path) -> io::Result<(u64, u128)> {
 /// Keyed on *which file this is*, not on the name it was reached by. soldr#2996:
 /// the integration harness hard-links one built `soldr-daemon` into a per-test
 /// path so each test gets its own endpoint namespace
-/// (`tests/common/isolated_daemon.rs`). Those links are the same inode with the
+/// (`crates/soldr-cli/tests/common/isolated_daemon.rs`). Those links are the same inode with the
 /// same size and mtime — only the path differs — so a path-keyed entry missed
 /// on every test and each broker/daemon cold start re-hashed the identical
 /// image. Identity keying makes every link to one image share a single entry.

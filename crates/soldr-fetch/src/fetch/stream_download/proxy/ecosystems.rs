@@ -36,9 +36,9 @@ use sha2::Digest;
 
 use super::routes::IndexKind;
 
-/// Origins served besides the download mirror's hosts.
 use super::archive_indexes;
 
+/// Origins served besides the download mirror's hosts.
 pub const ECOSYSTEM_HOSTS: &[&str] = &[
     "pypi.org",
     "files.pythonhosted.org",

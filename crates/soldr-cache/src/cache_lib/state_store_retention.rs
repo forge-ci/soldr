@@ -1,10 +1,11 @@
-//! Central retention registry and SQLite page reclamation for `state.sqlite3`
-//! (soldr#4703).
+//! Central retention registry and SQLite page reclamation for Soldr's SQLite
+//! state stores (soldr#4703).
 //!
-//! Every table created by [`crate::cache_lib::state_store::ensure_schema`] MUST
-//! appear in [`TABLE_RETENTION_SPECS`]. The unit test guard
-//! (`all_production_tables_have_retention_specs`) inspects `sqlite_master` and
-//! fails CI if any table is added without declaring how its growth is bounded.
+//! Every table created by `state_store`'s `DbDomain::ensure_schema` MUST
+//! appear in its domain retention spec (e.g. [`TABLE_RETENTION_SPECS`]). The
+//! unit test guard (`all_production_tables_have_retention_specs`) inspects
+//! `sqlite_master` and fails CI if any table is added without declaring how
+//! its growth is bounded.
 
 use std::collections::BTreeSet;
 
@@ -27,7 +28,7 @@ pub const INCREMENTAL_VACUUM_PAGES: u32 = 256;
 /// maintenance (soldr#4703).
 pub const LEGACY_VACUUM_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 
-/// How a table in `state.sqlite3` is bounded against unbounded growth.
+/// How a SQLite state table is bounded against unbounded growth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableRetentionKind {
     /// Table cardinality is capped to at most `max_rows` entries.
@@ -42,7 +43,7 @@ pub enum TableRetentionKind {
     SingletonMeta { justification: &'static str },
 }
 
-/// Retention contract for one table in `state.sqlite3`.
+/// Retention contract for one SQLite state table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TableRetentionSpec {
     pub table: &'static str,

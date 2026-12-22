@@ -1,20 +1,19 @@
-//! `soldr toolchain doctor [--json]` — env-detection probes that ship
-//! the diagnostic intel `setup-soldr` used to compute in TypeScript.
-//! Phase 4 of #407 (Wave 3.3 of zackees/soldr#514).
+//! `soldr toolchain doctor [--json]` — env-detection probes for the active
+//! Rust toolchain and workspace.
 //!
-//! Ports the env-detection halves of three setup-soldr modules:
+//! Probes ported from setup-soldr:
 //!   * `detect-musl-cc.ts` — locate `musl-gcc` / `musl-clang` so
 //!     `*-unknown-linux-musl` cross-compiles don't silently link against
 //!     host glibc.
 //!   * `detect-shared-target-warning.ts` — flag a pre-populated cargo
-//!     `target/` directory that will collide with rust-plan restore.
+//!     `target/` directory.
 //!   * `diagnostics.ts` — env-detection helpers only (the GitHub
 //!     Actions dump stays in setup-soldr).
 //!
 //! Each probe is a pure function over its inputs; the wrapping
 //! [`run_toolchain_doctor`] orchestrates them and emits either a
 //! human-readable summary or the stable `schema_version: 1` JSON
-//! payload that setup-soldr#133 will consume.
+//! payload consumed by `setup-soldr`.
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -198,9 +197,8 @@ pub(crate) fn probe_musl_cc(host: &HostInfo) -> ProbeResult {
 }
 
 /// Probe whether the current workspace already contains a pre-populated
-/// `target/` directory that would collide with `rust-plan restore`.
-/// Mirrors the `.fingerprint/`-based detector in `rust_plan.rs` (added
-/// in PR #508) and `detect-shared-target-warning.ts`.
+/// `target/` directory (via `.fingerprint/` detection, mirroring
+/// `detect-shared-target-warning.ts`).
 pub(crate) fn probe_shared_target_warning(workspace: &Path) -> ProbeResult {
     probe_target_dir(workspace.join("target"))
 }

@@ -5,7 +5,7 @@
 //! The fixture in [`host_shaped_stores`] mirrors the retired `v1.13.22` store
 //! observed on a dev host on 2026-09-25: 499 GB, 1,463,494 entries, with the
 //! newest entry (`.writer.lock`, touched by the last service shutdown) only
-//! 27 h old. Under the current whole-tree newest-mtime gate
+//! 27 h old. Under the prior whole-tree newest-mtime gate
 //! (`latest_tree_mtime` in `zccache_embedded_legacy.rs`) that one fresh
 //! bookkeeping write pinned the entire store, however old the bulk of its
 //! artifacts were.
@@ -23,13 +23,6 @@
 //!   the cache's own link frees no bytes (the inode survives), so it is
 //!   age-gated on the file's own mtime like before, and `bytes_reclaimed`
 //!   must not count it.
-//!
-//! Every test below is expected **RED** until per-file, link-count-aware
-//! expiry lands: `A`, `B`, `C`, `D`, `D2`, `E`, `H` assert the required
-//! per-file/per-link behaviour and currently fail because the whole store is
-//! kept or removed as one unit, with no hard-link accounting at all. `F` is a
-//! guard on already-correct behaviour (the current version store is never
-//! touched) and is expected to pass today and after the fix.
 
 use super::*;
 use std::time::Duration;

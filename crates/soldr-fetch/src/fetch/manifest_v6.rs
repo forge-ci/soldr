@@ -34,18 +34,9 @@
 //! 2. **The embedded blob.** `build.rs` zstd-compresses
 //!    `embed/manifest.json` into `${OUT_DIR}/manifest.json.zst` at
 //!    compile time; [`embedded_manifest`] decompresses + parses it
-//!    lazily through a process-wide [`OnceLock`]. The intent is that
-//!    runtime lookups never touch the network — the live fetch from
-//!    `raw.githubusercontent.com` remains as a fallback for resources
-//!    not yet in the embed (e.g. brand-new releases between soldr
-//!    versions).
-//!
-//! For THIS PR the embedded blob is intentionally an empty schema-v6
-//! envelope so the runtime path exists end-to-end without committing to
-//! a specific manifest snapshot. A follow-up sub-issue under #853 will
-//! wire the materialization pipeline that pulls the latest snapshot off
-//! the `manifest` branch at release time (analogous to how a managed
-//! tool pin is bumped).
+//!    lazily through a process-wide [`OnceLock`]. Runtime lookups try
+//!    the embedded snapshot before falling back to the live
+//!    soldr-toolchain catalogue for releases not present in the embed.
 //!
 //! ## Prerelease filtering
 //!

@@ -67,7 +67,7 @@ pub fn encode_reject_record(reason: &str) -> Vec<u8> {
 /// compile verb added in #977 Phase 5 / #980 L1 (since moved to the SESSION
 /// route, soldr#2424) the wrapper held the daemon's IPC channel open for the lifetime of a rustc
 /// invocation, which may take minutes for a large release crate. Bumped
-/// to match `client::COMPILE_REPLY_TIMEOUT` so the same 30 minute
+/// to match `client::DEFAULT_REPLY_TIMEOUT_SECS` so the same 30 minute
 /// budget governs both directions; the wrapper's own
 /// `submit_request_with_timeout` is the steady-state ceiling.
 const ASYNC_FRAME_READ_TIMEOUT: Duration = Duration::from_secs(30 * 60);

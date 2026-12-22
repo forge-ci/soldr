@@ -1,9 +1,5 @@
-//! clap derives for the `soldr` binary (top-level `Cli` + every
-//! subcommand enum / args struct). Extracted from `main.rs` to keep
-//! that file under the soldr-wide 1 000-LOC source budget enforced by
-//! `ci/hooks/loc_guard.py` (warn >1K, block >1.5K). The split is
-//! purely organisational — `main.rs` re-imports each type with
-//! `use cli_args::*` so the dispatch path is unchanged.
+//! clap derives for the `soldr` binary (top-level `Cli` and subcommand
+//! argument structs).
 
 use crate::broker_cmd::BrokerSubcommand;
 use crate::{optimize, save_load};
@@ -870,16 +866,16 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: BrokerSubcommand,
     },
-    /// Start a zccache session and print its id
+    /// Start a build cache session and print its id
     ///
     /// Idempotent: when `ZCCACHE_SESSION_ID` is already set in the
     /// environment (and `--id` is not), emits the existing session
-    /// metadata without contacting the daemon. Otherwise boots the
-    /// daemon if necessary and runs `zccache session-start`.
+    /// metadata without contacting the daemon. Otherwise mints a local
+    /// session id and captures a baseline from `soldr-daemon`'s embedded
+    /// zccache service.
     #[command(name = "session-start")]
     SessionStart {
-        /// Explicit session id. Without this flag soldr lets zccache
-        /// assign one.
+        /// Explicit session id. Without this flag soldr mints a local id.
         #[arg(long, value_name = "UUID")]
         id: Option<String>,
         /// Override the session log path. Defaults to the soldr-managed
