@@ -1,22 +1,15 @@
-//! Musl-host prerequisite probes (soldr#2614).
-//!
-//! Split out of `toolchain.rs` rather than grown inside it: that file sits
-//! two lines under the 1,000-line production ceiling, and these probes are a
-//! self-contained concern — "can a rustup musl-host toolchain actually run
-//! and link on this host, and if not, what does the user install?"
+//! Musl-host prerequisite probes (libgcc unwinder + `cc` linker driver).
 //!
 //! Measured on stock `alpine:3.20` with rustup 1.29.0 and
-//! `1.95.0-x86_64-unknown-linux-musl`:
+//! `1.95.0-x86_64-unknown-linux-musl` (soldr#2614):
 //!
 //! * stock            -> every toolchain binary dies relocating `_Unwind_GetCFA`;
-//! * `libgcc`         -> `rustc`/`cargo` run, the first link fails with
+//! * `libgcc`         -> `rustc`/`cargo` run, first link fails with
 //!                       "error: linker `cc` not found";
-//! * `+ gcc musl-dev` -> compiles, and the binary runs.
+//! * `+ gcc musl-dev` -> compiles and the binary runs.
 //!
-//! That last line is why the channel itself is not the problem: the rustup
-//! musl-host channel ships a complete toolchain, so the earlier "rustc is not
-//! installed for the toolchain" reading was a downstream symptom of the
-//! missing unwinder.
+//! The rustup musl-host channel ships a complete toolchain; missing `libgcc`
+//! surfaces downstream as a broken toolchain binary rather than a channel gap.
 
 /// soldr#2614: the rustup musl-host toolchain's binaries dynamically link
 /// libgcc's unwinder, which stock Alpine does not ship. Without it every
@@ -65,25 +58,12 @@ fn musl_linker_present() -> bool {
             .unwrap_or(false)
 }
 
-/// Pure message builder: which musl-host prerequisites are missing, and what
-/// to install.
+/// Pure message builder for missing musl-host prerequisites (see module docs
+/// for the Alpine 3.20 failure modes).
 ///
-/// Measured on stock `alpine:3.20` with rustup 1.29.0 and
-/// `1.95.0-x86_64-unknown-linux-musl` (soldr#2614):
-///
-/// * no libgcc  -> every toolchain binary dies relocating `_Unwind_GetCFA`;
-/// * libgcc only -> `rustc --version` works and `cargo build` fails with
-///   `error: linker 'cc' not found`;
-/// * `libgcc gcc musl-dev` -> compiles and the binary runs.
-///
-/// That third line matters beyond the message: the rustup musl-host channel
-/// *does* ship a complete toolchain, so the earlier "rustc is not installed
-/// for the toolchain" reading was a downstream symptom of the missing
-/// unwinder, not a gap in the channel.
-///
-/// Warning-only, both of them: a musl host that gets its unwinder or its
-/// linker some other way (custom `LD_LIBRARY_PATH`, `clang` as the linker
-/// driver, a static toolchain) must not be blocked by a probe.
+/// Warning-only: hosts supplying an unwinder or linker another way (custom
+/// `LD_LIBRARY_PATH`, `clang` linker driver, static toolchain) must not be
+/// blocked by a probe.
 fn musl_host_prerequisite_warnings(libgcc: bool, linker: bool) -> Vec<String> {
     let mut warnings = Vec::new();
     if !libgcc {

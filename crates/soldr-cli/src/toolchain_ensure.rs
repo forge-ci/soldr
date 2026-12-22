@@ -1,11 +1,10 @@
 //! `soldr toolchain ensure` — auto-bootstrap rustup if missing, run the
 //! `prepare` pipeline, then smoke-verify the resolved toolchain by
-//! spawning `cargo --version` and `rustc --version`. With `--json`,
-//! emits a stable machine-facing payload (`schema_version: 1`) that
-//! `setup-soldr#133` consumes to delegate its TS toolchain logic.
+//! spawning `cargo --version` and `rustc --version`.
 //!
-//! Phase 2 of #407. The JSON schema is frozen at version 1 — bumping it
-//! requires a coordinated version bump in the consumer.
+//! With `--json`, emits a stable `schema_version: 1` payload consumed by
+//! downstream wrappers (such as `setup-soldr`). Bumping the schema version
+//! requires a coordinated bump in consumers.
 
 use serde::Serialize;
 use std::io::Write;

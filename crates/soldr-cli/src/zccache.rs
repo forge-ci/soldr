@@ -710,10 +710,9 @@ pub(crate) fn register_broker_daemon_service() -> Result<(std::path::PathBuf, St
     Ok((daemon_path, installed.definition.service_name))
 }
 
-/// Generate a short, unique-enough id for a front-door build session
-/// (soldr#1368). It is no longer a real zccache daemon session id — it's
-/// a cosmetic correlation handle — so a blake3 of (pid, monotonic nanos)
-/// is plenty and avoids a `uuid` dependency.
+/// Generate a short correlation handle for a front-door build session.
+/// A blake3 digest of `(pid, unix nanos)` is sufficient and avoids a `uuid`
+/// dependency.
 fn synthetic_build_session_id() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let nanos = SystemTime::now()

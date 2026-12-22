@@ -1,40 +1,21 @@
-//! soldr#2618 — explicit pinned-toolchain provisioning for the blessed
-//! build path.
+//! Explicit pinned-toolchain provisioning for the blessed build path.
 //!
-//! Nothing on the blessed `soldr build --target <T>` path installed the
-//! pinned toolchain explicitly: `bootstrap_rustup` runs rustup-init with
-//! `--default-toolchain none`, so on a fresh root the toolchain was
-//! installed implicitly by whichever child process first invoked a rustup
-//! proxy — usually the soldr#1543 dependency prefetch, spawned
-//! concurrently with SDK preparation. `rustup target add` (which does not
-//! auto-install) then raced that in-flight install and failed with
-//! `Missing manifest in toolchain`, soldr exited, and the prefetch child
-//! was reaped mid-extraction via `kill_on_drop` — leaving a toolchain
-//! directory with some component manifests but no rustc and no channel
-//! manifest. rustup proxies treat directory-exists as installed, so every
-//! later run kept failing the same way: a permanent wedge.
+//! [`ensure_pinned_toolchain_installed`] installs the pinned toolchain
+//! sequentially before `rustup target add` or concurrent prefetch work runs,
+//! preventing races with implicit rustup-proxy installs that can leave a
+//! partial directory wedged without `rustc` or its channel manifest. The probe,
+//! install, and [`crate::prepare_cmd::rustup_add_target`] all pin the same
+//! `RUSTUP_HOME` (caller env if set, soldr-managed otherwise).
 //!
-//! This module makes the install explicit and sequential
-//! ([`ensure_pinned_toolchain_installed`]), and recovers a wedged partial
-//! state only in Soldr-managed private homes. Caller-selected shared homes
-//! fail closed with explicit recovery guidance instead of automatic removal.
-//! The probe, the install, and
-//! [`crate::prepare_cmd::rustup_add_target`] all force the same
-//! `RUSTUP_HOME` (caller env if set, soldr-managed otherwise), so the
-//! toolchain the probe inspects is the toolchain the install writes and
-//! the target add mutates.
+//! ## Shared filesystem contract
 //!
-//! ## Shared filesystem contract (soldr#2977)
-//!
-//! All callers classify a selected directory with the same evidence: `Missing`
-//! means the directory is absent; `Ready` requires
-//! `lib/rustlib/multirust-channel-manifest.toml`, native `bin/rustc` and, for a
-//! directory named for this host, its `libcore`/`libstd` files (soldr#3376); and
-//! `Partial` means the directory exists but either or both files are absent.
-//! Cargo's preparation memo additionally requires and fingerprints its
-//! `lib/rustlib/components` manifest. A caller-selected `RUSTUP_HOME` is never
-//! destructively repaired automatically: the error names the exact directory
-//! and explicit recovery command.
+//! Callers classify a toolchain directory uniformly: `Missing` = directory
+//! absent; `Ready` = `lib/rustlib/multirust-channel-manifest.toml`, native
+//! `bin/rustc`, and (for a host-named directory) `libcore`/`libstd` all exist;
+//! `Partial` = directory exists with required files absent. Cargo's preparation
+//! memo additionally fingerprints `lib/rustlib/components`. Partial state is
+//! auto-repaired only inside Soldr-managed private homes; caller-selected
+//! `RUSTUP_HOME` fails closed with the directory path and recovery command.
 
 use crate::core::toolchain_homes::{RustupHomeSearch, ToolchainEnv, ToolchainHomes};
 use crate::core::toolchain_verify::{verify_toolchain_dir, ToolchainDefect, VerifyDepth};
