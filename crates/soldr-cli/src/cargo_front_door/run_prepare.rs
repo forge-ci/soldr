@@ -358,8 +358,11 @@ enum TestAdmission {
 }
 
 impl TestAdmission {
-    const fn from_cache(cache_enabled: bool) -> Self {
-        if cache_enabled {
+    fn from_cache(cache_enabled: bool) -> Self {
+        let wrapper_disabled = crate::core::EnvKey::RustcWrapper
+            .get_os()
+            .is_some_and(|s| s.is_empty());
+        if cache_enabled && !wrapper_disabled {
             Self::Enabled
         } else {
             Self::Disabled

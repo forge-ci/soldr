@@ -816,7 +816,9 @@ fn run_dependency_steps(
     cache_enabled: bool,
     trust_inherited_soldr_env: bool,
 ) -> Result<i32, SoldrError> {
-    let _capacity = lint_steps::acquire_external_lint_capacity(cache_enabled)?;
+    let _capacity = lint_steps::acquire_external_lint_capacity(
+        cache_enabled && crate::core::flag(crate::core::lint_priority::ENV),
+    )?;
     let soldr = current_soldr_binary()?;
     let mut children = Vec::with_capacity(steps.len());
     for args in steps {
