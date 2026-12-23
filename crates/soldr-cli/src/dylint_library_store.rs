@@ -380,6 +380,167 @@ pub(crate) fn dylint_args_skip_library_build(args: &[String]) -> bool {
     before_sep.iter().any(|arg| arg == "--no-build")
 }
 
+/// Prepare `--target-dir` arguments for a nested `cargo` invocation inside an
+/// active Dylint scope (soldr#5243).
+///
+/// Upstream `cargo-dylint` 6.6+ builds each path lint library into
+/// `<libraries_dir>/<pkg>-<16-hex>/`, where the 16-hex suffix hashes the
+/// worktree's canonical absolute path. When `<libraries_dir>` points into a
+/// Soldr-managed shared closure (`~/.soldr/dylint/libraries/<closure>/`),
+/// every worktree otherwise mints a brand-new ~146 MiB build tree.
+///
+/// For nested `cargo build` invocations targeting a non-existent (or already
+/// aliased) `<closure>/<crate>-<16-hex>`, this creates one canonical
+/// `<closure>/<crate>/` directory, links `<closure>/<crate>-<16-hex>` ->
+/// `<crate>` with a relative directory link, and rewrites `--target-dir` to
+/// `<closure>/<crate>` so Cargo and zccache reuse one build tree across all
+/// worktrees while `cargo-dylint` still locates its built `.so` via the link.
+/// Pre-existing real variant directories are left untouched for GC to drain.
+pub(crate) fn prepare_nested_library_target_args(
+    paths: &crate::core::SoldrPaths,
+    args: &[String],
+    is_cargo_build: bool,
+    in_dylint_scope: bool,
+) -> Option<Vec<String>> {
+    let building_libraries = crate::core::EnvKey::DylintBuildingLibraries
+        .var()
+        .is_ok_and(|value| crate::core::flag_value(&value));
+    if !(is_cargo_build && (in_dylint_scope || building_libraries)) {
+        return building_libraries
+            .then(|| crate::dylint_library_cache::canonical_target_args(args));
+    }
+
+    let mut rewritten = args.to_vec();
+    let mut changed = false;
+    let mut index = 0;
+    while index < rewritten.len() {
+        if rewritten[index] == "--" {
+            break;
+        }
+        if rewritten[index] == "--target-dir" {
+            if let Some(value) = rewritten.get_mut(index + 1) {
+                if let Some(aliased) = alias_variant_target_dir(paths, value) {
+                    *value = aliased;
+                    changed = true;
+                }
+            }
+            index += 2;
+        } else if let Some(value) = rewritten[index].strip_prefix("--target-dir=") {
+            if let Some(aliased) = alias_variant_target_dir(paths, value) {
+                rewritten[index] = format!("--target-dir={aliased}");
+                changed = true;
+            }
+            index += 1;
+        } else {
+            index += 1;
+        }
+    }
+
+    if building_libraries {
+        Some(crate::dylint_library_cache::canonical_target_args(
+            &rewritten,
+        ))
+    } else if changed {
+        Some(rewritten)
+    } else {
+        None
+    }
+}
+
+fn alias_variant_target_dir(paths: &crate::core::SoldrPaths, raw_target: &str) -> Option<String> {
+    let target_path = Path::new(raw_target);
+    let entry_name = target_path.file_name()?.to_str()?;
+    let crate_name = crate::cache_lib::dylint_libraries_gc::variant_crate_name(entry_name)?;
+    let parent = target_path.parent()?;
+    let canonical_parent = parent.canonicalize().ok()?;
+    let canonical_store_root = paths
+        .root
+        .join("dylint")
+        .join("libraries")
+        .canonicalize()
+        .ok()?;
+    if canonical_parent.parent() != Some(canonical_store_root.as_path())
+        || !canonical_parent.join(".soldr-libraries").is_dir()
+    {
+        return None;
+    }
+
+    let variant_path = canonical_parent.join(entry_name);
+    let canonical_dir = canonical_parent.join(crate_name);
+    match std::fs::symlink_metadata(&canonical_dir) {
+        Ok(meta) if !meta.is_dir() || crate::platform::fs::links::is_link_or_reparse(&meta) => {
+            return None;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+
+    match std::fs::symlink_metadata(&variant_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let created_canonical = !canonical_dir.exists();
+            std::fs::create_dir_all(&canonical_dir).ok()?;
+            match crate::platform::fs::links::create(crate_name, &variant_path, true) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return verify_existing_variant_alias(
+                        &variant_path,
+                        &canonical_dir,
+                        crate_name,
+                    );
+                }
+                Err(_) => {
+                    if created_canonical {
+                        let _ = std::fs::remove_dir(&canonical_dir);
+                    }
+                    return None;
+                }
+            }
+            let resolved_canonical = canonical_dir.canonicalize().ok()?;
+            if resolved_canonical.parent() != Some(canonical_parent.as_path())
+                || variant_path.canonicalize().ok().as_ref() != Some(&resolved_canonical)
+            {
+                let _ = crate::platform::fs::links::remove(&variant_path);
+                if created_canonical {
+                    let _ = std::fs::remove_dir(&canonical_dir);
+                }
+                return None;
+            }
+            Some(resolved_canonical.to_string_lossy().into_owned())
+        }
+        Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
+            verify_existing_variant_alias(&variant_path, &canonical_dir, crate_name)
+        }
+        Ok(_) | Err(_) => None,
+    }
+}
+
+fn verify_existing_variant_alias(
+    variant_path: &Path,
+    canonical_dir: &Path,
+    crate_name: &str,
+) -> Option<String> {
+    let meta = std::fs::symlink_metadata(variant_path).ok()?;
+    if !crate::platform::fs::links::is_link_or_reparse(&meta) {
+        return None;
+    }
+    if std::fs::read_link(variant_path).ok().as_deref() == Some(Path::new(crate_name))
+        && !canonical_dir.is_dir()
+    {
+        std::fs::create_dir_all(canonical_dir).ok()?;
+    }
+    let canonical_meta = std::fs::symlink_metadata(canonical_dir).ok()?;
+    if !canonical_meta.is_dir() || crate::platform::fs::links::is_link_or_reparse(&canonical_meta) {
+        return None;
+    }
+    let resolved_canonical = canonical_dir.canonicalize().ok()?;
+    if variant_path.canonicalize().ok().as_ref() == Some(&resolved_canonical) {
+        Some(resolved_canonical.to_string_lossy().into_owned())
+    } else {
+        None
+    }
+}
+
 /// Front-door entry point: share the library build tree for this run and return
 /// the per-key lease to hold across `cargo-dylint` publication and loading
 /// (soldr#4488).

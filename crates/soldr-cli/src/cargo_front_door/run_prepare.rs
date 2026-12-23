@@ -398,8 +398,12 @@ fn build_child_cargo_command(
     ),
     SoldrError,
 > {
-    let library_args = env_flag_truthy(crate::dylint_library_cache::BUILDING_LIBRARIES)
-        .then(|| crate::dylint_library_cache::canonical_target_args(spec.args));
+    let library_args = crate::dylint_library_store::prepare_nested_library_target_args(
+        spec.paths,
+        spec.args,
+        subcommand::first_cargo_subcommand(spec.args) == Some("build"),
+        spec.dylint_plan.is_some(),
+    );
     let args = library_args.as_deref().unwrap_or(spec.args);
     // Compute env-var overrides keyed off the subcommand + its
     // --target argument. Today this fixes ring's build.rs on
