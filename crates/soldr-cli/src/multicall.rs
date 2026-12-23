@@ -21,6 +21,7 @@ const TOOLCHAIN_TOOLS: &[&str] = &[
 const ZCCACHE_SOLDR: &str = "zccache-soldr";
 const SOLDR_DAEMON: &str = "soldr-daemon";
 const SOLDR_AGENT: &str = "soldr-agent";
+const SOLDR_UI: &str = "soldr-ui";
 const SOLDR_DYLINT: &str = "soldr-dylint";
 
 #[derive(Debug, PartialEq)]
@@ -38,6 +39,8 @@ enum ShimIdentity {
     SoldrDaemon,
     SoldrDylint,
     SoldrAgent,
+    SoldrUi,
+    TestCapacityRunner,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +133,11 @@ pub(crate) fn maybe_dispatch(raw_args: &[String]) -> Option<MulticallDispatch> {
             args.extend(raw_args.iter().skip(1).cloned());
             Some(MulticallDispatch::SoldrArgs(args))
         }
+        ShimIdentity::SoldrUi => {
+            let mut args = vec!["ui".to_string()];
+            args.extend(raw_args.iter().skip(1).cloned());
+            Some(MulticallDispatch::SoldrArgs(args))
+        }
         ShimIdentity::Clang(tool) => Some(MulticallDispatch::Exit(run_clang_shim(tool, argv0))),
         ShimIdentity::ZccacheSoldr => Some(MulticallDispatch::Exit(run_zccache_soldr())),
         ShimIdentity::SoldrDaemon => Some(MulticallDispatch::Exit(crate::daemon_entry::run())),
@@ -139,6 +147,11 @@ pub(crate) fn maybe_dispatch(raw_args: &[String]) -> Option<MulticallDispatch> {
             Some(MulticallDispatch::SoldrArgs(args))
         }
         ShimIdentity::SoldrDylint => Some(MulticallDispatch::Exit(run_soldr_dylint(raw_args))),
+        ShimIdentity::TestCapacityRunner => {
+            let mut args = vec![crate::test_capacity_runner::SHIM_NAME.to_string()];
+            args.extend(raw_args.iter().skip(1).cloned());
+            Some(MulticallDispatch::SoldrArgs(args))
+        }
     }
 }
 
@@ -182,7 +195,9 @@ fn classify_argv0(argv0: &str) -> Option<ShimIdentity> {
         ZCCACHE_SOLDR => Some(ShimIdentity::ZccacheSoldr),
         SOLDR_DAEMON => Some(ShimIdentity::SoldrDaemon),
         SOLDR_AGENT => Some(ShimIdentity::SoldrAgent),
+        SOLDR_UI => Some(ShimIdentity::SoldrUi),
         SOLDR_DYLINT => Some(ShimIdentity::SoldrDylint),
+        crate::test_capacity_runner::SHIM_NAME => Some(ShimIdentity::TestCapacityRunner),
         _ => None,
     }
 }

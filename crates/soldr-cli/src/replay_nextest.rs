@@ -25,7 +25,7 @@ impl InheritedProvenance {
         }
     }
 
-    fn restore_to(&self, command: &mut Command) {
+    pub(crate) fn restore_to(&self, command: &mut Command) {
         use crate::core::{CommandEnvExt as _, EnvKey};
         for (key, value) in [
             (EnvKey::InSoldrPid, &self.pid),

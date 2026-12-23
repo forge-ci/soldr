@@ -75,6 +75,9 @@ pub(crate) fn run_mutation_locked(
     command: &mut Command,
     description: &str,
 ) -> Result<ExitStatus, SoldrError> {
+    let _capacity = crate::lint_steps::acquire_external_lint_capacity(crate::core::flag(
+        crate::core::lint_priority::ENV,
+    ))?;
     command.env_key(crate::core::EnvKey::RustupHome, guard.home());
     run_with_transient_retry(description, ExitStatus::success, || {
         crate::exit_guard::mark_spoke();

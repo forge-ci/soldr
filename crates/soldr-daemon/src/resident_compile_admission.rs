@@ -133,7 +133,20 @@ impl ResidentCompileAdmission {
     pub(crate) async fn acquire_compiler(
         &self,
     ) -> Result<CompileAdmissionGuard, HostAdmissionError> {
-        self.acquire_weighted(1, false, 2, AdmissionPriority::Normal, None)
+        self.acquire_compiler_with_priority(false).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn acquire_compiler_with_priority(
+        &self,
+        lint: bool,
+    ) -> Result<CompileAdmissionGuard, HostAdmissionError> {
+        let priority = if lint {
+            AdmissionPriority::High
+        } else {
+            AdmissionPriority::Normal
+        };
+        self.acquire_weighted(1, false, 2, priority, None, lint)
             .await
     }
 
@@ -141,10 +154,22 @@ impl ResidentCompileAdmission {
     pub(crate) async fn acquire_resident(
         &self,
         permits: u32,
-    ) -> Result<ResidentPermit, ResidentCapacityError> {
+        lint: bool,
+    ) -> Result<(u32, Option<ResidentPermit>), ResidentCapacityError> {
         let max = self.capacity.target.floor;
         if permits == 0 {
             return Err(ResidentCapacityError::Zero);
+        }
+        if permits == 1 && max == 1 {
+            // Rank the launch, then release the slot so a resident process
+            // can start a nested compiler on a one-slot daemon (soldr#4218).
+            let units = self.capacity.units_per_slot();
+            drop(
+                self.capacity
+                    .acquire_for_session_with_priority(units, false, None, lint)
+                    .await,
+            );
+            return Ok((0, None));
         }
         if permits as usize >= max {
             return Err(ResidentCapacityError::ExhaustsCompilerCapacity {
@@ -152,12 +177,16 @@ impl ResidentCompileAdmission {
                 max,
             });
         }
-        Ok(ResidentPermit {
-            _permit: self
-                .capacity
-                .acquire(permits as usize * self.capacity.units_per_slot(), true)
-                .await,
-        })
+        let permit = self
+            .capacity
+            .acquire_for_session_with_priority(
+                permits as usize * self.capacity.units_per_slot(),
+                true,
+                None,
+                lint,
+            )
+            .await;
+        Ok((permits, Some(ResidentPermit { _permit: permit })))
     }
 
     /// Estimate against a share of the ceiling. That keeps a slot's memory
@@ -204,6 +233,7 @@ impl ResidentCompileAdmission {
         codegen: usize,
         priority: AdmissionPriority,
         session: Option<&str>,
+        lint: bool,
     ) -> Result<CompileAdmissionGuard, HostAdmissionError> {
         let codegen = crate::adaptive_admission::cap_codegen_at_low_limit(
             codegen,
@@ -216,6 +246,7 @@ impl ResidentCompileAdmission {
             &self.capacity,
             units,
             session,
+            lint,
             |limit| {
                 self.host_pool
                     .as_ref()
@@ -316,15 +347,26 @@ impl HostAdmissionClassifier for ResidentCompileAdmission {
         } else {
             2
         };
-        let priority = AdmissionPriority::resolve(
+        let lint = request.host_admission_class() == Some(crate::core::lint_priority::HOST_CLASS);
+        let mut priority = AdmissionPriority::resolve(
             request.env_value(crate::host_slot_pool::ADMISSION_PRIORITY_ENV_VAR),
         );
+        if lint && priority == AdmissionPriority::Normal {
+            priority = AdmissionPriority::High;
+        }
         let session = request
             .env_value(crate::core::EnvKey::SoldrBuildSessionId.name())
             .map(str::to_owned);
         Box::pin(async move {
             let mut guard = self
-                .acquire_weighted(weight, metadata, codegen, priority, session.as_deref())
+                .acquire_weighted(
+                    weight,
+                    metadata,
+                    codegen,
+                    priority,
+                    session.as_deref(),
+                    lint,
+                )
                 .await?;
             if rust
                 && request.env_value(crate::core::EnvKey::ZccacheFrontendJobs.name())
@@ -372,12 +414,15 @@ async fn acquire_budget_then_host<H>(
     capacity: &Arc<Capacity>,
     units: usize,
     session: Option<&str>,
+    lint: bool,
     mut poll_host: impl FnMut(usize) -> Option<H>,
     (min_poll, max_poll): (std::time::Duration, std::time::Duration),
 ) -> (Permit, H) {
     let mut backoff = min_poll;
     loop {
-        let permit = capacity.acquire_for_session(units, false, session).await;
+        let permit = capacity
+            .acquire_for_session_with_priority(units, false, session, lint)
+            .await;
         if let Some(host) = poll_host(capacity.current_limit()) {
             return (permit, host);
         }
@@ -425,6 +470,7 @@ mod tests {
                         &capacity,
                         2,
                         None,
+                        false,
                         |_| probe.load(Ordering::SeqCst).then_some(()),
                         POLL,
                     )
@@ -451,7 +497,7 @@ mod tests {
             // Timeout while the host pool never frees up.
             let timed_out = kernal_api::rt::tokio::time::timeout(
                 Duration::from_secs(30),
-                acquire_budget_then_host(&capacity, 2, None, |_| None::<()>, POLL),
+                acquire_budget_then_host(&capacity, 2, None, false, |_| None::<()>, POLL),
             )
             .await;
             assert!(timed_out.is_err());
@@ -463,7 +509,7 @@ mod tests {
             let queued = kernal_api::rt::tokio::spawn({
                 let capacity = capacity.clone();
                 async move {
-                    acquire_budget_then_host(&capacity, 2, None, |_| Some(()), POLL)
+                    acquire_budget_then_host(&capacity, 2, None, false, |_| Some(()), POLL)
                         .await
                         .0
                 }
@@ -481,7 +527,8 @@ mod tests {
                 let capacity = capacity.clone();
                 async move {
                     let _guard =
-                        acquire_budget_then_host(&capacity, 2, None, |_| Some(()), POLL).await;
+                        acquire_budget_then_host(&capacity, 2, None, false, |_| Some(()), POLL)
+                            .await;
                     panic!("compile failed");
                 }
             })
@@ -491,11 +538,12 @@ mod tests {
 
             // Normal completion and a held-then-errored request both end at 0,
             // and a queued request is admitted as soon as the holder drops.
-            let first = acquire_budget_then_host(&capacity, 2, None, |_| Some(()), POLL).await;
+            let first =
+                acquire_budget_then_host(&capacity, 2, None, false, |_| Some(()), POLL).await;
             let next = kernal_api::rt::tokio::spawn({
                 let capacity = capacity.clone();
                 async move {
-                    acquire_budget_then_host(&capacity, 2, None, |_| Some(()), POLL)
+                    acquire_budget_then_host(&capacity, 2, None, false, |_| Some(()), POLL)
                         .await
                         .0
                 }
@@ -523,7 +571,7 @@ mod tests {
     async fn resident_reservation_reduces_and_release_restores_compiler_capacity() {
         let admission = ResidentCompileAdmission::new(5);
         let resident = admission
-            .acquire_resident(2)
+            .acquire_resident(2, false)
             .await
             .expect("resident reservation");
         assert_eq!(admission.available_permits(), 3);
@@ -541,18 +589,62 @@ mod tests {
     }
 
     #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn lint_overtakes_queued_ordinary_work_without_preempting_a_running_compile() {
+        use std::task::{Context, Poll, Waker};
+
+        let admission = ResidentCompileAdmission::new(1);
+        let running = admission.acquire_compiler().await.expect("running");
+        let mut ordinary = Box::pin(admission.acquire_compiler());
+        let mut lint = Box::pin(admission.acquire_compiler_with_priority(true));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(ordinary.as_mut().poll(&mut context).is_pending());
+        assert!(lint.as_mut().poll(&mut context).is_pending());
+
+        drop(running);
+        assert!(ordinary.as_mut().poll(&mut context).is_pending());
+        let Poll::Ready(Ok(lint_permit)) = lint.as_mut().poll(&mut context) else {
+            panic!("lint should receive the first available slot");
+        };
+        drop(lint_permit);
+        assert!(matches!(
+            ordinary.as_mut().poll(&mut context),
+            Poll::Ready(Ok(_))
+        ));
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn dropping_queued_lint_returns_the_next_slot_to_ordinary_work() {
+        use std::task::{Context, Poll, Waker};
+
+        let admission = ResidentCompileAdmission::new(1);
+        let running = admission.acquire_compiler().await.expect("running");
+        let mut lint = Box::pin(admission.acquire_compiler_with_priority(true));
+        let mut ordinary = Box::pin(admission.acquire_compiler());
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(lint.as_mut().poll(&mut context).is_pending());
+        assert!(ordinary.as_mut().poll(&mut context).is_pending());
+
+        drop(running);
+        drop(lint);
+        assert!(matches!(
+            ordinary.as_mut().poll(&mut context),
+            Poll::Ready(Ok(_))
+        ));
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn resident_reservation_rejects_zero_and_the_last_compiler_slot() {
         let admission = ResidentCompileAdmission::new(4);
         assert!(matches!(
-            admission.acquire_resident(0).await,
+            admission.acquire_resident(0, false).await,
             Err(ResidentCapacityError::Zero)
         ));
         assert!(matches!(
-            admission.acquire_resident(4).await,
+            admission.acquire_resident(4, false).await,
             Err(ResidentCapacityError::ExhaustsCompilerCapacity { .. })
         ));
         assert!(matches!(
-            admission.acquire_resident(5).await,
+            admission.acquire_resident(5, false).await,
             Err(ResidentCapacityError::ExhaustsCompilerCapacity { .. })
         ));
         assert_eq!(admission.available_permits(), 4);
@@ -563,7 +655,7 @@ mod tests {
         // soldr#4331: a heavy unit takes 3 of 10 slots, not the whole daemon.
         let admission = ResidentCompileAdmission::new(10);
         let heavy = admission
-            .acquire_weighted(3, false, 2, AdmissionPriority::Normal, None)
+            .acquire_weighted(3, false, 2, AdmissionPriority::Normal, None, false)
             .await
             .expect("weighted permit");
         assert_eq!(admission.available_permits(), 7);
@@ -579,7 +671,7 @@ mod tests {
     #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
     async fn resident_leases_are_tracked_and_released() {
         let admission = ResidentCompileAdmission::new(10);
-        let lease = admission.acquire_resident(4).await.expect("lease");
+        let lease = admission.acquire_resident(4, false).await.expect("lease");
         assert_eq!(admission.capacity.resident_slots(), 4);
         drop(lease);
         assert_eq!(admission.capacity.resident_slots(), 0);
@@ -597,10 +689,10 @@ mod tests {
             .collect();
         let weight = admission.weight_for_args(true, &args);
         assert!((1..=10).contains(&weight));
-        let _lease = admission.acquire_resident(8).await.expect("lease");
+        let _lease = admission.acquire_resident(8, false).await.expect("lease");
         assert!(
             admission
-                .acquire_weighted(weight, false, 2, AdmissionPriority::Normal, None)
+                .acquire_weighted(weight, false, 2, AdmissionPriority::Normal, None, false)
                 .await
                 .unwrap()
                 .units()

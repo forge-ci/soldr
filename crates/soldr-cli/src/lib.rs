@@ -340,6 +340,7 @@ pub(crate) mod system_toolchain_pin;
 /// See module doc for the `soldr build --target <alias>` UX contract.
 pub mod target_alias;
 pub mod target_lifecycle;
+mod test_capacity_runner;
 /// Every timeout soldr honours, resolved through the real production
 /// resolvers so `soldr doctor` cannot drift (soldr#1838).
 pub(crate) mod timeout_registry;
@@ -361,6 +362,7 @@ mod toolchain_run;
 pub(crate) mod toolchain_std_libs;
 pub(crate) mod toolchain_store;
 pub mod trampoline;
+mod ui_cmd;
 /// soldr#3894 — verdict ledger: skip a check whose exact inputs already passed.
 pub mod verdict;
 /// soldr#2024 — the `--as <version>` trampoline, split out of

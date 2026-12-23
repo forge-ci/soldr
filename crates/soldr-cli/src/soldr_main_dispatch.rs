@@ -7,18 +7,55 @@ fn exit_with(result: Result<i32, SoldrError>) -> Result<(), SoldrError> {
     guarded_exit(result?)
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "only lint/cargo commands set SOLDR_LINT_PRIORITY"
+)]
 fn resolve_dispatch_flags(cli: &Cli) -> DispatchFlags {
     // #1364: a truthy `ZCCACHE_DISABLE` acts like `--no-cache` so the
     // standard zccache kill-switch actually bypasses the wrapper/daemon.
     // #4447: an explicit `SOLDR_CACHE_ENABLED=0` from a parent front door
     // (such as `soldr --no-cache cargo dylint` spawning nested `cargo` through
     // the Dylint shim dir) must also stay disabled instead of flipping back to 1.
-    DispatchFlags::from_flags(
+    let flags = DispatchFlags::from_flags(
         !cli.no_cache
             && !cargo_front_door::zccache_disable_requested()
             && crate::cache_lib::cache_enabled_in_current_process(),
         cli.trust_inherited_soldr_env,
-    )
+    );
+    let priority = match &cli.command {
+        Commands::Lint { args }
+            if matches!(args.first().map(String::as_str), Some("deps" | "ci")) =>
+        {
+            None
+        }
+        Commands::Lint { .. }
+        | Commands::Dylint { .. }
+        | Commands::Test { .. }
+        | Commands::Rustfmt { .. }
+        | Commands::ClippyDriver { .. } => Some(true),
+        Commands::Cargo { args } => {
+            cargo_admission_priority(cargo_front_door::first_cargo_subcommand(args))
+        }
+        Commands::External(args) => cargo_admission_priority(args.first().map(String::as_str)),
+        _ => None,
+    };
+    if let Some(lint) = priority {
+        crate::core::EnvKey::SoldrLintPriority.set_var(if lint && flags.cache_enabled() {
+            "1"
+        } else {
+            "0"
+        });
+    }
+    flags
+}
+
+fn cargo_admission_priority(verb: Option<&str>) -> Option<bool> {
+    match verb {
+        Some("clippy" | "dylint" | "fmt") => Some(true),
+        Some("test" | "t" | "nextest") => Some(false),
+        _ => None,
+    }
 }
 
 /// Dispatch pure-synchronous CLI verbs before booting the Tokio runtime
@@ -109,6 +146,9 @@ async fn dispatch_build_command(
         Commands::Test { args } => exit_with(crate::ci_test::run(&args, flags).await),
         Commands::Cook { args } => exit_with(cook::run_cook(&args, flags.cache_enabled()).await),
         Commands::Exec { args } => exit_with(exec_cmd::run_exec(&args)),
+        Commands::TestCapacityRunner { args } => {
+            exit_with(crate::test_capacity_runner::run(&args, inherited_provenance))
+        }
         Commands::ReplayNextest { runner, args } => exit_with(crate::replay_nextest::run(
             &runner,
             &args,
@@ -163,7 +203,7 @@ async fn dispatch_toolchain_command(
             &args,
             cache_enabled,
         )),
-        Commands::Rustdoc { args } => exit_with(toolchain::run_rustdoc(&args)),
+        Commands::Rustdoc { args } => exit_with(toolchain::run_rustdoc(&args, cache_enabled)),
         Commands::RustGdb { args } => {
             exit_with(toolchain::run_toolchain_passthrough("rust-gdb", &args))
         }
@@ -195,6 +235,7 @@ async fn dispatch_toolchain_command(
 /// families hand back.
 async fn dispatch_state_command(command: Commands, flags: DispatchFlags) -> Result<(), SoldrError> {
     match command {
+        Commands::Ui(args) => exit_with(crate::ui_cmd::run(args)),
         Commands::Save(args) => guarded_exit(save_load::run_save(args)),
         Commands::Hydrate(args) => guarded_exit(save_load::run_load(args)),
         Commands::Sign { command } => crate::forge_sign_in::run(command).await,
@@ -249,6 +290,7 @@ async fn dispatch_state_command(command: Commands, flags: DispatchFlags) -> Resu
         | Commands::Test { .. }
         | Commands::Cook { .. }
         | Commands::Exec { .. }
+        | Commands::TestCapacityRunner { .. }
         | Commands::Archive { .. }
         | Commands::Prepare { .. }
         | Commands::BuildFromSource { .. }

@@ -214,7 +214,9 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
     let mut child_command = Command::new(program);
     child_command
         .args(args)
-        .env_remove_key(EnvKey::SoldrNextestOutputIdleSecs);
+        .env_remove_key(EnvKey::SoldrNextestOutputIdleSecs)
+        .env_remove_key(EnvKey::SoldrNextestDaemonAdmission)
+        .env_remove_key(EnvKey::SoldrNextestStageCapacityRoot);
     for name in CONTROL_ENVS.iter().chain([&NATIVE_WRAPPER_ENV]) {
         child_command.env_remove_key(*name);
     }

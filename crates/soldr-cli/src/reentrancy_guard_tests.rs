@@ -438,3 +438,16 @@ fn the_delegation_opt_out_is_not_a_sanctioned_edge() {
         "the opt-out and the edge marker must stay distinct variables"
     );
 }
+
+#[test]
+fn ui_children_have_a_scoped_consumed_edge() {
+    assert!(SANCTIONED_EDGE_ENV_VARS
+        .iter()
+        .any(|key| key.name() == UI_COMMAND_EDGE));
+    assert!(edge_permitted(Some(Role::FrontDoor), UI_COMMAND_EDGE));
+    assert!(!edge_permitted(Some(Role::Broker), UI_COMMAND_EDGE));
+    assert!(!edge_permitted(Some(Role::Wrapper), UI_COMMAND_EDGE));
+    assert!(!edge_permitted(None, UI_COMMAND_EDGE));
+    #[cfg(feature = "ui")]
+    assert_eq!(UI_COMMAND_EDGE, soldr_ui::COMMAND_EDGE_ENV);
+}

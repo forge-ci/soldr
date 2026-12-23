@@ -95,6 +95,24 @@ skip = [
     # the rest of the workspace uses spin 0.10. Pin the exception to 0.9.9 so
     # any third version remains a ratchet failure.
     { name = "spin", version = "=0.9.9" },
+    # soldr-ui enables kernal-api's gfx-egui / system-tray / global-hotkey
+    # stack (eframe 0.37, winit 0.30, wgpu, smithay-client-toolkit, tray-icon),
+    # which pulls older companion versions alongside the rest of the workspace.
+    # Pin each older side so any additional version still trips the ratchet.
+    { name = "block2", version = "=0.5.1" },
+    { name = "core-foundation", version = "=0.9.4" },
+    { name = "itertools", version = "=0.14.0" },
+    { name = "linux-raw-sys", version = "=0.4.15" },
+    { name = "objc2", version = "=0.5.3" },
+    { name = "objc2-app-kit", version = "=0.2.2" },
+    { name = "objc2-foundation", version = "=0.2.2" },
+    { name = "objc2-ui-kit", version = "=0.2.2" },
+    { name = "quick-xml", version = "=0.41.0" },
+    { name = "redox_syscall", version = "=0.4.1" },
+    { name = "redox_syscall", version = "=0.5.18" },
+    { name = "rustc-hash", version = "=1.1.0" },
+    { name = "rustix", version = "=0.38.44" },
+    { name = "windows-link", version = "=0.2.1" },
 ]
 
 # ---- rustls feature guard (soldr#3785) -----------------------------------

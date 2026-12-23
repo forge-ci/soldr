@@ -43,6 +43,7 @@ pub const IN_SOLDR_ROLE_ENV: &str = "IN_SOLDR_ROLE";
 const GLOBAL_DELEGATION_EDGE: &str = "SOLDR_GLOBAL_DELEGATING";
 
 pub(crate) const LINT_EXTRA_EDGE: &str = "SOLDR_INTERNAL_LINT_EXTRA";
+const UI_COMMAND_EDGE: &str = "SOLDR_INTERNAL_UI_COMMAND";
 
 /// Internal spawn edges that legitimately re-enter Soldr. Each variable is
 /// set by exactly one sanctioned producer at its spawn/exec boundary; their
@@ -55,6 +56,7 @@ const SANCTIONED_EDGE_ENV_VARS: &[crate::core::EnvKey] = &[
     crate::core::EnvKey::SoldrTrampolining,
     crate::core::EnvKey::SoldrGlobalDelegating,
     crate::core::EnvKey::SoldrInternalLintExtra,
+    crate::core::EnvKey::SoldrInternalUiCommand,
     // soldr#2739: self-relocation re-runs soldr from `~/.soldr/runtime/` and
     // is a *spawn*, not an exec -- the child has its own pid, so the same-pid
     // self-exec rule cannot recognise it and it read as an unsanctioned
@@ -118,7 +120,7 @@ pub(crate) fn own_role(raw_args: &[String], wrapper_invocation: bool) -> Role {
 ///   `<global soldr> --version`), while front-door probes remain allowed.
 fn edge_permitted(parent_role: Option<Role>, edge: &str) -> bool {
     match edge {
-        LINT_EXTRA_EDGE => parent_role == Some(Role::FrontDoor),
+        LINT_EXTRA_EDGE | UI_COMMAND_EDGE => parent_role == Some(Role::FrontDoor),
         GLOBAL_DELEGATION_EDGE => parent_role != Some(Role::Broker),
         _ => true,
     }
@@ -312,6 +314,7 @@ pub(crate) fn enforce_and_mark(raw_args: &[String], compiler_callback: bool) -> 
     // since env vars are inherited transitively.
     crate::core::EnvKey::SoldrInternalSelfSpawnEdge.remove_var();
     crate::core::EnvKey::SoldrInternalLintExtra.remove_var();
+    crate::core::EnvKey::SoldrInternalUiCommand.remove_var();
 
     // Stamp unconditionally, after judgment: children inherit OUR pid, and
     // a wrapper-shaped entry refreshes ownership to itself exactly as

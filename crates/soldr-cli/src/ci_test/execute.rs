@@ -225,6 +225,7 @@ fn run_nextest_and_dylint_branches(
         admission: &factory.nextest_admission,
         lease_controller: nextest_resident_lease::DaemonResidentLeaseController {
             permits: nextest_resident_lease::NEXTEST_RESIDENT_LEASE_PERMITS,
+            enabled: factory.policy.cache_enabled(),
         },
         lease: None,
         pressure: None,
@@ -745,6 +746,16 @@ impl StageCommandFactory {
             &self.ci_test_report_path,
         );
         command.env_key(crate::core::EnvKey::SoldrCiTestStage, &stage.name);
+        let lint = stage.name == "clippy"
+            || matches!(stage.domain, "dylint-libraries" | "dylint-analysis");
+        command.env_key(
+            crate::core::EnvKey::SoldrLintPriority,
+            if lint && self.policy.cache_enabled() {
+                "1"
+            } else {
+                "0"
+            },
+        );
         configure_stage_cache_lifecycle(&mut command);
         configure_nextest_test_cargo_runner(
             &mut command,
@@ -753,6 +764,13 @@ impl StageCommandFactory {
             self.nextest_test_cargo_runner.as_deref(),
         )?;
         configure_nextest_admission(&mut command, stage, &self.nextest_admission);
+        if stage.name == "nextest" {
+            let paths = crate::core::SoldrPaths::new()?;
+            command.env_key(
+                crate::core::EnvKey::SoldrNextestStageCapacityRoot,
+                crate::core::lint_priority::root_marker(&paths.root)?,
+            );
+        }
         if stage.domain.starts_with("dylint-") {
             for (key, value) in &self.dylint_env {
                 crate::core::EnvName::from_plan(key)?.set_on(&mut command, value);

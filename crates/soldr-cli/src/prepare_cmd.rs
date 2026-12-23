@@ -954,6 +954,9 @@ pub(crate) fn run_rustup_target_add(
 ) -> Result<std::process::ExitStatus, SoldrError> {
     use crate::core::CommandEnvExt as _;
     crate::core::forbid_toolchain_install_tripwire(&format!("rustup target add {triples_label}"))?;
+    let _capacity = crate::lint_steps::acquire_external_lint_capacity(crate::core::flag(
+        crate::core::lint_priority::ENV,
+    ))?;
     command.env_key(crate::core::EnvKey::RustupHome, guard.home());
     crate::exit_guard::run_child_command(
         command,

@@ -19,6 +19,7 @@ env_keys! {
     CanonicalMetadata = "CANONICAL_METADATA": String, foreign, internal, "Child fixture variable `CANONICAL_METADATA`.";
     Cargo = "CARGO": Path, foreign, public, "Foreign variable `CARGO` read from or set for child tools.";
     CargoBuildJobs = "CARGO_BUILD_JOBS": Int, foreign, public, "Cargo parallel job count inherited from caller.";
+    CargoBuildRustdoc = "CARGO_BUILD_RUSTDOC": Path, foreign, public, "Foreign variable `CARGO_BUILD_RUSTDOC` checked before injecting rustdoc shim.";
     CargoBuildRustdocflags = "CARGO_BUILD_RUSTDOCFLAGS": String, foreign, internal, "Rustdoc options checked before relaying a test run.";
     CargoBuildRustflags = "CARGO_BUILD_RUSTFLAGS": String, foreign, public, "Cargo build flags checked for linker selection.";
     CargoBuildTarget = "CARGO_BUILD_TARGET": String, foreign, public, "Foreign variable `CARGO_BUILD_TARGET` read from or set for child tools.";
@@ -496,11 +497,14 @@ env_keys! {
     SoldrInternalPayloadStdout = "SOLDR_INTERNAL_PAYLOAD_STDOUT": String, owned, internal, "Soldr configuration variable `SOLDR_INTERNAL_PAYLOAD_STDOUT`.";
     SoldrInternalQuietDiagnostics = "SOLDR_INTERNAL_QUIET_DIAGNOSTICS": String, owned, internal, "Soldr configuration variable `SOLDR_INTERNAL_QUIET_DIAGNOSTICS`.";
     SoldrInternalSelfSpawnEdge = "SOLDR_INTERNAL_SELF_SPAWN_EDGE": String, owned, internal, "Soldr configuration variable `SOLDR_INTERNAL_SELF_SPAWN_EDGE`.";
+    SoldrInternalUiCommand = "SOLDR_INTERNAL_UI_COMMAND": String, owned, internal, "One-hop reentrancy edge for live CLI children spawned by soldr-ui.";
     SoldrInternalZthreadsFallbackAttempted = "SOLDR_INTERNAL_ZTHREADS_FALLBACK_ATTEMPTED": String, owned, internal, "Soldr configuration variable `SOLDR_INTERNAL_ZTHREADS_FALLBACK_ATTEMPTED`.";
     SoldrJobs = "SOLDR_JOBS": Int, owned, public, "Fixed concurrent compile limit for soldr-daemon.";
     SoldrLinker = "SOLDR_LINKER": Enum, owned, public, "Linker override for cargo builds (e.g. reld, lld, mold, default).";
+    SoldrLintAdmissionTrace = "SOLDR_LINT_ADMISSION_TRACE": Bool, owned, internal, "Enable daemon-side lint admission queue observations (soldr#4218).";
     SoldrLintMaxCrossTargets = "SOLDR_LINT_MAX_CROSS_TARGETS": Int, owned, internal, "Maximum concurrent disjoint cross-target lint directories under target/lint-targets/.";
     SoldrLintParallelism = "SOLDR_LINT_PARALLELISM": String, owned, internal, "Soldr configuration variable `SOLDR_LINT_PARALLELISM`.";
+    SoldrLintPriority = "SOLDR_LINT_PRIORITY": Bool, owned, internal, "Prioritize lint compiler and resident work in daemon admission (soldr#4218).";
     SoldrLintPruneTargets = "SOLDR_LINT_PRUNE_TARGETS": Bool, owned, internal, "Prune ephemeral target/lint-targets/<tool>-<target> directories on check exit (defaults on when CI=true).";
     SoldrLintStepReportPath = "SOLDR_LINT_STEP_REPORT_PATH": Path, owned, internal, "Soldr internal variable `SOLDR_LINT_STEP_REPORT_PATH` (tests and child plumbing).";
     SoldrLlvmDir = "SOLDR_LLVM_DIR": Path, owned, public, "Soldr configuration variable `SOLDR_LLVM_DIR`.";
@@ -523,11 +527,13 @@ env_keys! {
     SoldrNextestAdmissionSummary = "SOLDR_NEXTEST_ADMISSION_SUMMARY": String, owned, internal, "Soldr configuration variable `SOLDR_NEXTEST_ADMISSION_SUMMARY`.";
     SoldrNextestCgroupRoot = "SOLDR_NEXTEST_CGROUP_ROOT": Path, owned, public, "Soldr configuration variable `SOLDR_NEXTEST_CGROUP_ROOT`.";
     SoldrNextestChildExitGraceSecs = "SOLDR_NEXTEST_CHILD_EXIT_GRACE_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_NEXTEST_CHILD_EXIT_GRACE_SECS`.";
+    SoldrNextestDaemonAdmission = "SOLDR_NEXTEST_DAEMON_ADMISSION": Bool, owned, internal, "Ask the native Nextest wrapper to acquire ordinary daemon capacity per test (soldr#4218).";
     SoldrNextestDisableDebugger = "SOLDR_NEXTEST_DISABLE_DEBUGGER": String, owned, internal, "Soldr configuration variable `SOLDR_NEXTEST_DISABLE_DEBUGGER`.";
     SoldrNextestKeepTmpdir = "SOLDR_NEXTEST_KEEP_TMPDIR": Path, owned, public, "Soldr configuration variable `SOLDR_NEXTEST_KEEP_TMPDIR`.";
     SoldrNextestMaxThreads = "SOLDR_NEXTEST_MAX_THREADS": Int, owned, internal, "Soldr configuration variable `SOLDR_NEXTEST_MAX_THREADS`.";
     SoldrNextestNativeWrapper = "SOLDR_NEXTEST_NATIVE_WRAPPER": String, owned, public, "Soldr configuration variable `SOLDR_NEXTEST_NATIVE_WRAPPER`.";
     SoldrNextestOutputIdleSecs = "SOLDR_NEXTEST_OUTPUT_IDLE_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_NEXTEST_OUTPUT_IDLE_SECS`.";
+    SoldrNextestStageCapacityRoot = "SOLDR_NEXTEST_STAGE_CAPACITY_ROOT": Path, owned, internal, "Cache root whose Nextest stage is supervised by soldr ci-test (soldr#4218).";
     SoldrNextestTestMemoryCeilingBytes = "SOLDR_NEXTEST_TEST_MEMORY_CEILING_BYTES": Int, owned, internal, "Soldr configuration variable `SOLDR_NEXTEST_TEST_MEMORY_CEILING_BYTES`.";
     SoldrNextestWrapperNoLazyBuild = "SOLDR_NEXTEST_WRAPPER_NO_LAZY_BUILD": String, owned, internal, "Soldr internal variable `SOLDR_NEXTEST_WRAPPER_NO_LAZY_BUILD` (tests and child plumbing).";
     SoldrNextestWrapperUnderTest = "SOLDR_NEXTEST_WRAPPER_UNDER_TEST": String, owned, internal, "Soldr internal variable `SOLDR_NEXTEST_WRAPPER_UNDER_TEST` (tests and child plumbing).";
@@ -596,6 +602,7 @@ env_keys! {
     SoldrRemoteWorkerPublicKey = "SOLDR_REMOTE_WORKER_PUBLIC_KEY": String, owned, internal, "Soldr internal variable `SOLDR_REMOTE_WORKER_PUBLIC_KEY` (tests and child plumbing).";
     SoldrRepo = "SOLDR_REPO": String, owned, internal, "Setup action repo.";
     SoldrRequireWasm32Wasip1ThreadsMaterialization = "SOLDR_REQUIRE_WASM32_WASIP1_THREADS_MATERIALIZATION": String, owned, internal, "Soldr internal variable `SOLDR_REQUIRE_WASM32_WASIP1_THREADS_MATERIALIZATION` (tests and child plumbing).";
+    SoldrResidentCapacityRoot = "SOLDR_RESIDENT_CAPACITY_ROOT": Path, owned, internal, "Cache root in which an ancestor holds resident daemon capacity (soldr#4218).";
     SoldrResolverOrder = "SOLDR_RESOLVER_ORDER": List, owned, public, "Comma-separated binary tool resolver priority order.";
     SoldrRoleTestExpected = "SOLDR_ROLE_TEST_EXPECTED": String, owned, internal, "Soldr internal variable `SOLDR_ROLE_TEST_EXPECTED` (tests and child plumbing).";
     SoldrRoleTestTarget = "SOLDR_ROLE_TEST_TARGET": String, owned, internal, "Soldr internal variable `SOLDR_ROLE_TEST_TARGET` (tests and child plumbing).";

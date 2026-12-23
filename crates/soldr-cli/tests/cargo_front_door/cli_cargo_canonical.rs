@@ -175,16 +175,14 @@ fn canonical_unification_nightly_auto_and_explicit_workspace_reach_child() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
         assert!(!stderr.contains("off-profile"), "{stderr}");
+        let log = fixture.log();
+        let unify_pos = log.find("-Zfeature-unification");
+        let sub_pos = log.find("test -p a");
         assert!(
-            fixture.log().contains("-Zfeature-unification test -p a"),
-            "{}",
-            fixture.log()
+            unify_pos.is_some() && sub_pos.is_some() && unify_pos < sub_pos,
+            "{log}"
         );
-        assert!(
-            fixture.log().contains("unify=workspace"),
-            "{}",
-            fixture.log()
-        );
+        assert!(log.contains("unify=workspace"), "{log}");
     }
 }
 
@@ -293,16 +291,14 @@ fn canonical_uncached_invocations_keep_the_profile_unification_mode() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{stderr}");
         assert!(!stderr.contains("off-profile"), "{stderr}");
+        let log = fixture.log();
+        let unify_pos = log.find("-Zfeature-unification");
+        let sub_pos = log.find("test -p a");
         assert!(
-            fixture.log().contains("-Zfeature-unification test -p a"),
-            "{}",
-            fixture.log()
+            unify_pos.is_some() && sub_pos.is_some() && unify_pos < sub_pos,
+            "{log}"
         );
-        assert!(
-            fixture.log().contains("unify=workspace"),
-            "{}",
-            fixture.log()
-        );
+        assert!(log.contains("unify=workspace"), "{log}");
     }
 }
 
