@@ -697,11 +697,9 @@ pub(crate) async fn run_lint(
             }
             lint_steps::run_planned_steps(steps, policy).await
         }
-        LintMode::Deps => run_dependency_steps(
-            plan.dependency_steps()?,
-            policy.cache_enabled(),
-            policy.trust_inherited_env(),
-        ),
+        LintMode::Deps => {
+            run_dependency_steps(plan.dependency_steps()?, policy.trust_inherited_env())
+        }
         LintMode::Ci => run_ci_suite(plan.ci_format),
         LintMode::All => {
             // soldr#2038 — run the pure-filesystem CI policy scan first so a
@@ -717,11 +715,8 @@ pub(crate) async fn run_lint(
             if code != 0 {
                 return Ok(code);
             }
-            let code = run_dependency_steps(
-                plan.dependency_steps()?,
-                policy.cache_enabled(),
-                policy.trust_inherited_env(),
-            )?;
+            let code =
+                run_dependency_steps(plan.dependency_steps()?, policy.trust_inherited_env())?;
             if code != 0 {
                 return Ok(code);
             }
@@ -813,18 +808,13 @@ pub(crate) fn dependency_step_command(
 
 fn run_dependency_steps(
     steps: Vec<Vec<String>>,
-    cache_enabled: bool,
     trust_inherited_soldr_env: bool,
 ) -> Result<i32, SoldrError> {
-    let _capacity = lint_steps::acquire_external_lint_capacity(
-        cache_enabled && crate::core::flag(crate::core::lint_priority::ENV),
-    )?;
     let soldr = current_soldr_binary()?;
     let mut children = Vec::with_capacity(steps.len());
     for args in steps {
         let label = format!("cargo {}", args.join(" "));
         let mut command = dependency_step_command(&soldr, &args, trust_inherited_soldr_env);
-        lint_steps::mark_resident_child(&mut command, _capacity.as_ref());
         crate::exit_guard::mark_spoke(); // soldr#2726: inherited stdio
         let spawn_guard = crate::core::spawn_exclusion::spawn_shared(); // soldr#3098
         let child = command.spawn();

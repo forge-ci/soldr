@@ -24,6 +24,11 @@ fn resolve_dispatch_flags(cli: &Cli) -> DispatchFlags {
         cli.trust_inherited_soldr_env,
     );
     let priority = match &cli.command {
+        Commands::Lint { args }
+            if matches!(args.first().map(String::as_str), Some("deps" | "ci")) =>
+        {
+            None
+        }
         Commands::Lint { .. }
         | Commands::Dylint { .. }
         | Commands::Test { .. }
