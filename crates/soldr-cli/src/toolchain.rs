@@ -873,7 +873,14 @@ pub(crate) fn cargo_install_plugin(
 ) -> Result<i32, SoldrError> {
     crate::build_from_source_cmd::forbid_source_build_tripwire("toolchain plugin cargo install")?;
     let cargo = resolve_toolchain_binary("cargo")?;
-    let mut command = std::process::Command::new(&cargo);
+    let mut command = crate::core::ManagedCommand::new(
+        &cargo,
+        crate::core::ChildEnvPolicy::ChildCargo {
+            wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+            scrub_cache_lifecycle: true,
+        },
+    )
+    .into_command();
     command.arg("install").arg(name);
 
     let (version, locked, features, no_default_features) = match spec {
@@ -912,25 +919,32 @@ pub(crate) fn cargo_install_plugin(
 
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
     crate::binaries::apply_managed_cargo_home_if_available(&mut command);
-    crate::wrapper_identity::remove_owned_rustc_wrapper(&mut command);
-    command.env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
-    suppress_windows_console_window(&mut command);
     let status = run_toolchain_command(&mut command, &format!("cargo install {name}"))?;
     Ok(status.code().unwrap_or(1))
 }
 
 fn rustup_toolchain_install(channel: &str) -> Result<i32, SoldrError> {
-    rustup_toolchain_install_with_profile(channel, None)
+    if let Some(dir) = crate::toolchain_lower::lower_toolchain_dir(channel) {
+        eprintln!(
+            "soldr: toolchain {channel} is provided by the read-only lower {}",
+            dir.as_path().display()
+        );
+        return Ok(0);
+    }
+    crate::toolchain_funnel::with_home_lock(&format!("install toolchain {channel}"), |guard| {
+        rustup_toolchain_install_with_profile(guard, channel, None)
+    })
 }
 
 pub(crate) fn rustup_toolchain_install_with_profile(
+    guard: &crate::core::rustup_home_lock::RustupHomeGuard,
     channel: &str,
     profile: Option<&str>,
 ) -> Result<i32, SoldrError> {
     if let Some(dir) = crate::toolchain_lower::lower_toolchain_dir(channel) {
         eprintln!(
             "soldr: toolchain {channel} is provided by the read-only lower {}",
-            dir.display()
+            dir.as_path().display()
         );
         return Ok(0);
     }
@@ -947,7 +961,8 @@ pub(crate) fn rustup_toolchain_install_with_profile(
     apply_implicit_toolchain_homes(&mut command);
     crate::rustup_origin::route(&mut command);
     suppress_windows_console_window(&mut command);
-    let status = crate::toolchain_funnel::run_mutation(
+    let status = crate::toolchain_funnel::run_mutation_locked(
+        guard,
         &mut command,
         &format!("rustup toolchain install {channel}"),
     )?;

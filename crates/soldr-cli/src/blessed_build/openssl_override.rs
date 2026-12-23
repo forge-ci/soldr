@@ -31,7 +31,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::links_provider::{self, LinksProvider};
+use super::links_provider::{self, LinksProbeResult};
 use super::BlessedPrep;
 use crate::core::SoldrPaths;
 
@@ -149,7 +149,7 @@ fn lockfile_mentions_openssl_sys(start: &std::path::Path) -> bool {
 async fn inject_for_provider(
     paths: &SoldrPaths,
     target_triple: &str,
-    provider: &LinksProvider,
+    provider: &LinksProbeResult,
     prep: &mut BlessedPrep,
 ) {
     let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -161,7 +161,7 @@ async fn inject_for_provider_in_workspace(
     paths: &SoldrPaths,
     target_triple: &str,
     workspace_root: &Path,
-    provider: &LinksProvider,
+    provider: &LinksProbeResult,
     prep: &mut BlessedPrep,
 ) -> Result<(), crate::core::SoldrError> {
     if !classify_openssl_provider(target_triple, workspace_root, provider)? {
@@ -186,16 +186,14 @@ async fn inject_for_provider_in_workspace(
 fn classify_openssl_provider(
     target_triple: &str,
     workspace_root: &Path,
-    provider: &LinksProvider,
+    provider: &LinksProbeResult,
 ) -> Result<bool, crate::core::SoldrError> {
-    if let LinksProvider::Unknown(reason) = provider {
+    if let LinksProbeResult::Failed(reason) = provider {
         // soldr#4610: a probe failure (timeout/spawn error) on *-windows-msvc
         // when Cargo.lock references openssl-sys must fail fast instead of
         // silently falling back to vendored `openssl-src`, which cannot
         // cross-compile for MSVC and wastes 10+ minutes before failing.
-        let ambiguous_multi_provider = reason.contains("claim links =");
-        if !ambiguous_multi_provider
-            && target_triple.ends_with("-windows-msvc")
+        if target_triple.ends_with("-windows-msvc")
             && lockfile_mentions_openssl_sys(workspace_root)
             && caller_owned_openssl_key(target_triple).is_none()
         {
@@ -211,15 +209,23 @@ fn classify_openssl_provider(
     Ok(provider_is_openssl_sys(target_triple, provider))
 }
 
-fn provider_is_openssl_sys(target_triple: &str, provider: &LinksProvider) -> bool {
+fn provider_is_openssl_sys(target_triple: &str, provider: &LinksProbeResult) -> bool {
     let reason = match provider {
-        LinksProvider::Package(name) if name == OPENSSL_SYS_CRATE => return true,
+        LinksProbeResult::Resolved(Some(name)) if name.as_str() == OPENSSL_SYS_CRATE => {
+            return true
+        }
         // Nothing links OpenSSL: skip silently and fetch nothing.
-        LinksProvider::Absent => return false,
-        LinksProvider::Package(name) => {
+        LinksProbeResult::Resolved(None) => return false,
+        LinksProbeResult::Resolved(Some(name)) => {
             format!("`links = \"openssl\"` is provided by `{name}`, not `{OPENSSL_SYS_CRATE}`")
         }
-        LinksProvider::Unknown(reason) => {
+        LinksProbeResult::Ambiguous(names) => {
+            format!(
+                "multiple packages claim `links = \"openssl\"` ({})",
+                names.join(", ")
+            )
+        }
+        LinksProbeResult::Failed(reason) => {
             format!("could not determine which crate provides `links = \"openssl\"` ({reason})")
         }
     };
@@ -536,7 +542,7 @@ mod tests {
         )
         .expect("write Cargo.lock");
 
-        let probe_err = LinksProvider::Unknown(
+        let probe_err = LinksProbeResult::Failed(
             "cargo metadata links produced no output for 60 seconds".to_string(),
         );
         let decision = classify_openssl_provider(MSVC, tmp.path(), &probe_err);
@@ -560,7 +566,9 @@ mod tests {
         ]);
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-        let provider = LinksProvider::Package(OPENSSL_SYS_CRATE.to_string());
+        let provider = LinksProbeResult::Resolved(Some(
+            crate::core::NonEmptyString::new(OPENSSL_SYS_CRATE).unwrap(),
+        ));
         let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime");
 
         // Not seeded, and the network is refused: the fetch fails.
@@ -593,7 +601,9 @@ mod tests {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
         seed_bundle(&paths, "windows-x64");
-        let provider = LinksProvider::Package(OPENSSL_SYS_CRATE.to_string());
+        let provider = LinksProbeResult::Resolved(Some(
+            crate::core::NonEmptyString::new(OPENSSL_SYS_CRATE).unwrap(),
+        ));
         let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("runtime");
 
         for key in ["OPENSSL_DIR", "X86_64_PC_WINDOWS_MSVC_OPENSSL_NO_VENDOR"] {

@@ -1,5 +1,6 @@
 #![feature(rustc_private, default_field_values)]
 
+extern crate rustc_ast;
 extern crate rustc_errors;
 extern crate rustc_hir;
 extern crate rustc_lint;
@@ -10,7 +11,9 @@ extern crate rustc_span;
 use rustc_lint::LintStore;
 use rustc_session::Session;
 
+mod ban_direct_rustc_wrapper_env_mutation;
 mod ban_direct_state_db_open_in_cli;
+mod ban_raw_command_new;
 mod ban_raw_ipc_transport;
 mod ban_raw_local_socket_name;
 mod ban_raw_network_access;
@@ -41,7 +44,9 @@ pub fn register_lints(_sess: &Session, lint_store: &mut LintStore) {
 fn test_ui(lint: &str) {
     // Each fixture suite originally loaded only its own lint.
     let flags = [
+        "ban_direct_rustc_wrapper_env_mutation",
         "ban_direct_state_db_open_in_cli",
+        "ban_raw_command_new",
         "ban_raw_ipc_transport",
         "ban_raw_local_socket_name",
         "ban_raw_network_access",

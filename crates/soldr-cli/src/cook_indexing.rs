@@ -66,7 +66,7 @@ fn build_cook_cmd_summary(args: &CookArgs) -> String {
     if let Some(p) = args.profile.as_deref() {
         parts.push(format!("--profile={p}"));
     }
-    if let Some(t) = args.target.as_deref() {
+    if let Some(t) = args.target.as_ref() {
         parts.push(format!("--target={t}"));
     }
     if args.workspace {
@@ -604,7 +604,7 @@ pub(crate) fn build_chef_cook_args(ctx: &CookContext, args: &CookArgs) -> Vec<St
     }
     if let Some(target) = args.target.as_ref() {
         out.push("--target".to_string());
-        out.push(target.clone());
+        out.push(target.triple());
     }
     if args.workspace {
         out.push("--workspace".to_string());
@@ -635,7 +635,7 @@ pub(crate) fn build_exact_cook_args(args: &CookArgs) -> Vec<String> {
     }
     if let Some(target) = args.target.as_ref() {
         out.push("--target".to_string());
-        out.push(target.clone());
+        out.push(target.triple());
     }
     if args.workspace {
         out.push("--workspace".to_string());

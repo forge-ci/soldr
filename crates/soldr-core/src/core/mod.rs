@@ -30,12 +30,15 @@ pub mod cpu_topology;
 pub mod env;
 pub mod env_family;
 pub mod env_flag;
+pub mod fs_roles;
 pub mod git;
 pub mod installer_watchdog;
 /// soldr#1761 — soldr-owned compile concurrency limit, resolved once
 /// and shared by the admission queue and the compile semaphore.
 pub mod jobs;
 pub mod linker_kind;
+/// soldr#5133 — policy-enforced child-process construction.
+pub mod managed_command;
 /// soldr#3407 — zccache cache-hit delivery mode (`ZCCACHE_MODE`), resolved
 /// once and injected on the cargo child.
 pub mod materialization_mode;
@@ -53,6 +56,7 @@ pub mod storage_kind;
 mod target_triple;
 mod temp;
 pub mod tool_output;
+pub mod toolchain_channel;
 pub mod toolchain_homes;
 pub mod toolchain_install_tripwire;
 mod toolchain_manifest;
@@ -60,7 +64,10 @@ mod toolchain_resolve;
 pub mod toolchain_verify;
 /// soldr#5134 — typed root/store directories and platform IPC endpoints.
 pub mod typed_paths;
+pub mod validated_types;
 pub mod wire;
+/// soldr#2545 / soldr#5133 — sealed `RUSTC_WRAPPER` effective-identity mirror.
+pub mod wrapper_identity;
 
 /// Encode bytes as lowercase hexadecimal.
 #[must_use]
@@ -90,6 +97,7 @@ pub use env_family::{
     TargetEnvKey,
 };
 pub use env_flag::{flag, flag_value, foreign_flag, foreign_flag_value, is_off_value};
+pub use fs_roles::{BundleLocation, ReadOnlyLowerDir, WritableManagedDir, WritableRustupHome};
 pub use installer_watchdog::{
     installer_safety_timeout, installer_stall_timeout, run_installer_command,
     run_installer_command_output, run_installer_command_with_stderr_tail, InstallerWatchdogConfig,
@@ -97,6 +105,7 @@ pub use installer_watchdog::{
     INSTALLER_SAFETY_TIMEOUT_ENV_VAR, INSTALLER_STALL_TIMEOUT_ENV_VAR,
 };
 pub use linker_kind::{InvalidLinkerKind, LinkerKind};
+pub use managed_command::{ChildEnvPolicy, ManagedCommand, WrapperEnvAction};
 pub use paths::{
     default_root, resolve_cargo_home, resolve_rustup_home, AutoGcConfig, CookConfig, GcConfig,
     InstallConfig, PinsConfig, PruneConfig, RustupHomeAnchor, SoldrConfig, SoldrConfigLoadError,
@@ -113,6 +122,7 @@ pub use temp::{
     ensure_temp_root, ensure_temp_root_for, replace_file_with_dir, temp_root, temp_root_for,
     SOLDR_TMPDIR_ENV_VAR,
 };
+pub use toolchain_channel::{ToolchainChannel, ToolchainChannelError};
 pub use toolchain_install_tripwire::{
     forbid_toolchain_install_tripwire, FORBID_TOOLCHAIN_INSTALL_ENV_VAR, TEST_RUSTUP_BIN_ENV_VAR,
 };
@@ -125,6 +135,11 @@ pub use toolchain_resolve::{
     probe_toolchain_binary, suppress_windows_console_window,
 };
 pub use typed_paths::{DaemonStateDir, IpcEndpoint, SoldrRoot, ZccacheStoreDir};
+pub use validated_types::{
+    NonEmptyString, RustcVersionLine, Sha256Hex, TargetSpec, ValidationError, WorkspaceRelPath,
+    WorkspaceRoot,
+};
+pub use wrapper_identity::WrapperOrigin;
 
 pub const CARGO_HOME_ENV_VAR: &str = "CARGO_HOME";
 pub const RUSTUP_HOME_ENV_VAR: &str = "RUSTUP_HOME";

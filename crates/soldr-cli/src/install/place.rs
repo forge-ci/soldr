@@ -3,14 +3,14 @@
 //! Installed tools land in a *new* user-facing bin dir
 //! `~/.soldr/bin/installed/<name>/` (today only the five toolchain shims
 //! reach PATH). The built binary is materialized there via the single
-//! blessed writer [`crate::shim_materialize::materialize_executable`],
+//! blessed writer [`crate::shim_materialize::install_standalone_binary`],
 //! and the user is warned if that dir is not on `PATH`.
 
 use std::path::{Path, PathBuf};
 
 use crate::color_choice::{paint_stderr, YELLOW};
 use crate::core::{SoldrError, SoldrPaths};
-use crate::shim_materialize::materialize_executable;
+use crate::shim_materialize::install_standalone_binary;
 
 /// Resolve the install root (the PATH bin dir): `--root` or
 /// `<paths.bin>/installed`.
@@ -56,7 +56,7 @@ pub(crate) fn place_binary(
         )));
     }
     std::fs::create_dir_all(&tool_dir)?;
-    materialize_executable(built_binary, &target)?;
+    install_standalone_binary(built_binary, &target)?;
 
     let on_path = install_root_on_path(install_root);
     if !on_path {

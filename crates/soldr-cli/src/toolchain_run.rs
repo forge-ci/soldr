@@ -24,7 +24,8 @@ pub(crate) fn prepare_path(command: &mut Command, args: &[String]) -> Result<(),
         // soldr#4836: under the lock of the home this install writes to.
         let home = crate::toolchain_funnel::command_home(&installer);
         let output =
-            crate::toolchain_funnel::with_command_home_lock(home, &description, |_guard| {
+            crate::toolchain_funnel::with_command_home_lock(home, &description, |guard| {
+                installer.env_key(crate::core::EnvKey::RustupHome, guard.home());
                 run_installer_command_output(
                     &mut installer,
                     &description,

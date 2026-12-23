@@ -220,7 +220,8 @@ pub async fn run_env_command(
     }
     let paths = SoldrPaths::new()?;
     let prep = crate::target_lifecycle::prepare_target(&paths, &resolved.rust_triple, &[]).await?;
-    let pairs = crate::prepare_github_env::exported_env_pairs(&prep, &resolved.rust_triple)?;
+    let scope = crate::prepare_github_env::TargetScope::for_current_host(&resolved.rust_triple);
+    let pairs = crate::prepare_github_env::exported_env_pairs(&prep, &scope)?;
 
     if json {
         let target_plan = crate::target_lifecycle::plan(&resolved.rust_triple)?;

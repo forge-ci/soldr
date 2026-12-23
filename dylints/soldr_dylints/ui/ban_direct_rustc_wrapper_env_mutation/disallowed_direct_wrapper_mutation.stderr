@@ -1,0 +1,58 @@
+error: direct mutation of `RustcWrapper` bypasses the sealed wrapper identity mirror; use `ManagedCommand::new(..., ChildEnvPolicy::...)` or `wrapper_identity::{set_owned_rustc_wrapper, remove_owned_rustc_wrapper}` (soldr#5133)
+  --> $DIR/disallowed_direct_wrapper_mutation.rs:48:5
+   |
+LL |     cmd.env_remove_key(EnvKey::RustcWrapper);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_direct_rustc_wrapper_env_mutation)]` on by default
+
+error: direct mutation of `SoldrEffectiveRustcWrapper` bypasses the sealed wrapper identity mirror; use `ManagedCommand::new(..., ChildEnvPolicy::...)` or `wrapper_identity::{set_owned_rustc_wrapper, remove_owned_rustc_wrapper}` (soldr#5133)
+  --> $DIR/disallowed_direct_wrapper_mutation.rs:49:5
+   |
+LL |     cmd.env_key(EnvKey::SoldrEffectiveRustcWrapper, "/tmp/shim");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: direct mutation of `SoldrEffectiveRustcWrapperOrigin` bypasses the sealed wrapper identity mirror; use `ManagedCommand::new(..., ChildEnvPolicy::...)` or `wrapper_identity::{set_owned_rustc_wrapper, remove_owned_rustc_wrapper}` (soldr#5133)
+  --> $DIR/disallowed_direct_wrapper_mutation.rs:50:5
+   |
+LL |     cmd.env_key(EnvKey::SoldrEffectiveRustcWrapperOrigin, "disabled");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: direct mutation of `RUSTC_WRAPPER` bypasses the sealed wrapper identity mirror; use `ManagedCommand::new(..., ChildEnvPolicy::...)` or `wrapper_identity::{set_owned_rustc_wrapper, remove_owned_rustc_wrapper}` (soldr#5133)
+  --> $DIR/disallowed_direct_wrapper_mutation.rs:51:5
+   |
+LL |     cmd.env_remove("RUSTC_WRAPPER");
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: direct mutation of `RUSTC_WRAPPER` bypasses the sealed wrapper identity mirror; use `ManagedCommand::new(..., ChildEnvPolicy::...)` or `wrapper_identity::{set_owned_rustc_wrapper, remove_owned_rustc_wrapper}` (soldr#5133)
+  --> $DIR/disallowed_direct_wrapper_mutation.rs:52:5
+   |
+LL |     cmd.env_remove(OsStr::new("RUSTC_WRAPPER"));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: direct mutation of `RustcWrapper` bypasses the sealed wrapper identity mirror; use `ManagedCommand::new(..., ChildEnvPolicy::...)` or `wrapper_identity::{set_owned_rustc_wrapper, remove_owned_rustc_wrapper}` (soldr#5133)
+  --> $DIR/disallowed_direct_wrapper_mutation.rs:53:5
+   |
+LL |     cmd.env_remove(EnvKey::RustcWrapper.name());
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: direct mutation of `EFFECTIVE_WRAPPER_ENV` bypasses the sealed wrapper identity mirror; use `ManagedCommand::new(..., ChildEnvPolicy::...)` or `wrapper_identity::{set_owned_rustc_wrapper, remove_owned_rustc_wrapper}` (soldr#5133)
+  --> $DIR/disallowed_direct_wrapper_mutation.rs:54:5
+   |
+LL |     cmd.env_remove(EFFECTIVE_WRAPPER_ENV);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: direct mutation of `RustcWrapper` bypasses the sealed wrapper identity mirror; use `ManagedCommand::new(..., ChildEnvPolicy::...)` or `wrapper_identity::{set_owned_rustc_wrapper, remove_owned_rustc_wrapper}` (soldr#5133)
+  --> $DIR/disallowed_direct_wrapper_mutation.rs:55:5
+   |
+LL |     CommandEnvExt::env_remove_key(&mut cmd, EnvKey::RustcWrapper);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: direct mutation of `RustcWrapper` bypasses the sealed wrapper identity mirror; use `ManagedCommand::new(..., ChildEnvPolicy::...)` or `wrapper_identity::{set_owned_rustc_wrapper, remove_owned_rustc_wrapper}` (soldr#5133)
+  --> $DIR/disallowed_direct_wrapper_mutation.rs:57:5
+   |
+LL |     managed.env_remove_key(EnvKey::RustcWrapper);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 9 previous errors
+

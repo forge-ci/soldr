@@ -53,9 +53,23 @@ fn parse_cook_args_recognises_release_and_workspace_flags() {
 #[test]
 fn parse_cook_args_parses_target_in_both_forms() {
     let space = parse_cook_args(&argv(&["--target", "x86_64-unknown-linux-musl"])).unwrap();
-    assert_eq!(space.target.as_deref(), Some("x86_64-unknown-linux-musl"));
+    assert_eq!(
+        space
+            .target
+            .as_ref()
+            .map(crate::core::TargetSpec::triple)
+            .as_deref(),
+        Some("x86_64-unknown-linux-musl")
+    );
     let equals = parse_cook_args(&argv(&["--target=aarch64-apple-darwin"])).unwrap();
-    assert_eq!(equals.target.as_deref(), Some("aarch64-apple-darwin"));
+    assert_eq!(
+        equals
+            .target
+            .as_ref()
+            .map(crate::core::TargetSpec::triple)
+            .as_deref(),
+        Some("aarch64-apple-darwin")
+    );
 }
 
 #[test]
@@ -202,7 +216,7 @@ fn build_chef_cook_args_release_workspace_target() {
     let args = CookArgs {
         release: true,
         workspace: true,
-        target: Some("x86_64-unknown-linux-musl".into()),
+        target: Some(crate::core::TargetSpec::parse("x86_64-unknown-linux-musl").unwrap()),
         ..Default::default()
     };
     let argv = build_chef_cook_args(&ctx, &args);
@@ -621,7 +635,7 @@ fn index_cooked_artifact_skips_archive_pack_when_daemon_unavailable() {
         recipe_owned_tempdir: false,
     };
     let args = CookArgs {
-        target: Some("x86_64-unknown-linux-gnu".to_string()),
+        target: Some(crate::core::TargetSpec::parse("x86_64-unknown-linux-gnu").unwrap()),
         ..Default::default()
     };
     let mut packer_called = false;
@@ -827,7 +841,8 @@ fn cook_marker_round_trip_preserves_fields() {
         version: COOK_MARKER_VERSION,
         recipe_sha256: "deadbeef".repeat(8),
         selection_sha256: "cafebabe".repeat(8),
-        rustc_version: "rustc 1.94.1 (abc 2025-12-25)".to_string(),
+        rustc_version: crate::core::RustcVersionLine::parse("rustc 1.94.1 (abc 2025-12-25)")
+            .unwrap(),
         soldr_version: "0.7.99".to_string(),
     };
     write_cook_marker(&path, &marker).unwrap();
@@ -878,7 +893,7 @@ fn cook_marker_inequality_when_any_field_differs() {
         version: COOK_MARKER_VERSION,
         recipe_sha256: "a".into(),
         selection_sha256: "selection-a".into(),
-        rustc_version: "rustc 1".into(),
+        rustc_version: crate::core::RustcVersionLine::parse("rustc 1").unwrap(),
         soldr_version: "0.7.50".into(),
     };
     let mut b = CookMarker {
@@ -897,11 +912,49 @@ fn cook_marker_inequality_when_any_field_differs() {
         "different package/feature selection must NOT warm-skip"
     );
     b.selection_sha256 = a.selection_sha256.clone();
-    b.rustc_version = "rustc 2".into();
+    b.rustc_version = crate::core::RustcVersionLine::parse("rustc 2").unwrap();
     assert_ne!(a, b, "different rustc must NOT warm-skip");
     b.rustc_version = a.rustc_version.clone();
     b.soldr_version = "0.7.51".into();
     assert_ne!(a, b, "different soldr must NOT warm-skip");
+}
+
+/// RED -> GREEN (soldr#5135): two markers computed when `rustc -V` fails
+/// must NEVER match as a warm cook hit, and a legacy marker on disk carrying
+/// `"rustc_version": ""` is rejected on read.
+#[test]
+fn failed_rustc_version_probes_never_match_as_warm_cook_hit() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let recipe_path = dir.path().join("recipe.json");
+    std::fs::write(&recipe_path, b"{\"skeleton\":{}}").unwrap();
+    let ctx = CookContext {
+        manifest_dir: dir.path().to_path_buf(),
+        recipe_path,
+        recipe_owned_tempdir: false,
+    };
+    let args = CookArgs::default();
+    let first =
+        compute_cook_marker_with_rustc(&ctx, &args, Err(SoldrError::Other("rustc failed".into())));
+    let second =
+        compute_cook_marker_with_rustc(&ctx, &args, Err(SoldrError::Other("rustc failed".into())));
+    assert!(first.is_none());
+    assert!(second.is_none());
+    assert!(
+        !warm_cook_marker_matches(first.as_ref(), second.as_ref()),
+        "None == None must never warm-skip"
+    );
+
+    // A legacy marker on disk with an empty rustc_version is rejected.
+    let marker_path = dir.path().join(COOK_MARKER_FILE_NAME);
+    let legacy = serde_json::json!({
+        "version": COOK_MARKER_VERSION,
+        "recipe_sha256": "abc",
+        "selection_sha256": "def",
+        "rustc_version": "",
+        "soldr_version": "0.9.68",
+    });
+    std::fs::write(&marker_path, legacy.to_string()).unwrap();
+    assert!(read_cook_marker(&marker_path).is_none());
 }
 
 /// soldr#2788: a path dependency the skeleton never materializes must be
@@ -1140,18 +1193,31 @@ fn recipe_requests_keep_chef_enabled() {
 
 #[test]
 fn warm_cook_marker_disables_skip_when_rustc_version_probe_fails_or_is_empty() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let recipe_path = tmp.path().join("recipe.json");
+    std::fs::write(&recipe_path, "{}").unwrap();
+    let ctx = CookContext {
+        manifest_dir: tmp.path().to_path_buf(),
+        recipe_path,
+        recipe_owned_tempdir: false,
+    };
+    let parsed = parse_cook_args(&argv(&[])).unwrap();
     assert!(
-        checked_cook_rustc_version(Err(SoldrError::Other("probe timed out".into()))).is_none(),
+        compute_cook_marker_with_rustc(
+            &ctx,
+            &parsed,
+            Err(SoldrError::Other("probe timed out".into())),
+        )
+        .is_none(),
         "failed rustc version probe must disable warm-cook skip instead of writing empty version"
     );
     assert!(
-        checked_cook_rustc_version(Ok("   ".into())).is_none(),
-        "blank rustc version must disable warm-cook skip"
+        crate::core::RustcVersionLine::parse("   ").is_err(),
+        "blank rustc version must be rejected before warm-cook marker creation"
     );
-    assert_eq!(
-        checked_cook_rustc_version(Ok("rustc 1.100.1 (abc)".into())).as_deref(),
-        Some("rustc 1.100.1 (abc)")
-    );
+    let ok_ver = crate::core::RustcVersionLine::parse("rustc 1.100.1 (abc)").unwrap();
+    let marker = compute_cook_marker_with_rustc(&ctx, &parsed, Ok(ok_ver)).unwrap();
+    assert_eq!(marker.rustc_version.as_str(), "rustc 1.100.1 (abc)");
 }
 
 /// forge-ci/soldr#5132: empty `--target=` must yield `None`, not `Some("")`.

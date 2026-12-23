@@ -162,8 +162,12 @@ fn apply_blessed_prep_env_exports_mingw_and_syslib_env() {
         ],
         ..Default::default()
     };
-    apply_blessed_prep_env(Some(&github_env), &prep, "x86_64-pc-windows-gnu")
-        .expect("apply prep env");
+    apply_blessed_prep_env(
+        Some(&github_env),
+        &prep,
+        &TargetScope::for_current_host("x86_64-pc-windows-gnu"),
+    )
+    .expect("apply prep env");
     assert_eq!(
         crate::core::EnvKey::MingwW64GccRoot
             .var()
@@ -238,8 +242,12 @@ fn apply_blessed_prep_env_exports_msvc_target_env() {
         ],
         ..Default::default()
     };
-    apply_blessed_prep_env(Some(&github_env), &prep, "x86_64-pc-windows-msvc")
-        .expect("apply prep env");
+    apply_blessed_prep_env(
+        Some(&github_env),
+        &prep,
+        &TargetScope::for_current_host("x86_64-pc-windows-msvc"),
+    )
+    .expect("apply prep env");
     assert_eq!(
         crate::core::EnvFamily::Cc
             .target("x86_64_pc_windows_msvc")
@@ -423,7 +431,8 @@ fn xwin_cache_case_aliases_mixed_case_sdk_files() {
     let case_insensitive = tmp.path().join("caseprobe").exists();
     std::fs::remove_file(&probe).ok();
 
-    let created = ensure_xwin_case_aliases(&xwin).expect("aliases");
+    let writable_xwin = crate::core::WritableManagedDir::new(xwin);
+    let created = ensure_xwin_case_aliases(&writable_xwin).expect("aliases");
     let expected_created = if crate::platform::host::facts::os()
         == crate::platform::host::facts::HostOs::Windows
         || case_insensitive
@@ -440,7 +449,7 @@ fn xwin_cache_case_aliases_mixed_case_sdk_files() {
     assert!(lib.join("userenv.lib").is_file());
     assert!(include.join("windows.h").is_file());
 
-    let created_again = ensure_xwin_case_aliases(&xwin).expect("aliases are idempotent");
+    let created_again = ensure_xwin_case_aliases(&writable_xwin).expect("aliases are idempotent");
     assert_eq!(created_again, 0);
 }
 

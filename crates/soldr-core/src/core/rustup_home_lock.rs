@@ -16,10 +16,12 @@
 //! fails loudly once the heartbeat is older than the stall timeout. A
 //! progressing install is never cut off, and there is no unlocked fallback.
 
+use super::WritableRustupHome;
 use soldr_platform::sync::Mutex;
 use std::cell::RefCell;
 use std::fs::File;
 use std::io;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -100,15 +102,35 @@ impl RustupHomeLockPolicy {
 /// Proof that the current thread holds the lock on [`Self::home`]. Functions
 /// that mutate a rustup home take `&RustupHomeGuard`, so they cannot be called
 /// unlocked.
+///
+/// The guard is `!Send` and `!Sync` because lock reentrancy is tracked per
+/// thread (`HELD_ON_THREAD`) and the lock is released when the locking frame
+/// returns:
+///
+/// ```compile_fail
+/// fn assert_send<T: Send>() {}
+/// assert_send::<soldr_core::core::rustup_home_lock::RustupHomeGuard>();
+/// ```
+///
+/// ```compile_fail
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<soldr_core::core::rustup_home_lock::RustupHomeGuard>();
+/// ```
 #[derive(Debug)]
 pub struct RustupHomeGuard {
     home: PathBuf,
+    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl RustupHomeGuard {
     /// The locked home (canonical).
     pub fn home(&self) -> &Path {
         &self.home
+    }
+
+    /// The locked home as a typed writable rustup home directory.
+    pub fn writable_home(&self) -> WritableRustupHome {
+        WritableRustupHome::new(self.home.clone())
     }
 }
 
@@ -220,7 +242,10 @@ where
     };
     std::fs::create_dir_all(home).map_err(|source| unavailable(home, source))?;
     let home = std::fs::canonicalize(home).map_err(|source| unavailable(home, source))?;
-    let guard = RustupHomeGuard { home: home.clone() };
+    let guard = RustupHomeGuard {
+        home: home.clone(),
+        _not_send_sync: PhantomData,
+    };
     if HELD_ON_THREAD.with(|held| held.borrow().contains(&home)) {
         return operation(&guard);
     }

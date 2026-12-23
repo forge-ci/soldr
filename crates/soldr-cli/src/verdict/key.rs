@@ -79,7 +79,8 @@ fn probe(
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let mut command = std::process::Command::new("git");
+    let mut command =
+        crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe).into_command();
     command
         .arg("-C")
         .arg(dir)
@@ -329,21 +330,7 @@ pub(super) fn env_component(
 
 /// `nightly-2026-05-28`, `1.89.0`, `1.89.0-x86_64-unknown-linux-gnu`.
 pub(crate) fn is_exact_channel(channel: &str) -> bool {
-    let version = channel.split('-').next().unwrap_or_default();
-    if crate::system_toolchain_pin::is_exact_version_channel(version) {
-        return true;
-    }
-    let dated = |rest: &str| {
-        let date: Vec<&str> = rest.splitn(4, '-').take(3).collect();
-        date.len() == 3
-            && date[0].len() == 4
-            && date
-                .iter()
-                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-    };
-    ["nightly-", "beta-"]
-        .iter()
-        .any(|prefix| channel.strip_prefix(prefix).is_some_and(dated))
+    crate::core::ToolchainChannel::parse(channel).is_ok_and(|parsed| parsed.is_immutable())
 }
 
 fn toolchain_file_channel(root: &Path, cwd: &Path) -> Option<String> {
@@ -392,7 +379,8 @@ fn toolchain_identity(
     }
     let rustc = crate::binaries::resolve_toolchain_binary("rustc")
         .map_err(|err| format!("cannot resolve rustc for a floating toolchain: {err}"))?;
-    let mut command = std::process::Command::new(&rustc);
+    let mut command =
+        crate::core::ManagedCommand::new(&rustc, crate::core::ChildEnvPolicy::Probe).into_command();
     command.arg("-vV").current_dir(cwd);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &rustc);
     let output = probe(&mut command, "verdict rustc -vV")?;
@@ -429,16 +417,27 @@ pub(super) fn probe_command(probe_line: &str, cwd: &Path) -> Result<std::process
         .ok_or_else(|| "empty identity probe".to_string())?;
     let mut command = if *program == "cargo" {
         let exe = std::env::current_exe().map_err(|err| err.to_string())?;
-        let mut command = std::process::Command::new(exe);
-        // soldr#4637: a self-spawn carrying no sanctioned edge is rejected by
-        // the re-entrancy guard, so the probe failed and the nextest adapter
-        // never gated. The one-hop self-spawn edge is consumed by the child.
+        // soldr#4637 & soldr#5133: a self-spawn needs the one-hop self-spawn
+        // edge, and identity probes must scrub `SOLDR_PORCELAIN` + the owned
+        // `RUSTC_WRAPPER` mirror so output stays plain and never re-enters a
+        // stale compile wrapper.
+        let mut command = crate::core::ManagedCommand::new(
+            exe,
+            crate::core::ChildEnvPolicy::NestedSoldr {
+                preserve_dylint_scope: false,
+                inherit_process_group: false,
+                wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+            },
+        );
         command
             .arg("cargo")
-            .env_key(EnvKey::SoldrInternalSelfSpawnEdge, "1");
+            .env_remove_key(EnvKey::SoldrCacheLifecycle)
+            .env_remove_key(EnvKey::SoldrCacheShutdownTimeoutSecs)
+            .env_remove_key(EnvKey::Makeflags)
+            .env_remove_key(EnvKey::CargoMakeflags);
         command
     } else {
-        std::process::Command::new(program)
+        crate::core::ManagedCommand::new(program, crate::core::ChildEnvPolicy::Probe)
     };
     command
         .args(rest)
@@ -446,7 +445,7 @@ pub(super) fn probe_command(probe_line: &str, cwd: &Path) -> Result<std::process
         .env_key(crate::core::EnvKey::SoldrVerdicts, "off")
         .env_remove_key(EnvKey::SoldrPorcelain)
         .stdin(std::process::Stdio::null());
-    Ok(command)
+    Ok(command.into_command())
 }
 
 /// Run an identity probe. A probe starting with `cargo` goes through this
@@ -769,13 +768,35 @@ mod probe_env_tests {
     use super::*;
 
     #[test]
-    fn verdict_probe_command_scrubs_soldr_porcelain() {
-        let cmd = probe_command("cargo nextest --version", Path::new(".")).expect("probe cmd");
-        let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
-        assert_eq!(
-            envs.get(std::ffi::OsStr::new(EnvKey::SoldrPorcelain.name())),
-            Some(&None),
-            "verdict identity probe must scrub SOLDR_PORCELAIN so stdout is not replaced by porcelain JSON"
-        );
+    fn probe_command_scrubs_porcelain_and_rustc_wrapper_mirror() {
+        let cwd = Path::new(".");
+        for probe_line in [
+            "cargo --version",
+            "rustc --version",
+            "cargo nextest --version",
+        ] {
+            let command = probe_command(probe_line, cwd).expect("probe command");
+            let envs: std::collections::HashMap<_, _> = command
+                .get_envs()
+                .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
+                .collect();
+            for scrubbed in [
+                "SOLDR_PORCELAIN",
+                "RUSTC_WRAPPER",
+                "SOLDR_EFFECTIVE_RUSTC_WRAPPER",
+                "RUSTC_WORKSPACE_WRAPPER",
+            ] {
+                assert_eq!(
+                    envs.get(std::ffi::OsStr::new(scrubbed)),
+                    Some(&None),
+                    "probe `{probe_line}` must scrub {scrubbed}"
+                );
+            }
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new("SOLDR_EFFECTIVE_RUSTC_WRAPPER_ORIGIN")),
+                Some(&Some(std::ffi::OsString::from("disabled"))),
+                "probe `{probe_line}` must record disabled wrapper origin"
+            );
+        }
     }
 }

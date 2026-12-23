@@ -2,6 +2,7 @@
 //! mutate the rustup home, run under the per-home lock (soldr#4835).
 
 use super::CargoPrepareMemoKey;
+use crate::core::rustup_home_lock::RustupHomeGuard;
 use crate::core::{RustToolchainManifest, SoldrError, SoldrPaths};
 use std::path::Path;
 
@@ -15,7 +16,7 @@ pub(super) fn provision_locked(
     memo_key: Option<CargoPrepareMemoKey>,
     store: &Path,
 ) -> Result<(), SoldrError> {
-    crate::toolchain_funnel::with_home_lock(&format!("prepare toolchain {channel}"), |_guard| {
+    crate::toolchain_funnel::with_home_lock(&format!("prepare toolchain {channel}"), |guard| {
         if memo_key
             .as_ref()
             .and_then(|key| super::memoized_toolchain_dir(paths, key))
@@ -23,11 +24,12 @@ pub(super) fn provision_locked(
         {
             return Ok(());
         }
-        provision(paths, channel, manifest, memo_key, store)
+        provision(guard, paths, channel, manifest, memo_key, store)
     })
 }
 
 fn provision(
+    guard: &crate::core::rustup_home_lock::RustupHomeGuard,
     paths: &SoldrPaths,
     channel: &str,
     manifest: &RustToolchainManifest,
@@ -40,11 +42,12 @@ fn provision(
     let installed_name = crate::core::command_output_with_timeout(&mut list, "toolchain list")
         .ok()
         .and_then(|output| super::installed_toolchain_name(&output.stdout, channel));
-    let installed_name = crate::toolchain_readiness::discard_partial_listed(installed_name)?;
+    let installed_name = crate::toolchain_readiness::discard_partial_listed(guard, installed_name)?;
     if installed_name.is_none() {
-        crate::toolchain_preseed::preseed_declared(channel, manifest);
+        crate::toolchain_preseed::preseed_declared(guard, channel, manifest);
         crate::system_toolchain_pin::with_mismatch_note(channel, || {
             match super::rustup_toolchain_install_with_profile(
+                guard,
                 channel,
                 manifest.profile.as_deref(),
             )? {
@@ -57,7 +60,7 @@ fn provision(
     }
     if let Some(components) = manifest.components.as_deref() {
         for component in components {
-            let code = super::rustup_component_add(channel, component)?;
+            let code = super::rustup_component_add(guard, channel, component)?;
             if code != 0 {
                 return Err(SoldrError::Other(format!(
                     "component add {component} exited with code {code}"
@@ -67,7 +70,7 @@ fn provision(
     }
     if let Some(targets) = manifest.targets.as_deref() {
         if !targets.is_empty() {
-            let code = crate::toolchain_lower::rustup_targets_add(channel, targets)?;
+            let code = crate::toolchain_lower::rustup_targets_add(guard, channel, targets)?;
             if code != 0 {
                 return Err(SoldrError::Other(format!(
                     "target add {} exited with code {code}",
@@ -94,11 +97,11 @@ fn provision(
                     .is_some_and(|home| !home.is_empty()),
                 &mut |triple| {
                     repaired.set(true);
-                    crate::toolchain_std_libs::reinstall_rust_std(channel, triple)
+                    crate::toolchain_std_libs::reinstall_rust_std(guard, channel, triple)
                 },
                 &mut || {
                     repaired.set(true);
-                    reinstall_managed_toolchain(channel, &toolchain_dir, manifest)
+                    reinstall_managed_toolchain(guard, channel, &toolchain_dir, manifest)
                 },
             )?;
             let link =
@@ -113,6 +116,7 @@ fn provision(
 /// Uninstall and cleanly reinstall a managed toolchain under the caller's
 /// already-held rustup home lock (soldr#4841 / soldr#4892).
 fn reinstall_managed_toolchain(
+    guard: &RustupHomeGuard,
     channel: &str,
     toolchain_dir: &Path,
     manifest: &RustToolchainManifest,
@@ -125,12 +129,14 @@ fn reinstall_managed_toolchain(
     uninstall.args(["toolchain", "uninstall", toolchain_name]);
     super::apply_implicit_toolchain_homes(&mut uninstall);
     crate::core::suppress_windows_console_window(&mut uninstall);
-    let _ = crate::toolchain_funnel::run_mutation(
+    let _ = crate::toolchain_funnel::run_mutation_locked(
+        guard,
         &mut uninstall,
         &format!("rustup toolchain uninstall {toolchain_name}"),
     )?;
-    crate::toolchain_preseed::preseed_declared(channel, manifest);
-    let code = super::rustup_toolchain_install_with_profile(channel, manifest.profile.as_deref())?;
+    crate::toolchain_preseed::preseed_declared(guard, channel, manifest);
+    let code =
+        super::rustup_toolchain_install_with_profile(guard, channel, manifest.profile.as_deref())?;
     if code != 0 {
         return Err(SoldrError::Other(format!(
             "toolchain reinstall {channel} exited with code {code}"
@@ -138,7 +144,7 @@ fn reinstall_managed_toolchain(
     }
     if let Some(components) = manifest.components.as_deref() {
         for component in components {
-            let code = super::rustup_component_add(channel, component)?;
+            let code = super::rustup_component_add(guard, channel, component)?;
             if code != 0 {
                 return Err(SoldrError::Other(format!(
                     "component add {component} exited with code {code}"
@@ -148,7 +154,7 @@ fn reinstall_managed_toolchain(
     }
     if let Some(targets) = manifest.targets.as_deref() {
         if !targets.is_empty() {
-            let code = crate::toolchain_lower::rustup_targets_add(channel, targets)?;
+            let code = crate::toolchain_lower::rustup_targets_add(guard, channel, targets)?;
             if code != 0 {
                 return Err(SoldrError::Other(format!(
                     "target add {} exited with code {code}",

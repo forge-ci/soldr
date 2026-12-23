@@ -232,9 +232,10 @@ pub(super) fn acquire_shallow_clone(
         ],
     ];
     for args in steps {
-        let mut command = std::process::Command::new("git");
+        let mut command =
+            crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe)
+                .into_command();
         command.args(&args);
-        suppress_windows_console_window(&mut command);
         let status =
             crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
                 .map_err(|e| SoldrError::Other(format!("install: failed to spawn git: {e}")))?;
@@ -290,7 +291,14 @@ pub(crate) fn cargo_install_from_path(
     std::fs::create_dir_all(staging_root)?;
     let staging_bin = staging_root.join("bin");
 
-    let mut command = std::process::Command::new(&cargo);
+    let mut command = crate::core::ManagedCommand::new(
+        &cargo,
+        crate::core::ChildEnvPolicy::ChildCargo {
+            wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+            scrub_cache_lifecycle: true,
+        },
+    )
+    .into_command();
     command
         .arg("install")
         .arg("--path")
@@ -313,15 +321,11 @@ pub(crate) fn cargo_install_from_path(
     command
         .arg("--target")
         .arg(&resolved.triple)
-        // Neutral working dir + scrub inherited wrappers, exactly like
-        // build-from-source, before opting back into the cache wrapper.
+        // Neutral working dir + scrub makeflags before opting back into the cache wrapper.
         .current_dir(source_dir)
         .env_remove_key(crate::core::EnvKey::Makeflags)
-        .env_remove_key(crate::core::EnvKey::CargoMakeflags)
-        .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
-    crate::wrapper_identity::remove_owned_rustc_wrapper(&mut command);
+        .env_remove_key(crate::core::EnvKey::CargoMakeflags);
     apply_source_build_cache_wrapper(&mut command);
-    suppress_windows_console_window(&mut command);
 
     let status = crate::exit_guard::run_child_command(
         &mut command,

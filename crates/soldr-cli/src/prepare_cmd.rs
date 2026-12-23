@@ -22,7 +22,7 @@ use crate::fetch::xwin_cache::ensure_xwin_case_aliases;
 
 pub const RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR: &str = "SOLDR_RUSTUP_TARGET_ADD_TIMEOUT_SECS";
 
-pub(crate) use crate::prepare_github_env::{append_env, apply_blessed_prep_env};
+pub(crate) use crate::prepare_github_env::{append_env, apply_blessed_prep_env, TargetScope};
 
 /// Parse the `--target` argument into a list of triples.
 ///
@@ -108,7 +108,11 @@ pub async fn run(
                 {
                     eprintln!("soldr prepare: xwin cache at {cache_dir}");
                 }
-                apply_blessed_prep_env(github_env_path, &prep, &attrs.triple)?;
+                apply_blessed_prep_env(
+                    github_env_path,
+                    &prep,
+                    &TargetScope::for_current_host(&attrs.triple),
+                )?;
             }
             Some(TargetAbi::Gnu) => {
                 eprintln!("soldr prepare: dispatch=mingw-w64-gcc+syslibs");
@@ -118,7 +122,11 @@ pub async fn run(
                 {
                     eprintln!("soldr prepare: MinGW-w64 GCC at {root}");
                 }
-                apply_blessed_prep_env(github_env_path, &prep, &attrs.triple)?;
+                apply_blessed_prep_env(
+                    github_env_path,
+                    &prep,
+                    &TargetScope::for_current_host(&attrs.triple),
+                )?;
             }
             _ => unreachable!("classify_target rejects Windows without a supported ABI"),
         },
@@ -135,12 +143,20 @@ pub async fn run(
                 eprintln!("soldr prepare: Apple SDK at {}", sdk.display());
                 println!("SDKROOT={}", sdk.display());
             }
-            apply_blessed_prep_env(github_env_path, &prep, &attrs.triple)?;
+            apply_blessed_prep_env(
+                github_env_path,
+                &prep,
+                &TargetScope::for_current_host(&attrs.triple),
+            )?;
         }
         TargetOs::Linux => {
             eprintln!("soldr prepare: dispatch=blessed-linux");
             let prep = crate::target_lifecycle::prepare_target(&paths, &target, &[]).await?;
-            apply_blessed_prep_env(github_env_path, &prep, &attrs.triple)?;
+            apply_blessed_prep_env(
+                github_env_path,
+                &prep,
+                &TargetScope::for_current_host(&attrs.triple),
+            )?;
         }
     }
 
@@ -932,10 +948,13 @@ pub(crate) fn rustup_add_targets(triples: &[String]) -> Result<(), SoldrError> {
 }
 
 pub(crate) fn run_rustup_target_add(
+    guard: &crate::core::rustup_home_lock::RustupHomeGuard,
     command: &mut std::process::Command,
     triples_label: &str,
 ) -> Result<std::process::ExitStatus, SoldrError> {
+    use crate::core::CommandEnvExt as _;
     crate::core::forbid_toolchain_install_tripwire(&format!("rustup target add {triples_label}"))?;
+    command.env_key(crate::core::EnvKey::RustupHome, guard.home());
     crate::exit_guard::run_child_command(
         command,
         &format!("rustup target add {triples_label}"),

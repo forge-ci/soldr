@@ -171,6 +171,14 @@ fn hash_input(hasher: &mut Sha256Hasher, name: &[u8], bytes: &[u8]) {
     hasher.update(bytes);
 }
 
+/// Portable cache-key path hasher: accepts ONLY [`crate::core::WorkspaceRelPath`]
+/// so checkout-absolute paths cannot leak into shared store keys (soldr#4238,
+/// soldr#5135).
+fn hash_workspace_rel_path(hasher: &mut Sha256Hasher, rel: &crate::core::WorkspaceRelPath) {
+    hasher.update(b"\0lib\0");
+    hasher.update(rel.to_portable_string().as_bytes());
+}
+
 /// Files whose content decides what a lint library's build tree contains.
 const KEY_FILES: &[&str] = &["Cargo.toml", "rust-toolchain", "rust-toolchain.toml"];
 
@@ -268,15 +276,20 @@ impl StoreInputs {
         hasher.update(triple.as_bytes());
         hasher.update(closure.as_bytes());
         for library in libraries {
-            // The key names the library by its directory name, not by its path
-            // inside this checkout: a subtree worker roots the repository one
-            // level down (`sub/dylints/one` instead of `dylints/one`), and the
-            // bytes are identical, so keying on the path made it rebuild the
-            // whole 350 MB tree for a layout difference alone. Two libraries in
-            // one workspace can never share a directory name.
+            // The key names the library by its portable relative directory name
+            // via `WorkspaceRelPath`, never by its checkout-absolute path: a
+            // subtree worker roots the repository one level down (`sub/dylints/one`
+            // instead of `dylints/one`), and the bytes are identical, so keying
+            // on an absolute path made it rebuild the whole 350 MB tree for a
+            // layout difference alone. Two libraries in one workspace can never
+            // share a directory name.
             let name = library.file_name().unwrap_or_else(|| library.as_os_str());
-            hasher.update(b"\0lib\0");
-            hasher.update(name.to_string_lossy().replace('\\', "/").as_bytes());
+            if let Ok(rel) = crate::core::WorkspaceRelPath::parse(name) {
+                hash_workspace_rel_path(&mut hasher, &rel);
+            } else {
+                hasher.update(b"\0lib\0");
+                hasher.update(name.to_string_lossy().replace('\\', "/").as_bytes());
+            }
             for name in KEY_FILES {
                 hasher.update(b"\0file\0");
                 hasher.update(name.as_bytes());

@@ -45,7 +45,7 @@ struct LintPlan {
     /// `--target <triple>` values (repeatable), in the order given. Overrides
     /// the workspace's declared `[workspace.metadata.soldr].targets` list.
     /// Only meaningful for the `rust`/`all` suites (soldr#3378).
-    explicit_targets: Vec<String>,
+    explicit_targets: Vec<crate::core::TargetSpec>,
     /// `--host-only`: skip cross-target Clippy entirely, even when the
     /// workspace declares targets. Only meaningful for `rust`/`all`.
     host_only: bool,
@@ -226,7 +226,10 @@ impl LintPlan {
             return Ok(Vec::new());
         }
         let raw = if !self.explicit_targets.is_empty() {
-            self.explicit_targets.clone()
+            self.explicit_targets
+                .iter()
+                .map(crate::core::TargetSpec::triple)
+                .collect()
         } else {
             crate::cargo_metadata_soldr::declared_targets_from(&self.manifest_scope_dir()?)?
         };
@@ -359,7 +362,10 @@ impl LintPlan {
         include_extras: bool,
     ) -> Result<Vec<PlannedStep>, SoldrError> {
         let (config, root) = crate::cargo_metadata_soldr::lint_config_from(start)?;
-        let python_root = lint_python::root_from(start, root.as_deref())?;
+        let python_root = lint_python::root_from(
+            start,
+            root.as_ref().map(crate::core::WorkspaceRoot::as_path),
+        )?;
         let python_only = self.mode == LintMode::Python;
         // A repo with no Cargo manifest at all but shell scripts has no Rust steps
         // to plan; a manifest without a lint table keeps its Rust built-ins.
@@ -396,7 +402,10 @@ impl LintPlan {
             ));
         }
         if include_extras {
-            let extra_root = root.as_deref().unwrap_or(&python_root);
+            let extra_root = root
+                .as_ref()
+                .map(crate::core::WorkspaceRoot::as_path)
+                .unwrap_or(&python_root);
             if python_only {
                 if config.steps.contains(&LintStep::Python)
                     && lint_python::enabled(&python_root, &config)
@@ -514,69 +523,9 @@ fn has_target_selector(scope: &[String]) -> bool {
     })
 }
 
-/// Extract Soldr's `--target <value>` (repeatable, both `--target` /
-/// `--target=` spellings) and `--host-only` flags out of a cargo scope,
-/// leaving everything else in place and order-preserved. Values are returned
-/// raw (alias or triple, not yet resolved) so the caller can decide how to
-/// treat parse failures independently of resolution failures.
-fn extract_target_flags(scope: &mut Vec<String>) -> Result<(Vec<String>, bool), SoldrError> {
-    let mut explicit = Vec::new();
-    let mut host_only = false;
-    let mut out = Vec::with_capacity(scope.len());
-    let mut index = 0;
-    while index < scope.len() {
-        let arg = scope[index].clone();
-        if arg == "--host-only" {
-            host_only = true;
-            index += 1;
-            continue;
-        }
-        if let Some(value) = arg.strip_prefix("--target=") {
-            explicit.push(value.to_string());
-            index += 1;
-            continue;
-        }
-        if arg == "--target" {
-            let value = scope
-                .get(index + 1)
-                .cloned()
-                .ok_or_else(|| SoldrError::Other("lint: --target requires a value".into()))?;
-            explicit.push(value);
-            index += 2;
-            continue;
-        }
-        out.push(arg);
-        index += 1;
-    }
-    *scope = out;
-    if host_only && !explicit.is_empty() {
-        return Err(SoldrError::Other(
-            "lint: --host-only cannot be combined with --target".into(),
-        ));
-    }
-    Ok((explicit, host_only))
-}
-
-/// Resolve raw `--target` values (soldr aliases or bare Rust triples) to Rust
-/// triples, dropping the host's own triple (Clippy already type-checks the
-/// host natively) and de-duplicating while preserving order. An alias/triple
-/// that the resolver does not recognize is a hard error naming the bad value
-/// — soldr#3378 requires this to surface before any compile starts.
-fn resolve_target_triples(raw: &[String]) -> Result<Vec<String>, SoldrError> {
-    let host = crate::pyo3_detect::host_triple();
-    let mut resolved = Vec::with_capacity(raw.len());
-    for value in raw {
-        let target = crate::target_alias::resolve_soldr_target(value)
-            .map_err(|err| err.into_soldr_error(crate::target_alias::TargetSurface::Lint))?;
-        if target.rust_triple == host {
-            continue;
-        }
-        if !resolved.contains(&target.rust_triple) {
-            resolved.push(target.rust_triple);
-        }
-    }
-    Ok(resolved)
-}
+#[path = "lint_cmd_targets.rs"]
+mod lint_cmd_targets;
+use lint_cmd_targets::{extract_target_flags, resolve_target_triples};
 
 fn prepend(subcommand: &str, fixed: &[&str], scope: &[String]) -> Vec<String> {
     let mut args = Vec::with_capacity(1 + fixed.len() + scope.len());
@@ -836,6 +785,27 @@ fn run_ci_suite(format: OutputFormat) -> Result<i32, SoldrError> {
     Ok(code)
 }
 
+pub(crate) fn dependency_step_command(
+    soldr: &std::path::Path,
+    args: &[String],
+    trust_inherited_soldr_env: bool,
+) -> Command {
+    let policy = crate::core::ChildEnvPolicy::NestedSoldr {
+        preserve_dylint_scope: false,
+        inherit_process_group: false,
+        wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+    };
+    let mut command = crate::core::ManagedCommand::new(soldr, policy).into_command();
+    command.arg("--no-cache");
+    if trust_inherited_soldr_env {
+        command.arg("--trust-inherited-soldr-env");
+    }
+    command.arg("cargo").args(args);
+    cargo_front_door::configure_cargo_child_for_timeout(&mut command);
+    command.env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
+    command
+}
+
 fn run_dependency_steps(
     steps: Vec<Vec<String>>,
     trust_inherited_soldr_env: bool,
@@ -844,27 +814,9 @@ fn run_dependency_steps(
     let mut children = Vec::with_capacity(steps.len());
     for args in steps {
         let label = format!("cargo {}", args.join(" "));
-        let mut command = crate::lint_steps::cargo_step_command(
-            &soldr,
-            &args,
-            crate::front_door_policy::FrontDoorPolicy::from_flags(false, trust_inherited_soldr_env),
-        );
-        // soldr#2726: these children inherit soldr's stdio, so whatever they
-        // report -- an advisory from `cargo audit`, a denied licence from
-        // `cargo deny` -- reaches the user through our streams, and
-        // `wait_for_parallel_children` adds a per-leg pid + exit status of
-        // its own. That is the "spawns a child that inherits stdio" case
-        // `exit_guard` asks callers to record. Without it every ordinary
-        // `lint deps` failure was followed by "soldr emitted no diagnostic
-        // and ran no child process ... this is a fault in soldr itself",
-        // directly under lines naming three child pids. Marked at the spawn
-        // rather than on the exit code, matching soldr#2718.
-        crate::exit_guard::mark_spoke();
-        // soldr#3098: spawns share, staged writes block. Held only across
-        // the spawn call (dropped right after), and kept as a plain statement
-        // so `tests/daemon/inherited_stdio_spawns_mark_spoke.rs` still finds
-        // the exact child-start line it pins.
-        let spawn_guard = crate::core::spawn_exclusion::spawn_shared();
+        let mut command = dependency_step_command(&soldr, &args, trust_inherited_soldr_env);
+        crate::exit_guard::mark_spoke(); // soldr#2726: inherited stdio
+        let spawn_guard = crate::core::spawn_exclusion::spawn_shared(); // soldr#3098
         let child = command.spawn();
         drop(spawn_guard);
         let child = child.map_err(|error| {

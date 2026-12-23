@@ -133,8 +133,8 @@ fn build_no_cache_metadata_probe(
     crate::core::env::copy_command_env(child_command, &mut probe);
     // Observational preflight metadata must never re-enter an inherited
     // compiler wrapper or porcelain mode during `--no-cache` recovery (soldr#5114).
+    crate::core::wrapper_identity::remove_owned_rustc_wrapper(&mut probe);
     probe
-        .env_remove_key(crate::core::EnvKey::RustcWrapper)
         .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper)
         .env_remove_key(crate::core::EnvKey::SoldrPorcelain);
     probe

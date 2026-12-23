@@ -181,7 +181,7 @@ pub(crate) async fn provision_native_build_tools(
         Ok(LinkerOutcome::Applied(applied)) => {
             summary.linker = Some(BuildToolsLinker {
                 choice: format!("{:?}", applied.choice).to_ascii_lowercase(),
-                target: applied.target,
+                target: applied.target.triple(),
                 driver: applied.injection.linker,
                 rustflags: applied.injection.rustflags,
                 reld: applied.reld.map(|path| path.to_string_lossy().into_owned()),
