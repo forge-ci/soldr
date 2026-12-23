@@ -579,6 +579,7 @@ fn rustup_add_target_scopes_to_pinned_toolchain_channel() {
         crate::core::EnvKey::RustupHome,
         fake_rustup.with_file_name("rustup-home"),
     );
+    let _rt = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
     let _root = EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
     let _log = EnvVarGuard::set(crate::core::EnvKey::SoldrRustupLog, &log);
 
@@ -588,6 +589,59 @@ fn rustup_add_target_scopes_to_pinned_toolchain_channel() {
     assert!(
         body.contains("args=target add x86_64-pc-windows-gnu --toolchain 1.94.1"),
         "fake rustup should receive pinned toolchain args, got: {body}"
+    );
+}
+
+#[test]
+fn rustup_add_target_prefers_rustup_toolchain_env_over_pinned_manifest() {
+    let _lock = ENV_LOCK.lock();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+    let soldr_root = tmp.path().join("soldr-root");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).expect("project dir");
+    std::fs::write(
+        project.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.94.1\"\n",
+    )
+    .expect("write toolchain");
+    let log = tmp.path().join("rustup.log");
+    let fake_rustup = tmp.path().join(
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            "rustup.cmd"
+        } else {
+            "rustup"
+        },
+    );
+    write_host_script(
+        &fake_rustup,
+        "@echo off\r\necho args=%* >> \"%SOLDR_RUSTUP_LOG%\"\r\n",
+        "#!/bin/sh\nprintf 'args=%s\\n' \"$*\" >> \"$SOLDR_RUSTUP_LOG\"\n",
+    );
+    // Pre-populate the pinned channel's target std so the buggy precedence
+    // either false-hits the fast path or passes `--toolchain 1.94.1`.
+    let rustup_home = tmp.path().join("rustup-home");
+    let host = crate::pyo3_detect::host_triple();
+    let pinned_std_dir = rustup_home
+        .join("toolchains")
+        .join(format!("1.94.1-{host}"))
+        .join("lib/rustlib/x86_64-pc-windows-gnu/lib");
+    std::fs::create_dir_all(&pinned_std_dir).expect("pinned std dir");
+    std::fs::write(pinned_std_dir.join("libcore-test.rlib"), b"rlib").expect("libcore");
+
+    let _cwd_guard = CwdGuard::enter(&project);
+    let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
+    let _rh = EnvVarGuard::set(crate::core::EnvKey::RustupHome, &rustup_home);
+    let _rt = EnvVarGuard::set(crate::core::EnvKey::RustupToolchain, "1.99.0");
+    let _root = EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
+    let _log = EnvVarGuard::set(crate::core::EnvKey::SoldrRustupLog, &log);
+
+    rustup_add_target("x86_64-pc-windows-gnu").expect("rustup target add");
+
+    let body = std::fs::read_to_string(&log)
+        .expect("RUSTUP_TOOLCHAIN override must not false-hit pinned channel std");
+    assert!(
+        body.contains("args=target add x86_64-pc-windows-gnu --toolchain 1.99.0"),
+        "RUSTUP_TOOLCHAIN must override rust-toolchain.toml, got: {body}"
     );
 }
 
@@ -628,6 +682,7 @@ fn rustup_add_target_skips_spawn_when_std_libcore_already_present() {
     let _cwd_guard = CwdGuard::enter(&project);
     let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
     let _rh = EnvVarGuard::set(crate::core::EnvKey::RustupHome, &rustup_home);
+    let _rt = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
     let _root = EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
     let _log = EnvVarGuard::set(crate::core::EnvKey::SoldrRustupLog, &log);
 
@@ -668,6 +723,7 @@ fn rustup_add_targets_batches_missing_triples_into_single_invocation() {
     let _cwd_guard = CwdGuard::enter(&project);
     let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
     let _rh = EnvVarGuard::set(crate::core::EnvKey::RustupHome, &rustup_home);
+    let _rt = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
     let _root = EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
     let _log = EnvVarGuard::set(crate::core::EnvKey::SoldrRustupLog, &log);
 
@@ -747,6 +803,7 @@ fn lint_provisions_the_pin_and_all_targets_once_before_fanout() {
     let _cwd_guard = CwdGuard::enter(&project);
     let _rustup = EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
     let _rh = EnvVarGuard::set(crate::core::EnvKey::RustupHome, &rustup_home);
+    let _rt = EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
     let _root = EnvVarGuard::set(
         crate::core::EnvKey::SoldrCacheDir,
         tmp.path().join("soldr-root"),
