@@ -177,10 +177,13 @@ pub(super) fn prune_with_decisions(
     let mut keys = Vec::new();
     for entry in std::fs::read_dir(root)? {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() || crate::platform::fs::links::is_link_or_reparse(&meta) {
             continue;
         }
-        let path = entry.path();
         let marker = path.join(".last-used");
         if marker.is_file() {
             keys.push((marker.metadata()?.modified()?, path.canonicalize()?));
@@ -190,26 +193,50 @@ pub(super) fn prune_with_decisions(
     }
     keys.sort_by(|a, b| b.cmp(a));
     let mut removed = Vec::new();
+    let mut surviving = Vec::new();
     let now = std::time::SystemTime::now();
-    for (used, key) in keys.into_iter().skip(keep) {
+    for (index, (used, key)) in keys.into_iter().enumerate() {
+        if index < keep {
+            surviving.push(key);
+            continue;
+        }
         let recent = now
             .duration_since(used)
             .map_or(true, |age| age < RECENT_USE_GRACE);
         if recent {
+            surviving.push(key);
             continue;
         }
         let Some(_key_lock) = try_lock_key(&key)? else {
             skipped(&key, PruneDecision::Busy);
+            surviving.push(key);
             continue;
         };
         if in_use(&key)? {
             skipped(&key, PruneDecision::Linked);
+            surviving.push(key);
             continue;
         }
         if !dry_run {
             std::fs::remove_dir_all(&key)?;
         }
         removed.push(key);
+    }
+    // soldr#5243: also prune excess/stale inner `<lint-crate>-<16-hex>`
+    // variants inside surviving closures under each closure's per-key lock.
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let keep_variants =
+        crate::cache_lib::dylint_libraries_gc::DEFAULT_KEEP_VARIANTS_PER_CRATE.min(keep.max(1));
+    for key in surviving {
+        let inner = crate::cache_lib::dylint_libraries_gc::prune_closure_inner_variants(
+            &canonical_root,
+            &key,
+            now,
+            crate::cache_lib::dylint_libraries_gc::DEFAULT_MAX_AGE,
+            keep_variants,
+            dry_run,
+        );
+        removed.extend(inner.removed_paths);
     }
     Ok(Some(removed))
 }

@@ -698,3 +698,249 @@ fn two_worktrees_produce_identical_closure_fingerprint() {
         "identical standalone lint workspaces at different checkout paths must share .closures-v2"
     );
 }
+
+/// soldr#5243: `soldr dylint store gc` (`gc::prune`) must also report and
+/// remove excess inner `<lint-crate>-<16-hex>` variants inside live closures
+/// while honoring `--dry-run`.
+#[test]
+fn gc_prune_evicts_excess_inner_variants_and_honors_dry_run() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("store");
+    let target = tmp.path().join("target");
+    let key = root.join("nightly-2026-11-13-x86_64-unknown-linux-gnu-909fca1f8b245539");
+    if link_libraries_dir(&target, &key).is_err() {
+        return; // host cannot create directory links (unprivileged Windows)
+    }
+    gc::register_link(&target, &key).unwrap();
+    let now = kernal_api::fs::FileTime::now().unix_seconds();
+    let mut variants = Vec::new();
+    for i in 0..4i64 {
+        let dir = key.join(format!("ban_dirs_home_dir-{i:016x}"));
+        std::fs::create_dir_all(dir.join("release")).unwrap();
+        let file = dir.join("release/libban_dirs_home_dir.so");
+        std::fs::write(&file, b"payload").unwrap();
+        let stamp = kernal_api::fs::FileTime::from_unix_time(now - (i + 1) * 3600, 0);
+        kernal_api::fs::set_file_mtime(&file, stamp).unwrap();
+        kernal_api::fs::set_file_mtime(&dir.join("release"), stamp).unwrap();
+        kernal_api::fs::set_file_mtime(&dir, stamp).unwrap();
+        variants.push(dir);
+    }
+
+    let preview = gc::prune(&root, 4, true).unwrap().unwrap();
+    assert_eq!(
+        preview.len(),
+        2,
+        "dry-run must report 2 excess variants: {preview:?}"
+    );
+    assert!(
+        variants.iter().all(|p| p.is_dir()),
+        "dry-run must not delete any variant"
+    );
+
+    let removed = gc::prune(&root, 4, false).unwrap().unwrap();
+    assert_eq!(
+        removed, preview,
+        "real run must remove the previewed variants"
+    );
+    assert!(key.is_dir(), "live parent closure must survive");
+    assert!(variants[0].is_dir() && variants[1].is_dir());
+    assert!(!variants[2].exists() && !variants[3].exists());
+}
+
+/// soldr#5243: nested `cargo build --target-dir <target>/dylint/libraries/<crate>-<16-hex>`
+/// across distinct worktrees sharing a closure must alias every new variant to
+/// one canonical `<closure>/<crate>` directory via relative symlinks, without
+/// requiring `DYLINT_BUILDING_LIBRARIES=1` (`cargo-dylint` 6.6 compatibility),
+/// while leaving pre-existing real variant directories and unrelated targets
+/// untouched.
+#[test]
+fn nested_library_build_aliases_worktree_variants_to_single_canonical_dir() {
+    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let _clear_marker = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let store = paths
+        .root
+        .join("dylint/libraries/nightly-2026-11-13-x86_64-unknown-linux-gnu-909fca1f8b245539");
+    let target_a = tmp.path().join("wt-a/target");
+    let target_b = tmp.path().join("wt-b/target");
+    if link_libraries_dir(&target_a, &store).is_err() {
+        return; // host cannot create directory links (unprivileged Windows)
+    }
+    link_libraries_dir(&target_b, &store).unwrap();
+    seed::record_libraries(&store, &[PathBuf::from("dylints/ban_dirs_home_dir")]).unwrap();
+
+    let canonical_store = store.canonicalize().unwrap();
+    let expected_canonical = canonical_store.join("ban_dirs_home_dir");
+
+    // Worktree A (`--target-dir <path>`): creates canonical dir + relative link.
+    let args_a = vec![
+        "build".to_string(),
+        "--release".to_string(),
+        "--target-dir".to_string(),
+        target_a
+            .join("dylint/libraries/ban_dirs_home_dir-4fe92a2a2dca99d8")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    let rewritten_a = prepare_nested_library_target_args(&paths, &args_a, true, true)
+        .expect("worktree A variant must alias to canonical dir");
+    assert_eq!(
+        rewritten_a[3],
+        expected_canonical.to_string_lossy(),
+        "worktree A --target-dir must rewrite to canonical dir"
+    );
+    let link_a = canonical_store.join("ban_dirs_home_dir-4fe92a2a2dca99d8");
+    assert!(crate::platform::fs::links::is_link_or_reparse(
+        &std::fs::symlink_metadata(&link_a).unwrap()
+    ));
+    assert_eq!(
+        std::fs::read_link(&link_a).unwrap(),
+        Path::new("ban_dirs_home_dir"),
+        "alias must use a relative link inside the closure"
+    );
+
+    // Worktree B (`--target-dir=<path>`): aliases to the SAME canonical dir.
+    let args_b = vec![
+        "build".to_string(),
+        "--release".to_string(),
+        format!(
+            "--target-dir={}",
+            target_b
+                .join("dylint/libraries/ban_dirs_home_dir-5b16690db33d06de")
+                .display()
+        ),
+    ];
+    let rewritten_b = prepare_nested_library_target_args(&paths, &args_b, true, true)
+        .expect("worktree B variant must alias to same canonical dir");
+    assert_eq!(
+        rewritten_b[2],
+        format!("--target-dir={}", expected_canonical.display())
+    );
+    let link_b = canonical_store.join("ban_dirs_home_dir-5b16690db33d06de");
+    assert_eq!(link_b.canonicalize().unwrap(), expected_canonical);
+
+    // Idempotent re-run on worktree A keeps returning the canonical dir.
+    let rewritten_a_again = prepare_nested_library_target_args(&paths, &args_a, true, true)
+        .expect("re-run on already-linked variant must stay canonical");
+    assert_eq!(rewritten_a_again, rewritten_a);
+
+    // Hyphenated crate name (`my-lint-<16-hex>` -> `my-lint`).
+    let args_hyphen = vec![
+        "build".to_string(),
+        "--target-dir".to_string(),
+        target_a
+            .join("dylint/libraries/my-lint-0123456789abcdef")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    let rewritten_hyphen = prepare_nested_library_target_args(&paths, &args_hyphen, true, true)
+        .expect("hyphenated crate name must alias cleanly");
+    assert_eq!(
+        rewritten_hyphen[2],
+        canonical_store.join("my-lint").to_string_lossy()
+    );
+}
+
+/// soldr#5243: pre-existing real variant directories, non-closure target dirs,
+/// non-build subcommands, and calls outside an active Dylint scope must be left
+/// untouched by variant aliasing.
+#[test]
+fn nested_library_build_preserves_legacy_real_dirs_and_unrelated_targets() {
+    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let _clear_marker = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let store = paths
+        .root
+        .join("dylint/libraries/nightly-2026-11-13-x86_64-unknown-linux-gnu-909fca1f8b245539");
+    let target_a = tmp.path().join("wt-a/target");
+    if link_libraries_dir(&target_a, &store).is_err() {
+        return; // host cannot create directory links (unprivileged Windows)
+    }
+    seed::record_libraries(&store, &[PathBuf::from("dylints/ban_dirs_home_dir")]).unwrap();
+    let canonical_store = store.canonicalize().unwrap();
+
+    // Pre-existing real variant directory (created by an older Soldr) is untouched.
+    let legacy_real = canonical_store.join("ban_dirs_home_dir-bad2b0772c6d4fdc");
+    std::fs::create_dir_all(legacy_real.join("release")).unwrap();
+    let args_legacy = vec![
+        "build".to_string(),
+        "--target-dir".to_string(),
+        target_a
+            .join("dylint/libraries/ban_dirs_home_dir-bad2b0772c6d4fdc")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    assert_eq!(
+        prepare_nested_library_target_args(&paths, &args_legacy, true, true),
+        None,
+        "pre-existing real variant directory must not be disturbed"
+    );
+    assert!(!crate::platform::fs::links::is_link_or_reparse(
+        &std::fs::symlink_metadata(&legacy_real).unwrap()
+    ));
+
+    // Non-closure `--target-dir`, non-build subcommands, and non-Dylint scope.
+    let external_parent = tmp.path().join("other-target");
+    std::fs::create_dir_all(&external_parent).unwrap();
+    let args_external = vec![
+        "build".to_string(),
+        "--target-dir".to_string(),
+        external_parent
+            .join("ban_dirs_home_dir-1111111111111111")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    assert_eq!(
+        prepare_nested_library_target_args(&paths, &args_external, true, true),
+        None
+    );
+    let args_new = vec![
+        "build".to_string(),
+        "--target-dir".to_string(),
+        target_a
+            .join("dylint/libraries/ban_dirs_home_dir-4fe92a2a2dca99d8")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    assert_eq!(
+        prepare_nested_library_target_args(&paths, &args_new, false, true),
+        None,
+        "non-build subcommands must not alias --target-dir"
+    );
+    assert_eq!(
+        prepare_nested_library_target_args(&paths, &args_new, true, false),
+        None,
+        "outside Dylint scope must not alias --target-dir"
+    );
+
+    // A symlinked canonical `<closure>/<crate>` pointing outside the closure must be rejected.
+    let outside = tmp.path().join("outside-canonical");
+    std::fs::create_dir_all(&outside).unwrap();
+    let linked_canonical = canonical_store.join("escaped_lint");
+    if crate::platform::fs::links::create(&outside.to_string_lossy(), &linked_canonical, true)
+        .is_ok()
+    {
+        let args_escaped = vec![
+            "build".to_string(),
+            "--target-dir".to_string(),
+            target_a
+                .join("dylint/libraries/escaped_lint-2222222222222222")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        assert_eq!(
+            prepare_nested_library_target_args(&paths, &args_escaped, true, true),
+            None,
+            "symlinked canonical dir must be rejected"
+        );
+        assert!(
+            std::fs::symlink_metadata(canonical_store.join("escaped_lint-2222222222222222"))
+                .is_err(),
+            "no alias link may be created toward a symlinked canonical dir"
+        );
+    }
+}
