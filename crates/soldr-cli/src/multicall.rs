@@ -40,6 +40,7 @@ enum ShimIdentity {
     SoldrDylint,
     SoldrAgent,
     SoldrUi,
+    TestCapacityRunner,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +147,11 @@ pub(crate) fn maybe_dispatch(raw_args: &[String]) -> Option<MulticallDispatch> {
             Some(MulticallDispatch::SoldrArgs(args))
         }
         ShimIdentity::SoldrDylint => Some(MulticallDispatch::Exit(run_soldr_dylint(raw_args))),
+        ShimIdentity::TestCapacityRunner => {
+            let mut args = vec![crate::test_capacity_runner::SHIM_NAME.to_string()];
+            args.extend(raw_args.iter().skip(1).cloned());
+            Some(MulticallDispatch::SoldrArgs(args))
+        }
     }
 }
 
@@ -191,6 +197,7 @@ fn classify_argv0(argv0: &str) -> Option<ShimIdentity> {
         SOLDR_AGENT => Some(ShimIdentity::SoldrAgent),
         SOLDR_UI => Some(ShimIdentity::SoldrUi),
         SOLDR_DYLINT => Some(ShimIdentity::SoldrDylint),
+        crate::test_capacity_runner::SHIM_NAME => Some(ShimIdentity::TestCapacityRunner),
         _ => None,
     }
 }

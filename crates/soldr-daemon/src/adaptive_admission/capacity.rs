@@ -9,12 +9,20 @@ use std::time::{Duration, Instant};
 
 use crate::core::wire::proto::WireAdaptiveAdmission;
 use crate::platform::sync::Mutex;
-use kernal_api::rt::tokio::sync::{Notify, Semaphore};
+use kernal_api::rt::tokio::sync::Notify;
 
 #[derive(Debug)]
 struct CompileWaiter {
     id: u64,
     session: String,
+    lint: bool,
+    notify: Arc<Notify>,
+}
+
+#[derive(Debug)]
+struct ResidentWaiter {
+    id: u64,
+    lint: bool,
     notify: Arc<Notify>,
 }
 
@@ -22,8 +30,6 @@ struct CompileWaiter {
 pub(crate) struct Capacity {
     pub target: Target,
     state: Mutex<State>,
-    resident_turn: Semaphore,
-    resident_released: Notify,
 }
 
 #[derive(Debug)]
@@ -38,34 +44,55 @@ struct State {
     active_by_session: HashMap<String, usize>,
     next_waiter_id: u64,
     compile_waiters: Vec<CompileWaiter>,
+    resident_waiters: Vec<ResidentWaiter>,
 }
 
 impl State {
-    /// Choose the next compile waiter using per-session fair share (soldr#3814):
-    /// consider the FIFO head of each distinct session and pick the session with
-    /// the fewest active compile units (breaking ties by arrival order).
+    /// Choose the next compile waiter: lint-priority waiters always rank ahead
+    /// of ordinary waiters (soldr#4218); within each tier, apply per-session
+    /// fair share (soldr#3814) by picking the FIFO head of each distinct
+    /// session with the fewest active compile units.
     fn pick_next_waiter_index(&self) -> Option<usize> {
-        let mut seen_sessions = HashSet::new();
-        let mut best: Option<(usize, usize)> = None;
-        for (idx, waiter) in self.compile_waiters.iter().enumerate() {
-            if !seen_sessions.insert(waiter.session.as_str()) {
-                continue;
+        let pick_tier = |want_lint: bool| -> Option<usize> {
+            let mut seen_sessions = HashSet::new();
+            let mut best: Option<(usize, usize)> = None;
+            for (idx, waiter) in self.compile_waiters.iter().enumerate() {
+                if waiter.lint != want_lint {
+                    continue;
+                }
+                if !seen_sessions.insert(waiter.session.as_str()) {
+                    continue;
+                }
+                let active = self
+                    .active_by_session
+                    .get(&waiter.session)
+                    .copied()
+                    .unwrap_or(0);
+                if best.is_none_or(|(_, best_active)| active < best_active) {
+                    best = Some((idx, active));
+                }
             }
-            let active = self
-                .active_by_session
-                .get(&waiter.session)
-                .copied()
-                .unwrap_or(0);
-            if best.is_none_or(|(_, best_active)| active < best_active) {
-                best = Some((idx, active));
-            }
-        }
-        best.map(|(idx, _)| idx)
+            best.map(|(idx, _)| idx)
+        };
+        pick_tier(true).or_else(|| pick_tier(false))
     }
 
     fn wake_next_compile_waiter(&self) {
         if let Some(idx) = self.pick_next_waiter_index() {
             self.compile_waiters[idx].notify.notify_one();
+        }
+    }
+
+    fn pick_next_resident_waiter_index(&self) -> Option<usize> {
+        self.resident_waiters
+            .iter()
+            .position(|waiter| waiter.lint)
+            .or_else(|| (!self.resident_waiters.is_empty()).then_some(0))
+    }
+
+    fn wake_next_resident_waiter(&self) {
+        if let Some(idx) = self.pick_next_resident_waiter_index() {
+            self.resident_waiters[idx].notify.notify_one();
         }
     }
 }
@@ -87,6 +114,23 @@ impl Drop for CompileWaiterGuard {
     }
 }
 
+struct ResidentWaiterGuard {
+    capacity: Arc<Capacity>,
+    id: u64,
+    armed: bool,
+}
+
+impl Drop for ResidentWaiterGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self.capacity.state.lock();
+        state.resident_waiters.retain(|w| w.id != self.id);
+        state.wake_next_resident_waiter();
+    }
+}
+
 impl Capacity {
     pub(crate) fn new(target: Target) -> Self {
         Self {
@@ -102,9 +146,8 @@ impl Capacity {
                 active_by_session: HashMap::new(),
                 next_waiter_id: 1,
                 compile_waiters: Vec::new(),
+                resident_waiters: Vec::new(),
             }),
-            resident_turn: Semaphore::new(1),
-            resident_released: Notify::new(),
         }
     }
 
@@ -139,32 +182,75 @@ impl Capacity {
         self.state.lock().limit.slots()
     }
 
+    #[cfg(test)]
     pub(crate) async fn acquire(self: &Arc<Self>, requested: usize, resident: bool) -> Permit {
         self.acquire_for_session(requested, resident, None).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn acquire_for_session(
         self: &Arc<Self>,
         requested: usize,
         resident: bool,
         session: Option<&str>,
     ) -> Permit {
-        // Resident reservations stay on their own FIFO queue so a waiting
-        // lease cannot block compilers submitted by an existing lease.
+        self.acquire_for_session_with_priority(requested, resident, session, false)
+            .await
+    }
+
+    pub(crate) async fn acquire_for_session_with_priority(
+        self: &Arc<Self>,
+        requested: usize,
+        resident: bool,
+        session: Option<&str>,
+        lint: bool,
+    ) -> Permit {
+        // Resident reservations stay on their own queue so a waiting lease
+        // cannot block compilers submitted by an existing lease, while still
+        // letting lint-priority leases overtake queued ordinary leases.
         if resident {
-            let _turn = self
-                .resident_turn
-                .acquire()
-                .await
-                .expect("resident admission turn remains open");
-            loop {
-                {
-                    let mut state = self.state.lock();
+            let (waiter_id, notify) = {
+                let mut state = self.state.lock();
+                if state.resident_waiters.is_empty() {
                     if let Some(permit) = self.try_acquire_locked(&mut state, requested, true, "") {
                         return permit;
                     }
                 }
-                self.resident_released.notified().await;
+                let id = state.next_waiter_id;
+                state.next_waiter_id = state.next_waiter_id.wrapping_add(1).max(1);
+                let notify = Arc::new(Notify::new());
+                state.resident_waiters.push(ResidentWaiter {
+                    id,
+                    lint,
+                    notify: notify.clone(),
+                });
+                state.wake_next_resident_waiter();
+                (id, notify)
+            };
+
+            let mut guard = ResidentWaiterGuard {
+                capacity: self.clone(),
+                id: waiter_id,
+                armed: true,
+            };
+            loop {
+                {
+                    let mut state = self.state.lock();
+                    let is_selected = state
+                        .pick_next_resident_waiter_index()
+                        .is_some_and(|idx| state.resident_waiters[idx].id == waiter_id);
+                    if is_selected {
+                        if let Some(permit) =
+                            self.try_acquire_locked(&mut state, requested, true, "")
+                        {
+                            state.resident_waiters.retain(|w| w.id != waiter_id);
+                            state.wake_next_resident_waiter();
+                            guard.armed = false;
+                            return permit;
+                        }
+                    }
+                }
+                notify.notified().await;
             }
         }
 
@@ -184,6 +270,7 @@ impl Capacity {
             state.compile_waiters.push(CompileWaiter {
                 id,
                 session: session_key.clone(),
+                lint,
                 notify: notify.clone(),
             });
             state.wake_next_compile_waiter();
@@ -328,7 +415,7 @@ impl Capacity {
             state.limit = decision.limit;
             state.changed = now;
             state.wake_next_compile_waiter();
-            self.resident_released.notify_one();
+            state.wake_next_resident_waiter();
         }
     }
 }
@@ -396,7 +483,7 @@ impl Drop for Permit {
             crate::admission_progress::release(request);
         }
         state.wake_next_compile_waiter();
-        self.capacity.resident_released.notify_one();
+        state.wake_next_resident_waiter();
     }
 }
 

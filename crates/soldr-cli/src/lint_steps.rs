@@ -124,6 +124,54 @@ pub(crate) fn extra_command(extra: &ExtraCommand) -> Command {
     command
 }
 
+/// Admit an external lint tool, leaving a slot for any wrapped compiler it
+/// may start. Dropping the lease releases capacity on every exit.
+pub(crate) fn acquire_external_lint_capacity(
+    cache_enabled: bool,
+) -> Result<Option<crate::daemon::client::ResidentCapacityLease>, SoldrError> {
+    if !cache_enabled || shares_resident_capacity() {
+        return Ok(None);
+    }
+    let sock = crate::daemon::client::default_sock_path(&SoldrPaths::new()?);
+    crate::rustfmt_admission::acquire_starting_daemon(
+        || crate::daemon::client::acquire_lint_capacity(&sock, 1),
+        || {
+            crate::soldr_main::start_daemon_route(crate::soldr_main::DAEMON_START_ROUTE_BUDGET)
+                .map_err(|error| error.to_string())
+        },
+    )
+    .map(Some)
+    .map_err(|error| SoldrError::Other(format!("lint: external tool admission failed: {error}")))
+}
+
+pub(crate) fn shares_resident_capacity() -> bool {
+    matches_capacity_root(crate::core::EnvKey::SoldrResidentCapacityRoot)
+}
+
+pub(crate) fn matches_capacity_root(key: crate::core::EnvKey) -> bool {
+    key.var().is_ok_and(|root| {
+        SoldrPaths::new().is_ok_and(|paths| {
+            crate::core::lint_priority::root_marker(&paths.root).is_ok_and(|marker| marker == root)
+        })
+    })
+}
+
+/// Children share the outer resident lease (for example a linter invoking
+/// Soldr's own formatter or toolchain preparation).
+pub(crate) fn mark_resident_child(
+    command: &mut Command,
+    lease: Option<&crate::daemon::client::ResidentCapacityLease>,
+) {
+    if !lease.is_some_and(|lease| lease.permits() > 0) {
+        return;
+    }
+    if let Ok(marker) = SoldrPaths::new().and_then(|paths| {
+        crate::core::lint_priority::root_marker(&paths.root).map_err(SoldrError::from)
+    }) {
+        command.env_key(crate::core::EnvKey::SoldrResidentCapacityRoot, marker);
+    }
+}
+
 /// Run a whole plan under porcelain: one log, one summary line. Stops at the
 /// first failing step, whose output is printed in full. Consecutive read-only
 /// compile lints (`clippy` / `dylint`) run concurrently with bounded

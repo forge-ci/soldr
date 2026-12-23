@@ -37,6 +37,8 @@ pub mod installer_watchdog;
 /// and shared by the admission queue and the compile semaphore.
 pub mod jobs;
 pub mod linker_kind;
+/// soldr#4218 — lint priority scheduling tokens shared by CLI and daemon.
+pub mod lint_priority;
 /// soldr#5133 — policy-enforced child-process construction.
 pub mod managed_command;
 /// soldr#3407 — zccache cache-hit delivery mode (`ZCCACHE_MODE`), resolved

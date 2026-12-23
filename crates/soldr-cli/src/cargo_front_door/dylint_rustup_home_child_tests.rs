@@ -57,6 +57,7 @@ fn child_rustup_home(
         rustc: &fixture.host_rustc,
         trust_inherited_soldr_env: false,
         build_like_cargo: false,
+        test_admission: TestAdmission::Disabled,
         explicit_toolchain: None,
         dylint_plan,
         dylint_dependency_cook: false,

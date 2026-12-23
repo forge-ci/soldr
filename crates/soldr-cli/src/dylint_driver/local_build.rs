@@ -284,15 +284,34 @@ fn driver_build_command(
     let cargo = path_toolchain_binary(&toolchain_root, "cargo")?;
     let rustc = path_toolchain_binary(&toolchain_root, "rustc")?;
 
-    // This build must never re-enter Soldr's own rustc wrapper (soldr#2432/#2484).
+    // Clear ambient wrappers. In a managed lint invocation this sanctioned
+    // source build uses Soldr's own wrapper and permits driver compilation
+    // only in this Cargo child's environment (soldr#2432/#2484/#4218).
+    let lint_wrapper = if crate::core::flag(crate::core::lint_priority::ENV) {
+        Some(crate::binaries::rustc_wrapper_shim_binary(
+            &SoldrPaths::new()?,
+        )?)
+    } else {
+        None
+    };
+    let wrapper_action = match &lint_wrapper {
+        Some(wrapper) => crate::core::WrapperEnvAction::SetOwned {
+            wrapper: wrapper.as_os_str(),
+            origin: crate::core::WrapperOrigin::SoldrManaged,
+        },
+        None => crate::core::WrapperEnvAction::RemoveOwned,
+    };
     let mut command = crate::core::ManagedCommand::new(
         &cargo,
         crate::core::ChildEnvPolicy::ChildCargo {
-            wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+            wrapper: wrapper_action,
             scrub_cache_lifecycle: true,
         },
     )
     .into_command();
+    if lint_wrapper.is_some() {
+        command.env_key(crate::core::EnvKey::SoldrAllowDylintDriverBuild, "1");
+    }
     command.arg("build").current_dir(package);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
     crate::binaries::apply_managed_cargo_home_if_available(&mut command);

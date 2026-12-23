@@ -20,7 +20,8 @@ pub(crate) use cargo_home::build_cargo_home;
 mod shims;
 pub(crate) use shims::{
     current_soldr_binary, dylint_wrapper_shim_binary, ensure_daemon_executable_handoff,
-    rustc_wrapper_shim_binary, soldr_agent_binary, soldr_daemon_binary, zccache_soldr_shim_binary,
+    rustc_wrapper_shim_binary, soldr_agent_binary, soldr_daemon_binary, tool_shim_binary,
+    zccache_soldr_shim_binary,
 };
 #[allow(unused_imports)]
 use shims::{

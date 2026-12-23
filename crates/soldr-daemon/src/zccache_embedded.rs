@@ -410,9 +410,16 @@ impl SoldrZccacheService {
     pub async fn acquire_resident_capacity(
         &self,
         permits: u32,
-    ) -> Result<crate::resident_compile_admission::ResidentPermit, EmbeddedServiceError> {
+        lint: bool,
+    ) -> Result<
+        (
+            u32,
+            Option<crate::resident_compile_admission::ResidentPermit>,
+        ),
+        EmbeddedServiceError,
+    > {
         self.compile_admission
-            .acquire_resident(permits)
+            .acquire_resident(permits, lint)
             .await
             .map_err(|error| EmbeddedServiceError::ResidentCapacity(error.to_string()))
     }
@@ -493,6 +500,13 @@ impl SoldrZccacheService {
         if let Some(notice) = crate::amalgamation::compile_notice(&req.args, &compile_cwd) {
             eprintln!("{notice}");
         }
+        let options = soldr_compile_options();
+        let lint = crate::core::lint_priority::take_from_compile_env(&mut req.env);
+        let options = if lint {
+            options.with_host_admission_class(crate::core::lint_priority::HOST_CLASS)
+        } else {
+            options
+        };
         let audit = default_audit_context();
         let zreq = ZccacheCompileRequest {
             audit,
@@ -520,27 +534,30 @@ impl SoldrZccacheService {
         crate::daemon::compile_profile::mark_compile_start();
         let mut filter = stream::StderrLineFilter::default();
         let mut done = None;
-        let zresult = crate::admission_progress::CURRENT
-            .scope(
-                progress.0,
-                compile_streaming_with_options_boxed(&self.inner, zreq, |chunk| match chunk {
-                    CompileChunk::Stdout(bytes) => on_output(CompileOutput::Stdout(bytes)),
-                    CompileChunk::Stderr(bytes) => {
-                        let ready = filter.push(&bytes);
-                        if !ready.is_empty() {
-                            on_output(CompileOutput::Stderr(ready));
+        let zresult =
+            crate::admission_progress::CURRENT
+                .scope(
+                    progress.0,
+                    compile_streaming_with_options_boxed(&self.inner, zreq, options, |chunk| {
+                        match chunk {
+                            CompileChunk::Stdout(bytes) => on_output(CompileOutput::Stdout(bytes)),
+                            CompileChunk::Stderr(bytes) => {
+                                let ready = filter.push(&bytes);
+                                if !ready.is_empty() {
+                                    on_output(CompileOutput::Stderr(ready));
+                                }
+                            }
+                            CompileChunk::Done {
+                                exit_code,
+                                cached,
+                                cache_outcome,
+                                child_memory,
+                                ..
+                            } => done = Some((exit_code, cached, cache_outcome, child_memory)),
                         }
-                    }
-                    CompileChunk::Done {
-                        exit_code,
-                        cached,
-                        cache_outcome,
-                        child_memory,
-                        ..
-                    } => done = Some((exit_code, cached, cache_outcome, child_memory)),
-                }),
-            )
-            .await;
+                    }),
+                )
+                .await;
         progress.complete();
         crate::daemon::compile_profile::mark_compile_end();
         let observation = zresult.map_err(|e| EmbeddedServiceError::Compile(e.to_string()))?;
@@ -551,6 +568,9 @@ impl SoldrZccacheService {
         let (exit_code, cached, cache_outcome, child_memory) = done.ok_or_else(|| {
             EmbeddedServiceError::Compile("streaming compile ended without a Done event".into())
         })?;
+        if crate::core::lint_priority::trace_enabled() {
+            kernal_api::log::tracing::warn!(lint, cached, exit_code, "compile completed");
+        }
         // soldr#3152 step 4: remember this unit's measured memory (zccache
         // 1.13.24 reports it per compile). A cache hit spawned no compiler and
         // reports nothing, which the history ignores.
@@ -799,6 +819,7 @@ fn map_cache_outcome(outcome: CacheOutcome) -> ProtocolCacheOutcome {
 fn compile_streaming_with_options_boxed<'a, F>(
     inner: &'a ZccacheService,
     zreq: ZccacheCompileRequest,
+    options: CompileOptions,
     on_chunk: F,
 ) -> std::pin::Pin<
     Box<
@@ -810,7 +831,7 @@ fn compile_streaming_with_options_boxed<'a, F>(
 where
     F: FnMut(CompileChunk) + 'a,
 {
-    Box::pin(inner.compile_streaming_with_options(zreq, soldr_compile_options(), on_chunk))
+    Box::pin(inner.compile_streaming_with_options(zreq, options, on_chunk))
 }
 /// Pull the rustc binary path out of the wrapper's argv. The wrapper
 /// sends `args[0] = rustc-path`, `args[1..] = rustc-args` (i.e. it has

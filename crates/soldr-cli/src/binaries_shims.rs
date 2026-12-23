@@ -15,9 +15,17 @@ pub(crate) fn current_soldr_binary() -> Result<std::path::PathBuf, SoldrError> {
 pub(crate) fn rustc_wrapper_shim_binary(
     paths: &SoldrPaths,
 ) -> Result<std::path::PathBuf, SoldrError> {
+    tool_shim_binary(paths, "rustc")
+}
+
+/// Materialize a versioned multicall shim named `<tool>` from the running soldr image.
+pub(crate) fn tool_shim_binary(
+    paths: &SoldrPaths,
+    tool: &str,
+) -> Result<std::path::PathBuf, SoldrError> {
     let target = paths
         .versioned_shims_dir()
-        .join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
     let source = crate::shim_materialize::soldr_binary_source()?;
     crate::shim_materialize::materialize_multicall_shim(&source, &target)?;
     // Every Cargo run resolves its wrapper here: keep this version's dir

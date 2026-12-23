@@ -31,6 +31,14 @@ struct PreparedCargo {
     _dylint_library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
 }
 
+fn merge_subcommand_args(args: &[String], extra: &[String]) -> Vec<String> {
+    if extra.is_empty() {
+        args.to_vec()
+    } else {
+        insert_cargo_global_args(args, extra)
+    }
+}
+
 /// The toolchain the child cargo runs under.
 struct ResolvedCargoToolchain {
     build_like_cargo: bool,
@@ -85,11 +93,7 @@ async fn prepare_child_cargo(
         None => ensure_known_subcommand_tool(&normalized.args, &paths).await?,
     };
     host_tooling::inject(&normalized.args, &paths, &mut subcommand_tool_bootstrap).await;
-    let args: Vec<String> = if subcommand_tool_bootstrap.cargo_args.is_empty() {
-        normalized.args.clone()
-    } else {
-        insert_cargo_global_args(&normalized.args, &subcommand_tool_bootstrap.cargo_args)
-    };
+    let args = merge_subcommand_args(&normalized.args, &subcommand_tool_bootstrap.cargo_args);
     let (mut command, cargo_job_budget) = build_child_cargo_command(&ChildCargoSpec {
         args: &args,
         paths: &paths,
@@ -97,6 +101,7 @@ async fn prepare_child_cargo(
         rustc: &rustc,
         trust_inherited_soldr_env: setup.trust_inherited_soldr_env,
         build_like_cargo,
+        test_admission: TestAdmission::from_cache(cache_enabled),
         explicit_toolchain: explicit,
         dylint_plan: dylint_plan.as_ref(),
         dylint_dependency_cook: normalized.dylint_dependency_cook,
@@ -346,6 +351,26 @@ async fn prepare_dylint_scope(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TestAdmission {
+    Enabled,
+    Disabled,
+}
+
+impl TestAdmission {
+    const fn from_cache(cache_enabled: bool) -> Self {
+        if cache_enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+
+    const fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
+
 /// The inputs that shape the child cargo command and its environment.
 struct ChildCargoSpec<'a> {
     args: &'a [String],
@@ -354,6 +379,7 @@ struct ChildCargoSpec<'a> {
     rustc: &'a Path,
     trust_inherited_soldr_env: bool,
     build_like_cargo: bool,
+    test_admission: TestAdmission,
     explicit_toolchain: Option<&'a str>,
     dylint_plan: Option<&'a crate::dylint_toolchain::DylintToolchainPlan>,
     dylint_dependency_cook: bool,
@@ -380,7 +406,18 @@ fn build_child_cargo_command(
     let subcommand_env_overrides = compute_subcommand_env_overrides(args);
 
     let mut command = std::process::Command::new(spec.cargo);
-    let cleaned_args = crate::target_alias::args_without_glibc_floor(args);
+    crate::binaries::apply_resolved_toolchain_homes(&mut command, spec.cargo);
+    let runner = if spec.test_admission.is_enabled() {
+        crate::test_capacity_runner::config_option(&command, args)?
+    } else {
+        None
+    };
+    let runner_args = runner.map(|value| ["--config".to_string(), value]);
+    let args_with_runner = runner_args
+        .as_ref()
+        .map(|options| insert_cargo_global_args(args, options));
+    let effective_args = args_with_runner.as_deref().unwrap_or(args);
+    let cleaned_args = crate::target_alias::args_without_glibc_floor(effective_args);
     let bypass_active = zccache_disable_requested();
     let final_args = if bypass_active && spec.build_like_cargo {
         let budget = crate::cache_bypass::resolve_bypass_slot_budget(spec.paths);
@@ -397,7 +434,6 @@ fn build_child_cargo_command(
             spec.build_like_cargo,
         );
     }
-    crate::binaries::apply_resolved_toolchain_homes(&mut command, spec.cargo);
     if subcommand::first_cargo_subcommand(args) == Some("install")
         && crate::binaries::home_origin_for_binary_opt(spec.cargo)
             == Some(crate::binaries::HomeOrigin::Managed)
@@ -441,6 +477,9 @@ fn build_child_cargo_command(
     let _ = codegen_units::apply(&mut command, args);
 
     apply_child_cargo_toolchain_env(&mut command, spec);
+    if spec.test_admission.is_enabled() {
+        crate::test_capacity_runner::configure_rustdoc(&mut command, args)?;
+    }
     if spec.dylint_plan.is_some() {
         if let Ok(paths) = SoldrPaths::new() {
             let caller_home = crate::core::toolchain_homes::ToolchainEnv::from_process().cargo_home;

@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 kernal-api = { workspace = true, features = ["hash-sha256"] }
+soldr-cli = { path = "../soldr-cli", default-features = false }
 soldr-core = { path = "../soldr-core" }
 soldr-platform = { path = "../soldr-platform" }
 

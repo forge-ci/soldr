@@ -60,6 +60,10 @@ pub(crate) fn run(
     mut command: Command,
     log: Option<File>,
 ) -> Result<i32, SoldrError> {
+    let _capacity = crate::lint_steps::acquire_external_lint_capacity(crate::core::flag(
+        crate::core::lint_priority::ENV,
+    ))?;
+    crate::lint_steps::mark_resident_child(&mut command, _capacity.as_ref());
     let log = log.map(|file| Arc::new(crate::platform::sync::Mutex::new(file)));
     let write_diagnostic = |line: &str| -> io::Result<()> {
         if let Some(log) = &log {
