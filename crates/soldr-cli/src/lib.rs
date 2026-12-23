@@ -392,14 +392,6 @@ pub use soldr_core::{
     startup_profile, test_util,
 };
 pub use soldr_daemon::{daemon, zccache_embedded};
-
-/// Acquire an ordinary test slot using the same broker control transport as Soldr.
-#[doc(hidden)]
-pub fn acquire_nextest_test_capacity(
-) -> Result<Option<daemon::client::ResidentCapacityLease>, String> {
-    broker_control_transport::install().map_err(str::to_owned)?;
-    test_capacity_runner::acquire_test_capacity().map_err(|error| error.to_string())
-}
 pub use soldr_fetch::fetch;
 
 /// soldr#4777 -- workspace-scoped `-Zallow-features=` for primary member units.

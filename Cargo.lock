@@ -6030,7 +6030,6 @@ name = "soldr-nextest-wrapper"
 version = "0.9.70"
 dependencies = [
  "kernal-api",
- "soldr-cli",
  "soldr-core",
  "soldr-platform",
 ]
