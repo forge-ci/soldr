@@ -107,6 +107,7 @@ pub(crate) const SOLDR_BUILTIN_VERBS: &[&str] = &[
     // soldr#1059 — PATH-prepending escape hatch for cargo extensions.
     "exec",
     "replay-nextest",
+    "test-capacity-runner",
     "rustc",
     "rustfmt",
     "clippy-driver",
