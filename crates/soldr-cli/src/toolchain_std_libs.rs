@@ -322,6 +322,18 @@ fn missing_targets_for_add(
     unique
 }
 
+fn target_add_args<'a>(missing: &'a [String], effective_channel: Option<&'a str>) -> Vec<&'a str> {
+    let mut args = Vec::with_capacity(2 + missing.len() + 2);
+    args.push("target");
+    args.push("add");
+    args.extend(missing.iter().map(String::as_str));
+    if let Some(channel) = effective_channel {
+        args.push("--toolchain");
+        args.push(channel);
+    }
+    args
+}
+
 /// Ensure every non-host target in `triples` has its `rust-std` installed in
 /// the active toolchain. Already-installed targets return via the lock-free
 /// `libcore` filesystem check without spawning `rustup` (soldr#4414); any
@@ -346,7 +358,8 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
     let pinned_channel = crate::prepare_cmd::pinned_toolchain_channel()?;
     let env = ToolchainEnv::from_process();
     let homes = ToolchainHomes::provision(&env, &paths);
-    let effective_channel = pinned_channel.clone().or_else(|| env.explicit_toolchain());
+    let effective_channel =
+        crate::toolchain_readiness::resolve_effective_channel(&env, pinned_channel);
     // soldr#4855: add targets to the home that already holds the toolchain,
     // not beside a second copy of it. Soldr repairs std only in a home it
     // manages, so any other serving home is treated as the caller's.
@@ -388,11 +401,10 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
             }
             let rustup = crate::binaries::rustup_binary();
             let mut command = std::process::Command::new(rustup);
-            command.args(["target", "add"]);
-            command.args(&still_missing);
-            if let Some(channel) = pinned_channel.as_deref() {
-                command.args(["--toolchain", channel]);
-            }
+            command.args(target_add_args(
+                &still_missing,
+                effective_channel.as_deref(),
+            ));
             command.env_key(crate::core::EnvKey::CargoHome, &homes.cargo_home.value);
             command.env_key(crate::core::EnvKey::RustupHome, locked_home);
             crate::rustup_origin::route(&mut command);
@@ -636,5 +648,22 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("still missing"), "{err}");
+    }
+
+    #[test]
+    fn target_add_args_uses_effective_channel_with_rustup_toolchain_precedence() {
+        let env = ToolchainEnv {
+            rustup_toolchain: Some("1.99.0".into()),
+            ..ToolchainEnv::default()
+        };
+        let effective =
+            crate::toolchain_readiness::resolve_effective_channel(&env, Some("1.94.1".to_string()));
+        assert_eq!(effective.as_deref(), Some("1.99.0"));
+        let targets = vec![WASM.to_string()];
+        assert_eq!(
+            target_add_args(&targets, effective.as_deref()),
+            vec!["target", "add", WASM, "--toolchain", "1.99.0"]
+        );
+        assert_eq!(target_add_args(&targets, None), vec!["target", "add", WASM]);
     }
 }

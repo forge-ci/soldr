@@ -217,13 +217,25 @@ fn pinned_channel() -> Result<Option<String>, SoldrError> {
     Ok(crate::core::read_rust_toolchain_manifest_from_ancestors(&workspace_root)?.channel)
 }
 
-/// Ensure the pinned toolchain (from `rust-toolchain.toml`) is fully
-/// installed in the effective `RUSTUP_HOME` before any rustup subcommand
-/// that requires it runs. No-op when no channel is pinned or the
-/// toolchain is already usable; installs sequentially otherwise; heals a
-/// partial toolchain by uninstalling the corrupt directory first.
+/// Resolve the active rustup channel following rustup's own precedence:
+/// a non-empty `RUSTUP_TOOLCHAIN` override takes precedence over the
+/// channel pinned in `rust-toolchain.toml`.
+pub(crate) fn resolve_effective_channel(
+    env: &ToolchainEnv,
+    pinned_channel: Option<String>,
+) -> Option<String> {
+    env.explicit_toolchain().or(pinned_channel)
+}
+
+/// Ensure the active toolchain (`RUSTUP_TOOLCHAIN` when set, else the pinned
+/// channel from `rust-toolchain.toml`) is fully installed in the effective
+/// `RUSTUP_HOME` before any rustup subcommand that requires it runs. No-op
+/// when no channel is configured or the toolchain is already usable; installs
+/// sequentially otherwise; heals a partial toolchain by uninstalling the
+/// corrupt directory first.
 pub(crate) fn ensure_pinned_toolchain_installed() -> Result<(), SoldrError> {
-    let Some(channel) = pinned_channel()? else {
+    let env = ToolchainEnv::from_process();
+    let Some(channel) = resolve_effective_channel(&env, pinned_channel()?) else {
         return Ok(());
     };
     ensure_toolchain_in_search(

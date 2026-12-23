@@ -660,3 +660,87 @@ fn an_explicit_home_is_the_only_home_searched() {
     let again = std::fs::read_to_string(temp.path().join("rustup.log")).unwrap();
     assert_eq!(again, recorded);
 }
+
+#[test]
+fn ensure_pinned_toolchain_installed_prefers_rustup_toolchain_env_over_manifest() {
+    // The stub rustup is a POSIX shell script.
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let host = crate::pyo3_detect::host_triple();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.94.1\"\n",
+    )
+    .unwrap();
+
+    let home = temp.path().join("rustup");
+    // Pinned manifest channel is already Ready; explicit RUSTUP_TOOLCHAIN is missing.
+    rustup_shaped_toolchain(&home, &format!("1.94.1-{host}"), host);
+    let explicit_dir = home.join("toolchains").join(format!("1.99.0-{host}"));
+    let fake = stub_rustup(
+        temp.path(),
+        &explicit_dir,
+        &install_complete(&explicit_dir, host),
+    );
+
+    let _cwd = crate::CwdGuard::enter(&project);
+    let _rustup = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake);
+    let _rh = crate::EnvVarGuard::set(crate::core::EnvKey::RustupHome, &home);
+    let _rt = crate::EnvVarGuard::set(crate::core::EnvKey::RustupToolchain, "1.99.0");
+    let _root = crate::EnvVarGuard::set(
+        crate::core::EnvKey::SoldrCacheDir,
+        temp.path().join("soldr-root"),
+    );
+
+    ensure_pinned_toolchain_installed().expect("explicit toolchain install");
+
+    let recorded = std::fs::read_to_string(temp.path().join("rustup.log"))
+        .expect("RUSTUP_TOOLCHAIN must trigger install instead of reusing pinned manifest channel");
+    assert!(
+        recorded.contains("RUN toolchain install 1.99.0"),
+        "expected install for RUSTUP_TOOLCHAIN=1.99.0, got: {recorded}"
+    );
+    assert_eq!(
+        probe_toolchain_state(&home, "1.99.0", host),
+        ToolchainReadiness::Ready
+    );
+}
+
+#[test]
+fn resolve_effective_channel_prefers_rustup_toolchain_over_manifest() {
+    let explicit = ToolchainEnv {
+        rustup_toolchain: Some("1.99.0".into()),
+        ..ToolchainEnv::default()
+    };
+    assert_eq!(
+        resolve_effective_channel(&explicit, Some("1.94.1".to_string())).as_deref(),
+        Some("1.99.0")
+    );
+    assert_eq!(
+        resolve_effective_channel(&explicit, None).as_deref(),
+        Some("1.99.0")
+    );
+
+    let empty = ToolchainEnv {
+        rustup_toolchain: Some(std::ffi::OsString::new()),
+        ..ToolchainEnv::default()
+    };
+    assert_eq!(
+        resolve_effective_channel(&empty, Some("1.94.1".to_string())).as_deref(),
+        Some("1.94.1")
+    );
+
+    let unset = ToolchainEnv::default();
+    assert_eq!(
+        resolve_effective_channel(&unset, Some("1.94.1".to_string())).as_deref(),
+        Some("1.94.1")
+    );
+    assert_eq!(resolve_effective_channel(&unset, None), None);
+}
