@@ -271,3 +271,85 @@ fn corrupt_fjall_dir_recovers_cleanly_without_panicking() {
         .expect("write after recovery");
     assert!(recovered.lookup("fresh/1").expect("lookup").is_some());
 }
+
+/// The write stalls for longer than the lock watchdog's limit, as a loaded
+/// disk does. The watchdog reads its limit once per process and aborts it, so
+/// the scenario runs in a child test process with a 1 s limit (soldr#5252).
+#[test]
+fn a_write_slower_than_the_hold_limit_does_not_abort_the_daemon() {
+    let module = module_path!().split_once("::").expect("crate prefix").1;
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            "--exact",
+            &format!("{module}::slow_write_child"),
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(
+            crate::core::env::EnvKey::SoldrLockHoldLimitSecs.name(),
+            "1",
+        )
+        .output()
+        .expect("run child test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "child failed ({:?}):\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[kernal_api::rt::tokio::test(
+    crate = "kernal_api::rt::tokio",
+    flavor = "multi_thread",
+    worker_threads = 2
+)]
+#[ignore = "child process of a_write_slower_than_the_hold_limit_does_not_abort_the_daemon"]
+async fn slow_write_child() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let kv_dir = temp.path().join("unit-memory-kv");
+    let (entered_tx, mut entered) = mpsc::unbounded_channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let history = UnitMemoryHistory::start_with_write_hook(
+        kv_dir.clone(),
+        Box::new(move || {
+            let _ = entered_tx.send(());
+            // Returns at once for every write after `release` is dropped.
+            let _ = released.recv();
+        }),
+    );
+    history.record("slow/0001", 100 * MIB, 200 * MIB);
+    entered.recv().await.expect("the writer reaches the store");
+
+    // Several watchdog ticks past the 1 s limit, with the write still stalled.
+    kernal_api::rt::tokio::time::sleep(Duration::from_secs(4)).await;
+
+    // Readers and recorders do not wait for the write.
+    history.record("slow/0002", 300 * MIB, 400 * MIB);
+    assert!(history.lookup("slow/0001").is_some());
+    assert!(history
+        .lookup_after_load("slow/0002", Duration::from_secs(30))
+        .is_some());
+
+    // A flush and a shutdown both wait for it.
+    let flusher = history.clone();
+    let mut flush = kernal_api::rt::tokio::spawn(async move { flusher.flush().await });
+    let closer = history.clone();
+    let shutdown = kernal_api::rt::tokio::spawn(async move { closer.shutdown().await });
+    assert!(
+        kernal_api::rt::tokio::time::timeout(Duration::from_millis(200), &mut flush)
+            .await
+            .is_err(),
+        "flush returned before the write finished"
+    );
+
+    drop(release);
+    flush.await.expect("flush task").expect("flush");
+    shutdown.await.expect("shutdown task").expect("shutdown");
+
+    // Shutdown drained the queue and released the store.
+    let kv = UnitMemoryKv::open(&kv_dir).expect("store closed by shutdown");
+    assert!(kv.lookup("slow/0001").expect("lookup").is_some());
+    assert!(kv.lookup("slow/0002").expect("lookup").is_some());
+}

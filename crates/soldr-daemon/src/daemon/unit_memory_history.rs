@@ -151,12 +151,25 @@ impl UnitMemoryHistory {
     /// Start the owner task backed by the Fjall KV directory `kv_dir`.
     /// Must be called inside a tokio runtime.
     pub fn start(kv_dir: PathBuf) -> Self {
+        Self::spawn(KvOwner::new(kv_dir))
+    }
+
+    /// [`Self::start`] with `hook` run before every store write, so a test
+    /// can stall the disk (soldr#5252).
+    #[cfg(test)]
+    fn start_with_write_hook(kv_dir: PathBuf, hook: WriteHook) -> Self {
+        let mut owner = KvOwner::new(kv_dir);
+        owner.write_hook = Some(hook);
+        Self::spawn(owner)
+    }
+
+    fn spawn(owner: KvOwner) -> Self {
         let units = Arc::new(Mutex::new(HashMap::new()));
         let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (loaded_tx, loaded) = watch::channel(false);
         let load_done = Arc::new((Mutex::new(false), Condvar::new()));
         kernal_api::rt::tokio::spawn(drain(
-            kv_dir,
+            owner,
             Arc::clone(&units),
             rx,
             loaded_tx,
@@ -268,10 +281,15 @@ impl UnitMemoryHistory {
     }
 }
 
+#[cfg(test)]
+type WriteHook = Box<dyn FnMut() + Send>;
+
 struct KvOwner {
     dir: PathBuf,
     store: Option<UnitMemoryKv>,
     writes_since_prune: u64,
+    #[cfg(test)]
+    write_hook: Option<WriteHook>,
 }
 
 impl KvOwner {
@@ -280,6 +298,8 @@ impl KvOwner {
             dir,
             store: None,
             writes_since_prune: 0,
+            #[cfg(test)]
+            write_hook: None,
         }
     }
 
@@ -288,6 +308,10 @@ impl KvOwner {
         batch: &[(String, u64, u64, i64)],
         close_after: bool,
     ) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(hook) = self.write_hook.as_mut() {
+            hook();
+        }
         let result = if batch.is_empty() {
             if let Some(store) = self.store.as_ref() {
                 store.persist_buffer().map_err(|err| err.to_string())
@@ -330,17 +354,15 @@ impl KvOwner {
 }
 
 async fn drain(
-    kv_dir: PathBuf,
+    owner: KvOwner,
     units: Arc<Mutex<HashMap<String, UnitMemory>>>,
     mut rx: mpsc::Receiver<Command>,
     loaded: watch::Sender<bool>,
     load_done: Arc<(Mutex<bool>, Condvar)>,
 ) {
-    let owner = Arc::new(Mutex::new(KvOwner::new(kv_dir)));
-    let load_owner = Arc::clone(&owner);
     let signal = Arc::clone(&load_done);
-    let load = kernal_api::rt::tokio::task::spawn_blocking(move || {
-        let stored = load_stored_into(&mut load_owner.lock());
+    let (mut owner, load) = with_owner(owner, move |owner| {
+        let stored = load_stored_into(owner);
         {
             let mut map = units.lock();
             merge_loaded(&mut map, stored);
@@ -357,27 +379,20 @@ async fn drain(
     let mut pending = Vec::new();
     let mut shutting_down = false;
     while !shutting_down {
-        let command = {
-            let has_open_store = owner.lock().store.is_some();
-            if has_open_store {
-                match kernal_api::rt::tokio::time::timeout(WRITER_IDLE_CLOSE, rx.recv()).await {
-                    Ok(Some(cmd)) => cmd,
-                    Ok(None) => break,
-                    Err(_) => {
-                        let idle_owner = Arc::clone(&owner);
-                        let _ = kernal_api::rt::tokio::task::spawn_blocking(move || {
-                            idle_owner.lock().close();
-                        })
-                        .await;
-                        continue;
-                    }
+        let command = if owner.store.is_some() {
+            match kernal_api::rt::tokio::time::timeout(WRITER_IDLE_CLOSE, rx.recv()).await {
+                Ok(Some(cmd)) => cmd,
+                Ok(None) => break,
+                Err(_) => {
+                    (owner, _) = with_owner(owner, KvOwner::close).await;
+                    continue;
                 }
-            } else {
-                let Some(cmd) = rx.recv().await else {
-                    break;
-                };
-                cmd
             }
+        } else {
+            let Some(cmd) = rx.recv().await else {
+                break;
+            };
+            cmd
         };
 
         let mut flushes = Vec::new();
@@ -402,13 +417,10 @@ async fn drain(
         }
         let close_after = shutting_down;
         let batch = std::mem::take(&mut pending);
-        let write_owner = Arc::clone(&owner);
-        let result = kernal_api::rt::tokio::task::spawn_blocking(move || {
-            write_owner.lock().write_batch(&batch, close_after)
-        })
-        .await
-        .map_err(|error| error.to_string())
-        .and_then(|inner| inner);
+        let (returned, result) =
+            with_owner(owner, move |owner| owner.write_batch(&batch, close_after)).await;
+        owner = returned;
+        let result = result.and_then(|inner| inner);
         if let Err(error) = &result {
             eprintln!("soldr-daemon: unit memory history: write failed: {error}");
         }
@@ -416,11 +428,29 @@ async fn drain(
             let _ = reply.send(result.clone());
         }
     }
-    let close_owner = Arc::clone(&owner);
-    let _ = kernal_api::rt::tokio::task::spawn_blocking(move || {
-        close_owner.lock().close();
+    let _ = with_owner(owner, KvOwner::close).await;
+}
+
+/// Run one blocking store step, lending it the drain task's [`KvOwner`].
+///
+/// Ownership rather than a mutex: the writer is the only user of the store, and
+/// a watched lock held across disk I/O makes the watchdog abort the daemon when
+/// the disk stalls (soldr#5252). If the step panics the unwind drops the owner,
+/// so a closed one for the same directory replaces it.
+async fn with_owner<R: Send + 'static>(
+    mut owner: KvOwner,
+    step: impl FnOnce(&mut KvOwner) -> R + Send + 'static,
+) -> (KvOwner, Result<R, String>) {
+    let dir = owner.dir.clone();
+    let joined = kernal_api::rt::tokio::task::spawn_blocking(move || {
+        let result = step(&mut owner);
+        (owner, result)
     })
     .await;
+    match joined {
+        Ok((owner, result)) => (owner, Ok(result)),
+        Err(error) => (KvOwner::new(dir), Err(error.to_string())),
+    }
 }
 
 fn signal_done(signal: &(Mutex<bool>, Condvar)) {
