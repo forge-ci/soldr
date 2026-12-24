@@ -286,10 +286,7 @@ fn a_write_slower_than_the_hold_limit_does_not_abort_the_daemon() {
             "--ignored",
             "--nocapture",
         ])
-        .env(
-            crate::core::env::EnvKey::SoldrLockHoldLimitSecs.name(),
-            "1",
-        );
+        .env(crate::core::env::EnvKey::SoldrLockHoldLimitSecs.name(), "1");
     // nextest's slow-timeout bounds a hang first; this is only a backstop.
     let output = crate::platform::wait::output_for(&mut command, Duration::from_secs(600))
         .expect("run child test");
