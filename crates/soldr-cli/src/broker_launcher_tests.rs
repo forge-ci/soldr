@@ -118,6 +118,31 @@ fn changed_registered_image_is_rejected_before_spawn() {
     );
 }
 
+// soldr#5251: once the spawn budget is exhausted no launch is running, so the
+// refusal must still name why the earlier launches failed.
+#[test]
+fn an_idle_route_reports_why_its_last_launch_failed() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let binary = temp.path().join("soldr-daemon");
+    std::fs::write(&binary, b"changed image").expect("write image");
+    let root = temp.path().join("root");
+    let (definition, key, trace_context) = request_parts(&root, &binary, &"0".repeat(64));
+    let request = BackendLaunchRequest {
+        key: &key,
+        service_definition: &definition,
+        trace_context: &trace_context,
+        session_token: None,
+    };
+    let launcher = SoldrBackendLauncher::new();
+    assert!(launcher.launch(&request).is_err());
+
+    let diagnostic = launcher.spawner_diagnostic("soldr-daemon-test");
+    assert!(
+        diagnostic.contains("changed before broker launch"),
+        "{diagnostic}"
+    );
+}
+
 #[test]
 fn daemon_launch_failure_surfaces_the_startup_log() {
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
