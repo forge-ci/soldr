@@ -615,7 +615,12 @@ fn publish_cargo_outputs(
         // temp+rename before returning to cargo-dylint so upstream's post-build
         // `copy_library` sees identical bytes and never truncates the shared
         // `.so` inode in place.
-        if env_flag_truthy(crate::dylint_library_cache::BUILDING_LIBRARIES) {
+        if !prepared.dylint_dependency_cook
+            && crate::dylint_library_cache::is_nested_library_build_with_scope(
+                &prepared.args,
+                prepared.dylint_plan.is_some(),
+            )
+        {
             crate::dylint_library_uplift::preplace_suffixed_libraries_for_library_build(
                 &prepared.args,
                 prepared

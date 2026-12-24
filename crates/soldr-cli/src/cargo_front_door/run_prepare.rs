@@ -1,4 +1,5 @@
 use crate::core::CommandEnvExt as _;
+use crate::dylint_library_cache::DylintCacheScope;
 // The pre-spawn phases of `run_cargo_front_door` (run.rs): toolchain and
 // Dylint resolution, the child cargo command and its environment, the cache
 // plan, and the build-like preflight checks.
@@ -16,6 +17,7 @@ struct PreparedCargo {
     build_like_cargo: bool,
     cache_enabled_for_cargo: bool,
     dylint_entrypoint: bool,
+    dylint_dependency_cook: bool,
     dylint_plan: Option<crate::dylint_toolchain::DylintToolchainPlan>,
     cargo_job_budget: Option<job_budget::AppliedCargoJobBudget>,
     capture_cargo_artifacts: bool,
@@ -31,12 +33,27 @@ struct PreparedCargo {
     _dylint_library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
 }
 
-fn merge_subcommand_args(args: &[String], extra: &[String]) -> Vec<String> {
-    if extra.is_empty() {
+async fn prepare_tool_bootstrap_and_args(
+    paths: &SoldrPaths,
+    args: &[String],
+    early_bootstrap: Option<SubcommandToolBootstrap>,
+    dylint: DylintCacheScope,
+) -> Result<(SubcommandToolBootstrap, Vec<String>), SoldrError> {
+    let mut bootstrap = match early_bootstrap {
+        Some(bootstrap) => bootstrap,
+        None => ensure_known_subcommand_tool(args, paths).await?,
+    };
+    host_tooling::inject(args, paths, &mut bootstrap).await;
+    let merged = if bootstrap.cargo_args.is_empty() {
         args.to_vec()
     } else {
-        insert_cargo_global_args(args, extra)
-    }
+        insert_cargo_global_args(args, &bootstrap.cargo_args)
+    };
+    let final_args = (!dylint.dependency_cook)
+        .then(|| crate::dylint_library_store::prepare_nested_library_target_args(paths, &merged, dylint.active))
+        .flatten()
+        .unwrap_or(merged);
+    Ok((bootstrap, final_args))
 }
 
 /// The toolchain the child cargo runs under.
@@ -88,12 +105,9 @@ async fn prepare_child_cargo(
     // PATH so cargo's subcommand dispatch finds it. Also collect transitive
     let (dylint_requested, dylint_entrypoint, dylint_plan, early_bootstrap, library_key_lease) =
         dylint.into_parts();
-    let mut subcommand_tool_bootstrap = match early_bootstrap {
-        Some(bootstrap) => bootstrap,
-        None => ensure_known_subcommand_tool(&normalized.args, &paths).await?,
-    };
-    host_tooling::inject(&normalized.args, &paths, &mut subcommand_tool_bootstrap).await;
-    let args = merge_subcommand_args(&normalized.args, &subcommand_tool_bootstrap.cargo_args);
+    let scope = DylintCacheScope::new(dylint_plan.is_some(), normalized.dylint_dependency_cook);
+    let (tool_bootstrap, args) =
+        prepare_tool_bootstrap_and_args(&paths, &normalized.args, early_bootstrap, scope).await?;
     let (mut command, cargo_job_budget) = build_child_cargo_command(&ChildCargoSpec {
         args: &args,
         paths: &paths,
@@ -105,7 +119,7 @@ async fn prepare_child_cargo(
         explicit_toolchain: explicit,
         dylint_plan: dylint_plan.as_ref(),
         dylint_dependency_cook: normalized.dylint_dependency_cook,
-        transitive_env_overrides: &subcommand_tool_bootstrap.env,
+        transitive_env_overrides: &tool_bootstrap.env,
     })?;
 
     // Issue #824 follow-up: always engage RUSTC_WRAPPER + the zccache
@@ -134,7 +148,7 @@ async fn prepare_child_cargo(
             paths: &paths,
             cargo: &cargo,
             cargo_bin_dir,
-            extra_bin_dirs: subcommand_tool_bootstrap.bin_dirs,
+            extra_bin_dirs: tool_bootstrap.bin_dirs,
             existing_path,
             dylint_active: dylint_plan.is_some(),
             dylint_requested,
@@ -148,7 +162,7 @@ async fn prepare_child_cargo(
         cache_plan_prefetch,
         cache_enabled,
         child_path.native_cache_target.as_deref(),
-        dylint_plan.is_some(),
+        scope,
         &paths,
         profile,
     )
@@ -179,6 +193,7 @@ async fn prepare_child_cargo(
         build_like_cargo,
         cache_enabled_for_cargo: cache_enabled,
         dylint_entrypoint,
+        dylint_dependency_cook: normalized.dylint_dependency_cook,
         dylint_plan,
         cargo_job_budget,
         capture_cargo_artifacts,
@@ -198,11 +213,7 @@ fn prepared_library_toolchain_covers_manifest(
     explicit_toolchain: Option<&str>,
 ) -> bool {
     if explicit_toolchain.is_some()
-        || first_cargo_subcommand(args) != Some("build")
-        || crate::core::EnvKey::DylintBuildingLibraries
-            .var()
-            .as_deref()
-            != Ok("1")
+        || !crate::dylint_library_cache::is_nested_library_build(args)
         || !crate::dylint_toolchain::prepared_scope_is_inherited()
     {
         return false;
@@ -398,13 +409,7 @@ fn build_child_cargo_command(
     ),
     SoldrError,
 > {
-    let library_args = crate::dylint_library_store::prepare_nested_library_target_args(
-        spec.paths,
-        spec.args,
-        subcommand::first_cargo_subcommand(spec.args) == Some("build"),
-        spec.dylint_plan.is_some(),
-    );
-    let args = library_args.as_deref().unwrap_or(spec.args);
+    let args = spec.args;
     // Compute env-var overrides keyed off the subcommand + its
     // --target argument. Today this fixes ring's build.rs on
     // `cargo xwin build --target *-pc-windows-msvc` by routing cc-rs
@@ -488,6 +493,9 @@ fn build_child_cargo_command(
         crate::test_capacity_runner::configure_rustdoc(&mut command, args)?;
     }
     if spec.dylint_plan.is_some() {
+        if !spec.dylint_dependency_cook {
+            crate::dylint_library_cache::propagate_building_libraries_env(&mut command, args, true);
+        }
         if let Ok(paths) = SoldrPaths::new() {
             let caller_home = crate::core::toolchain_homes::ToolchainEnv::from_process().cargo_home;
             crate::dylint_library_cache::apply_homes(
@@ -789,7 +797,7 @@ async fn finalize_child_cache_plan(
     cache_plan_prefetch: cache_plan::CargoCachePlanPrefetch,
     cache_enabled_for_cargo: bool,
     native_cache_target: Option<&str>,
-    dylint_active: bool,
+    dylint: crate::dylint_library_cache::DylintCacheScope,
     paths: &SoldrPaths,
     profile: &mut crate::startup_profile::WrapperProfile,
 ) -> Result<CargoCachePlan, SoldrError> {
@@ -808,7 +816,7 @@ async fn finalize_child_cache_plan(
     let cache_plan = CargoCachePlan::finalize(cache_enabled_for_cargo, cache_plan_prefetch).await?;
     profile.mark("cache_plan_finalize");
     cache_plan.apply_to_command(command, native_cache_target)?;
-    if dylint_active && cache_plan.uses_managed_zccache() {
+    if dylint.active && cache_plan.uses_managed_zccache() {
         // The cache plan can seed a parallel width based on the parent
         // environment. Reapply the Dylint pin after it sets the child env.
         crate::dylint_toolchain::disable_parallel_frontend_in_cache(command);
@@ -825,14 +833,8 @@ async fn finalize_child_cache_plan(
             crate::wrapper_identity::WrapperOrigin::SoldrManaged,
         );
     }
-    if cache_plan.uses_managed_zccache()
-        && env_flag_truthy(crate::dylint_library_cache::BUILDING_LIBRARIES)
-    {
-        let args = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        crate::dylint_library_cache::apply_target_remap(command, &args);
+    if cache_plan.uses_managed_zccache() {
+        crate::dylint_library_cache::apply_library_build_cache_env(command, dylint);
     }
     Ok(cache_plan)
 }

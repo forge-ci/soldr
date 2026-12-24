@@ -51,11 +51,7 @@ pub(super) fn should_inject_windows_target(args: &[String], dylint_requested: bo
         args,
         dylint_requested,
         crate::core::EnvKey::CargoBuildTarget.get_os().is_some(),
-        crate::core::EnvKey::DylintBuildingLibraries
-            .var()
-            .as_deref()
-            == Ok("1")
-            || crate::dylint_toolchain::active_scope_channel().is_some(),
+        crate::dylint_library_cache::is_nested_library_build(args),
     )
 }
 

@@ -78,8 +78,9 @@ fn append_cargo_abort_log(request: CargoAbortLogRequest<'_>) -> Result<PathBuf, 
 fn cargo_timeout_retry_allowed(cache_enabled_for_cargo: bool, args: &[String]) -> bool {
     // A library timeout must fail through the managed route rather than
     // silently recompiling its entire dependency graph with caching disabled.
-    if !cache_enabled_for_cargo || env_flag_truthy(CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR)
-        || env_flag_truthy(crate::dylint_library_cache::BUILDING_LIBRARIES)
+    if !cache_enabled_for_cargo
+        || env_flag_truthy(CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR)
+        || crate::dylint_library_cache::is_nested_library_build(args)
     {
         return false;
     }

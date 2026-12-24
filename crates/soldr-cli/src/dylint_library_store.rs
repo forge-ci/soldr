@@ -380,8 +380,10 @@ pub(crate) fn dylint_args_skip_library_build(args: &[String]) -> bool {
     before_sep.iter().any(|arg| arg == "--no-build")
 }
 
+static RETIRING_VARIANT_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Prepare `--target-dir` arguments for a nested `cargo` invocation inside an
-/// active Dylint scope (soldr#5243).
+/// active Dylint scope (soldr#5202, soldr#5243).
 ///
 /// Upstream `cargo-dylint` 6.6+ builds each path lint library into
 /// `<libraries_dir>/<pkg>-<16-hex>/`, where the 16-hex suffix hashes the
@@ -389,23 +391,22 @@ pub(crate) fn dylint_args_skip_library_build(args: &[String]) -> bool {
 /// Soldr-managed shared closure (`~/.soldr/dylint/libraries/<closure>/`),
 /// every worktree otherwise mints a brand-new ~146 MiB build tree.
 ///
-/// For nested `cargo build` invocations targeting a non-existent (or already
-/// aliased) `<closure>/<crate>-<16-hex>`, this creates one canonical
-/// `<closure>/<crate>/` directory, links `<closure>/<crate>-<16-hex>` ->
-/// `<crate>` with a relative directory link, and rewrites `--target-dir` to
-/// `<closure>/<crate>` so Cargo and zccache reuse one build tree across all
-/// worktrees while `cargo-dylint` still locates its built `.so` via the link.
-/// Pre-existing real variant directories are left untouched for GC to drain.
+/// For nested `cargo build` invocations targeting `<closure>/<crate>-<16-hex>`,
+/// this converges every worktree onto one canonical `<closure>/<crate>/`
+/// directory (creating it, promoting an idle pre-existing real variant dir, or
+/// retiring an idle duplicate real variant dir), links
+/// `<closure>/<crate>-<16-hex>` -> `<crate>` with a relative directory link,
+/// and rewrites `--target-dir` to `<closure>/<crate>` so Cargo and zccache
+/// share one build tree across all worktrees while `cargo-dylint` still locates
+/// its built `.so` via the link. Active real variant dirs holding `.cargo-lock`
+/// and symlinked canonical targets escaping `<closure>` are left untouched.
 pub(crate) fn prepare_nested_library_target_args(
     paths: &crate::core::SoldrPaths,
     args: &[String],
-    is_cargo_build: bool,
     in_dylint_scope: bool,
 ) -> Option<Vec<String>> {
-    let building_libraries = crate::core::EnvKey::DylintBuildingLibraries
-        .var()
-        .is_ok_and(|value| crate::core::flag_value(&value));
-    if !(is_cargo_build && (in_dylint_scope || building_libraries)) {
+    let building_libraries = crate::dylint_library_cache::explicit_building_libraries_env();
+    if !crate::dylint_library_cache::is_nested_library_build_with_scope(args, in_dylint_scope) {
         return building_libraries
             .then(|| crate::dylint_library_cache::canonical_target_args(args));
     }
@@ -467,55 +468,328 @@ fn alias_variant_target_dir(paths: &crate::core::SoldrPaths, raw_target: &str) -
 
     let variant_path = canonical_parent.join(entry_name);
     let canonical_dir = canonical_parent.join(crate_name);
-    match std::fs::symlink_metadata(&canonical_dir) {
-        Ok(meta) if !meta.is_dir() || crate::platform::fs::links::is_link_or_reparse(&meta) => {
-            return None;
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return None,
+    if !sanitize_canonical_dir(&canonical_parent, &canonical_dir) {
+        return None;
     }
 
     match std::fs::symlink_metadata(&variant_path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let created_canonical = !canonical_dir.exists();
-            std::fs::create_dir_all(&canonical_dir).ok()?;
-            match crate::platform::fs::links::create(crate_name, &variant_path, true) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    return verify_existing_variant_alias(
-                        &variant_path,
-                        &canonical_dir,
-                        crate_name,
-                    );
-                }
-                Err(_) => {
-                    if created_canonical {
-                        let _ = std::fs::remove_dir(&canonical_dir);
-                    }
-                    return None;
-                }
-            }
-            let resolved_canonical = canonical_dir.canonicalize().ok()?;
-            if resolved_canonical.parent() != Some(canonical_parent.as_path())
-                || variant_path.canonicalize().ok().as_ref() != Some(&resolved_canonical)
-            {
-                let _ = crate::platform::fs::links::remove(&variant_path);
-                if created_canonical {
-                    let _ = std::fs::remove_dir(&canonical_dir);
-                }
-                return None;
-            }
-            Some(resolved_canonical.to_string_lossy().into_owned())
+            create_variant_alias(&canonical_parent, &variant_path, &canonical_dir, crate_name)
         }
         Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
-            verify_existing_variant_alias(&variant_path, &canonical_dir, crate_name)
+            verify_existing_variant_alias(
+                &canonical_parent,
+                &variant_path,
+                &canonical_dir,
+                crate_name,
+            )
         }
+        Ok(meta) if meta.is_dir() => migrate_real_variant_dir(
+            &canonical_parent,
+            &variant_path,
+            &canonical_dir,
+            entry_name,
+            crate_name,
+        ),
         Ok(_) | Err(_) => None,
     }
 }
 
+/// Ensure `<closure>/<crate>` is either absent or a real directory inside
+/// `canonical_parent`. Escaping symlinks (including multi-hop escaping or
+/// looping chains) and non-directory files are rejected untouched. Broken or
+/// strictly-internal relative symlinks whose entire chain stays inside
+/// `canonical_parent` are unlinked (link-only) so the canonical directory can
+/// be created cleanly.
+fn sanitize_canonical_dir(canonical_parent: &Path, canonical_dir: &Path) -> bool {
+    match std::fs::symlink_metadata(canonical_dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+        Ok(meta) if meta.is_dir() && !crate::platform::fs::links::is_link_or_reparse(&meta) => true,
+        Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
+            if !is_strictly_internal_link_chain(canonical_parent, canonical_dir) {
+                return false;
+            }
+            crate::platform::fs::links::remove(canonical_dir).is_ok()
+        }
+        Ok(_) => false,
+    }
+}
+
+enum LinkWalkSegment {
+    Normal(std::ffi::OsString),
+    Parent,
+}
+
+/// Walk `start_link` component-by-component under `canonical_parent` with a
+/// bounded hop cap. Returns `true` only when every resolved hop is relative,
+/// stays inside `canonical_parent`, avoids non-`NotFound` metadata errors, and
+/// terminates within the hop limit.
+fn is_strictly_internal_link_chain(canonical_parent: &Path, start_link: &Path) -> bool {
+    const MAX_HOPS: usize = 16;
+    let Ok(initial_rel) = start_link.strip_prefix(canonical_parent) else {
+        return false;
+    };
+    let mut pending = std::collections::VecDeque::new();
+    for component in initial_rel.components() {
+        match component {
+            std::path::Component::Normal(part) => {
+                pending.push_back(LinkWalkSegment::Normal(part.to_os_string()));
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => return false,
+        }
+    }
+    if pending.is_empty() {
+        return false;
+    }
+
+    let mut resolved_parts: Vec<std::ffi::OsString> = Vec::new();
+    let mut missing_depth = 0usize;
+    let mut hops = 0usize;
+
+    while let Some(segment) = pending.pop_front() {
+        match segment {
+            LinkWalkSegment::Parent => {
+                if resolved_parts.pop().is_none() {
+                    return false;
+                }
+                missing_depth = missing_depth.saturating_sub(1);
+            }
+            LinkWalkSegment::Normal(part) => {
+                resolved_parts.push(part);
+                if missing_depth > 0 {
+                    missing_depth += 1;
+                    continue;
+                }
+                let mut current = canonical_parent.to_path_buf();
+                for segment in &resolved_parts {
+                    current.push(segment);
+                }
+                match std::fs::symlink_metadata(&current) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        missing_depth = 1;
+                    }
+                    Err(_) => return false,
+                    Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
+                        hops += 1;
+                        if hops > MAX_HOPS {
+                            return false;
+                        }
+                        let Ok(raw_target) = std::fs::read_link(&current) else {
+                            return false;
+                        };
+                        resolved_parts.pop();
+                        let mut target_segments = Vec::new();
+                        for component in raw_target.components() {
+                            match component {
+                                std::path::Component::Normal(part) => {
+                                    target_segments
+                                        .push(LinkWalkSegment::Normal(part.to_os_string()));
+                                }
+                                std::path::Component::CurDir => {}
+                                std::path::Component::ParentDir => {
+                                    target_segments.push(LinkWalkSegment::Parent);
+                                }
+                                std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                                    return false
+                                }
+                            }
+                        }
+                        for next in target_segments.into_iter().rev() {
+                            pending.push_front(next);
+                        }
+                    }
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
+    true
+}
+
+fn create_variant_alias(
+    canonical_parent: &Path,
+    variant_path: &Path,
+    canonical_dir: &Path,
+    crate_name: &str,
+) -> Option<String> {
+    let created_canonical = !canonical_dir.exists();
+    std::fs::create_dir_all(canonical_dir).ok()?;
+    match crate::platform::fs::links::create(crate_name, variant_path, true) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return verify_existing_variant_alias(
+                canonical_parent,
+                variant_path,
+                canonical_dir,
+                crate_name,
+            );
+        }
+        Err(_) => {
+            if created_canonical {
+                let _ = std::fs::remove_dir(canonical_dir);
+            }
+            return None;
+        }
+    }
+    let resolved_canonical = canonical_dir.canonicalize().ok()?;
+    if resolved_canonical.parent() != Some(canonical_parent)
+        || variant_path.canonicalize().ok().as_ref() != Some(&resolved_canonical)
+    {
+        let _ = crate::platform::fs::links::remove(variant_path);
+        if created_canonical {
+            let _ = std::fs::remove_dir(canonical_dir);
+        }
+        return None;
+    }
+    Some(resolved_canonical.to_string_lossy().into_owned())
+}
+
+fn migrate_real_variant_dir(
+    canonical_parent: &Path,
+    variant_path: &Path,
+    canonical_dir: &Path,
+    entry_name: &str,
+    crate_name: &str,
+) -> Option<String> {
+    if !matches!(
+        crate::cache_lib::cargo_lock::probe(variant_path),
+        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(_))
+    ) {
+        return None;
+    }
+    if !canonical_dir.exists() {
+        promote_real_variant_dir(canonical_parent, variant_path, canonical_dir, crate_name)
+    } else {
+        retire_duplicate_real_variant_dir(
+            canonical_parent,
+            variant_path,
+            canonical_dir,
+            entry_name,
+            crate_name,
+        )
+    }
+}
+
+fn promote_real_variant_dir(
+    canonical_parent: &Path,
+    variant_path: &Path,
+    canonical_dir: &Path,
+    crate_name: &str,
+) -> Option<String> {
+    std::fs::rename(variant_path, canonical_dir).ok()?;
+    if crate::platform::fs::links::create(crate_name, variant_path, true).is_err() {
+        let _ = std::fs::rename(canonical_dir, variant_path);
+        return None;
+    }
+    let resolved_canonical = canonical_dir.canonicalize().ok();
+    let valid = resolved_canonical.as_ref().is_some_and(|resolved| {
+        resolved.parent() == Some(canonical_parent)
+            && variant_path.canonicalize().ok().as_ref() == Some(resolved)
+    });
+    if !valid {
+        let _ = crate::platform::fs::links::remove(variant_path);
+        let _ = std::fs::rename(canonical_dir, variant_path);
+        return None;
+    }
+    scrub_promoted_build_script_fingerprints(canonical_dir);
+    resolved_canonical.map(|resolved| resolved.to_string_lossy().into_owned())
+}
+
+fn retire_duplicate_real_variant_dir(
+    canonical_parent: &Path,
+    variant_path: &Path,
+    canonical_dir: &Path,
+    entry_name: &str,
+    crate_name: &str,
+) -> Option<String> {
+    if !matches!(
+        crate::cache_lib::cargo_lock::probe(canonical_dir),
+        Ok(crate::cache_lib::cargo_lock::CargoLockProbe::Idle(_))
+    ) {
+        return None;
+    }
+    let nonce = RETIRING_VARIANT_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let retired = canonical_parent.join(format!(
+        "{}{entry_name}-{}-{nonce}",
+        crate::cache_lib::dylint_libraries_gc::RETIRING_VARIANT_PREFIX,
+        std::process::id(),
+    ));
+    std::fs::rename(variant_path, &retired).ok()?;
+    if crate::platform::fs::links::create(crate_name, variant_path, true).is_err() {
+        let _ = std::fs::rename(&retired, variant_path);
+        return None;
+    }
+    let resolved_canonical = canonical_dir.canonicalize().ok();
+    let valid = resolved_canonical.as_ref().is_some_and(|resolved| {
+        resolved.parent() == Some(canonical_parent)
+            && variant_path.canonicalize().ok().as_ref() == Some(resolved)
+    });
+    if !valid {
+        let _ = crate::platform::fs::links::remove(variant_path);
+        let _ = std::fs::rename(&retired, variant_path);
+        return None;
+    }
+    let _ = std::fs::remove_dir_all(&retired);
+    resolved_canonical.map(|resolved| resolved.to_string_lossy().into_owned())
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_dir() && !crate::platform::fs::links::is_link_or_reparse(&meta))
+}
+
+/// Remove `run-build-script-*` fingerprint entries from a promoted build tree
+/// so Cargo re-executes build scripts against the new canonical target path
+/// instead of reusing cached absolute donor paths (mirrors
+/// `dylint_library_store_seed`). Never follows symlinks or NTFS reparse points.
+fn scrub_promoted_build_script_fingerprints(canonical_dir: &Path) {
+    let release_dir = canonical_dir.join("release");
+    if !is_real_dir(&release_dir) {
+        return;
+    }
+    let fingerprint_root = release_dir.join(".fingerprint");
+    if !is_real_dir(&fingerprint_root) {
+        return;
+    }
+    let Ok(packages) = std::fs::read_dir(&fingerprint_root) else {
+        return;
+    };
+    for pkg in packages.flatten() {
+        let pkg_path = pkg.path();
+        if !is_real_dir(&pkg_path) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&pkg_path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("run-build-script-"))
+            {
+                let path = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                let _ = if crate::platform::fs::links::is_link_or_reparse(&meta) {
+                    crate::platform::fs::links::remove(&path)
+                } else if meta.is_dir() {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                };
+            }
+        }
+    }
+}
+
 fn verify_existing_variant_alias(
+    canonical_parent: &Path,
     variant_path: &Path,
     canonical_dir: &Path,
     crate_name: &str,
@@ -534,7 +808,9 @@ fn verify_existing_variant_alias(
         return None;
     }
     let resolved_canonical = canonical_dir.canonicalize().ok()?;
-    if variant_path.canonicalize().ok().as_ref() == Some(&resolved_canonical) {
+    if resolved_canonical.parent() == Some(canonical_parent)
+        && variant_path.canonicalize().ok().as_ref() == Some(&resolved_canonical)
+    {
         Some(resolved_canonical.to_string_lossy().into_owned())
     } else {
         None
