@@ -728,7 +728,8 @@ fn report_and_shutdown_use_the_session_of_a_build_with_split_cache_roots() {
         "pub fn answer() -> u32 { 42 }\n",
     )
     .expect("write source");
-    let _guard = crate::agent_worktree_share::FixtureGuard::new(workdir.clone(), soldr_root.clone());
+    let _guard =
+        crate::agent_worktree_share::FixtureGuard::new(workdir.clone(), soldr_root.clone());
 
     let run = |args: &[&str], cwd: &Path| {
         let output = common::isolated_soldr_command()
