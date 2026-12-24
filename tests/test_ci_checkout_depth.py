@@ -31,6 +31,8 @@ BLOBLESS_JOBS = [
     ("ci.yml", "lint"),
     ("ci.yml", "windows-e2e-policy"),
     ("ci.yml", "wheel-cross-policy"),
+    # soldr#5201: ci-test's cargo-audit stage diffs against the merge base.
+    ("_build-and-test.yml", "build-and-test"),
 ]
 
 

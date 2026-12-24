@@ -15,6 +15,10 @@ wanted everywhere; only *blocking* is scoped:
 - **Reports without blocking** on any other pull request, with a loud warning
   naming the policy.
 
+`crates/soldr-cli/src/ci_test/audit_policy.rs` applies the same policy inside
+`soldr ci-test`; `ci/audit-policy-cases.json` holds the cases both must pass
+(soldr#5201). The copy stays because this gate runs the host's released soldr.
+
 Fails closed: if the merge base or the diff cannot be computed, a finding
 blocks.
 
@@ -57,7 +61,7 @@ def changed_paths(base_ref: str) -> list[str] | None:
             check=True,
         ).stdout.strip()
         diff = run_captured(
-            ["git", "diff", "--name-only", merge_base, "HEAD"],
+            ["git", "diff", "--no-renames", "--name-only", merge_base, "HEAD"],
             capture_output=True,
             text=True,
             check=True,

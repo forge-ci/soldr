@@ -1,9 +1,11 @@
+import json
 import unittest
 from pathlib import Path
 
 from _script_loader import load_script_module
 
 SCRIPT = Path(__file__).with_name("audit_policy.py")
+CASES = SCRIPT.parents[2] / "ci" / "audit-policy-cases.json"
 policy = load_script_module(SCRIPT, "audit_policy")
 
 
@@ -45,6 +47,17 @@ class AuditPolicyTests(unittest.TestCase):
         self.assertEqual(diffs, ["origin/main"])
         # A local run (no event) follows the PR rule.
         self.assertEqual(self.run_main(None, 1, ["src/lib.rs"])[0], 0)
+
+    def test_shared_policy_cases(self):
+        """soldr#5201: the Rust policy runs the same table."""
+        cases = json.loads(CASES.read_text(encoding="utf-8"))["cases"]
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case=case):
+                self.assertIs(
+                    policy.finding_blocks(case["event"], case["changed"]),
+                    case["blocks"],
+                )
 
     def test_an_unknown_diff_fails_closed(self):
         self.assertEqual(self.run_main("pull_request", 1, None)[0], 1)

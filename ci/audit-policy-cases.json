@@ -1,0 +1,19 @@
+{
+  "comment": "soldr#5201: the soldr#3785 cargo-audit blocking policy, as cases. .github/scripts/audit_policy.py and crates/soldr-cli/src/ci_test/audit_policy.rs both implement it and both test suites run every case. changed: null means the diff could not be computed.",
+  "cases": [
+    {"event": "push", "changed": ["README.md"], "blocks": true},
+    {"event": "schedule", "changed": ["README.md"], "blocks": true},
+    {"event": "workflow_dispatch", "changed": [], "blocks": true},
+    {"event": "merge_group", "changed": ["README.md"], "blocks": true},
+    {"event": "pull_request", "changed": [], "blocks": false},
+    {"event": "pull_request", "changed": ["crates/soldr-cli/src/lib.rs"], "blocks": false},
+    {"event": "pull_request", "changed": ["docs/Cargo.toml.md", "rust-toolchain.toml"], "blocks": false},
+    {"event": "pull_request", "changed": ["src/lib.rs", "Cargo.lock"], "blocks": true},
+    {"event": "pull_request", "changed": ["crates/soldr-cli/Cargo.toml"], "blocks": true},
+    {"event": "pull_request", "changed": ["crates\\soldr-cli\\Cargo.toml"], "blocks": true},
+    {"event": "pull_request", "changed": null, "blocks": true},
+    {"event": null, "changed": ["src/lib.rs"], "blocks": false},
+    {"event": null, "changed": ["Cargo.lock"], "blocks": true},
+    {"event": null, "changed": null, "blocks": true}
+  ]
+}
