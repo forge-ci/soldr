@@ -76,11 +76,11 @@ class ToolGuardTests(unittest.TestCase):
                 self.assertEqual(result.tool, "cargo")
 
     def test_allows_soldr_wrapped_rust_tool(self):
-        self.assertIsNone(check_command("soldr cargo test"))
+        self.assertIsNone(check_command("soldr cargo build"))
         self.assertIsNone(check_command("soldr --no-cache cargo build"))
         self.assertIsNone(check_command("soldr rustc --version"))
         self.assertIsNone(check_command("soldr rustfmt --check src/lib.rs"))
-        self.assertIsNone(check_command("uv run --no-project soldr cargo test"))
+        self.assertIsNone(check_command("uv run --no-project soldr cargo check"))
         self.assertIsNone(
             check_command("uv run --no-sync soldr rustfmt --check src/lib.rs")
         )
@@ -97,7 +97,7 @@ class ToolGuardTests(unittest.TestCase):
         for command in (
             "uv run script.py",
             "uv run python script.py",
-            "uv run pytest tests",
+            "uv run pytest tests/test_x.py",
             "uv run soldr cargo check",
         ):
             with self.subTest(command=command):
@@ -108,8 +108,13 @@ class ToolGuardTests(unittest.TestCase):
     def test_allows_guarded_uv_run_script(self):
         self.assertIsNone(check_command("uv run --no-project script.py"))
         self.assertIsNone(check_command("uv run --no-project python script.py"))
-        self.assertIsNone(check_command("uv run --no-sync pytest tests"))
-        self.assertIsNone(check_command("uv run --frozen pytest tests"))
+        # soldr#5203: named test files run directly; whole suites do not.
+        for flags in ("--no-sync", "--frozen", "--no-project --with pytest"):
+            focused = f"uv run {flags} pytest tests/test_x.py -k one"
+            with self.subTest(command=focused):
+                self.assertIsNone(check_command(focused))
+        suite = self._require_blocked("uv run --no-sync pytest tests")
+        self.assertEqual(suite.tool, "pytest")
 
     def test_repo_dev_loop_scripts_do_not_use_unsafe_uv_shapes(self):
         failures = []
@@ -117,7 +122,7 @@ class ToolGuardTests(unittest.TestCase):
             path = REPO_ROOT / name
             for line_number, raw_line in enumerate(path.read_text().splitlines(), 1):
                 line = raw_line.strip()
-                if not line or line.startswith("#"):
+                if not line or line.startswith(("#", "echo ")):
                     continue
                 if "uv sync" in line:
                     failures.append(f"{name}:{line_number}: {line}")
@@ -213,7 +218,7 @@ class ToolGuardTests(unittest.TestCase):
         # routing the *tool*, not forbidding env overrides.
         self.assertIsNone(check_command("SOLDR_TRUST_MODE=strict soldr cargo build"))
         self.assertIsNone(
-            check_command("CARGO_BUILD_JOBS=4 soldr cargo test --release")
+            check_command("CARGO_BUILD_JOBS=4 soldr cargo build --release")
         )
         self.assertIsNone(
             check_command("FOO=bar uv run --no-project soldr cargo check")

@@ -17,6 +17,7 @@ Exit codes:
 """
 
 import json
+import os
 import re
 import shlex
 import sys
@@ -180,8 +181,46 @@ def uv_run_has_rebuild_guard(parts):
 TEST_RUNNER_REASON = (
     "Use `soldr test` instead of running test suites directly. "
     "`soldr test` runs the validated DAG, supports `-p`/`-E`/`-- <args>` "
-    "filtering, and skips unchanged inputs."
+    "filtering, and skips unchanged inputs. For a focused Python check, name "
+    "the test files: `uv run --no-project --with pytest python -m pytest "
+    "tests/test_x.py -k name`."
 )
+
+
+def _uv_pytest_args(tokens):
+    """Return the arguments a `uv run ...` passes to pytest, or None.
+
+    Covers `uv run pytest`, `uv run python -m pytest` and `uv run -m pytest`.
+    A `--with pytest` requirement is not an invocation.
+    """
+    for index in range(2, len(tokens)):
+        if tokens[index] != "pytest":
+            continue
+        previous = tokens[index - 1]
+        if previous == "-m" or previous not in UV_RUN_FLAGS_WITH_VALUES:
+            return tokens[index + 1 :]
+    return None
+
+
+def _is_focused_pytest(args):
+    """True when pytest is given test files and no directory (soldr#5203).
+
+    `soldr test` cannot filter a Python run, so naming files is the way to
+    get one RED -> GREEN check. A directory, a glob or `$(...)` file list,
+    or no path, is a suite run.
+    """
+    has_file = False
+    for arg in args:
+        if arg.startswith("|"):
+            break
+        path = arg.split("::", 1)[0]
+        if os.path.isdir(path) or arg.startswith("$("):
+            return False
+        if path.endswith(".py"):
+            if any(char in path for char in "*?{"):
+                return False
+            has_file = True
+    return has_file
 
 
 def _check_direct_test_runner(tokens):
@@ -200,15 +239,12 @@ def _check_direct_test_runner(tokens):
         return (head, TEST_RUNNER_REASON)
     if head == "uv" and len(tokens) > 1 and tokens[1] == "run":
         target = uv_run_target(tokens)
-        if (
-            target == "pytest"
-            or target.endswith("/workspace_test.py")
-            or target == "ci/workspace_test.py"
-        ):
+        if target.endswith("/workspace_test.py"):
             return (target, TEST_RUNNER_REASON)
-        if target in {"python", "python3"} and (
-            "pytest" in tokens or "ci/workspace_test.py" in tokens
-        ):
+        if target in {"python", "python3"} and "ci/workspace_test.py" in tokens:
+            return ("ci/workspace_test.py", TEST_RUNNER_REASON)
+        pytest_args = _uv_pytest_args(tokens)
+        if pytest_args is not None and not _is_focused_pytest(pytest_args):
             return ("pytest", TEST_RUNNER_REASON)
     return None
 
