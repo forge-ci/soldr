@@ -770,7 +770,8 @@ jobs:
       # retired the stable-cook entry), so a saved generation no longer
       # exceeds the 2 GiB budget the gate checks. It runs `soldr gc maintain` in place (no copy) against the
       # source-built soldr, whose embedded zccache matches the store's version.
-      # soldr#4618: also on the node path, or the persistent slot grows without bound.
+      # soldr#4618: also on the node path, or the persistent store grows without bound.
+      # soldr#5247: with its own cap there, because later jobs start from this store.
       - name: Measure, prune and trim the Tier-2 zccache store (soldr#3120, soldr#3252)
         if: always() && steps.host_ci_cache_stop.outcome == 'success'
         timeout-minutes: 3
@@ -781,6 +782,7 @@ jobs:
             --store "$SOLDR_CACHE_DIR/cache/zccache/daemon-state" \
             --since-file "${{ runner.temp }}/zccache-unit-restored-at" \
             --prune-dead-version-dirs \
+            --cache-mode "$FORGE_CACHE_MODE" \
             --trim \
             --soldr "${{ runner.temp }}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
 

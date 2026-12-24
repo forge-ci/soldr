@@ -230,6 +230,73 @@ def test_the_trim_maintains_the_real_store_in_place(
     assert hit.read_bytes() == b"x" * 100, "the store is maintained in place"
 
 
+GIB = 1 << 30
+ACTIONS_CAP_BYTES = 3650722202
+OVERLAY_OPTIONS = "rw,lowerdir=/lower,upperdir=/upper,workdir=/work"
+
+
+def _maintained_cap(tmp_path: Path, *extra: str) -> int:
+    """The disk budget `main --trim` hands `soldr gc maintain`, with no --cap-bytes."""
+    store = tmp_path / "root" / "cache" / "zccache" / "daemon-state"
+    _file(store / "embedded-v1" / "v1.13.22" / "artifacts" / "hit", 100)
+    args = ["--store", str(store), "--since-file", str(tmp_path / "absent")]
+    args += ["--trim", "--soldr", str(_fake_trim_soldr(tmp_path)), *extra]
+    assert measure.main(args) == 0
+    record = (tmp_path / "fake-trim-record.json").read_text(encoding="utf-8")
+    return int(json.loads(record)["cap"])
+
+
+def _mountinfo(tmp_path: Path, fstype: str, options: str) -> str:
+    """A mountinfo file whose only non-root mount covers the store."""
+    path = tmp_path / "mountinfo"
+    path.write_text(
+        "1 0 0:1 / / rw - overlay overlay rw,upperdir=/u\n"
+        f"2 1 0:2 / {tmp_path / 'root'} rw - {fstype} none {options}\n",
+        encoding="utf-8",
+    )
+    return str(path)
+
+
+def test_the_node_path_keeps_an_11_gib_working_set(tmp_path: Path) -> None:
+    # soldr#5247: the persistent Dell store was trimmed to the Actions cap, so
+    # every later job missed the artifacts the one before it had just stored.
+    mounts = _mountinfo(tmp_path, "overlay", OVERLAY_OPTIONS)
+    cap = _maintained_cap(tmp_path, "--cache-mode", "node", "--mountinfo", mounts)
+    # zccache evicts to 80% of the budget once usage reaches it, so the working
+    # set must fit under that mark and not only under the cap.
+    assert cap * 80 // 100 >= 11 * GIB
+    # Still bounded: see node_store_cap_rationale for the ceiling.
+    assert cap <= 16 * GIB
+
+
+def test_the_actions_path_still_trims_to_the_actions_cap(tmp_path: Path) -> None:
+    mounts = _mountinfo(tmp_path, "overlay", OVERLAY_OPTIONS)
+    for mode in ("actions", "none", ""):
+        cap = _maintained_cap(tmp_path, "--cache-mode", mode, "--mountinfo", mounts)
+        assert cap == ACTIONS_CAP_BYTES
+    assert _maintained_cap(tmp_path) == ACTIONS_CAP_BYTES
+
+
+def test_a_node_store_shared_by_slots_keeps_the_actions_cap(tmp_path: Path) -> None:
+    # A shared-writable mount holds one store per slot, and a host declares 54
+    # or more slots, so the larger cap would multiply.
+    mounts = _mountinfo(tmp_path, "xfs", "rw")
+    cap = _maintained_cap(tmp_path, "--cache-mode", "node", "--mountinfo", mounts)
+    assert cap == ACTIONS_CAP_BYTES
+
+
+def test_an_explicit_cap_wins_on_the_node_path(tmp_path: Path) -> None:
+    mounts = _mountinfo(tmp_path, "overlay", OVERLAY_OPTIONS)
+    node = ("--cache-mode", "node", "--mountinfo", mounts)
+    assert _maintained_cap(tmp_path, *node, "--cap-bytes", "4321") == 4321
+
+
+def test_the_gate_passes_its_cache_mode_to_the_trim() -> None:
+    workflow = REPO_ROOT / ".github" / "workflows" / "_build-and-test.yml"
+    step = workflow.read_text(encoding="utf-8").split("measure_zccache_working_set.py ")
+    assert '--cache-mode "$FORGE_CACHE_MODE"' in step[-1].split("- name:")[0]
+
+
 def test_main_trim_requires_soldr(tmp_path: Path, capsys) -> None:
     store = _store(tmp_path)
     code = measure.main(

@@ -394,8 +394,17 @@ ownership group, and per group records the ownership `entries` that
 (`lru`, `newest`, `newest-per-lineage`, or none = never evicted for budget);
 `ci.toml`'s own `evict` accepts only `"lru"`. `zccache-unit` also keeps
 `store_cap_bytes`, the uncompressed on-disk trim cap of the zccache store,
-which is a different quantity from its compressed Actions footprint. A
-group's allocation is the sum of its members' footprints, so the janitor
+which is a different quantity from its compressed Actions footprint, and
+`node_store_cap_bytes`, the cap used instead on the Forge node path
+(soldr#5247). There the trimmed store is not saved to Actions. The host
+publishes it as one read-only generation per repo and ref after a successful
+trusted job (`push`, `merge_group`, `schedule`, `workflow_dispatch`), and later
+jobs on that host, PR jobs included, start from a private overlay of it. A PR
+job's own writes and trim are discarded. zccache evicts to 80% of the cap, so
+size the cap at 1.25 times the working set. `node_store_cap_rationale` records
+the floor and ceiling behind the current value.
+
+A group's allocation is the sum of its members' footprints, so the janitor
 still pools, for example, the nine experiment-lane prefixes under one
 allocation.
 

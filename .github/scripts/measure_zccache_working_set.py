@@ -40,6 +40,11 @@ whole zccache version trees that this run touched zero files of. See
 `prune_dead_version_dirs` for the guards. After soldr#3213 aligned the
 bootstrap pin, the gate measured `v1.13.21` at 3.09 GiB with 0 bytes touched.
 
+**Trim cap.** `store_cap_bytes` in `ci/cache-ownership.json`, sized for the
+Actions save. On the Forge node cache (`--cache-mode node`) nothing is saved to
+Actions, and the published store is what the next job starts from, so
+`node_store_cap_bytes` applies there instead (soldr#5247).
+
 Always exits 0 once arguments parse.
 """
 
@@ -57,8 +62,19 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from forge_env import (  # noqa: E402  # pylint: disable=wrong-import-position
+    CacheMode,
+    parse_cache_mode,
+)
+from forge_mounts import (  # noqa: E402  # pylint: disable=wrong-import-position
+    MountSharing,
+    mount_sharing,
+    read_mountinfo,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -248,6 +264,35 @@ def default_cap_bytes(manifest_path: pathlib.Path, reserve_bytes: int) -> int:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     family = manifest["family_groups"][FAMILY]
     return int(family["store_cap_bytes"]) - reserve_bytes
+
+
+def is_node_store(
+    cache_mode: CacheMode | None, store: pathlib.Path, mountinfo: pathlib.Path
+) -> bool:
+    """Whether `store` is the one store a Forge host publishes to later jobs.
+
+    A shared-writable mount is excluded: it holds a store per runner slot, so a
+    larger cap there would be multiplied by the slot count (soldr#5247).
+    """
+    if cache_mode is not CacheMode.NODE:
+        return False
+    sharing = mount_sharing(store.resolve(), read_mountinfo(mountinfo))
+    return sharing is MountSharing.PRIVATE_OVERLAY
+
+
+def node_cap_bytes(manifest_path: pathlib.Path) -> int:
+    """The trim cap for the Forge node store: `node_store_cap_bytes`."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return int(manifest["family_groups"][FAMILY]["node_store_cap_bytes"])
+
+
+def trim_cap_bytes(args: argparse.Namespace) -> int:
+    """The cap for this run: explicit, else the node cap, else the Actions cap."""
+    if args.cap_bytes:
+        return args.cap_bytes
+    if is_node_store(parse_cache_mode(args.cache_mode), args.store, args.mountinfo):
+        return node_cap_bytes(args.manifest)
+    return default_cap_bytes(args.manifest, args.reserve_bytes)
 
 
 def read_since(path: pathlib.Path) -> float | None:
@@ -480,6 +525,14 @@ def main(argv: list[str] | None = None) -> int:
         "before the save (modifies the store, soldr#3252)",
     )
     parser.add_argument("--cap-bytes", type=int)
+    parser.add_argument(
+        "--cache-mode",
+        default="",
+        help="FORGE_CACHE_MODE; `node` selects node_store_cap_bytes (soldr#5247)",
+    )
+    parser.add_argument(
+        "--mountinfo", type=pathlib.Path, default=pathlib.Path("/proc/self/mountinfo")
+    )
     parser.add_argument("--reserve-bytes", type=int, default=DEFAULT_RESERVE_BYTES)
     parser.add_argument(
         "--manifest",
@@ -490,7 +543,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    cap_bytes = args.cap_bytes or default_cap_bytes(args.manifest, args.reserve_bytes)
+    cap_bytes = trim_cap_bytes(args)
     if not args.store.is_dir():
         print(f"no object store at {args.store} -- nothing to measure")
         return 0

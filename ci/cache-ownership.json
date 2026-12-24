@@ -136,6 +136,8 @@
       "evict": "newest",
       "evict_rationale": "Only the newest main generation is restored by a required job (restore-keys pick the newest match), so older generations are evicted least-recently-used first until the family fits. The keys end in a lockfile hash whose letters defeat newest-per-lineage digit normalization (soldr#3458).",
       "store_cap_bytes": 3650722202,
+      "node_store_cap_bytes": 15032385536,
+      "node_store_cap_rationale": "The trim cap on the Forge node path (soldr#5247): 14 GiB. Nothing there is saved to Actions; the host packs the trimmed store into one EROFS generation per repo and ref, and every later job on that host starts from it. Floor: zccache evicts to 80% of the budget, and 17 trims on 2026-12-22..24 saw at most 10.82 GiB in the trimmed store, so the cap must be at least 13.5 GiB. Ceiling: gh-runner's image shadow budget on dell-fsx3mn2 was seen as low as 17 GB (gh-runner#1545). The same generation carries about 14 GiB this cap does not govern (the bootstrap soldr's store and SDKs), and one generation of 17.7 GB packed to 7.6 GB, so 14 GiB gives an image of about 12 GiB (13 GB), while 24 GiB gives about 16.4 GiB (17.6 GB) and would not fit.",
       "entries": [
         "build-and-test-zccache-unit"
       ],
