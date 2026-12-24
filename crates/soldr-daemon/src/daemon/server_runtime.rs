@@ -596,6 +596,8 @@ async fn flush_shutdown_stores(paths: &SoldrPaths, state: &Arc<State>) {
     // any other shutdown work so pending writes flush through.
     record_shutdown_phase(paths, state, LifecycleEventKind::ShutdownPhaseCompileService);
     shutdown_compile_service(state).await;
+    // soldr#5255: compiles have drained; write out their report and trace lines.
+    crate::line_appender::flush_all(crate::line_appender::SHUTDOWN_FLUSH_LIMIT).await;
     record_shutdown_phase(paths, state, LifecycleEventKind::ShutdownPhaseDurability);
     if let Err(error) = soldr_platform::durability::flush_process().await {
         warn_shutdown_error("daemon durability drain failed", error);
@@ -705,6 +707,9 @@ async fn fast_exit_on_signal(
         crate::daemon::sigterm_flush::SIGTERM_FAST_FLUSH_BUDGET,
     )
     .await;
+    // Queued report and trace lines get whatever is left of the budget.
+    let left = crate::daemon::sigterm_flush::SIGTERM_FAST_FLUSH_BUDGET;
+    crate::line_appender::flush_all(left.saturating_sub(report.elapsed)).await;
     let mut exit = crate::daemon::lifecycle::DaemonExitRecord::from_identity(
         &state.exit_identity(),
         crate::daemon::lifecycle::DaemonExitReason::Signal,

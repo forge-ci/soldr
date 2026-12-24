@@ -14,53 +14,79 @@
 //! Loaded by `bench/parse_compile_trace.py` (or any JSONL reader) for
 //! per-phase p50/p99/total analysis.
 
-use crate::platform::sync::Mutex;
+use crate::line_appender::{LineAppender, Sink};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-static TRACE_FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+static TRACE: OnceLock<Option<(PathBuf, LineAppender)>> = OnceLock::new();
 
-fn init() -> Option<Mutex<std::fs::File>> {
-    let path = soldr_core::core::EnvKey::SoldrDaemonTrace.get_os()?;
-    let path = PathBuf::from(path);
+/// Opens the trace file on the first line and keeps it open. Runs on the
+/// writer thread, so a stalled disk never blocks a compile (soldr#5255).
+fn trace_sink() -> Sink {
+    let mut file: Option<std::io::Result<std::fs::File>> = None;
+    Box::new(
+        move |path, line| match file.get_or_insert_with(|| open(path)) {
+            Ok(file) => file.write_all(line),
+            Err(_) => Ok(()),
+        },
+    )
+}
+
+fn open(path: &Path) -> std::io::Result<std::fs::File> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    match std::fs::OpenOptions::new()
+    let opened = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&path)
-    {
-        Ok(file) => {
-            // One-line startup confirmation so the harness can verify
-            // the daemon process actually picked up the env var.
-            eprintln!(
-                "soldr-daemon: SOLDR_DAEMON_TRACE active, writing to {}",
-                path.display()
-            );
-            Some(Mutex::new(file))
-        }
+        .open(path);
+    match &opened {
+        // One-line startup confirmation so the harness can verify
+        // the daemon process actually picked up the env var.
+        Ok(_) => eprintln!(
+            "soldr-daemon: SOLDR_DAEMON_TRACE active, writing to {}",
+            path.display()
+        ),
+        Err(e) => eprintln!(
+            "soldr-daemon: SOLDR_DAEMON_TRACE set to {} but open failed: {e}",
+            path.display()
+        ),
+    }
+    opened
+}
+
+fn init() -> Option<(PathBuf, LineAppender)> {
+    let path = PathBuf::from(soldr_core::core::EnvKey::SoldrDaemonTrace.get_os()?);
+    match LineAppender::start("soldr-compile-trace", trace_sink()) {
+        Ok(writer) => Some((path, writer)),
         Err(e) => {
-            eprintln!(
-                "soldr-daemon: SOLDR_DAEMON_TRACE set to {} but open failed: {e}",
-                path.display()
-            );
+            eprintln!("soldr-daemon: could not start the trace writer: {e}");
             None
         }
     }
 }
 
-fn writer() -> Option<&'static Mutex<std::fs::File>> {
-    TRACE_FILE.get_or_init(init).as_ref()
+fn writer() -> Option<&'static (PathBuf, LineAppender)> {
+    TRACE.get_or_init(init).as_ref()
 }
 
-/// Append a single phase-record line to the trace file. No-op when
-/// `SOLDR_DAEMON_TRACE` is unset. Errors are silently dropped — the
-/// trace file is diagnostic-only and must never block compile work.
+/// Write out queued trace lines before the daemon exits.
+pub(crate) async fn flush() {
+    if let Some(Some((_, writer))) = TRACE.get() {
+        writer.flush().await;
+    }
+}
+
+/// Queue a single phase-record line for the trace file. No-op when
+/// `SOLDR_DAEMON_TRACE` is unset. The trace file is diagnostic-only and must
+/// never block compile work: write errors are ignored, and a full queue drops
+/// the line and counts it.
 pub fn record(phase: &str, micros: u64, compile_id: &str) {
-    let Some(file_mu) = writer() else { return };
+    let Some((path, writer)) = writer() else {
+        return;
+    };
     let ts_ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -71,10 +97,7 @@ pub fn record(phase: &str, micros: u64, compile_id: &str) {
         escape(compile_id),
         nl = "\n",
     );
-    {
-        let mut guard = file_mu.lock();
-        let _ = guard.write_all(line.as_bytes());
-    }
+    writer.append(path, line.into_bytes());
 }
 
 fn escape(s: &str) -> String {

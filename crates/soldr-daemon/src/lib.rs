@@ -30,6 +30,7 @@ pub mod daemon;
 pub mod frontend_budget;
 pub(crate) mod history_admission;
 pub(crate) mod host_slot_pool;
+pub(crate) mod line_appender;
 pub(crate) mod memory_estimate;
 pub(crate) mod oom_evidence;
 pub(crate) mod resident_compile_admission;
