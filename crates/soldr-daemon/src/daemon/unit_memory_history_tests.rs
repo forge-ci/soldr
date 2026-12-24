@@ -278,7 +278,8 @@ fn corrupt_fjall_dir_recovers_cleanly_without_panicking() {
 #[test]
 fn a_write_slower_than_the_hold_limit_does_not_abort_the_daemon() {
     let module = module_path!().split_once("::").expect("crate prefix").1;
-    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+    let mut command = std::process::Command::new(std::env::current_exe().expect("test executable"));
+    command
         .args([
             "--exact",
             &format!("{module}::slow_write_child"),
@@ -288,8 +289,9 @@ fn a_write_slower_than_the_hold_limit_does_not_abort_the_daemon() {
         .env(
             crate::core::env::EnvKey::SoldrLockHoldLimitSecs.name(),
             "1",
-        )
-        .output()
+        );
+    // nextest's slow-timeout bounds a hang first; this is only a backstop.
+    let output = crate::platform::wait::output_for(&mut command, Duration::from_secs(600))
         .expect("run child test");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
