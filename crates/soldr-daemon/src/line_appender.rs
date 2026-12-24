@@ -122,6 +122,9 @@ impl LineAppender {
         if self.tx.send(Command::Flush(done)).await.is_ok() {
             let _ = flushed.await;
         }
+        if self.dropped() > 0 {
+            kernal_api::log::tracing::warn!(dropped = self.dropped(), "writer queue dropped lines");
+        }
     }
 
     /// Lines discarded because the queue was full.
