@@ -54,5 +54,11 @@ error: `evict_through_two_helpers` opens a SQLite connection on every call (via 
 LL |         evict_through_two_helpers(*key);
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: aborting due to 9 previous errors
+error: `open_with_question_mark` returns a freshly opened SQLite connection, inside a loop body; open the SQLite handle once outside the loop and reuse it (soldr#5148)
+  --> $DIR/loops.rs:56:17
+   |
+LL |         let _ = open_with_question_mark();
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 10 previous errors
 

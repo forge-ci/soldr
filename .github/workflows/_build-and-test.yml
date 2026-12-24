@@ -105,6 +105,10 @@ jobs:
         with:
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
           submodules: recursive
+          # soldr#5201: ci-test's cargo-audit stage diffs HEAD against the merge
+          # base. A shallow clone has none, so every advisory blocked the PR.
+          fetch-depth: 0
+          filter: blob:none
       - name: Enable Windows long paths
         if: runner.os == 'Windows'
         uses: ./.github/actions/windows-long-paths

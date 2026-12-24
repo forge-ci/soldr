@@ -4,7 +4,8 @@
 //! An unconditional audit gate turns every open PR red at that moment, even
 //! PRs that touch no dependency. The report is still printed everywhere; only
 //! *blocking* is scoped, exactly as `.github/scripts/audit_policy.py` scopes it
-//! for the local gate (the two must stay in step):
+//! for the local gate. Both test suites run `ci/audit-policy-cases.json`, so
+//! the two cannot drift (soldr#5201):
 //!
 //! - **Blocks** on any event that is not a pull request (a push to `main`, a
 //!   release-candidate dispatch, a schedule).
@@ -80,7 +81,12 @@ fn non_empty(value: Option<String>) -> Option<String> {
 fn changed_paths(workspace_root: &Path, base_ref: &str) -> Option<Vec<String>> {
     let merge_base = git_stdout(workspace_root, &["merge-base", base_ref, "HEAD"])?;
     let merge_base = merge_base.trim();
-    let diff = git_stdout(workspace_root, &["diff", "--name-only", merge_base, "HEAD"])?;
+    // `--no-renames` lists both sides of a moved manifest, and needs no blobs
+    // in CI's partial clone.
+    let diff = git_stdout(
+        workspace_root,
+        &["diff", "--no-renames", "--name-only", merge_base, "HEAD"],
+    )?;
     Some(
         diff.lines()
             .filter(|line| !line.trim().is_empty())

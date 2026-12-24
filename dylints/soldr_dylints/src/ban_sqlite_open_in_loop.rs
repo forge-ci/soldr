@@ -16,7 +16,9 @@
 //! 1. **Opener shape** -- a call whose return value (with `Result` / `Option`
 //!    peeled) owns a `rusqlite::Connection`, transitively through fields or
 //!    generic arguments, while none of its inputs already owns one. The input
-//!    rule keeps transfers (`Option::take`, newtype constructors) out.
+//!    rule keeps transfers (`Option::take`, newtype constructors) out. The
+//!    `from_residual` call that `?` desugars to is out too: it returns the
+//!    function's own type but only ever carries the error (soldr#5200).
 //! 2. **Wrapper shape** -- a call to a free function `f` whose module also
 //!    defines `f_in`. That is the workspace's open-vs-reuse naming
 //!    convention: `f(path)` opens internally, `f_in(&handle)` reuses.
@@ -221,6 +223,9 @@ fn direct_open_reason<'tcx>(
         return Some(format!(
             "opens a connection per call; call `{reuse}` with a handle opened once"
         ));
+    }
+    if cx.tcx.lang_items().from_residual_fn() == Some(callee) {
+        return None;
     }
     is_opener(cx, typeck, expr).then(|| "returns a freshly opened SQLite connection".to_string())
 }

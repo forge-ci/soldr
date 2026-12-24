@@ -159,13 +159,7 @@ impl BrokerLease {
         let owner_start_token = current_process_start_token();
         let boot_id = running_process::broker::host_identity::current().boot_id;
         let mut nonce = [0_u8; 16];
-        // No `?` in this function: the Dylint `ban_sqlite_open_in_loop` reads
-        // its desugared `FromResidual::from_residual` as an opener because the
-        // `Ok` type owns a connection, which would mark every caller as
-        // opening per call.
-        if let Err(error) = kernal_api::random::SecureRandom::fill(&mut nonce) {
-            return Err(BrokerLeaseError::Random(error));
-        }
+        kernal_api::random::SecureRandom::fill(&mut nonce).map_err(BrokerLeaseError::Random)?;
         let mut recovered_corruption = false;
         let mut last_known_holder = None;
         // The ceiling bounds *retrying*, not whether we try at all. Everything
