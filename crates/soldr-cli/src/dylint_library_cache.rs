@@ -9,6 +9,89 @@ use crate::core::SoldrPaths;
 pub(crate) const BUILDING_LIBRARIES: &str = "DYLINT_BUILDING_LIBRARIES";
 pub(crate) const SOURCE_ROOT: &str = "SOLDR_DYLINT_LIBRARY_SOURCE_ROOT";
 
+/// Whether `DYLINT_BUILDING_LIBRARIES` is explicitly truthy in the current
+/// process environment (set by `cargo-dylint` <= 6.3 and `soldr ci-test`).
+pub(crate) fn explicit_building_libraries_env() -> bool {
+    crate::core::EnvKey::DylintBuildingLibraries
+        .var()
+        .is_ok_and(|value| crate::core::flag_value(&value))
+}
+
+/// Shared predicate for Dylint lint-library Cargo builds (soldr#5202).
+///
+/// `cargo-dylint` 6.6 dropped `DYLINT_BUILDING_LIBRARIES=1` from its nested
+/// `cargo build --release --target-dir <dir>` while still inheriting Soldr's
+/// active Dylint scope (`SOLDR_DYLINT_TOOLCHAIN`, soldr#5168).
+pub(crate) fn is_nested_library_build(args: &[String]) -> bool {
+    is_nested_library_build_with_scope(
+        args,
+        crate::dylint_toolchain::active_scope_channel().is_some(),
+    )
+}
+
+/// Pure-scope variant of [`is_nested_library_build`] for callers that already
+/// resolved whether a Dylint scope is active.
+///
+/// Both branches require `cargo build` so non-build nested Cargo invocations
+/// (`cargo metadata`, `cargo check`, `cargo dylint`, `cargo test`) inheriting
+/// `DYLINT_BUILDING_LIBRARIES=1` or an active Dylint scope never trigger
+/// library-build-only behavior.
+pub(crate) fn is_nested_library_build_with_scope(args: &[String], in_dylint_scope: bool) -> bool {
+    (explicit_building_libraries_env() || in_dylint_scope)
+        && matches!(
+            soldr_core::cargo_args::ParsedCargoInvocation::parse(args).subcommand,
+            Some(soldr_core::cargo_args::CargoSubcommand::Builtin(
+                soldr_core::cargo_args::BuiltinCargoVerb::Build
+            ))
+        )
+}
+
+/// Propagate `DYLINT_BUILDING_LIBRARIES=1` onto a nested lint-library build
+/// command so the rustc wrapper (`session_transport::apply_compile_root`)
+/// still recognizes it under `cargo-dylint` 6.6+ (soldr#5202).
+pub(crate) fn propagate_building_libraries_env(
+    command: &mut Command,
+    args: &[String],
+    in_dylint_scope: bool,
+) {
+    if is_nested_library_build_with_scope(args, in_dylint_scope) {
+        command.env_key(crate::core::EnvKey::DylintBuildingLibraries, "1");
+    }
+}
+
+/// Dylint execution flags needed when finalizing the child zccache plan.
+#[derive(Clone, Copy)]
+pub(crate) struct DylintCacheScope {
+    pub(crate) active: bool,
+    pub(crate) dependency_cook: bool,
+}
+
+impl DylintCacheScope {
+    pub(crate) const fn new(active: bool, dependency_cook: bool) -> Self {
+        Self {
+            active,
+            dependency_cook,
+        }
+    }
+}
+
+/// Apply nested library-build cache environment (marker propagation and
+/// `ZCCACHE_WORKTREE_ROOT` remap) after the zccache plan is finalized,
+/// skipping `soldr dylint cook` dependency-cook builds.
+pub(crate) fn apply_library_build_cache_env(command: &mut Command, scope: DylintCacheScope) {
+    if scope.dependency_cook {
+        return;
+    }
+    let args = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    if is_nested_library_build_with_scope(&args, scope.active) {
+        propagate_building_libraries_env(command, &args, scope.active);
+        apply_target_remap(command, &args);
+    }
+}
+
 /// Homes follow the selected compiler, including when the caller checkout has
 /// a `.cargo/config.toml` directory that is not a registry/toolchain home.
 pub(crate) fn apply_homes(

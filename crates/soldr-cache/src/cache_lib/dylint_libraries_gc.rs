@@ -39,6 +39,10 @@ pub const DEFAULT_KEEP_VARIANTS_PER_CRATE: usize = 2;
 /// retained per lint crate inside each surviving closure (soldr#5243).
 pub const DEFAULT_KEEP_SYMLINKS_PER_CRATE: usize = 16;
 
+/// Prefix for same-closure temporary directories created while retiring a
+/// duplicate real variant directory into a canonical symlink (soldr#5243).
+pub const RETIRING_VARIANT_PREFIX: &str = ".retiring-";
+
 const LOCKS_DIR: &str = ".locks";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -384,14 +388,16 @@ pub fn prune_closure_inner_variants(
         }
     };
 
-    let (dir_groups, link_groups) = scan_inner_variants(closure_dir, now, &mut result.report);
-    let (dir_candidates, link_candidates) = select_inner_variant_candidates(
+    let (dir_groups, link_groups, retiring_dirs) =
+        scan_inner_variants(closure_dir, now, &mut result.report);
+    let (mut dir_candidates, link_candidates) = select_inner_variant_candidates(
         dir_groups,
         link_groups,
         variant_max_age,
         keep_variants_per_crate,
         &mut result.report,
     );
+    dir_candidates.extend(retiring_dirs);
 
     for path in dir_candidates {
         evict_inner_variant_dir(path, dry_run, &mut result);
@@ -434,16 +440,16 @@ fn closure_has_any_variant_entry(closure_dir: &Path) -> bool {
         return true;
     };
     entries.flatten().any(|entry| {
-        entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| variant_crate_name(name).is_some())
+        entry.file_name().to_str().is_some_and(|name| {
+            variant_crate_name(name).is_some() || name.starts_with(RETIRING_VARIANT_PREFIX)
+        })
     })
 }
 
 type InnerVariantScan = (
     BTreeMap<String, Vec<InnerVariantDir>>,
     BTreeMap<String, Vec<InnerVariantLink>>,
+    Vec<PathBuf>,
 );
 
 fn scan_inner_variants(
@@ -454,10 +460,11 @@ fn scan_inner_variants(
     let Ok(entries) = fs::read_dir(closure_dir) else {
         report.retained += 1;
         report.failed += 1;
-        return (BTreeMap::new(), BTreeMap::new());
+        return (BTreeMap::new(), BTreeMap::new(), Vec::new());
     };
     let mut dir_groups: BTreeMap<String, Vec<InnerVariantDir>> = BTreeMap::new();
     let mut link_groups: BTreeMap<String, Vec<InnerVariantLink>> = BTreeMap::new();
+    let mut retiring_dirs: Vec<PathBuf> = Vec::new();
     for entry in entries {
         let Ok(entry) = entry else {
             report.failed += 1;
@@ -466,10 +473,20 @@ fn scan_inner_variants(
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
+        let path = entry.path();
+        if name.starts_with(RETIRING_VARIANT_PREFIX) {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                report.failed += 1;
+                continue;
+            };
+            if meta.is_dir() && !is_link_or_reparse(&meta) {
+                retiring_dirs.push(path);
+            }
+            continue;
+        }
         let Some(crate_name) = variant_crate_name(&name) else {
             continue;
         };
-        let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
             report.failed += 1;
             continue;
@@ -501,7 +518,8 @@ fn scan_inner_variants(
             .or_default()
             .push(InnerVariantDir { path, age });
     }
-    (dir_groups, link_groups)
+    retiring_dirs.sort();
+    (dir_groups, link_groups, retiring_dirs)
 }
 
 fn select_inner_variant_candidates(

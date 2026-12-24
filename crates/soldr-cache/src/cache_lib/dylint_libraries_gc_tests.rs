@@ -635,3 +635,51 @@ fn prune_closure_inner_variants_accepts_canonical_closure_under_symlinked_ancest
     assert_eq!(res.report.failed, 0, "{res:?}");
     assert!(!stale_variant.exists());
 }
+
+/// soldr#5243 follow-up: crash-orphaned `.retiring-*` directories left behind
+/// by interrupted variant migration are reaped under the parent closure lock
+/// and `.cargo-lock` probe.
+#[test]
+fn crash_orphaned_retiring_variant_dirs_are_reaped_inside_surviving_closure() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(tmp.path().join("owned"));
+    let now = SystemTime::UNIX_EPOCH + 100 * DAY;
+
+    let closure_name = "nightly-2026-11-13-x86_64-unknown-linux-gnu-909fca1f8b245539";
+    let closure = make_closure(&paths.root, closure_name, now - HOUR);
+    let canonical = make_inner_variant(&closure, "ban_dirs_home_dir", &[b'k'; 256], now - HOUR);
+    let orphan_idle = make_inner_variant(
+        &closure,
+        ".retiring-ban_dirs_home_dir-1111111111111111-42",
+        &[b'r'; 1024],
+        now - HOUR,
+    );
+    let orphan_busy = make_inner_variant(
+        &closure,
+        ".retiring-ban_dirs_home_dir-2222222222222222-43",
+        &[b'b'; 1024],
+        now - HOUR,
+    );
+    let busy_lock = orphan_busy.join("release").join(".cargo-lock");
+    fs::write(&busy_lock, b"").unwrap();
+    let _busy_guard = try_lock_exclusive_owned(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&busy_lock)
+            .unwrap(),
+    )
+    .unwrap();
+
+    let report = sweep_default(&paths, now);
+    assert_eq!(report.removed, 1, "{report:?}");
+    assert_eq!(report.retained, 1, "{report:?}");
+    assert_eq!(report.failed, 0, "{report:?}");
+    assert!(report.bytes_reclaimed >= 1024, "{report:?}");
+    assert!(canonical.is_dir(), "canonical dir must survive");
+    assert!(!orphan_idle.exists(), "idle .retiring-* dir must be reaped");
+    assert!(
+        orphan_busy.is_dir(),
+        "cargo-locked .retiring-* must survive"
+    );
+}
