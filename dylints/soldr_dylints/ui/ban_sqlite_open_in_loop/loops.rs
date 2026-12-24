@@ -46,7 +46,19 @@ fn opens_through_local_helpers(keys: &[u32]) {
     }
 }
 
+fn open_with_question_mark() -> Result<rusqlite::Handle, ()> {
+    let handle = rusqlite::open_handle("state.sqlite3")?;
+    Ok(handle)
+}
+
+fn opens_behind_question_mark(keys: &[u32]) {
+    for _ in keys {
+        let _ = open_with_question_mark();
+    }
+}
+
 fn main() {
+    opens_behind_question_mark(&[1]);
     opens_through_local_helpers(&[1]);
     opens_in_for(&[1]);
     opens_in_while_and_loop(1);
