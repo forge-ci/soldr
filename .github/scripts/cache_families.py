@@ -18,7 +18,9 @@ group, and per group records:
   own `evict` only accepts `"lru"`, so the policies this janitor needs beyond
   it cannot be spelled there;
 * `store_cap_bytes` (zccache-unit only) -- the ON-DISK trim cap of the
-  zccache store, a different quantity from its compressed Actions footprint.
+  zccache store, a different quantity from its compressed Actions footprint;
+* `node_store_cap_bytes` (zccache-unit only) -- the same cap on the Forge node
+  path, where the store is published to later jobs and never saved to Actions.
 
 `compose_budget` returns the janitor's historical `budget` shape: a group's
 `key_prefixes` are its members' prefixes and its `max_bytes` is the SUM of
