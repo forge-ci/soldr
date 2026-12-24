@@ -2,6 +2,7 @@
 //! the daemon-private `zackees/fjall` KV store (`unit-memory-kv/`).
 
 use super::*;
+use soldr_core::core::CommandEnvExt as _;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -286,7 +287,7 @@ fn a_write_slower_than_the_hold_limit_does_not_abort_the_daemon() {
             "--ignored",
             "--nocapture",
         ])
-        .env(crate::core::env::EnvKey::SoldrLockHoldLimitSecs.name(), "1");
+        .env_key(soldr_core::core::EnvKey::SoldrLockHoldLimitSecs, "1");
     // nextest's slow-timeout bounds a hang first; this is only a backstop.
     let output = crate::platform::wait::output_for(&mut command, Duration::from_secs(600))
         .expect("run child test");
