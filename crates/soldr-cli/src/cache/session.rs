@@ -4,7 +4,7 @@
 
 use crate::core::{SoldrError, SoldrPaths};
 use crate::daemon::protocol::{CacheFlushInfo, CompileStatsInfo};
-use crate::zccache::managed_zccache_cache_dir;
+use crate::zccache::{managed_zccache_cache_dir, session_cache_dir};
 use crate::JSON_SCHEMA_VERSION;
 use serde::Serialize;
 
@@ -93,7 +93,7 @@ pub(crate) async fn run_session_start_command(
     json: bool,
 ) -> Result<(), SoldrError> {
     let paths = SoldrPaths::new()?;
-    let zccache_dir = managed_zccache_cache_dir(&paths)?;
+    let zccache_dir = session_cache_dir(&paths)?;
     std::fs::create_dir_all(&zccache_dir)?;
     std::fs::create_dir_all(zccache_dir.join("logs"))?;
 
@@ -517,7 +517,7 @@ pub(crate) fn run_session_end_command(
     validate_session_id(&session_id)?;
 
     let paths = SoldrPaths::new()?;
-    let zccache_dir = managed_zccache_cache_dir(&paths)?;
+    let zccache_dir = session_cache_dir(&paths)?;
 
     // soldr#1368: diff the embedded zccache compile counters against the
     // baseline captured at `session start`. A missing baseline means the
@@ -711,7 +711,7 @@ pub(crate) async fn run_cache_shutdown_command(
         ));
     }
     let paths = SoldrPaths::new()?;
-    let zccache_dir = managed_zccache_cache_dir(&paths)?;
+    let zccache_dir = session_cache_dir(&paths)?;
     let mut notes: Vec<String> = Vec::new();
     let daemon_pid = crate::daemon::lifecycle::claimed_daemon_occupies_route(&paths);
 

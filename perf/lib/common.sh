@@ -401,8 +401,22 @@ measure::teardown_work_dir() {
 # cache variables for the checkout build. Managed soldr invocations
 # reject those inherited values, so each benchmark script boundary
 # starts clean and then chooses its own private cache root.
+#
+# A Forge runner also exports its persistent store (ZCCACHE_CACHE_DIR with
+# FORGE_NODE_CACHE=1), which hosts the embedded store whatever
+# SOLDR_CACHE_DIR says. Leaving it set makes a "cold" build warm and
+# splits the session stats from the report (soldr#5220). Keep this list in
+# step with INHERITED_CACHE_KEYS in bench/parent_cache_bench.py.
 measure::clear_inherited_cache_env() {
     unset ZCCACHE_CACHE_DIR \
+          ZCCACHE_SHARED_DIR \
+          ZCCACHE_SESSION_ID \
+          ZCCACHE_SCOPE \
+          FORGE_NODE_CACHE \
+          SOLDR_FORGE_NODE_CACHE_DIR \
+          SOLDR_MANAGED_ZCCACHE_CACHE_DIR \
+          SOLDR_ZCCACHE_PRIVATE \
+          SOLDR_SCOPE \
           SCCACHE_DIR \
           RUSTC_WRAPPER \
           SOLDR_RUSTC_WRAPPER \
