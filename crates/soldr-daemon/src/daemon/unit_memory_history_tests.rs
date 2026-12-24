@@ -332,20 +332,20 @@ async fn slow_write_child() {
         .lookup_after_load("slow/0002", Duration::from_secs(30))
         .is_some());
 
-    // A flush and a shutdown both wait for it.
-    let flusher = history.clone();
-    let mut flush = kernal_api::rt::tokio::spawn(async move { flusher.flush().await });
-    let closer = history.clone();
-    let shutdown = kernal_api::rt::tokio::spawn(async move { closer.shutdown().await });
+    // A flush and a shutdown both wait for it. Polling the flush here queues
+    // it before the shutdown: a flush queued after a shutdown is dropped.
+    let mut flush = std::pin::pin!(history.flush());
     assert!(
         kernal_api::rt::tokio::time::timeout(Duration::from_millis(200), &mut flush)
             .await
             .is_err(),
         "flush returned before the write finished"
     );
+    let closer = history.clone();
+    let shutdown = kernal_api::rt::tokio::spawn(async move { closer.shutdown().await });
 
     drop(release);
-    flush.await.expect("flush task").expect("flush");
+    flush.await.expect("flush");
     shutdown.await.expect("shutdown task").expect("shutdown");
 
     // Shutdown drained the queue and released the store.
