@@ -16,6 +16,7 @@ import time
 import tomllib
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import assert_never, cast
 
 from crate_graph import changed_paths
 from cross_dylint import dylint_target_flags, reaches_rust_compile, skip_reason
+from lint_bootstrap_retention import use_bootstrap_root
 from local_gate import run_captured
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -1043,6 +1045,7 @@ def run_rust_lint() -> int:
     ).resolve()
     global _PREPARE_SOLDR_BIN
     _PREPARE_SOLDR_BIN = "soldr"  # pyright: ignore[reportConstantRedefinition]
+    cache_root_use: AbstractContextManager[None] = nullcontext()
     # Hosted lint already built and handed off to the checkout executable.
     # A second build profile would introduce another daemon image on the same
     # job cache root, which has a single owner across daemon generations.
@@ -1058,11 +1061,14 @@ def run_rust_lint() -> int:
         isolated = isolated_cache_root(_env.snapshot(), base_target_dir, ROOT)
         if isolated is not None:
             isolated.mkdir(parents=True, exist_ok=True)
+            # soldr#5167: hold the root for the run and prune stale siblings.
+            cache_root_use = use_bootstrap_root(isolated, _git_common_dir(ROOT))
             _env.set_value(EnvKey.SOLDR_CACHE_DIR, str(isolated))
         checks = tuple(
             replace(check, command=(soldr_bin, *check.command[1:])) for check in checks
         )
-    return _run_checks(checks, host)
+    with cache_root_use:
+        return _run_checks(checks, host)
 
 
 if __name__ == "__main__":
