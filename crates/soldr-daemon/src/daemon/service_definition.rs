@@ -805,7 +805,10 @@ mod tests {
         let service_root = temp.path().join("services");
         register_service_definition(&service_root, skewed_definition("soldr-daemon-a"))
             .expect("register");
-        for reason in [REFUSAL, &REFUSAL.replace("ZCCACHE_STAGED_REFLINK_DIR", "SOLDR_X")] {
+        for reason in [
+            REFUSAL,
+            &REFUSAL.replace("ZCCACHE_STAGED_REFLINK_DIR", "SOLDR_X"),
+        ] {
             let key = parse_refused_daemon_env_label(reason).expect("optional key");
             refused_env::remember(&service_root, key);
         }

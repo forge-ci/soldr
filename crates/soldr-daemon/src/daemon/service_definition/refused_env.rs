@@ -46,12 +46,12 @@ pub(super) fn omit_refused(service_root: &Path, definition: &mut ServiceDefiniti
         return;
     }
     let all = keys.iter().any(|item| item == ALL_OPTIONAL);
-    definition.labels.retain(|label, _| {
-        match DaemonEnvLabel::parse_label(label) {
+    definition
+        .labels
+        .retain(|label, _| match DaemonEnvLabel::parse_label(label) {
             Some(Ok(DaemonEnvLabel::Optional(name))) => !all && !keys.contains(&name),
             _ => true,
-        }
-    });
+        });
 }
 
 /// A starting broker knows every key this soldr sends, or will refuse it anew.
