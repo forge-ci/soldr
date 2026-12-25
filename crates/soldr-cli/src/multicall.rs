@@ -265,24 +265,26 @@ fn strip_self_from_path(argv0: &str) {
 
 /// Which directory to drop from `PATH` — the one the *shim* lives in.
 ///
-/// argv[0] leads (soldr#1934). For a hardlinked shim both sources agree, since
-/// the shim is a copy of the soldr binary and `current_exe()` is the shim
-/// itself. For a trampoline they do not: `current_exe()` is the real soldr
-/// binary, off in the install tree, and scrubbing *that* directory would leave
-/// the shim dir on `PATH` while removing something that belonged there.
+/// argv[0] leads (soldr#1934). Without a directory there, the shim was found on
+/// `PATH`. A hard link or copy is its own `current_exe()`. A symlink is not
+/// (soldr#5287): `current_exe()` is the real soldr, whose directory belongs on
+/// `PATH`, so look for the entry that led to it. `None` scrubs nothing.
 /// Keep the invoked spelling for matching entries in `PATH`.
 fn current_shim_dir(argv0: &str) -> Option<PathBuf> {
-    Path::new(argv0)
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .or_else(|| {
-            env::current_exe()
-                .ok()
-                .as_deref()
-                .and_then(Path::parent)
-                .map(Path::to_path_buf)
-        })
+    let invoked = Path::new(argv0);
+    if let Some(dir) = invoked.parent().filter(|p| !p.as_os_str().is_empty()) {
+        return Some(dir.to_path_buf());
+    }
+    let exe = env::current_exe().ok()?;
+    let stem = argv0_stem(argv0)?;
+    if exe.file_stem().is_some_and(|name| name == stem.as_str()) {
+        return exe.parent().map(Path::to_path_buf);
+    }
+    let path = crate::core::EnvKey::Path.get_os()?;
+    let file = exe_filename(&stem);
+    let found = env::split_paths(&path)
+        .find(|dir| crate::platform::fs::identity::same_file(&dir.join(&file), &exe));
+    found
 }
 
 fn canonicalize_or_self(path: &Path) -> PathBuf {
@@ -925,6 +927,43 @@ mod tests {
         crate::core::EnvKey::Path.set_var(&joined);
         let resolved = locate_in_path("clang", Some(&shim_clang.to_string_lossy()));
         assert_eq!(resolved, Some(real_clang));
+    }
+
+    /// soldr#5287: a shim symlink started by bare name has no directory in
+    /// argv[0], and `current_exe()` is the real soldr. The shim directory must
+    /// still be the one found on `PATH`, or soldr scrubs its own directory and
+    /// a clang shim finds itself again.
+    #[test]
+    fn a_symlinked_shim_started_by_bare_name_finds_its_own_directory() {
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+        let _guard = PathEnvGuard::capture();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let [shims, real] = ["shims", "real"].map(|name| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        });
+        let exe = env::current_exe().unwrap();
+        for tool in ["rustc", "clang"] {
+            crate::platform::fs::links::create(exe.to_str().unwrap(), &shims.join(tool), false)
+                .unwrap();
+        }
+        std::fs::write(real.join("clang"), b"").unwrap();
+        // soldr's own directory is on PATH too and must stay there.
+        let own = exe.parent().unwrap().to_path_buf();
+        crate::core::EnvKey::Path.set_var(env::join_paths([&shims, &real, &own]).unwrap());
+
+        assert_eq!(current_shim_dir("rustc"), Some(shims.clone()));
+        assert_eq!(
+            locate_in_path("clang", Some("clang")),
+            Some(real.join("clang")),
+            "a clang shim must never resolve to itself"
+        );
+        strip_self_from_path("rustc");
+        let path = crate::core::EnvKey::Path.get_os().unwrap();
+        assert_eq!(env::split_paths(&path).collect::<Vec<_>>(), [real, own]);
     }
 }
 

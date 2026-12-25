@@ -652,6 +652,43 @@ mod place_file_order {
         assert_eq!(std::fs::read_link(&target).unwrap(), old);
     }
 
+    /// exFAT and some SMB mounts have no symlinks either.
+    #[test]
+    fn a_failed_symlink_falls_back_to_a_working_copy() {
+        if !unix() {
+            return;
+        }
+        struct NoLinks;
+        impl LinkOps for NoLinks {
+            fn hard_link(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+            }
+            fn reflink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+            }
+            fn copy(&self, source: &Path, tmp: &Path) -> std::io::Result<()> {
+                std::fs::copy(source, tmp).map(|_| ())
+            }
+            fn symlink(&self, _: &str, _: &Path) -> std::io::Result<()> {
+                Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+            }
+        }
+        let source = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let target = tmp.path().join("shims").join("rustc");
+
+        let result = materialize_multicall_shim_with_ops(&NoLinks, &source, &target).unwrap();
+
+        assert_eq!(result.link_mode, LINK_MODE_COPY);
+        assert!(std::fs::read_link(&target).is_err());
+        let out = std::process::Command::new(&target)
+            .args([PROBE, "--exact", "--nocapture"])
+            .env("SOLDR_SHIM_PROBE", "exit")
+            .output()
+            .expect("run copied shim");
+        assert_eq!(out.status.code(), Some(7));
+    }
+
     const PROBE: &str = "shim_materialize::tests::place_file_order::shim_probe_child";
 
     /// soldr#5287: without a hard link or reflink, a shim must still not go

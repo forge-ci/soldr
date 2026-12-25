@@ -172,7 +172,11 @@ fn links_to(target: &Path, source: &Path) -> bool {
 /// `dash` drops environment names such as `CARGO_BIN_EXE_my-bin`.
 ///
 /// A link to a moved or deleted binary does not match and is replaced.
-fn materialize_symlink(source: &Path, target: &Path) -> Result<MaterializeResult, SoldrError> {
+fn materialize_symlink(
+    ops: &dyn LinkOps,
+    source: &Path,
+    target: &Path,
+) -> Result<MaterializeResult, SoldrError> {
     let result = |created| MaterializeResult {
         created,
         link_mode: LINK_MODE_SYMLINK,
@@ -189,9 +193,26 @@ fn materialize_symlink(source: &Path, target: &Path) -> Result<MaterializeResult
     }
     let tmp = tmp_path_for(target);
     let _ = std::fs::remove_file(&tmp);
-    crate::platform::fs::links::create(link, &tmp, false).map_err(SoldrError::Io)?;
+    ops.symlink(link, &tmp).map_err(SoldrError::Io)?;
     std::fs::rename(&tmp, target).map_err(SoldrError::Io)?;
     Ok(result(true))
+}
+
+/// The last two steps for a shim that cannot be hard linked or reflinked: a
+/// symlink, or where the filesystem has none (exFAT, some SMB mounts) a copy
+/// at `tmp` for the caller to publish.
+fn symlink_or_copy(
+    ops: &dyn LinkOps,
+    source: &Path,
+    tmp: &Path,
+    target: &Path,
+) -> Result<Option<MaterializeResult>, SoldrError> {
+    let _ = std::fs::remove_file(tmp);
+    if let Ok(linked) = materialize_symlink(ops, source, target) {
+        return Ok(Some(linked));
+    }
+    ops.copy(source, tmp).map_err(SoldrError::Io)?;
+    Ok(None)
 }
 
 /// True when `target` is already an up-to-date POSIX trampoline pointing at
@@ -239,6 +260,9 @@ pub(crate) trait LinkOps {
     fn hard_link(&self, source: &Path, tmp: &Path) -> std::io::Result<()>;
     fn reflink(&self, source: &Path, tmp: &Path) -> std::io::Result<()>;
     fn copy(&self, source: &Path, tmp: &Path) -> std::io::Result<()>;
+    fn symlink(&self, source: &str, link: &Path) -> std::io::Result<()> {
+        crate::platform::fs::links::create(source, link, false)
+    }
 }
 
 pub(crate) struct StdLinkOps;
@@ -283,7 +307,8 @@ fn place_file_zero_copy(ops: &dyn LinkOps, source: &Path, tmp: &Path) -> Option<
 }
 
 /// Install a standalone executable binary at `target` from `source`
-/// (hardlink, then reflink, then byte copy — NEVER a shell trampoline, unlike
+/// (hardlink, then reflink, then byte copy; a script only for a loader-path
+/// binary, which cannot be relocated), unlike
 /// [`materialize_multicall_shim`], soldr#5123, soldr#5135).
 /// Returns `created=false` when the existing target already has identical bytes.
 pub(crate) fn install_standalone_binary(
@@ -340,17 +365,22 @@ fn materialize_executable_inner(
     // writer a fresh chance to reintroduce the bug; this makes the safe
     // behaviour the default; the verdict is memoized per image content.
     let multicall_link = multicall && host_os() != crate::platform::host::facts::HostOs::Windows;
-    if is_position_dependent(source) {
+    let position_dependent = if multicall_link {
+        is_position_dependent(source)
+    } else {
+        has_loader_path_reference(source)
+    };
+    if position_dependent {
         // Linux resolves `$ORIGIN` from the real file, so a link works. macOS
         // keeps the script: its `/bin/sh` is bash, which passes every name on.
         return if multicall_link && host_os() == crate::platform::host::facts::HostOs::Linux {
-            materialize_symlink(source, target)
+            materialize_symlink(ops, source, target)
         } else {
             materialize_trampoline(source, target)
         };
     }
     if multicall_link && links_to(target, source) {
-        return materialize_symlink(source, target);
+        return materialize_symlink(ops, source, target);
     }
     // Regression for #1831: these shims are large copies on installations
     // where the Soldr binary and cache live on different volumes. Rehashing
@@ -386,11 +416,12 @@ fn materialize_executable_inner(
     let tmp = tmp_path_for(target);
     let _ = std::fs::remove_file(&tmp);
     let link_mode = if multicall_link {
-        if let Some(mode) = place_file_zero_copy(ops, source, &tmp) {
-            mode
-        } else {
-            let _ = std::fs::remove_file(&tmp);
-            return materialize_symlink(source, target);
+        match place_file_zero_copy(ops, source, &tmp) {
+            Some(mode) => mode,
+            None => match symlink_or_copy(ops, source, &tmp, target)? {
+                Some(linked) => return Ok(linked),
+                None => LINK_MODE_COPY,
+            },
         }
     } else {
         place_file(ops, source, &tmp)?

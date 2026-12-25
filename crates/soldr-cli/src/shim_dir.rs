@@ -318,6 +318,15 @@ pub(crate) fn trampoline_shim_body(soldr_bin: &Path) -> String {
     )
 }
 
+/// True for a trampoline soldr itself wrote, whatever binary it names. 0.9.69
+/// left these behind (soldr#5287), so they are replaceable without `--force`.
+pub(crate) fn is_soldr_trampoline(path: &Path) -> bool {
+    let env = crate::multicall::SHIM_ARGV0_ENV;
+    let prefix = format!("#!/bin/sh\n{env}=\"$0\"\nexport {env}\nexec ");
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() < 8192)
+        && std::fs::read_to_string(path).is_ok_and(|body| body.starts_with(&prefix))
+}
+
 /// Write a `#!/bin/sh` trampoline that re-enters soldr in place.
 ///
 /// Used only for wheel-repaired binaries; everything else keeps the faster
@@ -777,11 +786,7 @@ mod tests {
         let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let base = temp.path().join("dylint/shims/v1");
         let bin = temp.path().join("soldr-dev");
-        let mut payload = format!(
-            "#!/bin/sh\nprintf 'SHIM=%s ARGS=%s\\n' \"${}\" \"$*\"\n#",
-            crate::multicall::SHIM_ARGV0_ENV
-        )
-        .into_bytes();
+        let mut payload = b"#!/bin/sh\nprintf 'SHIM=%s ARGS=%s\\n' \"$0\" \"$*\"\n#".to_vec();
         // 2 MiB source: 6 naive copies would total 12 MiB (> 5 MiB ceiling).
         payload.resize(2 * 1024 * 1024, b'a');
         payload.push(b'\n');
