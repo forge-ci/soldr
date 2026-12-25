@@ -103,11 +103,15 @@ def _policy_step() -> dict:
 def test_path_selection_clones_once() -> None:
     """signal#363: a second checkout cost ~10 s (p90 30 s) of a 120 s budget."""
     path_job = _job("ci.yml", "path-selection")
-    checkouts = [s for s in path_job["steps"] if "actions/checkout@" in s.get("uses", "")]
+    checkouts = [
+        s for s in path_job["steps"] if "actions/checkout@" in s.get("uses", "")
+    ]
     assert len(checkouts) == 1
     # One checkout fetches the helper blobs in one batch, so `git show` of an
     # unchanged base file needs no further request.
-    assert set(checkouts[0]["with"]["sparse-checkout"].splitlines()) == set(POLICY_FILES)
+    assert set(checkouts[0]["with"]["sparse-checkout"].splitlines()) == set(
+        POLICY_FILES
+    )
     assert checkouts[0]["with"]["sparse-checkout-cone-mode"] is False
     assert _policy_step()["env"]["BASE_SHA"] == (
         "${{ github.event.pull_request.base.sha || github.sha }}"
@@ -146,8 +150,16 @@ def test_path_selection_runs_the_base_branch_policy(tmp_path: Path) -> None:
     git("commit", "-qam", "head")
 
     run_captured(
-        ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c",
-         f"cd '{tmp_path}'\nexport BASE_SHA={base}\n{_policy_step()['run']}"],
+        [
+            "bash",
+            "--noprofile",
+            "--norc",
+            "-e",
+            "-o",
+            "pipefail",
+            "-c",
+            f"cd '{tmp_path}'\nexport BASE_SHA={base}\n{_policy_step()['run']}",
+        ],
         check=True,
         capture_output=True,
         text=True,
@@ -156,7 +168,12 @@ def test_path_selection_runs_the_base_branch_policy(tmp_path: Path) -> None:
         materialized = (tmp_path / ".ci-policy" / entry).read_bytes()
         assert materialized == (REPO_ROOT / entry).read_bytes(), entry
     result = run_captured(
-        [sys.executable, "-I", str(tmp_path / ".ci-policy" / POLICY_FILES[0]), "--help"],
+        [
+            sys.executable,
+            "-I",
+            str(tmp_path / ".ci-policy" / POLICY_FILES[0]),
+            "--help",
+        ],
         check=False,
         capture_output=True,
         text=True,
