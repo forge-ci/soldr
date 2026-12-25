@@ -879,8 +879,11 @@ pub(crate) fn share_library_build(
         if let Err(error) = seed::record_libraries(&store, &inputs.libraries) {
             eprintln!("soldr: could not record Dylint library inventory ({error})");
         }
-        // Opportunistic: skipped when another prune holds the store lock.
-        gc::prune(&store_root, 4, false)?;
+        // Opportunistic: skipped when another prune holds the store lock, and
+        // a failure to prune never abandons sharing (soldr#5296).
+        if let Err(error) = gc::prune(&store_root, 4, false) {
+            eprintln!("soldr: could not prune the Dylint library store ({error})");
+        }
         let retained_lock = if dylint_args_skip_library_build(args) {
             drop(key_lock);
             gc::lock_key_shared(&store)?
@@ -893,13 +896,40 @@ pub(crate) fn share_library_build(
             store,
         }))
     })();
-    match result {
+    let lease = match result {
         Ok(lease) => lease,
         Err(error) => {
             eprintln!(
                 "soldr: could not share Dylint library builds ({error}); building locally instead"
             );
             None
+        }
+    };
+    if lease.is_none() {
+        remove_dangling_library_links(workspace_root, target_dir, args);
+    }
+    lease
+}
+
+/// soldr#5296: the local build cannot create `dylint/libraries` over a link to
+/// a removed store. Links that still resolve are left alone.
+fn remove_dangling_library_links(workspace_root: &Path, target_dir: &Path, args: &[String]) {
+    let targets = invocation_targets(workspace_root, args).unwrap_or_default();
+    for target in std::iter::once(target_dir.to_path_buf())
+        .chain(targets.iter().map(|triple| target_dir.join(triple)))
+    {
+        let link = target.join("dylint").join("libraries");
+        let dangling = std::fs::symlink_metadata(&link)
+            .is_ok_and(|meta| crate::platform::fs::links::is_link_or_reparse(&meta))
+            && std::fs::metadata(&link)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        if dangling {
+            if let Err(error) = crate::platform::fs::links::remove_if_exists(&link) {
+                eprintln!(
+                    "soldr: could not remove the dangling Dylint library link {} ({error})",
+                    link.display()
+                );
+            }
         }
     }
 }

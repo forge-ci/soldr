@@ -1275,3 +1275,55 @@ fn sanitize_canonical_dir_rejects_multihop_escape_and_loops() {
         "rejected looping canonical symlink must remain untouched"
     );
 }
+
+/// soldr#5296: a share that fails must not leave a link to a removed store,
+/// or the local build cannot create `dylint/libraries` on any later run.
+#[test]
+fn a_failed_share_removes_a_dangling_libraries_link() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = tmp.path().join("ws");
+    workspace(&root);
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let store_root = paths.root.join("dylint/libraries");
+    std::fs::create_dir_all(&store_root).unwrap();
+    // A file where the lock directory belongs makes the share fail.
+    std::fs::write(store_root.join(".locks"), []).unwrap();
+    let target = tmp.path().join("target");
+    let link = target.join("dylint/libraries");
+    std::fs::create_dir_all(target.join("dylint")).unwrap();
+    if crate::platform::fs::links::create("removed-store", &link, true).is_err() {
+        return; // host cannot create directory links (unprivileged Windows)
+    }
+
+    let args = vec!["dylint".to_string(), "--all".to_string()];
+    assert!(share_library_build(&paths, &root, Some(&target), "nightly", &args).is_none());
+    std::fs::create_dir_all(&link).expect("the local build can create the directory");
+}
+
+/// soldr#5296: pruning is opportunistic. A key without backlinks made it fail
+/// with `NotFound` on every run, which abandoned sharing.
+#[test]
+fn a_failed_prune_does_not_stop_sharing() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = tmp.path().join("ws");
+    workspace(&root);
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    for index in 0..6 {
+        let key = paths.root.join(format!("dylint/libraries/key-{index}"));
+        std::fs::create_dir_all(&key).unwrap();
+        std::fs::write(key.join(".last-used"), []).unwrap();
+        kernal_api::fs::set_file_mtime(
+            &key.join(".last-used"),
+            kernal_api::fs::FileTime::from_unix_time(100 + index, 0),
+        )
+        .unwrap();
+    }
+    let target = tmp.path().join("target");
+    if link_libraries_dir(&tmp.path().join("probe"), &tmp.path().join("probe-store")).is_err() {
+        return; // host cannot create directory links (unprivileged Windows)
+    }
+
+    let args = vec!["dylint".to_string(), "--all".to_string()];
+    let lease = share_library_build(&paths, &root, Some(&target), "nightly", &args);
+    assert!(lease.is_some(), "a prune error must not abandon sharing");
+}
