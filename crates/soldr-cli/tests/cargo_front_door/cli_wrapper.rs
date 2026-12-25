@@ -125,9 +125,12 @@ fn cached_named_compiler_ignores_daemon_path(tool: &str, callback: bool, forward
             .arg("--out-dir")
             .arg(fixture.path());
     }
+    // A safety net for a hang, not part of what is asserted: a cold broker
+    // bring-up that takes 5 s on an idle host passed 45 s on a loaded one.
+    // Below the nextest wrapper's 300 s silence limit, so the output is kept.
     let output = common::tracked_child::spawn_tracked(&mut command)
         .unwrap()
-        .wait_bounded(Duration::from_secs(30));
+        .wait_bounded(Duration::from_secs(240));
     assert!(
         !output.timed_out && output.status.is_some_and(|status| status.success()),
         "cached {tool} must use the client's resolved compiler, not daemon PATH: {}\n{}",
