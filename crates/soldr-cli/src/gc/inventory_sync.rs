@@ -7,10 +7,10 @@
 
 use crate::cache_lib::target_inventory::{
     current_unix_seconds, register_private_root_globally, volume_key_or_empty, TargetBuildRecord,
-    TargetInventory,
+    TargetInventory, TargetInventoryEntry,
 };
 use crate::core::SoldrPaths;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Summary of one off-pressure-path inventory reconciliation pass.
@@ -33,90 +33,142 @@ pub(super) fn reconcile_inventory_offline(
     // unscoped private `SOLDR_CACHE_DIR` (never for with_root/scoped/default).
     let _ = register_private_root_globally(paths, now_unix, 0);
 
-    let Ok(Some(owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) else {
+    // The root lock is taken twice, briefly; the walks, sizing and git checks
+    // in between run without it (soldr#5310).
+    let Some((inbox, existing)) = super::offline_inventory::with_inventory(paths, |inventory| {
+        read_inventory(paths, inventory)
+    }) else {
         return InventorySyncReport {
             skipped_daemon_owned: true,
             ..InventorySyncReport::default()
         };
     };
-    let db_path = crate::cache_lib::targets_db(paths);
-    let Ok(inventory) =
-        crate::daemon::offline_state_db::open_target_inventory(owner.state_db_proof(), &db_path)
-    else {
-        return InventorySyncReport::default();
-    };
-    reconcile_inventory_in(paths, &inventory, now_unix)
+    let findings = discover(paths, &existing);
+    let mut report = super::offline_inventory::with_inventory(paths, |inventory| {
+        apply(inventory, &findings, now_unix)
+    })
+    .unwrap_or(InventorySyncReport {
+        skipped_daemon_owned: true,
+        ..InventorySyncReport::default()
+    });
+    report.inbox_private_roots_ingested = inbox;
+    report
 }
 
 /// Core reconciliation against an already-opened [`TargetInventory`].
+#[cfg(test)]
 pub(super) fn reconcile_inventory_in(
     paths: &SoldrPaths,
     inventory: &TargetInventory,
     now_unix: i64,
 ) -> InventorySyncReport {
-    let mut report = InventorySyncReport {
-        inbox_private_roots_ingested: inventory.drain_private_root_inbox(&paths.root),
-        ..InventorySyncReport::default()
-    };
+    let (inbox, existing) = read_inventory(paths, inventory);
+    let findings = discover(paths, &existing);
+    let mut report = apply(inventory, &findings, now_unix);
+    report.inbox_private_roots_ingested = inbox;
+    report
+}
 
-    let existing = inventory.list().unwrap_or_default();
-    let mut missing = Vec::new();
-    let mut live_existing = Vec::new();
-    for entry in existing {
-        if entry.path.is_dir() {
-            live_existing.push(entry);
-        } else {
-            missing.push(entry.path);
-        }
-    }
-    if !missing.is_empty() {
-        report.pruned_missing = inventory.remove_entries(&missing).unwrap_or(0);
-    }
+fn read_inventory(
+    paths: &SoldrPaths,
+    inventory: &TargetInventory,
+) -> (usize, Vec<TargetInventoryEntry>) {
+    let ingested = inventory.drain_private_root_inbox(&paths.root);
+    (ingested, inventory.list().unwrap_or_default())
+}
+
+/// What the filesystem says, gathered without touching the database.
+#[derive(Default)]
+struct Findings {
+    missing: Vec<PathBuf>,
+    discovered: Vec<TargetBuildRecord>,
+    sizes: Vec<(PathBuf, u64)>,
+    evidence: Vec<(PathBuf, bool, Option<String>)>,
+}
+
+fn discover(paths: &SoldrPaths, existing: &[TargetInventoryEntry]) -> Findings {
+    let mut findings = Findings::default();
+    let mut live = Vec::new();
+    let mut seen_paths: HashSet<PathBuf> = HashSet::new();
 
     let roots = super::discovery::resolve_inventory_discovery_roots(paths).unwrap_or_default();
-    let mut seen_paths: HashSet<PathBuf> = HashSet::new();
     for root in &roots {
         for entry in super::target_walker::walk(root, super::discovery::AUTO_GC_DISCOVERY_MAX_DEPTH)
         {
             if !seen_paths.insert(entry.target_dir.clone()) {
                 continue;
             }
-            let record = TargetBuildRecord {
+            live.push(entry.target_dir.clone());
+            findings.discovered.push(TargetBuildRecord {
                 volume_key: volume_key_or_empty(&entry.target_dir),
                 last_build_unix: entry.last_modified_ms / 1000,
                 allocated_bytes: entry.size_bytes,
                 is_linked_worktree: crate::cache_lib::gc::in_linked_git_worktree(&entry.target_dir),
                 path: entry.target_dir,
-            };
-            if inventory.upsert_discovered(&record, now_unix).is_ok() {
-                report.discovered_upserted += 1;
+            });
+        }
+    }
+
+    // Registered targets the walk did not visit (e.g. explicit
+    // CARGO_TARGET_DIR entries) still need a size and merge evidence.
+    for entry in existing {
+        if !entry.path.is_dir() {
+            findings.missing.push(entry.path.clone());
+        } else if seen_paths.insert(entry.path.clone()) {
+            live.push(entry.path.clone());
+            if entry.allocated_bytes == 0 {
+                let bytes = crate::cache_lib::target_registry::directory_size(&entry.path);
+                findings.sizes.push((entry.path.clone(), bytes));
             }
         }
     }
 
-    // Refresh sizes for existing registered targets that were not visited by
-    // the walk (e.g. explicit CARGO_TARGET_DIR entries) and verify local git
-    // merge evidence off the pressure path.
-    let updated_entries = inventory.list().unwrap_or(live_existing);
-    for entry in &updated_entries {
-        if !entry.path.is_dir() {
-            continue;
-        }
-        if entry.allocated_bytes == 0 {
-            let bytes = crate::cache_lib::target_registry::directory_size(&entry.path);
-            let _ = inventory.refresh_size(&entry.path, bytes, now_unix);
-        }
-        let workspace = crate::cache_lib::target_registry::workspace_root_for_target(&entry.path);
+    // Local git merge evidence, verified off the pressure path.
+    for path in live {
+        let workspace = crate::cache_lib::target_registry::workspace_root_for_target(&path);
         let (verified, commit) = verify_local_git_merge_evidence(&workspace);
-        if verified != entry.merge_verified || commit != entry.source_commit {
-            let _ =
-                inventory.update_merge_evidence(&entry.path, verified, commit.as_deref(), now_unix);
+        findings.evidence.push((path, verified, commit));
+    }
+    findings
+}
+
+fn apply(inventory: &TargetInventory, findings: &Findings, now_unix: i64) -> InventorySyncReport {
+    let mut report = InventorySyncReport::default();
+    // A build may have recreated a target since it was found missing.
+    let missing: Vec<_> = findings
+        .missing
+        .iter()
+        .filter(|path| !path.is_dir())
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        report.pruned_missing = inventory.remove_entries(&missing).unwrap_or(0);
+    }
+    for record in &findings.discovered {
+        if inventory.upsert_discovered(record, now_unix).is_ok() {
+            report.discovered_upserted += 1;
         }
-        if verified {
+    }
+    for (path, bytes) in &findings.sizes {
+        let _ = inventory.refresh_size(path, *bytes, now_unix);
+    }
+    let current: HashMap<_, _> = inventory
+        .list()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| (entry.path.clone(), entry))
+        .collect();
+    for (path, verified, commit) in &findings.evidence {
+        let Some(entry) = current.get(path) else {
+            continue;
+        };
+        if *verified != entry.merge_verified || *commit != entry.source_commit {
+            let _ = inventory.update_merge_evidence(path, *verified, commit.as_deref(), now_unix);
+        }
+        if *verified {
             report.merge_evidence_verified += 1;
         }
     }
-
     report
 }
 

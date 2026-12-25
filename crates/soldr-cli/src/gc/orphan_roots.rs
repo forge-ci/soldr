@@ -428,7 +428,7 @@ fn scope_id_of(candidate: &Candidate) -> Option<String> {
 
 /// Take the root's daemon ownership lock and re-check the live guards. On
 /// success the guard is returned and must be held across the rename.
-fn lock_for_reclaim(path: &Path) -> Result<crate::daemon::lifecycle::RootOwnershipGuard, Verdict> {
+fn lock_for_reclaim(path: &Path) -> Result<crate::daemon::lifecycle::OfflineRootGuard, Verdict> {
     let paths = SoldrPaths::with_root(path.to_path_buf());
     if let Some(pid) = crate::daemon::lifecycle::claimed_daemon_occupies_route(&paths) {
         return Err(Verdict::DaemonLive { pid });
@@ -436,7 +436,7 @@ fn lock_for_reclaim(path: &Path) -> Result<crate::daemon::lifecycle::RootOwnersh
     if crate::cache_lib::build_active::any_active(&paths).unwrap_or(true) {
         return Err(Verdict::BuildActive);
     }
-    match crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths) {
+    match crate::daemon::lifecycle::OfflineRootGuard::try_acquire(&paths) {
         Ok(Some(guard)) => Ok(guard),
         Ok(None) | Err(_) => Err(Verdict::RootOwnerBusy),
     }

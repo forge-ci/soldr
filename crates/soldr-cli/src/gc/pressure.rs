@@ -587,13 +587,11 @@ pub(super) fn run_pressure_reclaim_for_volumes<D: DiskFreeProbe, V: VolumeProbe>
             .collect::<Vec<_>>()
     };
 
-    if let Ok(Some(owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) {
-        let db_path = crate::cache_lib::targets_db(paths);
-        if let Ok(inventory) =
-            crate::daemon::offline_state_db::open_target_inventory(owner.state_db_proof(), &db_path)
-        {
-            return reclaim_all(&inventory, requests);
-        }
+    // Offline: reclaim from a copy, so the deletions run without the root lock.
+    if let Some(offline) = super::offline_inventory::Snapshot::take(paths) {
+        let reports = reclaim_all(&offline.inventory, requests);
+        offline.commit(paths);
+        return reports;
     }
 
     // Daemon owns state.sqlite3: query daemon IPC registry rows (zero FS walk)

@@ -247,7 +247,7 @@ fn persist_build_log_history_inner(
     let offline_owner = match crate::daemon::client::attach_build_log_history(&sock, update) {
         Ok(()) => None,
         Err(error) => {
-            let owner = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths)
+            let owner = crate::daemon::lifecycle::OfflineRootGuard::try_acquire(paths)
                 .map_err(|acquire_error| {
                     SoldrError::Other(format!(
                         "acquire offline build-history ownership after daemon error {error:?}: {acquire_error}"
@@ -258,13 +258,14 @@ fn persist_build_log_history_inner(
                     event = "build_log_history_daemon_unavailable",
                     session_id = build_session_id,
                     error = ?error,
-                    "skipping build-history update because the daemon still owns this root"
+                    "skipping build-history update because this root is owned or a daemon is waiting for it"
                 );
             }
             owner
         }
     };
-    if let Some(owner) = offline_owner.as_ref() {
+    // Consumed here: the root is released before the archive is published.
+    if let Some(owner) = offline_owner {
         let proof = owner.state_db_proof();
         // Daemon unreachable — do the merge locally. Safe precisely because
         // `owner` holds `root-owner.lock` excluding any daemon from this root.
@@ -311,23 +312,8 @@ fn persist_build_log_history_inner(
     // no-op on a missing source, so an empty archive is discarded (soldr#2186).
     crate::daemon::history_gc::publish_or_discard(&archive_dir)
         .map_err(|e| SoldrError::Other(format!("publish build history: {e}")))?;
-    // Enforce the hard 1 GiB cap immediately after publication.  The daemon's
-    // daily pass remains the owner of age retention and the one-time removal
-    // of pre-redaction archives.
-    if let Some(owner) = offline_owner.as_ref() {
-        let retention = crate::daemon::history_gc::HistoryGcOptions {
-            now: std::time::SystemTime::now(),
-            max_age: std::time::Duration::MAX,
-            max_bytes: crate::daemon::history_gc::DEFAULT_MAX_BYTES,
-            migrate_pre_redaction: false,
-        };
-        let _ = crate::daemon::offline_state_db::history_gc_sweep(
-            owner.state_db_proof(),
-            paths,
-            &builds_db,
-            &retention,
-        );
-    }
+    // Age retention and the 1 GiB cap are the daemon's daily pass. That walk
+    // over every archive is too slow to run under the root lock (soldr#5310).
     Ok(log_paths)
 }
 

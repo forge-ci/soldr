@@ -34,7 +34,6 @@ use crate::cache_lib::target_inventory::{InventoryError, TargetInventory};
 use crate::cache_lib::target_registry::{RegistryError, TargetRegistry};
 use crate::core::{CookConfig, SoldrPaths};
 use crate::daemon::db;
-use crate::daemon::history_gc::{self, HistoryGcOptions, HistoryGcReport};
 use crate::daemon::lifecycle::RootOwnershipGuard;
 use crate::daemon::protocol::BuildRecord;
 
@@ -164,14 +163,4 @@ pub fn cook_evict_pass(
     config: &CookConfig,
 ) -> CookEvictReport {
     cook_gc::cook_evict_pass(paths, config)
-}
-
-/// Sweep build-history archives against `builds.sqlite3` while holding root ownership.
-pub fn history_gc_sweep(
-    _proof: StateDbOwnerProof<'_>,
-    paths: &SoldrPaths,
-    db_path: &DbPath<BuildsDomain>,
-    options: &HistoryGcOptions,
-) -> HistoryGcReport {
-    history_gc::sweep(paths, db_path, options)
 }

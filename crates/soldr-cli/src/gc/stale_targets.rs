@@ -179,21 +179,18 @@ fn reclaim_stale_targets_and_private_roots(
         }
     };
 
-    if let Ok(Some(owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) {
-        let db_path = crate::cache_lib::targets_db(paths);
-        if let Ok(inventory) = crate::daemon::offline_state_db::open_target_inventory(
-            owner.state_db_proof(),
-            &db_path,
-        ) {
-            return reclaim_stale_from_inventory(
-                paths,
-                &inventory,
-                &dev_roots,
-                stale_age_secs,
-                now_unix,
-                log_path,
-            );
-        }
+    // Offline: reclaim from a copy, so the deletions run without the root lock.
+    if let Some(offline) = super::offline_inventory::Snapshot::take(paths) {
+        let report = reclaim_stale_from_inventory(
+            paths,
+            &offline.inventory,
+            &dev_roots,
+            stale_age_secs,
+            now_unix,
+            log_path,
+        );
+        offline.commit(paths);
+        return report;
     }
 
     // Daemon owns state.sqlite3: query daemon IPC registry rows + discovered
@@ -457,7 +454,7 @@ fn reclaim_idle_private_roots(
                 .push((root.clone(), "daemon_live".to_string()));
             continue;
         }
-        let owner_guard = match crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&candidate_paths) {
+        let owner_guard = match crate::daemon::lifecycle::OfflineRootGuard::try_acquire(&candidate_paths) {
             Ok(Some(guard)) => guard,
             Ok(None) | Err(_) => {
                 report

@@ -521,7 +521,7 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
     let _validated_root =
         crate::cache_lib::path_safety::validate_owned_directory(&paths.root, &paths.root)
             .map_err(|error| format!("unsafe manual maintenance root: {error}"))?;
-    let _root_owner = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths)
+    let _root_owner = crate::daemon::lifecycle::OfflineRootGuard::try_acquire(&paths)
         .map_err(|error| format!("acquire root ownership: {error}"))?
         .ok_or_else(|| "refusing orphan-root maintenance: root ownership is busy".to_string())?;
     if let Some(owner) = crate::daemon::other_generations::recorded_generation_owners(&paths)

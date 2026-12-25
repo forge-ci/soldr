@@ -92,13 +92,18 @@ pub struct PrivateSoldrRootEntry {
 pub struct TargetInventory {
     db: StateDbHandle<TargetsDomain>,
     busy_budget: std::time::Duration,
+    recheck: Option<Recheck>,
 }
+
+/// Brings one path of a [`TargetInventory`] copy up to date before it is read.
+type Recheck = Box<dyn Fn(&TargetInventory, &Path) + Send>;
 
 impl TargetInventory {
     pub fn open(path: &Path) -> Result<Self, InventoryError> {
         Ok(Self {
             db: open_targets_db(path)?,
             busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,
+            recheck: None,
         })
     }
 
@@ -106,6 +111,7 @@ impl TargetInventory {
         Ok(Self {
             db: open_targets_db_best_effort(path)?,
             busy_budget: std::time::Duration::from_millis(50),
+            recheck: None,
         })
     }
 
@@ -113,6 +119,7 @@ impl TargetInventory {
         Ok(Self {
             db: open_targets_db_in_memory()?,
             busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,
+            recheck: None,
         })
     }
 
@@ -120,7 +127,45 @@ impl TargetInventory {
         Self {
             db,
             busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,
+            recheck: None,
         }
+    }
+
+    /// An in-memory copy, to reclaim from without keeping the persisted
+    /// database (and so its owner lock) open meanwhile (soldr#5310).
+    pub fn snapshot_in_memory(&self) -> Result<Self, InventoryError> {
+        let copy = Self::open_in_memory()?;
+        let entries = self.list()?;
+        super::sqlite_open::retry_write_txn(&copy.db, copy.busy_budget, |tx| {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO target_inventory(
+                     path, volume_key, last_build_unix, allocated_bytes,
+                     is_linked_worktree, merge_verified, source_commit, updated_at_unix
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for entry in &entries {
+                stmt.execute(params![
+                    normalize_path_key(&entry.path),
+                    entry.volume_key,
+                    entry.last_build_unix,
+                    entry.allocated_bytes as i64,
+                    entry.is_linked_worktree,
+                    entry.merge_verified,
+                    entry.source_commit,
+                    entry.updated_at_unix,
+                ])?;
+            }
+            Ok(())
+        })?;
+        for root in self.list_private_roots()? {
+            copy.record_private_root(&root.root_path, root.last_used_unix, root.allocated_bytes)?;
+        }
+        Ok(copy)
+    }
+
+    /// Run `recheck` for a path before every [`Self::get`] of it.
+    pub fn set_recheck(&mut self, recheck: impl Fn(&Self, &Path) + Send + 'static) {
+        self.recheck = Some(Box::new(recheck));
     }
 
     /// Upsert a workspace or `CARGO_TARGET_DIR` target observed at build time.
@@ -425,6 +470,9 @@ impl TargetInventory {
 
     /// Look up one inventory entry by path.
     pub fn get(&self, path: &Path) -> Result<Option<TargetInventoryEntry>, InventoryError> {
+        if let Some(recheck) = &self.recheck {
+            recheck(self, path);
+        }
         let key = normalize_path_key(path);
         self.db
             .query_row(
