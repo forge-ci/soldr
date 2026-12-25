@@ -66,6 +66,23 @@ pub fn signal_pid(pid: u32, force: bool) -> io::Result<()> {
     Err(error)
 }
 
+/// One process to be verified and then signalled. This host has no handle
+/// that pins the number, so it is signalled by number.
+#[derive(Debug)]
+pub struct ProcessHandle(u32);
+
+impl ProcessHandle {
+    /// Never fails here: [`signal_pid`] does the checking.
+    pub fn open(pid: u32) -> io::Result<Self> {
+        Ok(Self(pid))
+    }
+
+    /// Signal the process as [`signal_pid`] does.
+    pub fn signal(&self, force: bool) -> io::Result<()> {
+        signal_pid(self.0, force)
+    }
+}
+
 fn signal_process_group(pgid: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
     // SAFETY: `pgid` is the spawned child's PID after `process_group(0)`.
     // Negating it asks the kernel to signal every member of the group.
