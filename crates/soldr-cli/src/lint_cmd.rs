@@ -635,10 +635,31 @@ pub(crate) fn attestation_plan(root: &std::path::Path) -> Result<Vec<PlannedStep
     plan.rust_plan_from(root, false, &resolve_target_triples(&targets)?)
 }
 
+/// soldr#5159: `lint <suite> --help` must not reach the policy scan.
+fn help_requested(args: &[String]) -> bool {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--help" || arg == "-h")
+}
+
+/// The `soldr lint --help` text, for `--help` after a suite name.
+fn print_lint_help() -> Result<(), SoldrError> {
+    let mut command = <crate::cli_args::Cli as clap::CommandFactory>::command();
+    command.build();
+    match command.find_subcommand_mut("lint") {
+        Some(lint) => Ok(lint.print_long_help()?),
+        None => Err(SoldrError::Other("lint: help text is unavailable".into())),
+    }
+}
+
 pub(crate) async fn run_lint(
     args: &[String],
     policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
+    if help_requested(args) {
+        print_lint_help()?;
+        return Ok(0);
+    }
     if args.first().is_some_and(|arg| arg == "attest-plan") {
         return attest_plan::run(&args[1..], policy).await;
     }

@@ -35,6 +35,14 @@ impl CiRule for CrossCompileSurface {
                 }
                 findings.extend(check_line(file, line));
             }
+            // soldr#5159: a multi-line literal is seen by both passes.
+            for line in &file.python_commands {
+                for finding in check_line(file, line) {
+                    if !findings.contains(&finding) {
+                        findings.push(finding);
+                    }
+                }
+            }
         }
         findings
     }
@@ -85,6 +93,16 @@ fn check_line(file: &ScannedFile, line: &LogicalLine) -> Vec<Finding> {
 
     let targets = extract_targets(&line.original);
     let outcomes = evaluate(tool, &targets, file);
+    // soldr#5159: name what was matched, not the class of tool.
+    let named = match tool {
+        ToolKind::AltCompiler => tokenize(code).find(|token| is_generic_compiler(token)),
+        ToolKind::Xwin
+        | ToolKind::Zigbuild
+        | ToolKind::ZigCc
+        | ToolKind::Mingw
+        | ToolKind::OsxCross => None,
+    };
+    let named = named.as_deref().unwrap_or(tool.display());
 
     outcomes
         .into_iter()
@@ -94,7 +112,7 @@ fn check_line(file: &ScannedFile, line: &LogicalLine) -> Vec<Finding> {
             file: file.rel_path.clone(),
             line: line.line,
             tool: tool.display().to_string(),
-            recommendation: recommendation(tool, &target),
+            recommendation: recommendation(named, &target),
             target,
         })
         .collect()
@@ -194,12 +212,14 @@ fn extract_targets(original: &str) -> Vec<(String, TargetKind)> {
         let tok = &toks[i];
         if tok == "--target" {
             if let Some(value) = toks.get(i + 1) {
-                out.push((value.clone(), classify_triple(value)));
+                let value = value.trim_matches('`');
+                out.push((value.to_string(), classify_triple(value)));
             }
             i += 2;
             continue;
         }
         if let Some(value) = tok.strip_prefix("--target=") {
+            let value = value.trim_matches('`');
             out.push((value.to_string(), classify_triple(value)));
         }
         i += 1;
@@ -273,18 +293,18 @@ fn dedup_outcomes(outcomes: &mut Vec<(Severity, String)>) {
     outcomes.dedup();
 }
 
-fn recommendation(tool: ToolKind, target: &str) -> String {
+fn recommendation(named: &str, target: &str) -> String {
     if target == "<unresolved>" {
         return format!(
             "resolve the build target; use `soldr build --target <triple>` \
              (or `soldr prepare --target <triple>`) instead of `{}`",
-            tool.display()
+            named
         );
     }
     format!(
         "use `soldr build --target {target}` (or `soldr prepare --target {target}`) \
          instead of `{}`",
-        tool.display()
+        named
     )
 }
 
@@ -314,6 +334,56 @@ mod tests {
     }
 
     // ---- Negative fixtures: must FLAG (error) ----
+
+    fn script(path: &str, text: &str) -> Vec<Finding> {
+        CrossCompileSurface.check(&[scan_text(path.into(), text)])
+    }
+
+    #[test]
+    fn python_docstring_prose_is_not_a_command() {
+        let prose = "`cargo test --target x86_64-pc-windows-msvc` builds with clang-cl";
+        for text in [
+            format!("\"\"\"Windows tests.\n\n{prose}\n\"\"\"\n"),
+            format!("#!/usr/bin/env python3\ndef f():\n    r'''{prose}'''\n    return 1\n"),
+            format!("class A:\n    \"\"\"\n    cargo xwin build\n    \"\"\"\n"),
+            "print(\"run cargo xwin build --target x86_64-pc-windows-msvc\")\n".to_string(),
+            "NAMES = [\"cargo-xwin\", \"cargo-zigbuild\"]\n".to_string(),
+            "subprocess.run([\"git\", \"commit\", \"-m\", \"drop cargo xwin\"])\n".to_string(),
+        ] {
+            assert_eq!(script("ci/x.py", &text), Vec::new(), "{text}");
+        }
+    }
+
+    #[test]
+    fn python_process_calls_are_still_scanned() {
+        let msvc = "x86_64-pc-windows-msvc";
+        for (line, text) in [
+            (2, format!("import subprocess\nsubprocess.run(\"cargo xwin build --target {msvc}\", shell=True)\n")),
+            (1, format!("os.system(f\"cargo xwin build --target {msvc}\")\n")),
+            (1, format!("subprocess.check_call([\"cargo\", \"xwin\", \"build\", \"--target\", \"{msvc}\"])\n")),
+            (1, format!("cmd = [\"cargo\", \"xwin\", \"build\", \"--target\", \"{msvc}\"]\n")),
+            (1, format!("run(args=[\"bash\", \"-c\", \"cargo xwin build --target {msvc}\"])\n")),
+            (2, format!("subprocess.run(\n    \"\"\"cargo xwin build --target {msvc}\"\"\",\n    shell=True,\n)\n")),
+            (2, format!("subprocess.run(\"\"\"\ncargo xwin build --target {msvc}\n\"\"\", shell=True)\n")),
+        ] {
+            let found = script("ci/x.py", &text);
+            assert_eq!(found.len(), 1, "{text}: {found:?}");
+            assert_eq!((found[0].line, found[0].target.as_str()), (line, msvc), "{text}");
+        }
+    }
+
+    #[test]
+    fn shell_scripts_are_still_scanned() {
+        let text = "#!/bin/sh\ncargo xwin build --target x86_64-pc-windows-msvc\n";
+        assert_eq!(script("ci/build.sh", text).len(), 1);
+    }
+
+    #[test]
+    fn recommendation_names_the_matched_text_without_stray_backticks() {
+        let found = errors("        run: clang-cl --target x86_64-pc-windows-msvc` x.c");
+        assert_eq!(found[0].target, "x86_64-pc-windows-msvc");
+        assert!(found[0].recommendation.ends_with("instead of `clang-cl`"));
+    }
 
     #[test]
     fn flags_cargo_xwin_windows_msvc() {

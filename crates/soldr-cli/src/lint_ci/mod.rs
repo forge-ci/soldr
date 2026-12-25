@@ -26,6 +26,7 @@ mod canonical_invocation;
 mod canonical_tokens;
 pub mod cross_compile_surface;
 pub mod model;
+mod python_surface;
 pub mod registry;
 pub mod scan;
 
