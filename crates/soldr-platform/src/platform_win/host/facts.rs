@@ -163,6 +163,32 @@ fn parse_powershell_version_json(stdout: &str) -> Option<String> {
     ))
 }
 
+/// The `names` that Windows cannot load from its system directory.
+///
+/// A delay-loaded DLL that is missing raises a structured exception at its
+/// first call, so a caller probes for them beforehand (soldr#5308). A DLL that
+/// loads stays loaded.
+pub fn missing_system_libraries<'a>(names: &[&'a str]) -> Vec<&'a str> {
+    use windows_sys::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    let mut missing = Vec::new();
+    for name in names {
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: `wide` is NUL-terminated and outlives the call; the reserved
+        // file handle must be null.
+        let module = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if module.is_null() {
+            missing.push(*name);
+        }
+    }
+    missing
+}
+
 /// All host facts in one probe (the Linux probe also performs the
 /// runtime musl/glibc detection).
 pub fn info() -> HostInfo {
@@ -191,5 +217,16 @@ mod tests {
             Some("10.0.19045".into())
         );
         assert_eq!(parse_powershell_version_json("{}"), None);
+    }
+}
+
+#[cfg(test)]
+mod missing_library_tests {
+    #[test]
+    fn only_a_library_windows_lacks_is_reported() {
+        assert_eq!(
+            super::missing_system_libraries(&["kernel32.dll", "soldr-no-such-library.dll"]),
+            ["soldr-no-such-library.dll"]
+        );
     }
 }
