@@ -65,6 +65,9 @@ pub(crate) fn cold_start_weight(available: Option<u64>, max: u32) -> u32 {
 /// trusted, remembered unit should hold so the slots it shares with other
 /// compiles stay within the memory available right now.
 ///
+/// `max` is the adaptive ceiling and the answer is a share of it. Admission
+/// takes the same share of the slots it grants from (soldr#5284).
+///
 /// Each slot is worth `available / max` bytes. A unit takes as many slots as
 /// its headroomed remembered peak needs, between 1 and `max`. On a two-slot
 /// hosted runner this reduces to the previous all-or-nothing rule (a unit is
