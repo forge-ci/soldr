@@ -620,6 +620,7 @@ async fn prepare_zccache_build(
         session_id: synthetic_build_session_id(),
         session_log_path: crate::cache_lib::session_log_path(&zccache_dir),
         journal_path: crate::cache_lib::session_journal_path(&zccache_dir),
+        fresh_units: Default::default(),
         final_stats: Default::default(),
         session_stats_path: crate::cache_lib::session_stats_path(&zccache_dir),
     };

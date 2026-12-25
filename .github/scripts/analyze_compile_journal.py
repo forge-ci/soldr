@@ -1257,6 +1257,8 @@ def _read_journals(journal_files: list[Path], dedupe: bool) -> JournalRead:
                     dropped += 1
                     continue
                 seen.add(content)
+            if isinstance(obj, dict) and obj.get("event") == "session_fresh_units":
+                continue  # soldr#5211: a session record, not a compile
             record = record_from_json(obj, str(path))
             if record is None:
                 malformed += 1

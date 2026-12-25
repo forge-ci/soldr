@@ -255,6 +255,7 @@ mod tests {
             session_id: "session-1".into(),
             session_log_path: std::path::PathBuf::from("/tmp/soldr-zccache/log"),
             journal_path: std::path::PathBuf::from("/tmp/soldr-zccache/journal"),
+            fresh_units: Default::default(),
             final_stats: Default::default(),
             session_stats_path: std::path::PathBuf::from("/tmp/soldr-zccache/stats.json"),
         }

@@ -82,6 +82,9 @@ struct RawJournalLine {
     tree_peak_rss_bytes: Option<u64>,
     #[serde(default)]
     compiler: Option<String>,
+    /// Set on session records, which are not compile units (soldr#5211).
+    #[serde(default)]
+    event: Option<String>,
 }
 
 pub(crate) fn run_logs_timings(
@@ -153,6 +156,9 @@ fn parse_journal_units(raw: &str) -> Vec<TimingUnit> {
         let Ok(record) = serde_json::from_str::<RawJournalLine>(trimmed) else {
             continue;
         };
+        if record.event.is_some() {
+            continue;
+        }
         let duration_ms = record.latency_ns.unwrap_or(0) as f64 / 1_000_000.0;
         let end_epoch_ms = record
             .ts

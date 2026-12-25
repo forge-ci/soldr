@@ -2110,8 +2110,8 @@ fn persist_build_log_history_trusts_daemon_finalized_aggregate() {
         session_id: "test-session".to_string(),
         session_log_path: session_dir.join("last-session.log"),
         journal_path: session_dir.join("last-session.jsonl"),
-        final_stats: Default::default(),
         session_stats_path: session_dir.join("last-session-stats.json"),
+        ..Default::default()
     };
 
     for daemon_finalized in [true, false] {
@@ -2154,8 +2154,8 @@ fn persist_build_log_history_excludes_stale_legacy_session_files() {
         session_id: "stale-global-session".to_string(),
         session_log_path: session_dir.join("last-session.log"),
         journal_path: session_dir.join("last-session.jsonl"),
-        final_stats: Default::default(),
         session_stats_path: session_dir.join("last-session-stats.json"),
+        ..Default::default()
     };
     let sentinel = "DO_NOT_ARCHIVE_THIS_LEGACY_SECRET";
     std::fs::write(&session.session_log_path, sentinel).expect("legacy log");

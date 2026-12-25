@@ -188,7 +188,13 @@ fn run_child_cargo(prepared: &mut PreparedCargo, setup: &FrontDoorSetup) -> Carg
             .cache_plan
             .target_dir_for_hooks(&prepared.args)
             .unwrap_or_else(|| disk::cargo_disk_space_probe_path(&prepared.args));
-        run_command_capturing_cargo_json(command, &target_dir, cargo_wait_timeout, guard)
+        run_command_capturing_cargo_json(
+            command,
+            &target_dir,
+            cargo_wait_timeout,
+            guard,
+            &prepared.fresh_units,
+        )
             .map(|(status, captured, paths)| (status, Some(captured), Some(paths), None))
     } else if prepared.capture_for_diagnostics && !debug_trace::observed_spawn_required() {
         // Diagnostic-tail capture attaches the descendant monitor post-hoc
@@ -196,7 +202,12 @@ fn run_child_cargo(prepared: &mut PreparedCargo, setup: &FrontDoorSetup) -> Carg
         // descendant timeline under headless `--debug`. Windows uses the
         // observed inherited-stdio spawn instead because its Job Object
         // discovery must be wired at spawn.
-        run_command_capturing_diagnostic_tail(command, cargo_wait_timeout, guard)
+        run_command_capturing_diagnostic_tail(
+            command,
+            cargo_wait_timeout,
+            guard,
+            &prepared.fresh_units,
+        )
             .map(|(status, captured)| (status, Some(captured), None, None))
     } else {
         // Under `--debug` on a terminal, builds run inherited-stdio through
@@ -204,13 +215,23 @@ fn run_child_cargo(prepared: &mut PreparedCargo, setup: &FrontDoorSetup) -> Carg
         // timeline records descendants without touching cargo's TTY output.
         // The JSON artifact-capture mode above keeps its pipe plumbing and
         // observes via post-hoc attach.
-        run_command_inheriting_stdio(command, cargo_wait_timeout, guard)
+        run_command_inheriting_stdio(command, cargo_wait_timeout, guard, &prepared.fresh_units)
             .map(|status| (status, None, None, None))
     }
 }
 
 /// The child cargo run failed to complete (spawn error, timeout, ...):
 /// close the session, report, and retry without cache when allowed.
+/// soldr#5211: hand the count to the session before its stats are written.
+fn publish_fresh_units(prepared: &PreparedCargo) {
+    if let (Some(session), Some(count)) = (
+        prepared.cache_plan.zccache_session(),
+        prepared.fresh_units.count(),
+    ) {
+        let _ = session.fresh_units.set(count);
+    }
+}
+
 fn handle_aborted_cargo_run(
     err: SoldrError,
     prepared: &PreparedCargo,

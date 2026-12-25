@@ -324,6 +324,12 @@ pub(crate) fn finalize_build_session_stats(
         let paths = SoldrPaths::new().map_err(|err| format!("SoldrPaths::new failed: {err}"))?;
         embedded_compile_stats_result(&paths)
     });
+    if let Ok(paths) = SoldrPaths::new() {
+        record_fresh_units_in_journal(
+            &crate::zccache_embedded::embedded_compile_journal_path(&paths),
+            session,
+        );
+    }
     if let Err(reason) = result {
         kernal_api::log::tracing::warn!(
             session_id = %session.session_id,
@@ -363,7 +369,11 @@ fn finalize_build_session_stats_with(
             "last-session-stats.json not written for session {id}: failed to compute scoped stats"
         ));
     };
-    let json = serde_json::to_string(&key_session_stats(stats, id))
+    let mut stats = key_session_stats(stats, id);
+    if let Some(count) = session.fresh_units.get() {
+        stats["fresh_units"] = serde_json::json!(count);
+    }
+    let json = serde_json::to_string(&stats)
         .map_err(|err| format!("failed to serialize last-session-stats.json: {err}"))?;
     let json = session.final_stats.get_or_init(|| json);
     let Some(parent) = session.session_stats_path.parent() else {
@@ -397,6 +407,40 @@ fn finalize_build_session_stats_with(
         ));
     }
     Ok(())
+}
+
+/// soldr#5211: the journal record beside the per-compile ones. It has an
+/// `event` and no `outcome`, so it is never counted as a compile.
+fn record_fresh_units_in_journal(
+    journal: &std::path::Path,
+    session: &crate::build_cache_session::BuildCacheSession,
+) {
+    use std::io::Write as _;
+    let Some(count) = session.fresh_units.get() else {
+        return;
+    };
+    let line = format!(
+        "{}\n",
+        serde_json::json!({
+            "event": "session_fresh_units",
+            "session_id": session.session_id,
+            "fresh_units": count,
+        })
+    );
+    // One write to an append handle, as the daemon's journal thread does.
+    let written = journal
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(journal)?
+                .write_all(line.as_bytes())
+        });
+    if let Err(err) = written {
+        kernal_api::log::tracing::warn!("fresh units not journaled: {err}");
+    }
 }
 
 /// Stamp the shared report so readers can detect a stale or concurrent
@@ -595,6 +639,17 @@ fn clear_session_artifacts(zccache_dir: &std::path::Path) -> Result<bool, SoldrE
     Ok(removed_any)
 }
 
+/// soldr#5211: rewriting a session's own report must not drop its count.
+fn carry_fresh_units(previous: Option<&serde_json::Value>, next: &mut serde_json::Value) {
+    let Some(previous) = previous.filter(|body| body.get("session_id") == next.get("session_id"))
+    else {
+        return;
+    };
+    if let Some(count) = previous.get("fresh_units") {
+        next["fresh_units"] = count.clone();
+    }
+}
+
 /// Capture final session statistics from the live daemon and resolve the
 /// session identifier before `cache shutdown` stops the daemon or archives
 /// logs (soldr#4615).
@@ -653,12 +708,13 @@ pub(super) fn resolve_shutdown_session_and_persist_stats(
                 .unwrap_or(0);
             if delta_compilations > 0 && (baseline.is_some() || existing_compilations == 0) {
                 let stats_session_id = effective_session_id.clone().unwrap_or_else(mint_session_id);
-                let json = serde_json::to_string(&key_session_stats(stats, &stats_session_id))
-                    .map_err(|err| {
-                        SoldrError::Other(format!(
-                            "failed to serialize last-session-stats.json: {err}"
-                        ))
-                    })?;
+                let mut stats = key_session_stats(stats, &stats_session_id);
+                carry_fresh_units(existing_json.as_ref(), &mut stats);
+                let json = serde_json::to_string(&stats).map_err(|err| {
+                    SoldrError::Other(format!(
+                        "failed to serialize last-session-stats.json: {err}"
+                    ))
+                })?;
                 if let Some(parent) = stats_path.parent() {
                     std::fs::create_dir_all(parent)?;
                     let mut temp =

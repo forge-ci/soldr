@@ -98,6 +98,7 @@ fn retained_summary_survives_another_build_finishing() {
         session_log_path: dir.path().join("session.log"),
         journal_path: dir.path().join("journal"),
         session_stats_path: dir.path().join("last-session-stats.json"),
+        fresh_units: Default::default(),
         final_stats: std::sync::OnceLock::from(
             r#"{"status":"ok","session_id":"one","hits":7}"#.to_string(),
         ),
