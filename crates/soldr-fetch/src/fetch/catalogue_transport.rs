@@ -22,7 +22,9 @@ use crate::platform::sync::AsyncMutex as Mutex;
 
 #[path = "catalogue_part_retry.rs"]
 mod part_retry;
-pub(crate) use part_retry::{PartClock, PartSleep};
+pub(crate) use part_retry::PartClock;
+#[cfg(test)]
+pub(crate) use part_retry::PartSleep;
 
 /// What a scheduler task reports back.
 enum PartTask {

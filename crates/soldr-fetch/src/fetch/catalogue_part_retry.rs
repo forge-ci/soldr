@@ -63,11 +63,13 @@ fn permanent_status(error: &SoldrError) -> bool {
 
 /// Say how long a part was tried for before the build fails.
 pub(super) fn gave_up(error: SoldrError, attempts: u32, elapsed: Duration) -> SoldrError {
-    match error {
-        SoldrError::Network(message) if attempts > 1 => SoldrError::Network(format!(
-            "{message} (gave up after {attempts} attempts in {}s)",
-            elapsed.as_secs()
-        )),
-        other => other,
+    if let SoldrError::Network(message) = &error {
+        if attempts > 1 {
+            return SoldrError::Network(format!(
+                "{message} (gave up after {attempts} attempts in {}s)",
+                elapsed.as_secs()
+            ));
+        }
     }
+    error
 }
