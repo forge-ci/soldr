@@ -1044,6 +1044,11 @@ name when available, admission phase, phase age, and held capacity units.
 Phase 2 means the host permit is held. Phase 3 means that permit has been
 released while the request may still be publishing its outputs.
 
+**Artifact leases (`soldr#5326`):** `SOLDR_ARTIFACT_LEASE_DIR` moves the
+host-wide directory in which builds and cleanups record which `target/` folders
+are in use (default `~/.soldr-leases`, independent of `SOLDR_CACHE_DIR`). See
+[ARTIFACT_LEASES.md](ARTIFACT_LEASES.md).
+
 **Host-wide compile slot pool (`soldr#4332`):** all `soldr-daemon` instances
 for the same user coordinate through a shared OS file-lock slot pool so
 isolated roots (such as local-gate homes) keep separate caches without

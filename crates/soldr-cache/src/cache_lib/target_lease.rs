@@ -13,10 +13,17 @@
 //!   paired with [`super::cargo_lock::probe`]. If either is held (or a build is
 //!   waiting on that target), GC skips that target immediately and never waits.
 //!
+//! Those per-root files only coordinate processes that share a soldr root,
+//! and a `target/` belongs to the host. Every user and cleaner here therefore
+//! takes the host-wide [`super::artifact_lease`] as well (soldr#5326). The
+//! per-root files stay while older soldr versions, which know nothing else,
+//! are supported.
+//!
 //! Deliberately stored under `<root>/target-leases/` rather than
 //! `<root>/build-leases/` because `build_active::any_active` treats every
 //! locked file in `build-leases/` as a host-wide active build.
 
+use crate::cache_lib::artifact_lease::{ArtifactExclusive, ArtifactUse, LeaseDirectory, Recheck};
 use crate::cache_lib::cargo_lock::{lock_is_held, CargoLockGuard, CargoLockProbe};
 use crate::cache_lib::path_safety::is_link_or_reparse;
 use crate::cache_lib::target_registry::strip_verbatim_prefix;
@@ -64,15 +71,18 @@ pub fn target_lease_lock_path(paths: &SoldrPaths, target_dir: &Path) -> PathBuf 
     target_lock_path_for_key(paths, &target_lease_key(target_dir))
 }
 
+fn host_waiters_dir(books: &LeaseDirectory) -> PathBuf {
+    books.path().join("waiters")
+}
+
 struct TargetWaiterGuard {
     file: File,
     path: PathBuf,
 }
 
 impl TargetWaiterGuard {
-    fn register(paths: &SoldrPaths, key: &str) -> Option<Self> {
-        let dir = target_waiters_dir(paths);
-        fs::create_dir_all(&dir).ok()?;
+    fn register(dir: &Path, key: &str) -> Option<Self> {
+        fs::create_dir_all(dir).ok()?;
         let seq = TARGET_WAITER_SEQ.fetch_add(1, Ordering::Relaxed);
         let path = dir.join(format!("{key}-{}-{seq:016x}.wait", std::process::id()));
         let file = OpenOptions::new()
@@ -102,6 +112,8 @@ impl Drop for TargetWaiterGuard {
 pub fn target_has_waiting_build(paths: &SoldrPaths, target_dir: &Path) -> bool {
     let key = target_lease_key(target_dir);
     target_has_waiting_build_in_dir(&target_waiters_dir(paths), &key)
+        || LeaseDirectory::host()
+            .is_ok_and(|books| target_has_waiting_build_in_dir(&host_waiters_dir(&books), &key))
 }
 
 fn target_has_waiting_build_in_dir(dir: &Path, key: &str) -> bool {
@@ -147,6 +159,7 @@ fn target_has_waiting_build_in_dir(dir: &Path, key: &str) -> bool {
 pub struct TargetBuildLease {
     _lock: OwnedFileLock,
     lock_path: PathBuf,
+    host: Option<ArtifactUse>,
 }
 
 impl TargetBuildLease {
@@ -157,6 +170,28 @@ impl TargetBuildLease {
     /// per-target waiter sentinel (so GC aborts at the next entry boundary)
     /// and waits in short slices until GC drops the exclusive lock.
     pub fn acquire(paths: &SoldrPaths, target_dir: &Path) -> io::Result<Self> {
+        let mut lease = Self::acquire_in_root(paths, target_dir)?;
+        // A build never fails for want of the host-wide lease: it warns, and
+        // cleaners that cannot read the books either keep the target.
+        match LeaseDirectory::host().and_then(|books| {
+            books.acquire_use_announcing(target_dir, || {
+                TargetWaiterGuard::register(
+                    &host_waiters_dir(&books),
+                    &target_lease_key(target_dir),
+                )
+            })
+        }) {
+            Ok(host) => lease.host = Some(host),
+            Err(error) => kernal_api::log::tracing::warn!(
+                target = %target_dir.display(),
+                %error,
+                "could not take the host-wide target lease"
+            ),
+        }
+        Ok(lease)
+    }
+
+    fn acquire_in_root(paths: &SoldrPaths, target_dir: &Path) -> io::Result<Self> {
         let dir = target_leases_dir(paths);
         fs::create_dir_all(&dir)?;
         let key = target_lease_key(target_dir);
@@ -173,13 +208,14 @@ impl TargetBuildLease {
                 return Ok(Self {
                     _lock: lock,
                     lock_path,
+                    host: None,
                 });
             }
             Err(error) if is_retryable(&error) => {}
             Err(error) => return Err(error),
         }
 
-        let _waiter = TargetWaiterGuard::register(paths, &key);
+        let _waiter = TargetWaiterGuard::register(&target_waiters_dir(paths), &key);
         loop {
             let file = OpenOptions::new()
                 .create(true)
@@ -192,6 +228,7 @@ impl TargetBuildLease {
                     return Ok(Self {
                         _lock: lock,
                         lock_path,
+                        host: None,
                     });
                 }
                 Err(error) if is_retryable(&error) => continue,
@@ -200,8 +237,14 @@ impl TargetBuildLease {
         }
     }
 
+    /// The per-root lock file.
     pub fn lock_path(&self) -> &Path {
         &self.lock_path
+    }
+
+    /// The host-wide lock file, unless it could not be taken.
+    pub fn host_lock_path(&self) -> Option<&Path> {
+        self.host.as_ref().map(ArtifactUse::lock_path)
     }
 }
 
@@ -218,6 +261,8 @@ pub enum TargetBusyReason {
     TargetLeaseHeld,
     /// Cargo holds a `.cargo-lock` inside this target directory.
     CargoLockHeld(PathBuf),
+    /// The host-wide books cannot be read, so the target counts as in use.
+    HostLeaseUnreadable(String),
 }
 
 impl TargetBusyReason {
@@ -226,6 +271,7 @@ impl TargetBusyReason {
             Self::BuildWaiting => "build_waiting",
             Self::TargetLeaseHeld => "target_lease_held",
             Self::CargoLockHeld(_) => "cargo_lock_held",
+            Self::HostLeaseUnreadable(_) => "host_lease_unreadable",
         }
     }
 }
@@ -236,6 +282,7 @@ impl fmt::Display for TargetBusyReason {
             Self::BuildWaiting => write!(f, "build_waiting"),
             Self::TargetLeaseHeld => write!(f, "target_lease_held"),
             Self::CargoLockHeld(path) => write!(f, "cargo_lock_held({})", path.display()),
+            Self::HostLeaseUnreadable(why) => write!(f, "host_lease_unreadable({why})"),
         }
     }
 }
@@ -246,37 +293,56 @@ pub enum TargetGcLockOutcome {
     Busy(TargetBusyReason),
 }
 
-/// Exclusive per-target GC lease holding both the target lease file and any
-/// discovered `.cargo-lock` sentinels inside `target_dir`.
+/// Exclusive per-target GC lease holding the host-wide lease, this root's
+/// lease file and any discovered `.cargo-lock` sentinels inside `target_dir`.
 pub struct TargetGcLease {
-    waiters_dir: PathBuf,
-    key: String,
-    _target_lock: OwnedFileLock,
-    _cargo_locks: Option<CargoLockGuard>,
+    host_waiters_dir: PathBuf,
+    root: TargetDeletionGuard,
+    _host: ArtifactExclusive,
 }
 
 impl TargetGcLease {
     /// True if a build has registered a waiter sentinel for THIS target dir,
     /// signaling that GC should abort this target cleanly and release the lock.
     pub fn build_is_waiting(&self) -> bool {
-        target_has_waiting_build_in_dir(&self.waiters_dir, &self.key)
+        target_has_waiting_build_in_dir(&self.root.waiters_dir, &self.root.key)
+            || target_has_waiting_build_in_dir(&self.host_waiters_dir, &self.root.key)
     }
 }
 
-/// Non-blockingly lock `target_dir` for GC: checks per-target waiters, takes an
-/// exclusive try-lock on `<root>/target-leases/<sha256>.lock`, and probes
-/// Cargo's `.cargo-lock` sentinels inside `target_dir`.
+/// This root's lease on a target and Cargo's locks inside it: what a deletion
+/// must hold besides the host-wide lease.
+pub struct TargetDeletionGuard {
+    waiters_dir: PathBuf,
+    key: String,
+    _target_lock: OwnedFileLock,
+    _cargo_locks: Option<CargoLockGuard>,
+}
+
+/// The re-check of a `target/` for
+/// [`delete_artifact`](super::artifact_lease::delete_artifact): keeps it when
+/// a build of this soldr root (any version) or a Cargo holds it.
 ///
-/// Never waits. If any build or GC holds the target, returns
-/// `Ok(TargetGcLockOutcome::Busy(_))` immediately.
-pub fn try_lock_target_for_gc(
+/// On Windows the held lock files can make the rename fail, which keeps the
+/// target.
+pub fn recheck_target_for_deletion(
     paths: &SoldrPaths,
     target_dir: &Path,
-) -> io::Result<TargetGcLockOutcome> {
+) -> io::Result<Recheck<TargetDeletionGuard>> {
+    Ok(match lock_target_in_root(paths, target_dir)? {
+        Ok(guard) => Recheck::Delete(guard),
+        Err(reason) => Recheck::Keep(reason.to_string()),
+    })
+}
+
+fn lock_target_in_root(
+    paths: &SoldrPaths,
+    target_dir: &Path,
+) -> io::Result<Result<TargetDeletionGuard, TargetBusyReason>> {
     let key = target_lease_key(target_dir);
     let waiters_dir = target_waiters_dir(paths);
     if target_has_waiting_build_in_dir(&waiters_dir, &key) {
-        return Ok(TargetGcLockOutcome::Busy(TargetBusyReason::BuildWaiting));
+        return Ok(Err(TargetBusyReason::BuildWaiting));
     }
 
     let dir = target_leases_dir(paths);
@@ -290,9 +356,7 @@ pub fn try_lock_target_for_gc(
         .open(&lock_path)?;
     let target_lock = match try_lock_exclusive_owned(file) {
         Ok(lock) => lock,
-        Err(error) if lock_is_held(&error) => {
-            return Ok(TargetGcLockOutcome::Busy(TargetBusyReason::TargetLeaseHeld));
-        }
+        Err(error) if lock_is_held(&error) => return Ok(Err(TargetBusyReason::TargetLeaseHeld)),
         Err(error) => return Err(error),
     };
 
@@ -301,21 +365,61 @@ pub fn try_lock_target_for_gc(
             match crate::cache_lib::cargo_lock::probe(target_dir)? {
                 CargoLockProbe::Idle(guard) => Some(guard),
                 CargoLockProbe::Active(lock_path) => {
-                    return Ok(TargetGcLockOutcome::Busy(TargetBusyReason::CargoLockHeld(
-                        lock_path,
-                    )));
+                    return Ok(Err(TargetBusyReason::CargoLockHeld(lock_path)));
                 }
             }
         }
         _ => None,
     };
 
-    Ok(TargetGcLockOutcome::Acquired(TargetGcLease {
+    Ok(Ok(TargetDeletionGuard {
         waiters_dir,
         key,
         _target_lock: target_lock,
         _cargo_locks: cargo_locks,
     }))
+}
+
+/// Non-blockingly lock `target_dir` for GC: checks per-target waiters, takes an
+/// exclusive try-lock on `<root>/target-leases/<sha256>.lock` and on the
+/// host-wide lease, and probes Cargo's `.cargo-lock` sentinels inside
+/// `target_dir`.
+///
+/// Never waits. If any build or GC holds the target, or the host-wide books
+/// cannot be read, returns `Ok(TargetGcLockOutcome::Busy(_))` immediately.
+pub fn try_lock_target_for_gc(
+    paths: &SoldrPaths,
+    target_dir: &Path,
+) -> io::Result<TargetGcLockOutcome> {
+    let root = match lock_target_in_root(paths, target_dir)? {
+        Ok(root) => root,
+        Err(reason) => return Ok(TargetGcLockOutcome::Busy(reason)),
+    };
+    let host = LeaseDirectory::host().and_then(|books| {
+        if target_has_waiting_build_in_dir(&host_waiters_dir(&books), &root.key) {
+            return Ok(Err(TargetBusyReason::BuildWaiting));
+        }
+        Ok(match books.try_exclusive(target_dir)? {
+            Some(lease) => Ok((host_waiters_dir(&books), lease)),
+            None => Err(TargetBusyReason::TargetLeaseHeld),
+        })
+    });
+    Ok(match host {
+        Ok(Ok((host_waiters_dir, lease))) => TargetGcLockOutcome::Acquired(TargetGcLease {
+            host_waiters_dir,
+            root,
+            _host: lease,
+        }),
+        Ok(Err(reason)) => TargetGcLockOutcome::Busy(reason),
+        Err(error) => {
+            kernal_api::log::tracing::warn!(
+                target = %target_dir.display(),
+                %error,
+                "host-wide target lease unreadable; keeping the target"
+            );
+            TargetGcLockOutcome::Busy(TargetBusyReason::HostLeaseUnreadable(error.to_string()))
+        }
+    })
 }
 
 #[cfg(test)]
