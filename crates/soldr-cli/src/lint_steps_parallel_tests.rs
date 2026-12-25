@@ -359,6 +359,26 @@ fn max_cross_targets_bounds_by_ci_disk_and_override() {
     assert_eq!(compute_max_cross_targets(10, None, false, None), 3);
 }
 
+/// soldr#5338: the CI limit of two protects small hosted disks (soldr#5122).
+/// With ample free disk, only the disk and the wave's own width limit it.
+#[test]
+fn max_cross_targets_lifts_the_ci_cap_only_with_ample_disk() {
+    assert_eq!(compute_max_cross_targets(6, Some(500 * GIB), true, None), 6);
+    assert_eq!(
+        compute_max_cross_targets(6, Some(500 * GIB), true, Some(1)),
+        1
+    );
+    // Hosted runners, and a disk whose free space is unknown.
+    for free in [Some(14 * GIB), Some(90 * GIB), None] {
+        assert_eq!(compute_max_cross_targets(6, free, true, None), 2);
+    }
+    // Developer machines keep their own limit.
+    assert_eq!(
+        compute_max_cross_targets(6, Some(500 * GIB), false, None),
+        3
+    );
+}
+
 #[test]
 fn run_ready_steps_prunes_ephemeral_target_dirs_on_pass_and_fail() {
     let executable = std::env::current_exe().unwrap();

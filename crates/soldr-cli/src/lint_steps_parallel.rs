@@ -23,9 +23,13 @@ use std::thread::{Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 const GIB: u64 = 1024 * 1024 * 1024;
-const ESTIMATED_CROSS_TARGET_DIR_BYTES: u64 = GIB;
+/// Finished Dylint directories of large workspaces reach 2.1 GiB (soldr#5338).
+const ESTIMATED_CROSS_TARGET_DIR_BYTES: u64 = 3 * GIB;
 const WORKSPACE_DISK_HEADROOM_BYTES: u64 = 2 * GIB;
 const CI_MAX_CROSS_TARGETS: usize = 2;
+/// Free space from which `CI_MAX_CROSS_TARGETS` no longer applies. Hosted
+/// runners stay below it.
+const AMPLE_CI_DISK_BYTES: u64 = 128 * GIB;
 const DEFAULT_MAX_CROSS_TARGETS: usize = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 pub(crate) const LINT_PARALLELISM_ENV: &str = "SOLDR_LINT_PARALLELISM";
@@ -166,6 +170,9 @@ fn prune_lint_targets_enabled() -> bool {
 
 /// Bound simultaneous disjoint `target/lint-targets/*` directories (soldr#5122)
 /// from workspace free space, CI vs local policy, and explicit override.
+///
+/// On a CI runner with ample free disk only the disk and `concurrency` (which
+/// is limited by memory) apply; the daemon admits the compiles (soldr#5338).
 pub(crate) fn compute_max_cross_targets(
     concurrency: usize,
     available_disk_bytes: Option<u64>,
@@ -176,7 +183,10 @@ pub(crate) fn compute_max_cross_targets(
     if let Some(cap) = explicit.filter(|&value| value > 0) {
         return cap.min(concurrency).max(1);
     }
-    let policy_cap = if is_ci {
+    let ample_disk = available_disk_bytes.is_some_and(|bytes| bytes >= AMPLE_CI_DISK_BYTES);
+    let policy_cap = if is_ci && ample_disk {
+        concurrency
+    } else if is_ci {
         CI_MAX_CROSS_TARGETS
     } else {
         DEFAULT_MAX_CROSS_TARGETS
