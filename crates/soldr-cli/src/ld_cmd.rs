@@ -160,11 +160,13 @@ fn required_dialect(family: Family) -> Dialect {
 }
 
 /// A prepared raw linker: the binary, the flags soldr injects ahead of the
-/// caller's arguments, and the sysroot it was prepared against.
+/// caller's arguments (`args`) and behind them (`tail`), and the sysroot it was
+/// prepared against.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PreparedLinker {
     program: PathBuf,
     args: Vec<String>,
+    tail: Vec<String>,
     sysroot: Option<PathBuf>,
 }
 
@@ -214,7 +216,10 @@ async fn run(common: LinkerCommon, dialect: Dialect, print_shim: bool) -> Result
     }
 
     let mut command = Command::new(&linker.program);
-    command.args(&linker.args).args(&common.args);
+    command
+        .args(&linker.args)
+        .args(&common.args)
+        .args(&linker.tail);
     suppress_windows_console_window(&mut command);
     let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
         .map_err(|error| {
@@ -227,7 +232,7 @@ async fn run(common: LinkerCommon, dialect: Dialect, print_shim: bool) -> Result
 }
 
 /// Write `<paths.bin>/cc-driver/ld/<verb>-<target>-<digest>` that execs the
-/// prepared linker with its injected flags ahead of the caller's arguments,
+/// prepared linker with its injected flags around the caller's arguments,
 /// so it works as `LD` / `CMAKE_LINKER`.
 fn write_linker_shim(
     paths: &SoldrPaths,
@@ -235,7 +240,11 @@ fn write_linker_shim(
     verb: &str,
     linker: &PreparedLinker,
 ) -> Result<PathBuf, SoldrError> {
-    let body = crate::cc_clang_cross::render_driver(&linker.program, &linker.args)?;
+    let body = crate::cc_clang_cross::render_driver_with_tail(
+        &linker.program,
+        &linker.args,
+        &linker.tail,
+    )?;
     let digest = kernal_api::hash::blake3_bytes(body.as_bytes()).to_hex();
     let dir = paths.bin.join("cc-driver").join("ld");
     std::fs::create_dir_all(&dir)?;
@@ -346,6 +355,7 @@ async fn prepare_elf(
     Ok(PreparedLinker {
         program,
         args,
+        tail: Vec::new(),
         sysroot: Some(sysroot),
     })
 }
@@ -381,6 +391,7 @@ async fn prepare_darwin(
     Ok(PreparedLinker {
         program,
         args,
+        tail: Vec::new(),
         sysroot: Some(sdk),
     })
 }
@@ -421,6 +432,7 @@ async fn prepare_windows_gnu(
                 "x86_64-w64-mingw32-ld",
             )),
             args: Vec::new(),
+            tail: Vec::new(),
             sysroot,
         }),
         _ => {
@@ -436,6 +448,7 @@ async fn prepare_windows_gnu(
             Ok(PreparedLinker {
                 program,
                 args,
+                tail: Vec::new(),
                 sysroot,
             })
         }
@@ -475,22 +488,27 @@ async fn prepare_msvc(
         ),
     };
     // The same compiler-rt builtins the cc driver's lld-link shim carries
-    // (__udivti3 and friends from C objects), soldr#4281.
-    let builtins = if target == "x86_64-pc-windows-msvc" {
+    // (__udivti3 and friends from C objects), soldr#4281. Behind the caller's
+    // inputs, so they never clash with a whole Rust staticlib (soldr#5291).
+    let tail = if target == "x86_64-pc-windows-msvc" {
         let resource = crate::fetch::msvc_resources::ensure(paths, &llvm_bin, target).await?;
-        Some(resource.join("lib/windows/clang_rt.builtins-x86_64.lib"))
+        vec![resource
+            .join("lib/windows/clang_rt.builtins-x86_64.lib")
+            .display()
+            .to_string()]
     } else {
-        None
+        Vec::new()
     };
-    args.extend(msvc_link_args(target, &lib_dirs, builtins.as_deref()));
+    args.extend(msvc_link_args(target, &lib_dirs));
     Ok(PreparedLinker {
         program,
         args,
+        tail,
         sysroot: Some(xwin.into_path_buf()),
     })
 }
 
-fn msvc_link_args(target: &str, lib_dirs: &[PathBuf], builtins: Option<&Path>) -> Vec<String> {
+fn msvc_link_args(target: &str, lib_dirs: &[PathBuf]) -> Vec<String> {
     let machine = if target.starts_with("aarch64") {
         "ARM64"
     } else {
@@ -502,7 +520,6 @@ fn msvc_link_args(target: &str, lib_dirs: &[PathBuf], builtins: Option<&Path>) -
             .iter()
             .map(|dir| format!("/LIBPATH:{}", dir.display())),
     );
-    args.extend(builtins.map(|lib| lib.display().to_string()));
     args
 }
 

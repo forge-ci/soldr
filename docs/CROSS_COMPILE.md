@@ -325,7 +325,9 @@ before xwin headers, preserve the case-insensitive header VFS, and use the
 dynamic MSVC CRT by default. CL mode injects `/imsvc`, frontend VFS options,
 and linker `/LIBPATH` arguments; GNU mode retains its GNU-style arguments.
 For x64, the matching verified `compiler-rt/21.1.5/windows-x64` catalogue unit
-supplies builtins such as `__udivti3`. Composed resources and drivers publish
+supplies builtins such as `__udivti3`. Every driver puts them behind the
+caller's inputs, so they only fill what those leave undefined and never clash
+with a whole Rust static library. Composed resources and drivers publish
 by staging plus rename under the Soldr root's `sdk/` and `bin/`; existing
 Linux/Darwin resources and concurrent users remain valid.
 

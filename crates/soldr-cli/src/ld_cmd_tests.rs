@@ -107,10 +107,9 @@ fn msvc_link_args_set_machine_and_libpaths() {
     let args = msvc_link_args(
         "aarch64-pc-windows-msvc",
         &[PathBuf::from("/x/crt/lib/arm64")],
-        None,
     );
     assert_eq!(args, ["/MACHINE:ARM64", "/LIBPATH:/x/crt/lib/arm64"]);
-    let x64 = msvc_link_args("x86_64-pc-windows-msvc", &[], None);
+    let x64 = msvc_link_args("x86_64-pc-windows-msvc", &[]);
     assert_eq!(x64, ["/MACHINE:X64"]);
 }
 
@@ -153,22 +152,41 @@ fn reld_links_msvc_and_is_listed_as_supported() {
     );
 }
 
-/// Every MSVC x64 link soldr prepares (lld-link or reld) carries the
-/// compiler-rt builtins the lld-link shim carries, after the /LIBPATHs.
+/// The printed `soldr link` shim keeps what `tail` holds behind the caller's
+/// inputs: the MSVC x64 compiler-rt builtins (soldr#5291).
 #[test]
-fn msvc_x64_link_args_carry_the_compiler_rt_builtins() {
-    let builtins = Path::new("/res/lib/windows/clang_rt.builtins-x86_64.lib");
-    let args = msvc_link_args(
-        "x86_64-pc-windows-msvc",
-        &[PathBuf::from("/x/crt/lib/x64")],
-        Some(builtins),
-    );
+fn linker_shim_puts_the_tail_behind_the_callers_arguments() {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let program = tmp.path().join("lld-link");
+    std::fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+    crate::platform::fs::permissions::make_executable(&program).unwrap();
+    let builtins = "/res with spaces/clang_rt.builtins-x86_64.lib";
+    let linker = PreparedLinker {
+        program,
+        args: vec!["/MACHINE:X64".into()],
+        tail: vec![builtins.into()],
+        sysroot: None,
+    };
+    let paths = SoldrPaths::with_root(tmp.path().join("root"));
+    let shim = write_linker_shim(&paths, "x86_64-pc-windows-msvc", "link", &linker).unwrap();
+    let output = Command::new(shim)
+        .args(["a b.obj", "/wholearchive:rust.lib"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
     assert_eq!(
-        args,
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
         [
             "/MACHINE:X64",
-            "/LIBPATH:/x/crt/lib/x64",
-            "/res/lib/windows/clang_rt.builtins-x86_64.lib"
+            "a b.obj",
+            "/wholearchive:rust.lib",
+            builtins
         ]
     );
 }
