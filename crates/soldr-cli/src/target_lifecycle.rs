@@ -556,13 +556,19 @@ pub(crate) fn cargo_feature_flags(args: &[String]) -> Vec<String> {
     out
 }
 
+/// The verbs that compile for `--target`, also by Cargo's short aliases.
+/// Corrosion builds everything through `cargo rustc` (soldr#5293).
 fn cargo_operation_requires_prep(args: &[String]) -> bool {
-    matches!(
-        crate::cargo_front_door::first_cargo_subcommand(args),
-        Some(
-            "build" | "check" | "clippy" | "test" | "bench" | "run" | "doc" | "nextest" | "dylint"
-        )
-    )
+    use soldr_core::cargo_args::BuiltinCargoVerb::{
+        self, Bench, Build, Check, Clippy, Doc, Run, Rustc, Test,
+    };
+    crate::cargo_front_door::first_cargo_subcommand(args).is_some_and(|verb| {
+        matches!(verb, "nextest" | "dylint")
+            || matches!(
+                BuiltinCargoVerb::parse(verb),
+                Some(Build | Check | Clippy | Test | Bench | Run | Rustc | Doc)
+            )
+    })
 }
 
 /// Resolve target-scoped environment values while preserving project flags.
