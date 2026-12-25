@@ -607,14 +607,16 @@ mod place_file_order {
     /// binary through a shim and select this function by name.
     #[test]
     fn shim_probe_child() {
-        let env: std::collections::HashMap<_, _> = std::env::vars().collect();
-        let Some(mode) = env.get("SOLDR_SHIM_PROBE") else {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        // The mode is one more (unmatched) filter argument.
+        let Some(mode) = args.iter().find(|arg| arg.starts_with("probe-")) else {
             return;
         };
+        let env: std::collections::HashMap<_, _> = crate::core::snapshot_vars().collect();
         println!("HYPHEN={:?}", env.get("CARGO_BIN_EXE_my-bin"));
-        println!("ARGS={:?}", std::env::args().skip(1).collect::<Vec<_>>());
+        println!("ARGS={args:?}");
         match mode.as_str() {
-            "abort" => std::process::abort(),
+            "probe-abort" => std::process::abort(),
             _ => std::process::exit(7),
         }
     }
@@ -682,8 +684,7 @@ mod place_file_order {
         assert_eq!(result.link_mode, LINK_MODE_COPY);
         assert!(std::fs::read_link(&target).is_err());
         let out = std::process::Command::new(&target)
-            .args([PROBE, "--exact", "--nocapture"])
-            .env("SOLDR_SHIM_PROBE", "exit")
+            .args([PROBE, "--exact", "--nocapture", "probe-exit"])
             .output()
             .expect("run copied shim");
         assert_eq!(out.status.code(), Some(7));
@@ -697,6 +698,7 @@ mod place_file_order {
     /// between Cargo and rustc.
     #[test]
     fn cross_mount_shims_pass_env_args_and_exit_status_to_the_tool() {
+        use crate::core::env_family::{CommandTargetEnvExt, EnvFamily};
         if !unix() {
             return;
         }
@@ -726,15 +728,15 @@ mod place_file_order {
             assert!(!second.created, "{tool}");
             assert!(shim_matches(&target, &source).unwrap(), "{tool}");
 
+            let hyphenated = EnvFamily::CargoBinExe.with_segment("my-bin");
             let run = |mode: &str| {
                 std::process::Command::new(&target)
-                    .args([PROBE, "--exact", "--nocapture", "a b", r#"q"u'o$te"#])
-                    .env("SOLDR_SHIM_PROBE", mode)
-                    .env("CARGO_BIN_EXE_my-bin", "/x y/my-bin")
+                    .args([PROBE, "--exact", "--nocapture", "a b", r#"q"u'o$te"#, mode])
+                    .env_target(&hyphenated, "/x y/my-bin")
                     .output()
                     .expect("run shim")
             };
-            let out = run("exit");
+            let out = run("probe-exit");
             let stdout = String::from_utf8_lossy(&out.stdout);
             assert_eq!(out.status.code(), Some(7), "{tool}: {stdout}");
             assert!(
@@ -743,7 +745,7 @@ mod place_file_order {
             );
             assert!(stdout.contains(r#""a b", "q\"u'o$te""#), "{tool}: {stdout}");
             // Killed by a signal: no exit code, nothing in between to translate it.
-            assert_eq!(run("abort").status.code(), None, "{tool}");
+            assert_eq!(run("probe-abort").status.code(), None, "{tool}");
         }
     }
 }
