@@ -102,7 +102,7 @@ keep = ["tests/fixtures/**", "src/soldr/_bundle_bins.py", "ci/local_gate.py", "c
 mode = "enforce"
 # Only Lint is a whole-job skip (GATE-019). The exact-tree rust/all/ci-static
 # receipt also gates individual static steps inside the testing workflows.
-# Linux x64 still runs Nextest, doctests, and the Dylint UI tests.
+# Linux x64 still runs Nextest and the Dylint UI tests.
 skip = ["ci.yml:lint"]
 # Scripts only the skipped jobs run: a change to one can only be validated
 # remotely.

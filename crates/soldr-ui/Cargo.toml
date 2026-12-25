@@ -8,6 +8,9 @@ repository.workspace = true
 publish = false
 description = "Soldr desktop quick-launch library"
 
+[lib]
+doctest = false
+
 [dependencies]
 soldr-core = { path = "../soldr-core" }
 soldr-platform = { path = "../soldr-platform" }

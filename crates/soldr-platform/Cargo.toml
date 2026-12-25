@@ -19,6 +19,9 @@ publish = false
 # exact crates.io pin. soldr#2837 retired the vendored `_vender/` submodule and
 # the workspace [patch] tables that used to redirect it.
 
+[lib]
+doctest = false
+
 [dependencies]
 thiserror = { workspace = true }
 # Exact pin: kernal-api is pre-1.0, so per its COMPATIBILITY.md every

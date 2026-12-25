@@ -92,8 +92,8 @@ every later build on any branch or worktree hits the shared cache.
 **Use `soldr ci-test`.** It is the supported long-term testing path and the
 fastest one available: a frozen DAG that maximizes sharing by compile domain, so
 stable host Clippy subsumes `cargo check`, nextest test-profile compilation
-completes before execution overlaps the Dylint branch, and doctests join both.
-Hand-rolled sequences of `cargo fmt` + `cargo clippy` + `cargo nextest` + doctests
+completes before execution overlaps the Dylint branch. It runs no doctests.
+Hand-rolled sequences of `cargo fmt` + `cargo clippy` + `cargo nextest`
 recompile the same crates several times over and drift apart from what CI runs.
 
 ```bash

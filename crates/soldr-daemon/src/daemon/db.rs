@@ -118,6 +118,8 @@ pub fn ensure_initialized(db_path: &DbPath<BuildsDomain>) -> Result<(), Registry
 /// Requires a [`StateDbHandle<EventsDomain>`]; passing a builds handle fails to
 /// compile:
 ///
+/// Enforced by `soldr-daemon/tests/daemon_integration/compile_boundaries.rs`.
+///
 /// ```compile_fail
 /// use soldr_cache::cache_lib::state_store::open_builds_db_in_memory;
 /// use soldr_daemon::daemon::db::{append_event_in, Event, EventKind};

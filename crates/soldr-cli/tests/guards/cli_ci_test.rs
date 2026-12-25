@@ -163,7 +163,7 @@ fn ci_test_is_a_native_builtin_with_a_versioned_complete_plan_schema() {
     let plan = plan_json(&[]);
 
     assert_eq!(
-        plan["schema_version"], 5,
+        plan["schema_version"], 6,
         "the explain-plan schema is a public contract"
     );
     assert_eq!(plan["command"], "ci-test");
@@ -272,8 +272,8 @@ fn ci_test_is_a_native_builtin_with_a_versioned_complete_plan_schema() {
         );
     }
     assert!(
-        names.contains(&"rustdoc"),
-        "doctests must be represented as their own rustdoc family: {domains:?}"
+        !names.contains(&"rustdoc"),
+        "soldr#5300 removed the doctest stage and its rustdoc domain: {domains:?}"
     );
 }
 
@@ -336,7 +336,6 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
             "dylint-test-soldr_dylints",
             "nextest-compile",
             "nextest",
-            "doctests",
             "cargo-deny-bans",
             "cargo-audit",
             "cargo-machete",
@@ -405,13 +404,10 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
     );
     assert!(
         !array(&plan, "stages").iter().any(|stage| {
-            stage.get("kind").and_then(Value::as_str) == Some("compiler-and-test")
-                && stage
-                    .get("command")
-                    .and_then(Value::as_array)
-                    .is_some_and(|argv| {
-                        argv.iter().any(|arg| arg.as_str() == Some("--profile=dev"))
-                    })
+            stage
+                .get("command")
+                .and_then(Value::as_array)
+                .is_some_and(|argv| argv.iter().any(|arg| arg.as_str() == Some("--profile=dev")))
         }),
         "a dev-profile test warm-up would compile every test a second time"
     );
@@ -485,30 +481,11 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
         find_stage(&plan, ui_test)["depends_on"],
         serde_json::json!(["dylint-workspace"])
     );
-    let doctests = find_stage(&plan, "doctests");
-    assert_eq!(doctests["domain"], "rustdoc");
-    assert_eq!(
-        doctests["depends_on"],
-        serde_json::json!(["nextest", ui_test]),
-        "doctests consume the join after both compiler-bearing branches"
-    );
-    assert_eq!(
-        doctests["command"],
-        serde_json::json!([
-            "soldr",
-            "cargo",
-            "test",
-            "--workspace",
-            "--doc",
-            "--target",
-            host
-        ])
-    );
     for policy in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
         assert_eq!(
             find_stage(&plan, policy)["depends_on"],
             serde_json::json!(["nextest", ui_test]),
-            "{policy} consumes the same join as doctests so the independent tail can overlap"
+            "{policy} consumes the shared join so the independent tail can overlap"
         );
     }
 
@@ -535,7 +512,6 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
 
 #[test]
 #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn ci_test_preserves_scope_and_exposes_incompatible_overrides_as_domains_or_errors() {
     let scoped = plan_json(&["--package", "soldr-cli", "--all-features"]);
     let scope = object(&scoped, "scope");
@@ -545,13 +521,7 @@ fn ci_test_preserves_scope_and_exposes_incompatible_overrides_as_domains_or_erro
     );
     assert_eq!(scope.get("all_features"), Some(&Value::Bool(true)));
     assert_eq!(scope.get("no_default_features"), Some(&Value::Bool(false)));
-    for stage_name in [
-        "clippy",
-        "nextest-compile",
-        "nextest",
-        "doctests",
-        "dylint-workspace",
-    ] {
+    for stage_name in ["clippy", "nextest-compile", "nextest", "dylint-workspace"] {
         let command = find_stage(&scoped, stage_name)["command"]
             .as_array()
             .expect("scoped stage command");
@@ -620,7 +590,6 @@ fn ci_test_preserves_scope_and_exposes_incompatible_overrides_as_domains_or_erro
         .any(|domain| domain["id"] == "dylint-analysis" && domain["target_triple"] == host));
     assert!(array(&compile_only, "stages").iter().all(|stage| {
         stage["name"] != "nextest"
-            && stage["name"] != "doctests"
             && !stage["name"]
                 .as_str()
                 .is_some_and(|name| name.starts_with("dylint-test-"))
@@ -672,16 +641,14 @@ fn ci_test_human_explain_plan_renders_the_same_named_domains_and_stages() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     for required in [
-        "soldr ci-test plan v5",
+        "soldr ci-test plan v6",
         "nextest admission: requested NEXTEST_TEST_THREADS=",
         "stable",
         "dylint-libraries",
         "dylint-analysis",
         "dylint-ui-tests",
-        "rustdoc",
         "rustfmt",
         "nextest",
-        "doctests",
     ] {
         assert!(
             stdout.contains(required),

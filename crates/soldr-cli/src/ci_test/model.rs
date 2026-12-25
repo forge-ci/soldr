@@ -13,7 +13,7 @@ use serde::Serialize;
 // is measured from CPUs and available memory instead of frozen at one, so the
 // same `resource_limits.nextest_test_threads` value can now differ by host and
 // the plan carries the measurements it came from.
-pub(crate) const PLAN_SCHEMA_VERSION: u32 = 5;
+pub(crate) const PLAN_SCHEMA_VERSION: u32 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutputFormat {

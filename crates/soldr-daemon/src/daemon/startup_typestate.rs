@@ -10,6 +10,8 @@
 //! Attempting to publish a broker route claim without bound endpoints fails at
 //! compile time:
 //!
+//! Enforced by `soldr-daemon/tests/daemon_integration/compile_boundaries.rs`.
+//!
 //! ```compile_fail
 //! use soldr_core::core::SoldrPaths;
 //! use soldr_daemon::daemon::backend_handle_adoption::publish_broker_route_claim;

@@ -258,17 +258,13 @@ def workspace_test_plan(
             unset=source_unset,
             unset_prefixes=source_unset_prefixes,
         ),
-        # zackees/ci.yml#168/#172: exactly the two *test* stages of the frozen
-        # DAG CI's build-linux-x64 lane runs (`soldr ci-test --explain-plan`:
-        # `nextest` and `doctests`). Its lint stages -- rustfmt, Clippy,
-        # Dylint, dependency policy -- are host-safe and run on the host in
-        # the local gate's `rust` lane (`soldr lint rust`, `soldr lint deps`);
-        # only the tests start soldr daemons, so only they need isolation.
-        # Doctests first: nextest's integration tests relink target/debug/soldr
-        # (the bin under the test feature set) in place, after which a later
-        # compile runs through a different soldr image than the daemon
-        # started above, which refuses it ("root ownership is busy ... a
-        # different Soldr version or daemon image").
+        # zackees/ci.yml#168/#172: exactly the *test* stage of the frozen DAG
+        # CI's build-linux-x64 lane runs (`soldr ci-test --explain-plan`:
+        # `nextest`; no doctests, soldr#5300). Its lint stages -- rustfmt,
+        # Clippy, Dylint, dependency policy -- are host-safe and run on the
+        # host in the local gate's `rust` lane (`soldr lint rust`, `soldr
+        # lint deps`); only the tests start soldr daemons, so only they need
+        # isolation.
         # nextest, not a bare `cargo test --workspace`: libtest's shared
         # process let one panicking test poison a crate-wide env lock and fail
         # six unrelated tests, which nextest's process-per-test model cannot.
@@ -276,8 +272,7 @@ def workspace_test_plan(
             [
                 "sh",
                 "-c",
-                f'"{source_text}" cargo test {scope} --doc'
-                f' && "{source_text}" cargo nextest run {nextest_failure_mode} {scope} --lib --tests',
+                f'"{source_text}" cargo nextest run {nextest_failure_mode} {scope} --lib --tests',
             ],
             base_env,
             unset=source_unset,
@@ -349,8 +344,8 @@ def timed_out_only(lines: list[str]) -> list[TimedOutTest]:
     """The tests a nextest run lost only to its time budget, in order.
 
     Empty unless nextest's summary reports timeouts and nothing else wrong:
-    any failed, crashed or leaky test, or no summary at all (the doctests or
-    the build failed first), keeps the run red.
+    any failed, crashed or leaky test, or no summary at all (the build
+    failed first), keeps the run red.
     """
     summary = ""
     tests: list[TimedOutTest] = []

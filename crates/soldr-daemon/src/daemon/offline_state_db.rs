@@ -9,6 +9,8 @@
 //! Calling any offline opener without a live `&RootOwnershipGuard` fails to
 //! compile:
 //!
+//! Enforced by `soldr-daemon/tests/daemon_integration/compile_boundaries.rs`.
+//!
 //! ```compile_fail
 //! use soldr_cache::cache_lib::state_store::{BuildsDomain, DbPath};
 //! use soldr_daemon::daemon::offline_state_db::get_build;
@@ -56,6 +58,8 @@ impl RootOwnershipGuard {
 /// Lifetime-bound [`TargetRegistry`] handle tied to a live
 /// [`StateDbOwnerProof`] (and therefore [`RootOwnershipGuard`]), so the
 /// handle cannot outlive the root-ownership lock at compile time (soldr#5130):
+///
+/// Enforced by `soldr-daemon/tests/daemon_integration/compile_boundaries.rs`.
 ///
 /// ```compile_fail
 /// use soldr_cache::cache_lib::state_store::{DbPath, TargetsDomain};

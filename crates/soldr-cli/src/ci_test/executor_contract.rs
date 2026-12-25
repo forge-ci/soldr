@@ -31,7 +31,7 @@ pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrE
     if plan.no_run {
         expected.push("nextest-archive");
     } else {
-        expected.extend(["nextest", "doctests"]);
+        expected.push("nextest");
     }
     expected.extend(["cargo-deny-bans", "cargo-audit", "cargo-machete"]);
     let actual: Vec<&str> = plan
@@ -151,12 +151,7 @@ pub(super) fn validate_tail_dependencies(
     last_ui_test: &str,
 ) -> Result<(), SoldrError> {
     let tail_dependencies = super::plan::tail_join_dependencies(last_ui_test);
-    for stage in [
-        "doctests",
-        "cargo-deny-bans",
-        "cargo-audit",
-        "cargo-machete",
-    ] {
+    for stage in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
         let planned = stages
             .iter()
             .find(|candidate| candidate.name == stage)

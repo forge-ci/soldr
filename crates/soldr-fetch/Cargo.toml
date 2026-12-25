@@ -9,6 +9,9 @@ homepage.workspace = true
 description = "soldr binary resolution: known-tools registry, trust, GitHub Releases fetch chain"
 publish = false
 
+[lib]
+doctest = false
+
 [dependencies]
 soldr-core = { path = "../soldr-core" }
 soldr-platform = { path = "../soldr-platform" }

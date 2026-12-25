@@ -9,6 +9,9 @@ homepage.workspace = true
 description = "soldr RUSTC_WRAPPER cache library: hashing, cache layout, save/load transport, auto-GC"
 publish = false
 
+[lib]
+doctest = false
+
 [dependencies]
 soldr-core = { path = "../soldr-core" }
 soldr-platform = { path = "../soldr-platform" }

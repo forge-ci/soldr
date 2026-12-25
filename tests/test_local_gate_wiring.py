@@ -858,7 +858,7 @@ def test_a_real_failure_or_no_timeout_is_never_rerun(summary: str) -> None:
     assert ws.timed_out_only(lines) == []
 
 
-def test_no_summary_means_the_build_or_doctests_failed() -> None:
+def test_no_summary_means_the_build_failed() -> None:
     assert _workspace_test().timed_out_only(TIMED_OUT_RUN[:1]) == []
 
 

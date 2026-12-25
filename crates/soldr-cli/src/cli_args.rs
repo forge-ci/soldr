@@ -498,8 +498,8 @@ pub(crate) enum Commands {
     /// Execute Soldr's frozen validation DAG (`ci-test` alias, soldr#4811)
     ///
     /// `soldr test` (formerly `soldr ci-test`) freezes the compiler domains and
-    /// schedules fmt, policy checks, clippy, Dylint, nextest, doctests, and
-    /// dependency policy stages. Supports `-p`, `-E`, and `-- <nextest args>`
+    /// schedules fmt, policy checks, clippy, Dylint, nextest, and dependency
+    /// policy stages. Supports `-p`, `-E`, and `-- <nextest args>`
     /// filtering plus `[soldr.test] skip_unchanged = true` fingerprinting.
     #[command(alias = "ci-test")]
     Test {
