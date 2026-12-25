@@ -190,8 +190,13 @@ impl RootOwnershipGuard {
                     if let Some(guard) = Self::try_acquire(paths)? {
                         return Ok(Self::acquired(paths, guard));
                     }
+                    crate::daemon::test_point::reached("second_probe");
                     // Or a command may have taken over while we were looking.
                     if !super::root_offline::offline_holder_present(paths) {
+                        // That command may have released just before the probe.
+                        if let Some(guard) = Self::try_acquire(paths)? {
+                            return Ok(Self::acquired(paths, guard));
+                        }
                         return Ok(RootAcquireOutcome::HeldByOtherGeneration(owner));
                     }
                 }

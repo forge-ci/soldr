@@ -1448,3 +1448,53 @@ fn local_components_give_way() {
     assert!(archive.is_dir(), "history swept while a daemon waited");
     assert!(trash.is_dir(), "trash swept while a daemon waited");
 }
+
+/// soldr#5310: the store pass is not started once a daemon is waiting.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn the_store_pass_is_not_started_for_a_waiting_daemon() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("owned"));
+    std::fs::create_dir_all(&paths.cache).unwrap();
+    let service = Arc::new(
+        crate::zccache_embedded::SoldrZccacheService::start(&paths)
+            .await
+            .unwrap(),
+    );
+    let shutdown = Arc::new(ShutdownSignal::default());
+    shutdown.stop_when(|| true);
+    let context = MaintenanceContext {
+        paths: paths.clone(),
+        db_path: crate::cache_lib::builds_db(&paths),
+        compile_service: Arc::clone(&service),
+        shutdown,
+        activity: MaintenanceActivity::default(),
+    };
+    let mut status = MaintenanceStatus::new(&context, MaintenanceKind::Full, SystemTime::now());
+    measure_store(&context, true, SystemTime::now(), &mut status).await;
+    assert!(status.zccache.is_none(), "measured for {status:?}");
+}
+
+/// soldr#5310: a daemon that arrives just before the store is opened gets the
+/// root without waiting for that.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn manual_maintenance_opens_no_store_for_a_waiting_daemon() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = temp.path().join("owned");
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = SoldrPaths::with_root(std::fs::canonicalize(&root).unwrap());
+    let mut waiting = None;
+    let arriving = paths.clone();
+    let _armed = crate::daemon::test_point::arm(move |point| {
+        if point == "manual_before_service" {
+            waiting = crate::daemon::lifecycle::announce_waiting(&arriving);
+        }
+        let _ = &waiting;
+    });
+    let outcome = run_manual_root(paths.root.clone()).await;
+    assert!(
+        outcome
+            .as_ref()
+            .is_err_and(|error| error.contains("daemon is waiting")),
+        "{outcome:?}"
+    );
+}

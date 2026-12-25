@@ -344,3 +344,61 @@ fn a_command_taking_over_during_the_claim_lookup_is_waited_for() {
         "gave up on a command-line holder"
     );
 }
+
+/// soldr#5310: the daemon announces after a command's waiting check and before
+/// the command takes the root.
+#[test]
+fn a_daemon_announcing_while_the_marker_is_taken_is_given_way_to() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let announcing = paths.clone();
+    let mut waiting = None;
+    let taken = crate::daemon::test_point::with(
+        move |point| {
+            if point == "offline_marker_taken" {
+                waiting = crate::daemon::lifecycle::announce_waiting(&announcing);
+            }
+            let _ = &waiting;
+        },
+        || OfflineRootGuard::try_acquire(&paths).expect("io ok"),
+    );
+    assert!(taken.is_none(), "took the root past a waiting daemon");
+}
+
+/// soldr#5310: the command releases after the daemon's last attempt and before
+/// it looks for a command again.
+#[test]
+fn a_command_releasing_before_the_last_probe_leaves_the_root_to_the_daemon() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    write_live_claim(&paths, "soldr-daemon-stale");
+    let mut first = RootOwnershipGuard::try_acquire(&paths).expect("io ok");
+    assert!(first.is_some());
+    let second = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let releasing = second.clone();
+    let outcome = crate::daemon::test_point::with(
+        move |point| {
+            if point == "second_probe" {
+                releasing.borrow_mut().take();
+            }
+        },
+        || {
+            RootOwnershipGuard::acquire_with(
+                &paths,
+                Duration::from_secs(30),
+                POLL,
+                || None,
+                || {
+                    first.take()?;
+                    *second.borrow_mut() = Some(OfflineRootGuard::past_the_waiting_check(&paths));
+                    crate::daemon::other_generations::recorded_generation_owners(&paths).pop()
+                },
+            )
+        },
+    )
+    .expect("io ok");
+    assert!(
+        matches!(outcome, RootAcquireOutcome::Acquired(_)),
+        "reported a free root as held by another generation"
+    );
+}

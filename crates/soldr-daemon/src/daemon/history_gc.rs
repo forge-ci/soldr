@@ -153,27 +153,68 @@ pub fn sweep(
     )
 }
 
-/// [`sweep`] that sizes and removes nothing more once `give_way` holds; the
-/// next pass takes up what is left (soldr#5310).
+/// Archive sizes measured before the root was taken (soldr#5310).
+pub type ArchiveSizes = HashMap<PathBuf, u64>;
+
+/// Walk the archives without any lock, so that the sweep holds the root only to
+/// select and remove.
+pub fn measure_archives(paths: &SoldrPaths) -> ArchiveSizes {
+    let Ok(entries) = std::fs::read_dir(history_root(paths)) else {
+        return ArchiveSizes::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| {
+            crate::daemon::test_point::reached("history_sizing");
+            let size = directory_size(&entry.path());
+            (entry.path(), size)
+        })
+        .collect()
+}
+
+/// [`sweep`] that stops for good once `give_way` has held: nothing further is
+/// sized or removed, and the next pass takes up what is left (soldr#5310).
 pub fn sweep_yielding(
     paths: &SoldrPaths,
     db_path: &DbPath<BuildsDomain>,
     options: &HistoryGcOptions,
     give_way: &dyn Fn() -> bool,
 ) -> HistoryGcReport {
+    sweep_presized(paths, db_path, options, &ArchiveSizes::new(), give_way)
+}
+
+/// [`sweep_yielding`] that sizes only what `sizes` does not already hold.
+pub fn sweep_presized(
+    paths: &SoldrPaths,
+    db_path: &DbPath<BuildsDomain>,
+    options: &HistoryGcOptions,
+    sizes: &ArchiveSizes,
+    give_way: &dyn Fn() -> bool,
+) -> HistoryGcReport {
+    let yielded = std::cell::Cell::new(false);
+    let stop = || {
+        if !yielded.get() && give_way() {
+            yielded.set(true);
+        }
+        yielded.get()
+    };
     sweep_with_ops_and_remove(
         paths,
         db_path,
         options,
-        |path| if give_way() { 0 } else { directory_size(path) },
+        &stop,
+        |path| match sizes.get(path) {
+            Some(size) => *size,
+            None if stop() => 0,
+            None => {
+                crate::daemon::test_point::reached("history_sizing");
+                directory_size(path)
+            }
+        },
         |db| db::list_builds(db, u32::MAX, None).map_err(|error| error.to_string()),
         |db, ids| db::mark_archives_unavailable_in(db, ids).map_err(|error| error.to_string()),
-        |path| {
-            if give_way() {
-                return Err(std::io::ErrorKind::Interrupted.into());
-            }
-            std::fs::remove_dir_all(path)
-        },
+        |path| std::fs::remove_dir_all(path),
     )
 }
 
@@ -194,6 +235,7 @@ where
         paths,
         db_path,
         options,
+        &|| false,
         &mut size_of,
         &mut list_builds,
         &mut mark_unavailable,
@@ -201,10 +243,15 @@ where
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every filesystem and database operation is injectable for tests"
+)]
 fn sweep_with_ops_and_remove<F, L, M, D>(
     paths: &SoldrPaths,
     db_path: &DbPath<BuildsDomain>,
     options: &HistoryGcOptions,
+    stop: &dyn Fn() -> bool,
     mut size_of: F,
     mut list_builds: L,
     mut mark_unavailable: M,
@@ -234,6 +281,10 @@ where
     else {
         return report;
     };
+    // Sizes are incomplete once it stopped: decide nothing from them.
+    if stop() {
+        return report;
+    }
     report.scanned = candidates.len();
     report.protected_active = candidates.iter().filter(|entry| entry.active).count();
     let migration_due =
@@ -254,6 +305,7 @@ where
                 &selected,
                 &records,
                 &db,
+                stop,
                 &mut mark_unavailable,
                 &mut remove_dir,
                 &mut report,
@@ -695,6 +747,7 @@ mod tests {
                 max_bytes: u64::MAX,
                 migrate_pre_redaction: false,
             },
+            &|| false,
             |_| 1,
             |path| db::list_builds(path, u32::MAX, None).map_err(|error| error.to_string()),
             |db, ids| db::mark_archives_unavailable_in(db, ids).map_err(|error| error.to_string()),

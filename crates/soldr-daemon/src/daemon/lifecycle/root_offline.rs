@@ -39,6 +39,11 @@ impl OfflineRootGuard {
         let Some(marker) = take(paths, OFFLINE_HOLDER_LOCK_NAME)? else {
             return Ok(None);
         };
+        crate::daemon::test_point::reached("offline_marker_taken");
+        // It may have announced since the check above.
+        if Self::daemon_is_waiting(paths) {
+            return Ok(None);
+        }
         Ok(RootOwnershipGuard::try_acquire(paths)?.map(|owner| Self {
             owner,
             _marker: marker,

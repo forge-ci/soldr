@@ -88,3 +88,176 @@ fn event_prune_gives_way() {
     drop(waiting);
     assert_eq!(prune(), 1);
 }
+
+/// Three complete archives of one byte each under `history_root`.
+fn three_archives(paths: &SoldrPaths) -> Vec<std::path::PathBuf> {
+    (1..=3)
+        .map(|id| {
+            let archive = history_gc::history_root(paths).join(id.to_string());
+            std::fs::create_dir_all(&archive).expect("archive");
+            std::fs::write(archive.join("payload"), b"x").expect("write");
+            history_gc::mark_history_complete(&archive).expect("complete");
+            archive
+        })
+        .collect()
+}
+
+fn evict_everything() -> HistoryGcOptions {
+    HistoryGcOptions {
+        now: std::time::SystemTime::now() + std::time::Duration::from_secs(400 * 86_400),
+        max_age: std::time::Duration::from_secs(86_400),
+        max_bytes: 0,
+        migrate_pre_redaction: false,
+    }
+}
+
+/// A daemon waits during the first size walk and gives up before the next.
+#[test]
+fn a_sweep_that_gave_way_while_sizing_removes_nothing() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let archives = three_archives(&paths);
+    let waiting = std::cell::RefCell::new(None);
+    let asked = std::cell::Cell::new(0);
+    let give_way = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 1 {
+            *waiting.borrow_mut() = crate::daemon::lifecycle::announce_waiting(&paths);
+        } else {
+            waiting.borrow_mut().take();
+        }
+        OfflineRootGuard::daemon_is_waiting(&paths)
+    };
+    history_gc::sweep_yielding(
+        &paths,
+        &crate::cache_lib::builds_db(&paths),
+        &evict_everything(),
+        &give_way,
+    );
+    assert!(archives.iter().all(|archive| archive.is_dir()));
+}
+
+/// A daemon arrives after the first removal: the sweep stops there, and what it
+/// left is not an error.
+#[test]
+fn a_sweep_stops_at_the_first_yield_while_removing() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let archives = three_archives(&paths);
+    let waiting = std::cell::RefCell::new(None);
+    let give_way = || {
+        if waiting.borrow().is_none() && archives.iter().any(|archive| !archive.is_dir()) {
+            *waiting.borrow_mut() = crate::daemon::lifecycle::announce_waiting(&paths);
+        }
+        OfflineRootGuard::daemon_is_waiting(&paths)
+    };
+    let report = history_gc::sweep_yielding(
+        &paths,
+        &crate::cache_lib::builds_db(&paths),
+        &evict_everything(),
+        &give_way,
+    );
+    assert_eq!(report.failed, 0, "{report:?}");
+    assert_eq!(
+        archives.iter().filter(|archive| archive.is_dir()).count(),
+        2,
+        "{report:?}"
+    );
+}
+
+#[test]
+fn history_cap_sizes_archives_without_the_root_lock() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    three_archives(&paths);
+    let walks = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+    let seen = walks.clone();
+    let probe = paths.clone();
+    let report = crate::daemon::test_point::with(
+        move |point| {
+            if point == "history_sizing" {
+                let free = RootOwnershipGuard::try_acquire(&probe)
+                    .expect("probe")
+                    .is_some();
+                let (all, held) = seen.get();
+                seen.set((all + 1, held + u32::from(!free)));
+            }
+        },
+        || {
+            enforce_history_cap(
+                &paths,
+                &crate::cache_lib::builds_db(&paths),
+                &evict_everything(),
+            )
+        },
+    );
+    assert!(report.is_some());
+    let (all, held) = walks.get();
+    assert_eq!((all, held), (3, 0), "sized with the root held");
+}
+
+fn seed_events(db_path: &DbPath<EventsDomain>, count: usize) {
+    let db = db::open_events_handle(db_path).expect("open");
+    for _ in 0..count {
+        db::append_event_in(
+            &db,
+            &Event {
+                ts_ms: 1,
+                session_id: Some(1),
+                kind: EventKind::CompileEnd,
+                crate_name: None,
+                duration_us: None,
+                target_dir: None,
+                exit_code: None,
+            },
+        )
+        .expect("seed");
+    }
+}
+
+fn event_count(db_path: &DbPath<EventsDomain>) -> i64 {
+    db::open_events_handle(db_path)
+        .expect("open")
+        .query_row("SELECT COUNT(*) FROM daemon_events", [], |row| row.get(0))
+        .expect("count")
+}
+
+#[test]
+fn event_prune_goes_past_one_chunk() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let owner = RootOwnershipGuard::try_acquire(&paths)
+        .expect("io ok")
+        .expect("free root");
+    let events = crate::cache_lib::events_db(&paths);
+    let count = crate::daemon::db_prune::DEFAULT_EVENT_PURGE_CHUNK + 1;
+    seed_events(&events, count);
+    prune_events_older_than(owner.state_db_proof(), &paths, &events, 1_000).expect("prune");
+    assert_eq!(event_count(&events), 0);
+}
+
+#[test]
+fn event_prune_stops_between_chunks_for_a_daemon() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let owner = RootOwnershipGuard::try_acquire(&paths)
+        .expect("io ok")
+        .expect("free root");
+    let events = crate::cache_lib::events_db(&paths);
+    seed_events(
+        &events,
+        crate::daemon::db_prune::DEFAULT_EVENT_PURGE_CHUNK + 1,
+    );
+    let arriving = paths.clone();
+    let mut waiting = None;
+    crate::daemon::test_point::with(
+        move |point| {
+            if point == "event_chunk" {
+                waiting = crate::daemon::lifecycle::announce_waiting(&arriving);
+            }
+            let _ = &waiting;
+        },
+        || prune_events_older_than(owner.state_db_proof(), &paths, &events, 1_000).expect("prune"),
+    );
+    assert_eq!(event_count(&events), 1);
+}

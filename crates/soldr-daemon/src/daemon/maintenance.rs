@@ -345,7 +345,8 @@ async fn run_once_with_lease_state(
         let full = kind == MaintenanceKind::Full
             && (!scheduled || activity::claim_full_store_attempt(&context.paths, now));
         measure_store(context, full, now, &mut status).await;
-        if scheduled && full && status.zccache_error.is_none() {
+        let stopped = context.shutdown.is_requested();
+        if scheduled && full && !stopped && status.zccache_error.is_none() {
             activity::record_full_store_attempt(&context.paths, now, true);
         }
     })
@@ -549,6 +550,11 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
     let targets_db = crate::cache_lib::targets_db_path(&paths);
     TargetRegistry::open(&targets_db)
         .map_err(|error| format!("open maintenance targets database: {error}"))?;
+    crate::daemon::test_point::reached("manual_before_service");
+    // Opening the store cannot be abandoned half way, so do not begin it.
+    if crate::daemon::lifecycle::OfflineRootGuard::daemon_is_waiting(&paths) {
+        return Err("stopping orphan-root maintenance: a daemon is waiting for this root".into());
+    }
     let service = Arc::new(
         SoldrZccacheService::start(&paths)
             .await
@@ -619,6 +625,11 @@ async fn measure_store(
     now: SystemTime,
     status: &mut MaintenanceStatus,
 ) {
+    // Once started the store walk cannot be abandoned: dropping the wait would
+    // release the root while the walk still writes under it (soldr#5310).
+    if context.shutdown.is_requested() {
+        return;
+    }
     let service = Arc::clone(&context.compile_service);
     let report = context
         .activity

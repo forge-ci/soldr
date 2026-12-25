@@ -155,14 +155,23 @@ pub fn prune_events_older_than(
     db_path: &DbPath<EventsDomain>,
     cutoff_ms: i64,
 ) -> Result<u64, RegistryError> {
-    let report = crate::daemon::db_prune::prune_events_chunk(
-        db_path,
-        cutoff_ms,
-        Some(crate::cache_lib::gc_policy::DAEMON_EVENTS_MAX_ROWS),
-        &crate::daemon::db_prune::PruneBudget::events_default(),
-        &|| OfflineRootGuard::daemon_is_waiting(paths),
-    )?;
-    Ok(report.removed)
+    let give_way = || OfflineRootGuard::daemon_is_waiting(paths);
+    let db = db::open_events_handle(db_path)?;
+    let mut removed = 0_u64;
+    loop {
+        let report = crate::daemon::db_prune::prune_events_chunk_in(
+            &db,
+            cutoff_ms,
+            Some(crate::cache_lib::gc_policy::DAEMON_EVENTS_MAX_ROWS),
+            &crate::daemon::db_prune::PruneBudget::events_default(),
+            &give_way,
+        )?;
+        removed = removed.saturating_add(report.removed);
+        crate::daemon::test_point::reached("event_chunk");
+        if !report.has_more || report.removed == 0 || give_way() {
+            return Ok(removed);
+        }
+    }
 }
 
 /// Run an offline cook-cache eviction pass while holding root ownership.
@@ -174,6 +183,21 @@ pub fn cook_evict_pass(
     cook_gc::cook_evict_pass_yielding(paths, config, None, &|| {
         OfflineRootGuard::daemon_is_waiting(paths)
     })
+}
+
+/// Hold the history root to its size cap from a command (soldr#5310). `None`
+/// when the root is not free. The archives are sized before the root is taken.
+pub fn enforce_history_cap(
+    paths: &SoldrPaths,
+    db_path: &DbPath<BuildsDomain>,
+    options: &HistoryGcOptions,
+) -> Option<history_gc::HistoryGcReport> {
+    let sizes = history_gc::measure_archives(paths);
+    let _owner = OfflineRootGuard::try_acquire(paths).ok().flatten()?;
+    let give_way = || OfflineRootGuard::daemon_is_waiting(paths);
+    Some(history_gc::sweep_presized(
+        paths, db_path, options, &sizes, &give_way,
+    ))
 }
 
 /// Sweep build-history archives against `builds.sqlite3` while holding root ownership.

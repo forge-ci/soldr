@@ -5,7 +5,8 @@
 //! `targets.sqlite3`, and lets go.
 
 use crate::cache_lib::target_inventory::{current_unix_seconds, TargetInventory};
-use crate::core::SoldrPaths;
+use crate::cache_lib::target_registry::TargetRow;
+use crate::core::{SoldrError, SoldrPaths};
 use std::path::{Path, PathBuf};
 
 /// Run `step` on the persisted inventory. `None` when the root is owned, a
@@ -90,6 +91,32 @@ fn recheck(paths: &SoldrPaths, copy: &TargetInventory, path: &Path) {
         Some(Ok(None)) => return,
         Some(Err(_)) | None => current_unix_seconds().unwrap_or(i64::MAX),
     };
+    record_reread(copy, path, last_build_unix);
+}
+
+/// The same re-read for a copy of the registry a daemon owns.
+pub(super) fn follow_registry(
+    copy: &mut TargetInventory,
+    registry: impl Fn() -> Result<Vec<TargetRow>, SoldrError> + Send + 'static,
+) {
+    copy.set_recheck(move |copy, path| {
+        use crate::cache_lib::target_inventory::normalize_path_key;
+        let key = normalize_path_key(path);
+        let last_build_unix = match registry() {
+            Ok(rows) => match rows
+                .into_iter()
+                .find(|row| normalize_path_key(&row.path) == key)
+            {
+                Some(row) => row.last_used,
+                None => return,
+            },
+            Err(_) => current_unix_seconds().unwrap_or(i64::MAX),
+        };
+        record_reread(copy, path, last_build_unix);
+    });
+}
+
+fn record_reread(copy: &TargetInventory, path: &Path, last_build_unix: i64) {
     let _ = copy.record_build(
         path,
         &crate::cache_lib::target_inventory::volume_key_or_empty(path),

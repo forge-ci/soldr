@@ -3,6 +3,12 @@
 
 use std::path::Path;
 
+/// A named moment between two reclaim steps.
+pub(super) fn step(_name: &str) {
+    #[cfg(test)]
+    observe::step_reached(_name);
+}
+
 pub(super) fn remove_reclaimed_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     observe::touching(path);
@@ -17,6 +23,29 @@ pub(super) mod observe {
     type Hook = Box<dyn Fn(&Path)>;
 
     thread_local!(static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) });
+
+    type Step = Box<dyn FnMut(&str)>;
+
+    thread_local!(static STEP: RefCell<Option<Step>> = const { RefCell::new(None) });
+
+    pub(in super::super) fn step_reached(name: &str) {
+        STEP.with(|step| {
+            if let Some(step) = step.borrow_mut().as_mut() {
+                step(name);
+            }
+        });
+    }
+
+    /// Run `body` with `hook` seeing each named step this thread reaches.
+    pub(in super::super) fn with_steps<R>(
+        hook: impl FnMut(&str) + 'static,
+        body: impl FnOnce() -> R,
+    ) -> R {
+        STEP.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        let result = body();
+        STEP.with(|slot| *slot.borrow_mut() = None);
+        result
+    }
 
     pub(in super::super) fn touching(path: &Path) {
         HOOK.with(|hook| {

@@ -318,20 +318,13 @@ fn persist_build_log_history_inner(
     // of pre-redaction archives.  This walks every archive under the root
     // lock, so it stops as soon as a daemon wants the root (soldr#5310).
     if merged_offline {
-        if let Ok(Some(owner)) = crate::daemon::lifecycle::OfflineRootGuard::try_acquire(paths) {
-            let retention = crate::daemon::history_gc::HistoryGcOptions {
-                now: std::time::SystemTime::now(),
-                max_age: std::time::Duration::MAX,
-                max_bytes: crate::daemon::history_gc::DEFAULT_MAX_BYTES,
-                migrate_pre_redaction: false,
-            };
-            let _ = crate::daemon::offline_state_db::history_gc_sweep(
-                owner.state_db_proof(),
-                paths,
-                &builds_db,
-                &retention,
-            );
-        }
+        let retention = crate::daemon::history_gc::HistoryGcOptions {
+            now: std::time::SystemTime::now(),
+            max_age: std::time::Duration::MAX,
+            max_bytes: crate::daemon::history_gc::DEFAULT_MAX_BYTES,
+            migrate_pre_redaction: false,
+        };
+        let _ = crate::daemon::offline_state_db::enforce_history_cap(paths, &builds_db, &retention);
     }
     Ok(log_paths)
 }

@@ -753,7 +753,8 @@ pub fn current_unix_seconds() -> Result<i64, InventoryError> {
         .map_err(|e| InventoryError::Clock(e.to_string()))
 }
 
-fn normalize_path_key(path: &Path) -> String {
+/// The form a path is stored and looked up under.
+pub fn normalize_path_key(path: &Path) -> String {
     let raw = path.to_string_lossy().to_string();
     strip_verbatim_prefix(&raw).to_string()
 }

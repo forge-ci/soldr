@@ -75,15 +75,23 @@ impl ShutdownSignal {
         self.cause.lock().clone()
     }
 
-    /// Also read as requested once `condition` holds, for work that must give
-    /// way to someone else rather than to a shutdown request. Set once.
+    /// Also read as requested once `condition` has held, for work that must
+    /// give way to someone else rather than to a shutdown request. It stays
+    /// requested: what was skipped is not resumed. Set once.
     pub fn stop_when(&self, condition: impl Fn() -> bool + Send + Sync + 'static) {
         let _ = self.stop_when.set(Box::new(condition));
     }
 
     /// Whether [`request`](Self::request) has been called.
     pub fn is_requested(&self) -> bool {
-        self.requested.load(Ordering::Acquire) || self.stop_when.get().is_some_and(|f| f())
+        if self.requested.load(Ordering::Acquire) {
+            return true;
+        }
+        let stop = self.stop_when.get().is_some_and(|condition| condition());
+        if stop {
+            self.requested.store(true, Ordering::Release);
+        }
+        stop
     }
 
     /// Resolve once shutdown has been requested — immediately if it already

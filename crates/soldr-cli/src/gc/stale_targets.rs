@@ -195,17 +195,45 @@ fn reclaim_stale_targets_and_private_roots(
 
     // Daemon owns state.sqlite3: query daemon IPC registry rows + discovered
     // targets and apply the exact same last-build-record age rule.
-    let Ok(inventory) = crate::cache_lib::target_inventory::TargetInventory::open_in_memory()
-    else {
+    let rows_paths = paths.clone();
+    let Some(inventory) = inventory_from_daemon_rows(&dev_roots, now_unix, move || {
+        super::daemon_registry_rows(&rows_paths)
+    }) else {
         return StaleTargetsReport::default();
+    };
+    let report = reclaim_stale_from_inventory(
+        paths,
+        &inventory,
+        &dev_roots,
+        stale_age_secs,
+        now_unix,
+        log_path,
+    );
+    if !report.removed_targets.is_empty() {
+        let _ = super::daemon_remove_registry_rows(paths, report.removed_targets.clone());
+    }
+    report
+}
+
+/// The candidates while a daemon owns the registry; `None` deletes nothing.
+fn inventory_from_daemon_rows(
+    dev_roots: &[std::path::PathBuf],
+    now_unix: i64,
+    registry: impl Fn() -> Result<Vec<crate::cache_lib::target_registry::TargetRow>, crate::core::SoldrError>
+        + Send
+        + 'static,
+) -> Option<crate::cache_lib::target_inventory::TargetInventory> {
+    let Ok(mut inventory) = crate::cache_lib::target_inventory::TargetInventory::open_in_memory()
+    else {
+        return None;
     };
     // Without the registry only directory times are left, and those say
     // nothing about the last build: delete nothing.
-    let live_rows = match super::daemon_registry_rows(paths) {
+    let live_rows = match registry() {
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(%error, "skipping stale target cleanup: registry unreadable");
-            return StaleTargetsReport::default();
+            return None;
         }
     };
     let known: Vec<_> = live_rows.clone();
@@ -219,7 +247,7 @@ fn reclaim_stale_targets_and_private_roots(
         );
     }
     let discovered = super::discovery::discovered_target_rows(
-        &dev_roots,
+        dev_roots,
         super::discovery::AUTO_GC_DISCOVERY_MAX_DEPTH,
         &known,
     );
@@ -235,18 +263,8 @@ fn reclaim_stale_targets_and_private_roots(
             now_unix,
         );
     }
-    let report = reclaim_stale_from_inventory(
-        paths,
-        &inventory,
-        &dev_roots,
-        stale_age_secs,
-        now_unix,
-        log_path,
-    );
-    if !report.removed_targets.is_empty() {
-        let _ = super::daemon_remove_registry_rows(paths, report.removed_targets.clone());
-    }
-    report
+    super::offline_inventory::follow_registry(&mut inventory, registry);
+    Some(inventory)
 }
 
 fn reclaim_stale_from_inventory(
@@ -406,7 +424,6 @@ fn reclaim_idle_private_roots(
     report: &mut StaleTargetsReport,
 ) {
     use crate::cache_lib::path_safety::is_link_or_reparse;
-    use crate::cache_lib::target_registry::directory_size;
 
     let idle_roots = inventory
         .query_idle_private_roots(now_unix, stale_age_secs)
@@ -415,6 +432,7 @@ fn reclaim_idle_private_roots(
 
     for entry in idle_roots {
         let root = &entry.root_path;
+        remove_interrupted_reclaims(root);
         let meta = match std::fs::symlink_metadata(root) {
             Ok(m) => m,
             Err(_) => {
@@ -428,61 +446,25 @@ fn reclaim_idle_private_roots(
                 .push((root.clone(), "not_real_directory".to_string()));
             continue;
         }
-        let kept = protected_root_reason(root, &active_paths.root, default_home_soldr.as_deref());
-        if let Some(reason) = kept {
-            report
-                .skipped_private_roots
-                .push((root.clone(), reason.to_string()));
-            continue;
-        }
-
-        let candidate_paths = SoldrPaths::with_root(root.clone());
-        if crate::daemon::lifecycle::claimed_daemon_occupies_route(&candidate_paths).is_some() {
-            report
-                .skipped_private_roots
-                .push((root.clone(), "daemon_live".to_string()));
-            continue;
-        }
-        let owner_guard = match crate::daemon::lifecycle::OfflineRootGuard::try_acquire(&candidate_paths) {
-            Ok(Some(guard)) => guard,
-            Ok(None) | Err(_) => {
+        let outcome = move_aside_if_idle(
+            entry.allocated_bytes,
+            protected_root_reason(root, &active_paths.root, default_home_soldr.as_deref()),
+            inventory,
+            root,
+            stale_age_secs,
+            now_unix,
+        );
+        let (aside, bytes) = match outcome {
+            Ok(moved) => moved,
+            Err(reason) => {
                 report
                     .skipped_private_roots
-                    .push((root.clone(), "root_owner_busy".to_string()));
+                    .push((root.clone(), reason.to_string()));
                 continue;
             }
         };
-        if crate::cache_lib::build_active::any_active(&candidate_paths).unwrap_or(true) {
-            drop(owner_guard);
-            report
-                .skipped_private_roots
-                .push((root.clone(), "build_lease_active".to_string()));
-            continue;
-        }
 
-        // A build may have used this root, and finished, since it was listed.
-        let fresh = match inventory.private_root_last_used(root) {
-            Ok(Some(last_used)) => now_unix.saturating_sub(last_used) < stale_age_secs as i64,
-            Ok(None) => false,
-            Err(_) => true,
-        };
-        if fresh {
-            report
-                .skipped_private_roots
-                .push((root.clone(), "became_fresh".to_string()));
-            continue;
-        }
-
-        let bytes = if entry.allocated_bytes > 0 {
-            entry.allocated_bytes
-        } else {
-            directory_size(root)
-        };
-        // Release the OS lock file inside `root` before deleting so Windows
-        // does not reject directory removal with a sharing violation.
-        drop(owner_guard);
-
-        match super::reclaim_remove::remove_reclaimed_dir(root) {
+        match super::reclaim_remove::remove_reclaimed_dir(&aside) {
             Ok(()) => {
                 let _ = inventory.remove_private_root(root);
                 report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes);
@@ -497,10 +479,127 @@ fn reclaim_idle_private_roots(
                 );
             }
             Err(error) => {
+                // Put what is left back, so a later pass retries it.
+                if !root.exists() {
+                    let _ = std::fs::rename(&aside, root);
+                }
                 report
                     .skipped_private_roots
                     .push((root.clone(), format!("remove_failed:{error}")));
             }
+        }
+    }
+}
+
+/// Check `root` and move it aside to be deleted. Returns where it went and its
+/// size, or why it stays.
+fn move_aside_if_idle(
+    allocated_bytes: u64,
+    protected: Option<&'static str>,
+    inventory: &crate::cache_lib::target_inventory::TargetInventory,
+    root: &std::path::Path,
+    stale_age_secs: u64,
+    now_unix: i64,
+) -> Result<(std::path::PathBuf, u64), &'static str> {
+    use crate::cache_lib::target_registry::directory_size;
+    use crate::daemon::lifecycle::OfflineRootGuard;
+
+    if let Some(reason) = protected {
+        return Err(reason);
+    }
+    let candidate_paths = SoldrPaths::with_root(root.to_path_buf());
+    if crate::daemon::lifecycle::claimed_daemon_occupies_route(&candidate_paths).is_some() {
+        return Err("daemon_live");
+    }
+    // Size before anything is held or checked: the walk is long.
+    let bytes = if allocated_bytes > 0 {
+        allocated_bytes
+    } else {
+        super::reclaim_remove::step("sizing");
+        directory_size(root)
+    };
+    // Whether any build ever ran here, before a check can create the
+    // lease directory.
+    let had_leases = crate::cache_lib::build_active::last_lease_change(&candidate_paths);
+
+    let Ok(Some(owner_guard)) = OfflineRootGuard::try_acquire(&candidate_paths) else {
+        return Err("root_owner_busy");
+    };
+    if crate::cache_lib::build_active::any_active(&candidate_paths).unwrap_or(true) {
+        return Err("build_lease_active");
+    }
+
+    // Held over the rename: no build starts in the root meanwhile.
+    let Ok(Some(build_lease)) =
+        crate::cache_lib::build_active::MaintenanceLease::try_acquire_unrecorded(
+            &candidate_paths,
+        )
+    else {
+        return Err("build_lease_active");
+    };
+
+    // A build may have used this root, and finished, since it was listed.
+    // Only a reconcile refreshes the registry; any build leaves a lease.
+    let stale = |used: i64| now_unix.saturating_sub(used) >= stale_age_secs as i64;
+    let registry_stale = match inventory.private_root_last_used(root) {
+        Ok(Some(last_used)) => stale(last_used),
+        Ok(None) => true,
+        Err(_) => false,
+    };
+    let leases_stale = had_leases.is_none()
+        || crate::cache_lib::build_active::last_lease_change(&candidate_paths)
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|at| stale(i64::try_from(at.as_secs()).unwrap_or(i64::MAX)));
+    if !registry_stale || !leases_stale {
+        return Err("became_fresh");
+    }
+
+    super::reclaim_remove::step("committing");
+    if OfflineRootGuard::daemon_is_waiting(&candidate_paths) {
+        return Err("daemon_waiting");
+    }
+    move_aside(root, (build_lease, owner_guard))
+        .map(|aside| (aside, bytes))
+        .ok_or("root_owner_busy")
+}
+
+const ASIDE_PREFIX: &str = ".soldr-private-reclaim-";
+
+/// Rename `root` to a sibling while `held` protects it, so that a soldr
+/// starting there gets a fresh root and never a half-deleted one. `None` when
+/// it could not be moved.
+fn move_aside<H>(root: &std::path::Path, held: H) -> Option<std::path::PathBuf> {
+    let name = root.file_name()?.to_string_lossy();
+    let aside = root
+        .parent()?
+        .join(format!("{ASIDE_PREFIX}{name}-{}", std::process::id()));
+    if std::fs::rename(root, &aside).is_ok() {
+        drop(held);
+        return Some(aside);
+    }
+    // Windows renames no tree with an open handle inside, the lock files
+    // included. Released, whoever opens one first still blocks the rename.
+    drop(held);
+    (cfg!(windows) && std::fs::rename(root, &aside).is_ok()).then_some(aside)
+}
+
+/// Delete what an earlier reclaim of `root` moved aside and did not finish.
+fn remove_interrupted_reclaims(root: &std::path::Path) {
+    let (Some(parent), Some(name)) = (root.parent(), root.file_name()) else {
+        return;
+    };
+    let prefix = format!("{ASIDE_PREFIX}{}-", name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let owned = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix))
+            .is_some_and(|pid| pid.parse::<u32>().is_ok());
+        if owned && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = super::reclaim_remove::remove_reclaimed_dir(&entry.path());
         }
     }
 }
