@@ -503,25 +503,9 @@ fn cmake_file(arch: &DarwinArch, tool: &DarwinToolchain) -> String {
     for (key, value) in [
         ("CMAKE_SYSTEM_NAME", "Darwin".into()),
         ("CMAKE_SYSTEM_PROCESSOR", arch.name.into()),
-        (
-            "CMAKE_C_COMPILER_TARGET",
-            format!("{}-apple-darwin", arch.name),
-        ),
-        (
-            "CMAKE_CXX_COMPILER_TARGET",
-            format!("{}-apple-darwin", arch.name),
-        ),
         ("CMAKE_OSX_ARCHITECTURES", arch.name.into()),
         ("CMAKE_OSX_DEPLOYMENT_TARGET", MACOS_FLOOR.into()),
         ("CMAKE_OSX_SYSROOT", tool.sdk.to_string_lossy().into_owned()),
-        (
-            "CMAKE_C_COMPILER",
-            tool.clang.to_string_lossy().into_owned(),
-        ),
-        (
-            "CMAKE_CXX_COMPILER",
-            tool.clangxx.to_string_lossy().into_owned(),
-        ),
         (
             "CMAKE_Swift_COMPILER",
             tool.swiftc.to_string_lossy().into_owned(),
@@ -532,28 +516,6 @@ fn cmake_file(arch: &DarwinArch, tool: &DarwinToolchain) -> String {
         (
             "CMAKE_DSYMUTIL",
             tool.dsymutil.to_string_lossy().into_owned(),
-        ),
-        (
-            "CMAKE_C_FLAGS_INIT",
-            flags(
-                &tool
-                    .c_compile_args
-                    .iter()
-                    .skip(1)
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            ),
-        ),
-        (
-            "CMAKE_CXX_FLAGS_INIT",
-            flags(
-                &tool
-                    .c_compile_args
-                    .iter()
-                    .skip(1)
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            ),
         ),
         ("CMAKE_Swift_FLAGS_INIT", flags(&swift)),
     ] {
@@ -566,13 +528,29 @@ fn cmake_file(arch: &DarwinArch, tool: &DarwinToolchain) -> String {
             text.push_str(&format!("set({key} {})\n", quote(&value)));
         }
     }
+    // CMake treats Objective-C and Objective-C++ as languages of their own.
+    let c_flags = flags(&tool.c_compile_args[1..]);
+    for (language, compiler) in [
+        ("C", &tool.clang),
+        ("CXX", &tool.clangxx),
+        ("OBJC", &tool.clang),
+        ("OBJCXX", &tool.clangxx),
+    ] {
+        for (key, value) in [
+            ("COMPILER", compiler.to_string_lossy().into_owned()),
+            ("COMPILER_TARGET", format!("{}-apple-darwin", arch.name)),
+            ("FLAGS_INIT", c_flags.clone()),
+        ] {
+            text.push_str(&format!("set(CMAKE_{language}_{key} {})\n", quote(&value)));
+        }
+    }
     text.push_str(&format!(
         "set(CMAKE_Swift_COMPILER_TARGET \"{}-apple-macosx${{CMAKE_OSX_DEPLOYMENT_TARGET}}\")\n",
         arch.name
     ));
     for option in &tool.c_link_args {
         text.push_str(&format!(
-            "add_link_options(\"$<$<LINK_LANGUAGE:C,CXX>:{option}>\")\n"
+            "add_link_options(\"$<$<LINK_LANGUAGE:C,CXX,OBJC,OBJCXX>:{option}>\")\n"
         ));
     }
     text

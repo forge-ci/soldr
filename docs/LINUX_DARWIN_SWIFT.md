@@ -41,7 +41,9 @@ The command returns schema version 1 JSON containing:
   identity, SHA256 and compressed size.
 
 The generated CMake file selects Darwin, the target's architecture, SDK 26.5, a macOS 11.0 deployment
-floor, the managed C/C++/Swift compilers, linker and debug tools. It supplies
+floor, the managed C/C++/Objective-C/Objective-C++/Swift compilers, linker and
+debug tools. `swiftc` needs `libncurses.so.6` on the Linux host (Debian and
+Ubuntu: `libncurses6`). The file supplies
 Swift target resources, SDK shim includes, Linux host plugins and importer
 resources. Projects remain responsible for their framework/library dependencies
 and any higher deployment floor. For arm64, sanitizers remain available through normal
