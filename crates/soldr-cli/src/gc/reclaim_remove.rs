@@ -1,7 +1,25 @@
 //! Where reclaim touches a whole directory tree. Tests observe the moment, to
 //! prove the root is not held across it (soldr#5310).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Rename `root` to a sibling while `held` protects it, so that a soldr
+/// starting there gets a fresh root and never a half-deleted one. `None` when
+/// it could not be moved.
+pub(super) fn move_aside<H>(root: &Path, prefix: &str, held: H) -> Option<PathBuf> {
+    let name = root.file_name()?.to_string_lossy();
+    let aside = root
+        .parent()?
+        .join(format!("{prefix}{name}-{}", std::process::id()));
+    if std::fs::rename(root, &aside).is_ok() {
+        drop(held);
+        return Some(aside);
+    }
+    // Windows renames no tree with an open handle inside, the lock files
+    // included. Released, whoever opens one first still blocks the rename.
+    drop(held);
+    (cfg!(windows) && std::fs::rename(root, &aside).is_ok()).then_some(aside)
+}
 
 /// A named moment between two reclaim steps.
 pub(super) fn step(_name: &str) {

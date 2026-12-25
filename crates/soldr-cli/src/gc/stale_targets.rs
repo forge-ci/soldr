@@ -558,30 +558,12 @@ fn move_aside_if_idle(
     if OfflineRootGuard::daemon_is_waiting(&candidate_paths) {
         return Err("daemon_waiting");
     }
-    move_aside(root, (build_lease, owner_guard))
+    super::reclaim_remove::move_aside(root, ASIDE_PREFIX, (build_lease, owner_guard))
         .map(|aside| (aside, bytes))
         .ok_or("root_owner_busy")
 }
 
 const ASIDE_PREFIX: &str = ".soldr-private-reclaim-";
-
-/// Rename `root` to a sibling while `held` protects it, so that a soldr
-/// starting there gets a fresh root and never a half-deleted one. `None` when
-/// it could not be moved.
-fn move_aside<H>(root: &std::path::Path, held: H) -> Option<std::path::PathBuf> {
-    let name = root.file_name()?.to_string_lossy();
-    let aside = root
-        .parent()?
-        .join(format!("{ASIDE_PREFIX}{name}-{}", std::process::id()));
-    if std::fs::rename(root, &aside).is_ok() {
-        drop(held);
-        return Some(aside);
-    }
-    // Windows renames no tree with an open handle inside, the lock files
-    // included. Released, whoever opens one first still blocks the rename.
-    drop(held);
-    (cfg!(windows) && std::fs::rename(root, &aside).is_ok()).then_some(aside)
-}
 
 /// Delete what an earlier reclaim of `root` moved aside and did not finish.
 fn remove_interrupted_reclaims(root: &std::path::Path) {
