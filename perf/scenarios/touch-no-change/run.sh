@@ -20,6 +20,7 @@ SCENARIO="touch-no-change"
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../lib/common.sh
 . "${HERE}/../../lib/common.sh"
+measure::clear_inherited_cache_env
 
 WORKDIR="$(cd -- "${FIXTURE_DIR}/.." && pwd)"
 CACHE="${WORKDIR}/cache-touch"

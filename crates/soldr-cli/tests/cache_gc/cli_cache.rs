@@ -707,6 +707,130 @@ stderr:
     );
 }
 
+/// soldr#5220: a build whose `ZCCACHE_CACHE_DIR` and `SOLDR_CACHE_DIR` name
+/// different roots writes its session under the former. `cache report` and
+/// `cache shutdown` must use that session, not one under the latter.
+#[test]
+fn report_and_shutdown_use_the_session_of_a_build_with_split_cache_roots() {
+    let workdir = unique_temp_dir("split-cache-roots");
+    let soldr_root = workdir.join("soldr-root");
+    let caller_dir = workdir.join("caller-zccache");
+    let project = workdir.join("project");
+    fs::create_dir_all(project.join("src")).expect("create project");
+    fs::create_dir_all(&caller_dir).expect("create caller zccache dir");
+    fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname = \"split-roots\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+    )
+    .expect("write manifest");
+    fs::write(
+        project.join("src").join("lib.rs"),
+        "pub fn answer() -> u32 { 42 }\n",
+    )
+    .expect("write source");
+    let _guard =
+        crate::agent_worktree_share::FixtureGuard::new(workdir.clone(), soldr_root.clone());
+
+    let run = |args: &[&str], cwd: &Path| {
+        let output = common::isolated_soldr_command()
+            .args(args)
+            .current_dir(cwd)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_root)
+            .env_key(soldr_cli::core::EnvKey::ZccacheCacheDir, &caller_dir)
+            .env_key(soldr_cli::core::EnvKey::NoColor, "1")
+            .output()
+            .expect("run soldr");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "soldr {args:?} failed: {stderr}");
+        (output.stdout, stderr)
+    };
+    // The report runs outside the project, as the perf scenarios do, so it
+    // cannot fall back on this workspace's archived build history.
+    let build_and_report = || {
+        let (_, build_log) = run(&["cargo", "build"], &project);
+        let (stdout, _) = run(&["cache", "report", "--json"], &workdir);
+        let report: Value = serde_json::from_slice(&stdout).expect("cache report JSON");
+        assert_eq!(report["session_source"], "global-fallback", "{report:#}");
+        assert_eq!(
+            report["session_stats_path"],
+            caller_dir
+                .join("logs")
+                .join("last-session-stats.json")
+                .display()
+                .to_string(),
+            "the report must read the build's own session directory"
+        );
+        let session = report["last_session"].clone();
+        let (hits, misses) = (
+            session["hits"].as_u64().expect("reported hits"),
+            session["misses"].as_u64().expect("reported misses"),
+        );
+        assert!(
+            build_log.contains(&format!("{hits} HIT, {misses} MISS")),
+            "report says {hits}/{misses}, build log says: {build_log}"
+        );
+        (hits, misses, session["session_id"].clone())
+    };
+
+    let (cold_hits, cold_misses, cold_session) = build_and_report();
+    assert_eq!(cold_hits, 0);
+    assert!(cold_misses > 0);
+
+    let (stdout, _) = run(&["cache", "shutdown", "--json"], &workdir);
+    let shutdown: Value = serde_json::from_slice(&stdout).expect("cache shutdown JSON");
+    assert_eq!(shutdown["session_id"], cold_session, "{shutdown:#}");
+    assert!(
+        !soldr_root
+            .join("cache/zccache/logs/last-session-stats.json")
+            .exists(),
+        "shutdown must not leave a second session under SOLDR_CACHE_DIR"
+    );
+
+    fs::remove_dir_all(project.join("target")).expect("drop target dir");
+    let (warm_hits, warm_misses, warm_session) = build_and_report();
+    assert_eq!((warm_hits, warm_misses), (cold_misses, 0));
+    assert_ne!(warm_session, cold_session);
+}
+
+/// The report resolves the session directory in the build's own order: a
+/// directory Soldr injected for its children is not a caller's choice, and a
+/// private session lives in `<cwd>/.zccache` unless the caller named one.
+#[test]
+fn report_resolves_the_session_directory_like_a_build() {
+    let workdir = unique_temp_dir("session-dir-order");
+    let soldr_root = workdir.join("soldr-root");
+    let caller_dir = workdir.join("caller-zccache");
+    fs::create_dir_all(&caller_dir).expect("create caller zccache dir");
+    let stats_path = |managed: bool, private: bool| {
+        let mut command = common::isolated_soldr_command();
+        command
+            .args(["cache", "report", "--json"])
+            .current_dir(&workdir)
+            .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &soldr_root)
+            .env_key(soldr_cli::core::EnvKey::ZccacheCacheDir, &caller_dir);
+        if managed {
+            command.env_key(
+                soldr_cli::core::EnvKey::SoldrManagedZccacheCacheDir,
+                &caller_dir,
+            );
+        }
+        if private {
+            command.env_key(soldr_cli::core::EnvKey::SoldrZccachePrivate, "1");
+        }
+        let output = command.output().expect("run soldr cache report --json");
+        let report: Value = serde_json::from_slice(&output.stdout).expect("cache report JSON");
+        PathBuf::from(report["session_stats_path"].as_str().expect("stats path"))
+    };
+    let in_dir = |dir: PathBuf| dir.join("logs").join("last-session-stats.json");
+
+    assert_eq!(stats_path(false, true), in_dir(caller_dir.clone()));
+    assert_eq!(
+        stats_path(true, false),
+        in_dir(soldr_root.join("cache").join("zccache"))
+    );
+    assert_eq!(stats_path(true, true), in_dir(workdir.join(".zccache")));
+}
+
 /// `cache shutdown` targets soldr-daemon itself. With no daemon it remains
 /// idempotent, but its JSON must distinguish "already absent" from a shutdown
 /// request that was actually accepted.

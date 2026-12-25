@@ -2,7 +2,7 @@
 //! recent zccache session, including the optional `zccache analyze` rollup.
 
 use crate::core::{SoldrError, SoldrPaths};
-use crate::zccache::managed_zccache_cache_dir;
+use crate::zccache::session_cache_dir;
 use crate::JSON_SCHEMA_VERSION;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -79,9 +79,7 @@ fn collect_cache_report_output_with_history(
     workspace_root: &Path,
     build_history: Option<Vec<crate::daemon::protocol::BuildRecord>>,
 ) -> Result<CacheReportOutput, SoldrError> {
-    // soldr#1368: no private standalone zccache daemon any more — report on
-    // the shared Soldr-owned embedded-service directory.
-    let zccache_dir = managed_zccache_cache_dir(paths)?;
+    let zccache_dir = session_cache_dir(paths)?;
     let global_stats_path = crate::cache_lib::session_stats_path(&zccache_dir);
     let global_journal_path = crate::cache_lib::session_journal_path(&zccache_dir);
     let mut notes: Vec<String> = Vec::new();

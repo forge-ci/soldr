@@ -41,12 +41,12 @@ max-threads = 1
 max-threads = 3
 
 [[profile.default.overrides]]
-filter = '(binary(cache_gc) & test(/^(agent_worktree_share|cli_cache_snapshot|cli_cache_snapshot_scale|c_out_dir_cross_target|out_dir_cross_worktree)::/)) + (binary(daemon) & test(/^(cli_daemon_builds|cli_daemon_flush_caches|cli_daemon_lifecycle|cli_daemon_single_instance|cli_daemon_target_touch|daemon_cache_maintenance|daemon_fast_sigterm|daemon_restart_warmth|daemon_rss_ceiling)::/)) + (binary(cook_dylint) & test(/^daemon_cook_index::/)) + (binary(toolchain_env) & test(/^(cli_toolchain_doctor|rustup_tree_reuse)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_signal_diagnostics::/)) + (binary(fetch_tools) & test(/^forge_staticlib_lto::/))'
+filter = '(binary(cache_gc) & test(/^(agent_worktree_share|cli_cache|cli_cache_snapshot|cli_cache_snapshot_scale|c_out_dir_cross_target|out_dir_cross_worktree)::/)) + (binary(daemon) & test(/^(cli_daemon_builds|cli_daemon_flush_caches|cli_daemon_lifecycle|cli_daemon_single_instance|cli_daemon_target_touch|daemon_cache_maintenance|daemon_fast_sigterm|daemon_restart_warmth|daemon_rss_ceiling)::/)) + (binary(cook_dylint) & test(/^daemon_cook_index::/)) + (binary(toolchain_env) & test(/^(cli_toolchain_doctor|rustup_tree_reuse)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_signal_diagnostics::/)) + (binary(fetch_tools) & test(/^forge_staticlib_lto::/))'
 platform = { target = 'cfg(target_os = "linux")' }
 test-group = 'soldr-cold-start-linux'
 
 [[profile.default.overrides]]
-filter = '(binary(cache_gc) & test(/^(agent_worktree_share|cli_cache_snapshot|cli_cache_snapshot_scale|c_out_dir_cross_target|out_dir_cross_worktree)::/)) + (binary(daemon) & test(/^(cli_daemon_builds|cli_daemon_flush_caches|cli_daemon_lifecycle|cli_daemon_single_instance|cli_daemon_target_touch|daemon_cache_maintenance|daemon_fast_sigterm|daemon_restart_warmth|daemon_rss_ceiling)::/)) + (binary(cook_dylint) & test(/^daemon_cook_index::/)) + (binary(toolchain_env) & test(/^(cli_toolchain_doctor|rustup_tree_reuse)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_signal_diagnostics::/)) + (binary(fetch_tools) & test(/^forge_staticlib_lto::/))'
+filter = '(binary(cache_gc) & test(/^(agent_worktree_share|cli_cache|cli_cache_snapshot|cli_cache_snapshot_scale|c_out_dir_cross_target|out_dir_cross_worktree)::/)) + (binary(daemon) & test(/^(cli_daemon_builds|cli_daemon_flush_caches|cli_daemon_lifecycle|cli_daemon_single_instance|cli_daemon_target_touch|daemon_cache_maintenance|daemon_fast_sigterm|daemon_restart_warmth|daemon_rss_ceiling)::/)) + (binary(cook_dylint) & test(/^daemon_cook_index::/)) + (binary(toolchain_env) & test(/^(cli_toolchain_doctor|rustup_tree_reuse)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_signal_diagnostics::/)) + (binary(fetch_tools) & test(/^forge_staticlib_lto::/))'
 test-group = 'soldr-runtime'
 
 # soldr#3038: `daemon_rss_ceiling` spawns its own broker-owned daemon and

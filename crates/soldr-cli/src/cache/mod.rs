@@ -237,11 +237,12 @@ pub(super) fn collect_zccache_status(
     paths: &SoldrPaths,
 ) -> Result<ZccacheStatusSnapshot, SoldrError> {
     let zccache_dir = managed_zccache_cache_dir(paths)?;
-    let session_log_path = crate::cache_lib::session_log_path(&zccache_dir);
+    let session_dir = crate::zccache::session_cache_dir(paths)?;
+    let session_log_path = crate::cache_lib::session_log_path(&session_dir);
     let session_log_present = session_log_path.exists();
-    let journal_path = crate::cache_lib::session_journal_path(&zccache_dir);
+    let journal_path = crate::cache_lib::session_journal_path(&session_dir);
     let journal_present = journal_path.exists();
-    let session_stats_path = crate::cache_lib::session_stats_path(&zccache_dir);
+    let session_stats_path = crate::cache_lib::session_stats_path(&session_dir);
     let session_stats_present = session_stats_path.exists();
 
     // soldr#1593: zccache is linked into soldr and has no standalone

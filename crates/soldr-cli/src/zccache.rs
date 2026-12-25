@@ -605,30 +605,12 @@ async fn prepare_zccache_build(
     // zccache daemon. It still builds a lightweight build *session*
     // carrier so the in-process rust-plan save/restore and native-C
     // caching keep working against the shared zccache cache dir.
-    let zccache_base_dir = managed_zccache_cache_dir(paths)?;
     let child_env = ZccacheChildEnv::from_current_process(cargo_args)?;
 
-    // Session/auxiliary cache-dir resolution mirrors the pre-#1368 logic: an
-    // explicit ZCCACHE_CACHE_DIR wins; otherwise `SOLDR_ZCCACHE_PRIVATE`
-    // selects `<cwd>/.zccache`; otherwise use the shared Soldr-owned zccache
-    // directory. The embedded daemon's Rust artifact root is configured
-    // independently in `zccache_embedded.rs`.
-    let inherited_soldr_managed_dir =
-        non_empty_env_path(crate::core::EnvKey::SoldrManagedZccacheCacheDir)
-            .map(|path| normalize_path_for_compare(&path))
-            .transpose()?;
-    let explicit_zccache_cache_dir = non_empty_env_path(crate::core::EnvKey::ZccacheCacheDir)
-        .map(|path| normalize_path_for_compare(&path))
-        .transpose()?
-        .filter(|path| inherited_soldr_managed_dir.as_ref() != Some(path));
-    let private_override = if explicit_zccache_cache_dir.is_none() && private_session_requested() {
-        Some(normalize_path_for_compare(&private_session_cache_dir()?)?)
-    } else {
-        None
-    };
-    let zccache_dir = explicit_zccache_cache_dir
-        .or(private_override)
-        .unwrap_or(zccache_base_dir);
+    // The front door's `FreshSoldrWorkspaceEnvGuard` already hid an
+    // inherited ZCCACHE_CACHE_DIR this build must not use, so whatever is
+    // still visible here is the caller's choice.
+    let zccache_dir = resolve_session_cache_dir(paths, true)?;
     std::fs::create_dir_all(&zccache_dir)?;
     std::fs::create_dir_all(zccache_dir.join("logs"))?;
 
@@ -735,6 +717,48 @@ fn synthetic_build_session_id() -> String {
     hasher.update(&std::process::id().to_le_bytes());
     hasher.update(&nanos.to_le_bytes());
     hasher.finalize().to_hex()[..24].to_string()
+}
+
+/// The directory whose `logs/` holds the last build session's stats, log and
+/// journal, for commands that read or finalize a session outside a build
+/// (`cache report`, `cache shutdown`, `session start`/`end`, `status`).
+///
+/// soldr#5220: these used to read the Soldr-owned directory while the build
+/// wrote under `ZCCACHE_CACHE_DIR`. The report then showed no session, or a
+/// stale one that `cache shutdown` had written to the wrong root.
+pub(crate) fn session_cache_dir(paths: &SoldrPaths) -> Result<std::path::PathBuf, SoldrError> {
+    // The same condition under which `FreshSoldrWorkspaceEnvGuard` leaves the
+    // variable visible to a build.
+    let honoured = crate::cache_lib::forge_node_zccache_dir().is_some()
+        || crate::core::flag(crate::TRUST_INHERITED_SOLDR_ENV_VAR);
+    resolve_session_cache_dir(paths, honoured)
+}
+
+/// Resolution order: the caller's `ZCCACHE_CACHE_DIR` when
+/// `caller_dir_honoured`, then `SOLDR_ZCCACHE_PRIVATE`'s `<cwd>/.zccache`,
+/// then the shared Soldr-owned directory. A value Soldr injected for its own
+/// children is not a caller's choice. The embedded daemon's artifact root is
+/// resolved separately, in `zccache_embedded_node_cache.rs`.
+fn resolve_session_cache_dir(
+    paths: &SoldrPaths,
+    caller_dir_honoured: bool,
+) -> Result<std::path::PathBuf, SoldrError> {
+    if caller_dir_honoured {
+        let injected = non_empty_env_path(crate::core::EnvKey::SoldrManagedZccacheCacheDir)
+            .map(|path| normalize_path_for_compare(&path))
+            .transpose()?;
+        let caller = non_empty_env_path(crate::core::EnvKey::ZccacheCacheDir)
+            .map(|path| normalize_path_for_compare(&path))
+            .transpose()?
+            .filter(|path| injected.as_ref() != Some(path));
+        if let Some(caller) = caller {
+            return Ok(caller);
+        }
+    }
+    if private_session_requested() {
+        return normalize_path_for_compare(&private_session_cache_dir()?);
+    }
+    managed_zccache_cache_dir(paths)
 }
 
 pub(crate) fn managed_zccache_cache_dir(

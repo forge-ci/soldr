@@ -92,6 +92,22 @@ LAYOUTS = ("in-tree", "external")
 # every bench run. Random suffix avoids collisions between concurrent runs.
 SOLDR_BENCH_ROOT = Path.home() / ".soldr" / "bench"
 
+# Variables that select a compile store or session other than the one under
+# SOLDR_CACHE_DIR. A Forge runner exports its persistent store this way, which
+# turned stage A warm (soldr#5220). Keep in step with
+# measure::clear_inherited_cache_env in perf/lib/common.sh.
+INHERITED_CACHE_KEYS = (
+    EnvKey.ZCCACHE_CACHE_DIR,
+    EnvKey.ZCCACHE_SHARED_DIR,
+    EnvKey.ZCCACHE_SESSION_ID,
+    EnvKey.ZCCACHE_SCOPE,
+    EnvKey.FORGE_NODE_CACHE,
+    EnvKey.SOLDR_FORGE_NODE_CACHE_DIR,
+    EnvKey.SOLDR_MANAGED_ZCCACHE_CACHE_DIR,
+    EnvKey.SOLDR_ZCCACHE_PRIVATE,
+    EnvKey.SOLDR_SCOPE,
+)
+
 
 @dataclass
 class BuildResult:
@@ -564,6 +580,13 @@ def render_table(
             f"| C: sibling control with SOLDR_PATH_REMAP=off            | {c.seconds:12.2f} | {_counts_cell(c):>13} |"
         )
     lines.append("")
+    # Not gated. A --no-control run has no C, so this is its only speedup.
+    for layout, result in siblings.items():
+        if result.seconds > 0:
+            lines.append(
+                f"Speedup over cold (A / B, {layout}): "
+                f"{a.seconds / result.seconds:.2f}x"
+            )
     if ratio is not None:
         lines.append(f"Speedup ratio (C / B): {ratio:.2f}x")
         lines.append(f"Threshold:             {threshold:.2f}x")
@@ -670,8 +693,14 @@ def main() -> int:  # noqa: C901
     # comes from worktree A's build. Without this, a cache left over from
     # earlier local builds would mask whether worktree B is hitting the
     # parent cache or its own warm cache.
+    for key in INHERITED_CACHE_KEYS:
+        _env.unset(key)
     _env.set_value(EnvKey.SOLDR_CACHE_DIR, str(soldr_cache_isolated))
 
+    a: BuildResult | None = None
+    siblings: dict[str, BuildResult] = {}
+    c: BuildResult | None = None
+    ratio: float | None = None
     try:
         # If a non-self target was selected, clone the source into the
         # scratch root and use the clone as worktree A. Otherwise A is
@@ -710,7 +739,6 @@ def main() -> int:  # noqa: C901
         print(f"Stage A finished in {a.seconds:.2f}s\n")
 
         # Stage B: one fresh sibling worktree per target-dir layout.
-        siblings: dict[str, BuildResult] = {}
         for layout in layouts:
             worktree_b = scratch_root / f"worktree-b-{layout}"
             print(f"--- Stage B setup: add sibling worktree ({layout}) at HEAD ---")
@@ -735,8 +763,6 @@ def main() -> int:  # noqa: C901
             )
             print(f"Stage B ({layout}) finished in {siblings[layout].seconds:.2f}s\n")
 
-        c: BuildResult | None = None
-        ratio: float | None = None
         if not args.no_control:
             # Stage C: control build, no remap, fresh in-tree target/.
             control_tree = worktrees[0]
@@ -756,8 +782,13 @@ def main() -> int:  # noqa: C901
             b = next(iter(siblings.values()))
             ratio = float("inf") if b.seconds <= 0 else c.seconds / b.seconds
 
+        # Flushed: stdout is block-buffered in CI, so the stderr FAIL lines
+        # below would otherwise come out ahead of the figures they judge.
         print(
-            render_table(args.target, target_url, a, siblings, c, ratio, args.threshold)
+            render_table(
+                args.target, target_url, a, siblings, c, ratio, args.threshold
+            ),
+            flush=True,
         )
         append_github_outputs(a, siblings, c, ratio, args.threshold)
         if args.json_out:
@@ -795,6 +826,14 @@ def main() -> int:  # noqa: C901
         print("PASS: parent-cache benchmark met every gate")
         return 0
     except subprocess.CalledProcessError as exc:
+        # Report the stages that did finish before naming the one that did not.
+        if a is not None:
+            print(
+                render_table(
+                    args.target, target_url, a, siblings, c, ratio, args.threshold
+                ),
+                flush=True,
+            )
         print(
             f"command failed (rc={exc.returncode}): {' '.join(exc.cmd)}",
             file=sys.stderr,
