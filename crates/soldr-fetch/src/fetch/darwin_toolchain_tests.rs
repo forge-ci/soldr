@@ -394,7 +394,10 @@ async fn mismatched_sdk_or_missing_debug_tool_never_publishes_and_preserves_prev
         .await
         .unwrap_err();
     assert!(err.to_string().contains("version mismatch"), "{err}");
-    let expected = identity(&select_units(&index, HOST, TARGET, SDK_VERSION, false).unwrap());
+    let expected = identity(
+        &ARCHES[0],
+        &select_units(&index, HOST, TARGET, SDK_VERSION, false).unwrap(),
+    );
     assert!(!paths
         .root
         .join("sdk/darwin")
@@ -506,14 +509,17 @@ fn six_slots_converge_on_one_complete_install() {
 fn identity_changes_with_content_size_and_sdk_shape() {
     let index = fixture();
     let mut units = select_units(&index, HOST, TARGET, SDK_VERSION, false).unwrap();
-    let original = identity(&units);
+    let original = identity(&ARCHES[0], &units);
     units[0].sha256 = "f".repeat(64);
-    assert_ne!(identity(&units), original);
+    assert_ne!(identity(&ARCHES[0], &units), original);
     units = select_units(&index, HOST, TARGET, SDK_VERSION, false).unwrap();
     units[0].size_bytes += 1;
-    assert_ne!(identity(&units), original);
+    assert_ne!(identity(&ARCHES[0], &units), original);
     assert_ne!(
-        identity(&select_units(&index, HOST, TARGET, SDK_VERSION, true).unwrap()),
+        identity(
+            &ARCHES[0],
+            &select_units(&index, HOST, TARGET, SDK_VERSION, true).unwrap()
+        ),
         original
     );
 }

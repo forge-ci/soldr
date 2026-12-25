@@ -1,7 +1,8 @@
 # Linux-hosted Darwin Swift builds
 
 `soldr toolchain darwin` provisions the verified Linux x64 GNU Swift/LLVM/Apple
-SDK closure for `aarch64-apple-darwin` (Refs #4165). It requires a glibc Linux
+SDK closure for `aarch64-apple-darwin` (the default, Refs #4165) and
+`x86_64-apple-darwin` (#5156). It requires a glibc Linux
 x64 host. It never consults host Xcode or `SDKROOT`.
 
 ```sh
@@ -14,7 +15,17 @@ cmake --build build-darwin
 The pinned closure is LLVM **21.1.5**, Darwin compiler-rt **21.1.5**, Swift
 **6.3.2**, and SDK **26.5**. Unsupported SDK versions, hosts, targets, missing
 catalogue units and SDKSettings version mismatches fail explicitly. Add
-`--universal-sdk` to select the 26.5 universal2 SDK; output remains arm64.
+`--universal-sdk` to select the 26.5 universal2 SDK; the output architecture
+stays that of `--target`.
+
+The two targets differ in three ways:
+
+- x86_64 always uses the universal2 SDK: there is no single-architecture one.
+- The x86_64 compiler-rt unit has the builtins only (`@available` needs them),
+  so sanitizers are available for arm64 only.
+- `ld64.lld` signs arm64 output by itself, but no x86_64 output. For x86_64,
+  `c_link_args` and the CMake file therefore also pass `-Wl,-adhoc_codesign`.
+
 The ordinary SDK resolver also accepts `SOLDR_APPLE_SDK_VERSION=26.5`.
 Swift provisioning is explicit and does not enlarge ordinary Rust SDK installs.
 
@@ -29,11 +40,11 @@ The command returns schema version 1 JSON containing:
 - `cmake_toolchain_file`, `identity`, versions, target, and each unit's asset
   identity, SHA256 and compressed size.
 
-The generated CMake file selects Darwin/arm64, SDK 26.5, a macOS 11.0 deployment
+The generated CMake file selects Darwin, the target's architecture, SDK 26.5, a macOS 11.0 deployment
 floor, the managed C/C++/Swift compilers, linker and debug tools. It supplies
 Swift target resources, SDK shim includes, Linux host plugins and importer
 resources. Projects remain responsible for their framework/library dependencies
-and any higher deployment floor. Sanitizers remain available through normal
+and any higher deployment floor. For arm64, sanitizers remain available through normal
 `-fsanitize=address,undefined` compile/link flags. Stage the matching runtime
 dylibs from `compiler_rt` for execution on macOS.
 
@@ -61,7 +72,7 @@ For the shared setup-soldr root `R` (Soldr's `SOLDR_CACHE_DIR`, otherwise
 `~/.soldr`), the exact relative layout is:
 
 ```text
-R/sdk/darwin/aarch64-apple-darwin/llvm-21.1.5-swift-6.3.2-sdk-26.5/<identity>/
+R/sdk/darwin/<target>/llvm-21.1.5-swift-6.3.2-sdk-26.5/<identity>/
   llvm/package/bin/{clang,clang++,ld64.lld,dsymutil,llvm-dsymutil}
   llvm/package/lib/clang/21/include/sanitizer/
   llvm/package/lib/clang/21/lib/darwin/
@@ -84,6 +95,10 @@ compiler-rt overlay, Swift resource composition, validation and completion
 metadata happen in a temporary sibling directory before one rename publishes
 the complete closure. Existing closures are never overwritten. Six runner slots
 can therefore prepare/reuse one root without writing over active tools.
+
+`swift_link_args` passes the SDK to Clang as `-isysroot` too. `swiftc` alone
+passes `--sysroot`, and the linked image would then record the deployment target
+(11.0) as its SDK version instead of 26.5.
 
 The target Swift resource tree exposes only SDK `macosx`, `shims`, `apinotes`,
 `swiftToCxx` and Linux Swift `host`/`clang` resources, using relative directory

@@ -146,8 +146,8 @@ pub fn resolve_apple_sdk_version() -> String {
 
 /// Resolve the SDK row soldr should fetch for `target`.
 ///
-/// The legacy 11.3 catalogue only has `darwin-universal2`, so auto mode
-/// intentionally keeps that shape for 11.3. Explicit shape overrides are
+/// The catalogue has no thin SDK for 11.3 and no thin x86_64 SDK for 26.5, so
+/// auto mode takes `darwin-universal2` there (soldr#5156). Explicit shape overrides are
 /// still honored and will surface a catalogue miss if the row does not
 /// exist.
 pub fn resolve_apple_sdk_selection(target_triple: Option<&str>) -> AppleSdkSelection {
@@ -155,7 +155,12 @@ pub fn resolve_apple_sdk_selection(target_triple: Option<&str>) -> AppleSdkSelec
     let shape = match parse_shape_env() {
         ShapeEnv::Explicit(shape) => shape,
         ShapeEnv::Auto if version == LEGACY_APPLE_SDK_VERSION => AppleSdkShape::Universal2,
-        ShapeEnv::Auto => auto_shape_for_target(target_triple),
+        ShapeEnv::Auto => match auto_shape_for_target(target_triple) {
+            AppleSdkShape::ThinX86_64 if version == "26.5" => AppleSdkShape::Universal2,
+            shape @ (AppleSdkShape::Universal2
+            | AppleSdkShape::ThinX86_64
+            | AppleSdkShape::ThinAArch64) => shape,
+        },
     };
     AppleSdkSelection { version, shape }
 }
