@@ -63,21 +63,26 @@ jobs:
             /src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+      # A tarball of the pinned verifier, not a second clone (signal#363).
+      # It lands outside the workspace, where the PR head cannot shadow it.
+      - name: Fetch the pinned receipt verifier
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
-        with:
-          repository: zackees/ci.yml
-          ref: 396051e5a3739cfb2d21814f9ea62f532e46ac14
-          path: .ci-lint
-          sparse-checkout: ci_lint
-          persist-credentials: false
+        env:
+          CI_LINT_SHA: 396051e5a3739cfb2d21814f9ea62f532e46ac14
+        run: |
+          set -euo pipefail
+          curl -fsS --connect-timeout 5 --max-time 20 --retry 2 --retry-all-errors --retry-max-time 40 \
+            -o "$RUNNER_TEMP/ci-lint.tar.gz" "https://codeload.github.com/zackees/ci.yml/tar.gz/$CI_LINT_SHA"
+          mkdir "$RUNNER_TEMP/ci-lint"
+          tar -xzf "$RUNNER_TEMP/ci-lint.tar.gz" -C "$RUNNER_TEMP/ci-lint" \
+            --strip-components=1 "ci.yml-$CI_LINT_SHA/ci_lint"
       - name: Verify required lint receipts on the exact PR head
         id: verify
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PYTHONPATH: .ci-lint
+          PYTHONPATH: ${{ runner.temp }}/ci-lint
         run: python3 .github/scripts/verify_owner_attestation.py
 
   cache-janitor:
@@ -153,11 +158,12 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
-        with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
-          persist-credentials: false
-          sparse-checkout: |
+      # Reviewed base code, fetched without a checkout (signal#363).
+      - name: Fetch the budget script
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          SCRIPT_FILES: >-
             .github/scripts/check_cache_budget.py
             .github/scripts/cache_families.py
             ci.toml
@@ -166,7 +172,15 @@ jobs:
             src/soldr/_env_keys.py
             src/soldr/_process.py
             ci/cache-ownership.json
-          sparse-checkout-cone-mode: false
+        run: |
+          set -euo pipefail
+          args=()
+          for file in $SCRIPT_FILES; do
+            args+=(-o "$RUNNER_TEMP/cache-budget/$file" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$SOURCE_SHA/$file")
+          done
+          curl -fsS --fail-early --create-dirs --connect-timeout 5 --max-time 15 \
+            --retry 2 --retry-all-errors --retry-max-time 40 \
+            -H "Authorization: Bearer $GH_TOKEN" "${args[@]}"
       - name: Repository Actions cache budget
         env:
           GH_TOKEN: ${{ github.token }}
@@ -177,4 +191,4 @@ jobs:
         run: |
           args=(--event-name "$EVENT_NAME" --ref "$REF")
           if [[ "$REQUIRE_LIVE" == "true" ]]; then args+=(--require-live --prune-over-budget --max-deletes 40); fi
-          python3 .github/scripts/check_cache_budget.py "${args[@]}"
+          python3 "$RUNNER_TEMP/cache-budget/.github/scripts/check_cache_budget.py" "${args[@]}"

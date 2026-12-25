@@ -117,3 +117,25 @@ def test_sparse_checkouts_ship_the_soldr_modules_their_scripts_import():
                 missing.append(f"{workflow} job {job_id}: {entry} needs {absent}")
     assert checked, "found no sparse-checkout script runs; the parser is broken"
     assert not missing, "\n".join(missing)
+
+
+def test_fetch_steps_ship_the_soldr_modules_their_scripts_import():
+    """signal#363: jobs that fetch single files need the same import closure."""
+    missing = []
+    checked = 0
+    for workflow in sorted(WORKFLOWS.glob("*.y*ml")):
+        document = yaml.safe_load(workflow.read_text(encoding="utf-8")) or {}
+        for job_id, job in (document.get("jobs") or {}).items():
+            for step in job.get("steps") or []:
+                entries = set((step.get("env") or {}).get("SCRIPT_FILES", "").split())
+                for entry in sorted(entries):
+                    script = REPO_ROOT / entry
+                    assert script.is_file(), (workflow.name, job_id, entry)
+                    if not entry.endswith(".py") or "/scripts/" not in entry:
+                        continue
+                    checked += 1
+                    absent = sorted(_required_files(script) - entries)
+                    if absent:
+                        missing.append(f"{workflow.name} {job_id}: {entry} {absent}")
+    assert checked, "found no fetched script; the parser is broken"
+    assert not missing, "\n".join(missing)

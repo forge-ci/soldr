@@ -38,8 +38,7 @@ def test_cache_script_runs_from_declared_sparse_checkout(
 ) -> None:
     workflow, job_id = cell.split("/")
     job = _load(workflow)["jobs"][job_id]
-    checkout = next(step for step in job["steps"] if "checkout" in step.get("uses", ""))
-    for entry in checkout["with"]["sparse-checkout"].splitlines():
+    for entry in _script_files(job):
         relative = Path(entry.strip())
         source = REPO_ROOT / relative
         destination = tmp_path / relative
@@ -61,6 +60,15 @@ def test_cache_script_runs_from_declared_sparse_checkout(
     )
     assert result.returncode == 0, result.stderr
     assert "--require-live" in result.stdout
+
+
+def _script_files(job: dict) -> list[str]:
+    """The files a job materializes: a sparse checkout or a fetch step."""
+    for step in job["steps"]:
+        if "SCRIPT_FILES" in step.get("env", {}):
+            return step["env"]["SCRIPT_FILES"].split()
+    checkout = next(s for s in job["steps"] if "checkout" in s.get("uses", ""))
+    return checkout["with"]["sparse-checkout"].split()
 
 
 def _load(name: str) -> dict:
@@ -87,21 +95,26 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
         assert job["timeout-minutes"] <= 2, job_id
         assert job["runs-on"] == FORGE_QUICK_RUNS_ON, job_id
         checkouts = [s for s in job["steps"] if "checkout" in s.get("uses", "")]
-        assert len(checkouts) == (2 if job_id == "owner-attestation" else 1), job_id
+        # signal#363: one clone at most; the budget verdict fetches its files.
+        assert len(checkouts) == (0 if job_id == "cache-budget" else 1), job_id
         assert all(step["with"]["sparse-checkout"] for step in checkouts), job_id
 
 
 def test_cache_control_never_executes_pr_authored_helper_with_write_token() -> None:
-    for job_id in ("cache-janitor", "cache-budget"):
-        job = _load("ci-pre.yml")["jobs"][job_id]
-        checkout = next(
-            step for step in job["steps"] if "checkout" in step.get("uses", "")
-        )
-        assert (
-            checkout["with"].get("ref")
-            == "${{ github.event.pull_request.base.sha || github.sha }}"
-        )
-        assert checkout["with"]["persist-credentials"] is False
+    base = "${{ github.event.pull_request.base.sha || github.sha }}"
+    jobs = _load("ci-pre.yml")["jobs"]
+    checkout = next(
+        step
+        for step in jobs["cache-janitor"]["steps"]
+        if "checkout" in step.get("uses", "")
+    )
+    assert checkout["with"].get("ref") == base
+    assert checkout["with"]["persist-credentials"] is False
+    fetch, verdict = jobs["cache-budget"]["steps"]
+    assert fetch["env"]["SOURCE_SHA"] == base
+    for flag in ("-fsS", "--fail-early", "--max-time", "--retry-max-time"):
+        assert flag in fetch["run"], flag
+    assert '"$RUNNER_TEMP/cache-budget/.github/scripts/' in verdict["run"]
 
 
 # soldr#4351, ci.yml RUN-004: ci-pre's light jobs go to forge-quick through the kill

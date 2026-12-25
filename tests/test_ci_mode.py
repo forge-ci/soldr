@@ -555,7 +555,8 @@ def test_mismatched_or_malformed_permission_response_is_unknown(data) -> None:
 
 def test_selector_executes_trusted_base_source_with_read_only_token() -> None:
     job = _job("ci-mode")
-    assert "ref: ${{ github.event.pull_request.base.sha || github.sha }}" in job
+    assert "BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}" in job
+    assert 'git show "$BASE_SHA:$file" > ".ci-selector/$file"' in job
     assert "python3 .ci-selector/.github/scripts/ci_mode.py" in job
     assert "GITHUB_TOKEN: ${{ github.token }}" in job
     assert "permissions:\n  contents: read" in WORKFLOW.read_text()

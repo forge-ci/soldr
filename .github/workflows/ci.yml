@@ -124,17 +124,26 @@ jobs:
       lease-fallback: ${{ steps.policy.outputs.lease-fallback || '"ubuntu-24.04"' }}
       pool-unavailable: ${{ steps.policy.outputs.pool-unavailable || 'false' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-          sparse-checkout: |
+      # No checkout: forge-quick gives a job 120 s (signal#363).
+      - name: Fetch the routing script
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SCRIPT_FILES: >-
             .github/scripts/forge_route.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
-          sparse-checkout-cone-mode: false
+        run: |
+          set -euo pipefail
+          args=()
+          for file in $SCRIPT_FILES; do
+            args+=(-o "$RUNNER_TEMP/route/$file" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$SOURCE_SHA/$file")
+          done
+          curl -fsS --fail-early --create-dirs --connect-timeout 5 --max-time 15 \
+            --retry 2 --retry-all-errors --retry-max-time 40 \
+            -H "Authorization: Bearer $GH_TOKEN" "${args[@]}"
       - name: Decide runner routing policy
         id: policy
         continue-on-error: true
@@ -143,7 +152,7 @@ jobs:
           FORGE_POOL_LABELS: ${{ vars.FORGE_POOL_LABELS }}
           FORGE_POOL_MODE: ${{ vars.FORGE_POOL_MODE }}
           FORGE_POOL_LEASE_CLASS: ${{ vars.FORGE_POOL_LEASE_CLASS }}
-        run: python3 .github/scripts/forge_route.py
+        run: python3 "$RUNNER_TEMP/route/.github/scripts/forge_route.py"
       - name: Select the merge-queue priority lane
         id: priority
         if: steps.policy.outputs.eligible == 'true'
@@ -219,25 +228,36 @@ jobs:
           # forge-quick's 256 MiB memory ceiling while keeping full commit+tree
           # history (tests/test_ci_checkout_depth.py).
           filter: blob:none
+          # One clone of this repository (signal#363: a second one did not
+          # fit forge-quick's 120 s). The selector files come along so the
+          # step below can read unchanged base blobs without another fetch.
           sparse-checkout: |
             ci.toml
             local-gate.toml
             ci-attestations.yml
-          sparse-checkout-cone-mode: false
-      # The selector executes base-repository code, never the PR helper.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
-        with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
-          path: .ci-selector
-          filter: blob:none
-          sparse-checkout: |
             .github/scripts/ci_mode.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
           sparse-checkout-cone-mode: false
-          persist-credentials: false
+      # The selector executes base-repository code, never the PR helper.
+      - name: Materialize the base-branch mode selector
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          rm -rf .ci-selector
+          for file in \
+            .github/scripts/ci_mode.py \
+            src/soldr/__init__.py \
+            src/soldr/_env.py \
+            src/soldr/_env_keys.py \
+            src/soldr/_process.py
+          do
+            mkdir -p ".ci-selector/$(dirname "$file")"
+            git show "$BASE_SHA:$file" > ".ci-selector/$file"
+          done
       # Keep the legacy verifier for non-PR runs, including merge groups.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         if: ${{ github.event_name != 'pull_request' }}
