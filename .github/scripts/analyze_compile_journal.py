@@ -1229,6 +1229,10 @@ def repo_lockfiles(repo_root: Path | None = None) -> list[Path]:
     return found
 
 
+#: Set on journal records that describe a session, not a compile (soldr#5211).
+SESSION_EVENT_KEY = "event"
+
+
 def _read_journals(journal_files: list[Path], dedupe: bool) -> JournalRead:
     records: list[Record] = []
     malformed = 0
@@ -1257,7 +1261,7 @@ def _read_journals(journal_files: list[Path], dedupe: bool) -> JournalRead:
                     dropped += 1
                     continue
                 seen.add(content)
-            if isinstance(obj, dict) and "event" in obj:
+            if isinstance(obj, dict) and obj.get(SESSION_EVENT_KEY) is not None:
                 continue  # soldr#5211: a session record, not a compile
             record = record_from_json(obj, str(path))
             if record is None:

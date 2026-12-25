@@ -2,7 +2,7 @@
 //! lifecycle commands for soldr-daemon's embedded zccache service and its
 //! per-session journal.
 
-use super::session_fresh_units::{carry_fresh_units, record_fresh_units_in_journal};
+use super::session_fresh_units::*;
 use crate::core::{SoldrError, SoldrPaths};
 use crate::daemon::protocol::{CacheFlushInfo, CompileStatsInfo};
 use crate::zccache::{managed_zccache_cache_dir, session_cache_dir};
@@ -371,9 +371,7 @@ fn finalize_build_session_stats_with(
         ));
     };
     let mut stats = key_session_stats(stats, id);
-    if let Some(count) = session.fresh_units.get() {
-        stats["fresh_units"] = serde_json::json!(count);
-    }
+    stamp_fresh_units(&mut stats, session);
     let json = serde_json::to_string(&stats)
         .map_err(|err| format!("failed to serialize last-session-stats.json: {err}"))?;
     let json = session.final_stats.get_or_init(|| json);

@@ -47,3 +47,13 @@ pub(super) fn carry_fresh_units(
         next["fresh_units"] = count.clone();
     }
 }
+
+/// soldr#5211: add the count to this session's report, when it is known.
+pub(super) fn stamp_fresh_units(
+    stats: &mut serde_json::Value,
+    session: &crate::build_cache_session::BuildCacheSession,
+) {
+    if let Some(count) = session.fresh_units.get() {
+        stats["fresh_units"] = serde_json::json!(count);
+    }
+}
