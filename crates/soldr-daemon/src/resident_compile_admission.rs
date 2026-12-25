@@ -1,6 +1,6 @@
 //! Shared compiler capacity for cache misses and resident compiler processes.
 use crate::adaptive_admission::{
-    capacity::{Capacity, Permit},
+    capacity::{Capacity, Demand, Permit},
     codegen_cost, compile_cost, metadata_only, Target,
 };
 use crate::amalgamation::ExclusivePolicy;
@@ -189,19 +189,15 @@ impl ResidentCompileAdmission {
         Ok((permits, Some(ResidentPermit { _permit: permit })))
     }
 
-    /// Estimate against a share of the ceiling. That keeps a slot's memory
-    /// budget stable as the CPU budget grows. Metadata is discounted only if
-    /// it fits within half a share.
+    /// The unit's share of the available memory, in units of the whole
+    /// ceiling. [`Demand`] turns it into units of the limit in force, so the
+    /// share stays the same as the CPU budget grows (soldr#5284). Metadata is
+    /// discounted only if it fits within half a slot's share.
     fn weight_for_args(&self, weighable: bool, args: &[String]) -> u32 {
         if !weighable {
             return 1;
         }
-        let ceiling = self
-            .capacity
-            .target
-            .ceiling
-            .saturating_mul(self.capacity.units_per_slot());
-        let memory_units = u32::try_from(ceiling).unwrap_or(u32::MAX);
+        let memory_units = u32::try_from(self.capacity.ceiling_units()).unwrap_or(u32::MAX);
         let unit_key = crate::memory_estimate::unit_key(args);
         let remembered = match (self.unit_history.as_ref(), unit_key.as_deref()) {
             // soldr#3686: right after a restart, wait (bounded) for the warm
@@ -240,11 +236,13 @@ impl ResidentCompileAdmission {
             self.capacity.current_limit(),
             self.capacity.units_per_slot(),
         );
-        let units = compile_cost(weight, metadata, self.capacity.target.adaptive(), codegen);
+        let cpu = compile_cost(metadata, self.capacity.target.adaptive(), codegen);
+        let demand = Demand::compile(cpu, weight);
+        let units = self.capacity.units_for(demand);
         crate::admission_progress::queued(units.div_ceil(self.capacity.units_per_slot()) as u32);
         let (mut permit, host_slot) = acquire_budget_then_host(
             &self.capacity,
-            units,
+            demand,
             session,
             lint,
             |limit| {
@@ -412,16 +410,17 @@ pub(crate) enum ResidentCapacityError {
 /// cannot pin the whole (possibly 1-slot) local budget.
 async fn acquire_budget_then_host<H>(
     capacity: &Arc<Capacity>,
-    units: usize,
+    demand: impl Into<Demand>,
     session: Option<&str>,
     lint: bool,
     mut poll_host: impl FnMut(usize) -> Option<H>,
     (min_poll, max_poll): (std::time::Duration, std::time::Duration),
 ) -> (Permit, H) {
+    let demand = demand.into();
     let mut backoff = min_poll;
     loop {
         let permit = capacity
-            .acquire_for_session_with_priority(units, false, session, lint)
+            .acquire_for_session_with_priority(demand, false, session, lint)
             .await;
         if let Some(host) = poll_host(capacity.current_limit()) {
             return (permit, host);
@@ -666,6 +665,103 @@ mod tests {
         assert_eq!(admission.available_permits(), 0);
         drop(heavy);
         assert_eq!(admission.available_permits(), 3);
+    }
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    /// An adaptive daemon sitting at its floor, without the host sampler.
+    fn adaptive(floor: usize, ceiling: usize) -> ResidentCompileAdmission {
+        ResidentCompileAdmission {
+            capacity: Arc::new(Capacity::new(Target {
+                floor,
+                ceiling,
+                memory: Default::default(),
+                logical_cpus: ceiling / 4,
+            })),
+            host_pool: None,
+            exclusive_policy: ExclusivePolicy::default(),
+            estimate_log: None,
+            unit_history: None,
+        }
+    }
+
+    /// The weight `weight_for_args` gives a cold heavy unit when `available`
+    /// bytes are free.
+    fn cold_weight(admission: &ResidentCompileAdmission, available: u64) -> u32 {
+        let units = admission.capacity.ceiling_units();
+        crate::history_admission::cold_start_weight(Some(available), units as u32)
+    }
+
+    async fn admit(
+        admission: &ResidentCompileAdmission,
+        weight: u32,
+    ) -> Option<CompileAdmissionGuard> {
+        use std::task::{Context, Poll, Waker};
+        let mut request = Box::pin(admission.acquire_weighted(
+            weight,
+            false,
+            2,
+            AdmissionPriority::Normal,
+            None,
+            false,
+        ));
+        match request
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(guard) => Some(guard.expect("admission")),
+            Poll::Pending => None,
+        }
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn a_cold_heavy_unit_shares_an_80_thread_host() {
+        // soldr#5284: 84 slots granted of a 320-slot ceiling, 31 GiB usable.
+        // The assumed 9 GiB is under a third of the memory, so it takes under
+        // a third of the slots and three such units fit side by side.
+        let admission = adaptive(84, 320);
+        let weight = cold_weight(&admission, 31 * GIB);
+        let heavy = admit(&admission, weight).await.expect("cold heavy unit");
+        assert!(
+            (48..=50).contains(&heavy.units()),
+            "9 of 31 GiB must hold about 29% of 168 units, held {}",
+            heavy.units()
+        );
+        let mut others = Vec::new();
+        while let Some(light) = admit(&admission, 1).await {
+            others.push(light);
+        }
+        assert_eq!(others.len(), 59, "ordinary compiles run beside it");
+        drop(others);
+
+        let second = admit(&admission, weight).await.expect("18 of 31 GiB");
+        let third = admit(&admission, weight).await.expect("27 of 31 GiB");
+        assert!(admit(&admission, weight).await.is_none(), "36 of 31 GiB");
+        drop((heavy, second, third));
+        assert_eq!(admission.available_permits(), 84);
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn a_cold_heavy_unit_still_owns_a_two_slot_runner() {
+        // soldr#4331: 7 GiB cannot hold the assumed 9 GiB, let alone company.
+        for ceiling in [2, 8] {
+            let admission = adaptive(2, ceiling);
+            let weight = cold_weight(&admission, 7 * GIB);
+            let heavy = admit(&admission, weight).await.expect("cold heavy unit");
+            assert_eq!(heavy.units(), 2 * admission.capacity.units_per_slot());
+            assert!(admit(&admission, 1).await.is_none());
+        }
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn heavy_units_over_the_memory_budget_never_overlap() {
+        // 9 + 9 GiB does not fit 16 GiB, whatever the slot count is.
+        let admission = adaptive(84, 320);
+        let weight = cold_weight(&admission, 16 * GIB);
+        let first = admit(&admission, weight).await.expect("first");
+        assert!(admit(&admission, weight).await.is_none());
+        drop(first);
+        assert!(admit(&admission, weight).await.is_some());
     }
 
     #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
