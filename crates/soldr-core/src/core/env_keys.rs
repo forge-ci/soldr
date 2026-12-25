@@ -766,6 +766,7 @@ env_keys! {
     StallProfileSeconds = "STALL_PROFILE_SECONDS": String, foreign, public, "Foreign variable `STALL_PROFILE_SECONDS` read from or set for child tools.";
     SystemdExecPid = "SYSTEMD_EXEC_PID": Int, foreign, public, "Foreign variable `SYSTEMD_EXEC_PID` read from or set for child tools.";
     SystemRoot = "SystemRoot": Path, foreign, public, "Foreign variable `SystemRoot` read from or set for child tools.";
+    Target = "TARGET": String, foreign, public, "Target triple that Cargo passes to build scripts.";
     TargetCxxstdlib = "TARGET_CXXSTDLIB": String, foreign, public, "Target C++ standard library selected by cc-rs.";
     Temp = "TEMP": Path, foreign, public, "Foreign variable `TEMP` read from or set for child tools.";
     Threshold = "THRESHOLD": String, foreign, public, "Foreign variable `THRESHOLD` read from or set for child tools.";

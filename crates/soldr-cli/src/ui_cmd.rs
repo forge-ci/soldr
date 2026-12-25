@@ -25,8 +25,33 @@ pub(crate) fn is_invocation(raw_args: &[String]) -> bool {
     crate::broker_spawn::first_command_positional(raw_args).is_some_and(|arg| arg == "ui")
 }
 
+/// The DLLs `build.rs` made this binary load on first use (soldr#5308); empty
+/// except on Windows MSVC.
+#[cfg(feature = "ui")]
+fn delayed_dlls() -> Vec<&'static str> {
+    env!("UI_DELAYED_DLLS")
+        .split(',')
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+#[cfg(feature = "ui")]
+fn missing_dlls_message(missing: &[&str]) -> String {
+    format!(
+        "soldr ui: this Windows installation lacks {}, which the desktop UI needs \
+         (reduced images such as Server Core leave them out); every other soldr command works",
+        missing.join(", ")
+    )
+}
+
 #[cfg(feature = "ui")]
 pub(crate) fn run(args: UiArgs) -> Result<i32, SoldrError> {
+    let missing = crate::platform::host::facts::missing_system_libraries(&delayed_dlls());
+    if !missing.is_empty() {
+        eprintln!("{}", missing_dlls_message(&missing));
+        crate::exit_guard::mark_spoke();
+        return Ok(2);
+    }
     // Materialize an argv[0] alias for future tray/autostart consumers. It is
     // the same executable image, never an independently built GUI binary.
     let executable = if args.fixture.is_none() {
@@ -69,6 +94,29 @@ mod tests {
             panic!("UI command")
         };
         assert_eq!(super::run(args).unwrap(), 2);
+    }
+}
+
+#[cfg(all(test, feature = "ui"))]
+mod delayed_dll_tests {
+    use crate::platform::host::facts;
+
+    #[test]
+    fn only_windows_delay_loads() {
+        let delayed = super::delayed_dlls();
+        if facts::os() != facts::HostOs::Windows {
+            assert_eq!(delayed, [""; 0]);
+        }
+        assert!(delayed.iter().all(|name| name.ends_with(".dll")));
+    }
+
+    #[test]
+    fn the_refusal_names_every_missing_dll() {
+        let message = super::missing_dlls_message(&["opengl32.dll", "dxgi.dll"]);
+        assert!(
+            message.contains("lacks opengl32.dll, dxgi.dll,"),
+            "{message}"
+        );
     }
 }
 
