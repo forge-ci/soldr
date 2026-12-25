@@ -416,6 +416,15 @@ def main() -> int:
     base = fetch_base(remote, branch)
     changed = cast(bool, rule.python_changed(Path.cwd(), base, head.sha))
     start = time.monotonic()
+    # soldr#5261: `rust/all/ci-static` covers formatting. Checked here, and not
+    # only in the plan, because the installed soldr may predate that step.
+    status = subprocess.run(
+        ["soldr", "cargo", "fmt", "--all", "--", "--check"],
+        cwd=Path.cwd(),
+        check=False,
+    ).returncode
+    if status:
+        return status
     status = run_lint(base, changed)
     if status:
         return status

@@ -45,6 +45,7 @@ pub(crate) struct AttestPlanOptions {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PlanStepKind {
     RustCompile,
+    Format,
     Guard,
     PythonLint,
     PythonTest,
@@ -161,6 +162,7 @@ pub(crate) fn build_plan(
     let mut steps = Vec::new();
     let mut required_gates = Vec::new();
     push_rust_compile_steps(&ordered, host, &mut steps, &mut required_gates);
+    push_format_step(&mut steps, &mut required_gates);
     push_local_gate_steps(opts, &mut steps, &mut required_gates);
     Ok(AttestationPlan {
         schema_version: PLAN_SCHEMA_VERSION,
@@ -322,6 +324,23 @@ fn python_lint_steps() -> [(&'static str, &'static str, Vec<&'static str>); 3] {
             ],
         ),
     ]
+}
+
+/// `rust/all/ci-static` covers formatting (soldr#5261), so no plan authorizes
+/// without rustfmt.
+fn push_format_step(steps: &mut Vec<AttestPlanStep>, required_gates: &mut Vec<String>) {
+    let gate = "rust/all/ci-static".to_owned();
+    required_gates.push(gate.clone());
+    steps.push(AttestPlanStep {
+        gate,
+        kind: PlanStepKind::Format,
+        label: "rustfmt".into(),
+        tool: "fmt".into(),
+        target: "all".into(),
+        argv: ["soldr", "cargo", "fmt", "--all", "--", "--check"]
+            .map(str::to_owned)
+            .into(),
+    });
 }
 
 fn push_local_gate_steps(
@@ -533,12 +552,19 @@ async fn execute_plan_steps(
         .iter()
         .filter(|s| s.kind == PlanStepKind::RustCompile)
         .collect();
-    let local_steps: Vec<AttestPlanStep> = plan
+    let mut local_steps: Vec<AttestPlanStep> = plan
         .steps
         .iter()
         .filter(|s| s.kind != PlanStepKind::RustCompile)
         .cloned()
         .collect();
+    // Format with this soldr, not whichever one `PATH` finds first.
+    let this_soldr = crate::current_soldr_binary()?.display().to_string();
+    for step in &mut local_steps {
+        if step.kind == PlanStepKind::Format {
+            step.argv[0].clone_from(&this_soldr);
+        }
+    }
     execute_with_local_steps(cwd.to_path_buf(), local_steps, async {
         if opts.remote_only {
             return run_remote_only_rust_matrix(plan, policy.cache_enabled()).await;
@@ -567,7 +593,7 @@ async fn execute_with_local_steps(
     }
     let (guards, python): (Vec<_>, Vec<_>) = local_steps
         .into_iter()
-        .partition(|step| step.kind == PlanStepKind::Guard);
+        .partition(|step| matches!(step.kind, PlanStepKind::Format | PlanStepKind::Guard));
     let guard_cwd = cwd.clone();
     let guards =
         kernal_api::rt::tokio::task::spawn_blocking(move || run_local_steps(&guard_cwd, &guards));
