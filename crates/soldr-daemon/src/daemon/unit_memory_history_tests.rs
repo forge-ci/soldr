@@ -2,6 +2,7 @@
 //! the daemon-private `zackees/fjall` KV store (`unit-memory-kv/`).
 
 use super::*;
+use soldr_core::core::CommandEnvExt as _;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -270,4 +271,85 @@ fn corrupt_fjall_dir_recovers_cleanly_without_panicking() {
         .record("fresh/1", 25 * MIB, 50 * MIB, 200)
         .expect("write after recovery");
     assert!(recovered.lookup("fresh/1").expect("lookup").is_some());
+}
+
+/// The write stalls for longer than the lock watchdog's limit, as a loaded
+/// disk does. The watchdog reads its limit once per process and aborts it, so
+/// the scenario runs in a child test process with a 1 s limit (soldr#5252).
+#[test]
+fn a_write_slower_than_the_hold_limit_does_not_abort_the_daemon() {
+    let module = module_path!().split_once("::").expect("crate prefix").1;
+    let mut command = std::process::Command::new(std::env::current_exe().expect("test executable"));
+    command
+        .args([
+            "--exact",
+            &format!("{module}::slow_write_child"),
+            "--ignored",
+            "--nocapture",
+        ])
+        .env_key(soldr_core::core::EnvKey::SoldrLockHoldLimitSecs, "1");
+    // nextest's slow-timeout bounds a hang first; this is only a backstop.
+    let output = crate::platform::wait::output_for(&mut command, Duration::from_secs(600))
+        .expect("run child test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "child failed ({:?}):\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[kernal_api::rt::tokio::test(
+    crate = "kernal_api::rt::tokio",
+    flavor = "multi_thread",
+    worker_threads = 2
+)]
+#[ignore = "child process of a_write_slower_than_the_hold_limit_does_not_abort_the_daemon"]
+async fn slow_write_child() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let kv_dir = temp.path().join("unit-memory-kv");
+    let (entered_tx, mut entered) = mpsc::unbounded_channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let history = UnitMemoryHistory::start_with_write_hook(
+        kv_dir.clone(),
+        Box::new(move || {
+            let _ = entered_tx.send(());
+            // Returns at once for every write after `release` is dropped.
+            let _ = released.recv();
+        }),
+    );
+    history.record("slow/0001", 100 * MIB, 200 * MIB);
+    entered.recv().await.expect("the writer reaches the store");
+
+    // Several watchdog ticks past the 1 s limit, with the write still stalled.
+    kernal_api::rt::tokio::time::sleep(Duration::from_secs(4)).await;
+
+    // Readers and recorders do not wait for the write.
+    history.record("slow/0002", 300 * MIB, 400 * MIB);
+    assert!(history.lookup("slow/0001").is_some());
+    assert!(history
+        .lookup_after_load("slow/0002", Duration::from_secs(30))
+        .is_some());
+
+    // A flush and a shutdown both wait for it. Polling the flush here queues
+    // it before the shutdown: a flush queued after a shutdown is dropped.
+    let mut flush = std::pin::pin!(history.flush());
+    assert!(
+        kernal_api::rt::tokio::time::timeout(Duration::from_millis(200), &mut flush)
+            .await
+            .is_err(),
+        "flush returned before the write finished"
+    );
+    let closer = history.clone();
+    let shutdown = kernal_api::rt::tokio::spawn(async move { closer.shutdown().await });
+
+    drop(release);
+    flush.await.expect("flush");
+    shutdown.await.expect("shutdown task").expect("shutdown");
+
+    // Shutdown drained the queue and released the store.
+    let kv = UnitMemoryKv::open(&kv_dir).expect("store closed by shutdown");
+    assert!(kv.lookup("slow/0001").expect("lookup").is_some());
+    assert!(kv.lookup("slow/0002").expect("lookup").is_some());
 }
