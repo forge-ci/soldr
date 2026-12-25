@@ -594,7 +594,7 @@ impl SoldrZccacheService {
         }
         let cache_outcome = map_cache_outcome(cache_outcome);
         if let Some(report) = ci_test_report {
-            crate::ci_test_report::record(report, cache_outcome);
+            crate::ci_test_report::record(report, cache_outcome).await;
         }
         Ok(CompileDone {
             exit_code,

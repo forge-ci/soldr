@@ -6,16 +6,34 @@
 
 use crate::compiler_command::CompilerCommand;
 use crate::daemon::protocol::CompileRequest;
+use crate::line_appender::{reopening_sink, LineAppender};
 use kernal_api::hash::Sha256Hasher;
 use serde::Serialize;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 use zccache::compiler::CompilerFamily;
 
 use crate::core::{CI_TEST_REPORT_PATH_ENV_VAR, CI_TEST_STAGE_ENV_VAR};
-use crate::platform::sync::Mutex;
-static REPORT_APPEND: OnceLock<Mutex<()>> = OnceLock::new();
+
+/// One writer for every report file, so records never interleave (soldr#5255).
+static REPORT_WRITER: OnceLock<Option<LineAppender>> = OnceLock::new();
+
+/// How long a compile reply waits for its record to reach a stalled disk.
+const REPORT_WAIT: Duration = Duration::from_secs(10);
+
+fn writer() -> Option<&'static LineAppender> {
+    REPORT_WRITER
+        .get_or_init(|| LineAppender::start("soldr-ci-report", reopening_sink()).ok())
+        .as_ref()
+}
+
+/// Write out queued records before the daemon exits.
+pub(crate) async fn flush() {
+    if let Some(Some(writer)) = REPORT_WRITER.get() {
+        writer.flush().await;
+    }
+}
 
 #[derive(Serialize)]
 struct Event {
@@ -68,7 +86,10 @@ pub(crate) fn prepare(request: &CompileRequest) -> Option<PreparedReport> {
 
 /// Append one observation. Diagnostics are deliberately suppressed: a report
 /// must not turn a passing compiler invocation into a failed build.
-pub(crate) fn record(report: PreparedReport, cache_outcome: crate::daemon::protocol::CacheOutcome) {
+pub(crate) async fn record(
+    report: PreparedReport,
+    cache_outcome: crate::daemon::protocol::CacheOutcome,
+) {
     let event = Event {
         schema_version: 1,
         stage: report.stage,
@@ -79,18 +100,14 @@ pub(crate) fn record(report: PreparedReport, cache_outcome: crate::daemon::proto
         return;
     };
     line.push(b'\n');
-    // Compiler replies can now complete concurrently while ci-test overlaps
-    // its stable and Dylint branches. Serialize the complete JSONL record, not
-    // separate JSON/newline writes, so readers never observe interleaved rows.
-    let _guard = REPORT_APPEND.get_or_init(|| Mutex::new(())).lock();
-    let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(report.path)
-    else {
-        return;
-    };
-    let _ = file.write_all(&line);
+    // Compiler replies can complete concurrently while ci-test overlaps its
+    // stable and Dylint branches, so the whole JSONL record goes to the single
+    // writer as one line. Wait for it: ci-test reads the report after Cargo.
+    if let Some(writer) = writer() {
+        writer
+            .append_and_wait(&report.path, line, REPORT_WAIT)
+            .await;
+    }
 }
 
 fn normalized_identity(request: &CompileRequest) -> Identity {
@@ -500,14 +517,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn concurrent_compiler_replies_leave_parseable_jsonl_records() {
+    #[kernal_api::rt::tokio::test(
+        crate = "kernal_api::rt::tokio",
+        flavor = "multi_thread",
+        worker_threads = 4
+    )]
+    async fn concurrent_compiler_replies_leave_parseable_jsonl_records() {
         let directory = kernal_api::fs::TemporaryDirectory::new().expect("report directory");
         let path = directory.path().join("events.jsonl");
         let mut threads = Vec::new();
         for index in 0..64 {
             let path = path.clone();
-            threads.push(std::thread::spawn(move || {
+            threads.push(kernal_api::rt::tokio::spawn(async move {
                 let request = CompileRequest {
                     args: vec![
                         "rustc".into(),
@@ -530,11 +551,12 @@ mod tests {
                 record(
                     prepare(&request).expect("prepared report"),
                     crate::daemon::protocol::CacheOutcome::from_wire(index),
-                );
+                )
+                .await;
             }));
         }
         for thread in threads {
-            thread.join().expect("compiler reply thread");
+            thread.await.expect("compiler reply task");
         }
 
         let contents = std::fs::read_to_string(path).expect("compiler report");
