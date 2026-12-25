@@ -292,7 +292,18 @@ async fn fixture_installs_resources_atomically_and_reuses_complete_closure() {
     assert!(cmake.contains("CMAKE_Swift_COMPILER"));
     assert!(cmake.contains("shared root"));
     assert!(cmake.contains("-tools-directory"));
-    assert!(cmake.contains("LINK_LANGUAGE:C,CXX"));
+    // CMake configures Objective-C as languages of their own: without these it
+    // runs clang for the host, which refuses `-arch`.
+    for (language, compiler) in [("OBJC", &tool.clang), ("OBJCXX", &tool.clangxx)] {
+        for line in [
+            format!("set(CMAKE_{language}_COMPILER \"{}\")", compiler.display()),
+            format!("set(CMAKE_{language}_COMPILER_TARGET \"arm64-apple-darwin\")"),
+            format!("set(CMAKE_{language}_FLAGS_INIT "),
+        ] {
+            assert!(cmake.contains(&line), "{line}\n{cmake}");
+        }
+    }
+    assert!(cmake.contains("LINK_LANGUAGE:C,CXX,OBJC,OBJCXX>"));
     assert!(!tool
         .c_compile_args
         .iter()
