@@ -240,6 +240,7 @@ fn cook_directory_is_safe(root: &std::path::Path, cook_dir: &std::path::Path) ->
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "one pass's state, one caller")]
 fn apply_size_cap(
     db: &CookDb,
     cook_dir: &std::path::Path,

@@ -837,9 +837,13 @@ fn run_soldr_target_purge_background(
         if crate::cache_lib::target_inventory::is_pinned_target(&cand.path) {
             continue;
         }
-        if background_log.is_some()
-            && !target_still_cold(&cand.path, &options, || super::daemon_registry_rows(paths))
-        {
+        // Each read opens the registry anew on purpose: keeping the handle
+        // would keep the root across the deletions, and a starting daemon
+        // waits for it (soldr#5310). The open is nothing beside the delete.
+        #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
+        let still_cold = background_log.is_none()
+            || target_still_cold(&cand.path, &options, || super::daemon_registry_rows(paths));
+        if !still_cold {
             continue;
         }
         on_volume_matched += 1;

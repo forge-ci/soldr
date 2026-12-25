@@ -406,7 +406,6 @@ fn reclaim_idle_private_roots(
     report: &mut StaleTargetsReport,
 ) {
     use crate::cache_lib::path_safety::is_link_or_reparse;
-    use crate::cache_lib::target_inventory::GC_PIN_FILE;
     use crate::cache_lib::target_registry::directory_size;
 
     let idle_roots = inventory
@@ -429,31 +428,11 @@ fn reclaim_idle_private_roots(
                 .push((root.clone(), "not_real_directory".to_string()));
             continue;
         }
-        if paths_overlap(root, &active_paths.root) {
+        let kept = protected_root_reason(root, &active_paths.root, default_home_soldr.as_deref());
+        if let Some(reason) = kept {
             report
                 .skipped_private_roots
-                .push((root.clone(), "active_root".to_string()));
-            continue;
-        }
-        if default_home_soldr
-            .as_deref()
-            .is_some_and(|home_root| paths_overlap(root, home_root))
-        {
-            report
-                .skipped_private_roots
-                .push((root.clone(), "default_home_root".to_string()));
-            continue;
-        }
-        if root.join(GC_PIN_FILE).exists() {
-            report
-                .skipped_private_roots
-                .push((root.clone(), "pinned".to_string()));
-            continue;
-        }
-        if !looks_like_soldr_root(root) {
-            report
-                .skipped_private_roots
-                .push((root.clone(), "not_soldr_root".to_string()));
+                .push((root.clone(), reason.to_string()));
             continue;
         }
 
@@ -524,6 +503,24 @@ fn reclaim_idle_private_roots(
             }
         }
     }
+}
+
+/// Why `root` is never reclaimed, whatever its age.
+fn protected_root_reason(
+    root: &std::path::Path,
+    active_root: &std::path::Path,
+    default_home: Option<&std::path::Path>,
+) -> Option<&'static str> {
+    if paths_overlap(root, active_root) {
+        return Some("active_root");
+    }
+    if default_home.is_some_and(|home| paths_overlap(root, home)) {
+        return Some("default_home_root");
+    }
+    if root.join(crate::cache_lib::target_inventory::GC_PIN_FILE).exists() {
+        return Some("pinned");
+    }
+    (!looks_like_soldr_root(root)).then_some("not_soldr_root")
 }
 
 fn looks_like_soldr_root(root: &std::path::Path) -> bool {
