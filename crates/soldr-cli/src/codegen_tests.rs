@@ -40,7 +40,7 @@ fn unsupported_hosts_and_overrides() {
 }
 
 /// macOS arm64 has a published plugin, but only explicit `forge` selects
-/// it; `auto` stays on LLVM (soldr#5161).
+/// it; `auto` stays on LLVM (evaluated in soldr#5165).
 #[test]
 fn darwin_arm64_is_explicit_opt_in() {
     let host = "aarch64-apple-darwin";

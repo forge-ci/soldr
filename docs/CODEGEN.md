@@ -21,8 +21,9 @@ v0.2.3 compiles `staticlib` and `cdylib` crates with `-C lto` natively
 (0xtlt/forge#1450), so a release profile with `lto = "thin"` needs no
 LLVM pin (soldr#5174).
 On ARM64 macOS, select it explicitly with `SOLDR_CODEGEN_BACKEND=forge`;
-`auto` keeps LLVM there until a native evaluation supports changing the
-default (soldr#5161). Upstream marks the Windows target experimental
+`auto` keeps LLVM there. In the native evaluation, optimized Forge builds
+had no variable debug info, so `lldb` could not show arguments or locals
+(soldr#5165). Upstream marks the Windows target experimental
 (`FORGE_EXPERIMENTAL_WINDOWS`), so Soldr does not select Forge on Windows
 yet, even explicitly. Soldr checks the compiler's full commit
 and host. The archive and extracted plugin have independent SHA-256 pins.
@@ -30,6 +31,12 @@ A matching installation in the toolchain lower can serve multiple jobs.
 When neither an installed plugin nor a catalogue entry is available,
 `auto` logs the reason and uses LLVM. Explicit Forge fails in that case.
 A digest mismatch stops the build in both modes.
+
+Forge v0.2.3 writes line tables and function names but no variables in
+optimized builds (checked on x86-64 GNU Linux and ARM64 macOS). Breakpoints
+and backtraces work on macOS; the Linux check was of the DWARF only. To inspect
+arguments and locals in a release build with `debug = true`, set
+`SOLDR_CODEGEN_BACKEND=llvm` (soldr#5253).
 
 Soldr does not change Cargo's flags to select Forge. Its compiler wrapper
 adds the plugin to code-generating units for the host only. Build scripts

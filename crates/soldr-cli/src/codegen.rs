@@ -49,8 +49,8 @@ fn candidate(mode: &str, verb: &str, host: &str, args: &[String]) -> Result<bool
     }
     match host {
         "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" => {}
-        // Plugins are published, but `auto` keeps LLVM here until a native
-        // Forge vs LLVM evaluation backs flipping it (soldr#5161).
+        // Plugins are published, but `auto` keeps LLVM here: optimized Forge
+        // builds have no variable debug info for lldb (soldr#5165).
         "aarch64-apple-darwin" if mode == "forge" => {}
         "aarch64-apple-darwin" => {
             return fallback(
