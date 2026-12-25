@@ -249,6 +249,34 @@ fn all_compiling_cargo_surfaces_enter_the_lifecycle() {
     assert!(!cargo_operation_requires_prep(&clean));
 }
 
+// soldr#5293: Corrosion always calls `cargo rustc`. Without the target prep the
+// link got no SDK library paths, while `cargo build` with the same arguments
+// linked. Cargo's short aliases name the same operations as the long verbs.
+#[test]
+fn cargo_rustc_and_short_aliases_enter_the_lifecycle() {
+    for command in [
+        "rustc --target x86_64-pc-windows-msvc",
+        "+nightly rustc --bin app --target x86_64-pc-windows-msvc -- -Cstrip=symbols",
+        "b --target x86_64-pc-windows-msvc",
+        "c --target x86_64-pc-windows-msvc",
+        "d --target x86_64-pc-windows-msvc",
+        "r --target x86_64-pc-windows-msvc",
+        "t --no-run --target x86_64-pc-windows-msvc",
+    ] {
+        let args = command
+            .split_ascii_whitespace()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        assert!(cargo_operation_requires_prep(&args), "{command}");
+    }
+    for command in ["tree", "metadata", "fmt", "update", "fetch"] {
+        assert!(
+            !cargo_operation_requires_prep(&[command.to_string()]),
+            "{command}"
+        );
+    }
+}
+
 /// soldr#2722: the soldr#2437 guard must not give GNU and musl the same
 /// remedy. `soldr build` delegates GNU to Docker Linux (soldr#2319) before
 /// the guard is reached, so for GNU there is a working path one verb away;
