@@ -517,6 +517,18 @@
       "value_type": "sha256",
       "soldr_registered": false
     },
+    "FORGE_WORKSPACE_TIER": {
+      "producer": "gh-runner/dispatcher/forge_dispatcher/dispatcher/spawn.py",
+      "consumers": [
+        "soldr/.github/scripts/forge_env.py"
+      ],
+      "value_type": "enum",
+      "enum_values": [
+        "ram",
+        "disk"
+      ],
+      "soldr_registered": true
+    },
     "SETUP_SOLDR_FALLBACK_LOG": {
       "producer": "gh-runner/hook/job-started.sh",
       "consumers": [

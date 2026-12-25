@@ -132,6 +132,7 @@ env_keys! {
     ForgeRepoCache = "FORGE_REPO_CACHE": Enum, foreign, public, "Forge runner repo-cache overlay marker (`1`) indicating per-slot OverlayFS + EROFS lower isolation (gh-runner#1535).";
     ForgeRepoCacheSkipped = "FORGE_REPO_CACHE_SKIPPED": String, foreign, public, "Reason why Forge runner repo-cache overlay was skipped for this job (gh-runner#1535).";
     ForgeSlotName = "FORGE_SLOT_NAME": String, foreign, public, "Forge runner slot identifier exported by runner entrypoint and forwarded by job-started hook (gh-runner#1535).";
+    ForgeWorkspaceTier = "FORGE_WORKSPACE_TIER": Enum, foreign, public, "Backing of the job workspace (`ram` or `disk`) as placed by the Forge dispatcher (gh-runner#1682).";
     GhToken = "GH_TOKEN": String, foreign, public, "Foreign variable `GH_TOKEN` read from or set for child tools.";
     GithubActions = "GITHUB_ACTIONS": Bool, foreign, public, "GitHub Actions runner indicator.";
     GithubBaseRef = "GITHUB_BASE_REF": String, foreign, internal, "Base branch of a GitHub pull request.";
