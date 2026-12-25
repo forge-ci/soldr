@@ -291,11 +291,6 @@ fn write_shim_with_ops(
     // main(). A hardlink is no safer than a copy here: it has no "original
     // path" for the loader to resolve against either.
     //
-    // Same failure the daemon path already avoids (soldr#1300), so use the same
-    // predicate: leave the real binary where it is and trampoline to it.
-    if soldr_core::self_relocate::exe_depends_on_bundled_wheel_libs(soldr_bin) {
-        return write_trampoline_shim(&path, soldr_bin);
-    }
     crate::shim_materialize::materialize_multicall_shim_with_ops(ops, soldr_bin, &path).map(|_| ())
 }
 
@@ -421,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn repaired_wheel_layout_takes_the_trampoline_path() {
+    fn repaired_wheel_layout_is_not_relocated() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let exe = repaired_wheel_layout(tmp.path());
         assert!(
@@ -433,10 +428,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         write_shim(&dir, "cargo", &exe).unwrap();
 
-        let written = std::fs::read_to_string(shim_tool_path(&dir, "cargo")).unwrap();
-        assert_eq!(written, trampoline_shim_body(&exe));
-        if let Some(mode) = crate::platform::fs::permissions::mode(&shim_tool_path(&dir, "cargo")) {
-            assert_eq!(mode & 0o777, 0o755, "trampoline must be executable");
+        let shim = shim_tool_path(&dir, "cargo");
+        match crate::platform::host::facts::os() {
+            crate::platform::host::facts::HostOs::Linux => assert_eq!(
+                std::fs::read_link(&shim).unwrap(),
+                std::fs::canonicalize(&exe).unwrap()
+            ),
+            crate::platform::host::facts::HostOs::MacOs => assert_eq!(
+                std::fs::read_to_string(&shim).unwrap(),
+                trampoline_shim_body(&std::fs::canonicalize(&exe).unwrap())
+            ),
+            crate::platform::host::facts::HostOs::Windows => {}
         }
     }
 
