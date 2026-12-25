@@ -112,7 +112,7 @@ fn hash_input(resolved: &Path, fold_case: bool) -> Vec<u8> {
 }
 
 fn lock_file_name_for(resolved: &Path, fold_case: bool) -> String {
-    let digest = Sha256Hasher::digest(&hash_input(resolved, fold_case)).to_hex();
+    let digest = Sha256Hasher::digest(hash_input(resolved, fold_case)).to_hex();
     format!("{}.lock", &digest[..STRIPE_HEX])
 }
 
