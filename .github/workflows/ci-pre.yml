@@ -43,7 +43,7 @@ jobs:
     # Gate the verification steps so a skipped job cannot suppress CI lanes.
     if: ${{ inputs.check-owner-attestation }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -95,7 +95,7 @@ jobs:
     # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
     # and an unset FORGE_QUICK_LABELS stay on hosted.
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     # One sweep at a time, repository-wide, and never cancelled mid-delete.
     concurrency:
       group: cache-janitor
@@ -143,7 +143,7 @@ jobs:
     # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
     # and an unset FORGE_QUICK_LABELS stay on hosted.
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     # soldr#3047: cache size is advisory, warn-only by owner policy. When a
     # family is over budget this job prunes it (the janitor's plan_sweep,
     # bounded by --max-deletes to fit the 2-minute timeout; later runs

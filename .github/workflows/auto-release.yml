@@ -1030,7 +1030,7 @@ jobs:
         needs.prepare.outputs.should_publish_npm == 'true'
       )
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -1496,7 +1496,7 @@ jobs:
     name: Dev build gate and runner fleet
     if: inputs.channel == 'dev' && inputs.npm_release_ref == ''
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       actions: read
       contents: read

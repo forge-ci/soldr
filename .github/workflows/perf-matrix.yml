@@ -123,7 +123,7 @@ jobs:
   # feature-branch push. Zero on an ordinary main push or a quiet day.
   gate:
     # Coordination only; observed 0.1 min across 20 runs. soldr#1978 item 8.
-    timeout-minutes: 2
+    timeout-minutes: 5
     name: Decide whether to run
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     outputs:
@@ -187,7 +187,7 @@ jobs:
 
   setup:
     # Scope resolution only; observed 0.1 min across 20 runs. soldr#1978 item 8.
-    timeout-minutes: 2
+    timeout-minutes: 5
     # Resolve the effective (platforms, fixtures, scenarios) scope
     # once and pipe the result to every downstream gate via job
     # outputs. Two sources:

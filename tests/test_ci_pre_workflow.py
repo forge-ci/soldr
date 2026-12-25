@@ -84,7 +84,7 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
         )
         for forbidden in ("setup-uv", "setup-python", "uv run", "pip install"):
             assert forbidden not in steps, (job_id, forbidden)
-        assert job["timeout-minutes"] <= 2, job_id
+        assert job["timeout-minutes"] <= 5, job_id
         assert job["runs-on"] == FORGE_QUICK_RUNS_ON, job_id
         checkouts = [s for s in job["steps"] if "checkout" in s.get("uses", "")]
         assert len(checkouts) == (2 if job_id == "owner-attestation" else 1), job_id

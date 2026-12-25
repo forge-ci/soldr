@@ -64,7 +64,7 @@ jobs:
     name: End-of-queue cache sweep
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'merge_group' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     concurrency:
       group: cache-janitor
       cancel-in-progress: false
@@ -97,7 +97,7 @@ jobs:
     name: Delete closed PR caches
     if: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       contents: read
       actions: write

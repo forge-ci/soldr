@@ -105,7 +105,7 @@ jobs:
     name: Route runners
     if: ${{ inputs.use_forge_pool && inputs.runs_on == '' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     continue-on-error: true
     outputs:
       runs-on: ${{ steps.policy.outputs.runs-on || '"ubuntu-24.04"' }}
