@@ -44,7 +44,7 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       # soldr still fetches managed support tools from GitHub Releases.
       # Use soldr's explicit opt-in token env so release metadata requests

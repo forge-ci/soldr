@@ -524,7 +524,7 @@ jobs:
     name: Python tests
     needs: [route, ci-mode]
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -599,7 +599,7 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     runs-on: ${{ matrix.runner }}
     # Includes native wheel compilation plus 3m and 15m inner smoke limits.
-    timeout-minutes: 35
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       # PEP 517 is a public wheel boundary. This job currently has one
@@ -1277,7 +1277,7 @@ jobs:
     if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.wheel-cross-policy.outputs.matrix != '[]' }}
     runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
     # Cross-compiling the whole workspace cold, plus catalogue sysroot download.
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:

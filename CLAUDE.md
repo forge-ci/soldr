@@ -583,6 +583,13 @@ zccache asset dependency.
 - **Use `soldr lint gate run` for the standalone local gate.** Soldr resolves the
   repository linter pin and supplies PyYAML for the gate policy checks.
 
+- **Give CI time limits real margin** (owner directive 2026-12-25, soldr#5260). A
+  limit stops a hung job; it must not kill a healthy one on a busy host. Set
+  `timeout-minutes` to at least 1.5x the slowest successful run, and when a
+  healthy job hits its limit, raise the limit wherever the same margin is thin.
+  `tests/test_ci_time_limit_margin.py` holds the measured durations.
+  `forge-quick` jobs are the exception: the runner pool ends them at 120 s.
+
 ## Per-file line ceiling (soldr#1966)
 
 `.github/scripts/loc_ratchet.py` runs in the `Lint` job on every PR and enforces
