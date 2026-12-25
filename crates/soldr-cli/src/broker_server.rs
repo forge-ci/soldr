@@ -389,6 +389,11 @@ fn serve_on_runtime_thread(
     let listener = bind_listener(endpoint)?;
     drop(runtime_context);
     bringup.phase(phase::BIND_LISTENER);
+    // soldr#5251: this broker now owns the endpoint; what an older one refused
+    // no longer applies.
+    crate::daemon::service_definition::forget_refused_daemon_env_keys(
+        &running_process::broker::server::service_definition_dir(),
+    );
     println!(
         "soldr broker: stable endpoint bound at {} (admin+hello+session)",
         endpoint.bind_endpoint

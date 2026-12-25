@@ -46,6 +46,25 @@ where
     }
 }
 
+/// Redial a route-only probe after dropping a label an older broker refused
+/// (soldr#5251). Left in place, every later probe spends one of that broker's
+/// spawn attempts on the same refusal.
+pub(super) async fn redial_dropping_refused_env<T, F>(
+    mut dial: impl FnMut() -> F,
+    mut drop_refused: impl FnMut(&str) -> bool,
+) -> std::io::Result<T>
+where
+    F: Future<Output = std::io::Result<T>>,
+{
+    for _ in 1..8 {
+        match dial().await {
+            Err(error) if drop_refused(&error.to_string()) => {}
+            result => return result,
+        }
+    }
+    dial().await
+}
+
 pub(super) async fn establish_session(
     service_name: &str,
     rustc_argv: &[String],

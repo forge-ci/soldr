@@ -41,6 +41,9 @@ pub(crate) struct SoldrBackendLauncher {
     placement_locks: Mutex<HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
     route_deadlines: Mutex<HashMap<String, std::time::Instant>>,
     active_launches: Mutex<HashMap<String, (LauncherProgress, Option<u32>)>>,
+    /// Why each route's last launch failed. Once the spawn budget is exhausted
+    /// no launch runs, and this is the only remaining cause (soldr#5251).
+    failed_launches: Mutex<HashMap<String, String>>,
     progress: kernal_api::rt::tokio::sync::broadcast::Sender<LauncherProgress>,
 }
 
@@ -64,6 +67,7 @@ impl SoldrBackendLauncher {
             placement_locks: Mutex::new(HashMap::new()),
             route_deadlines: Mutex::new(HashMap::new()),
             active_launches: Mutex::new(HashMap::new()),
+            failed_launches: Mutex::new(HashMap::new()),
             progress,
         }
     }
@@ -236,7 +240,13 @@ impl SoldrBackendLauncher {
                 "spawner phase={} daemon_pid=unassigned daemon_exists=false: {}",
                 progress.stage, progress.latest_result
             ),
-            None => "spawner phase=unavailable daemon_pid=unknown daemon_exists=unknown".into(),
+            None => {
+                let idle = "spawner phase=unavailable daemon_pid=unknown daemon_exists=unknown";
+                match self.failed_launches.lock().get(route) {
+                    Some(error) => format!("{idle}; last launch failed: {error}"),
+                    None => idle.into(),
+                }
+            }
         }
     }
 
@@ -279,9 +289,15 @@ impl BackendLauncher for SoldrBackendLauncher {
             &request.key.service_name,
             || {
                 let result = self.launch_keyed(request);
-                self.active_launches
-                    .lock()
-                    .remove(&request.key.service_name);
+                let route = &request.key.service_name;
+                match &result {
+                    Ok(_) => self.failed_launches.lock().remove(route),
+                    Err(error) => self
+                        .failed_launches
+                        .lock()
+                        .insert(route.clone(), error.to_string()),
+                };
+                self.active_launches.lock().remove(route);
                 result
             },
         )

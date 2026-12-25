@@ -269,6 +269,9 @@ pub fn daemon_env_from_labels(
     Ok(env)
 }
 
+mod refused_env;
+pub use refused_env::forget_refused_daemon_env_keys;
+
 fn servicedef_io_error(err: impl std::fmt::Display) -> io::Error {
     io::Error::other(err.to_string())
 }
@@ -310,6 +313,7 @@ pub fn strip_refused_daemon_env_label_in_dir(
         return Ok(None);
     }
     write_service_definition_v2_atomic(service_root, &definition)?;
+    refused_env::remember(service_root, key);
     Ok(Some(key.to_string()))
 }
 
@@ -343,7 +347,10 @@ pub fn strip_refused_daemon_env_label_default(service_name: &str, reason: &str) 
             );
             true
         }
-        Ok(None) | Err(_) => false,
+        // A concurrent wrapper stripped it first: redial all the same.
+        Ok(None) => parse_refused_daemon_env_label(reason)
+            .is_some_and(|key| refused_env::is_refused(&service_root, key)),
+        Err(_) => false,
     }
 }
 
@@ -370,6 +377,15 @@ pub fn install_service_definition_to_dir_for_paths(
 ) -> io::Result<InstalledServiceDefinition> {
     let service_root = service_root.as_ref();
     let definition = soldr_daemon_service_definition_for_paths(paths, daemon_binary)?;
+    register_service_definition(service_root, definition)
+}
+
+/// Publish one route registration into `service_root`.
+fn register_service_definition(
+    service_root: &Path,
+    mut definition: ServiceDefinition,
+) -> io::Result<InstalledServiceDefinition> {
+    refused_env::omit_refused(service_root, &mut definition);
     // Creates the (privately-permissioned) dir, validates the service name,
     // and replaces the `.servicedef.v2` protobuf atomically (soldr#3172).
     let path = write_service_definition_v2_atomic(service_root, &definition)?;
@@ -747,6 +763,75 @@ mod tests {
             parse_refused_daemon_env_label("broker refused the daemon route: busy"),
             None
         );
+    }
+
+    /// soldr#5251: an older broker charges one of its three spawn attempts for
+    /// each label refusal. A later front door must not send that key again, or
+    /// ordinary re-registrations exhaust the budget and fail a compile.
+    #[test]
+    fn a_refused_key_stays_omitted_when_later_front_doors_re_register() {
+        let temp = TempDir::new().expect("tempdir");
+        let service_root = temp.path().join("services");
+        let mut charged_attempts = 0;
+        for service_name in ["soldr-daemon-a", "soldr-daemon-a", "soldr-daemon-b"] {
+            register_service_definition(&service_root, skewed_definition(service_name))
+                .expect("register");
+            let sent = ServiceDefinitionLoader::new(&service_root)
+                .load(service_name)
+                .expect("broker load");
+            if sent.labels.contains_key(REFLINK_LABEL) {
+                charged_attempts += 1;
+                strip_refused_daemon_env_label_in_dir(&service_root, service_name, REFUSAL)
+                    .expect("strip");
+            }
+        }
+        assert_eq!(charged_attempts, 1);
+
+        // A starting (newer) broker forgets, so the key is forwarded again.
+        forget_refused_daemon_env_keys(&service_root);
+        register_service_definition(&service_root, skewed_definition("soldr-daemon-a"))
+            .expect("register");
+        let restored = ServiceDefinitionLoader::new(&service_root)
+            .load("soldr-daemon-a")
+            .expect("broker load");
+        assert!(restored.labels.contains_key(REFLINK_LABEL));
+    }
+
+    /// soldr#5251: a broker old enough to refuse two keys would spend its last
+    /// spawn attempt on a third, so every optional key is then left out.
+    #[test]
+    fn a_second_refused_key_drops_every_optional_key() {
+        let temp = TempDir::new().expect("tempdir");
+        let service_root = temp.path().join("services");
+        register_service_definition(&service_root, skewed_definition("soldr-daemon-a"))
+            .expect("register");
+        for reason in [
+            REFUSAL,
+            &REFUSAL.replace("ZCCACHE_STAGED_REFLINK_DIR", "SOLDR_X"),
+        ] {
+            let key = parse_refused_daemon_env_label(reason).expect("optional key");
+            refused_env::remember(&service_root, key);
+        }
+        let mut definition = skewed_definition("soldr-daemon-a");
+        refused_env::omit_refused(&service_root, &mut definition);
+        assert!(definition.labels.is_empty(), "{:?}", definition.labels);
+    }
+
+    const REFLINK_LABEL: &str = "soldr-env:ZCCACHE_STAGED_REFLINK_DIR";
+    const REFUSAL: &str = "broker refused the daemon route: backend spawn failed: invalid daemon environment label \"soldr-env:ZCCACHE_STAGED_REFLINK_DIR\" (code=3, retry_after_ms=1000, details={})";
+
+    fn skewed_definition(service_name: &str) -> ServiceDefinition {
+        let mut definition =
+            ServiceDefinitionBuilder::shared_broker(service_name, "/bin/soldr-daemon").build();
+        add_daemon_env_labels(
+            &mut definition,
+            [
+                ("SOLDR_JOBS".into(), "4".into()),
+                ("ZCCACHE_STAGED_REFLINK_DIR".into(), "/opt/reflink".into()),
+            ],
+        )
+        .expect("encode env");
+        definition
     }
 
     #[test]

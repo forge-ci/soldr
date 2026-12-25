@@ -913,3 +913,35 @@ fn silence_after_progress_still_fails_at_the_bounded_grace() {
         assert_eq!(started.elapsed(), Duration::from_secs(30));
     });
 }
+
+// soldr#5251: the route-only probe must drop a label an older broker refused,
+// or every probe spends one of that broker's three spawn attempts.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn a_route_probe_redials_without_a_refused_label() {
+    let mut label_sent = true;
+    let dials = std::cell::Cell::new(0);
+    let dropped = std::cell::Cell::new(false);
+    let result = super::setup::redial_dropping_refused_env(
+        || {
+            dials.set(dials.get() + 1);
+            label_sent = !dropped.get();
+            let refused = label_sent;
+            async move {
+                if refused {
+                    Err(io::Error::other("invalid daemon environment label"))
+                } else {
+                    Ok("routed")
+                }
+            }
+        },
+        |reason| {
+            assert!(reason.contains("invalid daemon environment label"));
+            !dropped.replace(true)
+        },
+    )
+    .await;
+
+    assert_eq!(result.expect("the second dial routes"), "routed");
+    assert_eq!(dials.get(), 2);
+    assert!(!label_sent);
+}

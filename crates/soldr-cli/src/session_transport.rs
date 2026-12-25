@@ -245,7 +245,7 @@ fn ensure_broker_route_on_runtime(service_name: &str, timeout: Duration) -> io::
     crate::platform::wait::block_on_for(
         &runtime,
         async {
-            kernal_api::rt::tokio::time::timeout(timeout, async {
+            let dial = || async {
                 let endpoint = session_socket_path()?;
                 let name = local_session_name(&endpoint)?;
                 let mut stream = connect_broker_with_busy_retry(name).await?;
@@ -272,7 +272,16 @@ fn ensure_broker_route_on_runtime(service_name: &str, timeout: Duration) -> io::
                 stream.write_all(&bytes).await?;
                 stream.flush().await?;
                 read_negotiated(&mut stream, request_id).await
-            })
+            };
+            kernal_api::rt::tokio::time::timeout(
+                timeout,
+                setup::redial_dropping_refused_env(dial, |reason| {
+                    crate::daemon::service_definition::strip_refused_daemon_env_label_default(
+                        service_name,
+                        reason,
+                    )
+                }),
+            )
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker route start timed out"))?
         },
