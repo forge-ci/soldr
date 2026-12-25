@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// RAII snapshot/restore of `PATH`, held for the duration of a test that
