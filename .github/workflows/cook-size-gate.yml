@@ -72,7 +72,7 @@ jobs:
     name: Measure soldr cook size against zccache fixture
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout soldr
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6

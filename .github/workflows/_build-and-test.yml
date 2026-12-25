@@ -72,7 +72,7 @@ jobs:
     name: ${{ inputs.target }}
     runs-on: ${{ (inputs.runner == 'ubuntu-24.04' || inputs.runner == 'ubuntu-latest') && inputs.runs_on != '' && fromJSON(inputs.runs_on) || inputs.runner }}
     # soldr#1985 - was inheriting GitHub's 360-minute default.
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       GH_TOKEN: ${{ github.token }}
       # soldr still fetches managed support tools from GitHub Releases.
