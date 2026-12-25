@@ -7,6 +7,7 @@
 //! and x86_64-Linux-host only, like `cli_cc`.
 
 use crate::common;
+use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -237,6 +238,160 @@ fn msvc_soldr_link_links_pe_and_print_rc_runs() {
             &soldr(&["link", "--target", target, "--print-link"]),
         );
     }
+}
+
+/// A C object that needs `__udivti3`, and a Rust staticlib that brings its
+/// own compiler-rt objects.
+fn c_object_and_rust_staticlib(dir: &Path) -> (PathBuf, PathBuf) {
+    let c = dir.join("div.c");
+    std::fs::write(
+        &c,
+        "__declspec(dllexport) unsigned long long c_div(unsigned long long a, unsigned long long b)\n\
+         { return (unsigned long long)((((unsigned __int128)a << 64) | b) / (b | 1)); }\n",
+    )
+    .unwrap();
+    let rs = dir.join("div.rs");
+    std::fs::write(
+        &rs,
+        "#![no_std]\n\
+         #[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }\n\
+         #[no_mangle] pub extern \"C\" fn rust_div(a: u64, b: u64) -> u64 {\n\
+         ((((a as u128) << 64) | b as u128) / (b as u128 | 1)) as u64 }\n",
+    )
+    .unwrap();
+    let obj = dir.join("div.obj");
+    let compile = soldr(&[
+        "cc",
+        "--target",
+        "win-x64",
+        "--driver-mode=cl",
+        "/c",
+        "/O2",
+        c.to_str().unwrap(),
+        &format!("/Fo{}", obj.display()),
+    ]);
+    assert_success("compile C", &compile);
+    let lib = dir.join("rust_div.lib");
+    // The repository's pinned toolchain, with the Windows standard library.
+    std::fs::write(
+        dir.join("rust-toolchain.toml"),
+        include_str!("../../../../rust-toolchain.toml").replacen(
+            "[toolchain]\n",
+            "[toolchain]\ntargets = [\"x86_64-pc-windows-msvc\"]\n",
+            1,
+        ),
+    )
+    .unwrap();
+    let in_dir = |args: &[&str]| {
+        Command::new(common::soldr_bin())
+            .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+            // This test installs its own Rust; nextest runs forbid that.
+            .env_remove_key(soldr_cli::core::EnvKey::SoldrTestForbidToolchainInstall)
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("run soldr")
+    };
+    assert_success("toolchain ensure", &in_dir(&["toolchain", "ensure"]));
+    let rustc = in_dir(&[
+        "rustc",
+        "--target",
+        "x86_64-pc-windows-msvc",
+        "--crate-type=staticlib",
+        "-Cpanic=abort",
+        "-O",
+        rs.to_str().unwrap(),
+        "-o",
+        lib.to_str().unwrap(),
+    ]);
+    assert_success("compile Rust staticlib", &rustc);
+    (obj, lib)
+}
+
+/// soldr#5291: a C object that needs `__udivti3` comes first on the command
+/// line, then a whole Rust staticlib with its own compiler-rt objects. The
+/// builtins soldr adds may only fill what those inputs leave undefined.
+#[test]
+#[ignore = "network-touching; opt in with SOLDR_TEST_NETWORK=1 soldr cargo test -p soldr-cli --test fetch_tools -- --ignored cli_ld_link::"]
+fn msvc_builtins_do_not_clash_with_a_whole_rust_staticlib() {
+    if !should_run() {
+        return;
+    }
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let (obj, lib) = c_object_and_rust_staticlib(temp.path());
+
+    let direct = stdout_path(
+        "clang-cl --print-linker",
+        &soldr(&[
+            "cc",
+            "--target",
+            "win-x64",
+            "--driver-mode=cl",
+            "--print-linker",
+        ]),
+    );
+    let shim = stdout_path(
+        "soldr link --print-link",
+        &soldr(&["link", "--target", "win-x64", "--print-link"]),
+    );
+    for (name, program, prefix) in [
+        ("lld-link", direct, &[][..]),
+        ("link-shim", shim, &[][..]),
+        (
+            "soldr-link",
+            common::soldr_bin(),
+            &["link", "--target", "win-x64"][..],
+        ),
+    ] {
+        for whole_rust_archive in [true, false] {
+            let dll = temp.path().join(format!("{name}-{whole_rust_archive}.dll"));
+            let mut link = Command::new(&program);
+            link.args(prefix)
+                .arg("/dll")
+                .arg(format!("/out:{}", dll.display()))
+                .arg(&obj);
+            if whole_rust_archive {
+                link.arg(format!("/wholearchive:{}", lib.display()));
+            }
+            link.args(["msvcrt.lib", "vcruntime.lib", "ucrt.lib", "kernel32.lib"]);
+            let output = link.output().expect("run linker");
+            assert_success(
+                &format!("{name}, whole Rust archive: {whole_rust_archive}"),
+                &output,
+            );
+            assert_pe(&dll, false);
+        }
+    }
+    // The compiler drivers have the same order when they run the linker.
+    let whole = format!("/wholearchive:{}", lib.display());
+    let gnu = temp.path().join("driver-gnu.dll");
+    let gnu_link = soldr(&[
+        "cc",
+        "--target",
+        "win-x64",
+        "-shared",
+        obj.to_str().unwrap(),
+        "-Xlinker",
+        &whole,
+        "-o",
+        gnu.to_str().unwrap(),
+    ]);
+    assert_success("soldr cc -shared", &gnu_link);
+    assert_pe(&gnu, false);
+    let cl = temp.path().join("driver-cl.dll");
+    let cl_link = soldr(&[
+        "cc",
+        "--target",
+        "win-x64",
+        "--driver-mode=cl",
+        "/LD",
+        obj.to_str().unwrap(),
+        &format!("/Fe{}", cl.display()),
+        "/link",
+        &whole,
+    ]);
+    assert_success("soldr cc --driver-mode=cl /LD", &cl_link);
+    assert_pe(&cl, false);
 }
 
 #[test]

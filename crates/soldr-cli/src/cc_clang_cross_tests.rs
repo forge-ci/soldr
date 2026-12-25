@@ -218,6 +218,15 @@ fn msvc_driver_switches_to_real_cl_arguments_and_publishes_clang_cl() {
     assert!(linker_args.contains("/LIBPATH:"));
     assert!(linker_args.contains("lib/windows/clang_rt.builtins-x86_64.lib"));
     assert!(linker_args.contains("probe.obj"));
+    // soldr#5291: lld takes a symbol from the first archive that has it. The
+    // builtins must come after the caller's inputs, or their members clash
+    // with the compiler-rt objects of a whole Rust staticlib.
+    let position = |needle: &str| linker_args.lines().position(|arg| arg.ends_with(needle));
+    assert!(
+        position("clang_rt.builtins-x86_64.lib") > position("probe.obj"),
+        "{linker_args}"
+    );
+    assert!(position("crt/lib/x86_64") < position("probe.obj"));
 }
 
 #[test]
@@ -262,7 +271,20 @@ fn msvc_resource_headers_precede_sdk_in_both_modes_and_keep_overlay() {
         .config_lines
         .iter()
         .any(|a| a.starts_with("\"$/LIBPATH:")));
-    assert!(cl.config_lines.contains(&"-rtlib=compiler-rt".to_string()));
+    // soldr#5291: `-rtlib=compiler-rt` makes clang itself place the builtins
+    // before the inputs. The explicit `$` entry, which clang keeps last, is
+    // the only copy.
+    for lines in [&spec.config_lines, &cl.config_lines] {
+        assert!(!lines.iter().any(|a| a.contains("rtlib=")), "{lines:?}");
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|a| a.starts_with("\"$") && a.contains("clang_rt.builtins-x86_64.lib"))
+                .count(),
+            1,
+            "{lines:?}"
+        );
+    }
     assert!(!cl.common.iter().any(|a| a == "-isystem"));
     assert!(!cl.config_lines.iter().any(|a| a.starts_with("-L")));
     let policy: serde_json::Value =
