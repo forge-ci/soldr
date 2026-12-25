@@ -1278,9 +1278,11 @@ fn sanitize_canonical_dir_rejects_multihop_escape_and_loops() {
 
 /// soldr#5286: a reader without the key lock must find the variant entry at
 /// every step of a promotion and of a duplicate retirement.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn variant_entry_stays_a_directory_at_every_migration_step() {
+    if !crate::platform::fs::links::REPLACE_IS_ATOMIC {
+        return; // no atomic swap on this host
+    }
     let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
     let _clear_marker = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
 
@@ -1326,9 +1328,11 @@ fn variant_entry_stays_a_directory_at_every_migration_step() {
 
 /// soldr#5286: the link staged at the canonical path by a promotion that died
 /// before its exchange must not block later promotions.
-#[cfg(unix)]
 #[test]
 fn a_leftover_staged_self_link_is_replaced() {
+    if !crate::platform::fs::links::REPLACE_IS_ATOMIC {
+        return; // no atomic swap on this host
+    }
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let parent = tmp.path().canonicalize().unwrap();
     let canonical = parent.join("ban_dirs_home_dir");
