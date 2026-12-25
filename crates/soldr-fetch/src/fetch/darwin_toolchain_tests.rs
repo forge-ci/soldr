@@ -1,6 +1,8 @@
 use super::*;
 use kernal_api::archive::streaming;
 
+const X64: &str = "x86_64-apple-darwin";
+
 fn fixture() -> ManifestIndex {
     ManifestIndex::from_v2_json(include_str!(
         "../../tests/fixtures/darwin-toolchain.v2.json"
@@ -29,6 +31,32 @@ fn fixture_selects_exact_linux_arm64_closure_and_sdk_shape() {
             .contains("darwin-universal2/")
     );
     assert!(super::super::apple_sdk::SUPPORTED_APPLE_SDK_VERSIONS.contains(&SDK_VERSION));
+}
+
+/// soldr#5156: there is no thin x86_64 SDK 26.5, so x86_64 always takes the
+/// universal one, and its own compiler-rt.
+#[test]
+fn x86_64_selects_its_compiler_rt_and_the_universal_sdk() {
+    let index = fixture();
+    for universal in [false, true] {
+        let units = select_units(&index, HOST, X64, SDK_VERSION, universal).unwrap();
+        let assets: Vec<_> = units.iter().map(|unit| unit.asset.as_str()).collect();
+        assert_eq!(
+            assets,
+            [
+                "llvm-tools/21.1.5/linux-x64-gnu/bundle.tar.zst",
+                "compiler-rt/21.1.5/darwin-x64/bundle.tar.zst",
+                "swift/6.3.2/linux-x64-gnu/bundle.tar.zst",
+                "apple-sdk/26.5/darwin-universal2/sdk.tar.zst",
+            ]
+        );
+    }
+    let mut index = fixture();
+    index
+        .entries
+        .retain(|entry| !entry.asset.contains("darwin-x64"));
+    let error = select_units(&index, HOST, X64, SDK_VERSION, false).unwrap_err();
+    assert!(error.to_string().contains("darwin-x64"), "{error}");
 }
 
 fn llvm_archive() -> Vec<u8> {
@@ -110,7 +138,8 @@ fn rejects_wrong_host_target_version_and_missing_or_misbound_units() {
     let index = fixture();
     for (host, target, sdk) in [
         ("aarch64-unknown-linux-gnu", TARGET, SDK_VERSION),
-        (HOST, "x86_64-apple-darwin", SDK_VERSION),
+        (HOST, "arm64-apple-macosx11.0", SDK_VERSION),
+        (HOST, X64, "14.5"),
         (HOST, TARGET, "14.5"),
         (HOST, TARGET, "26.5/../../escape"),
     ] {
@@ -156,6 +185,36 @@ fn seeded(root: &Path, sdk_version: &str) -> (SoldrPaths, ManifestIndex) {
     ];
     let mut index = fixture();
     for (entry, bytes) in index.entries.iter_mut().zip(archives) {
+        entry.sha256 = super::super::trust::sha256_of(&bytes);
+        entry.size_bytes = bytes.len() as u64;
+        std::fs::write(cache.join(&entry.sha256), bytes).unwrap();
+    }
+    (paths, index)
+}
+
+/// The x86_64 closure: its compiler-rt unit holds the builtins only.
+fn seeded_x64(root: &Path) -> (SoldrPaths, ManifestIndex) {
+    let (paths, mut index) = seeded(root, SDK_VERSION);
+    let cache = paths.cache.join("catalogue-v2/assets");
+    let runtime = archive(&[
+        ("manifest.json", b"x86_64 runtime provenance"),
+        (
+            "package/lib/clang/21/lib/darwin/libclang_rt.osx.a",
+            b"x86_64 builtins",
+        ),
+    ]);
+    for (asset, bytes) in [
+        ("compiler-rt/21.1.5/darwin-x64/bundle.tar.zst", runtime),
+        (
+            "apple-sdk/26.5/darwin-universal2/sdk.tar.zst",
+            sdk_archive(SDK_VERSION),
+        ),
+    ] {
+        let entry = index
+            .entries
+            .iter_mut()
+            .find(|entry| entry.asset == asset)
+            .unwrap();
         entry.sha256 = super::super::trust::sha256_of(&bytes);
         entry.size_bytes = bytes.len() as u64;
         std::fs::write(cache.join(&entry.sha256), bytes).unwrap();
@@ -239,6 +298,8 @@ async fn fixture_installs_resources_atomically_and_reuses_complete_closure() {
         .iter()
         .any(|a| a.starts_with("-fuse-ld")));
     assert_eq!(tool.c_link_args, ["-fuse-ld=lld"]);
+    assert!(!cmake.contains("x86_64"), "{cmake}");
+    assert_swift_link_names_the_sdk(&tool);
     let mtime = std::fs::metadata(tool.root.join(".complete"))
         .unwrap()
         .modified()
@@ -254,6 +315,72 @@ async fn fixture_installs_resources_atomically_and_reuses_complete_closure() {
             .modified()
             .unwrap()
     );
+}
+
+/// soldr#5156: swiftc gives Clang only `--sysroot`, from which Clang does not
+/// read the SDK version, so the image recorded the deployment target as its SDK.
+fn assert_swift_link_names_the_sdk(tool: &DarwinToolchain) {
+    let sdk = tool.sdk.display().to_string();
+    assert!(
+        tool.swift_link_args.windows(4).any(|args| args
+            == [
+                "-Xclang-linker",
+                "-isysroot",
+                "-Xclang-linker",
+                sdk.as_str()
+            ]),
+        "{:?}",
+        tool.swift_link_args
+    );
+    let cmake = std::fs::read_to_string(&tool.cmake_toolchain_file).unwrap();
+    assert!(cmake.contains("-Xclang-linker"), "{cmake}");
+}
+
+/// soldr#5156: the x86_64 closure has its own root, names x86_64 everywhere,
+/// and signs C links too: `ld64.lld` signs only arm64 by default.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn x86_64_closure_installs_beside_arm64_and_targets_x86_64() {
+    if !provisioning_host() {
+        return;
+    }
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let (paths, index) = seeded_x64(tmp.path());
+    let arm = ensure_from_index(&paths, &index, HOST, TARGET, SDK_VERSION, false)
+        .await
+        .unwrap();
+    let tool = ensure_from_index(&paths, &index, HOST, X64, SDK_VERSION, false)
+        .await
+        .unwrap();
+    assert_eq!(tool.target, X64);
+    assert_ne!(tool.identity, arm.identity);
+    assert!(
+        tool.root
+            .to_string_lossy()
+            .contains("sdk/darwin/x86_64-apple-darwin/"),
+        "{}",
+        tool.root.display()
+    );
+    assert_eq!(
+        std::fs::read(tool.compiler_rt.join("libclang_rt.osx.a")).unwrap(),
+        b"x86_64 builtins"
+    );
+    for args in [&tool.swift_compile_args, &tool.swift_link_args] {
+        assert_eq!(args[..2], ["-target", "x86_64-apple-macosx11.0"]);
+    }
+    assert_eq!(tool.c_compile_args[0], "--target=x86_64-apple-macosx11.0");
+    assert_eq!(tool.c_link_args, ["-fuse-ld=lld", "-Wl,-adhoc_codesign"]);
+    assert_swift_link_names_the_sdk(&tool);
+    let cmake = std::fs::read_to_string(&tool.cmake_toolchain_file).unwrap();
+    for line in [
+        "set(CMAKE_SYSTEM_PROCESSOR \"x86_64\")",
+        "set(CMAKE_C_COMPILER_TARGET \"x86_64-apple-darwin\")",
+        "set(CMAKE_OSX_ARCHITECTURES \"x86_64\")",
+        "set(CMAKE_Swift_COMPILER_TARGET \"x86_64-apple-macosx${CMAKE_OSX_DEPLOYMENT_TARGET}\")",
+        "-Wl,-adhoc_codesign",
+    ] {
+        assert!(cmake.contains(line), "{line}\n{cmake}");
+    }
+    assert!(!cmake.contains("arm64"), "{cmake}");
 }
 
 #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]

@@ -794,20 +794,19 @@ mod tests {
     }
 
     #[test]
-    fn legacy_11_3_auto_keeps_universal2_shape() {
+    fn versions_without_a_thin_x86_64_row_select_universal2() {
         let _lock = ENV_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _shape = EnvVarGuard::remove(soldr_core::core::EnvKey::SoldrAppleSdkShape);
-        let _version = EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkVersion, "11.3");
-
-        assert_eq!(
-            resolve_apple_sdk_selection(Some("x86_64-apple-darwin")),
-            AppleSdkSelection {
-                version: "11.3".to_string(),
-                shape: AppleSdkShape::Universal2,
-            }
-        );
+        // soldr#5156: SDK 26.5 has no thin x86_64 row either.
+        for version in ["11.3", "26.5"] {
+            let _version =
+                EnvVarGuard::set(soldr_core::core::EnvKey::SoldrAppleSdkVersion, version);
+            let selection = resolve_apple_sdk_selection(Some("x86_64-apple-darwin"));
+            assert_eq!(selection.version, version);
+            assert_eq!(selection.shape, AppleSdkShape::Universal2, "{version}");
+        }
     }
 
     #[test]
