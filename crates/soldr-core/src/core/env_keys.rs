@@ -103,6 +103,7 @@ env_keys! {
     DyldLibraryPath = "DYLD_LIBRARY_PATH": String, foreign, public, "macOS dynamic library search path for the Dylint driver.";
     DylintBuildingLibraries = "DYLINT_BUILDING_LIBRARIES": String, foreign, public, "Foreign variable `DYLINT_BUILDING_LIBRARIES` read from or set for child tools.";
     DylintDriverPath = "DYLINT_DRIVER_PATH": Path, foreign, public, "Foreign variable `DYLINT_DRIVER_PATH` read from or set for child tools.";
+    DylintLibs = "DYLINT_LIBS": String, foreign, public, "Foreign variable `DYLINT_LIBS` read from or set for child tools.";
     DylintLinkEnableCopyLibrary = "DYLINT_LINK_ENABLE_COPY_LIBRARY": String, foreign, public, "Foreign variable `DYLINT_LINK_ENABLE_COPY_LIBRARY` read from or set for child tools.";
     DylintTestFail = "DYLINT_TEST_FAIL": String, foreign, internal, "Child fixture variable `DYLINT_TEST_FAIL`.";
     ExpectedSha = "EXPECTED_SHA": String, foreign, public, "Foreign variable `EXPECTED_SHA` read from or set for child tools.";
@@ -441,6 +442,7 @@ env_keys! {
     SoldrDylintConfiguredToolchain = "SOLDR_DYLINT_CONFIGURED_TOOLCHAIN": String, owned, internal, "Soldr configuration variable `SOLDR_DYLINT_CONFIGURED_TOOLCHAIN`.";
     SoldrDylintDriverBuildTimeoutSecs = "SOLDR_DYLINT_DRIVER_BUILD_TIMEOUT_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_DYLINT_DRIVER_BUILD_TIMEOUT_SECS`.";
     SoldrDylintDriverFallback = "SOLDR_DYLINT_DRIVER_FALLBACK": Bool, owned, public, "Soldr configuration variable `SOLDR_DYLINT_DRIVER_FALLBACK`.";
+    SoldrDylintLibraryHandoff = "SOLDR_DYLINT_LIBRARY_HANDOFF": Path, owned, internal, "Soldr internal variable `SOLDR_DYLINT_LIBRARY_HANDOFF` (tests and child plumbing).";
     SoldrDylintLibrarySkip = "SOLDR_DYLINT_LIBRARY_SKIP": List, owned, public, "Soldr configuration variable `SOLDR_DYLINT_LIBRARY_SKIP`.";
     SoldrDylintLibrarySourceRoot = "SOLDR_DYLINT_LIBRARY_SOURCE_ROOT": Path, owned, internal, "Soldr configuration variable `SOLDR_DYLINT_LIBRARY_SOURCE_ROOT`.";
     SoldrDylintPreparedIdentity = "SOLDR_DYLINT_PREPARED_IDENTITY": String, owned, internal, "Soldr configuration variable `SOLDR_DYLINT_PREPARED_IDENTITY`.";
