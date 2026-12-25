@@ -285,3 +285,62 @@ fn offline_writers_give_way_to_a_waiting_daemon() {
     assert!(matches!(outcome, RootAcquireOutcome::Acquired(_)));
     assert!(!OfflineRootGuard::daemon_is_waiting(&paths));
 }
+
+/// soldr#5310: a claim naming a recycled PID that this daemon's own route
+/// reports as serving must not end the wait while a command holds the root.
+#[test]
+fn a_serving_report_does_not_end_the_wait_for_a_command() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let mut held = Some(
+        OfflineRootGuard::try_acquire(&paths)
+            .expect("io ok")
+            .expect("offline holder"),
+    );
+    let mut probes = 0;
+    let outcome =
+        RootOwnershipGuard::acquire_with_grace(&paths, Duration::from_secs(30), POLL, || {
+            probes += 1;
+            if probes == 2 {
+                held = None;
+            }
+            (probes < 2).then_some(4242)
+        })
+        .expect("io ok");
+    assert!(matches!(outcome, RootAcquireOutcome::Acquired(_)));
+}
+
+/// soldr#5310: the first holder releases and a second one takes the root while
+/// the daemon is reading the claims; the daemon goes on waiting.
+#[test]
+fn a_command_taking_over_during_the_claim_lookup_is_waited_for() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    write_live_claim(&paths, "soldr-daemon-stale");
+    let mut first = RootOwnershipGuard::try_acquire(&paths).expect("io ok");
+    assert!(first.is_some());
+    let second = std::cell::RefCell::new(None);
+    let mut probes = 0;
+    let outcome = RootOwnershipGuard::acquire_with(
+        &paths,
+        Duration::from_secs(30),
+        POLL,
+        || {
+            probes += 1;
+            if probes == 2 {
+                second.borrow_mut().take();
+            }
+            None
+        },
+        || {
+            first.take()?;
+            *second.borrow_mut() = Some(OfflineRootGuard::past_the_waiting_check(&paths));
+            crate::daemon::other_generations::recorded_generation_owners(&paths).pop()
+        },
+    )
+    .expect("io ok");
+    assert!(
+        matches!(outcome, RootAcquireOutcome::Acquired(_)),
+        "gave up on a command-line holder"
+    );
+}

@@ -408,14 +408,6 @@ fn reclaim_one_pressure_entry(
         return;
     }
 
-    if let Ok(Some(latest)) = inventory.get(&entry.path) {
-        let idle = options.now_unix.saturating_sub(latest.last_build_unix);
-        if idle < options.min_age_secs as i64 {
-            record_skip(report, &entry.path, "became_fresh", log_path);
-            return;
-        }
-    }
-
     let lock_guard = match cargo_lock::probe(&entry.path) {
         Ok(CargoLockProbe::Idle(guard)) => guard,
         Ok(CargoLockProbe::Active(_)) => {
@@ -428,12 +420,22 @@ fn reclaim_one_pressure_entry(
         }
     };
 
+    // Read after the lock: probing walks the tree, and a build that ran during
+    // the walk has recorded itself by now.
+    if let Ok(Some(latest)) = inventory.get(&entry.path) {
+        let idle = options.now_unix.saturating_sub(latest.last_build_unix);
+        if idle < options.min_age_secs as i64 {
+            record_skip(report, &entry.path, "became_fresh", log_path);
+            return;
+        }
+    }
+
     if try_keep_latest_prune_under_lock(&entry.path, &lock_guard, deadline, log_path, report) {
         drop(lock_guard);
         return;
     }
 
-    let remove_result = std::fs::remove_dir_all(&entry.path);
+    let remove_result = super::reclaim_remove::remove_reclaimed_dir(&entry.path);
     drop(lock_guard);
 
     match remove_result {

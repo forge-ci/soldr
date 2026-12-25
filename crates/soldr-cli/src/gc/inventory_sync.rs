@@ -45,7 +45,7 @@ pub(super) fn reconcile_inventory_offline(
     };
     let findings = discover(paths, &existing);
     let mut report = super::offline_inventory::with_inventory(paths, |inventory| {
-        apply(inventory, &findings, now_unix)
+        apply(inventory, &existing, &findings, now_unix)
     })
     .unwrap_or(InventorySyncReport {
         skipped_daemon_owned: true,
@@ -64,7 +64,7 @@ pub(super) fn reconcile_inventory_in(
 ) -> InventorySyncReport {
     let (inbox, existing) = read_inventory(paths, inventory);
     let findings = discover(paths, &existing);
-    let mut report = apply(inventory, &findings, now_unix);
+    let mut report = apply(inventory, &existing, &findings, now_unix);
     report.inbox_private_roots_ingested = inbox;
     report
 }
@@ -93,6 +93,8 @@ fn discover(paths: &SoldrPaths, existing: &[TargetInventoryEntry]) -> Findings {
 
     let roots = super::discovery::resolve_inventory_discovery_roots(paths).unwrap_or_default();
     for root in &roots {
+        #[cfg(test)]
+        super::reclaim_remove::observe::touching(root);
         for entry in super::target_walker::walk(root, super::discovery::AUTO_GC_DISCOVERY_MAX_DEPTH)
         {
             if !seen_paths.insert(entry.target_dir.clone()) {
@@ -132,7 +134,12 @@ fn discover(paths: &SoldrPaths, existing: &[TargetInventoryEntry]) -> Findings {
     findings
 }
 
-fn apply(inventory: &TargetInventory, findings: &Findings, now_unix: i64) -> InventorySyncReport {
+fn apply(
+    inventory: &TargetInventory,
+    before: &[TargetInventoryEntry],
+    findings: &Findings,
+    now_unix: i64,
+) -> InventorySyncReport {
     let mut report = InventorySyncReport::default();
     // A build may have recreated a target since it was found missing.
     let missing: Vec<_> = findings
@@ -162,6 +169,18 @@ fn apply(inventory: &TargetInventory, findings: &Findings, now_unix: i64) -> Inv
         let Some(entry) = current.get(path) else {
             continue;
         };
+        // A build recorded during the walk reset this evidence; keep the reset.
+        let walked_at = before
+            .iter()
+            .find(|row| &row.path == path)
+            .map(|row| row.last_build_unix)
+            .or_else(|| {
+                let found = findings.discovered.iter().find(|row| &row.path == path);
+                found.map(|row| row.last_build_unix)
+            });
+        if walked_at != Some(entry.last_build_unix) {
+            continue;
+        }
         if *verified != entry.merge_verified || *commit != entry.source_commit {
             let _ = inventory.update_merge_evidence(path, *verified, commit.as_deref(), now_unix);
         }
@@ -243,3 +262,7 @@ fn git_rev_parse_hex(workspace_root: &Path, rev: &str) -> Option<String> {
 pub(super) fn now_unix_or_zero() -> i64 {
     current_unix_seconds().unwrap_or(0)
 }
+
+#[cfg(test)]
+#[path = "inventory_sync_tests.rs"]
+mod sync_tests;

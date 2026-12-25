@@ -83,6 +83,17 @@ pub fn cook_evict_pass_with_absolute_age(
     cfg: &CookConfig,
     absolute_max_age: Option<Duration>,
 ) -> CookEvictReport {
+    cook_evict_pass_yielding(paths, cfg, absolute_max_age, &|| false)
+}
+
+/// The same pass, stopping between artifacts once `give_way` holds. What it
+/// leaves behind is picked up by the next pass (soldr#5310).
+pub fn cook_evict_pass_yielding(
+    paths: &SoldrPaths,
+    cfg: &CookConfig,
+    absolute_max_age: Option<Duration>,
+    give_way: &dyn Fn() -> bool,
+) -> CookEvictReport {
     let mut report = CookEvictReport::default();
     let now_unix_ms = current_unix_ms();
     let db_path = cook_db_path(paths);
@@ -133,6 +144,9 @@ pub fn cook_evict_pass_with_absolute_age(
     let mut evicted_indices: Vec<usize> = Vec::new();
     if configured_max_age_ms > 0 || absolute_max_age_ms.is_some() {
         for (idx, (_, entry)) in entries.iter().enumerate() {
+            if give_way() {
+                break;
+            }
             let age_ms = now_unix_ms.saturating_sub(entry.last_used_unix_ms);
             let configured_expired = configured_max_age_ms > 0 && age_ms > configured_max_age_ms;
             let absolute_expired = absolute_max_age_ms.is_some_and(|max| age_ms > max);
@@ -158,7 +172,7 @@ pub fn cook_evict_pass_with_absolute_age(
                 .map(|age| age.as_secs().min(configured_max_age_secs))
                 .unwrap_or(configured_max_age_secs)
         });
-    if max_age_secs > 0 {
+    if max_age_secs > 0 && !give_way() {
         report.quarantine_evicted = report.quarantine_evicted.saturating_add(sweep_quarantine(
             &cook_dir,
             max_age_secs,
@@ -174,12 +188,13 @@ pub fn cook_evict_pass_with_absolute_age(
             &protected,
             evicted_indices,
             cfg.max_total_gb.saturating_mul(GIB),
+            give_way,
             &mut report,
         );
         // soldr#5081: passively checkpoint `cook.sqlite3` WAL during
         // CLI/daemonless cook GC passes so its `-wal` stays bounded even when
         // no daemon is active.
-        let _ = crate::cache_lib::state_store::idle_wal_checkpoint_passive_in(db, &|| false);
+        let _ = crate::cache_lib::state_store::idle_wal_checkpoint_passive_in(db, give_way);
     }
     report
 }
@@ -232,6 +247,7 @@ fn apply_size_cap(
     protected: &[bool],
     evicted_indices: Vec<usize>,
     cap_bytes: u64,
+    give_way: &dyn Fn() -> bool,
     report: &mut CookEvictReport,
 ) {
     if cap_bytes == 0 {
@@ -247,7 +263,7 @@ fn apply_size_cap(
             .fold(0u64, |total, (_, (_, entry))| {
                 total.saturating_add(entry.size_bytes)
             });
-        if total <= cap_bytes {
+        if total <= cap_bytes || give_way() {
             break;
         }
         let victim = entries

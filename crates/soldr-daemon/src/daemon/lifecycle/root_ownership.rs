@@ -151,7 +151,21 @@ impl RootOwnershipGuard {
         paths: &SoldrPaths,
         budget: Duration,
         poll: Duration,
+        is_serving: impl FnMut() -> Option<u32>,
+    ) -> std::io::Result<RootAcquireOutcome> {
+        Self::acquire_with(paths, budget, poll, is_serving, || {
+            recorded_generation_owners(paths)
+                .into_iter()
+                .find(crate::daemon::other_generations::owner_is_live)
+        })
+    }
+
+    pub(super) fn acquire_with(
+        paths: &SoldrPaths,
+        budget: Duration,
+        poll: Duration,
         mut is_serving: impl FnMut() -> Option<u32>,
+        mut live_owner: impl FnMut() -> Option<GenerationOwner>,
     ) -> std::io::Result<RootAcquireOutcome> {
         let deadline = Instant::now() + budget;
         let mut announced = false;
@@ -164,21 +178,22 @@ impl RootOwnershipGuard {
             if waiting.is_none() {
                 waiting = super::root_offline::announce_waiting(paths);
             }
-            if let Some(pid) = is_serving() {
-                return Ok(RootAcquireOutcome::AlreadyServing(pid));
-            }
-            // A command-line holder is no daemon: whatever a route claim says,
-            // wait for it (soldr#5310).
+            let serving = is_serving();
+            // A command-line holder is no daemon: whatever a route claim says
+            // (a recycled PID can make either check below lie), wait for it.
             if !super::root_offline::offline_holder_present(paths) {
-                if let Some(owner) = recorded_generation_owners(paths)
-                    .into_iter()
-                    .find(crate::daemon::other_generations::owner_is_live)
-                {
+                if let Some(pid) = serving {
+                    return Ok(RootAcquireOutcome::AlreadyServing(pid));
+                }
+                if let Some(owner) = live_owner() {
                     // It may have released between the attempt and the probe.
-                    return Ok(match Self::try_acquire(paths)? {
-                        Some(guard) => Self::acquired(paths, guard),
-                        None => RootAcquireOutcome::HeldByOtherGeneration(owner),
-                    });
+                    if let Some(guard) = Self::try_acquire(paths)? {
+                        return Ok(Self::acquired(paths, guard));
+                    }
+                    // Or a command may have taken over while we were looking.
+                    if !super::root_offline::offline_holder_present(paths) {
+                        return Ok(RootAcquireOutcome::HeldByOtherGeneration(owner));
+                    }
                 }
             }
             if Instant::now() >= deadline {

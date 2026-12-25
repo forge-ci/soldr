@@ -199,7 +199,15 @@ fn reclaim_stale_targets_and_private_roots(
     else {
         return StaleTargetsReport::default();
     };
-    let live_rows = super::daemon_registry_rows(paths).unwrap_or_default();
+    // Without the registry only directory times are left, and those say
+    // nothing about the last build: delete nothing.
+    let live_rows = match super::daemon_registry_rows(paths) {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "skipping stale target cleanup: registry unreadable");
+            return StaleTargetsReport::default();
+        }
+    };
     let known: Vec<_> = live_rows.clone();
     for row in live_rows {
         let _ = inventory.record_build(
@@ -314,14 +322,6 @@ fn reclaim_one_stale_target(
         record_stale_skip(report, &entry.path, "pinned", idle_secs, log_path);
         return;
     }
-    if let Ok(Some(latest)) = inventory.get(&entry.path) {
-        if now_unix.saturating_sub(latest.last_build_unix) < stale_age_secs as i64 {
-            report
-                .skipped_targets
-                .push((entry.path.clone(), "became_fresh".to_string()));
-            return;
-        }
-    }
     let lock_guard = match cargo_lock::probe(&entry.path) {
         Ok(CargoLockProbe::Idle(guard)) => guard,
         Ok(CargoLockProbe::Active(_)) => {
@@ -336,12 +336,22 @@ fn reclaim_one_stale_target(
         }
     };
 
+    // Read after the lock: probing walks the tree, and a build that ran during
+    // the walk has recorded itself by now.
+    if let Ok(Some(latest)) = inventory.get(&entry.path) {
+        if now_unix.saturating_sub(latest.last_build_unix) < stale_age_secs as i64 {
+            report
+                .skipped_targets
+                .push((entry.path.clone(), "became_fresh".to_string()));
+            return;
+        }
+    }
     let bytes = if entry.allocated_bytes > 0 {
         entry.allocated_bytes
     } else {
         directory_size(&entry.path)
     };
-    let removed = std::fs::remove_dir_all(&entry.path);
+    let removed = super::reclaim_remove::remove_reclaimed_dir(&entry.path);
     drop(lock_guard);
 
     match removed {
@@ -471,6 +481,19 @@ fn reclaim_idle_private_roots(
             continue;
         }
 
+        // A build may have used this root, and finished, since it was listed.
+        let fresh = match inventory.private_root_last_used(root) {
+            Ok(Some(last_used)) => now_unix.saturating_sub(last_used) < stale_age_secs as i64,
+            Ok(None) => false,
+            Err(_) => true,
+        };
+        if fresh {
+            report
+                .skipped_private_roots
+                .push((root.clone(), "became_fresh".to_string()));
+            continue;
+        }
+
         let bytes = if entry.allocated_bytes > 0 {
             entry.allocated_bytes
         } else {
@@ -480,7 +503,7 @@ fn reclaim_idle_private_roots(
         // does not reject directory removal with a sharing violation.
         drop(owner_guard);
 
-        match std::fs::remove_dir_all(root) {
+        match super::reclaim_remove::remove_reclaimed_dir(root) {
             Ok(()) => {
                 let _ = inventory.remove_private_root(root);
                 report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(bytes);

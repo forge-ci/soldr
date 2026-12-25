@@ -34,7 +34,8 @@ use crate::cache_lib::target_inventory::{InventoryError, TargetInventory};
 use crate::cache_lib::target_registry::{RegistryError, TargetRegistry};
 use crate::core::{CookConfig, SoldrPaths};
 use crate::daemon::db;
-use crate::daemon::lifecycle::RootOwnershipGuard;
+use crate::daemon::history_gc::{self, HistoryGcOptions, HistoryGcReport};
+use crate::daemon::lifecycle::{OfflineRootGuard, RootOwnershipGuard};
 use crate::daemon::protocol::BuildRecord;
 
 /// Unforgeable proof that the caller holds a live [`RootOwnershipGuard`]
@@ -150,10 +151,18 @@ pub fn aggregate_session(
 /// Prune expired rows from `events.sqlite3` while holding root ownership.
 pub fn prune_events_older_than(
     _proof: StateDbOwnerProof<'_>,
+    paths: &SoldrPaths,
     db_path: &DbPath<EventsDomain>,
     cutoff_ms: i64,
 ) -> Result<u64, RegistryError> {
-    db::prune_events_older_than(db_path, cutoff_ms)
+    let report = crate::daemon::db_prune::prune_events_chunk(
+        db_path,
+        cutoff_ms,
+        Some(crate::cache_lib::gc_policy::DAEMON_EVENTS_MAX_ROWS),
+        &crate::daemon::db_prune::PruneBudget::events_default(),
+        &|| OfflineRootGuard::daemon_is_waiting(paths),
+    )?;
+    Ok(report.removed)
 }
 
 /// Run an offline cook-cache eviction pass while holding root ownership.
@@ -162,5 +171,23 @@ pub fn cook_evict_pass(
     paths: &SoldrPaths,
     config: &CookConfig,
 ) -> CookEvictReport {
-    cook_gc::cook_evict_pass(paths, config)
+    cook_gc::cook_evict_pass_yielding(paths, config, None, &|| {
+        OfflineRootGuard::daemon_is_waiting(paths)
+    })
 }
+
+/// Sweep build-history archives against `builds.sqlite3` while holding root ownership.
+pub fn history_gc_sweep(
+    _proof: StateDbOwnerProof<'_>,
+    paths: &SoldrPaths,
+    db_path: &DbPath<BuildsDomain>,
+    options: &HistoryGcOptions,
+) -> HistoryGcReport {
+    history_gc::sweep_yielding(paths, db_path, options, &|| {
+        OfflineRootGuard::daemon_is_waiting(paths)
+    })
+}
+
+#[cfg(test)]
+#[path = "offline_state_db_tests.rs"]
+mod tests;

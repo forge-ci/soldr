@@ -636,6 +636,7 @@ fn run_offline_daemon_event_prune(
     };
     crate::daemon::offline_state_db::prune_events_older_than(
         owner.state_db_proof(),
+        paths,
         &crate::cache_lib::events_db(paths),
         cutoff_ms,
     )
@@ -890,6 +891,10 @@ fn run_soldr_target_purge_background(
 // below for how the outcome is reported.
 include!("auto_reclaim.rs");
 include!("stale_targets.rs");
+
+#[cfg(test)]
+#[path = "reclaim_review_tests.rs"]
+mod reclaim_review_tests;
 #[cfg(test)]
 #[path = "auto_tests.rs"]
 mod tests;

@@ -1,0 +1,36 @@
+//! Where reclaim touches a whole directory tree. Tests observe the moment, to
+//! prove the root is not held across it (soldr#5310).
+
+use std::path::Path;
+
+pub(super) fn remove_reclaimed_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    observe::touching(path);
+    std::fs::remove_dir_all(path)
+}
+
+#[cfg(test)]
+pub(super) mod observe {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Hook = Box<dyn Fn(&Path)>;
+
+    thread_local!(static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) });
+
+    pub(in super::super) fn touching(path: &Path) {
+        HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook(path);
+            }
+        });
+    }
+
+    /// Run `body` with `hook` seeing each tree this thread touches.
+    pub(in super::super) fn with<R>(hook: impl Fn(&Path) + 'static, body: impl FnOnce() -> R) -> R {
+        HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        let result = body();
+        HOOK.with(|slot| *slot.borrow_mut() = None);
+        result
+    }
+}

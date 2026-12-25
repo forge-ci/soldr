@@ -6,9 +6,27 @@ use std::path::Path;
 
 use crate::common;
 
+/// Taking the root directly, or renaming the guard so a later take is hidden.
+fn takes_a_bare_root(source: &str) -> bool {
+    source.contains("RootOwnershipGuard::try_acquire") || source.contains("RootOwnershipGuard as ")
+}
+
+#[test]
+fn the_guard_sees_aliases() {
+    assert!(takes_a_bare_root(
+        "use soldr_daemon::daemon::lifecycle::RootOwnershipGuard as Owner;"
+    ));
+    assert!(takes_a_bare_root("RootOwnershipGuard::try_acquire(paths)"));
+    assert!(!takes_a_bare_root("OfflineRootGuard::try_acquire(paths)"));
+}
+
 fn offenders(dir: &Path, found: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
+        // The module that defines both guards.
+        if path.ends_with("daemon/lifecycle") {
+            continue;
+        }
         if path.is_dir() {
             offenders(&path, found);
             continue;
@@ -19,7 +37,7 @@ fn offenders(dir: &Path, found: &mut Vec<String>) {
         }
         let text = std::fs::read_to_string(&path).expect("read source");
         let production = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
-        if production.contains("RootOwnershipGuard::try_acquire") {
+        if takes_a_bare_root(production) {
             found.push(path.display().to_string());
         }
     }
@@ -34,6 +52,7 @@ fn command_code_takes_a_root_only_as_an_offline_holder() {
         "crates/soldr-cli-build/src",
         "crates/soldr-cli-diagnostics/src",
         "crates/soldr-cli-remote/src",
+        "crates/soldr-daemon/src",
     ] {
         offenders(&root.join(dir), &mut found);
     }

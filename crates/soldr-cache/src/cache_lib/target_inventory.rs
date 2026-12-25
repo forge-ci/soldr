@@ -93,6 +93,7 @@ pub struct TargetInventory {
     db: StateDbHandle<TargetsDomain>,
     busy_budget: std::time::Duration,
     recheck: Option<Recheck>,
+    private_root_recheck: Option<Recheck>,
 }
 
 /// Brings one path of a [`TargetInventory`] copy up to date before it is read.
@@ -104,6 +105,7 @@ impl TargetInventory {
             db: open_targets_db(path)?,
             busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,
             recheck: None,
+            private_root_recheck: None,
         })
     }
 
@@ -112,6 +114,7 @@ impl TargetInventory {
             db: open_targets_db_best_effort(path)?,
             busy_budget: std::time::Duration::from_millis(50),
             recheck: None,
+            private_root_recheck: None,
         })
     }
 
@@ -120,6 +123,7 @@ impl TargetInventory {
             db: open_targets_db_in_memory()?,
             busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,
             recheck: None,
+            private_root_recheck: None,
         })
     }
 
@@ -128,6 +132,7 @@ impl TargetInventory {
             db,
             busy_budget: super::state_store::REQUIRED_BUSY_TIMEOUT,
             recheck: None,
+            private_root_recheck: None,
         }
     }
 
@@ -166,6 +171,24 @@ impl TargetInventory {
     /// Run `recheck` for a path before every [`Self::get`] of it.
     pub fn set_recheck(&mut self, recheck: impl Fn(&Self, &Path) + Send + 'static) {
         self.recheck = Some(Box::new(recheck));
+    }
+
+    /// Run `recheck` for a root before every [`Self::private_root_last_used`].
+    pub fn set_private_root_recheck(&mut self, recheck: impl Fn(&Self, &Path) + Send + 'static) {
+        self.private_root_recheck = Some(Box::new(recheck));
+    }
+
+    /// When a registered private root was last used; `None` if not registered.
+    pub fn private_root_last_used(&self, root: &Path) -> Result<Option<i64>, InventoryError> {
+        if let Some(recheck) = &self.private_root_recheck {
+            recheck(self, root);
+        }
+        let roots = self.list_private_roots()?;
+        let key = normalize_path_key(root);
+        Ok(roots
+            .into_iter()
+            .find(|entry| normalize_path_key(&entry.root_path) == key)
+            .map(|entry| entry.last_used_unix))
     }
 
     /// Upsert a workspace or `CARGO_TARGET_DIR` target observed at build time.

@@ -37,8 +37,12 @@ impl Snapshot {
             with_inventory(paths, |persisted| persisted.snapshot_in_memory())?.ok()?;
         let targets = target_paths(&inventory);
         let private_roots = private_root_paths(&inventory);
-        let paths = paths.clone();
-        inventory.set_recheck(move |copy, path| recheck(&paths, copy, path));
+        let persisted = paths.clone();
+        inventory.set_recheck(move |copy, path| recheck(&persisted, copy, path));
+        let persisted = paths.clone();
+        inventory.set_private_root_recheck(move |copy, root| {
+            recheck_private_root(&persisted, copy, root)
+        });
         Some(Self {
             inventory,
             targets,
@@ -93,6 +97,21 @@ fn recheck(paths: &SoldrPaths, copy: &TargetInventory, path: &Path) {
         0,
         crate::cache_lib::gc::in_linked_git_worktree(path),
     );
+}
+
+/// [`recheck`] for a private `SOLDR_CACHE_DIR` root.
+fn recheck_private_root(paths: &SoldrPaths, copy: &TargetInventory, root: &Path) {
+    let latest = with_inventory(paths, |persisted| {
+        // A build that found the database busy left its use in the inbox.
+        persisted.drain_private_root_inbox(&paths.root);
+        persisted.private_root_last_used(root)
+    });
+    let last_used = match latest {
+        Some(Ok(Some(last_used))) => last_used,
+        Some(Ok(None)) => return,
+        Some(Err(_)) | None => current_unix_seconds().unwrap_or(i64::MAX),
+    };
+    let _ = copy.record_private_root(root, last_used, 0);
 }
 
 fn target_paths(inventory: &TargetInventory) -> Vec<PathBuf> {

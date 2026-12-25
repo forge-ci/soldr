@@ -153,6 +153,30 @@ pub fn sweep(
     )
 }
 
+/// [`sweep`] that sizes and removes nothing more once `give_way` holds; the
+/// next pass takes up what is left (soldr#5310).
+pub fn sweep_yielding(
+    paths: &SoldrPaths,
+    db_path: &DbPath<BuildsDomain>,
+    options: &HistoryGcOptions,
+    give_way: &dyn Fn() -> bool,
+) -> HistoryGcReport {
+    sweep_with_ops_and_remove(
+        paths,
+        db_path,
+        options,
+        |path| if give_way() { 0 } else { directory_size(path) },
+        |db| db::list_builds(db, u32::MAX, None).map_err(|error| error.to_string()),
+        |db, ids| db::mark_archives_unavailable_in(db, ids).map_err(|error| error.to_string()),
+        |path| {
+            if give_way() {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            std::fs::remove_dir_all(path)
+        },
+    )
+}
+
 fn sweep_with_ops<F, L, M>(
     paths: &SoldrPaths,
     db_path: &DbPath<BuildsDomain>,

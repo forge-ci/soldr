@@ -62,7 +62,7 @@ fn sweep_fs_phase_child_holds_the_barrier() {
     let config = paths.load_config().expect("fixture config");
     // Parks in `fs_phase_barrier` for as long as the parent needs, then
     // runs the real delete loop.
-    let outcome = sweep_workspace_targets(&paths, &config, MaintenanceKind::Full);
+    let outcome = sweep_workspace_targets(&paths, &config, MaintenanceKind::Full, &|| false);
     // Handed back out-of-band so the parent can assert the sweep really
     // entered its delete loop rather than no-opping past it.
     if let Some(dir) = soldr_core::core::EnvKey::SoldrTestSweepFsBarrierDir
@@ -1416,4 +1416,35 @@ fn run_once_performs_build_safe_isolated_toolchain_backfill_and_gc() {
                 .expect("shutdown");
         }
     });
+}
+
+/// soldr#5310: manual maintenance stops between components, and inside the long
+/// ones, once a daemon is waiting for the root.
+#[test]
+fn local_components_give_way() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("owned"));
+    let trash = paths.root.join("trash-C/item");
+    std::fs::create_dir_all(&trash).unwrap();
+    let archive = history_gc::history_root(&paths).join("1");
+    std::fs::create_dir_all(&archive).unwrap();
+    std::fs::write(archive.join("payload"), b"x").unwrap();
+    history_gc::mark_history_complete(&archive).unwrap();
+    let telemetry_db = crate::cache_lib::builds_db(&paths);
+    db::ensure_initialized(&telemetry_db).unwrap();
+
+    let shutdown = ShutdownSignal::default();
+    shutdown.stop_when(|| true);
+    run_local_components(
+        &paths,
+        &telemetry_db,
+        MaintenanceKind::Full,
+        SystemTime::now() + Duration::from_secs(400 * 86_400),
+        true,
+        false,
+        false,
+        &shutdown,
+    );
+    assert!(archive.is_dir(), "history swept while a daemon waited");
+    assert!(trash.is_dir(), "trash swept while a daemon waited");
 }

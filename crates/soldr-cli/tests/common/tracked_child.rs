@@ -171,6 +171,27 @@ impl TrackedChild {
     /// Poll the drained stdout until it contains `needle`. Returns `false` at
     /// `deadline`, or once the child has exited without printing it. The pipes
     /// keep draining afterwards, unlike a reader thread that stops at the match.
+    /// [`Self::wait_for_stdout`] for stderr.
+    pub(crate) fn wait_for_stderr(&mut self, needle: &str, deadline: Instant) -> bool {
+        loop {
+            if String::from_utf8_lossy(&self.stderr.snapshot()).contains(needle) {
+                return true;
+            }
+            if self.try_status().is_some() || Instant::now() >= deadline {
+                // One last look: the drain may still have been behind the exit.
+                self.await_pipes(Duration::from_secs(1));
+                return String::from_utf8_lossy(&self.stderr.snapshot()).contains(needle);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// SIGKILL (or its platform equivalent) and reap.
+    pub(crate) fn kill_now(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     pub(crate) fn wait_for_stdout(&mut self, needle: &str, deadline: Instant) -> bool {
         loop {
             if String::from_utf8_lossy(&self.stdout.snapshot()).contains(needle) {

@@ -265,6 +265,7 @@ fn persist_build_log_history_inner(
         }
     };
     // Consumed here: the root is released before the archive is published.
+    let merged_offline = offline_owner.is_some();
     if let Some(owner) = offline_owner {
         let proof = owner.state_db_proof();
         // Daemon unreachable — do the merge locally. Safe precisely because
@@ -312,8 +313,26 @@ fn persist_build_log_history_inner(
     // no-op on a missing source, so an empty archive is discarded (soldr#2186).
     crate::daemon::history_gc::publish_or_discard(&archive_dir)
         .map_err(|e| SoldrError::Other(format!("publish build history: {e}")))?;
-    // Age retention and the 1 GiB cap are the daemon's daily pass. That walk
-    // over every archive is too slow to run under the root lock (soldr#5310).
+    // Enforce the hard 1 GiB cap immediately after publication.  The daemon's
+    // daily pass remains the owner of age retention and the one-time removal
+    // of pre-redaction archives.  This walks every archive under the root
+    // lock, so it stops as soon as a daemon wants the root (soldr#5310).
+    if merged_offline {
+        if let Ok(Some(owner)) = crate::daemon::lifecycle::OfflineRootGuard::try_acquire(paths) {
+            let retention = crate::daemon::history_gc::HistoryGcOptions {
+                now: std::time::SystemTime::now(),
+                max_age: std::time::Duration::MAX,
+                max_bytes: crate::daemon::history_gc::DEFAULT_MAX_BYTES,
+                migrate_pre_redaction: false,
+            };
+            let _ = crate::daemon::offline_state_db::history_gc_sweep(
+                owner.state_db_proof(),
+                paths,
+                &builds_db,
+                &retention,
+            );
+        }
+    }
     Ok(log_paths)
 }
 

@@ -36,11 +36,20 @@ use kernal_api::rt::tokio::sync::Notify;
 ///
 /// [`wait`]: ShutdownSignal::wait
 /// [`request`]: ShutdownSignal::request
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub struct ShutdownSignal {
     requested: AtomicBool,
     notify: Notify,
     cause: soldr_platform::sync::Mutex<Option<crate::daemon::lifecycle::ShutdownCause>>,
+    stop_when: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl std::fmt::Debug for ShutdownSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShutdownSignal")
+            .field("requested", &self.requested)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ShutdownSignal {
@@ -66,9 +75,15 @@ impl ShutdownSignal {
         self.cause.lock().clone()
     }
 
+    /// Also read as requested once `condition` holds, for work that must give
+    /// way to someone else rather than to a shutdown request. Set once.
+    pub fn stop_when(&self, condition: impl Fn() -> bool + Send + Sync + 'static) {
+        let _ = self.stop_when.set(Box::new(condition));
+    }
+
     /// Whether [`request`](Self::request) has been called.
     pub fn is_requested(&self) -> bool {
-        self.requested.load(Ordering::Acquire)
+        self.requested.load(Ordering::Acquire) || self.stop_when.get().is_some_and(|f| f())
     }
 
     /// Resolve once shutdown has been requested — immediately if it already

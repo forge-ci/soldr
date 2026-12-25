@@ -19,6 +19,7 @@ mod offline_inventory;
 mod orphan_roots;
 mod pressure;
 mod purge;
+mod reclaim_remove;
 mod root_registry;
 mod rustup_toolchain;
 mod stale_versions;
