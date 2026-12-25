@@ -1,17 +1,19 @@
 use super::*;
 use crate::cache_lib::target_lease::{
-    recheck_target_for_deletion, try_lock_target_for_gc, TargetBuildLease, TargetBusyReason,
-    TargetGcLockOutcome,
+    delete_target, try_lock_target_for_gc, TargetBuildLease, TargetBusyReason, TargetGcLockOutcome,
 };
 use crate::core::{CommandEnvExt as _, SoldrPaths};
+use kernal_api::platform::fs::try_lock_exclusive_owned;
 use soldr_core::test_util::ScopedEnv;
 use std::cell::Cell;
 use std::io::{BufRead as _, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// Marker that turns the ignored helper test into a lease holder.
+/// Markers that turn the ignored helper test into a lease holder, or into a
+/// deleter that stops between the rename and the removal.
 const HOLDER_MARKER: &str = "artifact-lease-holder";
+const DELETER_MARKER: &str = "artifact-lease-deleter";
 const HOLDER_READY: &str = "artifact-lease-held";
 
 /// A private lease directory, also selected through the environment so that
@@ -94,9 +96,7 @@ fn a_build_under_another_root_blocks_deletion() {
         try_lock_target_for_gc(&root_b, &fx.target).unwrap(),
         TargetGcLockOutcome::Busy(TargetBusyReason::TargetLeaseHeld)
     ));
-    let outcome = fx.books.delete_artifact(&fx.target, |target| {
-        recheck_target_for_deletion(&root_b, target)
-    });
+    let outcome = delete_target(&root_b, &fx.target, |_| Ok(None));
     assert_eq!(outcome, DeleteOutcome::Kept(KeepReason::InUse));
     assert!(fx.target.join("debug").join("unit").exists());
 
@@ -116,9 +116,7 @@ fn a_per_root_lease_alone_is_still_honoured() {
     fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
     let old_build = try_lock_shared_owned(File::create(&lock_path).unwrap()).unwrap();
 
-    let outcome = fx.books.delete_artifact(&fx.target, |target| {
-        recheck_target_for_deletion(&root_a, target)
-    });
+    let outcome = delete_target(&root_a, &fx.target, |_| Ok(None));
 
     assert_eq!(
         outcome,
@@ -288,11 +286,9 @@ fn a_lease_directory_without_permissions_deletes_nothing() {
     }
 }
 
-#[test]
-fn sigkill_of_a_holder_frees_the_artifact_at_once() {
-    let fx = Fixture::new();
-    // The helper leases its working directory.
-    fs::write(fx.target.join(HOLDER_MARKER), "").unwrap();
+/// Run the ignored helper in `directory` and wait until it says it is ready.
+/// The second value is false if it exited without doing so.
+fn spawn_helper(books: &LeaseDirectory, directory: &Path) -> (std::process::Child, bool) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--ignored",
@@ -302,9 +298,9 @@ fn sigkill_of_a_holder_frees_the_artifact_at_once() {
         ])
         .env_key(
             EnvKey::SoldrArtifactLeaseDir,
-            fx.books.path().parent().unwrap(),
+            books.path().parent().unwrap(),
         )
-        .current_dir(&fx.target)
+        .current_dir(directory)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -312,11 +308,24 @@ fn sigkill_of_a_holder_frees_the_artifact_at_once() {
         .lines()
         .map_while(Result::ok)
         .any(|line| line.contains(HOLDER_READY));
-    let while_alive = fx.delete();
+    (child, ready)
+}
 
-    // `kill` is SIGKILL on Unix and TerminateProcess on Windows.
+/// `kill` is SIGKILL on Unix and TerminateProcess on Windows.
+fn kill(mut child: std::process::Child) {
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+#[test]
+fn sigkill_of_a_holder_frees_the_artifact_at_once() {
+    let fx = Fixture::new();
+    // The helper leases its working directory.
+    fs::write(fx.target.join(HOLDER_MARKER), "").unwrap();
+    let (child, ready) = spawn_helper(&fx.books, &fx.target);
+    let while_alive = fx.delete();
+
+    kill(child);
 
     assert!(ready, "the helper never took its lease");
     assert_eq!(while_alive, DeleteOutcome::Kept(KeepReason::InUse));
@@ -324,16 +333,166 @@ fn sigkill_of_a_holder_frees_the_artifact_at_once() {
 }
 
 #[test]
-#[ignore = "helper process for sigkill_of_a_holder_frees_the_artifact_at_once"]
-fn subprocess_hold_artifact_lease() {
-    let artifact = std::env::current_dir().unwrap();
-    if !artifact.join(HOLDER_MARKER).is_file() {
-        return;
-    }
-    let _lease = acquire_use(&artifact).unwrap();
+fn a_killed_deleters_tree_is_reaped_without_another_deletion() {
+    let fx = Fixture::new();
+    // The helper deletes the `target` in its working directory.
+    let parent = fx.target.parent().unwrap();
+    fs::write(parent.join(DELETER_MARKER), "").unwrap();
+    let (child, ready) = spawn_helper(&fx.books, parent);
+    let (alive_reaped, alive_left) = (fx.books.reap_pending(), fx.leftovers());
+
+    kill(child);
+
+    assert!(ready, "the helper never reached its removal");
+    assert_eq!((alive_reaped, alive_left), (0, 1), "a live deleter's tree");
+    assert_eq!(fx.books.reap_pending(), 1);
+    assert_eq!(fx.leftovers(), 0);
+    assert_eq!(fx.books.reap_pending(), 0, "the record is gone too");
+}
+
+/// Say so, then wait to be killed.
+fn ready_and_park() -> ! {
     println!("\n{HOLDER_READY}");
     loop {
         std::thread::park();
+    }
+}
+
+#[test]
+#[ignore = "helper process for the SIGKILL tests"]
+fn subprocess_hold_artifact_lease() {
+    let here = std::env::current_dir().unwrap();
+    if here.join(HOLDER_MARKER).is_file() {
+        let _lease = acquire_use(&here).unwrap();
+        ready_and_park();
+    } else if here.join(DELETER_MARKER).is_file() {
+        let stop = |_: &Path| ready_and_park();
+        let hooks = DeleteHooks {
+            before_lock: None,
+            after_release: Some(&stop),
+        };
+        let books = LeaseDirectory::host().unwrap();
+        books.delete_artifact_hooked(&here.join("target"), &hooks, |_| Ok(Recheck::Delete(())));
+    }
+}
+
+#[test]
+fn delete_target_keeps_a_target_that_only_cargo_holds() {
+    let fx = Fixture::new();
+    let (root_a, _) = fx.roots();
+    let cargo_lock = fx.target.join("debug").join(".cargo-lock");
+    let held = try_lock_exclusive_owned(File::create(&cargo_lock).unwrap()).unwrap();
+
+    let outcome = delete_target(&root_a, &fx.target, |_| Ok(None));
+
+    assert!(
+        matches!(&outcome, DeleteOutcome::Kept(KeepReason::Recheck(why)) if why.starts_with("cargo_lock_held")),
+        "{outcome:?}"
+    );
+    drop(held);
+    assert_eq!(
+        delete_target(&root_a, &fx.target, |_| Ok(Some("pinned".into()))),
+        DeleteOutcome::Kept(KeepReason::Recheck("pinned".into()))
+    );
+    assert_eq!(
+        delete_target(&root_a, &fx.target, |_| Ok(None)),
+        DeleteOutcome::Deleted
+    );
+}
+
+#[test]
+fn a_user_learns_that_the_artifact_was_renamed_away_while_it_waited() {
+    let fx = Fixture::new();
+    let (books, target) = (fx.books.clone(), fx.target.clone());
+    let mut user = None;
+
+    let outcome = fx.books.delete_artifact(&fx.target, |_| {
+        let (waiting, is_waiting) = std::sync::mpsc::channel();
+        user = Some(std::thread::spawn(move || {
+            books
+                .acquire_use_announcing(&target, move || waiting.send(()))
+                .unwrap()
+                .state()
+        }));
+        is_waiting.recv().map_err(io::Error::other)?;
+        Ok(Recheck::Delete(()))
+    });
+
+    assert_eq!(outcome, DeleteOutcome::Deleted);
+    assert_eq!(user.unwrap().join().unwrap(), ArtifactState::RenamedAway);
+    let state = |path: &Path| fx.books.acquire_use(path).unwrap().state();
+    assert_eq!(state(&fx.target), ArtifactState::Absent);
+    fs::create_dir_all(&fx.target).unwrap();
+    assert_eq!(state(&fx.target), ArtifactState::Present);
+}
+
+#[test]
+fn a_user_that_cannot_register_is_told() {
+    let fx = Fixture::new();
+    fs::write(fx.temp.path().join("books"), "not a directory").unwrap();
+
+    let unprotected = fx.books.acquire_use(&fx.target).unwrap_err();
+
+    assert!(unprotected.to_string().contains("could not lease"));
+    assert!(acquire_use(&fx.target).is_err());
+}
+
+#[test]
+fn a_lock_file_that_can_only_be_read_still_locks() {
+    let fx = Fixture::new();
+    drop(fx.books.acquire_use(&fx.target).unwrap());
+    let lock = fx.books.lock_path(&fx.target).unwrap();
+    // As a file another user created looks: readable, not writable.
+    crate::platform::fs::permissions::restore_mode(&lock, Some(0o444)).unwrap();
+
+    let user = fx.books.acquire_use(&fx.target).unwrap();
+    assert!(fx.books.try_exclusive(&fx.target).unwrap().is_none());
+    drop(user);
+    assert!(fx.books.try_exclusive(&fx.target).unwrap().is_some());
+    crate::platform::fs::permissions::restore_mode(&lock, Some(0o644)).unwrap();
+}
+
+#[test]
+fn the_renamed_tree_is_invisible_to_git() {
+    let fx = Fixture::new();
+    fs::write(fx.target.join(".gitignore"), "!debug\n").unwrap();
+    let seen = Cell::new(false);
+    let inspect = |staging: &Path| {
+        let rules = fs::read_to_string(staging.join(".gitignore")).unwrap();
+        assert_eq!(rules.lines().last(), Some("*"), "{rules:?}");
+        seen.set(true);
+    };
+    let hooks = DeleteHooks {
+        before_lock: None,
+        after_release: Some(&inspect),
+    };
+
+    let outcome = fx
+        .books
+        .delete_artifact_hooked(&fx.target, &hooks, |_| Ok(Recheck::Delete(())));
+
+    assert_eq!(outcome, DeleteOutcome::Deleted);
+    assert!(seen.get());
+}
+
+#[test]
+fn a_failed_rename_leaves_the_artifact_as_it_was() {
+    let fx = Fixture::new();
+    let parent = fx.target.parent().unwrap();
+    crate::platform::fs::permissions::restore_mode(parent, Some(0o555)).unwrap();
+    // Windows has no modes and root ignores them.
+    let read_only = fs::create_dir(parent.join("probe")).is_err();
+
+    let outcome = read_only.then(|| fx.delete());
+
+    crate::platform::fs::permissions::restore_mode(parent, Some(0o755)).unwrap();
+    if let Some(outcome) = outcome {
+        assert!(matches!(
+            outcome,
+            DeleteOutcome::Kept(KeepReason::Unknown(_))
+        ));
+        assert!(!fx.target.join(".gitignore").exists());
+        assert_eq!(fx.books.reap_pending(), 0);
     }
 }
 
