@@ -23,7 +23,10 @@
 //! `<root>/build-leases/` because `build_active::any_active` treats every
 //! locked file in `build-leases/` as a host-wide active build.
 
-use crate::cache_lib::artifact_lease::{ArtifactExclusive, ArtifactUse, LeaseDirectory, Recheck};
+use crate::cache_lib::artifact_lease::{
+    delete_artifact, ArtifactExclusive, ArtifactUse, DeleteOutcome, LeaseDirectory, Recheck,
+    Unprotected,
+};
 use crate::cache_lib::cargo_lock::{lock_is_held, CargoLockGuard, CargoLockProbe};
 use crate::cache_lib::path_safety::is_link_or_reparse;
 use crate::cache_lib::target_registry::strip_verbatim_prefix;
@@ -156,6 +159,7 @@ fn target_has_waiting_build_in_dir(dir: &Path, key: &str) -> bool {
 /// Shared per-target lease held by an active build session on one `target/`
 /// directory. Concurrent builds on the same target share the lock; GC takes
 /// the exclusive side non-blockingly and yields immediately if a build waits.
+#[must_use = "the target is only protected while the lease is held"]
 pub struct TargetBuildLease {
     _lock: OwnedFileLock,
     lock_path: PathBuf,
@@ -171,24 +175,29 @@ impl TargetBuildLease {
     /// and waits in short slices until GC drops the exclusive lock.
     pub fn acquire(paths: &SoldrPaths, target_dir: &Path) -> io::Result<Self> {
         let mut lease = Self::acquire_in_root(paths, target_dir)?;
-        // A build never fails for want of the host-wide lease: it warns, and
-        // cleaners that cannot read the books either keep the target.
-        match LeaseDirectory::host().and_then(|books| {
+        // A build may go on without the host-wide lease because Cargo's lock
+        // is a second signal: every target deleter probes it. It covers the
+        // compile only, not the test programs Cargo runs afterwards.
+        match Self::acquire_host(target_dir) {
+            Ok(host) => lease.host = Some(host),
+            Err(unprotected) => kernal_api::log::tracing::warn!(
+                %unprotected,
+                "building with only Cargo's lock to protect the target"
+            ),
+        }
+        Ok(lease)
+    }
+
+    fn acquire_host(target_dir: &Path) -> Result<ArtifactUse, Box<dyn std::error::Error>> {
+        let books = LeaseDirectory::host()?;
+        let host: Result<ArtifactUse, Unprotected> =
             books.acquire_use_announcing(target_dir, || {
                 TargetWaiterGuard::register(
                     &host_waiters_dir(&books),
                     &target_lease_key(target_dir),
                 )
-            })
-        }) {
-            Ok(host) => lease.host = Some(host),
-            Err(error) => kernal_api::log::tracing::warn!(
-                target = %target_dir.display(),
-                %error,
-                "could not take the host-wide target lease"
-            ),
-        }
-        Ok(lease)
+            });
+        Ok(host?)
     }
 
     fn acquire_in_root(paths: &SoldrPaths, target_dir: &Path) -> io::Result<Self> {
@@ -312,26 +321,34 @@ impl TargetGcLease {
 
 /// This root's lease on a target and Cargo's locks inside it: what a deletion
 /// must hold besides the host-wide lease.
-pub struct TargetDeletionGuard {
+struct TargetDeletionGuard {
     waiters_dir: PathBuf,
     key: String,
     _target_lock: OwnedFileLock,
     _cargo_locks: Option<CargoLockGuard>,
 }
 
-/// The re-check of a `target/` for
-/// [`delete_artifact`](super::artifact_lease::delete_artifact): keeps it when
-/// a build of this soldr root (any version) or a Cargo holds it.
+/// Remove a `target/` if nothing is using it: the one way to do so.
 ///
-/// On Windows the held lock files can make the rename fail, which keeps the
-/// target.
-pub fn recheck_target_for_deletion(
+/// Under the host-wide lease it takes this root's lease (all that an older
+/// soldr knows) and Cargo's own locks, then asks `keep_because` for the
+/// caller's reasons (too young, pinned), and holds everything across the
+/// rename. On Windows the held Cargo lock files can make the rename fail,
+/// which keeps the target.
+pub fn delete_target(
     paths: &SoldrPaths,
     target_dir: &Path,
-) -> io::Result<Recheck<TargetDeletionGuard>> {
-    Ok(match lock_target_in_root(paths, target_dir)? {
-        Ok(guard) => Recheck::Delete(guard),
-        Err(reason) => Recheck::Keep(reason.to_string()),
+    keep_because: impl FnOnce(&Path) -> io::Result<Option<String>>,
+) -> DeleteOutcome {
+    delete_artifact(target_dir, |resolved| {
+        let guard = match lock_target_in_root(paths, resolved)? {
+            Ok(guard) => guard,
+            Err(reason) => return Ok(Recheck::Keep(reason.to_string())),
+        };
+        Ok(match keep_because(resolved)? {
+            Some(why) => Recheck::Keep(why),
+            None => Recheck::Delete(guard),
+        })
     })
 }
 

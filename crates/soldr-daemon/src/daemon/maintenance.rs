@@ -812,6 +812,10 @@ fn run_local_components(
             }
             Err(error) => out.trash.error = Some(error.to_string()),
         }
+        // Trees a killed deleter renamed aside (soldr#5326).
+        if let Ok(books) = crate::cache_lib::artifact_lease::LeaseDirectory::host() {
+            out.trash.items_removed += books.reap_pending() as u64;
+        }
     }
 
     if let Ok(config) = &config {

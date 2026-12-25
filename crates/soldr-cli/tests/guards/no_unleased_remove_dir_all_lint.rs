@@ -245,6 +245,18 @@ const NOT_YET_LEASED: &[(&str, &str)] = &[
     ),
 ];
 
+/// Production files that may hand `delete_artifact` a re-check holding
+/// nothing. A `target/` never may: use `target_lease::delete_target`. Add a
+/// file only for an artifact that has no other in-use signal to hold.
+const HOLDS_NOTHING_ALLOWED: &[&str] = &[];
+
+fn holds_nothing(text: &str) -> bool {
+    common::production_lines(text).iter().any(|line| {
+        let line = line.trim();
+        !line.starts_with("//") && line.contains("Recheck::Delete(())")
+    })
+}
+
 fn walk_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -305,24 +317,51 @@ fn removing_functions(text: &str) -> BTreeSet<String> {
     found
 }
 
-fn production_users() -> BTreeSet<(String, String)> {
+fn production_sources() -> Vec<(String, String)> {
     let root = common::workspace_root();
     let mut files = Vec::new();
     walk_rs_files(&root.join("crates"), &mut files);
     assert!(!files.is_empty(), "found no sources to scan");
+    files
+        .into_iter()
+        .map(|path| {
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            (rel, fs::read_to_string(&path).unwrap())
+        })
+        .collect()
+}
+
+fn production_users() -> BTreeSet<(String, String)> {
     let mut users = BTreeSet::new();
-    for path in files {
-        let rel = path
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        let text = fs::read_to_string(&path).unwrap();
+    for (rel, text) in production_sources() {
         for name in removing_functions(&text) {
             users.insert((rel.clone(), name));
         }
     }
     users
+}
+
+#[test]
+fn a_deletion_that_holds_nothing_is_refused() {
+    let found: Vec<_> = production_sources()
+        .into_iter()
+        .filter(|(_, text)| holds_nothing(text))
+        .map(|(rel, _)| rel)
+        .filter(|rel| !HOLDS_NOTHING_ALLOWED.contains(&rel.as_str()))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "soldr#5326: a re-check must hold what marks the artifact in use; for a \
+         target/ call target_lease::delete_target: {found:#?}"
+    );
+    assert!(holds_nothing("fn a() {\n    Ok(Recheck::Delete(()))\n}\n"));
+    assert!(!holds_nothing(
+        "// Recheck::Delete(())\nRecheck::Delete(guard)\n"
+    ));
 }
 
 fn listed() -> BTreeSet<(String, String)> {

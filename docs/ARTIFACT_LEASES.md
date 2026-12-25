@@ -8,18 +8,26 @@ repositories join with `flock`. This page is the protocol (version `v1`).
 ## Rules
 
 1. A **user** of an artifact holds a **shared** lock for as long as it uses it.
-2. A **deleter** takes the **exclusive** lock without waiting, checks again
+2. **Lease first, then look.** Take the lock, and only then check for, create or
+   open the artifact. Anything seen before may have been renamed away while you
+   asked or waited (soldr's `ArtifactUse::state` says `RenamedAway`).
+3. **A user that cannot take the lock fails**, unless something else also tells
+   every deleter the artifact is in use. Cargo's lock does that for a compile in
+   a `target/`; roots, shims, toolchains and services have nothing else
+   (soldr returns `Unprotected`, which has to be handled).
+4. A **deleter** takes the **exclusive** lock without waiting, checks again
    under it, renames the artifact to a sibling, releases, then removes the
    renamed tree.
-3. **Unknown means in use.** If the lock file cannot be opened or locked, or a
+5. **Unknown means in use.** If the lock file cannot be opened or locked, or a
    check cannot be run, delete nothing.
-4. **Never unlink or replace a lock file**, and keep the directory away from
-   age-based temporary-file cleaners.
-5. A lease covers exactly the path it names. A user of something inside a
+6. **Never unlink or replace a lock file**, and keep the directory away from
+   age-based temporary-file cleaners. A wiped directory loses every held lease.
+7. A lease covers exactly the path it names. A user of something inside a
    deletable directory (a `target/` inside a private root) also leases that
    directory.
-6. Plain Cargo takes no lease, so a deleter of a `target/` also holds every
-   `.cargo-lock` inside it while it renames.
+8. Plain Cargo takes no lease, so a deleter of a `target/` also holds every
+   `.cargo-lock` inside it while it renames. In soldr that is `delete_target`;
+   nothing else removes a `target/`.
 
 ## Path, hash input, lock mode
 
@@ -27,6 +35,7 @@ repositories join with `flock`. This page is the protocol (version `v1`).
 |---|---|
 | Base directory | `$SOLDR_ARTIFACT_LEASE_DIR` if set and not empty (must be absolute), else `$HOME/.soldr-leases` (`%USERPROFILE%` on Windows) |
 | Lock file | `<base>/v1/<first 4 hex digits of the SHA-256>.lock`, created empty if missing |
+| Open mode | read-only is enough for either lock; create the file only when it is missing |
 | Hash input | the bytes of the artifact's resolved absolute path, no trailing newline or separator |
 | Lock | Linux and macOS: `flock(2)`, `LOCK_SH` for users, `LOCK_EX \| LOCK_NB` for deleters. Windows: `LockFileEx` on one byte at offset `2^62`, without or with `LOCKFILE_EXCLUSIVE_LOCK` |
 
@@ -52,14 +61,31 @@ deletion holds the lock; it never lets a used artifact be deleted.
 A deleter renames to `<parent>/.soldr-deleting-<anything unique>` and holds the
 exclusive lock of **that** path, taken before the rename, until the tree is
 gone. So a tree with this prefix whose lock is free belongs to a deleter that
-died, and anyone may remove it (under its exclusive lock). soldr does so for
-siblings after each deletion. If the staging path's lock file is the source's
-own, pick another name.
+died, and anyone may remove it (under its exclusive lock). If the staging
+path's lock file is the source's own, pick another name. Before the rename:
+
+- write (or append) a `*` line to `.gitignore` inside the tree, so that the
+  renamed tree never dirties a checkout; put the old file back if the rename
+  fails;
+- write the staging path into `<base>/v1/pending/<staging file name>`, and
+  remove that record once the tree is gone.
+
+soldr removes dead deleters' trees beside each deletion, and from daemon
+maintenance for every record in `pending/`.
+
+## Sharing one directory between users
+
+soldr opens lock files read-only and gives what it creates at least mode 0644
+(files) and 0755 (directories), whatever the umask. A user who cannot create a
+missing lock file, because another user owns the directory, is unprotected
+(rule 3). To share on purpose, make `<base>/v1` group-writable and setgid.
 
 ## Who can see whom
 
 - The books are per user. Two users, or a container and its host, coordinate
-  only if `SOLDR_ARTIFACT_LEASE_DIR` points both at one directory on one kernel.
+  only if `SOLDR_ARTIFACT_LEASE_DIR` points both at one directory on one kernel
+  **and** both resolve the artifact to the same path: a bind mount at another
+  path is another name, and another `HOME` is other books.
 - Older soldr versions know only `<root>/target-leases/` and
   `<root>/build-leases/`. soldr still takes and honours those; an older cleaner
   does not see these books.
@@ -81,11 +107,14 @@ def lease_file(artifact):
         path = path.lower()
     name = hashlib.sha256(os.fsencode(path)).hexdigest()[:4] + ".lock"
     os.makedirs(os.path.join(base, "v1"), exist_ok=True)
-    return os.path.join(base, "v1", name)
+    lock = os.path.join(base, "v1", name)
+    if not os.path.exists(lock):
+        open(lock, "ab").close()
+    return lock
 
-with open(lease_file(target), "ab") as lock:
+with open(lease_file(target), "rb") as lock:
     fcntl.flock(lock, fcntl.LOCK_SH)   # user; released on close or exit
-    use(target)
+    use(target)                        # look for it only now
 ```
 
 ## Shell (Linux)
@@ -95,20 +124,26 @@ lease_file() {
     base=${SOLDR_ARTIFACT_LEASE_DIR:-$HOME/.soldr-leases}
     mkdir -p "$base/v1" || return 1
     hex=$(printf '%s' "$(realpath -m -- "$1")" | sha256sum | cut -c1-4)
-    printf '%s/v1/%s.lock\n' "$base" "$hex"
+    file="$base/v1/$hex.lock"
+    [ -e "$file" ] || : >>"$file" || return 1
+    printf '%s\n' "$file"
 }
 
-# User: hold the lease while the command runs.
+# User: hold the lease while the command runs; it looks for "$dir" itself.
 flock -s "$(lease_file "$dir")" make -C "$dir"
 
-# Deleter. `>>` never truncates; `flock -n` never waits.
-staging="$(dirname -- "$dir")/.soldr-deleting-$$-$(date +%s%N)"
-(
+# Deleter. `flock -n` never waits.
+name=".soldr-deleting-$$-$(date +%s%N)"
+staging="$(dirname -- "$dir")/$name"
+books=${SOLDR_ARTIFACT_LEASE_DIR:-$HOME/.soldr-leases}/v1
+source_lock=$(lease_file "$dir") && staging_lock=$(lease_file "$staging") && (
     flock -n -x 8 || exit 1
     still_idle "$dir" || exit 1
     flock -n -x 9 || exit 1          # also fails if both names share a file
+    printf '\n*\n' >>"$dir/.gitignore"
+    mkdir -p "$books/pending" && printf '%s' "$staging" >"$books/pending/$name"
     mv -T -- "$dir" "$staging" || exit 1
-    exec 8>&-                        # users may rebuild at the old path now
-    rm -rf -- "$staging"
-) 8>>"$(lease_file "$dir")" 9>>"$(lease_file "$staging")"
+    exec 8<&-                        # users may rebuild at the old path now
+    rm -rf -- "$staging" && rm -f -- "$books/pending/$name"
+) 8<"$source_lock" 9<"$staging_lock"
 ```

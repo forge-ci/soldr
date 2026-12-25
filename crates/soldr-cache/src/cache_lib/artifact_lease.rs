@@ -5,8 +5,17 @@
 //!
 //! - A **user** holds a shared OS lock ([`acquire_use`]) for as long as it
 //!   uses the artifact. The OS releases it when the process dies.
+//! - **Lease first, then look.** A user takes the lease and only then checks
+//!   for, creates or opens the artifact ([`ArtifactUse::state`]). Anything it
+//!   saw before may have been renamed away since.
+//! - **A user that cannot register gets [`Unprotected`].** It must fail unless
+//!   something else also says "in use" to every deleter, as Cargo's lock does
+//!   for a compile in a `target/`. Roots, shims, toolchains and services have
+//!   no such second signal.
 //! - A **deleter** calls [`delete_artifact`]: exclusive lock without waiting,
 //!   re-check under it, rename to a sibling, release, remove the renamed tree.
+//!   A `target/` goes through [`super::target_lease::delete_target`], which
+//!   has Cargo's check built in.
 //! - **Unknown means in use.** Any error before the rename keeps the artifact.
 //!
 //! Lock files live in one directory per user, outside every cache root
@@ -26,6 +35,8 @@ use crate::cache_lib::cargo_lock::lock_is_held;
 use crate::cache_lib::path_safety::is_link_or_reparse;
 use crate::cache_lib::target_registry::strip_verbatim_prefix;
 use crate::core::EnvKey;
+use crate::platform::fs::identity::file_identity;
+use crate::platform::fs::permissions::{mode, restore_mode};
 use crate::platform::host::facts::{os, HostOs};
 use kernal_api::hash::Sha256Hasher;
 use kernal_api::platform::fs::{
@@ -46,6 +57,8 @@ pub const PROTOCOL_DIR: &str = "v1";
 pub const STRIPE_HEX: usize = 4;
 /// Prefix of a tree that was renamed aside and is being removed.
 pub const STAGING_PREFIX: &str = ".soldr-deleting-";
+/// Subdirectory recording renamed trees that are still to be removed.
+const PENDING_DIR: &str = "pending";
 
 const WAIT_SLICE: Duration = Duration::from_millis(50);
 const WAIT_REPORT_AFTER: Duration = Duration::from_secs(5);
@@ -122,17 +135,100 @@ pub struct LeaseDirectory {
     dir: PathBuf,
 }
 
+/// What a user finds at the artifact's path once it holds the lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactState {
+    /// There, and the same one as when the lease was asked for, or new.
+    Present,
+    /// Not there, and was not when the lease was asked for.
+    Absent,
+    /// Was there when the lease was asked for; a deleter has since taken it.
+    /// Create it again; nothing seen before the lease still holds.
+    RenamedAway,
+}
+
+/// What can be seen of a path: absent, or present with its identity if the
+/// host can tell it (Windows cannot for directories).
+type Sighting = Option<Option<(Option<u64>, Option<u64>)>>;
+
+fn sight(path: &Path) -> Sighting {
+    fs::symlink_metadata(path).ok()?;
+    Some(
+        file_identity(path)
+            .map(|id| (id.dev.or(id.volume_serial_number), id.ino.or(id.file_index))),
+    )
+}
+
+fn state_between(before: Sighting, after: Sighting, waited: bool) -> ArtifactState {
+    match (before, after) {
+        (None, None) => ArtifactState::Absent,
+        (None, Some(_)) => ArtifactState::Present,
+        (Some(_), None) => ArtifactState::RenamedAway,
+        (Some(Some(old)), Some(new)) if new != Some(old) => ArtifactState::RenamedAway,
+        // Unidentifiable and we had to wait: assume the worst.
+        (Some(None), Some(_)) if waited => ArtifactState::RenamedAway,
+        (Some(_), Some(_)) => ArtifactState::Present,
+    }
+}
+
 /// A held shared lease on one artifact.
 #[must_use = "the artifact is only protected while the lease is held"]
 #[derive(Debug)]
 pub struct ArtifactUse {
     _lock: OwnedFileLock,
     lock_path: PathBuf,
+    state: ArtifactState,
 }
 
 impl ArtifactUse {
     pub fn lock_path(&self) -> &Path {
         &self.lock_path
+    }
+
+    /// Whether the artifact is there, looked at under the lease.
+    pub fn state(&self) -> ArtifactState {
+        self.state
+    }
+}
+
+/// The lease could not be taken, so a deleter may remove the artifact while it
+/// is in use. Deliberately not an [`io::Error`]: `?` in an `io::Result`
+/// function does not compile, and the caller has to decide. Fail, unless
+/// another signal that every deleter honours also marks the artifact in use.
+#[derive(Debug)]
+#[must_use = "an unprotected artifact must not be used silently"]
+pub struct Unprotected {
+    artifact: PathBuf,
+    cause: io::Error,
+}
+
+impl Unprotected {
+    fn new(artifact: &Path, cause: io::Error) -> Self {
+        Self {
+            artifact: artifact.to_path_buf(),
+            cause,
+        }
+    }
+
+    pub fn cause(&self) -> &io::Error {
+        &self.cause
+    }
+}
+
+impl fmt::Display for Unprotected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "could not lease {}, so a cleanup may remove it while in use: {}",
+            self.artifact.display(),
+            self.cause
+        )
+    }
+}
+
+impl std::error::Error for Unprotected {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
     }
 }
 
@@ -239,18 +335,41 @@ impl LeaseDirectory {
         Ok(self.dir.join(lock_file_name_for(&resolved, fold_case)))
     }
 
+    /// Open a lock file for locking. Read access is all a lock needs, so a
+    /// file another user created does not shut anyone out.
     fn open(&self, lock_path: &Path) -> io::Result<File> {
-        fs::create_dir_all(&self.dir)?;
-        OpenOptions::new()
-            .create(true)
-            .read(true)
+        match File::open(lock_path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            opened => return opened,
+        }
+        self.create_books()?;
+        match OpenOptions::new()
             .write(true)
-            .truncate(false)
+            .create_new(true)
             .open(lock_path)
+        {
+            // Whatever the creator's umask, others can lock it.
+            Ok(_) => add_mode(lock_path, 0o644),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        File::open(lock_path)
+    }
+
+    fn create_books(&self) -> io::Result<()> {
+        if self.dir.is_dir() {
+            return Ok(());
+        }
+        let base = self.dir.parent().filter(|base| !base.is_dir());
+        fs::create_dir_all(&self.dir)?;
+        base.into_iter()
+            .chain([self.dir.as_path()])
+            .for_each(|dir| add_mode(dir, 0o755));
+        Ok(())
     }
 
     /// Take the shared lease, waiting while a deleter holds the artifact.
-    pub fn acquire_use(&self, artifact: &Path) -> io::Result<ArtifactUse> {
+    pub fn acquire_use(&self, artifact: &Path) -> Result<ArtifactUse, Unprotected> {
         self.acquire_use_announcing(artifact, || ())
     }
 
@@ -260,15 +379,27 @@ impl LeaseDirectory {
         &self,
         artifact: &Path,
         on_wait: impl FnOnce() -> W,
-    ) -> io::Result<ArtifactUse> {
+    ) -> Result<ArtifactUse, Unprotected> {
+        let before = sight(artifact);
+        let (lock, lock_path, waited) = self
+            .lock_shared(artifact, on_wait)
+            .map_err(|error| Unprotected::new(artifact, error))?;
+        Ok(ArtifactUse {
+            _lock: lock,
+            lock_path,
+            state: state_between(before, sight(artifact), waited),
+        })
+    }
+
+    /// The shared lock, its path, and whether a deleter had to be waited out.
+    fn lock_shared<W>(
+        &self,
+        artifact: &Path,
+        on_wait: impl FnOnce() -> W,
+    ) -> io::Result<(OwnedFileLock, PathBuf, bool)> {
         let lock_path = self.lock_path(artifact)?;
         match try_lock_shared_owned(self.open(&lock_path)?) {
-            Ok(lock) => {
-                return Ok(ArtifactUse {
-                    _lock: lock,
-                    lock_path,
-                })
-            }
+            Ok(lock) => return Ok((lock, lock_path, false)),
             Err(error) if is_retryable(&error) => {}
             Err(error) => return Err(error),
         }
@@ -277,12 +408,7 @@ impl LeaseDirectory {
         let mut reported = false;
         loop {
             match lock_shared_owned_for(self.open(&lock_path)?, WAIT_SLICE) {
-                Ok(lock) => {
-                    return Ok(ArtifactUse {
-                        _lock: lock,
-                        lock_path,
-                    })
-                }
+                Ok(lock) => return Ok((lock, lock_path, true)),
                 Err(error) if is_retryable(&error) => {}
                 Err(error) => return Err(error),
             }
@@ -390,12 +516,17 @@ impl LeaseDirectory {
         // The staging lease is held until the tree is gone, so a concurrent
         // reaper leaves it alone and reaps it only if this process dies.
         let (staging, staging_lease) = self.reserve_staging(&parent, &exclusive)?;
-        match fs::rename(&resolved, &staging) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(DeleteOutcome::Missing)
-            }
-            Err(error) => return Err(unknown("rename aside", error)),
+        // A renamed tree beside a `target/` must not dirty the checkout, and
+        // must be findable if this process dies.
+        let hidden = HiddenFromGit::hide(&resolved);
+        let record = self.record_pending(&staging);
+        if let Err(error) = fs::rename(&resolved, &staging) {
+            hidden.into_iter().for_each(HiddenFromGit::undo);
+            record.iter().for_each(|record| forget(record));
+            return match error.kind() {
+                io::ErrorKind::NotFound => Ok(DeleteOutcome::Missing),
+                _ => Err(unknown("rename aside", error)),
+            };
         }
         drop(keep);
         drop(exclusive);
@@ -403,6 +534,9 @@ impl LeaseDirectory {
             hook(&staging);
         }
         let removed = remove_tree(&staging);
+        if removed.is_ok() {
+            record.iter().for_each(|record| forget(record));
+        }
         drop(staging_lease);
         self.reap_leftovers(&parent);
         Ok(match removed {
@@ -444,6 +578,53 @@ impl LeaseDirectory {
         Err(KeepReason::Unknown("no free staging name".into()))
     }
 
+    fn record_pending(&self, staging: &Path) -> Option<PathBuf> {
+        let pending = self.dir.join(PENDING_DIR);
+        let record = pending.join(staging.file_name()?);
+        fs::create_dir_all(&pending).ok()?;
+        fs::write(&record, staging.to_str()?).ok()?;
+        Some(record)
+    }
+
+    /// Remove every renamed tree, wherever it is, that these books record and
+    /// whose deleter is gone. Daemon maintenance runs this, so a killed
+    /// deleter's tree does not wait for another deletion beside it. Returns
+    /// how many were removed.
+    pub fn reap_pending(&self) -> usize {
+        let Ok(records) = fs::read_dir(self.dir.join(PENDING_DIR)) else {
+            return 0;
+        };
+        let mut reaped = 0;
+        for record in records.flatten() {
+            let Ok(text) = fs::read_to_string(record.path()) else {
+                continue;
+            };
+            let path = PathBuf::from(text);
+            // Only ever remove the tree the record is named after.
+            let named =
+                path.file_name() == Some(record.file_name().as_os_str()) && is_staging_name(&path);
+            if !named {
+                continue;
+            }
+            let Ok(Some(_lease)) = self.try_exclusive(&path) else {
+                continue;
+            };
+            match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Ok(metadata) if !is_link_or_reparse(&metadata) => match remove_tree(&path) {
+                    Ok(()) => reaped += 1,
+                    Err(error) => {
+                        warn_leftover(&path, &error);
+                        continue;
+                    }
+                },
+                _ => continue,
+            }
+            forget(&record.path());
+        }
+        reaped
+    }
+
     /// Remove renamed trees in `parent` whose deleter died. One that is still
     /// being removed is leased by its deleter and skipped. Returns how many
     /// were removed.
@@ -453,26 +634,98 @@ impl LeaseDirectory {
         };
         let mut reaped = 0;
         for entry in entries.flatten() {
-            let named = entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(STAGING_PREFIX));
             let path = entry.path();
-            if !named || !fs::symlink_metadata(&path).is_ok_and(|m| !is_link_or_reparse(&m)) {
+            if !is_staging_name(&path)
+                || !fs::symlink_metadata(&path).is_ok_and(|m| !is_link_or_reparse(&m))
+            {
                 continue;
             }
             if let Ok(Some(_lease)) = self.try_exclusive(&path) {
                 match remove_tree(&path) {
                     Ok(()) => reaped += 1,
-                    Err(error) => kernal_api::log::tracing::warn!(
-                        leftover = %path.display(),
-                        %error,
-                        "could not remove a leftover renamed artifact"
-                    ),
+                    Err(error) => warn_leftover(&path, &error),
                 }
             }
         }
         reaped
+    }
+}
+
+/// Add permission bits to something just created; never take any away.
+fn add_mode(path: &Path, bits: u32) {
+    let Some(current) = mode(path) else { return };
+    let wanted = (current & 0o7777) | bits;
+    if let Err(error) = restore_mode(path, Some(wanted)) {
+        kernal_api::log::tracing::warn!(path = %path.display(), %error, "could not open up mode");
+    }
+}
+
+fn is_staging_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(STAGING_PREFIX))
+}
+
+fn forget(record: &Path) {
+    if let Err(error) = fs::remove_file(record) {
+        warn_leftover(record, &error);
+    }
+}
+
+fn warn_leftover(path: &Path, error: &io::Error) {
+    kernal_api::log::tracing::warn!(
+        leftover = %path.display(),
+        %error,
+        "could not remove a leftover of a deletion"
+    );
+}
+
+/// A `.gitignore` with `*` written into a tree that is about to be renamed, so
+/// that git never sees the renamed tree. Undone if the rename fails.
+struct HiddenFromGit {
+    file: PathBuf,
+    previous: Option<Vec<u8>>,
+}
+
+impl HiddenFromGit {
+    /// `None` when there is nothing to hide or it cannot be done. A full disk
+    /// must not stop the deletion that would free it.
+    fn hide(tree: &Path) -> Option<Self> {
+        if !fs::symlink_metadata(tree).ok()?.is_dir() {
+            return None;
+        }
+        let file = tree.join(".gitignore");
+        let previous = match fs::symlink_metadata(&file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Ok(metadata) if metadata.is_file() && !is_link_or_reparse(&metadata) => {
+                Some(fs::read(&file).ok()?)
+            }
+            _ => return None,
+        };
+        let mut contents = previous.clone().unwrap_or_default();
+        contents.extend_from_slice(b"\n*\n");
+        let hidden = Self { file, previous };
+        match fs::write(&hidden.file, contents) {
+            Ok(()) => Some(hidden),
+            Err(_) => {
+                hidden.undo();
+                None
+            }
+        }
+    }
+
+    fn undo(self) {
+        let undone = match &self.previous {
+            Some(contents) => fs::write(&self.file, contents),
+            None => fs::remove_file(&self.file),
+        };
+        if let Err(error) = undone {
+            kernal_api::log::tracing::warn!(
+                file = %self.file.display(),
+                %error,
+                "could not restore after a failed deletion"
+            );
+        }
     }
 }
 
@@ -492,9 +745,12 @@ fn remove_tree(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Take the shared lease on `artifact` in [`LeaseDirectory::host`].
-pub fn acquire_use(artifact: &Path) -> io::Result<ArtifactUse> {
-    LeaseDirectory::host()?.acquire_use(artifact)
+/// Take the shared lease on `artifact` in [`LeaseDirectory::host`]. Do this
+/// before looking for the artifact; see [`ArtifactUse::state`].
+pub fn acquire_use(artifact: &Path) -> Result<ArtifactUse, Unprotected> {
+    LeaseDirectory::host()
+        .map_err(|error| Unprotected::new(artifact, error))?
+        .acquire_use(artifact)
 }
 
 /// Remove `artifact` if nothing is using it.
@@ -502,9 +758,8 @@ pub fn acquire_use(artifact: &Path) -> io::Result<ArtifactUse> {
 /// Takes the exclusive lease without waiting, runs `recheck` under it, renames
 /// the artifact to a sibling, releases, and removes the renamed tree. Every
 /// failure before the rename keeps the artifact. There is no in-place
-/// fallback. Cargo takes no lease, so a re-check of a `target/` must also
-/// probe Cargo's lock and return its guard (see
-/// [`super::target_lease::recheck_target_for_deletion`]).
+/// fallback. Cargo takes no lease, so a `target/` goes through
+/// [`super::target_lease::delete_target`], never through this directly.
 pub fn delete_artifact<G>(
     artifact: &Path,
     recheck: impl FnOnce(&Path) -> io::Result<Recheck<G>>,
