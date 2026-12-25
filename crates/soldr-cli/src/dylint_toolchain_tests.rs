@@ -567,36 +567,6 @@ fn apply_to_command_never_touches_build_profile_or_injects_args() {
 }
 
 #[test]
-fn dylint_build_env_appends_serial_frontend_and_keeps_library_flags_additive() {
-    let plan = sample_plan();
-    let mut command = std::process::Command::new("unused");
-    command
-        .env_remove_key(EnvKey::CargoEncodedRustflags)
-        .env_key(EnvKey::Rustflags, "-D warnings -Zthreads=8")
-        .env_key(EnvKey::CargoProfileReleaseRustflags, "--cfg library_flag")
-        .env_key(EnvKey::ZccacheFrontendJobs, "8");
-
-    plan.apply_to_command(&mut command);
-    plan.apply_to_command(&mut command);
-
-    assert_eq!(
-        crate::toolchain_dir_name::effective_command_env(&command, EnvKey::Rustflags),
-        Some("-D warnings -Zthreads=8 -Zthreads=1".into()),
-    );
-    assert_eq!(
-        crate::toolchain_dir_name::effective_command_env(
-            &command,
-            EnvKey::CargoProfileReleaseRustflags,
-        ),
-        Some("--cfg library_flag -Zthreads=1".into()),
-    );
-    assert_eq!(
-        crate::toolchain_dir_name::effective_command_env(&command, EnvKey::ZccacheFrontendJobs),
-        Some("1".into()),
-    );
-}
-
-#[test]
 fn dylint_build_env_clears_host_real_cargo_and_rustc_overrides() {
     let mut command = std::process::Command::new("unused");
     command
@@ -614,33 +584,6 @@ fn dylint_build_env_clears_host_real_cargo_and_rustc_overrides() {
             key.name()
         );
     }
-}
-
-#[test]
-fn dylint_build_env_appends_to_encoded_flags_when_present() {
-    let mut command = std::process::Command::new("unused");
-    command.env_key(
-        EnvKey::CargoEncodedRustflags,
-        "-D\x1fwarnings\x1f-Zthreads=8",
-    );
-    sample_plan().apply_to_command(&mut command);
-    assert_eq!(
-        crate::toolchain_dir_name::effective_command_env(&command, EnvKey::CargoEncodedRustflags,),
-        Some("-D\x1fwarnings\x1f-Zthreads=8\x1f-Zthreads=1".into()),
-    );
-}
-
-#[test]
-fn source_driver_build_env_preserves_caller_flags_and_adds_serial_frontend() {
-    let mut command = std::process::Command::new("unused");
-    command
-        .env_remove_key(EnvKey::CargoEncodedRustflags)
-        .env_key(EnvKey::Rustflags, "-C debuginfo=1 -Zthreads=8");
-    apply_driver_build_rustflags(&mut command, Some(Path::new("nightly/lib")));
-    assert_eq!(
-        crate::toolchain_dir_name::effective_command_env(&command, EnvKey::Rustflags),
-        Some("-C debuginfo=1 -Zthreads=8 -C link-args=-Wl,-rpath,nightly/lib -Zthreads=1".into()),
-    );
 }
 
 // -----------------------------------------------------------------

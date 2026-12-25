@@ -11,33 +11,53 @@ pub(crate) fn disable_parallel_frontend_in_cache(command: &mut std::process::Com
     command.env_key(EnvKey::ZccacheFrontendJobs, "1");
 }
 
+/// Pin Dylint to one frontend thread without changing any flag Cargo can see.
+///
+/// [`disable_parallel_frontend_in_cache`] is the pin: it stops the daemon
+/// from adding `--jobs-frontend`, and rustc alone runs one frontend thread.
+/// Cargo hashes RUSTFLAGS and profile rustflags into every unit's
+/// `-C metadata`, so adding `-Zthreads=1` here gave each dependency a second
+/// identity, and Dylint rebuilt what Clippy had just compiled on the same
+/// nightly.
+///
+/// Flags are only touched when the caller already asked for a frontend width:
+/// those differ from Clippy's anyway, and a width above one is the rustc ICE
+/// of soldr#4967.
 pub(super) fn apply_build_rustflags(command: &mut std::process::Command) {
     if let Some(mut flags) = encoded_rustflags(command) {
-        append_serial_frontend(&mut flags, "\x1f");
-        command.env_key(EnvKey::CargoEncodedRustflags, flags);
-        return;
+        if requests_frontend_width(&flags, "\x1f") {
+            append_serial_frontend(&mut flags, "\x1f");
+            command.env_key(EnvKey::CargoEncodedRustflags, flags);
+        }
+    } else {
+        override_requested_width(command, EnvKey::Rustflags);
     }
-    if let Some(mut flags) =
-        crate::toolchain_dir_name::effective_command_env(command, EnvKey::Rustflags)
-    {
-        append_serial_frontend(&mut flags, " ");
-        command.env_key(EnvKey::Rustflags, flags);
-    }
-
-    // cargo-dylint clears RUSTFLAGS when building the lint library. Profile
-    // rustflags survive that boundary and let Cargo retain the library's
-    // configured linker and the workspace's own rustflags when no env flags
-    // are set. Keep Cargo's crate-level parallelism for this rustc ICE (#4967).
-    command.env_key(EnvKey::CargoUnstableProfileRustflags, "true");
+    // cargo-dylint clears RUSTFLAGS for the lint library; these survive it.
     for key in [
         EnvKey::CargoProfileDevRustflags,
         EnvKey::CargoProfileReleaseRustflags,
     ] {
-        let mut flags =
-            crate::toolchain_dir_name::effective_command_env(command, key).unwrap_or_default();
+        override_requested_width(command, key);
+    }
+}
+
+fn override_requested_width(command: &mut std::process::Command, key: EnvKey) {
+    let Some(mut flags) = crate::toolchain_dir_name::effective_command_env(command, key) else {
+        return;
+    };
+    if requests_frontend_width(&flags, " ") {
         append_serial_frontend(&mut flags, " ");
         command.env_key(key, flags);
     }
+}
+
+/// `--jobs-frontend` is left alone: rustc rejects it next to `-Zthreads`.
+fn requests_frontend_width(flags: &std::ffi::OsStr, separator: &str) -> bool {
+    flags.to_string_lossy().split(separator).any(|flag| {
+        flag.strip_prefix("-Z")
+            .unwrap_or(flag)
+            .starts_with("threads=")
+    })
 }
 
 fn encoded_rustflags(command: &std::process::Command) -> Option<std::ffi::OsString> {
@@ -88,3 +108,7 @@ pub(crate) fn apply_driver_build_rustflags(
     append_serial_frontend(&mut flags, separator);
     command.env_key(key, flags);
 }
+
+#[cfg(test)]
+#[path = "build_flags_tests.rs"]
+mod tests;
