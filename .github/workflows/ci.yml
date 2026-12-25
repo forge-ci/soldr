@@ -760,7 +760,8 @@ jobs:
     # Bounds the shared prerequisite; cold-cache successes are normally under 3m.
     # Cold Dell runners: the build finishes near 14 min and the post-step
     # cache save then crossed 15 (release full CI 47574616657, 3 attempts).
-    timeout-minutes: 30
+    # A Dell with load 207 needed more than 30 (run 51799354879, attempt 2).
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
     steps:
