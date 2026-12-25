@@ -52,12 +52,16 @@ struct PurgeReport {
 /// names a soldr image so PID reuse can only ever make purge do nothing.
 fn purge_one(process: &crate::broker_inventory::LeakedProcess) -> PurgeOutcome {
     use crate::broker_inventory::still_soldr_process;
-    use crate::platform::process::terminate::signal_pid;
+    use crate::platform::process::terminate::ProcessHandle;
 
+    // Opened before the check, so the signals reach what was checked.
+    let Ok(target) = ProcessHandle::open(process.pid) else {
+        return PurgeOutcome::AlreadyGone;
+    };
     if !still_soldr_process(process.pid, process.role) {
         return PurgeOutcome::AlreadyGone;
     }
-    if signal_pid(process.pid, false).is_err() {
+    if target.signal(false).is_err() {
         return PurgeOutcome::Failed;
     }
     let deadline = Instant::now() + PURGE_DRAIN_DEADLINE;
@@ -70,7 +74,7 @@ fn purge_one(process: &crate::broker_inventory::LeakedProcess) -> PurgeOutcome {
     if !still_soldr_process(process.pid, process.role) {
         return PurgeOutcome::Terminated;
     }
-    match signal_pid(process.pid, true) {
+    match target.signal(true) {
         Ok(()) => PurgeOutcome::Forced,
         Err(_) => PurgeOutcome::Failed,
     }
