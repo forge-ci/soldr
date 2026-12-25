@@ -19,6 +19,17 @@ use super::stream_download::{
 };
 use crate::core::{SoldrError, SoldrPaths};
 use crate::platform::sync::AsyncMutex as Mutex;
+
+#[path = "catalogue_part_retry.rs"]
+mod part_retry;
+pub(crate) use part_retry::{PartClock, PartSleep};
+
+/// What a scheduler task reports back.
+enum PartTask {
+    Fetched(usize, Result<DownloadedAsset, SoldrError>),
+    /// The pause before a part's next attempt is over.
+    Due(usize),
+}
 /// Materialize either catalogue transport through the one blessed asset
 /// streaming boundary.  A part is deliberately one request: catalogue parts
 /// are already immutable content-addressed chunks, so applying the legacy
@@ -400,11 +411,20 @@ pub(crate) fn congestion_error(error: &SoldrError) -> bool {
 /// Start in manifest order and replenish only after a completion.  Retries
 /// live here, rather than inside a worker, so each individual overload,
 /// timeout, stall, or reset changes the AIMD window before another request is
-/// admitted.  This also keeps a retry at the back of the local ready queue:
-/// a sick part cannot monopolize the window.
+/// admitted.  A part waiting for its next attempt holds no window slot and
+/// rejoins at the back of the local ready queue: a sick part cannot
+/// monopolize the window.
 pub(crate) async fn materialize_catalogue_parts(
     cache: &Path,
     parts: &[Part],
+) -> Result<Vec<Option<DownloadedAsset>>, SoldrError> {
+    materialize_catalogue_parts_on(cache, parts, Arc::new(part_retry::TokioClock)).await
+}
+
+async fn materialize_catalogue_parts_on(
+    cache: &Path,
+    parts: &[Part],
+    clock: Arc<dyn PartClock>,
 ) -> Result<Vec<Option<DownloadedAsset>>, SoldrError> {
     let origin = multipart_origin(parts);
     let coordinator = part_coordinator();
@@ -412,10 +432,14 @@ pub(crate) async fn materialize_catalogue_parts(
     let job = Arc::new(coordinator.register().await);
     let mut ready = (0..parts.len()).collect::<VecDeque<_>>();
     let mut attempts = vec![0u32; parts.len()];
+    let mut pauses = vec![Duration::ZERO; parts.len()];
+    // Tasks in `inflight` that only wait; they take no window slot.
+    let mut waiting = 0;
+    let started = std::time::Instant::now();
     let mut shared_parts: Vec<_> = (0..parts.len()).map(|_| None).collect();
     let mut inflight = JoinSet::new();
     while !ready.is_empty() || !inflight.is_empty() {
-        while inflight.len() < window.current {
+        while inflight.len() - waiting < window.current {
             let Some(index) = ready.pop_front() else {
                 break;
             };
@@ -426,7 +450,7 @@ pub(crate) async fn materialize_catalogue_parts(
                 let admission = job.coordinator.acquire(job.id).await;
                 let result = materialize_catalogue_part(&cache, &part).await;
                 drop(admission);
-                (index, result)
+                PartTask::Fetched(index, result)
             });
         }
         let result = inflight
@@ -434,31 +458,44 @@ pub(crate) async fn materialize_catalogue_parts(
             .await
             .expect("non-empty multipart join set");
         match result {
-            Ok((index, Ok(asset))) => {
+            Ok(PartTask::Due(index)) => {
+                waiting -= 1;
+                ready.push_back(index);
+            }
+            Ok(PartTask::Fetched(index, Ok(asset))) => {
                 if asset.shared {
                     shared_parts[index] = Some(asset);
                 }
                 window = coordinator.healthy_origin(&origin).await;
             }
-            Ok((index, Err(error))) => {
+            Ok(PartTask::Fetched(index, Err(error))) => {
                 if congestion_error(&error) {
                     window = coordinator
                         .congested_origin(&origin, retry_after(&error))
                         .await;
                 }
                 attempts[index] += 1;
-                if super::retry::is_transient(&error)
-                    && attempts[index] < super::retry::FETCH_ATTEMPTS
-                {
-                    let delay = window.cooldown;
-                    if !delay.is_zero() {
-                        kernal_api::rt::tokio::time::sleep(delay).await;
-                    }
-                    ready.push_back(index);
+                let floor = window.cooldown.max(retry_after(&error).unwrap_or_default());
+                let sha256 = &parts[index].sha256;
+                let pause =
+                    part_retry::pause(&error, sha256, attempts[index], floor, pauses[index]);
+                if let Some(delay) = pause {
+                    pauses[index] += delay;
+                    waiting += 1;
+                    let sleep = clock.sleep(delay);
+                    eprintln!(
+                        "soldr: catalogue part {} attempt {} failed: {error}; retrying in {delay:?}",
+                        parts[index].number, attempts[index]
+                    );
+                    inflight.spawn(async move {
+                        sleep.await;
+                        PartTask::Due(index)
+                    });
                 } else {
                     inflight.abort_all();
                     while inflight.join_next().await.is_some() {}
-                    return Err(error);
+                    let elapsed = started.elapsed();
+                    return Err(part_retry::gave_up(error, attempts[index], elapsed));
                 }
             }
             Err(error) => {
@@ -912,3 +949,7 @@ pub(crate) fn verify_catalogue_asset_sha256(
 pub(crate) fn expected_size_matches(expected_bytes: u64, actual_bytes: u64) -> bool {
     expected_bytes == 0 || expected_bytes == actual_bytes
 }
+
+#[cfg(test)]
+#[path = "catalogue_backoff_tests.rs"]
+mod backoff_tests;

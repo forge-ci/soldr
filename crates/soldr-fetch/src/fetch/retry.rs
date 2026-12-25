@@ -147,6 +147,25 @@ where
     retry_with_backoff(what, attempts, initial_backoff, None, operation).await
 }
 
+/// The doubling schedule: `initial` after the first failure, then twice that.
+pub(crate) fn backoff_after(initial: Duration, failed: u32) -> Duration {
+    initial.saturating_mul(2u32.saturating_pow(failed.saturating_sub(1)))
+}
+
+/// The pause before the next attempt: `backoff`, lengthened to `floor`, or
+/// `None` when `spent` plus that pause would reach `budget`.
+pub(crate) fn next_pause(
+    backoff: Duration,
+    floor: Duration,
+    spent: Duration,
+    budget: Option<Duration>,
+) -> Option<Duration> {
+    let pause = backoff.max(floor);
+    budget
+        .is_none_or(|budget| spent.saturating_add(pause) < budget)
+        .then_some(pause)
+}
+
 async fn retry_with_backoff<T, F, Fut>(
     what: &str,
     attempts: u32,
@@ -158,33 +177,29 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, SoldrError>>,
 {
-    let mut backoff = initial_backoff;
     let mut attempt: u32 = 1;
     let started = std::time::Instant::now();
     loop {
-        match operation().await {
+        let err = match operation().await {
             Ok(value) => return Ok(value),
-            Err(err)
-                if attempt < attempts
-                    && is_transient(&err)
-                    // Checked *before* sleeping, so the backoff itself cannot
-                    // push past the budget and then start a fresh attempt.
-                    && total_budget.is_none_or(|budget| {
-                        started.elapsed().saturating_add(backoff) < budget
-                    }) =>
-            {
-                eprintln!(
-                    "soldr: transient error fetching {what} (attempt {attempt}/{attempts}): \
-                     {err}; retrying in {backoff:?}"
-                );
-                if !backoff.is_zero() {
-                    kernal_api::rt::tokio::time::sleep(backoff).await;
-                }
-                backoff = backoff.saturating_mul(2);
-                attempt += 1;
-            }
-            Err(err) => return Err(err),
+            Err(err) => err,
+        };
+        // Checked *before* sleeping, so the backoff itself cannot push past
+        // the budget and then start a fresh attempt.
+        let backoff = backoff_after(initial_backoff, attempt);
+        let pause = next_pause(backoff, Duration::ZERO, started.elapsed(), total_budget)
+            .filter(|_| attempt < attempts && is_transient(&err));
+        let Some(pause) = pause else {
+            return Err(err);
+        };
+        eprintln!(
+            "soldr: transient error fetching {what} (attempt {attempt}/{attempts}): \
+             {err}; retrying in {pause:?}"
+        );
+        if !pause.is_zero() {
+            kernal_api::rt::tokio::time::sleep(pause).await;
         }
+        attempt += 1;
     }
 }
 
