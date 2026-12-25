@@ -190,6 +190,7 @@
       "binary": "integration",
       "modules": [
         "cli_build_from_source",
+        "cli_cross_tools",
         "cli_ld_link",
         "cli_global_upgrade",
         "cli_maturin",
@@ -201,7 +202,7 @@
         "toolchain_redirect"
       ],
       "disposition": "native-linux-once",
-      "reason": "These sources use file and process fixtures to assert portable resolution, upgrade, and command-line policy. toolchain_redirect's redirect-manifest cache is a plain file under a temporary directory and its failover runs against loopback servers. cli_ld_link cross-links from an x86_64 Linux host (soldr#3806), so replaying it on other hosts adds nothing; forge_shared_host_units checks Cargo freshness with the Linux Forge plugin (soldr#5173), and forge_staticlib_lto builds its probe only on Linux hosts (soldr#5174)."
+      "reason": "These sources use file and process fixtures to assert portable resolution, upgrade, and command-line policy. toolchain_redirect's redirect-manifest cache is a plain file under a temporary directory and its failover runs against loopback servers. cli_cross_tools tests x86_64 glibc Linux host bundles (--print-widl / --print-dmg-tools, soldr#5299), cli_ld_link cross-links from an x86_64 Linux host (soldr#3806), so replaying them on other hosts adds nothing; forge_shared_host_units checks Cargo freshness with the Linux Forge plugin (soldr#5173), and forge_staticlib_lto builds its probe only on Linux hosts (soldr#5174)."
     },
     {
       "id": "fetch-tools-target-replay",

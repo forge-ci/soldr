@@ -208,6 +208,8 @@ mod cli_build_from_source;
 mod cli_cc;
 #[path = "../fetch_tools/cli_cc_cross.rs"]
 mod cli_cc_cross;
+#[path = "../fetch_tools/cli_cross_tools.rs"]
+mod cli_cross_tools;
 #[path = "../fetch_tools/cli_global_upgrade.rs"]
 mod cli_global_upgrade;
 #[path = "../fetch_tools/cli_ld_link.rs"]
