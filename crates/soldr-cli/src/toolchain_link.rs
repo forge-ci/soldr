@@ -108,7 +108,7 @@ pub(crate) fn write_shims(
                 created: false,
                 skip_reason: Some(SKIP_EXISTING_MATCHES.to_string()),
             }
-        } else if path.exists() && !force {
+        } else if path.exists() && !force && !crate::shim_dir::is_soldr_trampoline(&path) {
             ToolEntry {
                 name: (*tool).to_string(),
                 shim_path: path.display().to_string(),
@@ -275,6 +275,34 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+    }
+
+    /// soldr#5287: setup-soldr links without `--force`, so a script an older
+    /// soldr wrote must not count as the user's own file.
+    #[test]
+    fn write_shims_replaces_an_old_soldr_script_without_force() {
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+        let dir = tempdir("old-script");
+        let soldr = fake_soldr_binary(&dir, "old-script");
+        let shims = dir.join("shims");
+        std::fs::create_dir_all(&shims).unwrap();
+        let old = shim_path(&shims, "rustc");
+        crate::shim_dir::write_trampoline_shim(&old, Path::new("/gone/soldr")).unwrap();
+        let own = shim_path(&shims, "cargo");
+        std::fs::write(&own, "#!/bin/sh\nexec /my/cargo \"$@\"\n").unwrap();
+
+        let result = write_shims(&shims, &soldr, false).expect("write");
+
+        let entry = |tool: &str| result.iter().find(|e| e.name == tool).unwrap();
+        assert!(entry("rustc").created, "{:?}", entry("rustc"));
+        assert_eq!(std::fs::read(&old).unwrap(), std::fs::read(&soldr).unwrap());
+        assert_eq!(
+            entry("cargo").skip_reason.as_deref(),
+            Some(SKIP_EXISTING_DIFFERS)
+        );
+        assert!(std::fs::read_to_string(&own).unwrap().contains("/my/cargo"));
     }
 
     #[test]

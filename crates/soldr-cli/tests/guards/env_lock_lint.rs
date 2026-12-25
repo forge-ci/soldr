@@ -214,6 +214,13 @@ const PRODUCTION_ENV_WRITERS: &[(&str, &str)] = &[
          cli_args_tests.rs left the production write correctly bare",
     ),
     (
+        "crates/soldr-cli/src/multicall.rs",
+        "soldr#5287: argv[0] dispatch runs from `soldr_main::run` before any runtime or worker \
+         thread exists. It consumes SOLDR_ARGV0_SHIM, drops the shim directory from PATH and \
+         clears the make jobserver variables for the tool it runs. Production behaviour, visible \
+         to this lint only since its tests moved to multicall_tests.rs, which holds the barrier",
+    ),
+    (
         "crates/soldr-cli/src/toolchain_ensure.rs",
         "soldr#4845: `soldr toolchain ensure --channel` exports the channel as \
          RUSTUP_TOOLCHAIN at startup so every resolver and rustup child in the run follows \
