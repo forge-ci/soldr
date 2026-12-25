@@ -13,6 +13,7 @@
 //! The layout is the `SoldrPaths` root layout: `<root>/bin/...` and
 //! `<root>/sdk/...`, which `toolchain_lower` accepts as-is.
 
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -80,7 +81,7 @@ fn syslib(lib: &str, version: &str, slug: &str, target: Option<&str>) -> AssetSp
         version: version.to_string(),
         target: target.map(str::to_string),
         install_rel_path: format!("bin/syslib/{lib}/{version}/{slug}"),
-        stamp: ".complete".to_string(),
+        stamp: BUNDLE_STAMP.to_string(),
         url: Some(super::syslib_common::asset_url_for(lib, version, slug)),
         sha256: None,
     }
@@ -135,7 +136,7 @@ pub fn enumerate(
         version: llvm_version.clone(),
         target: None,
         install_rel_path: format!("bin/llvm-{llvm_version}"),
-        stamp: ".complete".into(),
+        stamp: BUNDLE_STAMP.into(),
         url: Some(llvm_url.into()),
         sha256: Some(llvm_sha.into()),
     });
@@ -202,7 +203,7 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
             version: version.into(),
             target: Some(target.to_string()),
             install_rel_path: format!("bin/apple-sdk/{version}/{}", shape.catalogue_slug()),
-            stamp: ".complete".into(),
+            stamp: BUNDLE_STAMP.into(),
             url: Some(super::apple_sdk::asset_url_for(version, shape)),
             sha256: None,
         });
@@ -243,7 +244,7 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
                 "sdk/{target}/xwin/{}",
                 super::xwin_cache::MANAGED_XWIN_CACHE_VERSION
             ),
-            stamp: ".complete".into(),
+            stamp: BUNDLE_STAMP.into(),
             url: Some(url.into()),
             sha256: Some(sha256.into()),
         });
@@ -254,7 +255,7 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
             version: super::MANAGED_LLVM_VERSION.into(),
             target: Some(target.to_string()),
             install_rel_path: "sdk/windows-msvc/clang-resources".into(),
-            stamp: ".complete".into(),
+            stamp: BUNDLE_STAMP.into(),
             url: Some(super::syslib_common::asset_url_for(
                 "compiler-rt",
                 super::MANAGED_LLVM_VERSION,

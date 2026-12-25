@@ -13,6 +13,7 @@
 //! Writes a human-readable summary to stdout, and when `--github-env` is set
 //! appends `KEY=VALUE` exports to that file for `$GITHUB_ENV`.
 
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -509,7 +510,7 @@ pub(crate) fn expected_state_paths(
         let zig_dir = paths
             .bin
             .join(format!("zig-{}", crate::fetch::MANAGED_ZIG_VERSION));
-        let present = zig_dir.join(".complete").is_file() || zig_dir.is_dir();
+        let present = zig_dir.join(BUNDLE_STAMP).is_file() || zig_dir.is_dir();
         entries.push(RestoreEntry {
             label: format!("zig {}", crate::fetch::MANAGED_ZIG_VERSION),
             path: zig_dir,
@@ -541,7 +542,7 @@ pub(crate) fn expected_state_paths(
                 crate::fetch::gnu_linux_toolchain::GNU_LINUX_TOOLCHAIN_VERSION,
                 target.slug()
             ),
-            present: bundle.join(".complete").is_file()
+            present: bundle.join(BUNDLE_STAMP).is_file()
                 && package
                     .join("bin")
                     .join(format!("{}-gcc", target.compiler_prefix()))
@@ -574,7 +575,7 @@ pub(crate) fn expected_state_paths(
                 crate::fetch::musl_linux_toolchain::MUSL_LINUX_TOOLCHAIN_VERSION,
                 target.slug()
             ),
-            present: bundle.join(".complete").is_file()
+            present: bundle.join(BUNDLE_STAMP).is_file()
                 && package
                     .join("bin")
                     .join(format!("{}-gcc", target.compiler_prefix()))
@@ -599,7 +600,7 @@ pub(crate) fn expected_state_paths(
         let xwin = xwin_root.join("xwin");
         entries.push(RestoreEntry {
             label: "xwin MSVC CRT + Windows SDK".to_string(),
-            present: xwin_root.join(".complete").is_file()
+            present: xwin_root.join(BUNDLE_STAMP).is_file()
                 && xwin.join("crt").join("include").is_dir()
                 && xwin.join("sdk").join("include").is_dir(),
             path: xwin_root,
@@ -640,7 +641,7 @@ pub(crate) fn expected_state_paths(
                 "MinGW-w64 cross gcc {}",
                 crate::fetch::mingw_w64_gcc::MINGW_W64_CROSS_VERSION
             ),
-            present: cross.join(".complete").is_file()
+            present: cross.join(BUNDLE_STAMP).is_file()
                 && crate::fetch::mingw_w64_gcc::cross_tool_path(&package, "gcc").is_file()
                 && crate::fetch::mingw_w64_gcc::cross_tool_path(&package, "dlltool").is_file(),
             path: package,
@@ -671,7 +672,7 @@ pub(crate) fn expected_state_paths(
                 selection.version,
                 selection.shape.catalogue_slug()
             ),
-            present: sdk.join(".complete").is_file() && sdk_dir.is_dir(),
+            present: sdk.join(BUNDLE_STAMP).is_file() && sdk_dir.is_dir(),
             path: sdk,
         });
     }

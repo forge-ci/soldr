@@ -15,6 +15,7 @@
 
 use super::llvm::{ensure_llvm_toolchain, unsupported_host_error, MANAGED_LLVM_VERSION};
 use crate::core::{SoldrError, SoldrPaths};
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use crate::platform::sync::Mutex;
 use std::collections::HashSet;
 use std::fs::File;
@@ -58,13 +59,13 @@ pub fn managed_llvm_lower_dir(paths: &SoldrPaths) -> Option<PathBuf> {
     let install_dir = managed_llvm_install_dir(paths);
     super::toolchain_lower::bin_candidates(paths, &install_dir)
         .into_iter()
-        .find(|dir| super::llvm::stamp_is_complete(&dir.join(".complete")))
+        .find(|dir| super::llvm::stamp_is_complete(&dir.join(BUNDLE_STAMP)))
 }
 
 /// Has the install in `install_dir` been fully stamped?
 #[must_use]
 pub fn llvm_install_complete(install_dir: &Path) -> bool {
-    install_dir.join(".complete").is_file()
+    install_dir.join(BUNDLE_STAMP).is_file()
 }
 
 /// The wait budget: [`LLVM_FETCH_WAIT_ENV_VAR`] seconds when it holds a

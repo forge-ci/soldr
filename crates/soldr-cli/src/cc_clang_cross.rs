@@ -9,6 +9,7 @@
 //! matter when linking (`-fuse-ld=lld`, library search paths) live in a clang
 //! `--config` file so a `-c` compile stays clean under `-Werror` (soldr#3776).
 
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use std::path::{Path, PathBuf};
 
 use kernal_api::hash::Sha256Hasher;
@@ -325,7 +326,7 @@ fn write_drivers(
     let cxx = dir.join(format!("{target}-clang++{suffix}"));
     let parent = dir.parent().unwrap();
     let _lock = crate::fetch::syslib_common::acquire_install_lock(parent, &digest)?;
-    if dir.join(".complete").is_file() {
+    if dir.join(BUNDLE_STAMP).is_file() {
         return Ok((cc, cxx));
     }
     let staging = kernal_api::fs::TemporaryDirectory::in_directory(parent, ".staging-")?;
@@ -370,7 +371,7 @@ fn write_drivers(
     if let Some(cl) = &spec.cl {
         write_msvc_tools(bin_dir, staged, &cc, target, &cl.linker_args)?;
     }
-    std::fs::write(staged.join(".complete"), &digest)?;
+    std::fs::write(staged.join(BUNDLE_STAMP), &digest)?;
     crate::platform::fs::permissions::restore_mode(staged, Some(0o755))?;
     // soldr#4185: a directory without `.complete` (killed writer, partial
     // cache restore) is never in use: readers return early only on
