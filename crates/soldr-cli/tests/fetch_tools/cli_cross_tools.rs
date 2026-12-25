@@ -43,6 +43,13 @@ fn offline_query(root: &Path, target: &str, flag: &str) -> Output {
     output(command)
 }
 
+/// The shared helper turns the catalogue off; this query needs it.
+fn fetching_query(root: &Path, target: &str, flag: &str) -> Output {
+    let mut command = query(root, target, flag);
+    command.env_remove_key(EnvKey::SoldrManifestDisable);
+    output(command)
+}
+
 fn printed_path(output: &Output) -> PathBuf {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{}: {stderr}", output.status);
@@ -126,11 +133,11 @@ fn published_bundles_compile_an_idl_and_make_a_dmg() {
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let work = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
 
-    let widl = printed_path(&output(query(
+    let widl = printed_path(&fetching_query(
         root.path(),
         "x86_64-pc-windows-msvc",
         "--print-widl",
-    )));
+    ));
     std::fs::write(
         work.path().join("probe.idl"),
         "import \"unknwn.idl\";\n\
@@ -150,11 +157,11 @@ fn published_bundles_compile_an_idl_and_make_a_dmg() {
         "asking for widl fetched the DMG tools"
     );
 
-    let bin = printed_path(&output(query(
+    let bin = printed_path(&fetching_query(
         root.path(),
         "aarch64-apple-darwin",
         "--print-dmg-tools",
-    )));
+    ));
     make_and_read_dmg(&bin, work.path());
 }
 
@@ -162,7 +169,7 @@ fn make_and_read_dmg(bin: &Path, work: &Path) {
     use soldr_platform::{fs::permissions, process::test_child::link_dir};
     let tool = |name: &str| bin.join(name);
     let stage = work.join("stage");
-    std::fs::create_dir(&stage).expect("create stage");
+    std::fs::create_dir_all(&stage).expect("create stage");
     std::fs::write(stage.join("program"), b"content").expect("write program");
     permissions::make_executable(&stage.join("program")).expect("chmod");
     let applications = Path::new("/Applications");
@@ -178,7 +185,7 @@ fn make_and_read_dmg(bin: &Path, work: &Path) {
     let build = ["--compression", "bzip2", "build", "raw", "probe.dmg"];
     run(&tool("dmg"), &build, work);
     run(&tool("dmg"), &["extract", "probe.dmg", "back"], work);
-    std::fs::create_dir(work.join("out")).expect("create out");
+    std::fs::create_dir_all(work.join("out")).expect("create out");
     run(&tool("hfsplus"), &["back", "extractall", "/", "out"], work);
 
     let out = work.join("out");

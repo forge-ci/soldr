@@ -142,7 +142,9 @@ pub(in crate::fetch) fn profiles(entry: &ManifestEntry) -> Vec<(Profile, Extract
         | "gnu-linux-toolchain"
         | "msvc"
         | "lzma"
-        | "musl-linux-toolchain", _, _, "bundle.tar.zst"] => {
+        | "musl-linux-toolchain"
+        | "widl"
+        | "libdmg-hfsplus", _, _, "bundle.tar.zst"] => {
             add("syslib-tar-zst/1", tar(), Extractor::Syslib);
         }
         _ => {}
