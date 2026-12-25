@@ -520,6 +520,11 @@ fn missing_prebuilt_driver_fails_before_cargo_dylint_launch() {
 /// A driver whose version probe hangs must be killed and reaped within the
 /// probe's deadline and its one retry — bounded failure, no orphaned child,
 /// no compiler process spawned (soldr#2436).
+///
+/// The front door downloads the pinned cargo-dylint before it probes, so the
+/// whole command has no useful time limit. The bound starts when the driver
+/// does, and the driver outlives the outer deadline, so only a kill can end
+/// the probe.
 #[test]
 fn hanging_driver_probe_is_killed_and_reaped() {
     if matches!(
@@ -538,21 +543,33 @@ fn hanging_driver_probe_is_killed_and_reaped() {
         soldr_cli::pyo3_detect::host_triple()
     );
     let hung_driver = root.join("drivers").join(channel).join("dylint-driver");
-    write_script(&hung_driver, "#!/bin/sh\nsleep 60\n".to_string());
+    // `exec` keeps the driver a single process, so its recorded pid is the one
+    // the probe has to kill.
+    let started_pids = root.join("driver.pids");
+    write_script(
+        &hung_driver,
+        format!(
+            "#!/bin/sh\necho $$ >> \"{}\"\nexec sleep 600\n",
+            started_pids.display()
+        ),
+    );
 
-    let started = std::time::Instant::now();
-    let output = command
-        .args(["dylint", "--all"])
-        .output()
-        .expect("run soldr dylint with a hanging driver probe");
-    let elapsed = started.elapsed();
+    command.args(["dylint", "--all"]);
+    let output =
+        soldr_platform::wait::output_for(&mut command, std::time::Duration::from_secs(300))
+            .expect("soldr dylint must not wait for its hanging driver");
+    // The pid file was last written when the retry's driver started. 1 s plus
+    // the 2 s retry; 30 s leaves a 10x scheduler margin.
+    let since_last_start = fs::metadata(&started_pids)
+        .and_then(|meta| meta.modified())
+        .expect("the probe must start the driver")
+        .elapsed()
+        .unwrap_or_default();
 
     assert_eq!(output.status.code(), Some(1));
-    // 1 s plus the 2 s retry; 30 s leaves a 10x scheduler margin while
-    // still proving the failure is bounded, not a hang.
     assert!(
-        elapsed < std::time::Duration::from_secs(30),
-        "hanging probe must fail bounded, took {elapsed:?}"
+        since_last_start < std::time::Duration::from_secs(30),
+        "hanging probe must fail bounded, took {since_last_start:?} after the driver started"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -564,26 +581,16 @@ fn hanging_driver_probe_is_killed_and_reaped() {
         "the source-build chokepoint must not be reached: {stderr}"
     );
 
-    // Reap check (Linux): no process may survive whose cmdline names the
-    // hung driver script. /proc scan, runtime-branched — no cfg.
-    let needle = hung_driver.display().to_string();
-    let survivors: Vec<String> = std::fs::read_dir("/proc")
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter_map(|entry| {
-                    let cmdline = entry.path().join("cmdline");
-                    std::fs::read(cmdline).ok().and_then(|bytes| {
-                        let text = String::from_utf8_lossy(&bytes).replace('\0', " ");
-                        text.contains(&needle).then_some(text)
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    // Reap check (Linux): no driver process may survive, not even as a zombie.
+    // /proc lookup, runtime-branched — no cfg.
+    let pids = fs::read_to_string(&started_pids).expect("driver pids");
+    let survivors: Vec<&str> = pids
+        .lines()
+        .filter(|pid| std::path::Path::new("/proc").join(pid).exists())
+        .collect();
     assert!(
         survivors.is_empty(),
-        "hung driver child was not reaped: {survivors:?}"
+        "hung driver processes must be killed and reaped: {survivors:?}"
     );
 }
 
