@@ -2,6 +2,7 @@
 //! lifecycle commands for soldr-daemon's embedded zccache service and its
 //! per-session journal.
 
+use super::session_fresh_units::{carry_fresh_units, record_fresh_units_in_journal};
 use crate::core::{SoldrError, SoldrPaths};
 use crate::daemon::protocol::{CacheFlushInfo, CompileStatsInfo};
 use crate::zccache::{managed_zccache_cache_dir, session_cache_dir};
@@ -409,40 +410,6 @@ fn finalize_build_session_stats_with(
     Ok(())
 }
 
-/// soldr#5211: the journal record beside the per-compile ones. It has an
-/// `event` and no `outcome`, so it is never counted as a compile.
-fn record_fresh_units_in_journal(
-    journal: &std::path::Path,
-    session: &crate::build_cache_session::BuildCacheSession,
-) {
-    use std::io::Write as _;
-    let Some(count) = session.fresh_units.get() else {
-        return;
-    };
-    let line = format!(
-        "{}\n",
-        serde_json::json!({
-            "event": "session_fresh_units",
-            "session_id": session.session_id,
-            "fresh_units": count,
-        })
-    );
-    // One write to an append handle, as the daemon's journal thread does.
-    let written = journal
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(journal)?
-                .write_all(line.as_bytes())
-        });
-    if let Err(err) = written {
-        kernal_api::log::tracing::warn!("fresh units not journaled: {err}");
-    }
-}
-
 /// Stamp the shared report so readers can detect a stale or concurrent
 /// writer if this build could not finalize its own statistics (soldr#3540).
 fn key_session_stats(mut stats: serde_json::Value, session_id: &str) -> serde_json::Value {
@@ -637,17 +604,6 @@ fn clear_session_artifacts(zccache_dir: &std::path::Path) -> Result<bool, SoldrE
         }
     }
     Ok(removed_any)
-}
-
-/// soldr#5211: rewriting a session's own report must not drop its count.
-fn carry_fresh_units(previous: Option<&serde_json::Value>, next: &mut serde_json::Value) {
-    let Some(previous) = previous.filter(|body| body.get("session_id") == next.get("session_id"))
-    else {
-        return;
-    };
-    if let Some(count) = previous.get("fresh_units") {
-        next["fresh_units"] = count.clone();
-    }
 }
 
 /// Capture final session statistics from the live daemon and resolve the

@@ -37,6 +37,20 @@ pub(crate) struct FreshUnits {
 }
 
 impl FreshUnits {
+    /// The plan for a front-door run. Without the cache there is no session to
+    /// record on; porcelain, `--debug` and packed DWARF own cargo's output.
+    pub(crate) fn for_front_door(args: &[String], cache_enabled: bool) -> Self {
+        let available = cache_enabled
+            && !super::porcelain::enabled()
+            && !super::debug_trace::enabled()
+            && !embeds_packed_dwarf();
+        Self::plan(
+            args,
+            super::subcommand::first_cargo_subcommand(args),
+            available,
+        )
+    }
+
     /// `available` is false when something else owns cargo's output.
     pub(crate) fn plan(args: &[String], subcommand: Option<&str>, available: bool) -> Self {
         Self {
@@ -71,6 +85,13 @@ impl FreshUnits {
             self.record(count);
         }
     }
+}
+
+pub(super) fn embeds_packed_dwarf() -> bool {
+    crate::core::EnvKey::SoldrEmbedPackedDwarf
+        .get_os()
+        .map(|value| crate::core::flag_value(&value.to_string_lossy()))
+        .unwrap_or(false)
 }
 
 fn mode_for(args: &[String], subcommand: Option<&str>) -> FreshUnitsMode {

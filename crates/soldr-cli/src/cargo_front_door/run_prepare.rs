@@ -109,11 +109,7 @@ async fn prepare_child_cargo(
     let scope = DylintCacheScope::new(dylint_plan.is_some(), normalized.dylint_dependency_cook);
     let (tool_bootstrap, args) =
         prepare_tool_bootstrap_and_args(&paths, &normalized.args, early_bootstrap, scope).await?;
-    let fresh_units = fresh_units::FreshUnits::plan(
-        &args,
-        subcommand::first_cargo_subcommand(&args),
-        cache_enabled && !porcelain::enabled() && !debug_trace::enabled() && !embeds_packed_dwarf(),
-    );
+    let fresh_units = fresh_units::FreshUnits::for_front_door(&args, cache_enabled);
     let (mut command, cargo_job_budget) = build_child_cargo_command(&ChildCargoSpec {
         fresh_units: fresh_units.mode(),
         args: &args,
@@ -875,7 +871,7 @@ fn run_pre_spawn_checks(
     // a cache setting.
     let capture_cargo_artifacts = build_like_cargo
         && !cargo_args_have_message_format(args)
-        && embeds_packed_dwarf();
+        && fresh_units::embeds_packed_dwarf();
     if capture_cargo_artifacts {
         // Cargo's JSON stream is line-oriented and preserves rendered
         // diagnostics in the message payload. It lets us build an exact
@@ -896,13 +892,6 @@ fn run_pre_spawn_checks(
         scrub_stale_fallback_notices(cache_plan, args);
     }
     Ok(capture_cargo_artifacts)
-}
-
-fn embeds_packed_dwarf() -> bool {
-    crate::core::EnvKey::SoldrEmbedPackedDwarf
-        .get_os()
-        .map(|value| crate::core::flag_value(&value.to_string_lossy()))
-        .unwrap_or(false)
 }
 
 /// The low-disk advisory and the host-volume disk watchdog.
