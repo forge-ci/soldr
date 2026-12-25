@@ -10,5 +10,4 @@ mod generations;
 mod journal_hygiene;
 mod pid_liveness;
 mod root_acquire;
-#[cfg(target_os = "linux")]
 mod signal_targets;

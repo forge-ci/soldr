@@ -97,6 +97,11 @@ mod signal_targets_tests {
         std::fs::write("survived", "").expect("marker");
     }
 
+    /// Thread ids that answer `kill` are a Linux trait.
+    fn not_linux() -> bool {
+        crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux
+    }
+
     struct Harness {
         temp: kernal_api::fs::TemporaryDirectory,
     }
@@ -166,16 +171,25 @@ mod signal_targets_tests {
 
     #[test]
     fn a_claim_naming_the_callers_own_thread_is_never_signalled() {
+        if not_linux() {
+            return;
+        }
         Harness::new().run_caller("preflight\n0\n0");
     }
 
     #[test]
     fn signal_pid_refuses_a_thread_id() {
+        if not_linux() {
+            return;
+        }
         Harness::new().run_caller("signal\n0\n0");
     }
 
     #[test]
     fn a_claim_naming_another_processs_thread_is_never_signalled() {
+        if not_linux() {
+            return;
+        }
         let harness = Harness::new();
         let (mut victim, tid) = harness.victim();
         harness.run_caller(&format!("preflight\n{tid}\n0"));
@@ -186,6 +200,9 @@ mod signal_targets_tests {
     /// written it.
     #[test]
     fn a_process_started_after_the_claim_is_never_signalled() {
+        if not_linux() {
+            return;
+        }
         let harness = Harness::new();
         let (mut victim, _) = harness.victim();
         harness.run_caller(&format!("preflight\n{}\n1", victim.0.id()));
@@ -195,6 +212,9 @@ mod signal_targets_tests {
     /// The guard rails must not disarm displacement of a real stale daemon.
     #[test]
     fn a_live_claimed_daemon_is_still_displaced() {
+        if not_linux() {
+            return;
+        }
         let harness = Harness::new();
         let (mut victim, _) = harness.victim();
         let pid = victim.0.id();
