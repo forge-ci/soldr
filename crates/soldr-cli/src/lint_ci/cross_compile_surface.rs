@@ -345,7 +345,7 @@ mod tests {
         for text in [
             format!("\"\"\"Windows tests.\n\n{prose}\n\"\"\"\n"),
             format!("#!/usr/bin/env python3\ndef f():\n    r'''{prose}'''\n    return 1\n"),
-            format!("class A:\n    \"\"\"\n    cargo xwin build\n    \"\"\"\n"),
+            "class A:\n    \"\"\"\n    cargo xwin build\n    \"\"\"\n".to_string(),
             "print(\"run cargo xwin build --target x86_64-pc-windows-msvc\")\n".to_string(),
             "NAMES = [\"cargo-xwin\", \"cargo-zigbuild\"]\n".to_string(),
             "subprocess.run([\"git\", \"commit\", \"-m\", \"drop cargo xwin\"])\n".to_string(),
