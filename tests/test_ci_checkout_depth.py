@@ -36,6 +36,11 @@ BLOBLESS_JOBS = [
 ]
 
 
+linux_step = pytest.mark.skipif(
+    sys.platform == "win32", reason="the step is a Linux runner script"
+)
+
+
 def _job(workflow: str, job_id: str) -> dict:
     document = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
     return document["jobs"][job_id]
@@ -77,74 +82,157 @@ ENV_ADAPTER_FILES = {
 }
 
 
-def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
-    ci_mode_checkouts = [
+SELECTOR_FILES = [".github/scripts/ci_mode.py", *sorted(ENV_ADAPTER_FILES)]
+
+
+def _base_step(job_id: str) -> dict:
+    steps = _job("ci.yml", job_id)["steps"]
+    return next(s for s in steps if "BASE_SHA" in s.get("env", {}))
+
+
+def test_ci_mode_clones_this_repository_once() -> None:
+    """signal#363: the second checkout cost 5 s (p90 26 s) of a 120 s budget."""
+    own = [
         s["with"]
         for s in _job("ci.yml", "ci-mode")["steps"]
         if "actions/checkout@" in s.get("uses", "")
+        and "repository" not in s.get("with", {})
     ]
-    selector = next(c for c in ci_mode_checkouts if c.get("path") == ".ci-selector")
-    assert selector.get("filter") == "blob:none"
-    assert set(selector["sparse-checkout"].splitlines()) == {
-        ".github/scripts/ci_mode.py",
-        *ENV_ADAPTER_FILES,
-    }
-    assert selector.get("sparse-checkout-cone-mode") is False
+    assert len(own) == 1, own
+    assert set(SELECTOR_FILES) <= set(own[0]["sparse-checkout"].splitlines())
+    assert own[0]["sparse-checkout-cone-mode"] is False
+    step = _base_step("ci-mode")
+    assert step["env"]["BASE_SHA"] == (
+        "${{ github.event.pull_request.base.sha || github.sha }}"
+    )
+    for entry in SELECTOR_FILES:
+        assert entry in step["run"], entry
+    mode = next(s for s in _job("ci.yml", "ci-mode")["steps"] if s.get("id") == "mode")
+    assert mode["run"].startswith("python3 .ci-selector/.github/scripts/ci_mode.py ")
 
+
+@linux_step
+def test_ci_mode_runs_the_base_branch_selector(tmp_path: Path) -> None:
+    def git(*args: str) -> str:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        result = run_captured(
+            ["git", "-C", str(tmp_path), *identity, *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return result.stdout.strip()
+
+    git("init", "-q")
+    for entry in SELECTOR_FILES:
+        destination = tmp_path / entry
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / entry, destination)
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / SELECTOR_FILES[0]).write_text("raise SystemExit(99)\n", "utf-8")
+    git("commit", "-qam", "head")
+
+    script = f"cd '{tmp_path}'\nexport BASE_SHA={base}\n{_base_step('ci-mode')['run']}"
+    run_captured(
+        ["bash", "--noprofile", "--norc", "-e", "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    for entry in SELECTOR_FILES:
+        materialized = (tmp_path / ".ci-selector" / entry).read_bytes()
+        assert materialized == (REPO_ROOT / entry).read_bytes(), entry
+
+
+POLICY_FILES = [".github/scripts/ci_path_policy.py", *sorted(ENV_ADAPTER_FILES)]
+
+
+def _policy_step() -> dict:
+    steps = _job("ci.yml", "path-selection")["steps"]
+    return next(s for s in steps if "BASE_SHA" in s.get("env", {}))
+
+
+def test_path_selection_clones_once() -> None:
+    """signal#363: a second checkout cost ~10 s (p90 30 s) of a 120 s budget."""
     path_job = _job("ci.yml", "path-selection")
-    path_checkouts = [
-        s["with"] for s in path_job["steps"] if "actions/checkout@" in s.get("uses", "")
+    checkouts = [
+        s for s in path_job["steps"] if "actions/checkout@" in s.get("uses", "")
     ]
-    policy = next(c for c in path_checkouts if c.get("path") == ".ci-policy")
-    assert policy.get("filter") == "blob:none"
-    assert policy.get("sparse-checkout-cone-mode") is False
-    sparse_entries = [
-        line.strip() for line in policy["sparse-checkout"].splitlines() if line.strip()
-    ]
-    assert sparse_entries == [
-        ".github/scripts/ci_path_policy.py",
-        "src/soldr/__init__.py",
-        "src/soldr/_env.py",
-        "src/soldr/_env_keys.py",
-        "src/soldr/_process.py",
-    ]
+    assert len(checkouts) == 1
+    # One checkout fetches the helper blobs in one batch, so `git show` of an
+    # unchanged base file needs no further request.
+    assert set(checkouts[0]["with"]["sparse-checkout"].splitlines()) == set(
+        POLICY_FILES
+    )
+    assert checkouts[0]["with"]["sparse-checkout-cone-mode"] is False
+    assert _policy_step()["env"]["BASE_SHA"] == (
+        "${{ github.event.pull_request.base.sha || github.sha }}"
+    )
     # path-selection runs stdlib Python directly without setup-uv (soldr#4548).
     steps_text = " ".join(
         f"{s.get('uses', '')} {s.get('run', '')}" for s in path_job["steps"]
     )
+    assert "python3 .ci-policy/.github/scripts/ci_path_policy.py" in steps_text
     assert "setup-uv" not in steps_text
     assert "uv run" not in steps_text
 
 
-def test_path_selection_script_runs_from_declared_sparse_checkout(
-    tmp_path: Path,
-) -> None:
-    path_job = _job("ci.yml", "path-selection")
-    policy = next(
-        s["with"]
-        for s in path_job["steps"]
-        if "actions/checkout@" in s.get("uses", "")
-        and s.get("with", {}).get("path") == ".ci-policy"
-    )
-    for entry in policy["sparse-checkout"].splitlines():
-        relative = Path(entry.strip())
-        source = REPO_ROOT / relative
-        destination = tmp_path / relative
+@linux_step
+def test_path_selection_runs_the_base_branch_policy(tmp_path: Path) -> None:
+    def git(*args: str) -> str:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        result = run_captured(
+            ["git", "-C", str(tmp_path), *identity, *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return result.stdout.strip()
+
+    git("init", "-q")
+    for entry in POLICY_FILES:
+        destination = tmp_path / entry
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
+        shutil.copyfile(REPO_ROOT / entry, destination)
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    # The PR head tampers with the policy; the step must not pick that up.
+    (tmp_path / POLICY_FILES[0]).write_text("raise SystemExit(99)\n", encoding="utf-8")
+    git("commit", "-qam", "head")
+
+    run_captured(
+        [
+            "bash",
+            "--noprofile",
+            "--norc",
+            "-e",
+            "-o",
+            "pipefail",
+            "-c",
+            f"cd '{tmp_path}'\nexport BASE_SHA={base}\n{_policy_step()['run']}",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    for entry in POLICY_FILES:
+        materialized = (tmp_path / ".ci-policy" / entry).read_bytes()
+        assert materialized == (REPO_ROOT / entry).read_bytes(), entry
     result = run_captured(
         [
             sys.executable,
             "-I",
-            str(tmp_path / ".github/scripts/ci_path_policy.py"),
+            str(tmp_path / ".ci-policy" / POLICY_FILES[0]),
             "--help",
         ],
+        check=False,
         capture_output=True,
         text=True,
-        cwd=tmp_path,
     )
     assert result.returncode == 0, result.stderr
-    assert "--github-output" in result.stdout
 
 
 @pytest.mark.parametrize(

@@ -215,14 +215,14 @@ def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
     assert router["timeout-minutes"] <= 2
     assert router["continue-on-error"] is True
     assert "container" not in router and "services" not in router
-    checkout = next(
-        step
-        for step in router["steps"]
-        if str(step.get("uses", "")).startswith("actions/checkout@")
+    # signal#363: no checkout; one bounded fetch of the script at the same commit.
+    assert not any("uses" in step for step in router["steps"][:2])
+    fetch = router["steps"][0]
+    assert fetch["env"]["SOURCE_SHA"] == (
+        "${{ github.event.pull_request.head.sha || github.sha }}"
     )
-    assert (
-        checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
-    )
+    for flag in ("-fsS", "--fail-early", "--max-time", "--retry-max-time"):
+        assert flag in fetch["run"], flag
     policy = next(step for step in router["steps"] if step.get("id") == "policy")
     assert "forge_route.py" in policy["run"]
     # Lint's short-lived Signal lease must be reserved just-in-time after

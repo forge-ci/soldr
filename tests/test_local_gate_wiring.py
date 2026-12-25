@@ -48,6 +48,8 @@ def test_one_ci_lint_ref_everywhere() -> None:
         text = (ROOT / site).read_text(encoding="utf-8")
         pinned = set(re.findall(r"zackees/ci\.yml@([0-9a-f]{40})", text))
         refs = re.findall(r"repository: zackees/ci\.yml\n\s+ref: ([0-9a-f]{40})", text)
+        # signal#363: ci-pre downloads the pinned tarball instead of cloning it.
+        refs += re.findall(r"CI_LINT_SHA: ([0-9a-f]{40})", text)
         assert pinned | set(refs), f"{site}: no ci-lint pin found"
         assert pinned | set(refs) == {ref}, (
             f"{site}: pins {pinned | set(refs)} != ci.toml {ref}"
