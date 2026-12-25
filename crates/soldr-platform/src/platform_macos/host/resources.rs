@@ -142,17 +142,36 @@ fn available_bytes(page_counts: [u64; 4], page_size: u64) -> Option<u64> {
 
 /// Per-process memory usage breakdown for `pid`, in bytes (soldr#5009).
 ///
-/// macOS currently falls back to `ps -o rss=` for both `vm_rss_bytes` and
-/// `private_bytes` until Mach `task_vm_info` (`phys_footprint`) is wired.
+/// `private_bytes` is the physical footprint, which leaves out clean
+/// file-backed pages: `ps` counts them, so a broker that had only mapped a
+/// large executable used to breach the memory ceiling (soldr#5307). It falls
+/// back to the total when the kernel refuses the reading.
 pub fn process_memory_usage(pid: u32) -> Option<crate::host::resources::ProcessMemoryUsage> {
     let vm_rss_bytes = process_rss_bytes(pid)?;
     Some(crate::host::resources::ProcessMemoryUsage {
         vm_rss_bytes,
-        private_bytes: vm_rss_bytes,
+        private_bytes: phys_footprint_bytes(pid).unwrap_or(vm_rss_bytes),
         rss_anon_bytes: None,
         rss_file_bytes: None,
         rss_shmem_bytes: None,
     })
+}
+
+/// Physical footprint of `pid` in bytes, from `proc_pid_rusage`: anonymous,
+/// compressed and dirty memory charged to the process. `None` if the process
+/// has exited or belongs to another user.
+fn phys_footprint_bytes(pid: u32) -> Option<u64> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // SAFETY: `info` is writable storage of exactly the type that the
+    // `RUSAGE_INFO_V4` flavor fills.
+    let status =
+        unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: the storage was zeroed, and the successful call filled it.
+    Some(unsafe { info.assume_init() }.ri_phys_footprint)
 }
 
 /// Resident set size for `pid`, in bytes.
@@ -200,5 +219,62 @@ mod available_memory_tests {
     fn live_mach_probe_reports_nonzero_available_memory() {
         let available = probe_available_memory().unwrap_or_else(|why| panic!("probe: {why}"));
         assert!(available > 0);
+    }
+}
+
+#[cfg(test)]
+mod process_memory_tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    const MAPPED_BYTES: usize = 128 * 1024 * 1024;
+
+    /// soldr#5307: resident pages of a mapped file count towards the total,
+    /// never towards the private figure that the memory ceiling enforces.
+    #[test]
+    fn a_mapped_file_is_resident_but_not_private() {
+        let path =
+            std::env::temp_dir().join(format!("soldr-phys-footprint-{}", std::process::id()));
+        std::fs::write(&path, vec![1_u8; MAPPED_BYTES]).expect("write the file to map");
+        let file = std::fs::File::open(&path).expect("open the file to map");
+        let before = process_memory_usage(std::process::id()).expect("usage before mapping");
+
+        // SAFETY: a fresh read-only mapping of a file at least this long.
+        let mapping = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                MAPPED_BYTES,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(mapping, libc::MAP_FAILED, "map the file");
+        // SAFETY: the mapping is live, readable and `MAPPED_BYTES` long.
+        let bytes = unsafe { std::slice::from_raw_parts(mapping.cast::<u8>(), MAPPED_BYTES) };
+        let touched: u64 = bytes.iter().step_by(4096).map(|b| u64::from(*b)).sum();
+        assert_eq!(touched, (MAPPED_BYTES / 4096) as u64);
+        let after = process_memory_usage(std::process::id()).expect("usage while mapped");
+
+        // SAFETY: unmaps exactly the mapping made above; `bytes` is not used again.
+        assert_eq!(unsafe { libc::munmap(mapping, MAPPED_BYTES) }, 0);
+        std::fs::remove_file(&path).expect("remove the mapped file");
+
+        let half = (MAPPED_BYTES / 2) as u64;
+        assert!(
+            after.vm_rss_bytes > before.vm_rss_bytes + half,
+            "the mapping must be resident: {before:?} -> {after:?}"
+        );
+        assert!(
+            after.private_bytes < before.private_bytes + half,
+            "a clean file mapping must not count as private: {before:?} -> {after:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_real_process_has_a_footprint() {
+        assert_eq!(phys_footprint_bytes(u32::MAX), None);
+        assert!(phys_footprint_bytes(std::process::id()).is_some_and(|bytes| bytes > 0));
     }
 }

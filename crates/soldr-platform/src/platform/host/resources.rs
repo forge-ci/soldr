@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Private non-file resident memory (`RssAnon + RssShmem` on Linux,
-/// `PrivateUsage` on Windows, `VmRSS` fallback elsewhere, soldr#5009).
+/// `PrivateUsage` on Windows, `phys_footprint` on macOS, soldr#5009).
 ///
 /// Distinct from [`TotalRssBytes`] and [`FileMappedBytes`] so memory ceilings
 /// enforced against private heap/anonymous memory cannot accidentally be passed
@@ -106,7 +106,7 @@ pub struct ProcessMemoryUsage {
     /// Private non-file memory enforced by the RSS ceiling watchdog:
     /// `RssAnon + RssShmem` on Linux (falling back to `vm_rss_bytes` when
     /// `/proc/<pid>/status` omits `RssAnon`), `PrivateUsage` on Windows, and
-    /// `vm_rss_bytes` on macOS.
+    /// `phys_footprint` on macOS (soldr#5307; `vm_rss_bytes` if unreadable).
     pub private_bytes: u64,
     /// Linux `RssAnon` (resident anonymous memory) in bytes, when available.
     pub rss_anon_bytes: Option<u64>,
