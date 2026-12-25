@@ -32,6 +32,11 @@ pub fn hard_link_count(file: &std::fs::File) -> std::io::Result<u64> {
     Ok(u64::from(unsafe { info.assume_init() }.nNumberOfLinks))
 }
 
+/// Windows has no atomic swap of two directory entries.
+pub fn exchange(_a: &Path, _b: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// Create a symlink at `dest` pointing at `target`.
 ///
 /// The target string is converted to backslash separators: NTFS reparse
