@@ -51,13 +51,14 @@ async fn slow_write_child() {
         Box::new(move |path, bytes| {
             let _ = entered_tx.send(());
             // Returns at once for every write after `release` is dropped.
-            let _ = released.recv();
+            let _ = crate::platform::wait::recv_for(&released, Duration::from_secs(600));
             write(path, bytes)
         }),
     )
     .expect("writer thread");
     assert!(appender.append(&path, line(0)));
-    entered.recv().expect("the writer reaches the file");
+    crate::platform::wait::recv_for(&entered, Duration::from_secs(60))
+        .expect("the writer reaches the file");
 
     // Several watchdog ticks past the 1 s limit, with the write still stalled.
     kernal_api::rt::tokio::time::sleep(Duration::from_secs(4)).await;

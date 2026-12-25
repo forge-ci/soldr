@@ -8,16 +8,22 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::time::Duration;
 
-use kernal_api::rt::tokio::sync::{mpsc, oneshot};
-use kernal_api::rt::tokio::time::timeout;
+use kernal_api::rt::tokio::sync::oneshot;
+use kernal_api::rt::tokio::time::{sleep, timeout};
+
+use crate::platform::wait::{recv_for, WaitError};
 
 /// Bounded so a stalled disk cannot grow memory without limit.
 pub(crate) const QUEUE_CAPACITY: usize = 4096;
 
 /// How long daemon shutdown waits for queued lines to reach their files.
 pub(crate) const SHUTDOWN_FLUSH_LIMIT: Duration = Duration::from_secs(5);
+
+/// How often an async caller retries a full queue.
+const FULL_QUEUE_RETRY: Duration = Duration::from_millis(5);
 
 /// Appends one complete line to a file; runs on the writer thread only.
 pub(crate) type Sink = Box<dyn FnMut(&Path, &[u8]) -> std::io::Result<()> + Send>;
@@ -43,18 +49,23 @@ enum Command {
 }
 
 pub(crate) struct LineAppender {
-    tx: mpsc::Sender<Command>,
+    tx: SyncSender<Command>,
     dropped: AtomicU64,
 }
 
 impl LineAppender {
     /// Start the writer thread. It drains the queue before exiting.
     pub(crate) fn start(name: &str, mut sink: Sink) -> std::io::Result<Self> {
-        let (tx, mut rx) = mpsc::channel(QUEUE_CAPACITY);
+        let (tx, rx) = sync_channel(QUEUE_CAPACITY);
         std::thread::Builder::new()
             .name(name.to_string())
             .spawn(move || {
-                while let Some(command) = rx.blocking_recv() {
+                loop {
+                    let command = match recv_for(&rx, Duration::from_secs(1)) {
+                        Ok(command) => command,
+                        Err(WaitError::TimedOut(_)) => continue,
+                        Err(WaitError::Disconnected) => break,
+                    };
                     match command {
                         Command::Line {
                             path,
@@ -95,33 +106,37 @@ impl LineAppender {
     }
 
     /// Queue a line and wait until it is written, so a reader sees it as soon
-    /// as this returns `true`. Waits at most `limit` for queue space (dropping
-    /// the line after it) and again for the write (the line stays queued).
+    /// as this returns `true`. A full queue drops and counts the line; after
+    /// `limit` the wait ends and the line stays queued.
     pub(crate) async fn append_and_wait(
         &self,
         path: &Path,
         line: Vec<u8>,
         limit: Duration,
     ) -> bool {
-        let Ok(Ok(slot)) = timeout(limit, self.tx.reserve()).await else {
-            self.count_drop(path);
-            return false;
-        };
         let (written, done) = oneshot::channel();
-        slot.send(Command::Line {
+        let command = Command::Line {
             path: path.to_path_buf(),
             line,
             written: Some(written),
-        });
+        };
+        if self.tx.try_send(command).is_err() {
+            self.count_drop(path);
+            return false;
+        }
         matches!(timeout(limit, done).await, Ok(Ok(())))
     }
 
     /// Wait until every line queued before this call has been written.
     pub(crate) async fn flush(&self) {
         let (done, flushed) = oneshot::channel();
-        if self.tx.send(Command::Flush(done)).await.is_ok() {
-            let _ = flushed.await;
+        let mut command = Command::Flush(done);
+        while let Err(TrySendError::Full(back)) = self.tx.try_send(command) {
+            command = back;
+            sleep(FULL_QUEUE_RETRY).await;
         }
+        // A stopped writer drops `done`, which also ends this wait.
+        let _ = flushed.await;
         if self.dropped() > 0 {
             kernal_api::log::tracing::warn!(dropped = self.dropped(), "writer queue dropped lines");
         }
