@@ -205,6 +205,7 @@ def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_g
             ),
         )
         monkeypatch.setattr(push_lint, "fetch_base", lambda _rem, _br: "b" * 40)
+        monkeypatch.setattr(push_lint, "check_rustfmt", lambda: 0)
         monkeypatch.setattr(push_lint, "run_lint", lambda _base, _changed: 0)
 
     # Dirty tree before run -> refused.

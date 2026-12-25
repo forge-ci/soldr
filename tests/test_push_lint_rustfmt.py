@@ -48,3 +48,18 @@ def test_main_runs_rustfmt_before_lint_and_attests_only_when_it_passes(
     assert push_lint.main() == fmt_status
     expected = ["rustfmt"] if fmt_status else ["rustfmt", "lint", "stamp"]
     assert events == expected
+
+
+def test_missing_soldr_fails_closed_with_a_message(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    push_lint = load_script_module("ci/push_lint.py", "push_lint_no_soldr_test")
+
+    def no_soldr(cmd: list[str], *, cwd: Path, check: bool) -> SimpleNamespace:
+        raise FileNotFoundError(2, "No such file or directory", cmd[0])
+
+    monkeypatch.setattr(push_lint.subprocess, "run", no_soldr)
+
+    assert push_lint.check_rustfmt() != 0
+    assert "soldr is not on PATH" in capsys.readouterr().err
