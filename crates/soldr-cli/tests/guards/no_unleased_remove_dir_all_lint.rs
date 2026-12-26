@@ -23,226 +23,332 @@ const GUARDED_DELETE: (&str, &str) = (
     "remove_tree",
 );
 
-/// Production users that predate the lease module, as `(file, function)`.
-const NOT_YET_LEASED: &[(&str, &str)] = &[
-    (
+/// What a listed function removes. There is no kind for "a whole `target/`,
+/// that is fine": a new deleter of one calls `target_lease::delete_target`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Removes {
+    /// A cache, store, staging or temporary folder.
+    NotATarget,
+    /// Parts of a `target/`, never the folder itself.
+    InsideATarget,
+    /// A soldr root, after `target_lease::lock_root_for_deletion` moved it aside.
+    LeasedSoldrRoot,
+    /// A whole `target/` that still goes without `delete_target` (soldr#5327).
+    /// [`WHOLE_TARGETS_LEFT`] pins these: the list only shrinks.
+    WholeTarget,
+}
+use Removes::{InsideATarget, LeasedSoldrRoot, NotATarget, WholeTarget};
+
+struct Unleased(&'static str, &'static str, Removes);
+
+/// Production users that do not delete through the lease module.
+const NOT_YET_LEASED: &[Unleased] = &[
+    Unleased(
         "crates/soldr-cache/src/cache_lib/cargo_target_gc.rs",
         "sweep_candidate",
+        WholeTarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cache/src/cache_lib/cook_gc.rs",
         "remove_unpacked_base",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cache/src/cache_lib/dylint_libraries_gc.rs",
         "evict_entry",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cache/src/cache_lib/dylint_libraries_gc.rs",
         "evict_inner_variant_dir",
+        NotATarget,
     ),
-    ("crates/soldr-cache/src/cache_lib/gc.rs", "purge_one"),
-    (
-        "crates/soldr-cache/src/cache_lib/gc.rs",
-        "delete_candidate_dir",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/gc.rs",
-        "detach_candidate_dir",
-    ),
-    (
-        "crates/soldr-cache/src/cache_lib/gc.rs",
-        "reclaim_detached_candidate",
-    ),
-    (
+    Unleased(
         "crates/soldr-cache/src/cache_lib/load_replay.rs",
         "apply_cache_tombstones",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cache/src/cache_lib/pep517_gc.rs",
         "sweep_root",
+        WholeTarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cache/src/cache_lib/prune_target.rs",
         "delete_entry",
+        InsideATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cache/src/cache_lib/retired_versions_gc.rs",
         "evict_retired_dir",
+        NotATarget,
     ),
-    ("crates/soldr-cache/src/cache_lib/snapshot_store.rs", "gc"),
-    (
+    Unleased(
+        "crates/soldr-cache/src/cache_lib/snapshot_store.rs",
+        "gc",
+        NotATarget,
+    ),
+    Unleased(
         "crates/soldr-cache/src/cache_lib/strip_target.rs",
         "delete_entry",
+        InsideATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cache/src/cache_lib/trash_gc.rs",
         "sweep_trash",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/blessed_build.rs",
         "sweep_mismatched_cmake_build_dirs",
+        InsideATarget,
     ),
-    ("crates/soldr-cli/src/broker_daemon_disk.rs", "remove_entry"),
-    (
+    Unleased(
+        "crates/soldr-cli/src/broker_daemon_disk.rs",
+        "remove_entry",
+        NotATarget,
+    ),
+    Unleased(
         "crates/soldr-cli/src/build_from_source_cmd.rs",
         "execute_plan",
+        NotATarget,
     ),
-    ("crates/soldr-cli/src/cc_clang_cross.rs", "write_drivers"),
-    (
+    Unleased(
+        "crates/soldr-cli/src/cc_clang_cross.rs",
+        "write_drivers",
+        NotATarget,
+    ),
+    Unleased(
         "crates/soldr-cli/src/dylint_library_store.rs",
         "link_libraries_dir",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/dylint_library_store.rs",
         "retire_duplicate_real_variant_dir",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/dylint_library_store.rs",
         "scrub_promoted_build_script_fingerprints",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/dylint_library_store_gc.rs",
         "prune_with_decisions",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/lint_steps_parallel.rs",
         "prune_ephemeral_target_dir",
+        WholeTarget,
     ),
-    ("crates/soldr-cli/src/logs_retention.rs", "prune_history"),
-    ("crates/soldr-cli/src/shim_dir.rs", "drop"),
-    (
+    Unleased(
+        "crates/soldr-cli/src/logs_retention.rs",
+        "prune_history",
+        NotATarget,
+    ),
+    Unleased("crates/soldr-cli/src/shim_dir.rs", "drop", NotATarget),
+    Unleased(
         "crates/soldr-cli/src/shim_dir.rs",
         "prune_stale_sibling_shim_dirs",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/cache/mod.rs",
         "clear_zccache_cache_in",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/cache/mod.rs",
         "remove_soldr_artifact_dir",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/cache/release_worktree.rs",
         "release_worktree",
+        WholeTarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/cache/trim.rs",
         "remove_incremental_dirs",
+        InsideATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/cargo_front_door/cook_sibling_seed.rs",
         "cleanup_stale_staging_dirs",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/cargo_front_door/environment_and_cleanup.rs",
         "cleanup_target_incremental_dirs_after_aborted_build",
+        InsideATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/ci_test/test_pressure.rs",
         "remove_dir",
+        NotATarget,
     ),
-    ("crates/soldr-cli/src/gc/auto.rs", "sweep_stale_scratch"),
-    ("crates/soldr-cli/src/gc/mod.rs", "remove_target_dir"),
-    ("crates/soldr-cli/src/gc/orphan_roots.rs", "reclaim"),
-    (
-        "crates/soldr-cli/src/gc/pressure.rs",
-        "reclaim_one_pressure_entry",
+    Unleased(
+        "crates/soldr-cli/src/gc/auto.rs",
+        "sweep_stale_scratch",
+        NotATarget,
     ),
-    (
+    Unleased(
+        "crates/soldr-cli/src/gc/orphan_roots.rs",
+        "reclaim",
+        LeasedSoldrRoot,
+    ),
+    Unleased(
         "crates/soldr-cli/src/gc/purge.rs",
         "run_gc_purge_registry_src_command",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/gc/purge.rs",
         "run_gc_purge_git_checkouts_command",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-cli/src/gc/purge.rs",
         "delete_path_within_target",
+        InsideATarget,
     ),
-    ("crates/soldr-cli/src/gc/purge.rs", "delete_path"),
-    (
-        "crates/soldr-cli/src/gc/stale_targets.rs",
-        "reclaim_one_stale_target",
+    Unleased(
+        "crates/soldr-cli/src/gc/purge.rs",
+        "delete_path",
+        InsideATarget,
     ),
-    (
-        "crates/soldr-cli/src/gc/stale_targets.rs",
-        "reclaim_idle_private_roots",
-    ),
-    (
+    Unleased(
         "crates/soldr-cli/src/gc/stale_versions.rs",
         "sweep_stale_versions",
+        NotATarget,
     ),
-    ("crates/soldr-cli/src/install/cache.rs", "sweep_expired"),
-    ("crates/soldr-cli/src/install/fill.rs", "drop"),
-    ("crates/soldr-cli/src/install/fill.rs", "begin"),
-    (
+    Unleased(
+        "crates/soldr-cli/src/install/cache.rs",
+        "sweep_expired",
+        NotATarget,
+    ),
+    Unleased("crates/soldr-cli/src/install/fill.rs", "drop", NotATarget),
+    Unleased("crates/soldr-cli/src/install/fill.rs", "begin", NotATarget),
+    Unleased(
         "crates/soldr-cli-remote/src/attest_snapshot.rs",
         "remove_tree",
+        NotATarget,
     ),
-    ("crates/soldr-cli-remote/src/retention.rs", "collect"),
-    (
+    Unleased(
+        "crates/soldr-cli-remote/src/retention.rs",
+        "collect",
+        NotATarget,
+    ),
+    Unleased(
         "crates/soldr-core/src/self_relocate.rs",
         "purge_stale_runtime_copies",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-daemon/src/zccache_embedded_legacy.rs",
         "remove_retired_store",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-daemon/src/daemon/history_gc.rs",
         "publish_or_discard",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-daemon/src/daemon/history_gc.rs",
         "sweep_with_ops",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-daemon/src/daemon/unit_memory_kv.rs",
         "open_or_recover",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-fetch/src/fetch/apple_sdk.rs",
         "fetch_managed_sdk",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-fetch/src/fetch/archive.rs",
         "promote_staged_tool_dir",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-fetch/src/fetch/gnu_linux_toolchain.rs",
         "ensure",
+        NotATarget,
     ),
-    ("crates/soldr-fetch/src/fetch/llvm.rs", "clear_install_path"),
-    ("crates/soldr-fetch/src/fetch/llvm.rs", "promote_llvm_tree"),
-    (
+    Unleased(
+        "crates/soldr-fetch/src/fetch/llvm.rs",
+        "clear_install_path",
+        NotATarget,
+    ),
+    Unleased(
+        "crates/soldr-fetch/src/fetch/llvm.rs",
+        "promote_llvm_tree",
+        NotATarget,
+    ),
+    Unleased(
         "crates/soldr-fetch/src/fetch/toolchain_packaged.rs",
         "evict_cached_dylint_driver",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-fetch/src/fetch/uv_env.rs",
         "provision_pypi_tool_via_uv",
+        NotATarget,
     ),
-    ("crates/soldr-fetch/src/fetch/zig.rs", "install_pinned_zig"),
-    ("crates/soldr-fetch/src/fetch/zig.rs", "install_zig_archive"),
-    (
+    Unleased(
+        "crates/soldr-fetch/src/fetch/zig.rs",
+        "install_pinned_zig",
+        NotATarget,
+    ),
+    Unleased(
+        "crates/soldr-fetch/src/fetch/zig.rs",
+        "install_zig_archive",
+        NotATarget,
+    ),
+    Unleased(
         "crates/soldr-fetch/src/fetch/extract_cache/maintenance.rs",
         "remove_entry",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-fetch/src/fetch/stream_download/proxy/actions_cache.rs",
         "local",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-nextest-wrapper/src/main.rs",
         "remove_private_dir",
+        NotATarget,
     ),
-    (
+    Unleased(
         "crates/soldr-platform/src/platform_win/fs/links.rs",
         "materialize",
+        NotATarget,
     ),
+    Unleased(
+        "crates/soldr-cli/src/gc/reclaim_remove.rs",
+        "remove_reclaimed_dir",
+        LeasedSoldrRoot,
+    ),
+    Unleased(
+        "crates/soldr-daemon/src/daemon/history_gc.rs",
+        "sweep_presized",
+        NotATarget,
+    ),
+];
+
+/// The whole-`target/` deleters that have not moved yet. Never add one.
+const WHOLE_TARGETS_LEFT: &[&str] = &[
+    "prune_ephemeral_target_dir",
+    "release_worktree",
+    "sweep_candidate",
+    "sweep_root",
 ];
 
 /// Production files that may hand `delete_artifact` a re-check holding
@@ -367,7 +473,8 @@ fn a_deletion_that_holds_nothing_is_refused() {
 fn listed() -> BTreeSet<(String, String)> {
     NOT_YET_LEASED
         .iter()
-        .chain([&GUARDED_DELETE])
+        .map(|Unleased(file, name, _)| (*file, *name))
+        .chain([GUARDED_DELETE])
         .map(|(file, name)| (file.to_string(), name.to_string()))
         .collect()
 }
@@ -381,6 +488,20 @@ fn a_new_remove_dir_all_user_is_refused() {
         new.is_empty(),
         "soldr#5326: remove cache directories with \
          cache_lib::artifact_lease::delete_artifact, not remove_dir_all: {new:#?}"
+    );
+}
+
+#[test]
+fn no_new_whole_target_deleter_is_listed() {
+    let mut whole: Vec<_> = NOT_YET_LEASED
+        .iter()
+        .filter(|Unleased(_, _, removes)| *removes == WholeTarget)
+        .map(|Unleased(_, name, _)| *name)
+        .collect();
+    whole.sort_unstable();
+    assert_eq!(
+        whole, WHOLE_TARGETS_LEFT,
+        "soldr#5327: remove a whole target/ with target_lease::delete_target"
     );
 }
 
