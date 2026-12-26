@@ -107,6 +107,8 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/verify_owner_attestation.py",
         ".github/scripts/wheel_lane_policy.py",
         ".github/scripts/windows_e2e_policy.py",
+        "ci/fleet_patch_lease.py",
+        "ci/release_watchdog.py",
     }
 )
 VERSIONED_UBUNTU = re.compile(r"^ubuntu-[0-9]{2}\.[0-9]{2}(?:-arm)?$")

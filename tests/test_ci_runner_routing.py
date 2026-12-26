@@ -73,15 +73,15 @@ EXPECTED = {
         "queue-cache-janitor": CI_ROUTED_QUICK,
     },
     "auto-release.yml": {
-        "prepare": ROUTED,
-        "full_ci_gate": ROUTED,
+        "prepare": QUICK,
+        "full_ci_gate": QUICK,
         "build_sdist": ROUTED,
         "release_execution_contract": QUICK,
         "publish": ROUTED,
-        "verify_github_release": ROUTED,
+        "verify_github_release": QUICK,
         "publish-pypi": ROUTED,
         "publish-npm": "ubuntu-24.04",
-        "release-completeness": ROUTED,
+        "release-completeness": QUICK,
         "pre_smoke_gate": QUICK,
         "pre_publish_gate": QUICK,
         "post_github_gate": QUICK,
@@ -91,6 +91,10 @@ EXPECTED = {
         "dev_gate": QUICK,
         "dev_build": ROUTED,
         "dev_publish": ROUTED,
+    },
+    "release-watchdog.yml": {
+        "watchdog": QUICK,
+        "dry_run_canary": QUICK,
     },
     "benchmark-stats.yml": {
         "gate": QUICK,
@@ -267,7 +271,7 @@ def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
     lint_step = next(step for step in lint_pool["steps"] if step.get("id") == "lint")
     assert (
         lint_step["uses"]
-        == "forge-ci/ci.yml/actions/pool-select@837ae7f3ed55d1aaa74044601a62842845400d67"
+        == "forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8"
     )
     assert lint_step["if"] == "${{ needs.ci-mode.outputs.lease-eligible == 'true' }}"
     assert "lint-pool" in _needs(jobs["lint"])

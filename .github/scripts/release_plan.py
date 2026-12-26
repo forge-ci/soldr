@@ -24,7 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
@@ -42,6 +42,21 @@ import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 DEFAULT_MACOS_ARM64_RUNNER = "macos-15"
+HOSTED_RELEASE_BUILD_JOBS = 2
+
+
+class RunnerFleet(Enum):
+    """Execution fleet for release build concurrency policy (soldr#5465)."""
+
+    FORGE_DELL = "forge-dell"
+    HOSTED = "hosted"
+
+
+class ConcurrencyPolicy(Enum):
+    """Compile parallelism policy for release matrix build legs."""
+
+    UNCAPPED = "uncapped"
+    HOSTED_CAP = "hosted-cap"
 
 
 def _assert_never(value: NoReturn) -> NoReturn:
@@ -73,6 +88,7 @@ class DispatchEvent(Enum):
 class PlanCommand(Enum):
     PLAN = "plan"
     GATE = "gate"
+    BUILD_ENV = "build-env"
 
 
 # stringly: edge
@@ -134,6 +150,96 @@ class OutputEntry:
 
 
 @dataclass(frozen=True)
+class BuildConcurrencyInput:
+    """Eagerly parsed runner-fleet input for release compile parallelism (soldr#5465)."""
+
+    forge_ci: bool
+
+
+@dataclass(frozen=True)
+class BuildConcurrencyDecision:
+    """Typed release compile parallelism decision for a matrix build leg."""
+
+    fleet: RunnerFleet
+    policy: ConcurrencyPolicy
+    cargo_build_jobs: int | None
+    soldr_jobs: int | None
+
+    def github_env_entries(self) -> tuple[OutputEntry, ...]:
+        """Lines to append to ``GITHUB_ENV`` (omit job caps when uncapped)."""
+        entries: list[OutputEntry] = [
+            OutputEntry("RELEASE_BUILD_CONCURRENCY_POLICY", _policy_wire(self.policy))
+        ]
+        if self.cargo_build_jobs is not None:
+            entries.append(
+                OutputEntry(EnvKey.CARGO_BUILD_JOBS.value, str(self.cargo_build_jobs))
+            )
+        if self.soldr_jobs is not None:
+            entries.append(OutputEntry(EnvKey.SOLDR_JOBS.value, str(self.soldr_jobs)))
+        return tuple(entries)
+
+    def output_entries(self) -> tuple[OutputEntry, ...]:
+        return (
+            OutputEntry("fleet", _fleet_wire(self.fleet)),
+            OutputEntry("policy", _policy_wire(self.policy)),
+            OutputEntry(
+                "uncapped", bool_wire(self.policy is ConcurrencyPolicy.UNCAPPED)
+            ),
+            OutputEntry(
+                "cargo_build_jobs",
+                "" if self.cargo_build_jobs is None else str(self.cargo_build_jobs),
+            ),
+            OutputEntry(
+                "soldr_jobs",
+                "" if self.soldr_jobs is None else str(self.soldr_jobs),
+            ),
+        )
+
+
+# stringly: edge
+def _fleet_wire(fleet: RunnerFleet) -> str:
+    return fleet.value
+
+
+# stringly: edge
+def _policy_wire(policy: ConcurrencyPolicy) -> str:
+    return policy.value
+
+
+def compute_build_concurrency(
+    inp: BuildConcurrencyInput,
+) -> BuildConcurrencyDecision:
+    """Uncap 16-vCPU Forge Dell release runners; cap 4-vCPU hosted fallback."""
+    if inp.forge_ci:
+        return BuildConcurrencyDecision(
+            fleet=RunnerFleet.FORGE_DELL,
+            policy=ConcurrencyPolicy.UNCAPPED,
+            cargo_build_jobs=None,
+            soldr_jobs=None,
+        )
+    return BuildConcurrencyDecision(
+        fleet=RunnerFleet.HOSTED,
+        policy=ConcurrencyPolicy.HOSTED_CAP,
+        cargo_build_jobs=HOSTED_RELEASE_BUILD_JOBS,
+        soldr_jobs=HOSTED_RELEASE_BUILD_JOBS,
+    )
+
+
+def apply_build_concurrency(
+    env: MutableMapping[str, str], decision: BuildConcurrencyDecision
+) -> None:
+    """Apply a ``BuildConcurrencyDecision`` to a mutable child environment."""
+    if decision.cargo_build_jobs is None:
+        env.pop(EnvKey.CARGO_BUILD_JOBS.value, None)
+    else:
+        env[EnvKey.CARGO_BUILD_JOBS.value] = str(decision.cargo_build_jobs)
+    if decision.soldr_jobs is None:
+        env.pop(EnvKey.SOLDR_JOBS.value, None)
+    else:
+        env[EnvKey.SOLDR_JOBS.value] = str(decision.soldr_jobs)
+
+
+@dataclass(frozen=True)
 class ReleasePlanInput:
     dry_run: bool
     should_release: bool
@@ -145,6 +251,7 @@ class ReleasePlanInput:
     npm_release_ref: str
     ref: str
     macos_arm64_runner: str
+    run_advisory_macos_replay: bool = False
 
 
 @dataclass(frozen=True)
@@ -166,6 +273,7 @@ class ReleasePlan:
     run_build_sdist: bool
     run_smoke: bool
     run_execution_contract: bool
+    run_advisory_macos_replay: bool = False
 
     def to_json(self) -> str:
         payload = {
@@ -199,6 +307,10 @@ class ReleasePlan:
             OutputEntry("run_smoke", bool_wire(self.run_smoke)),
             OutputEntry(
                 "run_execution_contract", bool_wire(self.run_execution_contract)
+            ),
+            OutputEntry(
+                "run_advisory_macos_replay",
+                bool_wire(self.run_advisory_macos_replay),
             ),
             OutputEntry("build_matrix", enriched_matrix_json),
             OutputEntry("plan_json", self.to_json()),
@@ -264,6 +376,7 @@ def compute_plan(inp: ReleasePlanInput) -> ReleasePlan:
         run_build_sdist=run_build,
         run_smoke=inp.should_release,
         run_execution_contract=run_execution_contract,
+        run_advisory_macos_replay=inp.should_release and inp.run_advisory_macos_replay,
     )
 
 
@@ -676,6 +789,7 @@ def _run_plan(args: argparse.Namespace, env: Mapping[str, str]) -> int:
             npm_release_ref=args.npm_release_ref,
             ref=args.ref or env.get(EnvKey.GITHUB_REF.value, ""),
             macos_arm64_runner=args.macos_arm64_runner,
+            run_advisory_macos_replay=parse_bool(args.run_advisory_macos_replay),
         )
     )
     enriched = enrich_build_matrix(
@@ -716,6 +830,31 @@ def _run_gate(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     return 0
 
 
+def _run_build_env(args: argparse.Namespace, env: Mapping[str, str]) -> int:
+    forge_ci_raw = args.forge_ci.strip()
+    forge_ci = (
+        _env.flag_value(forge_ci_raw)
+        if forge_ci_raw
+        else _env.flag(EnvKey.FORGE_CI, env)
+    )
+    decision = compute_build_concurrency(BuildConcurrencyInput(forge_ci=forge_ci))
+    gh_env = args.github_env.strip() or env.get(EnvKey.GITHUB_ENV.value, "").strip()
+    if gh_env:
+        _write_outputs(Path(gh_env), decision.github_env_entries())
+    gh_out = (
+        args.github_output.strip() or env.get(EnvKey.GITHUB_OUTPUT.value, "").strip()
+    )
+    if gh_out:
+        _write_outputs(Path(gh_out), decision.output_entries())
+    print(
+        f"release_plan build-env: fleet={_fleet_wire(decision.fleet)} "
+        f"policy={_policy_wire(decision.policy)} "
+        f"cargo_build_jobs={decision.cargo_build_jobs} "
+        f"soldr_jobs={decision.soldr_jobs}"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -731,6 +870,7 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument("--npm-release-ref", default="")
     p_plan.add_argument("--ref", default="")
     p_plan.add_argument("--macos-arm64-runner", default=DEFAULT_MACOS_ARM64_RUNNER)
+    p_plan.add_argument("--run-advisory-macos-replay", default="false")
     p_plan.add_argument("--build-matrix-json", default="")
     p_plan.add_argument("--github-output", default="")
 
@@ -751,6 +891,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_gate.add_argument("--github-output", default="")
 
+    p_build_env = sub.add_parser(
+        "build-env",
+        help="configure CARGO_BUILD_JOBS / SOLDR_JOBS for Forge Dell vs hosted release legs",
+    )
+    p_build_env.add_argument("--forge-ci", default="")
+    p_build_env.add_argument("--github-env", default="")
+    p_build_env.add_argument("--github-output", default="")
+
     args = parser.parse_args(argv)
     env = _env.snapshot()
     command = parse_plan_command(args.command)
@@ -759,6 +907,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_plan(args, env)
         case PlanCommand.GATE:
             return _run_gate(args, env)
+        case PlanCommand.BUILD_ENV:
+            return _run_build_env(args, env)
         case _:
             _assert_never(command)
 

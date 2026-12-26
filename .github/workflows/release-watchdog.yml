@@ -1,0 +1,89 @@
+name: Release Watchdog
+
+on:
+  schedule:
+    # Every 6 hours: CB-6 release blackout (>= 24h red Auto Release) and
+    # 48h ci/fleet-patch-lease.toml sunset watchdog (soldr#5465).
+    - cron: "0 */6 * * *"
+    # Weekly Sunday 06:00 UTC: dry-run release-planner canary check.
+    - cron: "0 6 * * 0"
+  workflow_dispatch:
+    inputs:
+      run_canary:
+        description: Run the weekly dry-run release-planner canary check
+        type: boolean
+        default: true
+      dry_run_alerts:
+        description: Report CB-6 watchdog verdict without creating or updating GitHub issues
+        type: boolean
+        default: true
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+concurrency:
+  group: release-watchdog-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    name: CB-6 release blackout and 48h patch-lease watchdog
+    if: ${{ !cancelled() }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            ci/release_watchdog.py
+            ci/pipeline_health.py
+            ci/fleet_patch_lease.py
+            ci/fleet-patch-lease.toml
+            .github/scripts/release_plan.py
+            .github/scripts/release_completeness.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Evaluate CB-6 release blackout and fleet-patch lease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/release_watchdog.py watchdog --repo "${{ github.repository }}" ${{ inputs.dry_run_alerts && '--dry-run' || '' }}
+
+  dry_run_canary:
+    name: Weekly dry-run release-planner canary
+    if: ${{ github.event.schedule == '0 6 * * 0' || inputs.run_canary }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            ci/release_watchdog.py
+            ci/pipeline_health.py
+            ci/fleet_patch_lease.py
+            .github/scripts/release_plan.py
+            .github/scripts/release_completeness.py
+            .github/workflows/ci.yml
+            .github/workflows/auto-release.yml
+            .github/workflows/_ci-target-run.yml
+            ci/canonical-targets.json
+            Cargo.toml
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Verify dry-run release planner and execution contract
+        run: python3 ci/release_watchdog.py canary
