@@ -26,6 +26,44 @@ struct ResidentWaiter {
     notify: Arc<Notify>,
 }
 
+/// What one request needs: CPU units, and a share of the memory available
+/// when it was weighed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Demand {
+    cpu: usize,
+    /// In units of the whole ceiling (`ceiling * units_per_slot`), so the
+    /// share means the same at every limit. Zero when memory does not matter.
+    memory: usize,
+}
+
+impl Demand {
+    /// `weight` is the memory share `history_admission` gave the unit; one
+    /// unit is what every compile holds anyway.
+    pub(crate) fn compile(cpu: usize, weight: u32) -> Self {
+        Self {
+            cpu,
+            memory: if weight > 1 { weight as usize } else { 0 },
+        }
+    }
+
+    /// The units this holds while `total` units are granted and the ceiling
+    /// is `budget` units.
+    ///
+    /// soldr#5284: slots come from the current limit, so the memory share is
+    /// taken from it too. Charging ceiling units against a lower limit made
+    /// 9 GiB of 31 GiB hold every slot of an 84-of-320-slot host.
+    fn units(self, total: usize, budget: usize) -> usize {
+        self.cpu
+            .max(self.memory.saturating_mul(total).div_ceil(budget.max(1)))
+    }
+}
+
+impl From<usize> for Demand {
+    fn from(cpu: usize) -> Self {
+        Self { cpu, memory: 0 }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Capacity {
     pub target: Target,
@@ -35,7 +73,12 @@ pub(crate) struct Capacity {
 #[derive(Debug)]
 struct State {
     limit: CompileLimit,
+    /// Units held whatever the limit is. Running compiles with a memory share
+    /// are in `heavy` instead.
     held: usize,
+    /// Each keeps its memory share while the limit moves, so growth cannot
+    /// make room for units that together exceed the memory budget.
+    heavy: Vec<Demand>,
     running: usize,
     resident: usize,
     reason: Cow<'static, str>,
@@ -138,6 +181,7 @@ impl Capacity {
             state: Mutex::new(State {
                 limit: CompileLimit::new(target.floor, target),
                 held: 0,
+                heavy: Vec::new(),
                 running: 0,
                 resident: 0,
                 reason: Cow::Borrowed("startup floor"),
@@ -182,6 +226,26 @@ impl Capacity {
         self.state.lock().limit.slots()
     }
 
+    /// Units of the whole ceiling: the scale of a [`Demand`]'s memory share.
+    pub(crate) fn ceiling_units(&self) -> usize {
+        self.target.ceiling.saturating_mul(self.units_per_slot())
+    }
+
+    /// The units `demand` would hold at the current limit.
+    pub(crate) fn units_for(&self, demand: Demand) -> usize {
+        demand.units(
+            self.current_limit() * self.units_per_slot(),
+            self.ceiling_units(),
+        )
+    }
+
+    fn held_units(&self, state: &State) -> usize {
+        let total = state.limit.slots() * self.units_per_slot();
+        let budget = self.ceiling_units();
+        let heavy = state.heavy.iter().map(|demand| demand.units(total, budget));
+        state.held + heavy.sum::<usize>()
+    }
+
     #[cfg(test)]
     pub(crate) async fn acquire(self: &Arc<Self>, requested: usize, resident: bool) -> Permit {
         self.acquire_for_session(requested, resident, None).await
@@ -200,11 +264,12 @@ impl Capacity {
 
     pub(crate) async fn acquire_for_session_with_priority(
         self: &Arc<Self>,
-        requested: usize,
+        demand: impl Into<Demand>,
         resident: bool,
         session: Option<&str>,
         lint: bool,
     ) -> Permit {
+        let demand = demand.into();
         // Resident reservations stay on their own queue so a waiting lease
         // cannot block compilers submitted by an existing lease, while still
         // letting lint-priority leases overtake queued ordinary leases.
@@ -212,7 +277,7 @@ impl Capacity {
             let (waiter_id, notify) = {
                 let mut state = self.state.lock();
                 if state.resident_waiters.is_empty() {
-                    if let Some(permit) = self.try_acquire_locked(&mut state, requested, true, "") {
+                    if let Some(permit) = self.try_acquire_locked(&mut state, demand, true, "") {
                         return permit;
                     }
                 }
@@ -240,8 +305,7 @@ impl Capacity {
                         .pick_next_resident_waiter_index()
                         .is_some_and(|idx| state.resident_waiters[idx].id == waiter_id);
                     if is_selected {
-                        if let Some(permit) =
-                            self.try_acquire_locked(&mut state, requested, true, "")
+                        if let Some(permit) = self.try_acquire_locked(&mut state, demand, true, "")
                         {
                             state.resident_waiters.retain(|w| w.id != waiter_id);
                             state.wake_next_resident_waiter();
@@ -259,7 +323,7 @@ impl Capacity {
             let mut state = self.state.lock();
             if state.compile_waiters.is_empty() {
                 if let Some(permit) =
-                    self.try_acquire_locked(&mut state, requested, false, &session_key)
+                    self.try_acquire_locked(&mut state, demand, false, &session_key)
                 {
                     return permit;
                 }
@@ -290,7 +354,7 @@ impl Capacity {
                     .is_some_and(|idx| state.compile_waiters[idx].id == waiter_id);
                 if is_selected {
                     if let Some(permit) =
-                        self.try_acquire_locked(&mut state, requested, false, &session_key)
+                        self.try_acquire_locked(&mut state, demand, false, &session_key)
                     {
                         state.compile_waiters.retain(|w| w.id != waiter_id);
                         state.wake_next_compile_waiter();
@@ -306,12 +370,13 @@ impl Capacity {
     fn try_acquire_locked(
         self: &Arc<Self>,
         state: &mut State,
-        requested: usize,
+        demand: Demand,
         resident: bool,
         session: &str,
     ) -> Option<Permit> {
         let per_slot = self.units_per_slot();
         let total = state.limit.slots() * per_slot;
+        let requested = demand.units(total, self.ceiling_units());
         // Leave room for one compiler alongside resident leases, including
         // when the configured topology floor is a single weighted slot.
         let resident_cap = (self.target.floor * per_slot)
@@ -328,12 +393,16 @@ impl Capacity {
         } else {
             requested.min(total.saturating_sub(state.resident).max(1))
         };
-        if units > total.saturating_sub(state.held)
+        if units > total.saturating_sub(self.held_units(state))
             || (!resident && state.running == self.target.ceiling)
         {
             return None;
         }
-        state.held += units;
+        let heavy = (!resident && demand.memory > 0).then_some(demand);
+        match heavy {
+            Some(demand) => state.heavy.push(demand),
+            None => state.held += units,
+        }
         if resident {
             state.resident += units;
         } else {
@@ -346,6 +415,8 @@ impl Capacity {
         Some(Permit {
             capacity: self.clone(),
             units,
+            held: if heavy.is_some() { 0 } else { units },
+            heavy,
             full_width: !resident
                 && units > per_slot
                 && units == total.saturating_sub(state.resident),
@@ -362,7 +433,7 @@ impl Capacity {
     #[cfg(test)]
     fn try_acquire(self: &Arc<Self>, requested: usize, resident: bool) -> Option<Permit> {
         let mut state = self.state.lock();
-        self.try_acquire_locked(&mut state, requested, resident, "")
+        self.try_acquire_locked(&mut state, requested.into(), resident, "")
     }
 
     #[cfg(test)]
@@ -373,7 +444,7 @@ impl Capacity {
     #[cfg(test)]
     pub(crate) fn available_permits(&self) -> usize {
         let state = self.state.lock();
-        (state.limit.slots() * self.units_per_slot()).saturating_sub(state.held)
+        (state.limit.slots() * self.units_per_slot()).saturating_sub(self.held_units(&state))
             / self.units_per_slot()
     }
 
@@ -387,7 +458,7 @@ impl Capacity {
             floor: self.target.floor as u32,
             ceiling: self.target.ceiling as u32,
             reason: state.reason.to_string(),
-            held_units: state.held as u32,
+            held_units: self.held_units(&state) as u32,
             resident_units: state.resident as u32,
             units_per_slot: self.units_per_slot() as u32,
         })
@@ -423,7 +494,12 @@ impl Capacity {
 #[derive(Debug)]
 pub(crate) struct Permit {
     capacity: Arc<Capacity>,
+    /// Units granted on admission, plus any frontend workers added since.
     pub units: usize,
+    /// The part of `units` counted in `State::held`.
+    held: usize,
+    /// The entry in `State::heavy`, for a compile with a memory share.
+    heavy: Option<Demand>,
     pub full_width: bool,
     resident: bool,
     session: String,
@@ -441,7 +517,7 @@ impl Permit {
             .slots()
             .min(cpus)
             .saturating_mul(per)
-            .saturating_sub(state.held)
+            .saturating_sub(self.capacity.held_units(&state))
             / per;
         let width = [8, 4, 2]
             .into_iter()
@@ -456,6 +532,7 @@ impl Permit {
                 .or_insert(0) += extra;
         }
         self.units += extra;
+        self.held += extra;
         drop(state);
         if let Some(id) = self.request {
             crate::admission_progress::frontend_grant(id, self.units, per);
@@ -467,7 +544,12 @@ impl Permit {
 impl Drop for Permit {
     fn drop(&mut self) {
         let mut state = self.capacity.state.lock();
-        state.held -= self.units;
+        state.held -= self.held;
+        if let Some(demand) = self.heavy {
+            if let Some(index) = state.heavy.iter().position(|held| *held == demand) {
+                state.heavy.swap_remove(index);
+            }
+        }
         if self.resident {
             state.resident -= self.units;
         } else {
@@ -715,6 +797,36 @@ mod tests {
         assert!(capacity.try_acquire(1, false).is_some());
         drop(third);
         assert_eq!(capacity.status().unwrap().held_units, 0);
+    }
+
+    #[test]
+    fn a_memory_share_holds_while_the_limit_moves() {
+        // soldr#5284: a unit admitted at 84 slots keeps 60% of the slots when
+        // the limit grows to 320, so a second 60% unit still cannot join it.
+        let capacity = Arc::new(Capacity::new(Target {
+            floor: 84,
+            ceiling: 320,
+            memory: Default::default(),
+            logical_cpus: 80,
+        }));
+        let admit =
+            |demand| capacity.try_acquire_locked(&mut capacity.state.lock(), demand, false, "");
+        let held = || capacity.status().unwrap().held_units;
+        let sixty_percent = Demand::compile(2, 384);
+        let first = admit(sixty_percent).expect("an idle host admits it");
+        assert_eq!((first.units, held()), (101, 101));
+
+        capacity.state.lock().limit = CompileLimit::new(320, capacity.target);
+        assert_eq!(held(), 384);
+        assert!(admit(sixty_percent).is_none());
+        let light = admit(2.into()).expect("the other 40% stays usable");
+        assert_eq!(held(), 386);
+
+        // A shrink scales it back instead of blocking everything else.
+        capacity.state.lock().limit = CompileLimit::new(84, capacity.target);
+        assert_eq!(held(), 103);
+        drop((first, light));
+        assert_eq!(held(), 0);
     }
 
     #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]

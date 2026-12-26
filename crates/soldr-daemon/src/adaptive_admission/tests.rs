@@ -214,11 +214,18 @@ fn opt_out_and_unsupported_hosts_use_the_floor() {
 
 #[test]
 fn metadata_is_cheaper_without_discarding_memory_weight() {
-    assert_eq!(compile_cost(1, true, true, 2), 1);
-    assert_eq!(compile_cost(1, false, true, 2), 2);
-    assert_eq!(compile_cost(3, true, true, 2), 3);
-    assert_eq!(compile_cost(3, false, true, 2), 3);
-    assert_eq!(compile_cost(1, true, false, 2), 1);
+    let capacity = capacity::Capacity::new(Target {
+        floor: 4,
+        ceiling: 8,
+        memory: Default::default(),
+        logical_cpus: 16,
+    });
+    // Half of the 16 ceiling units is half of the 8 units granted now.
+    for (weight, metadata, units) in [(1, true, 1), (1, false, 2), (8, true, 4), (8, false, 4)] {
+        let demand = capacity::Demand::compile(compile_cost(metadata, true, 2), weight);
+        assert_eq!(capacity.units_for(demand), units, "{weight} {metadata}");
+    }
+    assert_eq!(compile_cost(true, false, 2), 1);
 }
 
 #[test]
@@ -405,8 +412,8 @@ fn llvm_fanout_and_lto_cost_more_without_charging_metadata() {
         crate::memory_estimate::codegen_options(&incremental).units(),
         256
     );
-    assert_eq!(compile_cost(1, true, true, codegen_cost(&many, 16)), 1);
-    assert_eq!(compile_cost(1, false, false, codegen_cost(&many, 16)), 1);
+    assert_eq!(compile_cost(true, true, codegen_cost(&many, 16)), 1);
+    assert_eq!(compile_cost(false, false, codegen_cost(&many, 16)), 1);
 }
 
 #[test]
@@ -472,7 +479,7 @@ async fn two_standard_compiles_run_concurrently_at_limit_two() {
             capacity.current_limit(),
             capacity.units_per_slot(),
         );
-        compile_cost(1, false, true, codegen)
+        compile_cost(false, true, codegen)
     };
     // RED without the cap: the uncapped cost takes the whole 4-unit budget.
     assert!(codegen_cost(&args, 16) >= 3);
