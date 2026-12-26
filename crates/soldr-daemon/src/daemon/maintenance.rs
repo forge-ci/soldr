@@ -1,7 +1,9 @@
 //! Daemon-owned, exact-root cache maintenance (#1762–#1764).
 
+use crate::cache_lib::build_active::MaintenanceLease;
 use crate::cache_lib::gc::{self, GcOptions};
 use crate::cache_lib::state_store::{BuildsDomain, DbPath};
+use crate::cache_lib::target_lease::BuildsInRoot;
 use crate::cache_lib::target_registry::TargetRegistry;
 use crate::core::SoldrPaths;
 #[cfg(test)]
@@ -397,7 +399,8 @@ async fn run_once_with_lease_state(
     let shutdown = Arc::clone(&context.shutdown);
     let local = context
         .activity
-        .worker(Some(maintenance_lease), move || {
+        // The closure owns the lease: target deletion is told it is held.
+        .worker(None, move || {
             run_local_components(
                 &paths,
                 &db_path,
@@ -407,6 +410,7 @@ async fn run_once_with_lease_state(
                 scheduled,
                 force_toolchain_backfill,
                 &shutdown,
+                Some(&maintenance_lease),
             )
         })
         .await;
@@ -744,6 +748,7 @@ fn run_local_components(
     scheduled: bool,
     force_toolchain_backfill: bool,
     shutdown: &ShutdownSignal,
+    held: Option<&MaintenanceLease>,
 ) -> LocalOutcomes {
     let mut out = LocalOutcomes::default();
     let config = paths.load_config();
@@ -825,7 +830,7 @@ fn run_local_components(
     if let Ok(config) = &config {
         if has_action(GcCategoryId::WorkspaceTargets) && !shutdown.is_requested() {
             out.workspace_targets =
-                sweep_workspace_targets(paths, config, kind, &|| shutdown.is_requested());
+                sweep_workspace_targets(paths, config, kind, held, &|| shutdown.is_requested());
         }
     }
     if has_action(GcCategoryId::DaemonEvents) && !shutdown.is_requested() {
@@ -858,6 +863,7 @@ pub(crate) fn sweep_workspace_targets(
     paths: &SoldrPaths,
     config: &crate::core::SoldrConfig,
     kind: MaintenanceKind,
+    held: Option<&MaintenanceLease>,
     give_way: &dyn Fn() -> bool,
 ) -> ComponentOutcome {
     let db_path = crate::cache_lib::targets_db_path(paths);
@@ -889,7 +895,10 @@ pub(crate) fn sweep_workspace_targets(
         .candidates
         .into_iter()
         .take_while(|_| !give_way() && !crate::cache_lib::build_active::any_waiting(paths))
-        .map(gc::delete_candidate_dir)
+        .map(|candidate| {
+            let builds = held.map_or(BuildsInRoot::AnyKeeps, BuildsInRoot::Held);
+            gc::delete_candidate_dir(paths, candidate, builds)
+        })
         .collect();
     // Phase 3 — bounded reopen: every directory is already gone, so this
     // is one write txn per deleted row and nothing else.

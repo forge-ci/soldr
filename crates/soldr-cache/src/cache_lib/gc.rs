@@ -9,11 +9,13 @@
 pub use super::gc_skip::{
     format_skip_reason_breakdown, group_skip_reasons, skip_reason_counts_map, GcSkipReason,
 };
+use super::target_lease::{remove_target, BuildsInRoot};
 use super::target_registry::{
     current_unix_seconds, directory_size, evaluate_safety_guards_typed, human_age, human_size,
     is_target_pinned, looks_like_cargo_target, workspace_root_for_target, GuardOutcome,
     RegistryError, TargetRegistry, TargetRow, DEFAULT_STALE_AGE_SECONDS, DEFAULT_STALE_SIZE_BYTES,
 };
+use crate::core::SoldrPaths;
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -500,6 +502,7 @@ fn order_candidates(candidates: &mut [GcCandidate]) {
 /// directory was removed (`false` when dry-run, when missing, or when
 /// the delete failed).
 pub fn purge_one(
+    paths: &SoldrPaths,
     registry: &TargetRegistry,
     path: &Path,
     dry_run: bool,
@@ -522,18 +525,8 @@ pub fn purge_one(
             path.display()
         ))));
     }
-    let _cargo_locks = match super::cargo_lock::probe(path).map_err(RegistryError::Io)? {
-        super::cargo_lock::CargoLockProbe::Idle(guard) => guard,
-        super::cargo_lock::CargoLockProbe::Active(lock) => {
-            return Err(RegistryError::Io(std::io::Error::other(format!(
-                "active cargo lock at {}; refusing to delete",
-                lock.display()
-            ))));
-        }
-    };
-    let result = std::fs::remove_dir_all(path);
-    match result {
-        Ok(_) => {
+    match remove_target(paths, path, BuildsInRoot::AnyKeeps) {
+        Ok(()) => {
             let _ = registry.remove(path);
             Ok(true)
         }
@@ -541,76 +534,13 @@ pub fn purge_one(
     }
 }
 
-pub fn delete_candidate_dir(candidate: GcCandidate) -> GcDeleteOutcome {
-    remove_candidate_dir(candidate, |path| std::fs::remove_dir_all(path))
-}
-
-/// Detach a target under the same guards as deletion. The caller can release
-/// its build lease before recursively reclaiming the detached tree.
-pub fn detach_candidate_dir(
+/// Remove an eligible candidate through [`delete_target`](super::target_lease).
+pub fn delete_candidate_dir(
+    paths: &SoldrPaths,
     candidate: GcCandidate,
-    root: &Path,
-) -> (GcDeleteOutcome, Option<DetachedCandidate>) {
-    let mut detached = None;
-    let outcome = remove_candidate_dir(candidate, |path| match detach_target(path, root) {
-        Ok(candidate) => {
-            detached = Some(candidate);
-            Ok(())
-        }
-        // Guarded direct deletion still frees space if a detach cannot
-        // allocate an inode or if the trash is on a different volume.
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::CrossesDevices
-                    | std::io::ErrorKind::StorageFull
-                    | std::io::ErrorKind::QuotaExceeded
-            ) =>
-        {
-            std::fs::remove_dir_all(path)
-        }
-        Err(error) => Err(error),
-    });
-    (outcome, detached)
-}
-
-fn detach_target(path: &Path, root: &Path) -> std::io::Result<DetachedCandidate> {
-    let lock = super::trash_gc::try_trash_reclaim_lock(root, true)?.ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::WouldBlock, "trash sweep is active")
-    })?;
-    let trash = root.join(super::trash_gc::DETACHED_TARGETS_DIR);
-    std::fs::create_dir_all(&trash)?;
-    let validated_trash = super::path_safety::validate_owned_directory(root, &trash)?;
-    let staging =
-        kernal_api::fs::TemporaryDirectory::in_directory(validated_trash.as_path(), "target-")?;
-    std::fs::rename(path, staging.path().join("target"))?;
-    Ok(DetachedCandidate {
-        path: staging.persist(),
-        _lock: lock,
-    })
-}
-
-/// An owned detached target protected from concurrent trash sweeps.
-pub struct DetachedCandidate {
-    path: PathBuf,
-    _lock: kernal_api::platform::fs::OwnedFileLock,
-}
-
-/// Reclaim a target that is already detached from its original build path.
-pub fn reclaim_detached_candidate(
-    mut outcome: GcDeleteOutcome,
-    detached: DetachedCandidate,
+    builds: BuildsInRoot<'_>,
 ) -> GcDeleteOutcome {
-    if let Err(error) = std::fs::remove_dir_all(&detached.path) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            outcome.removed = false;
-            outcome.error = Some(format!(
-                "reclaiming detached target {}: {error}",
-                detached.path.display()
-            ));
-        }
-    }
-    outcome
+    remove_candidate_dir(candidate, |path| remove_target(paths, path, builds))
 }
 
 fn remove_candidate_dir(
@@ -636,7 +566,7 @@ fn remove_candidate_dir(
         };
     }
 
-    let _cargo_locks = match super::cargo_lock::probe(&candidate.path) {
+    let cargo_locks = match super::cargo_lock::probe(&candidate.path) {
         Ok(super::cargo_lock::CargoLockProbe::Idle(guard)) => guard,
         Ok(super::cargo_lock::CargoLockProbe::Active(lock)) => {
             return GcDeleteOutcome {
@@ -667,6 +597,8 @@ fn remove_candidate_dir(
             removed: false,
         };
     }
+    // `delete_target` takes them again, and keeps them over the rename.
+    drop(cargo_locks);
     match remove(&candidate.path) {
         Ok(()) => GcDeleteOutcome {
             candidate,

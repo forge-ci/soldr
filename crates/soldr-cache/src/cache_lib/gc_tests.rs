@@ -412,7 +412,7 @@ fn dry_run_purge_does_not_delete() {
     let (_, target) = make_workspace(dir.path(), "repo", 256);
     registry.upsert_with_time(&target, 100).unwrap();
 
-    let removed = purge_one(&registry, &target, true).unwrap();
+    let removed = purge_one(&paths_in(dir.path()), &registry, &target, true).unwrap();
     assert!(!removed);
     assert!(target.exists(), "dry-run must not delete");
     // Registry row preserved on dry-run.
@@ -430,7 +430,7 @@ fn purge_refuses_a_directory_that_only_looks_like_a_target() {
     std::fs::write(impostor.join("important.txt"), b"not cargo output").unwrap();
     registry.upsert_with_time(&impostor, 100).unwrap();
 
-    let result = purge_one(&registry, &impostor, false);
+    let result = purge_one(&paths_in(dir.path()), &registry, &impostor, false);
 
     assert!(result.is_err(), "must refuse a non-cargo directory");
     assert!(impostor.exists(), "the directory must survive");
@@ -447,7 +447,10 @@ fn purge_deletes_directory_and_row() {
     let (_, target) = make_workspace(dir.path(), "repo", 256);
     registry.upsert_with_time(&target, 100).unwrap();
 
-    let removed = purge_one(&registry, &target, false).unwrap();
+    // Some build has leased on this host before.
+    drop(crate::cache_lib::artifact_lease::acquire_use(&target).expect("lease"));
+
+    let removed = purge_one(&paths_in(dir.path()), &registry, &target, false).unwrap();
     assert!(removed);
     assert!(!target.exists());
     assert!(registry.get(&target).unwrap().is_none());
@@ -677,31 +680,6 @@ fn empty_startup_scan_is_throttled() {
 }
 
 #[test]
-fn detached_target_reclamation_leaves_recreated_build_path_intact() {
-    let scratch = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let target = scratch.path().join("target");
-    std::fs::create_dir_all(&target).unwrap();
-    std::fs::write(target.join("CACHEDIR.TAG"), b"Signature: 8a477f597d28d172").unwrap();
-    let candidate = candidate(target.to_str().unwrap(), false, 60, 1);
-    let (outcome, detached) = detach_candidate_dir(candidate, scratch.path());
-    assert!(outcome.removed, "{:?}", outcome.error);
-    let detached = detached.expect("same-volume detachment");
-    assert!(!target.exists());
-    let staging = detached.path.clone();
-    let paths = crate::core::SoldrPaths::with_root(scratch.path().to_path_buf());
-    let report = super::super::trash_gc::sweep_trash(&paths).unwrap();
-    assert_eq!(report.removed, 0);
-    assert!(staging.join("target/CACHEDIR.TAG").is_file());
-
-    std::fs::create_dir_all(&target).unwrap();
-    std::fs::write(target.join("live"), b"new build").unwrap();
-    let outcome = reclaim_detached_candidate(outcome, detached);
-    assert!(outcome.removed, "{:?}", outcome.error);
-    assert!(!staging.exists());
-    assert_eq!(std::fs::read(target.join("live")).unwrap(), b"new build");
-}
-
-#[test]
 fn scan_assigns_typed_skip_reasons_and_grouped_counts() {
     let dir = TemporaryDirectory::new().unwrap();
     let registry = TargetRegistry::open_in_memory().unwrap();
@@ -767,4 +745,44 @@ fn scan_assigns_typed_skip_reasons_and_grouped_counts() {
         format_skip_reason_breakdown(&report.skip_reason_counts()),
         "not_target_dir=1, pinned=1, young=1"
     );
+}
+
+fn paths_in(dir: &std::path::Path) -> crate::core::SoldrPaths {
+    crate::core::SoldrPaths::with_root(dir.join("soldr"))
+}
+
+#[test]
+fn a_user_purge_keeps_a_target_while_a_build_lease_is_held() {
+    use crate::cache_lib::build_active::BuildActivityLease;
+    use crate::cache_lib::target_lease::BuildsInRoot;
+    let dir = TemporaryDirectory::new().unwrap();
+    let paths = paths_in(dir.path());
+    let (_, target) = make_workspace(dir.path(), "repo", 256);
+    std::fs::write(target.join("CACHEDIR.TAG"), b"Signature: 8a477f597d28d172").unwrap();
+    let path = target.to_str().unwrap();
+    let build = BuildActivityLease::acquire(&paths, 7).unwrap();
+
+    let kept = delete_candidate_dir(
+        &paths,
+        candidate(path, false, 60, 1),
+        BuildsInRoot::AnyKeeps,
+    );
+    let one = purge_one(
+        &paths,
+        &TargetRegistry::open_in_memory().unwrap(),
+        &target,
+        false,
+    );
+
+    assert!(!kept.removed, "{kept:?}");
+    assert!(kept.error.unwrap().contains("build_lease_active"));
+    assert!(one.is_err());
+    assert!(target.exists());
+    drop(build);
+    let gone = delete_candidate_dir(
+        &paths,
+        candidate(path, false, 60, 1),
+        BuildsInRoot::AnyKeeps,
+    );
+    assert!(gone.removed, "{gone:?}");
 }

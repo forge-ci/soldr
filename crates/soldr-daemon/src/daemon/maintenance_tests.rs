@@ -62,7 +62,7 @@ fn sweep_fs_phase_child_holds_the_barrier() {
     let config = paths.load_config().expect("fixture config");
     // Parks in `fs_phase_barrier` for as long as the parent needs, then
     // runs the real delete loop.
-    let outcome = sweep_workspace_targets(&paths, &config, MaintenanceKind::Full, &|| false);
+    let outcome = sweep_workspace_targets(&paths, &config, MaintenanceKind::Full, None, &|| false);
     // Handed back out-of-band so the parent can assert the sweep really
     // entered its delete loop rather than no-opping past it.
     if let Some(dir) = soldr_core::core::EnvKey::SoldrTestSweepFsBarrierDir
@@ -113,6 +113,8 @@ fn sweep_never_holds_state_db_across_filesystem_work() {
     std::fs::create_dir_all(&target).expect("target dir");
     std::fs::write(target.join("CACHEDIR.TAG"), b"Signature: 8a477f597d28d172")
         .expect("cachedir tag");
+    // Some build has leased on this host before.
+    drop(crate::cache_lib::artifact_lease::acquire_use(&target).expect("lease"));
     // A populated tree, so phase 2 is a real recursive deletion
     // rather than a single unlink.
     for bucket in 0..6 {
@@ -519,6 +521,7 @@ fn disabled_auto_gc_never_sweeps_registered_workspace_targets() {
         false,
         false,
         &shutdown,
+        None,
     );
     assert_eq!(outcomes.workspace_targets, ComponentOutcome::default());
     assert!(target.join("artifact").is_file());
@@ -548,6 +551,7 @@ fn invalid_config_does_not_disable_independent_collectors() {
         false,
         false,
         &shutdown,
+        None,
     );
     assert!(outcomes
         .cook
@@ -602,6 +606,7 @@ fn maintenance_reaps_a_dead_deleters_renamed_tree() {
         false,
         false,
         &ShutdownSignal::default(),
+        None,
     );
 
     assert!(!leftover.exists());
@@ -1483,6 +1488,7 @@ fn local_components_give_way() {
         false,
         false,
         &shutdown,
+        None,
     );
     assert!(archive.is_dir(), "history swept while a daemon waited");
     assert!(trash.is_dir(), "trash swept while a daemon waited");
@@ -1536,4 +1542,54 @@ async fn manual_maintenance_opens_no_store_for_a_waiting_daemon() {
             .is_err_and(|error| error.contains("daemon is waiting")),
         "{outcome:?}"
     );
+}
+
+#[test]
+fn a_full_sweep_keeps_a_target_that_a_living_build_has_leased() {
+    let fixture = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(fixture.path().join("soldr-root"));
+    let workspace = fixture.path().join("repo");
+    let target = workspace.join("target");
+    std::fs::create_dir_all(&target).expect("target dir");
+    std::fs::write(target.join("CACHEDIR.TAG"), b"Signature: 8a477f597d28d172").expect("tag");
+    std::fs::create_dir_all(&paths.root).expect("soldr root");
+    let allowlist = workspace.display().to_string().replace('\\', "\\\\");
+    std::fs::write(
+        &paths.config_file,
+        format!("[auto_gc]\nenabled = true\n[gc]\nallowlist_roots = [\"{allowlist}\"]\n"),
+    )
+    .expect("fixture config");
+    let stale = SystemTime::now() - Duration::from_secs(90 * 24 * 60 * 60);
+    kernal_api::fs::set_file_mtime(&target, kernal_api::fs::FileTime::from_system_time(stale))
+        .expect("age the target dir");
+    TargetRegistry::open(&crate::cache_lib::targets_db_path(&paths))
+        .expect("registry")
+        .upsert_with_time(&target, unix_millis(stale) / 1_000)
+        .expect("seed row");
+    let config = paths.load_config().expect("fixture config");
+    let maintenance = crate::cache_lib::build_active::MaintenanceLease::try_acquire(&paths)
+        .expect("probe")
+        .expect("idle root");
+    // A build of another soldr root: only the host-wide lease shows it here.
+    let other = SoldrPaths::with_root(fixture.path().join("other-root"));
+    let build = crate::cache_lib::target_lease::TargetBuildLease::acquire(&other, &target)
+        .expect("target lease");
+    let sweep = || {
+        sweep_workspace_targets(
+            &paths,
+            &config,
+            MaintenanceKind::Full,
+            Some(&maintenance),
+            &|| false,
+        )
+    };
+
+    let kept = sweep();
+    assert_eq!(kept.items_removed, 0, "{kept:?}");
+    assert!(target.exists());
+
+    drop(build);
+    let swept = sweep();
+    assert_eq!(swept.items_removed, 1, "{swept:?}");
+    assert!(!target.exists());
 }

@@ -43,6 +43,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 static TARGET_WAITER_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -331,14 +332,43 @@ struct TargetDeletionGuard {
     _cargo_locks: Option<CargoLockGuard>,
 }
 
+/// How other builds in the soldr root count against removing a `target/` that
+/// none of them has leased.
+pub enum BuildsInRoot<'a> {
+    /// Any build lease held in the root keeps the target. Takes the root's
+    /// maintenance lease for the rename.
+    AnyKeeps,
+    /// The caller holds the maintenance lease, so no build holds one. It is
+    /// released right after the rename, before the slow removal.
+    Owned(MaintenanceLease),
+    /// As [`Self::Owned`], for a caller that keeps the lease.
+    Held(&'a MaintenanceLease),
+    /// Stale and pressure GC (soldr#4227, soldr#4489): other builds never
+    /// defer them. The target's own leases and Cargo's locks still count.
+    NeverDefer,
+}
+
+/// [`delete_target`] for callers that speak `io::Result`: a kept target is an
+/// error that says why, and one that is already gone is success.
+pub fn remove_target(
+    paths: &SoldrPaths,
+    target_dir: &Path,
+    builds: BuildsInRoot<'_>,
+) -> io::Result<()> {
+    match delete_target(paths, target_dir, builds, |_| Ok(None)) {
+        DeleteOutcome::Kept(reason) => Err(io::Error::other(format!("target kept: {reason}"))),
+        DeleteOutcome::Deleted
+        | DeleteOutcome::DeletedWithLeftover { .. }
+        | DeleteOutcome::Missing => Ok(()),
+    }
+}
+
 /// Remove a `target/` if nothing is using it: the one way to do so.
 ///
 /// Under the host-wide lease it takes this root's target lease and Cargo's own
 /// locks, then asks `keep_because` for the caller's reasons (too young,
-/// pinned). Last, it takes the root's maintenance lease: the target stays while
-/// **any** build lease is held in this root (all that an older soldr takes),
-/// and no build can start before the rename. So a caller that already holds
-/// that lease gets the target kept.
+/// pinned). Last, `builds` says what other builds in this root mean; see
+/// [`BuildsInRoot`].
 ///
 /// All of it is held across the rename, except Cargo's lock files on Windows,
 /// which would make the rename fail; a running Cargo's own open handle still
@@ -346,10 +376,18 @@ struct TargetDeletionGuard {
 pub fn delete_target(
     paths: &SoldrPaths,
     target_dir: &Path,
+    builds: BuildsInRoot<'_>,
     keep_because: impl FnOnce(&Path) -> io::Result<Option<String>>,
 ) -> DeleteOutcome {
     let close_cargo_locks = os() == HostOs::Windows;
-    delete_target_closing(paths, target_dir, close_cargo_locks, || (), keep_because)
+    delete_target_closing(
+        paths,
+        target_dir,
+        builds,
+        close_cargo_locks,
+        || (),
+        keep_because,
+    )
 }
 
 /// [`delete_target`] with the Windows step as a flag, and a hook that runs
@@ -357,6 +395,7 @@ pub fn delete_target(
 pub(crate) fn delete_target_closing(
     paths: &SoldrPaths,
     target_dir: &Path,
+    builds: BuildsInRoot<'_>,
     close_cargo_locks: bool,
     before_rename: impl Fn(),
     keep_because: impl FnOnce(&Path) -> io::Result<Option<String>>,
@@ -384,7 +423,7 @@ pub(crate) fn delete_target_closing(
         if let Some(why) = keep_because(resolved)? {
             return Ok(Recheck::Keep(why));
         }
-        let Some(quiet) = lock_root_against_builds(paths)? else {
+        let Some(quiet) = lock_root_against_builds(paths, builds)? else {
             return Ok(Recheck::Keep(
                 "build_lease_active: a build or maintenance pass holds this root".into(),
             ));
@@ -394,13 +433,45 @@ pub(crate) fn delete_target_closing(
     })
 }
 
-/// The root's maintenance lease, or `None` while any build lease is held in the
-/// root. Holding it keeps new builds of any soldr version waiting.
-fn lock_root_against_builds(paths: &SoldrPaths) -> io::Result<Option<MaintenanceLease>> {
+/// What must be held across the rename against other builds, or `None` to keep
+/// the target. A maintenance lease keeps new builds of any soldr version
+/// waiting.
+fn lock_root_against_builds(
+    paths: &SoldrPaths,
+    builds: BuildsInRoot<'_>,
+) -> io::Result<Option<RootQuiet>> {
+    match builds {
+        BuildsInRoot::NeverDefer => return Ok(Some(RootQuiet::default())),
+        BuildsInRoot::Owned(lease) if lease.is_for(paths) => {
+            return Ok(Some(RootQuiet {
+                _lease: Some(lease),
+                _turn: None,
+            }));
+        }
+        BuildsInRoot::Held(lease) if lease.is_for(paths) => {
+            return Ok(Some(RootQuiet::default()));
+        }
+        // A lease on another root says nothing about this one.
+        BuildsInRoot::AnyKeeps | BuildsInRoot::Owned(_) | BuildsInRoot::Held(_) => {}
+    }
+    // Parallel deletions of one process take turns: the lease is exclusive.
+    static TURN: Mutex<()> = Mutex::new(());
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     if any_active(paths)? {
         return Ok(None);
     }
-    MaintenanceLease::try_acquire_with_reason(paths, "target deletion")
+    let lease = MaintenanceLease::try_acquire_with_reason(paths, "target deletion")?;
+    Ok(lease.map(|lease| RootQuiet {
+        _lease: Some(lease),
+        _turn: Some(turn),
+    }))
+}
+
+/// Dropped in this order: the lease, then this process's turn.
+#[derive(Default)]
+struct RootQuiet {
+    _lease: Option<MaintenanceLease>,
+    _turn: Option<MutexGuard<'static, ()>>,
 }
 
 fn lock_target_in_root(

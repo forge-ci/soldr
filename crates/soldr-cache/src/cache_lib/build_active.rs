@@ -422,6 +422,12 @@ impl MaintenanceLease {
         Self::try_lock(paths, Some(reason))
     }
 
+    /// Whether this is the lease of `paths`' root.
+    #[must_use]
+    pub fn is_for(&self, paths: &SoldrPaths) -> bool {
+        self.holder_path == maintenance_holder_path(paths)
+    }
+
     fn try_lock(paths: &SoldrPaths, reason: Option<&str>) -> io::Result<Option<Self>> {
         // Yield immediately if any build is already waiting on the lease so
         // maintenance never starves builds (soldr#4280).

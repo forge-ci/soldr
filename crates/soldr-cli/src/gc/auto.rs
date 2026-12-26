@@ -850,7 +850,11 @@ fn run_soldr_target_purge_background(
         let bytes = cand.size_bytes;
         let idle_age = cand.age_seconds;
         let cand_path = cand.path.clone();
-        let outcome = super::discovery::reclaim_candidate(paths, cand, None);
+        let outcome = crate::cache_lib::gc::delete_candidate_dir(
+            paths,
+            cand,
+            crate::cache_lib::target_lease::BuildsInRoot::NeverDefer,
+        );
         if outcome.removed {
             reclaimed = reclaimed.saturating_add(bytes);
             if let Some(log_path) = background_log {

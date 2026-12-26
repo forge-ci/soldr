@@ -165,12 +165,15 @@ pub(super) fn daemon_gc_scan(
 /// removed it in between. Counting that as a failure both inflates the
 /// failure count and makes the command exit non-zero for work that is done
 /// (soldr#2199).
-fn remove_target_dir(dir: &std::path::Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(dir) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
+fn remove_target_dir(
+    paths: &crate::core::SoldrPaths,
+    dir: &std::path::Path,
+) -> std::io::Result<()> {
+    crate::cache_lib::target_lease::remove_target(
+        paths,
+        dir,
+        crate::cache_lib::target_lease::BuildsInRoot::AnyKeeps,
+    )
 }
 
 // Taxonomy `kind` and `purge_safety` discriminators for gc JSON entries (#323).
@@ -673,8 +676,9 @@ pub(crate) fn run_gc_target_command(args: crate::cli_args::GcTargetArgs) -> Resu
         };
 
         if proceed {
+            let paths = crate::core::SoldrPaths::new()?;
             for entry in &entries {
-                match remove_target_dir(&entry.target_dir) {
+                match remove_target_dir(&paths, &entry.target_dir) {
                     Ok(()) => {
                         purged_count += 1;
                         purged_bytes = purged_bytes.saturating_add(entry.size_bytes);

@@ -1,7 +1,7 @@
 use super::*;
-use crate::cache_lib::build_active::BuildActivityLease;
+use crate::cache_lib::build_active::{BuildActivityLease, MaintenanceLease};
 use crate::cache_lib::target_lease::{
-    delete_target, delete_target_closing, try_lock_target_for_gc, TargetBuildLease,
+    delete_target, delete_target_closing, try_lock_target_for_gc, BuildsInRoot, TargetBuildLease,
     TargetBusyReason, TargetGcLockOutcome,
 };
 use crate::core::{CommandEnvExt as _, SoldrPaths};
@@ -100,7 +100,7 @@ fn a_build_under_another_root_blocks_deletion() {
         try_lock_target_for_gc(&root_b, &fx.target).unwrap(),
         TargetGcLockOutcome::Busy(TargetBusyReason::TargetLeaseHeld)
     ));
-    let outcome = delete_target(&root_b, &fx.target, |_| Ok(None));
+    let outcome = delete_target(&root_b, &fx.target, BuildsInRoot::AnyKeeps, |_| Ok(None));
     assert_eq!(outcome, DeleteOutcome::Kept(KeepReason::InUse));
     assert!(fx.target.join("debug").join("unit").exists());
 
@@ -120,7 +120,7 @@ fn a_per_root_lease_alone_is_still_honoured() {
     fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
     let old_build = try_lock_shared_owned(File::create(&lock_path).unwrap()).unwrap();
 
-    let outcome = delete_target(&root_a, &fx.target, |_| Ok(None));
+    let outcome = delete_target(&root_a, &fx.target, BuildsInRoot::AnyKeeps, |_| Ok(None));
 
     assert_eq!(
         outcome,
@@ -389,7 +389,7 @@ fn delete_target_keeps_a_target_that_only_cargo_holds() {
     let cargo_lock = fx.target.join("debug").join(".cargo-lock");
     let held = try_lock_exclusive_owned(File::create(&cargo_lock).unwrap()).unwrap();
 
-    let outcome = delete_target(&root_a, &fx.target, |_| Ok(None));
+    let outcome = delete_target(&root_a, &fx.target, BuildsInRoot::AnyKeeps, |_| Ok(None));
 
     assert!(
         matches!(&outcome, DeleteOutcome::Kept(KeepReason::Recheck(why)) if why.starts_with("cargo_lock_held")),
@@ -397,11 +397,13 @@ fn delete_target_keeps_a_target_that_only_cargo_holds() {
     );
     drop(held);
     assert_eq!(
-        delete_target(&root_a, &fx.target, |_| Ok(Some("pinned".into()))),
+        delete_target(&root_a, &fx.target, BuildsInRoot::AnyKeeps, |_| Ok(Some(
+            "pinned".into()
+        ))),
         DeleteOutcome::Kept(KeepReason::Recheck("pinned".into()))
     );
     assert_eq!(
-        delete_target(&root_a, &fx.target, |_| Ok(None)),
+        delete_target(&root_a, &fx.target, BuildsInRoot::AnyKeeps, |_| Ok(None)),
         DeleteOutcome::Deleted
     );
 }
@@ -576,7 +578,7 @@ fn delete_target_keeps_a_target_while_any_build_lease_is_held_in_the_root() {
     // All an older soldr holds: no target lease, only `build-leases/`.
     let build = BuildActivityLease::acquire(&root_a, 7).unwrap();
 
-    let outcome = delete_target(&root_a, &fx.target, |_| Ok(None));
+    let outcome = delete_target(&root_a, &fx.target, BuildsInRoot::AnyKeeps, |_| Ok(None));
 
     assert!(
         matches!(&outcome, DeleteOutcome::Kept(KeepReason::Recheck(why)) if why.starts_with("build_lease_active")),
@@ -584,7 +586,7 @@ fn delete_target_keeps_a_target_while_any_build_lease_is_held_in_the_root() {
     );
     drop(build);
     assert_eq!(
-        delete_target(&root_a, &fx.target, |_| Ok(None)),
+        delete_target(&root_a, &fx.target, BuildsInRoot::AnyKeeps, |_| Ok(None)),
         DeleteOutcome::Deleted
     );
 }
@@ -599,7 +601,7 @@ fn a_deleter_never_creates_the_lease_directory() {
 
     for outcome in [
         fx.delete(),
-        delete_target(&root_a, &fx.target, |_| Ok(None)),
+        delete_target(&root_a, &fx.target, BuildsInRoot::AnyKeeps, |_| Ok(None)),
     ] {
         assert!(
             matches!(outcome, DeleteOutcome::Kept(KeepReason::Unknown(_))),
@@ -643,7 +645,14 @@ fn delete_target_can_let_go_of_cargos_lock_files_before_the_rename() {
             seen.set(Some(try_lock_exclusive_owned(file).is_ok()));
         };
 
-        let outcome = delete_target_closing(&root_a, &fx.target, close, probe, |_| Ok(None));
+        let outcome = delete_target_closing(
+            &root_a,
+            &fx.target,
+            BuildsInRoot::AnyKeeps,
+            close,
+            probe,
+            |_| Ok(None),
+        );
 
         assert_eq!(outcome, DeleteOutcome::Deleted);
         assert_eq!(seen.get(), Some(free), "close={close}");
@@ -659,7 +668,40 @@ fn delete_target_removes_an_idle_target_that_has_a_cargo_lock() {
     let (root_a, _) = fx.roots();
     File::create(fx.target.join("debug").join(".cargo-lock")).unwrap();
 
-    let outcome = delete_target(&root_a, &fx.target, |_| Ok(None));
+    let outcome = delete_target(&root_a, &fx.target, BuildsInRoot::AnyKeeps, |_| Ok(None));
 
     assert_eq!(outcome, DeleteOutcome::Deleted);
+}
+
+#[test]
+fn a_held_maintenance_lease_is_used_instead_of_taken_again() {
+    let fx = Fixture::new();
+    let (root_a, root_b) = fx.roots();
+    fn outcome(fx: &Fixture, root: &SoldrPaths, builds: BuildsInRoot<'_>) -> DeleteOutcome {
+        delete_target(root, &fx.target, builds, |_| Ok(None))
+    }
+    let held = MaintenanceLease::try_acquire(&root_a).unwrap().unwrap();
+
+    // Taking it a second time would keep the target for ever.
+    assert!(matches!(
+        outcome(&fx, &root_a, BuildsInRoot::AnyKeeps),
+        DeleteOutcome::Kept(KeepReason::Recheck(_))
+    ));
+    // Another root's lease proves nothing about this one.
+    let other = MaintenanceLease::try_acquire(&root_b).unwrap().unwrap();
+    assert!(matches!(
+        outcome(&fx, &root_a, BuildsInRoot::Held(&other)),
+        DeleteOutcome::Kept(KeepReason::Recheck(_))
+    ));
+    assert_eq!(
+        outcome(&fx, &root_a, BuildsInRoot::Held(&held)),
+        DeleteOutcome::Deleted
+    );
+
+    fs::create_dir_all(&fx.target).unwrap();
+    assert_eq!(
+        outcome(&fx, &root_a, BuildsInRoot::Owned(held)),
+        DeleteOutcome::Deleted
+    );
+    assert!(MaintenanceLease::try_acquire(&root_a).unwrap().is_some());
 }

@@ -483,7 +483,8 @@ fn active_registry_src_with_fresh_db_usage_is_not_purge_selected() {
 #[test]
 fn remove_target_dir_treats_a_missing_directory_as_success() {
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    super::remove_target_dir(&temp.path().join("already-gone"))
+    let paths = crate::core::SoldrPaths::with_root(temp.path().join("soldr"));
+    super::remove_target_dir(&paths, &temp.path().join("already-gone"))
         .expect("an absent target/ is not a purge failure");
 }
 
@@ -494,7 +495,11 @@ fn remove_target_dir_still_removes_a_real_tree() {
     std::fs::create_dir_all(target.join("debug")).expect("mkdir");
     std::fs::write(target.join("debug/blob.bin"), b"x").expect("write");
 
-    super::remove_target_dir(&target).expect("a real tree must still be removed");
+    let paths = crate::core::SoldrPaths::with_root(temp.path().join("soldr"));
+    // Some build has leased on this host before.
+    drop(crate::cache_lib::artifact_lease::acquire_use(&target).expect("lease"));
+
+    super::remove_target_dir(&paths, &target).expect("a real tree must still be removed");
     assert!(!target.exists(), "tree survived: {}", target.display());
 }
 
@@ -592,4 +597,19 @@ fn gc_purge_scan_and_summary_name_grouped_skip_reasons_and_thresholds() {
         summary_text.contains("top skipped targets:"),
         "{summary_text}"
     );
+}
+
+#[test]
+fn remove_target_dir_keeps_a_target_while_a_build_lease_is_held() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = crate::core::SoldrPaths::with_root(temp.path().join("soldr"));
+    let target = temp.path().join("target");
+    std::fs::create_dir_all(target.join("debug")).expect("mkdir");
+    let _build = crate::cache_lib::build_active::BuildActivityLease::acquire(&paths, 7)
+        .expect("build lease");
+
+    let error = super::remove_target_dir(&paths, &target).expect_err("must be kept");
+
+    assert!(error.to_string().contains("build_lease_active"), "{error}");
+    assert!(target.join("debug").exists());
 }

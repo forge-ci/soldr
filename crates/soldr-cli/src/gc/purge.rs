@@ -428,6 +428,7 @@ pub(super) fn run_gc_purge_candidates(
     for idx in 0..worker_count {
         let job_rx = Arc::clone(&job_rx);
         let result_tx = result_tx.clone();
+        let paths = paths.clone();
         let builder = std::thread::Builder::new().name(format!("soldr-gc-{idx}"));
         workers.push(
             builder
@@ -441,8 +442,11 @@ pub(super) fn run_gc_purge_candidates(
                     match next {
                         Err(crate::platform::wait::WaitError::TimedOut(_)) => continue,
                         Ok(candidate) => {
-                            let _ = result_tx
-                                .send(crate::cache_lib::gc::delete_candidate_dir(candidate));
+                            let _ = result_tx.send(crate::cache_lib::gc::delete_candidate_dir(
+                                &paths,
+                                candidate,
+                                crate::cache_lib::target_lease::BuildsInRoot::AnyKeeps,
+                            ));
                         }
                         Err(_) => break,
                     }
