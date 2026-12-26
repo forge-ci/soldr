@@ -17,7 +17,10 @@ from __future__ import annotations
 import ast
 import json
 import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import pytest
 from conftest import load_script_module
@@ -58,41 +61,138 @@ def _plan(
     )
 
 
+class _OutputEntryLike(Protocol):
+    @property
+    def key(self) -> str: ...
+
+    @property
+    def value(self) -> str: ...
+
+
+class _JobResultLike(Protocol):
+    @property
+    def value(self) -> str: ...
+
+
+class _NeedEntryLike(Protocol):
+    @property
+    def job_id(self) -> str: ...
+
+    @property
+    def result(self) -> _JobResultLike: ...
+
+    @property
+    def outputs(self) -> tuple[_OutputEntryLike, ...]: ...
+
+
+@dataclass(frozen=True)
+class GateResult:
+    entries: tuple[_OutputEntryLike, ...]
+
+    def __getitem__(self, key: str) -> str:
+        for entry in self.entries:
+            if entry.key == key:
+                return str(entry.value)
+        raise KeyError(key)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, GateResult):
+            return self.entries == other.entries
+        if isinstance(other, Mapping):
+            actual = {str(entry.key): str(entry.value) for entry in self.entries}
+            return actual == dict(other)
+        return NotImplemented
+
+
+@dataclass(frozen=True)
+class JobOutputBundle:
+    job_id: str
+    outputs: GateResult
+
+
+@dataclass(frozen=True)
+class NeedStatuses:
+    entries: tuple[_NeedEntryLike, ...]
+
+    def with_override(self, job_id: str, result: str) -> NeedStatuses:
+        updated: list[_NeedEntryLike] = []
+        replaced = False
+        for entry in self.entries:
+            if entry.job_id == job_id:
+                updated.append(
+                    PLAN.NeedEntry(
+                        job_id=job_id,
+                        result=PLAN.parse_job_result(result),
+                        outputs=entry.outputs,
+                    )
+                )
+                replaced = True
+            else:
+                updated.append(entry)
+        if not replaced:
+            updated.append(
+                PLAN.NeedEntry(job_id=job_id, result=PLAN.parse_job_result(result))
+            )
+        return NeedStatuses(entries=tuple(updated))
+
+
 def _eval(
     stage: str,
     plan,
-    needs: dict[str, str],
+    needs: Mapping[str, str] | NeedStatuses,
     *,
-    needs_outputs: dict[str, dict[str, str]] | None = None,
+    pre_outputs: JobOutputBundle | None = None,
     event: str = "workflow_dispatch",
     force_pypi_publish: bool = False,
     cancelled: bool = False,
-) -> dict[str, str]:
+) -> GateResult:
+    if isinstance(needs, NeedStatuses):
+        raw_entries: list[_NeedEntryLike] = list(needs.entries)
+    else:
+        raw_entries = [
+            PLAN.NeedEntry(job_id=k, result=PLAN.parse_job_result(v))
+            for k, v in needs.items()
+        ]
+    final_entries: list[_NeedEntryLike] = []
+    for entry in raw_entries:
+        if pre_outputs is not None and entry.job_id == pre_outputs.job_id:
+            final_entries.append(
+                PLAN.NeedEntry(
+                    job_id=entry.job_id,
+                    result=entry.result,
+                    outputs=pre_outputs.outputs.entries,
+                )
+            )
+        else:
+            final_entries.append(entry)
     inp = PLAN.GateInputs(
         plan=plan,
-        needs={k: PLAN.parse_job_result(v) for k, v in needs.items()},
-        needs_outputs=needs_outputs or {},
+        needs=PLAN.ParsedNeeds(entries=tuple(final_entries)),
         event=PLAN.parse_dispatch_event(event),
         force_pypi_publish=force_pypi_publish,
         cancelled=cancelled,
     )
-    return {
-        entry.key: entry.value
-        for entry in PLAN.evaluate_gate(PLAN.parse_gate_stage(stage), inp)
-    }
+    return GateResult(
+        entries=tuple(PLAN.evaluate_gate(PLAN.parse_gate_stage(stage), inp))
+    )
 
 
-def _green_pre_publish_needs() -> dict[str, str]:
-    return {
-        "prepare": "success",
-        "full_ci_gate": "success",
-        "build": "success",
-        "build_sdist": "success",
-        "smoke_macos_x64": "success",
-        "smoke_macos_arm64": "success",
-        "smoke_windows": "success",
-        "release_execution_contract": "success",
-    }
+def _green_pre_publish_needs() -> NeedStatuses:
+    jobs = (
+        "prepare",
+        "full_ci_gate",
+        "build",
+        "build_sdist",
+        "smoke_macos_x64",
+        "smoke_macos_arm64",
+        "smoke_windows",
+        "release_execution_contract",
+    )
+    return NeedStatuses(
+        entries=tuple(
+            PLAN.NeedEntry(job_id=job, result=PLAN.JobResult.SUCCESS) for job in jobs
+        )
+    )
 
 
 class TestReleasePlan:
@@ -137,35 +237,31 @@ class TestReleasePlan:
 
     def test_enriched_build_matrix_replaces_negative_target_exclusions(self) -> None:
         raw = [
-            {
-                "name": row.name,
-                "runner": row.runner,
-                "target": row.target,
-                "setup_target": row.setup_target,
-                "binary": row.binary,
-            }
+            PLAN.RawMatrixRow(
+                name=row.name,
+                runner=row.runner,
+                target=row.target,
+                setup_target=row.setup_target,
+                binary=row.binary,
+            )
             for row in COMP.build_matrix()
         ]
         signed = PLAN.enrich_build_matrix(raw, should_sign_windows=True)
         unsigned = PLAN.enrich_build_matrix(raw, should_sign_windows=False)
-        by_target_signed = {row["target"]: row for row in signed}
-        by_target_unsigned = {row["target"]: row for row in unsigned}
+        by_target_signed = {row.target: row for row in signed}
+        by_target_unsigned = {row.target: row for row in unsigned}
 
-        host_wheel_targets = [
-            row["target"] for row in signed if row["smoke_host_wheel"]
-        ]
+        host_wheel_targets = [row.target for row in signed if row.smoke_host_wheel]
         assert host_wheel_targets == ["x86_64-unknown-linux-gnu"]
-        assert by_target_signed["x86_64-pc-windows-msvc"]["sign_windows"] is True
-        assert by_target_signed["aarch64-pc-windows-msvc"]["sign_windows"] is True
-        assert by_target_unsigned["x86_64-pc-windows-msvc"]["sign_windows"] is False
-        assert by_target_unsigned["aarch64-pc-windows-msvc"]["sign_windows"] is False
-        assert by_target_signed["x86_64-unknown-linux-gnu"]["sign_windows"] is False
-        assert by_target_signed["x86_64-unknown-linux-gnu"]["check_glibc"] is True
-        assert by_target_signed["aarch64-unknown-linux-musl"]["is_native_arm64_musl"]
-        assert (
-            by_target_signed["x86_64-pc-windows-msvc"]["stage_debug_symbols"] is False
-        )
-        assert by_target_signed["x86_64-apple-darwin"]["stage_debug_symbols"] is True
+        assert by_target_signed["x86_64-pc-windows-msvc"].sign_windows is True
+        assert by_target_signed["aarch64-pc-windows-msvc"].sign_windows is True
+        assert by_target_unsigned["x86_64-pc-windows-msvc"].sign_windows is False
+        assert by_target_unsigned["aarch64-pc-windows-msvc"].sign_windows is False
+        assert by_target_signed["x86_64-unknown-linux-gnu"].sign_windows is False
+        assert by_target_signed["x86_64-unknown-linux-gnu"].check_glibc is True
+        assert by_target_signed["aarch64-unknown-linux-musl"].is_native_arm64_musl
+        assert by_target_signed["x86_64-pc-windows-msvc"].stage_debug_symbols is False
+        assert by_target_signed["x86_64-apple-darwin"].stage_debug_symbols is True
 
 
 class TestReleaseGates:
@@ -177,9 +273,11 @@ class TestReleaseGates:
         release-completeness skipped.
         """
         plan = _plan()
-        pre_needs = _green_pre_publish_needs()
-        pre_needs["build_sdist"] = "failure"
-        pre_needs["smoke_macos_arm64"] = "cancelled"
+        pre_needs = (
+            _green_pre_publish_needs()
+            .with_override("build_sdist", "failure")
+            .with_override("smoke_macos_arm64", "cancelled")
+        )
 
         pre = _eval("pre-publish", plan, pre_needs)
         assert pre == {
@@ -204,7 +302,7 @@ class TestReleaseGates:
                 "pre_publish_gate": "success",
                 "verify_github_release": "skipped",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         )
         assert after_verify == {"allow_publish_pypi": "false"}
 
@@ -219,7 +317,7 @@ class TestReleaseGates:
                 "verify_github_release": "skipped",
                 "publish-pypi": "skipped",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         )
         assert after_pypi == {
             "allow_smoke_dylint": "false",
@@ -238,7 +336,7 @@ class TestReleaseGates:
                 "smoke-published-dylint": "skipped",
                 "publish-npm": "skipped",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         )
         assert post == {"allow_completeness": "false"}
 
@@ -248,8 +346,7 @@ class TestReleaseGates:
         """Closes the split-brain npm hazard where smoke_windows failed but
         smoke_macos_arm64 succeeded."""
         plan = _plan()
-        pre_needs = _green_pre_publish_needs()
-        pre_needs["smoke_windows"] = "failure"
+        pre_needs = _green_pre_publish_needs().with_override("smoke_windows", "failure")
 
         pre = _eval("pre-publish", plan, pre_needs)
         assert pre["pre_publish_ok"] == "false"
@@ -267,7 +364,7 @@ class TestReleaseGates:
                 "verify_github_release": "skipped",
                 "publish-pypi": "skipped",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         )
         assert after_pypi == {
             "allow_smoke_dylint": "false",
@@ -304,7 +401,7 @@ class TestReleaseGates:
                 "pre_publish_gate": "success",
                 "verify_github_release": "success",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         ) == {"allow_publish_pypi": "true"}
 
         assert _eval(
@@ -318,7 +415,7 @@ class TestReleaseGates:
                 "verify_github_release": "success",
                 "publish-pypi": "success",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         ) == {
             "allow_smoke_dylint": "true",
             "allow_publish_npm": "true",
@@ -336,7 +433,7 @@ class TestReleaseGates:
                 "smoke-published-dylint": "success",
                 "publish-npm": "success",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         ) == {"allow_completeness": "true"}
 
     def test_promote_run_id_allows_skipped_build_and_sdist(self) -> None:
@@ -351,9 +448,11 @@ class TestReleaseGates:
             {"prepare": "success", "full_ci_gate": "success", "build": "skipped"},
         ) == {"allow_smoke": "true"}
 
-        pre_needs = _green_pre_publish_needs()
-        pre_needs["build"] = "skipped"
-        pre_needs["build_sdist"] = "skipped"
+        pre_needs = (
+            _green_pre_publish_needs()
+            .with_override("build", "skipped")
+            .with_override("build_sdist", "skipped")
+        )
         pre = _eval("pre-publish", plan, pre_needs)
         assert pre["pre_publish_ok"] == "true"
         assert pre["allow_publish_github"] == "true"
@@ -389,7 +488,7 @@ class TestReleaseGates:
                 "verify_github_release": "skipped",
                 "publish-pypi": "skipped",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         ) == {
             "allow_smoke_dylint": "false",
             "allow_publish_npm": "false",
@@ -406,7 +505,7 @@ class TestReleaseGates:
                 "smoke-published-dylint": "skipped",
                 "publish-npm": "skipped",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         ) == {"allow_completeness": "false"}
 
     def test_immutable_github_release_with_force_pypi_publish_recovers_pypi_and_npm(
@@ -437,7 +536,7 @@ class TestReleaseGates:
                 "pre_publish_gate": "success",
                 "verify_github_release": "skipped",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
             force_pypi_publish=False,
         ) == {"allow_publish_pypi": "false"}
 
@@ -450,7 +549,7 @@ class TestReleaseGates:
                 "pre_publish_gate": "success",
                 "verify_github_release": "skipped",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
             force_pypi_publish=True,
         ) == {"allow_publish_pypi": "true"}
 
@@ -465,7 +564,7 @@ class TestReleaseGates:
                 "verify_github_release": "skipped",
                 "publish-pypi": "success",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         ) == {
             "allow_smoke_dylint": "true",
             "allow_publish_npm": "true",
@@ -483,7 +582,7 @@ class TestReleaseGates:
                 "smoke-published-dylint": "success",
                 "publish-npm": "success",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         ) == {"allow_completeness": "true"}
 
     def test_immutable_github_release_skips_pypi_when_already_published_but_runs_dylint_and_npm(
@@ -509,7 +608,7 @@ class TestReleaseGates:
                 "verify_github_release": "skipped",
                 "publish-pypi": "skipped",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         )
         assert after_pypi == {
             "allow_smoke_dylint": "true",
@@ -555,7 +654,7 @@ class TestReleaseGates:
                 "verify_github_release": "skipped",
                 "publish-pypi": "skipped",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         )
         assert after_pypi == {
             "allow_smoke_dylint": "false",
@@ -574,7 +673,7 @@ class TestReleaseGates:
                 "smoke-published-dylint": "skipped",
                 "publish-npm": "success",
             },
-            needs_outputs={"pre_publish_gate": pre},
+            pre_outputs=JobOutputBundle("pre_publish_gate", pre),
         )
         assert post == {"allow_completeness": "false"}
 
@@ -645,7 +744,12 @@ def test_cli_plan_and_gate_roundtrip(
     monkeypatch.setenv("PLAN_JSON", kv["plan_json"])
     monkeypatch.setenv(
         "NEEDS_JSON",
-        json.dumps({k: {"result": v} for k, v in _green_pre_publish_needs().items()}),
+        json.dumps(
+            {
+                entry.job_id: {"result": entry.result.value}
+                for entry in _green_pre_publish_needs().entries
+            }
+        ),
     )
     assert (
         PLAN.main(["gate", "--stage", "pre-publish", "--github-output", str(out_gate)])

@@ -24,8 +24,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 from typing import NoReturn, cast
@@ -289,31 +289,115 @@ def parse_target_traits(target: str) -> TargetTraits:
     )
 
 
-def enrich_build_matrix(
-    raw_matrix: list[dict[str, object]], *, should_sign_windows: bool
-) -> list[dict[str, object]]:
-    """Attach typed per-target booleans so build steps drop negative target chains."""
-    enriched: list[dict[str, object]] = []
-    for row in raw_matrix:
-        traits = parse_target_traits(str(row.get("target", "")))
-        enriched.append(
-            {
-                **row,
-                "is_musl": traits.is_musl,
-                "is_linux_gnu": traits.is_linux_gnu,
-                "is_windows": traits.is_windows,
-                "is_darwin": traits.is_darwin,
-                "is_native_arm64_musl": traits.is_native_arm64_musl,
-                "sign_windows": traits.is_windows and should_sign_windows,
-                "check_glibc": traits.is_linux_gnu,
-                "stage_debug_symbols": not traits.is_windows,
-                "verify_host_binary": traits.is_host_x64_gnu,
-                "smoke_host_wheel": traits.is_host_x64_gnu,
-                "release_lto": "false" if traits.is_windows else "thin",
-                "release_codegen_units": "16" if traits.is_windows else "1",
-            }
+@dataclass(frozen=True)
+class RawMatrixRow:
+    name: str
+    runner: str
+    target: str
+    setup_target: str
+    binary: str
+
+
+@dataclass(frozen=True)
+class EnrichedMatrixRow:
+    name: str
+    runner: str
+    target: str
+    setup_target: str
+    binary: str
+    is_musl: bool
+    is_linux_gnu: bool
+    is_windows: bool
+    is_darwin: bool
+    is_native_arm64_musl: bool
+    sign_windows: bool
+    check_glibc: bool
+    stage_debug_symbols: bool
+    verify_host_binary: bool
+    smoke_host_wheel: bool
+    release_lto: str
+    release_codegen_units: str
+
+
+def parse_raw_matrix_json(raw: str) -> tuple[RawMatrixRow, ...]:
+    parsed: object = json.loads(raw) if raw.strip() else []
+    if not isinstance(parsed, list):
+        raise ValueError("build_matrix_json must be a JSON array")
+    rows: list[RawMatrixRow] = []
+    for item in cast(list[object], parsed):
+        if not isinstance(item, dict):
+            continue
+        row = cast(dict[str, object], item)
+        rows.append(
+            RawMatrixRow(
+                name=str(row.get("name", "")),
+                runner=str(row.get("runner", "")),
+                target=str(row.get("target", "")),
+                setup_target=str(row.get("setup_target", "")),
+                binary=str(row.get("binary", "")),
+            )
         )
-    return enriched
+    return tuple(rows)
+
+
+def enrich_build_matrix(
+    raw_matrix: Sequence[RawMatrixRow], *, should_sign_windows: bool
+) -> tuple[EnrichedMatrixRow, ...]:
+    """Attach typed per-target booleans so build steps drop negative target chains."""
+    enriched: list[EnrichedMatrixRow] = []
+    for row in raw_matrix:
+        traits = parse_target_traits(row.target)
+        enriched.append(
+            EnrichedMatrixRow(
+                name=row.name,
+                runner=row.runner,
+                target=row.target,
+                setup_target=row.setup_target,
+                binary=row.binary,
+                is_musl=traits.is_musl,
+                is_linux_gnu=traits.is_linux_gnu,
+                is_windows=traits.is_windows,
+                is_darwin=traits.is_darwin,
+                is_native_arm64_musl=traits.is_native_arm64_musl,
+                sign_windows=traits.is_windows and should_sign_windows,
+                check_glibc=traits.is_linux_gnu,
+                stage_debug_symbols=not traits.is_windows,
+                verify_host_binary=traits.is_host_x64_gnu,
+                smoke_host_wheel=traits.is_host_x64_gnu,
+                release_lto="false" if traits.is_windows else "thin",
+                release_codegen_units="16" if traits.is_windows else "1",
+            )
+        )
+    return tuple(enriched)
+
+
+@dataclass(frozen=True)
+class NeedEntry:
+    job_id: str
+    result: JobResult
+    outputs: tuple[OutputEntry, ...] = ()
+
+
+@dataclass(frozen=True)
+class ParsedNeeds:
+    entries: tuple[NeedEntry, ...] = ()
+
+    def result(self, job_id: str) -> JobResult:
+        for entry in self.entries:
+            if entry.job_id == job_id:
+                return entry.result
+        return JobResult.MISSING
+
+    def output_bool(self, job_id: str, key: str) -> bool:
+        for entry in self.entries:
+            if entry.job_id == job_id:
+                for out in entry.outputs:
+                    if out.key == key:
+                        return parse_bool(out.value)
+        return False
+
+    def any_cancelled(self) -> bool:
+        return any(entry.result is JobResult.CANCELLED for entry in self.entries)
 
 
 @dataclass(frozen=True)
@@ -321,22 +405,19 @@ class GateInputs:
     """Normalized inputs for `release_plan.py gate`."""
 
     plan: ReleasePlan
-    needs: dict[str, JobResult]
-    needs_outputs: dict[str, dict[str, str]]
+    needs: ParsedNeeds
     event: DispatchEvent
     force_pypi_publish: bool
     cancelled: bool
 
     def result(self, job_id: str) -> JobResult:
-        return self.needs.get(job_id, JobResult.MISSING)
+        return self.needs.result(job_id)
 
     def output_bool(self, job_id: str, key: str) -> bool:
-        return parse_bool(self.needs_outputs.get(job_id, {}).get(key, ""))
+        return self.needs.output_bool(job_id, key)
 
     def any_cancelled(self) -> bool:
-        return self.cancelled or any(
-            res is JobResult.CANCELLED for res in self.needs.values()
-        )
+        return self.cancelled or self.needs.any_cancelled()
 
 
 def _plan_from_json(raw: str) -> ReleasePlan:
@@ -376,27 +457,28 @@ def _plan_from_json(raw: str) -> ReleasePlan:
     )
 
 
-def parse_needs_json(
-    raw: str,
-) -> tuple[dict[str, JobResult], dict[str, dict[str, str]]]:
+def parse_needs_json(raw: str) -> ParsedNeeds:
     parsed: object = json.loads(raw) if raw.strip() else {}
     if not isinstance(parsed, dict):
-        return {}, {}
-    results: dict[str, JobResult] = {}
-    outputs: dict[str, dict[str, str]] = {}
+        return ParsedNeeds()
+    entries: list[NeedEntry] = []
     for job_id, raw_entry in cast(dict[str, object], parsed).items():
         if not isinstance(raw_entry, dict):
-            results[job_id] = JobResult.MISSING
+            entries.append(NeedEntry(job_id=job_id, result=JobResult.MISSING))
             continue
         entry = cast(dict[str, object], raw_entry)
-        results[job_id] = parse_job_result(entry.get("result"))
+        result = parse_job_result(entry.get("result"))
         raw_out = entry.get("outputs")
+        out_entries: list[OutputEntry] = []
         if isinstance(raw_out, dict):
-            outputs[job_id] = {
-                str(k): "" if v is None else str(v)
-                for k, v in cast(dict[str, object], raw_out).items()
-            }
-    return results, outputs
+            for k, v in cast(dict[str, object], raw_out).items():
+                out_entries.append(
+                    OutputEntry(key=str(k), value="" if v is None else str(v))
+                )
+        entries.append(
+            NeedEntry(job_id=job_id, result=result, outputs=tuple(out_entries))
+        )
+    return ParsedNeeds(entries=tuple(entries))
 
 
 def _build_artifact_ready(result: JobResult, promote_run_id: str) -> bool:
@@ -578,14 +660,7 @@ def _run_plan(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     raw_matrix_str = (
         args.build_matrix_json or env.get("BUILD_MATRIX_JSON", "[]")
     ).strip()
-    parsed_matrix: object = json.loads(raw_matrix_str) if raw_matrix_str else []
-    if not isinstance(parsed_matrix, list):
-        raise ValueError("build_matrix_json must be a JSON array")
-    matrix_rows = [
-        cast(dict[str, object], row)
-        for row in cast(list[object], parsed_matrix)
-        if isinstance(row, dict)
-    ]
+    matrix_rows = parse_raw_matrix_json(raw_matrix_str)
 
     plan = compute_plan(
         ReleasePlanInput(
@@ -606,7 +681,7 @@ def _run_plan(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     enriched = enrich_build_matrix(
         matrix_rows, should_sign_windows=plan.should_sign_windows
     )
-    enriched_json = json.dumps(enriched, separators=(",", ":"))
+    enriched_json = json.dumps([asdict(row) for row in enriched], separators=(",", ":"))
     entries = plan.output_entries(enriched_json)
     out = args.github_output.strip() or env.get(EnvKey.GITHUB_OUTPUT.value, "").strip()
     if out:
@@ -624,11 +699,10 @@ def _run_gate(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     stage = parse_gate_stage(args.stage)
     needs_raw = env.get("NEEDS_JSON", "{}")
     plan_raw = env.get("PLAN_JSON", "{}")
-    needs_results, needs_outputs = parse_needs_json(needs_raw)
+    parsed_needs = parse_needs_json(needs_raw)
     gate_inputs = GateInputs(
         plan=_plan_from_json(plan_raw),
-        needs=needs_results,
-        needs_outputs=needs_outputs,
+        needs=parsed_needs,
         event=parse_dispatch_event(env.get(EnvKey.GITHUB_EVENT_NAME.value, "")),
         force_pypi_publish=parse_bool(env.get("FORCE_PYPI_PUBLISH", "false")),
         cancelled=parse_bool(env.get("WORKFLOW_CANCELLED", "false")),

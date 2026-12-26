@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,22 @@ from conftest import load_script_module
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "cache_budget_plan.py"
 PLAN = load_script_module(SCRIPT, "cache_budget_plan")
+
+
+@dataclass(frozen=True)
+class CacheBudgetExpected:
+    run_ci_pre: bool
+    run_janitor: bool
+    run_queue_sweep: bool
+    run_closed_pr_cleanup: bool
+
+
+@dataclass(frozen=True)
+class CiPreExpected:
+    run_owner_attestation: bool
+    run_cache_janitor: bool
+    run_cache_budget: bool
+    require_live_budget: bool
 
 
 def _ctx(
@@ -50,7 +67,7 @@ def _ctx(
             "opened",
             "",
             False,
-            (False, False, False, False),
+            CacheBudgetExpected(False, False, False, False),
         ),
         (
             "pr-fork-opened",
@@ -59,7 +76,7 @@ def _ctx(
             "opened",
             "",
             True,
-            (False, False, False, False),
+            CacheBudgetExpected(False, False, False, False),
         ),
         (
             "pr-same-repo-closed",
@@ -68,7 +85,7 @@ def _ctx(
             "closed",
             "",
             False,
-            (False, False, False, True),
+            CacheBudgetExpected(False, False, False, True),
         ),
         (
             "pr-fork-closed",
@@ -77,7 +94,7 @@ def _ctx(
             "closed",
             "",
             True,
-            (False, False, False, True),
+            CacheBudgetExpected(False, False, False, True),
         ),
         (
             "push-main",
@@ -86,7 +103,7 @@ def _ctx(
             "",
             "",
             False,
-            (False, False, False, False),
+            CacheBudgetExpected(False, False, False, False),
         ),
         (
             "push-feature-branch",
@@ -95,7 +112,7 @@ def _ctx(
             "",
             "",
             False,
-            (True, True, False, False),
+            CacheBudgetExpected(True, True, False, False),
         ),
         (
             "push-merge-queue-temp-branch",
@@ -104,7 +121,7 @@ def _ctx(
             "",
             "",
             False,
-            (False, False, False, False),
+            CacheBudgetExpected(False, False, False, False),
         ),
         (
             "merge-group",
@@ -113,7 +130,7 @@ def _ctx(
             "",
             "",
             False,
-            (False, False, False, False),
+            CacheBudgetExpected(False, False, False, False),
         ),
         (
             "workflow-run-main",
@@ -122,7 +139,7 @@ def _ctx(
             "completed",
             "push",
             False,
-            (True, True, False, False),
+            CacheBudgetExpected(True, True, False, False),
         ),
         (
             "workflow-run-merge-group",
@@ -131,7 +148,7 @@ def _ctx(
             "completed",
             "merge_group",
             False,
-            (False, False, True, False),
+            CacheBudgetExpected(False, False, True, False),
         ),
         (
             "schedule",
@@ -140,7 +157,7 @@ def _ctx(
             "",
             "",
             False,
-            (True, True, False, False),
+            CacheBudgetExpected(True, True, False, False),
         ),
         (
             "workflow-dispatch",
@@ -149,7 +166,7 @@ def _ctx(
             "",
             "",
             False,
-            (True, False, True, False),
+            CacheBudgetExpected(True, False, True, False),
         ),
     ],
 )
@@ -160,7 +177,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
     action: str,
     workflow_run_event: str,
     is_fork: bool,
-    expected: tuple[bool, bool, bool, bool],
+    expected: CacheBudgetExpected,
 ) -> None:
     decision = PLAN.decide_cache_budget(
         _ctx(
@@ -171,11 +188,11 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             is_fork_pr=is_fork,
         )
     )
-    actual = (
-        decision.run_ci_pre,
-        decision.run_janitor,
-        decision.run_queue_sweep,
-        decision.run_closed_pr_cleanup,
+    actual = CacheBudgetExpected(
+        run_ci_pre=decision.run_ci_pre,
+        run_janitor=decision.run_janitor,
+        run_queue_sweep=decision.run_queue_sweep,
+        run_closed_pr_cleanup=decision.run_closed_pr_cleanup,
     )
     assert actual == expected, label
     assert decision.janitor_holders() <= 1, (label, decision)
@@ -198,7 +215,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             False,
             False,
             False,
-            (False, False, True, True),
+            CiPreExpected(False, False, True, True),
         ),
         (
             "ci-pr-fork",
@@ -206,7 +223,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             True,
             False,
             False,
-            (False, False, True, False),
+            CiPreExpected(False, False, True, False),
         ),
         (
             "ci-push-main",
@@ -214,7 +231,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             False,
             False,
             False,
-            (False, False, True, True),
+            CiPreExpected(False, False, True, True),
         ),
         (
             "ci-merge-group",
@@ -222,7 +239,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             False,
             False,
             False,
-            (False, False, True, True),
+            CiPreExpected(False, False, True, True),
         ),
         (
             "ci-owner-attestation",
@@ -230,7 +247,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             False,
             True,
             False,
-            (True, False, False, False),
+            CiPreExpected(True, False, False, False),
         ),
         # Even if a caller omits run-janitor=false, PR and merge_group never enter janitor
         (
@@ -239,7 +256,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             False,
             False,
             True,
-            (False, False, True, True),
+            CiPreExpected(False, False, True, True),
         ),
         (
             "direct-merge-group",
@@ -247,7 +264,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             False,
             False,
             True,
-            (False, False, True, True),
+            CiPreExpected(False, False, True, True),
         ),
         # cache-budget.yml callers
         (
@@ -256,7 +273,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             False,
             False,
             True,
-            (False, True, True, True),
+            CiPreExpected(False, True, True, True),
         ),
         (
             "budget-workflow-run-main",
@@ -264,7 +281,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             False,
             False,
             True,
-            (False, True, False, False),
+            CiPreExpected(False, True, False, False),
         ),
         (
             "budget-schedule",
@@ -272,7 +289,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             False,
             False,
             True,
-            (False, True, True, True),
+            CiPreExpected(False, True, True, True),
         ),
         (
             "budget-dispatch-no-janitor",
@@ -280,7 +297,7 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
             False,
             False,
             False,
-            (False, False, True, True),
+            CiPreExpected(False, False, True, True),
         ),
     ],
 )
@@ -290,18 +307,18 @@ def test_ci_pre_truth_table(
     is_fork: bool,
     check_owner: bool,
     run_janitor_input: bool,
-    expected: tuple[bool, bool, bool, bool],
+    expected: CiPreExpected,
 ) -> None:
     decision = PLAN.decide_ci_pre(
         _ctx(event, is_fork_pr=is_fork),
         check_owner_attestation=check_owner,
         run_janitor_input=run_janitor_input,
     )
-    actual = (
-        decision.run_owner_attestation,
-        decision.run_cache_janitor,
-        decision.run_cache_budget,
-        decision.require_live_budget,
+    actual = CiPreExpected(
+        run_owner_attestation=decision.run_owner_attestation,
+        run_cache_janitor=decision.run_cache_janitor,
+        run_cache_budget=decision.run_cache_budget,
+        require_live_budget=decision.require_live_budget,
     )
     assert actual == expected, label
 
