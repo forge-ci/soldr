@@ -21,7 +21,7 @@ pub mod rustup;
 pub use maintenance::{gc, lease_tree, stats, TreeLease};
 pub(super) use profiles::profiles;
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Profile {
     archive_sha256: String,
     extractor: String,
@@ -304,12 +304,28 @@ pub(super) fn populate(
     let _staging_lease = super::proxy::quota::lease_blocking(root)?;
     let staging = stage(root)?;
     extract(&staging.path().join("tree"))?;
-    seal_tree(staging.path(), profile)?;
-    fs::rename(staging.path(), &entry)?;
-    update_stats(root, |stats| {
-        stats.extract_misses = stats.extract_misses.saturating_add(1)
-    });
-    Ok(true)
+    seal_tree(staging.path(), profile.clone())?;
+    match fs::rename(staging.path(), &entry) {
+        Ok(()) => {
+            let _ = staging.persist();
+            update_stats(root, |stats| {
+                stats.extract_misses = stats.extract_misses.saturating_add(1)
+            });
+            Ok(true)
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty
+            ) && read_valid_stamp(&entry, &key, Some(&profile), false).is_ok() =>
+        {
+            update_stats(root, |stats| {
+                stats.extract_hits = stats.extract_hits.saturating_add(1)
+            });
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn lock_path(root: &Path, key: &str) -> PathBuf {
@@ -398,6 +414,17 @@ fn stage(root: &Path) -> io::Result<kernal_api::fs::TemporaryDirectory> {
 fn try_publish(staging: &Path, entry: &Path) -> io::Result<bool> {
     match fs::rename(staging, entry) {
         Ok(()) => Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty
+            ) && entry.join("stamp.json").is_file()
+                && entry.join("tree").is_dir() =>
+        {
+            // A concurrent publisher already atomically published this exact
+            // content-addressed key (soldr#5476). Treat as idempotent hit.
+            Ok(true)
+        }
         Err(error)
             if matches!(
                 error.kind(),
@@ -789,12 +816,21 @@ fn copy_tree(tree: &Path, dest: &Path, independent: bool) -> Result<(), SoldrErr
         } else if !metadata.is_file() {
             return Err(invalid("unsupported archive member type").into());
         } else if independent {
-            let outcome = kernal_api::platform::fs::copy_file(source, &target)?;
-            fs::set_permissions(target, metadata.permissions())?;
-            copied |= matches!(
-                outcome,
-                kernal_api::platform::fs::CopyOutcome::Copied { .. }
-            );
+            match kernal_api::platform::fs::copy_file(source, &target) {
+                Ok(outcome) => {
+                    fs::set_permissions(&target, metadata.permissions())?;
+                    copied |= matches!(
+                        outcome,
+                        kernal_api::platform::fs::CopyOutcome::Copied { .. }
+                    );
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    copy_into_dest(source, &target)?;
+                    fs::set_permissions(&target, metadata.permissions())?;
+                    copied = true;
+                }
+                Err(error) => return Err(error.into()),
+            }
         } else if os() == HostOs::Windows {
             copy_into_dest(source, &target)?;
             copied = true;

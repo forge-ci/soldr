@@ -167,10 +167,8 @@ pub async fn provision_pypi_tool_via_uv(
         )));
     }
 
-    // Half-built env from a previous attempt → start clean.
-    if env_dir.exists() {
-        let _ = std::fs::remove_dir_all(&env_dir);
-    }
+    // Half-built env, dangling symlink, or stray file from a previous attempt → start clean.
+    remove_stale_env_entry(&env_dir)?;
 
     eprintln!(
         "soldr: provisioning {package} {version} via managed uv \
@@ -212,6 +210,34 @@ pub async fn provision_pypi_tool_via_uv(
     }
     std::fs::write(env_dir.join(COMPLETE_SENTINEL), b"ok\n")?;
     Ok(tool)
+}
+
+/// Remove any half-built directory, dangling symlink, or stray file at
+/// `env_dir` before invoking `uv venv` so a broken symlink cannot trigger
+/// `EEXIST` (`os error 17`, soldr#5476).
+fn remove_stale_env_entry(env_dir: &Path) -> Result<(), SoldrError> {
+    match std::fs::symlink_metadata(env_dir) {
+        Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
+            crate::platform::fs::links::remove_if_exists(env_dir)?;
+        }
+        Ok(meta) if meta.is_dir() => {
+            if let Err(error) = std::fs::remove_dir_all(env_dir) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(_) => {
+            if let Err(error) = std::fs::remove_file(env_dir) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(error.into());
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
 }
 
 /// Run one uv command with soldr-scoped uv state dirs. Inherits
@@ -391,5 +417,23 @@ mod tests {
             !env.contains_key(std::ffi::OsStr::new("SOLDR_RUSTC_WRAPPER")),
             "the persistent caller override must remain inherited by a fresh Soldr front door"
         );
+    }
+
+    #[test]
+    fn remove_stale_env_entry_cleans_dangling_symlink_and_stray_file_for_ninja_uv() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+        let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
+        std::fs::create_dir_all(&paths.bin).unwrap();
+        let env_dir = env_dir_for(&paths, "ninja", NINJA_PYPI_FALLBACK_VERSION);
+
+        crate::platform::fs::links::create("/nonexistent/stale-ninja-env", &env_dir, true)
+            .expect("dangling symlink");
+        assert!(std::fs::symlink_metadata(&env_dir).is_ok());
+        remove_stale_env_entry(&env_dir).expect("dangling symlink must be cleaned");
+        assert!(std::fs::symlink_metadata(&env_dir).is_err());
+
+        std::fs::write(&env_dir, b"stray").unwrap();
+        remove_stale_env_entry(&env_dir).expect("stray file must be cleaned");
+        assert!(std::fs::symlink_metadata(&env_dir).is_err());
     }
 }

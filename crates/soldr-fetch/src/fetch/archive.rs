@@ -205,6 +205,7 @@ pub(super) async fn extract_catalogue_asset_with_pin(
         entry.asset, entry.sha256
     );
     promote_staged_tool_dir(staging.path(), &tool_dir)?;
+    let _ = staging.persist();
     Ok(tool_dir.join(main))
 }
 
@@ -312,7 +313,7 @@ async fn download_and_extract_with_pin_inner(
         }
     }
 
-    std::fs::create_dir_all(&paths.bin)?;
+    super::syslib_common::ensure_writable_dir(&paths.bin)?;
     let staging = kernal_api::fs::TemporaryDirectory::in_directory(
         &paths.bin,
         &format!(".{cache_name}-{version}.staging-"),
@@ -328,6 +329,7 @@ async fn download_and_extract_with_pin_inner(
         &desired_binaries,
     )?;
     promote_staged_tool_dir(staging_dir, &tool_dir)?;
+    let _ = staging.persist();
     Ok(tool_dir.join(main_binary_name))
 }
 
@@ -346,7 +348,7 @@ async fn extract_pinned_release_asset(
     pinned_asset: &str,
     expected_sha: &str,
 ) -> Result<PathBuf, SoldrError> {
-    std::fs::create_dir_all(&paths.bin)?;
+    super::syslib_common::ensure_writable_dir(&paths.bin)?;
     let staging = kernal_api::fs::TemporaryDirectory::in_directory(
         &paths.bin,
         &format!(".{cache_name}-{version}.staging-"),
@@ -381,6 +383,7 @@ async fn extract_pinned_release_asset(
     )
     .await?;
     promote_staged_tool_dir(staging.path(), tool_dir)?;
+    let _ = staging.persist();
     Ok(tool_dir.join(main_binary_name))
 }
 
@@ -503,32 +506,96 @@ pub(super) fn extract_tool_asset(
     Ok(())
 }
 
+fn is_rename_collision(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::AlreadyExists
+            | std::io::ErrorKind::DirectoryNotEmpty
+            | std::io::ErrorKind::NotADirectory
+    )
+}
+
 /// Promote a completely verified sibling directory while preserving an
-/// existing installation if the final rename fails. Callers hold the
-/// per-tool install lock (`download_and_extract_with_pin_inner`, soldr#3683); no partial extraction ever uses the canonical name.
+/// existing installation if the final rename fails. Handles dangling symlinks,
+/// stray files, and concurrent promotion races without failing with `EEXIST` /
+/// `ENOTEMPTY` / `ENOTDIR` (soldr#3683, soldr#5476).
 pub(super) fn promote_staged_tool_dir(
     staging: &Path,
     destination: &Path,
 ) -> Result<(), SoldrError> {
+    const PROMOTE_ATTEMPTS: usize = 16;
     let parent = destination
         .parent()
         .ok_or_else(|| SoldrError::Archive("tool install path has no parent".into()))?;
-    if !destination.exists() {
-        std::fs::rename(staging, destination)?;
-        return Ok(());
+    let mut last_error: Option<std::io::Error> = None;
+
+    for attempt in 0..PROMOTE_ATTEMPTS {
+        match std::fs::symlink_metadata(destination) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::rename(staging, destination) {
+                    Ok(()) => return Ok(()),
+                    Err(error) if is_rename_collision(&error) && attempt + 1 < PROMOTE_ATTEMPTS => {
+                        last_error = Some(error);
+                        std::thread::yield_now();
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) || !meta.is_dir() => {
+                if crate::platform::fs::links::is_link_or_reparse(&meta) {
+                    crate::platform::fs::links::remove_if_exists(destination)?;
+                } else if let Err(error) = std::fs::remove_file(destination) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        return Err(error.into());
+                    }
+                }
+            }
+            Ok(_) => {
+                // Collision-proof backup slot inside a unique temporary dir
+                // so concurrent promotions never collide on `.previous-*`.
+                let backup_holder =
+                    kernal_api::fs::TemporaryDirectory::in_directory(parent, ".previous-")?;
+                let backup = backup_holder.path().join("entry");
+                match std::fs::rename(destination, &backup) {
+                    Ok(()) => {}
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound
+                            && attempt + 1 < PROMOTE_ATTEMPTS =>
+                    {
+                        last_error = Some(error);
+                        std::thread::yield_now();
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                match std::fs::rename(staging, destination) {
+                    Ok(()) => {
+                        let _ = backup_holder.close();
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        let _ = std::fs::rename(&backup, destination);
+                        if is_rename_collision(&error) && attempt + 1 < PROMOTE_ATTEMPTS {
+                            last_error = Some(error);
+                            std::thread::yield_now();
+                        } else {
+                            return Err(error.into());
+                        }
+                    }
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let backup = parent.join(format!(".previous-{}-{nonce}", std::process::id()));
-    std::fs::rename(destination, &backup)?;
-    if let Err(error) = std::fs::rename(staging, destination) {
-        let _ = std::fs::rename(&backup, destination);
-        return Err(error.into());
-    }
-    let _ = std::fs::remove_dir_all(backup);
-    Ok(())
+
+    Err(last_error
+        .unwrap_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "staged tool promotion exhausted collision retries",
+            )
+        })
+        .into())
 }
 
 pub(crate) fn desired_binary_names(binary_names: &[&str], target: &TargetTriple) -> Vec<String> {
@@ -939,6 +1006,79 @@ mod tests {
                 });
                 assert_eq!(std::fs::read(&binary).unwrap(), b"fixture tool payload");
             }
+        }
+    }
+
+    #[test]
+    fn staged_tool_promotion_heals_dangling_symlink_file_and_concurrent_race() {
+        // soldr#5476 RED -> GREEN: dangling symlink, stray file, and concurrent
+        // races on the destination path for bzip2, ninja, and libuuid must not
+        // fail with EEXIST / ENOTEMPTY / ENOTDIR.
+        for tool in ["bzip2", "ninja", "libuuid"] {
+            // 1. Dangling symlink at destination.
+            let parent = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+            let destination = parent.path().join(tool);
+            let staging = parent.path().join(format!(".staging-{tool}"));
+            std::fs::create_dir_all(staging.join("package")).unwrap();
+            std::fs::write(staging.join("package").join("marker"), tool.as_bytes()).unwrap();
+            std::fs::write(staging.join(".complete"), b"ok").unwrap();
+            crate::platform::fs::links::create("/nonexistent/stale-bundle", &destination, true)
+                .expect("dangling symlink");
+
+            promote_staged_tool_dir(&staging, &destination)
+                .unwrap_or_else(|e| panic!("{tool}: dangling symlink promotion failed: {e}"));
+            assert_eq!(
+                std::fs::read(destination.join("package").join("marker")).unwrap(),
+                tool.as_bytes()
+            );
+
+            // 2. Stray regular file at destination.
+            let parent2 = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+            let destination2 = parent2.path().join(tool);
+            let staging2 = parent2.path().join(format!(".staging-{tool}"));
+            std::fs::create_dir_all(staging2.join("package")).unwrap();
+            std::fs::write(staging2.join("package").join("marker"), tool.as_bytes()).unwrap();
+            std::fs::write(&destination2, b"stray-file").unwrap();
+
+            promote_staged_tool_dir(&staging2, &destination2)
+                .unwrap_or_else(|e| panic!("{tool}: stray file promotion failed: {e}"));
+            assert_eq!(
+                std::fs::read(destination2.join("package").join("marker")).unwrap(),
+                tool.as_bytes()
+            );
+
+            // 3. Concurrent racing promotions into the same destination (without
+            // external lock) must all succeed without EEXIST / ENOTEMPTY.
+            let parent3 = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+            let destination3 = parent3.path().join(tool);
+            let barrier = std::sync::Barrier::new(6);
+            let outcomes: Vec<Result<(), String>> = std::thread::scope(|scope| {
+                (0..6)
+                    .map(|idx| {
+                        let destination3 = destination3.clone();
+                        let staging_dir = parent3.path().join(format!(".staging-{tool}-{idx}"));
+                        std::fs::create_dir_all(staging_dir.join("package")).unwrap();
+                        std::fs::write(staging_dir.join("package").join("marker"), tool.as_bytes())
+                            .unwrap();
+                        let barrier = &barrier;
+                        scope.spawn(move || {
+                            barrier.wait();
+                            promote_staged_tool_dir(&staging_dir, &destination3)
+                                .map_err(|e| e.to_string())
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|h| h.join().unwrap())
+                    .collect()
+            });
+            for outcome in outcomes {
+                outcome.unwrap_or_else(|e| panic!("{tool}: concurrent promote failed: {e}"));
+            }
+            assert_eq!(
+                std::fs::read(destination3.join("package").join("marker")).unwrap(),
+                tool.as_bytes()
+            );
         }
     }
 }
