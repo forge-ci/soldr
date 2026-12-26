@@ -339,6 +339,7 @@ env_keys! {
     SoldrAppleSdkShape = "SOLDR_APPLE_SDK_SHAPE": String, owned, public, "Soldr configuration variable `SOLDR_APPLE_SDK_SHAPE`.";
     SoldrAppleSdkVersion = "SOLDR_APPLE_SDK_VERSION": String, owned, public, "Soldr configuration variable `SOLDR_APPLE_SDK_VERSION`.";
     SoldrArgv0Shim = "SOLDR_ARGV0_SHIM": String, owned, internal, "Soldr configuration variable `SOLDR_ARGV0_SHIM`.";
+    SoldrArtifactLeaseDir = "SOLDR_ARTIFACT_LEASE_DIR": Path, owned, public, "Directory of the host-wide artifact lease files (docs/ARTIFACT_LEASES.md).";
     SoldrAs = "SOLDR_AS": String, owned, public, "Soldr configuration variable `SOLDR_AS`.";
     SoldrAttestationLiveSnapshot = "SOLDR_ATTESTATION_LIVE_SNAPSHOT": String, owned, public, "Soldr configuration variable `SOLDR_ATTESTATION_LIVE_SNAPSHOT`.";
     SoldrAttestationReadToken = "SOLDR_ATTESTATION_READ_TOKEN": String, owned, public, "Soldr configuration variable `SOLDR_ATTESTATION_READ_TOKEN`.";

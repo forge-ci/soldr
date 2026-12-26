@@ -569,6 +569,45 @@ fn invalid_config_does_not_disable_independent_collectors() {
     assert!(outcomes.toolchain_store.error.is_none());
 }
 
+#[test]
+fn maintenance_reaps_a_dead_deleters_renamed_tree() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let books = temp.path().join("books");
+    let _env = soldr_core::test_util::ScopedEnv::set(
+        soldr_core::core::EnvKey::SoldrArtifactLeaseDir,
+        &books,
+    );
+    let paths = SoldrPaths::with_root(temp.path().join("owned"));
+    let leftover = temp.path().join("checkout").join(".soldr-deleting-1-0-0");
+    std::fs::create_dir_all(leftover.join("debug")).unwrap();
+    // What a deleter records before it renames.
+    let pending = books.join("v1").join("pending");
+    std::fs::create_dir_all(&pending).unwrap();
+    std::fs::write(
+        pending.join(".soldr-deleting-1-0-0"),
+        leftover.to_str().unwrap(),
+    )
+    .unwrap();
+    let targets_db = crate::cache_lib::targets_db_path(&paths);
+    let telemetry_db = crate::cache_lib::builds_db(&paths);
+    TargetRegistry::open(&targets_db).unwrap();
+    db::ensure_initialized(&telemetry_db).unwrap();
+
+    let outcomes = run_local_components(
+        &paths,
+        &telemetry_db,
+        MaintenanceKind::Full,
+        SystemTime::now(),
+        true,
+        false,
+        false,
+        &ShutdownSignal::default(),
+    );
+
+    assert!(!leftover.exists());
+    assert_eq!(outcomes.trash.items_removed, 1);
+}
+
 fn disk_report(usage_after_bytes: u64) -> EmbeddedDiskMaintenanceReport {
     EmbeddedDiskMaintenanceReport {
         kind: crate::zccache_embedded::EmbeddedDiskMaintenanceKind::Full,

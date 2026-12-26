@@ -2119,3 +2119,27 @@ pub fn spawn_staged(command: &mut Command) -> std::io::Result<std::process::Chil
 pub fn output_staged(command: &mut Command) -> std::io::Result<std::process::Output> {
     retry_while_text_file_busy(|| command.output())
 }
+
+/// The lines of a source file before its trailing `#[cfg(test)] mod`, which
+/// by repository convention holds all the in-file test code. A `#[cfg(test)]`
+/// on any other item (a helper fn, a thread_local) does not end the production
+/// code.
+pub(crate) fn production_lines(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.lines().collect();
+    let test_module_start = lines.iter().enumerate().find(|(index, line)| {
+        line.trim() == "#[cfg(test)]"
+            && lines[index + 1..]
+                .iter()
+                .map(|next| next.trim())
+                .find(|next| !next.is_empty() && !next.starts_with("#["))
+                .is_some_and(|item| {
+                    item.starts_with("mod ")
+                        || item.starts_with("pub mod ")
+                        || item.starts_with("pub(crate) mod ")
+                })
+    });
+    if let Some((index, _)) = test_module_start {
+        lines.truncate(index);
+    }
+    lines
+}
