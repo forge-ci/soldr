@@ -479,3 +479,77 @@ def test_hosted_batched_lint_reuses_the_checkout_soldr(monkeypatch, tmp_path) ->
     )
     monkeypatch.setattr(runner, "_run_checks", run_checks)
     assert runner.run_rust_lint() == 0
+
+
+def test_py_static_lane_includes_py002_py003_ratchet() -> None:
+    gate = load_script_module(ROOT / "ci" / "local_gate.py", "soldr_local_gate_py002")
+    names = [name for name, _argv in gate.PYTHON_LINT_CHECKS]
+    assert any("PY-002" in name for name in names), names
+    py002_argv = next(
+        argv for name, argv in gate.PYTHON_LINT_CHECKS if "PY-002" in name
+    )
+    assert "ci-lint" in py002_argv
+    assert "py" in py002_argv
+    assert "ci/py-lint-baseline.json" in py002_argv
+
+
+def test_push_local_python_preflight_blocks_before_remote_or_push(
+    tmp_path: Path,
+) -> None:
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader(
+        "soldr_push_preflight_test", str(ROOT / "push")
+    )
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None and spec.loader is not None
+    push_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(push_mod)
+    (tmp_path / "ci.toml").write_text(
+        'linter = "zackees/ci.yml@' + ("a" * 40) + '"\n', encoding="utf-8"
+    )
+    (tmp_path / "ci").mkdir()
+    (tmp_path / "ci" / "local_gate.py").write_text("# stub\n", encoding="utf-8")
+
+    # 1. Non-Python diff -> skips preflight cleanly
+    ran: list[list[str]] = []
+    rc = push_mod.run_local_python_preflight(
+        [],
+        tmp_path,
+        "main",
+        "origin",
+        {},
+        runner=lambda cmd: (ran.append(cmd), 1)[1],
+        git=lambda _r, *args: "crates/foo/src/lib.rs\n" if args[0] == "diff" else "",
+    )
+    assert rc == 0
+    assert ran == []
+
+    # 2. Python diff -> invokes py-static lane (Ruff + basedpyright 1.40.0 + PY-002/003) and fails fast
+    rc_py = push_mod.run_local_python_preflight(
+        [],
+        tmp_path,
+        "main",
+        "origin",
+        {},
+        runner=lambda cmd: (ran.append(cmd), 1)[1],
+        git=lambda _r, *args: "ci/pipeline_health.py\n" if args[0] == "diff" else "",
+    )
+    assert rc_py == 1
+    assert ran == [push_mod.local_python_preflight_argv()]
+
+    # 3. Failing preflight inside push.main aborts before remote offload and prooft
+    remote_called: list[object] = []
+    prooft_called: list[object] = []
+    code = push_mod.main(
+        [],
+        env={},
+        repo_root=tmp_path,
+        run_cmd=lambda cmd: (remote_called.append(cmd), 0)[1],
+        exec_prooft=lambda cmd, _env: (prooft_called.append(cmd), 0)[1],
+        preflight=lambda _root, _base, _remote, _env: 1,
+    )
+    assert code == 1
+    assert remote_called == []
+    assert prooft_called == []

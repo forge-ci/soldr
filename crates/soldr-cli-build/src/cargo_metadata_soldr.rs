@@ -291,7 +291,7 @@ pub enum BasedpyrightMode {
 impl Default for BasedpyrightLintConfig {
     fn default() -> Self {
         Self {
-            version: "1.40.2".into(),
+            version: "1.40.0".into(),
             mode: BasedpyrightMode::All,
             project: None,
         }

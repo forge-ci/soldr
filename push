@@ -338,6 +338,82 @@ def _offload_remote(
     return None
 
 
+_PYTHON_PREFLIGHT_BASENAMES = frozenset(
+    {
+        "pyproject.toml",
+        "py-lint-baseline.json",
+        "python-stringly-baseline.json",
+    }
+)
+
+
+def _python_inputs_changed(
+    root: Path,
+    base: str,
+    remote: str,
+    git: Callable[..., str | None] = _git_out,
+) -> bool:
+    """True when any Python source or Python lint config/baseline changed vs base."""
+    diff = git(root, "diff", "--name-only", f"{remote}/{base}...HEAD")
+    if diff is None:
+        return True
+    status = git(root, "status", "--porcelain") or ""
+    paths = [line.strip() for line in diff.splitlines() if line.strip()]
+    for line in status.splitlines():
+        if len(line) > 3:
+            paths.append(line[3:].strip())
+    for raw in paths:
+        if (
+            raw.endswith((".py", ".pyi"))
+            or Path(raw).name in _PYTHON_PREFLIGHT_BASENAMES
+        ):
+            return True
+    return False
+
+
+def local_python_preflight_argv() -> list[str]:
+    return [
+        "uv",
+        "run",
+        "--no-project",
+        "--python",
+        "3.13",
+        "python",
+        "ci/local_gate.py",
+        "--lane",
+        "py-static",
+    ]
+
+
+def run_local_python_preflight(
+    raw_argv: Sequence[str],
+    root: Path,
+    base: str,
+    remote: str,
+    environ: Mapping[str, str],
+    runner: Callable[[list[str]], int] = _default_run,
+    git: Callable[..., str | None] = _git_out,
+) -> int:
+    """Fail fast locally on Ruff, basedpyright 1.40.0, and PY-002/PY-003 before
+    offloading to Dell or pushing into CI."""
+    if any(arg in BYPASS_FLAGS for arg in raw_argv):
+        return 0
+    if environ.get("SOLDR_REMOTE_GATE") == "1":
+        return 0
+    if not (root / "ci" / "local_gate.py").is_file():
+        return 0
+    if not _python_inputs_changed(root, base, remote, git=git):
+        return 0
+    code = runner(local_python_preflight_argv())
+    if code != 0:
+        print(
+            f"push: local Python static/PY-002 preflight failed (exit {code}); "
+            "nothing was offloaded or pushed.",
+            file=sys.stderr,
+        )
+    return code
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -345,6 +421,7 @@ def main(
     repo_root: Path | None = None,
     run_cmd: Callable[[list[str]], int] | None = None,
     exec_prooft: Callable[[list[str], Mapping[str, str]], int] | None = None,
+    preflight: Callable[[Path, str, str, Mapping[str, str]], int] | None = None,
 ) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     environ = os.environ if env is None else env
@@ -367,6 +444,16 @@ def main(
     pin = linter_pin(root)
     forwarded = [arg for arg in raw_argv if arg != "--local"]
     base, remote, default_base = parse_target(forwarded)
+    if preflight is not None:
+        preflight_code = preflight(root, base, remote, environ)
+        if preflight_code != 0:
+            return preflight_code
+    elif exec_prooft is None and run_cmd is None:
+        preflight_code = run_local_python_preflight(
+            raw_argv, root, base, remote, environ
+        )
+        if preflight_code != 0:
+            return preflight_code
     prooft_env = dict(environ)
     prooft_env.update(SOLDR_PUSH_BASE=base, SOLDR_PUSH_REMOTE=remote)
     if not should_bypass_remote(raw_argv, environ) and soldr_is_paired(environ):

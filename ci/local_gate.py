@@ -187,6 +187,25 @@ PYTHON_LINT_CHECKS = (
             "discard",
         ),
     ),
+    (
+        "Python policy ratchet (PY-002 records, PY-003 no pipe capture)",
+        (
+            "uvx",
+            "--from",
+            f"git+https://github.com/zackees/ci.yml@{CI_LINT_REF}",
+            "ci-lint",
+            "py",
+            "lint",
+            "--root",
+            ".",
+            "--baseline",
+            "ci/py-lint-baseline.json",
+            # Apply Soldr's Python rules to Soldr code. The #4451
+            # snapshot carries zccache's independent CI and tooling.
+            "--exclude",
+            "_vender/zccache/**",
+        ),
+    ),
 )
 
 
@@ -459,32 +478,6 @@ def checks(base: str | None = None) -> list[Check]:
                 "lint",
                 "--repo",
                 ".",
-            ),
-            Lane.GUARDS,
-        ),
-        # zackees/ci.yml PY-002/PY-003 (owner directives 2026-10-01): records
-        # are typed dataclasses, and no subprocess output is captured through a
-        # pipe (a full pipe, or a soldr daemon inheriting one, hangs the
-        # caller). A ratchet: counts per file may only fall
-        # (ci/py-lint-baseline.json; regenerate with --write-baseline after
-        # fixing sites), and new files start at zero.
-        Check(
-            "Python policy ratchet (PY-002 records, PY-003 no pipe capture)",
-            (
-                "uvx",
-                "--from",
-                f"git+https://github.com/zackees/ci.yml@{CI_LINT_REF}",
-                "ci-lint",
-                "py",
-                "lint",
-                "--root",
-                ".",
-                "--baseline",
-                "ci/py-lint-baseline.json",
-                # Apply Soldr's Python rules to Soldr code. The #4451
-                # snapshot carries zccache's independent CI and tooling.
-                "--exclude",
-                "_vender/zccache/**",
             ),
             Lane.GUARDS,
         ),

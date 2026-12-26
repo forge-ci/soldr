@@ -311,7 +311,7 @@ fn python_lint_steps() -> [(&'static str, &'static str, Vec<&'static str>); 3] {
                 "--python",
                 "3.13",
                 "--with",
-                "basedpyright==1.40.2",
+                "basedpyright==1.40.0",
                 "--with",
                 "pytest>=8.0",
                 "--with",
