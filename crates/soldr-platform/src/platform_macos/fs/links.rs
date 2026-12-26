@@ -37,6 +37,20 @@ pub fn replace(target: &str, dest: &Path, is_dir: bool) -> std::io::Result<()> {
     })
 }
 
+/// Atomically swap the entries at `a` and `b` (`RENAME_SWAP`), so neither
+/// path is ever missing. Fails on filesystems without the flag.
+pub fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let a = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+    let b = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+    // SAFETY: both pointers are NUL-terminated strings that outlive the call.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 /// Remove a symlink itself (never its target).
 pub fn remove(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path)

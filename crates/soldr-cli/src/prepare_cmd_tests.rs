@@ -110,6 +110,23 @@ fn scrub_flag_globals() -> Vec<EnvVarGuard> {
     .collect()
 }
 
+/// The MSVC target's variables, unset for the guards' lifetime.
+#[must_use]
+fn scrub_msvc_target_env() -> Vec<EnvVarGuard> {
+    use crate::core::EnvFamily;
+    [
+        EnvFamily::Cc.with_segment("x86_64_pc_windows_msvc"),
+        EnvFamily::Cxx.with_segment("x86_64_pc_windows_msvc"),
+        EnvFamily::Ar.with_segment("x86_64_pc_windows_msvc"),
+        EnvFamily::CargoTargetLinker.with_segment("X86_64_PC_WINDOWS_MSVC"),
+        EnvFamily::CargoTargetRustflags.with_segment("X86_64_PC_WINDOWS_MSVC"),
+    ]
+    .into_iter()
+    .map(EnvVarGuard::remove)
+    .chain([EnvVarGuard::remove(crate::core::EnvKey::XwinCacheDir)])
+    .collect()
+}
+
 // soldr#1663 follow-up: one shared cwd guard at the crate root, for the
 // same reason there is one shared env barrier -- a per-module copy makes
 // each site look correct while leaving the global state unprotected.
@@ -190,22 +207,12 @@ fn apply_blessed_prep_env_exports_mingw_and_syslib_env() {
 
 #[test]
 fn apply_blessed_prep_env_exports_msvc_target_env() {
+    if crate::test_search_path::rerun_with_search_path("") {
+        return;
+    }
     let _lock = ENV_LOCK.lock();
     let _flag_globals = scrub_flag_globals();
-    let _cc =
-        EnvVarGuard::remove(crate::core::EnvFamily::Cc.with_segment("x86_64_pc_windows_msvc"));
-    let _cxx =
-        EnvVarGuard::remove(crate::core::EnvFamily::Cxx.with_segment("x86_64_pc_windows_msvc"));
-    let _ar =
-        EnvVarGuard::remove(crate::core::EnvFamily::Ar.with_segment("x86_64_pc_windows_msvc"));
-    let _linker = EnvVarGuard::remove(
-        crate::core::EnvFamily::CargoTargetLinker.with_segment("X86_64_PC_WINDOWS_MSVC"),
-    );
-    let _rustflags = EnvVarGuard::remove(
-        crate::core::EnvFamily::CargoTargetRustflags.with_segment("X86_64_PC_WINDOWS_MSVC"),
-    );
-    let _xwin = EnvVarGuard::remove(crate::core::EnvKey::XwinCacheDir);
-    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, "");
+    let _msvc = scrub_msvc_target_env();
 
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let github_env = tmp.path().join("github-env");

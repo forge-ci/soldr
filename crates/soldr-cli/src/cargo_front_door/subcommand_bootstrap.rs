@@ -27,10 +27,17 @@ fn force_managed_cargo_subcommands() -> bool {
 /// exactly the tools this bootstrap would not fetch. A copied rule would drift,
 /// and the symptom would be silent: downloads nobody reads.
 pub(crate) fn path_deferred_subcommand_tool(sub: &str) -> Option<std::path::PathBuf> {
+    deferred_subcommand_tool_in(sub, crate::core::EnvKey::Path.get_os().as_deref())
+}
+
+fn deferred_subcommand_tool_in(
+    sub: &str,
+    search_path: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
     if force_managed_cargo_subcommands() {
         return None;
     }
-    find_on_path(&format!("cargo-{sub}"))
+    find_on_path(&format!("cargo-{sub}"), search_path)
 }
 
 /// The version `soldr cargo <sub>` fetches for a managed tool: its registry
@@ -46,15 +53,14 @@ pub(crate) fn managed_subcommand_version(
         .unwrap_or(VersionSpec::Latest)
 }
 
-/// Walk `$PATH` looking for an executable named `tool`. Mirrors the
+/// Walk `search_path` (the value of `PATH`) looking for an executable named `tool`. Mirrors the
 /// hand-rolled lookup in `core::toolchain_resolve::path_bin_dir` —
 /// duplicated rather than re-exported to keep the cargo-front-door
 /// independent of `core::toolchain_resolve`'s internals. On Windows the
 /// `PATHEXT` suffix sweep matches what the toolchain resolver does so
 /// `cargo-zigbuild.exe` is found even when the caller typed `cargo-zigbuild`.
-fn find_on_path(tool: &str) -> Option<std::path::PathBuf> {
-    let path = crate::core::EnvKey::Path.get_os()?;
-    for dir in std::env::split_paths(&path) {
+fn find_on_path(tool: &str, search_path: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    for dir in std::env::split_paths(search_path?) {
         let candidate = dir.join(tool);
         if candidate.is_file() {
             return Some(candidate);
@@ -63,7 +69,8 @@ fn find_on_path(tool: &str) -> Option<std::path::PathBuf> {
             if std::path::Path::new(tool).extension().is_some() {
                 continue;
             }
-            let pathext = crate::core::EnvKey::Pathext.get_os()
+            let pathext = crate::core::EnvKey::Pathext
+                .get_os()
                 .and_then(|value| value.into_string().ok())
                 .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_string());
             for suffix in pathext.split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -85,10 +92,21 @@ pub(crate) struct SubcommandToolBootstrap {
     pub cargo_args: Vec<String>,
 }
 
-#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub(crate) async fn ensure_known_subcommand_tool(
     args: &[String],
     paths: &SoldrPaths,
+) -> Result<SubcommandToolBootstrap, SoldrError> {
+    let search_path = crate::core::EnvKey::Path.get_os();
+    ensure_known_subcommand_tool_in(args, paths, search_path.as_deref()).await
+}
+
+/// [`ensure_known_subcommand_tool`] with the `PATH` to look tools up on as an
+/// argument, so a test can supply one without touching the process environment.
+#[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
+pub(crate) async fn ensure_known_subcommand_tool_in(
+    args: &[String],
+    paths: &SoldrPaths,
+    search_path: Option<&std::ffi::OsStr>,
 ) -> Result<SubcommandToolBootstrap, SoldrError> {
     let Some(sub) = first_cargo_subcommand(args) else {
         return Ok(SubcommandToolBootstrap {
@@ -115,7 +133,7 @@ pub(crate) async fn ensure_known_subcommand_tool(
         // for exactly these invocations, so the managed binary must reach
         // the child PATH from here too.
         let mut bin_dirs = Vec::new();
-        ensure_dylint_link_bin_dir(sub, args, paths, &mut bin_dirs).await?;
+        ensure_dylint_link_bin_dir(sub, args, paths, search_path, &mut bin_dirs).await?;
         return Ok(SubcommandToolBootstrap {
             bin_dirs,
             env: Vec::new(),
@@ -141,7 +159,7 @@ pub(crate) async fn ensure_known_subcommand_tool(
     let mut extra_env: Vec<(String, String)> = Vec::new();
     let mut extra_cargo_args: Vec<String> = Vec::new();
 
-    let deferred = path_deferred_subcommand_tool(sub).filter(|path| {
+    let deferred = deferred_subcommand_tool_in(sub, search_path).filter(|path| {
         sub != "dylint" || path_dylint_matches_pin(path, spec.pinned_version.unwrap_or("unknown"))
     });
     if let Some(path) = deferred {
@@ -151,7 +169,7 @@ pub(crate) async fn ensure_known_subcommand_tool(
             // soldr#5012: `path_dylint_matches_pin` already executed `cargo-dylint`
             // and verified its version matches the pin; only validate `dylint-link`
             // if present on PATH.
-            if let Some(link) = find_on_path("dylint-link") {
+            if let Some(link) = find_on_path("dylint-link", search_path) {
                 validate_dylint_path_binary(&link, "dylint-link", version)?;
             }
         }
@@ -172,6 +190,7 @@ pub(crate) async fn ensure_known_subcommand_tool(
             sub,
             args,
             paths,
+            search_path,
             &mut extra_bin_dirs,
             &mut extra_env,
             &mut extra_cargo_args,
@@ -237,6 +256,7 @@ pub(crate) async fn ensure_known_subcommand_tool(
         sub,
         args,
         paths,
+        search_path,
         &mut extra_bin_dirs,
         &mut extra_env,
         &mut extra_cargo_args,
@@ -283,7 +303,7 @@ fn offline_cached_tool(
 /// Two triggers share one fetch so they cannot drift:
 ///   * `sub == "dylint"` — the historical `cargo dylint` condition,
 ///     unchanged (its gate below is byte-equivalent to the old
-///     `force_managed || find_on_path("dylint-link").is_none()`).
+///     `force_managed || find_on_path("dylint-link", ..).is_none()`).
 ///   * any other subcommand — only when the project's own cargo config
 ///     drives rustc with a bare `dylint-link`
 ///     ([`project_config_needs_dylint_link`]). That is a lint crate's
@@ -302,16 +322,17 @@ async fn ensure_dylint_link_bin_dir(
     sub: &str,
     args: &[String],
     paths: &SoldrPaths,
+    search_path: Option<&std::ffi::OsStr>,
     extra_bin_dirs: &mut Vec<std::path::PathBuf>,
 ) -> Result<(), SoldrError> {
     let needed = sub == "dylint" || project_config_needs_dylint_link(args);
     if !needed {
         return Ok(());
     }
-    if !force_managed_cargo_subcommands() && find_on_path("dylint-link").is_some() {
+    if !force_managed_cargo_subcommands() && find_on_path("dylint-link", search_path).is_some() {
         return Ok(());
     }
-    extra_bin_dirs.push(dylint_link_bin_dir(paths).await?);
+    extra_bin_dirs.push(dylint_link_bin_dir(paths, search_path).await?);
     Ok(())
 }
 
@@ -358,12 +379,15 @@ fn project_config_needs_dylint_link(args: &[String]) -> bool {
     )
 }
 
-async fn dylint_link_bin_dir(paths: &SoldrPaths) -> Result<std::path::PathBuf, SoldrError> {
+async fn dylint_link_bin_dir(
+    paths: &SoldrPaths,
+    search_path: Option<&std::ffi::OsStr>,
+) -> Result<std::path::PathBuf, SoldrError> {
     let pinned_version = crate::fetch::known_tools::lookup_by_crate("dylint-link")
         .and_then(|spec| spec.pinned_version)
         .ok_or_else(|| SoldrError::Other("dylint-link must have a registry pin".into()))?;
     if crate::core::flag("SOLDR_ATTEST_OFFLINE") {
-        let path = match find_on_path("dylint-link") {
+        let path = match find_on_path("dylint-link", search_path) {
             Some(path) => path,
             None => offline_cached_tool("dylint-link", paths)?.binary_path,
         };

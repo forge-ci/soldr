@@ -388,8 +388,9 @@ pub fn prune_closure_inner_variants(
         }
     };
 
+    let mut retiring_links = Vec::new();
     let (dir_groups, link_groups, retiring_dirs) =
-        scan_inner_variants(closure_dir, now, &mut result.report);
+        scan_inner_variants(closure_dir, now, &mut result.report, &mut retiring_links);
     let (mut dir_candidates, link_candidates) = select_inner_variant_candidates(
         dir_groups,
         link_groups,
@@ -402,7 +403,7 @@ pub fn prune_closure_inner_variants(
     for path in dir_candidates {
         evict_inner_variant_dir(path, dry_run, &mut result);
     }
-    for path in link_candidates {
+    for path in link_candidates.into_iter().chain(retiring_links) {
         evict_inner_variant_link(path, dry_run, &mut result);
     }
     result
@@ -456,6 +457,7 @@ fn scan_inner_variants(
     closure_dir: &Path,
     now: SystemTime,
     report: &mut DylintLibrariesGcReport,
+    retiring_links: &mut Vec<PathBuf>,
 ) -> InnerVariantScan {
     let Ok(entries) = fs::read_dir(closure_dir) else {
         report.retained += 1;
@@ -479,7 +481,10 @@ fn scan_inner_variants(
                 report.failed += 1;
                 continue;
             };
-            if meta.is_dir() && !is_link_or_reparse(&meta) {
+            // Interrupted before exchange: unlink the staged entry, not its target.
+            if is_link_or_reparse(&meta) {
+                retiring_links.push(path);
+            } else if meta.is_dir() {
                 retiring_dirs.push(path);
             }
             continue;

@@ -136,7 +136,6 @@ fn the_scrubbed_path_entry_is_the_shim_dir_not_the_soldr_dir() {
     // A trampoline's `current_exe()` is the real soldr binary, which lives
     // somewhere else entirely; argv[0] is the only source that names the
     // directory actually on PATH (soldr#1934).
-    let guard = PathEnvGuard::capture();
     let shim_dir =
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             "C:\\wheel\\shims"
@@ -155,17 +154,15 @@ fn the_scrubbed_path_entry_is_the_shim_dir_not_the_soldr_dir() {
         } else {
             ':'
         };
-    crate::core::EnvKey::Path.set_var(format!("{shim_dir}{separator}{other}"));
+    let search = OsString::from(format!("{shim_dir}{separator}{other}"));
 
-    strip_self_from_path(&format!("{shim_dir}{}rustc", std::path::MAIN_SEPARATOR));
-
-    let path = crate::core::EnvKey::Path.var().unwrap();
+    let argv0 = format!("{shim_dir}{}rustc", std::path::MAIN_SEPARATOR);
+    let path = path_without_shim(&argv0, &search).expect("a shim directory");
     assert!(
         !path.split(separator).any(|entry| entry == shim_dir),
         "{path}"
     );
     assert!(path.split(separator).any(|entry| entry == other), "{path}");
-    drop(guard);
 }
 
 #[test]
@@ -245,7 +242,7 @@ fn filter_path_removes_aliases_of_a_symlinked_shim_directory() {
         }
     }
 
-    let shim_dir = current_shim_dir(alias.join("rustup").to_str().unwrap()).unwrap();
+    let shim_dir = current_shim_dir(alias.join("rustup").to_str().unwrap(), None).unwrap();
     let canonical = real.canonicalize().unwrap();
     let separator = if os() == HostOs::Windows { ';' } else { ':' };
     let path = format!(
@@ -413,7 +410,6 @@ fn cargo_rustc_multicall_preserves_every_argument() {
 
 #[test]
 fn locate_in_path_strips_trampoline_shim_dir_not_current_exe() {
-    let _guard = PathEnvGuard::capture();
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let shim_dir = temp.path().join("bin/clang-shim");
     let llvm_dir = temp.path().join("bin/llvm/bin");
@@ -426,8 +422,8 @@ fn locate_in_path_strips_trampoline_shim_dir_not_current_exe() {
     std::fs::write(&real_clang, b"real-clang").expect("real");
 
     let joined = std::env::join_paths([&shim_dir, &llvm_dir]).expect("PATH");
-    crate::core::EnvKey::Path.set_var(&joined);
-    let resolved = locate_in_path("clang", Some(&shim_clang.to_string_lossy()));
+    let shim = shim_clang.to_string_lossy();
+    let resolved = locate_in_path("clang", Some(&shim), Some(&joined));
     assert_eq!(resolved, Some(real_clang));
 }
 
@@ -440,7 +436,6 @@ fn a_symlinked_shim_started_by_bare_name_finds_its_own_directory() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
         return;
     }
-    let _guard = PathEnvGuard::capture();
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let [shims, real] = ["shims", "real"].map(|name| {
         let dir = tmp.path().join(name);
@@ -455,15 +450,17 @@ fn a_symlinked_shim_started_by_bare_name_finds_its_own_directory() {
     std::fs::write(real.join("clang"), b"").unwrap();
     // soldr's own directory is on PATH too and must stay there.
     let own = exe.parent().unwrap().to_path_buf();
-    crate::core::EnvKey::Path.set_var(env::join_paths([&shims, &real, &own]).unwrap());
+    let search = env::join_paths([&shims, &real, &own]).unwrap();
 
-    assert_eq!(current_shim_dir("rustc"), Some(shims.clone()));
     assert_eq!(
-        locate_in_path("clang", Some("clang")),
+        current_shim_dir("rustc", Some(&search)),
+        Some(shims.clone())
+    );
+    assert_eq!(
+        locate_in_path("clang", Some("clang"), Some(&search)),
         Some(real.join("clang")),
         "a clang shim must never resolve to itself"
     );
-    strip_self_from_path("rustc");
-    let path = crate::core::EnvKey::Path.get_os().unwrap();
+    let path = path_without_shim("rustc", &search).expect("a shim directory");
     assert_eq!(env::split_paths(&path).collect::<Vec<_>>(), [real, own]);
 }

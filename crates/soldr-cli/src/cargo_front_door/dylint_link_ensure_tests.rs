@@ -89,7 +89,7 @@ fn configured_lint_crate_clippy_ensures_managed_dylint_link() {
     // shape from the issue (no setup-soldr-exported tool dirs).
     let bare = tmp.path().join("bare-bin");
     std::fs::create_dir_all(&bare).expect("mkdir bare bin");
-    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, &bare);
+    let search_path = bare.as_os_str();
     let _cargo_home = EnvVarGuard::set(
         crate::core::EnvKey::CargoHome,
         tmp.path().join("cargo-home"),
@@ -98,9 +98,10 @@ fn configured_lint_crate_clippy_ensures_managed_dylint_link() {
 
     let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
-        .block_on(ensure_known_subcommand_tool(
+        .block_on(ensure_known_subcommand_tool_in(
             &argvec("clippy --all-targets --locked"),
             &paths,
+            Some(search_path),
         ))
         .expect("ensure_known_subcommand_tool");
 
@@ -143,7 +144,7 @@ fn ordinary_crate_clippy_needs_no_dylint_bootstrap() {
     seed_cached_dylint_link(&paths);
     let bare = tmp.path().join("bare-bin");
     std::fs::create_dir_all(&bare).expect("mkdir bare bin");
-    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, &bare);
+    let search_path = bare.as_os_str();
     let _cargo_home = EnvVarGuard::set(
         crate::core::EnvKey::CargoHome,
         tmp.path().join("cargo-home"),
@@ -152,9 +153,10 @@ fn ordinary_crate_clippy_needs_no_dylint_bootstrap() {
 
     let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
-        .block_on(ensure_known_subcommand_tool(
+        .block_on(ensure_known_subcommand_tool_in(
             &argvec("clippy --all-targets --locked"),
             &paths,
+            Some(search_path),
         ))
         .expect("ensure_known_subcommand_tool");
 
@@ -190,7 +192,7 @@ fn absolute_linker_config_gains_no_dylint_ensure() {
     seed_cached_dylint_link(&paths);
     let bare = tmp.path().join("bare-bin");
     std::fs::create_dir_all(&bare).expect("mkdir bare bin");
-    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, &bare);
+    let search_path = bare.as_os_str();
     let _cargo_home = EnvVarGuard::set(
         crate::core::EnvKey::CargoHome,
         tmp.path().join("cargo-home"),
@@ -199,9 +201,10 @@ fn absolute_linker_config_gains_no_dylint_ensure() {
 
     let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
-        .block_on(ensure_known_subcommand_tool(
+        .block_on(ensure_known_subcommand_tool_in(
             &argvec("clippy --all-targets --locked"),
             &paths,
+            Some(search_path),
         ))
         .expect("ensure_known_subcommand_tool");
 
@@ -235,7 +238,7 @@ fn path_provided_dylint_link_wins_and_fetches_nothing() {
     let fake = with_tool.join("dylint-link");
     std::fs::write(&fake, "#!/bin/sh\nexit 0\n").expect("write fake dylint-link");
     crate::platform::fs::permissions::make_executable(&fake).expect("chmod fake dylint-link");
-    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, &with_tool);
+    let search_path = with_tool.as_os_str();
     let _cargo_home = EnvVarGuard::set(
         crate::core::EnvKey::CargoHome,
         tmp.path().join("cargo-home"),
@@ -244,9 +247,10 @@ fn path_provided_dylint_link_wins_and_fetches_nothing() {
 
     let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
-        .block_on(ensure_known_subcommand_tool(
+        .block_on(ensure_known_subcommand_tool_in(
             &argvec("clippy --all-targets --locked"),
             &paths,
+            Some(search_path),
         ))
         .expect("ensure_known_subcommand_tool");
 
@@ -289,7 +293,7 @@ fn cargo_dylint_still_ensures_the_managed_dylint_link() {
     )
     .expect("write fake cargo-dylint");
     crate::platform::fs::permissions::make_executable(&fake).expect("chmod fake cargo-dylint");
-    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, &with_cargo_dylint);
+    let search_path = with_cargo_dylint.as_os_str();
     let _cargo_home = EnvVarGuard::set(
         crate::core::EnvKey::CargoHome,
         tmp.path().join("cargo-home"),
@@ -298,9 +302,10 @@ fn cargo_dylint_still_ensures_the_managed_dylint_link() {
 
     let bootstrap = kernal_api::rt::tokio::runtime::Runtime::new()
         .expect("runtime")
-        .block_on(ensure_known_subcommand_tool(
+        .block_on(ensure_known_subcommand_tool_in(
             &argvec("dylint --all"),
             &paths,
+            Some(search_path),
         ))
         .expect("ensure_known_subcommand_tool");
 

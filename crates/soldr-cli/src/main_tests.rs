@@ -3,8 +3,8 @@
 //! self-relocate gate. Lives in a sibling file referenced via
 //! `#[path]` so `main.rs` stays comfortably under the 1000-LOC ceiling.
 
-use crate::core::CommandEnvExt as _;
 use super::*;
+use crate::core::CommandEnvExt as _;
 use clap::{CommandFactory, Parser};
 use std::ffi::{OsStr, OsString};
 use std::sync::Mutex;
@@ -19,8 +19,12 @@ use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 #[test]
 #[ignore = "subprocess helper"]
 fn subprocess_maturin_build_lease_then_exit() {
-    let root = crate::core::EnvKey::SoldrTestMaturinLeaseRoot.get_os().expect("root");
-    let ready = crate::core::EnvKey::SoldrTestMaturinLeaseReady.get_os().expect("ready");
+    let root = crate::core::EnvKey::SoldrTestMaturinLeaseRoot
+        .get_os()
+        .expect("root");
+    let ready = crate::core::EnvKey::SoldrTestMaturinLeaseReady
+        .get_os()
+        .expect("ready");
     let paths = SoldrPaths::with_root(std::path::PathBuf::from(root));
     let args = vec!["pep517".to_string(), "build-wheel".to_string()];
     let _lease = acquire_maturin_build_lease(&paths, &args)
@@ -97,18 +101,16 @@ fn maturin_xwin_policy_prefers_blessed_toolchain_unless_overridden() {
 
 #[test]
 fn prepend_path_dirs_preserves_declared_priority() {
-    let _lock = ENV_LOCK.lock();
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let shim = tmp.path().join("clang-shim");
     let llvm = tmp.path().join("llvm").join("bin");
     let inherited = tmp.path().join("inherited").join("bin");
     let inherited_path = std::env::join_paths([&inherited]).expect("inherited PATH");
-    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, inherited_path);
 
-    prepend_path_dirs_to_env(&[shim.clone(), llvm.clone()]);
+    let joined = path_with_prepended(&[shim.clone(), llvm.clone()], &inherited_path)
+        .expect("the directories were not there yet");
 
-    let actual =
-        std::env::split_paths(&crate::core::EnvKey::Path.get_os().expect("PATH")).collect::<Vec<_>>();
+    let actual = std::env::split_paths(&joined).collect::<Vec<_>>();
     assert_eq!(actual, vec![shim, llvm, inherited]);
 }
 
@@ -951,7 +953,16 @@ fn insert_cargo_config_args_after_dylint_separator() {
     let out = insert_cargo_config_args(args, &config);
     assert_eq!(
         out,
-        ["dylint", "--all", "--", "--config", "k=v", "--workspace", "--target", "x"]
+        [
+            "dylint",
+            "--all",
+            "--",
+            "--config",
+            "k=v",
+            "--workspace",
+            "--target",
+            "x"
+        ]
     );
 }
 

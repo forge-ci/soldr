@@ -246,21 +246,25 @@ fn argv0_stem(argv0: &str) -> Option<String> {
 }
 
 fn strip_self_from_path(argv0: &str) {
-    let Some(shim_dir) = current_shim_dir(argv0) else {
-        return;
-    };
     let Some(existing) = crate::core::EnvKey::Path.get_os() else {
         return;
     };
+    if let Some(new_path) = path_without_shim(argv0, &existing) {
+        crate::core::EnvKey::Path.set_var(new_path);
+    }
+}
+
+/// `search` without the shim's directory; `None` when there is none to drop.
+fn path_without_shim(argv0: &str, search: &std::ffi::OsStr) -> Option<String> {
+    let shim_dir = current_shim_dir(argv0, Some(search))?;
     let separator =
         if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
             ';'
         } else {
             ':'
         };
-    let existing = existing.to_string_lossy();
-    let new_path = filter_path(&existing, &shim_dir, separator);
-    crate::core::EnvKey::Path.set_var(new_path);
+    let existing = search.to_string_lossy();
+    Some(filter_path(&existing, &shim_dir, separator))
 }
 
 /// Which directory to drop from `PATH` — the one the *shim* lives in.
@@ -270,7 +274,7 @@ fn strip_self_from_path(argv0: &str) {
 /// (soldr#5287): `current_exe()` is the real soldr, whose directory belongs on
 /// `PATH`, so look for the entry that led to it. `None` scrubs nothing.
 /// Keep the invoked spelling for matching entries in `PATH`.
-fn current_shim_dir(argv0: &str) -> Option<PathBuf> {
+fn current_shim_dir(argv0: &str, search: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let invoked = Path::new(argv0);
     if let Some(dir) = invoked.parent().filter(|p| !p.as_os_str().is_empty()) {
         return Some(dir.to_path_buf());
@@ -280,9 +284,8 @@ fn current_shim_dir(argv0: &str) -> Option<PathBuf> {
     if exe.file_stem().is_some_and(|name| name == stem.as_str()) {
         return exe.parent().map(Path::to_path_buf);
     }
-    let path = crate::core::EnvKey::Path.get_os()?;
     let file = exe_filename(&stem);
-    let found = env::split_paths(&path)
+    let found = env::split_paths(search?)
         .find(|dir| crate::platform::fs::identity::same_file(&dir.join(&file), &exe));
     found
 }
@@ -383,7 +386,8 @@ fn run_clang_shim(tool: ClangTool, argv0: &str) -> i32 {
         tool.passthrough_downstream()
     };
 
-    match locate_in_path(downstream, Some(argv0)) {
+    let search = crate::core::EnvKey::Path.get_os();
+    match locate_in_path(downstream, Some(argv0), search.as_deref()) {
         Some(path) if downstream == "clang-cl" => exec_with_argv(&path, &clang_cl_argv(args)),
         Some(path) => exec_with_argv(&path, args),
         None => {
@@ -443,13 +447,16 @@ fn argv_has_msvc_target(args: &[OsString]) -> bool {
     false
 }
 
-fn locate_in_path(binary: &str, strip_argv0: Option<&str>) -> Option<PathBuf> {
-    let original_path = crate::core::EnvKey::Path.get_os().unwrap_or_default();
+fn locate_in_path(
+    binary: &str,
+    strip_argv0: Option<&str>,
+    search: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
     let strip_dir = strip_argv0
-        .and_then(current_shim_dir)
+        .and_then(|argv0| current_shim_dir(argv0, search))
         .map(|dir| canonicalize_or_self(&dir));
 
-    for dir in env::split_paths(&original_path) {
+    for dir in env::split_paths(search?) {
         if let Some(strip) = strip_dir.as_ref() {
             if canonicalize_or_self(&dir) == *strip {
                 continue;

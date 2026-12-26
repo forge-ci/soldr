@@ -1286,7 +1286,6 @@ fn cargo_json_closure_rejects_unknown_messages_for_walker_fallback() {
 
 #[test]
 fn find_on_path_locates_executable_in_a_path_dir() {
-    let _guard = ENV_LOCK.lock();
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let exe_name = crate::platform::executable::name::native("soldr-test-find-on-path-fixture");
     let exe_path = dir.path().join(exe_name);
@@ -1294,19 +1293,12 @@ fn find_on_path_locates_executable_in_a_path_dir() {
     let source = std::fs::metadata(&exe_path).unwrap().permissions();
     crate::platform::fs::permissions::make_executable_from(&exe_path, &source).unwrap();
 
-    let prev_path = crate::core::EnvKey::Path.get_os().unwrap_or_default();
-    let mut new_path = std::ffi::OsString::from(dir.path());
-    if !prev_path.is_empty() {
-        let sep = crate::platform::host::facts::path_list_separator();
-        new_path.push(sep);
-        new_path.push(&prev_path);
-    }
-    crate::core::EnvKey::Path.set_var(&new_path);
-
     // The probe name is intentionally unsuffixed on both platforms — on
     // Windows the PATHEXT sweep in find_on_path picks up the `.exe`.
-    let resolved = find_on_path("soldr-test-find-on-path-fixture");
-    crate::core::EnvKey::Path.set_var(&prev_path);
+    let resolved = find_on_path(
+        "soldr-test-find-on-path-fixture",
+        Some(dir.path().as_os_str()),
+    );
 
     let resolved_path = resolved.expect("fixture must be found on PATH");
     assert!(
@@ -1325,13 +1317,11 @@ fn find_on_path_locates_executable_in_a_path_dir() {
 
 #[test]
 fn find_on_path_returns_none_when_missing() {
-    let _guard = ENV_LOCK.lock();
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let prev_path = crate::core::EnvKey::Path.get_os().unwrap_or_default();
-    let new_path: std::ffi::OsString = dir.path().into();
-    crate::core::EnvKey::Path.set_var(&new_path);
-    let resolved = find_on_path("definitely-not-on-path-soldr-test-816");
-    crate::core::EnvKey::Path.set_var(&prev_path);
+    let resolved = find_on_path(
+        "definitely-not-on-path-soldr-test-816",
+        Some(dir.path().as_os_str()),
+    );
     assert_eq!(resolved, None);
 }
 
@@ -1446,6 +1436,7 @@ fn nextest_archive_linux_bootstrap_reconstructs_zig_linker_env() {
                 "nextest",
                 &argvec(&format!("nextest archive --target {target} --workspace")),
                 &paths,
+                crate::core::EnvKey::Path.get_os().as_deref(),
                 &mut bin_dirs,
                 &mut env,
                 &mut cargo_args,
@@ -1547,6 +1538,7 @@ fn nextest_archive_darwin_bootstrap_reuses_blessed_env() {
             "nextest",
             &argvec("nextest archive --target x86_64-apple-darwin --workspace"),
             &paths,
+            crate::core::EnvKey::Path.get_os().as_deref(),
             &mut bin_dirs,
             &mut env,
             &mut cargo_args,

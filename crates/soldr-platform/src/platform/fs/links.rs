@@ -4,7 +4,7 @@
 use std::path::{Component, Path, PathBuf};
 
 pub use crate::platform_imp::fs::links::{
-    create, hard_link_count, is_link_or_reparse, remove, replace, unpack_archive_entries,
+    create, exchange, hard_link_count, is_link_or_reparse, remove, replace, unpack_archive_entries,
     REPLACE_IS_ATOMIC,
 };
 
