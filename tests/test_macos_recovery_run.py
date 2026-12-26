@@ -827,17 +827,29 @@ def test_recovery_filter_drops_tests_that_need_git_only_in_the_guest() -> None:
 
 
 def test_recovery_filter_drops_native_link_tests_only_in_the_guest() -> None:
-    """soldr#3846: the guest cannot link a native executable (no cc, no SDK,
-    no managed LLVM for x86_64 macOS), so tests that must link are filtered
-    out of the Recovery replay -- and only there."""
+    """soldr#3846, soldr#5395: the guest cannot link a native executable (no cc,
+    no SDK, no managed LLVM for x86_64 macOS), so tests that must link are
+    filtered out of the Recovery replay -- and only there."""
 
+    contributor_source = (
+        Path(__file__).resolve().parent.parent
+        / "crates/soldr-cli/tests/cargo_front_door/contributor_mode.rs"
+    ).read_text(encoding="utf-8")
+    suffix = MODULE.recovery_filter_suffix()
     assert (
         " and not test(=cold_first_compile::bare_check_verb_cold_on_an_explicit_root)"
-        in MODULE.recovery_filter_suffix()
+        in suffix
     )
+    broker_loss = (
+        "contributor_mode::"
+        "unreachable_broker_during_build_fails_fast_and_no_cache_allows_build"
+    )
+    assert broker_loss in MODULE.RECOVERY_NATIVE_LINK_TESTS
+    assert f"fn {broker_loss.rsplit('::', 1)[1]}()" in contributor_source
+    assert f" and not test(={broker_loss})" in suffix
     script = MODULE.build_guest_script()
     reads = script.count('FILTER=$(cat "$WORK/filter.txt")')
-    wrapper = f'FILTER="($FILTER){MODULE.recovery_filter_suffix()}"'
+    wrapper = f'FILTER="($FILTER){suffix}"'
     # Every stage that reads the lane filter (list and run) must apply it.
     assert reads >= 2
     assert script.count(wrapper) == reads
