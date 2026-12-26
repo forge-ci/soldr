@@ -99,6 +99,7 @@
         "cli_cargo_zccache_mode",
         "cli_dispatch",
         "cli_cargo_signal_diagnostics",
+        "cli_dylint_parallel_checks",
         "cli_dylint_wrapper",
         "cli_lint_ci_deprecation",
         "cli_reentrancy_guard",
@@ -168,6 +169,7 @@
       "modules": [
         "cli_daemon_flush_caches",
         "cli_daemon_lifecycle",
+        "cli_daemon_offline_holder",
         "cli_daemon_single_instance",
         "cli_daemon_target_touch",
         "cli_debug_trace_observer",
@@ -232,6 +234,7 @@
         "no_panicking_argv_collection",
         "no_rustup_bypass_lint",
         "no_timed_test_guard",
+        "offline_root_guard",
         "piped_child_drain_lint",
         "runtime_alias_identity",
         "soldr_error_other_ratchet",
@@ -808,6 +811,12 @@
       "source_id": "daemon-target-replay",
       "test_prefix": "cli_daemon_lifecycle::",
       "reason": "The compact lifecycle module contains host-specific start, stop, status, and service-definition cases."
+    },
+    {
+      "id": "daemon-offline-holder",
+      "source_id": "daemon-target-replay",
+      "test_prefix": "cli_daemon_offline_holder::",
+      "reason": "A starting daemon waits for the file lock a command holds; advisory locking is native."
     },
     {
       "id": "daemon-flush-exit",

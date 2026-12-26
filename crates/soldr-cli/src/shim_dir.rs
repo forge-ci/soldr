@@ -291,11 +291,6 @@ fn write_shim_with_ops(
     // main(). A hardlink is no safer than a copy here: it has no "original
     // path" for the loader to resolve against either.
     //
-    // Same failure the daemon path already avoids (soldr#1300), so use the same
-    // predicate: leave the real binary where it is and trampoline to it.
-    if soldr_core::self_relocate::exe_depends_on_bundled_wheel_libs(soldr_bin) {
-        return write_trampoline_shim(&path, soldr_bin);
-    }
     crate::shim_materialize::materialize_multicall_shim_with_ops(ops, soldr_bin, &path).map(|_| ())
 }
 
@@ -321,6 +316,15 @@ pub(crate) fn trampoline_shim_body(soldr_bin: &Path) -> String {
         crate::multicall::SHIM_ARGV0_ENV,
         crate::multicall::SHIM_ARGV0_ENV,
     )
+}
+
+/// True for a trampoline soldr itself wrote, whatever binary it names. 0.9.69
+/// left these behind (soldr#5287), so they are replaceable without `--force`.
+pub(crate) fn is_soldr_trampoline(path: &Path) -> bool {
+    let env = crate::multicall::SHIM_ARGV0_ENV;
+    let prefix = format!("#!/bin/sh\n{env}=\"$0\"\nexport {env}\nexec ");
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() < 8192)
+        && std::fs::read_to_string(path).is_ok_and(|body| body.starts_with(&prefix))
 }
 
 /// Write a `#!/bin/sh` trampoline that re-enters soldr in place.
@@ -421,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn repaired_wheel_layout_takes_the_trampoline_path() {
+    fn repaired_wheel_layout_is_not_relocated() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let exe = repaired_wheel_layout(tmp.path());
         assert!(
@@ -433,10 +437,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         write_shim(&dir, "cargo", &exe).unwrap();
 
-        let written = std::fs::read_to_string(shim_tool_path(&dir, "cargo")).unwrap();
-        assert_eq!(written, trampoline_shim_body(&exe));
-        if let Some(mode) = crate::platform::fs::permissions::mode(&shim_tool_path(&dir, "cargo")) {
-            assert_eq!(mode & 0o777, 0o755, "trampoline must be executable");
+        let shim = shim_tool_path(&dir, "cargo");
+        match crate::platform::host::facts::os() {
+            crate::platform::host::facts::HostOs::Linux => assert_eq!(
+                std::fs::read_link(&shim).unwrap(),
+                std::fs::canonicalize(&exe).unwrap()
+            ),
+            crate::platform::host::facts::HostOs::MacOs => assert_eq!(
+                std::fs::read_to_string(&shim).unwrap(),
+                trampoline_shim_body(&std::fs::canonicalize(&exe).unwrap())
+            ),
+            crate::platform::host::facts::HostOs::Windows => {}
         }
     }
 
@@ -775,11 +786,7 @@ mod tests {
         let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         let base = temp.path().join("dylint/shims/v1");
         let bin = temp.path().join("soldr-dev");
-        let mut payload = format!(
-            "#!/bin/sh\nprintf 'SHIM=%s ARGS=%s\\n' \"${}\" \"$*\"\n#",
-            crate::multicall::SHIM_ARGV0_ENV
-        )
-        .into_bytes();
+        let mut payload = b"#!/bin/sh\nprintf 'SHIM=%s ARGS=%s\\n' \"$0\" \"$*\"\n#".to_vec();
         // 2 MiB source: 6 naive copies would total 12 MiB (> 5 MiB ceiling).
         payload.resize(2 * 1024 * 1024, b'a');
         payload.push(b'\n');

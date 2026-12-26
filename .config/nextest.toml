@@ -200,17 +200,12 @@ slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }
 filter = 'test(=cli_cargo_wrappers::cargo_front_door_invalidates_toolchain_preparation_memo) + test(=cli_toolchain::rustup_passthrough_forwards_args_unchanged_for_unscoped_subcommands) + test(=daemon_cache_maintenance::prod_dev_daemons_and_manual_orphan_maintenance_are_isolated) + (package(soldr-daemon) & test(/^daemon::target_touch_batcher::/))'
 slow-timeout = { period = "60s", terminate-after = 3, grace-period = "30s" }
 
-# 180s: SIGSTOP lease-expiry test (group-isolated under `soldr-runtime`).
+# 360s: broker takeover tests that wait up to 180 s for a cold front door
+# (`COLD_START_WAIT`), plus their shorter waits. A Dell stood still for 96 s in
+# one run and failed two of them at 60 s and 90 s (soldr#5311, soldr#4918).
 [[profile.default.overrides]]
-filter = 'test(=cli_broker_resurrection::issue_2476_sigstop_owner_is_fenced_after_lease_expiry)'
-slow-timeout = { period = "60s", terminate-after = 3, grace-period = "30s" }
-
-# soldr#4918: eight concurrent cold front doors wait up to 90 s for the known-bad
-# broker's retirement (45 s was missed once under a loaded full host run), so
-# the default 120 s budget would cut the wait plus the incumbent's 15 s exit.
-[[profile.default.overrides]]
-filter = 'test(=cli_broker_resurrection::issue_2920_concurrent_newer_clients_retire_one_known_bad_broker)'
-slow-timeout = { period = "60s", terminate-after = 3, grace-period = "30s" }
+filter = 'test(=cli_broker_resurrection::issue_2476_sigstop_owner_is_fenced_after_lease_expiry) + test(=cli_broker_resurrection::issue_2920_concurrent_newer_clients_retire_one_known_bad_broker) + test(=cli_broker_resurrection::broker_starts_after_uncontended_image_staging_outlives_lease)'
+slow-timeout = { period = "60s", terminate-after = 6, grace-period = "30s" }
 
 # 240s: two sequential isolated-HOME cold broker+daemon starts (soldr#2517, #2624).
 [[profile.default.overrides]]

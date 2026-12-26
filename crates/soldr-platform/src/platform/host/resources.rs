@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Private non-file resident memory (`RssAnon + RssShmem` on Linux,
-/// `PrivateUsage` on Windows, `VmRSS` fallback elsewhere, soldr#5009).
+/// `PrivateUsage` on Windows, `phys_footprint` on macOS, soldr#5009).
 ///
 /// Distinct from [`TotalRssBytes`] and [`FileMappedBytes`] so memory ceilings
 /// enforced against private heap/anonymous memory cannot accidentally be passed
@@ -106,7 +106,7 @@ pub struct ProcessMemoryUsage {
     /// Private non-file memory enforced by the RSS ceiling watchdog:
     /// `RssAnon + RssShmem` on Linux (falling back to `vm_rss_bytes` when
     /// `/proc/<pid>/status` omits `RssAnon`), `PrivateUsage` on Windows, and
-    /// `vm_rss_bytes` on macOS.
+    /// `phys_footprint` on macOS (soldr#5307; `vm_rss_bytes` if unreadable).
     pub private_bytes: u64,
     /// Linux `RssAnon` (resident anonymous memory) in bytes, when available.
     pub rss_anon_bytes: Option<u64>,
@@ -473,8 +473,10 @@ pub(crate) fn meminfo_bytes(raw: &str, field: &str) -> Option<u64> {
 }
 
 /// Clean reclaimable file cache from a cgroup `memory.stat` (soldr#4740):
-/// `file - file_dirty - file_writeback`, so clean `active_file` counts as
-/// headroom too while `anon`, dirty and writeback pages stay charged as used.
+/// `file - shmem - file_dirty - file_writeback`, so clean `active_file` counts
+/// as headroom too while `anon`, dirty and writeback pages stay charged as used.
+/// The kernel's `file` includes tmpfs pages (`shmem`), which it cannot drop
+/// (soldr#5373).
 /// Falls back to `inactive_file` when the kernel reports no `file` total.
 fn inactive_file(raw: &str) -> Option<u64> {
     let field = |name: &str| -> Option<u64> {
@@ -486,7 +488,8 @@ fn inactive_file(raw: &str) -> Option<u64> {
     };
     match field("file") {
         Some(file) => Some(
-            file.saturating_sub(field("file_dirty").unwrap_or(0))
+            file.saturating_sub(field("shmem").unwrap_or(0))
+                .saturating_sub(field("file_dirty").unwrap_or(0))
                 .saturating_sub(field("file_writeback").unwrap_or(0)),
         ),
         None => field("inactive_file"),
@@ -625,6 +628,29 @@ mod snapshot_tests {
         assert_eq!(inactive_file("inactive_file 123\n"), Some(123));
         assert_eq!(inactive_file("file 100\nfile_dirty 100\n"), Some(0));
         assert_eq!(inactive_file("file 100\nfile_dirty 300\n"), Some(0));
+    }
+
+    #[test]
+    fn tmpfs_pages_are_used_memory_not_headroom() {
+        // soldr#5373: 6 GiB of `file`, 5 GiB of it tmpfs, under memory.high.
+        const GIB: u64 = 1 << 30;
+        let stat = format!("anon {GIB}\nfile {}\nshmem {}\n", 6 * GIB, 5 * GIB);
+        assert_eq!(inactive_file(&stat), Some(GIB));
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("cgroup root");
+        let leaf = root.path().join("job.scope");
+        std::fs::create_dir_all(&leaf).unwrap();
+        for (name, value) in [
+            ("memory.max", "max".to_string()),
+            ("memory.high", (16 * GIB).to_string()),
+            ("memory.current", (7 * GIB).to_string()),
+            ("memory.stat", stat),
+        ] {
+            std::fs::write(leaf.join(name), value).unwrap();
+        }
+        assert_eq!(
+            HostResourceSnapshot::ancestor_headroom_at(&leaf, root.path()),
+            Some(10 * GIB)
+        );
     }
 
     #[test]

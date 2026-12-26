@@ -43,9 +43,25 @@ pub fn is_alive(pid: u32) -> bool {
     if unsafe { libc::kill(pid, 0) } != 0 {
         return false;
     }
+    // `kill` also answers for a thread id, which names no process: signalling
+    // it would end the whole process that owns the thread (soldr#5309).
+    if !is_thread_group_leader(pid as u32) {
+        return false;
+    }
     match read_process_stat(pid as u32) {
         Ok(stat) => !stat_is_zombie(&stat),
         // The kernel can reap the process between the signal probe and this read.
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// True unless procfs shows `pid` to be another process's thread, or nothing.
+pub(super) fn is_thread_group_leader(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/status")) {
+        Ok(status) => status
+            .lines()
+            .find_map(|line| line.strip_prefix("Tgid:"))
+            .is_none_or(|tgid| tgid.trim().parse() == Ok(pid)),
         Err(error) => error.kind() != std::io::ErrorKind::NotFound,
     }
 }

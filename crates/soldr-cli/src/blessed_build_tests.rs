@@ -621,11 +621,7 @@ fn cross_mount_exdev_clang_shim_is_under_5_mib_and_executable() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let paths = SoldrPaths::with_root(tmp.path().join("soldr-root"));
     let src = tmp.path().join("soldr-dev");
-    let mut payload = format!(
-        "#!/bin/sh\nprintf 'CLANG=%s ARGS=%s\\n' \"${}\" \"$*\"\n#",
-        crate::multicall::SHIM_ARGV0_ENV
-    )
-    .into_bytes();
+    let mut payload = b"#!/bin/sh\nprintf 'CLANG=%s ARGS=%s\\n' \"$0\" \"$*\"\n#".to_vec();
     // 3 MiB source: 2 naive copies (clang + clang++) would total 6 MiB (> 5 MiB ceiling).
     payload.resize(3 * 1024 * 1024, b'c');
     payload.push(b'\n');

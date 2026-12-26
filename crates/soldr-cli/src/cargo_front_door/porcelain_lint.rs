@@ -97,6 +97,12 @@ impl LintLog {
         })
     }
 
+    /// Append one line about the run itself.
+    pub(crate) fn note(&mut self, line: &str) -> Result<(), SoldrError> {
+        writeln!(self.file, "# {line}")?;
+        Ok(())
+    }
+
     /// Write the step header and hand back handles the child writes through.
     /// Both handles share one file description, so stdout and stderr keep
     /// their relative order.

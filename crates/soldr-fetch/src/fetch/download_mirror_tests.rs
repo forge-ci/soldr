@@ -100,6 +100,17 @@ impl MirrorEnv {
         }
         Self(guard)
     }
+
+    /// Hold the same lock with no mirror set, for a test that must reach its
+    /// own server.
+    pub(crate) fn unset() -> Self {
+        let guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        soldr_core::core::EnvKey::SoldrDownloadMirror.remove_var();
+        soldr_core::core::EnvKey::SoldrDownloadMirrorStrict.remove_var();
+        Self(guard)
+    }
 }
 
 impl Drop for MirrorEnv {

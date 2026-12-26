@@ -22,3 +22,9 @@ pub fn free_bytes(path: &Path) -> io::Result<u64> {
 pub fn kind(_path: &Path) -> crate::platform::fs::volume::VolumeKind {
     crate::platform::fs::volume::VolumeKind::Writable
 }
+
+/// Whether files written below `path` may live in memory (soldr#5373). Only
+/// Linux runners put build folders on tmpfs.
+pub fn may_use_memory(_path: &Path) -> bool {
+    false
+}

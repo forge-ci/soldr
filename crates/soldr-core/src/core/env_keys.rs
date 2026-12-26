@@ -103,6 +103,7 @@ env_keys! {
     DyldLibraryPath = "DYLD_LIBRARY_PATH": String, foreign, public, "macOS dynamic library search path for the Dylint driver.";
     DylintBuildingLibraries = "DYLINT_BUILDING_LIBRARIES": String, foreign, public, "Foreign variable `DYLINT_BUILDING_LIBRARIES` read from or set for child tools.";
     DylintDriverPath = "DYLINT_DRIVER_PATH": Path, foreign, public, "Foreign variable `DYLINT_DRIVER_PATH` read from or set for child tools.";
+    DylintLibs = "DYLINT_LIBS": String, foreign, public, "Foreign variable `DYLINT_LIBS` read from or set for child tools.";
     DylintLinkEnableCopyLibrary = "DYLINT_LINK_ENABLE_COPY_LIBRARY": String, foreign, public, "Foreign variable `DYLINT_LINK_ENABLE_COPY_LIBRARY` read from or set for child tools.";
     DylintTestFail = "DYLINT_TEST_FAIL": String, foreign, internal, "Child fixture variable `DYLINT_TEST_FAIL`.";
     ExpectedSha = "EXPECTED_SHA": String, foreign, public, "Foreign variable `EXPECTED_SHA` read from or set for child tools.";
@@ -441,6 +442,7 @@ env_keys! {
     SoldrDylintConfiguredToolchain = "SOLDR_DYLINT_CONFIGURED_TOOLCHAIN": String, owned, internal, "Soldr configuration variable `SOLDR_DYLINT_CONFIGURED_TOOLCHAIN`.";
     SoldrDylintDriverBuildTimeoutSecs = "SOLDR_DYLINT_DRIVER_BUILD_TIMEOUT_SECS": DurationSecs, owned, internal, "Soldr configuration variable `SOLDR_DYLINT_DRIVER_BUILD_TIMEOUT_SECS`.";
     SoldrDylintDriverFallback = "SOLDR_DYLINT_DRIVER_FALLBACK": Bool, owned, public, "Soldr configuration variable `SOLDR_DYLINT_DRIVER_FALLBACK`.";
+    SoldrDylintLibraryHandoff = "SOLDR_DYLINT_LIBRARY_HANDOFF": Path, owned, internal, "Soldr internal variable `SOLDR_DYLINT_LIBRARY_HANDOFF` (tests and child plumbing).";
     SoldrDylintLibrarySkip = "SOLDR_DYLINT_LIBRARY_SKIP": List, owned, public, "Soldr configuration variable `SOLDR_DYLINT_LIBRARY_SKIP`.";
     SoldrDylintLibrarySourceRoot = "SOLDR_DYLINT_LIBRARY_SOURCE_ROOT": Path, owned, internal, "Soldr configuration variable `SOLDR_DYLINT_LIBRARY_SOURCE_ROOT`.";
     SoldrDylintPreparedIdentity = "SOLDR_DYLINT_PREPARED_IDENTITY": String, owned, internal, "Soldr configuration variable `SOLDR_DYLINT_PREPARED_IDENTITY`.";
@@ -503,6 +505,7 @@ env_keys! {
     SoldrLinker = "SOLDR_LINKER": Enum, owned, public, "Linker override for cargo builds (e.g. reld, lld, mold, default).";
     SoldrLintAdmissionTrace = "SOLDR_LINT_ADMISSION_TRACE": Bool, owned, internal, "Enable daemon-side lint admission queue observations (soldr#4218).";
     SoldrLintMaxCrossTargets = "SOLDR_LINT_MAX_CROSS_TARGETS": Int, owned, internal, "Maximum concurrent disjoint cross-target lint directories under target/lint-targets/.";
+    SoldrLintMemoryBudgetMib = "SOLDR_LINT_MEMORY_BUDGET_MIB": Int, owned, public, "Memory in MiB one `soldr lint` may plan with, its files in tmpfs included (default 16384 without a visible memory limit).";
     SoldrLintParallelism = "SOLDR_LINT_PARALLELISM": String, owned, internal, "Soldr configuration variable `SOLDR_LINT_PARALLELISM`.";
     SoldrLintPriority = "SOLDR_LINT_PRIORITY": Bool, owned, internal, "Prioritize lint compiler and resident work in daemon admission (soldr#4218).";
     SoldrLintPruneTargets = "SOLDR_LINT_PRUNE_TARGETS": Bool, owned, internal, "Prune ephemeral target/lint-targets/<tool>-<target> directories on check exit (defaults on when CI=true).";
@@ -766,6 +769,7 @@ env_keys! {
     StallProfileSeconds = "STALL_PROFILE_SECONDS": String, foreign, public, "Foreign variable `STALL_PROFILE_SECONDS` read from or set for child tools.";
     SystemdExecPid = "SYSTEMD_EXEC_PID": Int, foreign, public, "Foreign variable `SYSTEMD_EXEC_PID` read from or set for child tools.";
     SystemRoot = "SystemRoot": Path, foreign, public, "Foreign variable `SystemRoot` read from or set for child tools.";
+    Target = "TARGET": String, foreign, public, "Target triple that Cargo passes to build scripts.";
     TargetCxxstdlib = "TARGET_CXXSTDLIB": String, foreign, public, "Target C++ standard library selected by cc-rs.";
     Temp = "TEMP": Path, foreign, public, "Foreign variable `TEMP` read from or set for child tools.";
     Threshold = "THRESHOLD": String, foreign, public, "Foreign variable `THRESHOLD` read from or set for child tools.";

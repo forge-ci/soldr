@@ -608,7 +608,7 @@ enum Tick {
 /// Sample `pid`'s memory usage once, fold it into `status`, and report whether
 /// this tick is a (new) breach. Enforces `ceiling_bytes` against
 /// `usage.private_bytes` (`RssAnon + RssShmem` on Linux, `PrivateUsage` on
-/// Windows, `VmRSS` fallback elsewhere, soldr#5009) while recording `VmRSS`
+/// Windows, `phys_footprint` on macOS, soldr#5009) while recording `VmRSS`
 /// and Linux `Rss*` counters for forensics. Pure aside from the one `/proc`
 /// read and the mimalloc stats call -- no I/O to `paths`, no process exit --
 /// so it is exercised directly by

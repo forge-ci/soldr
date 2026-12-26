@@ -408,14 +408,6 @@ fn reclaim_one_pressure_entry(
         return;
     }
 
-    if let Ok(Some(latest)) = inventory.get(&entry.path) {
-        let idle = options.now_unix.saturating_sub(latest.last_build_unix);
-        if idle < options.min_age_secs as i64 {
-            record_skip(report, &entry.path, "became_fresh", log_path);
-            return;
-        }
-    }
-
     let lock_guard = match cargo_lock::probe(&entry.path) {
         Ok(CargoLockProbe::Idle(guard)) => guard,
         Ok(CargoLockProbe::Active(_)) => {
@@ -428,12 +420,22 @@ fn reclaim_one_pressure_entry(
         }
     };
 
+    // Read after the lock: probing walks the tree, and a build that ran during
+    // the walk has recorded itself by now.
+    if let Ok(Some(latest)) = inventory.get(&entry.path) {
+        let idle = options.now_unix.saturating_sub(latest.last_build_unix);
+        if idle < options.min_age_secs as i64 {
+            record_skip(report, &entry.path, "became_fresh", log_path);
+            return;
+        }
+    }
+
     if try_keep_latest_prune_under_lock(&entry.path, &lock_guard, deadline, log_path, report) {
         drop(lock_guard);
         return;
     }
 
-    let remove_result = std::fs::remove_dir_all(&entry.path);
+    let remove_result = super::reclaim_remove::remove_reclaimed_dir(&entry.path);
     drop(lock_guard);
 
     match remove_result {
@@ -587,18 +589,23 @@ pub(super) fn run_pressure_reclaim_for_volumes<D: DiskFreeProbe, V: VolumeProbe>
             .collect::<Vec<_>>()
     };
 
-    if let Ok(Some(owner)) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths) {
-        let db_path = crate::cache_lib::targets_db(paths);
-        if let Ok(inventory) =
-            crate::daemon::offline_state_db::open_target_inventory(owner.state_db_proof(), &db_path)
-        {
-            return reclaim_all(&inventory, requests);
-        }
+    // Offline: reclaim from a copy, so the deletions run without the root lock.
+    if let Some(offline) = super::offline_inventory::Snapshot::take(paths) {
+        let reports = reclaim_all(&offline.inventory, requests);
+        offline.commit(paths);
+        return reports;
     }
 
     // Daemon owns state.sqlite3: query daemon IPC registry rows (zero FS walk)
     // and evaluate through the exact same shortlist reclaimer.
-    let Ok(inventory) = TargetInventory::open_in_memory() else {
+    let wanted: Vec<String> = requests
+        .iter()
+        .map(|request| request.volume_key.to_string())
+        .collect();
+    let rows_paths = paths.clone();
+    let Some(inventory) = pressure_inventory_from_daemon(&wanted, volumes, now_unix, move || {
+        super::daemon_registry_rows(&rows_paths)
+    }) else {
         return requests
             .iter()
             .map(|request| PressureVolumeReport {
@@ -607,14 +614,35 @@ pub(super) fn run_pressure_reclaim_for_volumes<D: DiskFreeProbe, V: VolumeProbe>
             })
             .collect();
     };
-    if let Ok(rows) = super::daemon_registry_rows(paths) {
+    let reports = reclaim_all(&inventory, requests);
+    let removed: Vec<PathBuf> = reports
+        .iter()
+        .flat_map(|report| report.removed_targets.iter().cloned())
+        .collect();
+    if !removed.is_empty() {
+        let _ = super::daemon_remove_registry_rows(paths, removed);
+    }
+    reports
+}
+
+/// The shortlist while a daemon owns the registry.
+fn pressure_inventory_from_daemon<V: VolumeProbe>(
+    wanted: &[String],
+    volumes: &V,
+    now_unix: i64,
+    registry: impl Fn() -> Result<Vec<crate::cache_lib::target_registry::TargetRow>, crate::core::SoldrError>
+        + Send
+        + 'static,
+) -> Option<TargetInventory> {
+    let mut inventory = TargetInventory::open_in_memory().ok()?;
+    if let Ok(rows) = registry() {
         let records: Vec<TargetBuildRecord> = rows
             .into_iter()
             .filter_map(|row| {
                 let row_vol = volumes
                     .volume_key(&row.path)
                     .unwrap_or_else(|| volume_key_or_empty(&row.path));
-                if !requests.iter().any(|request| request.volume_key == row_vol) {
+                if !wanted.contains(&row_vol) {
                     return None;
                 }
                 Some(TargetBuildRecord {
@@ -628,15 +656,8 @@ pub(super) fn run_pressure_reclaim_for_volumes<D: DiskFreeProbe, V: VolumeProbe>
             .collect();
         let _ = inventory.record_build_many(&records, now_unix);
     }
-    let reports = reclaim_all(&inventory, requests);
-    let removed: Vec<PathBuf> = reports
-        .iter()
-        .flat_map(|report| report.removed_targets.iter().cloned())
-        .collect();
-    if !removed.is_empty() {
-        let _ = super::daemon_remove_registry_rows(paths, removed);
-    }
-    reports
+    super::offline_inventory::follow_registry(&mut inventory, registry);
+    Some(inventory)
 }
 
 #[cfg(test)]

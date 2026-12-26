@@ -64,7 +64,7 @@ jobs:
     name: End-of-queue cache sweep
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'merge_group' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     concurrency:
       group: cache-janitor
       cancel-in-progress: false
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: zackees/ci.yml
-          ref: 396051e5a3739cfb2d21814f9ea62f532e46ac14
+          ref: 47c89d9af474b8e8a70ad2ebde6b423adf6f4e8a
           path: .ci-lint
           filter: blob:none
           persist-credentials: false
@@ -97,7 +97,7 @@ jobs:
     name: Delete closed PR caches
     if: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       contents: read
       actions: write

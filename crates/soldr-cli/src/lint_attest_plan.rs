@@ -675,13 +675,14 @@ fn execute_rust_wave(
         return Ok(Vec::new());
     }
     let refs: Vec<&PlannedStep> = planned.iter().collect();
-    let concurrency = lint_steps_parallel::resolve_lint_parallelism(refs.len());
+    let plan = crate::lint_memory::resolve_lint_plan(refs.len(), cwd)?;
+    eprintln!("{}", plan.note);
     let wave = lint_steps_parallel::run_parallel_wave(
         &refs,
         soldr,
         cwd,
         policy,
-        concurrency,
+        &plan,
         lint_steps_parallel::WaveMode::Standard(
             crate::front_door_policy::ProgressVerbosity::Verbose,
         ),

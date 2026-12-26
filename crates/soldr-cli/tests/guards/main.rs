@@ -33,6 +33,7 @@ mod no_rustup_bypass_lint;
 mod no_standalone_spawn_lint;
 mod no_target_hardlink_lint;
 mod no_timed_test_guard;
+mod offline_root_guard;
 mod phase5_contract;
 mod piped_child_drain_lint;
 mod process_isolation_lint;

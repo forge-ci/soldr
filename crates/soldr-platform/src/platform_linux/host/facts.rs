@@ -169,6 +169,12 @@ pub fn os_version() -> Option<String> {
     None
 }
 
+/// The `names` this host cannot load. Linux binaries delay-load nothing, so
+/// there is nothing to probe (soldr#5308).
+pub fn missing_system_libraries<'a>(_names: &[&'a str]) -> Vec<&'a str> {
+    Vec::new()
+}
+
 /// All host facts in one probe (with the runtime musl/glibc detection).
 pub fn info() -> HostInfo {
     HostInfo {

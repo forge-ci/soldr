@@ -10,3 +10,4 @@ mod generations;
 mod journal_hygiene;
 mod pid_liveness;
 mod root_acquire;
+mod signal_targets;

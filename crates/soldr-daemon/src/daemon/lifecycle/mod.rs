@@ -11,6 +11,7 @@ mod exit_record;
 mod journal_hygiene;
 mod legacy_endpoint;
 mod readiness;
+pub(crate) mod root_offline;
 mod root_ownership;
 mod shutdown_wait;
 mod spawn_env;
@@ -40,6 +41,7 @@ pub(crate) use readiness::{
     status_after_negotiated_route_with_liveness, status_with_retiring_retry,
     status_with_retiring_retry_and_liveness,
 };
+pub use root_offline::OfflineRootGuard;
 pub(crate) use root_ownership::root_owner_lock_path;
 pub use root_ownership::{RootAcquireOutcome, RootLockStatus, RootOwnershipGuard};
 #[cfg(test)]
@@ -236,6 +238,26 @@ pub(crate) fn read_route_claim_owner(
     crate::daemon::backend_handle_adoption::read_broker_route_claim_owner_identity(paths)
         .ok()
         .flatten()
+        .filter(|owner| !claim_pid_was_recycled(paths, owner.pid().get()))
+}
+
+/// How much later than its claim a process may appear to have started and still
+/// be its author. The start time is derived from the boot time, which moves
+/// when the wall clock is stepped.
+const CLAIM_START_SLACK_SECS: u64 = 60;
+
+/// True when the process now holding `pid` started after the route claim was
+/// written, so it cannot have written it (soldr#5309). Unknown times prove
+/// nothing.
+fn claim_pid_was_recycled(paths: &SoldrPaths, pid: u32) -> bool {
+    let Ok(Some(claim)) = crate::daemon::backend_handle_adoption::read_broker_route_claim(paths)
+    else {
+        return false;
+    };
+    let claimed_ms = claim.started_at_unix_ms;
+    claimed_ms != 0
+        && crate::platform::process::metadata::start_time_unix(pid)
+            .is_some_and(|started| started > claimed_ms / 1000 + CLAIM_START_SLACK_SECS)
 }
 
 /// Read the daemon identity recorded by a release predating route claims as a
@@ -732,13 +754,18 @@ fn terminate_pid(
         Some(pid),
         "lifecycle terminate: SIGTERM then SIGKILL after grace".to_string(),
     );
-    if !pid_is_soldr_daemon(pid) {
+    // Open before verifying, so both signals reach the process that was
+    // checked even if its number is recycled meanwhile (soldr#5309).
+    let process = crate::platform::process::terminate::ProcessHandle::open(pid)
+        .ok()
+        .filter(|_| pid_is_soldr_daemon(pid));
+    let Some(process) = process else {
         decision.resolve(
             crate::daemon::kill_decisions::KillDecisionOutcome::PidNoLongerSoldrDaemonBeforeSigterm,
         );
         return;
-    }
-    let _ = crate::platform::process::terminate::signal_pid(pid, false);
+    };
+    let _ = process.signal(false);
     let grace = deadline
         .map(|deadline| deadline.saturating_duration_since(Instant::now()))
         .unwrap_or(Duration::from_secs(3))
@@ -758,7 +785,7 @@ fn terminate_pid(
         return;
     }
     decision.mark_escalated();
-    let _ = crate::platform::process::terminate::signal_pid(pid, true);
+    let _ = process.signal(true);
     decision.resolve(crate::daemon::kill_decisions::KillDecisionOutcome::SigkillSent);
 }
 

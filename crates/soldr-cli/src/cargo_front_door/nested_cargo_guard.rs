@@ -831,11 +831,15 @@ impl NestedCargoGuard {
     pub(crate) fn kill_nested_if_alive(violation: &Violation) {
         use crate::platform::process::inspect::{is_alive, process_start_token};
         let pid = violation.hazard.nested_pid;
+        // Opened before the check, so the signal reaches what was checked.
+        let Ok(nested) = crate::platform::process::terminate::ProcessHandle::open(pid) else {
+            return;
+        };
         if violation.nested_start_token.is_some()
             && is_alive(pid)
             && process_start_token(pid) == violation.nested_start_token
         {
-            let _ = crate::platform::process::terminate::signal_pid(pid, true);
+            let _ = nested.signal(true);
         }
     }
 

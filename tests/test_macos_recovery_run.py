@@ -805,13 +805,35 @@ def test_toolchain_stage_exposes_the_bootstrapped_rustup(tmp_path: Path) -> None
     assert result.stdout.strip() == "installed-toolchain"
 
 
+def test_recovery_filter_drops_tests_that_need_git_only_in_the_guest() -> None:
+    """Paired-worker discovery runs ``git``, which the guest does not have. The
+    other contributor-mode tests stay in the replay; these three run on the
+    real macOS Intel archive lane."""
+
+    source = (
+        Path(__file__).resolve().parent.parent
+        / "crates/soldr-cli/tests/cargo_front_door/contributor_mode.rs"
+    ).read_text(encoding="utf-8")
+    suffix = MODULE.recovery_filter_suffix()
+    assert MODULE.RECOVERY_GIT_TESTS == (
+        "contributor_mode::opted_in_build_warns_once_when_the_paired_worker_is_missing",
+        "contributor_mode::strict_lint_fails_when_registered_worker_discovery_is_unavailable",
+        "contributor_mode::strict_lint_names_the_missing_registration_and_local_opt_out",
+    )
+    for name in MODULE.RECOVERY_GIT_TESTS:
+        assert f"fn {name.rsplit('::', 1)[1]}()" in source
+        assert f" and not test(={name})" in suffix
+    assert _contract_document()["capabilities"]["git"] is False
+
+
 def test_recovery_filter_drops_native_link_tests_only_in_the_guest() -> None:
     """soldr#3846: the guest cannot link a native executable (no cc, no SDK,
     no managed LLVM for x86_64 macOS), so tests that must link are filtered
     out of the Recovery replay -- and only there."""
 
-    assert MODULE.recovery_filter_suffix() == (
+    assert (
         " and not test(=cold_first_compile::bare_check_verb_cold_on_an_explicit_root)"
+        in MODULE.recovery_filter_suffix()
     )
     script = MODULE.build_guest_script()
     reads = script.count('FILTER=$(cat "$WORK/filter.txt")')

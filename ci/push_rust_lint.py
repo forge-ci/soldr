@@ -64,6 +64,7 @@ _SOURCE_SOLDR_EXACT_PATHS = frozenset(
         "crates/soldr-cli/src/lint_attest.rs",
         "crates/soldr-cli/src/lint_attest_plan.rs",
         "crates/soldr-cli/src/lint_cmd.rs",
+        "crates/soldr-cli/src/lint_memory.rs",
         "crates/soldr-cli/src/lint_steps.rs",
         "crates/soldr-cli/src/lint_steps_parallel.rs",
         "crates/soldr-cli/src/prepare_cmd.rs",

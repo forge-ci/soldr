@@ -1,0 +1,134 @@
+use super::*;
+
+fn library(dir: &Path, name: &str, content: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, content).unwrap();
+    path
+}
+
+fn lease(store: &Path, libraries: usize) -> LibraryStoreKeyLease {
+    LibraryStoreKeyLease {
+        _lock: gc::lock_key(store).unwrap(),
+        libraries,
+        store: store.to_path_buf(),
+    }
+}
+
+/// Whether the lease on `store` ends within `bound`.
+fn released(store: &Path, bound: Duration) -> bool {
+    let deadline = std::time::Instant::now() + bound;
+    while std::time::Instant::now() < deadline {
+        if gc::try_lock_key(store).unwrap().is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+fn signal_path(command: &Command) -> PathBuf {
+    command
+        .get_envs()
+        .find(|(name, _)| *name == EnvKey::SoldrDylintLibraryHandoff.name())
+        .and_then(|(_, value)| value)
+        .map(PathBuf::from)
+        .expect("the cargo-dylint child gets a signal path")
+}
+
+#[test]
+fn the_lease_ends_when_every_library_was_copied_and_not_before() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = tmp.path().join("store");
+    let mut command = Command::new("cargo");
+    let handoff = LeaseHandoff::start(lease(&store, 2), &mut command);
+    let signal = signal_path(&command);
+
+    assert!(!released(&store, Duration::from_millis(200)));
+    // One of two libraries: another toolchain's check is still to come.
+    announce(&signal, 1).unwrap();
+    assert!(!released(&store, Duration::from_millis(200)));
+    announce(&signal, 2).unwrap();
+    assert!(released(&store, Duration::from_secs(30)));
+    drop(handoff);
+}
+
+#[test]
+fn a_run_that_never_signals_holds_the_lease_to_its_end() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = tmp.path().join("store");
+    let handoff = LeaseHandoff::start(lease(&store, 1), &mut Command::new("cargo"));
+    assert!(!released(&store, Duration::from_millis(300)));
+    drop(handoff);
+    assert!(gc::try_lock_key(&store).unwrap().is_some());
+}
+
+#[test]
+fn copies_survive_a_republished_store_and_are_reused_by_content() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = tmp.path().join("published");
+    let store = tmp.path().join("store");
+    let one = library(&store, "libone@nightly.so", "first");
+
+    let first = publish(&root, std::slice::from_ref(&one)).unwrap();
+    let again = publish(&root, std::slice::from_ref(&one)).unwrap();
+    assert_eq!(first.libraries, again.libraries);
+
+    std::fs::write(&one, "second").unwrap();
+    let second = publish(&root, &[one]).unwrap();
+    assert_ne!(first.libraries, second.libraries);
+    assert_eq!(std::fs::read(&first.libraries[0]).unwrap(), b"first");
+    assert_eq!(std::fs::read(&second.libraries[0]).unwrap(), b"second");
+}
+
+#[test]
+fn two_libraries_with_one_name_are_refused() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let a = library(&tmp.path().join("a"), "libone@nightly.so", "a");
+    let b = library(&tmp.path().join("b"), "libone@nightly.so", "b");
+    assert!(publish(&tmp.path().join("published"), &[a, b]).is_err());
+}
+
+#[test]
+fn pruning_keeps_copies_a_check_still_loads() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = tmp.path().join("published");
+    let source = library(tmp.path(), "libone@nightly.so", "in use");
+    let in_use = publish(&root, std::slice::from_ref(&source)).unwrap();
+    std::fs::write(&source, "idle").unwrap();
+    let idle = publish(&root, std::slice::from_ref(&source))
+        .unwrap()
+        .libraries;
+    for generation in 0..KEEP_PUBLISHED {
+        // Entries are ordered by when they were last used.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&source, format!("newer {generation}")).unwrap();
+        publish(&root, std::slice::from_ref(&source)).unwrap();
+    }
+    assert!(in_use.libraries[0].is_file());
+    assert!(!idle[0].exists());
+}
+
+/// soldr#4488: a `--no-build` run loads straight from the store, so it waits
+/// for a build of that entry, and the next build waits for it.
+#[test]
+fn store_readers_wait_for_a_build_and_a_build_waits_for_store_readers() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = tmp.path().join("store");
+    let mut command = Command::new("cargo");
+    let build = LeaseHandoff::start(lease(&store, 1), &mut command);
+    let (send, acquired) = std::sync::mpsc::sync_channel(1);
+    let reader = std::thread::spawn({
+        let store = store.clone();
+        move || send.send(gc::lock_key_shared(&store).unwrap()).unwrap()
+    });
+    assert!(acquired.recv_timeout(Duration::from_millis(300)).is_err());
+
+    announce(&signal_path(&command), 1).unwrap();
+    let reading = acquired.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(!released(&store, Duration::from_millis(200)));
+    drop(reading);
+    assert!(released(&store, Duration::from_secs(30)));
+    reader.join().unwrap();
+    drop(build);
+}

@@ -538,9 +538,9 @@ def test_nextest_config_wraps_unix_tests_with_a_bounded_grace_period() -> None: 
         assert 'grace-period = "30s"' in block, (
             f"a raised budget with no explicit grace period:\n{block}"
         )
-    # Count non-comment grace-period entries (1 default + 13 default overrides +
+    # Count non-comment grace-period entries (1 default + 12 default overrides +
     # 2 target-run Rosetta overrides) so new target-run budgets stay explicit.
-    assert sum(1 for line in non_comment_lines if 'grace-period = "30s"' in line) == 16
+    assert sum(1 for line in non_comment_lines if 'grace-period = "30s"' in line) == 15
     assert "test(=cli_cargo_native_cc::no_cache_global_disables_native_too)" in config
 
 
@@ -665,6 +665,39 @@ def test_the_cache_maintenance_fixture_deadline_fits_two_cold_daemon_starts() ->
             "budget; past it the generic kill lands first and the fixture's own "
             "diagnosis is lost"
         )
+
+
+def test_cold_broker_waits_outlast_a_frozen_host() -> None:
+    """soldr#5311: a Dell stood still for 96 s and two healthy tests failed.
+
+    Tests that need 2 s took 98 s across the gap and passed; these two gave up
+    after 60 s and 90 s. The wait must cover 1.5x that freeze, and the nextest
+    budget must cover every wait in the test, so its own message lands first.
+    """
+    import re
+
+    source = (
+        REPO_ROOT / "crates/soldr-cli/tests/broker/cli_broker_resurrection.rs"
+    ).read_text(encoding="utf-8")
+    config = CONFIG.read_text(encoding="utf-8")
+    constant = re.search(
+        r"const COLD_START_WAIT: Duration = Duration::from_secs\((\d+)\)", source
+    )
+    assert constant is not None, "the cold-start wait is no longer one constant"
+    wait = int(constant.group(1))
+    assert wait >= 96 * 1.5
+
+    for name in (
+        "issue_2476_sigstop_owner_is_fenced_after_lease_expiry",
+        "issue_2920_concurrent_newer_clients_retire_one_known_bad_broker",
+        "broker_starts_after_uncontended_image_staging_outlives_lease",
+    ):
+        body = source.split(f"fn {name}", 1)[1].split("\n}\n", 1)[0]
+        assert "COLD_START_WAIT" in body, name
+        fixed = sum(
+            int(secs) for secs in re.findall(r"Duration::from_secs\((\d+)\)", body)
+        )
+        assert wait + fixed < _terminate_after_budget_secs(config, name), name
 
 
 def test_a_trivial_child_exits_successfully() -> None:

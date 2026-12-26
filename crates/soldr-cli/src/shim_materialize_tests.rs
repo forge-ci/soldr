@@ -599,63 +599,153 @@ mod place_file_order {
         );
     }
 
+    fn unix() -> bool {
+        crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows
+    }
+
+    /// Stands in for the tool behind a shim: the tests below run this test
+    /// binary through a shim and select this function by name.
     #[test]
-    fn cross_mount_exdev_multicall_shim_uses_trampoline_and_is_idempotent_and_executable() {
-        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+    fn shim_probe_child() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        // The mode is one more (unmatched) filter argument.
+        let Some(mode) = args.iter().find(|arg| arg.starts_with("probe-")) else {
+            return;
+        };
+        let env: std::collections::HashMap<_, _> = crate::core::snapshot_vars().collect();
+        println!("HYPHEN={:?}", env.get("CARGO_BIN_EXE_my-bin"));
+        println!("ARGS={args:?}");
+        match mode.as_str() {
+            "probe-abort" => std::process::abort(),
+            _ => std::process::exit(7),
+        }
+    }
+
+    /// The binary behind the cache can be moved, upgraded or deleted while the
+    /// cache lives on.
+    #[test]
+    fn a_stale_or_dangling_shim_link_is_replaced() {
+        if !unix() {
             return;
         }
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let source = tmp.path().join("soldr-dev-bin");
-        let mut payload = format!(
-            "#!/bin/sh\nprintf 'ARGV0=%s ARGS=%s\\n' \"${}\" \"$*\"\n#",
-            crate::multicall::SHIM_ARGV0_ENV
-        )
-        .into_bytes();
-        // Pad to > 2 MiB so any accidental byte copy would be obvious.
-        payload.resize(2 * 1024 * 1024, b'x');
-        payload.push(b'\n');
-        std::fs::write(&source, &payload).unwrap();
-        crate::platform::fs::permissions::make_executable(&source).unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let [old, new] = ["old-soldr", "new-soldr"].map(|name| {
+            let path = root.join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        });
+        let target = root.join("shims").join("rustc");
+        let install = |source: &Path| {
+            materialize_multicall_shim_with_ops(&FakeOps::new(false, false), source, &target)
+        };
+        install(&old).unwrap();
 
-        let target = tmp.path().join("shims").join("cargo");
-        let ops = FakeOps::new(false, false);
-        let first = materialize_multicall_shim_with_ops(&ops, &source, &target).unwrap();
-        assert!(first.created);
-        assert_eq!(first.link_mode, LINK_MODE_TRAMPOLINE);
-        assert!(
-            !ops.calls.borrow().contains(&"copy"),
-            "cross-mount multicall shim on Unix must never byte-copy: {:?}",
-            ops.calls.borrow()
-        );
-        let size = std::fs::metadata(&target).unwrap().len();
-        assert!(size < 4096, "trampoline must be tiny, got {size} bytes");
+        // Outdated: the old binary still exists, another one is running.
+        assert!(!shim_matches(&target, &new).unwrap());
+        assert!(install(&new).unwrap().created);
+        assert_eq!(std::fs::read_link(&target).unwrap(), new);
 
-        // Second call must be an idempotent no-op without calling copy.
-        let ops2 = FakeOps::new(false, false);
-        let second = materialize_multicall_shim_with_ops(&ops2, &source, &target).unwrap();
-        assert!(!second.created);
-        assert_eq!(second.link_mode, LINK_MODE_TRAMPOLINE);
-        assert!(ops2.calls.borrow().is_empty());
+        // Dangling: the linked binary is gone.
+        std::fs::remove_file(&new).unwrap();
+        assert!(!shim_matches(&target, &new).unwrap());
+        assert!(install(&new).is_err(), "no link to a missing binary");
+        assert!(install(&old).unwrap().created);
+        assert_eq!(std::fs::read_link(&target).unwrap(), old);
+    }
 
-        // Executing the trampoline must dispatch to `source` with SOLDR_ARGV0_SHIM
-        // set to the shim's path and arguments forwarded verbatim.
+    /// exFAT and some SMB mounts have no symlinks either.
+    #[test]
+    fn a_failed_symlink_falls_back_to_a_working_copy() {
+        if !unix() {
+            return;
+        }
+        struct NoLinks;
+        impl LinkOps for NoLinks {
+            fn hard_link(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+            }
+            fn reflink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+            }
+            fn copy(&self, source: &Path, tmp: &Path) -> std::io::Result<()> {
+                std::fs::copy(source, tmp).map(|_| ())
+            }
+            fn symlink(&self, _: &str, _: &Path) -> std::io::Result<()> {
+                Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+            }
+        }
+        let source = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let target = tmp.path().join("shims").join("rustc");
+
+        let result = materialize_multicall_shim_with_ops(&NoLinks, &source, &target).unwrap();
+
+        assert_eq!(result.link_mode, LINK_MODE_COPY);
+        assert!(std::fs::read_link(&target).is_err());
         let out = std::process::Command::new(&target)
-            .args(["check", "--workspace"])
+            .args([PROBE, "--exact", "--nocapture", "probe-exit"])
             .output()
-            .expect("execute trampoline shim");
-        assert!(
-            out.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            stdout.contains(&format!("ARGV0={}", target.display())),
-            "unexpected stdout: {stdout}"
-        );
-        assert!(
-            stdout.contains("ARGS=check --workspace"),
-            "unexpected stdout: {stdout}"
-        );
+            .expect("run copied shim");
+        assert_eq!(out.status.code(), Some(7));
+    }
+
+    const PROBE: &str = "shim_materialize::tests::place_file_order::shim_probe_child";
+
+    /// soldr#5287: without a hard link or reflink, a shim must still not go
+    /// through `/bin/sh`. `dash` drops environment names that are not shell
+    /// identifiers, which loses every `CARGO_BIN_EXE_<hyphenated-bin>`
+    /// between Cargo and rustc.
+    #[test]
+    fn cross_mount_shims_pass_env_args_and_exit_status_to_the_tool() {
+        use crate::core::env_family::{CommandTargetEnvExt, EnvFamily};
+        if !unix() {
+            return;
+        }
+        let source = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        for tool in [
+            "rustc",
+            "cargo",
+            "rustdoc",
+            "rustfmt",
+            "clippy-driver",
+            "rustup",
+            "soldr-dylint",
+        ] {
+            let target = tmp.path().join("shims").join(tool);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            // What 0.9.69 left behind must be replaced, not reused.
+            crate::shim_dir::write_trampoline_shim(&target, &source).unwrap();
+            assert!(!shim_matches(&target, &source).unwrap(), "{tool}");
+
+            let ops = FakeOps::new(false, false);
+            let first = materialize_multicall_shim_with_ops(&ops, &source, &target).unwrap();
+            assert!(first.created, "{tool}");
+            assert_eq!(std::fs::read_link(&target).unwrap(), source, "{tool}");
+            assert!(!ops.calls.borrow().contains(&"copy"), "{tool}");
+            let second = materialize_multicall_shim_with_ops(&ops, &source, &target).unwrap();
+            assert!(!second.created, "{tool}");
+            assert!(shim_matches(&target, &source).unwrap(), "{tool}");
+
+            let hyphenated = EnvFamily::CargoBinExe.with_segment("my-bin");
+            let run = |mode: &str| {
+                std::process::Command::new(&target)
+                    .args([PROBE, "--exact", "--nocapture", "a b", r#"q"u'o$te"#, mode])
+                    .env_target(&hyphenated, "/x y/my-bin")
+                    .output()
+                    .expect("run shim")
+            };
+            let out = run("probe-exit");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert_eq!(out.status.code(), Some(7), "{tool}: {stdout}");
+            assert!(
+                stdout.contains(r#"HYPHEN=Some("/x y/my-bin")"#),
+                "{tool}: {stdout}"
+            );
+            assert!(stdout.contains(r#""a b", "q\"u'o$te""#), "{tool}: {stdout}");
+            // Killed by a signal: no exit code, nothing in between to translate it.
+            assert_eq!(run("probe-abort").status.code(), None, "{tool}");
+        }
     }
 }

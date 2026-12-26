@@ -345,7 +345,8 @@ async fn run_once_with_lease_state(
         let full = kind == MaintenanceKind::Full
             && (!scheduled || activity::claim_full_store_attempt(&context.paths, now));
         measure_store(context, full, now, &mut status).await;
-        if scheduled && full && status.zccache_error.is_none() {
+        let stopped = context.shutdown.is_requested();
+        if scheduled && full && !stopped && status.zccache_error.is_none() {
             activity::record_full_store_attempt(&context.paths, now, true);
         }
     })
@@ -491,7 +492,10 @@ fn apply_local_outcomes(
     status.dylint_libraries = local.dylint_libraries;
     status.cargo_targets = local.cargo_targets;
     status.retired_versions = local.retired_versions;
-    if local_components_succeeded(status) {
+    if context.shutdown.is_requested() {
+        // Components were left out, so this pass completed nothing.
+        status.deferred_reason = Some("stopped_before_completion".to_string());
+    } else if local_components_succeeded(status) {
         status.successful_at_ms = Some(unix_millis(now));
         if kind == MaintenanceKind::Full
             && (!scheduled || activity::full_store_pass_completed(&context.paths, now))
@@ -521,7 +525,7 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
     let _validated_root =
         crate::cache_lib::path_safety::validate_owned_directory(&paths.root, &paths.root)
             .map_err(|error| format!("unsafe manual maintenance root: {error}"))?;
-    let _root_owner = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths)
+    let _root_owner = crate::daemon::lifecycle::OfflineRootGuard::try_acquire(&paths)
         .map_err(|error| format!("acquire root ownership: {error}"))?
         .ok_or_else(|| "refusing orphan-root maintenance: root ownership is busy".to_string())?;
     if let Some(owner) = crate::daemon::other_generations::recorded_generation_owners(&paths)
@@ -546,16 +550,27 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
     let targets_db = crate::cache_lib::targets_db_path(&paths);
     TargetRegistry::open(&targets_db)
         .map_err(|error| format!("open maintenance targets database: {error}"))?;
+    crate::daemon::test_point::reached("manual_before_service");
+    // Opening the store cannot be abandoned half way, so do not begin it.
+    if crate::daemon::lifecycle::OfflineRootGuard::daemon_is_waiting(&paths) {
+        return Err("stopping orphan-root maintenance: a daemon is waiting for this root".into());
+    }
     let service = Arc::new(
         SoldrZccacheService::start(&paths)
             .await
             .map_err(|error| error.to_string())?,
     );
+    // A daemon that starts meanwhile waits for this root: finish early for it.
+    let shutdown = Arc::new(ShutdownSignal::default());
+    let waited_root = paths.clone();
+    shutdown.stop_when(move || {
+        crate::daemon::lifecycle::OfflineRootGuard::daemon_is_waiting(&waited_root)
+    });
     let context = MaintenanceContext {
         paths: paths.clone(),
         db_path,
         compile_service: Arc::clone(&service),
-        shutdown: Arc::new(ShutdownSignal::default()),
+        shutdown,
         activity: MaintenanceActivity::default(),
     };
     let now = SystemTime::now();
@@ -610,6 +625,11 @@ async fn measure_store(
     now: SystemTime,
     status: &mut MaintenanceStatus,
 ) {
+    // Once started the store walk cannot be abandoned: dropping the wait would
+    // release the root while the walk still writes under it (soldr#5310).
+    if context.shutdown.is_requested() {
+        return;
+    }
     let service = Arc::clone(&context.compile_service);
     let report = context
         .activity
@@ -755,14 +775,15 @@ fn run_local_components(
     out.cargo_targets = build_safe.cargo_targets;
     out.retired_versions = build_safe.retired_versions;
     match &config {
-        Ok(config) if has_action(GcCategoryId::Cook) => {
-            let cook = crate::cache_lib::cook_gc::cook_evict_pass_with_absolute_age(
+        Ok(config) if has_action(GcCategoryId::Cook) && !shutdown.is_requested() => {
+            let cook = crate::cache_lib::cook_gc::cook_evict_pass_yielding(
                 paths,
                 &config.cook,
                 policy_actions
                     .iter()
                     .find(|action| action.category_id == GcCategoryId::Cook)
                     .and_then(|action| action.older_than),
+                &|| shutdown.is_requested(),
             );
             out.cook = ComponentOutcome {
                 items_removed: (cook.time_evicted + cook.size_evicted + cook.quarantine_evicted)
@@ -779,31 +800,14 @@ fn run_local_components(
         }
     }
 
-    let history = history_gc::sweep(
-        paths,
-        db_path,
-        &history_gc::HistoryGcOptions {
-            now,
-            max_age: history_gc::DEFAULT_MAX_AGE,
-            max_bytes: history_gc::DEFAULT_MAX_BYTES,
-            migrate_pre_redaction: true,
-        },
-    );
-    out.history = ComponentOutcome {
-        items_removed: (history.age_removed
-            + history.size_removed
-            + history.migration_removed
-            + history.legacy_files_removed) as u64,
-        bytes_reclaimed: history.bytes_reclaimed,
-        error: (history.failed > 0).then(|| format!("{} history deletion errors", history.failed)),
-    };
+    out.history = history_gc::maintenance_outcome(paths, db_path, now, shutdown);
 
-    if has_action(GcCategoryId::Pep517Targets) {
+    if has_action(GcCategoryId::Pep517Targets) && !shutdown.is_requested() {
         (out.pep517_targets, out.pep517_wheels) =
             build_safe_gc::sweep_pep517(paths, now, &policy_actions);
     }
 
-    if has_action(GcCategoryId::Trash) {
+    if has_action(GcCategoryId::Trash) && !shutdown.is_requested() {
         match crate::cache_lib::trash_gc::sweep_trash(paths) {
             Ok(trash) => {
                 out.trash.items_removed = trash.removed;
@@ -815,11 +819,12 @@ fn run_local_components(
     }
 
     if let Ok(config) = &config {
-        if has_action(GcCategoryId::WorkspaceTargets) {
-            out.workspace_targets = sweep_workspace_targets(paths, config, kind);
+        if has_action(GcCategoryId::WorkspaceTargets) && !shutdown.is_requested() {
+            out.workspace_targets =
+                sweep_workspace_targets(paths, config, kind, &|| shutdown.is_requested());
         }
     }
-    if has_action(GcCategoryId::DaemonEvents) {
+    if has_action(GcCategoryId::DaemonEvents) && !shutdown.is_requested() {
         // Defer scheduled background table pruning on the immediate t=0 startup
         // tick so fresh daemon bringup never races immediate CLI queries (e.g.
         // `soldr logs show`), while explicit `run_once` / `run_manual_root`
@@ -832,7 +837,9 @@ fn run_local_components(
             );
         }
     }
-    out.verdicts = state_db_purge::run_verdicts_sweep(paths, now, &policy_actions);
+    if !shutdown.is_requested() {
+        out.verdicts = state_db_purge::run_verdicts_sweep(paths, now, &policy_actions);
+    }
     out
 }
 
@@ -847,6 +854,7 @@ pub(crate) fn sweep_workspace_targets(
     paths: &SoldrPaths,
     config: &crate::core::SoldrConfig,
     kind: MaintenanceKind,
+    give_way: &dyn Fn() -> bool,
 ) -> ComponentOutcome {
     let db_path = crate::cache_lib::targets_db_path(paths);
     let options = GcOptions {
@@ -876,7 +884,7 @@ pub(crate) fn sweep_workspace_targets(
     let outcomes: Vec<_> = report
         .candidates
         .into_iter()
-        .take_while(|_| !crate::cache_lib::build_active::any_waiting(paths))
+        .take_while(|_| !give_way() && !crate::cache_lib::build_active::any_waiting(paths))
         .map(gc::delete_candidate_dir)
         .collect();
     // Phase 3 — bounded reopen: every directory is already gone, so this

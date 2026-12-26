@@ -29,8 +29,10 @@ struct PreparedCargo {
     _rustfmt_shim_guard: Option<crate::shim_dir::ShimDirGuard>,
     _dylint_shim_guard: Option<crate::shim_dir::ShimDirGuard>,
     /// Per-key lock on the shared Dylint library store (soldr#4488), held
-    /// across the entire `cargo-dylint` run (build, post-build copy, and load).
-    _dylint_library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
+    /// until the check loads its own copies of the libraries (soldr#5338).
+    _dylint_library_handoff: Option<crate::dylint_library_store::LeaseHandoff>,
+    /// The library copies a nested Dylint check loads.
+    _dylint_published_libraries: Option<crate::dylint_library_store::PublishedLibraries>,
 }
 
 async fn prepare_tool_bootstrap_and_args(
@@ -178,6 +180,11 @@ async fn prepare_child_cargo(
         profile,
     )?;
 
+    let published_libraries =
+        crate::dylint_library_store::take_over(&paths, &args, &mut command);
+    let library_handoff = library_key_lease
+        .map(|lease| crate::dylint_library_store::LeaseHandoff::start(lease, &mut command));
+
     let capture_for_diagnostics = strip_diagnostics::should_capture(
         build_like_cargo,
         std::io::IsTerminal::is_terminal(&std::io::stderr()),
@@ -202,7 +209,8 @@ async fn prepare_child_cargo(
         unrecorded_debug_warning: child_path.unrecorded_debug_warning,
         _rustfmt_shim_guard: child_path.rustfmt_shim_guard,
         _dylint_shim_guard: child_path.dylint_shim_guard,
-        _dylint_library_key_lease: library_key_lease,
+        _dylint_library_handoff: library_handoff,
+        _dylint_published_libraries: published_libraries,
     })
 }
 

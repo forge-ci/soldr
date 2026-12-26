@@ -384,12 +384,28 @@ pub struct MaintenanceLease {
     _lock: kernal_api::platform::fs::OwnedFileLock,
 }
 
+/// When a lease file was last created or removed under `paths`: the trace a
+/// build leaves of having used the root. `None` when it never had one.
+pub fn last_lease_change(paths: &SoldrPaths) -> Option<std::time::SystemTime> {
+    fs::metadata(lease_dir(paths)).ok()?.modified().ok()
+}
+
 impl MaintenanceLease {
+    /// [`Self::try_acquire`] without the holder record, so that taking it does
+    /// not itself show in [`last_lease_change`].
+    pub fn try_acquire_unrecorded(paths: &SoldrPaths) -> io::Result<Option<Self>> {
+        Self::try_lock(paths, None)
+    }
+
     pub fn try_acquire(paths: &SoldrPaths) -> io::Result<Option<Self>> {
         Self::try_acquire_with_reason(paths, "maintenance")
     }
 
     pub fn try_acquire_with_reason(paths: &SoldrPaths, reason: &str) -> io::Result<Option<Self>> {
+        Self::try_lock(paths, Some(reason))
+    }
+
+    fn try_lock(paths: &SoldrPaths, reason: Option<&str>) -> io::Result<Option<Self>> {
         // Yield immediately if any build is already waiting on the lease so
         // maintenance never starves builds (soldr#4280).
         if any_waiting(paths) {
@@ -403,8 +419,10 @@ impl MaintenanceLease {
             match kernal_api::platform::fs::try_lock_exclusive_owned(file) {
                 Ok(lock) if lock_matches_current_path(opened_id, &lock_path) => {
                     let holder_path = maintenance_holder_path(paths);
-                    let info = MaintenanceHolderInfo::for_current_process(reason);
-                    let _ = fs::write(&holder_path, info.format_file());
+                    if let Some(reason) = reason {
+                        let info = MaintenanceHolderInfo::for_current_process(reason);
+                        let _ = fs::write(&holder_path, info.format_file());
+                    }
                     return Ok(Some(Self {
                         holder_path,
                         _lock: lock,

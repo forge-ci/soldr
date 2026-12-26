@@ -4,7 +4,7 @@
 
 use crate::core::SoldrPaths;
 use crate::daemon::generation_key::set_generation_override;
-use crate::daemon::lifecycle::{RootAcquireOutcome, RootOwnershipGuard};
+use crate::daemon::lifecycle::{OfflineRootGuard, RootAcquireOutcome, RootOwnershipGuard};
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_millis(20);
@@ -209,5 +209,196 @@ fn acquire_with_grace_prunes_stale_foreign_claims_and_keeps_own_generation() {
     assert!(
         own_dir.join(claim_file).is_file(),
         "own generation claim must remain intact for post-acquire occupancy check"
+    );
+}
+
+/// A claim owned by a running process, as a recycled PID leaves behind.
+fn write_live_claim(paths: &SoldrPaths, generation: &str) {
+    use prost::Message as _;
+    let claim = crate::daemon::backend_handle_adoption::current_daemon_process(paths, Some(30))
+        .expect("claim");
+    let dir = crate::cache_lib::soldr_daemon_dir(paths)
+        .join("generations")
+        .join(generation);
+    std::fs::create_dir_all(&dir).expect("gen dir");
+    let mut encoded = Vec::new();
+    claim.to_proto().encode(&mut encoded).expect("encode");
+    let claim_file = crate::daemon::backend_handle_adoption::BROKER_ROUTE_CLAIM_FILE;
+    std::fs::write(dir.join(claim_file), encoded).expect("write claim");
+}
+
+/// soldr#5310: a command-line process holding the root for an offline write is
+/// not a daemon. The starting daemon must wait for it rather than exit, which
+/// costs one of the broker's three spawn attempts per 30 s.
+#[test]
+fn a_starting_daemon_waits_for_an_offline_holder() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    write_live_claim(&paths, "soldr-daemon-stale");
+    let mut held = Some(
+        OfflineRootGuard::try_acquire(&paths)
+            .expect("io ok")
+            .expect("offline holder"),
+    );
+    let mut probes = 0;
+    let outcome =
+        RootOwnershipGuard::acquire_with_grace(&paths, Duration::from_secs(30), POLL, || {
+            probes += 1;
+            if probes == 2 {
+                held = None;
+            }
+            None
+        })
+        .expect("io ok");
+    assert!(matches!(outcome, RootAcquireOutcome::Acquired(_)));
+}
+
+/// soldr#5310: once a daemon is waiting, no further command may take the root
+/// ahead of it.
+#[test]
+fn offline_writers_give_way_to_a_waiting_daemon() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let mut held = Some(
+        OfflineRootGuard::try_acquire(&paths)
+            .expect("io ok")
+            .expect("offline holder"),
+    );
+    let mut probes = 0;
+    let mut newcomer_refused = None;
+    let outcome =
+        RootOwnershipGuard::acquire_with_grace(&paths, Duration::from_secs(30), POLL, || {
+            probes += 1;
+            if probes == 2 {
+                assert!(OfflineRootGuard::daemon_is_waiting(&paths));
+                held = None;
+                newcomer_refused = Some(
+                    OfflineRootGuard::try_acquire(&paths)
+                        .expect("io ok")
+                        .is_none(),
+                );
+            }
+            None
+        })
+        .expect("io ok");
+    assert_eq!(newcomer_refused, Some(true));
+    assert!(matches!(outcome, RootAcquireOutcome::Acquired(_)));
+    assert!(!OfflineRootGuard::daemon_is_waiting(&paths));
+}
+
+/// soldr#5310: a claim naming a recycled PID that this daemon's own route
+/// reports as serving must not end the wait while a command holds the root.
+#[test]
+fn a_serving_report_does_not_end_the_wait_for_a_command() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let mut held = Some(
+        OfflineRootGuard::try_acquire(&paths)
+            .expect("io ok")
+            .expect("offline holder"),
+    );
+    let mut probes = 0;
+    let outcome =
+        RootOwnershipGuard::acquire_with_grace(&paths, Duration::from_secs(30), POLL, || {
+            probes += 1;
+            if probes == 2 {
+                held = None;
+            }
+            (probes < 2).then_some(4242)
+        })
+        .expect("io ok");
+    assert!(matches!(outcome, RootAcquireOutcome::Acquired(_)));
+}
+
+/// soldr#5310: the first holder releases and a second one takes the root while
+/// the daemon is reading the claims; the daemon goes on waiting.
+#[test]
+fn a_command_taking_over_during_the_claim_lookup_is_waited_for() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    write_live_claim(&paths, "soldr-daemon-stale");
+    let mut first = RootOwnershipGuard::try_acquire(&paths).expect("io ok");
+    assert!(first.is_some());
+    let second = std::cell::RefCell::new(None);
+    let mut probes = 0;
+    let outcome = RootOwnershipGuard::acquire_with(
+        &paths,
+        Duration::from_secs(30),
+        POLL,
+        || {
+            probes += 1;
+            if probes == 2 {
+                second.borrow_mut().take();
+            }
+            None
+        },
+        || {
+            first.take()?;
+            *second.borrow_mut() = Some(OfflineRootGuard::past_the_waiting_check(&paths));
+            crate::daemon::other_generations::recorded_generation_owners(&paths).pop()
+        },
+    )
+    .expect("io ok");
+    assert!(
+        matches!(outcome, RootAcquireOutcome::Acquired(_)),
+        "gave up on a command-line holder"
+    );
+}
+
+/// soldr#5310: the daemon announces after a command's waiting check and before
+/// the command takes the root.
+#[test]
+fn a_daemon_announcing_while_the_marker_is_taken_is_given_way_to() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let announcing = paths.clone();
+    let mut waiting = None;
+    let taken = crate::daemon::test_point::with(
+        move |point| {
+            if point == "offline_marker_taken" {
+                waiting = crate::daemon::lifecycle::root_offline::announce_waiting(&announcing);
+            }
+            let _ = &waiting;
+        },
+        || OfflineRootGuard::try_acquire(&paths).expect("io ok"),
+    );
+    assert!(taken.is_none(), "took the root past a waiting daemon");
+}
+
+/// soldr#5310: the command releases after the daemon's last attempt and before
+/// it looks for a command again.
+#[test]
+fn a_command_releasing_before_the_last_probe_leaves_the_root_to_the_daemon() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    write_live_claim(&paths, "soldr-daemon-stale");
+    let mut first = RootOwnershipGuard::try_acquire(&paths).expect("io ok");
+    assert!(first.is_some());
+    let second = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let releasing = second.clone();
+    let outcome = crate::daemon::test_point::with(
+        move |point| {
+            if point == "second_probe" {
+                releasing.borrow_mut().take();
+            }
+        },
+        || {
+            RootOwnershipGuard::acquire_with(
+                &paths,
+                Duration::from_secs(30),
+                POLL,
+                || None,
+                || {
+                    first.take()?;
+                    *second.borrow_mut() = Some(OfflineRootGuard::past_the_waiting_check(&paths));
+                    crate::daemon::other_generations::recorded_generation_owners(&paths).pop()
+                },
+            )
+        },
+    )
+    .expect("io ok");
+    assert!(
+        matches!(outcome, RootAcquireOutcome::Acquired(_)),
+        "reported a free root as held by another generation"
     );
 }

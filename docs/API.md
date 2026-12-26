@@ -981,6 +981,15 @@ errors and warnings) is printed unfolded on stderr before the JSON line; only
 the output of steps that passed is folded into the log. The `deps`, `ci` and
 `all` suites are unchanged.
 
+Checks run at the same time as far as memory allows. Without a visible cgroup
+limit, one lint plans with at most 16 GiB, because other jobs on the host cannot
+see its plan. `SOLDR_LINT_MEMORY_BUDGET_MIB` replaces that number: the MiB one
+lint may plan with, its files in tmpfs included. The plan never exceeds what a
+visible cgroup limit or the host's free memory leaves. A value that is not a
+positive whole number is an error; empty means unset. Test threads, compile
+slots and the daemon do not read it. The lint log names the number used, its
+source and the resulting number of checks.
+
 ### Compile admission
 
 With no explicit cap, the Soldr daemon starts from the existing

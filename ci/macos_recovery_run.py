@@ -802,10 +802,21 @@ RECOVERY_NATIVE_LINK_TESTS = (
 )
 
 
-def recovery_filter_suffix() -> str:
-    """The nextest filterset clause that drops native-link tests (soldr#3846)."""
+# Tests that reach paired-worker discovery, which runs `git`. The guest has no
+# git binary (`git=False` in the executor contract). They still run on the real
+# macos-15-intel lane of the full CI; only this guest skips them.
+RECOVERY_GIT_TESTS = (
+    "contributor_mode::opted_in_build_warns_once_when_the_paired_worker_is_missing",
+    "contributor_mode::strict_lint_fails_when_registered_worker_discovery_is_unavailable",
+    "contributor_mode::strict_lint_names_the_missing_registration_and_local_opt_out",
+)
 
-    return "".join(f" and not test(={name})" for name in RECOVERY_NATIVE_LINK_TESTS)
+
+def recovery_filter_suffix() -> str:
+    """The nextest filterset clause that drops tests the guest cannot run."""
+
+    names = (*RECOVERY_NATIVE_LINK_TESTS, *RECOVERY_GIT_TESTS)
+    return "".join(f" and not test(={name})" for name in names)
 
 
 def _read_recovery_filter() -> list[str]:

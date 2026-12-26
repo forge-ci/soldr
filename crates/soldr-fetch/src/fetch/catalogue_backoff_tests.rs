@@ -1,0 +1,146 @@
+//! soldr#5298: the pause between attempts of one catalogue part, on a clock
+//! that advances without sleeping.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use kernal_api::hash::Sha256Hasher;
+use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
+use kernal_api::rt::tokio::net::TcpListener;
+
+use super::*;
+use crate::fetch::manifest_lookup::download_mirror_tests::MirrorEnv;
+use crate::platform::sync::Mutex as SyncMutex;
+
+#[derive(Default)]
+struct FakeClock {
+    pauses: SyncMutex<Vec<Duration>>,
+}
+
+impl FakeClock {
+    fn now(&self) -> Duration {
+        self.pauses.lock().iter().sum()
+    }
+}
+
+impl PartClock for FakeClock {
+    fn sleep(&self, delay: Duration) -> PartSleep {
+        self.pauses.lock().push(delay);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+struct Run {
+    result: Result<(), String>,
+    requests: usize,
+    pauses: Vec<Duration>,
+}
+
+/// Fetch one part from a server that answers `failure` until the clock reads
+/// `outage`, then serves the body.
+fn run(failure: &'static str, outage: Duration) -> Run {
+    let _no_mirror = MirrorEnv::unset();
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    runtime.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let clock = Arc::new(FakeClock::default());
+        let requests = Arc::new(SyncMutex::new(0usize));
+        let (server_clock, server_requests) = (clock.clone(), requests.clone());
+        kernal_api::rt::tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut request = [0; 2048];
+                let _ = socket.read(&mut request).await;
+                *server_requests.lock() += 1;
+                let (status, body) = if server_clock.now() < outage {
+                    (failure, "")
+                } else {
+                    ("200 OK", "abcd")
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        let cache = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        std::fs::create_dir_all(cache.path().join("parts")).expect("parts dir");
+        let sha256 = Sha256Hasher::digest(b"abcd")
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let part = Part {
+            number: 1,
+            size_bytes: 4,
+            sha256,
+            urls: vec![format!("http://{address}/part")],
+        };
+        let result = materialize_catalogue_parts_on(cache.path(), &[part], clock.clone())
+            .await
+            .map(drop)
+            .map_err(|error| error.to_string());
+        let requests = *requests.lock();
+        let pauses = clock.pauses.lock().clone();
+        Run {
+            result,
+            requests,
+            pauses,
+        }
+    })
+}
+
+const FOREVER: Duration = Duration::from_secs(3600);
+
+#[test]
+fn a_brief_503_with_retry_after_zero_is_outlasted() {
+    let run = run(
+        "503 Service Unavailable\r\nRetry-After: 0",
+        Duration::from_secs(3),
+    );
+    assert_eq!(run.result, Ok(()));
+}
+
+#[test]
+fn a_brief_502_is_outlasted() {
+    assert_eq!(
+        run("502 Bad Gateway", Duration::from_secs(3)).result,
+        Ok(())
+    );
+}
+
+#[test]
+fn a_lasting_outage_pauses_on_the_shared_schedule_and_says_so() {
+    let run = run("503 Service Unavailable\r\nRetry-After: 0", FOREVER);
+    assert_eq!(run.requests, 4);
+    assert_eq!(run.pauses.len(), 3, "{:?}", run.pauses);
+    for (pause, base) in run.pauses.iter().zip([5u64, 10, 20]) {
+        let base = Duration::from_secs(base);
+        assert!(*pause >= base && *pause <= base + base / 4, "{pause:?}");
+    }
+    let error = run.result.expect_err("outage never ends");
+    assert!(error.contains("after 4 attempts"), "{error}");
+}
+
+#[test]
+fn retry_after_lengthens_the_pause_within_the_total_limit() {
+    let run = run("503 Service Unavailable\r\nRetry-After: 60", FOREVER);
+    assert_eq!(
+        run.pauses,
+        vec![Duration::from_secs(60); 2],
+        "a third 60 s pause would pass the limit"
+    );
+    assert_eq!(run.requests, 3);
+}
+
+#[test]
+fn a_404_is_not_retried() {
+    let run = run("404 Not Found", FOREVER);
+    assert!(run.result.is_err());
+    assert_eq!((run.requests, run.pauses.len()), (1, 0));
+}
