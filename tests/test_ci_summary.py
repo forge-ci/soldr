@@ -566,11 +566,13 @@ def test_cancelled_selector_without_flag_concludes_cancelled(
     monkeypatch.setattr(
         SUMMARY,
         "list_run_attempt_jobs",
-        lambda *args: calls.append(args)
-        or [
-            _job("CI mode", "cancelled"),
-            _job("Lint", "cancelled"),
-        ],
+        lambda *args: (
+            calls.append(args)
+            or [
+                _job("CI mode", "cancelled"),
+                _job("Lint", "cancelled"),
+            ]
+        ),
     )
     monkeypatch.setattr(SUMMARY, "force_cancel_run", lambda *_: None)
 
@@ -813,3 +815,44 @@ def test_pagination_does_not_trust_stale_total_count(monkeypatch):
     assert len(jobs) == 101
     assert SUMMARY.run_attempt_failures(jobs) == ["job 'Linux' concluded failure"]
     assert pages[-1].endswith("page=2")
+
+
+def test_settled_run_attempt_jobs_respects_shared_deadline_and_fails_closed(
+    monkeypatch,
+):
+    now = [100.0]
+    sleeps = []
+
+    def fake_monotonic():
+        return now[0]
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(SUMMARY.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(SUMMARY.time, "sleep", fake_sleep)
+    monkeypatch.setattr(
+        SUMMARY,
+        "list_run_attempt_jobs",
+        lambda *_: [{"name": "Lint", "status": "in_progress", "conclusion": None}],
+    )
+    # 25s total budget with 10s cleanup headroom -> 15s polling budget -> sleeps 10s + 5s then stops
+    jobs = SUMMARY.settled_run_attempt_jobs(
+        "owner/repo", "123", "1", "token", deadline=125.0
+    )
+    assert sleeps == [10.0, 5.0]
+    assert SUMMARY.run_attempt_failures(jobs) == [
+        "job 'Lint' has not completed (in_progress)"
+    ]
+
+
+def test_cancel_grace_fits_forge_quick_budget(monkeypatch):
+    assert SUMMARY.SUMMARY_DEADLINE_SECONDS <= 90.0
+    assert SUMMARY.CANCEL_GRACE_SECONDS <= 30
+    sleeps = []
+    monkeypatch.setattr(SUMMARY, "force_cancel_run", lambda *_: None)
+    monkeypatch.setattr(SUMMARY.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(SUMMARY.time, "sleep", sleeps.append)
+    assert SUMMARY.conclude_cancelled_attempt(deadline=118.0) == 1
+    assert sleeps == [8.0]
