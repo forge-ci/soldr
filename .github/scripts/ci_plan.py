@@ -13,8 +13,12 @@ emits flat, mutually-exclusive boolean outputs:
   run (fixes the `ci.yml` drift where a docs-only push could match both).
 - `run_lint_full_steps` — replaces the 6x repeated `push || owner_unattested`
   expression inside `lint`.
-- `run_build_linux_x64` + `expected_lint_result` (`'skipped'` or `'success'`) —
-  replaces the 9-op mixed `&&`/`||` gate on `build-linux-x64`.
+- `docs_only` — raw `ci_path_policy.py` verdict (replaces the standalone
+  `path-selection` job on `merge_group` and downstream `ci.yml` gates).
+- `run_build_linux_x64` + `run_build_linux_x64_serial` +
+  `run_build_linux_x64_mq` + `expected_lint_result` (`'skipped'`, `'success'`,
+  or `'never'`) — replaces the 9-op mixed `&&`/`||` gate on `build-linux-x64`
+  and parallelizes `Linux x64` with `Lint` on `merge_group` (soldr#5442).
 - `skip_attested_lint` — `true` iff `pull_request` or `merge_group` with
   `mode != full` and lint was already proven by `owner-attestation`/local-gate
   (`skip_lint`) or hosted `Lint` (`owner_unattested`), allowing `soldr ci-test`
@@ -95,6 +99,7 @@ class PrEventAction(Enum):
 class ExpectedJobResult(Enum):
     SUCCESS = "success"
     SKIPPED = "skipped"
+    NEVER = "never"
 
 
 # stringly: edge
@@ -170,6 +175,7 @@ class CiPlanInput:
 
 @dataclass(frozen=True)
 class CiPlan:
+    docs_only: bool
     skip_lint: bool
     owner_unattested: bool
     effective_docs_only: bool
@@ -178,6 +184,8 @@ class CiPlan:
     run_lint_docs: bool
     run_lint_full_steps: bool
     run_build_linux_x64: bool
+    run_build_linux_x64_serial: bool
+    run_build_linux_x64_mq: bool
     expected_lint_result: ExpectedJobResult
     skip_attested_lint: bool
     run_signed_lint: bool
@@ -186,6 +194,7 @@ class CiPlan:
 
     def output_entries(self) -> tuple[OutputEntry, ...]:
         return (
+            OutputEntry("docs_only", bool_wire(self.docs_only)),
             OutputEntry("skip_lint", bool_wire(self.skip_lint)),
             OutputEntry("owner_unattested", bool_wire(self.owner_unattested)),
             OutputEntry("effective_docs_only", bool_wire(self.effective_docs_only)),
@@ -194,6 +203,14 @@ class CiPlan:
             OutputEntry("run_lint_docs", bool_wire(self.run_lint_docs)),
             OutputEntry("run_lint_full_steps", bool_wire(self.run_lint_full_steps)),
             OutputEntry("run_build_linux_x64", bool_wire(self.run_build_linux_x64)),
+            OutputEntry(
+                "run_build_linux_x64_serial",
+                bool_wire(self.run_build_linux_x64_serial),
+            ),
+            OutputEntry(
+                "run_build_linux_x64_mq",
+                bool_wire(self.run_build_linux_x64_mq),
+            ),
             OutputEntry(
                 "expected_lint_result",
                 expected_result_wire(self.expected_lint_result),
@@ -251,9 +268,21 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_lint = not run_lint_docs
         run_build_linux_x64 = (not effective_docs_only) and (not skip_rust_build)
 
+    # soldr#5442: PR CI already vetted the diff before merge-queue entry, so
+    # minimal merge_group runs execute Linux x64 in parallel with Lint via
+    # `build-linux-x64-mq` instead of waiting serially behind Lint.
+    run_build_linux_x64_mq = (
+        run_build_linux_x64
+        and (inp.event is CiEventKind.MERGE_GROUP)
+        and (inp.mode is CiModeKind.MINIMAL)
+    )
+    run_build_linux_x64_serial = run_build_linux_x64 and (not run_build_linux_x64_mq)
+
     run_lint_full_steps = (inp.event is CiEventKind.PUSH) or owner_unattested
     expected_lint_result = (
-        ExpectedJobResult.SKIPPED if skip_lint else ExpectedJobResult.SUCCESS
+        ExpectedJobResult.NEVER
+        if not run_build_linux_x64_serial
+        else (ExpectedJobResult.SKIPPED if skip_lint else ExpectedJobResult.SUCCESS)
     )
     # soldr#5441: omit duplicate Rust lint stages inside Linux x64 ci-test only
     # on non-full PR / merge_group runs where lint was already proven by
@@ -277,6 +306,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     run_test_tier = (not is_closed) and (inp.mode is not CiModeKind.MINIMAL)
 
     return CiPlan(
+        docs_only=inp.docs_only,
         skip_lint=skip_lint,
         owner_unattested=owner_unattested,
         effective_docs_only=effective_docs_only,
@@ -285,6 +315,8 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_lint_docs=run_lint_docs,
         run_lint_full_steps=run_lint_full_steps,
         run_build_linux_x64=run_build_linux_x64,
+        run_build_linux_x64_serial=run_build_linux_x64_serial,
+        run_build_linux_x64_mq=run_build_linux_x64_mq,
         expected_lint_result=expected_lint_result,
         skip_attested_lint=skip_attested_lint,
         run_signed_lint=run_signed_lint,

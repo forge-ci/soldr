@@ -142,11 +142,19 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
     assert caller.inputs == PreInputs(
         run_janitor=False, check_owner=True, check_python=Gate.EVERY_PR
     )
-    assert caller.condition == "${{ github.event.action != 'closed' }}"
+    # soldr#5442: run on every non-closed PR (skip on merge_group/push/schedule).
+    assert (
+        caller.condition
+        == "${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}"
+    )
     assert not caller.continue_on_error
     mode = ci.job(contract.MODE)
     assert contract.OWNER in mode.needs
-    assert not mode.condition and not mode.continue_on_error
+    assert mode.condition == (
+        "${{ !cancelled() && needs.owner-attestation.result != 'failure' && "
+        "github.event.action != 'closed' }}"
+    )
+    assert not mode.continue_on_error
     for key in (contract.LINT, contract.PYTHON, contract.LINUX):
         assert contract.MODE in ci.job(key).needs
 

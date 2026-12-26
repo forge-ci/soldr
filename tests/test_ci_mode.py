@@ -68,9 +68,16 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
 
     assert {"lint", "build-linux-x64", "owner-attestation"} <= ancestors
     assert not ancestors & {"lint-docs", "cancel-superseded"}
-    # Only the closing-PR run (which exists to cancel queued siblings) skips it.
-    assert (
-        jobs["owner-attestation"].get("if") == "${{ github.event.action != 'closed' }}"
+    # soldr#5442: owner-attestation (owner receipts + PR PY-002/PY-003 scan)
+    # runs only on non-closed pull_request events (skipped on merge_group,
+    # push, schedule, and workflow_dispatch), while ci-mode allows a skipped
+    # owner-attestation without letting a failed PR admission pass through.
+    assert jobs["owner-attestation"].get("if") == (
+        "${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}"
+    )
+    assert jobs["ci-mode"].get("if") == (
+        "${{ !cancelled() && needs.owner-attestation.result != 'failure' && "
+        "github.event.action != 'closed' }}"
     )
     assert jobs["owner-attestation"]["with"]["check-owner-attestation"] is True
     assert pre["if"] == "${{ inputs.check-owner-attestation }}"
@@ -80,13 +87,49 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
     )
 
 
+def test_preflight_collapse_and_parallel_merge_group_linux_x64() -> None:
+    """soldr#5442: merge_group skips owner-attestation & path-selection, folds
+    route into ci-mode, and starts Linux x64 in parallel with Lint."""
+    import yaml
+
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    # owner-attestation is skipped on merge_group (requires pull_request).
+    assert (
+        jobs["owner-attestation"]["if"]
+        == "${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}"
+    )
+    # path-selection is skipped on merge_group and never blocks downstream jobs.
+    assert "github.event_name == 'pull_request'" in jobs["path-selection"]["if"]
+    for downstream in ("lint-docs", "lint-pool", "lint", "build-linux-x64"):
+        needs = jobs[downstream].get("needs", [])
+        needs_list = [needs] if isinstance(needs, str) else list(needs)
+        assert "path-selection" not in needs_list, downstream
+    # Separate route job is collapsed into ci-mode.
+    assert "route" not in jobs
+    assert "runs-on" in jobs["ci-mode"]["outputs"]
+    assert "docs_only" in jobs["ci-mode"]["outputs"]
+    # On merge_group, build-linux-x64-mq starts directly after ci-mode in
+    # parallel with lint (no blocking needs edge on lint or lint-pool).
+    mq_linux = jobs["build-linux-x64-mq"]
+    mq_needs = mq_linux["needs"]
+    mq_needs_list = [mq_needs] if isinstance(mq_needs, str) else list(mq_needs)
+    assert mq_needs_list == ["ci-mode"]
+    assert "lint" not in mq_needs_list
+    assert "lint-pool" not in mq_needs_list
+    assert (
+        mq_linux["if"]
+        == "${{ needs.ci-mode.outputs.run_build_linux_x64_mq == 'true' }}"
+    )
+    assert "build-linux-x64-mq" in jobs["ci-summary"]["needs"]
+    assert "lint" in jobs["ci-summary"]["needs"]
+
+
 def test_attested_quick_lanes_override_the_implicit_success_check() -> None:
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     linux = jobs["build-linux-x64"]["if"]
     assert "!cancelled()" in linux
-    assert "needs.ci-mode.outputs.run_build_linux_x64 == 'true'" in linux
     assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in linux
     for name, upstream in (
         ("e2e-linux-x64", "build-linux-x64"),
@@ -124,8 +167,12 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
     assert "ci-mode" in _job("lint")
     assert "needs.ci-mode.outputs.run_lint == 'true'" in _job("lint")
     assert "ci-mode" in _job("build-linux-x64")
-    assert "needs.ci-mode.outputs.run_build_linux_x64 == 'true'" in _job(
+    assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in _job(
         "build-linux-x64"
+    )
+    assert "ci-mode" in _job("build-linux-x64-mq")
+    assert "needs.ci-mode.outputs.run_build_linux_x64_mq == 'true'" in _job(
+        "build-linux-x64-mq"
     )
     full_jobs = (
         "pep517-daemon-smoke",
@@ -174,6 +221,7 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         "ci-mode",
         "lint",
         "build-linux-x64",
+        "build-linux-x64-mq",
         "e2e-linux-x64",
         "full-coverage",
         "ci-summary",
@@ -188,10 +236,9 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         "owner-attestation",
         "python-tests",
         "signed-lint",
-        # Unified runner router (#4653: forge_route.py) and just-in-time Lint
-        # lease selector (runs after ci-mode + path-selection so the short-lived
-        # Signal lease does not expire before Lint starts).
-        "route",
+        # Just-in-time Lint lease selector (SEC-002 requires id-token: write on
+        # a lease-only pool-select job; general runner routing is folded into
+        # ci-mode per soldr#5442).
         "lint-pool",
         # GEN-022 (forge-ci/ci.yml#405/#409): merge-queue housekeeping,
         # event-scoped and independent of CI mode.
@@ -453,7 +500,7 @@ def test_expensive_smokes_run_only_in_full_mode_on_candidate_sha() -> None:
 def test_full_mode_overrides_documentation_only_skip() -> None:
     assert "needs.ci-mode.outputs.run_lint_docs == 'true'" in _job("lint-docs")
     assert "needs.ci-mode.outputs.run_lint == 'true'" in _job("lint")
-    assert "needs.ci-mode.outputs.run_build_linux_x64 == 'true'" in _job(
+    assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in _job(
         "build-linux-x64"
     )
     assert "ci_plan.py" in _job("ci-mode")
