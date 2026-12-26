@@ -164,7 +164,9 @@ pub async fn prepare(
     }
 
     // ------------------------------ Apple Darwin -----------------------------
-    if target_triple.ends_with("-apple-darwin") {
+    if crate::core::TargetTriple::from_triple(target_triple)
+        .is_ok_and(crate::core::TargetTriple::is_darwin)
+    {
         // soldr is a bootstrapping tool: it must provision the cross
         // toolchain itself, never lean on a host `apt install clang lld
         // llvm`. The darwin arm sets AR=llvm-ar / RANLIB=llvm-ranlib /
@@ -356,7 +358,9 @@ fn configure_msvc_sdk(
             // Read the caller's CRT policy at dispatch (soldr#2794).
             let linkage = requested_crt_linkage(target_triple);
             let mut link_args = xwin_msvc_link_args(&xwin_location, target_triple, linkage)?;
-            if target_triple == "x86_64-pc-windows-msvc" {
+            if crate::core::TargetTriple::from_triple(target_triple).ok()
+                == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC)
+            {
                 link_args.push_str(&format!(
                     " -C link-arg={}",
                     resource
@@ -882,9 +886,9 @@ fn log_sys_unavailable(lib_name: &str, target_triple: &str, err: &SoldrError) {
 }
 
 fn should_prepare_xwin_for_target(target_triple: &str) -> bool {
-    target_triple
-        .to_ascii_lowercase()
-        .ends_with("-pc-windows-msvc")
+    let lower = target_triple.to_ascii_lowercase();
+    crate::core::TargetTriple::from_triple(&lower)
+        .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
         && crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux
 }
 

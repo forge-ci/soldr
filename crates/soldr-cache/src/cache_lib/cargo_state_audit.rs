@@ -325,8 +325,8 @@ fn collect_fingerprint_roots(dir: &Path, out: &mut Vec<PathBuf>) {
 pub struct ReverseAnomaly {
     pub crate_name: String,
     pub cargo_dirty_reason: String,
-    pub soldr_outcome: String,
-    pub classification: String,
+    pub soldr_outcome: soldr_core::core::CacheOutcome,
+    pub classification: soldr_core::core::ReverseAnomalyClassification,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,10 +345,12 @@ pub fn audit_reverse(
     cargo_dirty: &BTreeMap<String, String>,
     soldr_outcomes: &BTreeMap<String, String>,
 ) -> ReverseAuditReport {
+    use soldr_core::core::{CacheOutcome, ReverseAnomalyClassification};
+
     let mut anomalies = Vec::new();
     let mut soldr_hits = BTreeSet::new();
     for (crate_name, outcome) in soldr_outcomes {
-        if outcome.eq_ignore_ascii_case("hit") {
+        if CacheOutcome::parse(outcome) == Some(CacheOutcome::Hit) {
             soldr_hits.insert(crate_name.clone());
         }
     }
@@ -356,19 +358,19 @@ pub fn audit_reverse(
         if soldr_hits.contains(crate_name) {
             let lower = reason.to_ascii_lowercase();
             let classification = if lower.contains("mtime") || lower.contains("newer") {
-                "mtime_skew_false_dirty"
+                ReverseAnomalyClassification::MtimeSkewFalseDirty
             } else if lower.contains("env") {
-                "env_noise_false_dirty"
+                ReverseAnomalyClassification::EnvNoiseFalseDirty
             } else if lower.contains("path") || lower.contains("target") {
-                "path_leak_false_dirty"
+                ReverseAnomalyClassification::PathLeakFalseDirty
             } else {
-                "cargo_dirty_despite_zccache_hit"
+                ReverseAnomalyClassification::CargoDirtyDespiteZccacheHit
             };
             anomalies.push(ReverseAnomaly {
                 crate_name: crate_name.clone(),
                 cargo_dirty_reason: reason.clone(),
-                soldr_outcome: "hit".to_owned(),
-                classification: classification.to_owned(),
+                soldr_outcome: CacheOutcome::Hit,
+                classification,
             });
         }
     }

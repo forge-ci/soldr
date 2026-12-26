@@ -691,7 +691,7 @@ struct FingerprintInputs<'a> {
     manifest_path: String,
     rustflags: String,
     encoded_flags: String,
-    codegen_backend: String,
+    codegen_backend: crate::core::CodegenBackend,
     plugin_pins: &'static str,
     rustc_identity: String,
     /// Digest of every `.cargo/config.toml` (+ legacy `.cargo/config`)
@@ -749,6 +749,8 @@ pub(crate) fn compute_fingerprint(parsed: &ParsedRunArgs) -> Result<String, Sold
             .unwrap_or_default(),
         codegen_backend: crate::core::EnvKey::SoldrCodegenBackend
             .var()
+            .ok()
+            .and_then(|v| crate::core::CodegenBackend::parse(&v))
             .unwrap_or_default(),
         plugin_pins: crate::fetch::forge::PINS,
         rustc_identity,

@@ -31,9 +31,9 @@ const GLIBC_CORE: &[&str] = &[
 
 /// The catalogue slug for an LLVM host triple, `None` off Linux GNU.
 pub fn catalogue_slug_for(host_triple: &str) -> Option<&'static str> {
-    match host_triple {
-        "x86_64-unknown-linux-gnu" => Some("linux-x64-gnu"),
-        "aarch64-unknown-linux-gnu" => Some("linux-arm64-gnu"),
+    match crate::core::TargetTriple::from_triple(host_triple).ok()? {
+        crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU => Some("linux-x64-gnu"),
+        crate::core::TargetTriple::AARCH64_UNKNOWN_LINUX_GNU => Some("linux-arm64-gnu"),
         _ => None,
     }
 }

@@ -152,7 +152,9 @@ pub(crate) async fn ensure_reld_from(
     {
         return Ok(binary);
     }
-    if asset.files == STATIC_FILES && asset.triple.ends_with("-linux-musl") {
+    if asset.files == STATIC_FILES
+        && TargetTriple::from_triple(asset.triple).is_ok_and(TargetTriple::is_linux_musl)
+    {
         eprintln!(
             "soldr: note: host glibc is older than {}.{} (or unknown); installing the static reld, so COFF links use reld's subprocess bridge (soldr#4281)",
             GLIBC_FLOOR.0, GLIBC_FLOOR.1

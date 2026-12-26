@@ -248,7 +248,9 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
             sha256: Some(sha256.into()),
         });
     }
-    if target == "x86_64-pc-windows-msvc" {
+    if crate::core::TargetTriple::from_triple(target).ok()
+        == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC)
+    {
         out.push(AssetSpec {
             asset: "msvc-resources".into(),
             version: super::MANAGED_LLVM_VERSION.into(),
@@ -266,9 +268,13 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
 }
 
 fn apple_sdk_shape_for_target(target: &str) -> Option<super::apple_sdk::AppleSdkShape> {
-    match target {
-        "x86_64-apple-darwin" => Some(super::apple_sdk::AppleSdkShape::ThinX86_64),
-        "aarch64-apple-darwin" => Some(super::apple_sdk::AppleSdkShape::ThinAArch64),
+    match crate::core::TargetTriple::from_triple(target).ok()? {
+        crate::core::TargetTriple::X86_64_APPLE_DARWIN => {
+            Some(super::apple_sdk::AppleSdkShape::ThinX86_64)
+        }
+        crate::core::TargetTriple::AARCH64_APPLE_DARWIN => {
+            Some(super::apple_sdk::AppleSdkShape::ThinAArch64)
+        }
         _ => None,
     }
 }

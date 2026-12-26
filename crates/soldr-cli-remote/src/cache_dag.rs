@@ -82,7 +82,7 @@ pub struct BlockHeader {
     pub git_commit: String,
     pub git_tree_id: String,
     pub toolchain_hash: String,
-    pub target_triple: String,
+    pub target_triple: soldr_core::core::TargetSpec,
     pub profile: String,
     pub build_dir_layout: BuildDirLayout,
     pub lockfile_hash: String,

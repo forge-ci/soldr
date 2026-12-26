@@ -76,7 +76,7 @@ pub fn root(default: PathBuf) -> Option<PathBuf> {
         .get_os()
         .filter(|value| !value.is_empty())
     {
-        Some(value) if value == "off" || value == "0" => None,
+        Some(value) if value.to_str().is_some_and(soldr_core::core::is_off_value) => None,
         Some(value) => Some(value.into()),
         None => Some(default),
     }
@@ -89,7 +89,9 @@ pub fn read_through_root() -> Option<PathBuf> {
     }
     soldr_core::core::EnvKey::SoldrExtractCacheDir
         .get_os()
-        .filter(|value| !value.is_empty() && value != "off" && value != "0")
+        .filter(|value| {
+            !value.is_empty() && !value.to_str().is_some_and(soldr_core::core::is_off_value)
+        })
         .map(PathBuf::from)
 }
 

@@ -142,13 +142,13 @@ impl AttestPlanOptions {
 }
 
 fn parse_format(value: &str) -> Result<bool, SoldrError> {
-    match value {
-        "json" => Ok(true),
-        "human" => Ok(false),
-        other => Err(SoldrError::Other(format!(
-            "lint attest-plan: unknown --format {other:?}; expected json or human"
-        ))),
-    }
+    crate::core::OutputFormat::parse_strict(value)
+        .map(crate::core::OutputFormat::is_json)
+        .ok_or_else(|| {
+            SoldrError::Other(format!(
+                "lint attest-plan: unknown --format {value:?}; expected json or human"
+            ))
+        })
 }
 
 /// Construct the canonical ordered attestation plan for a workspace root.
@@ -177,7 +177,8 @@ fn resolve_ordered_targets(root: &Path, host: &str) -> Result<Vec<String>, Soldr
     for raw in &declared {
         let triple = crate::target_alias::resolve_soldr_target_for_host(raw, host)
             .map_err(|err| err.into_soldr_error(crate::target_alias::TargetSurface::Lint))?
-            .rust_triple;
+            .rust_triple
+            .triple();
         if !resolved.contains(&triple) {
             resolved.push(triple);
         }

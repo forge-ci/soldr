@@ -654,7 +654,7 @@ struct StageCommandFactory {
     policy: crate::front_door_policy::FrontDoorPolicy,
     cargo_build_jobs: Option<String>,
     soldr_jobs: Option<String>,
-    host_triple: String,
+    host_triple: crate::core::TargetSpec,
     nextest_test_cargo_runner: Option<PathBuf>,
     dylint: Option<crate::dylint_toolchain::DylintToolchainPlan>,
     dylint_bin_dirs: Vec<PathBuf>,

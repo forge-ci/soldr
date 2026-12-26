@@ -87,6 +87,42 @@ pub(crate) struct MaintenancePassSummary {
     pub(crate) filesystem_free_percent: Option<f64>,
 }
 
+/// Outcome status of the most recent pass recorded in `auto-gc.log`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AutoGcPassStatus {
+    Completed,
+    Run,
+    Deferred(Option<String>),
+}
+
+impl AutoGcPassStatus {
+    pub(crate) fn as_display_string(&self) -> String {
+        match self {
+            Self::Completed => "completed".to_string(),
+            Self::Run => "run".to_string(),
+            Self::Deferred(Some(reason)) => format!("deferred:{reason}"),
+            Self::Deferred(None) => "deferred".to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for AutoGcPassStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Completed => f.write_str("completed"),
+            Self::Run => f.write_str("run"),
+            Self::Deferred(Some(reason)) => write!(f, "deferred:{reason}"),
+            Self::Deferred(None) => f.write_str("deferred"),
+        }
+    }
+}
+
+impl Serialize for AutoGcPassStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.as_display_string())
+    }
+}
+
 /// Summary of the last 24 h of `~/.soldr/logs/auto-gc.log`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct AutoGcLogSummary {
@@ -98,7 +134,7 @@ pub(crate) struct AutoGcLogSummary {
     pub(crate) bytes_reclaimed_24h_human: String,
     pub(crate) last_pass_unix: Option<i64>,
     pub(crate) last_pass_age_human: Option<String>,
-    pub(crate) last_pass_status: Option<String>,
+    pub(crate) last_pass_status: Option<AutoGcPassStatus>,
     pub(crate) last_deferred_reason: Option<String>,
 }
 
@@ -234,10 +270,7 @@ pub(crate) fn summarize_auto_gc_log(
                 &mut summary,
                 ts,
                 now_unix,
-                match reason.as_deref() {
-                    Some(r) => format!("deferred:{r}"),
-                    None => "deferred".to_string(),
-                },
+                AutoGcPassStatus::Deferred(reason.clone()),
                 reason.clone(),
             );
             if in_window {
@@ -250,7 +283,7 @@ pub(crate) fn summarize_auto_gc_log(
         }
 
         if payload.starts_with("auto-gc status=run") {
-            update_last_pass(&mut summary, ts, now_unix, "run".to_string(), None);
+            update_last_pass(&mut summary, ts, now_unix, AutoGcPassStatus::Run, None);
             if in_window {
                 saw_run_line = true;
                 summary.passes_24h += 1;
@@ -259,7 +292,13 @@ pub(crate) fn summarize_auto_gc_log(
         }
 
         if payload.starts_with("auto-gc done") {
-            update_last_pass(&mut summary, ts, now_unix, "completed".to_string(), None);
+            update_last_pass(
+                &mut summary,
+                ts,
+                now_unix,
+                AutoGcPassStatus::Completed,
+                None,
+            );
             continue;
         }
 
@@ -268,7 +307,13 @@ pub(crate) fn summarize_auto_gc_log(
                 stale_pass_lines += 1;
             }
             if summary.last_pass_unix.is_none_or(|prev| ts >= prev) {
-                update_last_pass(&mut summary, ts, now_unix, "completed".to_string(), None);
+                update_last_pass(
+                    &mut summary,
+                    ts,
+                    now_unix,
+                    AutoGcPassStatus::Completed,
+                    None,
+                );
             }
         }
 
@@ -292,7 +337,7 @@ fn update_last_pass(
     summary: &mut AutoGcLogSummary,
     ts: i64,
     now_unix: i64,
-    status: String,
+    status: AutoGcPassStatus,
     deferred_reason: Option<String>,
 ) {
     if summary.last_pass_unix.is_none_or(|prev| ts >= prev) {
@@ -536,7 +581,7 @@ pub(crate) fn render_gc_status_human(out: &GcStatusOutput) -> String {
     if out.auto_gc_log.log_present {
         let last_desc = match (
             out.auto_gc_log.last_pass_age_human.as_deref(),
-            out.auto_gc_log.last_pass_status.as_deref(),
+            out.auto_gc_log.last_pass_status.as_ref(),
         ) {
             (Some(age), Some(status)) => format!("{age} ago ({status})"),
             _ => "none".to_string(),

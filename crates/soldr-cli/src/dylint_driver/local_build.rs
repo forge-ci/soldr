@@ -60,7 +60,7 @@ pub(super) struct DylintDriverBuildMarker {
     pub(super) compiler_release: String,
     pub(super) compiler_commit: String,
     pub(super) cargo_dylint_version: String,
-    pub(super) host_triple: String,
+    pub(super) host_triple: crate::core::TargetSpec,
 }
 
 pub(super) const DRIVER_BUILD_MARKER_SCHEMA_VERSION: u32 = 1;
@@ -513,7 +513,7 @@ pub(super) fn local_driver_build_marker(
         compiler_release: plan.compiler_release.clone(),
         compiler_commit: plan.compiler_commit.clone(),
         cargo_dylint_version: cargo_dylint_version.to_string(),
-        host_triple: host_triple.to_string(),
+        host_triple: crate::core::TargetSpec::from_stored(host_triple),
     }
 }
 

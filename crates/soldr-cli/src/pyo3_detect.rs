@@ -200,8 +200,9 @@ pub fn resolve_policy(input: PolicyInput) -> Pyo3BuildPlan {
         return plan;
     }
 
+    let parsed_target = crate::core::TargetTriple::parse_ignoring_glibc_floor(&input.target).ok();
     if shape == BuildShape::Extension
-        && input.target.contains("windows")
+        && parsed_target.is_some_and(crate::core::TargetTriple::is_windows)
         && detected
             .single_version()
             .is_some_and(|version| version_at_least(version, 0, 29))
@@ -218,7 +219,7 @@ pub fn resolve_policy(input: PolicyInput) -> Pyo3BuildPlan {
     }
 
     if shape == BuildShape::Extension
-        && (input.target.contains("linux") || input.target.contains("apple-darwin"))
+        && parsed_target.is_some_and(|t| t.is_linux() || t.is_darwin())
         && detected
             .single_version()
             .is_some_and(|version| version_at_least(version, 0, 29))
@@ -540,7 +541,7 @@ fn project_maturin_target(start: &Path) -> Option<String> {
 
 fn normalize_target(target: &str) -> String {
     crate::target_alias::resolve_soldr_target(target)
-        .map(|resolved| resolved.rust_triple)
+        .map(|resolved| resolved.rust_triple.triple())
         .unwrap_or_else(|_| target.trim().to_string())
 }
 

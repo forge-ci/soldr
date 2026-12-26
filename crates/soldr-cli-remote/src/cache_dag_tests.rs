@@ -13,7 +13,7 @@ fn sample_header(branch: &str, commit: &str, parents: Vec<String>, compat: &str)
         git_commit: commit.to_owned(),
         git_tree_id: format!("tree-{commit}"),
         toolchain_hash: "rustc-1.100.1".to_owned(),
-        target_triple: "x86_64-unknown-linux-gnu".to_owned(),
+        target_triple: soldr_core::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into(),
         profile: "debug".to_owned(),
         build_dir_layout: BuildDirLayout::NewLayout,
         lockfile_hash: "lock-v1".to_owned(),

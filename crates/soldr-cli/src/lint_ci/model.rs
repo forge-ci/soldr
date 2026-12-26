@@ -129,18 +129,4 @@ impl CiLintReport {
 }
 
 /// Output rendering selector for `soldr lint ci`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OutputFormat {
-    Human,
-    Json,
-}
-
-impl OutputFormat {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "human" | "text" => Some(OutputFormat::Human),
-            "json" => Some(OutputFormat::Json),
-            _ => None,
-        }
-    }
-}
+pub use crate::core::OutputFormat;

@@ -58,8 +58,8 @@ pub(crate) struct CcArgs {
     pub(crate) clang: bool,
 
     /// Select the MSVC-compatible frontend (MSVC targets only).
-    #[arg(long, value_parser = ["gcc", "cl"])]
-    pub(crate) driver_mode: Option<String>,
+    #[arg(long)]
+    pub(crate) driver_mode: Option<crate::core::DriverMode>,
 
     /// Arguments forwarded verbatim to the selected compiler
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -104,7 +104,7 @@ pub(crate) async fn run(args: CcArgs, language: Language) -> Result<i32, SoldrEr
         prepare_for_target(&paths, &args.target, language).await?
     };
     let resolved_triple = rust_triple.as_str();
-    if args.driver_mode.as_deref() == Some("cl") {
+    if args.driver_mode == Some(crate::core::DriverMode::Cl) {
         apply_cl_driver_mode(&mut tools, resolved_triple)?;
     }
 
@@ -194,7 +194,7 @@ pub(crate) async fn prepare_for_target(
     let resolved = crate::target_alias::resolve_soldr_target(&target)
         .map_err(|error| error.into_soldr_error(language.target_surface()))?;
     let tools = prepare_native_toolchain(paths, &resolved.rust_triple).await?;
-    Ok((resolved.rust_triple, tools))
+    Ok((resolved.rust_triple.triple(), tools))
 }
 
 /// `soldr cc --clang` / `soldr clang` (soldr#4127): the managed LLVM bundle
@@ -212,7 +212,7 @@ pub(crate) async fn prepare_clang_for_target(
     let triple = resolved.rust_triple;
     if crate::cc_clang_cross::handles_target(&triple) {
         let tools = prepare_native_toolchain(paths, &triple).await?;
-        return Ok((triple, tools));
+        return Ok((triple.triple(), tools));
     }
     if !clang_host_target(&triple, crate::platform::host::facts::triple()) {
         return Err(SoldrError::UnsupportedPlatform(format!(
@@ -222,13 +222,15 @@ pub(crate) async fn prepare_clang_for_target(
         )));
     }
     let bin_dir = crate::fetch::ensure_llvm_toolchain(paths).await?;
-    Ok((triple, host_clang_toolchain(&bin_dir)))
+    Ok((triple.triple(), host_clang_toolchain(&bin_dir)))
 }
 
 /// Clang mode drives the host linker environment, so only the host's own
 /// GNU/Linux triple qualifies.
 fn clang_host_target(triple: &str, host: &str) -> bool {
-    triple.ends_with("-unknown-linux-gnu") && triple == host
+    crate::core::TargetTriple::from_triple(triple)
+        .is_ok_and(crate::core::TargetTriple::is_linux_gnu)
+        && triple == host
 }
 
 fn host_clang_toolchain(bin_dir: &Path) -> NativeToolchain {
@@ -283,7 +285,9 @@ pub(crate) async fn prepare_native_toolchain(
     paths: &SoldrPaths,
     target: &str,
 ) -> Result<NativeToolchain, SoldrError> {
-    if target.ends_with("-unknown-linux-gnu") {
+    if crate::core::TargetTriple::from_triple(target)
+        .is_ok_and(crate::core::TargetTriple::is_linux_gnu)
+    {
         if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
             return Err(unsupported_host(target));
         }
@@ -301,7 +305,9 @@ pub(crate) async fn prepare_native_toolchain(
         });
     }
 
-    if target.ends_with("-unknown-linux-musl") {
+    if crate::core::TargetTriple::from_triple(target)
+        .is_ok_and(crate::core::TargetTriple::is_linux_musl)
+    {
         if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
             return Err(unsupported_host(target));
         }
@@ -415,7 +421,9 @@ fn normalize_driver_target(input: &str) -> String {
 /// `--driver-mode=cl`: the clang-cl driver compiles; the printed linker is
 /// the sibling content-addressed shim the compiler's own directory holds.
 fn apply_cl_driver_mode(tools: &mut NativeToolchain, triple: &str) -> Result<(), SoldrError> {
-    if !triple.ends_with("-pc-windows-msvc") {
+    if !crate::core::TargetTriple::from_triple(triple)
+        .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+    {
         return Err(SoldrError::Other(
             "--driver-mode=cl requires a Windows MSVC target".into(),
         ));

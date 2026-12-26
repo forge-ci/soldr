@@ -245,7 +245,7 @@ pub(crate) struct ZccacheChildEnv {
     /// `LINK` (soldr#4219) -- instead of the chain zccache's own `AUTO` no longer runs.
     /// An explicit user `LINK`/`COPY`/`REFLINK`/`REFLINK_OR_LINK_OR_COPY`
     /// still reaches the embedded service unaided and is never rewritten.
-    pub(crate) materialization_mode: Option<&'static str>,
+    pub(crate) materialization_mode: Option<crate::core::materialization_mode::ZccacheMode>,
     /// `ZCCACHE_FRONTEND_JOBS` soldr seeds on the child (soldr#4778): the
     /// parallel rustc frontend width the embedded service may add to nightly
     /// compiles at spawn time. `None` when the caller already chose a value
@@ -356,7 +356,7 @@ impl ZccacheChildEnv {
         Self {
             path_remap,
             worktree_root,
-            materialization_mode: crate::core::materialization_mode::child_env_value_for(
+            materialization_mode: crate::core::materialization_mode::child_env_mode_for(
                 mode, probe,
             ),
             frontend_jobs: None,
@@ -371,7 +371,7 @@ impl ZccacheChildEnv {
             cargo.env_key(crate::core::EnvKey::ZccacheWorktreeRoot, root);
         }
         if let Some(mode) = self.materialization_mode {
-            cargo.env_key(crate::core::EnvKey::ZccacheMode, mode);
+            cargo.env_key(crate::core::EnvKey::ZccacheMode, mode.as_str());
         }
         if let Some(jobs) = self.frontend_jobs {
             cargo.env_key(crate::core::EnvKey::ZccacheFrontendJobs, jobs.to_string());

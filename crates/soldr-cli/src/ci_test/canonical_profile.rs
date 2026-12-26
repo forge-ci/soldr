@@ -119,7 +119,7 @@ mod tests {
         Stage {
             name: name.into(),
             domain: "stable",
-            kind: "compiler",
+            kind: crate::core::CiTestStage::Compiler,
             command: args.iter().map(|arg| (*arg).into()).collect(),
             working_directory: ".".into(),
             depends_on: Vec::new(),

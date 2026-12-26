@@ -174,6 +174,7 @@ fn detect_tool(code: &str) -> Option<ToolKind> {
     None
 }
 
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_target_triple_string_ops))]
 fn is_osxcross_clang(token: &str) -> bool {
     token.contains("-apple-darwin") && (token.ends_with("-clang") || token.ends_with("-gcc"))
 }

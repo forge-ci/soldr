@@ -62,16 +62,16 @@ pub(crate) fn run_toolchain_doctor(json: bool) -> Result<i32, SoldrError> {
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostInfo {
-    pub os: String,
-    pub arch: String,
+    pub os: crate::platform::host::facts::HostOs,
+    pub arch: crate::platform::host::facts::HostArch,
     pub libc: String,
 }
 
 impl HostInfo {
     pub(crate) fn detect() -> HostInfo {
         HostInfo {
-            os: std::env::consts::OS.to_string(),
-            arch: std::env::consts::ARCH.to_string(),
+            os: crate::platform::host::facts::os(),
+            arch: crate::platform::host::facts::arch(),
             libc: detect_libc(),
         }
     }
@@ -158,7 +158,7 @@ pub(crate) fn probe_toolchain_install_at(toolchain_root: &Path) -> ProbeResult {
 /// since musl cross-compilers are only meaningful for
 /// `*-unknown-linux-musl` targets.
 pub(crate) fn probe_musl_cc(host: &HostInfo) -> ProbeResult {
-    if host.os != "linux" {
+    if host.os != crate::platform::host::facts::HostOs::Linux {
         return ProbeResult {
             name: PROBE_MUSL_CC.to_string(),
             ok: true,
@@ -625,9 +625,11 @@ mod tests {
 
     #[test]
     fn host_info_serializes_with_three_string_fields() {
+        use crate::platform::host::facts::{HostArch, HostOs};
+
         let host = HostInfo {
-            os: "linux".to_string(),
-            arch: "x86_64".to_string(),
+            os: HostOs::Linux,
+            arch: HostArch::X86_64,
             libc: "gnu".to_string(),
         };
         let json = serde_json::to_value(&host).expect("serialize");
@@ -639,16 +641,24 @@ mod tests {
     #[test]
     fn host_info_detect_populates_all_fields() {
         let host = HostInfo::detect();
-        assert!(!host.os.is_empty(), "os should not be empty: {host:?}");
-        assert!(!host.arch.is_empty(), "arch should not be empty: {host:?}");
+        assert!(
+            !host.os.as_str().is_empty(),
+            "os should not be empty: {host:?}"
+        );
+        assert!(
+            !host.arch.as_str().is_empty(),
+            "arch should not be empty: {host:?}"
+        );
         assert!(!host.libc.is_empty(), "libc should not be empty: {host:?}");
     }
 
     #[test]
     fn probe_musl_cc_is_skipped_on_non_linux() {
+        use crate::platform::host::facts::{HostArch, HostOs};
+
         let host = HostInfo {
-            os: "macos".to_string(),
-            arch: "aarch64".to_string(),
+            os: HostOs::MacOs,
+            arch: HostArch::Aarch64,
             libc: "darwin".to_string(),
         };
         let probe = probe_musl_cc(&host);
@@ -664,12 +674,14 @@ mod tests {
 
     #[test]
     fn probe_musl_cc_on_linux_returns_search_metadata() {
+        use crate::platform::host::facts::{HostArch, HostOs};
+
         // We can't guarantee musl is installed on the test host, so just
         // assert that the linux path returns either a found-tool record
         // (with `musl_cc` populated) or a not-found record (`found: false`).
         let host = HostInfo {
-            os: "linux".to_string(),
-            arch: "x86_64".to_string(),
+            os: HostOs::Linux,
+            arch: HostArch::X86_64,
             libc: "gnu".to_string(),
         };
         let probe = probe_musl_cc(&host);
@@ -800,11 +812,13 @@ mod tests {
 
     #[test]
     fn doctor_output_serializes_schema_version_one() {
+        use crate::platform::host::facts::{HostArch, HostOs};
+
         let output = DoctorOutput {
             schema_version: SCHEMA_VERSION,
             host: HostInfo {
-                os: "linux".to_string(),
-                arch: "x86_64".to_string(),
+                os: HostOs::Linux,
+                arch: HostArch::X86_64,
                 libc: "gnu".to_string(),
             },
             probes: vec![

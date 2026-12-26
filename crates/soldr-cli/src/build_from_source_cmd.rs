@@ -398,11 +398,7 @@ fn default_version_for(tool: &str) -> Result<&'static str, SoldrError> {
 }
 
 fn binary_ext_for_triple(triple: &str) -> &'static str {
-    if triple.contains("-pc-windows-") {
-        ".exe"
-    } else {
-        ""
-    }
+    crate::core::TargetTriple::from_triple(triple).map_or("", crate::core::TargetTriple::exe_suffix)
 }
 
 /// Test-only tripwire (soldr#2436 phase 1, D9): when set truthy, every

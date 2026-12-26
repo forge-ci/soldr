@@ -373,7 +373,9 @@ pub async fn ensure_msvc_env_for_native_in(
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
         return Ok(false);
     }
-    if !target_triple.ends_with("-pc-windows-msvc") {
+    if !soldr_core::core::TargetTriple::from_triple(target_triple)
+        .is_ok_and(soldr_core::core::TargetTriple::is_windows_msvc)
+    {
         return Ok(false);
     }
     if opted_out() {

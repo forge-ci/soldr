@@ -394,10 +394,15 @@ pub fn rustup_init_download_url() -> Result<String, SoldrError> {
         }
     }
     let triple = rustup_init_host_triple()?;
-    let suffix = if triple.contains("-windows-") {
-        ".exe"
-    } else {
-        ""
+    let suffix = match crate::core::TargetTriple::from_triple(&triple) {
+        Ok(parsed) => parsed.exe_suffix(),
+        Err(_) => {
+            if triple.split('-').nth(2) == Some("windows") {
+                ".exe"
+            } else {
+                ""
+            }
+        }
     };
     Ok(format!(
         "https://static.rust-lang.org/rustup/dist/{triple}/rustup-init{suffix}"
@@ -410,35 +415,27 @@ pub fn rustup_init_download_url() -> Result<String, SoldrError> {
 /// `*-pc-windows-msvc`, not the abstract MSVC default soldr's `TargetTriple`
 /// resolves at build time.
 pub fn rustup_init_host_triple() -> Result<String, SoldrError> {
+    use crate::core::TargetTriple;
+    use crate::platform::host::facts::{arch, libc, os, HostArch, HostOs};
+
     if let Ok(override_triple) = soldr_core::core::EnvKey::SoldrRustupInitTripleOverride.var() {
         let trimmed = override_triple.trim();
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());
         }
     }
-    let arch = std::env::consts::ARCH;
-    let os = std::env::consts::OS;
-    // The libc of this build: compile-time on Linux (mirrors the
-    // target_env the binary was built for), always None elsewhere.
-    let is_musl =
-        crate::platform::host::facts::libc() == crate::platform::host::facts::HostLibc::Musl;
-    Ok(match (os, arch) {
-        ("windows", "x86_64") => "x86_64-pc-windows-msvc".to_string(),
-        ("windows", "aarch64") => "aarch64-pc-windows-msvc".to_string(),
-        ("windows", "x86") => "i686-pc-windows-msvc".to_string(),
-        ("macos", "x86_64") => "x86_64-apple-darwin".to_string(),
-        ("macos", "aarch64") => "aarch64-apple-darwin".to_string(),
-        ("linux", "x86_64") if is_musl => "x86_64-unknown-linux-musl".to_string(),
-        ("linux", "aarch64") if is_musl => "aarch64-unknown-linux-musl".to_string(),
-        ("linux", "x86_64") => "x86_64-unknown-linux-gnu".to_string(),
-        ("linux", "aarch64") => "aarch64-unknown-linux-gnu".to_string(),
-        ("linux", "x86") => "i686-unknown-linux-gnu".to_string(),
-        _ => {
-            return Err(SoldrError::UnsupportedPlatform(format!(
-                "bootstrap: unsupported host for rustup-init: os={os}, arch={arch}"
-            )));
-        }
-    })
+    let host_os = os();
+    let host_arch = arch();
+    if let Some(triple) = TargetTriple::from_host_facts(host_os, host_arch, libc()) {
+        return Ok(triple.as_str().to_owned());
+    }
+    match (host_os, host_arch) {
+        (HostOs::Windows, HostArch::Unknown("x86")) => Ok("i686-pc-windows-msvc".to_string()),
+        (HostOs::Linux, HostArch::Unknown("x86")) => Ok("i686-unknown-linux-gnu".to_string()),
+        _ => Err(SoldrError::UnsupportedPlatform(format!(
+            "bootstrap: unsupported host for rustup-init: os={host_os}, arch={host_arch}"
+        ))),
+    }
 }
 
 /// One download attempt for `rustup-init`. Every error is

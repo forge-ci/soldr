@@ -60,15 +60,16 @@ pub(crate) async fn run() -> Result<(), SoldrError> {
 }
 
 fn open_browser(url: &str) {
-    let mut opener = match std::env::consts::OS {
-        "macos" => Command::new("open"),
-        "windows" => {
+    use crate::platform::host::facts::HostOs;
+
+    let mut opener = match crate::platform::host::facts::os() {
+        HostOs::MacOs => Command::new("open"),
+        HostOs::Windows => {
             let mut command = Command::new("rundll32.exe");
             command.arg("url.dll,FileProtocolHandler");
             command
         }
-        "linux" => Command::new("xdg-open"),
-        _ => return,
+        HostOs::Linux => Command::new("xdg-open"),
     };
     // The opener needs the caller's desktop session, including Wayland and D-Bus.
     if let Err(error) = running_process::spawn_daemon_with_env_policy(

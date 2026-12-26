@@ -270,7 +270,9 @@ fn resolve_compiler_to_abs(name: &str) -> OsString {
 }
 
 fn default_c_compiler_for_target(triple: &str) -> &'static str {
-    if triple.contains("-linux-musl") {
+    if soldr_core::core::TargetTriple::from_triple(triple)
+        .is_ok_and(soldr_core::core::TargetTriple::is_linux_musl)
+    {
         "musl-gcc"
     } else {
         "cc"
@@ -278,7 +280,9 @@ fn default_c_compiler_for_target(triple: &str) -> &'static str {
 }
 
 fn default_cxx_compiler_for_target(triple: &str) -> &'static str {
-    if triple.contains("-linux-musl") {
+    if soldr_core::core::TargetTriple::from_triple(triple)
+        .is_ok_and(soldr_core::core::TargetTriple::is_linux_musl)
+    {
         "musl-g++"
     } else {
         "c++"

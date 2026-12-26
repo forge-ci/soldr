@@ -22,9 +22,9 @@ pub enum GnuLinuxToolchainTarget {
 
 impl GnuLinuxToolchainTarget {
     pub fn for_triple(triple: &str) -> Option<Self> {
-        match triple {
-            "x86_64-unknown-linux-gnu" => Some(Self::X86_64),
-            "aarch64-unknown-linux-gnu" => Some(Self::Aarch64),
+        match crate::core::TargetTriple::from_triple(triple).ok()? {
+            crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU => Some(Self::X86_64),
+            crate::core::TargetTriple::AARCH64_UNKNOWN_LINUX_GNU => Some(Self::Aarch64),
             _ => None,
         }
     }

@@ -13,7 +13,7 @@ fn test_block(store: &ChunkStore, payload: &[u8]) -> CacheBlock {
         git_commit: "abc123".into(),
         git_tree_id: "tree123".into(),
         toolchain_hash: "1.100.1".into(),
-        target_triple: "x86_64-unknown-linux-gnu".into(),
+        target_triple: soldr_core::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into(),
         profile: "debug".into(),
         build_dir_layout: BuildDirLayout::NewLayout,
         lockfile_hash: "lock".into(),

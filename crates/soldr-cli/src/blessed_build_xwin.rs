@@ -126,12 +126,15 @@ pub(crate) fn xwin_lib_dirs(
     cache_dir: &std::path::Path,
     target_triple: &str,
 ) -> Vec<std::path::PathBuf> {
-    if !target_triple.ends_with("-pc-windows-msvc") {
+    let Ok(parsed) = crate::core::TargetTriple::from_triple(target_triple) else {
+        return Vec::new();
+    };
+    if !parsed.is_windows_msvc() {
         return Vec::new();
     }
-    let arch_dirs: &[&str] = if target_triple.starts_with("aarch64-") {
+    let arch_dirs: &[&str] = if parsed.is_aarch64() {
         &["arm64", "aarch64"]
-    } else if target_triple.starts_with("x86_64-") {
+    } else if parsed.is_x86_64() {
         &["x64", "x86_64"]
     } else {
         return Vec::new();
@@ -174,8 +177,8 @@ fn xwin_msvc_link_args(
     target_triple: &str,
     linkage: CrtLinkage,
 ) -> Result<String, crate::core::SoldrError> {
-    if !target_triple.ends_with("-pc-windows-msvc")
-        || !(target_triple.starts_with("aarch64-") || target_triple.starts_with("x86_64-"))
+    if !crate::core::TargetTriple::from_triple(target_triple)
+        .is_ok_and(|t| t.is_windows_msvc() && (t.is_aarch64() || t.is_x86_64()))
     {
         return Ok(String::new());
     }

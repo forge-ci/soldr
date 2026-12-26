@@ -281,7 +281,7 @@ impl<'de> Deserialize<'de> for Sha256Hex {
 /// A validated Rust target specification: either one of soldr's structured
 /// [`TargetTriple`]s or a non-empty custom triple (e.g. `wasm32-unknown-unknown`,
 /// `riscv64gc-unknown-none-elf`, or a custom JSON target spec).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TargetSpec {
     Known(TargetTriple),
     Custom(NonEmptyString),
@@ -304,13 +304,28 @@ impl TargetSpec {
         Ok(Self::Custom(NonEmptyString::new(trimmed)?))
     }
 
+    /// Parse a persisted/external target triple string, falling back to a
+    /// `"unknown"` custom spec only if a legacy row is empty or malformed.
+    #[must_use]
+    pub fn from_stored(raw: &str) -> Self {
+        Self::parse(raw).unwrap_or_else(|_| {
+            Self::Custom(NonEmptyString::new("unknown").expect("non-empty fallback"))
+        })
+    }
+
+    /// Borrow the Rust target triple string (e.g. `"x86_64-unknown-linux-gnu"`).
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Known(triple) => triple.as_str(),
+            Self::Custom(raw) => raw.as_str(),
+        }
+    }
+
     /// Full Rust target triple string (e.g. `x86_64-unknown-linux-gnu`).
     #[must_use]
     pub fn triple(&self) -> String {
-        match self {
-            Self::Known(triple) => triple.triple(),
-            Self::Custom(raw) => raw.as_str().to_string(),
-        }
+        self.as_str().to_owned()
     }
 
     /// Borrow the underlying [`TargetTriple`] when this is a known platform.
@@ -320,6 +335,20 @@ impl TargetSpec {
             Self::Known(triple) => Some(triple),
             Self::Custom(_) => None,
         }
+    }
+}
+
+impl AsRef<str> for TargetSpec {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::ops::Deref for TargetSpec {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
     }
 }
 
@@ -354,7 +383,19 @@ impl PartialEq<&str> for TargetSpec {
 
 impl PartialEq<str> for TargetSpec {
     fn eq(&self, other: &str) -> bool {
-        self.triple() == other
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<String> for TargetSpec {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<TargetSpec> for String {
+    fn eq(&self, other: &TargetSpec) -> bool {
+        self.as_str() == other.as_str()
     }
 }
 

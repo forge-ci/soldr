@@ -1,0 +1,35 @@
+error: raw string comparison against `std::env::consts::OS` bypasses typed host facts; use `soldr_platform::host::facts::{os, arch, HostOs, HostArch}` (soldr#5420)
+  --> $DIR/disallowed_std_env_consts_cmp.rs:2:5
+   |
+LL |     std::env::consts::OS == "windows"
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_raw_std_env_consts_cmp)]` on by default
+
+error: raw string comparison against `std::env::consts::ARCH` bypasses typed host facts; use `soldr_platform::host::facts::{os, arch, HostOs, HostArch}` (soldr#5420)
+  --> $DIR/disallowed_std_env_consts_cmp.rs:6:5
+   |
+LL |     std::env::consts::ARCH != "x86_64"
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: raw string comparison against `std::env::consts::OS` bypasses typed host facts; use `soldr_platform::host::facts::{os, arch, HostOs, HostArch}` (soldr#5420)
+  --> $DIR/disallowed_std_env_consts_cmp.rs:10:5
+   |
+LL | /     match std::env::consts::OS {
+LL | |         "macos" => "open",
+LL | |         "windows" => "rundll32.exe",
+LL | |         _ => "xdg-open",
+LL | |     }
+   | |_____^
+
+error: raw string comparison against `std::env::consts::OS` bypasses typed host facts; use `soldr_platform::host::facts::{os, arch, HostOs, HostArch}` (soldr#5420)
+  --> $DIR/disallowed_std_env_consts_cmp.rs:18:5
+   |
+LL | /     match (std::env::consts::OS, std::env::consts::ARCH) {
+LL | |         ("linux", "x86_64") => "linux-x64",
+LL | |         _ => "other",
+LL | |     }
+   | |_____^
+
+error: aborting due to 4 previous errors
+

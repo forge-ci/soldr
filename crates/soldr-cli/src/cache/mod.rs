@@ -163,10 +163,10 @@ pub(super) struct ZccacheStatusSnapshot {
     session_stats_present: bool,
     binary_path: Option<String>,
     /// Which precedence chain branch produced `binary_path`:
-    /// `"pinned"`, `"local"`, `"managed"`, or `"none"`. Surfaced so
-    /// `soldr cache` / `soldr status` consumers don't have to derive
+    /// `"in-process"`, `"embedded"`, `"pinned"`, `"local"`, `"managed"`, or `"none"`.
+    /// Surfaced so `soldr cache` / `soldr status` consumers don't have to derive
     /// it from the path (issue #420).
-    binary_source: &'static str,
+    binary_source: crate::core::ZccacheBinarySource,
     binary_fetched: bool,
     status_lines: Vec<String>,
     status_empty: bool,
@@ -258,7 +258,7 @@ pub(super) fn collect_zccache_status(
         session_stats_path: session_stats_path.display().to_string(),
         session_stats_present,
         binary_path: None,
-        binary_source: "in-process",
+        binary_source: crate::core::ZccacheBinarySource::InProcess,
         binary_fetched: false,
         status_lines: Vec::new(),
         status_empty: true,
@@ -425,7 +425,7 @@ fn print_zccache_status_snapshot(snapshot: &ZccacheStatusSnapshot) {
             "zccache binary: {binary_path} (source: {})",
             snapshot.binary_source
         );
-        if snapshot.binary_source == "embedded" {
+        if snapshot.binary_source == crate::core::ZccacheBinarySource::Embedded {
             println!(
                 "zccache status: embedded in soldr-daemon; use `soldr daemon status` for live daemon health"
             );

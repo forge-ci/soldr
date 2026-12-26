@@ -248,7 +248,9 @@ async fn append_subcommand_transitive_bin_dirs(
         // dependency (ring, sysinfo, dirs, …) fails to link.
         if let Some(triple) = subcommand::cargo_args_target(args) {
             append_zigbuild_env_overrides(paths, triple, extra_env)?;
-            if triple.ends_with("-apple-darwin") {
+            if crate::core::TargetTriple::from_triple(triple)
+                .is_ok_and(crate::core::TargetTriple::is_darwin)
+            {
                 let sdk_dir = crate::fetch::ensure_apple_sdk(paths, Some(triple)).await?;
                 // Don't clobber a caller-set SDKROOT — escape hatch
                 // for users with their own Xcode SDK or a custom one.
@@ -292,7 +294,9 @@ async fn append_subcommand_transitive_bin_dirs(
     // back to system clang/lld-link/llvm-lib on PATH.
     if sub == "xwin" {
         if let Some(triple) = subcommand::cargo_args_target(args) {
-            if triple.ends_with("-pc-windows-msvc") {
+            if crate::core::TargetTriple::from_triple(triple)
+                .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+            {
                 match crate::fetch::ensure_llvm_toolchain(paths).await {
                     Ok(llvm_bin_dir) => {
                         let ext = std::env::consts::EXE_SUFFIX;
@@ -358,7 +362,10 @@ async fn append_subcommand_transitive_bin_dirs(
     }
     if let Some(triple) = nextest_archive_blessed_target(args) {
         let prep = crate::blessed_build::prepare(paths, triple, &[]).await?;
-        if triple.ends_with("-pc-windows-msvc") && prep.xwin_cache_dir.is_none() {
+        if crate::core::TargetTriple::from_triple(triple)
+            .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+            && prep.xwin_cache_dir.is_none()
+        {
             return Err(SoldrError::Other(format!(
                 "cargo nextest archive for {triple} requires the managed xwin-cache; \
                  the blessed toolchain could not materialize it"
@@ -383,7 +390,9 @@ fn nextest_archive_blessed_target(args: &[String]) -> Option<&str> {
         return None;
     }
     let triple = subcommand::cargo_args_target(args)?;
-    (triple.ends_with("-apple-darwin") || triple.ends_with("-pc-windows-msvc")).then_some(triple)
+    crate::core::TargetTriple::from_triple(triple)
+        .is_ok_and(|t| t.is_darwin() || t.is_windows_msvc())
+        .then_some(triple)
 }
 
 fn nextest_archive_zig_target(args: &[String]) -> Option<&str> {
@@ -395,7 +404,9 @@ fn nextest_archive_zig_target(args: &[String]) -> Option<&str> {
 }
 
 fn is_zig_linux_cross_target(triple: &str) -> bool {
-    triple.ends_with("-unknown-linux-musl") || triple == "aarch64-unknown-linux-gnu"
+    crate::core::TargetTriple::parse_ignoring_glibc_floor(triple).is_ok_and(|t| {
+        t.is_linux_musl() || t == crate::core::TargetTriple::AARCH64_UNKNOWN_LINUX_GNU
+    })
 }
 
 fn zig_cross_target(args: &[String]) -> Option<&str> {
@@ -526,7 +537,9 @@ fn ensure_zlib_ng_arm_cmake_wrapper(
     paths: &SoldrPaths,
     triple: &str,
 ) -> Result<Option<(crate::core::TargetEnvKey, String)>, SoldrError> {
-    if !(triple.starts_with("aarch64-") && triple.ends_with("-pc-windows-msvc")) {
+    if crate::core::TargetTriple::from_triple(triple).ok()
+        != Some(crate::core::TargetTriple::AARCH64_PC_WINDOWS_MSVC)
+    {
         return Ok(None);
     }
     let dir = paths.root.join("cmake").join(triple);
@@ -653,7 +666,9 @@ fn compute_subcommand_env_overrides(args: &[String]) -> Vec<(String, String)> {
     let Some(triple) = subcommand::cargo_args_target(args) else {
         return Vec::new();
     };
-    if !triple.ends_with("-pc-windows-msvc") {
+    if !crate::core::TargetTriple::from_triple(triple)
+        .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+    {
         return Vec::new();
     }
     let suffix = triple.replace('-', "_");

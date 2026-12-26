@@ -34,7 +34,9 @@ pub(super) const DEPLOYMENT_TARGET_ENV_VAR: &str = "MACOSX_DEPLOYMENT_TARGET";
 
 /// The `--target=` value to hand clang for `target_triple`.
 pub(crate) fn clang_target(target_triple: &str) -> &'static str {
-    if target_triple.starts_with("aarch64") {
+    if crate::core::TargetTriple::from_triple(target_triple)
+        .is_ok_and(crate::core::TargetTriple::is_aarch64)
+    {
         "arm64-apple-darwin"
     } else {
         "x86_64-apple-darwin"
@@ -51,7 +53,9 @@ pub(crate) fn deployment_target(target_triple: &str) -> String {
 }
 
 fn default_for(target_triple: &str) -> &'static str {
-    if target_triple.starts_with("aarch64") {
+    if crate::core::TargetTriple::from_triple(target_triple)
+        .is_ok_and(crate::core::TargetTriple::is_aarch64)
+    {
         AARCH64_MIN_OS
     } else {
         X86_64_MIN_OS

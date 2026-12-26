@@ -193,7 +193,8 @@ fn classify_openssl_provider(
         // when Cargo.lock references openssl-sys must fail fast instead of
         // silently falling back to vendored `openssl-src`, which cannot
         // cross-compile for MSVC and wastes 10+ minutes before failing.
-        if target_triple.ends_with("-windows-msvc")
+        if crate::core::TargetTriple::from_triple(target_triple)
+            .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
             && lockfile_mentions_openssl_sys(workspace_root)
             && caller_owned_openssl_key(target_triple).is_none()
         {
@@ -272,7 +273,9 @@ fn add_openssl_env(prep: &mut BlessedPrep, target_triple: &str, sysroot: &Path) 
         .push((format!("{prefix}_OPENSSL_STATIC"), "1".to_string()));
     // openssl-sys never runs pkg-config for windows-msvc, and the MSVC
     // bundle's `.lib` archives are not pkg-config consumers either.
-    if !target_triple.ends_with("-windows-msvc") {
+    if !crate::core::TargetTriple::from_triple(target_triple)
+        .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+    {
         super::prepend_pkg_config_path_for_target(prep, target_triple, sysroot);
     }
 }

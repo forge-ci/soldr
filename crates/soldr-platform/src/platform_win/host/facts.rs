@@ -1,7 +1,7 @@
 //! Windows host facts.
 
 /// The host operating system.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HostOs {
     /// Microsoft Windows.
     Windows,
@@ -11,8 +11,32 @@ pub enum HostOs {
     Linux,
 }
 
+impl HostOs {
+    /// Canonical lowercase Rust OS name (`"windows"`, `"macos"`, `"linux"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::MacOs => "macos",
+            Self::Linux => "linux",
+        }
+    }
+}
+
+impl std::fmt::Display for HostOs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for HostOs {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// The host CPU architecture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HostArch {
     /// x86-64.
     X86_64,
@@ -22,8 +46,32 @@ pub enum HostArch {
     Unknown(&'static str),
 }
 
+impl HostArch {
+    /// Canonical lowercase Rust architecture name (`"x86_64"`, `"aarch64"`, etc.).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::X86_64 => "x86_64",
+            Self::Aarch64 => "aarch64",
+            Self::Unknown(other) => other,
+        }
+    }
+}
+
+impl std::fmt::Display for HostArch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for HostArch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// The host's C library environment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HostLibc {
     /// Not applicable (Windows, macOS).
     None,

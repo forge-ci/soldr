@@ -185,11 +185,27 @@ impl ResolvedZccacheMode {
     /// probed answer applies there too (zccache#1792). Any other mode keeps
     /// the original rule: only a soldr-owned source is injected; the user's
     /// own explicit `ZCCACHE_MODE` already reaches zccache unaided.
-    pub fn child_env_value(self, probe: impl FnOnce() -> ZccacheMode) -> Option<&'static str> {
+    pub fn child_env_mode(self, probe: impl FnOnce() -> ZccacheMode) -> Option<ZccacheMode> {
         if self.mode == ZccacheMode::Auto {
-            return Some(probe().as_str());
+            return Some(probe());
         }
-        self.source.soldr_owned().then(|| self.mode.as_str())
+        self.source.soldr_owned().then_some(self.mode)
+    }
+
+    pub fn child_env_value(self, probe: impl FnOnce() -> ZccacheMode) -> Option<&'static str> {
+        self.child_env_mode(probe).map(ZccacheMode::as_str)
+    }
+}
+
+/// [`ResolvedZccacheMode::child_env_mode`], extended to the "nothing
+/// configured at all" case: unset also means "soldr decides" (zccache#1792).
+pub fn child_env_mode_for(
+    resolved: Option<ResolvedZccacheMode>,
+    probe: impl FnOnce() -> ZccacheMode,
+) -> Option<ZccacheMode> {
+    match resolved {
+        None => Some(probe()),
+        Some(resolved) => resolved.child_env_mode(probe),
     }
 }
 
@@ -201,10 +217,7 @@ pub fn child_env_value_for(
     resolved: Option<ResolvedZccacheMode>,
     probe: impl FnOnce() -> ZccacheMode,
 ) -> Option<&'static str> {
-    match resolved {
-        None => Some(probe().as_str()),
-        Some(resolved) => resolved.child_env_value(probe),
-    }
+    child_env_mode_for(resolved, probe).map(ZccacheMode::as_str)
 }
 
 /// A configured value that is not one of the five modes.

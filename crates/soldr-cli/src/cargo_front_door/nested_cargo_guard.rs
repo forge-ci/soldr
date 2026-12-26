@@ -181,10 +181,10 @@ impl Role {
     }
 
     #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
-    fn hop_kind(&self) -> Option<&'static str> {
+    fn hop_kind(&self) -> Option<NestedPhaseKind> {
         match self {
-            Self::BuildScript { .. } => Some("build script"),
-            Self::Compiler { .. } => Some("compiler"),
+            Self::BuildScript { .. } => Some(NestedPhaseKind::BuildScript),
+            Self::Compiler { .. } => Some(NestedPhaseKind::Compiler),
             _ => None,
         }
     }
@@ -268,6 +268,35 @@ impl HazardReason {
     }
 }
 
+/// The kind of Cargo phase sitting between an outer Cargo and a nested Cargo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum NestedPhaseKind {
+    BuildScript,
+    Compiler,
+}
+
+impl NestedPhaseKind {
+    #[must_use]
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::BuildScript => "build script",
+            Self::Compiler => "compiler",
+        }
+    }
+}
+
+impl std::fmt::Display for NestedPhaseKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for NestedPhaseKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// A nested Cargo that will wait on an ancestor Cargo's build lock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Hazard {
@@ -277,7 +306,7 @@ pub(crate) struct Hazard {
     /// The build script or compiler between the lock holder and the nested
     /// Cargo.
     pub(crate) phase_pid: u32,
-    pub(crate) phase_kind: &'static str,
+    pub(crate) phase_kind: NestedPhaseKind,
     pub(crate) exe_name: String,
     pub(crate) verb: String,
     pub(crate) head: String,
@@ -487,7 +516,7 @@ impl ProcessTree {
         struct Phase<'a> {
             pid: u32,
             holder: u32,
-            kind: &'static str,
+            kind: NestedPhaseKind,
             evidence: Option<&'a Path>,
         }
         let mut phases: Vec<Phase<'_>> = Vec::new();

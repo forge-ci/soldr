@@ -572,7 +572,7 @@ mod place_file_order {
         }
     }
 
-    fn run(hard_link_ok: bool, reflink_ok: bool) -> (&'static str, Vec<&'static str>) {
+    fn run(hard_link_ok: bool, reflink_ok: bool) -> (crate::core::LinkMode, Vec<&'static str>) {
         let ops = FakeOps::new(hard_link_ok, reflink_ok);
         let mode = place_file(&ops, Path::new("/s"), Path::new("/t")).unwrap();
         (mode, ops.calls.into_inner())

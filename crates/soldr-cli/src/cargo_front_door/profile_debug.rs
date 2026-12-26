@@ -181,7 +181,8 @@ fn configured_targets_msvc(
 }
 
 fn is_msvc_target(target: &str) -> bool {
-    target.trim().ends_with("-pc-windows-msvc")
+    crate::core::TargetTriple::from_triple(target)
+        .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
 }
 
 fn cargo_config_args_build_targets(

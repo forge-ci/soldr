@@ -183,7 +183,7 @@ fn assert_cook_gc_evicts_unpacked_base(
     let db = cook_db_path(paths);
     let key = CookKey {
         recipe_hash: [0x11; 32],
-        target_triple: "x86_64-unknown-linux-gnu".into(),
+        target_triple: soldr_cli::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into(),
         profile: "dev".into(),
         channel: "stable".into(),
         rustc_version: "rustc 1.0.0".into(),

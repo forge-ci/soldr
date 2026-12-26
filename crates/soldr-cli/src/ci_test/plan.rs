@@ -313,7 +313,7 @@ async fn freeze_in(
         toolchain: stable_toolchain.clone(),
         compiler_release: None,
         compiler_commit: None,
-        target_triple: target.clone(),
+        target_triple: crate::core::TargetSpec::from_stored(&target),
         target_directory: stable_target.display().to_string(),
         profile: "test",
         rustflags: rustflags.clone(),
@@ -330,7 +330,7 @@ async fn freeze_in(
                 toolchain: nightly.channel.clone(),
                 compiler_release: Some(nightly.compiler_release.clone()),
                 compiler_commit: Some(nightly.compiler_commit.clone()),
-                target_triple: host.clone(),
+                target_triple: crate::core::TargetSpec::from_stored(&host),
                 target_directory: dylint_libraries.display().to_string(),
                 profile: "release",
                 rustflags: rustflags.clone(),
@@ -343,7 +343,7 @@ async fn freeze_in(
                 toolchain: nightly.channel.clone(),
                 compiler_release: Some(nightly.compiler_release.clone()),
                 compiler_commit: Some(nightly.compiler_commit.clone()),
-                target_triple: host.clone(),
+                target_triple: crate::core::TargetSpec::from_stored(&host),
                 target_directory: dylint_analysis.display().to_string(),
                 profile: "dev/check",
                 rustflags: rustflags.clone(),
@@ -358,7 +358,7 @@ async fn freeze_in(
                 toolchain: nightly.channel.clone(),
                 compiler_release: Some(nightly.compiler_release.clone()),
                 compiler_commit: Some(nightly.compiler_commit.clone()),
-                target_triple: host.clone(),
+                target_triple: crate::core::TargetSpec::from_stored(&host),
                 target_directory: dylint_tests.display().to_string(),
                 profile: "test",
                 rustflags: rustflags.clone(),
@@ -444,8 +444,8 @@ async fn freeze_in(
             cargo_config: config.clone(),
             fingerprint: workspace_metadata_fingerprint(root, &config)?,
         },
-        host_triple: host.clone(),
-        target_triple: target.clone(),
+        host_triple: crate::core::TargetSpec::from_stored(&host),
+        target_triple: crate::core::TargetSpec::from_stored(&target),
         no_run: invocation.no_run,
         skip_attested_lint: invocation.skip_attested_lint,
         archive_file,
@@ -485,28 +485,28 @@ pub(super) fn tail_join_dependencies(last_dylint_ui_test: &str) -> [&str; 2] {
 
 #[derive(Clone, Copy)]
 struct StageExecution {
-    kind: &'static str,
+    kind: crate::core::CiTestStage,
     concurrency_group: Option<&'static str>,
     executes_compiler: bool,
 }
 
 const PREFLIGHT: StageExecution = StageExecution {
-    kind: "non-compiling",
+    kind: crate::core::CiTestStage::NonCompiling,
     concurrency_group: Some("preflight"),
     executes_compiler: false,
 };
 const COMPILER: StageExecution = StageExecution {
-    kind: "compiler",
+    kind: crate::core::CiTestStage::Compiler,
     concurrency_group: None,
     executes_compiler: true,
 };
 const TEST: StageExecution = StageExecution {
-    kind: "test",
+    kind: crate::core::CiTestStage::Test,
     concurrency_group: None,
     executes_compiler: false,
 };
 const POLICY: StageExecution = StageExecution {
-    kind: "policy",
+    kind: crate::core::CiTestStage::Policy,
     concurrency_group: Some("policy"),
     executes_compiler: false,
 };

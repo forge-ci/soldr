@@ -62,7 +62,7 @@ pub struct ArchiveSources {
     pub required: Vec<ArchiveEntry>,
     /// Optional bundled tools: missing → silently skipped.
     pub optional: Vec<ArchiveEntry>,
-    pub target_triple: String,
+    pub target_triple: crate::core::TargetSpec,
     pub soldr_version: String,
 }
 
@@ -196,7 +196,7 @@ pub fn resolve_sources(
         soldr_binary,
         required,
         optional,
-        target_triple: triple,
+        target_triple: crate::core::TargetSpec::from_stored(&triple),
         soldr_version: env!("CARGO_PKG_VERSION").to_string(),
     })
 }
@@ -245,11 +245,8 @@ pub fn build_archive_with_level(
 
     // Build the entry list. soldr binary always goes first so consumers
     // streaming the archive see the marquee bit immediately.
-    let exe_suffix = if sources.target_triple.contains("-pc-windows-") {
-        ".exe"
-    } else {
-        ""
-    };
+    let exe_suffix = crate::core::TargetTriple::from_triple(&sources.target_triple)
+        .map_or("", crate::core::TargetTriple::exe_suffix);
     let soldr_entry_name = format!("soldr{exe_suffix}");
     let mut entries: Vec<ArchiveEntry> = Vec::new();
     entries.push(ArchiveEntry {
@@ -606,7 +603,7 @@ mod tests {
                     sha256: None,
                 },
             ],
-            target_triple: target.to_string(),
+            target_triple: crate::core::TargetSpec::from_stored(target),
             soldr_version: "0.0.0-test".into(),
         }
     }

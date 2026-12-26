@@ -166,8 +166,11 @@ impl GlibcNotice {
 /// the resulting filename for PyPI". That is a description, not a promise.
 pub fn compatibility_for_target(triple: &str, floor_backed: bool) -> &'static str {
     if !floor_backed {
-        "pypi"
-    } else if triple.contains("-linux-musl") {
+        return "pypi";
+    }
+    if crate::core::TargetTriple::parse_ignoring_glibc_floor(triple)
+        .is_ok_and(crate::core::TargetTriple::is_linux_musl)
+    {
         "musllinux_1_2"
     } else if is_linux_gnu(triple) {
         "manylinux_2_17"
@@ -176,8 +179,12 @@ pub fn compatibility_for_target(triple: &str, floor_backed: bool) -> &'static st
     }
 }
 
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_target_triple_string_ops))]
 fn is_linux_gnu(triple: &str) -> bool {
-    triple.contains("-linux-gnu")
+    // Also matches non-canonical Linux GNU triples such as `armv7-unknown-linux-gnueabihf`.
+    crate::core::TargetTriple::parse_ignoring_glibc_floor(triple)
+        .is_ok_and(crate::core::TargetTriple::is_linux_gnu)
+        || triple.contains("-linux-gnu")
 }
 
 fn has_flag(args: &[String], flag: &str) -> bool {
@@ -239,7 +246,7 @@ pub fn plan_for_host(args: &WheelArgs, host: &WheelHost) -> Result<WheelPlan, So
 
     let resolved = crate::target_alias::resolve_soldr_target(requested)
         .map_err(|err| err.into_soldr_error(crate::target_alias::TargetSurface::Wheel))?;
-    let triple = resolved.rust_triple;
+    let triple = resolved.rust_triple.triple();
     let host_target = triple == host.triple;
     let gnu = is_linux_gnu(&triple);
 

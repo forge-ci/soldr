@@ -31,7 +31,8 @@ pub(super) fn ensure_zig_wrappers(
     let ar = dir.join(format!("ar{ext}"));
     let ranlib = dir.join(format!("ranlib{ext}"));
 
-    let is_darwin = triple.ends_with("-apple-darwin");
+    let is_darwin = crate::core::TargetTriple::from_triple(triple)
+        .is_ok_and(crate::core::TargetTriple::is_darwin);
     write_wrapper(&cc, &render_cc_wrapper("cc", zig_target, is_darwin))?;
     write_wrapper(&cxx, &render_cc_wrapper("c++", zig_target, is_darwin))?;
     write_wrapper(&ar, &render_tool_wrapper("ar"))?;
@@ -46,14 +47,16 @@ pub(super) fn ensure_zig_wrappers(
 }
 
 fn rust_target_to_zig_target(triple: &str) -> Result<&'static str, SoldrError> {
-    match triple {
-        "x86_64-unknown-linux-gnu" => Ok("x86_64-linux-gnu"),
-        "aarch64-unknown-linux-gnu" => Ok("aarch64-linux-gnu"),
-        "x86_64-unknown-linux-musl" => Ok("x86_64-linux-musl"),
-        "aarch64-unknown-linux-musl" => Ok("aarch64-linux-musl"),
-        "x86_64-pc-windows-gnu" => Ok("x86_64-windows-gnu"),
-        "x86_64-apple-darwin" => Ok("x86_64-macos-none"),
-        "aarch64-apple-darwin" => Ok("aarch64-macos-none"),
+    use crate::core::TargetTriple;
+
+    match TargetTriple::from_triple(triple) {
+        Ok(TargetTriple::X86_64_UNKNOWN_LINUX_GNU) => Ok("x86_64-linux-gnu"),
+        Ok(TargetTriple::AARCH64_UNKNOWN_LINUX_GNU) => Ok("aarch64-linux-gnu"),
+        Ok(TargetTriple::X86_64_UNKNOWN_LINUX_MUSL) => Ok("x86_64-linux-musl"),
+        Ok(TargetTriple::AARCH64_UNKNOWN_LINUX_MUSL) => Ok("aarch64-linux-musl"),
+        Ok(TargetTriple::X86_64_PC_WINDOWS_GNU) => Ok("x86_64-windows-gnu"),
+        Ok(TargetTriple::X86_64_APPLE_DARWIN) => Ok("x86_64-macos-none"),
+        Ok(TargetTriple::AARCH64_APPLE_DARWIN) => Ok("aarch64-macos-none"),
         _ => Err(SoldrError::UnsupportedPlatform(format!(
             "soldr cargo zigbuild env bootstrap does not support target `{triple}`"
         ))),

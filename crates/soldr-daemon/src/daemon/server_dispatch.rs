@@ -600,7 +600,7 @@ where
         } => {
             let key = CookKey {
                 recipe_hash,
-                target_triple,
+                target_triple: soldr_core::core::TargetSpec::from_stored(&target_triple),
                 profile,
                 channel,
                 rustc_version,
@@ -698,7 +698,7 @@ where
         } => {
             let key = CookKey {
                 recipe_hash,
-                target_triple,
+                target_triple: soldr_core::core::TargetSpec::from_stored(&target_triple),
                 profile,
                 channel,
                 rustc_version,

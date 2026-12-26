@@ -113,9 +113,8 @@ pub(crate) struct ClangCross {
 }
 
 pub(crate) fn handles_target(target: &str) -> bool {
-    (target.ends_with("-apple-darwin")
-        && (target.starts_with("aarch64-") || target.starts_with("x86_64-")))
-        || matches!(target, "x86_64-pc-windows-msvc" | "aarch64-pc-windows-msvc")
+    crate::core::TargetTriple::from_triple(target)
+        .is_ok_and(|t| t.is_darwin() || t.is_windows_msvc())
 }
 
 /// The flags a target's driver shim carries.
@@ -140,7 +139,8 @@ pub(crate) struct ClSpec {
 
 pub(crate) async fn prepare(paths: &SoldrPaths, target: &str) -> Result<ClangCross, SoldrError> {
     let bin_dir = crate::fetch::ensure_llvm_toolchain(paths).await?;
-    let (sysroot, spec, ar) = if target.ends_with("-apple-darwin") {
+    let parsed = crate::core::TargetTriple::from_triple(target).ok();
+    let (sysroot, spec, ar) = if parsed.is_some_and(crate::core::TargetTriple::is_darwin) {
         let sdk = crate::fetch::apple_sdk::ensure_apple_sdk(paths, Some(target)).await?;
         let spec = apple_spec(target, &sdk);
         (sdk, spec, "llvm-ar")
@@ -160,7 +160,8 @@ pub(crate) async fn prepare(paths: &SoldrPaths, target: &str) -> Result<ClangCro
         )));
     }
     let rc = bin_dir.join(crate::platform::executable::name::native("llvm-rc"));
-    let rc = (target.ends_with("-pc-windows-msvc") && rc.is_file()).then_some(rc);
+    let rc = (parsed.is_some_and(crate::core::TargetTriple::is_windows_msvc) && rc.is_file())
+        .then_some(rc);
     Ok(ClangCross {
         linker: cc.clone(),
         cc,
@@ -234,7 +235,9 @@ pub(crate) fn msvc_spec(
             config.extend(["$-Xlinker".into(), config_quote(&format!("${flag}"))]);
         }
     }
-    if target == "x86_64-pc-windows-msvc" {
+    if crate::core::TargetTriple::from_triple(target).ok()
+        == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC)
+    {
         config_lines.push("--rtlib=compiler-rt".into());
         cl_config.push("-rtlib=compiler-rt".into());
         // CMake's Windows-Clang GNU link rule uses -nostdlib, suppressing

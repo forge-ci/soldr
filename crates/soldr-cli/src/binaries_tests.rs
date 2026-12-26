@@ -246,7 +246,7 @@ fn soldr_itself_is_registered_for_self_trampoline() {
 fn test_scope(home: &Path, host: &str) -> ToolchainBinCacheScope {
     ToolchainBinCacheScope {
         rustup_home: home.to_path_buf(),
-        host_triple: host.to_string(),
+        host_triple: TargetTriple::from_triple(host).expect("valid test triple"),
     }
 }
 
@@ -355,12 +355,12 @@ fn toolchain_bin_cache_scope_absolutizes_relative_homes_per_cwd() {
     let relative = PathBuf::from(".rustup");
     let a = ToolchainBinCacheScope::from_home(
         relative.clone(),
-        "x86_64-unknown-linux-gnu".to_string(),
+        TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
         &cwd_a,
     )
     .expect("scope a");
     let b =
-        ToolchainBinCacheScope::from_home(relative, "x86_64-unknown-linux-gnu".to_string(), &cwd_b)
+        ToolchainBinCacheScope::from_home(relative, TargetTriple::X86_64_UNKNOWN_LINUX_GNU, &cwd_b)
             .expect("scope b");
     assert!(a.rustup_home.is_absolute());
     assert!(b.rustup_home.is_absolute());

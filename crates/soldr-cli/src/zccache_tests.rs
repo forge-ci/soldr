@@ -182,7 +182,7 @@ fn soldr_owned_non_auto_mode_is_injected_in_canonical_spelling() {
             Some(ResolvedZccacheMode { mode, source }),
             ZccacheMode::Copy,
         );
-        assert_eq!(env.materialization_mode, Some(mode.as_str()));
+        assert_eq!(env.materialization_mode, Some(mode));
         assert_eq!(
             injected_mode(&env),
             Some(Some(mode.as_str().to_string())),
@@ -250,7 +250,7 @@ fn no_mode_configured_is_also_injected_as_the_probed_mode() {
     use crate::core::materialization_mode::ZccacheMode;
     for probed in [ZccacheMode::Reflink, ZccacheMode::Link, ZccacheMode::Copy] {
         let env = child_env_with_mode(None, probed);
-        assert_eq!(env.materialization_mode, Some(probed.as_str()));
+        assert_eq!(env.materialization_mode, Some(probed));
         assert_eq!(injected_mode(&env), Some(Some(probed.as_str().to_string())));
     }
 }
@@ -329,8 +329,13 @@ fn link_capable_volume_delivers_writable_outputs_that_never_alias_the_store() {
     // zccache's delivery per mode: LINK shares the store inode; COPY and
     // REFLINK hand out an independent file that zccache marks writable.
     match env.materialization_mode {
-        Some("LINK") => std::fs::hard_link(&store, &output).unwrap(),
-        Some("COPY" | "REFLINK") => {
+        Some(crate::core::materialization_mode::ZccacheMode::Link) => {
+            std::fs::hard_link(&store, &output).unwrap()
+        }
+        Some(
+            crate::core::materialization_mode::ZccacheMode::Copy
+            | crate::core::materialization_mode::ZccacheMode::Reflink,
+        ) => {
             std::fs::write(&output, std::fs::read(&store).unwrap()).unwrap();
         }
         other => panic!("unexpected injected mode {other:?}"),

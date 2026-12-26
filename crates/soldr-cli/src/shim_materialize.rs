@@ -6,26 +6,26 @@
 //! argv[0] name, falling back to byte-for-byte copies when hardlinks are
 //! unavailable.
 
-use crate::core::SoldrError;
+use crate::core::{LinkMode, SoldrError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-pub(crate) const LINK_MODE_HARDLINK: &str = "hardlink";
-pub(crate) const LINK_MODE_COPY: &str = "copy";
+pub(crate) const LINK_MODE_HARDLINK: LinkMode = LinkMode::Hardlink;
+pub(crate) const LINK_MODE_COPY: LinkMode = LinkMode::Copy;
 /// A copy-on-write clone (FICLONE, clonefile): its own inode and no second
 /// copy of the data on disk, for source and target on one filesystem but not
 /// one mount (a bind mount, an overlay), where a hardlink fails with EXDEV.
-pub(crate) const LINK_MODE_REFLINK: &str = "reflink";
-pub(crate) const LINK_MODE_HARDLINK_OR_COPY: &str = "hardlink-or-copy";
+pub(crate) const LINK_MODE_REFLINK: LinkMode = LinkMode::Reflink;
+pub(crate) const LINK_MODE_HARDLINK_OR_COPY: LinkMode = LinkMode::HardlinkOrCopy;
 /// Reported for position-dependent sources (#1908), which get a
 /// `#!/bin/sh` trampoline rather than a hardlink. Distinct from the others
 /// so the slower path is visible in diagnostics instead of silently
 /// masquerading as a hardlink.
-pub(crate) const LINK_MODE_TRAMPOLINE: &str = "trampoline";
+pub(crate) const LINK_MODE_TRAMPOLINE: LinkMode = LinkMode::Trampoline;
 /// A multicall shim that cannot be hard linked or reflinked. The kernel
 /// follows it and keeps the shim's own path as argv[0].
-pub(crate) const LINK_MODE_SYMLINK: &str = "symlink";
+pub(crate) const LINK_MODE_SYMLINK: LinkMode = LinkMode::Symlink;
 const MATERIALIZATION_MEMO_VERSION: u32 = 1;
 
 /// Stable file identity for the materialization memo. Owned by the
@@ -45,7 +45,7 @@ struct MaterializationMemo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MaterializeResult {
     pub created: bool,
-    pub link_mode: &'static str,
+    pub link_mode: LinkMode,
 }
 
 /// Resolve the source `soldr` binary that should be used for installed
@@ -285,7 +285,7 @@ pub(crate) fn place_file(
     ops: &dyn LinkOps,
     source: &Path,
     tmp: &Path,
-) -> Result<&'static str, SoldrError> {
+) -> Result<LinkMode, SoldrError> {
     if let Some(mode) = place_file_zero_copy(ops, source, tmp) {
         return Ok(mode);
     }
@@ -296,7 +296,7 @@ pub(crate) fn place_file(
 
 /// Zero-copy placement only: hardlink first, then reflink, returning `None`
 /// when both fail (e.g. `EXDEV` across filesystems/mounts).
-fn place_file_zero_copy(ops: &dyn LinkOps, source: &Path, tmp: &Path) -> Option<&'static str> {
+fn place_file_zero_copy(ops: &dyn LinkOps, source: &Path, tmp: &Path) -> Option<LinkMode> {
     if ops.hard_link(source, tmp).is_ok() {
         return Some(LINK_MODE_HARDLINK);
     }

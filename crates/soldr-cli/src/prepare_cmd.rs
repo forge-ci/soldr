@@ -822,7 +822,9 @@ pub(crate) fn save_prepare_state(
     // A GNU prepare archive must be self-contained without also inheriting a
     // previous target's Zig/Apple/MSVC state from the shared Soldr root.
     let syslib_root = paths.bin.join("syslib");
-    let roots: Vec<_> = if target.ends_with("-unknown-linux-gnu") {
+    let roots: Vec<_> = if crate::core::TargetTriple::parse_ignoring_glibc_floor(target)
+        .is_ok_and(crate::core::TargetTriple::is_linux_gnu)
+    {
         // The compiler bundle refers to companion syslib packages such as
         // zlib-ng and CMake through its generated env. Archive the syslib
         // parent as one portable unit, while still excluding sibling Zig.

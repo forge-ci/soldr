@@ -31,8 +31,8 @@ const SCHEMA_VERSION: u32 = 1;
 pub struct ShimsOutput {
     pub schema_version: u32,
     pub shim_dir: String,
-    pub shim_kind: &'static str,
-    pub link_mode: &'static str,
+    pub shim_kind: crate::core::ShimKind,
+    pub link_mode: crate::core::LinkMode,
     pub soldr_shim_source: String,
     pub soldr_version: &'static str,
     pub tools: Vec<ToolEntry>,
@@ -74,8 +74,8 @@ pub fn run_shims(paths: &SoldrPaths, json: bool) -> Result<i32, SoldrError> {
     let output = ShimsOutput {
         schema_version: SCHEMA_VERSION,
         shim_dir: shim_dir.display().to_string(),
-        shim_kind: "multicall-soldr",
-        link_mode: crate::shim_materialize::LINK_MODE_HARDLINK_OR_COPY,
+        shim_kind: crate::core::ShimKind::MulticallSoldr,
+        link_mode: crate::core::LinkMode::HardlinkOrCopy,
         soldr_shim_source: shim_source.display().to_string(),
         soldr_version: MANAGED_SHIM_VERSION,
         tools: tools_out,
@@ -261,7 +261,7 @@ mod tests {
         let out = ShimsOutput {
             schema_version: SCHEMA_VERSION,
             shim_dir: "/.soldr/v0.7.55/shims".to_string(),
-            shim_kind: "multicall-soldr",
+            shim_kind: crate::core::ShimKind::MulticallSoldr,
             link_mode: crate::shim_materialize::LINK_MODE_HARDLINK_OR_COPY,
             soldr_shim_source: "/opt/soldr".to_string(),
             soldr_version: MANAGED_SHIM_VERSION,
