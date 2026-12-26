@@ -86,9 +86,14 @@ missing lock file, because another user owns the directory, is unprotected
   only if `SOLDR_ARTIFACT_LEASE_DIR` points both at one directory on one kernel
   **and** both resolve the artifact to the same path: a bind mount at another
   path is another name, and another `HOME` is other books.
-- Older soldr versions know only `<root>/target-leases/` and
-  `<root>/build-leases/`. soldr still takes and honours those; an older cleaner
-  does not see these books.
+- Older soldr versions know only files under `<root>`. soldr still takes
+  `<root>/target-leases/` and `<root>/build-leases/` as a build, and
+  `delete_target` and pruning honour `target-leases/`. They do **not** honour
+  `build-leases/`, which is all that soldr 0.9.67 takes, so a build of that
+  version is visible to them only through Cargo's lock (soldr#5327). An older
+  cleaner does not see these books at all.
+- A new protocol version (`v2`) must also take the `v1` lock, as user and as
+  deleter, until no `v1` program remains. Otherwise each is blind to the other.
 - The lock is released when the holding process exits, however it exits. It is
   not inherited by child programs soldr starts, so a killed soldr leaves only
   Cargo's own lock behind.

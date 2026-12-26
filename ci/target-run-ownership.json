@@ -236,6 +236,7 @@
         "no_panicking_argv_collection",
         "no_rustup_bypass_lint",
         "no_timed_test_guard",
+        "no_unleased_remove_dir_all_lint",
         "offline_root_guard",
         "piped_child_drain_lint",
         "runtime_alias_identity",
