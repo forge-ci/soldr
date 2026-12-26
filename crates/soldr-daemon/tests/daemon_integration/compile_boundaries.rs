@@ -170,8 +170,14 @@ fn rustc(externs: &Externs, name: &str, source: &str) -> Output {
     let mut at_argfile = OsString::from("@");
     at_argfile.push(&argfile);
 
-    let mut command = Command::new("rustc");
-    command.arg(at_argfile);
+    // This is a fresh compiler probe, not a wrapper callback from the outer Cargo.
+    use soldr_daemon::core::{CommandEnvExt as _, EnvKey};
+    let mut command = Command::new("soldr");
+    command
+        .env_remove_key(EnvKey::InSoldrPid)
+        .env_remove_key(EnvKey::InSoldrRole)
+        .arg("rustc")
+        .arg(at_argfile);
     // `-` (read the program from stdin) must stay outside the argfile.
     let mut child = command
         .arg("-")
@@ -238,6 +244,24 @@ pub fn cannot_write(path: &Path) {
     let ro = open_read_only(path, Duration::from_secs(1)).unwrap();
     let _ = retry_write_txn(&ro, Duration::from_secs(1), |_| Ok(()));
 }
+"#,
+    );
+}
+
+#[test]
+fn read_only_connection_does_not_implement_deref() {
+    assert_boundary(
+        "read_only_deref",
+        "E0277",
+        r#"
+use soldr_daemon::cache_lib::sqlite_open::WalReadWriteConn;
+fn require_deref<T: std::ops::Deref>() {}
+pub fn writable() { require_deref::<WalReadWriteConn>(); }
+"#,
+        r#"
+use soldr_daemon::cache_lib::sqlite_open::ReadOnlyConn;
+fn require_deref<T: std::ops::Deref>() {}
+pub fn read_only() { require_deref::<ReadOnlyConn>(); }
 "#,
     );
 }
