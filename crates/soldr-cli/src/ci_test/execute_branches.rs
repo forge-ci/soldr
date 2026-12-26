@@ -275,3 +275,90 @@ impl<C: nextest_resident_lease::ResidentLeaseController> PeerStageHooks
         }
     }
 }
+
+/// Run a single stage bracketed by `PeerStageHooks::before_spawn` and
+/// `after_exit`. Used by `--skip-attested-lint` so `nextest` keeps the exact
+/// same resident lease and memory-pressure monitor as the full dual-branch DAG.
+pub(super) fn run_stage_with_hooks(
+    spawner: &impl StageSpawner,
+    stage: &Stage,
+    hooks: &mut impl PeerStageHooks,
+) -> Result<i32, SoldrError> {
+    if let Err(error) = hooks.before_spawn(stage) {
+        hooks.after_exit(stage);
+        return Err(error);
+    }
+    let started = Instant::now();
+    let result = run_stage_group(spawner, &[stage]);
+    hooks.after_exit(stage);
+    let code = result?;
+    eprintln!(
+        "soldr ci-test: stage `{}` completed in {} ms",
+        stage.name,
+        started.elapsed().as_millis()
+    );
+    Ok(code)
+}
+
+/// Execute a `--skip-attested-lint` plan (soldr#5441): start directly at
+/// `nextest-compile`, run `nextest` under `NextestExecutionHooks` (or
+/// `nextest-archive` when `--no-run`), and finish with the parallel policy tail.
+pub(super) async fn run_skip_attested_lint(
+    factory: &StageCommandFactory,
+    plan: &CiTestPlan,
+) -> Result<i32, SoldrError> {
+    let policy_prefetch = super::super::policy_prefetch::PolicyPrefetch::start(&plan.stages);
+    eprintln!(
+        "soldr ci-test: skipping already-attested lint stages (--skip-attested-lint); starting at nextest-compile"
+    );
+    let compile = run_group(factory, plan, &["nextest-compile"])?;
+    if let Some(failure) = failure_code(compile) {
+        return Ok(failure);
+    }
+    if plan.no_run {
+        let archive_file =
+            plan.archive_file
+                .as_ref()
+                .ok_or_else(|| SoldrError::InvalidConfiguration {
+                    message: "soldr ci-test: compile-only plan has no archive path".into(),
+                })?;
+        let parent = std::path::Path::new(archive_file).parent().ok_or_else(|| {
+            SoldrError::InvalidConfiguration {
+                message: "soldr ci-test: archive path has no parent directory".into(),
+            }
+        })?;
+        std::fs::create_dir_all(parent)?;
+        let archive = run_group(factory, plan, &["nextest-archive"])?;
+        if let Some(failure) = failure_code(archive) {
+            return Ok(failure);
+        }
+        if !std::fs::metadata(archive_file)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+        {
+            return Err(SoldrError::Archive(format!(
+                "soldr ci-test: Nextest archive stage succeeded without a non-empty archive at {archive_file}"
+            )));
+        }
+        println!("soldr ci-test: archive: {archive_file}");
+    } else {
+        let mut hooks = NextestExecutionHooks {
+            admission: &factory.nextest_admission,
+            lease_controller: nextest_resident_lease::DaemonResidentLeaseController {
+                permits: nextest_resident_lease::NEXTEST_RESIDENT_LEASE_PERMITS,
+                enabled: factory.policy.cache_enabled(),
+            },
+            lease: None,
+            pressure: None,
+        };
+        let nextest = run_stage_with_hooks(factory, stage_named(plan, "nextest")?, &mut hooks)?;
+        if let Some(failure) = failure_code(nextest) {
+            return Ok(failure);
+        }
+    }
+    policy_prefetch.join().await;
+    run_group(
+        factory,
+        plan,
+        &["cargo-deny-bans", "cargo-audit", "cargo-machete"],
+    )
+}

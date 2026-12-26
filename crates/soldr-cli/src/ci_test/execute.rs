@@ -50,6 +50,9 @@ pub(crate) async fn run(
 ) -> Result<i32, SoldrError> {
     validate_executor_contract(plan)?;
     let mut factory = StageCommandFactory::new(plan, policy)?;
+    if plan.skip_attested_lint {
+        return run_skip_attested_lint(&factory, plan).await;
+    }
     if !plan.no_run && crate::core::env_flag::flag("SOLDR_CI_TEST_STATIC_ATTESTED") {
         return run_attested_tests(&mut factory, plan).await;
     }
@@ -72,7 +75,13 @@ pub(crate) async fn run(
     // and the prebuilt driver -- touches no stable target tree, so it runs
     // beside Clippy instead of after it. Clippy's code is reported first; the
     // preparation is still awaited so it never outlives the run half-done.
-    let preparing = kernal_api::rt::tokio::spawn(prepare_dylint(factory.dylint.clone()));
+    let dylint_plan = factory
+        .dylint
+        .clone()
+        .ok_or_else(|| SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: missing Dylint toolchain plan".into(),
+        })?;
+    let preparing = kernal_api::rt::tokio::spawn(prepare_dylint(dylint_plan));
     let clippy = run_group(&factory, plan, &["clippy"]);
     let prepared = preparing.await.map_err(|error| {
         SoldrError::Other(format!(
@@ -82,7 +91,13 @@ pub(crate) async fn run(
     stop_on_failure!(clippy);
     factory.apply_prepared_dylint(prepared?);
     // soldr#2349: library-skip wiring lives in dylint_library_marker::decide/finish.
-    let library_decision = dylint_library_marker::decide(plan, &factory.dylint)?;
+    let dylint_ref = factory
+        .dylint
+        .as_ref()
+        .ok_or_else(|| SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: missing prepared Dylint toolchain plan".into(),
+        })?;
+    let library_decision = dylint_library_marker::decide(plan, dylint_ref)?;
     if plan.no_run {
         eprintln!(
             "soldr ci-test: overlapping Nextest compilation with Dylint library/workspace compilation under canonical compiler admission"
@@ -161,7 +176,13 @@ async fn run_attested_tests(
     plan: &CiTestPlan,
 ) -> Result<i32, SoldrError> {
     eprintln!("soldr ci-test: static checks verified by the local CI gate");
-    factory.apply_prepared_dylint(prepare_dylint(factory.dylint.clone()).await?);
+    let dylint_plan = factory
+        .dylint
+        .clone()
+        .ok_or_else(|| SoldrError::InvalidConfiguration {
+            message: "soldr ci-test: missing Dylint toolchain plan".into(),
+        })?;
+    factory.apply_prepared_dylint(prepare_dylint(dylint_plan).await?);
     let (code, _) = run_nextest_and_dylint_branches(factory, plan, None)?;
     Ok(failure_code(code).unwrap_or(0))
 }
@@ -619,7 +640,7 @@ struct StageCommandFactory {
     soldr_jobs: Option<String>,
     host_triple: String,
     nextest_test_cargo_runner: Option<PathBuf>,
-    dylint: crate::dylint_toolchain::DylintToolchainPlan,
+    dylint: Option<crate::dylint_toolchain::DylintToolchainPlan>,
     dylint_bin_dirs: Vec<PathBuf>,
     dylint_env: Vec<(String, String)>,
     ci_test_report_path: PathBuf,
@@ -660,17 +681,28 @@ impl StageCommandFactory {
         plan: &CiTestPlan,
         policy: crate::front_door_policy::FrontDoorPolicy,
     ) -> Result<Self, SoldrError> {
-        let dylint_domain = plan
-            .domains
-            .iter()
-            .find(|domain| domain.id == "dylint-libraries")
-            .ok_or_else(|| SoldrError::Other("soldr ci-test: missing Dylint domain".into()))?;
-        let compiler_release = dylint_domain.compiler_release.clone().ok_or_else(|| {
-            SoldrError::Other("soldr ci-test: Dylint domain has no compiler release".into())
-        })?;
-        let compiler_commit = dylint_domain.compiler_commit.clone().ok_or_else(|| {
-            SoldrError::Other("soldr ci-test: Dylint domain has no compiler commit".into())
-        })?;
+        let dylint = if plan.skip_attested_lint {
+            None
+        } else {
+            let dylint_domain = plan
+                .domains
+                .iter()
+                .find(|domain| domain.id == "dylint-libraries")
+                .ok_or_else(|| SoldrError::Other("soldr ci-test: missing Dylint domain".into()))?;
+            let compiler_release = dylint_domain.compiler_release.clone().ok_or_else(|| {
+                SoldrError::Other("soldr ci-test: Dylint domain has no compiler release".into())
+            })?;
+            let compiler_commit = dylint_domain.compiler_commit.clone().ok_or_else(|| {
+                SoldrError::Other("soldr ci-test: Dylint domain has no compiler commit".into())
+            })?;
+            // Reconstructed from the frozen plan document rather than
+            // re-derived, so it carries no precedence tier (soldr#2945).
+            Some(crate::dylint_toolchain::DylintToolchainPlan::identity(
+                dylint_domain.toolchain.clone(),
+                compiler_release,
+                compiler_commit,
+            ))
+        };
         let cargo_build_jobs = plan.resource_limits.cargo_build_jobs.clone();
         let soldr_jobs = plan.resource_limits.soldr_jobs.clone();
         let paths = crate::core::SoldrPaths::new()?;
@@ -700,13 +732,7 @@ impl StageCommandFactory {
             nextest_test_cargo_runner: crate::core::EnvKey::SoldrCiTestCargoRunner
                 .get_os()
                 .map(PathBuf::from),
-            // Reconstructed from the frozen plan document rather than
-            // re-derived, so it carries no precedence tier (soldr#2945).
-            dylint: crate::dylint_toolchain::DylintToolchainPlan::identity(
-                dylint_domain.toolchain.clone(),
-                compiler_release,
-                compiler_commit,
-            ),
+            dylint,
             dylint_bin_dirs: Vec::new(),
             dylint_env: Vec::new(),
             ci_test_report_path,
@@ -718,7 +744,7 @@ impl StageCommandFactory {
     }
 
     fn apply_prepared_dylint(&mut self, prepared: PreparedDylint) {
-        self.dylint = prepared.dylint;
+        self.dylint = Some(prepared.dylint);
         self.dylint_bin_dirs = prepared.bin_dirs;
         self.dylint_env = prepared.env;
     }
@@ -773,10 +799,18 @@ impl StageCommandFactory {
             );
         }
         if stage.domain.starts_with("dylint-") {
+            let dylint = self.dylint.as_ref().ok_or_else(|| {
+                SoldrError::InvalidConfiguration {
+                    message: format!(
+                        "soldr ci-test: stage `{}` requires Dylint domain, which is absent in this plan",
+                        stage.name
+                    ),
+                }
+            })?;
             for (key, value) in &self.dylint_env {
                 crate::core::EnvName::from_plan(key)?.set_on(&mut command, value);
             }
-            self.dylint.apply_to_command(&mut command);
+            dylint.apply_to_command(&mut command);
             prepend_command_path(&mut command, &self.dylint_bin_dirs)?;
             command.env_key(crate::core::EnvKey::SoldrNoGcTarget, "1");
             command.env_key(crate::core::EnvKey::SoldrLinker, "default");

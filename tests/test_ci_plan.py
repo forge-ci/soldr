@@ -135,6 +135,7 @@ def test_attested_pr_and_merge_group_skip_lint_but_still_run_build_linux_x64() -
     assert pr.run_lint_docs is True
     assert pr.run_build_linux_x64 is True
     assert pr.expected_lint_result is PLAN.ExpectedJobResult.SKIPPED
+    assert pr.skip_attested_lint is True
 
     mq = PLAN.compute_ci_plan(
         _inp(mode="minimal", event="merge_group", gate_skip_lint=True)
@@ -144,6 +145,51 @@ def test_attested_pr_and_merge_group_skip_lint_but_still_run_build_linux_x64() -
     assert mq.run_lint_docs is True
     assert mq.run_build_linux_x64 is True
     assert mq.expected_lint_result is PLAN.ExpectedJobResult.SKIPPED
+    assert mq.skip_attested_lint is True
+
+
+def test_skip_attested_lint_gates_strictly_on_non_full_proven_pr_or_merge_group() -> (
+    None
+):
+    # Unattested owner PR runs full hosted Lint (including Rust) before Linux x64.
+    unattested_owner_pr = PLAN.compute_ci_plan(
+        _inp(mode="minimal", event="pull_request", owner_verified="false")
+    )
+    assert unattested_owner_pr.skip_lint is False
+    assert unattested_owner_pr.owner_unattested is True
+    assert unattested_owner_pr.skip_attested_lint is True
+
+    # External / fork PR (owner_verified="") runs py-static + guards only in Lint,
+    # so ci-test must retain the full Rust lint DAG.
+    external_pr = PLAN.compute_ci_plan(
+        _inp(mode="minimal", event="pull_request", owner_verified="")
+    )
+    assert external_pr.skip_lint is False
+    assert external_pr.owner_unattested is False
+    assert external_pr.skip_attested_lint is False
+
+    # Unattested non-owner merge_group must also retain the full ci-test DAG.
+    unattested_mq = PLAN.compute_ci_plan(
+        _inp(mode="minimal", event="merge_group", gate_skip_lint=False)
+    )
+    assert unattested_mq.skip_attested_lint is False
+
+    # Full mode (ci-full), push to main, schedule, and dispatch never skip lint.
+    for case in (
+        _inp(mode="full", event="pull_request", owner_verified="true"),
+        _inp(mode="full", event="pull_request", owner_verified="false"),
+        _inp(mode="full", event="merge_group", gate_skip_lint=True),
+        _inp(mode="test", event="push", ref="refs/heads/main", owner_verified="true"),
+        _inp(mode="full", event="schedule", ref="refs/heads/main"),
+        _inp(mode="full", event="workflow_dispatch", ref="refs/heads/main"),
+        _inp(
+            mode="minimal",
+            event="pull_request",
+            pr_action="closed",
+            owner_verified="true",
+        ),
+    ):
+        assert PLAN.compute_ci_plan(case).skip_attested_lint is False, case
 
 
 def test_closed_pr_disables_all_work_lanes() -> None:
@@ -218,6 +264,7 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "run_lint_full_steps": "false",
         "run_build_linux_x64": "true",
         "expected_lint_result": "skipped",
+        "skip_attested_lint": "true",
         "run_signed_lint": "false",
         "run_full_e2e": "false",
         "run_test_tier": "false",

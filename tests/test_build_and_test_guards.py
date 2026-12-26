@@ -648,3 +648,33 @@ def test_linux_bootstraps_use_portable_public_rust_until_runner_1379() -> None:
         workflow = (WORKFLOW.parent / name).read_text(encoding="utf-8")
         env = workflow.split("\nenv:\n", 1)[1].split("\njobs:", 1)[0]
         assert '  FORGE_DISABLE_PUBLIC_RUSTUP_OVERLAY: "1"' in env.splitlines(), name
+
+
+def test_skip_attested_lint_input_and_main_only_zccache_trim_contract() -> None:
+    """soldr#5441: wire skip_attested_lint to ci-test and skip Tier-2 trim off main."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    ci = (WORKFLOW.parent / "ci.yml").read_text(encoding="utf-8")
+
+    # Reusable workflow input + conditional --skip-attested-lint forwarding.
+    assert "skip_attested_lint:" in workflow
+    run_body = _step_body(workflow, CI_TEST_RUN)
+    assert 'if [[ "${{ inputs.skip_attested_lint }}" == "true" ]]; then' in run_body
+    assert "ci_test_extra_args+=(--skip-attested-lint)" in run_body
+
+    # ci.yml plumbs ci_plan.py's typed output into build-linux-x64.
+    assert "skip_attested_lint: ${{ steps.plan.outputs.skip_attested_lint }}" in ci
+    assert (
+        "skip_attested_lint: ${{ needs.ci-mode.outputs.skip_attested_lint == 'true' }}"
+        in ci
+    )
+
+    # Tier-2 zccache measurement/pruning/trimming runs only on refs/heads/main,
+    # skipping both pull_request and merge_group where overlays are ephemeral.
+    trim_body = _step_body(
+        workflow,
+        "Measure, prune and trim the Tier-2 zccache store (soldr#3120, soldr#3252)",
+    )
+    assert (
+        "if: always() && steps.host_ci_cache_stop.outcome == 'success'"
+        " && github.ref == 'refs/heads/main'"
+    ) in trim_body
