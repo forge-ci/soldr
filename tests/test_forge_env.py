@@ -1939,3 +1939,50 @@ def test_host_ci_roots_follow_the_soldr_host_contract() -> None:
     )
     assert isinstance(private, by_name[rules["private_overlay_uses"]])
     assert isinstance(writable, by_name[rules["shared_writable_uses"]])
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo paths")
+@pytest.mark.parametrize(
+    ("tier", "upper_is_tmpfs", "in_workspace"),
+    [
+        ("disk", False, True),
+        ("ram", False, False),
+        (None, False, False),
+        ("ssd", False, False),
+        # A tmpfs this namespace can see stays RAM whatever the tier says.
+        ("disk", True, False),
+    ],
+)
+def test_workspace_tier_decides_an_overlay_whose_upper_is_unseen(
+    tmp_path: Path, tier: str | None, upper_is_tmpfs: bool, in_workspace: bool
+) -> None:
+    """gh-runner#1682: ``FORGE_WORKSPACE_TIER`` names the workspace's backing."""
+    mod = _load_script()
+    runner_workspace = tmp_path / "work"
+    runner_temp = tmp_path / "work" / "_temp"
+    mountinfo = tmp_path / "mountinfo"
+    lines = [
+        "1 0 0:1 / / rw - overlay overlay rw,lowerdir=/l,upperdir=/u,workdir=/w",
+        f"2 1 0:2 / {runner_workspace} rw - overlay forge-ws "
+        "rw,lowerdir=/l,upperdir=/var/lib/forge-ws/pool/s2/upper,workdir=/w",
+    ]
+    if upper_is_tmpfs:
+        lines.append("3 1 0:3 / /var/lib/forge-ws rw - tmpfs forge-ws-upper rw")
+    mountinfo.write_text("\n".join(lines), encoding="utf-8")
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-jw22zc3-dyn-forge-ci-2",
+        "RUNNER_LABELS": '["self-hosted","lease-0123456789abcdef01234567"]',
+        "RUNNER_WORKSPACE": str(runner_workspace),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(tmp_path / "github-env"),
+    }
+    if tier is not None:
+        env["FORGE_WORKSPACE_TIER"] = tier
+    contract = mod.probe(
+        env, "x", runner_temp, tmp_path / "ws", mountinfo_path=mountinfo
+    )
+    expected = runner_workspace / ".soldr-host-ci" / "x"
+    if not in_workspace:
+        expected = runner_temp / "soldr-host-ci" / "x"
+    assert Path(contract.cache_root) == expected

@@ -342,6 +342,7 @@ class ForgeEnvKey(Enum):
     FORGE_REPO_CACHE = "FORGE_REPO_CACHE"
     FORGE_REPO_CACHE_SKIPPED = "FORGE_REPO_CACHE_SKIPPED"
     FORGE_SLOT_NAME = "FORGE_SLOT_NAME"
+    FORGE_WORKSPACE_TIER = "FORGE_WORKSPACE_TIER"
     GITHUB_JOB = "GITHUB_JOB"
     OBS_RUNNER_STATE = "OBS_RUNNER_STATE"
     RUNNER_ENVIRONMENT = "RUNNER_ENVIRONMENT"
@@ -832,6 +833,29 @@ def _acquire_node_slot(
     return SlotAcquisition(slot=slot, reason=reason, warm=warm)
 
 
+class WorkspaceTier(Enum):
+    """Backing of the job's ``_work`` tree, as gh-runner's placer exports it."""
+
+    RAM = "ram"
+    DISK = "disk"
+
+
+def _workspace_tier(env: Mapping[str, str]) -> WorkspaceTier | None:
+    """gh-runner#1682: absent or unknown is ``None``, leaving the guess in place."""
+    wire = _env_key(env, ForgeEnvKey.FORGE_WORKSPACE_TIER).strip()
+    return next((tier for tier in WorkspaceTier if tier.value == wire), None)
+
+
+def _workspace_candidates(env: Mapping[str, str]) -> list[Path]:
+    """Fallback candidates on the ``_work`` volume, which the tier describes."""
+    candidates: list[Path] = []
+    if runner_workspace := _env_key(env, EnvKey.RUNNER_WORKSPACE):
+        candidates.append(Path(runner_workspace))
+    if workspace := _env_key(env, EnvKey.GITHUB_WORKSPACE):
+        candidates.append(Path(workspace).parent)
+    return candidates
+
+
 def _fallback_candidates(env: Mapping[str, str], trust: Trust) -> list[Path]:
     candidates: list[Path] = []
     if trust is Trust.INTERNAL:
@@ -840,10 +864,7 @@ def _fallback_candidates(env: Mapping[str, str], trust: Trust) -> list[Path]:
             scratch_path = Path(pr_scratch)
             if scratch_path.is_dir() and os.access(scratch_path, os.W_OK | os.X_OK):
                 candidates.append(scratch_path)
-    if runner_workspace := _env_key(env, EnvKey.RUNNER_WORKSPACE):
-        candidates.append(Path(runner_workspace))
-    if workspace := _env_key(env, EnvKey.GITHUB_WORKSPACE):
-        candidates.append(Path(workspace).parent)
+    candidates.extend(_workspace_candidates(env))
     return list(dict.fromkeys(candidates))
 
 
@@ -857,14 +878,20 @@ def _fallback_domain(
     forge_ci: bool = False,
 ) -> CacheDomainDir:
     mounts = read_mountinfo(mountinfo_path)
+    tier = _workspace_tier(env)
+    workspace_bases = _workspace_candidates(env)
     for base in _fallback_candidates(env, trust):
         domain = CacheDomainDir(base.resolve() / ".soldr-host-ci" / target)
         kind = classify_path(domain, mounts) if mounts else None
         fstype = kind.value if kind else None
         # soldr#5191: an overlay whose upper is a RAM tmpfs is RAM too. A
         # Forge Dell's workspace overlay is RAM-first (gh-runner#935) and its
-        # upper is invisible from the container, so unknown counts as RAM.
-        if kind and is_ram_backed(kind, unknown_overlay_upper_is_ram=forge_ci):
+        # upper is invisible from the container, so unknown counts as RAM unless
+        # the dispatcher says the workspace landed on disk (gh-runner#1682).
+        unseen_is_ram = forge_ci
+        if tier is not None and base in workspace_bases:
+            unseen_is_ram = tier is WorkspaceTier.RAM
+        if kind and is_ram_backed(kind, unknown_overlay_upper_is_ram=unseen_is_ram):
             print(f"forge_env: skipping {domain} on {fstype} (RAM-backed)")
             continue
         if domain.is_symlink() or domain.parent.is_symlink():
