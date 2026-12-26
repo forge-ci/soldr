@@ -490,7 +490,8 @@ def test_py_static_lane_includes_py002_py003_ratchet() -> None:
     )
     assert "ci-lint" in py002_argv
     assert "py" in py002_argv
-    assert "ci/py-lint-baseline.json" in py002_argv
+    assert "lint" in py002_argv
+    assert "--baseline" not in py002_argv
 
 
 def test_push_local_python_preflight_blocks_before_remote_or_push(

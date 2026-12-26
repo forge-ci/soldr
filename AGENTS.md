@@ -2,6 +2,8 @@
 
 Canonical agent instructions for `forge-ci/soldr` (`CLAUDE.md` symlinks here, `GEN-044`). Deep architecture lives in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), quality standards in [docs/QUALITY_POLICIES.md](docs/QUALITY_POLICIES.md), and durable trap post-mortems in [docs/knowledge/index.md](docs/knowledge/index.md).
 
+Governance, consent tiers (`POL-CONSENT-BOUNDARY`), bad-rule pruning (`BR-1..BR-8`), and time-boxed policies live in [docs/CONSTITUTION.md](docs/CONSTITUTION.md) (Council skill: [.claude/skills/soldr-council/SKILL.md](.claude/skills/soldr-council/SKILL.md)).
+
 > [!CAUTION]
 > **Stop-the-Line / Pipeline-First Rule (#5392, #5412, `GEN-041`/`GEN-042`):**
 > Before opening or stacking feature PRs, check `main` CI, merge queue, latest `Auto Release`, and scheduled workflow streaks. When `main` or `Auto Release` is red, **halt feature PRs and fix the pipeline first**. On any 0-line, `cancelled`, or `startup_failure` job, always inspect `/repos/forge-ci/soldr/check-runs/<id>/annotations` before guessing or rerunning. Always **sibling-sweep** every workflow/crate for the same failure class before merging. Never normalize red `main` as "rerun before blaming."
