@@ -282,6 +282,7 @@ fn reclaim_stale_from_inventory(
 
     for entry in candidates {
         reclaim_one_stale_target(
+            paths,
             inventory,
             &entry,
             dev_roots,
@@ -292,11 +293,20 @@ fn reclaim_stale_from_inventory(
         );
     }
 
-    reclaim_idle_private_roots(paths, inventory, stale_age_secs, now_unix, log_path, &mut report);
+    reclaim_idle_private_roots(
+        paths,
+        inventory,
+        stale_age_secs,
+        now_unix,
+        log_path,
+        &mut report,
+    );
     report
 }
 
+#[expect(clippy::too_many_arguments, reason = "one stale candidate")]
 fn reclaim_one_stale_target(
+    paths: &SoldrPaths,
     inventory: &crate::cache_lib::target_inventory::TargetInventory,
     entry: &crate::cache_lib::target_inventory::TargetInventoryEntry,
     dev_roots: &[std::path::PathBuf],
@@ -327,7 +337,13 @@ fn reclaim_one_stale_target(
         return;
     }
     if !dev_roots.is_empty() && !is_under_any_root(&entry.path, dev_roots) {
-        record_stale_skip(report, &entry.path, "outside_allowlist", idle_secs, log_path);
+        record_stale_skip(
+            report,
+            &entry.path,
+            "outside_allowlist",
+            idle_secs,
+            log_path,
+        );
         return;
     }
     if !looks_like_cargo_target(&entry.path) {
@@ -340,10 +356,18 @@ fn reclaim_one_stale_target(
         record_stale_skip(report, &entry.path, "pinned", idle_secs, log_path);
         return;
     }
-    let lock_guard = match cargo_lock::probe(&entry.path) {
-        Ok(CargoLockProbe::Idle(guard)) => guard,
+    // Probed here for the reason in the log; `delete_target` takes the locks
+    // again and holds them over the rename.
+    match cargo_lock::probe(&entry.path) {
+        Ok(CargoLockProbe::Idle(_)) => {}
         Ok(CargoLockProbe::Active(_)) => {
-            record_stale_skip(report, &entry.path, "active_cargo_lock", idle_secs, log_path);
+            record_stale_skip(
+                report,
+                &entry.path,
+                "active_cargo_lock",
+                idle_secs,
+                log_path,
+            );
             return;
         }
         Err(_) => {
@@ -352,25 +376,18 @@ fn reclaim_one_stale_target(
                 .push((entry.path.clone(), "lock_probe_failed".to_string()));
             return;
         }
-    };
-
-    // Read after the lock: probing walks the tree, and a build that ran during
-    // the walk has recorded itself by now.
-    if let Ok(Some(latest)) = inventory.get(&entry.path) {
-        if now_unix.saturating_sub(latest.last_build_unix) < stale_age_secs as i64 {
-            report
-                .skipped_targets
-                .push((entry.path.clone(), "became_fresh".to_string()));
-            return;
-        }
     }
     let bytes = if entry.allocated_bytes > 0 {
         entry.allocated_bytes
     } else {
         directory_size(&entry.path)
     };
-    let removed = super::reclaim_remove::remove_reclaimed_dir(&entry.path);
-    drop(lock_guard);
+    // Read under the locks: a build that ran meanwhile has recorded itself.
+    let removed = super::reclaim_remove::delete_reclaimed_target(paths, &entry.path, || {
+        let latest = inventory.get(&entry.path).ok().flatten()?;
+        (now_unix.saturating_sub(latest.last_build_unix) < stale_age_secs as i64)
+            .then_some("became_fresh")
+    });
 
     match removed {
         Ok(()) => {
@@ -385,11 +402,7 @@ fn reclaim_one_stale_target(
                 ),
             );
         }
-        Err(error) => {
-            report
-                .skipped_targets
-                .push((entry.path.clone(), format!("remove_failed:{error}")));
-        }
+        Err(why) => record_stale_skip(report, &entry.path, &why, idle_secs, log_path),
     }
 }
 
@@ -531,9 +544,7 @@ fn move_aside_if_idle(
 
     // Held over the rename: no build starts in the root meanwhile.
     let Ok(Some(build_lease)) =
-        crate::cache_lib::build_active::MaintenanceLease::try_acquire_unrecorded(
-            &candidate_paths,
-        )
+        crate::cache_lib::build_active::MaintenanceLease::try_acquire_unrecorded(&candidate_paths)
     else {
         return Err("build_lease_active");
     };
@@ -598,7 +609,10 @@ fn protected_root_reason(
     if default_home.is_some_and(|home| paths_overlap(root, home)) {
         return Some("default_home_root");
     }
-    if root.join(crate::cache_lib::target_inventory::GC_PIN_FILE).exists() {
+    if root
+        .join(crate::cache_lib::target_inventory::GC_PIN_FILE)
+        .exists()
+    {
         return Some("pinned");
     }
     (!looks_like_soldr_root(root)).then_some("not_soldr_root")

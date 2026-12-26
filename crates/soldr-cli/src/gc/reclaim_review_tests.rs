@@ -51,6 +51,8 @@ impl Fixture {
         for path in [&artifact, &lock, &target.join("debug"), &target] {
             kernal_api::fs::set_file_mtime(path, old).expect("mtime");
         }
+        // Some build has leased on this host before.
+        drop(crate::cache_lib::artifact_lease::acquire_use(&target).expect("lease"));
         target
     }
 
@@ -110,6 +112,7 @@ fn freshness_is_checked_with_the_cargo_lock_held() {
     let entry = inventory.list().expect("list").remove(0);
     let mut report = StaleTargetsReport::default();
     reclaim_one_stale_target(
+        &fixture.paths,
         &inventory,
         &entry,
         &[],
@@ -356,4 +359,29 @@ fn a_target_built_after_the_daemon_listed_it_is_kept() {
     let report =
         reclaim_stale_from_inventory(&fixture.paths, &inventory, &[], STALE, now, &fixture.log());
     assert!(target.exists(), "{report:?}");
+}
+
+#[test]
+fn stale_gc_keeps_a_target_that_a_living_build_has_leased() {
+    let fixture = Fixture::new();
+    let target = fixture.target();
+    fixture.persist(|inventory| {
+        inventory
+            .record_build(&target, "vol", fixture.now - 10 * DAY, 1, false)
+            .expect("record");
+    });
+    // A build of another root, with no file of its own open in the target.
+    let other = SoldrPaths::with_root(fixture.temp.path().join("other"));
+    let build = crate::cache_lib::target_lease::TargetBuildLease::acquire(&other, &target)
+        .expect("target lease");
+    let pass = || {
+        reclaim_stale_targets_and_private_roots(&fixture.paths, STALE, fixture.now, &fixture.log())
+    };
+
+    let kept = pass();
+    assert!(target.exists(), "{kept:?}");
+
+    drop(build);
+    let gone = pass();
+    assert!(!target.exists(), "{gone:?}");
 }

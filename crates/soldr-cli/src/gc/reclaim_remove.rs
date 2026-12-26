@@ -1,6 +1,9 @@
 //! Where reclaim touches a whole directory tree. Tests observe the moment, to
 //! prove the root is not held across it (soldr#5310).
 
+use crate::cache_lib::artifact_lease::{DeleteOutcome, KeepReason};
+use crate::cache_lib::target_lease::{delete_target, BuildsInRoot};
+use crate::core::SoldrPaths;
 use std::path::{Path, PathBuf};
 
 /// Rename `root` to a sibling while `held` protects it, so that a soldr
@@ -30,9 +33,39 @@ pub(super) fn step(_name: &str) {
 }
 
 pub(super) fn remove_reclaimed_dir(path: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
-    observe::touching(path);
+    touching(path);
     std::fs::remove_dir_all(path)
+}
+
+fn touching(_path: &Path) {
+    #[cfg(test)]
+    observe::touching(_path);
+}
+
+/// Remove a stale or pressure-GC `target/` through `delete_target`; `Err` is why
+/// it was kept. `keep_because` runs under every lock, just before the rename.
+pub(super) fn delete_reclaimed_target(
+    paths: &SoldrPaths,
+    target: &Path,
+    keep_because: impl FnOnce() -> Option<&'static str>,
+) -> Result<(), String> {
+    // Other builds in the root never defer these two (soldr#4227, soldr#4489).
+    let outcome = delete_target(paths, target, BuildsInRoot::NeverDefer, |_| {
+        Ok(match keep_because() {
+            Some(why) => Some(why.to_string()),
+            None => {
+                touching(target);
+                None
+            }
+        })
+    });
+    match outcome {
+        DeleteOutcome::Deleted
+        | DeleteOutcome::DeletedWithLeftover { .. }
+        | DeleteOutcome::Missing => Ok(()),
+        DeleteOutcome::Kept(KeepReason::Recheck(why)) => Err(why),
+        DeleteOutcome::Kept(reason) => Err(reason.to_string()),
+    }
 }
 
 #[cfg(test)]
