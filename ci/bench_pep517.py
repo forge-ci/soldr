@@ -150,8 +150,16 @@ class BenchmarkResults:
         return json.dumps(document, indent=2)
 
 
+# stringly: edge
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+_PIP_FRONTEND = "pip"
+
+
 def _python_path(venv: Path) -> Path:
-    return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return venv / ("Scripts/python.exe" if _is_windows() else "bin/python")
 
 
 def _run(
@@ -248,7 +256,7 @@ def _sample(
     no_build_isolation: bool,
     backend_source: Path | None,
 ) -> Sample:
-    if frontend == "pip":
+    if frontend == _PIP_FRONTEND:
         install_args = [
             str(_python_path(venv)),
             "-m",
@@ -269,7 +277,9 @@ def _sample(
     if no_build_isolation:
         install_args.append("--no-build-isolation")
     if reinstall:
-        install_args.append("--force-reinstall" if frontend == "pip" else "--reinstall")
+        install_args.append(
+            "--force-reinstall" if frontend == _PIP_FRONTEND else "--reinstall"
+        )
     if editable:
         install_args.append("-e")
     install_args.append(str(project))
@@ -400,7 +410,7 @@ def benchmark(
                 venv = _prepare_venv(
                     temp_root,
                     f"{kind}-{repetition}",
-                    seed=frontend == "pip" or no_build_isolation,
+                    seed=frontend == _PIP_FRONTEND or no_build_isolation,
                     install_setuptools=no_build_isolation,
                 )
                 cold.append(

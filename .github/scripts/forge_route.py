@@ -26,6 +26,7 @@ import math
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import urlopen
@@ -64,7 +65,7 @@ class RouteDecision:
     runs_on: str
     quick_runs_on: str
     lease_fallback: str
-    reason: str
+    detail: str
 
     def output_entries(self) -> tuple[OutputEntry, ...]:
         return (
@@ -74,7 +75,7 @@ class RouteDecision:
             OutputEntry("runs-on", self.runs_on),
             OutputEntry("quick-runs-on", self.quick_runs_on),
             OutputEntry("lease-fallback", self.lease_fallback),
-            OutputEntry("reason", self.reason),
+            OutputEntry("reason", self.detail),
         )
 
 
@@ -101,14 +102,37 @@ def _fork_from_event_payload(env: Mapping[str, str]) -> bool:
     return head_full.strip().casefold() != base_full.strip().casefold()
 
 
+class _RouteEvent(Enum):
+    PULL_REQUEST = "pull_request"
+    PULL_REQUEST_TARGET = "pull_request_target"
+    OTHER = "other"
+
+
+class _PoolMode(Enum):
+    HOSTED = "hosted"
+    OTHER = "other"
+
+
+def parse_route_event(raw: str) -> _RouteEvent:
+    if raw == "pull_request":
+        return _RouteEvent.PULL_REQUEST
+    if raw == "pull_request_target":
+        return _RouteEvent.PULL_REQUEST_TARGET
+    return _RouteEvent.OTHER
+
+
+def parse_pool_mode(raw: str) -> _PoolMode:
+    return _PoolMode.HOSTED if raw.strip().lower() == "hosted" else _PoolMode.OTHER
+
+
 def is_fork_pr(env: Mapping[str, str]) -> bool:
     """Fail closed for fork pull requests and ``pull_request_target``."""
-    if env.get("FORGE_PR_IS_FORK", "").strip() == "1":
+    if _env.flag_value(env.get("FORGE_PR_IS_FORK", "")):
         return True
-    event_name = env.get("GITHUB_EVENT_NAME", "").strip()
-    if event_name == "pull_request_target":
+    event = parse_route_event(env.get("GITHUB_EVENT_NAME", "").strip())
+    if event is _RouteEvent.PULL_REQUEST_TARGET:
         return True
-    return event_name == "pull_request" and _fork_from_event_payload(env)
+    return event is _RouteEvent.PULL_REQUEST and _fork_from_event_payload(env)
 
 
 def _parse_pool_labels(raw: str) -> list[str] | None:
@@ -128,6 +152,7 @@ def _parse_pool_labels(raw: str) -> list[str] | None:
     return [label.strip() for label in parsed]
 
 
+# stringly: edge
 def _dispatcher_hosts(status: object, org: str) -> list[object] | None:
     version = status.get("version") if isinstance(status, dict) else None
     if (
@@ -210,7 +235,7 @@ def _hosted_decision(
         runs_on=hosted_json,
         quick_runs_on=quick_runs_on if quick_runs_on is not None else hosted_json,
         lease_fallback=hosted_json,
-        reason=reason,
+        detail=reason,
     )
 
 
@@ -240,7 +265,7 @@ def decide_route(
 
     quick_json = _resolve_quick_runs_on(env, hosted_json, fork_pr=False)
 
-    if env.get("FORGE_POOL_MODE", "").strip().lower() == "hosted":
+    if parse_pool_mode(env.get("FORGE_POOL_MODE", "")) is _PoolMode.HOSTED:
         print("::notice title=route::FORGE_POOL_MODE=hosted; routing to hosted")
         return _hosted_decision(
             hosted_json,
@@ -305,7 +330,7 @@ def decide_route(
         runs_on=pool_json,
         quick_runs_on=quick_json,
         lease_fallback=pool_json,
-        reason="pool-eligible",
+        detail="pool-eligible",
     )
 
 

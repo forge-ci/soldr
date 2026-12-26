@@ -12,18 +12,26 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import shutil
+import sys
 import tarfile
 import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from download_catalogued_asset import download_verified as materialize_asset
-from toolchain_asset_query import resolve_metadata
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# pylint: disable-next=wrong-import-position,wrong-import-order
+from _ci_domain import is_windows_host  # noqa: E402
+from download_catalogued_asset import (
+    download_verified as materialize_asset,  # noqa: E402
+)
+from toolchain_asset_query import resolve_metadata  # noqa: E402
 
 CARGO_NEXTEST_RELEASE_PREFIX = "cargo-nextest-"
+_LATEST_TAGS = frozenset({"", "latest"})
+_DRIVE_COLON = ":"
+_NEXTEST_NAMES = frozenset({"cargo-nextest", "cargo-nextest.exe"})
 
 
 @dataclass(frozen=True)
@@ -59,7 +67,7 @@ def query_for_target(target: str) -> CatalogueQuery:
 
 def canonical_catalogue_version(version: str) -> str:
     """Return the semantic release key used by the soldr-toolchain catalog."""
-    if version in {"", "latest"}:
+    if version in _LATEST_TAGS:
         return version
     return version.removeprefix(CARGO_NEXTEST_RELEASE_PREFIX).removeprefix("v")
 
@@ -89,7 +97,9 @@ def sha256(path: Path) -> str:
 
 def safe_member(name: str) -> bool:
     normalized = name.replace("\\", "/")
-    if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
+    if normalized.startswith("/") or (
+        len(normalized) >= 2 and normalized[1] == _DRIVE_COLON
+    ):
         return False
     return ".." not in normalized.split("/")
 
@@ -119,7 +129,7 @@ def extract_verified(archive: Path, destination: Path) -> Path:
         candidates = [
             path
             for path in root.rglob("cargo-nextest*")
-            if path.is_file() and path.name in {"cargo-nextest", "cargo-nextest.exe"}
+            if path.is_file() and path.name in _NEXTEST_NAMES
         ]
         if len(candidates) != 1:
             raise SystemExit(
@@ -128,7 +138,7 @@ def extract_verified(archive: Path, destination: Path) -> Path:
         destination.mkdir(parents=True, exist_ok=True)
         output = destination / candidates[0].name
         shutil.copy2(candidates[0], output)
-        if os.name != "nt":
+        if not is_windows_host():
             output.chmod(output.stat().st_mode | 0o111)
         return output
 

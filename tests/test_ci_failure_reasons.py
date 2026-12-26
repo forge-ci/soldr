@@ -104,7 +104,7 @@ def test_explain_reads_only_failed_jobs_and_survives_a_missing_log():
         jobs, "forge-ci/soldr", "t", failed={"Linux x64"}, fetch=fetch
     )
     assert [item.job for item in reasons] == ["Linux x64"]
-    assert "Run prescribed host validation" in reasons[0].reason
+    assert "Run prescribed host validation" in reasons[0].detail
 
 
 def test_explanations_annotate_but_never_change_the_verdict(monkeypatch):

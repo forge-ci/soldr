@@ -141,13 +141,18 @@ def required_members(target: str) -> list[str]:
     ]
 
 
+_MACHO_TARGET_ARCHES = {
+    "aarch64-apple-darwin": "arm64",
+    "x86_64-apple-darwin": "x86_64",
+}
+_SOLDR_BIN_NAME = "soldr"
+_HELP_CHECK = "help"
+_ZERO_EXIT_CODE = "0"
+
+
 def macho_arch(target: str) -> str | None:
     """Expected Mach-O `cputype` label for darwin targets, else None."""
-    if target == "aarch64-apple-darwin":
-        return "arm64"
-    if target == "x86_64-apple-darwin":
-        return "x86_64"
-    return None
+    return _MACHO_TARGET_ARCHES.get(target)
 
 
 def check_macho_architecture(binary: Path, expected_arch: str) -> None:
@@ -408,7 +413,7 @@ def build_release_guest_script(expected_version: str, wheel_name: str) -> str:
             "fi",
             "",
         ]
-        if name == "soldr":
+        if name == _SOLDR_BIN_NAME:
             # `soldr` is the one binary whose `--version` output format soldr
             # itself controls, so it gets the strict "starts with 'soldr '"
             # + JSON version-match check `check_version_output` runs
@@ -438,7 +443,7 @@ def build_release_guest_script(expected_version: str, wheel_name: str) -> str:
             # control the version-string format of (matching what `run()`
             # checks for them natively elsewhere: exit 0, nothing about
             # stdout content).
-            flag = "--help" if check == "help" else "--version"
+            flag = "--help" if check == _HELP_CHECK else "--version"
             lines += [
                 f"{dest} {flag} >/tmp/{name}.out 2>&1",
                 "RC=$?",
@@ -662,7 +667,7 @@ def verify_collected(collected_dir: Path, *, guest_exit_code: str) -> int:
         if not result.ok:
             failures.append(f"{name}: {result.detail}")
 
-    if guest_exit_code.strip() != "0":
+    if guest_exit_code.strip() != _ZERO_EXIT_CODE:
         failures.append(
             f"guest script exit code {guest_exit_code!r} != '0' "
             "(see the per-check results above for which check failed)"

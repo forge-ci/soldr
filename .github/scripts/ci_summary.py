@@ -62,6 +62,88 @@ def _request_timeout(
     return min(default, remaining)
 
 
+class _GitHubEvent(Enum):
+    PULL_REQUEST = "pull_request"
+    PUSH = "push"
+    WORKFLOW_DISPATCH = "workflow_dispatch"
+    MERGE_GROUP = "merge_group"
+    SCHEDULE = "schedule"
+    OTHER = "other"
+
+
+class _AuthorPermission(Enum):
+    ADMIN = "admin"
+    MAINTAIN = "maintain"
+    WRITE = "write"
+    READ = "read"
+    NONE = "none"
+    UNKNOWN = "unknown"
+
+
+class _JobStatus(Enum):
+    COMPLETED = "completed"
+    OTHER = "other"
+
+
+class _JobConclusion(Enum):
+    SUCCESS = "success"
+    SKIPPED = "skipped"
+    CANCELLED = "cancelled"
+    OTHER = "other"
+
+
+_WRITER_PERMISSIONS = frozenset(
+    {_AuthorPermission.WRITE, _AuthorPermission.MAINTAIN, _AuthorPermission.ADMIN}
+)
+_SUPPORTED_EVENTS = frozenset(
+    {
+        _GitHubEvent.PULL_REQUEST,
+        _GitHubEvent.PUSH,
+        _GitHubEvent.WORKFLOW_DISPATCH,
+        _GitHubEvent.MERGE_GROUP,
+        _GitHubEvent.SCHEDULE,
+    }
+)
+
+
+def parse_github_event(raw: object) -> _GitHubEvent:
+    if isinstance(raw, _GitHubEvent):
+        return raw
+    if isinstance(raw, str):
+        for member in _GitHubEvent:
+            if member is not _GitHubEvent.OTHER and member.value == raw:
+                return member
+    return _GitHubEvent.OTHER
+
+
+def parse_author_permission(raw: object) -> _AuthorPermission:
+    if isinstance(raw, _AuthorPermission):
+        return raw
+    if isinstance(raw, str):
+        for member in _AuthorPermission:
+            if member is not _AuthorPermission.UNKNOWN and member.value == raw:
+                return member
+    return _AuthorPermission.UNKNOWN
+
+
+def parse_job_status(raw: object) -> _JobStatus:
+    return _JobStatus.COMPLETED if raw == "completed" else _JobStatus.OTHER
+
+
+def parse_job_conclusion(raw: object) -> _JobConclusion:
+    if raw == "success":
+        return _JobConclusion.SUCCESS
+    if raw == "skipped":
+        return _JobConclusion.SKIPPED
+    if raw == "cancelled":
+        return _JobConclusion.CANCELLED
+    return _JobConclusion.OTHER
+
+
+def _has_python_tests(needs: JsonDocument) -> bool:
+    return needs.get("python-tests") is not None
+
+
 @dataclass(frozen=True)
 class JsonDocument:
     """A parsed JSON object whose schema the consumers validate field by field."""
@@ -139,7 +221,7 @@ def expected_build_linux_x64(
 class Selection(TypedDict):
     """The resolved mode and identity supplied by the workflow."""
 
-    mode: str
+    mode: Any
     docs_only: bool
     event_name: str
     author_permission: str
@@ -206,10 +288,14 @@ def _resolve_lint_and_build(
     return lint_and_build
 
 
+def _parse_mode(mode: Any) -> Any:
+    return SELECTOR["parse_ci_mode"](mode)
+
+
 def required_jobs(
     adapter: JsonDocument,
     full: JsonDocument,
-    mode: str,
+    mode: Any,
     docs_only: bool,
     skip_lint: bool = False,
     skip_build_linux_x64: bool = False,
@@ -277,12 +363,61 @@ def required_jobs(
     raise ValueError("missing or unknown CI mode")
 
 
+def _event_mode_policy_failures(
+    parsed_event: _GitHubEvent,
+    parsed_permission: _AuthorPermission,
+    parsed_mode: Any,
+    *,
+    trusted: bool,
+) -> list[str]:
+    ci_mode_enum = SELECTOR["CiMode"]
+    failures: list[str] = []
+    if parsed_event not in _SUPPORTED_EVENTS:
+        failures.append("missing or unsupported event")
+    if (
+        parsed_event is _GitHubEvent.PULL_REQUEST
+        and parsed_permission not in _WRITER_PERMISSIONS
+        and parsed_mode is not ci_mode_enum.FULL
+    ):
+        failures.append("external or unresolved author requires full CI")
+    if (
+        parsed_event is _GitHubEvent.WORKFLOW_DISPATCH
+        and parsed_mode is not ci_mode_enum.FULL
+    ):
+        failures.append("candidate dispatch requires full CI")
+    if parsed_event is _GitHubEvent.SCHEDULE and parsed_mode is not ci_mode_enum.FULL:
+        failures.append("nightly schedule requires full CI")
+    if parsed_event is _GitHubEvent.PUSH and parsed_mode is not ci_mode_enum.TEST:
+        # Linux-only post-merge tier; the hosted matrix is nightly/dispatch.
+        failures.append("push to main requires the test tier")
+    if parsed_event is _GitHubEvent.MERGE_GROUP and parsed_mode not in (
+        ci_mode_enum.MINIMAL,
+        ci_mode_enum.FULL,
+    ):
+        failures.append("merge queue requires the linux host lane or full CI")
+    # A trusted merge_group entry is ci-mode's merge-queue credit
+    # (forge-ci/ci.yml#538): the queue tree equals an attested PR head tree.
+    # Only writers can enqueue, and the event carries no PR author, so its
+    # permission is always "unknown" there and is not consulted.
+    trusted_queue = (
+        parsed_event is _GitHubEvent.MERGE_GROUP and parsed_mode is ci_mode_enum.MINIMAL
+    )
+    trusted_pr = (
+        parsed_event is _GitHubEvent.PULL_REQUEST
+        and parsed_mode is ci_mode_enum.MINIMAL
+        and parsed_permission in _WRITER_PERMISSIONS
+    )
+    if trusted and not (trusted_pr or trusted_queue):
+        failures.append("attested skip is limited to a writer's minimal PR")
+    return failures
+
+
 def summary_failures(
     adapter: JsonDocument,
     full: JsonDocument,
     needs: JsonDocument,
     *,
-    mode: str,
+    mode: Any,
     docs_only: bool,
     event_name: str,
     author_permission: str,
@@ -292,42 +427,17 @@ def summary_failures(
     skip_lint: bool = False,
     run_build_linux_x64: bool = True,
 ) -> list[str]:
-    failures = []
-    if event_name not in (
-        "pull_request",
-        "push",
-        "workflow_dispatch",
-        "merge_group",
-        "schedule",
-    ):
-        failures.append("missing or unsupported event")
-    if (
-        event_name == "pull_request"
-        and author_permission not in ("write", "maintain", "admin")
-        and mode != "full"
-    ):
-        failures.append("external or unresolved author requires full CI")
-    if event_name == "workflow_dispatch" and mode != "full":
-        failures.append("candidate dispatch requires full CI")
-    if event_name == "schedule" and mode != "full":
-        failures.append("nightly schedule requires full CI")
-    if event_name == "push" and mode != "test":
-        # Linux-only post-merge tier; the hosted matrix is nightly/dispatch.
-        failures.append("push to main requires the test tier")
-    if event_name == "merge_group" and mode not in ("minimal", "full"):
-        failures.append("merge queue requires the linux host lane or full CI")
-    # A trusted merge_group entry is ci-mode's merge-queue credit
-    # (forge-ci/ci.yml#538): the queue tree equals an attested PR head tree.
-    # Only writers can enqueue, and the event carries no PR author, so its
-    # permission is always "unknown" there and is not consulted.
-    trusted_queue = event_name == "merge_group" and mode == "minimal"
-    trusted_pr = (
-        event_name == "pull_request"
-        and mode == "minimal"
-        and author_permission in ("write", "maintain", "admin")
+    ci_mode_enum = SELECTOR["CiMode"]
+    try:
+        parsed_mode = _parse_mode(mode)
+    except ValueError:
+        parsed_mode = None
+    failures = _event_mode_policy_failures(
+        parse_github_event(event_name),
+        parse_author_permission(author_permission),
+        parsed_mode,
+        trusted=trusted,
     )
-    if trusted and not (trusted_pr or trusted_queue):
-        failures.append("attested skip is limited to a writer's minimal PR")
     # This bit comes from reviewed ci-mode's attestation verifier. It is not
     # evidence furnished by a PR artifact, and never replaces test/full cells.
     build_expected = expected_build_linux_x64(
@@ -346,7 +456,7 @@ def summary_failures(
         skip_build_linux_x64=skip_build,
         event_name=event_name,
     )
-    if "python-tests" in needs.fields:
+    if _has_python_tests(needs):
         jobs.add("python-tests")
     failures += COVERAGE["coverage_failures"](
         COVERAGE["JsonDocument"](
@@ -357,7 +467,7 @@ def summary_failures(
         selected_sha=selected_sha,
     )
     failures += _unexpected_skipped_build_failure(needs, skip_build=skip_build)
-    if mode == "full":
+    if parsed_mode is ci_mode_enum.FULL:
         # Retain the canonical refusal of build-only/blocked execution cells.
         failures += COVERAGE["coverage_failures"](
             COVERAGE["JsonDocument"](full.fields),
@@ -375,11 +485,15 @@ _AUDIT_EXEMPT_PREFIXES = ("CI summary", "Cancel run (", "End-of-queue cache jani
 # CI Pre must never be waited on (tests/test_ci_pre_workflow.py), so it may
 # still be running; once it has finished, its conclusion is audited like any.
 _AUDIT_UNORDERED_PREFIXES = ("CI Pre",)
-_AUDIT_OK = ("success", "skipped")
-# GitHub keeps one *pending* job per concurrency group: a newer run's
-# `cache-janitor` sweep replaces this one (cancel-in-progress: false only
-# protects a running sweep). It validates nothing, so supersession is allowed.
-_AUDIT_SUPERSEDABLE = {"CI Pre / Cache janitor": "cancelled"}
+_AUDIT_OK_CONCLUSIONS = frozenset({_JobConclusion.SUCCESS, _JobConclusion.SKIPPED})
+_AUDIT_SUPERSEDABLE_CONCLUSIONS = {
+    "CI Pre / Cache janitor": _JobConclusion.CANCELLED,
+}
+
+
+# stringly: edge
+def _has_runner_name_field(job: dict) -> bool:
+    return "runner_name" in job
 
 
 def starved_nightly_probe(job: dict, event_name: str) -> bool:
@@ -389,11 +503,11 @@ def starved_nightly_probe(job: dict, event_name: str) -> bool:
     retain the ordinary failure verdict; PR and queue gates never relax.
     """
     return (
-        event_name == "schedule"
+        parse_github_event(event_name) is _GitHubEvent.SCHEDULE
         and job.get("name") == "reld live fetch (macos arm64)"
-        and job.get("status") == "completed"
-        and job.get("conclusion") == "cancelled"
-        and "runner_name" in job
+        and parse_job_status(job.get("status")) is _JobStatus.COMPLETED
+        and parse_job_conclusion(job.get("conclusion")) is _JobConclusion.CANCELLED
+        and _has_runner_name_field(job)
         and job["runner_name"] in (None, "")
         and job.get("runner_id") == 0
         and job.get("steps") == []
@@ -414,14 +528,16 @@ def run_attempt_failures(jobs: list[dict]) -> list[str]:
         name = str(job.get("name", ""))
         if name.startswith(_AUDIT_EXEMPT_PREFIXES):
             continue
-        if job.get("status") != "completed":
+        if parse_job_status(job.get("status")) is not _JobStatus.COMPLETED:
             if name.startswith(_AUDIT_UNORDERED_PREFIXES):
                 continue
             failures.append(f"job {name!r} has not completed ({job.get('status')})")
-        elif job.get("conclusion") not in _AUDIT_OK and (
-            _AUDIT_SUPERSEDABLE.get(name) != job.get("conclusion")
-        ):
-            failures.append(f"job {name!r} concluded {job.get('conclusion')}")
+        else:
+            conclusion = parse_job_conclusion(job.get("conclusion"))
+            if conclusion not in _AUDIT_OK_CONCLUSIONS and (
+                _AUDIT_SUPERSEDABLE_CONCLUSIONS.get(name) is not conclusion
+            ):
+                failures.append(f"job {name!r} concluded {job.get('conclusion')}")
     return failures
 
 
@@ -447,7 +563,7 @@ def explain_audit_failures(audit: list[str], jobs: list[dict]) -> list[str]:
     except Exception as error:  # never let diagnosis change the verdict
         print(f"::warning::CI summary: could not explain failed jobs: {error}")
         return audit
-    reasons = {item.job: item.reason for item in explanations}
+    reasons = {item.job: item.detail for item in explanations}
     write_step_summary(reasons)
     explained = []
     for line in audit:
@@ -521,7 +637,7 @@ def settled_run_attempt_jobs(
             pending = [
                 str(job.get("name", ""))
                 for job in jobs
-                if job.get("status") != "completed"
+                if parse_job_status(job.get("status")) is not _JobStatus.COMPLETED
                 and not str(job.get("name", "")).startswith(
                     _AUDIT_EXEMPT_PREFIXES + _AUDIT_UNORDERED_PREFIXES
                 )
@@ -554,7 +670,7 @@ def settled_run_attempt_jobs(
 def current_selection_failures(
     event: dict | None,
     *,
-    mode: str,
+    mode: Any,
     selected_sha: str,
     permission: str,
     aliases: Any,
@@ -573,12 +689,28 @@ def current_selection_failures(
     except (ValueError, TypeError, KeyError):
         return ["current PR selection is invalid"]
     current_mode, current_sha = selection.mode, selection.checkout_sha
+    ci_mode_enum = SELECTOR["CiMode"]
+    try:
+        parsed_mode = _parse_mode(mode)
+    except ValueError:
+        parsed_mode = None
     failures = []
     if selected_sha.lower() != current_sha:
         failures.append("selected candidate is not the current PR head")
-    ranks = {"minimal": 0, "test": 1, "full": 2}
-    if ranks.get(mode, -1) < ranks[current_mode]:
-        failures.append(f"current PR requires {current_mode} CI; cached mode is {mode}")
+    ranks = {
+        ci_mode_enum.MINIMAL: 0,
+        ci_mode_enum.TEST: 1,
+        ci_mode_enum.FULL: 2,
+    }
+    if ranks.get(parsed_mode, -1) < ranks[current_mode]:
+        cached_label = (
+            parsed_mode.value
+            if parsed_mode is not None and isinstance(parsed_mode, ci_mode_enum)
+            else str(mode)
+        )
+        failures.append(
+            f"current PR requires {current_mode.value} CI; cached mode is {cached_label}"
+        )
     return failures
 
 
@@ -649,16 +781,17 @@ def cancelled_attempt_result(
     selector = needs.get("ci-mode", {})
     cancelled_selector = (
         isinstance(selector, dict)
-        and selector.get("result") == "cancelled"
+        and parse_job_conclusion(selector.get("result")) is _JobConclusion.CANCELLED
         and selector.get("outputs") == {}
         and not _env.get(EnvKey.CI_MODE, "")
     )
-    if not cancelled_selector and _env.get(EnvKey.CI_ATTEMPT_CANCELLED) != "true":
+    if not cancelled_selector and not _env.flag(EnvKey.CI_ATTEMPT_CANCELLED):
         return None
+    allowed_cancelled = _AUDIT_OK_CONCLUSIONS | {_JobConclusion.CANCELLED}
     failures = [
         f"job {name!r} concluded {value.get('result')}"
         for name, value in needs.fields.items()
-        if value.get("result") not in (*_AUDIT_OK, "cancelled")
+        if parse_job_conclusion(value.get("result")) not in allowed_cancelled
     ]
     try:
         jobs = list_run_attempt_jobs(
@@ -673,7 +806,8 @@ def cancelled_attempt_result(
             [
                 (
                     {**job, "conclusion": "skipped"}
-                    if job.get("conclusion") == "cancelled"
+                    if parse_job_conclusion(job.get("conclusion"))
+                    is _JobConclusion.CANCELLED
                     else job
                 )
                 for job in jobs
@@ -709,13 +843,13 @@ def main() -> int:
             return cancelled
         inputs: Selection = {
             "mode": _env.get(EnvKey.CI_MODE, ""),
-            "docs_only": _env.get(EnvKey.DOCS_ONLY, "") == "true",
+            "docs_only": _env.flag(EnvKey.DOCS_ONLY),
             "event_name": _env.get(EnvKey.GITHUB_EVENT_NAME, ""),
             "author_permission": _env.get(EnvKey.AUTHOR_PERMISSION, "unknown"),
             "expected_sha": _env.get(EnvKey.EXPECTED_SHA, ""),
             "selected_sha": _env.get(EnvKey.SELECTED_SHA, ""),
-            "trusted": _env.get(EnvKey.CI_TRUSTED, "") == "true",
-            "skip_lint": _env.get(EnvKey.CI_SKIP_LINT, "") == "true",
+            "trusted": _env.flag(EnvKey.CI_TRUSTED),
+            "skip_lint": _env.flag(EnvKey.CI_SKIP_LINT),
             "run_build_linux_x64": _parse_run_build_linux_x64(needs),
         }
         infrastructure_jobs = []

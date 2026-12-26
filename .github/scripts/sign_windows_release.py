@@ -177,7 +177,7 @@ def access_token() -> str:
     token = completed.stdout.strip()
     if not token:
         raise SigningError("az returned an empty code-signing access token")
-    if _env.get(EnvKey.GITHUB_ACTIONS) == "true":
+    if _env.flag(EnvKey.GITHUB_ACTIONS):
         print(f"::add-mask::{token}", flush=True)
     return token
 

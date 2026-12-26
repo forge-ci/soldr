@@ -7,7 +7,6 @@ import argparse
 import hashlib
 import http.client
 import json
-import os
 import shutil
 import sys
 import tarfile
@@ -17,6 +16,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from dataclasses import asdict, dataclass
+from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator, TypeGuard, TypeVar
 from urllib.parse import urlsplit
@@ -32,7 +32,11 @@ from catalogue_http import (
 )
 
 # Use regular-file capture without an installed Python dependency.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# pylint: disable-next=wrong-import-position,wrong-import-order
+from _ci_domain import is_windows_host  # noqa: E402
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
@@ -40,6 +44,43 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
 
 CATALOGUE_V2_DOC_NAME = "catalogue.v2.json"
 CATALOGUE_V2_URL_ENV_VAR = "SOLDR_TOOLCHAIN_CATALOGUE_V2_URL"
+
+
+class _CataloguedTool(Enum):
+    CARGO_DYLINT = "cargo-dylint"
+    DYLINT_LINK = "dylint-link"
+    OTHER = "other"
+
+
+def parse_catalogued_tool(raw: str) -> _CataloguedTool:
+    if raw == "cargo-dylint":
+        return _CataloguedTool.CARGO_DYLINT
+    if raw == "dylint-link":
+        return _CataloguedTool.DYLINT_LINK
+    return _CataloguedTool.OTHER
+
+
+_ASSETS_BRANCH = "assets"
+_PUBLIC_SLOTS = frozenset({"public-a", "public-b"})
+_DRIVE_COLON = ":"
+
+
+def _valid_publication_source(source: JsonObject) -> bool:
+    return (
+        source.get("branch") == _ASSETS_BRANCH
+        and valid_git_object(source.get("commit"))
+        and valid_git_object(source.get("tree"))
+    )
+
+
+def _valid_publication_slot(slot: JsonObject) -> bool:
+    return (
+        slot.get("slot") in _PUBLIC_SLOTS
+        and valid_git_object(slot.get("commit"))
+        and valid_git_object(slot.get("tree"))
+    )
+
+
 SUPPORTED_TARGETS = {
     "x86_64-pc-windows-msvc",
     "aarch64-pc-windows-msvc",
@@ -381,11 +422,7 @@ def validate_publication_state(  # noqa: C901
         required={"branch", "commit", "tree"},
         label="publication state source",
     )
-    if (
-        source.get("branch") != "assets"
-        or not valid_git_object(source.get("commit"))
-        or not valid_git_object(source.get("tree"))
-    ):
+    if not _valid_publication_source(source):
         raise SystemExit("publication state has invalid source identity")
 
     slots: list[JsonObject] = []
@@ -395,11 +432,7 @@ def validate_publication_state(  # noqa: C901
             required={"slot", "commit", "tree"},
             label=f"publication state {slot_name}",
         )
-        if (
-            slot.get("slot") not in {"public-a", "public-b"}
-            or not valid_git_object(slot.get("commit"))
-            or not valid_git_object(slot.get("tree"))
-        ):
+        if not _valid_publication_slot(slot):
             raise SystemExit(f"publication state has invalid {slot_name} slot")
         slots.append(slot)
     if slots[0]["slot"] == slots[1]["slot"]:
@@ -794,7 +827,9 @@ def download_verified(entry: JsonObject, output: Path) -> None:
 
 def safe_member(name: str) -> bool:
     normalized = name.replace("\\", "/")
-    if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
+    if normalized.startswith("/") or (
+        len(normalized) >= 2 and normalized[1] == _DRIVE_COLON
+    ):
         return False
     return ".." not in PurePosixPath(normalized).parts
 
@@ -855,7 +890,7 @@ def extract_binary(archive: Path, *, tool: str, target: str, output_dir: Path) -
     output = output_dir / expected
     temporary = output.with_suffix(output.suffix + ".part")
     temporary.write_bytes(payload)
-    if os.name != "nt":
+    if not is_windows_host():
         temporary.chmod(mode | 0o111)
     temporary.replace(output)
     return output
@@ -882,15 +917,19 @@ def _delegated_to_msvc_linker(tool: str, output: str) -> bool:
     smoke can establish for a tool that has no version surface of its own.
     (The version string is already not checked for `dylint-link` below.)
     """
-    return tool == "dylint-link" and MSVC_LINKER_BANNER in output
+    return (
+        parse_catalogued_tool(tool) is _CataloguedTool.DYLINT_LINK
+        and MSVC_LINKER_BANNER in output
+    )
 
 
 def smoke_version(binary: Path, *, tool: str, version: str, target: str) -> str:
+    parsed_tool = parse_catalogued_tool(tool)
     arguments = [str(binary), "--version"]
-    if tool == "cargo-dylint":
+    if parsed_tool is _CataloguedTool.CARGO_DYLINT:
         arguments = [str(binary), "dylint", "--version"]
     environment = _env.snapshot()
-    if tool == "dylint-link":
+    if parsed_tool is _CataloguedTool.DYLINT_LINK:
         environment["RUSTUP_TOOLCHAIN"] = f"nightly-{target}"
     result = run_captured(
         arguments,
@@ -903,7 +942,10 @@ def smoke_version(binary: Path, *, tool: str, version: str, target: str) -> str:
     output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part)
     if _delegated_to_msvc_linker(tool, output):
         return output
-    wrong_version = tool != "dylint-link" and version.removeprefix("v") not in output
+    wrong_version = (
+        parsed_tool is not _CataloguedTool.DYLINT_LINK
+        and version.removeprefix("v") not in output
+    )
     if result.returncode != 0 or wrong_version:
         raise SystemExit(
             f"{tool} smoke failed: exit={result.returncode}, output={output!r}"

@@ -39,7 +39,11 @@ import argparse
 import json
 import sys
 from dataclasses import asdict, dataclass
+from enum import Enum
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -109,6 +113,40 @@ class MatrixCell:
     name: str
 
 
+class BuildOutcome(Enum):
+    SUCCESS = "success"
+    FAILURE = "failure"
+    CANCELLED = "cancelled"
+    SKIPPED = "skipped"
+    OTHER = "other"
+
+
+class CellStatus(Enum):
+    PASS = "pass"
+    FAIL = "fail"
+    KNOWN_GAP_PASS = "known-gap-pass"
+    KNOWN_GAP_FAIL = "known-gap-fail"
+
+
+def parse_build_outcome(raw: str) -> BuildOutcome:
+    for member in BuildOutcome:
+        if member is not BuildOutcome.OTHER and member.value == raw:
+            return member
+    return BuildOutcome.OTHER
+
+
+def parse_cell_status(raw: str) -> CellStatus:
+    for member in CellStatus:
+        if member.value == raw:
+            return member
+    return CellStatus.FAIL
+
+
+# stringly: edge
+def _cell_status_wire(status: CellStatus) -> str:
+    return status.value
+
+
 @dataclass(frozen=True)
 class CellResult:
     """One cell's verdict row, serialized as the per-cell result JSON."""
@@ -122,12 +160,20 @@ class CellResult:
     abi: str
     alias: str
     known_gap: bool
-    gap_reason: str
-    build_outcome: str
+    gap_note: str
+    build_outcome: BuildOutcome
     expected_format: str
     detected_format: str
     format_ok: bool
-    status: str
+    status: CellStatus
+
+    # stringly: edge
+    def to_json(self) -> str:
+        data = asdict(self)
+        data["gap_reason"] = data.pop("gap_note")
+        data["build_outcome"] = self.build_outcome.value
+        data["status"] = self.status.value
+        return json.dumps(data, separators=(",", ":"))
 
 
 @dataclass(frozen=True)
@@ -232,6 +278,32 @@ def target_spec(target: str) -> TargetSpec:
     raise KeyError(f"unknown target triple: {target}")
 
 
+class _TargetAbi(Enum):
+    GNULLVM = "gnullvm"
+    GNU = "gnu"
+    OTHER = "other"
+
+
+class _TargetOs(Enum):
+    WINDOWS = "windows"
+    OTHER = "other"
+
+
+def parse_target_abi(raw: str) -> _TargetAbi:
+    if raw == "gnullvm":
+        return _TargetAbi.GNULLVM
+    if raw == "gnu":
+        return _TargetAbi.GNU
+    return _TargetAbi.OTHER
+
+
+def parse_target_os(raw: str) -> _TargetOs:
+    return _TargetOs.WINDOWS if raw == "windows" else _TargetOs.OTHER
+
+
+_BOTH_HOST_ARCHES = "both"
+
+
 def known_gap(host_os: str, target: str) -> str:
     """The reason *target* is a known gap from *host_os*, or "" when supported.
 
@@ -239,16 +311,21 @@ def known_gap(host_os: str, target: str) -> str:
     path works — but `gnullvm` is unsupported from every host.
     """
     spec = target_spec(target)
-    if spec.abi == "gnullvm":
+    abi = parse_target_abi(spec.abi)
+    if abi is _TargetAbi.GNULLVM:
         return GNULLVM_GAP
-    if spec.abi == "gnu" and spec.target_os == "windows" and host_os != "windows":
+    if (
+        abi is _TargetAbi.GNU
+        and parse_target_os(spec.target_os) is _TargetOs.WINDOWS
+        and parse_target_os(host_os) is not _TargetOs.WINDOWS
+    ):
         return GNU_FROM_NON_WINDOWS_GAP
     return ""
 
 
 def _host_arches(host_arch: str) -> tuple[str, ...]:
     """Resolve the `--host-arch` selector into the host arches to sweep."""
-    if host_arch == "both":
+    if host_arch == _BOTH_HOST_ARCHES:
         return HOST_ARCHES
     if host_arch in HOST_ARCHES:
         return (host_arch,)
@@ -320,12 +397,13 @@ def evaluate_cell(
     if binary is not None and binary.is_file():
         detected = binary_format(binary.read_bytes()[:4])
     format_ok = detected == expected
-    ok = build_outcome == "success" and format_ok
+    outcome = parse_build_outcome(build_outcome)
+    ok = outcome is BuildOutcome.SUCCESS and format_ok
 
     if gap:
-        status = "known-gap-pass" if ok else "known-gap-fail"
+        status = CellStatus.KNOWN_GAP_PASS if ok else CellStatus.KNOWN_GAP_FAIL
     else:
-        status = "pass" if ok else "fail"
+        status = CellStatus.PASS if ok else CellStatus.FAIL
 
     return CellResult(
         schema_version=SCHEMA_VERSION,
@@ -337,8 +415,8 @@ def evaluate_cell(
         abi=spec.abi,
         alias=spec.alias,
         known_gap=bool(gap),
-        gap_reason=gap,
-        build_outcome=build_outcome,
+        gap_note=gap,
+        build_outcome=outcome,
         expected_format=expected,
         detected_format=detected or "",
         format_ok=format_ok,
@@ -347,10 +425,10 @@ def evaluate_cell(
 
 
 _STATUS_ICON = {
-    "pass": "✅",
-    "fail": "❌",
-    "known-gap-fail": "⚠️",
-    "known-gap-pass": "🎉",
+    CellStatus.PASS: "✅",
+    CellStatus.FAIL: "❌",
+    CellStatus.KNOWN_GAP_FAIL: "⚠️",
+    CellStatus.KNOWN_GAP_PASS: "🎉",
 }
 
 
@@ -376,14 +454,16 @@ def render_summary(results: list[CellResult]) -> Summary:
     resolved_gaps = 0
     for row in rows:
         status = row.status
-        if status == "fail":
+        if status is CellStatus.FAIL:
             real_failures += 1
-        if status == "known-gap-pass":
+        if status is CellStatus.KNOWN_GAP_PASS:
             resolved_gaps += 1
         icon = _STATUS_ICON.get(status, "?")
-        detail = row.gap_reason if row.known_gap else _detail(row)
+        detail = row.gap_note if row.known_gap else _detail(row)
         host = f"{row.host_os}-{row.host_arch}"
-        lines.append(f"| {host} | {row.target} | {icon} {status} | {detail} |")
+        lines.append(
+            f"| {host} | {row.target} | {icon} {_cell_status_wire(status)} | {detail} |"
+        )
 
     lines += [
         "",
@@ -400,9 +480,9 @@ def render_summary(results: list[CellResult]) -> Summary:
 
 def _detail(row: CellResult) -> str:
     """One-line explanation of a non-gap row's outcome for the grid."""
-    if row.status == "pass":
+    if row.status is CellStatus.PASS:
         return f"built {row.detected_format}"
-    if row.build_outcome != "success":
+    if row.build_outcome is not BuildOutcome.SUCCESS:
         return "build step failed"
     return (
         f"format mismatch: expected {row.expected_format}, "
@@ -427,12 +507,12 @@ def load_results(results_dir: Path) -> list[CellResult]:
                     abi=payload["abi"],
                     alias=payload["alias"],
                     known_gap=payload["known_gap"],
-                    gap_reason=payload["gap_reason"],
-                    build_outcome=payload["build_outcome"],
+                    gap_note=payload["gap_reason"],
+                    build_outcome=parse_build_outcome(payload["build_outcome"]),
                     expected_format=payload["expected_format"],
                     detected_format=payload["detected_format"],
                     format_ok=payload["format_ok"],
-                    status=payload["status"],
+                    status=parse_cell_status(payload["status"]),
                 )
             )
     return rows
@@ -440,10 +520,11 @@ def load_results(results_dir: Path) -> list[CellResult]:
 
 def _parse_bool(value: str) -> bool:
     """Parse a GitHub Actions boolean input ("true"/"false") strictly."""
-    lowered = value.strip().lower()
-    if lowered in ("true", "1", "yes"):
+    if not value.strip():
+        return False
+    if _env.flag_value(value):
         return True
-    if lowered in ("false", "0", "no", ""):
+    if _env.is_off_value(value):
         return False
     raise ValueError(f"expected a boolean, got {value!r}")
 
@@ -487,8 +568,10 @@ def cmd_verify_binary(args: argparse.Namespace) -> int:
     except KeyError as exc:
         print(f"cross_stress_matrix: {exc}", file=sys.stderr)
         return 2
-    payload = json.dumps(asdict(row), separators=(",", ":"))
-    print(f"{row.host_os}-{row.host_arch} {row.target}: {row.status}")
+    payload = row.to_json()
+    print(
+        f"{row.host_os}-{row.host_arch} {row.target}: {_cell_status_wire(row.status)}"
+    )
     if args.output:
         Path(args.output).write_text(payload + "\n", encoding="utf-8")
     return 0

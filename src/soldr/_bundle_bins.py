@@ -45,6 +45,7 @@ import sys
 import tarfile
 import zipfile
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, Sequence, cast
 
@@ -52,7 +53,13 @@ from typing import Any, Callable, Optional, Protocol, Sequence, cast
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 
-if __package__ == "soldr":
+
+# stringly: edge
+def _is_soldr_package() -> bool:
+    return __package__ == "soldr"
+
+
+if _is_soldr_package():
     from ._process import run_captured
     from ._toml import available as _toml_available
     from ._toml import loads_optional as _toml_loads_optional
@@ -102,6 +109,31 @@ _FEATURE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_+./-]*")
 _BIN_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
+class LinuxLibc(Enum):
+    MUSL = "musl"
+
+
+class WheelScheme(Enum):
+    SCRIPTS = "scripts"
+    PLATLIB = "platlib"
+    PURELIB = "purelib"
+    DATA = "data"
+    HEADERS = "headers"
+
+
+def parse_linux_libc(raw: str) -> Optional[LinuxLibc]:
+    if raw == "musl":
+        return LinuxLibc.MUSL
+    return None
+
+
+def parse_wheel_scheme(raw: str) -> Optional[WheelScheme]:
+    for member in WheelScheme:
+        if member.value == raw:
+            return member
+    return None
+
+
 class BundleBinsError(RuntimeError):
     """A ``bundle-bins`` configuration or staging failure."""
 
@@ -114,7 +146,7 @@ class BundleBin:
     package: Optional[str] = None
     dest: str = DEFAULT_DEST
     features: "tuple[str, ...]" = ()
-    linux_libc: Optional[str] = None
+    linux_libc: Optional[LinuxLibc] = None
     rename: Optional[str] = None
 
     def staged_name(self, executable: Path) -> str:
@@ -233,6 +265,24 @@ def _fallback_entries(text: str) -> "list[object]":  # noqa: C901
     return entries
 
 
+def _parse_linux_libc_field(
+    where: str, raw_map: "dict[str, object]"
+) -> Optional[LinuxLibc]:
+    linux_libc_raw = raw_map.get("linux-libc")
+    if linux_libc_raw is None:
+        return None
+    if not isinstance(linux_libc_raw, str):
+        raise BundleBinsError(
+            f"{where} `linux-libc` must be one of {', '.join(LINUX_LIBCS)}; got {linux_libc_raw!r}"
+        )
+    linux_libc = parse_linux_libc(linux_libc_raw)
+    if linux_libc is None:
+        raise BundleBinsError(
+            f"{where} `linux-libc` must be one of {', '.join(LINUX_LIBCS)}; got {linux_libc_raw!r}"
+        )
+    return linux_libc
+
+
 def _parse_entry(index: int, raw: object) -> BundleBin:
     where = f"[{_SECTION}] {BUNDLE_BINS_KEY}[{index}]"
     if not isinstance(raw, dict):
@@ -266,13 +316,7 @@ def _parse_entry(index: int, raw: object) -> BundleBin:
         for feature in cast("list[object]", features)
         if isinstance(feature, str)
     )
-    linux_libc = raw_map.get("linux-libc")
-    if linux_libc is not None and (
-        not isinstance(linux_libc, str) or linux_libc not in LINUX_LIBCS
-    ):
-        raise BundleBinsError(
-            f"{where} `linux-libc` must be one of {', '.join(LINUX_LIBCS)}; got {linux_libc!r}"
-        )
+    linux_libc = _parse_linux_libc_field(where, raw_map)
     rename = raw_map.get("rename")
     if rename is not None and (
         not isinstance(rename, str) or not _BIN_NAME.fullmatch(rename)
@@ -339,7 +383,7 @@ def _host_linux_triple() -> Optional[str]:
 def entry_target_args(entry: BundleBin, target_args: Sequence[str]) -> "list[str]":
     """The ``--target`` for one bin: the wheel's, retargeted to musl for a
     ``linux-libc = "musl"`` entry on a Linux wheel."""
-    if entry.linux_libc != "musl":
+    if entry.linux_libc is not LinuxLibc.MUSL:
         return list(target_args)
     wheel_target = (
         target_args[1]
@@ -392,6 +436,7 @@ def assert_static_elf(entry: BundleBin, executable: Path) -> None:
                     )
 
 
+# stringly: edge
 def executable_from_messages(stdout: str, bin_name: str) -> Path:
     """Find the bin's executable in Cargo's JSON message stream."""
     found: Optional[Path] = None
@@ -455,20 +500,21 @@ def build_bundle_bin(
         raise BundleBinsError(
             f"bundled bin `{entry.bin}` was reported at {executable}, which is not a file"
         )
-    if entry.linux_libc == "musl" and "-linux-musl" in " ".join(command):
+    if entry.linux_libc is LinuxLibc.MUSL and "-linux-musl" in " ".join(command):
         assert_static_elf(entry, executable)
     return executable
 
 
 def wheel_arcname(prefix: str, dest: str, filename: str, root_is_purelib: bool) -> str:
     """Map an install scheme destination to its path inside the wheel."""
-    scheme, _, subdir = dest.partition("/")
+    scheme_raw, _, subdir = dest.partition("/")
+    scheme = parse_wheel_scheme(scheme_raw)
     parts = [part for part in (subdir, filename) if part]
-    if (scheme == "platlib" and not root_is_purelib) or (
-        scheme == "purelib" and root_is_purelib
+    if (scheme is WheelScheme.PLATLIB and not root_is_purelib) or (
+        scheme is WheelScheme.PURELIB and root_is_purelib
     ):
         return "/".join(parts)
-    return "/".join([f"{prefix}.data", scheme, *parts])
+    return "/".join([f"{prefix}.data", scheme_raw, *parts])
 
 
 def _record_row(name: str, data: bytes) -> "list[str]":
@@ -493,6 +539,7 @@ def _dist_info_directory(names: "Sequence[str]") -> str:
     return candidates[0]
 
 
+# stringly: edge
 def _root_is_purelib(wheel_metadata: str) -> bool:
     for line in wheel_metadata.splitlines():
         key, separator, value = line.partition(":")

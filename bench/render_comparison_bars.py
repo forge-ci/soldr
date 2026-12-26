@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sys
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -168,10 +169,16 @@ def find_row(
     return None
 
 
+class ScaleSource(Enum):
+    COLD = "cold"
+    WARM = "warm"
+    NONE = "none"
+
+
 @dataclass(frozen=True)
 class ScaleMax:
     value: float
-    source: str
+    source: ScaleSource
 
 
 @dataclass(frozen=True)
@@ -214,7 +221,7 @@ def cold_max_for_section(
         if isinstance(value, (int, float)) and value > 0:
             cold_values.append(float(value))
     if cold_values:
-        return ScaleMax(max(cold_values), "cold")
+        return ScaleMax(max(cold_values), ScaleSource.COLD)
 
     warm_values = []
     for tool in TOOL_ORDER:
@@ -223,8 +230,8 @@ def cold_max_for_section(
         if isinstance(value, (int, float)) and value > 0:
             warm_values.append(float(value))
     if warm_values:
-        return ScaleMax(max(warm_values), "warm")
-    return ScaleMax(1.0, "none")
+        return ScaleMax(max(warm_values), ScaleSource.WARM)
+    return ScaleMax(1.0, ScaleSource.NONE)
 
 
 @dataclass(frozen=True)
@@ -384,9 +391,9 @@ def render_benchmark(doc: ComparisonDocument, benchmark: str) -> Path:
                 fill="#f85149",
             )
 
-        if scale_max.source == "cold":
+        if scale_max.source is ScaleSource.COLD:
             scale_note = f"100% = cold max {seconds_label(scale_max.value)}"
-        elif scale_max.source == "warm":
+        elif scale_max.source is ScaleSource.WARM:
             scale_note = (
                 f"100% = warm max {seconds_label(scale_max.value)} (no cold data)"
             )

@@ -520,8 +520,7 @@ def container_workdir(source_root: Path, repo_root: Path) -> str:
 
 
 def tty_enabled() -> bool:
-    value = _env.get(EnvKey.SOLDR_PERF_LOCAL_TTY, "").strip().lower()
-    return value in ("1", "true", "yes")
+    return _env.flag(EnvKey.SOLDR_PERF_LOCAL_TTY)
 
 
 def container_argv(argv: list[str]) -> list[str]:
@@ -722,11 +721,7 @@ def create_command(runner: Runner, image_id: str) -> list[str]:
 
 
 def ptrace_enabled() -> bool:
-    return _env.get(EnvKey.SOLDR_PERF_LOCAL_PTRACE, "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    )
+    return _env.flag(EnvKey.SOLDR_PERF_LOCAL_PTRACE)
 
 
 def exec_command(

@@ -173,7 +173,7 @@ class RustLintCheck:
 @dataclass(frozen=True)
 class SelectedChecks:
     checks: tuple[RustLintCheck, ...]
-    skip_reason: str | None
+    skip_note: str | None
     skipped_count: int
 
 
@@ -447,11 +447,11 @@ def select_checks(
     )
     checks = longest_first(checks, host)
     if _env.flag(EnvKey.SOLDR_PUSH_RUST_LINT_NO_SKIP):
-        return SelectedChecks(checks=checks, skip_reason=None, skipped_count=0)
+        return SelectedChecks(checks=checks, skip_note=None, skipped_count=0)
     if not reaches_rust_compile(changed):
         return SelectedChecks(
             checks=(),
-            skip_reason=(
+            skip_note=(
                 "rust lint: SKIPPED (soldr#4570) -- no change reaches a Rust compile "
                 "(workflows, docs, Python tests or the ci-lint pin only)"
             ),
@@ -459,7 +459,7 @@ def select_checks(
         )
     reason = skip_reason(root, changed)
     if reason is None:
-        return SelectedChecks(checks=checks, skip_reason=None, skipped_count=0)
+        return SelectedChecks(checks=checks, skip_note=None, skipped_count=0)
     selected: list[RustLintCheck] = []
     skipped = 0
     for check in checks:
@@ -469,7 +469,7 @@ def select_checks(
         selected.append(check)
     return SelectedChecks(
         checks=tuple(selected),
-        skip_reason=reason,
+        skip_note=reason,
         skipped_count=skipped,
     )
 
@@ -1033,9 +1033,9 @@ def run_rust_lint() -> int:
         raise ValueError("Soldr rustc did not report a host target")
     changed = changed_paths(ROOT)
     plan = select_checks(targets, host, ROOT, changed)
-    if plan.skip_reason is not None and plan.skipped_count:
+    if plan.skip_note is not None and plan.skipped_count:
         print(
-            f"{plan.skip_reason} [skipped {plan.skipped_count} check(s)]",
+            f"{plan.skip_note} [skipped {plan.skipped_count} check(s)]",
             flush=True,
         )
     if not plan.checks:

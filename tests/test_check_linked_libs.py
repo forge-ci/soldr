@@ -258,7 +258,7 @@ def test_check_binary_passes_a_compliant_elf(tmp_path: Path) -> None:
     binary.write_bytes(build_elf64(["libc.so.6", "libm.so.6"]))
     result = check_linked_libs.check_binary(binary)
     assert result is not None
-    assert result.kind == "elf"
+    assert result.kind is check_linked_libs.BinaryFormat.ELF
     assert result.linked == ("libc.so.6", "libm.so.6")
     assert result.offenders == ()
 
@@ -268,7 +268,7 @@ def test_check_binary_fails_an_elf_with_a_vendored_dependency(tmp_path: Path) ->
     binary.write_bytes(build_elf64(["libc.so.6", "liblzma.so.5"]))
     result = check_linked_libs.check_binary(binary)
     assert result is not None
-    assert result.kind == "elf"
+    assert result.kind is check_linked_libs.BinaryFormat.ELF
     assert result.offenders == ("liblzma.so.5",)
 
 

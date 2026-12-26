@@ -254,13 +254,19 @@ class Pep517Pyo3PolicyTest(unittest.TestCase):
         )
 
     def test_verbose_build_prints_full_session_stats(self) -> None:
-        self.assertEqual(self.backend._stats_mode({"PIP_VERBOSE": "1"}), "full")
-        self.assertEqual(self.backend._stats_mode({"SOLDR_PEP517_STATS": "off"}), "off")
+        self.assertEqual(
+            self.backend._stats_mode({"PIP_VERBOSE": "1"}),
+            self.backend._StatsMode.FULL,
+        )
+        self.assertEqual(
+            self.backend._stats_mode({"SOLDR_PEP517_STATS": "off"}),
+            self.backend._StatsMode.OFF,
+        )
         self.assertEqual(
             self.backend._stats_mode(
                 {"PIP_VERBOSE": "1", "SOLDR_PEP517_STATS": "short"}
             ),
-            "short",
+            self.backend._StatsMode.SHORT,
         )
 
         def fake_run(command, **kwargs):

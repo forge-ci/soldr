@@ -796,7 +796,7 @@ class MuslBundleBinTest(unittest.TestCase):
                 bin="demo-cli",
                 package="demo",
                 features=("wheel", "tls/vendored"),
-                linux_libc="musl",
+                linux_libc=self.helper.LinuxLibc.MUSL,
             ),
             self.helper.BundleBin(bin="helper"),
         ]
@@ -818,7 +818,7 @@ class MuslBundleBinTest(unittest.TestCase):
 
     def test_command_passes_features_and_retargets_only_linux(self) -> None:
         musl = self.helper.BundleBin(
-            bin="demo-cli", features=("wheel",), linux_libc="musl"
+            bin="demo-cli", features=("wheel",), linux_libc=self.helper.LinuxLibc.MUSL
         )
         plain = self.helper.BundleBin(bin="helper")
         retarget = self.helper.entry_target_args
@@ -867,7 +867,9 @@ class MuslBundleBinTest(unittest.TestCase):
         )
 
     def test_a_musl_bin_must_be_static(self) -> None:
-        entry = self.helper.BundleBin(bin="demo-cli", linux_libc="musl")
+        entry = self.helper.BundleBin(
+            bin="demo-cli", linux_libc=self.helper.LinuxLibc.MUSL
+        )
         command = ["soldr", "build", "--target", "x86_64-unknown-linux-musl"]
         with tempfile.TemporaryDirectory() as raw:
             executable = Path(raw) / "demo-cli"

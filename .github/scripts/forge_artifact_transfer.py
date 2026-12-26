@@ -30,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -70,11 +71,38 @@ class DaemonHandoffResult:
     sha256: str
 
 
+class TransferMode(Enum):
+    DIRECT = "direct"
+    DIRECT_R2 = "direct-r2"
+    DAEMON = "daemon"
+    REDIRECT_R2 = "redirect-r2"
+    STREAM_SPOOL = "stream-spool"
+    LOCAL_LAN = "local-lan"
+    LEASE_REDIRECT_R2 = "redirect_r2"
+    LEASE_STREAM = "stream_lease"
+    LEASE_R2_DIRECT = "r2_direct"
+    UNKNOWN = "unknown"
+
+
+def parse_transfer_mode(raw: TransferMode | str) -> TransferMode:
+    if isinstance(raw, TransferMode):
+        return raw
+    for member in TransferMode:
+        if member is not TransferMode.UNKNOWN and member.value == raw:
+            return member
+    return TransferMode.UNKNOWN
+
+
+# stringly: edge
+def _transfer_mode_wire(mode: TransferMode) -> str:
+    return mode.value
+
+
 @dataclass(frozen=True)
 class UploadResult:
     size_bytes: int
     sha256: str
-    mode: str = "direct"
+    mode: TransferMode = TransferMode.DIRECT
 
 
 @dataclass(frozen=True)
@@ -138,7 +166,7 @@ class StreamAttempt:
 class DownloadResult:
     size_bytes: int
     sha256: str
-    mode: str
+    mode: TransferMode
 
 
 @dataclass(frozen=True)
@@ -149,7 +177,7 @@ class LocalLanFetchResult:
 
 @dataclass(frozen=True)
 class LeaseResponse:
-    mode: str
+    mode: TransferMode
     url: str | None
     stream_url: str | None
     sha256: str | None
@@ -164,7 +192,7 @@ class NativeRunResult:
 
 @dataclass(frozen=True)
 class NativeTelemetry:
-    mode: str
+    mode: TransferMode
     size_bytes: int
 
 
@@ -183,8 +211,7 @@ def _default_daemon_url() -> str | None:
 
 
 def _default_use_oidc() -> bool:
-    raw = _env.get(EnvKey.FORGE_ARTIFACT_USE_OIDC, "").strip().lower()
-    return raw in ("1", "true", "yes")
+    return _env.flag(EnvKey.FORGE_ARTIFACT_USE_OIDC)
 
 
 def _oidc_env_available() -> bool:
@@ -622,7 +649,7 @@ def _complete_direct_r2_upload(
     return UploadResult(
         size_bytes=file_digest.size_bytes,
         sha256=file_digest.sha256,
-        mode="direct-r2",
+        mode=TransferMode.DIRECT_R2,
     )
 
 
@@ -702,7 +729,7 @@ def upload_direct_streaming(
     return UploadResult(
         size_bytes=file_digest.size_bytes,
         sha256=file_digest.sha256,
-        mode="direct",
+        mode=TransferMode.DIRECT,
     )
 
 
@@ -841,44 +868,51 @@ def _parse_last_json_object(stdout: str) -> object:
     return None
 
 
+# stringly: edge
 def _normalize_handoff_mode(
-    via: str | None, raw_mode: str | None, default_mode: str
-) -> str:
+    via: str | None, raw_mode: str | None, default_mode: TransferMode | str
+) -> TransferMode:
     if via in ("direct_r2", "direct-r2") or raw_mode in ("direct_r2", "direct-r2"):
-        return "direct-r2"
+        return TransferMode.DIRECT_R2
     if via == "daemon":
-        return "daemon"
+        return TransferMode.DAEMON
     if via in ("direct_upload", "direct"):
-        return "direct"
-    return default_mode
+        return TransferMode.DIRECT
+    return parse_transfer_mode(default_mode)
 
 
-def _parse_native_handoff_telemetry(stdout: str, default_mode: str) -> NativeTelemetry:
+def _parse_native_handoff_telemetry(
+    stdout: str, default_mode: TransferMode | str
+) -> NativeTelemetry:
+    fallback = parse_transfer_mode(default_mode)
     parsed = _parse_last_json_object(stdout)
     if isinstance(parsed, dict):
         via = _optional_str(parsed.get("via"))
         raw_mode = _optional_str(parsed.get("mode"))
-        mode = _normalize_handoff_mode(via, raw_mode, default_mode)
+        mode = _normalize_handoff_mode(via, raw_mode, fallback)
         size_bytes = _optional_int(parsed.get("size_bytes")) or 0
         return NativeTelemetry(mode=mode, size_bytes=size_bytes)
-    return NativeTelemetry(mode=default_mode, size_bytes=0)
+    return NativeTelemetry(mode=fallback, size_bytes=0)
 
 
+# stringly: edge
 def _parse_native_fetch_telemetry(stdout: str) -> NativeTelemetry:
     parsed = _parse_last_json_object(stdout)
     if isinstance(parsed, dict):
         raw_mode = _optional_str(parsed.get("mode"))
         if raw_mode in ("r2_direct", "redirect_r2", "redirect-r2"):
-            mode = "redirect-r2"
+            mode = TransferMode.REDIRECT_R2
         elif raw_mode in ("stream_lease", "stream_spool", "stream-spool"):
-            mode = "stream-spool"
+            mode = TransferMode.STREAM_SPOOL
         elif raw_mode in ("local_lan", "local-lan"):
-            mode = "local-lan"
+            mode = TransferMode.LOCAL_LAN
         else:
-            mode = raw_mode or "redirect-r2"
+            mode = (
+                parse_transfer_mode(raw_mode) if raw_mode else TransferMode.REDIRECT_R2
+            )
         size_bytes = _optional_int(parsed.get("size_bytes")) or 0
         return NativeTelemetry(mode=mode, size_bytes=size_bytes)
-    return NativeTelemetry(mode="redirect-r2", size_bytes=0)
+    return NativeTelemetry(mode=TransferMode.REDIRECT_R2, size_bytes=0)
 
 
 def _run_native_handoff(
@@ -887,10 +921,10 @@ def _run_native_handoff(
     cmd = _build_native_handoff_cmd(native, args, token=token)
     res = _run_native_cmd(cmd)
     if res.returncode == 0:
-        default_mode = "daemon" if args.daemon_url else "direct"
+        default_mode = TransferMode.DAEMON if args.daemon_url else TransferMode.DIRECT
         telem = _parse_native_handoff_telemetry(res.stdout, default_mode)
         print(
-            f"[forge-artifact] action=handoff mode={telem.mode} "
+            f"[forge-artifact] action=handoff mode={_transfer_mode_wire(telem.mode)} "
             f"key={args.key} handoff_ms={res.elapsed_ms} "
             f"bytes={telem.size_bytes} sha256_ok=true"
         )
@@ -1001,7 +1035,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         )
         elapsed_ms = int((time.monotonic() - start) * 1000)
         print(
-            f"[forge-artifact] action=handoff mode={upload_res.mode} "
+            f"[forge-artifact] action=handoff mode={_transfer_mode_wire(upload_res.mode)} "
             f"key={args.key} handoff_ms={elapsed_ms} "
             f"bytes={upload_res.size_bytes} sha256_ok=true"
         )
@@ -1068,7 +1102,7 @@ def _stream_download(
                 return DownloadResult(
                     size_bytes=offset,
                     sha256=hasher.hexdigest(),
-                    mode="stream-spool",
+                    mode=TransferMode.STREAM_SPOOL,
                 )
             finally:
                 resp.close()
@@ -1099,7 +1133,7 @@ def _download_plain_once(url: str, dest_file: Path) -> DownloadResult:
     return DownloadResult(
         size_bytes=total,
         sha256=hasher.hexdigest(),
-        mode="redirect-r2",
+        mode=TransferMode.REDIRECT_R2,
     )
 
 
@@ -1253,7 +1287,7 @@ def _run_native_fetch(
     if res.returncode == 0:
         telem = _parse_native_fetch_telemetry(res.stdout)
         print(
-            f"[forge-artifact] action=fetch mode={telem.mode} "
+            f"[forge-artifact] action=fetch mode={_transfer_mode_wire(telem.mode)} "
             f"key={args.key} fetch_ms={res.elapsed_ms} "
             f"bytes={telem.size_bytes} sha256_ok=true"
         )
@@ -1333,7 +1367,7 @@ def _acquire_lease(
         if mode is None:
             raise RuntimeError(f"lease missing mode: {resp.body_text}")
         return LeaseResponse(
-            mode=mode,
+            mode=parse_transfer_mode(mode),
             url=_optional_str(parsed.get("url")),
             stream_url=_optional_str(parsed.get("stream_url")),
             sha256=_optional_str(parsed.get("sha256")),
@@ -1397,11 +1431,11 @@ def _download_from_lease(
         token if token is not None else _optional_str(getattr(args, "token", None))
     )
     expected_sha = lease.sha256
-    if lease.mode == "redirect_r2":
+    if lease.mode is TransferMode.LEASE_REDIRECT_R2:
         if lease.url is None:
             raise RuntimeError("redirect_r2 lease missing url")
         dl = _download_plain(lease.url, tmp_tar)
-    elif lease.mode == "stream_lease":
+    elif lease.mode is TransferMode.LEASE_STREAM:
         if lease.stream_url is None:
             raise RuntimeError("stream_lease lease missing stream_url")
         surl = lease.stream_url
@@ -1411,7 +1445,7 @@ def _download_from_lease(
         if not expected_sha:
             expected_sha = _head_sha256(base, args.key, resolved_token)
     else:
-        raise RuntimeError(f"unknown lease mode: {lease.mode}")
+        raise RuntimeError(f"unknown lease mode: {_transfer_mode_wire(lease.mode)}")
 
     if expected_sha and expected_sha.lower() != dl.sha256.lower():
         raise RuntimeError(
@@ -1510,7 +1544,7 @@ def _fetch_one(args: argparse.Namespace) -> int:
         _finalize_fetched_tar(tmp_tar, out_path, args.extract)
         elapsed_ms = int((time.monotonic() - start) * 1000)
         print(
-            f"[forge-artifact] action=fetch mode={dl.mode} "
+            f"[forge-artifact] action=fetch mode={_transfer_mode_wire(dl.mode)} "
             f"key={args.key} fetch_ms={elapsed_ms} "
             f"bytes={dl.size_bytes} sha256_ok=true"
         )

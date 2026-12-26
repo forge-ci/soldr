@@ -25,6 +25,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -48,12 +49,17 @@ class Unreadable(Exception):
     """The token may not read this endpoint."""
 
 
+class FindingKind(Enum):
+    DRIFT = "drift"
+    UNVERIFIED = "unverified"
+
+
 @dataclass(frozen=True)
 class Finding:
     setting: str
     expected: str
     actual: str
-    kind: str  # "drift" | "unverified"
+    kind: FindingKind
 
 
 def http_fetch(token: str) -> Fetch:
@@ -90,14 +96,19 @@ def _compare(prefix: str, expected: object, actual: object, out: list[Finding]) 
                     f"{prefix}.{key}",
                     json.dumps(want),
                     "field not returned",
-                    "unverified",
+                    FindingKind.UNVERIFIED,
                 )
             )
             continue
         got = actual[key]
         if got != want:
             out.append(
-                Finding(f"{prefix}.{key}", json.dumps(want), json.dumps(got), "drift")
+                Finding(
+                    f"{prefix}.{key}",
+                    json.dumps(want),
+                    json.dumps(got),
+                    FindingKind.DRIFT,
+                )
             )
 
 
@@ -116,7 +127,12 @@ def audit(repo: str, baseline: dict, fetch: Fetch) -> list[Finding]:
             live = fetch(path)
         except Unreadable as error:
             findings.append(
-                Finding(name, json.dumps(baseline[name]), str(error), "unverified")
+                Finding(
+                    name,
+                    json.dumps(baseline[name]),
+                    str(error),
+                    FindingKind.UNVERIFIED,
+                )
             )
             continue
         _compare(name, baseline[name], live, findings)
@@ -125,7 +141,9 @@ def audit(repo: str, baseline: dict, fetch: Fetch) -> list[Finding]:
         try:
             protected = fetch(f"/repos/{repo}/branches/{branch}/protection") is not None
         except Unreadable as error:
-            findings.append(Finding("branch_protected", "?", str(error), "unverified"))
+            findings.append(
+                Finding("branch_protected", "?", str(error), FindingKind.UNVERIFIED)
+            )
         else:
             if protected != baseline["branch_protected"]:
                 findings.append(
@@ -133,19 +151,20 @@ def audit(repo: str, baseline: dict, fetch: Fetch) -> list[Finding]:
                         "branch_protected",
                         json.dumps(baseline["branch_protected"]),
                         json.dumps(protected),
-                        "drift",
+                        FindingKind.DRIFT,
                     )
                 )
     return findings
 
 
+# stringly: edge
 def render(findings: list[Finding]) -> str:
     if not findings:
         return "repository settings match ci/repo-settings.json"
     lines = []
     for finding in findings:
         lines.append(
-            f"{finding.kind}: {finding.setting}: expected {finding.expected}, "
+            f"{finding.kind.value}: {finding.setting}: expected {finding.expected}, "
             f"live {finding.actual}"
         )
     return "\n".join(lines)
@@ -166,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(f"### Repository settings audit\n\n```\n{report}\n```\n")
-    return 1 if any(f.kind == "drift" for f in findings) else 0
+    return 1 if any(f.kind is FindingKind.DRIFT for f in findings) else 0
 
 
 if __name__ == "__main__":

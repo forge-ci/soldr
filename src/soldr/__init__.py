@@ -34,11 +34,18 @@ import sysconfig
 import threading
 import time
 from contextlib import contextmanager
+from enum import Enum
 from pathlib import Path
 from types import FrameType
 from typing import Any, BinaryIO, Iterator, Mapping, Optional, TextIO, cast
 
-if __package__ == "soldr":
+
+# stringly: edge
+def _is_soldr_package() -> bool:
+    return __package__ == "soldr"
+
+
+if _is_soldr_package():
     from . import _env
     from ._env import EnvKey
     from ._process import run_captured
@@ -206,8 +213,6 @@ def _toml_section_values(path: Path, section: str) -> "dict[str, str]":  # noqa:
         match = re.fullmatch(r"[\"'](.*)[\"']", raw)
         if match:
             values[key] = match.group(1)
-        elif raw in {"true", "false"}:
-            values[key] = raw
         elif raw:
             values[key] = raw
     return values
@@ -232,6 +237,7 @@ def _delegate_backend_name() -> Optional[str]:
     return value.strip() if value and value.strip() else None
 
 
+# stringly: edge
 def _delegate_backend() -> object | None:
     name = _delegate_backend_name()
     if not name:
@@ -533,16 +539,37 @@ def _frontend_is_verbose(env: "dict[str, str]") -> bool:
     return False
 
 
-def _stats_mode(env: "dict[str, str]") -> str:
+class _StatsMode(Enum):
+    OFF = "off"
+    SHORT = "short"
+    FULL = "full"
+
+
+class _WheelKind(Enum):
+    WHEEL = "wheel"
+    EDITABLE = "editable"
+
+
+# stringly: edge
+def _wheel_kind_wire(kind: _WheelKind) -> str:
+    return kind.value
+
+
+def _wheel_kind_label(kind: _WheelKind) -> str:
+    return "editable wheel" if kind is _WheelKind.EDITABLE else "wheel"
+
+
+# stringly: edge
+def _stats_mode(env: "dict[str, str]") -> _StatsMode:
     raw = env.get(_STATS_ENV)
     if raw is None:
-        return "full" if _frontend_is_verbose(env) else "short"
+        return _StatsMode.FULL if _frontend_is_verbose(env) else _StatsMode.SHORT
     value = raw.strip().lower()
     if value in _DISABLE_PROFILE_VALUES:
-        return "off"
+        return _StatsMode.OFF
     if value == "full":
-        return "full"
-    return "short"
+        return _StatsMode.FULL
+    return _StatsMode.SHORT
 
 
 def _session_command(
@@ -575,7 +602,7 @@ def _emit_build_stats(
     label: str,
 ) -> None:
     mode = _stats_mode(env)
-    if mode == "off":
+    if mode is _StatsMode.OFF:
         return
 
     end = (
@@ -610,7 +637,7 @@ def _emit_build_stats(
         f"saved {saved:.1f}s",
         file=sys.stderr,
     )
-    if mode == "full":
+    if mode is _StatsMode.FULL:
         print(
             "soldr PEP 517 details: "
             + json.dumps(
@@ -981,6 +1008,21 @@ def _cap_excerpt_line(line: str) -> str:
     return f"{line[:_EXCERPT_LINE_CAP].rstrip()} … (line truncated)"
 
 
+# stringly: edge
+def _parse_cargo_compiler_message(compact: str) -> Optional[str]:
+    try:
+        cargo_message = json.loads(compact)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(cargo_message, dict) or cargo_message.get("reason") != (
+        "compiler-message"
+    ):
+        return None
+    message = cargo_message.get("message")
+    rendered = message.get("rendered") if isinstance(message, dict) else None
+    return rendered if isinstance(rendered, str) else None
+
+
 def _pep517_failure_excerpt(stdout_tail: str, stderr_tail: str) -> str:
     """Return a bounded error-focused excerpt without Cargo progress redraws."""
     raw = f"{stderr_tail}\n{stdout_tail}"
@@ -993,23 +1035,13 @@ def _pep517_failure_excerpt(stdout_tail: str, stderr_tail: str) -> str:
         if compact.startswith("Building ["):
             continue
         if compact.startswith("{"):
-            try:
-                cargo_message = json.loads(compact)
-            except json.JSONDecodeError:
-                cargo_message = None
-            if isinstance(cargo_message, dict) and cargo_message.get("reason") == (
-                "compiler-message"
-            ):
-                message = cargo_message.get("message")
-                rendered = (
-                    message.get("rendered") if isinstance(message, dict) else None
+            rendered = _parse_cargo_compiler_message(compact)
+            if rendered is not None:
+                lines.extend(
+                    _ANSI_ESCAPE_RE.sub("", item).rstrip()
+                    for item in rendered.replace("\r", "\n").splitlines()
+                    if item.strip()
                 )
-                if isinstance(rendered, str):
-                    lines.extend(
-                        _ANSI_ESCAPE_RE.sub("", item).rstrip()
-                        for item in rendered.replace("\r", "\n").splitlines()
-                        if item.strip()
-                    )
             continue
         # Not a rendered compiler diagnostic -- Cargo's own bookkeeping. Elide
         # the giant invocation on the "process didn't exit successfully" line
@@ -1358,7 +1390,7 @@ def _maturin_pep517(
     started_at = time.perf_counter()
     start = (
         _session_command("session-start", env)
-        if build_label and mode != "off"
+        if build_label and mode is not _StatsMode.OFF
         else None
     )
     session_id = start.get("session_id") if start else None
@@ -1573,18 +1605,19 @@ def _delegate_backend_stamp() -> str:
 
 
 def _wheel_cache_context(
-    kind: str,
+    kind: _WheelKind,
     config_settings: Optional[dict],
     metadata_directory: Optional[str],
 ) -> "tuple[Path, str] | None":
-    environment = _prep_env(config_settings, editable=kind == "editable")
+    environment = _prep_env(config_settings, editable=kind is _WheelKind.EDITABLE)
     cache_knob = environment.get(_WHEEL_CACHE_ENV)
     if cache_knob is not None and cache_knob.strip().lower() in _DISABLE_PROFILE_VALUES:
         return None
 
+    kind_wire = _wheel_kind_wire(kind)
     hasher = hashlib.sha256()
     _hash_identity_field(hasher, "schema", _WHEEL_CACHE_SCHEMA)
-    _hash_identity_field(hasher, "kind", kind.encode())
+    _hash_identity_field(hasher, "kind", kind_wire.encode())
     _hash_identity_field(
         hasher,
         "config-settings",
@@ -1627,7 +1660,7 @@ def _wheel_cache_context(
         / "pep517"
         / "wheels"
         / _project_build_identity(environment)
-        / kind,
+        / kind_wire,
         hasher.hexdigest(),
     )
 
@@ -1720,7 +1753,7 @@ def _wheel_cache_store(
 
 
 def _wheel_cache_finish(
-    kind: str,
+    kind: _WheelKind,
     wheel_directory: str,
     config_settings: Optional[dict],
     metadata_directory: Optional[str],
@@ -1735,16 +1768,19 @@ def _wheel_cache_finish(
 
 
 def _emit_wheel_cache_event(
-    kind: str,
+    kind: _WheelKind,
     config_settings: Optional[dict],
     state: str,
     context: "tuple[Path, str] | None",
 ) -> None:
     """Write cache-key diagnostics only when callers requested full stats."""
-    env = _prep_env(config_settings, editable=kind == "editable")
-    if _stats_mode(env) != "full":
+    env = _prep_env(config_settings, editable=kind is _WheelKind.EDITABLE)
+    if _stats_mode(env) is not _StatsMode.FULL:
         return
-    payload: dict[str, str] = {"wheel_cache": state, "kind": kind}
+    payload: dict[str, str] = {
+        "wheel_cache": state,
+        "kind": _wheel_kind_wire(kind),
+    }
     if context is not None:
         payload["fingerprint"] = context[1]
     print(
@@ -1753,18 +1789,18 @@ def _emit_wheel_cache_event(
 
 
 def _emit_wheel_cache_hit(
-    kind: str, config_settings: Optional[dict], elapsed_seconds: float
+    kind: _WheelKind, config_settings: Optional[dict], elapsed_seconds: float
 ) -> None:
-    env = _prep_env(config_settings, editable=kind == "editable")
+    env = _prep_env(config_settings, editable=kind is _WheelKind.EDITABLE)
     mode = _stats_mode(env)
-    if mode == "off":
+    if mode is _StatsMode.OFF:
         return
-    label = "editable wheel" if kind == "editable" else "wheel"
+    label = _wheel_kind_label(kind)
     print(
         f"soldr PEP 517: reused cached {label} in {elapsed_seconds:.1f}s | wheel cache hit",
         file=sys.stderr,
     )
-    if mode == "full":
+    if mode is _StatsMode.FULL:
         print(
             "soldr PEP 517 details: "
             + json.dumps(
@@ -1978,15 +2014,17 @@ def build_wheel(
     metadata_directory: Optional[str] = None,
 ) -> str:
     started_at = time.perf_counter()
-    context = _wheel_cache_context("wheel", config_settings, metadata_directory)
+    context = _wheel_cache_context(
+        _WheelKind.WHEEL, config_settings, metadata_directory
+    )
     cached = _wheel_cache_restore(context, wheel_directory)
     if cached is not None:
-        _emit_wheel_cache_event("wheel", config_settings, "hit", context)
+        _emit_wheel_cache_event(_WheelKind.WHEEL, config_settings, "hit", context)
         _emit_wheel_cache_hit(
-            "wheel", config_settings, time.perf_counter() - started_at
+            _WheelKind.WHEEL, config_settings, time.perf_counter() - started_at
         )
         return cached
-    _emit_wheel_cache_event("wheel", config_settings, "miss", context)
+    _emit_wheel_cache_event(_WheelKind.WHEEL, config_settings, "miss", context)
     delegated = _delegate_str_hook(
         "build_wheel",
         wheel_directory,
@@ -1996,7 +2034,11 @@ def build_wheel(
     )
     if delegated is not None:
         return _wheel_cache_finish(
-            "wheel", wheel_directory, config_settings, metadata_directory, delegated
+            _WheelKind.WHEEL,
+            wheel_directory,
+            config_settings,
+            metadata_directory,
+            delegated,
         )
     # maturin pep517 build-wheel does not accept --metadata-directory;
     # the dist-info is regenerated, which PEP 517 explicitly permits.
@@ -2013,7 +2055,7 @@ def build_wheel(
         config_settings=config_settings,
     )
     return _wheel_cache_finish(
-        "wheel",
+        _WheelKind.WHEEL,
         wheel_directory,
         config_settings,
         metadata_directory,
@@ -2032,15 +2074,17 @@ def build_editable(
     metadata_directory: Optional[str] = None,
 ) -> str:
     started_at = time.perf_counter()
-    context = _wheel_cache_context("editable", config_settings, metadata_directory)
+    context = _wheel_cache_context(
+        _WheelKind.EDITABLE, config_settings, metadata_directory
+    )
     cached = _wheel_cache_restore(context, wheel_directory)
     if cached is not None:
-        _emit_wheel_cache_event("editable", config_settings, "hit", context)
+        _emit_wheel_cache_event(_WheelKind.EDITABLE, config_settings, "hit", context)
         _emit_wheel_cache_hit(
-            "editable", config_settings, time.perf_counter() - started_at
+            _WheelKind.EDITABLE, config_settings, time.perf_counter() - started_at
         )
         return cached
-    _emit_wheel_cache_event("editable", config_settings, "miss", context)
+    _emit_wheel_cache_event(_WheelKind.EDITABLE, config_settings, "miss", context)
     delegated = _delegate_str_hook(
         "build_editable",
         wheel_directory,
@@ -2050,7 +2094,11 @@ def build_editable(
     )
     if delegated is not None:
         return _wheel_cache_finish(
-            "editable", wheel_directory, config_settings, metadata_directory, delegated
+            _WheelKind.EDITABLE,
+            wheel_directory,
+            config_settings,
+            metadata_directory,
+            delegated,
         )
     target_args = _target_args(config_settings)
     _maturin_pep517(
@@ -2067,7 +2115,7 @@ def build_editable(
         editable=True,
     )
     return _wheel_cache_finish(
-        "editable",
+        _WheelKind.EDITABLE,
         wheel_directory,
         config_settings,
         metadata_directory,

@@ -310,9 +310,12 @@ def checked_output(
 def checked_output(args: _Command, **kwargs: Any) -> bytes | str: ...
 
 
+_UNSET = object()
+
+
 def checked_output(args: _Command, **kwargs: Any) -> bytes | str:
     """Return stdout, raising CalledProcessError on a failed child."""
-    if "input" in kwargs and kwargs["input"] is None:
+    if kwargs.get("input", _UNSET) is None:
         # check_output has historically treated explicit None as empty input,
         # while run(input=None) leaves stdin inherited.
         kwargs["input"] = b""

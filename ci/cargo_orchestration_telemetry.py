@@ -57,6 +57,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, is_dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -152,6 +153,18 @@ class Snapshot:
     processes: ProcessCounts
 
 
+class FailurePhase(Enum):
+    NONE = "none"
+    PRE_COMPILER = "pre_compiler"
+    COMPILER = "compiler"
+    UNKNOWN = "?"
+
+
+# stringly: edge
+def _failure_phase_wire(phase: FailurePhase) -> str:
+    return phase.value
+
+
 @dataclass(frozen=True)
 class CaseResult:
     """The evidence recorded for one job-count case."""
@@ -168,12 +181,15 @@ class CaseResult:
     maxima: Maxima
     samples: int
     first_compiler_offset_ms: int | None
-    failure_phase: str
+    failure_phase: FailurePhase
     enomem_in_log: bool
 
 
+# stringly: edge
 def _json_default(value: object) -> object:
     """``json.dumps`` hook: records serialize as the dicts the report always had."""
+    if isinstance(value, Enum):
+        return value.value
     if isinstance(value, MemoryEvents):
         return {event.name: event.count for event in value.entries}
     if is_dataclass(value) and not isinstance(value, type):
@@ -396,7 +412,7 @@ def prepared_cargo_or_rustup_available(
 
 def classify_failure_phase(
     returncode: int, timed_out: bool, first_compiler_offset_ms: int | None
-) -> str:
+) -> FailurePhase:
     """Classify a case outcome as pre-compiler, compiler, or no failure at all.
 
     A failure (or timeout) with no compiler process ever observed happened
@@ -404,10 +420,10 @@ def classify_failure_phase(
     even matter -- that is the still-unreproduced soldr#2878 RED.
     """
     if returncode == 0 and not timed_out:
-        return "none"
+        return FailurePhase.NONE
     if first_compiler_offset_ms is None:
-        return "pre_compiler"
-    return "compiler"
+        return FailurePhase.PRE_COMPILER
+    return FailurePhase.COMPILER
 
 
 ENOMEM_MARKERS: tuple[bytes, ...] = (
@@ -573,7 +589,7 @@ def format_markdown(results: list[CaseResult]) -> str:
         outcome = "timeout" if result.timed_out else str(result.returncode)
         enomem = "yes" if result.enomem_in_log else "no"
         lines.append(
-            f"| {result.requested_jobs} | {outcome} | {result.failure_phase} | "
+            f"| {result.requested_jobs} | {outcome} | {_failure_phase_wire(result.failure_phase)} | "
             f"{enomem} | {result.wall_time_ms} ms | "
             f"{maxima.max_memory_current_bytes} | {maxima.max_pids_current} | "
             f"{maxima.max_cargo_processes}/{maxima.max_compiler_processes}/"

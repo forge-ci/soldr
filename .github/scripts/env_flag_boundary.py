@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import json
 import re
 import sys
 from dataclasses import dataclass
@@ -59,7 +58,6 @@ PYTHON_SCOPE = (
     "tools/",
     "bench/",
 )
-PYTHON_BASELINE_REL = "ci/python-env-flag-baseline.json"
 PYTHON_ON_SPELLINGS = frozenset({"1", "true", "yes", "on"})
 PYTHON_OFF_SPELLINGS = frozenset({"0", "false", "no", "off"})
 PYTHON_OK_RE = re.compile(r"#\s*env-flag-ok:\s*(\S.*)$")
@@ -125,6 +123,7 @@ def violations() -> list[BoundaryViolation]:
     return found
 
 
+# stringly: edge
 def _is_env_read_expr(node: ast.AST) -> bool:
     """True when ``node`` reads from `_env.get(...)` / `env.get(...)` (optionally stripped/lowered)."""
     cur = node
@@ -142,6 +141,7 @@ def _is_env_read_expr(node: ast.AST) -> bool:
     return False
 
 
+# stringly: edge
 def _is_bool_literal_str(node: ast.AST) -> bool:
     return (
         isinstance(node, ast.Constant)
@@ -158,20 +158,8 @@ class PythonFlagFinding:
     detail: str
 
 
-class PythonFlagCounts(dict[str, int]):
-    """Per-file hand-rolled Python env-flag finding counts."""
-
-
 class PythonFindingsByFile(dict[str, list[PythonFlagFinding]]):
     """Per-file hand-rolled Python env-flag findings."""
-
-
-@dataclass(frozen=True)
-class PythonBaselineCheck:
-    """Violations and stale entries from comparing Python counts to baseline."""
-
-    violations: tuple[str, ...]
-    stale: tuple[str, ...]
 
 
 def _inspect_python_node(
@@ -271,70 +259,8 @@ def scan_python(root: Path = REPO_ROOT) -> PythonFindingsByFile:
     return found
 
 
-def load_python_baseline(path: Path) -> PythonFlagCounts:
-    if not path.is_file():
-        return PythonFlagCounts()
-    data = json.loads(path.read_text(encoding="utf-8"))
-    files = data.get("files", {}) if isinstance(data, dict) else {}
-    return PythonFlagCounts({str(k): int(v) for k, v in files.items()})
-
-
-def check_python_baseline(
-    current: PythonFlagCounts, baseline: PythonFlagCounts
-) -> PythonBaselineCheck:
-    """Return violations and stale entries against the shrink-only Python baseline."""
-    bad: list[str] = []
-    stale: list[str] = []
-    for path, count in sorted(current.items()):
-        allowed = baseline.get(path, 0)
-        if count > allowed:
-            bad.append(
-                f"{path}: {count} hand-rolled Python env-flag site(s) (baseline {allowed})"
-            )
-    for path, allowed in sorted(baseline.items()):
-        count = current.get(path, 0)
-        if count < allowed:
-            stale.append(f"{path}: {allowed} -> {count}")
-    return PythonBaselineCheck(violations=tuple(bad), stale=tuple(stale))
-
-
-def _write_python_baseline(path: Path, counts: PythonFlagCounts) -> None:
-    payload = {
-        "_comment": (
-            "Python env-flag boundary ratchet (soldr#5131). Counts may only go down; "
-            "new files start at 0. Use `soldr._env.flag(EnvKey.*)` / `is_off_value` / "
-            "`foreign_flag` instead of hand-rolled truthy/falsy sets or `== 'true'`. "
-            "Regenerate with `.github/scripts/env_flag_boundary.py --update-python-baseline`."
-        ),
-        "files": dict(sorted(counts.items())),
-    }
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-
-
-def _update_python_baseline_file(
-    baseline_path: Path, py_counts: PythonFlagCounts
-) -> int:
-    if baseline_path.is_file():
-        old = load_python_baseline(baseline_path)
-        shrunk = {
-            path: min(allowed, py_counts.get(path, 0))
-            for path, allowed in sorted(old.items())
-        }
-        updated = PythonFlagCounts(
-            {path: count for path, count in shrunk.items() if count > 0}
-        )
-    else:
-        updated = py_counts
-    _write_python_baseline(baseline_path, updated)
-    print(
-        f"env-flag boundary (python): baseline {len(updated)} file(s), "
-        f"{sum(updated.values())} hit(s)"
-    )
-    return 0
-
-
 def _report_failures(
-    rust_found: list[BoundaryViolation], py_check: PythonBaselineCheck
+    rust_found: list[BoundaryViolation], py_found: PythonFindingsByFile
 ) -> int:
     print("env-flag boundary failed:")
     for violation in rust_found:
@@ -346,18 +272,13 @@ def _report_failures(
                 "defaults on, `foreign_flag` for a variable another project "
                 "defines (soldr#2740)"
             )
-    for msg in py_check.violations:
-        print(
-            f"  {msg}. Use `soldr._env.flag(EnvKey.*)` / `is_off_value` / "
-            "`foreign_flag` (soldr#5131)"
-        )
-    for msg in py_check.stale:
-        print(f"  stale python baseline: {msg}")
-    if py_check.stale:
-        print(
-            "  run `.github/scripts/env_flag_boundary.py --update-python-baseline` "
-            "to record the lower count"
-        )
+    for path, hits in sorted(py_found.items()):
+        for hit in hits:
+            print(
+                f"  {path}:{hit.line}: hand-rolled Python env-flag parsing: "
+                f"{hit.detail}. Use `soldr._env.flag(EnvKey.*)` / "
+                "`is_off_value` / `foreign_flag` (soldr#5131, soldr#5419)"
+            )
     return 1
 
 
@@ -368,35 +289,20 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print every Python env-flag finding and exit 0",
     )
-    parser.add_argument(
-        "--update-python-baseline",
-        action="store_true",
-        help="update ci/python-env-flag-baseline.json (shrink-only if file exists)",
-    )
     args = parser.parse_args(argv)
 
     py_found = scan_python(REPO_ROOT)
-    py_counts = PythonFlagCounts(
-        {path: len(hits) for path, hits in sorted(py_found.items())}
-    )
-    baseline_path = REPO_ROOT / PYTHON_BASELINE_REL
 
     if args.report_python:
         for path, hits in sorted(py_found.items()):
             for hit in hits:
                 print(f"{path}:{hit.line}: {hit.detail}")
         return 0
-    if args.update_python_baseline:
-        return _update_python_baseline_file(baseline_path, py_counts)
 
     rust_found = violations()
-    py_check = check_python_baseline(py_counts, load_python_baseline(baseline_path))
-    if rust_found or py_check.violations or py_check.stale:
-        return _report_failures(rust_found, py_check)
-    print(
-        f"env-flag boundary: zero Rust violations; Python baseline ok "
-        f"({sum(py_counts.values())} baselined)"
-    )
+    if rust_found or py_found:
+        return _report_failures(rust_found, py_found)
+    print("env-flag boundary: zero Rust violations; zero Python violations")
     return 0
 
 

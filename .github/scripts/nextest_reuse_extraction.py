@@ -53,7 +53,6 @@ BINARIES_METADATA = "binaries-metadata.json"
 CARGO_METADATA = "cargo-metadata.json"
 
 REUSE_ENV = EnvKey.SOLDR_TARGET_RUN_EXTRACT_REUSE.value
-OFF_VALUES = frozenset({"0", "off", "false", "no"})
 
 # The metadata lives near the top of the extraction. Walking the whole tree
 # would mean stat-ing every one of the tens of thousands of extracted files
@@ -65,7 +64,7 @@ def reuse_enabled(environ: dict[str, str] | None = None) -> bool:
     """Whether the reuse path is permitted. Default on; env can force off."""
 
     env = _env.snapshot() if environ is None else environ
-    return env.get(REUSE_ENV, "").strip().lower() not in OFF_VALUES
+    return not _env.is_off_value(env.get(REUSE_ENV, ""))
 
 
 def find_shallow(
@@ -148,7 +147,7 @@ class Resolution:
     """The extraction flags to use plus a one-line explanation for the log."""
 
     flags: list[str]
-    reason: str
+    explanation: str
 
 
 def resolve(
@@ -184,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     resolution = resolve(args.extract_dir, args.archive, allow_reuse=reuse_enabled())
-    flags, reason = resolution.flags, resolution.reason
+    flags, reason = resolution.flags, resolution.explanation
     print(f"nextest extraction: {reason}", file=sys.stderr)
     # LF, never CRLF -- and `reconfigure` rather than writing "\n", because a
     # text-mode stream on Windows translates the \n on the way out no matter

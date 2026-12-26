@@ -14,16 +14,32 @@ import tomllib
 from collections import defaultdict, deque
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
+from enum import Enum
 from graphlib import TopologicalSorter
 from itertools import combinations
 from pathlib import Path
+
+
+class EdgeKind(Enum):
+    NORMAL = "normal"
+    DEV = "dev"
+    BUILD = "build"
+
+
+def parse_edge_kind(raw: EdgeKind | str) -> EdgeKind:
+    if isinstance(raw, EdgeKind):
+        return raw
+    for member in EdgeKind:
+        if member.value == raw:
+            return member
+    raise ValueError(f"unknown edge kind: {raw!r}")
 
 
 @dataclass(frozen=True)
 class Edge:
     source: str
     target: str | None
-    kind: str
+    kind: EdgeKind
     condition: str
     site: str
     via: str
@@ -50,6 +66,7 @@ class Analysis:
     dependents: dict[str, Consumers]
 
 
+# stringly: edge
 def manifest_edges(root: Path) -> list[Edge]:
     """Resolve renamed path dependencies, including [workspace.dependencies]."""
     manifests = sorted((root / "crates").glob("*/Cargo.toml"))
@@ -62,9 +79,9 @@ def manifest_edges(root: Path) -> list[Edge]:
         site = manifest.relative_to(root).as_posix()
         for cfg, table in [("", data), *data.get("target", {}).items()]:
             for key, kind in (
-                ("dependencies", "normal"),
-                ("dev-dependencies", "dev"),
-                ("build-dependencies", "build"),
+                ("dependencies", EdgeKind.NORMAL),
+                ("dev-dependencies", EdgeKind.DEV),
+                ("build-dependencies", EdgeKind.BUILD),
             ):
                 for alias, spec in table.get(key, {}).items():
                     if isinstance(spec, dict) and spec.get("workspace"):
@@ -121,13 +138,14 @@ def paths(start: str, graph: Adjacency) -> dict[str, Witness]:
 def analyze(
     edges: list[Edge],
     weights: dict[str, float] | None = None,
-    kinds: tuple[str, ...] = ("normal",),
+    kinds: tuple[EdgeKind | str, ...] = (EdgeKind.NORMAL,),
     siblings: list[str] | None = None,
 ) -> Analysis:
     """Contract mutually reachable nodes, then find the longest weighted chain."""
+    allowed = {parse_edge_kind(kind) for kind in kinds}
     graph: Adjacency = defaultdict(Neighbors)
     for edge in edges:
-        if edge.kind in kinds and edge.target is not None:
+        if edge.kind in allowed and edge.target is not None:
             graph[edge.source].direct.setdefault(edge.target, edge)
             graph.setdefault(edge.target, Neighbors())
     reach = {name: paths(name, graph) for name in sorted(graph)}
@@ -296,6 +314,7 @@ class Reexport:
     alias: str
 
 
+# stringly: edge
 def reexports(unit: Source) -> Iterator[Reexport]:
     for stmt in re.finditer(
         r"(?:^|(?<=;))[ \t]*(pub(?:\(crate\))? )?use ([^;]+);", unit.code, re.M
@@ -341,6 +360,7 @@ class Reference:
     symbol: str
 
 
+# stringly: edge
 def references(unit: Source, external: dict[str, str]) -> Iterator[Reference]:
     # Direct paths (including simple imports) and grouped imports at the root.
     for path in re.finditer(r"\b(crate::|(?:super::)+)(\w+)", unit.code):
@@ -357,6 +377,7 @@ def references(unit: Source, external: dict[str, str]) -> Iterator[Reference]:
             yield Reference(path.start(), path[1])
 
 
+# stringly: edge
 def is_test(cfg: str) -> bool:
     return cfg == "test" or bool(
         re.fullmatch(r"all\((?:[^(),]+,\s*)*test(?:,\s*[^(),]+)*\)", cfg)
@@ -384,7 +405,7 @@ def module_edges(src: Path, external: dict[str, str]) -> list[Edge]:
                 Edge(
                     unit.group,
                     target,
-                    "dev" if dev else "normal",
+                    EdgeKind.DEV if dev else EdgeKind.NORMAL,
                     " && ".join(conditions),
                     site,
                     via,
@@ -439,17 +460,17 @@ def report(root: Path, package: str, sample: Path | None) -> Report:
     if not (src / "lib.rs").is_file():
         raise ValueError(f"no library in {src}")
     modules = module_edges(src, external)
-    groups = sorted({e.source for e in modules if e.kind == "normal"})
+    groups = sorted({e.source for e in modules if e.kind is EdgeKind.NORMAL})
     weights = library_seconds(sample) if sample else None
     return Report(
         package,
         edges,
         analyze(edges),
-        analyze(edges, kinds=("normal", "build")),
-        analyze(edges, kinds=("normal", "build", "dev")),
+        analyze(edges, kinds=(EdgeKind.NORMAL, EdgeKind.BUILD)),
+        analyze(edges, kinds=(EdgeKind.NORMAL, EdgeKind.BUILD, EdgeKind.DEV)),
         modules,
         analyze(modules, siblings=groups),
-        analyze(modules, kinds=("normal", "dev"), siblings=[]).cycles,
+        analyze(modules, kinds=(EdgeKind.NORMAL, EdgeKind.DEV), siblings=[]).cycles,
         weights,
         analyze(edges, {name: time.seconds for name, time in weights.items()})
         if weights
@@ -463,7 +484,13 @@ def main() -> None:
     parser.add_argument("--sample", type=Path, help="cli_partition sample.json")
     args = parser.parse_args()
     result = report(Path(__file__).resolve().parents[1], args.package, args.sample)
-    print(json.dumps(asdict(result), sort_keys=True))
+    print(
+        json.dumps(
+            asdict(result),
+            sort_keys=True,
+            default=lambda value: value.value if isinstance(value, Enum) else value,
+        )
+    )
 
 
 if __name__ == "__main__":

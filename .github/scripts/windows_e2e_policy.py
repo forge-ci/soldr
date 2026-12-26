@@ -56,7 +56,7 @@ FAST_BUILD_LABEL = "fast-build"
 
 class Decision(NamedTuple):
     run: bool
-    reason: str
+    explanation: str
 
 
 def _normalized(path: str) -> str:
@@ -172,7 +172,7 @@ def main() -> int:
     )
     verdict = "run" if decision.run else "skip"
     print(
-        f"Platform E2E (Windows + macOS + non-x64 Linux): {verdict} ({decision.reason})"
+        f"Platform E2E (Windows + macOS + non-x64 Linux): {verdict} ({decision.explanation})"
     )
     if not args.github_output:
         raise SystemExit("--github-output (or GITHUB_OUTPUT) is required")
@@ -183,7 +183,7 @@ def main() -> int:
         # output so a future change can narrow one without silently moving the
         # other.
         output.write(f"run_platform_e2e={value}\n")
-        output.write(f"reason={decision.reason}\n")
+        output.write(f"reason={decision.explanation}\n")
     return 0
 
 

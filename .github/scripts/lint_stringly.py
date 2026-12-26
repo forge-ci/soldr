@@ -70,6 +70,10 @@ SCOPE = (
 )
 SKIP_PREFIXES = ("_vender/", "tests/")
 RULES = ("STR001", "STR002", "STR003", "STR004", "STR005", "OK")
+# soldr#5419: rules and shipped/bench trees burned down to 0 and locked
+# unconditionally against reintroduction (findings and baseline entries alike).
+ZERO_TOLERANCE_RULES = frozenset({"STR002", "STR003", "STR004", "STR005"})
+ZERO_TOLERANCE_PREFIXES = ("src/soldr/", "bench/")
 
 # EnvKey is the generated registry adapter whose `.value` is an env-var name,
 # not a closed-set domain tag.
@@ -185,6 +189,7 @@ def _name(node: ast.expr) -> str | None:
     return None
 
 
+# stringly: edge
 def enum_classes(tree: ast.AST) -> EnumNames:
     """Return all Enum-derived class names and StrEnum-like subset in one module."""
     enums: set[str] = set()
@@ -195,18 +200,17 @@ def enum_classes(tree: ast.AST) -> EnumNames:
         bases = {_name(base) for base in node.bases}
         if bases & {"Enum", "IntEnum", "Flag", "IntFlag", "StrEnum"}:
             enums.add(node.name)
-        if "StrEnum" in bases or (
-            "str" in bases and "Enum" in bases
-        ):  # stringly-ok: python base class name
+        if "StrEnum" in bases or ("str" in bases and "Enum" in bases):
             enums.add(node.name)
             strenums.add(node.name)
     return EnumNames(all_enums=frozenset(enums), str_enums=frozenset(strenums))
 
 
+# stringly: edge
 def _is_struct(node: ast.ClassDef) -> bool:
     for dec in node.decorator_list:
         target = dec.func if isinstance(dec, ast.Call) else dec
-        if _name(target) == "dataclass":  # stringly-ok: python decorator name
+        if _name(target) == "dataclass":
             return True
     return any(_name(base) in STRUCT_BASES for base in node.bases)
 
@@ -214,6 +218,7 @@ def _is_struct(node: ast.ClassDef) -> bool:
 _STR_ANNOTATIONS = frozenset({"str", "str|None", "None|str"})
 
 
+# stringly: edge
 def _is_str_annotation(ann: ast.expr) -> bool:
     if isinstance(ann, ast.Name):
         return ann.id in _STR_ANNOTATIONS
@@ -224,12 +229,8 @@ def _is_str_annotation(ann: ast.expr) -> bool:
         )
     if isinstance(ann, ast.BinOp) and isinstance(ann.op, ast.BitOr):
         names = {_name(ann.left), _name(ann.right)}
-        return (
-            names <= {"str", None} and "str" in names
-        )  # stringly-ok: python type name
-    if (
-        isinstance(ann, ast.Subscript) and _name(ann.value) == "Optional"
-    ):  # stringly-ok: python type name
+        return names <= {"str", None} and "str" in names
+    if isinstance(ann, ast.Subscript) and _name(ann.value) == "Optional":
         return _is_str_annotation(ann.slice)
     return False
 
@@ -470,16 +471,32 @@ def load_baseline(text: str | None) -> CountsTable:
     return CountsTable(files=counts)
 
 
+def is_zero_tolerance(path: str, rule: str) -> bool:
+    """True when ``(path, rule)`` may never be baselined or tolerated."""
+    return rule in ZERO_TOLERANCE_RULES or path.startswith(ZERO_TOLERANCE_PREFIXES)
+
+
 def check(current: CountsTable, baseline: CountsTable) -> CheckResult:
     bad: list[str] = []
     stale: list[str] = []
     for path, rules in sorted(current.files.items()):
         for rule, n in sorted(rules.items()):
+            if is_zero_tolerance(path, rule):
+                bad.append(
+                    f"{path}: {rule} has {n} hit(s) (zero-tolerance; cannot be baselined)"
+                )
+                continue
             allowed = baseline.get_count(path, rule)
             if n > allowed:
                 bad.append(f"{path}: {rule} has {n} hit(s) (baseline {allowed})")
     for path, rules in sorted(baseline.files.items()):
         for rule, allowed in sorted(rules.items()):
+            if is_zero_tolerance(path, rule):
+                bad.append(
+                    f"{path}: forbidden baseline entry {rule} ({allowed}) "
+                    "(zero-tolerance rule/prefix)"
+                )
+                continue
             n = current.get_count(path, rule)
             if n < allowed:
                 stale.append(f"{path}: {rule} {allowed} -> {n}")
@@ -509,13 +526,28 @@ def stale_allowlist(allowlist: Allowlist, root: Path = ROOT) -> list[str]:
 def updated_baseline(current: CountsTable, old: CountsTable | None) -> CountsTable:
     """Lower or drop existing entries; seed from current tree when none exists."""
     if old is None:
-        return current
+        return CountsTable(
+            files=FileCounts(
+                {
+                    path: RuleCounts(
+                        {
+                            rule: num
+                            for rule, num in sorted(rules.items())
+                            if not is_zero_tolerance(path, rule)
+                        }
+                    )
+                    for path, rules in sorted(current.files.items())
+                    if any(not is_zero_tolerance(path, rule) for rule in rules)
+                }
+            )
+        )
     new = FileCounts()
     for path, rules in sorted(old.files.items()):
         kept = RuleCounts(
             {
                 rule: min(allowed, current.get_count(path, rule))
                 for rule, allowed in sorted(rules.items())
+                if not is_zero_tolerance(path, rule)
             }
         )
         kept = RuleCounts({rule: num for rule, num in kept.items() if num})

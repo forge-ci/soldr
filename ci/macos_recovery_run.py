@@ -50,6 +50,7 @@ import json
 import re
 import sys
 from dataclasses import asdict, dataclass
+from enum import Enum
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
@@ -118,13 +119,17 @@ REPLAY_SHARE_FILES = (
 NEXTEST_LOG_TAIL_BYTES = 2_000_000
 
 
+class UnavailableAction(Enum):
+    FAIL_CLOSED_WITH_NO_RUN_GUIDANCE = "fail-closed-with-no-run-guidance"
+
+
 @dataclass(frozen=True)
 class Readiness:
     """Whether the executor may run by default, and what still blocks it."""
 
     default_enabled: bool
     blocked_by: tuple[str, ...]
-    unavailable_action: str
+    unavailable_action: UnavailableAction
 
 
 @dataclass(frozen=True)
@@ -214,9 +219,13 @@ class ExecutorContract:
     capabilities: GuestCapabilities
     result_gate: ResultGate
 
+    # stringly: edge
     def to_dict(self) -> dict:
         """The JSON document; guest env is keyed by variable name."""
         document = asdict(self)
+        document["readiness"]["unavailable_action"] = (
+            self.readiness.unavailable_action.value
+        )
         document["required_guest_env"] = {
             var.name: var.value for var in self.required_guest_env
         }
@@ -243,7 +252,7 @@ def executor_contract() -> ExecutorContract:
         readiness=Readiness(
             default_enabled=False,
             blocked_by=("soldr#3088", "soldr#3136"),
-            unavailable_action="fail-closed-with-no-run-guidance",
+            unavailable_action=UnavailableAction.FAIL_CLOSED_WITH_NO_RUN_GUIDANCE,
         ),
         nextest=NextestContract(
             # Use the target-native Soldr and the exact packaged runner;

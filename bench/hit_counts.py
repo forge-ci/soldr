@@ -293,6 +293,7 @@ class SoldrRow:
     row: Any
 
 
+# stringly: edge
 def _soldr_rows(document: Any) -> list[SoldrRow]:
     results = document.get("results") if isinstance(document, dict) else None
     return [

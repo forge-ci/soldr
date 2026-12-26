@@ -54,7 +54,7 @@ class PeCheck:
     """Whether a file is an x86-64 PE, and the reason for the verdict."""
 
     ok: bool
-    reason: str
+    detail: str
 
 
 def is_pe_amd64(path: str) -> PeCheck:
@@ -195,7 +195,7 @@ def cmd_smoke(args: argparse.Namespace) -> int:
             return proc.returncode or 1
         exe = _output_exe(crate, args.target)
         check = is_pe_amd64(exe)
-        ok, reason = check.ok, check.reason
+        ok, reason = check.ok, check.detail
         if args.summary:
             with open(args.summary, "a", encoding="utf-8") as fh:
                 fh.write(render_summary(args.target, exe, ok, reason, marks=True))
@@ -287,7 +287,7 @@ def cmd_locate(args: argparse.Namespace) -> int:
 
 def cmd_assert_pe(args: argparse.Namespace) -> int:
     check = is_pe_amd64(args.path)
-    ok, reason = check.ok, check.reason
+    ok, reason = check.ok, check.detail
     print(reason)
     return 0 if ok else 1
 

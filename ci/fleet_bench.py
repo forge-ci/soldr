@@ -54,6 +54,7 @@ import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
@@ -200,18 +201,36 @@ def write_first_compile_fixture(directory: Path) -> Path:
     return manifest
 
 
+class BenchScenario(Enum):
+    FIRST_COMPILE = "first-compile"
+    CLIPPY_COLD = "clippy-cold"
+    CLIPPY_WARM = "clippy-warm"
+    DYLINT_AFTER_CLIPPY = "dylint-after-clippy"
+    TEST_BUILD = "test-build"
+
+
+def parse_bench_scenario(raw: BenchScenario | str) -> BenchScenario | None:
+    if isinstance(raw, BenchScenario):
+        return raw
+    for member in BenchScenario:
+        if member.value == raw:
+            return member
+    return None
+
+
 def scenario_argv(
-    soldr: str, scenario: str, package: str, fixture: Path | None = None
+    soldr: str, scenario: BenchScenario | str, package: str, fixture: Path | None = None
 ) -> list[list[str]]:
     """The command lines one scenario runs, in order."""
-    if scenario == "first-compile":
+    parsed = parse_bench_scenario(scenario)
+    if parsed is BenchScenario.FIRST_COMPILE:
         manifest = fixture or Path("first-compile-fixture") / "Cargo.toml"
         return [[soldr, "cargo", "check", "--manifest-path", str(manifest)]]
-    if scenario in ("clippy-cold", "clippy-warm"):
+    if parsed in (BenchScenario.CLIPPY_COLD, BenchScenario.CLIPPY_WARM):
         return [[soldr, "cargo", "clippy", "-p", package]]
-    if scenario == "dylint-after-clippy":
+    if parsed is BenchScenario.DYLINT_AFTER_CLIPPY:
         return [[soldr, "cargo", "dylint", "--all", "--", "-p", package]]
-    if scenario == "test-build":
+    if parsed is BenchScenario.TEST_BUILD:
         return [[soldr, "cargo", "test", "-p", package, "--no-run"]]
     raise ValueError(f"unknown scenario {scenario!r}")
 

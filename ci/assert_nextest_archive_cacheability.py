@@ -912,7 +912,7 @@ def write_step_summary(markdown: str) -> None:
 
 
 def on_github_actions() -> bool:
-    return _env.get(EnvKey.GITHUB_ACTIONS) == "true"
+    return _env.flag(EnvKey.GITHUB_ACTIONS)
 
 
 def docker_available() -> bool:

@@ -83,10 +83,10 @@ def f(x: str) -> bool:
 def test_baseline_ratchet_catches_growth_and_staleness_and_base_raises() -> None:
     res = LINT.check(
         LINT.CountsTable(files={"ci/a.py": {"STR001": 2}, "ci/new.py": {"STR004": 1}}),
-        LINT.CountsTable(files={"ci/a.py": {"STR001": 1}, "ci/b.py": {"STR002": 3}}),
+        LINT.CountsTable(files={"ci/a.py": {"STR001": 1}, "ci/b.py": {"STR001": 3}}),
     )
     assert len(res.violations) == 2
-    assert res.stale == ("ci/b.py: STR002 3 -> 0",)
+    assert res.stale == ("ci/b.py: STR001 3 -> 0",)
 
     raised = LINT.ratchet_against_base(
         LINT.CountsTable(
@@ -98,6 +98,29 @@ def test_baseline_ratchet_catches_growth_and_staleness_and_base_raises() -> None
 
     shrunk = LINT.updated_baseline(
         LINT.CountsTable(files={"ci/a.py": {"STR001": 1}, "ci/new.py": {"STR001": 5}}),
-        LINT.CountsTable(files={"ci/a.py": {"STR001": 3}, "ci/b.py": {"STR002": 1}}),
+        LINT.CountsTable(files={"ci/a.py": {"STR001": 3}, "ci/b.py": {"STR001": 1}}),
     )
     assert shrunk.files == {"ci/a.py": {"STR001": 1}}
+
+
+def test_zero_tolerance_forbids_src_soldr_bench_and_str002_to_str005() -> None:
+    # RED: findings or baseline entries in src/soldr/, bench/, or STR002..STR005
+    # always fail, even when explicitly listed in the baseline.
+    for path, rule in (
+        ("src/soldr/__init__.py", "STR001"),
+        ("bench/hit_counts.py", "STR001"),
+        ("ci/example.py", "STR002"),
+        ("ci/example.py", "STR003"),
+        ("ci/example.py", "STR004"),
+        ("ci/example.py", "STR005"),
+    ):
+        table = LINT.CountsTable(files={path: {rule: 1}})
+        res_both = LINT.check(table, table)
+        assert len(res_both.violations) == 2, (path, rule, res_both)
+        res_baseline_only = LINT.check(LINT.CountsTable(files={}), table)
+        assert len(res_baseline_only.violations) == 1, (path, rule, res_baseline_only)
+        assert LINT.updated_baseline(table, table).files == {}
+
+    # GREEN: clean src/soldr/, bench/, and zero STR002..STR005 pass.
+    clean = LINT.CountsTable(files={"ci/example.py": {"STR001": 1}})
+    assert LINT.check(clean, clean) == LINT.CheckResult(violations=(), stale=())

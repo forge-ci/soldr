@@ -116,7 +116,7 @@ def test_a_failing_build_ends_the_hook_with_a_message_not_a_traceback(
         )
 
     monkeypatch.setattr(backend, "_prep_env", lambda *a, **k: {})
-    monkeypatch.setattr(backend, "_stats_mode", lambda env: "off")
+    monkeypatch.setattr(backend, "_stats_mode", lambda env: backend._StatsMode.OFF)
     monkeypatch.setattr(backend, "_run_pep517_streaming", failing)
 
     with pytest.raises(SystemExit) as excinfo:
@@ -152,7 +152,7 @@ def test_root_owner_refusal_keeps_the_cache_wrapper(backend, monkeypatch):
     monkeypatch.setattr(
         backend, "_prep_env", lambda *a, **k: {"RUSTC_WRAPPER": "soldr"}
     )
-    monkeypatch.setattr(backend, "_stats_mode", lambda env: "off")
+    monkeypatch.setattr(backend, "_stats_mode", lambda env: backend._StatsMode.OFF)
     monkeypatch.setattr(backend, "_run_pep517_streaming", build)
 
     with pytest.raises(SystemExit):
@@ -176,7 +176,7 @@ def test_other_refusals_keep_the_original_failure(backend, monkeypatch):
     monkeypatch.setattr(
         backend, "_prep_env", lambda *a, **k: {"RUSTC_WRAPPER": "soldr"}
     )
-    monkeypatch.setattr(backend, "_stats_mode", lambda env: "off")
+    monkeypatch.setattr(backend, "_stats_mode", lambda env: backend._StatsMode.OFF)
     monkeypatch.setattr(backend, "_run_pep517_streaming", build)
 
     with pytest.raises(SystemExit):

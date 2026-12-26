@@ -33,6 +33,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
@@ -204,11 +205,52 @@ class GuestCapabilities:
     warm_task: CapabilityValue = NOT_MEASURED
 
 
+class NextestStatus(Enum):
+    NOT_RUN = "not-run"
+    PASSED = "passed"
+    FAILED = "failed"
+    OTHER = "other"
+
+
+class ProbeMode(Enum):
+    COLD = "cold"
+    RESTORE = "restore"
+    DELETE_ARTIFACT = "delete-artifact"
+
+
+class FirmwareBoot(Enum):
+    SETUP_MEDIA = "setup-media"
+    DISK = "disk"
+
+
+def parse_probe_mode(raw: object) -> ProbeMode:
+    if isinstance(raw, ProbeMode):
+        return raw
+    if raw == "restore":
+        return ProbeMode.RESTORE
+    if raw == "delete-artifact":
+        return ProbeMode.DELETE_ARTIFACT
+    return ProbeMode.COLD
+
+
+def parse_nextest_status(raw: object) -> NextestStatus | None:
+    if raw is None:
+        return None
+    if isinstance(raw, NextestStatus):
+        return raw
+    if isinstance(raw, str):
+        for member in NextestStatus:
+            if member is not NextestStatus.OTHER and member.value == raw:
+                return member
+        return NextestStatus.OTHER
+    return NextestStatus.OTHER
+
+
 @dataclass(frozen=True, kw_only=True)
 class NextestResult(Emitting):
     """The native nextest replay counts the guest reports."""
 
-    status: str | None = None
+    status: NextestStatus | None = None
     exit_code: int | None = None
     run: int | None = None
     passed: int | None = None
@@ -219,7 +261,7 @@ class NextestResult(Emitting):
         return self.exit_code == 0 and (self.run or 0) > 0 and (self.failed or 0) == 0
 
 
-NEXTEST_NOT_RUN = NextestResult(status="not-run", emit=("status",))
+NEXTEST_NOT_RUN = NextestResult(status=NextestStatus.NOT_RUN, emit=("status",))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -334,7 +376,7 @@ class ProbeReport(Emitting):
     """The durable go/no-go document; ``emit`` selects the cold or restore shape."""
 
     decision: str
-    reason: str
+    detail: str
     host: HostInfo
     timings: PhaseTimings
     cache: CacheBudget
@@ -344,7 +386,7 @@ class ProbeReport(Emitting):
     dockur_version: str
     disk: DiskMeasure | None = None
     guest_error: str | None = None
-    mode: str | None = None
+    mode: ProbeMode | None = None
     reasons: tuple[str, ...] = ()
     reinstalled: bool | None = None
     schema_version: int = 1
@@ -419,8 +461,11 @@ class RunProgress:
     attempted_container: bool = False
 
 
+# stringly: edge
 def _json_default(obj: object) -> object:
     """``json.dumps`` hook turning the frozen records into JSON objects."""
+    if isinstance(obj, Enum):
+        return obj.value
     if isinstance(obj, GpuRendering):
         return {"accelerated": obj.accelerated, "adapters": list(obj.adapters)}
     if not is_dataclass(obj) or isinstance(obj, type):
@@ -429,16 +474,26 @@ def _json_default(obj: object) -> object:
         keys = obj.json_keys()
     else:
         keys = tuple(item.name for item in fields(obj))
+    if isinstance(obj, ProbeReport):
+        return {
+            key: (obj.detail if key == "reason" else getattr(obj, key)) for key in keys
+        }
     return {key: getattr(obj, key) for key in keys}
 
 
+# stringly: edge
 def _summary_rows(record: Emitting | HostInfo) -> list[SummaryRow]:
     """The record's emitted keys as table rows."""
-    return [
-        SummaryRow(key=key, value=getattr(record, key)) for key in record.json_keys()
-    ]
+    rows: list[SummaryRow] = []
+    for key in record.json_keys():
+        value = getattr(record, key)
+        if isinstance(value, Enum):
+            value = value.value
+        rows.append(SummaryRow(key=key, value=value))
+    return rows
 
 
+# stringly: edge
 def _capability_value(raw: object) -> CapabilityValue:
     if isinstance(raw, dict) and "accelerated" in raw:
         adapters = raw.get("adapters")
@@ -460,7 +515,7 @@ def _nextest_from_json(raw: object) -> NextestResult:
         return NEXTEST_NOT_RUN
     return NextestResult(
         emit=tuple(key for key in NEXTEST_KEYS if key in raw),
-        status=raw.get("status"),
+        status=parse_nextest_status(raw.get("status")),
         exit_code=raw.get("exit_code"),
         run=raw.get("run"),
         passed=raw.get("passed"),
@@ -559,7 +614,7 @@ def make_report(  # noqa: C901
             if reason == "Cold boot and native replay fit the probe budget"
             else "no-go"
         ),
-        reason=reason,
+        detail=reason,
         host=host,
         timings=measured,
         disk=disk,
@@ -570,6 +625,11 @@ def make_report(  # noqa: C901
         edition=GUEST_EDITIONS[guest_edition][2],
         dockur_version=GUEST_EDITIONS[guest_edition][0],
     )
+
+
+# stringly: edge
+def _cache_unviable(cache: CacheBudget) -> bool:
+    return cache.cache_viable == "no"
 
 
 def make_restore_report(
@@ -609,7 +669,7 @@ def make_restore_report(
         reasons.append(f"Warm guest probe failed: {guest_error}")
     if guest and not nextest.passed_nonempty_set():
         reasons.append("Native nextest replay on the restored image did not pass")
-    if cache.cache_viable == "no":
+    if _cache_unviable(cache):
         reasons.append("Compressed image does not fit the repository cache budget")
     if total is None and not reasons:
         reasons.append("Restore-to-shell time could not be measured")
@@ -617,9 +677,9 @@ def make_restore_report(
         reasons.append("Restore plus boot exceeded the ten-minute nightly budget")
     return ProbeReport(
         emit=REPORT_RESTORE_KEYS,
-        mode="restore",
+        mode=ProbeMode.RESTORE,
         decision="no-go" if reasons else "go",
-        reason=reasons[0] if reasons else "Restored image boot and replay fit",
+        detail=reasons[0] if reasons else "Restored image boot and replay fit",
         reasons=tuple(reasons),
         host=host,
         timings=measured,
@@ -863,7 +923,8 @@ def _log_events(log: str) -> list[LogEvent]:
     return events
 
 
-def _firmware_boot(message: str) -> str | None:
+# stringly: edge
+def _firmware_boot(message: str) -> FirmwareBoot | None:
     """Classify an OVMF `BdsDxe: starting BootNNNN` line by its boot device.
 
     The firmware prints one of these per VM boot, so they are hardware-level
@@ -873,9 +934,20 @@ def _firmware_boot(message: str) -> str | None:
     if "bdsdxe: starting" not in message:
         return None
     if "dvd-rom" in message:
-        return "setup-media"
+        return FirmwareBoot.SETUP_MEDIA
     if "windows boot manager" in message:
-        return "disk"
+        return FirmwareBoot.DISK
+    return None
+
+
+# stringly: edge
+def _parse_dockur_phase_event(lowered: str) -> str | None:
+    if "downloading" in lowered and ("windows" in lowered or "server" in lowered):
+        return "download_start"
+    if "extracting" in lowered and "image" in lowered:
+        return "download_end"
+    if "booting windows" in lowered and "qemu" in lowered:
+        return "qemu_start"
     return None
 
 
@@ -885,17 +957,15 @@ def _phase_timings(log: str, started: float, shell_ready: float | None) -> Phase
     disk_boots: list[float] = []
     for event in _log_events(log):
         when, lowered = event.when, event.message
-        if "downloading" in lowered and ("windows" in lowered or "server" in lowered):
-            events.setdefault("download_start", when)
-        if "extracting" in lowered and "image" in lowered:
-            events.setdefault("download_end", when)
-        if "booting windows" in lowered and "qemu" in lowered:
-            events.setdefault("qemu_start", when)
+        phase_event = _parse_dockur_phase_event(lowered)
+        if phase_event is not None:
+            events.setdefault(phase_event, when)
         boot = _firmware_boot(lowered)
-        if boot == "setup-media":
+        if boot is FirmwareBoot.SETUP_MEDIA:
             events.setdefault("setup_media_boot", when)
-        elif boot == "disk":
+        elif boot is FirmwareBoot.DISK:
             disk_boots.append(when)
+    download_start = events.get("download_start")
     download_end = events.get("download_end")
     qemu_start = events.get("qemu_start")
     setup_media = events.get("setup_media_boot")
@@ -911,8 +981,8 @@ def _phase_timings(log: str, started: float, shell_ready: float | None) -> Phase
     last_disk = installed_boots[-1] if installed_boots else None
     return PhaseTimings(
         iso_download_seconds=(
-            max(0, download_end - events["download_start"])
-            if download_end and "download_start" in events
+            max(0, download_end - download_start)
+            if download_end is not None and download_start is not None
             else None
         ),
         media_prep_seconds=(
@@ -945,9 +1015,9 @@ def _restore_timings(
     for event in _log_events(log):
         when = event.when
         boot = _firmware_boot(event.message)
-        if boot == "setup-media":
+        if boot is FirmwareBoot.SETUP_MEDIA:
             reinstalled = True
-        elif boot == "disk" and first_disk is None:
+        elif boot is FirmwareBoot.DISK and first_disk is None:
             first_disk = when
     return PhaseTimings(
         reinstalled=reinstalled,
@@ -1020,12 +1090,12 @@ def _extract_disk(archive: Path, storage: Path) -> float:
 
 
 def _write_summary(report: ProbeReport, path: Path) -> None:
-    restore = report.mode == "restore"
+    restore = report.mode is ProbeMode.RESTORE
     title = "restored-image boot" if restore else "cold boot"
     lines = [
         f"## Windows guest probe (#3295): {title}",
         "",
-        f"**{report.decision.upper()}** — {report.reason}",
+        f"**{report.decision.upper()}** — {report.detail}",
         "",
     ]
     for reason in report.reasons[1:]:
@@ -1200,7 +1270,7 @@ def _guest_session(
         state = _run(
             "docker", "inspect", "--format", "{{.State.Running}}", name, capture=True
         )
-        if state.stdout.strip() != "true":
+        if not _env.flag_value(state.stdout):
             break
         time.sleep(10)
     # SIGTERM makes dockur send ACPI shutdown and wait for Windows, so the
@@ -1285,7 +1355,11 @@ def _cold_body(
         and bool(guest.capabilities.warm_task)
         and guest.capabilities.warm_task != NOT_MEASURED
     )
-    if getattr(args, "export_disk", "false") == "true" and export_dir and warm_ready:
+    if (
+        _env.flag_value(str(getattr(args, "export_disk", "false")))
+        and export_dir
+        and warm_ready
+    ):
         try:
             _prepare_scratch(Path(export_dir))
             exported = _export_disk(storage, Path(export_dir) / DISK_EXPORT_NAME)
@@ -1382,9 +1456,9 @@ def _remove_container(name: str) -> str | None:
 
 
 def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
-    mode = getattr(args, "mode", "cold")
+    mode = parse_probe_mode(getattr(args, "mode", "cold"))
     repository = getattr(args, "repository", None) or _env.get(EnvKey.GITHUB_REPOSITORY)
-    if mode == "delete-artifact":
+    if mode is ProbeMode.DELETE_ARTIFACT:
         if not repository:
             raise ValueError("delete-artifact needs --repository or GITHUB_REPOSITORY")
         removed = delete_run_artifact(repository, str(args.disk_run_id), DISK_ARTIFACT)
@@ -1406,7 +1480,7 @@ def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
     if scratch == output or scratch in output.parents:
         raise ValueError("output must live outside ephemeral guest scratch")
     output.parent.mkdir(parents=True, exist_ok=True)
-    restore = mode == "restore"
+    restore = mode is ProbeMode.RESTORE
     names = (
         {
             "warm-guest-result.json": "windows-guest-restore-raw-result.json",
@@ -1520,13 +1594,13 @@ def run_probe(args: argparse.Namespace) -> int:  # noqa: C901
         report = replace(
             report,
             decision="no-go",
-            reason="Runner scratch has less than dockur's 32 GiB minimum",
+            detail="Runner scratch has less than dockur's 32 GiB minimum",
         )
     if host.cleanup_error:
         report = replace(
             report,
             decision="no-go",
-            reason=f"Guest cleanup failed: {host.cleanup_error}",
+            detail=f"Guest cleanup failed: {host.cleanup_error}",
         )
     output.write_text(
         json.dumps(report, indent=2, default=_json_default) + "\n", encoding="utf-8"

@@ -131,7 +131,7 @@ def test_http_exception_fails_safe_to_hosted() -> None:
     assert decision.lease_eligible is False
     assert json.loads(decision.runs_on) == "ubuntu-24.04"
     assert json.loads(decision.quick_runs_on) == ["self-hosted", "forge-quick"]
-    assert decision.reason == "pool-status-unknown"
+    assert decision.detail == "pool-status-unknown"
 
 
 def test_main_unexpected_exception_falls_back_to_hosted(
@@ -163,7 +163,7 @@ def test_decide_route_eligible_with_lease_class() -> None:
     assert decision.lease_eligible is True
     assert json.loads(decision.runs_on) == LABELS
     assert json.loads(decision.lease_fallback) == LABELS
-    assert decision.reason == "pool-eligible"
+    assert decision.detail == "pool-eligible"
 
 
 def test_decide_route_same_repo_pr_is_eligible(tmp_path: Path) -> None:
@@ -235,7 +235,7 @@ def test_decide_route_fails_closed_for_forks_without_calling_signal(
     assert json.loads(decision.runs_on) == "ubuntu-24.04"
     assert json.loads(decision.quick_runs_on) == "ubuntu-24.04"
     assert json.loads(decision.lease_fallback) == "ubuntu-24.04"
-    assert decision.reason == "fork-pr"
+    assert decision.detail == "fork-pr"
 
 
 @pytest.mark.parametrize(
@@ -259,7 +259,7 @@ def test_decide_route_hosted_kill_switch_and_missing_labels(
     decision = fr.decide_route(env, fetch_status=lambda _org: _healthy_status())
     assert decision.eligible is False
     assert json.loads(decision.runs_on) == "ubuntu-24.04"
-    assert decision.reason == expected_reason
+    assert decision.detail == expected_reason
 
 
 @pytest.mark.parametrize("unavailable", [True, False, None])

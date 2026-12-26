@@ -35,6 +35,7 @@ import time
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from types import ModuleType, TracebackType
 
@@ -68,13 +69,31 @@ class RetentionPolicy:
     min_age_secs: float = DEFAULT_MIN_AGE_SECS
 
 
+class PruneReason(Enum):
+    OVER_KEEP_MAX = "over_keep_max"
+    EXPIRED = "expired"
+
+
+class SkipReason(Enum):
+    LIVE_PROC = "live_proc"
+    LOCKED = "locked"
+    UNREADABLE = "unreadable"
+    ERROR = "error"
+    RECENT = "recent"
+
+
+# stringly: edge
+def _skip_reason_wire(reason: SkipReason) -> str:
+    return reason.value
+
+
 @dataclass(frozen=True)
 class PrunedSandbox:
     """One sandbox directory removed (or planned for removal in dry-run mode)."""
 
     path: Path
     reclaimed_bytes: int
-    reason: str
+    reason: PruneReason
 
 
 @dataclass(frozen=True)
@@ -82,7 +101,7 @@ class SkippedSandbox:
     """One deletion-eligible sandbox skipped by a safety guard or error."""
 
     path: Path
-    reason: str
+    reason: SkipReason
 
 
 @dataclass(frozen=True)
@@ -108,7 +127,7 @@ class _ActivityScan:
 @dataclass(frozen=True)
 class _LockAttempt:
     fd: int | None = None
-    skip_reason: str | None = None
+    skip_reason: SkipReason | None = None
 
 
 @dataclass(frozen=True)
@@ -127,7 +146,7 @@ class _SandboxListing:
 @dataclass(frozen=True)
 class _Candidate:
     entry: _SandboxEntry
-    reason: str
+    reason: PruneReason
 
 
 @dataclass(frozen=True)
@@ -361,22 +380,22 @@ def _open_existing_lockfile(lock_path: Path) -> _LockAttempt:
     except FileNotFoundError:
         return _LockAttempt()
     except OSError:
-        return _LockAttempt(skip_reason="unreadable")
+        return _LockAttempt(skip_reason=SkipReason.UNREADABLE)
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-        return _LockAttempt(skip_reason="unreadable")
+        return _LockAttempt(skip_reason=SkipReason.UNREADABLE)
     try:
         return _LockAttempt(fd=os.open(lock_path, os.O_RDONLY))
     except FileNotFoundError:
         return _LockAttempt()
     except OSError:
-        return _LockAttempt(skip_reason="unreadable")
+        return _LockAttempt(skip_reason=SkipReason.UNREADABLE)
 
 
 def _try_acquire_exclusive_lock(sandbox_dir: Path) -> _LockAttempt:
     """Acquire an exclusive non-blocking lock on ``.active.lock`` if present.
 
     ``skip_reason`` is non-None when the lock is held by another process
-    (``"locked"``) or unreadable (``"unreadable"``).
+    (``SkipReason.LOCKED``) or unreadable (``SkipReason.UNREADABLE``).
     """
     if fcntl is None:
         return _LockAttempt()
@@ -387,12 +406,12 @@ def _try_acquire_exclusive_lock(sandbox_dir: Path) -> _LockAttempt:
         fcntl.flock(opened.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(opened.fd)
-        return _LockAttempt(skip_reason="locked")
+        return _LockAttempt(skip_reason=SkipReason.LOCKED)
     except OSError as exc:
         os.close(opened.fd)
         if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-            return _LockAttempt(skip_reason="locked")
-        return _LockAttempt(skip_reason="unreadable")
+            return _LockAttempt(skip_reason=SkipReason.LOCKED)
+        return _LockAttempt(skip_reason=SkipReason.UNREADABLE)
     return opened
 
 
@@ -448,7 +467,7 @@ def _evict_candidate(
 ) -> _EvictionOutcome:
     path = candidate.entry.path
     if path.name in busy_by_proc:
-        return _EvictionOutcome(skipped=SkippedSandbox(path, "live_proc"))
+        return _EvictionOutcome(skipped=SkippedSandbox(path, SkipReason.LIVE_PROC))
     lock = _try_acquire_exclusive_lock(path)
     if lock.skip_reason is not None:
         return _EvictionOutcome(skipped=SkippedSandbox(path, lock.skip_reason))
@@ -458,7 +477,7 @@ def _evict_candidate(
             os.close(lock.fd)
         return _EvictionOutcome(pruned=PrunedSandbox(path, size, candidate.reason))
     if not _remove_sandbox_tree(path, lock.fd):
-        return _EvictionOutcome(skipped=SkippedSandbox(path, "error"))
+        return _EvictionOutcome(skipped=SkippedSandbox(path, SkipReason.ERROR))
     return _EvictionOutcome(pruned=PrunedSandbox(path, size, candidate.reason))
 
 
@@ -481,12 +500,12 @@ def _select_candidates(
             kept.append(entry.path)
             continue
         if age_secs < policy.min_age_secs:
-            skipped.append(SkippedSandbox(entry.path, "recent"))
+            skipped.append(SkippedSandbox(entry.path, SkipReason.RECENT))
             continue
         if entry.unreadable:
-            skipped.append(SkippedSandbox(entry.path, "unreadable"))
+            skipped.append(SkippedSandbox(entry.path, SkipReason.UNREADABLE))
             continue
-        reason = "expired" if expired else "over_keep_max"
+        reason = PruneReason.EXPIRED if expired else PruneReason.OVER_KEEP_MAX
         candidates.append(_Candidate(entry, reason))
     return _SelectionPlan(kept, candidates, skipped)
 
@@ -565,7 +584,7 @@ def format_prune_summary(
         f"({format_bytes(summary.reclaimed_bytes)} reclaimed)"
     ]
     if summary.skipped:
-        counts = Counter(item.reason for item in summary.skipped)
+        counts = Counter(_skip_reason_wire(item.reason) for item in summary.skipped)
         detail = ", ".join(f"{reason}: {counts[reason]}" for reason in sorted(counts))
         parts.append(f"skipped {len(summary.skipped)} ({detail})")
     return "local-gate gc: " + ", ".join(parts)

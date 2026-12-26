@@ -73,12 +73,18 @@ class Entry:
     is_test_binary: bool
 
 
+_BUILD_SCRIPT_STEMS = frozenset({"build_script_build", "build-script-build"})
+_CARGO_BUILD_DIR = "build"
+_CARGO_OUT_DIR = "out"
+_CARGO_DEPS_DIR = "deps"
+_DRIVE_COLON = ":"
+
+
 def _is_build_script_name(relative: Path) -> bool:
     stem = relative.stem.lower()
     return (
-        stem == "build_script_build"
+        stem in _BUILD_SCRIPT_STEMS
         or stem.startswith("build_script_build-")
-        or stem == "build-script-build"
         or stem.startswith("build-script-build-")
     )
 
@@ -86,7 +92,11 @@ def _is_build_script_name(relative: Path) -> bool:
 def _in_build_dir_out(relative: Path) -> bool:
     """Cargo build-dir layout (soldr#4777): ``*/build/<pkg>/<hash>/out/<bin>``."""
     parts = relative.parts
-    return len(parts) >= 5 and parts[-5] == "build" and parts[-2] == "out"
+    return (
+        len(parts) >= 5
+        and parts[-5] == _CARGO_BUILD_DIR
+        and parts[-2] == _CARGO_OUT_DIR
+    )
 
 
 @dataclass(frozen=True)
@@ -140,7 +150,7 @@ def _normalize_metadata_binary_paths(raw_path: str, target_dir: str) -> list[str
             candidates.append(f"target/{rel}")
     elif norm.startswith("target/"):
         candidates.append(norm)
-    elif not norm.startswith("/") and not (len(norm) >= 2 and norm[1] == ":"):
+    elif not norm.startswith("/") and not (len(norm) >= 2 and norm[1] == _DRIVE_COLON):
         candidates.append(norm)
         candidates.append(f"target/{norm}")
     else:
@@ -196,7 +206,7 @@ def is_test_binary(
     """
     if metadata_binaries is not None:
         return relative.as_posix() in metadata_binaries
-    if "deps" not in relative.parts and not _in_build_dir_out(relative):
+    if _CARGO_DEPS_DIR not in relative.parts and not _in_build_dir_out(relative):
         return False
     if _is_build_script_name(relative):
         return False

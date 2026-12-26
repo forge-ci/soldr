@@ -37,6 +37,7 @@ import fnmatch
 import struct
 import sys
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import BinaryIO
 
@@ -283,12 +284,28 @@ MACOS_ALLOW = [
     "/System/Library/Frameworks/*",
 ]
 
-_ALLOWLISTS = {"elf": LINUX_ALLOW, "macho": MACOS_ALLOW}
+
+class BinaryFormat(Enum):
+    ELF = "elf"
+    MACHO = "macho"
 
 
-def disallowed_libs(kind: str, names: list[str]) -> list[str]:
+def parse_binary_format(kind: BinaryFormat | str) -> BinaryFormat:
+    if isinstance(kind, BinaryFormat):
+        return kind
+    if kind == "elf":
+        return BinaryFormat.ELF
+    if kind == "macho":
+        return BinaryFormat.MACHO
+    raise KeyError(kind)
+
+
+_ALLOWLISTS = {BinaryFormat.ELF: LINUX_ALLOW, BinaryFormat.MACHO: MACOS_ALLOW}
+
+
+def disallowed_libs(kind: BinaryFormat | str, names: list[str]) -> list[str]:
     """Every name in *names* that matches none of *kind*'s allowlist patterns."""
-    allow = _ALLOWLISTS[kind]
+    allow = _ALLOWLISTS[parse_binary_format(kind)]
     return [
         name
         for name in names
@@ -298,9 +315,9 @@ def disallowed_libs(kind: str, names: list[str]) -> list[str]:
 
 @dataclass(frozen=True)
 class BinaryCheck:
-    """`kind` is `elf` or `macho`; `offenders` is the disallowed subset of `linked`."""
+    """`kind` is `BinaryFormat.ELF` or `BinaryFormat.MACHO`; `offenders` is the disallowed subset of `linked`."""
 
-    kind: str
+    kind: BinaryFormat
     linked: tuple[str, ...]
     offenders: tuple[str, ...]
 
@@ -315,16 +332,16 @@ def check_binary(path: Path) -> BinaryCheck | None:
         elf_needed = read_elf_needed(f)
         if elf_needed is not None:
             return BinaryCheck(
-                "elf",
+                BinaryFormat.ELF,
                 tuple(elf_needed),
-                tuple(disallowed_libs("elf", elf_needed)),
+                tuple(disallowed_libs(BinaryFormat.ELF, elf_needed)),
             )
         macho_dylibs = read_macho_dylibs(f)
         if macho_dylibs is not None:
             return BinaryCheck(
-                "macho",
+                BinaryFormat.MACHO,
                 tuple(macho_dylibs),
-                tuple(disallowed_libs("macho", macho_dylibs)),
+                tuple(disallowed_libs(BinaryFormat.MACHO, macho_dylibs)),
             )
     return None
 

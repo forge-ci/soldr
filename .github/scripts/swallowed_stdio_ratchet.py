@@ -98,6 +98,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path, PurePosixPath
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -169,6 +170,22 @@ class EvaluationResult:
     checked: int
 
 
+class SourceLang(Enum):
+    PYTHON = "python"
+    SHELL = "shell"
+    WORKFLOW = "workflow"
+    RUST = "rust"
+
+
+def parse_source_lang(raw: SourceLang | str) -> SourceLang | None:
+    if isinstance(raw, SourceLang):
+        return raw
+    for member in SourceLang:
+        if member.value == raw:
+            return member
+    return None
+
+
 @dataclass(frozen=True)
 class Violation:
     path: str
@@ -182,7 +199,9 @@ class Violation:
 
     def describe(self) -> str:
         marker = (
-            "// stdio-ok: <reason>" if self.lang == "rust" else "# stdio-ok: <reason>"
+            "// stdio-ok: <reason>"
+            if parse_source_lang(self.lang) is SourceLang.RUST
+            else "# stdio-ok: <reason>"
         )
         return (
             f"{self.path}:{self.line}: {self.text}\n"
@@ -237,6 +256,7 @@ def classify(path: str, source: str | None) -> str | None:
 # --------------------------------------------------------------------------
 
 
+# stringly: edge
 def _is_devnull_value(node: ast.AST) -> bool:
     if isinstance(node, ast.Attribute) and node.attr == "DEVNULL":
         return True
@@ -267,6 +287,11 @@ def _has_marker(lines: list[str], start: int, end: int) -> bool:
     return False
 
 
+# stringly: edge
+def _is_stdio_kwarg(arg: str | None) -> bool:
+    return arg in ("stdout", "stderr")
+
+
 def python_hits(source: str) -> list[Hit]:
     try:
         tree = ast.parse(source)
@@ -278,7 +303,7 @@ def python_hits(source: str) -> list[Hit]:
         if not isinstance(node, ast.Call):
             continue
         for kw in node.keywords:
-            if kw.arg not in ("stdout", "stderr"):
+            if not _is_stdio_kwarg(kw.arg):
                 continue
             if not _is_devnull_value(kw.value):
                 continue
@@ -441,14 +466,15 @@ def rust_hits(source: str) -> list[Hit]:  # noqa: C901
 # --------------------------------------------------------------------------
 
 
-def file_hits(lang: str, source: str) -> list[Hit]:
-    if lang == "python":
+def file_hits(lang: SourceLang | str, source: str) -> list[Hit]:
+    parsed = parse_source_lang(lang)
+    if parsed is SourceLang.PYTHON:
         return python_hits(source)
-    if lang == "shell":
+    if parsed is SourceLang.SHELL:
         return shell_hits(source)
-    if lang == "workflow":
+    if parsed is SourceLang.WORKFLOW:
         return workflow_hits(source)
-    if lang == "rust":
+    if parsed is SourceLang.RUST:
         return rust_hits(source)
     return []
 

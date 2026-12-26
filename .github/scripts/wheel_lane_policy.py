@@ -87,7 +87,7 @@ WHEEL_FILES = frozenset(
 
 class Decision(NamedTuple):
     run: bool
-    reason: str
+    explanation: str
 
 
 def _normalized(path: str) -> str:
@@ -165,13 +165,15 @@ def main() -> int:
     )
     matrix = WHEEL_MATRIX if decision.run else []
 
-    print(f"soldr wheel lane: {'run' if decision.run else 'skip'} ({decision.reason})")
+    print(
+        f"soldr wheel lane: {'run' if decision.run else 'skip'} ({decision.explanation})"
+    )
     if not args.github_output:
         raise SystemExit("--github-output (or GITHUB_OUTPUT) is required")
     with Path(args.github_output).open("a", encoding="utf-8") as output:
         output.write(f"matrix={json.dumps(matrix)}\n")
         output.write(f"run_wheel_lane={'true' if decision.run else 'false'}\n")
-        output.write(f"reason={decision.reason}\n")
+        output.write(f"reason={decision.explanation}\n")
     return 0
 
 

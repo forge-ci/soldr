@@ -12,7 +12,18 @@ import urllib.request
 from pathlib import Path
 
 # Dependency-free capture also works when this script is invoked by absolute path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# pylint: disable-next=wrong-import-position,wrong-import-order
+from _ci_domain import (  # noqa: E402
+    GitHubEvent,
+    JobConclusion,
+    JobStatus,
+    parse_github_event,
+    parse_job_conclusion,
+    parse_job_status,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -24,25 +35,35 @@ class GateError(RuntimeError):
     """Release candidate has no acceptable full-CI proof."""
 
 
+MAIN_BRANCH = "main"
+
+
 def validate(run: dict, jobs: list[dict], *, sha: str, repository: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise GateError("candidate_sha must be a full lowercase commit SHA")
     workflow_path = str(run.get("path", "")).split("@", 1)[0]
     if (
-        run.get("event") != "workflow_dispatch"
+        parse_github_event(run.get("event")) is not GitHubEvent.WORKFLOW_DISPATCH
         or workflow_path != ".github/workflows/ci.yml"
     ):
         raise GateError("proof must be an explicit CI workflow_dispatch run")
     if run.get("repository", {}).get("full_name") != repository:
         raise GateError("CI run belongs to another repository")
-    if run.get("head_branch") != "main":
+    if run.get("head_branch") != MAIN_BRANCH:
         raise GateError("CI proof must run from the main workflow branch")
     # Dispatch runs can be started from main after its tip has advanced. The
     # CI run-name records candidate_sha, and ci-mode verifies its checkout.
     if run.get("display_title") != f"CI full {sha}":
         raise GateError("CI dispatch candidate SHA does not match release candidate")
-    run_green = run.get("status") == "completed" and run.get("conclusion") == "success"
-    if not run_green and run.get("conclusion") not in (None, "", "cancelled"):
+    run_status = parse_job_status(run.get("status"))
+    run_conclusion = parse_job_conclusion(run.get("conclusion"))
+    run_green = (
+        run_status is JobStatus.COMPLETED and run_conclusion is JobConclusion.SUCCESS
+    )
+    if not run_green and run_conclusion not in (
+        JobConclusion.NONE,
+        JobConclusion.CANCELLED,
+    ):
         raise GateError("full CI run has not completed successfully")
     check_jobs(jobs, run_green=run_green)
 
@@ -53,7 +74,7 @@ def validate(run: dict, jobs: list[dict], *, sha: str, repository: str) -> None:
 # an otherwise green run `cancelled` (run 46265845489), or leaves it queued.
 NON_GATING_JOBS = frozenset({"CI Pre / Cache janitor"})
 REQUIRED_JOBS = ("CI mode", "Full coverage")
-PASSING = ("success", "skipped")
+PASSING_CONCLUSIONS = frozenset({JobConclusion.SUCCESS, JobConclusion.SKIPPED})
 
 
 def check_jobs(jobs: list[dict], *, run_green: bool) -> None:
@@ -66,8 +87,9 @@ def check_jobs(jobs: list[dict], *, run_green: bool) -> None:
         matches = [job for job in jobs if job.get("name") == name]
         if (
             len(matches) != 1
-            or matches[0].get("status") != "completed"
-            or matches[0].get("conclusion") != "success"
+            or parse_job_status(matches[0].get("status")) is not JobStatus.COMPLETED
+            or parse_job_conclusion(matches[0].get("conclusion"))
+            is not JobConclusion.SUCCESS
         ):
             raise GateError(
                 f"required CI job {name} is missing, skipped, or unsuccessful"
@@ -77,7 +99,10 @@ def check_jobs(jobs: list[dict], *, run_green: bool) -> None:
     for job in jobs:
         if job.get("name") in NON_GATING_JOBS:
             continue
-        if job.get("status") != "completed" or job.get("conclusion") not in PASSING:
+        if (
+            parse_job_status(job.get("status")) is not JobStatus.COMPLETED
+            or parse_job_conclusion(job.get("conclusion")) not in PASSING_CONCLUSIONS
+        ):
             raise GateError(
                 f"full CI run is not green: gating job {job.get('name')} is "
                 f"{job.get('status')}/{job.get('conclusion')}"

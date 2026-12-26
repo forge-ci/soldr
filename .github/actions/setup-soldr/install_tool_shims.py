@@ -18,7 +18,6 @@ TOOL_GROUPS = {
     "rust": ["cargo", "rustc", "rustfmt", "clippy-driver", "rustdoc"],
     "all": ["cargo", "rustc", "rustfmt", "clippy-driver", "rustdoc"],
 }
-DISABLED_VALUES = {"", "0", "false", "no", "none", "off"}
 RUSTUP_WHICH_TIMEOUT_SECS = 30
 
 
@@ -45,7 +44,7 @@ def tool_env_name(tool: str) -> str:
 
 def parse_requested_tools(value: str) -> list[str]:
     normalized = value.strip().lower()
-    if normalized in DISABLED_VALUES:
+    if not normalized or normalized == "none" or _env.is_off_value(normalized):
         return []
 
     tools: list[str] = []

@@ -13,9 +13,15 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# pylint: disable-next=wrong-import-position,wrong-import-order
+from _ci_domain import TargetOs, parse_target_os  # noqa: E402
 
 SCHEMA_VERSION = 2
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -99,7 +105,7 @@ class SourceClassification:
     package: str
     binary: str
     disposition: str
-    reason: str
+    detail: str
     modules: tuple[str, ...] | None = None
 
     def source_keys(self) -> tuple[SourceKey, ...]:
@@ -119,7 +125,7 @@ class SourceClassification:
 class ReplaySelector:
     id: str
     source: SourceClassification
-    reason: str
+    detail: str
     test_name: str | None = None
     test_prefix: str | None = None
     targets: tuple[str, ...] | None = None
@@ -160,28 +166,46 @@ class CanonicalContract:
     failures: tuple[str, ...]
 
 
+class HostCfgOp(Enum):
+    WINDOWS = "windows"
+    UNIX = "unix"
+    TARGET_OS = "target_os"
+    TARGET_ARCH = "target_arch"
+    TARGET_ENV = "target_env"
+    ALL = "all"
+    ANY = "any"
+    NOT = "not"
+
+
+def parse_host_cfg_op(raw: str) -> HostCfgOp | None:
+    for member in HostCfgOp:
+        if member.value == raw:
+            return member
+    return None
+
+
 @dataclass(frozen=True)
 class HostCfgPredicate:
-    operation: str
+    operation: HostCfgOp
     value: str | None = None
     children: tuple[HostCfgPredicate, ...] = ()
 
     def matches(self, target: CanonicalTarget) -> bool:
-        if self.operation == "windows":
-            return target.os == "windows"
-        if self.operation == "unix":
+        if self.operation is HostCfgOp.WINDOWS:
+            return parse_target_os(target.os) is TargetOs.WINDOWS
+        if self.operation is HostCfgOp.UNIX:
             return target.unix
-        if self.operation == "target_os":
+        if self.operation is HostCfgOp.TARGET_OS:
             return target.os == self.value
-        if self.operation == "target_arch":
+        if self.operation is HostCfgOp.TARGET_ARCH:
             return target.arch == self.value
-        if self.operation == "target_env":
+        if self.operation is HostCfgOp.TARGET_ENV:
             return target.env == self.value
-        if self.operation == "all":
+        if self.operation is HostCfgOp.ALL:
             return all(child.matches(target) for child in self.children)
-        if self.operation == "any":
+        if self.operation is HostCfgOp.ANY:
             return any(child.matches(target) for child in self.children)
-        if self.operation == "not":
+        if self.operation is HostCfgOp.NOT:
             return not self.children[0].matches(target)
         raise AssertionError(f"unknown host cfg operation: {self.operation}")
 
@@ -607,24 +631,28 @@ def _split_cfg_arguments(value: str) -> tuple[str, ...]:  # noqa: C901
 
 def _parse_host_cfg(expression: str) -> HostCfgPredicate:
     expression = expression.strip()
-    if expression in {"windows", "unix"}:
-        return HostCfgPredicate(expression)
+    op = parse_host_cfg_op(expression)
+    if op in (HostCfgOp.WINDOWS, HostCfgOp.UNIX):
+        return HostCfgPredicate(op)
     keyed = re.fullmatch(
         r'(target_os|target_arch|target_env)\s*=\s*"([A-Za-z0-9_.-]*)"',
         expression,
     )
     if keyed is not None:
-        return HostCfgPredicate(keyed.group(1), keyed.group(2))
+        keyed_op = parse_host_cfg_op(keyed.group(1))
+        assert keyed_op is not None
+        return HostCfgPredicate(keyed_op, keyed.group(2))
     compound = re.fullmatch(r"(all|any|not)\s*\((.*)\)", expression)
     if compound is not None:
-        operation = compound.group(1)
+        compound_op = parse_host_cfg_op(compound.group(1))
+        assert compound_op is not None
         children = tuple(
             _parse_host_cfg(argument)
             for argument in _split_cfg_arguments(compound.group(2))
         )
-        if operation == "not" and len(children) != 1:
+        if compound_op is HostCfgOp.NOT and len(children) != 1:
             raise ValueError("host cfg not(...) requires exactly one operand")
-        return HostCfgPredicate(operation, children=children)
+        return HostCfgPredicate(compound_op, children=children)
     raise ValueError(
         "unsupported or ambiguous host cfg; expected windows/unix, "
         "target_os/target_arch/target_env, or all/any/not over those predicates: "
@@ -657,7 +685,7 @@ def _attributes_host_cfg(attributes: str) -> HostCfgPredicate | None:
         return None
     if len(predicates) == 1:
         return predicates[0]
-    return HostCfgPredicate("all", children=tuple(predicates))
+    return HostCfgPredicate(HostCfgOp.ALL, children=tuple(predicates))
 
 
 def _platform_gated_tests(
@@ -680,7 +708,7 @@ def _platform_gated_tests(
         predicate = (
             predicates[0]
             if len(predicates) == 1
-            else HostCfgPredicate("all", children=predicates)
+            else HostCfgPredicate(HostCfgOp.ALL, children=predicates)
         )
         test_name = f"{module}::{name}" if module is not None else name
         tests.append(GatedTest(test_name, predicate))
@@ -696,6 +724,20 @@ def _canonical_target(triple: str) -> CanonicalTarget:
     if "-unknown-linux-" in triple:
         return CanonicalTarget(triple, arch, "linux", triple.rsplit("-", 1)[1], True)
     raise ValueError(f"unsupported canonical target triple for host cfg: {triple}")
+
+
+# stringly: edge
+def _is_cross_ci_entry(ci: object) -> bool:
+    return (
+        isinstance(ci, dict)
+        and ci.get("kind") == "cross"
+        and isinstance(ci.get("run_job"), str)
+    )
+
+
+# stringly: edge
+def _is_shared_test_support_module(module: str) -> bool:
+    return module == "common"
 
 
 def _load_canonical_targets(repo_root: Path) -> CanonicalContract:
@@ -732,12 +774,7 @@ def _load_canonical_targets(repo_root: Path) -> CanonicalContract:
         except ValueError as error:
             failures.append(str(error))
             continue
-        ci = raw.get("ci")
-        if (
-            isinstance(ci, dict)
-            and ci.get("kind") == "cross"
-            and isinstance(ci.get("run_job"), str)
-        ):
+        if _is_cross_ci_entry(raw.get("ci")):
             replayed.add(triple)
     return CanonicalContract(
         tuple(canonical.values()), frozenset(replayed), tuple(failures)
@@ -804,7 +841,7 @@ def validate_source_ownership(manifest: OwnershipManifest, repo_root: Path) -> N
                 main_source = main_path.read_text(encoding="utf-8")
                 for declaration in MODULE_DECLARATION.finditer(main_source):
                     module = declaration.group("name")
-                    if module == "common":
+                    if _is_shared_test_support_module(module):
                         continue
                     module_path = main_path.parent / f"{module}.rs"
                     source_key = SourceKey(package, binary, module)

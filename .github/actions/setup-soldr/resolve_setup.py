@@ -166,10 +166,9 @@ def normalize_bool_input(value: str, *, name: str, default: bool) -> bool:
     """
     if not value or not value.strip():
         return default
-    normalized = value.strip().lower()
-    if normalized in {"1", "true", "yes", "on"}:
+    if _env.flag_value(value):
         return True
-    if normalized in {"0", "false", "no", "off"}:
+    if _env.is_off_value(value):
         return False
     raise RuntimeError(
         f"invalid {name} value {value!r}; expected true/false (yes/no, 1/0, on/off)"
@@ -301,9 +300,7 @@ def main() -> None:
     build_cache_toolchain_prefix = f"{build_cache_prefix}-{digest}-"
     build_cache_key = f"{build_cache_toolchain_prefix}{github_sha}"
 
-    target_cache_deprecated = _env.get(
-        EnvKey.INPUT_TARGET_CACHE, ""
-    ).strip().lower() in {"1", "true", "yes", "on"} or _env.get(
+    target_cache_deprecated = _env.flag(EnvKey.INPUT_TARGET_CACHE) or _env.get(
         EnvKey.INPUT_TARGET_CACHE_MODE, ""
     ).strip().lower() not in {
         "",

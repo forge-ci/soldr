@@ -83,7 +83,7 @@ class Skip:
     """A test the VM cannot pass, kept out of the attested selection."""
 
     filterset: str
-    reason: str
+    detail: str
 
 
 # Committed exclusions, each with its reason. Empty means the whole owned
