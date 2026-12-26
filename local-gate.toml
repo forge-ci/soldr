@@ -63,6 +63,7 @@ exclude = [
   # Data files: the linters read only Python and their own configs.
   "**/*.json", "**/*.yml", "**/*.yaml", "**/*.rs",
 ]
+keep = ["ci/py-lint-baseline.json"]
 
 # Repository-scanning guards and the Python tests: they read everything.
 [gate.lanes.guards]
