@@ -1,166 +1,96 @@
 # Release Governance Checklist
 
-This checklist covers the GitHub-side controls that matter for `soldr` releases but do not live entirely in the git tree.
+This checklist covers the GitHub-side controls that matter for `forge-ci/soldr` releases but do not live entirely in the git tree.
 
-Use it when auditing the repository settings before the first real public release and periodically afterward.
+Use it when auditing repository settings after infrastructure changes and periodically alongside `.github/workflows/settings-audit.yml`.
 
 ## Why This Exists
 
-The repository now contains a validated release workflow, but some of the strongest release controls are still repository settings rather than committed files.
+The repository contains a validated, dispatch-only release workflow (`.github/workflows/auto-release.yml`) driven by `ci/release.py` and gated by `.github/scripts/release_plan.py` and `.github/scripts/release_full_ci_gate.py`. However, several critical controls live in GitHub repository settings rather than committed files. If those settings drift, operational posture weakens even while workflows remain green.
 
-If those settings drift, the workflow may remain correct while the operational release posture becomes weaker than intended.
+## Current Release-Governance Posture
 
-## Target State
-
-The intended release-governance state is:
-
-- release tags are protected by rulesets or an explicit platform constraint is documented
-- the normal release path goes through `.github/workflows/auto-release.yml`
-- the `release` environment exists and requires explicit approval
-- immutable GitHub Releases are enabled
-- GitHub Actions requires full-SHA pinning for third-party actions
-- `main` is protected with pull-request and required-check enforcement
-- maintainers can audit these settings without guessing where they live
-
-## Current Observed Repository State
-
-Observed on April 13, 2026 via GitHub API:
-
-- an active repository tag ruleset protects `refs/tags/v*.*.*`
-- the release-tag ruleset blocks tag creation, update, and deletion
-- the release GitHub App is the only bypass actor for that ruleset
-- the `release` environment exists and requires approval from `@zackees`
-- `main` branch protection requires pull requests, conversation resolution, linear history, and the current CI plus per-target e2e checks
-- immutable GitHub Releases are enabled
-- GitHub Actions requires full-SHA pinning for third-party actions
-- no published GitHub Releases yet
-
-Those observations were produced with:
-
-```bash
-gh api repos/zackees/soldr/rulesets
-gh api repos/zackees/soldr/rulesets/15033379
-gh api repos/zackees/soldr/environments
-gh api repos/zackees/soldr/branches/main/protection
-gh api repos/zackees/soldr/actions/permissions
-gh api repos/zackees/soldr/immutable-releases
-gh api repos/zackees/soldr/releases?per_page=5
-```
-
-The ruleset now exists and is active. The critical detail is not just that a tag ruleset exists, but that the only bypass actor is the dedicated release GitHub App rather than a human maintainer or a PAT-backed workaround.
+- **`main` protection (ruleset `25877035`):** pull-request-only updates through the GitHub **merge queue** with required status check `CI summary`, linear history, and blocked force pushes / deletions.
+- **Exact-SHA release gate:** `auto-release.yml` is `workflow_dispatch`-only and requires a completed `CI full <candidate_sha>` run (`full_ci_gate` via `release_full_ci_gate.py`) before building or publishing.
+- **Two-stage typed release gates (`GEN-043`):** `.github/scripts/release_plan.py` computes flat boolean decisions in `prepare` and `forge-quick` gate jobs (`pre-smoke`, `pre-publish`, `after-github`, `after-verify`, `after-pypi`, `post-publish`).
+- **Tag minting via `GITHUB_TOKEN`:** `auto-release.yml` mints `vX.Y.Z` tags using the workflow's built-in `GITHUB_TOKEN`. The legacy standalone release GitHub App (`RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY`) is retired.
+- **Publication environments:** `publish-pypi` targets the `pypi` environment (OIDC Trusted Publishing bound to `forge-ci/soldr` `auto-release.yml`); `publish-npm` targets the `release` environment (for `@zackees/soldr`). Neither requires manual click-through approval.
+- **Immutable GitHub Releases:** enabled at the repository level; `publish` verifies the complete contract-derived asset set on the draft release before publishing.
+- **Full-SHA action pinning:** GitHub Actions policy enforces full commit SHA pinning for third-party actions.
 
 ## Audit Steps
 
-### 1. Check Rulesets
-
-Confirm that release tags are governed by repository rulesets:
+Run these read-only checks against `forge-ci/soldr` (or inspect the weekly `settings-audit.yml` workflow):
 
 ```bash
-gh api repos/zackees/soldr/rulesets
+gh api repos/forge-ci/soldr/rulesets
+gh api repos/forge-ci/soldr/rulesets/25877035
+gh api repos/forge-ci/soldr/environments
+gh api repos/forge-ci/soldr/actions/permissions
+gh api repos/forge-ci/soldr/immutable-releases
+gh api repos/forge-ci/soldr/releases?per_page=5
 ```
 
-What to look for:
-
-- a ruleset that applies to release tag patterns such as `v*`
-- the ruleset is active
-- tag creation, update, and deletion are all blocked by default
-- the only bypass actor is the dedicated release GitHub App
-- protection against moving or deleting release tags
-- restrictions that make the validated workflow the normal release path
-
-Current constraint:
-
-- On this personal repository, the built-in `github-actions` integration was not suitable as the bypass actor for a workflow-only tag rule.
-- The current secure model uses a dedicated installed GitHub App instead.
-- Do not replace the App bypass with a maintainer-user bypass or PAT-backed workaround and call it equivalent.
-
-### 2. Check The Release Environment
-
-Confirm that the `release` environment exists:
+### 1. Check `main` Ruleset (`25877035`) & Merge Queue
 
 ```bash
-gh api repos/zackees/soldr/environments
+gh api repos/forge-ci/soldr/rulesets/25877035
 ```
 
-What to look for:
+Confirm:
+- ruleset is `active` and targets `main`
+- pull requests and the **merge queue** are required
+- required status check includes `CI summary`
+- force pushes and branch deletions are blocked, and linear history is enabled
 
-- an environment named `release`
-- required reviewer `@zackees`
-- `protected_branches: true` and `custom_branch_policies: false`
-
-The validated release workflow already targets `environment: release`, so this environment is part of the actual publication path rather than a dormant setting.
-
-### 3. Check Branch Protection Or Equivalent Rulesets
-
-Confirm that `main` is protected either by branch protection or a ruleset-based equivalent:
+### 2. Check Publication Environments (`pypi` and `release`)
 
 ```bash
-gh api repos/zackees/soldr/branches/main/protection
+gh api repos/forge-ci/soldr/environments
 ```
 
-What to look for:
+Confirm:
+- `pypi` exists and matches the PyPI Trusted Publisher registration on `https://pypi.org/manage/project/soldr/settings/publishing/` (`forge-ci/soldr`, `auto-release.yml`, environment `pypi`)
+- `release` exists for `publish-npm` (`@zackees/soldr`)
+- `auto-release.yml` job environments match (`tests/test_release_gate_docs.py` pins this in CI)
 
-- pull requests are required for `main`
-- the required-check list includes:
-  - `Lint`
-  - `Linux x64`
-  - `macOS x64`
-  - `Windows x64`
-  - each per-target bootstrap badge check emitted from `ci.yml`
-- force pushes and deletions are blocked
-- linear history and conversation resolution are enabled
+### 3. Check Tag Rulesets (If Present)
 
-If the e2e workflow template changes job names, re-audit the required check list. The branch rule now depends on those contexts being stable and target-specific.
+```bash
+gh api repos/forge-ci/soldr/rulesets
+```
+
+If any ruleset targets `refs/tags/v*.*.*`, confirm that `github-actions` is permitted to mint `vX.Y.Z` tags via `GITHUB_TOKEN` (no retired GitHub App bypass or PAT workaround).
 
 ### 4. Check GitHub Actions Policy
 
-Confirm that repository Actions settings require SHA pinning:
-
 ```bash
-gh api repos/zackees/soldr/actions/permissions
+gh api repos/forge-ci/soldr/actions/permissions
 ```
 
-What to look for:
-
+Confirm:
 - `enabled: true`
-- `allowed_actions: "all"` or a narrower documented allowlist
 - `sha_pinning_required: true`
 
-### 5. Check Published Releases
-
-Confirm that releases are being created through the validated workflow path:
+### 5. Check Published Releases & Immutable Releases
 
 ```bash
-gh api repos/zackees/soldr/releases?per_page=5
+gh api repos/forge-ci/soldr/immutable-releases
+gh api repos/forge-ci/soldr/releases?per_page=5
 ```
 
-What to look for:
-
-- release assets and checksum manifest are present
-- releases correspond to expected version tags
-- the release inventory matches the workflow outputs
-
-### 6. Check Immutable Releases
-
-Immutable releases are configured in repository or organization settings rather than in this repository's source tree.
-
-Verify with:
-
-```bash
-gh api repos/zackees/soldr/immutable-releases
-```
-
-What to look for:
-
-- `enabled: true`
-- maintainers understand how draft release creation and publication interact with immutability
+Confirm:
+- `enabled: true` for immutable releases
+- every published release contains all contract targets, `SHA256SUMS.txt`, and `soldr-<tag>-info.json`
 
 ## Operational Rule
 
-If any of the settings above are absent or weaker than intended, do not treat the repository as fully matching the planned release-governance model even if the workflows continue to pass.
+If any setting above drifts from the documented posture, stop and report the drift before cutting a release — never treat a green workflow run as proof that GitHub-side settings are intact.
 
 ## Related Documents
 
+- [../RELEASE.md](../RELEASE.md)
 - [../SECURITY.md](../SECURITY.md)
 - [RELEASE_VERIFICATION.md](./RELEASE_VERIFICATION.md)
 - [TRUST_BOUNDARIES.md](./TRUST_BOUNDARIES.md)
+- [CI_MODES.md](./CI_MODES.md)
