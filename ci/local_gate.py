@@ -198,10 +198,9 @@ PYTHON_LINT_CHECKS = (
             "lint",
             "--root",
             ".",
-            "--baseline",
-            "ci/py-lint-baseline.json",
             # Apply Soldr's Python rules to Soldr code. The #4451
             # snapshot carries zccache's independent CI and tooling.
+            # Strict zero-baseline mode (BR-6: empty ci/py-lint-baseline.json deleted, #5462).
             "--exclude",
             "_vender/zccache/**",
         ),
@@ -461,6 +460,14 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Verify workflow path filters still match",
             script("verify_workflow_paths.py"),
+            Lane.GUARDS,
+        ),
+        # soldr#5462: constitutional rule-health audit (<1.0s) enforcing tight
+        # AGENTS.md budget, OKF knowledge notes, BR-6 zero-debt baseline deletion,
+        # and time-boxed policy sunset dates in docs/CONSTITUTION.md.
+        Check(
+            "Constitutional rule-health audit",
+            (*PY, "python", "ci/rule_health_audit.py"),
             Lane.GUARDS,
         ),
         Check(
