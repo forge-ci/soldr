@@ -18,9 +18,10 @@ version: 1
 lanes:
   rust:
     stage: lint
-    run: [python3, ci/push_lint.py]
+    run: [uv, run, --no-project, python, ci/push_lint.py]
 gates:
   rust/all/ci-static: {lane: rust}          # fmt, all-target Check/Clippy/Dylint, lint workspaces
+  rust/all/unchanged: {lane: rust}          # fail-closed fast-path: 0 Rust inputs changed vs verified base
   general/all/lint-policy: {lane: rust}    # static guards and PY-002/PY-003
   python/all/basedpyright: {lane: py-static}
   python/all/ruff-check: {lane: py-static}

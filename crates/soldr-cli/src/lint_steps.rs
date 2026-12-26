@@ -743,15 +743,17 @@ pub(crate) fn provision_before_fanout<'a>(
     let mut cross = false;
     let mut targets = Vec::new();
     for args in steps {
-        let Some(target) = target_arg_value(args).filter(|target| target != host) else {
-            continue;
-        };
-        cross = true;
-        // Dylint targets belong to the lint library's toolchain, not the pin.
-        if cargo_front_door::first_cargo_subcommand(args) != Some("dylint")
-            && !targets.contains(&target)
-        {
-            targets.push(target);
+        let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
+        let is_dylint = cargo_front_door::first_cargo_subcommand(args) == Some("dylint");
+        for target in parsed.effective_targets() {
+            if target == host {
+                continue;
+            }
+            cross = true;
+            // Dylint targets belong to the lint library's toolchain, not the pin.
+            if !is_dylint && !targets.iter().any(|t| t == target) {
+                targets.push(target.clone());
+            }
         }
     }
     if !cross {

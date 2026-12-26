@@ -177,7 +177,7 @@
       "OK": 1
     },
     "ci/push_prooft.py": {
-      "STR001": 2
+      "STR001": 1
     },
     "ci/push_rust_lint.py": {
       "OK": 1

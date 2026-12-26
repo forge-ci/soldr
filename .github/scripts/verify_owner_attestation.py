@@ -8,6 +8,9 @@ import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci"))
+import rust_attestation  # noqa: E402  # pylint: disable=wrong-import-position
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -35,12 +38,33 @@ def verify(repo: Path, base: str, head: str) -> list[str]:
         if not declared:
             raise ValueError(f"no Rust lint targets declared at {rev}")
         targets.update(declared)
+    sorted_targets = sorted(targets)
+    full_rust_gates = tuple(
+        attest.GateDef(f"rust/{target}/{check}", "rust")
+        for target in sorted_targets
+        for check in ("clippy", "dylint")
+    )
+    rust_gates = full_rust_gates
+    if rust_attestation.can_use_rust_unchanged(
+        repo,
+        base,
+        head,
+        rules_rev=base,
+        targets=sorted_targets,
+    ):
+        unchanged_gate = attest.GateDef(rust_attestation.RUST_UNCHANGED_GATE, "rust")
+        probe_def = attest.Definition(
+            attest.VERSION, (unchanged_gate,), (), "soldr owner lint"
+        )
+        probe = attest.verify_commit(repo, head, probe_def, max_age_hours={})
+        if not probe.malformed and any(
+            status.gate == rust_attestation.RUST_UNCHANGED_GATE
+            and status.state == attest.VALID
+            for status in probe.statuses
+        ):
+            rust_gates = (unchanged_gate,)
     gates = (
-        *(
-            attest.GateDef(f"rust/{target}/{check}", "rust")
-            for target in sorted(targets)
-            for check in ("clippy", "dylint")
-        ),
+        *rust_gates,
         attest.GateDef("general/all/lint-policy", "rust"),
         *python_gates,
     )

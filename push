@@ -298,13 +298,60 @@ def _default_exec(cmd: list[str], child_env: Mapping[str, str]) -> int:
     os.execvpe(cmd[0], cmd, dict(child_env))
 
 
+def _can_skip_remote_for_rust_unchanged(
+    root: Path,
+    base: str,
+    remote: str,
+    environ: Mapping[str, str],
+) -> bool:
+    """True only when 0 Rust/build/`include_str!` inputs changed AND base is
+    cryptographically verified (fail-closed: any missing file/error returns False)."""
+    helper = root / "ci" / "rust_attestation.py"
+    if not helper.is_file():
+        return False
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("soldr_push_rust_attestation", helper)
+    if spec is None or spec.loader is None:
+        return False
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    prev_bytecode = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(mod)
+        return bool(
+            mod.can_use_rust_unchanged(
+                root,
+                f"{remote}/{base}",
+                "HEAD",
+                check_clean=True,
+                env=environ,
+            )
+        )
+    except Exception:
+        return False
+    finally:
+        sys.dont_write_bytecode = prev_bytecode
+
+
 def _offload_remote(
     raw_argv: Sequence[str],
     root: Path,
     environ: Mapping[str, str],
     runner: Callable[[list[str]], int],
+    *,
+    base: str = "main",
+    remote: str = "origin",
 ) -> int | None:
     if should_bypass_remote(raw_argv, environ):
+        return None
+    if _can_skip_remote_for_rust_unchanged(root, base, remote, environ):
+        print(
+            "push: 0 Rust inputs changed vs verified base; skipping Dell offload "
+            "(rust/all/unchanged)",
+            file=sys.stderr,
+        )
         return None
     remote_gate = find_remote_gate(root, environ)
     if remote_gate is None:
@@ -527,7 +574,12 @@ def main(
         prooft_env.pop("SOLDR_PORCELAIN", None)
 
     abort_code = _offload_remote(
-        raw_argv, root, environ, _default_run if run_cmd is None else run_cmd
+        raw_argv,
+        root,
+        environ,
+        _default_run if run_cmd is None else run_cmd,
+        base=base,
+        remote=remote,
     )
     if abort_code is not None:
         return abort_code

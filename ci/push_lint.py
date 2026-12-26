@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 import local_gate
+import rust_attestation
 from push_rust_lint import LintTool, run_rust_lint
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -69,9 +70,12 @@ def _lint_tool_wire(tool: LintTool) -> str:
 
 
 GENERAL_LINT_POLICY_GATE = GateId("general", "all", "lint-policy")
+RUST_UNCHANGED_GATE = GateId("rust", "all", "unchanged")
 PYTHON_RUFF_FORMAT_GATE = GateId("python", "all", "ruff-format")
 PYTHON_RUFF_CHECK_GATE = GateId("python", "all", "ruff-check")
 PYTHON_BASEDPYRIGHT_GATE = GateId("python", "all", "basedpyright")
+PYTHON_PY_POLICY_GATE = GateId("python", "all", "py-policy")
+PYTHON_LINT_STRINGLY_GATE = GateId("python", "all", "lint-stringly")
 PYTHON_TESTS_GATE = GateId("python", "all", "tests")
 
 
@@ -277,6 +281,41 @@ def build_soldr_plan_command(
     return cmd
 
 
+@dataclass(frozen=True)
+class _ProbedPlan:
+    required_gates: frozenset[str] | None
+    step_programs: tuple[str, ...]
+
+
+def _parse_probed_plan(plan_raw: object) -> _ProbedPlan | None:
+    if not isinstance(plan_raw, dict):
+        return None
+    plan_map = cast(Mapping[str, object], plan_raw)
+    required_raw = plan_map.get("required_gates")
+    required_gates: frozenset[str] | None = (
+        frozenset(
+            gate for gate in cast(list[object], required_raw) if isinstance(gate, str)
+        )
+        if isinstance(required_raw, list)
+        else None
+    )
+    programs: list[str] = []
+    steps = plan_map.get("steps")
+    if isinstance(steps, list):
+        for step in cast(list[object], steps):
+            if not isinstance(step, dict):
+                continue
+            argv = cast(Mapping[str, object], step).get("argv")
+            if isinstance(argv, list):
+                argv_list = cast(list[object], argv)
+                if argv_list and isinstance(argv_list[0], str):
+                    programs.append(argv_list[0])
+    return _ProbedPlan(
+        required_gates=required_gates,
+        step_programs=tuple(programs),
+    )
+
+
 def soldr_supports_attest_plan(_root: Path) -> bool:
     """Return True when the installed `soldr` binary supports `soldr lint attest-plan`
     and every command in the generated plan is executable on PATH."""
@@ -297,26 +336,25 @@ def soldr_supports_attest_plan(_root: Path) -> bool:
         plan_raw: object = json.loads(probe.output)
     except json.JSONDecodeError:
         return True
-    if not isinstance(plan_raw, dict):
+    parsed = _parse_probed_plan(plan_raw)
+    if parsed is None:
         return True
-    steps = cast(Mapping[str, object], plan_raw).get("steps")
-    if isinstance(steps, list):
-        for step in cast(list[object], steps):
-            if not isinstance(step, dict):
-                continue
-            argv = cast(Mapping[str, object], step).get("argv")
-            if isinstance(argv, list):
-                argv_list = cast(list[object], argv)
-                if argv_list and isinstance(argv_list[0], str):
-                    if shutil.which(argv_list[0]) is None:
-                        return False
-    return True
+    if parsed.required_gates is not None:
+        expected_policy_gates = {
+            PYTHON_PY_POLICY_GATE.wire(),
+            PYTHON_LINT_STRINGLY_GATE.wire(),
+        }
+        if not expected_policy_gates <= parsed.required_gates:
+            return False
+    return all(shutil.which(prog) is not None for prog in parsed.step_programs)
 
 
 def _run_legacy_fanout(
     base: str,
     python_changed: bool,
     run_py_tests: bool,
+    *,
+    rust_unchanged: bool = False,
 ) -> int:
     policy_status = local_gate.main(["--lane", "guards"], base_ref=base)
     if policy_status:
@@ -324,9 +362,16 @@ def _run_legacy_fanout(
     py_status = run_python_lint() if python_changed else 0
     if py_status:
         return py_status
-    rust_status = run_rust_lint()
-    if rust_status:
-        return rust_status
+    if rust_unchanged:
+        print(
+            "Rust lint skipped (rust/all/unchanged): "
+            "0 Rust/build/include_str! inputs changed vs verified base",
+            flush=True,
+        )
+    else:
+        rust_status = run_rust_lint()
+        if rust_status:
+            return rust_status
     return run_python_tests() if run_py_tests else 0
 
 
@@ -337,6 +382,7 @@ def run_lint(
     root: Path | None = None,
     with_python_tests: bool | None = None,
     remote_only: bool | None = None,
+    rust_unchanged: bool | None = None,
 ) -> int:
     repo_root = root if root is not None else Path.cwd()
     run_py_tests = (
@@ -347,8 +393,15 @@ def run_lint(
     use_remote_only = (
         remote_only if remote_only is not None else _env.flag(EnvKey.SOLDR_REMOTE_ONLY)
     )
+    use_rust_unchanged = (
+        rust_unchanged
+        if rust_unchanged is not None
+        else rust_attestation.can_use_rust_unchanged(repo_root, base, "HEAD")
+    )
     if _env.flag(EnvKey.SOLDR_PUSH_LEGACY_FANOUT):
-        return _run_legacy_fanout(base, python_changed, run_py_tests)
+        return _run_legacy_fanout(
+            base, python_changed, run_py_tests, rust_unchanged=use_rust_unchanged
+        )
 
     require_plan = use_remote_only or _env.flag(EnvKey.SOLDR_PUSH_REQUIRE_ATTEST_PLAN)
     if not require_plan and not soldr_supports_attest_plan(repo_root):
@@ -357,16 +410,26 @@ def run_lint(
             "falling back to legacy fan-out",
             flush=True,
         )
-        return _run_legacy_fanout(base, python_changed, run_py_tests)
+        return _run_legacy_fanout(
+            base, python_changed, run_py_tests, rust_unchanged=use_rust_unchanged
+        )
 
-    targets = declared_targets(repo_root)
-    required = required_rust_gates(targets) | {GENERAL_LINT_POLICY_GATE.wire()}
+    if use_rust_unchanged:
+        required: set[str] = {
+            RUST_UNCHANGED_GATE.wire(),
+            GENERAL_LINT_POLICY_GATE.wire(),
+        }
+    else:
+        targets = declared_targets(repo_root)
+        required = required_rust_gates(targets) | {GENERAL_LINT_POLICY_GATE.wire()}
     if python_changed:
         required.update(
             {
                 PYTHON_RUFF_FORMAT_GATE.wire(),
                 PYTHON_RUFF_CHECK_GATE.wire(),
                 PYTHON_BASEDPYRIGHT_GATE.wire(),
+                PYTHON_PY_POLICY_GATE.wire(),
+                PYTHON_LINT_STRINGLY_GATE.wire(),
             }
         )
     if run_py_tests:
@@ -380,7 +443,7 @@ def run_lint(
             report_path,
             with_guards=True,
             with_python_tests=run_py_tests,
-            remote_only=use_remote_only,
+            remote_only=use_remote_only and not use_rust_unchanged,
         )
         status = subprocess.run(cmd, cwd=repo_root, check=False).returncode
         if status:
@@ -415,8 +478,11 @@ def main() -> int:
     )
     base = fetch_base(remote, branch)
     changed = cast(bool, rule.python_changed(Path.cwd(), base, head.sha))
+    rust_unchanged = rust_attestation.can_use_rust_unchanged(
+        Path.cwd(), base, head.sha, check_clean=True
+    )
     start = time.monotonic()
-    status = run_lint(base, changed)
+    status = run_lint(base, changed, rust_unchanged=rust_unchanged)
     if status:
         return status
     if repo.commit().sha != head.sha or not repo.git.is_clean():
@@ -426,7 +492,14 @@ def main() -> int:
         if changed
         else (cast(_HasPath, rule.PYTHON_UNCHANGED),)
     )
-    repo.stamp([gate.path for gate in gates], secs=int(time.monotonic() - start))
+    to_stamp = [gate.path for gate in gates]
+    if rust_unchanged:
+        to_stamp = [
+            GENERAL_LINT_POLICY_GATE.wire(),
+            RUST_UNCHANGED_GATE.wire(),
+            *to_stamp,
+        ]
+    repo.stamp(to_stamp, secs=int(time.monotonic() - start))
     return 0
 
 
