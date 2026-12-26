@@ -697,3 +697,13 @@ fn dependency_step_command_scrubs_porcelain_and_rustc_wrapper_mirror() {
         Some(&Some(std::ffi::OsString::from("1")))
     );
 }
+
+#[test]
+fn help_after_a_suite_name_is_recognised_before_the_scan() {
+    let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    assert!(help_requested(&args(&["rust", "--help"])));
+    assert!(help_requested(&args(&["-h"])));
+    assert!(!help_requested(&args(&["rust", "--check"])));
+    assert!(!help_requested(&args(&["rust", "--", "--help"])));
+    print_lint_help().expect("lint help renders");
+}
