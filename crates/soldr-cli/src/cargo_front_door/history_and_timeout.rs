@@ -585,6 +585,8 @@ fn count_complete_compile_journal_tail_entries(path: &Path, start_offset: u64) -
     Some(
         tail.split_inclusive('\n')
             .filter(|line| line.ends_with('\n') && !line.trim().is_empty())
+            // soldr#5211: a session event is not one of the awaited compiles.
+            .filter(|line| !line.contains("\"event\":\"session_fresh_units\""))
             .count() as u64,
     )
 }

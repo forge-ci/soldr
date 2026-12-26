@@ -2119,3 +2119,15 @@ pub fn spawn_staged(command: &mut Command) -> std::io::Result<std::process::Chil
 pub fn output_staged(command: &mut Command) -> std::io::Result<std::process::Output> {
     retry_while_text_file_busy(|| command.output())
 }
+
+/// The argv a cache-enabled `soldr cargo build` hands cargo (soldr#5211).
+pub(crate) const COUNTED_BUILD: &str = "cargo build --message-format=json-render-diagnostics";
+
+/// Assert the exact `cargo build` command lines a fake cargo logged, in order.
+pub(crate) fn assert_build_lines(log: &str, expected: &[&str]) {
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("cargo build"))
+        .collect();
+    assert_eq!(lines, expected, "{log}");
+}

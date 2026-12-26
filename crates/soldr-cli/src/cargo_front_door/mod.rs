@@ -58,6 +58,7 @@ mod disk;
 mod dylint_execution;
 use dylint_execution::DylintExecution;
 mod fingerprint_noise;
+mod fresh_units; // soldr#5211
 mod host_tooling;
 mod inputs;
 mod install_notice;

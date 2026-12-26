@@ -19,13 +19,15 @@ pub(crate) const ANALYZE_NOTE_LIMIT: usize = 1000;
 /// The paths are where the embedded cache service writes this build's
 /// session log, compile journal, and stats. Nothing in here selects a
 /// cache backend or launches a process.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct BuildCacheSession {
     pub(crate) cache_dir: std::path::PathBuf,
     pub(crate) session_id: String,
     pub(crate) session_log_path: std::path::PathBuf,
     pub(crate) journal_path: std::path::PathBuf,
     pub(crate) final_stats: std::sync::OnceLock<String>,
+    /// soldr#5211: units cargo reported up to date; unset when unknown.
+    pub(crate) fresh_units: std::sync::OnceLock<u64>,
     pub(crate) session_stats_path: std::path::PathBuf,
 }
 

@@ -213,6 +213,73 @@ fn graceful_daemon_restart_serves_the_next_build_warm() {
     );
 }
 
+/// soldr#5211: a rebuild that cargo finds up to date calls no rustc, so the
+/// session records 0 hits and 0 misses. `fresh_units` is what tells that warm
+/// build apart from a cache bypass.
+#[test]
+fn an_up_to_date_rebuild_records_fresh_units() {
+    if !matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Linux
+    ) {
+        return;
+    }
+
+    let workdir = unique_temp_dir("fresh-units");
+    let cache_dir = workdir.join("cache-root");
+    let home_dir = workdir.join("home");
+    fs::create_dir_all(&cache_dir).expect("create cache dir");
+    fs::create_dir_all(&home_dir).expect("create home dir");
+    let guard = DaemonGuard {
+        workdir: workdir.clone(),
+        cache_dir: cache_dir.clone(),
+        home_dir: home_dir.clone(),
+    };
+    let crate_dir = workdir.join("fixture-crate");
+    create_test_crate(&crate_dir);
+    let target = workdir.join("target");
+
+    let cold_output = match soldr_cargo_check(&guard, &crate_dir, &target) {
+        Ok(output) => output,
+        Err(BuildSkip::NoDefaultToolchain(detail)) => {
+            eprintln!("skipping fresh-units E2E (soldr#2614): {detail}");
+            return;
+        }
+    };
+    let cold_sessions = archived_session_stats(&cache_dir);
+    let cold = read_json(&latest_archived_session_stats(&cache_dir, &cold_output));
+
+    let warm_output = soldr_cargo_check(&guard, &crate_dir, &target).expect("warm check");
+    let warm = read_json(&new_archived_session_stats(
+        &cache_dir,
+        &cold_sessions,
+        &warm_output,
+    ));
+    assert_eq!(u64_field(&warm, "hits"), 0, "{warm:#?}");
+    assert_eq!(u64_field(&warm, "misses"), 0, "{warm:#?}");
+    assert!(u64_field(&warm, "fresh_units") > 0, "{warm:#?}");
+    // A cold build obtains the count too, and it is a real zero.
+    assert_eq!(u64_field(&cold, "fresh_units"), 0, "{cold:#?}");
+    assert!(
+        !warm_output.contains("compiler-artifact"),
+        "cargo's JSON messages leaked to the caller: {warm_output}"
+    );
+
+    let session_id = warm["session_id"].as_str().expect("session_id");
+    let records: Vec<Value> = journal_lines(&compile_journal_path(&cache_dir))
+        .iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|record| record["session_id"] == session_id)
+        .collect();
+    assert!(
+        records
+            .iter()
+            .any(|record| record["event"] == "session_fresh_units"
+                && record["fresh_units"] == warm["fresh_units"]),
+        "no fresh-unit journal record for {session_id}: {records:#?}"
+    );
+}
+
 fn create_test_crate(dir: &Path) {
     fs::create_dir_all(dir.join("src")).expect("create src/");
     fs::write(

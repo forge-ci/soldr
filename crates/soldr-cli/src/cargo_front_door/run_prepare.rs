@@ -21,6 +21,7 @@ struct PreparedCargo {
     dylint_plan: Option<crate::dylint_toolchain::DylintToolchainPlan>,
     cargo_job_budget: Option<job_budget::AppliedCargoJobBudget>,
     capture_cargo_artifacts: bool,
+    fresh_units: fresh_units::FreshUnits,
     capture_for_diagnostics: bool,
     /// `--porcelain` / `SOLDR_PORCELAIN`: the machine-readable front-door mode.
     porcelain: bool,
@@ -110,7 +111,9 @@ async fn prepare_child_cargo(
     let scope = DylintCacheScope::new(dylint_plan.is_some(), normalized.dylint_dependency_cook);
     let (tool_bootstrap, args) =
         prepare_tool_bootstrap_and_args(&paths, &normalized.args, early_bootstrap, scope).await?;
+    let fresh_units = fresh_units::FreshUnits::for_front_door(&args, cache_enabled);
     let (mut command, cargo_job_budget) = build_child_cargo_command(&ChildCargoSpec {
+        fresh_units: fresh_units.mode(),
         args: &args,
         paths: &paths,
         cargo: &cargo,
@@ -204,6 +207,7 @@ async fn prepare_child_cargo(
         dylint_plan,
         cargo_job_budget,
         capture_cargo_artifacts,
+        fresh_units,
         capture_for_diagnostics,
         porcelain: porcelain::enabled(),
         unrecorded_debug_warning: child_path.unrecorded_debug_warning,
@@ -406,6 +410,7 @@ struct ChildCargoSpec<'a> {
     dylint_plan: Option<&'a crate::dylint_toolchain::DylintToolchainPlan>,
     dylint_dependency_cook: bool,
     transitive_env_overrides: &'a [(String, String)],
+    fresh_units: fresh_units::FreshUnitsMode,
 }
 
 fn build_child_cargo_command(
@@ -445,6 +450,7 @@ fn build_child_cargo_command(
     } else {
         cleaned_args.into_owned()
     };
+    let final_args = fresh_units::with_injected_format(spec.fresh_units, &final_args);
     append_child_cargo_args(&mut command, &final_args);
     if bypass_active {
         crate::cache_bypass::enforce_and_record_zccache_disable(
@@ -873,10 +879,7 @@ fn run_pre_spawn_checks(
     // a cache setting.
     let capture_cargo_artifacts = build_like_cargo
         && !cargo_args_have_message_format(args)
-        && crate::core::EnvKey::SoldrEmbedPackedDwarf
-            .get_os()
-            .map(|value| crate::core::flag_value(&value.to_string_lossy()))
-            .unwrap_or(false);
+        && fresh_units::embeds_packed_dwarf();
     if capture_cargo_artifacts {
         // Cargo's JSON stream is line-oriented and preserves rendered
         // diagnostics in the message payload. It lets us build an exact

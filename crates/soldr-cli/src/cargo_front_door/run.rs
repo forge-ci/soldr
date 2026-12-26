@@ -102,6 +102,7 @@ async fn run_cargo_front_door_ungated(
     // soldr#3794: bracket the child so pre-cargo and post-cargo time can be split.
     let child_profile = crate::startup_profile::WrapperProfile::new();
     let cargo_run_result = run_child_cargo(&mut prepared, &setup);
+    publish_fresh_units(&prepared);
     child_profile.finish_labeled("cargo child", "cargo_exit");
     // soldr#2302: cargo exited — stop the per-unit tail polling. soldr#4633:
     // the final drain and join wait until the session is finalized (in

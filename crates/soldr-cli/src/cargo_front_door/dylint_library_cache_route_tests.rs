@@ -41,6 +41,7 @@ fn dylint_library_child_keeps_wrapper_route_and_store_remap_after_sanitizing() {
                     session_id: "fixture".into(),
                     session_log_path: tmp.path().join("log"),
                     journal_path: tmp.path().join("journal"),
+                    fresh_units: Default::default(),
                     final_stats: Default::default(),
                     session_stats_path: tmp.path().join("stats"),
                 },
@@ -128,6 +129,7 @@ fn finalize_fixture_command(
                     session_id: "fixture".into(),
                     session_log_path: tmp.join("log"),
                     journal_path: tmp.join("journal"),
+                    fresh_units: Default::default(),
                     final_stats: Default::default(),
                     session_stats_path: tmp.join("stats"),
                 },
@@ -355,6 +357,7 @@ fn dylint_dependency_cook_skips_library_build_hooks() {
     );
     let build_args = vec!["build".to_string(), "--target-dir".to_string(), target_str];
     let (child_cook, _) = build_child_cargo_command(&ChildCargoSpec {
+        fresh_units: Default::default(),
         args: &build_args,
         paths: &paths,
         cargo: Path::new("cargo"),

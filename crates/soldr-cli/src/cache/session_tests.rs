@@ -196,6 +196,7 @@ fn finalize_build_session_stats_reports_unreachable_daemon_loudly() {
         session_log_path: logs.join("session.log"),
         session_stats_path: logs.join("last-session-stats.json"),
         journal_path: logs.join("compile_journal.jsonl"),
+        fresh_units: Default::default(),
         final_stats: std::sync::OnceLock::new(),
     };
 
@@ -224,6 +225,7 @@ fn finalize_build_session_stats_persists_scoped_and_reports_daemon_stats_error()
         session_log_path: logs.join("session.log"),
         session_stats_path: logs.join("last-session-stats.json"),
         journal_path: logs.join("compile_journal.jsonl"),
+        fresh_units: Default::default(),
         final_stats: std::sync::OnceLock::new(),
     };
     let mut scoped = compile_stats(12);

@@ -231,6 +231,22 @@ class RecordDerivationTests(unittest.TestCase):
         self.assertEqual(record.source, "the-source")
 
 
+class SessionEventTests(unittest.TestCase):
+    def test_fresh_units_event_is_neither_a_record_nor_malformed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            journal = Path(tmp) / "compile_journal.jsonl"
+            _write_journal(
+                journal,
+                [
+                    {"outcome": "hit", "args": []},
+                    {"event": "session_fresh_units", "fresh_units": 3},
+                ],
+            )
+            read = analyze_compile_journal._read_journals([journal], dedupe=False)
+        self.assertEqual(len(read.records), 1)
+        self.assertEqual(read.malformed, 0)
+
+
 class TreeClassificationTests(unittest.TestCase):
     def test_dylint_trees(self) -> None:
         self.assertEqual(

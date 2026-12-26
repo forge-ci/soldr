@@ -19,6 +19,7 @@ pub(crate) mod dag_cmd;
 mod release_worktree;
 mod report;
 mod session;
+mod session_fresh_units;
 pub(crate) mod snapshot;
 pub mod snapshot_erofs;
 pub mod snapshot_kv;
