@@ -11,12 +11,15 @@ from __future__ import annotations
 import ast
 import shutil
 import sys
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
 import yaml
 
-from soldr import _env
+import soldr._env as _env
 from soldr._env import EnvKey
 from soldr._process import run_captured
 
@@ -91,18 +94,50 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
         assert all(step["with"]["sparse-checkout"] for step in checkouts), job_id
 
 
-def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
-    # #5428: an unattested PR reached the heavy lint runner before PY-002 failed.
-    workflow = _load("ci-pre.yml")
-    inputs = _triggers(workflow)["workflow_call"]["inputs"]
-    assert inputs["check-pr-python"] == {"type": "boolean", "default": False}
-    steps = workflow["jobs"]["owner-attestation"]["steps"]
-    head, tool, policy, verifier = steps
-    assert policy["id"] == "python-policy"
-    assert verifier["id"] == "verify"
-    assert all(
-        step["if"] == "${{ inputs.check-pr-python }}" for step in (head, tool, policy)
+class AdmissionJob(Enum):
+    OWNER = "owner-attestation"
+    MODE = "ci-mode"
+    LINT = "lint"
+    PYTHON = "python-tests"
+    LINUX = "build-linux-x64"
+    ROUTE = "route"
+    PATHS = "path-selection"
+    LINT_POOL = "lint-pool"
+
+
+class PolicyStep(Enum):
+    SCAN = "python-policy"
+    VERIFY = "verify"
+
+
+AdmissionInputs = TypedDict(
+    "AdmissionInputs", {"check-owner-attestation": bool, "check-pr-python": str}
+)
+
+
+@dataclass(frozen=True)
+class Admission:
+    check_owner: bool
+    check_every_pr: bool
+    scan_before_verify: bool
+    fail_closed: bool
+    mode_needs: frozenset[AdmissionJob]
+    gated_jobs: frozenset[AdmissionJob]
+
+
+def parse_needs(raw: str | list[str]) -> frozenset[AdmissionJob]:
+    return frozenset(
+        AdmissionJob(name) for name in ([raw] if isinstance(raw, str) else raw)
     )
+
+
+def parse_admission() -> Admission:
+    """Decode the GitHub Actions wire format once, at the YAML boundary."""
+    workflow = _load("ci-pre.yml")
+    declared = _triggers(workflow)["workflow_call"]["inputs"]["check-pr-python"]
+    assert declared["type"] == "boolean" and declared["default"] is False
+    steps = workflow["jobs"][AdmissionJob.OWNER.value]["steps"]
+    head, tool, policy, verifier = steps
     assert head["with"]["ref"] == "${{ github.event.pull_request.head.sha }}"
     assert "*.py" in head["with"]["sparse-checkout"].splitlines()
     assert head["with"]["sparse-checkout-cone-mode"] is False
@@ -113,17 +148,38 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
         policy["run"]
         == "python3 -m ci_lint py lint --root .. --exclude '_vender/zccache/**'"
     )
-    assert not policy.get("continue-on-error")
     jobs = _load("ci.yml")["jobs"]
-    admission = jobs["owner-attestation"]["with"]
-    assert admission["check-owner-attestation"] is True
-    assert (
-        admission["check-pr-python"]
+    caller: AdmissionInputs = jobs[AdmissionJob.OWNER.value]["with"]
+    return Admission(
+        check_owner=caller["check-owner-attestation"],
+        check_every_pr=caller["check-pr-python"]
         == "${{ github.event.pull_request.number != null }}"
+        and all(step["if"] == "${{ inputs.check-pr-python }}" for step in steps[:3]),
+        scan_before_verify=PolicyStep(policy["id"]) is PolicyStep.SCAN
+        and PolicyStep(verifier["id"]) is PolicyStep.VERIFY,
+        fail_closed=policy.get("continue-on-error", False) is False,
+        mode_needs=parse_needs(jobs[AdmissionJob.MODE.value]["needs"]),
+        gated_jobs=frozenset(
+            job
+            for job in (AdmissionJob.LINT, AdmissionJob.PYTHON, AdmissionJob.LINUX)
+            if AdmissionJob.MODE in parse_needs(jobs[job.value]["needs"])
+        ),
     )
-    assert jobs["ci-mode"]["needs"] == "owner-attestation"
-    for name in ("lint", "python-tests", "build-linux-x64"):
-        assert "ci-mode" in jobs[name]["needs"]
+
+
+def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
+    # #5428: an unattested PR reached the heavy lint runner before PY-002 failed.
+    admission = parse_admission()
+    assert admission.check_owner is True
+    assert admission.check_every_pr
+    assert admission.scan_before_verify
+    assert admission.fail_closed
+    assert admission.mode_needs == {AdmissionJob.OWNER}
+    assert admission.gated_jobs == {
+        AdmissionJob.LINT,
+        AdmissionJob.PYTHON,
+        AdmissionJob.LINUX,
+    }
 
 
 def test_cache_control_never_executes_pr_authored_helper_with_write_token() -> None:
