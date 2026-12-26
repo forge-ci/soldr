@@ -270,11 +270,16 @@ pub(super) fn select(
     selected
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the sweep's injected operations, each passed by its caller"
+)]
 pub(super) fn remove<M, D>(
     candidates: &[Entry],
     selected: &HashMap<u64, HistoryEvictionReason>,
     records: &HashMap<u64, BuildRecord>,
     db: &StateDbHandle<BuildsDomain>,
+    stop: &dyn Fn() -> bool,
     mark_unavailable: &mut M,
     remove_dir: &mut D,
     report: &mut HistoryGcReport,
@@ -288,6 +293,9 @@ where
         let Some(reason) = selected.get(&entry.session_id) else {
             continue;
         };
+        if stop() {
+            break;
+        }
         let updated = match mark_unavailable(db, &[entry.session_id]) {
             Ok(updated) => {
                 report.database_rows_updated = report.database_rows_updated.saturating_add(updated);

@@ -426,42 +426,71 @@ fn scope_id_of(candidate: &Candidate) -> Option<String> {
         .map(|name| name.to_string_lossy().into_owned())
 }
 
-/// Take the root's daemon ownership lock and re-check the live guards. On
-/// success the guard is returned and must be held across the rename.
-fn lock_for_reclaim(path: &Path) -> Result<crate::daemon::lifecycle::RootOwnershipGuard, Verdict> {
-    let paths = SoldrPaths::with_root(path.to_path_buf());
+/// Whether the root was used since it was judged: a build leaves a lease, a
+/// front door stamps the registry.
+fn used_since_judged(
+    candidate: &Candidate,
+    paths: &SoldrPaths,
+    had_leases: bool,
+    ctx: &ScanContext,
+    now: SystemTime,
+) -> bool {
+    let cutoff = now.checked_sub(ctx.idle).unwrap_or(SystemTime::UNIX_EPOCH);
+    let leased = had_leases
+        && crate::cache_lib::build_active::last_lease_change(paths).is_none_or(|at| at > cutoff);
+    leased
+        || root_registry::list_records(&ctx.default_root)
+            .iter()
+            .any(|(_, record)| {
+                record.path == candidate.path
+                    && record.last_used_ms > root_registry::unix_ms(cutoff)
+            })
+}
+
+/// Re-check the live guards under the root's ownership lock, shut builds out,
+/// and move the root aside atomically (a soldr starting there now gets a fresh
+/// root, never a half-deleted one). Returns where it went.
+fn move_aside_if_unused(
+    candidate: &Candidate,
+    ctx: &ScanContext,
+    now: SystemTime,
+) -> Result<PathBuf, Verdict> {
+    use crate::daemon::lifecycle::OfflineRootGuard;
+
+    let paths = SoldrPaths::with_root(candidate.path.clone());
     if let Some(pid) = crate::daemon::lifecycle::claimed_daemon_occupies_route(&paths) {
         return Err(Verdict::DaemonLive { pid });
     }
+    // Before a check can create the lease directory.
+    let had_leases = crate::cache_lib::build_active::last_lease_change(&paths).is_some();
+    let Ok(Some(owner_guard)) = OfflineRootGuard::try_acquire(&paths) else {
+        return Err(Verdict::RootOwnerBusy);
+    };
     if crate::cache_lib::build_active::any_active(&paths).unwrap_or(true) {
         return Err(Verdict::BuildActive);
     }
-    match crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(&paths) {
-        Ok(Some(guard)) => Ok(guard),
-        Ok(None) | Err(_) => Err(Verdict::RootOwnerBusy),
-    }
-}
-
-/// Move the root aside atomically (a soldr starting there now gets a fresh
-/// root, never a half-deleted one), then delete it.
-fn reclaim(candidate: &Candidate) -> Result<(), Verdict> {
-    let guard = lock_for_reclaim(&candidate.path)?;
-    let parent = candidate.path.parent().unwrap_or(Path::new("/"));
-    let name = candidate
-        .path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let aside = parent.join(format!("{RECLAIM_PREFIX}{name}-{}", std::process::id()));
-    // Renaming a tree with an open handle inside fails on some hosts; then
-    // release the lock first and retry once.
-    let renamed = std::fs::rename(&candidate.path, &aside).is_ok() || {
-        drop(guard);
-        std::fs::rename(&candidate.path, &aside).is_ok()
+    // Held over the rename: no build starts in the root meanwhile.
+    let Ok(Some(build_lease)) =
+        crate::cache_lib::build_active::MaintenanceLease::try_acquire_unrecorded(&paths)
+    else {
+        return Err(Verdict::BuildActive);
     };
-    if !renamed {
+    if used_since_judged(candidate, &paths, had_leases, ctx, now) {
+        return Err(Verdict::RecentlyUsed);
+    }
+
+    super::reclaim_remove::step("committing");
+    if OfflineRootGuard::daemon_is_waiting(&paths) {
         return Err(Verdict::RootOwnerBusy);
     }
+    super::reclaim_remove::move_aside(&candidate.path, RECLAIM_PREFIX, (build_lease, owner_guard))
+        .ok_or(Verdict::RootOwnerBusy)
+}
+
+/// Move the root aside, then delete it.
+fn reclaim(candidate: &Candidate, ctx: &ScanContext, now: SystemTime) -> Result<(), Verdict> {
+    super::reclaim_remove::step("checking");
+    let aside = move_aside_if_unused(candidate, ctx, now)?;
     let _ = std::fs::remove_dir_all(&aside);
     if let Some((file, _)) = &candidate.record {
         root_registry::forget(file);
@@ -495,7 +524,7 @@ pub(super) fn run_pass(
             let mut reclaimed = false;
             let allowed = !auto_only || candidate.auto_eligible;
             if purge && allowed && verdict == Verdict::Reclaimable {
-                match reclaim(&candidate) {
+                match reclaim(&candidate, ctx, now) {
                     Ok(()) => reclaimed = true,
                     Err(kept) => verdict = kept,
                 }

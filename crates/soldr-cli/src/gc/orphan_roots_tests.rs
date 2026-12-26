@@ -286,3 +286,106 @@ fn registry_skips_default_root_and_rate_limits_refresh() {
     assert_eq!(updated.created_ms, created);
     assert_eq!(updated.last_used_ms, root_registry::unix_ms(later));
 }
+
+/// Purge one old scratch root, with `at` run at each named step.
+fn purge_old_root(at: impl FnMut(&str, &Path, &Path) + 'static) -> (PathBuf, Vec<RootReport>) {
+    let dir = tmp();
+    let home = dir.path().join("home");
+    let scratch = dir.path().join("scratch");
+    seed_root(&home.join(".soldr"));
+    let root = scratch.join("root");
+    seed_root(&root);
+    age_tree(&root, days_ago(3));
+    let root = canonical(&root);
+    let context = ctx(&home, &dir.path().join("t"), &scratch);
+    let (default_root, watched) = (home.join(".soldr"), root.clone());
+    let mut at = at;
+    let rows = super::super::reclaim_remove::observe::with_steps(
+        move |step| at(step, &watched, &default_root),
+        || run_pass(&context, SystemTime::now(), true, false),
+    );
+    let kept = root.join("state.sqlite3").exists();
+    let outcome = (PathBuf::from(if kept { "kept" } else { "removed" }), rows);
+    drop(dir);
+    outcome
+}
+
+/// A build takes and drops its lease after the root was judged idle.
+#[test]
+fn a_build_since_the_judgement_keeps_an_orphan_root() {
+    let (outcome, rows) = purge_old_root(|step, root, _| {
+        if step == "checking" {
+            let paths = SoldrPaths::with_root(root.to_path_buf());
+            drop(
+                crate::cache_lib::build_active::BuildActivityLease::acquire(&paths, 1)
+                    .expect("lease"),
+            );
+        }
+    });
+    assert_eq!(outcome, Path::new("kept"), "{rows:?}");
+}
+
+/// A front door stamps the registry after the root was judged idle.
+#[test]
+fn a_registry_stamp_since_the_judgement_keeps_an_orphan_root() {
+    let (outcome, rows) = purge_old_root(|step, root, default_root| {
+        if step == "checking" {
+            root_registry::note_root_use_in(default_root, root, SystemTime::now());
+        }
+    });
+    assert_eq!(outcome, Path::new("kept"), "{rows:?}");
+}
+
+#[test]
+fn builds_are_shut_out_of_an_orphan_root_while_it_is_moved() {
+    let held = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = held.clone();
+    let (outcome, rows) = purge_old_root(move |step, root, _| {
+        if step == "committing" {
+            let paths = SoldrPaths::with_root(root.to_path_buf());
+            let shut_out = crate::cache_lib::build_active::MaintenanceLease::try_acquire(&paths)
+                .expect("probe")
+                .is_none();
+            seen.set(Some(shut_out));
+        }
+    });
+    assert_eq!(held.get(), Some(true), "{rows:?}");
+    assert_eq!(outcome, Path::new("removed"), "{rows:?}");
+}
+
+#[test]
+fn a_daemon_waiting_at_the_commit_keeps_an_orphan_root() {
+    let daemon = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let started = daemon.clone();
+    let (outcome, rows) = purge_old_root(move |step, root, _| {
+        if step != "committing" {
+            return;
+        }
+        let paths = SoldrPaths::with_root(root.to_path_buf());
+        let owned = paths.clone();
+        let thread = std::thread::spawn(move || {
+            crate::daemon::lifecycle::RootOwnershipGuard::acquire_with_grace(
+                &owned,
+                Duration::from_secs(30),
+                Duration::from_millis(5),
+                || None,
+            )
+            .expect("root io")
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !thread.is_finished()
+            && !crate::daemon::lifecycle::OfflineRootGuard::daemon_is_waiting(&paths)
+        {
+            assert!(std::time::Instant::now() < deadline, "daemon never arrived");
+            std::thread::yield_now();
+        }
+        *started.borrow_mut() = Some(thread);
+    });
+    // Join before the temporary tree is inspected further.
+    let outcome_of_daemon = daemon
+        .borrow_mut()
+        .take()
+        .map(std::thread::JoinHandle::join);
+    assert!(outcome_of_daemon.is_some());
+    assert_eq!(outcome, Path::new("kept"), "{rows:?}");
+}

@@ -12,6 +12,7 @@ mod common;
 mod cli_daemon_builds;
 mod cli_daemon_flush_caches;
 mod cli_daemon_lifecycle;
+mod cli_daemon_offline_holder;
 mod cli_daemon_single_instance;
 mod cli_daemon_target_touch;
 mod cli_debug_trace_observer;
