@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", required=True, help="release tag, e.g. v0.9.1")
     parser.add_argument(
         "--repo",
-        default=_env.get(EnvKey.GITHUB_REPOSITORY, "zackees/soldr"),
+        default=_env.get(EnvKey.GITHUB_REPOSITORY, "forge-ci/soldr"),
         help="GitHub owner/repository (defaults to GITHUB_REPOSITORY)",
     )
     parser.add_argument(

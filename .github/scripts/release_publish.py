@@ -418,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument(
-        "--repo", default=_env.get(EnvKey.GITHUB_REPOSITORY, "zackees/soldr")
+        "--repo", default=_env.get(EnvKey.GITHUB_REPOSITORY, "forge-ci/soldr")
     )
     parser.add_argument("--dist", default="dist")
     parser.add_argument("--run-id", default=_env.get(EnvKey.GITHUB_RUN_ID, ""))
