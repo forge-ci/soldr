@@ -8,12 +8,12 @@
 //!
 //! No extra crates are built: the only cost is the small `rustc` runs.
 
+use soldr_daemon::core::{CommandEnvExt as _, EnvKey};
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::OnceLock;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// The rlibs the snippets link against.
 struct Externs {
@@ -170,31 +170,19 @@ fn rustc(externs: &Externs, name: &str, source: &str) -> Output {
     let mut at_argfile = OsString::from("@");
     at_argfile.push(&argfile);
 
+    let snippet = out_dir.join("boundary.rs");
+    std::fs::write(&snippet, source).expect("write the snippet");
     // This is a fresh compiler probe, not a wrapper callback from the outer Cargo.
-    use soldr_daemon::core::{CommandEnvExt as _, EnvKey};
     let mut command = Command::new("soldr");
     command
         .env_remove_key(EnvKey::InSoldrPid)
         .env_remove_key(EnvKey::InSoldrRole)
         .arg("rustc")
-        .arg(at_argfile);
-    // `-` (read the program from stdin) must stay outside the argfile.
-    let mut child = command
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn rustc");
-    child
-        .stdin
-        .take()
-        .expect("rustc stdin")
-        .write_all(source.as_bytes())
-        .expect("write the snippet");
-    let output = child.wait_with_output().expect("wait for rustc");
+        .arg(at_argfile)
+        .arg(snippet);
+    let output = soldr_platform::wait::output_for(&mut command, Duration::from_secs(60));
     let _ = std::fs::remove_dir_all(&out_dir);
-    output
+    output.expect("run soldr rustc")
 }
 
 /// `control` must compile and `forbidden` must be rejected with `code` only.
