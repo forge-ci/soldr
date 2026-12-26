@@ -523,8 +523,17 @@ jobs:
           if [[ "${{ inputs.headless }}" == "true" ]]; then
             driver_extra_args+=(--no-default-features)
           fi
+          # soldr#5476: tee driver build output and record elapsed seconds so
+          # check_compile_cache_budget.py can read Build soldr wall time and
+          # bootstrap Forge plugin sha256 directly.
+          mkdir -p "$SOLDR_CACHE_DIR/logs"
+          driver_build_start=$(date +%s)
           soldr cargo build --profile dev -p soldr-cli --bin soldr \
-            --target ${{ inputs.target }} ${driver_extra_args[@]+"${driver_extra_args[@]}"}
+            --target ${{ inputs.target }} ${driver_extra_args[@]+"${driver_extra_args[@]}"} \
+            2>&1 | tee "$SOLDR_CACHE_DIR/logs/driver-build.log"
+          driver_build_end=$(date +%s)
+          printf 'driver_build_wall_seconds=%s\n' "$((driver_build_end - driver_build_start))" \
+            >> "$SOLDR_CACHE_DIR/logs/driver-build.log"
           install -D "${GITHUB_WORKSPACE}/target/${{ inputs.target }}/debug/soldr" \
             "${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
 
@@ -900,6 +909,20 @@ jobs:
             --compare-baseline .github/scripts/baselines/compile_journal_baseline_33536940076.json \
             --json-out "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json" \
             --verbose
+
+      # soldr#5476: warm compile-budget (<60s) and third-party zccache hit-rate
+      # (>=95%) diagnostic gate. Runs in report-only mode until #5472-#5475 land,
+      # with `--enforce` ready for strict gating once warm compile hits budget.
+      - name: Check warm compile budget and zccache hit rate (soldr#5476, report-only)
+        if: always()
+        shell: bash
+        run: |
+          python3 .github/scripts/check_compile_cache_budget.py \
+            --summary-json "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json" \
+            --build-log "$SOLDR_CACHE_DIR/logs/driver-build.log" \
+            --ci-test-log "$SOLDR_CACHE_DIR/logs/ci-test.log" \
+            --json-out "$SOLDR_CACHE_DIR/logs/compile-cache-budget.json" \
+            --mode report-only
 
       # soldr#4548: upload diagnostic build logs only when the lane fails or is
       # cancelled; green runs no longer push unread log zips over Dell WAN.

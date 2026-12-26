@@ -49,6 +49,9 @@ FINAL_CACHE_STOP = "Stop canonical host CI cache"
 INDEX_BUILD_LOGS = "Index build logs"
 UPLOAD_BUILD_LOGS = "Upload build log artifacts"
 JOURNAL_REPORT = "Report compile journal analysis (soldr#3040)"
+COMPILE_BUDGET_GUARD = (
+    "Check warm compile budget and zccache hit rate (soldr#5476, report-only)"
+)
 THIRD_PARTY_RATCHET = "Ratchet third-party compiles (soldr#3040, report-only)"
 FINGERPRINT_LOG = "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log"
 COMPILE_JOURNAL_BASELINE = (
@@ -704,3 +707,26 @@ def test_headless_ui_decoupling_contract() -> None:
 
     # Shipped release builds must keep default `ui` enabled.
     assert "--no-default-features" not in auto_release
+
+
+def test_compile_cache_budget_guard_runs_right_after_journal_analysis() -> None:
+    """soldr#5476: warm compile budget & hit-rate guard follows journal analysis."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert workflow.count(f"- name: {COMPILE_BUDGET_GUARD}") == 1
+    assert (
+        workflow.index(f"- name: {JOURNAL_REPORT}")
+        < workflow.index(f"- name: {COMPILE_BUDGET_GUARD}")
+        < workflow.index(f"- name: {UPLOAD_BUILD_LOGS}")
+    )
+    body = _step_body(workflow, COMPILE_BUDGET_GUARD)
+    assert "if: always()" in body
+    assert "check_compile_cache_budget.py" in body
+    assert (
+        '--summary-json "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json"' in body
+    )
+    assert '--build-log "$SOLDR_CACHE_DIR/logs/driver-build.log"' in body
+    assert '--ci-test-log "$SOLDR_CACHE_DIR/logs/ci-test.log"' in body
+    assert "--mode report-only" in body
+    assert (
+        REPO_ROOT / ".github" / "scripts" / "check_compile_cache_budget.py"
+    ).is_file()

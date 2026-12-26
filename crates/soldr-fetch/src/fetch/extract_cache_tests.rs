@@ -290,3 +290,28 @@ fn copy_tree_handles_deeply_nested_paths_exceeding_max_path() {
         b"// mingw deep header\n"
     );
 }
+
+#[test]
+fn try_publish_is_idempotent_when_entry_already_published() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    prepare(root.path()).unwrap();
+    let profile_a = Profile::new(&"b".repeat(64), "syslib-tar-zst/1", "");
+    let profile_b = Profile::new(&"b".repeat(64), "syslib-tar-zst/1", "");
+    let key = profile_a.key();
+    let entry = root.path().join("v1").join(&key);
+
+    // First publisher populates `entry`.
+    let staging_a = stage(root.path()).unwrap();
+    fs::write(staging_a.path().join("tree/libbz2.a"), b"bz2").unwrap();
+    seal_tree(staging_a.path(), profile_a).unwrap();
+    assert!(try_publish(staging_a.path(), &entry).unwrap());
+
+    // Second publisher stages the same content-addressed key and races
+    // `try_publish` against the already-present entry: must NOT fail with EEXIST.
+    let staging_b = stage(root.path()).unwrap();
+    fs::write(staging_b.path().join("tree/libbz2.a"), b"bz2").unwrap();
+    seal_tree(staging_b.path(), profile_b).unwrap();
+    assert!(try_publish(staging_b.path(), &entry)
+        .expect("already-published entry must be idempotent, not EEXIST"));
+    assert_eq!(fs::read(entry.join("tree/libbz2.a")).unwrap(), b"bz2");
+}

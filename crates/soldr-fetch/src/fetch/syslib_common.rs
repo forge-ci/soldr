@@ -183,7 +183,7 @@ pub async fn ensure_syslib_bundle(
     let install_parent = install_root
         .parent()
         .ok_or_else(|| SoldrError::Archive("syslib install path has no parent".into()))?;
-    std::fs::create_dir_all(install_parent)?;
+    ensure_writable_dir_under(&paths.bin, install_parent)?;
     let staging =
         kernal_api::fs::TemporaryDirectory::in_directory(install_parent, staging_dir_prefix())?;
     super::extract_cache::catalogue(
@@ -212,7 +212,17 @@ pub async fn ensure_syslib_bundle(
             format!("{lib} {version} {slug}"),
         )?;
     }
-    super::archive::promote_staged_tool_dir(staging.path(), &install_root)?;
+    match super::archive::promote_staged_tool_dir(staging.path(), &install_root) {
+        Ok(()) => {
+            let _ = staging.persist();
+        }
+        Err(SoldrError::Io(ref err))
+            if matches!(
+                err.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty
+            ) && bundle_hit(lib, &sysroot, &stamp) => {}
+        Err(err) => return Err(err),
+    }
     if !crate::core::quiet::diagnostics_suppressed() {
         eprintln!("soldr: extracted syslib to {}", sysroot.display());
     }
@@ -228,6 +238,88 @@ pub(crate) fn staging_dir_prefix() -> &'static str {
     ".staging-"
 }
 
+/// Ensure `dir` exists as a writable directory, healing any stale dangling
+/// symlink or non-directory entry that would cause `create_dir_all` to fail
+/// with `EEXIST` (`os error 17`, soldr#5476).
+///
+/// Only inspects/heals path components strictly at or below `boundary` (when
+/// `dir` is under `boundary`), or `dir` itself otherwise. Never follows
+/// symlinks to delete external targets.
+pub(crate) fn ensure_writable_dir_under(boundary: &Path, dir: &Path) -> Result<(), SoldrError> {
+    const MAX_ATTEMPTS: usize = 4;
+    let mut last_err: Option<io::Error> = None;
+
+    for _ in 0..MAX_ATTEMPTS {
+        match fs::create_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                if dir.is_dir() {
+                    return Ok(());
+                }
+                let healed = heal_blocking_non_dir_component(boundary, dir)?;
+                last_err = Some(err);
+                if !healed {
+                    std::thread::yield_now();
+                }
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+
+    if dir.is_dir() {
+        return Ok(());
+    }
+    Err(last_err
+        .unwrap_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "path already exists"))
+        .into())
+}
+
+/// Convenience wrapper for [`ensure_writable_dir_under`] bounded to `dir`'s
+/// parent directory (or `dir` itself when it has no parent).
+pub(crate) fn ensure_writable_dir(dir: &Path) -> Result<(), SoldrError> {
+    let boundary = dir.parent().unwrap_or(dir);
+    ensure_writable_dir_under(boundary, dir)
+}
+
+fn heal_blocking_non_dir_component(boundary: &Path, dir: &Path) -> io::Result<bool> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(rel) = dir.strip_prefix(boundary) {
+        let mut cur = boundary.to_path_buf();
+        candidates.push(cur.clone());
+        for component in rel.components() {
+            cur.push(component);
+            candidates.push(cur.clone());
+        }
+    } else {
+        candidates.push(dir.to_path_buf());
+    }
+
+    let mut healed = false;
+    for path in candidates {
+        if path.is_dir() {
+            continue;
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
+                // Dangling symlink or symlink to a non-directory blocks
+                // `create_dir_all` with `EEXIST`. Unlink the link itself
+                // without touching any external target.
+                crate::platform::fs::links::remove_if_exists(&path)?;
+                healed = true;
+            }
+            Ok(meta) if !meta.is_dir() => match fs::remove_file(&path) {
+                Ok(()) => healed = true,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => healed = true,
+                Err(err) => return Err(err),
+            },
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => break,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(healed)
+}
+
 /// Acquire a **blocking** exclusive cross-process lock for an install
 /// keyed by `key`, creating `lock_dir` if needed. The lock lives in a
 /// dotfile next to the install tree and releases when the returned
@@ -238,7 +330,7 @@ pub(crate) fn staging_dir_prefix() -> &'static str {
 /// second `soldr` process is to wait for the first install to finish
 /// and then reuse it, not to fail or duplicate the download.
 pub fn acquire_install_lock(lock_dir: &Path, key: &str) -> Result<std::fs::File, SoldrError> {
-    std::fs::create_dir_all(lock_dir)?;
+    ensure_writable_dir(lock_dir)?;
     let lock_path = lock_dir.join(format!(".{key}.lock"));
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -468,5 +560,50 @@ mod tests {
             prefix.len(),
             legacy.len()
         );
+    }
+
+    #[test]
+    fn install_lock_heals_blocking_dangling_symlink_and_file_without_eexist() {
+        // soldr#5476 RED -> GREEN: reproduces job 160834942598's exact
+        // `IO error: File exists (os error 17)` for bzip2, ninja, uv, and libuuid
+        // when `<bin>/syslib` is a dangling symlink or stray file.
+        for (tool, version, slug) in [
+            (
+                "bzip2",
+                super::super::bzip2_sysroot::MANAGED_BZIP2_VERSION,
+                "linux-x64-gnu",
+            ),
+            (
+                "ninja",
+                super::super::cmake_tools::MANAGED_NINJA_VERSION,
+                "linux-x64-gnu",
+            ),
+            (
+                "libuuid",
+                super::super::libuuid_sysroot::MANAGED_LIBUUID_VERSION,
+                "linux-x64-gnu",
+            ),
+        ] {
+            let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
+            let syslib_dir = tmp.path().join("bin").join("syslib");
+            fs::create_dir_all(syslib_dir.parent().unwrap()).unwrap();
+            crate::platform::fs::links::create("/nonexistent/stale/syslib", &syslib_dir, true)
+                .expect("create dangling symlink");
+            let key = format!("{tool}-{version}-{slug}");
+            let lock = acquire_install_lock(&syslib_dir, &key)
+                .unwrap_or_else(|e| panic!("{tool}: dangling symlink must not EEXIST: {e}"));
+            drop(lock);
+            assert!(syslib_dir.is_dir(), "{tool}: syslib dir must be healed");
+
+            // Also test a regular file blocking `bin/syslib`.
+            let tmp2 = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir2");
+            let syslib_dir2 = tmp2.path().join("bin").join("syslib");
+            fs::create_dir_all(syslib_dir2.parent().unwrap()).unwrap();
+            fs::write(&syslib_dir2, b"stray").unwrap();
+            let lock2 = acquire_install_lock(&syslib_dir2, &key)
+                .unwrap_or_else(|e| panic!("{tool}: stray file must not EEXIST: {e}"));
+            drop(lock2);
+            assert!(syslib_dir2.is_dir(), "{tool}: syslib dir must replace file");
+        }
     }
 }
