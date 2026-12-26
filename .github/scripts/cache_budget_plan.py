@@ -38,7 +38,7 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
     )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 

@@ -38,7 +38,7 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
     )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 DEFAULT_MACOS_ARM64_RUNNER = "macos-15"
@@ -340,7 +340,7 @@ class GateInputs:
 
 
 def _plan_from_json(raw: str) -> ReleasePlan:
-    data = json.loads(raw) if raw.strip() else {}
+    data: object = json.loads(raw) if raw.strip() else {}
     if not isinstance(data, dict):
         data = {}
     obj = cast(dict[str, object], data)
@@ -379,7 +379,7 @@ def _plan_from_json(raw: str) -> ReleasePlan:
 def parse_needs_json(
     raw: str,
 ) -> tuple[dict[str, JobResult], dict[str, dict[str, str]]]:
-    parsed = json.loads(raw) if raw.strip() else {}
+    parsed: object = json.loads(raw) if raw.strip() else {}
     if not isinstance(parsed, dict):
         return {}, {}
     results: dict[str, JobResult] = {}
@@ -578,7 +578,7 @@ def _run_plan(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     raw_matrix_str = (
         args.build_matrix_json or env.get("BUILD_MATRIX_JSON", "[]")
     ).strip()
-    parsed_matrix = json.loads(raw_matrix_str) if raw_matrix_str else []
+    parsed_matrix: object = json.loads(raw_matrix_str) if raw_matrix_str else []
     if not isinstance(parsed_matrix, list):
         raise ValueError("build_matrix_json must be a JSON array")
     matrix_rows = [
