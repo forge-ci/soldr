@@ -201,3 +201,25 @@ def test_release_workflow_and_docs_wire_sdist_end_to_end() -> None:
     assert "soldr-X.Y.Z.tar.gz" in release_doc
     assert "quota" in release_doc.lower()
     assert "source fallback" in release_doc.lower()
+
+
+def test_sdist_smoke_step_builds_in_its_own_soldr_root() -> None:
+    """soldr#4757: the smoke builds with soldr from PyPI, a fresh machine's one.
+
+    On the self-hosted runners setup-soldr may run another soldr whose daemon
+    owns the job's shared root; two protocol generations cannot share a root.
+    """
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    (step,) = [
+        step
+        for step in workflow["jobs"]["build_sdist"]["steps"]
+        if "build_release_sdist.py smoke" in step.get("run", "")
+    ]
+    env = step.get("env", {})
+    root = env.get("SOLDR_CACHE_DIR", "")
+    assert root.startswith("${{ runner.temp }}/"), env
+    assert env.get("ZCCACHE_CACHE_DIR") == f"{root}/cache/zccache", env

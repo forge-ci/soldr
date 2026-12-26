@@ -817,6 +817,12 @@ jobs:
 
       - name: Smoke source install from sdist in a clean venv
         shell: bash
+        # soldr#4757: the isolated build environment runs soldr from PyPI, which
+        # cannot share a root with the daemon of the soldr setup-soldr installed
+        # when their protocols differ. A fresh machine has a root of its own.
+        env:
+          SOLDR_CACHE_DIR: ${{ runner.temp }}/sdist-smoke-soldr
+          ZCCACHE_CACHE_DIR: ${{ runner.temp }}/sdist-smoke-soldr/cache/zccache
         run: uv run --no-project --python 3.13 .github/scripts/build_release_sdist.py smoke --dist dist --version "${{ needs.prepare.outputs.version }}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
