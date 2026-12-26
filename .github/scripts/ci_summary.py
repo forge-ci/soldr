@@ -12,6 +12,7 @@ import sys
 import time
 import urllib.request
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -71,6 +72,68 @@ class JsonDocument:
         return self.fields.get(key, default)
 
 
+class ExpectedBuildResult(Enum):
+    """Expected conclusion for `build-linux-x64` under the active CI plan."""
+
+    SUCCESS = "success"
+    SKIPPED = "skipped"
+
+
+# stringly: edge
+def _is_path_scoped_minimal(mode: str, event_name: str) -> bool:
+    return mode == "minimal" and event_name in ("pull_request", "merge_group")
+
+
+# stringly: edge
+def _parse_run_build_linux_x64(needs: JsonDocument) -> bool:
+    """Read ci-mode's `run_build_linux_x64` output from `needs`; fail closed."""
+    selector = needs.get("ci-mode")
+    if not isinstance(selector, dict):
+        return True
+    outputs = selector.get("outputs")
+    if not isinstance(outputs, dict):
+        return True
+    raw = outputs.get("run_build_linux_x64")
+    if isinstance(raw, str) and raw.strip().lower() == "false":
+        return False
+    return True
+
+
+# stringly: edge
+def _expected_build_wire(value: ExpectedBuildResult) -> str:
+    return value.value
+
+
+# stringly: edge
+def _unexpected_skipped_build_failure(
+    needs: JsonDocument, *, skip_build: bool
+) -> list[str]:
+    if not skip_build:
+        return []
+    entry = needs.get("build-linux-x64")
+    if not isinstance(entry, dict):
+        return []
+    state = entry.get("result")
+    if state in ("skipped", "success"):
+        return []
+    return [f"build-linux-x64: {state or 'missing'}"]
+
+
+def expected_build_linux_x64(
+    *,
+    mode: str,
+    event_name: str,
+    docs_only: bool,
+    run_build_linux_x64: bool = True,
+) -> ExpectedBuildResult:
+    """Return whether `build-linux-x64` is expected to succeed or be skipped."""
+    if _is_path_scoped_minimal(mode, event_name) and (
+        docs_only or not run_build_linux_x64
+    ):
+        return ExpectedBuildResult.SKIPPED
+    return ExpectedBuildResult.SUCCESS
+
+
 class Selection(TypedDict):
     """The resolved mode and identity supplied by the workflow."""
 
@@ -82,6 +145,7 @@ class Selection(TypedDict):
     selected_sha: str
     trusted: bool
     skip_lint: bool
+    run_build_linux_x64: bool
 
 
 def required_jobs(
@@ -90,6 +154,7 @@ def required_jobs(
     mode: str,
     docs_only: bool,
     skip_lint: bool = False,
+    skip_build_linux_x64: bool = False,
 ) -> set[str]:
     """Adapters declare a meaningful minimal gate and nonempty test expansion.
 
@@ -121,7 +186,11 @@ def required_jobs(
     if skip_lint:
         lint_and_build = (lint_and_build - {"lint"}) | groups["docs_jobs"]
     if mode == "minimal":
-        return jobs | (groups["docs_jobs"] if docs_only else lint_and_build)
+        if docs_only:
+            return jobs | groups["docs_jobs"]
+        if skip_build_linux_x64:
+            lint_and_build = lint_and_build - {"build-linux-x64"}
+        return jobs | lint_and_build
     if mode == "test":
         return jobs | lint_and_build | groups["test_jobs"]
     if mode == "full":
@@ -150,6 +219,7 @@ def summary_failures(
     selected_sha: str,
     trusted: bool = False,
     skip_lint: bool = False,
+    run_build_linux_x64: bool = True,
 ) -> list[str]:
     failures = []
     if event_name not in (
@@ -189,7 +259,21 @@ def summary_failures(
         failures.append("attested skip is limited to a writer's minimal PR")
     # This bit comes from reviewed ci-mode's attestation verifier. It is not
     # evidence furnished by a PR artifact, and never replaces test/full cells.
-    jobs = required_jobs(adapter, full, mode, docs_only, skip_lint)
+    build_expected = expected_build_linux_x64(
+        mode=mode,
+        event_name=event_name,
+        docs_only=docs_only,
+        run_build_linux_x64=run_build_linux_x64,
+    )
+    skip_build = build_expected is ExpectedBuildResult.SKIPPED
+    jobs = required_jobs(
+        adapter,
+        full,
+        mode,
+        docs_only,
+        skip_lint,
+        skip_build_linux_x64=skip_build,
+    )
     if "python-tests" in needs.fields:
         jobs.add("python-tests")
     failures += COVERAGE["coverage_failures"](
@@ -200,6 +284,7 @@ def summary_failures(
         expected_sha=expected_sha,
         selected_sha=selected_sha,
     )
+    failures += _unexpected_skipped_build_failure(needs, skip_build=skip_build)
     if mode == "full":
         # Retain the canonical refusal of build-only/blocked execution cells.
         failures += COVERAGE["coverage_failures"](
@@ -559,6 +644,7 @@ def main() -> int:
             "selected_sha": _env.get(EnvKey.SELECTED_SHA, ""),
             "trusted": _env.get(EnvKey.CI_TRUSTED, "") == "true",
             "skip_lint": _env.get(EnvKey.CI_SKIP_LINT, "") == "true",
+            "run_build_linux_x64": _parse_run_build_linux_x64(needs),
         }
         infrastructure_jobs = []
         selector_permission = inputs["author_permission"]
@@ -638,6 +724,12 @@ def main() -> int:
             except (OSError, ValueError) as error:
                 # Fail closed: an unauditable run is not a green run.
                 failures.append(f"cannot list run attempt jobs: {error}")
+            build_expected = expected_build_linux_x64(
+                mode=inputs["mode"],
+                event_name=inputs["event_name"],
+                docs_only=inputs["docs_only"],
+                run_build_linux_x64=inputs["run_build_linux_x64"],
+            )
             jobs = sorted(
                 required_jobs(
                     adapter,
@@ -645,13 +737,16 @@ def main() -> int:
                     inputs["mode"],
                     inputs["docs_only"],
                     inputs["skip_lint"],
+                    skip_build_linux_x64=build_expected is ExpectedBuildResult.SKIPPED,
                 )
             )
         except (ValueError, TypeError, KeyError) as error:
+            build_expected = ExpectedBuildResult.SUCCESS
             failures, jobs = [f"invalid CI contract or selection: {error}"], []
         report = {
             "schema": SCHEMA,
             **inputs,
+            "expected_build_linux_x64": _expected_build_wire(build_expected),
             "selector_author_permission": selector_permission,
             "current_pr_head": (
                 current_event["pull_request"].get("head", {}).get("sha")

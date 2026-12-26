@@ -856,3 +856,157 @@ def test_cancel_grace_fits_forge_quick_budget(monkeypatch):
     monkeypatch.setattr(SUMMARY.time, "sleep", sleeps.append)
     assert SUMMARY.conclude_cancelled_attempt(deadline=118.0) == 1
     assert sleeps == [8.0]
+
+
+def _real_contract_adapter() -> dict:
+    return json.loads((ROOT / "ci/summary-contract.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("event_name", ["pull_request", "merge_group"])
+def test_path_scoped_non_rust_run_accepts_skipped_build_linux_x64(event_name):
+    contract = _real_contract_adapter()
+    needs = {
+        "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "false"}},
+        "path-selection": {"result": "success"},
+        "lint": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "skipped"},
+    }
+    failures = SUMMARY.summary_failures(
+        doc(contract),
+        doc(full_contract()),
+        doc(needs),
+        mode="minimal",
+        docs_only=False,
+        event_name=event_name,
+        author_permission="admin" if event_name == "pull_request" else "unknown",
+        expected_sha=SHA,
+        selected_sha=SHA,
+        run_build_linux_x64=False,
+    )
+    assert failures == []
+
+
+@pytest.mark.parametrize("event_name", ["pull_request", "merge_group"])
+def test_unexpectedly_skipped_build_linux_x64_still_fails_when_required(event_name):
+    contract = _real_contract_adapter()
+    needs = {
+        "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "true"}},
+        "path-selection": {"result": "success"},
+        "lint": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "skipped"},
+    }
+    failures = SUMMARY.summary_failures(
+        doc(contract),
+        doc(full_contract()),
+        doc(needs),
+        mode="minimal",
+        docs_only=False,
+        event_name=event_name,
+        author_permission="admin" if event_name == "pull_request" else "unknown",
+        expected_sha=SHA,
+        selected_sha=SHA,
+        run_build_linux_x64=True,
+    )
+    assert "build-linux-x64: skipped" in failures
+
+
+@pytest.mark.parametrize("bad_state", ["failure", "cancelled", "abandoned"])
+def test_failed_or_cancelled_build_linux_x64_fails_even_when_waived(bad_state):
+    contract = _real_contract_adapter()
+    needs = {
+        "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "false"}},
+        "path-selection": {"result": "success"},
+        "lint": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": bad_state},
+    }
+    failures = SUMMARY.summary_failures(
+        doc(contract),
+        doc(full_contract()),
+        doc(needs),
+        mode="minimal",
+        docs_only=False,
+        event_name="merge_group",
+        author_permission="unknown",
+        expected_sha=SHA,
+        selected_sha=SHA,
+        run_build_linux_x64=False,
+    )
+    assert f"build-linux-x64: {bad_state}" in failures
+
+
+@pytest.mark.parametrize(
+    ("event_name", "mode"),
+    [
+        ("push", "test"),
+        ("schedule", "full"),
+        ("workflow_dispatch", "full"),
+        ("pull_request", "full"),
+        ("pull_request", "test"),
+    ],
+)
+def test_non_minimal_or_push_never_waives_skipped_build_linux_x64(event_name, mode):
+    contract = _real_contract_adapter()
+    needs = {
+        job: {"result": "success"}
+        for job in SUMMARY.required_jobs(
+            doc(contract), doc(full_contract()), mode, False
+        )
+    }
+    needs["build-linux-x64"] = {"result": "skipped"}
+    failures = SUMMARY.summary_failures(
+        doc(contract),
+        doc(full_contract()),
+        doc(needs),
+        mode=mode,
+        docs_only=False,
+        event_name=event_name,
+        author_permission="admin",
+        expected_sha=SHA,
+        selected_sha=SHA,
+        run_build_linux_x64=False,
+    )
+    assert "build-linux-x64: skipped" in failures
+
+
+@pytest.mark.parametrize("run_build_output, expected_exit", [("false", 0), ("true", 1)])
+def test_cli_merge_group_reads_run_build_linux_x64_from_needs(
+    tmp_path, monkeypatch, run_build_output, expected_exit
+):
+    report_path = cli_environment(tmp_path, monkeypatch)
+    adapter_path = tmp_path / "adapter.json"
+    adapter_path.write_text(json.dumps(_real_contract_adapter()), encoding="utf-8")
+    needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {"run_build_linux_x64": run_build_output},
+        },
+        "path-selection": {"result": "success"},
+        "lint": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "skipped"},
+    }
+    monkeypatch.setenv("CI_NEEDS_JSON", json.dumps(needs))
+    monkeypatch.setenv("CI_MODE", "minimal")
+    monkeypatch.setenv("DOCS_ONLY", "false")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    monkeypatch.setenv("SELECTED_SHA", SHA)
+    monkeypatch.setattr(
+        SUMMARY,
+        "list_run_attempt_jobs",
+        lambda *_: [
+            _job("CI mode", "success"),
+            _job("CI path selection", "success"),
+            _job("Lint", "success"),
+            _job("Python tests", "success"),
+            _job("Linux x64", "skipped"),
+        ],
+    )
+    assert SUMMARY.main() == expected_exit
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["expected_build_linux_x64"] == (
+        "skipped" if run_build_output == "false" else "success"
+    )
+    assert report["success"] is (expected_exit == 0)

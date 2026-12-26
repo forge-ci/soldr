@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Identify documentation-only PRs for the cheap routine lint status."""
+"""Classify path-scoped PR and merge_group diffs for canonical CI (soldr#5440)."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path, PurePosixPath
+from typing import cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -25,21 +28,117 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
 )
 
 
+class PathEventKind(Enum):
+    PULL_REQUEST = "pull_request"
+    MERGE_GROUP = "merge_group"
+    OTHER = "other"
+
+
+# stringly: edge
+def parse_path_event(raw: str) -> PathEventKind:
+    cleaned = raw.strip().lower()
+    if cleaned == PathEventKind.PULL_REQUEST.value:
+        return PathEventKind.PULL_REQUEST
+    if cleaned == PathEventKind.MERGE_GROUP.value:
+        return PathEventKind.MERGE_GROUP
+    return PathEventKind.OTHER
+
+
+# Exact paths read at compile time (include_str!/include_bytes!) or runtime by
+# Rust workspace builds and crates/soldr-cli/tests/guards/. Changes here MUST
+# always keep rust_changed=true.
+RUST_COUPLED_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "docs/env.json",
+        "ci/local_gate.py",
+        "ci/audit-policy-cases.json",
+        "ci/canonical-targets.json",
+        "ci/target-run-ownership.json",
+        "src/soldr/_bundle_bins.py",
+        "src/soldr/_process.py",
+        "src/soldr/_env.py",
+        "src/soldr/_env_keys.py",
+    }
+)
+
+# Prefixes containing Rust code, build/workflow/action wiring, or fixtures
+# read by Rust unit/integration/guard tests. Changes here ALWAYS keep
+# rust_changed=true (even for .md files such as crate benchmark fixtures).
+RUST_COUPLED_PREFIXES: tuple[str, ...] = (
+    "crates/",
+    "dylints/",
+    "_vender/",
+    "contracts/",
+    ".cargo/",
+    ".github/workflows/",
+    ".github/actions/",
+    "ci/fixtures/",
+    "tests/fixtures/",
+)
+
+# Explicit non-Rust allowlist (fail-closed: anything outside this set keeps
+# rust_changed=true).
+NON_RUST_PREFIXES: tuple[str, ...] = (
+    ".claude/",
+    ".codex/",
+    ".agents/",
+    ".github/scripts/",
+    "tests/",
+)
+NON_RUST_TOP_LEVEL_CI_SUFFIXES: frozenset[str] = frozenset(
+    {".py", ".json", ".txt", ".toml"}
+)
+NON_RUST_ROOT_FILES: frozenset[str] = frozenset(
+    {"push", "lint", "test", ".coderabbit.yaml"}
+)
+
+
 def normalized(path: str) -> str:
     path = str(PurePosixPath(path.replace("\\", "/")))
     return path[2:] if path.startswith("./") else path
 
 
 def is_docs_only_path(path: str) -> bool:
-    path = normalized(path).lower()
-    name = PurePosixPath(path).name
+    norm = normalized(path).lower()
+    if (
+        not norm
+        or norm in RUST_COUPLED_EXACT_PATHS
+        or norm.startswith(RUST_COUPLED_PREFIXES)
+    ):
+        return False
+    name = PurePosixPath(norm).name
     return (
-        path.endswith(".md")
-        or path.startswith("docs/")
-        or path.startswith(".github/issue_template/")
-        or path.startswith(".github/pull_request_template")
+        norm.endswith(".md")
+        or norm.startswith("docs/")
+        or norm.startswith(".github/issue_template/")
+        or norm.startswith(".github/pull_request_template")
         or name.startswith("license")
     )
+
+
+def is_non_rust_only_path(path: str) -> bool:
+    """Return True iff *path* cannot affect any Rust build or Rust test."""
+
+    norm = normalized(path).lower()
+    if (
+        not norm
+        or norm in RUST_COUPLED_EXACT_PATHS
+        or norm.startswith(RUST_COUPLED_PREFIXES)
+    ):
+        return False
+    if is_docs_only_path(norm):
+        return True
+    if norm.startswith(NON_RUST_PREFIXES):
+        return True
+    if norm.startswith("src/soldr/") and norm.endswith(".py"):
+        return True
+    pure = PurePosixPath(norm)
+    if (
+        pure.parent == PurePosixPath("ci")
+        and pure.suffix in NON_RUST_TOP_LEVEL_CI_SUFFIXES
+    ):
+        return True
+    return norm in NON_RUST_ROOT_FILES
 
 
 @dataclass(frozen=True)
@@ -47,9 +146,13 @@ class PathSelection:
     """Job-level selections, emitted as ``name=value`` output lines."""
 
     docs_only: bool
+    rust_changed: bool = True
 
     def output_lines(self) -> tuple[str, ...]:
-        return (f"docs_only={str(self.docs_only).lower()}",)
+        return (
+            f"docs_only={str(self.docs_only).lower()}",
+            f"rust_changed={str(self.rust_changed).lower()}",
+        )
 
 
 @dataclass(frozen=True)
@@ -58,53 +161,117 @@ class PullRequestRange:
     head_sha: str
 
 
-def select(event_name: str, changed_paths: list[str]) -> PathSelection:
+def select(event_name: str, changed_paths: list[str] | None) -> PathSelection:
     """Return the selections for job-level GitHub expressions."""
 
-    docs_only = (
-        event_name == "pull_request"
-        and bool(changed_paths)
-        and all(is_docs_only_path(path) for path in changed_paths)
-    )
-    return PathSelection(docs_only=docs_only)
+    event_kind = parse_path_event(event_name)
+    if event_kind is PathEventKind.OTHER or not changed_paths:
+        return PathSelection(docs_only=False, rust_changed=True)
+    docs_only = all(is_docs_only_path(path) for path in changed_paths)
+    rust_changed = not all(is_non_rust_only_path(path) for path in changed_paths)
+    return PathSelection(docs_only=docs_only, rust_changed=rust_changed)
+
+
+def _nonempty_sha(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
 
 
 def parse_pull_request_range(event_text: str) -> PullRequestRange | None:
-    """Read the base/head SHAs from a webhook event payload, if it has them."""
+    """Read the base/head SHAs from a pull_request webhook payload."""
 
     if not event_text:
         return None
-    event = json.loads(event_text)
-    if not isinstance(event, dict):
+    try:
+        parsed: object = json.loads(event_text)
+    except ValueError:
         return None
-    pr = event.get("pull_request")
+    if not isinstance(parsed, dict):
+        return None
+    pr = cast(dict[str, object], parsed).get("pull_request")
     if not isinstance(pr, dict):
         return None
-    base, head = pr.get("base"), pr.get("head")
+    pr_map = cast(dict[str, object], pr)
+    base, head = pr_map.get("base"), pr_map.get("head")
     if not isinstance(base, dict) or not isinstance(head, dict):
         return None
-    base_sha, head_sha = base.get("sha"), head.get("sha")
-    if not isinstance(base_sha, str) or not isinstance(head_sha, str):
+    base_sha = _nonempty_sha(cast(dict[str, object], base).get("sha"))
+    head_sha = _nonempty_sha(cast(dict[str, object], head).get("sha"))
+    if base_sha is None or head_sha is None:
         return None
     return PullRequestRange(base_sha=base_sha, head_sha=head_sha)
 
 
-def pull_request_paths(pull_request: PullRequestRange | None) -> list[str]:
-    if pull_request is None:
-        return []
-    result = run_captured(
-        [
-            "git",
-            "diff",
-            "--name-only",
-            "--diff-filter=ACDMRTUXB",
-            f"{pull_request.base_sha}...{pull_request.head_sha}",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+def parse_merge_group_range(event_text: str) -> PullRequestRange | None:
+    """Read the base_sha/head_sha from a merge_group webhook payload."""
+
+    if not event_text:
+        return None
+    try:
+        parsed: object = json.loads(event_text)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    group = cast(dict[str, object], parsed).get("merge_group")
+    if not isinstance(group, dict):
+        return None
+    group_map = cast(dict[str, object], group)
+    base_sha = _nonempty_sha(group_map.get("base_sha"))
+    head_sha = _nonempty_sha(group_map.get("head_sha"))
+    if base_sha is None or head_sha is None:
+        return None
+    return PullRequestRange(base_sha=base_sha, head_sha=head_sha)
+
+
+def parse_diff_range(event_name: str, event_text: str) -> PullRequestRange | None:
+    """Read the base/head SHAs for a pull_request or merge_group webhook payload."""
+
+    event_kind = parse_path_event(event_name)
+    if event_kind is PathEventKind.PULL_REQUEST:
+        return parse_pull_request_range(event_text)
+    if event_kind is PathEventKind.MERGE_GROUP:
+        return parse_merge_group_range(event_text)
+    return None
+
+
+def _git_diff_paths(diff_args: list[str]) -> list[str] | None:
+    try:
+        result = run_captured(
+            ["git", "diff", "--name-only", "--diff-filter=ACDMRTUXB", *diff_args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (subprocess.CalledProcessError, OSError):
+        return None
     return [path for path in result.stdout.splitlines() if path]
+
+
+def pull_request_paths(pull_request: PullRequestRange | None) -> list[str] | None:
+    if pull_request is None:
+        return None
+    return _git_diff_paths([f"{pull_request.base_sha}...{pull_request.head_sha}"])
+
+
+def changed_paths_for_event(event_name: str, event_text: str) -> list[str] | None:
+    """Resolve changed paths for path-scoped events; None fails closed."""
+
+    event_kind = parse_path_event(event_name)
+    if event_kind is PathEventKind.OTHER:
+        return None
+    diff_range = parse_diff_range(event_name, event_text)
+    if diff_range is not None:
+        paths = pull_request_paths(diff_range)
+        if paths is not None:
+            return paths
+    if event_kind is PathEventKind.MERGE_GROUP:
+        # Fallback when merge_group.base_sha is absent or unreachable on a
+        # merge commit: diff against first parent; fail closed if git fails.
+        return _git_diff_paths(["HEAD^1", "HEAD"])
+    return None
 
 
 def main() -> int:
@@ -114,10 +281,12 @@ def main() -> int:
     parser.add_argument("--github-output", default=_env.get(EnvKey.GITHUB_OUTPUT, ""))
     args = parser.parse_args()
     event_text = (
-        Path(args.event_path).read_text(encoding="utf-8") if args.event_path else ""
+        Path(args.event_path).read_text(encoding="utf-8")
+        if args.event_path and Path(args.event_path).is_file()
+        else ""
     )
     outputs = select(
-        args.event_name, pull_request_paths(parse_pull_request_range(event_text))
+        args.event_name, changed_paths_for_event(args.event_name, event_text)
     )
     if not args.github_output:
         raise SystemExit("--github-output (or GITHUB_OUTPUT) is required")

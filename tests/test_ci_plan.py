@@ -25,6 +25,7 @@ def _inp(
     owner_verified: str = "",
     gate_skip_lint: bool = False,
     docs_only: bool = False,
+    rust_changed: bool = True,
 ):
     return PLAN.CiPlanInput(
         mode=PLAN.parse_ci_mode(mode),
@@ -35,6 +36,7 @@ def _inp(
         owner_verdict=PLAN.parse_attestation_verdict(owner_verified),
         gate_skip_lint=gate_skip_lint,
         docs_only=docs_only,
+        rust_changed=rust_changed,
     )
 
 
@@ -213,6 +215,7 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "skip_lint": "true",
         "owner_unattested": "false",
         "effective_docs_only": "false",
+        "rust_changed": "true",
         "run_lint": "false",
         "run_lint_docs": "true",
         "run_lint_full_steps": "false",
@@ -222,6 +225,116 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "run_full_e2e": "false",
         "run_test_tier": "false",
     }
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_non_rust_minimal_pr_and_merge_group_skip_linux_build_but_keep_lint(
+    event: str,
+) -> None:
+    plan = PLAN.compute_ci_plan(
+        _inp(mode="minimal", event=event, docs_only=False, rust_changed=False)
+    )
+    assert plan.rust_changed is False
+    assert plan.effective_docs_only is False
+    assert plan.run_lint is True
+    assert plan.run_lint_docs is False
+    assert plan.run_build_linux_x64 is False
+
+
+def test_docs_only_merge_group_runs_lint_docs_and_skips_linux_build() -> None:
+    plan = PLAN.compute_ci_plan(
+        _inp(mode="minimal", event="merge_group", docs_only=True, rust_changed=False)
+    )
+    assert plan.effective_docs_only is True
+    assert plan.rust_changed is False
+    assert plan.run_lint_docs is True
+    assert plan.run_lint is False
+    assert plan.run_build_linux_x64 is False
+
+
+@pytest.mark.parametrize(
+    ("event", "mode"),
+    [
+        ("push", "test"),
+        ("schedule", "full"),
+        ("workflow_dispatch", "full"),
+        ("pull_request", "full"),
+        ("merge_group", "full"),
+        ("pull_request", "test"),
+    ],
+)
+def test_push_full_and_test_tier_always_run_build_linux_x64(
+    event: str, mode: str
+) -> None:
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            mode=mode,
+            event=event,
+            ref="refs/heads/main" if event == "push" else "refs/pull/1/merge",
+            docs_only=True,
+            rust_changed=False,
+        )
+    )
+    assert plan.run_build_linux_x64 is True
+
+
+def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps({"merge_group": {"base_sha": "a" * 40, "head_sha": "b" * 40}}),
+        encoding="utf-8",
+    )
+
+    out_skip = tmp_path / "skip.out"
+    monkeypatch.setattr(
+        PLAN,
+        "changed_paths_for_event",
+        lambda *_args: [".claude/skills/foo/SKILL.md", "tests/test_foo.py"],
+    )
+    rc = PLAN.main(
+        [
+            "--mode",
+            "minimal",
+            "--event-name",
+            "merge_group",
+            "--event-path",
+            str(event),
+            "--github-output",
+            str(out_skip),
+        ]
+    )
+    assert rc == 0
+    kv_skip = dict(
+        line.split("=", 1) for line in out_skip.read_text(encoding="utf-8").splitlines()
+    )
+    assert kv_skip["rust_changed"] == "false"
+    assert kv_skip["run_build_linux_x64"] == "false"
+    assert kv_skip["run_lint"] == "true"
+
+    # Unreadable diff (None) fails closed to rust_changed=true, run_build_linux_x64=true.
+    out_closed = tmp_path / "closed.out"
+    monkeypatch.setattr(PLAN, "changed_paths_for_event", lambda *_args: None)
+    rc = PLAN.main(
+        [
+            "--mode",
+            "minimal",
+            "--event-name",
+            "merge_group",
+            "--event-path",
+            str(event),
+            "--github-output",
+            str(out_closed),
+        ]
+    )
+    assert rc == 0
+    kv_closed = dict(
+        line.split("=", 1)
+        for line in out_closed.read_text(encoding="utf-8").splitlines()
+    )
+    assert kv_closed["rust_changed"] == "true"
+    assert kv_closed["run_build_linux_x64"] == "true"
 
 
 def test_ci_plan_script_is_stdlib_only() -> None:
