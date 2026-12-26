@@ -144,3 +144,51 @@ fn a_404_is_not_retried() {
     assert!(run.result.is_err());
     assert_eq!((run.requests, run.pauses.len()), (1, 0));
 }
+
+#[test]
+#[ignore = "subprocess helper"]
+fn retried_part_child() {
+    assert_eq!(
+        run("502 Bad Gateway", Duration::from_secs(3)).result,
+        Ok(())
+    );
+}
+
+/// The stderr of one retried part fetch, in a process of its own.
+fn retried_part_stderr(quiet: &str) -> String {
+    let module = module_path!().split_once("::").expect("crate prefix").1;
+    let mut command = std::process::Command::new(std::env::current_exe().expect("test executable"));
+    command
+        .args([
+            "--exact",
+            &format!("{module}::retried_part_child"),
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(
+            crate::core::EnvKey::SoldrInternalQuietDiagnostics.name(),
+            quiet,
+        );
+    // nextest's slow-timeout bounds a hang first; this is only a backstop.
+    let output = crate::platform::wait::output_for(&mut command, Duration::from_secs(600))
+        .expect("run child test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("1 passed"), "child did not run: {stdout}");
+    stderr
+}
+
+/// soldr#2554: `soldr env --json` callers merge the two streams, so a retry
+/// that succeeds must not say anything when diagnostics are suppressed.
+#[test]
+fn a_retried_part_is_quiet_under_machine_readable_output() {
+    let stderr = retried_part_stderr("1");
+    assert!(!stderr.contains("catalogue part"), "{stderr}");
+    // The same fetch does report itself otherwise.
+    let stderr = retried_part_stderr("0");
+    assert!(
+        stderr.contains("catalogue part 1 attempt 1 failed"),
+        "{stderr}"
+    );
+}
