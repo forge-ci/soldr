@@ -304,6 +304,27 @@ class ToolGuardTests(unittest.TestCase):
         result = self._require_blocked("echo 'unclosed && cargo build")
         self.assertEqual(result.tool, "cargo")
 
+    def test_blocks_gh_pr_merge_admin_in_all_flag_orderings(self):
+        cases = (
+            "gh pr merge 123 --admin",
+            "gh pr merge --admin 123 --squash --delete-branch",
+            "gh pr merge --squash --admin --delete-branch",
+            "gh --repo forge-ci/soldr pr merge 123 --admin",
+            "git status && gh pr merge 123 --admin",
+        )
+        for command in cases:
+            with self.subTest(command=command):
+                result = self._require_blocked(command)
+                self.assertEqual(result.tool, "gh pr merge --admin")
+
+    def test_allows_normal_gh_pr_merge_and_break_glass_admin(self):
+        self.assertIsNone(
+            check_command("gh pr merge 123 --auto --squash --delete-branch")
+        )
+        self.assertIsNone(
+            check_command("SOLDR_ALLOW_ADMIN_MERGE=1 gh pr merge 123 --admin --squash")
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

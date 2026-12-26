@@ -30,14 +30,14 @@ uv run --no-project python .claude/skills/pr-wait-fast/pr_wait_fast.py <pr> [--c
 
 | Code | Meaning | What to do next |
 |---|---|---|
-| 0 | every check passed or was skipped | enqueue into the merge queue (`gh pr merge <pr> --auto --squash` or `clud tool run github/pr_merge.py -- <pr> --repo forge-ci/soldr --match-head-commit <sha>`); never `--admin` |
-| 1 | at least one check failed; names and job links are printed | open the first link with `gh run view <run> --job <job> --log-failed`, fix, push, run this again |
+| 0 | every check passed or was skipped | check `uv run --no-project python ci/pipeline_health.py`, then enqueue into the merge queue (`gh pr merge <pr> --auto --squash` or `clud tool run github/pr_merge.py -- <pr> --repo forge-ci/soldr --match-head-commit <sha>`); never `--admin` |
+| 1 | at least one check failed; names and job links are printed | inspect annotations first (`ci/pipeline_health.py --annotations <run-id>`), then open the first link with `gh run view <run> --job <job> --log-failed`, fix, push, run this again |
 | 2 | deadline hit or no checks ever appeared | report pending lanes; do not claim green |
 | 3 | `gh` error (auth, unknown PR) | fix the invocation |
 
 ## Merge-queue push rule
 
-- **If the user asks to push a change (or push a PR / PR stack):** do **not** stop at a parked draft PR. Flip the PR or stacked rollup PR from draft to ready (`gh pr ready <pr>`), wait for green with `pr-wait-fast`, and submit/enqueue it into the merge queue (`gh pr merge <pr> --auto --squash` or `clud tool run github/pr_merge.py -- <pr> --repo forge-ci/soldr --match-head-commit <head-sha>`). Never bypass protections with `--admin`.
+- **If the user asks to push a change (or push a PR / PR stack):** do **not** stop at a parked draft PR. Run `uv run --no-project python ci/pipeline_health.py` first; if healthy, flip the PR or stacked rollup PR from draft to ready (`gh pr ready <pr>`), wait for green with `pr-wait-fast`, and submit/enqueue it into the merge queue (`gh pr merge <pr> --auto --squash` or `clud tool run github/pr_merge.py -- <pr> --repo forge-ci/soldr --match-head-commit <head-sha>`). Never bypass protections with `--admin`.
 - **If delivery intent is ambiguous** (the user did not specify whether to stop at a draft/open PR or land into the merge queue): raise an explicit question before finishing:
   > `Do you want to push this PR (or PR stack(s)) to the merge queue?`
 
@@ -52,16 +52,34 @@ uv run --no-project python .claude/skills/pr-wait-fast/pr_wait_fast.py <pr> [--c
   run for that commit that is still queued or running. Cancelled runs show as
   `cancelled` on the PR, which is expected; the printed failure is the real one.
 
-## Triage after a failure
+## Triage after a failure (annotations-first)
 
-1. Take the job link the script printed. Fetch the failed step with
-   `gh run view <run-id> --job <job-id> --log-failed` (or `gh api
-   repos/<owner>/<repo>/actions/jobs/<job-id>` for the failing step name while
-   the run is still in progress).
-2. Reproduce locally before editing: Python lanes run
-   `uv run --no-project --with pytest --with pyyaml python -m pytest tests/ .github/scripts/ -q`;
-   Rust lanes go through `soldr cargo nextest run`.
-3. Push the fix to the PR branch and run this skill again.
+1. **Always check check-run annotations first** — especially on 0-line or
+   cancelled jobs (e.g., `CI Pre / Cache janitor` or runner cancellations)
+   before calling anything a flake:
+   ```bash
+   uv run --no-project python ci/pipeline_health.py --annotations <run-id>
+   gh api repos/forge-ci/soldr/check-runs/<job-id>/annotations
+   ```
+2. Fetch the failed step logs:
+   ```bash
+   gh run view <run-id> --job <job-id> --log-failed --repo forge-ci/soldr
+   ```
+3. Reproduce locally before editing:
+   - Full host validation DAG (Rust + Python):
+     ```bash
+     soldr test
+     ```
+   - Focused Rust test filter:
+     ```bash
+     soldr test -p <crate> -E '<filter>'
+     ```
+   - Focused Python test file (always name explicit `.py` file(s)):
+     ```bash
+     uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_<name>.py -q
+     ```
+4. Publish the fix via `./push` (or `./push --pipeline-fix` if fixing a red
+   pipeline) and run this skill again.
 
 ## Run in the background
 

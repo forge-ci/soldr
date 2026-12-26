@@ -1,12 +1,12 @@
 export const meta = {
   name: 'meta-work',
-  description: 'Meta-orchestrator: Opus orchestrators plan sub-goals in their own worktrees, Sonnet workers edit disjoint files with no build, Opus reviews, then one-at-a-time exclusive integration builds/tests under act+bosn and admin-merges.',
+  description: 'Meta-orchestrator: Opus orchestrators plan sub-goals in their own worktrees, Sonnet workers edit disjoint files with no build, Opus reviews, then one-at-a-time exclusive integration builds/tests under act+bosn, publishes via ./push, and enqueues into the merge queue.',
   whenToUse: 'Parallel implementation of several independent sub-goals (e.g. GitHub sub-issues) in one repo, where builds must stay serialized and cache-warm.',
   phases: [
     { title: 'Plan', detail: 'one Opus orchestrator per sub-goal, own worktree', model: 'opus' },
     { title: 'Work', detail: 'Sonnet workers, disjoint files, read/write only', model: 'sonnet' },
     { title: 'Review', detail: 'Opus review + correction, no build', model: 'opus' },
-    { title: 'Integrate', detail: 'exclusive: rebase, act under bosn, PR, admin merge', model: 'opus' },
+    { title: 'Integrate', detail: 'exclusive: rebase, act under bosn, ./push, wait for CI, merge queue', model: 'opus' },
   ],
 }
 
@@ -68,7 +68,8 @@ const integrate = ({ plan, review }, g, attempt) => exclusive(() => agent(
 `1. \`git -C ${plan.worktree} add -A && git -C ${plan.worktree} commit -m "..."\` (conventional message, mention #${g.id}), then \`git -C ${plan.worktree} fetch origin && git -C ${plan.worktree} rebase origin/${MAIN}\`.\n` +
 `2. Run the verify commands in the worktree:\n${plan.verify || '(none given: run the repo unit tests for the touched crates/scripts)'}\n` +
 `3. If lane != "none" (${plan.lane}): run it under act with Docker supervised by bosn (\`bosn init\` once per worktree, then \`act -W .github/workflows/ci.yml -j ${plan.lane} --pull=false\` using the repo .actrc; run twice against the same cache path when the goal claims warm-cache behaviour). Use the shared act cache so rebuilds are warm.\n` +
-`4. Green: \`git push -u origin ${plan.branch}\`, \`gh pr create --fill --body "Closes #${g.id}\\n\\n<act evidence>\\n\\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"\`, then \`gh pr merge --admin --squash --delete-branch\`. Then \`git -C ${REPO} worktree remove ${plan.worktree}\`.\n` +
+`4. Pipeline pre-flight: run \`uv run --no-project python ci/pipeline_health.py\`. If RED_STOP_THE_LINE and this goal is not a pipeline fix, stop and report in failure_log.\n` +
+`5. Green: publish from the worktree via \`./push\` (never raw push — \`./push\` attests via prooft, pushes with lease, and opens/updates the PR), ensure the PR body includes \`Closes #${g.id}\`, wait for CI with \`uv run --no-project python .claude/skills/pr-wait-fast/pr_wait_fast.py <pr>\`, then enqueue into the merge queue with \`gh pr merge <pr> --auto --squash --delete-branch\` (never bypass branch protections or force-merge). Remove the worktree only after merge: \`git -C ${REPO} worktree remove ${plan.worktree}\`.\n` +
 `Return merged=true with pr_url, or merged=false with the failing command and its last 60 lines in failure_log.`,
   { label: `integrate:${g.id}#${attempt + 1}`, phase: 'Integrate', model: 'opus', schema: INTEG }))
   .then(r => ({ plan, review, integ: r }))

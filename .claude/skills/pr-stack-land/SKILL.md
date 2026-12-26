@@ -1,11 +1,27 @@
 ---
 name: pr-stack-land
-description: Push a PR or stacked rollup PR (up to 5 attested draft sub-PRs) all the way into the merge queue (draft -> ready -> green -> auto-merge / merge queue), or ask the user when merge-queue intent is ambiguous. Never admin-merge.
+description: Push a PR or stacked rollup PR (up to 5 attested draft sub-PRs) all the way into the merge queue (pipeline pre-flight -> draft -> ready -> green -> auto-merge / merge queue), or ask the user when merge-queue intent is ambiguous. Never admin-merge.
 ---
 
 # pr-stack-land
 
 Standard delivery rule for `forge-ci/soldr` PRs and stacked PR batches (`N -> N/5`):
+
+## Step 0: Mandatory pipeline health pre-flight (`soldr-pipeline-triage`)
+
+Before flipping any PR from draft to ready or enqueuing into the merge queue,
+run the circuit-breaker probe:
+
+```bash
+uv run --no-project python ci/pipeline_health.py
+```
+
+- **Exit 2 (`RED_STOP_THE_LINE`):** Stop! Do **not** ready or enqueue feature
+  PRs while `main` CI (`CB-1`), the merge queue (`CB-2`), or `Auto Release`
+  (`CB-3`) is red. Only pipeline-fix PRs (`./push --pipeline-fix`) may land
+  until the circuit breaker clears.
+- **Exit 1 (`DEGRADED`):** Review the degraded signal before enqueuing.
+- **Exit 0 (`GREEN`):** Proceed with landing below.
 
 ## Merge-queue push vs ambiguous intent
 
@@ -20,9 +36,20 @@ Standard delivery rule for `forge-ci/soldr` PRs and stacked PR batches (`N -> N/
 
 ## Checklist for landing a stack
 
-1. Confirm all sub-PRs (max 5) are individually RED -> GREEN verified, attested (`prooft`), and listed in the rollup body with `Closes #<sub-pr>` and `Closes #<issue>`.
-2. Re-verify the combined rollup tip (`loc_ceiling.py`, `guards`, targeted tests, `prooft verify`).
-3. Flip rollup from draft to ready: `gh pr ready <rollup> --repo forge-ci/soldr`.
-4. Wait for required checks to go green via `pr-wait-fast` (or `github/pr_merge_watch.py`).
-5. Verify head SHA matches (`gh pr view <rollup> --repo forge-ci/soldr --json headRefOid`) and enqueue into the merge queue (`github/pr_merge.py --match-head-commit <sha>` or `gh pr merge <rollup> --auto --squash`).
-6. Once merged, verify every draft sub-PR and issue closed cleanly and retire local branches with `clud gc branches --retire`.
+1. Run Step 0 (`uv run --no-project python ci/pipeline_health.py`) and confirm `main` CI and `Auto Release` are green.
+2. Confirm all sub-PRs (max 5) are individually RED -> GREEN verified, attested (`prooft`), and listed in the rollup body with `Closes #<sub-pr>` and `Closes #<issue>`.
+3. Re-verify the combined rollup tip (`loc_ceiling.py`, `guards`, targeted tests, `prooft verify`).
+4. Flip rollup from draft to ready:
+   ```bash
+   gh pr ready <rollup> --repo forge-ci/soldr
+   ```
+5. Wait for required checks to go green via `pr-wait-fast`:
+   ```bash
+   uv run --no-project python .claude/skills/pr-wait-fast/pr_wait_fast.py <rollup>
+   ```
+6. Verify head SHA matches and enqueue into the merge queue (never `--admin`):
+   ```bash
+   gh pr view <rollup> --repo forge-ci/soldr --json headRefOid
+   gh pr merge <rollup> --repo forge-ci/soldr --auto --squash
+   ```
+7. Once merged, verify every draft sub-PR and issue closed cleanly and retire local branches with `clud gc branches --retire`.
