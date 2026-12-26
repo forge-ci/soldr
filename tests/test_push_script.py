@@ -39,7 +39,10 @@ def test_push_runs_no_tests_and_no_bypass() -> None:
 def test_push_declares_parallel_all_target_rust_and_conditional_python_lint() -> None:
     policy = yaml.safe_load((ROOT / "ci-attestations.yml").read_text(encoding="utf-8"))
     assert policy["lanes"] == {
-        "rust": {"stage": "lint", "run": ["python3", "ci/push_lint.py"]}
+        "rust": {
+            "stage": "lint",
+            "run": ["uv", "run", "--no-project", "python", "ci/push_lint.py"],
+        }
     }
     manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     targets = manifest["workspace"]["metadata"]["soldr"]["targets"]
@@ -47,7 +50,7 @@ def test_push_declares_parallel_all_target_rust_and_conditional_python_lint() ->
         gate for gate, spec in policy["gates"].items() if spec["lane"] == "rust"
     } == {
         f"rust/{target}/{check}" for target in targets for check in ("clippy", "dylint")
-    } | {"general/all/lint-policy", "rust/all/ci-static"}
+    } | {"general/all/lint-policy", "rust/all/ci-static", "rust/all/unchanged"}
     assert "rust/all/lint" not in policy["gates"]
     assert "python/all/lint" not in policy["gates"]
     for check in ("basedpyright", "ruff-check", "ruff-format"):
@@ -622,3 +625,154 @@ def test_push_fast_guards_preflight_and_path_scoped_ownership(
     )
     assert rc_fail == 1
     assert len(failed_ran) == 1
+
+
+def test_local_gate_rust_lane_tracks_all_four_wheel_bundle_embedded_python_files() -> (
+    None
+):
+    rust_attest = load_script_module(
+        ROOT / "ci" / "rust_attestation.py", "soldr_rust_attest_test"
+    )
+    rules = rust_attest.load_rust_lane_rules(ROOT)
+    assert rules is not None
+    for embedded in (
+        "src/soldr/_bundle_bins.py",
+        "src/soldr/_process.py",
+        "src/soldr/_env.py",
+        "src/soldr/_env_keys.py",
+    ):
+        assert embedded in rules.keep, f"local-gate.toml missing {embedded} in keep"
+        assert rust_attest.is_rust_input(embedded, rules)
+    # Pure docs / workflows / non-embedded Python are excluded from Rust inputs.
+    assert not rust_attest.is_rust_input("docs/notes.md", rules)
+    assert not rust_attest.is_rust_input(".github/workflows/ci.yml", rules)
+    assert not rust_attest.is_rust_input("src/soldr/__init__.py", rules)
+    assert not rust_attest.is_rust_input("tests/test_push_script.py", rules)
+    # Rust sources, manifests, and embedded test fixtures always invalidate Rust.
+    assert rust_attest.is_rust_input("crates/soldr-cli/src/main.rs", rules)
+    assert rust_attest.is_rust_input("Cargo.toml", rules)
+    assert rust_attest.is_rust_input(
+        "tests/fixtures/zccache/compile_journal_env_security_v1.json", rules
+    )
+
+
+def test_rust_unchanged_fast_path_fail_closed_and_embedded_py_invalidation(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+    import json
+    import shutil
+
+    from soldr._process import run_captured
+
+    rust_attest = load_script_module(
+        ROOT / "ci" / "rust_attestation.py", "soldr_rust_attest_git_test"
+    )
+    target = "x86_64-unknown-linux-gnu"
+
+    def git(*args: str) -> str:
+        res = run_captured(["git", *args], cwd=tmp_path, capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        return res.stdout.strip()
+
+    def make_trailer(gate: str, tree: str, parents: list[str]) -> str:
+        from dataclasses import asdict, dataclass
+
+        @dataclass(frozen=True)
+        class _TrailerBody:
+            v: int
+            gate: str
+            tree: str
+            parents: list[str]
+            lane: str
+            key: str
+            via: str
+            secs: int
+            host: str
+            at: int
+
+        @dataclass(frozen=True)
+        class _StampedTrailer(_TrailerBody):
+            stamp: str
+
+        body = _TrailerBody(
+            v=1,
+            gate=gate,
+            tree=tree,
+            parents=parents,
+            lane="rust",
+            key="",
+            via="run",
+            secs=5,
+            host="linux-x86_64",
+            at=1798000000,
+        )
+        canonical = json.dumps(asdict(body), sort_keys=True, separators=(",", ":"))
+        stamp = hashlib.sha256(
+            f"{tree}\n{','.join(parents)}\n{canonical}".encode()
+        ).hexdigest()[:32]
+        stamped = _StampedTrailer(**asdict(body), stamp=stamp)
+        return "Ci-Attestation: " + json.dumps(
+            asdict(stamped), sort_keys=True, separators=(",", ":")
+        )
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.com")
+    git("config", "commit.gpgsign", "false")
+    (tmp_path / "Cargo.toml").write_text(
+        f'[workspace]\nmembers = []\n[workspace.metadata.soldr]\ntargets = ["{target}"]\n',
+        encoding="utf-8",
+    )
+    shutil.copy2(ROOT / "local-gate.toml", tmp_path / "local-gate.toml")
+    (tmp_path / "src" / "soldr").mkdir(parents=True)
+    for py in rust_attest.WHEEL_BUNDLE_EMBEDDED_PY:
+        (tmp_path / py).write_text("# base\n", encoding="utf-8")
+    (tmp_path / "src" / "soldr" / "__init__.py").write_text(
+        "# init\n", encoding="utf-8"
+    )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("base\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    unverified_base = git("rev-parse", "HEAD")
+
+    # RED: Unverified base fails closed on docs-only commit.
+    git("checkout", "-qb", "docs-unverified")
+    (tmp_path / "docs" / "a.md").write_text("v2\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "docs")
+    assert not rust_attest.can_use_rust_unchanged(
+        tmp_path, unverified_base, "HEAD", check_clean=True
+    )
+
+    # Stamp base with valid Rust attestations.
+    git("checkout", "-q", "main")
+    tree = git("rev-parse", "HEAD^{tree}")
+    trailers = [
+        make_trailer(f"rust/{target}/clippy", tree, []),
+        make_trailer(f"rust/{target}/dylint", tree, []),
+    ]
+    git("commit", "--amend", "-qm", "base\n\n" + "\n".join(trailers))
+    verified_base = git("rev-parse", "HEAD")
+
+    # GREEN: Docs + non-embedded Python against verified base hits rust/all/unchanged.
+    git("checkout", "-qb", "docs-verified")
+    (tmp_path / "docs" / "a.md").write_text("v3\n", encoding="utf-8")
+    (tmp_path / "src" / "soldr" / "__init__.py").write_text("# v3\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "docs and non-embedded py")
+    assert rust_attest.can_use_rust_unchanged(
+        tmp_path, verified_base, "HEAD", check_clean=True
+    )
+
+    # RED: Editing ANY of the 4 wheel_bundle.rs embedded Python files forces full Rust lane.
+    for idx, embedded in enumerate(rust_attest.WHEEL_BUNDLE_EMBEDDED_PY):
+        git("checkout", "-q", verified_base)
+        git("checkout", "-qb", f"edit-embedded-{idx}")
+        (tmp_path / embedded).write_text("# edited\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", f"edit {embedded}")
+        assert not rust_attest.can_use_rust_unchanged(
+            tmp_path, verified_base, "HEAD", check_clean=True
+        ), f"RED: editing {embedded} must invalidate rust/all/unchanged"

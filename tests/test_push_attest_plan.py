@@ -80,12 +80,19 @@ def test_run_lint_invokes_single_soldr_attest_plan_for_changed_and_unchanged_pyt
                     "python/all/ruff-format",
                     "python/all/ruff-check",
                     "python/all/basedpyright",
+                    "python/all/py-policy",
+                    "python/all/lint-stringly",
                 }
             )
         report_path.write_text(_make_passing_report_json(required), encoding="utf-8")
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(push_lint, "soldr_supports_attest_plan", lambda _root: True)
+    monkeypatch.setattr(
+        push_lint.rust_attestation,
+        "can_use_rust_unchanged",
+        lambda *_a, **_kw: False,
+    )
     monkeypatch.setattr(push_lint.subprocess, "run", fake_run)
     code = push_lint.run_lint("abc1234", python_changed, root=ROOT)
     assert code == 0
@@ -113,6 +120,11 @@ def test_run_lint_refuses_missing_skipped_or_python_test_failure(
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(push_lint, "soldr_supports_attest_plan", lambda _root: True)
+    monkeypatch.setattr(
+        push_lint.rust_attestation,
+        "can_use_rust_unchanged",
+        lambda *_a, **_kw: False,
+    )
     monkeypatch.setattr(push_lint.subprocess, "run", fake_missing)
     assert push_lint.run_lint("abc1234", False, root=ROOT) == 1
 
@@ -205,7 +217,12 @@ def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_g
             ),
         )
         monkeypatch.setattr(push_lint, "fetch_base", lambda _rem, _br: "b" * 40)
-        monkeypatch.setattr(push_lint, "run_lint", lambda _base, _changed: 0)
+        monkeypatch.setattr(
+            push_lint.rust_attestation,
+            "can_use_rust_unchanged",
+            lambda *_a, **_kw: False,
+        )
+        monkeypatch.setattr(push_lint, "run_lint", lambda _base, _changed, **_kw: 0)
 
     # Dirty tree before run -> refused.
     install_stubs(FakeRepo(["a" * 40], [False]), changed=False)
@@ -234,3 +251,35 @@ def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_g
         "attestations": [{"gate": g} for g in stamped[0]],
     }
     assert push_prooft.emitted_gates(bundle) == set(stamped[0])
+
+
+def test_run_lint_rust_unchanged_fast_path_skips_rust_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    monkeypatch.delenv("SOLDR_PUSH_LEGACY_FANOUT", raising=False)
+    monkeypatch.delenv("SOLDR_REMOTE_ONLY", raising=False)
+    push_lint = load_script_module("ci/push_lint.py", "push_lint_unchanged_test")
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], *, cwd: Path, check: bool) -> SimpleNamespace:
+        calls.append(cmd)
+        report_path = Path(cmd[cmd.index("--report-out") + 1])
+        required = {"rust/all/unchanged", "general/all/lint-policy"}
+        report_path.write_text(_make_passing_report_json(required), encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(push_lint, "soldr_supports_attest_plan", lambda _root: True)
+    monkeypatch.setattr(
+        push_lint.rust_attestation,
+        "can_use_rust_unchanged",
+        lambda *_a, **_kw: False,
+    )
+    monkeypatch.setattr(push_lint.subprocess, "run", fake_run)
+    code = push_lint.run_lint(
+        "abc1234", False, root=ROOT, rust_unchanged=True, remote_only=True
+    )
+    assert code == 0
+    assert len(calls) == 1
+    assert "--remote-only" not in calls[0]

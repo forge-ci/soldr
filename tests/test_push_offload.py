@@ -783,3 +783,131 @@ def test_fresh_remote_gate_unresolvable_ref_warns_and_uses_worktree(
 
     assert push.fresh_remote_gate(worktree_gate, env) == worktree_gate
     assert "cannot resolve no-such-ref" in capsys.readouterr().err
+
+
+def test_push_skips_dell_offload_on_rust_unchanged_and_offloads_on_embedded_py(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import hashlib
+
+    push = _load_push()
+    repo_root = _make_repo(tmp_path)
+    _make_remote_gate(tmp_path / "gh-runner")
+    (repo_root / "ci").mkdir()
+    shutil.copy2(
+        ROOT / "ci" / "rust_attestation.py", repo_root / "ci" / "rust_attestation.py"
+    )
+    shutil.copy2(ROOT / "local-gate.toml", repo_root / "local-gate.toml")
+    (repo_root / "src" / "soldr").mkdir(parents=True)
+    for name in (
+        "__init__.py",
+        "_env.py",
+        "_env_keys.py",
+        "_process.py",
+        "_bundle_bins.py",
+    ):
+        shutil.copy2(ROOT / "src" / "soldr" / name, repo_root / "src" / "soldr" / name)
+    target = "x86_64-unknown-linux-gnu"
+    (repo_root / "Cargo.toml").write_text(
+        f'[workspace]\nmembers = []\n[workspace.metadata.soldr]\ntargets = ["{target}"]\n',
+        encoding="utf-8",
+    )
+    (repo_root / "docs").mkdir()
+    (repo_root / "docs" / "note.md").write_text("base\n", encoding="utf-8")
+
+    _git(repo_root, "init", "-q", "-b", "main")
+    _git(repo_root, "config", "user.name", "Test")
+    _git(repo_root, "config", "user.email", "test@example.com")
+    _git(repo_root, "config", "commit.gpgsign", "false")
+    _git(repo_root, "add", ".")
+    _git(repo_root, "commit", "-qm", "base")
+    tree = _git(repo_root, "rev-parse", "HEAD^{tree}")
+    from dataclasses import asdict
+
+    @dataclass(frozen=True)
+    class _TrailerBody:
+        v: int
+        gate: str
+        tree: str
+        parents: list[str]
+        lane: str
+        key: str
+        via: str
+        secs: int
+        host: str
+        at: int
+
+    @dataclass(frozen=True)
+    class _StampedTrailer(_TrailerBody):
+        stamp: str
+
+    trailers = []
+    for tool in ("clippy", "dylint"):
+        body = _TrailerBody(
+            v=1,
+            gate=f"rust/{target}/{tool}",
+            tree=tree,
+            parents=[],
+            lane="rust",
+            key="",
+            via="run",
+            secs=5,
+            host="linux-x86_64",
+            at=1798000000,
+        )
+        canonical = json.dumps(asdict(body), sort_keys=True, separators=(",", ":"))
+        stamp = hashlib.sha256(f"{tree}\n\n{canonical}".encode()).hexdigest()[:32]
+        stamped = _StampedTrailer(**asdict(body), stamp=stamp)
+        trailers.append(
+            "Ci-Attestation: "
+            + json.dumps(asdict(stamped), sort_keys=True, separators=(",", ":"))
+        )
+    _git(repo_root, "commit", "--amend", "-qm", "base\n\n" + "\n".join(trailers))
+    base_sha = _git(repo_root, "rev-parse", "HEAD")
+    _git(repo_root, "update-ref", "refs/remotes/origin/main", base_sha)
+
+    # 1. GREEN: docs-only commit against verified base skips Dell remote offload.
+    _git(repo_root, "checkout", "-qb", "docs-only")
+    (repo_root / "docs" / "note.md").write_text("updated\n", encoding="utf-8")
+    _git(repo_root, "add", ".")
+    _git(repo_root, "commit", "-qm", "docs update")
+
+    ran: list[list[str]] = []
+    execed: list[ExecCall] = []
+    rc = push.main(
+        ["--no-pr"],
+        env=_env.child_env({}),
+        repo_root=repo_root,
+        run_cmd=lambda cmd: (ran.append(cmd), 0)[1],
+        exec_prooft=lambda cmd, child_env: (
+            execed.append(ExecCall.from_exec(cmd, child_env)),
+            0,
+        )[1],
+        pipeline_guard=lambda *_a: 0,
+    )
+    assert rc == 0
+    assert ran == [], f"docs-only diff must skip Dell offload, got {ran}"
+    assert len(execed) == 1
+    assert "rust/all/unchanged" in capsys.readouterr().err
+
+    # 2. RED: editing wheel_bundle.rs embedded src/soldr/_env.py must still offload.
+    _git(repo_root, "checkout", "-q", base_sha)
+    _git(repo_root, "checkout", "-qb", "edit-env-py")
+    with (repo_root / "src" / "soldr" / "_env.py").open("a", encoding="utf-8") as fh:
+        fh.write("\n# change\n")
+    _git(repo_root, "add", ".")
+    _git(repo_root, "commit", "-qm", "edit _env.py")
+
+    ran2: list[list[str]] = []
+    rc2 = push.main(
+        ["--no-pr"],
+        env=_env.child_env({}),
+        repo_root=repo_root,
+        run_cmd=lambda cmd: (ran2.append(cmd), 0)[1],
+        exec_prooft=lambda _cmd, _env: 0,
+        pipeline_guard=lambda *_a: 0,
+    )
+    assert rc2 == 0
+    assert len(ran2) == 1, (
+        "editing embedded src/soldr/_env.py must NOT skip Dell offload"
+    )

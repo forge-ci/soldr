@@ -42,6 +42,7 @@ mod process_isolation_lint;
 mod replay_nextest;
 mod replay_nextest_windows;
 mod runtime_alias_identity;
+mod rust_lane_include_str_guard;
 mod soldr_error_other_ratchet;
 mod static_liblzma;
 mod target_hygiene;

@@ -1,4 +1,5 @@
 use super::*;
+use std::process::Command;
 
 #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn local_lanes_start_during_rust_request_and_join_on_remote_failure() {
@@ -18,6 +19,7 @@ async fn local_lanes_start_during_rust_request_and_join_on_remote_failure() {
         tool: "sh".into(),
         target: "all".into(),
         argv: vec!["/bin/sh".into(), "-c".into(), format!(": > {label}")],
+        covered_gates: Vec::new(),
     })
     .collect();
     let result = execute_with_local_steps(repo.path().to_owned(), local_steps, async {
@@ -61,25 +63,191 @@ fn write_nine_target_workspace(dir: &Path) {
     fs::write(
         dir.join("Cargo.toml"),
         format!(
-            "[workspace]\nmembers = []\n\n[workspace.metadata.soldr]\ntargets = [\n{targets_toml}\n]\n"
+            "[workspace]\nmembers = []\n\n\
+             [workspace.metadata.soldr]\ntargets = [\n{targets_toml}\n]\n\n\
+             [workspace.metadata.soldr.lint]\ndylint_targets = [\"lib\", \"bins\"]\n"
         ),
     )
     .unwrap();
 }
 
+fn write_local_gate_toml(dir: &Path) {
+    fs::write(
+        dir.join("local-gate.toml"),
+        include_str!("../../../local-gate.toml"),
+    )
+    .unwrap();
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("git must run");
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn make_trailer(gate: &str, tree: &str, parents: &[String], lane: &str) -> String {
+    let mut body = BTreeMap::new();
+    body.insert("at", serde_json::json!(1_798_000_000u64));
+    body.insert("gate", serde_json::json!(gate));
+    body.insert("host", serde_json::json!("linux-x86_64"));
+    body.insert("key", serde_json::json!(""));
+    body.insert("lane", serde_json::json!(lane));
+    body.insert("parents", serde_json::json!(parents));
+    body.insert("secs", serde_json::json!(12u64));
+    body.insert("tree", serde_json::json!(tree));
+    body.insert("v", serde_json::json!(1u64));
+    body.insert("via", serde_json::json!("run"));
+    let canonical = serde_json::to_string(&body).unwrap();
+    let payload = format!("{tree}\n{}\n{canonical}", parents.join(","));
+    let stamp =
+        kernal_api::hash::Sha256Hasher::digest(payload.as_bytes()).to_hex()[..32].to_owned();
+    body.insert("stamp", serde_json::json!(stamp));
+    format!("Ci-Attestation: {}", serde_json::to_string(&body).unwrap())
+}
+
+fn seed_git_repo(dir: &Path, attest_base: bool) -> String {
+    run_git(dir, &["init", "-q", "-b", "main"]);
+    run_git(dir, &["config", "user.name", "Test"]);
+    run_git(dir, &["config", "user.email", "test@example.com"]);
+    run_git(dir, &["config", "commit.gpgsign", "false"]);
+    write_nine_target_workspace(dir);
+    write_local_gate_toml(dir);
+    fs::create_dir_all(dir.join("crates/soldr-cli/src")).unwrap();
+    fs::write(
+        dir.join("crates/soldr-cli/Cargo.toml"),
+        "[package]\nname = \"soldr-cli\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("crates/soldr-cli/src/lib.rs"), "pub fn ok() {}\n").unwrap();
+    fs::create_dir_all(dir.join("crates/soldr-platform/src")).unwrap();
+    fs::write(
+        dir.join("crates/soldr-platform/Cargo.toml"),
+        "[package]\nname = \"soldr-platform\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("crates/soldr-platform/src/lib.rs"),
+        "pub fn plat() {}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("src/soldr")).unwrap();
+    for py in scope::WHEEL_BUNDLE_EMBEDDED_PY {
+        fs::write(dir.join(py), "# embedded\n").unwrap();
+    }
+    fs::write(dir.join("src/soldr/__init__.py"), "# package\n").unwrap();
+    fs::create_dir_all(dir.join("docs")).unwrap();
+    fs::write(dir.join("docs/notes.md"), "base\n").unwrap();
+    run_git(dir, &["add", "."]);
+    run_git(dir, &["commit", "-qm", "base"]);
+    if attest_base {
+        let tree = run_git(dir, &["rev-parse", "HEAD^{tree}"]);
+        let mut trailers = Vec::new();
+        for target in NINE_TRIPLES {
+            trailers.push(make_trailer(
+                &format!("rust/{target}/clippy"),
+                &tree,
+                &[],
+                "rust",
+            ));
+            trailers.push(make_trailer(
+                &format!("rust/{target}/dylint"),
+                &tree,
+                &[],
+                "rust",
+            ));
+        }
+        let msg = format!("base\n\n{}", trailers.join("\n"));
+        run_git(dir, &["commit", "--amend", "-qm", &msg]);
+    }
+    let base_sha = run_git(dir, &["rev-parse", "HEAD"]);
+    run_git(dir, &["checkout", "-qb", "topic"]);
+    base_sha
+}
+
+fn expand_evidence(plan: &AttestationPlan) -> Vec<StepEvidence> {
+    let mut out = Vec::new();
+    for step in &plan.steps {
+        if step.covered_gates.is_empty() {
+            out.push(StepEvidence {
+                gate: Some(step.gate.clone()),
+                label: step.label.clone(),
+                tool: step.tool.clone(),
+                target: step.target.clone(),
+                args: step.argv.clone(),
+                status: StepStatus::Passed,
+                exit_code: Some(0),
+                duration_ms: 40,
+                reason: None,
+            });
+        } else {
+            for gate in &step.covered_gates {
+                let target = gate
+                    .strip_prefix("rust/")
+                    .and_then(|rest| rest.rsplit_once('/'))
+                    .map_or(step.target.as_str(), |(t, _)| t)
+                    .to_owned();
+                out.push(StepEvidence {
+                    gate: Some(gate.clone()),
+                    label: step.label.clone(),
+                    tool: step.tool.clone(),
+                    target,
+                    args: step.argv.clone(),
+                    status: StepStatus::Passed,
+                    exit_code: Some(0),
+                    duration_ms: 40,
+                    reason: None,
+                });
+            }
+        }
+    }
+    for gate in &plan.proof_covered_gates {
+        let target = gate
+            .strip_prefix("rust/")
+            .and_then(|rest| rest.strip_suffix("/dylint"))
+            .unwrap_or("all")
+            .to_owned();
+        out.push(StepEvidence {
+            gate: Some(gate.clone()),
+            label: format!("dylint --target {target}"),
+            tool: "dylint".into(),
+            target,
+            args: Vec::new(),
+            status: StepStatus::Passed,
+            exit_code: Some(0),
+            duration_ms: 0,
+            reason: plan.cross_dylint_skip_reason.clone(),
+        });
+    }
+    out
+}
+
 #[test]
-fn plan_matches_nine_target_push_gate_contract_and_argvs() {
+fn plan_restores_orthogonal_clippy_dylint_targets_and_linux_batching() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write_nine_target_workspace(dir.path());
     let host = "x86_64-unknown-linux-gnu";
-    let opts = AttestPlanOptions {
-        with_guards: true,
-        base_ref: Some("abc1234".into()),
-        python_changed: Some(true),
-        with_python_tests: true,
-        ..Default::default()
-    };
-    let plan = build_plan(dir.path(), host, &opts).unwrap();
+    let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
+    let plan = build_plan_with_decision(
+        dir.path(),
+        host,
+        &AttestPlanOptions::default(),
+        ordered,
+        false,
+        scope::RustPlanDecision::Compile {
+            cross_dylint_skip_reason: None,
+            kernal_api_changed: false,
+        },
+    )
+    .unwrap();
 
     assert_eq!(plan.targets.len(), 9);
     assert_eq!(plan.targets[0], host);
@@ -89,9 +257,8 @@ fn plan_matches_nine_target_push_gate_contract_and_argvs() {
         .iter()
         .filter(|s| s.kind == PlanStepKind::RustCompile)
         .collect();
-    assert_eq!(rust_steps.len(), 18);
 
-    // Host clippy omits --target and includes --workspace --all-targets -- -D warnings.
+    // Longest-first: host clippy and host dylint are first.
     assert_eq!(rust_steps[0].gate, format!("rust/{host}/clippy"));
     assert_eq!(
         rust_steps[0].argv,
@@ -104,59 +271,313 @@ fn plan_matches_nine_target_push_gate_contract_and_argvs() {
             "warnings"
         ]
     );
-
-    // Cross clippy includes --target <triple>.
-    assert_eq!(rust_steps[1].gate, "rust/x86_64-pc-windows-msvc/clippy");
+    assert_eq!(rust_steps[1].gate, format!("rust/{host}/dylint"));
     assert_eq!(
         rust_steps[1].argv,
+        vec!["dylint", "--all", "--", "--workspace", "--lib", "--bins"]
+    );
+
+    // #4779 orthogonal Clippy scopes + Linux secondary batching.
+    let win_clippy = rust_steps
+        .iter()
+        .find(|s| s.gate == "rust/x86_64-pc-windows-msvc/clippy")
+        .unwrap();
+    assert!(win_clippy.argv.contains(&"--all-targets".to_owned()));
+
+    let mac_clippy = rust_steps
+        .iter()
+        .find(|s| s.gate == "rust/aarch64-apple-darwin/clippy")
+        .unwrap();
+    assert!(mac_clippy.argv.contains(&"--lib".to_owned()));
+    assert!(mac_clippy.argv.contains(&"--bins".to_owned()));
+    assert!(!mac_clippy.argv.contains(&"--all-targets".to_owned()));
+
+    let linux_batch = rust_steps
+        .iter()
+        .find(|s| s.gate == "rust/linux-batch-platform/clippy")
+        .expect("aarch64-linux-gnu and x86_64-linux-musl must batch");
+    assert_eq!(
+        linux_batch.covered_gates,
         vec![
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            "--target",
-            "x86_64-pc-windows-msvc",
-            "--",
-            "-D",
-            "warnings"
+            "rust/aarch64-unknown-linux-gnu/clippy",
+            "rust/x86_64-unknown-linux-musl/clippy"
         ]
     );
+    assert!(linux_batch.argv.contains(&"soldr-platform".to_owned()));
+    assert!(!linux_batch.argv.contains(&"kernal-api".to_owned()));
 
-    // Host dylint omits --target.
-    assert_eq!(rust_steps[9].gate, format!("rust/{host}/dylint"));
-    assert_eq!(
-        rust_steps[9].argv,
-        vec!["dylint", "--all", "--", "--workspace", "--all-targets"]
+    // Passing evidence for the batched orthogonal plan authorizes cleanly.
+    let report = evaluate_plan_report(&plan, expand_evidence(&plan));
+    assert!(
+        report.authorized,
+        "orthogonal batched plan must authorize: {report:?}"
+    );
+}
+
+#[test]
+fn plan_includes_py_policy_lint_stringly_and_spawns_zero_bare_python3() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    write_nine_target_workspace(dir.path());
+    fs::write(
+        dir.path().join("ci.toml"),
+        "linter = \"zackees/ci.yml@47c89d9af474b8e8a70ad2ebde6b423adf6f4e8a\"\n",
+    )
+    .unwrap();
+    let host = "x86_64-unknown-linux-gnu";
+    let opts = AttestPlanOptions {
+        with_guards: true,
+        base_ref: Some("abc1234".into()),
+        python_changed: Some(true),
+        with_python_tests: true,
+        ..Default::default()
+    };
+    let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
+    let plan = build_plan_with_decision(
+        dir.path(),
+        host,
+        &opts,
+        ordered,
+        false,
+        scope::RustPlanDecision::Compile {
+            cross_dylint_skip_reason: None,
+            kernal_api_changed: false,
+        },
+    )
+    .unwrap();
+
+    for required in [
+        "general/all/lint-policy",
+        "python/all/ruff-format",
+        "python/all/ruff-check",
+        "python/all/basedpyright",
+        "python/all/py-policy",
+        "python/all/lint-stringly",
+        "python/all/tests",
+    ] {
+        assert!(
+            plan.required_gates.contains(&required.to_owned()),
+            "missing required gate {required}"
+        );
+    }
+
+    let py_policy = plan
+        .steps
+        .iter()
+        .find(|s| s.gate == "python/all/py-policy")
+        .expect("PY-002 step");
+    assert!(py_policy.argv.iter().any(|a| a == "ci-lint"));
+    assert!(py_policy
+        .argv
+        .iter()
+        .any(|a| a.contains("47c89d9af474b8e8a70ad2ebde6b423adf6f4e8a")));
+
+    for step in &plan.steps {
+        assert_ne!(
+            step.argv.first().map(String::as_str),
+            Some("python3"),
+            "step {} must not spawn bare python3: {:?}",
+            step.gate,
+            step.argv
+        );
+    }
+}
+
+#[test]
+fn non_platform_rust_diff_skips_cross_dylint_and_requires_host_dylint_proof() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let base = seed_git_repo(dir.path(), true);
+    fs::write(
+        dir.path().join("crates/soldr-cli/src/lib.rs"),
+        "pub fn ok() { let _ = 1; }\n",
+    )
+    .unwrap();
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-qm", "touch cli"]);
+
+    let host = "x86_64-unknown-linux-gnu";
+    let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
+    let decision = scope::decide_rust_plan(
+        dir.path(),
+        Some(&base),
+        &ordered,
+        scope::AttestPlanEnvConfig::default(),
+    );
+    assert!(
+        matches!(
+            &decision,
+            scope::RustPlanDecision::Compile {
+                cross_dylint_skip_reason: Some(_),
+                kernal_api_changed: false
+            }
+        ),
+        "expected #3787 cross-dylint skip, got {decision:?}"
     );
 
-    // Cross dylint includes --target <triple>.
-    assert_eq!(rust_steps[10].gate, "rust/x86_64-pc-windows-msvc/dylint");
-    assert_eq!(
-        rust_steps[10].argv,
-        vec![
-            "dylint",
-            "--all",
-            "--",
-            "--workspace",
-            "--all-targets",
-            "--target",
-            "x86_64-pc-windows-msvc"
-        ]
+    let plan = build_plan_with_decision(
+        dir.path(),
+        host,
+        &AttestPlanOptions {
+            base_ref: Some(base),
+            ..Default::default()
+        },
+        ordered,
+        false,
+        decision,
+    )
+    .unwrap();
+
+    // Only host dylint executes; all 8 cross dylint gates are proof-covered.
+    let dylint_steps: Vec<&AttestPlanStep> =
+        plan.steps.iter().filter(|s| s.tool == "dylint").collect();
+    assert_eq!(dylint_steps.len(), 1);
+    assert_eq!(dylint_steps[0].gate, format!("rust/{host}/dylint"));
+    assert_eq!(plan.proof_covered_gates.len(), 8);
+
+    // Authorizes when host dylint passed.
+    let evidence = expand_evidence(&plan);
+    assert!(evaluate_plan_report(&plan, evidence.clone()).authorized);
+
+    // Refuses authorization if host dylint failed, even if proof-covered rows claim passed!
+    let mut bad_host = evidence;
+    let host_row = bad_host
+        .iter_mut()
+        .find(|s| s.gate.as_deref() == Some("rust/x86_64-unknown-linux-gnu/dylint"))
+        .unwrap();
+    host_row.status = StepStatus::Failed;
+    host_row.exit_code = Some(1);
+    let report = evaluate_plan_report(&plan, bad_host);
+    assert!(!report.authorized);
+    assert!(report
+        .failed_gates
+        .contains(&"rust/aarch64-apple-darwin/dylint".to_owned()));
+}
+
+#[test]
+fn red_modifying_any_wheel_bundle_embedded_python_or_rust_never_hits_unchanged() {
+    let host = "x86_64-unknown-linux-gnu";
+    for sensitive in [
+        "src/soldr/_bundle_bins.py",
+        "src/soldr/_process.py",
+        "src/soldr/_env.py",
+        "src/soldr/_env_keys.py",
+        "crates/soldr-cli/src/lib.rs",
+        "Cargo.toml",
+    ] {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let base = seed_git_repo(dir.path(), true);
+        let full_path = dir.path().join(sensitive);
+        let mut contents = fs::read_to_string(&full_path).unwrap();
+        contents.push_str("\n# modified\n");
+        fs::write(&full_path, contents).unwrap();
+        run_git(dir.path(), &["add", "."]);
+        run_git(dir.path(), &["commit", "-qm", &format!("edit {sensitive}")]);
+
+        let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
+        let decision = scope::decide_rust_plan(
+            dir.path(),
+            Some(&base),
+            &ordered,
+            scope::AttestPlanEnvConfig::default(),
+        );
+        assert!(
+            matches!(decision, scope::RustPlanDecision::Compile { .. }),
+            "RED: editing {sensitive} must NEVER hit rust/all/unchanged, got {decision:?}"
+        );
+    }
+}
+
+#[test]
+fn red_unverified_or_tampered_base_fails_closed_on_docs_only_diff() {
+    let host = "x86_64-unknown-linux-gnu";
+
+    // 1. Missing base attestation -> fail closed.
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let base = seed_git_repo(dir.path(), false);
+    fs::write(dir.path().join("docs/notes.md"), "docs change\n").unwrap();
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-qm", "docs only"]);
+    let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
+    let decision = scope::decide_rust_plan(
+        dir.path(),
+        Some(&base),
+        &ordered,
+        scope::AttestPlanEnvConfig::default(),
+    );
+    assert!(
+        matches!(decision, scope::RustPlanDecision::Compile { .. }),
+        "RED: unverified base must fail closed, got {decision:?}"
     );
 
-    // Guards, Python lint, and Python tests are all scheduled in the same plan.
+    // 2. Tampered base attestation -> fail closed.
+    let dir2 = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let _ = seed_git_repo(dir2.path(), true);
+    run_git(dir2.path(), &["checkout", "-q", "main"]);
+    let orig_msg = run_git(dir2.path(), &["log", "-1", "--format=%B"]);
+    let tampered_msg = orig_msg.replacen("\"via\":\"run\"", "\"via\":\"reused\"", 1);
+    run_git(dir2.path(), &["commit", "--amend", "-qm", &tampered_msg]);
+    let tampered_base = run_git(dir2.path(), &["rev-parse", "HEAD"]);
+    run_git(dir2.path(), &["checkout", "-qb", "topic-tampered"]);
+    fs::write(dir2.path().join("docs/notes.md"), "docs change\n").unwrap();
+    run_git(dir2.path(), &["add", "."]);
+    run_git(dir2.path(), &["commit", "-qm", "docs only"]);
+    let decision2 = scope::decide_rust_plan(
+        dir2.path(),
+        Some(&tampered_base),
+        &ordered,
+        scope::AttestPlanEnvConfig::default(),
+    );
+    assert!(
+        matches!(decision2, scope::RustPlanDecision::Compile { .. }),
+        "RED: tampered base attestation must fail closed, got {decision2:?}"
+    );
+}
+
+#[test]
+fn green_docs_workflow_and_non_embedded_python_diff_against_verified_base_hits_rust_unchanged() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let base = seed_git_repo(dir.path(), true);
+    let host = "x86_64-unknown-linux-gnu";
+
+    fs::write(dir.path().join("docs/notes.md"), "updated docs\n").unwrap();
+    fs::write(dir.path().join("src/soldr/__init__.py"), "# non-embedded\n").unwrap();
+    fs::create_dir_all(dir.path().join(".github/workflows")).unwrap();
+    fs::write(dir.path().join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-qm", "docs + non-embedded py"]);
+
+    let started = Instant::now();
+    let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
+    let decision = scope::decide_rust_plan(
+        dir.path(),
+        Some(&base),
+        &ordered,
+        scope::AttestPlanEnvConfig::default(),
+    );
+    assert_eq!(
+        decision,
+        scope::RustPlanDecision::UnchangedFastPath {
+            base_sha: base.clone()
+        }
+    );
+    let plan = build_plan_with_decision(
+        dir.path(),
+        host,
+        &AttestPlanOptions {
+            base_ref: Some(base),
+            ..Default::default()
+        },
+        ordered,
+        false,
+        decision,
+    )
+    .unwrap();
+    assert!(started.elapsed().as_secs() < 5);
+    assert!(plan.rust_unchanged_reason.is_some());
     assert!(plan
-        .required_gates
-        .contains(&"general/all/lint-policy".to_owned()));
-    assert!(plan
-        .required_gates
-        .contains(&"python/all/ruff-format".to_owned()));
-    assert!(plan
-        .required_gates
-        .contains(&"python/all/ruff-check".to_owned()));
-    assert!(plan
-        .required_gates
-        .contains(&"python/all/basedpyright".to_owned()));
-    assert!(plan.required_gates.contains(&"python/all/tests".to_owned()));
+        .steps
+        .iter()
+        .all(|s| s.kind != PlanStepKind::RustCompile));
+    assert_eq!(plan.required_gates, vec!["rust/all/unchanged"]);
 }
 
 #[test]
@@ -164,23 +585,21 @@ fn report_never_authorizes_on_failed_skipped_missing_or_scope_mismatched_gates()
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write_nine_target_workspace(dir.path());
     let host = "x86_64-unknown-linux-gnu";
-    let plan = build_plan(dir.path(), host, &AttestPlanOptions::default()).unwrap();
+    let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
+    let plan = build_plan_with_decision(
+        dir.path(),
+        host,
+        &AttestPlanOptions::default(),
+        ordered,
+        false,
+        scope::RustPlanDecision::Compile {
+            cross_dylint_skip_reason: None,
+            kernal_api_changed: false,
+        },
+    )
+    .unwrap();
 
-    let passing_steps: Vec<StepEvidence> = plan
-        .steps
-        .iter()
-        .map(|step| StepEvidence {
-            gate: Some(step.gate.clone()),
-            label: step.label.clone(),
-            tool: step.tool.clone(),
-            target: step.target.clone(),
-            args: step.argv.clone(),
-            status: StepStatus::Passed,
-            exit_code: Some(0),
-            duration_ms: 40,
-            reason: None,
-        })
-        .collect();
+    let passing_steps = expand_evidence(&plan);
 
     // Full pass authorizes.
     let ok = evaluate_plan_report(&plan, passing_steps.clone());
@@ -198,28 +617,28 @@ fn report_never_authorizes_on_failed_skipped_missing_or_scope_mismatched_gates()
     // Skipped gate refuses authorization.
     let mut skipped = passing_steps.clone();
     skipped[2].status = StepStatus::Skipped;
+    let skipped_gate = skipped[2].gate.clone().unwrap();
     let report = evaluate_plan_report(&plan, skipped);
     assert!(!report.authorized);
-    assert_eq!(report.skipped_gates, vec![plan.steps[2].gate.clone()]);
+    assert_eq!(report.skipped_gates, vec![skipped_gate]);
 
     // Failed gate refuses authorization.
     let mut failed = passing_steps.clone();
     failed[0].status = StepStatus::Failed;
     failed[0].exit_code = Some(101);
+    let failed_gate = failed[0].gate.clone().unwrap();
     let report = evaluate_plan_report(&plan, failed);
     assert!(!report.authorized);
-    assert_eq!(report.failed_gates, vec![plan.steps[0].gate.clone()]);
+    assert_eq!(report.failed_gates, vec![failed_gate]);
     assert_eq!(report.exit_code, 101);
 
     // Scope-mismatched gate (missing -D warnings) refuses authorization even if exit_code == 0.
     let mut bad_scope = passing_steps;
+    let bad_gate = bad_scope[0].gate.clone().unwrap();
     bad_scope[0].args.retain(|a| a != "warnings");
     let report = evaluate_plan_report(&plan, bad_scope);
     assert!(!report.authorized);
-    assert_eq!(
-        report.scope_mismatched_gates,
-        vec![plan.steps[0].gate.clone()]
-    );
+    assert_eq!(report.scope_mismatched_gates, vec![bad_gate]);
 }
 
 #[test]
@@ -256,10 +675,21 @@ fn ruff_steps_scan_the_same_trees_as_ci_lint() {
     let body = &gate[start..start + gate[start..].find(')').expect("PY_DIRS close")];
     let ci_dirs: Vec<&str> = body.split('"').skip(1).step_by(2).collect();
     assert_eq!(ci_dirs, PY_DIRS.to_vec());
-    for (gate, _, argv) in python_lint_steps() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    for (gate, _, argv) in python_lint_steps(dir.path()) {
         if gate.contains("ruff") {
-            assert!(!argv.contains(&"."), "{gate} must not scan `.`: {argv:?}");
-            assert!(argv.ends_with(&PY_DIRS), "{gate}: {argv:?}");
+            assert!(
+                !argv.iter().any(|a| a == "."),
+                "{gate} must not scan `.`: {argv:?}"
+            );
+            let tail: Vec<&str> = argv
+                .iter()
+                .rev()
+                .take(PY_DIRS.len())
+                .rev()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(tail, PY_DIRS.to_vec(), "{gate}: {argv:?}");
         }
     }
 }

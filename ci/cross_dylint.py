@@ -41,6 +41,8 @@ NON_COMPILE_ROOT_FILES = ("ci.toml",)
 
 
 def _non_compile(path: str) -> bool:
+    if path.startswith("tests/fixtures/"):
+        return False
     if path.startswith(NON_COMPILE_PREFIXES):
         return True
     return "/" not in path and (path.endswith(".md") or path in NON_COMPILE_ROOT_FILES)

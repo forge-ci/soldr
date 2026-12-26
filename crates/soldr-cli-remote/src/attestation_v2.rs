@@ -414,8 +414,47 @@ pub fn evaluate_rust_matrix(
     }
 }
 
-/// Verify that a recorded step's arguments match the exact `ci/push_lint.py`
-/// Clippy/Dylint scope contract.
+fn has_package_flag(args: &[String], pkg: &str) -> bool {
+    args.windows(2)
+        .any(|w| (w[0] == "-p" || w[0] == "--package") && w[1] == pkg)
+        || args.iter().any(|a| a == &format!("--package={pkg}"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OrthogonalTier {
+    AllTargets,
+    LibBins,
+    PlatformOnly,
+}
+
+fn orthogonal_tier(target: &str, host_triple: &str) -> OrthogonalTier {
+    use soldr_core::core::{Arch, Env, Os, TargetTriple};
+    if target == host_triple {
+        return OrthogonalTier::AllTargets;
+    }
+    let Ok(parsed) = TargetTriple::from_triple(target) else {
+        return OrthogonalTier::AllTargets;
+    };
+    match (parsed.arch, parsed.os, parsed.env) {
+        (Arch::X86_64, Os::Linux, Env::Gnu) | (Arch::X86_64, Os::Windows, Env::Msvc) => {
+            OrthogonalTier::AllTargets
+        }
+        (Arch::Aarch64, Os::Linux, Env::Musl)
+        | (Arch::Aarch64, Os::MacOs, Env::None | Env::Gnu | Env::Musl | Env::Msvc)
+        | (Arch::X86_64, Os::Windows, Env::Gnu) => OrthogonalTier::LibBins,
+        (Arch::Aarch64, Os::Linux, Env::Gnu)
+        | (Arch::X86_64, Os::Linux, Env::Musl)
+        | (Arch::X86_64, Os::MacOs, Env::None | Env::Gnu | Env::Musl | Env::Msvc)
+        | (Arch::Aarch64, Os::Windows, Env::Msvc) => OrthogonalTier::PlatformOnly,
+        (Arch::X86_64 | Arch::Aarch64, Os::Linux, Env::Msvc | Env::None)
+        | (Arch::X86_64 | Arch::Aarch64, Os::Windows, Env::Musl | Env::None)
+        | (Arch::Aarch64, Os::Windows, Env::Gnu) => OrthogonalTier::AllTargets,
+    }
+}
+
+/// Verify that a recorded step's arguments match the `ci/push_lint.py` /
+/// `ci/push_rust_lint.py` Clippy/Dylint scope contract (including orthogonal
+/// Clippy scopes #4779, declarative `dylint_targets` #4776, and Linux batches).
 pub fn step_matches_push_scope(
     step: &StepEvidence,
     tool: &str,
@@ -442,21 +481,52 @@ pub fn step_matches_push_scope(
     if !target_ok {
         return false;
     }
+    let is_workspace = step.args.iter().any(|a| a == "--workspace");
+    let has_all_targets = step.args.iter().any(|a| a == "--all-targets");
+    let has_lib_bins =
+        step.args.iter().any(|a| a == "--lib") && step.args.iter().any(|a| a == "--bins");
+    let has_platform_lib =
+        has_package_flag(&step.args, "soldr-platform") && step.args.iter().any(|a| a == "--lib");
+    let tier = orthogonal_tier(target, host_triple);
     match tool {
         "clippy" => {
-            step.args.first().map(String::as_str) == Some("clippy")
-                && step.args.iter().any(|a| a == "--workspace")
-                && step.args.iter().any(|a| a == "--all-targets")
-                && step
+            if step.args.first().map(String::as_str) != Some("clippy")
+                || !step
                     .args
                     .windows(3)
                     .any(|w| w[0] == "--" && w[1] == "-D" && w[2] == "warnings")
+            {
+                return false;
+            }
+            match tier {
+                OrthogonalTier::AllTargets => is_workspace && has_all_targets,
+                OrthogonalTier::LibBins => is_workspace && (has_all_targets || has_lib_bins),
+                OrthogonalTier::PlatformOnly => {
+                    (is_workspace && (has_all_targets || has_lib_bins)) || has_platform_lib
+                }
+            }
         }
         "dylint" => {
-            step.args.first().map(String::as_str) == Some("dylint")
-                && step.args.iter().any(|a| a == "--all")
-                && step.args.iter().any(|a| a == "--workspace")
-                && step.args.iter().any(|a| a == "--all-targets")
+            if step.args.first().map(String::as_str) != Some("dylint")
+                || !step.args.iter().any(|a| a == "--all")
+            {
+                return false;
+            }
+            let has_any_dylint_target = has_all_targets
+                || step.args.iter().any(|a| {
+                    matches!(
+                        a.as_str(),
+                        "--lib" | "--bins" | "--tests" | "--examples" | "--benches"
+                    )
+                });
+            match tier {
+                OrthogonalTier::AllTargets | OrthogonalTier::LibBins => {
+                    is_workspace && has_any_dylint_target
+                }
+                OrthogonalTier::PlatformOnly => {
+                    (is_workspace && has_any_dylint_target) || has_platform_lib
+                }
+            }
         }
         _ => false,
     }

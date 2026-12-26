@@ -1,0 +1,761 @@
+//! Typed scope selection, Rust-input classification, and fail-closed base
+//! attestation verification for `soldr lint attest-plan` (soldr#5464).
+//!
+//! Mirrors `ci/push_rust_lint.py`, `ci/cross_dylint.py`, and
+//! `ci/rust_attestation.py` using typed `TargetTriple` and `CargoScope` values
+//! with zero stringly target comparisons.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use kernal_api::hash::Sha256Hasher;
+
+use crate::cargo_metadata_soldr::DylintTarget;
+use crate::core::{Arch, Env, EnvKey, Os, SoldrError, TargetTriple};
+
+pub(crate) const RUST_UNCHANGED_GATE: &str = "rust/all/unchanged";
+
+/// Every Python module embedded into `soldr-cli` via `include_str!` in
+/// `crates/soldr-cli/src/wheel_bundle.rs`.
+pub(crate) const WHEEL_BUNDLE_EMBEDDED_PY: [&str; 4] = [
+    "src/soldr/_bundle_bins.py",
+    "src/soldr/_process.py",
+    "src/soldr/_env.py",
+    "src/soldr/_env_keys.py",
+];
+
+const MANDATORY_RUST_INPUTS: &[&str] = &[
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "deny.toml",
+    "clippy.toml",
+    "ci.toml",
+    "local-gate.toml",
+    "ci-attestations.yml",
+    "ci/local_gate.py",
+    "ci/push_rust_lint.py",
+    "ci/rust_attestation.py",
+    "ci/audit-policy-cases.json",
+    "contracts/soldr-host-contract.v1.json",
+    "contracts/cache-runtime-paths.v1.json",
+    "src/soldr/_bundle_bins.py",
+    "src/soldr/_process.py",
+    "src/soldr/_env.py",
+    "src/soldr/_env_keys.py",
+];
+
+const MANDATORY_RUST_PREFIXES: &[&str] = &[
+    "crates/",
+    "dylints/",
+    "_vender/",
+    ".cargo/",
+    "tests/fixtures/",
+];
+
+const PLATFORM_CRATE: &str = "soldr-platform";
+const KERNAL_API_CRATE: &str = "kernal-api";
+const KERNAL_API_PREFIX: &str = "_vender/kernal-api/";
+const STAMP_HEX_LEN: usize = 32;
+const MAX_ANCESTOR_DEPTH: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RustLintTool {
+    Clippy,
+    Dylint,
+}
+
+impl RustLintTool {
+    pub(crate) const fn wire(self) -> &'static str {
+        match self {
+            Self::Clippy => "clippy",
+            Self::Dylint => "dylint",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum TargetSelection {
+    AllTargets,
+    LibBins,
+    LibOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct CargoScope {
+    pub(crate) packages: Vec<&'static str>,
+    pub(crate) selection: TargetSelection,
+}
+
+impl CargoScope {
+    pub(crate) fn all_targets() -> Self {
+        Self {
+            packages: Vec::new(),
+            selection: TargetSelection::AllTargets,
+        }
+    }
+
+    pub(crate) fn lib_bins() -> Self {
+        Self {
+            packages: Vec::new(),
+            selection: TargetSelection::LibBins,
+        }
+    }
+
+    pub(crate) fn platform(include_kernal_api: bool) -> Self {
+        let mut packages = vec![PLATFORM_CRATE];
+        if include_kernal_api {
+            packages.push(KERNAL_API_CRATE);
+        }
+        Self {
+            packages,
+            selection: TargetSelection::LibOnly,
+        }
+    }
+
+    pub(crate) fn is_workspace(&self) -> bool {
+        self.packages.is_empty()
+    }
+
+    pub(crate) fn to_cargo_args(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.packages.is_empty() {
+            args.push("--workspace".into());
+        } else {
+            for pkg in &self.packages {
+                args.push("-p".into());
+                args.push((*pkg).into());
+            }
+        }
+        match self.selection {
+            TargetSelection::AllTargets => args.push("--all-targets".into()),
+            TargetSelection::LibBins => {
+                args.push("--lib".into());
+                args.push("--bins".into());
+            }
+            TargetSelection::LibOnly => args.push("--lib".into()),
+        }
+        args
+    }
+
+    pub(crate) fn batch_name(&self) -> &'static str {
+        if !self.is_workspace() {
+            return "linux-batch-platform";
+        }
+        match self.selection {
+            TargetSelection::AllTargets => "linux-batch",
+            TargetSelection::LibBins => "linux-batch-lib-bins",
+            TargetSelection::LibOnly => "linux-batch-lib",
+        }
+    }
+}
+
+/// Orthogonal Clippy scope per canonical target triple (soldr#4779).
+pub(crate) fn orthogonal_clippy_scope(triple: &TargetTriple) -> CargoScope {
+    match (triple.arch, triple.os, triple.env) {
+        (Arch::X86_64, Os::Linux, Env::Gnu) | (Arch::X86_64, Os::Windows, Env::Msvc) => {
+            CargoScope::all_targets()
+        }
+        (Arch::Aarch64, Os::Linux, Env::Musl)
+        | (Arch::Aarch64, Os::MacOs, Env::None | Env::Gnu | Env::Musl | Env::Msvc)
+        | (Arch::X86_64, Os::Windows, Env::Gnu) => CargoScope::lib_bins(),
+        (Arch::Aarch64, Os::Linux, Env::Gnu)
+        | (Arch::X86_64, Os::Linux, Env::Musl)
+        | (Arch::X86_64, Os::MacOs, Env::None | Env::Gnu | Env::Musl | Env::Msvc)
+        | (Arch::Aarch64, Os::Windows, Env::Msvc) => CargoScope::platform(false),
+        (Arch::X86_64 | Arch::Aarch64, Os::Linux, Env::Msvc | Env::None)
+        | (Arch::X86_64 | Arch::Aarch64, Os::Windows, Env::Musl | Env::None)
+        | (Arch::Aarch64, Os::Windows, Env::Gnu) => CargoScope::all_targets(),
+    }
+}
+
+pub(crate) fn is_linux_triple(triple: &TargetTriple) -> bool {
+    matches!(
+        (triple.arch, triple.os, triple.env),
+        (
+            Arch::X86_64 | Arch::Aarch64,
+            Os::Linux,
+            Env::Gnu | Env::Musl
+        )
+    )
+}
+
+pub(crate) fn clippy_scope_for(
+    target: &str,
+    host: &str,
+    full: bool,
+    kernal_api_changed: bool,
+) -> CargoScope {
+    if full || target == host {
+        return CargoScope::all_targets();
+    }
+    let Ok(parsed) = TargetTriple::from_triple(target) else {
+        return CargoScope::all_targets();
+    };
+    let scope = orthogonal_clippy_scope(&parsed);
+    if !scope.is_workspace() && kernal_api_changed {
+        return CargoScope::platform(true);
+    }
+    scope
+}
+
+pub(crate) fn dylint_scope_for(
+    target: &str,
+    host: &str,
+    full: bool,
+    kernal_api_changed: bool,
+    workspace_scope: &CargoScope,
+) -> CargoScope {
+    if full || target == host {
+        return workspace_scope.clone();
+    }
+    let Ok(parsed) = TargetTriple::from_triple(target) else {
+        return workspace_scope.clone();
+    };
+    let ortho = orthogonal_clippy_scope(&parsed);
+    if !ortho.is_workspace() {
+        return CargoScope::platform(kernal_api_changed);
+    }
+    workspace_scope.clone()
+}
+
+pub(crate) fn dylint_workspace_scope_from(
+    root: &Path,
+) -> Result<(CargoScope, Vec<String>), SoldrError> {
+    let (config, _) = crate::cargo_metadata_soldr::lint_config_from(root)?;
+    let Some(targets) = config.dylint_targets else {
+        return Ok((CargoScope::all_targets(), vec!["--all-targets".into()]));
+    };
+    let flags: Vec<String> = targets.iter().map(|t| t.cargo_flag().to_owned()).collect();
+    let scope = if targets.contains(&DylintTarget::AllTargets) {
+        CargoScope::all_targets()
+    } else if targets.as_slice() == [DylintTarget::Lib] {
+        CargoScope {
+            packages: Vec::new(),
+            selection: TargetSelection::LibOnly,
+        }
+    } else {
+        CargoScope::lib_bins()
+    };
+    Ok((scope, flags))
+}
+
+pub(crate) fn cost_rank(tool: RustLintTool, scope: &CargoScope, is_host: bool) -> u8 {
+    if is_host {
+        return 0;
+    }
+    match tool {
+        RustLintTool::Dylint => {
+            if scope.is_workspace() {
+                2
+            } else {
+                4
+            }
+        }
+        RustLintTool::Clippy => match scope.selection {
+            TargetSelection::AllTargets => 1,
+            TargetSelection::LibBins => 3,
+            TargetSelection::LibOnly => {
+                if scope.is_workspace() {
+                    3
+                } else {
+                    4
+                }
+            }
+        },
+    }
+}
+
+pub(crate) fn full_sweep_requested() -> bool {
+    EnvKey::SoldrPushRustLintFull
+        .var()
+        .is_ok_and(|value| crate::core::env_flag::flag_value(&value))
+}
+
+pub(crate) fn skip_disabled() -> bool {
+    EnvKey::SoldrPushRustLintNoSkip
+        .var()
+        .is_ok_and(|value| crate::core::env_flag::flag_value(&value))
+}
+
+/// Read `linter = "zackees/ci.yml@<40-hex>"` from `<root>/ci.toml`, if present.
+pub(crate) fn ci_lint_pin_from(root: &Path) -> Option<String> {
+    let text = fs::read_to_string(root.join("ci.toml")).ok()?;
+    let doc: toml::Table = toml::from_str(&text).ok()?;
+    let linter = doc.get("linter")?.as_str()?;
+    let sha = linter.strip_prefix("zackees/ci.yml@")?;
+    (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| linter.to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RustLaneRules {
+    pub(crate) exclude: Vec<String>,
+    pub(crate) keep: Vec<String>,
+}
+
+impl RustLaneRules {
+    pub(crate) fn load(root: &Path) -> Option<Self> {
+        let text = fs::read_to_string(root.join("local-gate.toml")).ok()?;
+        Self::parse(&text)
+    }
+
+    pub(crate) fn parse(toml_text: &str) -> Option<Self> {
+        let doc: toml::Table = toml::from_str(toml_text).ok()?;
+        let rust = doc
+            .get("gate")?
+            .as_table()?
+            .get("lanes")?
+            .as_table()?
+            .get("rust")?
+            .as_table()?;
+        let extract = |key: &str| -> Vec<String> {
+            rust.get(key)
+                .and_then(toml::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Some(Self {
+            exclude: extract("exclude"),
+            keep: extract("keep"),
+        })
+    }
+}
+
+pub(crate) fn matches_glob(path: &str, pattern: &str) -> bool {
+    let normalized = path.strip_prefix("./").unwrap_or(path);
+    if let Some(prefix) = pattern.strip_suffix("/**") {
+        return normalized == prefix
+            || normalized
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'));
+    }
+    if let Some((_, suffix)) = pattern.split_once("**/") {
+        let basename = Path::new(normalized)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(normalized);
+        if wildcard_match(normalized, suffix) || wildcard_match(basename, suffix) {
+            return true;
+        }
+    }
+    if !pattern.contains('/') {
+        return !normalized.contains('/') && wildcard_match(normalized, pattern);
+    }
+    wildcard_match(normalized, pattern)
+}
+
+fn wildcard_match(text: &str, pattern: &str) -> bool {
+    let t = text.as_bytes();
+    let p = pattern.as_bytes();
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let (mut star_pi, mut star_ti) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Fail-closed Rust input predicate matching `local-gate.toml` `[gate.lanes.rust]`
+/// and all 4 `wheel_bundle.rs` `include_str!` Python files.
+pub(crate) fn is_rust_input(path: &str, rules: Option<&RustLaneRules>) -> bool {
+    let trimmed = path.trim();
+    let normalized = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    if normalized.is_empty() {
+        return true;
+    }
+    if MANDATORY_RUST_INPUTS.contains(&normalized) {
+        return true;
+    }
+    if MANDATORY_RUST_PREFIXES
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+    {
+        return true;
+    }
+    let Some(rules) = rules else {
+        return true;
+    };
+    if rules.keep.iter().any(|pat| matches_glob(normalized, pat)) {
+        return true;
+    }
+    if rules
+        .exclude
+        .iter()
+        .any(|pat| matches_glob(normalized, pat))
+    {
+        return false;
+    }
+    true
+}
+
+fn git_stdout(root: &Path, args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(root)
+        .args(["-c", "safe.directory=*", "--no-optional-locks"])
+        .args(args);
+    let out = crate::core::command_output_with_timeout_duration(
+        &mut cmd,
+        "attest-plan git",
+        Duration::from_secs(10),
+    )
+    .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn worktree_is_clean(root: &Path) -> bool {
+    git_stdout(root, &["status", "--porcelain"]).is_some_and(|s| s.trim().is_empty())
+}
+
+fn direct_diff_paths(root: &Path, rev_a: &str, rev_b: &str) -> Option<Vec<String>> {
+    let out = git_stdout(
+        root,
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            rev_a,
+            rev_b,
+            "--",
+        ],
+    )?;
+    Some(
+        out.split('\0')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+#[derive(Debug)]
+struct CommitMeta {
+    tree: String,
+    parents: Vec<String>,
+    message: String,
+}
+
+fn read_commit_meta(root: &Path, rev: &str) -> Option<CommitMeta> {
+    let raw = git_stdout(root, &["show", "-s", "--format=%T%n%P%n%B", rev])?;
+    let mut parts = raw.splitn(3, '\n');
+    let tree = parts.next()?.trim().to_owned();
+    let parents: Vec<String> = parts
+        .next()?
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let message = parts.next().unwrap_or_default().to_owned();
+    (tree.len() == 40).then_some(CommitMeta {
+        tree,
+        parents,
+        message,
+    })
+}
+
+fn verify_trailer_json(
+    raw_json: &str,
+    expected_tree: &str,
+    expected_parents: &[String],
+) -> Option<String> {
+    let mut obj: BTreeMap<String, serde_json::Value> = serde_json::from_str(raw_json).ok()?;
+    let version = obj.get("v")?.as_u64()?;
+    if !matches!(version, 1..=3) {
+        return None;
+    }
+    let gate = obj.get("gate")?.as_str()?.to_owned();
+    let tree = obj.get("tree")?.as_str()?.to_owned();
+    let stamp = obj.remove("stamp")?.as_str()?.to_owned();
+    if stamp.len() != STAMP_HEX_LEN {
+        return None;
+    }
+    let parents_val = obj.get("parents")?.as_array()?;
+    let parents: Vec<String> = parents_val
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<_>>()?;
+    if tree != expected_tree || parents != expected_parents {
+        return None;
+    }
+    let canonical = serde_json::to_string(&obj).ok()?;
+    let payload = format!("{tree}\n{}\n{canonical}", parents.join(","));
+    let digest = Sha256Hasher::digest(payload.as_bytes()).to_hex();
+    (digest.get(..STAMP_HEX_LEN) == Some(stamp.as_str())).then_some(gate)
+}
+
+fn valid_commit_gates(root: &Path, rev: &str) -> Option<(CommitMeta, BTreeSet<String>)> {
+    let meta = read_commit_meta(root, rev)?;
+    let mut gates = BTreeSet::new();
+    for line in meta.message.lines() {
+        let Some(rest) = line.strip_prefix("Ci-Attestation:") else {
+            continue;
+        };
+        let trimmed = rest.trim();
+        if let Some(gate) = verify_trailer_json(trimmed, &meta.tree, &meta.parents) {
+            gates.insert(gate);
+        }
+    }
+    Some((meta, gates))
+}
+
+fn diff_has_rust_inputs(root: &Path, parent: &str, child: &str, rules: &RustLaneRules) -> bool {
+    let Some(paths) = direct_diff_paths(root, parent, child) else {
+        return true;
+    };
+    paths.iter().any(|p| is_rust_input(p, Some(rules)))
+}
+
+fn verify_base_recursive(
+    root: &Path,
+    rev: &str,
+    required_targets: &BTreeSet<String>,
+    rules: &RustLaneRules,
+    remaining_depth: usize,
+    visited: &mut BTreeSet<String>,
+) -> Option<String> {
+    if remaining_depth == 0 || required_targets.is_empty() {
+        return None;
+    }
+    let sha = git_stdout(
+        root,
+        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+    )?
+    .trim()
+    .to_owned();
+    if !visited.insert(sha.clone()) {
+        return None;
+    }
+    let (meta, gates) = valid_commit_gates(root, &sha)?;
+    if required_targets.is_subset(&gates) {
+        return Some(sha);
+    }
+    if gates.contains(RUST_UNCHANGED_GATE)
+        && meta.parents.len() == 1
+        && !diff_has_rust_inputs(root, &meta.parents[0], &sha, rules)
+        && verify_base_recursive(
+            root,
+            &meta.parents[0],
+            required_targets,
+            rules,
+            remaining_depth - 1,
+            visited,
+        )
+        .is_some()
+    {
+        return Some(sha);
+    }
+    if meta.parents.len() == 2 {
+        for parent in [&meta.parents[1], &meta.parents[0]] {
+            if !diff_has_rust_inputs(root, parent, &sha, rules)
+                && verify_base_recursive(
+                    root,
+                    parent,
+                    required_targets,
+                    rules,
+                    remaining_depth - 1,
+                    visited,
+                )
+                .is_some()
+            {
+                return Some(sha);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn base_has_valid_rust_attestation(
+    root: &Path,
+    base_sha: &str,
+    targets: &[String],
+    rules: &RustLaneRules,
+) -> Option<String> {
+    if targets.is_empty() {
+        return None;
+    }
+    let required: BTreeSet<String> = targets
+        .iter()
+        .flat_map(|t| [format!("rust/{t}/clippy"), format!("rust/{t}/dylint")])
+        .collect();
+    verify_base_recursive(
+        root,
+        base_sha,
+        &required,
+        rules,
+        MAX_ANCESTOR_DEPTH,
+        &mut BTreeSet::new(),
+    )
+}
+
+fn workspace_crate_names(root: &Path) -> Option<BTreeSet<String>> {
+    let entries = fs::read_dir(root.join("crates")).ok()?;
+    let mut names = BTreeSet::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if dir.join("Cargo.toml").is_file() {
+            if let Some(name) = dir.file_name().and_then(|s| s.to_str()) {
+                names.insert(name.to_owned());
+            }
+        }
+    }
+    (!names.is_empty()).then_some(names)
+}
+
+/// Mirror `ci/cross_dylint.py::skip_reason` (soldr#3787): skip cross-target
+/// Dylint only on proof that every Rust-compiling change lives in a non-platform
+/// workspace crate and touches neither `Cargo.toml` nor `build.rs`.
+pub(crate) fn cross_dylint_skip_reason(
+    root: &Path,
+    changed: &[String],
+    rules: Option<&RustLaneRules>,
+) -> Option<String> {
+    if changed.is_empty() {
+        return None;
+    }
+    let crates = workspace_crate_names(root)?;
+    let mut touched = BTreeSet::new();
+    for path in changed {
+        if !is_rust_input(path, rules) {
+            continue;
+        }
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.len() < 3 || parts[0] != "crates" || !crates.contains(parts[1]) {
+            return None;
+        }
+        let file_name = *parts.last()?;
+        if parts[1] == PLATFORM_CRATE || file_name == "Cargo.toml" || file_name == "build.rs" {
+            return None;
+        }
+        touched.insert(parts[1].to_owned());
+    }
+    if touched.is_empty() {
+        return Some(
+            "cross dylint: SKIPPED (soldr#3787) -- no change reaches a Rust compile".into(),
+        );
+    }
+    let list: Vec<String> = touched.into_iter().collect();
+    Some(format!(
+        "cross dylint: SKIPPED (soldr#3787) -- changes touch only [{}]; \
+         the platform-cfg boundary keeps them target-independent, \
+         so host dylint covers them",
+        list.join(", ")
+    ))
+}
+
+/// Typed env overrides parsed once at the boundary before pure plan decisions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AttestPlanEnvConfig {
+    pub(crate) full_sweep: bool,
+    pub(crate) no_skip: bool,
+}
+
+impl AttestPlanEnvConfig {
+    pub(crate) fn from_env() -> Self {
+        Self {
+            full_sweep: full_sweep_requested(),
+            no_skip: skip_disabled(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RustPlanDecision {
+    UnchangedFastPath {
+        base_sha: String,
+    },
+    Compile {
+        cross_dylint_skip_reason: Option<String>,
+        kernal_api_changed: bool,
+    },
+}
+
+/// Pure fail-closed plan decision operating on already-parsed inputs.
+pub(crate) fn decide_rust_plan_from_inputs(
+    root: &Path,
+    changed: &[String],
+    rules: Option<&RustLaneRules>,
+    verified_base_sha: Option<String>,
+    env_cfg: AttestPlanEnvConfig,
+) -> RustPlanDecision {
+    let kernal_api_changed = changed.iter().any(|p| p.starts_with(KERNAL_API_PREFIX));
+    if !env_cfg.full_sweep && !env_cfg.no_skip {
+        let zero_rust_inputs = changed.iter().all(|path| !is_rust_input(path, rules));
+        if zero_rust_inputs {
+            if let Some(base_sha) = verified_base_sha {
+                return RustPlanDecision::UnchangedFastPath { base_sha };
+            }
+        }
+    }
+    let cross_dylint_skip_reason = if env_cfg.no_skip {
+        None
+    } else {
+        cross_dylint_skip_reason(root, changed, rules)
+    };
+    RustPlanDecision::Compile {
+        cross_dylint_skip_reason,
+        kernal_api_changed,
+    }
+}
+
+pub(crate) fn decide_rust_plan(
+    root: &Path,
+    base_ref: Option<&str>,
+    targets: &[String],
+    env_cfg: AttestPlanEnvConfig,
+) -> RustPlanDecision {
+    let fallback = RustPlanDecision::Compile {
+        cross_dylint_skip_reason: None,
+        kernal_api_changed: true,
+    };
+    let effective_base = base_ref.unwrap_or("origin/main");
+    if !worktree_is_clean(root) {
+        return fallback;
+    }
+    let Some(merge_base) = git_stdout(root, &["merge-base", effective_base, "HEAD"]) else {
+        return fallback;
+    };
+    let merge_base = merge_base.trim();
+    if merge_base.is_empty() {
+        return fallback;
+    }
+    let Some(changed) = direct_diff_paths(root, merge_base, "HEAD") else {
+        return fallback;
+    };
+    let rules = RustLaneRules::load(root);
+    let verified_base = if !env_cfg.full_sweep
+        && !env_cfg.no_skip
+        && changed
+            .iter()
+            .all(|path| !is_rust_input(path, rules.as_ref()))
+    {
+        rules
+            .as_ref()
+            .and_then(|r| base_has_valid_rust_attestation(root, merge_base, targets, r))
+    } else {
+        None
+    };
+    decide_rust_plan_from_inputs(root, &changed, rules.as_ref(), verified_base, env_cfg)
+}

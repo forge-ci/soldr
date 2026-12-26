@@ -476,3 +476,113 @@ def test_owner_attestation_checks_the_exact_head(
         warning = "UNATTESTED: running hosted soldr lint"
         assert f"::warning::{warning}" in result.stdout
         assert warning in summary.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("scenario", "accepted"),
+    [
+        ("docs-only-verified-base", True),
+        ("docs-only-unverified-base", False),
+        ("embedded-py-changed", False),
+    ],
+)
+def test_owner_attestation_accepts_rust_unchanged_only_fail_closed(
+    tmp_path: Path, scenario: str, accepted: bool
+) -> None:
+    attestations = pytest.importorskip("ci_lint.attestations")
+    script = REPO_ROOT / ".github" / "scripts" / "verify_owner_attestation.py"
+
+    def git(*args: str) -> str:
+        result = run_captured(
+            ["git", *args], cwd=tmp_path, capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.com")
+    git("config", "commit.gpgsign", "false")
+    target = "x86_64-unknown-linux-gnu"
+    (tmp_path / "Cargo.toml").write_text(
+        f'[workspace.metadata.soldr]\ntargets = ["{target}"]\n',
+        encoding="utf-8",
+    )
+    shutil.copy2(REPO_ROOT / "local-gate.toml", tmp_path / "local-gate.toml")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guide.md").write_text("base\n", encoding="utf-8")
+    (tmp_path / "src" / "soldr").mkdir(parents=True)
+    (tmp_path / "src" / "soldr" / "_env.py").write_text("# base\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "Base")
+    if scenario != "docs-only-unverified-base":
+        base_tree = git("rev-parse", "HEAD^{tree}")
+        base_trailers = [
+            attestations.make(
+                f"rust/{target}/{check}",
+                tree=base_tree,
+                parents=(),
+                lane="rust",
+                key="",
+                via="run",
+                secs=0,
+            ).trailer()
+            for check in ("clippy", "dylint")
+        ]
+        git("commit", "--amend", "-qm", "Base\n\n" + "\n".join(base_trailers))
+    base = git("rev-parse", "HEAD")
+
+    if scenario == "embedded-py-changed":
+        (tmp_path / "src" / "soldr" / "_env.py").write_text(
+            "# modified\n", encoding="utf-8"
+        )
+    else:
+        (tmp_path / "docs" / "guide.md").write_text("updated\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "Change")
+    head_tree = git("rev-parse", "HEAD^{tree}")
+    head_gates = {
+        "rust/all/unchanged": "rust",
+        "general/all/lint-policy": "rust",
+    }
+    if scenario == "embedded-py-changed":
+        for check in ("basedpyright", "ruff-check", "ruff-format"):
+            head_gates[f"python/all/{check}"] = "py-static"
+    else:
+        head_gates["python/all/unchanged"] = "py-static"
+    head_trailers = [
+        attestations.make(
+            gate,
+            tree=head_tree,
+            parents=(base,),
+            lane=lane,
+            key="",
+            via="run",
+            secs=0,
+        ).trailer()
+        for gate, lane in head_gates.items()
+    ]
+    git("commit", "--amend", "-qm", "Change\n\n" + "\n".join(head_trailers))
+
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    result = run_captured(
+        [sys.executable, str(script)],
+        cwd=tmp_path,
+        env=_env.child_env(
+            values={
+                EnvKey.PYTHONPATH: str(
+                    Path(attestations.__file__).resolve().parents[1]
+                ),
+                EnvKey.BASE_SHA: base,
+                EnvKey.HEAD_SHA: git("rev-parse", "HEAD"),
+                EnvKey.GITHUB_OUTPUT: str(output),
+                EnvKey.GITHUB_STEP_SUMMARY: str(summary),
+            }
+        ),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = "verified=true\n" if accepted else "verified=false\n"
+    assert output.read_text(encoding="utf-8") == expected

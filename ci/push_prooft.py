@@ -52,34 +52,34 @@ def sign_ci(output: Path) -> int:
     ]
     for lane in ("rust", "py-static"):
         directory = output / lane
-        gates = set(repo.lane(lane).gates) - {"python/all/unchanged"}
+        # CI runs both lanes unconditionally; exclude local diff-based
+        # unchanged markers from the signed predicate.
+        gates = set(repo.lane(lane).gates) - {
+            "python/all/unchanged",
+            "rust/all/unchanged",
+        }
         checks = [part for gate in sorted(gates) for part in ("--check", gate)]
-        if lane == "rust":
-            subprocess.run(["prooft", "sign-ci", lane, str(directory)], check=True)
-        else:
-            # This CI lane ran the Python linters unconditionally. Exclude the
-            # local diff-based unchanged marker from the signed predicate.
-            signing = importlib.import_module("prooft.signing")
-            head = repo.commit()
-            if head.sha != _env.require(EnvKey.GITHUB_SHA):
-                raise ValueError("Python signing requires the exact GITHUB_SHA")
-            payload = signing.statement(
-                tree=head.tree,
-                parents=head.parents,
-                predicate={
-                    "scope": _env.require(EnvKey.GITHUB_REPOSITORY_ID),
-                    "head": head.sha,
-                    "lane": lane,
-                    "gates": sorted(gates),
-                    "key": repo.keys(repo.policy(head.sha), head.sha).get(lane, ""),
-                    "at": int(time.time()),
-                },
-            )
-            directory.mkdir(parents=True, exist_ok=True)
-            (directory / "attestation.json").write_bytes(payload)
-            (directory / "attestation.sigstore.json").write_bytes(
-                signing.SigstoreSigner().sign(payload)
-            )
+        signing = importlib.import_module("prooft.signing")
+        head = repo.commit()
+        if head.sha != _env.require(EnvKey.GITHUB_SHA):
+            raise ValueError("CI signing requires the exact GITHUB_SHA")
+        payload = signing.statement(
+            tree=head.tree,
+            parents=head.parents,
+            predicate={
+                "scope": _env.require(EnvKey.GITHUB_REPOSITORY_ID),
+                "head": head.sha,
+                "lane": lane,
+                "gates": sorted(gates),
+                "key": repo.keys(repo.policy(head.sha), head.sha).get(lane, ""),
+                "at": int(time.time()),
+            },
+        )
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "attestation.json").write_bytes(payload)
+        (directory / "attestation.sigstore.json").write_bytes(
+            signing.SigstoreSigner().sign(payload)
+        )
         subprocess.run(
             [
                 "prooft",
@@ -142,8 +142,53 @@ def run_lanes(steps: Iterable[Any], root: Path) -> int:
     return 0
 
 
+def _execute_required_lanes(
+    repo: Any,
+    policy: Any,
+    runner: Any,
+    opts: Any,
+    *,
+    branch: str,
+    base_name: str,
+    rust_unchanged: bool,
+) -> int:
+    if rust_unchanged:
+        return subprocess.run(
+            [sys.executable, "ci/push_lint.py"],
+            cwd=repo.root,
+            check=False,
+        ).returncode
+    lanes = runner.plan(
+        policy, replace(opts, push=False), branch=branch, base=base_name
+    )
+    return run_lanes(lanes, repo.root)
+
+
+# stringly: edge
+def _publish_steps(
+    repo: Any,
+    runner: Any,
+    steps: Iterable[Any],
+    head_sha: str,
+    branch: str,
+    remote: str,
+) -> None:
+    for step in steps:
+        if step.stage == "push":
+            subprocess.run(
+                runner._pinned_push(step.argv, head_sha), cwd=repo.root, check=True
+            )
+        elif step.stage == "pr":
+            print(f"prooft: {runner._pr(repo, step, branch, remote)}", flush=True)
+
+
 def main(argv: list[str]) -> int:
     from push_lint import fetch_base
+    from rust_attestation import (
+        GENERAL_LINT_POLICY_GATE,
+        RUST_UNCHANGED_GATE,
+        can_use_rust_unchanged,
+    )
 
     prooft = importlib.import_module("prooft")
     repo_api = importlib.import_module("prooft.repo")
@@ -178,15 +223,32 @@ def main(argv: list[str]) -> int:
         if python.python_changed(repo.root, base, before.sha)
         else (python.PYTHON_UNCHANGED,)
     )
-    required = {gate.path for gate in policy.lane_gates("rust")}
+    rust_unchanged = can_use_rust_unchanged(
+        repo.root, base, before.sha, check_clean=True
+    )
+    required = (
+        {RUST_UNCHANGED_GATE, GENERAL_LINT_POLICY_GATE}
+        if rust_unchanged
+        else {
+            gate.path
+            for gate in policy.lane_gates("rust")
+            if gate.path != RUST_UNCHANGED_GATE
+        }
+    )
     required.update(gate.path for gate in python_gates)
     ran_lanes = bool(required - emitted_gates(repo.emit(before.sha)))
-    lanes = runner.plan(
-        policy, replace(opts, push=False), branch=branch, base=args.base
-    )
-    code = run_lanes(lanes if ran_lanes else [], repo.root)
-    if code:
-        return code
+    if ran_lanes:
+        code = _execute_required_lanes(
+            repo,
+            policy,
+            runner,
+            opts,
+            branch=branch,
+            base_name=args.base,
+            rust_unchanged=rust_unchanged,
+        )
+        if code:
+            return code
     head = repo.commit()
     if (
         not repo.git.is_clean()
@@ -201,13 +263,7 @@ def main(argv: list[str]) -> int:
         return 1
     if complete:
         runner.record_lint(repo, head.tree)
-    for step in steps:
-        if step.stage == "push":
-            subprocess.run(
-                runner._pinned_push(step.argv, head.sha), cwd=repo.root, check=True
-            )
-        elif step.stage == "pr":
-            print(f"prooft: {runner._pr(repo, step, branch, args.remote)}", flush=True)
+    _publish_steps(repo, runner, steps, head.sha, branch, args.remote)
     return 0
 
 

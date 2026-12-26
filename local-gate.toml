@@ -41,7 +41,8 @@ proves-tree = true
 # Exclusions must be evidence-based: replay history with
 # `soldr lint gate lanes --simulate N`, and never exclude a path a lane
 # might read. Measured traps: the Rust crates `include_str!`
-# src/soldr/_bundle_bins.py, crates/*/benchmarks/*.md and tests/fixtures/**,
+# src/soldr/{_bundle_bins,_process,_env,_env_keys}.py, contracts/*.json,
+# ci/audit-policy-cases.json, crates/*/benchmarks/*.md and tests/fixtures/**,
 # so `**/*.py`, `**/*.md` and `tests/**` are NOT safe Rust exclusions.
 
 # The legacy gate (ci.yml GATE-019)
@@ -87,7 +88,18 @@ exclude = [
   "tests/**", "docker/**", "bosn.toml", ".github/**", "ci/**", "tools/**", "scripts/**", ".claude/**",
   "src/**", "install", "install.sh", "lint", "test", "clean", "package.json", "uv.lock",
 ]
-keep = ["tests/fixtures/**", "src/soldr/_bundle_bins.py", "ci/local_gate.py", "ci/push_rust_lint.py"]
+keep = [
+  "tests/fixtures/**",
+  "contracts/soldr-host-contract.v1.json",
+  "contracts/cache-runtime-paths.v1.json",
+  "src/soldr/_bundle_bins.py",
+  "src/soldr/_process.py",
+  "src/soldr/_env.py",
+  "src/soldr/_env_keys.py",
+  "ci/audit-policy-cases.json",
+  "ci/local_gate.py",
+  "ci/push_rust_lint.py",
+]
 
 # zackees/ci.yml#190 (GATE-008, pilot #189): an attested PR head skips the
 # remote Lint job -- it would rerun exactly what the gate just ran. CI's ci-mode job decides with

@@ -26,6 +26,14 @@ use crate::remote_build::attestation_v2::{
     step_evidence_from_cargo, step_matches_push_scope, StepEvidence, StepStatus,
 };
 
+#[path = "lint_attest_steps.rs"]
+mod plan_steps;
+#[path = "lint_attest_scope.rs"]
+pub(crate) mod scope;
+
+#[cfg(test)]
+pub(crate) use plan_steps::python_lint_steps;
+
 pub(crate) const PLAN_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -58,6 +66,8 @@ pub(crate) struct AttestPlanStep {
     pub(crate) tool: String,
     pub(crate) target: String,
     pub(crate) argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) covered_gates: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +77,12 @@ pub(crate) struct AttestationPlan {
     pub(crate) targets: Vec<String>,
     pub(crate) required_gates: Vec<String>,
     pub(crate) steps: Vec<AttestPlanStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rust_unchanged_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cross_dylint_skip_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) proof_covered_gates: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,16 +174,65 @@ pub(crate) fn build_plan(
     opts: &AttestPlanOptions,
 ) -> Result<AttestationPlan, SoldrError> {
     let ordered = resolve_ordered_targets(root, host)?;
+    let env_cfg = scope::AttestPlanEnvConfig::from_env();
+    let decision = scope::decide_rust_plan(root, opts.base_ref.as_deref(), &ordered, env_cfg);
+    build_plan_with_decision(root, host, opts, ordered, env_cfg.full_sweep, decision)
+}
+
+pub(crate) fn build_plan_with_decision(
+    root: &Path,
+    host: &str,
+    opts: &AttestPlanOptions,
+    ordered: Vec<String>,
+    full: bool,
+    decision: scope::RustPlanDecision,
+) -> Result<AttestationPlan, SoldrError> {
     let mut steps = Vec::new();
     let mut required_gates = Vec::new();
-    push_rust_compile_steps(&ordered, host, &mut steps, &mut required_gates);
-    push_local_gate_steps(opts, &mut steps, &mut required_gates);
+    let mut rust_unchanged_reason = None;
+    let mut cross_dylint_skip_reason = None;
+    let mut proof_covered_gates = Vec::new();
+
+    match decision {
+        scope::RustPlanDecision::UnchangedFastPath { base_sha } => {
+            required_gates.push(scope::RUST_UNCHANGED_GATE.to_owned());
+            rust_unchanged_reason = Some(format!(
+                "0 Rust/build/include_str! inputs changed vs verified base {base_sha}"
+            ));
+        }
+        scope::RustPlanDecision::Compile {
+            cross_dylint_skip_reason: skip_reason,
+            kernal_api_changed,
+        } => {
+            let (dylint_ws_scope, dylint_ws_flags) = scope::dylint_workspace_scope_from(root)?;
+            let inputs = plan_steps::RustCompilePlanInputs {
+                ordered: &ordered,
+                host,
+                full,
+                kernal_api_changed,
+                dylint_ws_scope: &dylint_ws_scope,
+                dylint_ws_flags: &dylint_ws_flags,
+                skip_cross_dylint: skip_reason.is_some(),
+            };
+            plan_steps::push_rust_compile_steps(
+                &inputs,
+                &mut steps,
+                &mut required_gates,
+                &mut proof_covered_gates,
+            );
+            cross_dylint_skip_reason = skip_reason;
+        }
+    }
+    plan_steps::push_local_gate_steps(root, opts, &mut steps, &mut required_gates);
     Ok(AttestationPlan {
         schema_version: PLAN_SCHEMA_VERSION,
         host: host.to_owned(),
         targets: ordered,
         required_gates,
         steps,
+        rust_unchanged_reason,
+        cross_dylint_skip_reason,
+        proof_covered_gates,
     })
 }
 
@@ -199,54 +264,6 @@ fn resolve_ordered_targets(root: &Path, host: &str) -> Result<Vec<String>, Soldr
     Ok(ordered)
 }
 
-fn push_rust_compile_steps(
-    ordered: &[String],
-    host: &str,
-    steps: &mut Vec<AttestPlanStep>,
-    required_gates: &mut Vec<String>,
-) {
-    for tool in ["clippy", "dylint"] {
-        for target in ordered {
-            let mut argv = if tool == "clippy" {
-                vec![
-                    "clippy".into(),
-                    "--workspace".into(),
-                    "--all-targets".into(),
-                ]
-            } else {
-                vec![
-                    "dylint".into(),
-                    "--all".into(),
-                    "--".into(),
-                    "--workspace".into(),
-                    "--all-targets".into(),
-                ]
-            };
-            if target != host {
-                argv.extend(["--target".into(), target.clone()]);
-            }
-            if tool == "clippy" {
-                argv.extend(["--".into(), "-D".into(), "warnings".into()]);
-            }
-            let gate = format!("rust/{target}/{tool}");
-            let label = if target == host {
-                tool.to_owned()
-            } else {
-                format!("{tool} --target {target}")
-            };
-            required_gates.push(gate.clone());
-            steps.push(AttestPlanStep {
-                gate,
-                kind: PlanStepKind::RustCompile,
-                label,
-                tool: tool.to_owned(),
-                target: target.clone(),
-                argv,
-            });
-        }
-    }
-}
-
 /// The Python trees CI's Lint job formats and checks (`ci/local_gate.py`
 /// `PY_DIRS`, `./lint`). Vendored and fixture trees stay out, so the attested
 /// gate and the hosted gate judge the same files.
@@ -259,129 +276,6 @@ pub(crate) const PY_DIRS: [&str; 7] = [
     "tools",
     ".claude/hooks",
 ];
-
-fn python_lint_steps() -> [(&'static str, &'static str, Vec<&'static str>); 3] {
-    let with_dirs = |mut argv: Vec<&'static str>| {
-        argv.extend(PY_DIRS);
-        argv
-    };
-    [
-        (
-            "python/all/ruff-format",
-            "ruff-format",
-            with_dirs(vec![
-                "uv",
-                "run",
-                "--no-project",
-                "--python",
-                "3.13",
-                "--with",
-                "ruff==0.12.12",
-                "ruff",
-                "format",
-                "--check",
-                "--line-length",
-                "88",
-            ]),
-        ),
-        (
-            "python/all/ruff-check",
-            "ruff-check",
-            with_dirs(vec![
-                "uv",
-                "run",
-                "--no-project",
-                "--python",
-                "3.13",
-                "--with",
-                "ruff==0.12.12",
-                "ruff",
-                "check",
-                "--no-fix",
-                "--extend-select",
-                "I",
-            ]),
-        ),
-        (
-            "python/all/basedpyright",
-            "basedpyright",
-            vec![
-                "uv",
-                "run",
-                "--no-project",
-                "--python",
-                "3.13",
-                "--with",
-                "basedpyright==1.40.0",
-                "--with",
-                "pytest>=8.0",
-                "--with",
-                "types-PyYAML",
-                "basedpyright",
-                "--baselinemode",
-                "discard",
-            ],
-        ),
-    ]
-}
-
-fn push_local_gate_steps(
-    opts: &AttestPlanOptions,
-    steps: &mut Vec<AttestPlanStep>,
-    required_gates: &mut Vec<String>,
-) {
-    if opts.with_guards {
-        let mut argv = vec![
-            "python3".into(),
-            "ci/local_gate.py".into(),
-            "--lane".into(),
-            "guards".into(),
-        ];
-        if let Some(base) = &opts.base_ref {
-            argv.extend(["--base-ref".into(), base.clone()]);
-        }
-        let gate = "general/all/lint-policy".to_owned();
-        required_gates.push(gate.clone());
-        steps.push(AttestPlanStep {
-            gate,
-            kind: PlanStepKind::Guard,
-            label: "guards".into(),
-            tool: "local_gate".into(),
-            target: "all".into(),
-            argv,
-        });
-    }
-    if opts.python_changed == Some(true) {
-        for (gate, tool, argv) in python_lint_steps() {
-            required_gates.push(gate.to_owned());
-            steps.push(AttestPlanStep {
-                gate: gate.to_owned(),
-                kind: PlanStepKind::PythonLint,
-                label: tool.to_owned(),
-                tool: tool.to_owned(),
-                target: "all".into(),
-                argv: argv.into_iter().map(str::to_owned).collect(),
-            });
-        }
-    }
-    if opts.with_python_tests {
-        let gate = "python/all/tests".to_owned();
-        required_gates.push(gate.clone());
-        steps.push(AttestPlanStep {
-            gate,
-            kind: PlanStepKind::PythonTest,
-            label: "python-tests".into(),
-            tool: "pytest".into(),
-            target: "all".into(),
-            argv: vec![
-                "python3".into(),
-                "ci/local_gate.py".into(),
-                "--lane".into(),
-                "python-tests".into(),
-            ],
-        });
-    }
-}
 
 /// Evaluate completed step evidence against the plan's required gates.
 /// Never authorizes if any required gate failed, was skipped, was missing, or
@@ -396,11 +290,25 @@ pub(crate) fn evaluate_plan_report(
             by_gate.insert(gate.clone(), step);
         }
     }
-    let planned_by_gate: BTreeMap<&str, &AttestPlanStep> = plan
-        .steps
+    let mut planned_by_gate: BTreeMap<&str, &AttestPlanStep> = BTreeMap::new();
+    for step in &plan.steps {
+        if step.covered_gates.is_empty() {
+            planned_by_gate.insert(step.gate.as_str(), step);
+        } else {
+            for covered in &step.covered_gates {
+                planned_by_gate.insert(covered.as_str(), step);
+            }
+        }
+    }
+    let proof_covered_set: BTreeSet<&str> = plan
+        .proof_covered_gates
         .iter()
-        .map(|step| (step.gate.as_str(), step))
+        .map(String::as_str)
         .collect();
+    let host_dylint_gate = format!("rust/{}/dylint", plan.host);
+    let host_dylint_passed = by_gate
+        .get(&host_dylint_gate)
+        .is_some_and(|s| s.status == StepStatus::Passed && s.exit_code == Some(0));
 
     let mut failed_gates = Vec::new();
     let mut skipped_gates = Vec::new();
@@ -415,19 +323,31 @@ pub(crate) fn evaluate_plan_report(
         };
         match recorded.status {
             StepStatus::Passed => {
-                if let Some(planned) = planned_by_gate.get(gate) {
-                    if planned.kind == PlanStepKind::RustCompile
-                        && !step_matches_push_scope(
+                if proof_covered_set.contains(gate) {
+                    if !host_dylint_passed || recorded.exit_code != Some(0) {
+                        failed_gates.push(gate.to_owned());
+                    }
+                } else if let Some(planned) = planned_by_gate.get(gate) {
+                    if planned.kind == PlanStepKind::RustCompile {
+                        let gate_target = gate
+                            .strip_prefix("rust/")
+                            .and_then(|rest| rest.rsplit_once('/'))
+                            .map_or(planned.target.as_str(), |(target, _)| target);
+                        if !step_matches_push_scope(
                             recorded,
                             &planned.tool,
-                            &planned.target,
+                            gate_target,
                             &plan.host,
-                        )
-                    {
-                        scope_mismatched_gates.push(gate.to_owned());
+                        ) {
+                            scope_mismatched_gates.push(gate.to_owned());
+                        } else if recorded.exit_code != Some(0) {
+                            failed_gates.push(gate.to_owned());
+                        }
                     } else if recorded.exit_code != Some(0) {
                         failed_gates.push(gate.to_owned());
                     }
+                } else if recorded.exit_code != Some(0) {
+                    failed_gates.push(gate.to_owned());
                 }
             }
             StepStatus::Failed => failed_gates.push(gate.to_owned()),
@@ -541,11 +461,27 @@ async fn execute_plan_steps(
         .cloned()
         .collect();
     execute_with_local_steps(cwd.to_path_buf(), local_steps, async {
+        if let Some(reason) = &plan.rust_unchanged_reason {
+            eprintln!("soldr lint attest-plan: rust/all/unchanged ({reason})");
+            return Ok(vec![StepEvidence {
+                gate: Some(scope::RUST_UNCHANGED_GATE.into()),
+                label: "rust-unchanged".into(),
+                tool: "rust-gate".into(),
+                target: "all".into(),
+                args: Vec::new(),
+                status: StepStatus::Passed,
+                exit_code: Some(0),
+                duration_ms: 0,
+                reason: Some(reason.clone()),
+            }]);
+        }
         if opts.remote_only {
-            return run_remote_only_rust_matrix(plan, policy.cache_enabled()).await;
+            let mut evidence = run_remote_only_rust_matrix(plan, policy.cache_enabled()).await?;
+            append_proof_covered_dylint_evidence(plan, host, &mut evidence);
+            return Ok(evidence);
         }
         let rust_planned: Vec<PlannedStep> = rust_steps
-            .into_iter()
+            .iter()
             .map(|step| PlannedStep::Cargo {
                 label: step.label.clone(),
                 args: step.argv.clone(),
@@ -553,7 +489,10 @@ async fn execute_plan_steps(
             .collect();
         lint_steps::prepare_plan_targets(&rust_planned)?;
         let soldr = crate::current_soldr_binary()?;
-        execute_rust_wave(&rust_planned, &soldr, cwd, host, policy)
+        let mut evidence =
+            execute_rust_wave(&rust_steps, &rust_planned, &soldr, cwd, host, policy)?;
+        append_proof_covered_dylint_evidence(plan, host, &mut evidence);
+        Ok(evidence)
     })
     .await
 }
@@ -612,18 +551,18 @@ async fn run_remote_only_rust_matrix(
     plan: &AttestationPlan,
     cache_enabled: bool,
 ) -> Result<Vec<StepEvidence>, SoldrError> {
-    let args = vec![
-        "rust".to_owned(),
-        "--check".to_owned(),
-        "--cross-dylint".to_owned(),
-        "--remote-only".to_owned(),
-    ];
+    let require_cross_dylint = plan.cross_dylint_skip_reason.is_none();
+    let mut args = vec!["rust".to_owned(), "--check".to_owned()];
+    if require_cross_dylint {
+        args.push("--cross-dylint".to_owned());
+    }
+    args.push("--remote-only".to_owned());
     let (code, v2_path) =
         crate::remote_build::auto::remote_only::run_remote_only_lint_with_evidence(
             &args,
             cache_enabled,
             &plan.targets,
-            true,
+            require_cross_dylint,
         )
         .await?;
     remote_step_evidence(code, v2_path)
@@ -665,7 +604,100 @@ fn remote_step_evidence(
     Ok(envelope.statement.steps)
 }
 
+fn append_proof_covered_dylint_evidence(
+    plan: &AttestationPlan,
+    host: &str,
+    evidence: &mut Vec<StepEvidence>,
+) {
+    if plan.proof_covered_gates.is_empty() {
+        return;
+    }
+    let host_gate = format!("rust/{host}/dylint");
+    let host_passed = evidence.iter().any(|step| {
+        step.gate.as_deref() == Some(host_gate.as_str())
+            && step.status == StepStatus::Passed
+            && step.exit_code == Some(0)
+    });
+    for gate in &plan.proof_covered_gates {
+        let target = gate
+            .strip_prefix("rust/")
+            .and_then(|rest| rest.strip_suffix("/dylint"))
+            .unwrap_or("all")
+            .to_owned();
+        if host_passed {
+            evidence.push(StepEvidence {
+                gate: Some(gate.clone()),
+                label: format!("dylint --target {target}"),
+                tool: scope::RustLintTool::Dylint.wire().into(),
+                target,
+                args: Vec::new(),
+                status: StepStatus::Passed,
+                exit_code: Some(0),
+                duration_ms: 0,
+                reason: plan.cross_dylint_skip_reason.clone(),
+            });
+        } else {
+            evidence.push(StepEvidence {
+                gate: Some(gate.clone()),
+                label: format!("dylint --target {target}"),
+                tool: scope::RustLintTool::Dylint.wire().into(),
+                target,
+                args: Vec::new(),
+                status: StepStatus::Missing,
+                exit_code: None,
+                duration_ms: 0,
+                reason: Some("host dylint did not pass; cross-dylint proof invalid".into()),
+            });
+        }
+    }
+}
+
+fn expand_rust_step_evidence(
+    planned_step: &AttestPlanStep,
+    args: &[String],
+    host: &str,
+    status: StepStatus,
+    exit_code: Option<i32>,
+    duration_ms: u64,
+    reason: Option<String>,
+) -> Vec<StepEvidence> {
+    if planned_step.covered_gates.is_empty() {
+        return vec![step_evidence_from_cargo(
+            &planned_step.label,
+            args,
+            host,
+            status,
+            exit_code,
+            duration_ms,
+            reason,
+        )];
+    }
+    planned_step
+        .covered_gates
+        .iter()
+        .map(|gate| {
+            let target = gate
+                .strip_prefix("rust/")
+                .and_then(|rest| rest.rsplit_once('/'))
+                .map_or(planned_step.target.as_str(), |(t, _)| t)
+                .to_owned();
+            StepEvidence {
+                gate: Some(gate.clone()),
+                label: planned_step.label.clone(),
+                tool: planned_step.tool.clone(),
+                target,
+                args: args.to_vec(),
+                status,
+                exit_code,
+                duration_ms,
+                reason: reason.clone(),
+            }
+        })
+        .collect()
+}
+
 fn execute_rust_wave(
+    rust_steps: &[&AttestPlanStep],
     planned: &[PlannedStep],
     soldr: &Path,
     cwd: &Path,
@@ -705,15 +737,27 @@ fn execute_rust_wave(
         } else {
             StepStatus::Failed
         };
-        evidence.push(step_evidence_from_cargo(
-            &result.label,
-            &result.args,
-            host,
-            status,
-            Some(result.outcome.exit_code),
-            result.outcome.duration_ms,
-            None,
-        ));
+        if let Some(planned_step) = rust_steps.get(result.index) {
+            evidence.extend(expand_rust_step_evidence(
+                planned_step,
+                &result.args,
+                host,
+                status,
+                Some(result.outcome.exit_code),
+                result.outcome.duration_ms,
+                None,
+            ));
+        } else {
+            evidence.push(step_evidence_from_cargo(
+                &result.label,
+                &result.args,
+                host,
+                status,
+                Some(result.outcome.exit_code),
+                result.outcome.duration_ms,
+                None,
+            ));
+        }
     }
     let _ = stderr.flush();
     drop(stderr);
@@ -721,15 +765,27 @@ fn execute_rust_wave(
     for (index, step) in planned.iter().enumerate() {
         if !completed_indices.contains(&index) {
             if let PlannedStep::Cargo { label, args } = step {
-                evidence.push(step_evidence_from_cargo(
-                    label,
-                    args,
-                    host,
-                    StepStatus::Missing,
-                    None,
-                    0,
-                    Some("not executed after earlier step failure".into()),
-                ));
+                if let Some(planned_step) = rust_steps.get(index) {
+                    evidence.extend(expand_rust_step_evidence(
+                        planned_step,
+                        args,
+                        host,
+                        StepStatus::Missing,
+                        None,
+                        0,
+                        Some("not executed after earlier step failure".into()),
+                    ));
+                } else {
+                    evidence.push(step_evidence_from_cargo(
+                        label,
+                        args,
+                        host,
+                        StepStatus::Missing,
+                        None,
+                        0,
+                        Some("not executed after earlier step failure".into()),
+                    ));
+                }
             }
         }
     }
