@@ -1843,9 +1843,11 @@ jobs:
       contents: read
       actions: write
       id-token: write
-    # soldr#5011: same dead-run fallback as full-coverage (soldr#4624) so an
-    # always() summary never stalls queued on forge-pool after failure/cancel.
-    runs-on: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    # soldr#4545, soldr#5011, forge-ci/ci.yml#724: route green summaries to
+    # forge-quick (`quick-runs-on`) so merge verdicts never wait on heavy
+    # compiler slots, while falling back to hosted ubuntu-24.04 on failure,
+    # cancellation, fork PRs, or when FORGE_QUICK_LABELS is unset.
+    runs-on: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && fromJSON(needs.route.outputs.quick-runs-on || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
@@ -1858,7 +1860,7 @@ jobs:
       EXPECTED_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
       SELECTED_SHA: ${{ needs.ci-mode.outputs.checkout_sha }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Policy and contracts come from reviewed base code.
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
@@ -1877,9 +1879,6 @@ jobs:
             ci/canonical-targets.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.13"
       # Status functions such as cancelled() are only valid in `if:`, so a
       # cancelled (superseded) attempt is flagged for ci_summary.py here.
       - name: Flag a cancelled attempt
@@ -1887,14 +1886,19 @@ jobs:
         run: echo "CI_ATTEMPT_CANCELLED=true" >> "$GITHUB_ENV"
       - if: ${{ success() || cancelled() }}
         run: python3 .github/scripts/ci_summary.py --adapter ci/summary-contract.json --full-contract ci/canonical-targets.json --report "$RUNNER_TEMP/ci-summary.json"
-      - name: Upload merge summary
+      - name: Publish merge summary report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: ci-summary-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ci-summary.json
-          retention-days: 7
-          if-no-files-found: warn
+        run: |
+          if [ -f "$RUNNER_TEMP/ci-summary.json" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "<details><summary>CI summary report (ci-summary-${GITHUB_RUN_ATTEMPT}, fleet-ci-summary/v1)</summary>"
+              echo ""
+              echo '```json'
+              cat "$RUNNER_TEMP/ci-summary.json"
+              echo '```'
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       # Only purge ephemeral R2 cross-build artifacts when the run succeeded.
       # Purging on `always()` deletes attempt-1 cross-build archives needed by
       # `gh run rerun --failed` (`--prior-attempts`), causing reruns of failed

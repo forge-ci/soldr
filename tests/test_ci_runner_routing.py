@@ -33,6 +33,10 @@ ROUTED_WHEN_GREEN = (
     "${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
     " && fromJSON(needs.route.outputs.runs-on || '\"ubuntu-24.04\"') || 'ubuntu-24.04' }}"
 )
+ROUTED_QUICK_WHEN_GREEN = (
+    "${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
+    " && fromJSON(needs.route.outputs.quick-runs-on || '\"ubuntu-24.04\"') || 'ubuntu-24.04' }}"
+)
 ROUTED_LINT = "${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
 
 EXPECTED = {
@@ -51,7 +55,7 @@ EXPECTED = {
         "wheel-cross-policy": ROUTED_QUICK,
         "reld-dogfood-proof-linux": ROUTED,
         "full-coverage": ROUTED_WHEN_GREEN,
-        "ci-summary": ROUTED_WHEN_GREEN,
+        "ci-summary": ROUTED_QUICK_WHEN_GREEN,
         "cancel-on-bootstrap-failure": QUICK,
         "cancel-on-e2e-linux-x64-failure": QUICK,
         "queue-cache-janitor": ROUTED_QUICK,
@@ -284,7 +288,7 @@ def test_no_workflow_has_inline_forge_pool_labels_runs_on_expressions() -> None:
         (w, j)
         for w, jobs in sorted(EXPECTED.items())
         for j, r in sorted(jobs.items())
-        if r in (ROUTED, ROUTED_LINT, ROUTED_WHEN_GREEN)
+        if r in (ROUTED, ROUTED_LINT, ROUTED_WHEN_GREEN, ROUTED_QUICK_WHEN_GREEN)
     ],
 )
 def test_routed_jobs_depend_on_route(workflow: str, job_id: str) -> None:
@@ -319,11 +323,33 @@ def test_always_jobs_in_ci_never_queue_on_forge_pool_after_failure_or_cancel() -
     for job_id, job in jobs.items():
         if "always()" in str(job.get("if") or ""):
             always_jobs.add(job_id)
-            assert job.get("runs-on") in (QUICK, ROUTED_QUICK, ROUTED_WHEN_GREEN), (
-                f"ci.yml:{job_id} uses always() without QUICK, ROUTED_QUICK or "
-                f"ROUTED_WHEN_GREEN: {job.get('runs-on')!r}"
+            assert job.get("runs-on") in (
+                QUICK,
+                ROUTED_QUICK,
+                ROUTED_WHEN_GREEN,
+                ROUTED_QUICK_WHEN_GREEN,
+            ), (
+                f"ci.yml:{job_id} uses always() without QUICK, ROUTED_QUICK, "
+                f"ROUTED_WHEN_GREEN, or ROUTED_QUICK_WHEN_GREEN: {job.get('runs-on')!r}"
             )
     assert {"full-coverage", "ci-summary", "queue-cache-janitor"} <= always_jobs
+
+
+def test_ci_summary_meets_forge_quick_run_004_contract() -> None:
+    # soldr#4545, forge-ci/ci.yml#724: CI summary routes green runs to
+    # forge-quick (`quick-runs-on`) and obeys RUN-004 (timeout <= 5, no
+    # container/services, only allowlisted pre-seeded action SHAs).
+    summary = _jobs("ci.yml")["ci-summary"]
+    assert summary["runs-on"] == ROUTED_QUICK_WHEN_GREEN
+    assert summary["timeout-minutes"] <= 5
+    assert "container" not in summary
+    assert "services" not in summary
+    uses = [
+        str(step["uses"]).strip()
+        for step in summary.get("steps") or []
+        if isinstance(step, dict) and step.get("uses")
+    ]
+    assert uses == ["actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"]
 
 
 def test_runs_on_never_uses_status_check_functions() -> None:

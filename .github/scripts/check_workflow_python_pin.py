@@ -94,8 +94,10 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/ci_path_policy.py",
         ".github/scripts/ci_plan.py",
         ".github/scripts/ci_mode.py",
+        ".github/scripts/ci_summary.py",
         ".github/scripts/cross_stress_matrix.py",
         ".github/scripts/dev_build_gate.py",
+        ".github/scripts/forge_artifact_transfer.py",
         ".github/scripts/forge_env.py",
         ".github/scripts/forge_route.py",
         ".github/scripts/perf_gate.py",
@@ -261,6 +263,9 @@ FORGE_QUICK_FALLBACK = re.compile(
 FORGE_ROUTED_RUNNER = re.compile(
     r"""\$\{\{ fromJSON\(needs\.route\.outputs\.[A-Za-z0-9_-]+(?:\s*\|\|\s*'"ubuntu-24\.04"')?\) \}\}"""
 )
+FORGE_ROUTED_WHEN_GREEN = re.compile(
+    r"""\$\{\{ !contains\(needs\.\*\.result, 'failure'\) && !contains\(needs\.\*\.result, 'cancelled'\) && fromJSON\(needs\.route\.outputs\.[A-Za-z0-9_-]+(?:\s*\|\|\s*'"ubuntu-24\.04"')?\) \|\| '(ubuntu-[0-9]{2}\.[0-9]{2}(?:-arm)?)' \}\}"""
+)
 
 
 def stdlib_only_job(job: dict) -> bool:
@@ -268,12 +273,15 @@ def stdlib_only_job(job: dict) -> bool:
     runs_on = job.get("runs-on")
     if not isinstance(runs_on, str):
         return False
-    # soldr#4351, #4653: forge-quick kill switches and unified route outputs
-    # fall back to versioned ubuntu-24.04; the stdlib scripts enforce their
-    # runtime floor themselves.
+    # soldr#4351, #4653, #4545: forge-quick kill switches and unified route
+    # outputs fall back to versioned ubuntu-24.04; the stdlib scripts enforce
+    # their runtime floor themselves.
     quick = FORGE_QUICK_FALLBACK.fullmatch(runs_on)
+    when_green = FORGE_ROUTED_WHEN_GREEN.fullmatch(runs_on)
     if quick:
         runs_on = quick.group(2)
+    elif when_green:
+        runs_on = when_green.group(1)
     elif FORGE_ROUTED_RUNNER.fullmatch(runs_on):
         runs_on = "ubuntu-24.04"
     if not VERSIONED_UBUNTU.fullmatch(runs_on):

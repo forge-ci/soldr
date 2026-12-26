@@ -15,6 +15,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict
 
+STDLIB_PYTHON_FLOOR = (3, 10)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"ci_summary.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
+
 # Resolve the adapter from the same reviewed checkout as this policy.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -24,6 +31,34 @@ COVERAGE = runpy.run_path(str(Path(__file__).with_name("ci_full_coverage.py")))
 SELECTOR = runpy.run_path(str(Path(__file__).with_name("ci_mode.py")))
 REASONS = runpy.run_path(str(Path(__file__).with_name("ci_failure_reasons.py")))
 SCHEMA = "fleet-ci-summary/v1"
+
+# Shared wall-clock budget for forge-quick runners (soldr#4545, forge-ci/ci.yml#724):
+# keep the entire summary job comfortably inside the quick fleet's 120 s watchdog
+# with headroom for checkout, step summary emission, and best-effort artifact purge.
+SUMMARY_DEADLINE_SECONDS = 90.0
+CLEANUP_HEADROOM_SECONDS = 10.0
+HTTP_TIMEOUT_SECONDS = 15.0
+SETTLE_MAX_ATTEMPTS = 8
+SETTLE_SLEEP_SECONDS = 10.0
+_ACTIVE_DEADLINE: float | None = None
+
+
+def _remaining_seconds(deadline: float | None) -> float | None:
+    effective = _ACTIVE_DEADLINE if deadline is None else deadline
+    if effective is None:
+        return None
+    return max(0.0, effective - time.monotonic())
+
+
+def _request_timeout(
+    deadline: float | None = None, *, default: float = HTTP_TIMEOUT_SECONDS
+) -> float:
+    remaining = _remaining_seconds(deadline)
+    if remaining is None:
+        return default
+    if remaining <= 0.5:
+        raise TimeoutError("CI summary shared wall-clock deadline exhausted")
+    return min(default, remaining)
 
 
 @dataclass(frozen=True)
@@ -281,6 +316,7 @@ def list_run_attempt_jobs(repository: str, run_id: str, attempt: str, token: str
     jobs: list[dict] = []
     page = 1
     while True:
+        timeout = _request_timeout()
         request = urllib.request.Request(
             f"https://api.github.com/repos/{repository}/actions/runs/{run_id}"
             f"/attempts/{attempt}/jobs?per_page=100&page={page}",
@@ -290,7 +326,7 @@ def list_run_attempt_jobs(repository: str, run_id: str, attempt: str, token: str
                 "X-GitHub-Api-Version": "2022-11-28",
             },
         )
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             body = json.loads(response.read().decode("utf-8"))
         batch = body.get("jobs", [])
         jobs += batch
@@ -303,32 +339,59 @@ def list_run_attempt_jobs(repository: str, run_id: str, attempt: str, token: str
         page += 1
 
 
-def settled_run_attempt_jobs(repository: str, run_id: str, attempt: str, token: str):
+def settled_run_attempt_jobs(
+    repository: str,
+    run_id: str,
+    attempt: str,
+    token: str,
+    *,
+    deadline: float | None = None,
+):
     """Refresh stale job states before auditing; CI Pre is never waited on.
 
-    Empty lists and unfinished jobs get eight snapshots for 70 seconds of lag,
-    within the summary's five-minute timeout. Exhaustion returns the last
-    snapshot for the normal fail-closed audit; an unfinished job never becomes
-    a successful job.
+    Empty lists and unfinished jobs get bounded retries within the shared
+    deadline (leaving cleanup headroom for forge-quick's 120 s watchdog).
+    Exhaustion returns the last snapshot for the normal fail-closed audit;
+    an unfinished job never becomes a successful job.
     """
-    for number in range(1, 9):
-        jobs = list_run_attempt_jobs(repository, run_id, attempt, token)
-        pending = [
-            str(job.get("name", ""))
-            for job in jobs
-            if job.get("status") != "completed"
-            and not str(job.get("name", "")).startswith(
-                _AUDIT_EXEMPT_PREFIXES + _AUDIT_UNORDERED_PREFIXES
+    global _ACTIVE_DEADLINE
+    prev_deadline = _ACTIVE_DEADLINE
+    if deadline is not None:
+        _ACTIVE_DEADLINE = deadline
+    try:
+        for number in range(1, SETTLE_MAX_ATTEMPTS + 1):
+            jobs = list_run_attempt_jobs(repository, run_id, attempt, token)
+            pending = [
+                str(job.get("name", ""))
+                for job in jobs
+                if job.get("status") != "completed"
+                and not str(job.get("name", "")).startswith(
+                    _AUDIT_EXEMPT_PREFIXES + _AUDIT_UNORDERED_PREFIXES
+                )
+            ]
+            print(
+                f"Run attempt jobs: attempt {number}/{SETTLE_MAX_ATTEMPTS}; "
+                f"unfinished jobs: {pending}",
+                flush=True,
             )
-        ]
-        print(
-            f"Run attempt jobs: attempt {number}/8; unfinished jobs: {pending}",
-            flush=True,
-        )
-        if (jobs and not pending) or number == 8:
-            return jobs
-        time.sleep(10)
-    raise AssertionError("unreachable job listing attempt")
+            if (jobs and not pending) or number == SETTLE_MAX_ATTEMPTS:
+                return jobs
+            remaining = _remaining_seconds(deadline)
+            if remaining is not None:
+                sleep_budget = remaining - CLEANUP_HEADROOM_SECONDS
+                if sleep_budget <= 0.0:
+                    print(
+                        "Run attempt jobs: shared deadline headroom reached; "
+                        "stopping retries and failing closed on current snapshot",
+                        flush=True,
+                    )
+                    return jobs
+                time.sleep(min(SETTLE_SLEEP_SECONDS, sleep_budget))
+            else:
+                time.sleep(SETTLE_SLEEP_SECONDS)
+        raise AssertionError("unreachable job listing attempt")
+    finally:
+        _ACTIVE_DEADLINE = prev_deadline
 
 
 def current_selection_failures(
@@ -364,6 +427,7 @@ def current_selection_failures(
 
 def force_cancel_run(repository: str, run_id: str, token: str) -> None:
     """Ask GitHub to cancel this run, including its `always()` jobs."""
+    timeout = _request_timeout()
     request = urllib.request.Request(
         f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/force-cancel",
         method="POST",
@@ -373,15 +437,16 @@ def force_cancel_run(repository: str, run_id: str, token: str) -> None:
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
-    with urllib.request.urlopen(request, timeout=30):
+    with urllib.request.urlopen(request, timeout=timeout):
         pass
 
 
 # How long to wait for GitHub to cancel this job before failing closed.
-CANCEL_GRACE_SECONDS = 120
+# Bounded to fit forge-quick's 120 s wall-clock watchdog (soldr#4545, ci.yml#724).
+CANCEL_GRACE_SECONDS = 30
 
 
-def conclude_cancelled_attempt() -> int:
+def conclude_cancelled_attempt(*, deadline: float | None = None) -> int:
     """Turn this job into `cancelled` for a cancelled (e.g. superseded) attempt.
 
     `always()` still runs the summary after the run is cancelled, and the jobs
@@ -398,7 +463,17 @@ def conclude_cancelled_attempt() -> int:
             _env.get(EnvKey.GITHUB_RUN_ID, ""),
             _env.get(EnvKey.GITHUB_TOKEN, ""),
         )
-        time.sleep(CANCEL_GRACE_SECONDS)
+        remaining = _remaining_seconds(deadline)
+        grace = (
+            min(
+                float(CANCEL_GRACE_SECONDS),
+                max(0.0, remaining - CLEANUP_HEADROOM_SECONDS),
+            )
+            if remaining is not None
+            else float(CANCEL_GRACE_SECONDS)
+        )
+        if grace > 0.0:
+            time.sleep(grace)
     except (OSError, ValueError) as error:
         print(f"::error::CI summary failed: cannot cancel the attempt: {error}")
         return 1
@@ -406,7 +481,9 @@ def conclude_cancelled_attempt() -> int:
     return 1
 
 
-def cancelled_attempt_result(needs: JsonDocument) -> int | None:
+def cancelled_attempt_result(
+    needs: JsonDocument, *, deadline: float | None = None
+) -> int | None:
     """Recognize selector cancellation before validating its missing outputs.
 
     A cancellation flag alone must never mask a failing required job, including
@@ -451,21 +528,32 @@ def cancelled_attempt_result(needs: JsonDocument) -> int | None:
         for failure in failures:
             print(f"::error::CI summary failed: {failure}")
         return 1
-    return conclude_cancelled_attempt()
+    return conclude_cancelled_attempt(deadline=deadline)
 
 
 def main() -> int:
+    global _ACTIVE_DEADLINE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, required=True)
     parser.add_argument("--full-contract", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
+    prev_deadline = _ACTIVE_DEADLINE
+    deadline = time.monotonic() + SUMMARY_DEADLINE_SECONDS
+    _ACTIVE_DEADLINE = deadline
+    try:
+        return _run_main(args, deadline)
+    finally:
+        _ACTIVE_DEADLINE = prev_deadline
+
+
+def _run_main(args: argparse.Namespace, deadline: float) -> int:
     adapter_raw = args.adapter.read_bytes()
     full_raw = args.full_contract.read_bytes()
     adapter = JsonDocument(json.loads(adapter_raw))
     full = JsonDocument(json.loads(full_raw))
     needs = JsonDocument(json.loads(_env.require(EnvKey.CI_NEEDS_JSON)))
-    cancelled = cancelled_attempt_result(needs)
+    cancelled = cancelled_attempt_result(needs, deadline=deadline)
     if cancelled is not None:
         return cancelled
     inputs: Selection = {
@@ -533,6 +621,7 @@ def main() -> int:
                 _env.get(EnvKey.GITHUB_RUN_ID, ""),
                 _env.get(EnvKey.GITHUB_RUN_ATTEMPT, ""),
                 _env.get(EnvKey.GITHUB_TOKEN, ""),
+                deadline=deadline,
             )
             infrastructure_jobs = [
                 job["name"]
