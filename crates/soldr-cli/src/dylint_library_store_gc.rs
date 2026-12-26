@@ -82,6 +82,27 @@ pub(super) fn lock_key_shared(store: &Path) -> std::io::Result<LockFile> {
     Ok(LockFile(file))
 }
 
+/// Clean up only while no publisher can replace the link. Check again after
+/// locking: the first lookup just avoids creating lock files for absent targets.
+pub(super) fn remove_dangling_link(link: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(link) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(meta) if !crate::platform::fs::links::is_link_or_reparse(&meta) => return Ok(()),
+        Ok(_) => {}
+    }
+    let Some(_publication) = try_lock_key(link)? else {
+        return Ok(());
+    };
+    if std::fs::symlink_metadata(link)
+        .is_ok_and(|meta| crate::platform::fs::links::is_link_or_reparse(&meta))
+        && std::fs::metadata(link).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        crate::platform::fs::links::remove_if_exists(link)?;
+    }
+    Ok(())
+}
+
 pub(super) fn try_lock_key(store: &Path) -> std::io::Result<Option<LockFile>> {
     try_lock(open_lock(&key_lock_path(store))?)
 }

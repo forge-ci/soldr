@@ -11,14 +11,22 @@
 //! Linux and macOS report and Windows does not yet (the post-hoc attach
 //! observes nothing there), so the fixtures are skipped on Windows.
 
+use crate::common::tracked_child::{spawn_tracked, TrackedOutput};
 use crate::common::*;
 use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Output;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const NESTED_CARGO_ENV: &str = "SOLDR_NESTED_CARGO";
+
+/// How long the outer run may last once its build script has launched the
+/// nested Cargo. A self-lock never ends by itself, so this is what turns a
+/// missing guard into a failure.
+const HANG_AFTER_NESTED_START: Duration = Duration::from_secs(60);
+/// Safety net for a run that never gets as far as the nested Cargo; below the
+/// nextest wrapper's 300 s silence limit, so the output is kept.
+const RUN_CEILING: Duration = Duration::from_secs(240);
 
 fn guard_host_supported() -> bool {
     !matches!(
@@ -100,26 +108,40 @@ fn build_script(marker: &Path, nested_args: &[&str], extra_env: &[(&str, &str)])
     )
 }
 
+/// Run `soldr cargo build`, timing a hang from the nested Cargo's start (the
+/// build script writes `marker` then) rather than from the launch: how long the
+/// build takes to get there depends on the host.
 fn run_outer_build(
     workspace: &Path,
     cache_root: &Path,
+    marker: &Path,
     extra_env: &[(soldr_cli::core::EnvKey, &str)],
-) -> Output {
+) -> TrackedOutput {
+    // A marker from an earlier run would start this run's clock too early.
+    let _ = fs::remove_file(marker);
     let mut command = isolated_soldr_command();
     command
         .args(["--no-cache", "cargo", "build"])
         .current_dir(workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
         .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
-        // Backstop only: without the guard the nested Cargo waits forever,
-        // and this makes the pre-fix run fail by deadline rather than hang
-        // the suite. A guarded run finishes long before it.
-        .env_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs, "45")
+        // Keep Cargo in the group that spawn_tracked terminates on timeout.
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrInternalInheritProcessGroup,
+            "1",
+        )
+        // No front-door deadline: it would run from Cargo's launch and could
+        // end a slow build before the nested Cargo ever started.
+        .env_remove_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs)
         .env_remove_key(soldr_cli::core::EnvKey::SoldrNestedCargo);
     for (key, value) in extra_env {
         command.env_key(*key, value);
     }
-    command.output().expect("run soldr cargo build")
+    let output = spawn_tracked(&mut command)
+        .expect("spawn soldr cargo build")
+        .wait_bounded_after_marker(marker, HANG_AFTER_NESTED_START, RUN_CEILING);
+    eprintln!("outer build ended: {}", output.disposition());
+    output
 }
 
 fn audit_records(cache_root: &Path) -> Vec<serde_json::Value> {
@@ -142,13 +164,17 @@ fn unix_ms_now() -> u128 {
         .as_millis()
 }
 
-fn describe(output: &Output) -> String {
+fn describe(output: &TrackedOutput) -> String {
     format!(
-        "status={:?}\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        "{}\nstdout:\n{}\nstderr:\n{}",
+        output.disposition(),
+        output.stdout_lossy(),
+        output.stderr_lossy()
     )
+}
+
+fn exit_code(output: &TrackedOutput) -> Option<i32> {
+    output.status.and_then(|status| status.code())
 }
 
 #[test]
@@ -164,12 +190,17 @@ fn build_script_nested_cargo_on_the_outer_target_fails_fast() {
     );
     let cache_root = root.join("soldr-cache");
 
-    let output = run_outer_build(&workspace, &cache_root, &[]);
+    let output = run_outer_build(&workspace, &cache_root, &marker, &[]);
     let exited_ms = unix_ms_now();
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = output.stderr_lossy();
 
+    assert!(
+        !output.timed_out,
+        "the guard, not the test's hang bound, must end the run\n{}",
+        describe(&output)
+    );
     assert_eq!(
-        output.status.code(),
+        exit_code(&output),
         Some(1),
         "a self-locking nested Cargo must fail the outer run with exit 1\n{}",
         describe(&output)
@@ -177,11 +208,6 @@ fn build_script_nested_cargo_on_the_outer_target_fails_fast() {
     assert!(
         stderr.contains("nested Cargo") && stderr.contains("build -p helper"),
         "stderr must carry the bounded nested-Cargo diagnostic\n{}",
-        describe(&output)
-    );
-    assert!(
-        !stderr.contains("timed out after"),
-        "the guard, not the wall-clock backstop, must end the run\n{}",
         describe(&output)
     );
     let started_ms: u128 = fs::read_to_string(&marker)
@@ -259,9 +285,9 @@ fn main() {{
     let (root, workspace) = nested_workspace("nested-cargo-allowed", &build_rs);
     let cache_root = root.join("soldr-cache");
 
-    let output = run_outer_build(&workspace, &cache_root, &[]);
+    let output = run_outer_build(&workspace, &cache_root, &marker, &[]);
     assert!(
-        output.status.success(),
+        exit_code(&output) == Some(0),
         "proven-safe nested Cargo commands must be allowed\n{}",
         describe(&output)
     );
@@ -291,15 +317,20 @@ fn env_only_target_override_requires_the_scoped_permit() {
 
     let (root, workspace) = nested_workspace("nested-cargo-env-only", &build_rs);
     let cache_root = root.join("soldr-cache");
-    let rejected = run_outer_build(&workspace, &cache_root, &[]);
+    let rejected = run_outer_build(&workspace, &cache_root, &marker, &[]);
     assert_eq!(
-        rejected.status.code(),
+        exit_code(&rejected),
         Some(1),
         "an env-only target override must not be guessed as isolated\n{}",
         describe(&rejected)
     );
     let records = audit_records(&cache_root);
-    assert_eq!(records.len(), 1, "one audit record: {records:?}");
+    assert_eq!(
+        records.len(),
+        1,
+        "one audit record: {records:?}\n{}",
+        describe(&rejected)
+    );
     assert_eq!(records[0]["permit"], serde_json::Value::Null);
 
     let (root, workspace) = nested_workspace("nested-cargo-env-permit", &build_rs);
@@ -307,14 +338,15 @@ fn env_only_target_override_requires_the_scoped_permit() {
     let permitted = run_outer_build(
         &workspace,
         &cache_root,
+        &marker,
         &[(soldr_cli::core::EnvKey::SoldrNestedCargo, "allow")],
     );
     assert!(
-        permitted.status.success(),
+        exit_code(&permitted) == Some(0),
         "the explicit permit must let the isolated nested build run\n{}",
         describe(&permitted)
     );
-    let stderr = String::from_utf8_lossy(&permitted.stderr);
+    let stderr = permitted.stderr_lossy();
     assert!(
         stderr.contains("nested-permit-env=<unset>"),
         "the permit is scoped to the outer run: Cargo's descendants (and any \

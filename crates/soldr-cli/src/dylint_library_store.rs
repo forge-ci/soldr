@@ -313,6 +313,9 @@ impl StoreInputs {
 /// pollute a keyed shared store (soldr#4938).
 pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Result<()> {
     let link = target_dir.join("dylint").join("libraries");
+    // Different store keys can publish to the same link. Serialize with cleanup
+    // by destination, always taking this lock after any store lock.
+    let _publication = gc::lock_key(&link)?;
     // soldr#4308: the link target is relative, so compare what it resolves to.
     let resolves_to_store = std::fs::read_link(&link).is_ok_and(|current| {
         current == store
@@ -879,8 +882,11 @@ pub(crate) fn share_library_build(
         if let Err(error) = seed::record_libraries(&store, &inputs.libraries) {
             eprintln!("soldr: could not record Dylint library inventory ({error})");
         }
-        // Opportunistic: skipped when another prune holds the store lock.
-        gc::prune(&store_root, 4, false)?;
+        // Opportunistic: skipped when another prune holds the store lock, and
+        // a failure to prune never abandons sharing (soldr#5296).
+        if let Err(error) = gc::prune(&store_root, 4, false) {
+            eprintln!("soldr: could not prune the Dylint library store ({error})");
+        }
         let retained_lock = if dylint_args_skip_library_build(args) {
             drop(key_lock);
             gc::lock_key_shared(&store)?
@@ -893,13 +899,31 @@ pub(crate) fn share_library_build(
             store,
         }))
     })();
-    match result {
+    let lease = match result {
         Ok(lease) => lease,
         Err(error) => {
             eprintln!(
                 "soldr: could not share Dylint library builds ({error}); building locally instead"
             );
             None
+        }
+    };
+    if lease.is_none() {
+        remove_dangling_library_links(workspace_root, target_dir, args);
+    }
+    lease
+}
+
+/// soldr#5296: the local build cannot create `dylint/libraries` over a link to
+/// a removed store. Links that still resolve are left alone.
+fn remove_dangling_library_links(workspace_root: &Path, target_dir: &Path, args: &[String]) {
+    let targets = invocation_targets(workspace_root, args).unwrap_or_default();
+    for target in std::iter::once(target_dir.to_path_buf())
+        .chain(targets.iter().map(|triple| target_dir.join(triple)))
+    {
+        let link = target.join("dylint").join("libraries");
+        if let Err(error) = gc::remove_dangling_link(&link) {
+            eprintln!("soldr: could not clean up {}: {error}", link.display());
         }
     }
 }

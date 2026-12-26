@@ -15,6 +15,7 @@
 //!    enforced by `guards/piped_child_drain_lint.rs`.
 
 use std::io::Read;
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -217,6 +218,47 @@ impl TrackedChild {
     pub(crate) fn wait_bounded(mut self, timeout: Duration) -> TrackedOutput {
         let settled = soldr_platform::wait::try_wait_for(&mut self.child, timeout)
             .expect("wait for tracked child");
+        self.finish(settled)
+    }
+
+    /// [`Self::wait_bounded`] for a child that announces the event under test
+    /// by writing `marker`: the run then has `after_event` to exit, however
+    /// long it took to get there (a loaded host stretches the build before the
+    /// event, not the behaviour under test). `ceiling` only stops a run that
+    /// never reaches the event.
+    pub(crate) fn wait_bounded_after_marker(
+        mut self,
+        marker: &Path,
+        after_event: Duration,
+        ceiling: Duration,
+    ) -> TrackedOutput {
+        let started = Instant::now();
+        let mut observed_at = None;
+        let settled = loop {
+            let settled =
+                soldr_platform::wait::try_wait_for(&mut self.child, Duration::from_millis(100))
+                    .expect("wait for tracked child");
+            if settled.is_some() {
+                break settled;
+            }
+            if observed_at.is_none() && marker.exists() {
+                // Switch clocks once, even if the marker later disappears.
+                observed_at = Some(Instant::now());
+                eprintln!("event reached after {:?}", started.elapsed());
+            }
+            let (start, budget) = match observed_at {
+                Some(event) => (event, after_event),
+                None => (started, ceiling),
+            };
+            if start.elapsed() >= budget {
+                break None;
+            }
+        };
+        self.finish(settled)
+    }
+
+    /// Collect a settled child, or kill the tree of one that did not settle.
+    fn finish(mut self, settled: Option<ExitStatus>) -> TrackedOutput {
         if let Some(status) = settled {
             let pipes_closed = self.await_pipes(PIPE_DRAIN_GRACE);
             return TrackedOutput {
