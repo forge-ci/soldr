@@ -224,9 +224,11 @@ fn handle_aborted_cargo_run(
     let session_id = session.session_id;
     let (daemon_finalized, end_stats) = end_build_session(paths, session_id, -1, ended_at_ms);
     let cleanup = cleanup_after_aborted_cargo_run(&prepared.cache_plan, args, timeout);
-    let finish_result = prepared
-        .cache_plan
-        .finish_zccache_session(setup.command_lifetime_shutdown_timeout, end_stats);
+    let finish_result = prepared.cache_plan.finish_zccache_session(
+        setup.command_lifetime_shutdown_timeout,
+        end_stats,
+        args,
+    );
     let build_log_paths = session.persist_history(prepared, -1, ended_at_ms, daemon_finalized);
     let build_log = session.write_build_log(prepared, ended_at_ms, -1, Vec::new());
     crate::cache_lib::build_active::set(false);
@@ -465,9 +467,11 @@ fn complete_cargo_run(
     }
 
     profile.mark("publish_outputs");
-    let finish_result = prepared
-        .cache_plan
-        .finish_zccache_session(setup.command_lifetime_shutdown_timeout, end_stats);
+    let finish_result = prepared.cache_plan.finish_zccache_session(
+        setup.command_lifetime_shutdown_timeout,
+        end_stats,
+        &prepared.args,
+    );
     profile.mark("finish_zccache_session");
     finalize_session_logs_and_stats(
         prepared,

@@ -538,6 +538,7 @@ fn apply_to_command_never_touches_build_profile_or_injects_args() {
         assert!(
             expected_keys.contains(&key_str.as_ref())
                 || key_str == "DYLINT_DRIVER_PATH"
+                || key_str == "DYLINT_HOME"
                 || key_str == "RUSTUP_HOME"
                 || [
                     EnvKey::CargoEncodedRustflags,

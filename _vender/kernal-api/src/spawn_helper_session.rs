@@ -130,10 +130,11 @@ async fn finish_start(
     for fd in [&stdin, &stdout, &stderr].into_iter().flatten() {
         set_nonblocking(fd)?;
     }
-    let reply = Arc::new(AsyncFd::with_interest(
-        reply,
-        tokio::io::Interest::READABLE,
-    )?);
+    // SAFETY: `reply` is an `OwnedFd` moved into `AsyncFd` and is not closed
+    // while registered with the Tokio reactor.
+    let reply = Arc::new(unsafe {
+        AsyncFd::register_with_interest(reply, tokio::io::Interest::READABLE)
+    }?);
     let (pid, pidfd) = loop {
         let mut guard = reply.readable().await?;
         match guard.try_io(|fd| spawn_helper::launch_answer(fd.get_ref())) {

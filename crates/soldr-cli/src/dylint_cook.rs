@@ -397,6 +397,10 @@ async fn run_check_shaped_cook(
     if code != 0 {
         return Ok(code);
     }
+    // soldr#5437: strip cargo-chef's generated `lib.plugin` and deprecated
+    // `[lib] edition = ...` keys before reconstructing manifests so the nightly
+    // cook emits zero `warning: Cargo.toml:` diagnostics.
+    crate::cook::sanitize_cargo_chef_recipe_manifests(recipe_path)?;
     let reconstruct = vec![
         format!("+{}", plan.channel),
         "chef".into(),

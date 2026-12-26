@@ -28,7 +28,6 @@ edition = "2021"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
 repository = "https://github.com/zackees/soldr"
-homepage = "https://github.com/zackees/soldr"
 
 [workspace.metadata.soldr]
 # Compatibility mirror of the authoritative `ci/canonical-targets.json`,
@@ -117,13 +116,6 @@ fjall = { git = "https://github.com/zackees/fjall.git", rev = "a7e2237b65495a7ca
 # log-*, ipc-raw, rt), relabelled 0.1.48 to match zccache 1.15.29's exact pin.
 # Drop when those features land in an upstream kernal-api release.
 kernal-api = { path = "_vender/kernal-api" }
-# soldr#2406: use the vendored notify with bumped windows-sys (0.52→0.61)
-# and HANDLE type fixes for 0.59+ API to converge the dependency graph.
-# Also takes notify-types 2.x, which drops the unmaintained `instant`
-# (RUSTSEC-2024-0384).
-notify = { path = "_vender/notify" }
-# soldr#2406: bump filetime_creation's windows-sys (0.52→0.61) to converge.
-filetime_creation = { path = "_vender/patches/filetime_creation" }
 # soldr#2406: keep the compatible Windows bindings for the filesystem stack.
 winx = { path = "_vender/winx" }
 # Align io-lifetimes with the capability-scoped filesystem backend.
@@ -132,8 +124,6 @@ fs-set-times = { path = "_vender/fs-set-times" }
 petgraph = { path = "_vender/petgraph" }
 # soldr#2406: bump protox-parse logos 0.15→0.16 to converge.
 protox-parse = { path = "_vender/protox-parse" }
-# soldr#2406: bump hashlink hashbrown 0.14→0.17 to converge.
-hashlink = { path = "_vender/hashlink" }
 # Line tables only in dev (soldr#1985): panics/backtraces keep file:line
 # without full DWARF codegen, link, and disk overhead.
 [profile.dev]
@@ -353,11 +343,18 @@ opt-level = 3
 opt-level = 3
 
 [workspace.lints.rust]
+future_incompatible = { level = "deny", priority = -1 }
 unused_mut = "deny"
 unused_must_use = "deny"
 # `#[cfg_attr(dylint_lib = "...", allow(...))]` is how a site opts out of a
 # repo Dylint (soldr#3387); declare the cfg so rustc does not warn on it.
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values(any()))'] }
+
+# Cargo 1.100+ manifest lints (soldr#5437): promote manifest hygiene warnings
+# to hard errors across every member crate inheriting `[lints] workspace = true`.
+[workspace.lints.cargo]
+redundant_homepage = "deny"
+unused_dependencies = "deny"
 
 # Enforce the "no new bincode" rule from CLAUDE.md's
 # "Serialization (issues #580 / #603)" section. The actual disallowed-methods

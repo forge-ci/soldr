@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "soldr RUSTC_WRAPPER cache library: hashing, cache layout, save/load transport, auto-GC"
 publish = false
 

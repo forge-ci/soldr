@@ -100,6 +100,16 @@ pub(super) fn drift_warning(
     if daemon.jobs == local.jobs {
         return None;
     }
+    // soldr#5437: when neither side was explicitly configured by the user
+    // (both resolved from `default`), a numerical difference reflects daemon
+    // CPU-affinity widening (soldr#3995) vs the child's inherited affinity
+    // mask, not a user override the daemon ignored. Stopping and restarting
+    // the daemon would compute the same widened default again.
+    if daemon.source == crate::core::jobs::JobsSource::Default.describe()
+        && local.source == crate::core::jobs::JobsSource::Default
+    {
+        return None;
+    }
     Some(format!(
         "soldr warning: this build will use {daemon_jobs} concurrent compiles \
          (from {daemon_source}), not the {local_jobs} you asked for (from {local_source}).\n\
@@ -469,6 +479,23 @@ mod tests {
             },
         );
         assert!(more.is_some());
+    }
+
+    #[test]
+    fn both_sides_from_default_does_not_warn_on_affinity_widening_difference() {
+        // soldr#5437: daemon widened CPU affinity to 16 CPUs (default=15) while
+        // the child inherited an 8-CPU cpuset/affinity mask (default=7). Neither
+        // side was explicitly configured, so emitting a drift warning is bogus.
+        assert_eq!(
+            drift_warning(
+                &daemon(15, "default"),
+                ResolvedJobs {
+                    jobs: 7,
+                    source: JobsSource::Default,
+                },
+            ),
+            None
+        );
     }
 
     // soldr#2224 acceptance: one logical session end = one acquisition of

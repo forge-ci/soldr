@@ -477,6 +477,47 @@ fn sanitize_cargo_chef_recipe_removes_generated_plugin_lines_from_manifests() {
 }
 
 #[test]
+fn sanitize_cargo_chef_recipe_manifests_strips_target_edition_and_plugin_but_keeps_package_edition()
+{
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let recipe_path = tmp.path().join("recipe.json");
+    let recipe = serde_json::json!({
+        "skeleton": {
+            "manifests": [
+                {
+                    "relative_path": "Cargo.toml",
+                    "contents": "[package]\nname = \"soldr_dylints\"\nversion = \"0.0.1\"\nedition = \"2021\"\n\n[lib]\nname = \"soldr_dylints\"\ncrate-type = [\"cdylib\"]\nedition = \"2021\"\nplugin = false\ndoctest = false\n\n[[bin]]\nname = \"helper\"\nedition = \"2021\"\nplugin = true\n"
+                }
+            ]
+        }
+    });
+    std::fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
+
+    let removed = sanitize_cargo_chef_recipe_manifests(&recipe_path).unwrap();
+    let updated: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&recipe_path).unwrap()).unwrap();
+    let contents = updated["skeleton"]["manifests"][0]["contents"]
+        .as_str()
+        .unwrap();
+
+    assert_eq!(removed, 4);
+    assert!(
+        contents.contains(
+            "[package]\nname = \"soldr_dylints\"\nversion = \"0.0.1\"\nedition = \"2021\""
+        ),
+        "package.edition must be preserved:\n{contents}"
+    );
+    assert!(!contents.contains("plugin = false"), "{contents}");
+    assert!(!contents.contains("plugin = true"), "{contents}");
+    assert_eq!(
+        contents.matches("edition = \"2021\"").count(),
+        1,
+        "only [package].edition may remain:\n{contents}"
+    );
+    assert!(contents.contains("doctest = false"), "{contents}");
+}
+
+#[test]
 fn sanitize_cargo_chef_recipe_redirects_excluded_sibling_workspaces() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let workspace = tmp.path().join("workspace");

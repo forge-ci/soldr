@@ -346,13 +346,24 @@ fn finalize_build_session_stats_with(
     let baseline = read_session_baseline(root, id).unwrap_or_default();
     let _ = std::fs::remove_file(path);
     let Some(scoped) = scoped else {
-        let probe = match query_current() {
-            Ok(_) => "daemon reachable, but BuildSessionEnd returned no compile stats".to_string(),
-            Err(err) => err,
-        };
-        return Err(format!(
-            "last-session-stats.json not written for session {id}: {probe}"
-        ));
+        match query_current() {
+            // soldr#5437: the daemon is reachable and answered `BuildSessionEnd`
+            // without scoped compile stats (e.g., zero-compile / non-compiler
+            // stage or nested dylint session). Log at debug level instead of
+            // emitting a noisy stderr warning.
+            Ok(_) => {
+                kernal_api::log::tracing::debug!(
+                    session_id = %id,
+                    "last-session-stats.json not written: daemon reachable, BuildSessionEnd returned no compile stats"
+                );
+                return Ok(());
+            }
+            Err(err) => {
+                return Err(format!(
+                    "last-session-stats.json not written for session {id}: {err}"
+                ));
+            }
+        }
     };
     let (current, current_warning) = match query_current() {
         Ok(stats) => (Some(stats), None),

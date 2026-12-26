@@ -86,13 +86,17 @@ impl ProcessExitWatch {
 
         // Registered here rather than in `open` so the watch itself costs no
         // reactor slot, and so acquisition stays usable outside a runtime.
-        let readable = tokio::io::unix::AsyncFd::with_interest(
-            self.kqueue_fd.as_fd(),
-            tokio::io::Interest::READABLE,
-        )
+        // SAFETY: `self.kqueue_fd` is owned by `&self` and outlives the local
+        // `readable` registration, so the fd cannot be closed while registered.
+        let readable = unsafe {
+            tokio::io::unix::AsyncFd::register_with_interest(
+                self.kqueue_fd.as_fd(),
+                tokio::io::Interest::READABLE,
+            )
+        }
         .map_err(|source| ProcessInspectError {
             kind: ProcessInspectErrorKind::Host,
-            source,
+            source: source.into(),
         })?;
 
         loop {

@@ -103,6 +103,7 @@ env_keys! {
     DyldLibraryPath = "DYLD_LIBRARY_PATH": String, foreign, public, "macOS dynamic library search path for the Dylint driver.";
     DylintBuildingLibraries = "DYLINT_BUILDING_LIBRARIES": String, foreign, public, "Foreign variable `DYLINT_BUILDING_LIBRARIES` read from or set for child tools.";
     DylintDriverPath = "DYLINT_DRIVER_PATH": Path, foreign, public, "Foreign variable `DYLINT_DRIVER_PATH` read from or set for child tools.";
+    DylintHome = "DYLINT_HOME": Path, foreign, public, "Foreign variable `DYLINT_HOME` read from or set for child tools.";
     DylintLibs = "DYLINT_LIBS": String, foreign, public, "Foreign variable `DYLINT_LIBS` read from or set for child tools.";
     DylintLinkEnableCopyLibrary = "DYLINT_LINK_ENABLE_COPY_LIBRARY": String, foreign, public, "Foreign variable `DYLINT_LINK_ENABLE_COPY_LIBRARY` read from or set for child tools.";
     DylintTestFail = "DYLINT_TEST_FAIL": String, foreign, internal, "Child fixture variable `DYLINT_TEST_FAIL`.";

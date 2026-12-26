@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "soldr daemon runtime: lifecycle, IPC server, v2 broker adoption, embedded zccache service"
 publish = false
 

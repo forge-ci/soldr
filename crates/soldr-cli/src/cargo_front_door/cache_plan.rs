@@ -177,6 +177,7 @@ impl CargoCachePlan {
         &self,
         command_lifetime_shutdown_timeout: Option<std::time::Duration>,
         scoped: Option<crate::daemon::protocol::CompileStatsInfo>,
+        cargo_args: &[String],
     ) -> Result<(), SoldrError> {
         if self.zccache_session().is_none() {
             return Ok(());
@@ -215,8 +216,17 @@ impl CargoCachePlan {
                 }
             }
         }
-        if let Some(session) = self.zccache_session() {
-            crate::cache::finalize_build_session_stats(session, scoped);
+        // soldr#5437: non-compiling commands (e.g., `cargo --version`, `fmt`,
+        // `deny`, `audit`, `machete`) never invoke rustc; when no scoped stats
+        // were returned (e.g., daemon was never started), skip warning about a
+        // missing `last-session-stats.json`.
+        let compiling_command = soldr_core::cargo_args::ParsedCargoInvocation::parse(cargo_args)
+            .effective_profile()
+            .is_some();
+        if scoped.is_some() || compiling_command {
+            if let Some(session) = self.zccache_session() {
+                crate::cache::finalize_build_session_stats(session, scoped);
+            }
         }
         Ok(())
     }

@@ -167,6 +167,7 @@ fn soldr_owned_driver_root_is_keyed_by_the_dylint_version() {
 #[test]
 fn caller_driver_path_overrides_the_versioned_root() {
     let _g = ENV_LOCK.lock();
+    let _unset_home = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintHome);
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let chosen = temp.path().join("chosen");
     let _set = crate::EnvVarGuard::set(crate::core::EnvKey::DylintDriverPath, &chosen);
@@ -174,6 +175,57 @@ fn caller_driver_path_overrides_the_versioned_root() {
     let root = driver_root(&paths, pinned_version());
     assert_eq!(root.path(), chosen.as_path());
     assert_eq!(root.version(), None);
+}
+
+#[test]
+fn caller_dylint_home_resolves_drivers_subdir_when_driver_path_unset() {
+    let _g = ENV_LOCK.lock();
+    let _unset_driver = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let home = temp.path().join("custom-home");
+    let _set_home = crate::EnvVarGuard::set(crate::core::EnvKey::DylintHome, &home);
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let root = driver_root(&paths, pinned_version());
+    assert_eq!(root.path(), home.join("drivers").as_path());
+    assert_eq!(root.version(), None);
+}
+
+#[test]
+fn apply_dylint_home_exports_non_deprecated_dylint_home_and_links_drivers() {
+    let _g = ENV_LOCK.lock();
+    let _unset_driver = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
+    let _unset_home = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintHome);
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let version = pinned_version();
+    let mut command = std::process::Command::new("cargo-dylint");
+    apply_dylint_home_for_paths(&mut command, &paths, version);
+
+    let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+    let home_val = envs
+        .get(std::ffi::OsStr::new("DYLINT_HOME"))
+        .and_then(|v| *v)
+        .expect("DYLINT_HOME should be exported instead of deprecated DYLINT_DRIVER_PATH");
+    assert!(
+        !envs.contains_key(std::ffi::OsStr::new("DYLINT_DRIVER_PATH")),
+        "DYLINT_DRIVER_PATH must not be set when DYLINT_HOME link succeeded"
+    );
+    let expected_home = paths
+        .root
+        .join("dylint")
+        .join("homes")
+        .join(version.directory_name());
+    assert_eq!(Path::new(home_val), expected_home.as_path());
+    let linked_drivers = expected_home.join("drivers");
+    assert!(
+        linked_drivers.is_dir(),
+        "$DYLINT_HOME/drivers must resolve to an accessible directory"
+    );
+    let expected_storage = DylintDriverRoot::soldr_owned(&paths.root, version);
+    assert_eq!(
+        std::fs::canonicalize(&linked_drivers).unwrap(),
+        std::fs::canonicalize(expected_storage.path()).unwrap()
+    );
 }
 
 /// A driver staged for a different cargo-dylint in the *legacy* unversioned

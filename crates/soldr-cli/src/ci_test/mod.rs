@@ -17,6 +17,7 @@ mod python_suite;
 pub(crate) mod test_admission;
 mod test_pressure;
 mod test_targets;
+mod warning_gate;
 
 use crate::core::SoldrError;
 use model::OutputFormat;

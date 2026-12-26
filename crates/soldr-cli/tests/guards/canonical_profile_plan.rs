@@ -107,7 +107,27 @@ fn canonical_profile_plan_json_emits_one_selection_and_the_declared_clippy_tail(
             "--all-targets",
             "--target",
             host,
-            "--no-run",
+            "--no-run"
+        ])
+    );
+    assert_eq!(
+        command(&plan, "nextest"),
+        &json!([
+            "soldr",
+            "cargo",
+            "nextest",
+            "run",
+            "-p",
+            "a",
+            "-p",
+            "b",
+            "--features",
+            "a,b",
+            "--no-default-features",
+            "--all-targets",
+            "--target",
+            host,
+            "--no-fail-fast",
             "--test-threads",
             "4"
         ])
