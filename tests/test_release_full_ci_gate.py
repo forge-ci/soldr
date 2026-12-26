@@ -170,21 +170,31 @@ def test_actual_recovery_publish_condition_requires_success(result: str) -> None
             macos_arm64_runner="macos-15",
         )
     )
+    success = release_plan.JobResult.SUCCESS
+    skipped = release_plan.JobResult.SKIPPED
+    needs = release_plan.ParsedNeeds(
+        entries=(
+            release_plan.NeedEntry("prepare", success),
+            release_plan.NeedEntry(
+                "full_ci_gate", release_plan.parse_job_result(result)
+            ),
+            release_plan.NeedEntry(
+                "pre_publish_gate",
+                success,
+                (release_plan.OutputEntry("pre_publish_ok", "false"),),
+            ),
+            release_plan.NeedEntry("publish", skipped),
+            release_plan.NeedEntry("verify_github_release", skipped),
+            release_plan.NeedEntry("publish-pypi", skipped),
+        )
+    )
     entries = {
         e.key: e.value
         for e in release_plan.evaluate_gate(
             release_plan.GateStage.AFTER_PYPI,
             release_plan.GateInputs(
                 plan=plan,
-                needs={
-                    "prepare": release_plan.JobResult.SUCCESS,
-                    "full_ci_gate": release_plan.parse_job_result(result),
-                    "pre_publish_gate": release_plan.JobResult.SUCCESS,
-                    "publish": release_plan.JobResult.SKIPPED,
-                    "verify_github_release": release_plan.JobResult.SKIPPED,
-                    "publish-pypi": release_plan.JobResult.SKIPPED,
-                },
-                needs_outputs={"pre_publish_gate": {"pre_publish_ok": "false"}},
+                needs=needs,
                 event=release_plan.DispatchEvent.WORKFLOW_DISPATCH,
                 force_pypi_publish=False,
                 cancelled=False,
