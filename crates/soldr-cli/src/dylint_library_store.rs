@@ -919,33 +919,8 @@ fn remove_dangling_library_links(workspace_root: &Path, target_dir: &Path, args:
         .chain(targets.iter().map(|triple| target_dir.join(triple)))
     {
         let link = target.join("dylint").join("libraries");
-        // Avoid creating lock directories for absent targets. A publisher that
-        // already owns the destination will repair it; never race its rename.
-        if std::fs::symlink_metadata(&link).is_err() {
-            continue;
-        }
-        let _publication = match gc::try_lock_key(&link) {
-            Ok(Some(lock)) => lock,
-            Ok(None) => continue,
-            Err(error) => {
-                eprintln!(
-                    "soldr: could not lock {} for cleanup: {error}",
-                    link.display()
-                );
-                continue;
-            }
-        };
-        let dangling = std::fs::symlink_metadata(&link)
-            .is_ok_and(|meta| crate::platform::fs::links::is_link_or_reparse(&meta))
-            && std::fs::metadata(&link)
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-        if dangling {
-            if let Err(error) = crate::platform::fs::links::remove_if_exists(&link) {
-                eprintln!(
-                    "soldr: could not remove the dangling Dylint library link {} ({error})",
-                    link.display()
-                );
-            }
+        if let Err(error) = gc::remove_dangling_link(&link) {
+            eprintln!("soldr: could not clean up {}: {error}", link.display());
         }
     }
 }
