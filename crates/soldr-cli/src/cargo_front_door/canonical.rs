@@ -414,6 +414,7 @@ pub(crate) fn scoped_args(
         })
     };
     let packages = has(&["--workspace", "--all", "--package", "-p"]);
+    let exclude = has(&["--exclude"]);
     let features = has(&["--all-features", "--features", "-F"]);
     let target = has(&["--target"]);
     let defaults = has(&["--no-default-features"]);
@@ -440,7 +441,8 @@ pub(crate) fn scoped_args(
         if tail {
             return true;
         }
-        if (packages && matches!(arg.as_str(), "-p" | "--exclude"))
+        if (packages && arg == "-p")
+            || ((packages || exclude) && arg == "--exclude")
             || (features && arg == "--features")
             || (target && arg == "--target")
         {

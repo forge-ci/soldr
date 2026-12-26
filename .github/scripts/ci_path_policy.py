@@ -92,6 +92,36 @@ NON_RUST_ROOT_FILES: frozenset[str] = frozenset(
     {"push", "lint", "test", ".coderabbit.yaml"}
 )
 
+# Prefixes whose edits require compiling and testing `soldr-ui` and the `ui`
+# feature on `soldr-cli` (soldr#5475).
+UI_COUPLED_PREFIXES: tuple[str, ...] = (
+    "crates/soldr-ui/",
+    "_vender/kernal-api/",
+)
+
+# Exact paths that wire `soldr-ui` into `soldr-cli`, alter workspace/lockfile
+# feature graphs, or change the Rust toolchain (soldr#5475). Stored lowercase
+# because `is_ui_coupled_path` compares against `normalized(path).lower()`.
+UI_COUPLED_EXACT_PATHS: frozenset[str] = frozenset(
+    {
+        "cargo.toml",
+        "cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+        ".cargo/config",
+        "crates/soldr-cli/cargo.toml",
+        "crates/soldr-cli/build.rs",
+        "crates/soldr-cli/src/ui_cmd.rs",
+        "crates/soldr-cli/src/binaries.rs",
+        "crates/soldr-cli/src/binaries_shims.rs",
+        "crates/soldr-cli/src/binaries_tests.rs",
+        "crates/soldr-cli/src/multicall.rs",
+        "crates/soldr-cli/src/cli_args.rs",
+        "crates/soldr-cli/src/cli_args_tests.rs",
+        "crates/soldr-cli/src/reentrancy_guard_tests.rs",
+    }
+)
+
 
 def normalized(path: str) -> str:
     path = str(PurePosixPath(path.replace("\\", "/")))
@@ -141,17 +171,28 @@ def is_non_rust_only_path(path: str) -> bool:
     return norm in NON_RUST_ROOT_FILES
 
 
+def is_ui_coupled_path(path: str) -> bool:
+    """Return True iff *path* can affect `soldr-ui` or `soldr-cli`'s `ui` feature."""
+
+    norm = normalized(path).lower()
+    if not norm:
+        return True
+    return norm in UI_COUPLED_EXACT_PATHS or norm.startswith(UI_COUPLED_PREFIXES)
+
+
 @dataclass(frozen=True)
 class PathSelection:
     """Job-level selections, emitted as ``name=value`` output lines."""
 
     docs_only: bool
     rust_changed: bool = True
+    ui_changed: bool = True
 
     def output_lines(self) -> tuple[str, ...]:
         return (
             f"docs_only={str(self.docs_only).lower()}",
             f"rust_changed={str(self.rust_changed).lower()}",
+            f"ui_changed={str(self.ui_changed).lower()}",
         )
 
 
@@ -166,10 +207,13 @@ def select(event_name: str, changed_paths: list[str] | None) -> PathSelection:
 
     event_kind = parse_path_event(event_name)
     if event_kind is PathEventKind.OTHER or not changed_paths:
-        return PathSelection(docs_only=False, rust_changed=True)
+        return PathSelection(docs_only=False, rust_changed=True, ui_changed=True)
     docs_only = all(is_docs_only_path(path) for path in changed_paths)
     rust_changed = not all(is_non_rust_only_path(path) for path in changed_paths)
-    return PathSelection(docs_only=docs_only, rust_changed=rust_changed)
+    ui_changed = any(is_ui_coupled_path(path) for path in changed_paths)
+    return PathSelection(
+        docs_only=docs_only, rust_changed=rust_changed, ui_changed=ui_changed
+    )
 
 
 def _nonempty_sha(value: object) -> str | None:

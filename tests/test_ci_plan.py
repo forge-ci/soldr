@@ -26,6 +26,7 @@ def _inp(
     gate_skip_lint: bool = False,
     docs_only: bool = False,
     rust_changed: bool = True,
+    ui_changed: bool = True,
 ):
     return PLAN.CiPlanInput(
         mode=PLAN.parse_ci_mode(mode),
@@ -37,6 +38,7 @@ def _inp(
         gate_skip_lint=gate_skip_lint,
         docs_only=docs_only,
         rust_changed=rust_changed,
+        ui_changed=ui_changed,
     )
 
 
@@ -299,6 +301,7 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "owner_unattested": "false",
         "effective_docs_only": "false",
         "rust_changed": "true",
+        "ui_changed": "true",
         "run_lint": "false",
         "run_lint_docs": "true",
         "run_lint_full_steps": "false",
@@ -307,10 +310,53 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "run_build_linux_x64_mq": "false",
         "expected_lint_result": "skipped",
         "skip_attested_lint": "true",
+        "headless_ci_test": "false",
         "run_signed_lint": "false",
         "run_full_e2e": "false",
         "run_test_tier": "false",
     }
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize("mode", ["minimal", "test"])
+def test_headless_ci_test_enabled_only_on_non_full_non_ui_pr_or_merge_group(
+    event: str, mode: str
+) -> None:
+    headless = PLAN.compute_ci_plan(
+        _inp(mode=mode, event=event, rust_changed=True, ui_changed=False)
+    )
+    assert headless.ui_changed is False
+    assert headless.headless_ci_test is True
+
+    with_ui = PLAN.compute_ci_plan(
+        _inp(mode=mode, event=event, rust_changed=True, ui_changed=True)
+    )
+    assert with_ui.ui_changed is True
+    assert with_ui.headless_ci_test is False
+
+
+def test_headless_ci_test_never_enabled_on_full_push_schedule_dispatch_or_closed() -> (
+    None
+):
+    for case in (
+        _inp(mode="full", event="pull_request", ui_changed=False),
+        _inp(mode="full", event="merge_group", ui_changed=False),
+        _inp(mode="test", event="push", ref="refs/heads/main", ui_changed=False),
+        _inp(mode="full", event="schedule", ref="refs/heads/main", ui_changed=False),
+        _inp(
+            mode="full",
+            event="workflow_dispatch",
+            ref="refs/heads/main",
+            ui_changed=False,
+        ),
+        _inp(
+            mode="minimal",
+            event="pull_request",
+            pr_action="closed",
+            ui_changed=False,
+        ),
+    ):
+        assert PLAN.compute_ci_plan(case).headless_ci_test is False, case
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])

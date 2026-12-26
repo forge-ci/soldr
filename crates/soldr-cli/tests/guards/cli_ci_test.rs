@@ -977,3 +977,46 @@ fn ci_test_skip_attested_lint_drops_lint_stages_and_promotes_nextest_compile_to_
         );
     }
 }
+
+#[test]
+fn ci_test_headless_exclude_soldr_ui_preserves_workspace_and_fmt() {
+    // soldr#5475: headless CI runs pass `--no-default-features --exclude soldr-ui`
+    // so Clippy, Dylint workspace analysis, and Nextest all exclude `soldr-ui`
+    // while keeping `--workspace` selection and `rustfmt --all` intact.
+    let headless = plan_json(&["--no-default-features", "--exclude", "soldr-ui"]);
+    let headless_scope = object(&headless, "scope");
+    assert_eq!(
+        headless_scope.get("no_default_features"),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        headless_scope.get("exclude"),
+        Some(&serde_json::json!(["soldr-ui"]))
+    );
+    for stage_name in ["clippy", "dylint-workspace", "nextest-compile", "nextest"] {
+        let command = find_stage(&headless, stage_name)["command"]
+            .as_array()
+            .expect("headless stage command");
+        assert!(
+            command.iter().any(|arg| arg == "--workspace"),
+            "{stage_name} must retain --workspace when --exclude is used: {command:?}"
+        );
+        assert!(
+            command
+                .windows(2)
+                .any(|pair| pair[0] == "--exclude" && pair[1] == "soldr-ui"),
+            "{stage_name} must forward --exclude soldr-ui: {command:?}"
+        );
+        assert!(
+            command.iter().any(|arg| arg == "--no-default-features"),
+            "{stage_name} must forward --no-default-features: {command:?}"
+        );
+    }
+    let fmt_cmd = find_stage(&headless, "rustfmt")["command"]
+        .as_array()
+        .expect("rustfmt command");
+    assert!(
+        !fmt_cmd.iter().any(|arg| arg == "--exclude"),
+        "cargo fmt does not accept --exclude: {fmt_cmd:?}"
+    );
+}

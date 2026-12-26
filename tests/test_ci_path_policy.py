@@ -24,14 +24,23 @@ HEAD_SHA = "b" * 40
 
 def test_docs_only_pr_skips_expensive_jobs() -> None:
     outputs = MODULE.select("pull_request", ["README.md", "docs/API.md"])
-    assert outputs.output_lines() == ("docs_only=true", "rust_changed=false")
+    assert outputs.output_lines() == (
+        "docs_only=true",
+        "rust_changed=false",
+        "ui_changed=false",
+    )
 
 
 def test_docs_only_merge_group_sets_docs_only_and_rust_changed_false() -> None:
     outputs = MODULE.select("merge_group", ["docs/CI_MODES.md", "README.md"])
     assert outputs.docs_only is True
     assert outputs.rust_changed is False
-    assert outputs.output_lines() == ("docs_only=true", "rust_changed=false")
+    assert outputs.ui_changed is False
+    assert outputs.output_lines() == (
+        "docs_only=true",
+        "rust_changed=false",
+        "ui_changed=false",
+    )
 
 
 def test_non_rust_merge_group_and_pr_skip_rust_build_but_keep_lint() -> None:
@@ -51,7 +60,12 @@ def test_non_rust_merge_group_and_pr_skip_rust_build_but_keep_lint() -> None:
         outputs = MODULE.select(event, paths)
         assert outputs.docs_only is False, event
         assert outputs.rust_changed is False, event
-        assert outputs.output_lines() == ("docs_only=false", "rust_changed=false")
+        assert outputs.ui_changed is False, event
+        assert outputs.output_lines() == (
+            "docs_only=false",
+            "rust_changed=false",
+            "ui_changed=false",
+        )
 
 
 def test_smoke_paths_do_not_emit_obsolete_job_selectors() -> None:
@@ -62,7 +76,11 @@ def test_smoke_paths_do_not_emit_obsolete_job_selectors() -> None:
             "action.yml",
         ],
     )
-    assert outputs.output_lines() == ("docs_only=false", "rust_changed=true")
+    assert outputs.output_lines() == (
+        "docs_only=false",
+        "rust_changed=true",
+        "ui_changed=false",
+    )
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
@@ -119,6 +137,7 @@ def test_empty_or_unreadable_diff_fails_closed(
     outputs = MODULE.select(event, changed_paths)
     assert outputs.docs_only is False
     assert outputs.rust_changed is True
+    assert outputs.ui_changed is True
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch", ""])
@@ -126,6 +145,59 @@ def test_non_path_scoped_events_never_skip_rust(event: str) -> None:
     outputs = MODULE.select(event, ["README.md", "docs/API.md"])
     assert outputs.docs_only is False
     assert outputs.rust_changed is True
+    assert outputs.ui_changed is True
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize(
+    "ui_path",
+    [
+        "crates/soldr-ui/Cargo.toml",
+        "crates/soldr-ui/src/lib.rs",
+        "crates/soldr-ui/src/view.rs",
+        "crates/soldr-ui/fixtures/demo.json",
+        "_vender/kernal-api/Cargo.toml",
+        "_vender/kernal-api/src/gfx.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+        "crates/soldr-cli/Cargo.toml",
+        "crates/soldr-cli/build.rs",
+        "crates/soldr-cli/src/ui_cmd.rs",
+        "crates/soldr-cli/src/binaries.rs",
+        "crates/soldr-cli/src/binaries_shims.rs",
+        "crates/soldr-cli/src/multicall.rs",
+        "crates/soldr-cli/src/cli_args.rs",
+    ],
+)
+def test_ui_crate_and_wiring_paths_trigger_ui_changed(event: str, ui_path: str) -> None:
+    outputs = MODULE.select(event, ["crates/soldr-daemon/src/lib.rs", ui_path])
+    assert isinstance(outputs, MODULE.PathSelection)
+    assert outputs.rust_changed is True, (event, ui_path)
+    assert outputs.ui_changed is True, (event, ui_path)
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize(
+    "headless_rust_path",
+    [
+        "crates/soldr-daemon/src/lib.rs",
+        "crates/soldr-cache/src/cache_lib/save.rs",
+        "crates/soldr-fetch/src/lib.rs",
+        "crates/soldr-cli/src/ci_test/plan.rs",
+        "crates/soldr-cli/src/ci_test/parse.rs",
+        "crates/soldr-cli/tests/guards/cli_ci_test.rs",
+        "crates/soldr-core/src/core/env_keys.rs",
+    ],
+)
+def test_non_ui_rust_changes_keep_ui_changed_false_for_headless_ci(
+    event: str, headless_rust_path: str
+) -> None:
+    outputs = MODULE.select(event, [headless_rust_path])
+    assert outputs.docs_only is False
+    assert outputs.rust_changed is True
+    assert outputs.ui_changed is False
 
 
 def test_parse_diff_range_supports_pull_request_and_merge_group() -> None:
@@ -219,4 +291,5 @@ def test_cli_writes_docs_only_and_rust_changed_outputs(
     assert output_file.read_text(encoding="utf-8").splitlines() == [
         "docs_only=false",
         "rust_changed=false",
+        "ui_changed=false",
     ]

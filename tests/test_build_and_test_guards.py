@@ -678,3 +678,29 @@ def test_skip_attested_lint_input_and_main_only_zccache_trim_contract() -> None:
         "if: always() && steps.host_ci_cache_stop.outcome == 'success'"
         " && github.ref == 'refs/heads/main'"
     ) in trim_body
+
+
+def test_headless_ui_decoupling_contract() -> None:
+    """soldr#5475: decouple soldr-ui from headless Linux CI while keeping releases full."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    ci = (WORKFLOW.parent / "ci.yml").read_text(encoding="utf-8")
+    auto_release = (WORKFLOW.parent / "auto-release.yml").read_text(encoding="utf-8")
+
+    # Reusable workflow input + conditional forwarding to driver build and ci-test.
+    assert "headless:" in workflow
+    driver_body = _step_body(workflow, CI_TEST_DRIVER)
+    assert 'if [[ "${{ inputs.headless }}" == "true" ]]; then' in driver_body
+    assert "driver_extra_args+=(--no-default-features)" in driver_body
+
+    run_body = _step_body(workflow, CI_TEST_RUN)
+    assert 'if [[ "${{ inputs.headless }}" == "true" ]]; then' in run_body
+    assert "ci_test_extra_args+=(--no-default-features --exclude soldr-ui)" in run_body
+
+    # ci.yml plumbs ci_plan.py's typed outputs into build-linux-x64 and hosted lint.
+    assert "ui_changed: ${{ steps.plan.outputs.ui_changed }}" in ci
+    assert "headless_ci_test: ${{ steps.plan.outputs.headless_ci_test }}" in ci
+    assert "headless: ${{ needs.ci-mode.outputs.headless_ci_test == 'true' }}" in ci
+    assert "lint_driver_extra_args+=(--no-default-features)" in ci
+
+    # Shipped release builds must keep default `ui` enabled.
+    assert "--no-default-features" not in auto_release
