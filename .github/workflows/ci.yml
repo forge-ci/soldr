@@ -388,7 +388,7 @@ jobs:
   lint:
     name: Lint
     needs: [route, ci-mode, path-selection, lint-pool]
-    if: ${{ needs.ci-mode.outputs.run_lint == 'true' }}
+    if: ${{ needs.ci-mode.outputs.run_lint == 'true' && needs.ci-mode.outputs.skip_lint != 'true' }}
     runs-on: ${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Allow cold all-target lint when CI supplies the missing local proof.
     timeout-minutes: 90
