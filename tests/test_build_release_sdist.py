@@ -210,7 +210,9 @@ def test_sdist_smoke_step_builds_in_its_own_soldr_root() -> None:
     owns the job's shared root; two protocol generations cannot share a root.
     """
     workflow = yaml.safe_load(
-        (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(encoding="utf-8")
+        (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(
+            encoding="utf-8"
+        )
     )
     (step,) = [
         step
