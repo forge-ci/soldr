@@ -218,6 +218,7 @@ jobs:
       # vs lint drift.
       skip_lint: ${{ steps.plan.outputs.skip_lint }}
       effective_docs_only: ${{ steps.plan.outputs.effective_docs_only }}
+      rust_changed: ${{ steps.plan.outputs.rust_changed }}
       run_lint: ${{ steps.plan.outputs.run_lint }}
       run_lint_docs: ${{ steps.plan.outputs.run_lint_docs }}
       run_lint_full_steps: ${{ steps.plan.outputs.run_lint_full_steps }}
@@ -302,6 +303,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.select.outputs.docs_only }}
+      rust_changed: ${{ steps.select.outputs.rust_changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:

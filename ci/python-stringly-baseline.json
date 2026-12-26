@@ -81,9 +81,6 @@
       "STR001": 9,
       "STR002": 1
     },
-    ".github/scripts/ci_path_policy.py": {
-      "STR001": 1
-    },
     ".github/scripts/ci_policy_provenance.py": {
       "STR001": 2,
       "STR002": 2
