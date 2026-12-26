@@ -59,6 +59,8 @@ fn seed_prunable_target(
         kernal_api::fs::set_file_mtime(path, kernal_api::fs::FileTime::from_system_time(when))
             .expect("set file mtime");
     }
+    // The build that made it: without any user ever, GC keeps everything.
+    drop(crate::cache_lib::artifact_lease::acquire_use(target).expect("lease target"));
     (old_rlib, new_rlib, old_inc, new_inc)
 }
 

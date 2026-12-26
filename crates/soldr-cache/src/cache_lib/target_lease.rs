@@ -530,6 +530,8 @@ mod tests {
         let paths = SoldrPaths::with_root(temp.path().join("soldr"));
         let target = temp.path().join("checkout").join("target");
         fs::create_dir_all(&target).unwrap();
+        // The build that made it: without any user ever, GC keeps everything.
+        drop(TargetBuildLease::acquire(&paths, &target).unwrap());
 
         let gc_lease = match try_lock_target_for_gc(&paths, &target).unwrap() {
             TargetGcLockOutcome::Acquired(lease) => lease,
