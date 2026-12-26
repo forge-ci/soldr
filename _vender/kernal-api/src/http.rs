@@ -461,7 +461,13 @@ impl Client {
     }
 
     /// Trust a fixture CA in this client only.
-    #[cfg(any(test, feature = "http-test-root"))]
+    ///
+    /// Available in `debug_assertions` builds (`dev`, `test`, `ci-nextest`)
+    /// without toggling a Cargo feature flag so downstream test crates do not
+    /// split `kernal-api`'s `-C metadata=` hash from binary builds (soldr#5472),
+    /// while remaining compiled out of `--release` binaries unless
+    /// `http-test-root` is explicitly enabled.
+    #[cfg(any(test, debug_assertions, feature = "http-test-root"))]
     pub fn with_test_root(limits: Limits, pem: &[u8]) -> io::Result<Self> {
         Self::with_connector(
             limits,

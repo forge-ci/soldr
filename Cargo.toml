@@ -67,6 +67,26 @@ targets = [
 # this key.
 dylint_targets = ["lib", "bins"]
 
+[workspace.metadata.soldr.cargo]
+# soldr#4195 / soldr#5472: keep clippy, dylint, and nextest-compile on one
+# canonical workspace selection so every stage shares Cargo fingerprints and
+# zccache entries without feature/target drift.
+enforce = "warn"
+packages = "workspace"
+features = []
+default-features = true
+dev-targets = true
+target = "explicit-host"
+clippy-args = ["-D", "warnings"]
+unify = "auto"
+
+# Building only the CLI binary (`soldr cargo build -p soldr-cli --bin soldr`)
+# resolves the exact same feature graph as the canonical workspace build
+# (enforced by crates/soldr-cli/tests/guards/feature_unification_guard.rs).
+[workspace.metadata.soldr.cargo.alternates.cli-binary]
+packages = ["soldr-cli"]
+dev-targets = false
+
 [workspace.metadata.dylint]
 libraries = [{ path = "dylints/soldr_dylints" }]
 

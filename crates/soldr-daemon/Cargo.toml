@@ -41,14 +41,17 @@ tokio-console = [
     "kernal-api/log-console",
     "zccache/tokio-console",
 ]
-# Test-only fixture helpers (e.g. `publish_broker_route_claim_for_test`),
-# enabled strictly in `[dev-dependencies]` of sibling crates (soldr#5134).
-test-support = []
 
 [dev-dependencies]
-# soldr#5208: tests pin the toolchain-store source volume verdict.
-soldr-cache = { path = "../soldr-cache", features = ["test-support"] }
-kernal-api = { workspace = true, features = ["rt-test-util"] }
+# soldr#5472: enable `tokio/test-util` directly for paused-clock async tests
+# instead of toggling `kernal-api/rt-test-util`, which splits `kernal-api`'s
+# Cargo feature hash between binary and test builds.
+tokio = { version = "=1.53.3", default-features = false, features = ["test-util"] }
+
+[package.metadata.cargo-machete]
+# Tests access Tokio through `kernal_api::rt::tokio`; this dev-dep exists solely
+# to activate `tokio/test-util` without mutating `kernal-api`'s feature set.
+ignored = ["tokio"]
 
 [lints]
 workspace = true

@@ -166,6 +166,20 @@ fn daemon_launch_failure_surfaces_the_startup_log() {
     );
 }
 
+fn write_test_broker_route_claim(
+    paths: &crate::core::SoldrPaths,
+    daemon: &running_process::broker::backend_handle::DaemonProcess,
+) {
+    let claim_path = crate::daemon::backend_handle_adoption::broker_route_claim_path(paths);
+    std::fs::create_dir_all(claim_path.parent().expect("claim parent"))
+        .expect("create route claim directory");
+    let mut encoded = Vec::new();
+    daemon
+        .encode_probe_identity(&mut encoded)
+        .expect("encode daemon probe identity");
+    std::fs::write(&claim_path, encoded).expect("write route claim fixture");
+}
+
 #[test]
 fn foreign_live_route_claim_survives_replacement_preflight() {
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
@@ -185,8 +199,7 @@ fn foreign_live_route_claim_survives_replacement_preflight() {
     let incumbent =
         running_process::broker::backend_handle::DaemonProcess::current_process(endpoint, None)
             .expect("incumbent claim");
-    crate::daemon::backend_handle_adoption::publish_broker_route_claim_for_test(&paths, &incumbent)
-        .expect("publish incumbent claim");
+    write_test_broker_route_claim(&paths, &incumbent);
 
     let replacement = temp.path().join("replacement").join("soldr-daemon");
     std::fs::create_dir_all(replacement.parent().expect("replacement parent"))

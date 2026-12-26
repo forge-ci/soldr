@@ -186,7 +186,7 @@ fn link_toolchain_dir_on(store: &Path, toolchain_dir: &Path, kind: VolumeKind) -
 
 #[cfg(not(test))]
 fn volume_kind(path: &Path) -> VolumeKind {
-    #[cfg(feature = "test-support")]
+    #[cfg(debug_assertions)]
     if let Some(kind) = test_support::ASSUMED_SOURCE_VOLUME.get() {
         return *kind;
     }
@@ -197,9 +197,11 @@ fn volume_kind(path: &Path) -> VolumeKind {
 /// volume verdict, like the `#[cfg(test)]` override below does for this
 /// crate's own unit tests (soldr#5208). Without it their temp dirs are probed
 /// for real, and a disk-tier overlay workspace on a Forge Dell makes every
-/// store-linking test see a read-only source. The feature is only enabled
-/// from `[dev-dependencies]`; production builds always probe.
-#[cfg(feature = "test-support")]
+/// store-linking test see a read-only source. Gated on `debug_assertions`
+/// (soldr#5472) rather than a Cargo feature so dev/test builds share one
+/// `-C metadata=` hash while `--release` production binaries always probe.
+#[doc(hidden)]
+#[cfg(any(test, debug_assertions))]
 pub mod test_support {
     use super::VolumeKind;
     use std::sync::OnceLock;
