@@ -1296,6 +1296,10 @@ fn a_failed_share_removes_a_dangling_libraries_link() {
     }
 
     let args = vec!["dylint".to_string(), "--all".to_string()];
+    let publisher = gc::lock_key(&link).unwrap();
+    assert!(share_library_build(&paths, &root, Some(&target), "nightly", &args).is_none());
+    std::fs::read_link(&link).expect("cleanup must not race an active publisher");
+    drop(publisher);
     assert!(share_library_build(&paths, &root, Some(&target), "nightly", &args).is_none());
     std::fs::create_dir_all(&link).expect("the local build can create the directory");
 }
