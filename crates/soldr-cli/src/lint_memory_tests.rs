@@ -1,0 +1,108 @@
+use super::*;
+use crate::ci_test::test_admission::tightest_available_with_ancestor;
+use crate::platform::host::resources::HostResourceSnapshot;
+
+const SETTING: &str = "SOLDR_LINT_MEMORY_BUDGET_MIB";
+
+/// The plan for 12 checks on 64 CPUs: lanes, Dylint checks, and the log line.
+fn planned(
+    setting: Option<&str>,
+    host_free: u64,
+    cgroup_free: Option<u64>,
+    files_in_memory: bool,
+) -> LintPlan {
+    let snapshot = HostResourceSnapshot {
+        system_available_bytes: Some(host_free),
+        ..Default::default()
+    };
+    let (available, source) = tightest_available_with_ancestor(&snapshot, cgroup_free, None);
+    let configured = parse_budget(setting).expect("valid setting");
+    let budget = lint_budget(configured, available, source, cgroup_free.is_some());
+    plan(12, 64, budget, files_in_memory)
+}
+
+fn assert_plan(plan: &LintPlan, lanes: usize, dylint: usize, parts: &[&str]) {
+    assert_eq!((plan.lanes, plan.dylint), (lanes, dylint), "{}", plan.note);
+    for part in parts {
+        assert!(plan.note.contains(part), "`{part}` not in: {}", plan.note);
+    }
+}
+
+#[test]
+fn unset_plans_sixteen_gib_without_a_visible_limit() {
+    let disk = planned(None, 128 * GIB, None, false);
+    assert_plan(
+        &disk,
+        4,
+        2,
+        &["16384 MiB", "default", "4 of 12", "2 Dylint"],
+    );
+    let memory = planned(None, 128 * GIB, None, true);
+    assert_plan(&memory, 2, 1, &["16384 MiB", "may be in memory"]);
+    // Less free memory than the default still wins.
+    let low = planned(None, 8 * GIB, None, false);
+    assert_plan(&low, 2, 1, &["8192 MiB", "MemAvailable"]);
+}
+
+#[test]
+fn unset_uses_what_a_visible_limit_leaves() {
+    let plan = planned(None, 128 * GIB, Some(64 * GIB), true);
+    assert_plan(&plan, 9, 7, &["65536 MiB", "cgroup headroom"]);
+}
+
+#[test]
+fn forty_eight_gib_applies_on_a_host_with_plenty_free() {
+    let disk = planned(Some("49152"), 200 * GIB, None, false);
+    assert_plan(&disk, 12, 8, &["49152 MiB", SETTING]);
+    let memory = planned(Some("49152"), 200 * GIB, None, true);
+    assert_plan(&memory, 6, 5, &["49152 MiB", SETTING]);
+    // The setting can also lower the plan below a wide limit.
+    let lowered = planned(Some("8192"), 200 * GIB, Some(100 * GIB), false);
+    assert_plan(&lowered, 2, 1, &["8192 MiB", SETTING]);
+}
+
+#[test]
+fn forty_eight_gib_never_exceeds_a_twenty_gib_cgroup() {
+    let plan = planned(Some("49152"), 200 * GIB, Some(20 * GIB), false);
+    assert_plan(&plan, 5, 2, &["20480 MiB", "cgroup headroom"]);
+}
+
+#[test]
+fn forty_eight_gib_never_exceeds_ten_gib_free() {
+    let plan = planned(Some("49152"), 10 * GIB, None, false);
+    assert_plan(&plan, 2, 1, &["10240 MiB", "MemAvailable"]);
+}
+
+#[test]
+fn an_invalid_setting_is_an_error_that_names_it() {
+    for raw in ["48G", "0", "-1", "1.5", "18446744073709551615"] {
+        let error = parse_budget(Some(raw)).expect_err(raw).to_string();
+        assert!(error.contains(SETTING) && error.contains(raw), "{error}");
+    }
+    assert_eq!(parse_budget(None).unwrap(), None);
+    assert_eq!(parse_budget(Some(" ")).unwrap(), None);
+}
+
+#[test]
+fn unknown_memory_stays_near_serial_unless_a_budget_is_set() {
+    let unknown = lint_budget(None, None, MemorySource::Unavailable, false);
+    assert_plan(
+        &plan(12, 64, unknown, false),
+        2,
+        1,
+        &["unknown", "unavailable"],
+    );
+    let set = lint_budget(Some(48 * GIB), None, MemorySource::Unavailable, false);
+    assert_plan(&plan(12, 64, set, false), 12, 8, &["49152 MiB", SETTING]);
+}
+
+#[test]
+fn lanes_stay_serial_on_small_or_low_memory_hosts_and_scale_past_six() {
+    assert_eq!(compute_lanes(1, 64, Some(64 * GIB), false), 1);
+    assert_eq!(compute_lanes(6, 2, Some(64 * GIB), false), 1);
+    assert_eq!(compute_lanes(6, 8, Some(7 * GIB), false), 1);
+    assert_eq!(compute_lanes(6, 4, Some(16 * GIB), false), 4);
+    // soldr#4778: no static cap at 6 checks; memory-bounded up to the wave.
+    assert_eq!(compute_lanes(10, 64, Some(128 * GIB), false), 10);
+    assert_eq!(compute_lanes(3, 64, Some(128 * GIB), false), 3);
+}

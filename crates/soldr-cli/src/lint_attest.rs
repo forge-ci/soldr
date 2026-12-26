@@ -671,12 +671,14 @@ fn execute(
         .collect::<Result<Vec<_>, _>>()?;
 
     let wave: Vec<_> = jobs.steps[..cargo_count].iter().collect();
+    let plan = crate::lint_memory::resolve_lint_plan(wave.len(), root)?;
+    eprintln!("{}", plan.note);
     let outcome = lint_steps_parallel::run_parallel_wave(
         &wave,
         soldr,
         root,
         policy,
-        lint_steps_parallel::resolve_lint_parallelism(wave.len()),
+        &plan,
         WaveMode::Attestation(&mut jobs.children[..cargo_count]),
     )?;
     for result in &outcome.results {

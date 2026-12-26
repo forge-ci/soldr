@@ -280,6 +280,7 @@ mod lint_extra;
 pub mod lint_gate;
 pub(crate) mod lint_invocation;
 /// soldr#3958 - declared `soldr lint` extras and the porcelain runner.
+mod lint_memory;
 mod lint_python;
 mod lint_shell;
 pub(crate) mod lint_steps;

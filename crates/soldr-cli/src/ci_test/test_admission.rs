@@ -160,6 +160,13 @@ pub(crate) fn read_memory(override_mib: Option<u64>) -> MemoryReading {
     }
 }
 
+/// Whether something finite bounds this process's memory: a visible cgroup
+/// `memory.max` or `memory.high`, or `SOLDR_MEMORY_BUDGET_MIB` (soldr#5373).
+pub(crate) fn has_memory_boundary() -> bool {
+    HostResourceSnapshot::capture_ancestor_headroom().is_some()
+        || crate::platform::host::resources::configured_memory_budget_bytes().is_some()
+}
+
 /// Optional host-level hints read from `SETUP_SOLDR_PERSISTENT_DESCRIPTOR`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct DescriptorHints {

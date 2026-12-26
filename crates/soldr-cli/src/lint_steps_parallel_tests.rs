@@ -26,6 +26,7 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
         policy: crate::front_door_policy::FrontDoorPolicy::default(),
         concurrency: 1,
         max_cross_targets: 2,
+        max_dylint_steps: 2,
         prune_ephemeral_targets: false,
         verbose_progress: false,
     };
@@ -105,16 +106,47 @@ fn only_clippy_and_dylint_cargo_steps_are_parallelizable() {
 }
 
 #[test]
-fn parallelism_stays_serial_on_small_or_low_memory_hosts_and_scales_past_six() {
-    assert_eq!(compute_lint_parallelism(1, 64, Some(64 * GIB)), 1);
-    assert_eq!(compute_lint_parallelism(6, 2, Some(64 * GIB)), 1);
-    assert_eq!(compute_lint_parallelism(6, 8, Some(7 * GIB)), 1);
-    assert_eq!(compute_lint_parallelism(6, 4, Some(16 * GIB)), 4);
-    assert_eq!(compute_lint_parallelism(6, 8, Some(32 * GIB)), 6);
-    // soldr#4778: no static cap at 6 workers; memory-bounded up to wave_len.
-    assert_eq!(compute_lint_parallelism(10, 64, Some(128 * GIB)), 10);
-    assert_eq!(compute_lint_parallelism(3, 64, Some(128 * GIB)), 3);
-    assert_eq!(compute_lint_parallelism(10, 64, None), 2);
+fn a_full_dylint_allowance_holds_back_dylint_but_not_clippy() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let steps = [
+        cargo_step("host", &["dylint", "--all"]),
+        cargo_step(
+            "dylint",
+            &["dylint", "--all", "--", "--target", "aarch64-apple-darwin"],
+        ),
+        cargo_step("clippy", &["clippy", "--target", "aarch64-apple-darwin"]),
+    ];
+    let wave: Vec<_> = steps.iter().collect();
+    let mut ctx = WaveLaunchContext {
+        soldr: &executable,
+        base_target_dir: dir.path(),
+        policy: crate::front_door_policy::FrontDoorPolicy::default(),
+        concurrency: 3,
+        max_cross_targets: 3,
+        max_dylint_steps: 1,
+        prune_ephemeral_targets: false,
+        verbose_progress: false,
+    };
+    let mut command = Command::new(&executable);
+    command
+        .args(["--list", "a_full_dylint_allowance"])
+        .stdout(Stdio::null());
+    let mut active = vec![RunningStep {
+        index: 0,
+        label: "host".into(),
+        command_line: String::new(),
+        args: Vec::new(),
+        child: spawn_guarded(&mut command).unwrap(),
+        output_file: kernal_api::fs::TemporaryFile::anonymous().unwrap(),
+        started: Instant::now(),
+        ephemeral_target_dir: None,
+    }];
+    assert!(!can_launch_step(wave[1], &wave, &active, &ctx, false));
+    assert!(can_launch_step(wave[2], &wave, &active, &ctx, false));
+    ctx.max_dylint_steps = 2;
+    assert!(can_launch_step(wave[1], &wave, &active, &ctx, false));
+    active[0].child.wait().unwrap();
 }
 
 #[test]
@@ -258,6 +290,7 @@ fn attestation_runs_cross_target_steps_concurrently() {
         policy: crate::front_door_policy::FrontDoorPolicy::default(),
         concurrency: 2,
         max_cross_targets: 2,
+        max_dylint_steps: 2,
         prune_ephemeral_targets: false,
         verbose_progress: false,
     };
@@ -400,6 +433,7 @@ fn run_ready_steps_prunes_ephemeral_target_dirs_on_pass_and_fail() {
             policy: crate::front_door_policy::FrontDoorPolicy::from_flags(true, false),
             concurrency: 2,
             max_cross_targets: 2,
+            max_dylint_steps: 2,
             prune_ephemeral_targets: prune_enabled,
             verbose_progress: false,
         };
@@ -516,6 +550,7 @@ fn run_ready_steps_caps_concurrent_cross_target_dirs_while_allowing_host_step() 
         policy: crate::front_door_policy::FrontDoorPolicy::from_flags(true, false),
         concurrency: 4,
         max_cross_targets: 2,
+        max_dylint_steps: 2,
         prune_ephemeral_targets: true,
         verbose_progress: false,
     };
