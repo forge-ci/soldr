@@ -305,7 +305,15 @@ pub(super) fn reclaim_volume_from_shortlist<D: DiskFreeProbe>(
         // Test seam: allows simulating a build becoming active between
         // planning and reclaim.
         before_reclaim(&entry.path);
-        reclaim_one_pressure_entry(inventory, &entry, options, deadline, log_path, &mut report);
+        reclaim_one_pressure_entry(
+            paths,
+            inventory,
+            &entry,
+            options,
+            deadline,
+            log_path,
+            &mut report,
+        );
 
         // Decide whether to stop based on ACTUAL probed free space / quota
         // headroom, not estimated reclaimed bytes (#4227, #4579).
@@ -368,7 +376,9 @@ fn finalize_pressure_report(
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "one pressure candidate")]
 fn reclaim_one_pressure_entry(
+    paths: &SoldrPaths,
     inventory: &TargetInventory,
     entry: &TargetInventoryEntry,
     options: &PressureOptions,
@@ -422,12 +432,14 @@ fn reclaim_one_pressure_entry(
 
     // Read after the lock: probing walks the tree, and a build that ran during
     // the walk has recorded itself by now.
-    if let Ok(Some(latest)) = inventory.get(&entry.path) {
+    let became_fresh = || {
+        let latest = inventory.get(&entry.path).ok().flatten()?;
         let idle = options.now_unix.saturating_sub(latest.last_build_unix);
-        if idle < options.min_age_secs as i64 {
-            record_skip(report, &entry.path, "became_fresh", log_path);
-            return;
-        }
+        (idle < options.min_age_secs as i64).then_some("became_fresh")
+    };
+    if let Some(why) = became_fresh() {
+        record_skip(report, &entry.path, why, log_path);
+        return;
     }
 
     if try_keep_latest_prune_under_lock(&entry.path, &lock_guard, deadline, log_path, report) {
@@ -435,8 +447,10 @@ fn reclaim_one_pressure_entry(
         return;
     }
 
-    let remove_result = super::reclaim_remove::remove_reclaimed_dir(&entry.path);
+    // `delete_target` takes Cargo's locks again, and asks the age again.
     drop(lock_guard);
+    let remove_result =
+        super::reclaim_remove::delete_reclaimed_target(paths, &entry.path, became_fresh);
 
     match remove_result {
         Ok(()) => {
@@ -453,14 +467,7 @@ fn reclaim_one_pressure_entry(
                 ),
             );
         }
-        Err(error) => {
-            record_skip(
-                report,
-                &entry.path,
-                &format!("remove_failed:{error}"),
-                log_path,
-            );
-        }
+        Err(why) => record_skip(report, &entry.path, &why, log_path),
     }
 }
 

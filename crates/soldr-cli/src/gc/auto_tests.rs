@@ -448,6 +448,8 @@ fn make_old_pressure_target(
     let rmeta = target.join("debug/deps/libzccache_core.rmeta");
     let blob = std::fs::File::create(&rmeta).unwrap();
     blob.set_len(300 * 1024 * 1024).unwrap();
+    // Some build has leased on this host before.
+    drop(crate::cache_lib::artifact_lease::acquire_use(&target).expect("lease"));
     (target, rmeta)
 }
 

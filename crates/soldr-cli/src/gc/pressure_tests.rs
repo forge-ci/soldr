@@ -70,6 +70,8 @@ fn make_target(dev: &Path, name: &str) -> PathBuf {
     std::fs::create_dir_all(target.join("debug")).unwrap();
     std::fs::write(ws.join("Cargo.toml"), b"[package]\nname = \"x\"\n").unwrap();
     std::fs::write(target.join("debug").join("artifact.rlib"), vec![0u8; 2048]).unwrap();
+    // Some build has leased on this host before.
+    drop(crate::cache_lib::artifact_lease::acquire_use(&target).expect("lease"));
     target
 }
 
@@ -755,4 +757,53 @@ impl VolumeProbe for OneVolume {
     fn volume_key(&self, path: &Path) -> Option<String> {
         Some(volume_key_or_empty(path))
     }
+}
+
+#[test]
+fn pressure_gc_keeps_a_target_that_a_living_build_has_leased() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dev = tmp.path().join("dev");
+    let paths = SoldrPaths::with_root(tmp.path().join(".soldr"));
+    std::fs::create_dir_all(&paths.root).unwrap();
+    let target = make_target(&dev, "leased-elsewhere");
+    let now = 1_800_000_000_i64;
+    let inv = TargetInventory::open_in_memory().unwrap();
+    inv.record_build(&target, "vol-l", now - 10_000, 40 * GIB, false)
+        .unwrap();
+    // A build of another root, with no file of its own open in the target.
+    let other = SoldrPaths::with_root(tmp.path().join("other"));
+    let build = crate::cache_lib::target_lease::TargetBuildLease::acquire(&other, &target).unwrap();
+    let disk = ReactiveDiskProbe {
+        capacity: 1000 * GIB,
+        base_free: 80 * GIB,
+        tracked_targets: vec![(target.clone(), 100 * GIB)],
+    };
+    let options = PressureOptions {
+        min_age_secs: 3_600,
+        dev_roots: vec![dev.clone()],
+        now_unix: now,
+        cooldown_secs: 0,
+        budget: Duration::from_secs(30),
+        exclude_tree: None,
+    };
+    let pass = || {
+        reclaim_volume_from_shortlist(
+            &paths,
+            &inv,
+            "vol-l",
+            &dev,
+            &AutoGcConfig::default(),
+            &disk,
+            &options,
+            None,
+            |_| {},
+        )
+    };
+
+    let kept = pass();
+    assert!(target.exists(), "{kept:?}");
+
+    drop(build);
+    let gone = pass();
+    assert_eq!(gone.removed_targets, vec![target.clone()], "{gone:?}");
 }
