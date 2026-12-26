@@ -282,14 +282,9 @@ jobs:
           # without materializing 4,800 working-tree files inside forge-quick's
           # 256 MiB cgroup (tests/test_ci_checkout_depth.py).
           filter: blob:none
-          sparse-checkout: .github/scripts/ci_path_policy.py
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
-        with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
-          path: .ci-policy
-          filter: blob:none
+          # One clone for the whole job (signal#363: forge-quick gives a job
+          # 120 s on a 2-vCPU host). The adapter files come along so the
+          # step below can read unchanged base blobs without another fetch.
           sparse-checkout: |
             .github/scripts/ci_path_policy.py
             src/soldr/__init__.py
@@ -298,6 +293,21 @@ jobs:
             src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      # The policy that runs is the base branch's, never the PR head's.
+      - name: Materialize the base-branch path policy
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          for file in \
+            .github/scripts/ci_path_policy.py \
+            src/soldr/__init__.py \
+            src/soldr/_env.py \
+            src/soldr/_env_keys.py \
+            src/soldr/_process.py
+          do
+            mkdir -p ".ci-policy/$(dirname "$file")"
+            git show "$BASE_SHA:$file" > ".ci-policy/$file"
+          done
       - name: Select path-scoped CI jobs
         id: select
         run: python3 .ci-policy/.github/scripts/ci_path_policy.py
