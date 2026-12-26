@@ -41,8 +41,8 @@ def test_the_tests_tree_matrix_asserts_a_cook_level_skip_not_an_object_hit() -> 
 def test_watchdog_collects_native_and_async_diagnostics() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert "thread apply all bt full 64" in source
-    assert "CARGO_PROFILE_DEV_DEBUG=2" in source
+    assert "CARGO_PROFILE_DEV_DEBUG=line-tables-only" in source
+    assert "thread apply all bt 64" in source
     assert r"\.(debug_info|debug_line|symtab)" in source
     assert "SOLDR_DAEMON_TOKIO_CONSOLE_RECORD_PATH" in source
     assert "SOLDR_DAEMON_TOKIO_CONSOLE_PUBLISH_INTERVAL_MS=20" in source
