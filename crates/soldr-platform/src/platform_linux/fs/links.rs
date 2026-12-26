@@ -43,6 +43,7 @@ pub fn replace(target: &str, dest: &Path, is_dir: bool) -> std::io::Result<()> {
 pub fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     const RENAME_EXCHANGE: libc::c_uint = 2;
+    let siblings = a != b && a.parent() == b.parent();
     let a = std::ffi::CString::new(a.as_os_str().as_bytes())?;
     let b = std::ffi::CString::new(b.as_os_str().as_bytes())?;
     // SAFETY: both pointers are NUL-terminated strings that outlive the call.
@@ -57,9 +58,14 @@ pub fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
         )
     };
     if status == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    // For distinct siblings, EINVAL can mean the filesystem lacks RENAME_EXCHANGE.
+    match error.raw_os_error() {
+        Some(libc::ENOSYS) => Err(std::io::ErrorKind::Unsupported.into()),
+        Some(libc::EINVAL) if siblings => Err(std::io::ErrorKind::Unsupported.into()),
+        _ => Err(error),
     }
 }
 
