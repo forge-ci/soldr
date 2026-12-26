@@ -4,7 +4,7 @@ use crate::cache_lib::target_lease::{
     delete_target, delete_target_closing, try_lock_target_for_gc, BuildsInRoot, TargetBuildLease,
     TargetBusyReason, TargetGcLockOutcome,
 };
-use crate::cache_lib::target_lease::UNDECLARED_BUILD_REASON;
+use crate::cache_lib::target_lease::{lock_root_for_deletion, UNDECLARED_BUILD_REASON};
 use crate::core::{CommandEnvExt as _, SoldrPaths};
 use kernal_api::platform::fs::try_lock_exclusive_owned;
 use soldr_core::test_util::ScopedEnv;
@@ -752,4 +752,24 @@ fn only_an_undeclared_build_lease_keeps_an_idle_target_from_stale_gc() {
     assert!(matches!(second, DeleteOutcome::Kept(_)), "{second:?}");
     assert!(leased.exists());
     drop((build, new));
+}
+
+#[test]
+fn a_root_is_not_deleted_while_a_lease_below_it_is_held() {
+    let fx = Fixture::new();
+    let (root_a, _) = fx.roots();
+    let locked = || lock_root_for_deletion(&root_a).map(drop);
+
+    // The host-wide lease a build takes on the root it uses.
+    let used = fx.books.acquire_use(&root_a.root).unwrap();
+    assert_eq!(locked(), Err("root_leased"));
+    drop(used);
+    // A target lease of this root, even with the host lease out of sight.
+    let build = TargetBuildLease::acquire(&root_a, &fx.target).unwrap();
+    assert_eq!(locked(), Err("target_lease_held"));
+    drop(build);
+    assert_eq!(locked(), Ok(()));
+
+    fs::remove_dir_all(fx.temp.path().join("books")).unwrap();
+    assert_eq!(locked(), Err("host_lease_unreadable"));
 }

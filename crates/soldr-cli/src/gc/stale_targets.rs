@@ -565,11 +565,13 @@ fn move_aside_if_idle(
         return Err("became_fresh");
     }
 
+    let root_lease = crate::cache_lib::target_lease::lock_root_for_deletion(&candidate_paths)?;
     super::reclaim_remove::step("committing");
     if OfflineRootGuard::daemon_is_waiting(&candidate_paths) {
         return Err("daemon_waiting");
     }
-    super::reclaim_remove::move_aside(root, ASIDE_PREFIX, (build_lease, owner_guard))
+    let held = (build_lease, root_lease, owner_guard);
+    super::reclaim_remove::move_aside(root, ASIDE_PREFIX, held)
         .map(|aside| (aside, bytes))
         .ok_or("root_owner_busy")
 }

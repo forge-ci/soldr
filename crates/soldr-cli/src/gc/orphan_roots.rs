@@ -479,11 +479,15 @@ fn move_aside_if_unused(
         return Err(Verdict::RecentlyUsed);
     }
 
+    let Ok(root_lease) = crate::cache_lib::target_lease::lock_root_for_deletion(&paths) else {
+        return Err(Verdict::BuildActive);
+    };
     super::reclaim_remove::step("committing");
     if OfflineRootGuard::daemon_is_waiting(&paths) {
         return Err(Verdict::RootOwnerBusy);
     }
-    super::reclaim_remove::move_aside(&candidate.path, RECLAIM_PREFIX, (build_lease, owner_guard))
+    let held = (build_lease, root_lease, owner_guard);
+    super::reclaim_remove::move_aside(&candidate.path, RECLAIM_PREFIX, held)
         .ok_or(Verdict::RootOwnerBusy)
 }
 

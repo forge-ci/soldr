@@ -9,6 +9,8 @@ fn tmp() -> kernal_api::fs::TemporaryDirectory {
 fn seed_root(dir: &Path) {
     std::fs::create_dir_all(dir.join("cache")).unwrap();
     std::fs::write(dir.join("state.sqlite3"), b"db").unwrap();
+    // Some build has leased on this host before.
+    drop(crate::cache_lib::artifact_lease::acquire_use(dir).expect("lease"));
 }
 
 fn set_mtime(path: &Path, time: SystemTime) {

@@ -108,6 +108,10 @@ missing lock file, because another user owns the directory, is unprotected
   (soldr#5327). Pruning inside an idle target does not look at build leases. When
   pressure GC misses its goal because of such a lease, `auto-gc.log` gets one
   `level=WARN` line naming it.
+- A soldr root is moved away only while no build lease, no lease below it
+  (`<root>/target-leases/`) and no host-wide lease on the root itself is held.
+  Leases on folders below a root that another root's build took are keyed by
+  hash and cannot be listed.
 - A new protocol version (`v2`) must also take the `v1` lock, as user and as
   deleter, until no `v1` program remains. Otherwise each is blind to the other.
 - The lock is released when the holding process exits, however it exits. It is

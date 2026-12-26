@@ -21,6 +21,8 @@ impl Fixture {
         let paths = SoldrPaths::with_root(temp.path().join("root"));
         std::fs::create_dir_all(&paths.root).expect("root");
         std::fs::create_dir_all(temp.path().join("dev")).expect("dev");
+        // Some build has leased on this host before.
+        drop(crate::cache_lib::artifact_lease::acquire_use(temp.path()).expect("lease"));
         std::fs::write(
             paths.root.join("config.toml"),
             format!(
@@ -384,4 +386,20 @@ fn stale_gc_keeps_a_target_that_a_living_build_has_leased() {
     drop(build);
     let gone = pass();
     assert!(!target.exists(), "{gone:?}");
+}
+
+/// A build takes its target lease before its build lease: only that shows.
+#[test]
+fn a_target_lease_below_a_private_root_keeps_it() {
+    let fixture = Fixture::new();
+    let (private, inventory) = idle_private_root(&fixture);
+    let building = SoldrPaths::with_root(private.clone());
+    let target = fixture.temp.path().join("elsewhere/target");
+    let build = crate::cache_lib::target_lease::TargetBuildLease::acquire(&building, &target)
+        .expect("target lease");
+
+    let report = reclaim_private(&fixture, &inventory, |_| {});
+
+    assert!(private.join("state.sqlite3").exists(), "{report:?}");
+    drop(build);
 }

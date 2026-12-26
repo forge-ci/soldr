@@ -27,7 +27,9 @@ use crate::cache_lib::artifact_lease::{
     ArtifactExclusive, ArtifactUse, DeleteHooks, DeleteOutcome, KeepReason, LeaseDirectory,
     Recheck, Unprotected,
 };
-use crate::cache_lib::build_active::{any_active, undeclared_build, MaintenanceLease};
+use crate::cache_lib::build_active::{
+    any_active, lease_is_held, undeclared_build, MaintenanceLease,
+};
 use crate::cache_lib::cargo_lock::{lock_is_held, CargoLockGuard, CargoLockProbe};
 use crate::cache_lib::path_safety::is_link_or_reparse;
 use crate::cache_lib::target_registry::strip_verbatim_prefix;
@@ -431,6 +433,38 @@ pub(crate) fn delete_target_closing(
         *cargo_locks.borrow_mut() = guard._cargo_locks.take();
         Ok(Recheck::Delete((guard, quiet)))
     })
+}
+
+/// Held while a whole soldr root is moved away.
+#[must_use]
+pub struct RootDeletionLease {
+    _root: ArtifactExclusive,
+}
+
+/// The leases below a soldr root that its own build lease folder does not show:
+/// the host-wide lease builds take on the root they use, and the root's target
+/// leases (a build takes those first). Every deletion of a root asks this, and
+/// holds the result over the rename. `Err` is why the root is kept.
+pub fn lock_root_for_deletion(paths: &SoldrPaths) -> Result<RootDeletionLease, &'static str> {
+    let books = LeaseDirectory::host().map_err(|_| "host_lease_unreadable")?;
+    let root = books
+        .try_exclusive(&paths.root)
+        .map_err(|_| "host_lease_unreadable")?
+        .ok_or("root_leased")?;
+    let entries = match fs::read_dir(paths.root.join("target-leases")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(RootDeletionLease { _root: root })
+        }
+        Err(_) => return Err("target_lease_unreadable"),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|_| "target_lease_unreadable")?;
+        if entry.file_type().is_ok_and(|kind| kind.is_file()) && lease_is_held(&entry.path()) {
+            return Err("target_lease_held");
+        }
+    }
+    Ok(RootDeletionLease { _root: root })
 }
 
 /// The start of [`DeleteOutcome::Kept`]'s reason when a build that declares no
