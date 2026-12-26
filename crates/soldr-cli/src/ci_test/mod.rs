@@ -97,6 +97,9 @@ fn render(plan: &model::CiTestPlan, format: OutputFormat) -> Result<(), SoldrErr
             println!("  workspace: {}", plan.workspace_root);
             println!("  host: {}", plan.host_triple);
             println!("  target: {}", plan.target_triple);
+            if plan.skip_attested_lint {
+                println!("  skip-attested-lint: true");
+            }
             if let Some(archive) = &plan.archive_file {
                 println!("  compile-only archive: {archive}");
             }

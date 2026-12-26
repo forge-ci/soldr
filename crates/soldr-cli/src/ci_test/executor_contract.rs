@@ -7,6 +7,9 @@ use crate::core::SoldrError;
 
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
+    if plan.skip_attested_lint {
+        return validate_skip_attested_lint_contract(plan);
+    }
     let mut expected = vec!["rustfmt", "lint-ci", "clippy"];
     expected.extend(
         plan.stages
@@ -178,4 +181,59 @@ pub(super) fn require_dependencies(stage: &Stage, expected: &[&str]) -> Result<(
         "soldr ci-test: stage `{}` dependency contract drift: expected {expected:?}, got {:?}",
         stage.name, stage.depends_on
     )))
+}
+
+fn validate_skip_attested_lint_contract(plan: &CiTestPlan) -> Result<(), SoldrError> {
+    let mut expected = vec!["nextest-compile"];
+    if plan.no_run {
+        expected.push("nextest-archive");
+    } else {
+        expected.push("nextest");
+    }
+    expected.extend(["cargo-deny-bans", "cargo-audit", "cargo-machete"]);
+    let actual: Vec<&str> = plan
+        .stages
+        .iter()
+        .map(|stage| stage.name.as_str())
+        .collect();
+    if actual != expected {
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "soldr ci-test: executor/stage inventory drift (--skip-attested-lint): expected {expected:?}, got {actual:?}"
+            ),
+        });
+    }
+    for (index, stage) in plan.stages.iter().enumerate() {
+        for dependency in &stage.depends_on {
+            if !plan.stages[..index]
+                .iter()
+                .any(|candidate| candidate.name == *dependency)
+            {
+                return Err(SoldrError::InvalidConfiguration {
+                    message: format!(
+                        "soldr ci-test: stage `{}` has missing or non-prior dependency `{dependency}`",
+                        stage.name
+                    ),
+                });
+            }
+        }
+    }
+    require_dependencies(stage_named(plan, "nextest-compile")?, &[])?;
+    let tail_dep = if plan.no_run {
+        require_dependencies(stage_named(plan, "nextest-archive")?, &["nextest-compile"])?;
+        "nextest-archive"
+    } else {
+        let nextest = stage_named(plan, "nextest")?;
+        require_dependencies(nextest, &["nextest-compile"])?;
+        if nextest.executes_compiler {
+            return Err(SoldrError::InvalidConfiguration {
+                message: "soldr ci-test: Nextest execution must not rebuild its planned test profile after nextest-compile; nested compiler fixtures launched by tests remain allowed".into(),
+            });
+        }
+        "nextest"
+    };
+    for name in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
+        require_dependencies(stage_named(plan, name)?, &[tail_dep])?;
+    }
+    Ok(())
 }

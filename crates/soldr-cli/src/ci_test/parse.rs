@@ -7,6 +7,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
     let mut scope = Scope::default();
     let mut requested_target = None;
     let mut no_run = false;
+    let mut skip_attested_lint = false;
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
@@ -19,6 +20,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
         match arg {
             "--explain-plan" => explain = true,
             "--no-run" => no_run = true,
+            "--skip-attested-lint" => skip_attested_lint = true,
             "--format" => {
                 let value = next("--format", &mut index)?;
                 format = parse_format(&value)?;
@@ -68,7 +70,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
             }
             _ => {
                 return Err(SoldrError::Other(format!(
-                    "soldr test: unsupported option {arg:?}; supported options include --target, --no-run, --package/-p, -E/--filter-expr, --features, --all-features, --no-default-features, and -- <nextest args>"
+                    "soldr test: unsupported option {arg:?}; supported options include --target, --no-run, --skip-attested-lint, --package/-p, -E/--filter-expr, --features, --all-features, --no-default-features, and -- <nextest args>"
                 )));
             }
         }
@@ -94,6 +96,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Invocation, SoldrError> {
         scope,
         requested_target,
         no_run,
+        skip_attested_lint,
     })
 }
 
@@ -207,6 +210,26 @@ mod tests {
         assert_eq!(
             parsed.scope.nextest_filter_args(),
             ["-E", "test(/^broker::/)", "--", "--nocapture"]
+        );
+    }
+
+    #[test]
+    fn accepts_skip_attested_lint_flag() {
+        let default = parse(&strings(&[])).unwrap();
+        assert!(!default.skip_attested_lint);
+
+        let skipped = parse(&strings(&[
+            "--skip-attested-lint",
+            "--no-run",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+        ]))
+        .unwrap();
+        assert!(skipped.skip_attested_lint);
+        assert!(skipped.no_run);
+        assert_eq!(
+            skipped.requested_target.as_deref(),
+            Some("x86_64-unknown-linux-gnu")
         );
     }
 }

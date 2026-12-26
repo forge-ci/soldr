@@ -223,6 +223,7 @@ jobs:
       run_lint_full_steps: ${{ steps.plan.outputs.run_lint_full_steps }}
       run_build_linux_x64: ${{ steps.plan.outputs.run_build_linux_x64 }}
       expected_lint_result: ${{ steps.plan.outputs.expected_lint_result }}
+      skip_attested_lint: ${{ steps.plan.outputs.skip_attested_lint }}
       run_signed_lint: ${{ steps.plan.outputs.run_signed_lint }}
       run_full_e2e: ${{ steps.plan.outputs.run_full_e2e }}
       run_test_tier: ${{ steps.plan.outputs.run_test_tier }}
@@ -620,6 +621,7 @@ jobs:
       target: x86_64-unknown-linux-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       dylint_test_targets: ${{ needs.ci-mode.outputs.mode == 'full' }}
+      skip_attested_lint: ${{ needs.ci-mode.outputs.skip_attested_lint == 'true' }}
       # No `source_driver_artifact_name`: under the serial gate the bootstrap
       # producer (e2e-cross-bootstrap-soldr) runs AFTER this job, so its
       # artifact can never exist yet and the opportunistic download only

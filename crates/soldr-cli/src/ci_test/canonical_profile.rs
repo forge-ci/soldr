@@ -140,6 +140,7 @@ mod tests {
             scope: Scope::default(),
             requested_target: None,
             no_run: false,
+            skip_attested_lint: false,
         }
     }
 

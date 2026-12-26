@@ -15,6 +15,10 @@ emits flat, mutually-exclusive boolean outputs:
   expression inside `lint`.
 - `run_build_linux_x64` + `expected_lint_result` (`'skipped'` or `'success'`) —
   replaces the 9-op mixed `&&`/`||` gate on `build-linux-x64`.
+- `skip_attested_lint` — `true` iff `pull_request` or `merge_group` with
+  `mode != full` and lint was already proven by `owner-attestation`/local-gate
+  (`skip_lint`) or hosted `Lint` (`owner_unattested`), allowing `soldr ci-test`
+  to omit duplicate Rust lint stages (soldr#5441).
 - `run_signed_lint`, `run_full_e2e`, `run_test_tier` — single-decision booleans
   for downstream CI lanes.
 
@@ -173,6 +177,7 @@ class CiPlan:
     run_lint_full_steps: bool
     run_build_linux_x64: bool
     expected_lint_result: ExpectedJobResult
+    skip_attested_lint: bool
     run_signed_lint: bool
     run_full_e2e: bool
     run_test_tier: bool
@@ -190,6 +195,7 @@ class CiPlan:
                 "expected_lint_result",
                 expected_result_wire(self.expected_lint_result),
             ),
+            OutputEntry("skip_attested_lint", bool_wire(self.skip_attested_lint)),
             OutputEntry("run_signed_lint", bool_wire(self.run_signed_lint)),
             OutputEntry("run_full_e2e", bool_wire(self.run_full_e2e)),
             OutputEntry("run_test_tier", bool_wire(self.run_test_tier)),
@@ -234,6 +240,18 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     expected_lint_result = (
         ExpectedJobResult.SKIPPED if skip_lint else ExpectedJobResult.SUCCESS
     )
+    # soldr#5441: omit duplicate Rust lint stages inside Linux x64 ci-test only
+    # on non-full PR / merge_group runs where lint was already proven by
+    # owner-attestation/local-gate (`skip_lint`) or hosted `Lint`
+    # (`owner_unattested`). External PRs (where `Lint` runs py-static + guards
+    # only), `ci-full`, `push` to main, schedules, and dispatches keep the full
+    # ci-test DAG.
+    skip_attested_lint = (
+        (not is_closed)
+        and (inp.mode is not CiModeKind.FULL)
+        and (inp.event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP))
+        and (skip_lint or owner_unattested)
+    )
     run_signed_lint = (
         (not is_closed)
         and (inp.event is CiEventKind.PUSH)
@@ -252,6 +270,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_lint_full_steps=run_lint_full_steps,
         run_build_linux_x64=run_build_linux_x64,
         expected_lint_result=expected_lint_result,
+        skip_attested_lint=skip_attested_lint,
         run_signed_lint=run_signed_lint,
         run_full_e2e=run_full_e2e,
         run_test_tier=run_test_tier,

@@ -91,6 +91,7 @@ pub(crate) struct Invocation {
     pub(crate) scope: Scope,
     pub(crate) requested_target: Option<String>,
     pub(crate) no_run: bool,
+    pub(crate) skip_attested_lint: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -102,6 +103,7 @@ pub(crate) struct CiTestPlan {
     pub(crate) host_triple: String,
     pub(crate) target_triple: String,
     pub(crate) no_run: bool,
+    pub(crate) skip_attested_lint: bool,
     pub(crate) archive_file: Option<String>,
     pub(crate) scope: PlanScope,
     pub(crate) domains: Vec<CompileDomain>,

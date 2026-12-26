@@ -504,9 +504,9 @@ pub(crate) enum Commands {
     #[command(alias = "ci-test")]
     Test {
         /// `--explain-plan [--format human|json]`, `--target`, `--no-run`,
-        /// scope/filter flags (`-p`/`--package`, `-E`/`--filter-expr`,
-        /// `--features`, `--all-features`, `--no-default-features`,
-        /// `-- <nextest args>`).
+        /// `--skip-attested-lint`, scope/filter flags (`-p`/`--package`,
+        /// `-E`/`--filter-expr`, `--features`, `--all-features`,
+        /// `--no-default-features`, `-- <nextest args>`).
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },

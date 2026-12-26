@@ -1195,6 +1195,7 @@ fn fixture_plan_with_dylint_trees(
         host_triple: "x86_64-unknown-linux-gnu".into(),
         target_triple: "x86_64-unknown-linux-gnu".into(),
         no_run: false,
+        skip_attested_lint: false,
         archive_file: None,
         scope: PlanScope {
             packages: Vec::new(),
@@ -1389,5 +1390,111 @@ fn non_replayed_dylint_workspace_with_empty_analysis_tree_still_fails_closed() {
                 .contains("Dylint analysis target tree was not populated"),
             "{case}: unexpected error: {error}"
         );
+    }
+}
+
+fn stage_with_deps(name: &str, deps: &[&str], executes_compiler: bool) -> Stage {
+    let mut stage = test_stage(name);
+    stage.depends_on = deps.iter().map(|value| (*value).into()).collect();
+    stage.executes_compiler = executes_compiler;
+    stage
+}
+
+#[test]
+fn skip_attested_lint_contract_accepts_root_nextest_compile_and_rejects_lint_stages() {
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("fixture dir");
+    let mut plan = fixture_plan_with_dylint_trees(
+        directory.path(),
+        directory.path(),
+        directory.path(),
+        directory.path(),
+    );
+    plan.skip_attested_lint = true;
+    plan.stages = vec![
+        stage_with_deps("nextest-compile", &[], true),
+        stage_with_deps("nextest", &["nextest-compile"], false),
+        stage_with_deps("cargo-deny-bans", &["nextest"], false),
+        stage_with_deps("cargo-audit", &["nextest"], false),
+        stage_with_deps("cargo-machete", &["nextest"], false),
+    ];
+    validate_executor_contract(&plan).expect("valid --skip-attested-lint DAG");
+
+    // Compile-only (--no-run) wires nextest-archive directly after root nextest-compile.
+    let mut no_run_plan = fixture_plan_with_dylint_trees(
+        directory.path(),
+        directory.path(),
+        directory.path(),
+        directory.path(),
+    );
+    no_run_plan.skip_attested_lint = true;
+    no_run_plan.no_run = true;
+    no_run_plan.stages = vec![
+        stage_with_deps("nextest-compile", &[], true),
+        stage_with_deps("nextest-archive", &["nextest-compile"], true),
+        stage_with_deps("cargo-deny-bans", &["nextest-archive"], false),
+        stage_with_deps("cargo-audit", &["nextest-archive"], false),
+        stage_with_deps("cargo-machete", &["nextest-archive"], false),
+    ];
+    validate_executor_contract(&no_run_plan).expect("valid --no-run --skip-attested-lint DAG");
+
+    // Reject a lingering lint stage when skip_attested_lint is true.
+    let mut with_clippy = fixture_plan_with_dylint_trees(
+        directory.path(),
+        directory.path(),
+        directory.path(),
+        directory.path(),
+    );
+    with_clippy.skip_attested_lint = true;
+    with_clippy.stages = vec![
+        stage_with_deps("clippy", &[], true),
+        stage_with_deps("nextest-compile", &["clippy"], true),
+        stage_with_deps("nextest", &["nextest-compile"], false),
+        stage_with_deps("cargo-deny-bans", &["nextest"], false),
+        stage_with_deps("cargo-audit", &["nextest"], false),
+        stage_with_deps("cargo-machete", &["nextest"], false),
+    ];
+    let err = validate_executor_contract(&with_clippy)
+        .expect_err("lingering clippy stage must be rejected");
+    assert!(err.to_string().contains("inventory drift"), "{err}");
+
+    // Reject non-root nextest-compile when skip_attested_lint is true.
+    plan.stages[0].depends_on = vec!["clippy".into()];
+    let err =
+        validate_executor_contract(&plan).expect_err("non-root nextest-compile must be rejected");
+    assert!(err.to_string().contains("nextest-compile"), "{err}");
+}
+
+#[test]
+fn run_stage_with_hooks_brackets_nextest_and_closes_on_error() {
+    if !posix_fixture_available() {
+        return;
+    }
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("fixture dir");
+    let nextest = test_stage("nextest");
+
+    // Success path
+    let spawner = ScriptSpawner {
+        directory: directory.path(),
+        scripts: BTreeMap::from([("nextest".into(), "exit 0".into())]),
+    };
+    let mut hooks = RecordingHooks::default();
+    assert_eq!(
+        run_stage_with_hooks(&spawner, &nextest, &mut hooks).expect("ok"),
+        0
+    );
+    assert_eq!(hooks.events, ["before nextest", "after nextest"]);
+
+    // Spawn error and refused hook both close the hook cleanly.
+    for (script, refuse) in [("__spawn_error__", None), ("exit 0", Some("nextest"))] {
+        let spawner = ScriptSpawner {
+            directory: directory.path(),
+            scripts: BTreeMap::from([("nextest".into(), script.into())]),
+        };
+        let mut hooks = RecordingHooks {
+            refuse,
+            ..RecordingHooks::default()
+        };
+        run_stage_with_hooks(&spawner, &nextest, &mut hooks).expect_err("stage start should fail");
+        assert_eq!(hooks.events, ["before nextest", "after nextest"]);
     }
 }

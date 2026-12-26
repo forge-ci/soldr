@@ -893,3 +893,76 @@ fn high_cpu_hosts_and_runner_hints_bound_automatic_test_threads() {
     assert_eq!(nextest_test_threads_argument(&plan), "4");
     assert_eq!(object(&plan, "test_admission")["logical_cpus"], 4);
 }
+
+#[test]
+fn ci_test_skip_attested_lint_drops_lint_stages_and_promotes_nextest_compile_to_root() {
+    // Default plan remains 100% unchanged.
+    let default_plan = plan_json(&[]);
+    assert_eq!(default_plan["skip_attested_lint"], Value::Bool(false));
+    assert_eq!(stage_names(&default_plan).len(), 12);
+
+    // --skip-attested-lint omits rustfmt, lint-ci, clippy, and all dylint-* stages,
+    // promotes nextest-compile to a root stage, and preserves the policy tail.
+    let skipped = plan_json(&["--skip-attested-lint"]);
+    assert_eq!(skipped["skip_attested_lint"], Value::Bool(true));
+    assert_eq!(
+        stage_names(&skipped),
+        [
+            "nextest-compile",
+            "nextest",
+            "cargo-deny-bans",
+            "cargo-audit",
+            "cargo-machete",
+        ]
+    );
+    assert_eq!(
+        find_stage(&skipped, "nextest-compile")["depends_on"],
+        serde_json::json!([]),
+        "nextest-compile must be a root stage when --skip-attested-lint is passed"
+    );
+    assert_eq!(
+        find_stage(&skipped, "nextest")["depends_on"],
+        serde_json::json!(["nextest-compile"])
+    );
+    for policy in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
+        assert_eq!(
+            find_stage(&skipped, policy)["depends_on"],
+            serde_json::json!(["nextest"])
+        );
+    }
+    let domain_ids: Vec<&str> = array(&skipped, "domains")
+        .iter()
+        .filter_map(|domain| domain["id"].as_str())
+        .collect();
+    assert_eq!(domain_ids, ["stable"]);
+
+    // --no-run --skip-attested-lint wires nextest-archive directly after root nextest-compile.
+    let host = skipped["host_triple"].as_str().expect("host triple");
+    let no_run_skipped = plan_json(&["--no-run", "--skip-attested-lint", "--target", host]);
+    assert_eq!(no_run_skipped["skip_attested_lint"], Value::Bool(true));
+    assert_eq!(no_run_skipped["no_run"], Value::Bool(true));
+    assert_eq!(
+        stage_names(&no_run_skipped),
+        [
+            "nextest-compile",
+            "nextest-archive",
+            "cargo-deny-bans",
+            "cargo-audit",
+            "cargo-machete",
+        ]
+    );
+    assert_eq!(
+        find_stage(&no_run_skipped, "nextest-compile")["depends_on"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        find_stage(&no_run_skipped, "nextest-archive")["depends_on"],
+        serde_json::json!(["nextest-compile"])
+    );
+    for policy in ["cargo-deny-bans", "cargo-audit", "cargo-machete"] {
+        assert_eq!(
+            find_stage(&no_run_skipped, policy)["depends_on"],
+            serde_json::json!(["nextest-archive"])
+        );
+    }
+}
