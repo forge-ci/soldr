@@ -8,9 +8,10 @@
 
 mod signal_targets_tests {
     use crate::daemon::lifecycle::*;
+    use running_process::SpawnedChild;
     use soldr_core::core::{CommandEnvExt as _, SoldrPaths};
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
+    use std::process::Command;
     use std::time::{Duration, Instant};
 
     const ROLE_FILE: &str = "soldr5309-role";
@@ -116,18 +117,24 @@ mod signal_targets_tests {
             Self { temp }
         }
 
-        fn spawn(&self, name: &str, role: &str) -> (Child, PathBuf) {
+        fn spawn(&self, name: &str, role: &str) -> (SpawnedChild, PathBuf) {
             let dir = self.temp.path().join(name);
             std::fs::create_dir_all(&dir).expect("role dir");
             std::fs::write(dir.join(ROLE_FILE), role).expect("role");
-            let child = Command::new(self.temp.path().join("soldr"))
+            let mut command = Command::new(self.temp.path().join("soldr"));
+            command
                 .args([ENTRY, "--exact", "--test-threads=1"])
                 .current_dir(&dir)
                 .env_key(soldr_core::core::EnvKey::SoldrAllowEphemeralDisplace, "1")
-                .env_remove_key(soldr_core::core::EnvKey::SoldrBrokerService)
-                .stdout(Stdio::null())
-                .spawn()
-                .expect("spawn child");
+                .env_remove_key(soldr_core::core::EnvKey::SoldrBrokerService);
+            let stdio = running_process::SpawnStdio {
+                stdin: running_process::StdioSource::Null,
+                stdout: running_process::StdioSource::Null,
+                stderr: running_process::StdioSource::Parent,
+                drain_timeout: None,
+                show_console: false,
+            };
+            let child = running_process::spawn(&mut command, stdio).expect("spawn child");
             (child, dir)
         }
 
@@ -135,7 +142,7 @@ mod signal_targets_tests {
         fn run_caller(&self, role: &str) {
             let (mut caller, dir) = self.spawn("caller", role);
             let status = caller.wait().expect("caller");
-            assert!(status.success(), "the caller was signalled: {status}");
+            assert_eq!(status, 0, "the caller was signalled: exit {status}");
             assert!(dir.join("survived").exists(), "the child entry did not run");
         }
 
@@ -153,7 +160,7 @@ mod signal_targets_tests {
         }
     }
 
-    struct Victim(Child);
+    struct Victim(SpawnedChild);
 
     impl Victim {
         fn assert_alive(&mut self) {
