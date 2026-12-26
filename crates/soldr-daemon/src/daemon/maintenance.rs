@@ -3,7 +3,6 @@
 use crate::cache_lib::build_active::MaintenanceLease;
 use crate::cache_lib::gc::{self, GcOptions};
 use crate::cache_lib::state_store::{BuildsDomain, DbPath};
-use crate::cache_lib::target_lease::BuildsInRoot;
 use crate::cache_lib::target_registry::TargetRegistry;
 use crate::core::SoldrPaths;
 #[cfg(test)]
@@ -34,6 +33,7 @@ mod persistence;
 mod retired_status;
 mod state_db_purge;
 mod toolchain_backfill;
+mod workspace_targets;
 pub use activity::MaintenanceActivity;
 use persistence::{
     atomic_write, filesystem_space, maintenance_dir, persist_status, read_last_full,
@@ -42,6 +42,7 @@ use persistence::{
 };
 #[cfg(test)]
 use persistence::{carry_forward_zccache_measurement, full_attempt_marker_path, full_marker_path};
+use workspace_targets::sweep_workspace_targets;
 
 pub const PRESSURE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 pub const FULL_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -850,81 +851,6 @@ fn run_local_components(
         out.verdicts = state_db_purge::run_verdicts_sweep(paths, now, &policy_actions);
     }
     out
-}
-
-/// The daemon's periodic `target/` eviction pass.
-///
-/// Snapshot-and-release, scan/delete, then bounded bookkeeping (#2224).
-/// SQLite connections no longer own redb's exclusive whole-file lock.
-/// Keeping the filesystem phase outside database work still prevents an
-/// unbounded scan or deletion from extending a write transaction; an open
-/// connection by itself does not exclude other readers or writers.
-pub(crate) fn sweep_workspace_targets(
-    paths: &SoldrPaths,
-    config: &crate::core::SoldrConfig,
-    kind: MaintenanceKind,
-    held: Option<&MaintenanceLease>,
-    give_way: &dyn Fn() -> bool,
-) -> ComponentOutcome {
-    let db_path = crate::cache_lib::targets_db_path(paths);
-    let options = GcOptions {
-        older_than_seconds: if kind == MaintenanceKind::Full {
-            FULL_STALE_AGE.as_secs()
-        } else {
-            PRESSURE_STALE_AGE.as_secs()
-        }
-        .max(config.auto_gc.min_age_secs),
-        larger_than_bytes: 0,
-        dev_roots: configured_gc_roots(config),
-        dry_run: false,
-    };
-    // Phase 1 — open, snapshot the rows, drop the handle before returning.
-    let report = match gc::scan_released(&db_path, &options) {
-        Ok(report) => report,
-        Err(error) => {
-            return ComponentOutcome {
-                error: Some(error.to_string()),
-                ..ComponentOutcome::default()
-            };
-        }
-    };
-    // Phase 2 — sizing and recursive deletion, with no database handle
-    // held. The long, unbounded part of the sweep lives entirely here.
-    fs_phase_barrier();
-    let outcomes: Vec<_> = report
-        .candidates
-        .into_iter()
-        .take_while(|_| !give_way() && !crate::cache_lib::build_active::any_waiting(paths))
-        .map(|candidate| {
-            let builds = held.map_or(BuildsInRoot::AnyKeeps, BuildsInRoot::Held);
-            gc::delete_candidate_dir(paths, candidate, builds)
-        })
-        .collect();
-    // Phase 3 — bounded reopen: every directory is already gone, so this
-    // is one write txn per deleted row and nothing else.
-    let registry = match TargetRegistry::open(&db_path) {
-        Ok(registry) => registry,
-        Err(error) => {
-            return ComponentOutcome {
-                error: Some(error.to_string()),
-                ..ComponentOutcome::default()
-            };
-        }
-    };
-    let applied = gc::apply_purge_outcomes(&registry, outcomes);
-    drop(registry);
-    match applied {
-        Ok(report) => ComponentOutcome {
-            items_removed: report.succeeded_count as u64,
-            bytes_reclaimed: report.reclaimed_bytes,
-            error: (report.failed_count > 0)
-                .then(|| format!("{} workspace target deletion errors", report.failed_count)),
-        },
-        Err(error) => ComponentOutcome {
-            error: Some(error.to_string()),
-            ..ComponentOutcome::default()
-        },
-    }
 }
 
 /// Test seam marking the start of the handle-free filesystem phase.

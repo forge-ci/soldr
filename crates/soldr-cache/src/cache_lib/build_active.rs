@@ -58,9 +58,10 @@ fn maintenance_holder_path(paths: &SoldrPaths) -> PathBuf {
 
 /// Whether the build holding a lease also holds a `target/` lease on what it
 /// writes. Stale and pressure GC defer only to builds that do not (soldr#5327).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TargetLeases {
     Taken,
+    #[default]
     NotDeclared,
 }
 
