@@ -208,6 +208,7 @@ pub(super) fn run_verdicts_sweep(
     paths: &SoldrPaths,
     now: SystemTime,
     policy_actions: &[crate::cache_lib::gc_policy::EvictionAction],
+    shutdown: &ShutdownSignal,
 ) -> ComponentOutcome {
     let Some(action) = policy_actions
         .iter()
@@ -215,7 +216,7 @@ pub(super) fn run_verdicts_sweep(
     else {
         return ComponentOutcome::default();
     };
-    let verdicts = crate::cache_lib::verdict_gc::sweep(
+    let verdicts = crate::cache_lib::verdict_gc::sweep_yielding(
         paths,
         now,
         action
@@ -223,6 +224,7 @@ pub(super) fn run_verdicts_sweep(
             .unwrap_or(crate::cache_lib::gc_policy::VERDICTS_FULL_AGE),
         action.size_cap,
         action.keep_newest,
+        &|| shutdown.is_requested(),
     );
     ComponentOutcome {
         items_removed: verdicts.removed,

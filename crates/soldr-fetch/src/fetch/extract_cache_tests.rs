@@ -207,3 +207,86 @@ fn extract_options_and_version_publish_distinct_trees() {
         assert_eq!(fs::read_to_string(payload).unwrap(), key);
     }
 }
+
+#[test]
+fn format_windows_extended_path_handles_drive_unc_relative_and_idempotency() {
+    assert_eq!(
+        format_windows_extended_path(r"C:\Users\runner\.soldr\bin\syslib\mingw-w64-gcc"),
+        r"\\?\C:\Users\runner\.soldr\bin\syslib\mingw-w64-gcc"
+    );
+    assert_eq!(
+        format_windows_extended_path("C:/Users/runner/a/./b/../c/header.h"),
+        r"\\?\C:\Users\runner\a\c\header.h"
+    );
+    assert_eq!(format_windows_extended_path(r"C:\"), r"\\?\C:\");
+    assert_eq!(
+        format_windows_extended_path(r"\\server\share\dir\sub\file.txt"),
+        r"\\?\UNC\server\share\dir\sub\file.txt"
+    );
+    assert_eq!(
+        format_windows_extended_path("//server/share/a/./b/../file.txt"),
+        r"\\?\UNC\server\share\a\file.txt"
+    );
+    // Already-prefixed extended and device paths are idempotent.
+    assert_eq!(
+        format_windows_extended_path(r"\\?\C:\already\extended\path"),
+        r"\\?\C:\already\extended\path"
+    );
+    assert_eq!(
+        format_windows_extended_path(r"\\?\UNC\server\share\already"),
+        r"\\?\UNC\server\share\already"
+    );
+    assert_eq!(
+        format_windows_extended_path(r"\\.\pipe\soldr-daemon"),
+        r"\\.\pipe\soldr-daemon"
+    );
+    // Relative and POSIX paths are left untouched.
+    assert_eq!(
+        format_windows_extended_path("relative/path/file.h"),
+        "relative/path/file.h"
+    );
+    assert_eq!(
+        format_windows_extended_path("/home/runner/.soldr/bin/syslib"),
+        "/home/runner/.soldr/bin/syslib"
+    );
+}
+
+#[test]
+fn copy_tree_handles_deeply_nested_paths_exceeding_max_path() {
+    let src = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dst_linked = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dst_independent = kernal_api::fs::TemporaryDirectory::new().unwrap();
+
+    // Construct a deeply nested tree mirroring MinGW's C++ stdlib headers
+    // whose full path exceeds Windows' legacy 260-character MAX_PATH limit.
+    let mut rel = PathBuf::from("package/x86_64-w64-mingw32/include/c++/15.3.0");
+    for segment in [
+        "experimental_long_subdir_segment_alpha_0001",
+        "experimental_long_subdir_segment_beta_0002",
+        "experimental_long_subdir_segment_gamma_0003",
+        "experimental_long_subdir_segment_delta_0004",
+        "experimental_long_subdir_segment_epsilon_0005",
+    ] {
+        rel.push(segment);
+    }
+    let rel_file = rel.join("very_long_standard_library_header_name.hpp");
+    let src_file = src.path().join(&rel_file);
+    assert!(
+        src_file.as_os_str().len() > 260,
+        "test fixture path must exceed 260 chars (got {})",
+        src_file.as_os_str().len()
+    );
+    fs::create_dir_all(to_windows_long_path(src_file.parent().unwrap())).unwrap();
+    fs::write(to_windows_long_path(&src_file), b"// mingw deep header\n").unwrap();
+
+    copy_tree(src.path(), dst_linked.path(), false).unwrap();
+    let copied_linked = to_windows_long_path(&dst_linked.path().join(&rel_file));
+    assert_eq!(fs::read(&copied_linked).unwrap(), b"// mingw deep header\n");
+
+    copy_tree(src.path(), dst_independent.path(), true).unwrap();
+    let copied_independent = to_windows_long_path(&dst_independent.path().join(&rel_file));
+    assert_eq!(
+        fs::read(&copied_independent).unwrap(),
+        b"// mingw deep header\n"
+    );
+}

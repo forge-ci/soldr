@@ -184,10 +184,8 @@ pub async fn ensure_syslib_bundle(
         .parent()
         .ok_or_else(|| SoldrError::Archive("syslib install path has no parent".into()))?;
     std::fs::create_dir_all(install_parent)?;
-    let staging = kernal_api::fs::TemporaryDirectory::in_directory(
-        install_parent,
-        &format!(".{lib}-{version}-{slug}.staging-"),
-    )?;
+    let staging =
+        kernal_api::fs::TemporaryDirectory::in_directory(install_parent, staging_dir_prefix())?;
     super::extract_cache::catalogue(
         paths,
         &entry,
@@ -219,6 +217,15 @@ pub async fn ensure_syslib_bundle(
         eprintln!("soldr: extracted syslib to {}", sysroot.display());
     }
     Ok(sysroot)
+}
+
+/// Staging directory prefix inside `install_parent` (`.../syslib/<lib>/<version>`).
+///
+/// Repeating `{lib}-{version}-{slug}` inflated Windows staging paths close to
+/// `MAX_PATH` for deep toolchains like `mingw-w64-gcc` (soldr#5401). Keep the
+/// `.staging-` prefix shared with the rest of `soldr-fetch`.
+pub(crate) fn staging_dir_prefix() -> &'static str {
+    ".staging-"
 }
 
 /// Acquire a **blocking** exclusive cross-process lock for an install
@@ -436,5 +443,30 @@ mod tests {
         for message in [&ingestion_gap, &never_loaded] {
             assert!(message.contains("zstd/1.5.6/linux-x64-gnu"), "{message}");
         }
+    }
+
+    #[test]
+    fn staging_dir_prefix_does_not_duplicate_syslib_tuple() {
+        let lib = "mingw-w64-gcc";
+        let version = "15.3.0posix-14.0.0-msvcrt-r1";
+        let slug = "windows-x64-gnu";
+        let legacy = format!(".{lib}-{version}-{slug}.staging-");
+        let prefix = staging_dir_prefix();
+        assert!(
+            prefix.starts_with(".staging-"),
+            "staging prefix must remain compatible with .staging-* sweepers: {prefix}"
+        );
+        assert!(!prefix.contains(lib), "must not duplicate lib: {prefix}");
+        assert!(
+            !prefix.contains(version),
+            "must not duplicate version: {prefix}"
+        );
+        assert!(!prefix.contains(slug), "must not duplicate slug: {prefix}");
+        assert!(
+            prefix.len() < legacy.len(),
+            "staging prefix must be strictly shorter than legacy {legacy} ({} >= {})",
+            prefix.len(),
+            legacy.len()
+        );
     }
 }

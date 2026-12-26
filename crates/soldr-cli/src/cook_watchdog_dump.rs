@@ -245,11 +245,67 @@ pub(crate) fn run_dumps_command(command: DumpsSubcommand) -> Result<(), crate::c
     Ok(())
 }
 
+/// Whether the current test binary was invoked to run a single `--exact` test
+/// in isolation (as `cargo nextest` or an isolated child spawn does) rather
+/// than sharing a process with sibling lib tests (soldr#5380).
+#[cfg(test)]
+pub(crate) fn running_in_isolated_test_process() -> bool {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    is_isolated_test_argv(&args)
+}
+
+#[cfg(test)]
+fn is_isolated_test_argv<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool {
+    let mut has_exact = false;
+    let mut positional_filters = 0usize;
+    let mut skip_next_value = false;
+    for raw in args {
+        let arg = raw.as_ref();
+        if skip_next_value {
+            skip_next_value = false;
+            continue;
+        }
+        if arg == "--" {
+            continue;
+        }
+        if arg == "--exact" {
+            has_exact = true;
+            continue;
+        }
+        if matches!(
+            arg.to_str(),
+            Some(
+                "--test-threads"
+                    | "--format"
+                    | "--color"
+                    | "--logfile"
+                    | "--skip"
+                    | "--shuffle-seed"
+            )
+        ) {
+            skip_next_value = true;
+            continue;
+        }
+        if arg.to_str().is_some_and(|s| s.starts_with('-')) {
+            continue;
+        }
+        positional_filters += 1;
+    }
+    has_exact && positional_filters == 1
+}
+
 /// Terminate every descendant of this process (the cook subprocess tree).
 /// Best-effort: a process that already exited or refuses signals is simply
 /// skipped, because the caller is already returning a hard error either way.
 #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub(crate) fn terminate_cook_descendants() {
+    #[cfg(test)]
+    assert!(
+        running_in_isolated_test_process(),
+        "terminate_cook_descendants() signals every descendant of the current process and \
+         must not run in a shared libtest process (soldr#5380); spawn the test in its own \
+         isolated `--exact <test_name>` child process"
+    );
     let table = metadata::snapshot();
     let current = std::process::id();
     // Capture each descendant before signaling anything, while the observed
@@ -504,6 +560,59 @@ mod tests {
         );
         assert_eq!(services.len(), 1);
         assert_eq!(services[0].pid, 21);
+    }
+
+    #[test]
+    fn isolated_test_argv_requires_single_exact_filter() {
+        assert!(!is_isolated_test_argv::<&str>(&[]));
+        assert!(!is_isolated_test_argv(&["cook_watchdog"]));
+        assert!(!is_isolated_test_argv(&["--exact"]));
+        assert!(!is_isolated_test_argv(&["--exact", "test_a", "test_b"]));
+        assert!(is_isolated_test_argv(&[
+            "--exact",
+            "cook_watchdog::tests::run_with_watchdog_times_out_on_genuine_silence",
+            "--nocapture",
+        ]));
+        assert!(is_isolated_test_argv(&[
+            "--exact",
+            "cook_watchdog::tests::run_with_watchdog_times_out_on_genuine_silence",
+            "--test-threads",
+            "1",
+        ]));
+    }
+
+    /// soldr#5380: `terminate_cook_descendants` must refuse to run inside a
+    /// shared libtest process so it can never SIGTERM sibling tests' children.
+    #[test]
+    fn terminate_cook_descendants_refuses_shared_test_process() {
+        if !running_in_isolated_test_process() {
+            let panicked = std::panic::catch_unwind(terminate_cook_descendants);
+            assert!(
+                panicked.is_err(),
+                "terminate_cook_descendants must refuse to run in a shared libtest process"
+            );
+            return;
+        }
+        // When invoked under `cargo nextest` or `--exact`, re-invoke without
+        // `--exact` so the refusal guard is exercised in a shared-mode argv.
+        let mut child =
+            std::process::Command::new(std::env::current_exe().expect("test executable"));
+        child.args([
+            "cook_watchdog_dump::tests::terminate_cook_descendants_refuses_shared_test_process",
+            "--nocapture",
+        ]);
+        let output = crate::core::command_output_with_timeout(
+            &mut child,
+            "terminate_cook_descendants_refuses_shared_test_process",
+        )
+        .expect("spawn shared-mode refusal check");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "shared-mode refusal check failed (status={:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status
+        );
     }
 }
 

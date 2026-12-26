@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{atomic_write, store_marker_dir, unix_millis, FULL_INTERVAL};
+use super::{atomic_write, store_marker_dir, unix_millis, ShutdownSignal, FULL_INTERVAL};
 
 #[derive(Clone, Default)]
 pub struct MaintenanceActivity {
@@ -20,8 +20,12 @@ pub struct MaintenanceActivity {
 
 pub(super) async fn acquire_after_store_pass(
     paths: &SoldrPaths,
+    shutdown: &ShutdownSignal,
     store: impl Future<Output = ()>,
 ) -> io::Result<Option<MaintenanceLease>> {
+    if shutdown.is_requested() {
+        return Ok(None);
+    }
     let Some(probe) =
         MaintenanceLease::try_acquire_with_reason(paths, "daemon cache maintenance probe")?
     else {
@@ -31,6 +35,9 @@ pub(super) async fn acquire_after_store_pass(
     // the lease after that pass, before touching the build's local files.
     drop(probe);
     store.await;
+    if shutdown.is_requested() {
+        return Ok(None);
+    }
     MaintenanceLease::try_acquire_with_reason(paths, "daemon cache maintenance")
 }
 
@@ -91,6 +98,30 @@ impl MaintenanceActivity {
             let _activity = activity;
             work.await
         })
+    }
+
+    /// Run an embedded store pass while observing `shutdown` cooperatively
+    /// (soldr#5398). Dropping the waiter on shutdown leaves the spawned task
+    /// alive (`is_active() == true`) so `shutdown_compile_service` can latch
+    /// zccache's own shutdown flag and drain `disk_maintenance` before flush.
+    pub(super) async fn await_store_or_shutdown<F>(
+        &self,
+        shutdown: &ShutdownSignal,
+        work: F,
+    ) -> Option<Result<F::Output, kernal_api::rt::tokio::task::JoinError>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        if shutdown.is_requested() {
+            return None;
+        }
+        let mut handle = self.store(work);
+        kernal_api::rt::tokio::select! {
+            biased;
+            _ = shutdown.wait() => None,
+            outcome = &mut handle => Some(outcome),
+        }
     }
 
     pub(super) async fn worker<T: Send + 'static>(
@@ -183,7 +214,8 @@ mod tests {
     async fn store_pass_leaves_the_maintenance_lease_available() {
         let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
-        let acquired = acquire_after_store_pass(&paths, async {
+        let shutdown = ShutdownSignal::default();
+        let acquired = acquire_after_store_pass(&paths, &shutdown, async {
             assert!(MaintenanceLease::try_acquire(&paths).unwrap().is_some());
         })
         .await
@@ -196,8 +228,9 @@ mod tests {
     async fn local_sweep_defers_to_a_build_started_during_the_store_pass() {
         let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let paths = SoldrPaths::with_root(temp.path().to_path_buf());
+        let shutdown = ShutdownSignal::default();
         let mut build = None;
-        let acquired = acquire_after_store_pass(&paths, async {
+        let acquired = acquire_after_store_pass(&paths, &shutdown, async {
             build = Some(BuildRootLease::acquire(&paths).unwrap());
         })
         .await

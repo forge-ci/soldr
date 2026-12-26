@@ -57,11 +57,18 @@ fn sweep_subdir(
     max_age: Duration,
     size_cap: Option<u64>,
     keep_newest: usize,
+    should_stop: &dyn Fn() -> bool,
     report: &mut VerdictGcReport,
 ) {
+    if should_stop() {
+        return;
+    }
     let entries = collect_entries(dir);
     let mut kept_bytes: u64 = 0;
     for (idx, entry) in entries.into_iter().enumerate() {
+        if should_stop() {
+            return;
+        }
         let too_old = now
             .duration_since(entry.mtime)
             .is_ok_and(|age| age >= max_age);
@@ -92,7 +99,23 @@ pub fn sweep(
     size_cap: Option<u64>,
     keep_newest: u32,
 ) -> VerdictGcReport {
+    sweep_yielding(paths, now, max_age, size_cap, keep_newest, &|| false)
+}
+
+/// Sweep `<paths.root>/verdicts/`, stopping cooperatively between entries when
+/// `should_stop` returns `true` (soldr#5398).
+pub fn sweep_yielding(
+    paths: &SoldrPaths,
+    now: SystemTime,
+    max_age: Duration,
+    size_cap: Option<u64>,
+    keep_newest: u32,
+    should_stop: &dyn Fn() -> bool,
+) -> VerdictGcReport {
     let mut report = VerdictGcReport::default();
+    if should_stop() {
+        return report;
+    }
     let root = paths.root.join("verdicts");
     if !root.is_dir() {
         return report;
@@ -104,6 +127,7 @@ pub fn sweep(
         max_age,
         size_cap,
         keep,
+        should_stop,
         &mut report,
     );
     sweep_subdir(
@@ -112,8 +136,12 @@ pub fn sweep(
         max_age,
         size_cap,
         keep,
+        should_stop,
         &mut report,
     );
+    if should_stop() {
+        return report;
+    }
     let seen = root.join("seen.jsonl");
     if let Ok(meta) = std::fs::metadata(&seen) {
         if meta.len() > MAX_SEEN_BYTES {

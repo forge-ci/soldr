@@ -326,6 +326,14 @@ fn local_components_succeeded(status: &MaintenanceStatus) -> bool {
         .all(|component| component.error.is_none())
 }
 
+fn stopped_outcome(mut status: MaintenanceStatus) -> RunOnceOutcome {
+    status.deferred_reason = Some("stopped_before_completion".to_string());
+    RunOnceOutcome {
+        status,
+        lease_acquired: false,
+    }
+}
+
 async fn run_once_with_lease_state(
     context: &MaintenanceContext,
     kind: MaintenanceKind,
@@ -335,13 +343,15 @@ async fn run_once_with_lease_state(
 ) -> RunOnceOutcome {
     let _activity = context.activity.enter();
     let mut status = MaintenanceStatus::new(context, kind, now);
+    if context.shutdown.is_requested() {
+        return stopped_outcome(status);
+    }
     let previous = read_status(&context.paths);
-    let previous_deferrals = previous
+    status.consecutive_full_deferrals = previous
         .as_ref()
         .map_or(0, |previous| previous.consecutive_full_deferrals);
-    status.consecutive_full_deferrals = previous_deferrals;
     retired_status::measure_retired(context, &mut status);
-    let acquire = activity::acquire_after_store_pass(&context.paths, async {
+    let acquire = activity::acquire_after_store_pass(&context.paths, &context.shutdown, async {
         let full = kind == MaintenanceKind::Full
             && (!scheduled || activity::claim_full_store_attempt(&context.paths, now));
         measure_store(context, full, now, &mut status).await;
@@ -351,6 +361,10 @@ async fn run_once_with_lease_state(
         }
     })
     .await;
+    if context.shutdown.is_requested() {
+        drop(acquire);
+        return stopped_outcome(status);
+    }
     let maintenance_lease = match acquire {
         Ok(None) => {
             let previous = previous.as_ref();
@@ -412,7 +426,9 @@ async fn run_once_with_lease_state(
         .await;
     // `maintenance_lease` is dropped before eager prune starts so per-target
     // pruning never holds `root-maintenance.lock` (soldr#3809 / #4489).
-    run_eager_prune_pass(context, now, force_toolchain_backfill, &mut status).await;
+    if !context.shutdown.is_requested() {
+        run_eager_prune_pass(context, now, force_toolchain_backfill, &mut status).await;
+    }
     match local {
         Ok(local) => apply_local_outcomes(context, kind, now, scheduled, local, &mut status),
         Err(error) => {
@@ -454,7 +470,7 @@ async fn run_build_deferred_pass(
     let store_due = escape || store_pass_due(previous, now);
     let build_safe_due =
         escape || force_toolchain_backfill || build_safe_gc::is_due(&context.paths, now);
-    if store_due || build_safe_due {
+    if (store_due || build_safe_due) && !context.shutdown.is_requested() {
         build_safe_gc::run_deferred_build_safe_pass(
             context,
             kind,
@@ -465,10 +481,9 @@ async fn run_build_deferred_pass(
         )
         .await;
     }
-    // soldr#3809 / #4489: eager prune locks per target dir and never
-    // waits on host-wide `build_active`, so idle targets still prune
-    // while another checkout is actively building.
-    run_eager_prune_pass(context, now, force_toolchain_backfill, status).await;
+    if !context.shutdown.is_requested() {
+        run_eager_prune_pass(context, now, force_toolchain_backfill, status).await;
+    }
 }
 
 fn apply_local_outcomes(
@@ -582,12 +597,12 @@ pub async fn run_manual_root(root: PathBuf) -> Result<MaintenanceStatus, String>
         record_last_full(&paths, now).map_err(|error| error.to_string())?;
     }
     let status = persist_status(&paths, status).map_err(|error| error.to_string())?;
-    if let Ok(service) = Arc::try_unwrap(service) {
-        service
-            .shutdown(zccache::embedded::ShutdownMode::Graceful)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
+    service
+        .as_ref()
+        .clone()
+        .shutdown(zccache::embedded::ShutdownMode::Graceful)
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(status)
 }
 
@@ -625,16 +640,19 @@ async fn measure_store(
     now: SystemTime,
     status: &mut MaintenanceStatus,
 ) {
-    // Once started the store walk cannot be abandoned: dropping the wait would
-    // release the root while the walk still writes under it (soldr#5310).
     if context.shutdown.is_requested() {
         return;
     }
     let service = Arc::clone(&context.compile_service);
-    let report = context
+    let Some(report) = context
         .activity
-        .store(async move { service.maintain_disk(full).await })
-        .await;
+        .await_store_or_shutdown(&context.shutdown, async move {
+            service.maintain_disk(full).await
+        })
+        .await
+    else {
+        return;
+    };
     match report {
         Ok(Ok(report)) => {
             status.zccache = Some(report);
@@ -686,33 +704,7 @@ fn daemon_policy_actions(
     crate::cache_lib::gc_policy::plan(&crate::cache_lib::gc_policy::registry(), &policy_context)
 }
 
-/// Reclaim retired embedded stores and legacy identity roots, when the plan
-/// calls for it.
-fn legacy_zccache_outcome(
-    paths: &SoldrPaths,
-    kind: MaintenanceKind,
-    now: SystemTime,
-    policy_actions: &[crate::cache_lib::gc_policy::EvictionAction],
-) -> Option<ComponentOutcome> {
-    let action = policy_actions.iter().find(|action| {
-        action.category_id == crate::cache_lib::gc_policy::GcCategoryId::LegacyZccache
-    })?;
-    let default_age = if kind == MaintenanceKind::Full {
-        FULL_STALE_AGE
-    } else {
-        PRESSURE_STALE_AGE
-    };
-    let legacy = crate::zccache_embedded::sweep_legacy_cache_roots(
-        paths,
-        now,
-        action.older_than.unwrap_or(default_age),
-    );
-    Some(ComponentOutcome {
-        items_removed: legacy.removed as u64,
-        bytes_reclaimed: legacy.bytes_reclaimed,
-        error: (legacy.failed > 0).then(|| format!("{} legacy roots retained", legacy.failed)),
-    })
-}
+use retired_status::legacy_zccache_outcome;
 
 #[derive(Default)]
 struct LocalOutcomes {
@@ -751,10 +743,10 @@ fn run_local_components(
     use crate::cache_lib::gc_policy::GcCategoryId;
     let has_action =
         |id: GcCategoryId| policy_actions.iter().any(|action| action.category_id == id);
-    // soldr#3329: retired stores have zero hit value, so they are reclaimed
-    // before any collector that evicts live cache content.
-    if let Some(legacy) = legacy_zccache_outcome(paths, kind, now, &policy_actions) {
-        out.legacy_zccache = legacy;
+    if !shutdown.is_requested() {
+        if let Some(legacy) = legacy_zccache_outcome(paths, kind, now, &policy_actions) {
+            out.legacy_zccache = legacy;
+        }
     }
     // soldr#4518: throttled, build-safe toolchain dedupe backfill + GC.
     out.toolchain_store =
@@ -804,11 +796,11 @@ fn run_local_components(
 
     if has_action(GcCategoryId::Pep517Targets) && !shutdown.is_requested() {
         (out.pep517_targets, out.pep517_wheels) =
-            build_safe_gc::sweep_pep517(paths, now, &policy_actions);
+            build_safe_gc::sweep_pep517(paths, now, &policy_actions, &|| shutdown.is_requested());
     }
 
     if has_action(GcCategoryId::Trash) && !shutdown.is_requested() {
-        match crate::cache_lib::trash_gc::sweep_trash(paths) {
+        match crate::cache_lib::trash_gc::sweep_trash_yielding(paths, &|| shutdown.is_requested()) {
             Ok(trash) => {
                 out.trash.items_removed = trash.removed;
                 out.trash.error = (trash.retained > 0)
@@ -838,7 +830,7 @@ fn run_local_components(
         }
     }
     if !shutdown.is_requested() {
-        out.verdicts = state_db_purge::run_verdicts_sweep(paths, now, &policy_actions);
+        out.verdicts = state_db_purge::run_verdicts_sweep(paths, now, &policy_actions, shutdown);
     }
     out
 }
