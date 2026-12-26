@@ -505,6 +505,7 @@ env_keys! {
     SoldrLinker = "SOLDR_LINKER": Enum, owned, public, "Linker override for cargo builds (e.g. reld, lld, mold, default).";
     SoldrLintAdmissionTrace = "SOLDR_LINT_ADMISSION_TRACE": Bool, owned, internal, "Enable daemon-side lint admission queue observations (soldr#4218).";
     SoldrLintMaxCrossTargets = "SOLDR_LINT_MAX_CROSS_TARGETS": Int, owned, internal, "Maximum concurrent disjoint cross-target lint directories under target/lint-targets/.";
+    SoldrLintMemoryBudgetMib = "SOLDR_LINT_MEMORY_BUDGET_MIB": Int, owned, public, "Memory in MiB one `soldr lint` may plan with, its files in tmpfs included (default 16384 without a visible memory limit).";
     SoldrLintParallelism = "SOLDR_LINT_PARALLELISM": String, owned, internal, "Soldr configuration variable `SOLDR_LINT_PARALLELISM`.";
     SoldrLintPriority = "SOLDR_LINT_PRIORITY": Bool, owned, internal, "Prioritize lint compiler and resident work in daemon admission (soldr#4218).";
     SoldrLintPruneTargets = "SOLDR_LINT_PRUNE_TARGETS": Bool, owned, internal, "Prune ephemeral target/lint-targets/<tool>-<target> directories on check exit (defaults on when CI=true).";

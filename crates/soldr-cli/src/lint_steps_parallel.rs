@@ -11,6 +11,7 @@ use crate::cargo_front_door;
 use crate::cargo_front_door::porcelain_lint::{self, StepOutcome};
 use crate::core::CommandEnvExt as _;
 use crate::core::SoldrError;
+use crate::lint_memory::LintPlan;
 use crate::lint_steps::{
     cargo_step_command, describe_command, spawn_guarded, target_arg_value, PlannedStep,
 };
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 /// Finished Dylint directories of large workspaces reach 2.1 GiB (soldr#5338).
-const ESTIMATED_CROSS_TARGET_DIR_BYTES: u64 = 3 * GIB;
+pub(crate) const ESTIMATED_CROSS_TARGET_DIR_BYTES: u64 = 3 * GIB;
 const WORKSPACE_DISK_HEADROOM_BYTES: u64 = 2 * GIB;
 const CI_MAX_CROSS_TARGETS: usize = 2;
 /// Free space from which `CI_MAX_CROSS_TARGETS` no longer applies. Hosted
@@ -32,7 +33,6 @@ const CI_MAX_CROSS_TARGETS: usize = 2;
 const AMPLE_CI_DISK_BYTES: u64 = 128 * GIB;
 const DEFAULT_MAX_CROSS_TARGETS: usize = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-pub(crate) const LINT_PARALLELISM_ENV: &str = "SOLDR_LINT_PARALLELISM";
 
 /// A completed step from a parallel wave, preserving its original index in the
 /// wave so callers can record and report steps in deterministic planned order.
@@ -103,46 +103,6 @@ pub(crate) fn is_parallelizable_step(step: &PlannedStep) -> bool {
                 Some("clippy" | "dylint")
             )
     )
-}
-
-/// Compute bounded concurrency for a parallel lint wave from explicit override,
-/// host CPUs, and tightest available memory (cgroup + physical).
-pub(crate) fn resolve_lint_parallelism(wave_len: usize) -> usize {
-    if wave_len <= 1 {
-        return wave_len;
-    }
-    if let Some(explicit) = crate::core::EnvKey::SoldrLintParallelism
-        .var()
-        .ok()
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|&value| value > 0)
-    {
-        return explicit.min(wave_len);
-    }
-    let cpus = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(2);
-    let available_mem_bytes = crate::ci_test::test_admission::read_memory(None).available_bytes;
-    compute_lint_parallelism(wave_len, cpus, available_mem_bytes)
-}
-
-pub(crate) fn compute_lint_parallelism(
-    wave_len: usize,
-    cpus: usize,
-    available_mem_bytes: Option<u64>,
-) -> usize {
-    if wave_len <= 1 || cpus < 4 {
-        return wave_len.min(1);
-    }
-    // soldr#4778: drop the static `min(6, (cpus + 1) / 3)` worker cap so all
-    // ready lint checks can launch concurrently while `soldr-daemon` IPC
-    // admission (`Capacity` + PSI + `UnitMemoryHistory` + `HostSlotPool`)
-    // governs CPU and memory, keeping only the 4 GiB-per-worker memory floor.
-    let mem_cap = match available_mem_bytes {
-        Some(bytes) => usize::try_from((bytes / (4 * GIB)).max(1)).unwrap_or(usize::MAX),
-        None => 2,
-    };
-    mem_cap.min(wave_len).max(1)
 }
 
 /// Decide whether completed ephemeral `target/lint-targets/<tool>-<target>`
@@ -366,6 +326,7 @@ struct WaveLaunchContext<'a> {
     policy: crate::front_door_policy::FrontDoorPolicy,
     concurrency: usize,
     max_cross_targets: usize,
+    max_dylint_steps: usize,
     prune_ephemeral_targets: bool,
     verbose_progress: bool,
 }
@@ -459,7 +420,7 @@ pub(crate) fn run_parallel_wave(
     soldr: &Path,
     cwd: &Path,
     policy: crate::front_door_policy::FrontDoorPolicy,
-    concurrency: usize,
+    plan: &LintPlan,
     mut mode: WaveMode<'_>,
 ) -> Result<ParallelWaveOutcome, SoldrError> {
     let attesting = matches!(mode, WaveMode::Attestation(_));
@@ -467,7 +428,7 @@ pub(crate) fn run_parallel_wave(
         mode,
         WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Verbose)
     );
-    let concurrency = concurrency.max(1);
+    let concurrency = plan.lanes.max(1);
     let base_target_dir = find_base_target_dir(cwd);
     let max_cross_targets = resolve_max_cross_targets(concurrency, &base_target_dir);
     let prune_ephemeral_targets = prune_lint_targets_enabled();
@@ -477,6 +438,7 @@ pub(crate) fn run_parallel_wave(
         policy,
         concurrency,
         max_cross_targets,
+        max_dylint_steps: plan.dylint,
         prune_ephemeral_targets,
         verbose_progress,
     };
@@ -603,6 +565,14 @@ fn prep_failure(index: usize, step: &PlannedStep, target: &str, error: &str) -> 
     }
 }
 
+fn is_dylint_step(step: &PlannedStep) -> bool {
+    matches!(
+        step,
+        PlannedStep::Cargo { args, .. }
+            if cargo_front_door::first_cargo_subcommand(args) == Some("dylint")
+    )
+}
+
 fn can_launch_step(
     step: &PlannedStep,
     wave: &[&PlannedStep],
@@ -610,6 +580,15 @@ fn can_launch_step(
     ctx: &WaveLaunchContext<'_>,
     attesting: bool,
 ) -> bool {
+    if is_dylint_step(step) {
+        let active_dylint = active
+            .iter()
+            .filter(|child| is_dylint_step(wave[child.index]))
+            .count();
+        if active_dylint >= ctx.max_dylint_steps.max(1) {
+            return false;
+        }
+    }
     if disjoint_target_dir_for_step(step, ctx.base_target_dir).is_some() {
         let active_cross = active
             .iter()

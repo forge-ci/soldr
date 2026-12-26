@@ -445,13 +445,14 @@ fn run_porcelain_parallel_wave(
     outcomes: &mut Vec<StepOutcome>,
 ) -> Result<Option<porcelain_lint::StepMark>, SoldrError> {
     let wave: Vec<&PlannedStep> = wave_steps.iter().collect();
-    let concurrency = crate::lint_steps_parallel::resolve_lint_parallelism(wave.len());
+    let plan = crate::lint_memory::resolve_lint_plan(wave.len(), cwd)?;
+    log.note(&plan.note)?;
     let wave_outcome = crate::lint_steps_parallel::run_parallel_wave(
         &wave,
         soldr,
         cwd,
         policy,
-        concurrency,
+        &plan,
         crate::lint_steps_parallel::WaveMode::Standard(
             crate::front_door_policy::ProgressVerbosity::Quiet,
         ),
@@ -488,13 +489,14 @@ fn run_planned_parallel_wave(
     evidence: &mut Vec<crate::remote_build::attestation_v2::StepEvidence>,
 ) -> Result<Option<i32>, SoldrError> {
     let wave: Vec<&PlannedStep> = wave_steps.iter().collect();
-    let concurrency = crate::lint_steps_parallel::resolve_lint_parallelism(wave.len());
+    let plan = crate::lint_memory::resolve_lint_plan(wave.len(), cwd)?;
+    eprintln!("{}", plan.note);
     let wave_outcome = crate::lint_steps_parallel::run_parallel_wave(
         &wave,
         soldr,
         cwd,
         policy,
-        concurrency,
+        &plan,
         crate::lint_steps_parallel::WaveMode::Standard(
             crate::front_door_policy::ProgressVerbosity::Verbose,
         ),

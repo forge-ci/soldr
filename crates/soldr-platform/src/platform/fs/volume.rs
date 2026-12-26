@@ -1,6 +1,6 @@
 //! Volume identity and free-space probes.
 
-pub use crate::platform_imp::fs::volume::{free_bytes, identity, kind};
+pub use crate::platform_imp::fs::volume::{free_bytes, identity, kind, may_use_memory};
 
 /// What writing a hard link to a file on this volume costs (soldr#5193).
 ///
