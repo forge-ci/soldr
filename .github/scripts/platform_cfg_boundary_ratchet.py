@@ -53,65 +53,73 @@ SELECTION_SITE = "crates/soldr-platform/src/lib.rs"
 SOURCE_ROOT = Path("crates")
 
 
-def mask_comments_and_strings(source: str) -> str:  # noqa: C901
+_RUST_MASK_TOKEN_RE = re.compile(r'b?r(#*)"|//|/\*|"')
+_BLOCK_COMMENT_TOKEN_RE = re.compile(r"/\*|\*/")
+_STRING_END_RE = re.compile(r'(?:\\.|[^"\\])*\\?(?:"|$)', re.DOTALL)
+_STRING_MASK_INNER_RE = re.compile(r"\\.?|[^\n\\]+", re.DOTALL)
+
+
+def _blank_preserving_newlines(span: str) -> str:
+    if "\n" not in span:
+        return " " * len(span)
+    return "\n".join(" " * len(part) for part in span.split("\n"))
+
+
+def _mask_normal_string(span: str) -> str:
+    if "\\\n" not in span:
+        return _blank_preserving_newlines(span)
+    return " " + _STRING_MASK_INNER_RE.sub(
+        lambda match: " " * len(match.group(0)), span[1:]
+    )
+
+
+def _scan_block_comment_end(source: str, start: int) -> int:
+    depth = 1
+    cursor = start + 2
+    while depth > 0:
+        nested = _BLOCK_COMMENT_TOKEN_RE.search(source, cursor)
+        if nested is None:
+            return len(source)
+        depth += 1 if nested.group(0) == "/*" else -1
+        cursor = nested.end()
+    return cursor
+
+
+def mask_comments_and_strings(source: str) -> str:
     """Replace comments and string literals with whitespace (newlines kept)."""
     output: list[str] = []
-    index = 0
+    pos = 0
     length = len(source)
-    while index < length:
-        # Raw strings (including byte raw strings).
-        raw = re.match(r"b?r(#*)\"", source[index:])
-        if raw:
-            hashes = raw.group(1)
-            start = index
-            index += raw.end()
+    while pos < length:
+        match = _RUST_MASK_TOKEN_RE.search(source, pos)
+        if match is None:
+            output.append(source[pos:])
+            break
+        start = match.start()
+        if start > pos:
+            output.append(source[pos:start])
+        token = match.group(0)
+        if token == "//":
+            nl = source.find("\n", start + 2)
+            end = length if nl == -1 else nl
+            output.append(" " * (end - start))
+            pos = end
+        elif token == "/*":
+            end = _scan_block_comment_end(source, start)
+            output.append(_blank_preserving_newlines(source[start:end]))
+            pos = end
+        elif token == '"':
+            end_match = _STRING_END_RE.match(source, start + 1)
+            end = length if end_match is None else end_match.end()
+            output.append(_mask_normal_string(source[start:end]))
+            pos = end
+        else:
+            hashes = match.group(1) or ""
             terminator = '"' + hashes
-            end = source.find(terminator, index)
-            if end == -1:
-                end = length
-            else:
-                end += len(terminator)
-            for char in source[start:end]:
-                output.append("\n" if char == "\n" else " ")
-            index = end
-            continue
-        if source.startswith("//", index):
-            while index < length and source[index] != "\n":
-                output.append(" ")
-                index += 1
-            continue
-        if source.startswith("/*", index):
-            depth = 1
-            output.append("  ")
-            index += 2
-            while index < length and depth:
-                if source.startswith("/*", index):
-                    depth += 1
-                    output.append("  ")
-                    index += 2
-                elif source.startswith("*/", index):
-                    depth -= 1
-                    output.append("  ")
-                    index += 2
-                else:
-                    output.append("\n" if source[index] == "\n" else " ")
-                    index += 1
-            continue
-        if source[index] == '"':
-            output.append(" ")
-            index += 1
-            while index < length:
-                char = source[index]
-                output.append("\n" if char == "\n" else " ")
-                index += 1
-                if char == "\\" and index < length:
-                    output.append(" ")
-                    index += 1
-                elif char == '"':
-                    break
-            continue
-        output.append(source[index])
-        index += 1
+            found = source.find(terminator, match.end())
+            end = length if found == -1 else found + len(terminator)
+            output.append(_blank_preserving_newlines(source[start:end]))
+            pos = end
     return "".join(output)
 
 
@@ -119,14 +127,15 @@ def balanced_invocation(source: str, offset: int) -> str | None:
     """Return the balanced `(...)` clause starting at `offset`, if any."""
     depth = 0
     saw_open = False
-    for relative, char in enumerate(source[offset:]):
+    for index in range(offset, len(source)):
+        char = source[index]
         if char == "(":
             saw_open = True
             depth += 1
         elif char == ")" and saw_open:
             depth -= 1
             if depth == 0:
-                return source[offset : offset + relative + 1]
+                return source[offset : index + 1]
     return None
 
 
@@ -150,13 +159,16 @@ def platform_cfg_invocations(masked_source: str) -> list[str]:
     return invocations
 
 
+_CONCRETE_TREE_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(name) for name in CONCRETE_TREES) + r")\b"
+)
+
+
 def concrete_tree_references(masked_source: str) -> list[str]:
     """Direct references to the concrete implementation trees."""
-    references: list[str] = []
-    for name in CONCRETE_TREES:
-        for match in re.finditer(r"\b" + re.escape(name) + r"\b", masked_source):
-            references.append(match.group(0))
-    return references
+    if masked_source.find("platform_") == -1:
+        return []
+    return _CONCRETE_TREE_RE.findall(masked_source)
 
 
 def native_platform_references(masked_source: str) -> list[str]:
