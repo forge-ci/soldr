@@ -24,9 +24,12 @@ run-name: ${{ github.event_name == 'workflow_run' && format('ci-cost-parent-v1={
 
 on:
   push:
-    # Main pushes run ci.yml, which already calls ci-pre.yml first.
+    # Main pushes run ci.yml (with its end-of-run janitor), and merge-queue
+    # temporary branches (`gh-readonly-queue/**`) are swept after CI completes
+    # via `workflow_run` -> `queue-cache-sweep` (soldr#5391).
     branches-ignore:
       - main
+      - 'gh-readonly-queue/**'
   pull_request:
     types: [closed]
   # soldr#3342: main's CI saves its new run-ID-suffixed Tier-2 cache generation
@@ -45,10 +48,45 @@ permissions:
   actions: write
 
 jobs:
+  # Two-stage typed workflow decision (soldr#5391, #5404): compute one
+  # mutually-exclusive janitor plan in stdlib Python so downstream jobs read a
+  # single boolean and `workflow_dispatch` never races `ci-pre` against
+  # `queue-cache-sweep` on the `cache-janitor` concurrency group.
+  plan:
+    name: Plan cache maintenance
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run_ci_pre: ${{ steps.decide.outputs.run_ci_pre }}
+      run_janitor: ${{ steps.decide.outputs.run_janitor }}
+      run_queue_sweep: ${{ steps.decide.outputs.run_queue_sweep }}
+      run_closed_pr_cleanup: ${{ steps.decide.outputs.run_closed_pr_cleanup }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.repository.default_branch || github.sha }}
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/cache_budget_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+      - name: Evaluate cache budget plan
+        id: decide
+        run: python3 .github/scripts/cache_budget_plan.py --surface cache-budget
+
   ci-pre:
     name: CI Pre
-    if: ${{ github.event_name != 'pull_request' && github.event.workflow_run.event != 'merge_group' }}
+    needs: plan
+    if: ${{ needs.plan.outputs.run_ci_pre == 'true' }}
     uses: ./.github/workflows/ci-pre.yml
+    with:
+      run-janitor: ${{ needs.plan.outputs.run_janitor == 'true' }}
     permissions:
       contents: read
       actions: write
@@ -62,7 +100,8 @@ jobs:
   # too, so the sweep can be exercised without waiting for queue traffic.
   queue-cache-sweep:
     name: End-of-queue cache sweep
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'merge_group' }}
+    needs: plan
+    if: ${{ needs.plan.outputs.run_queue_sweep == 'true' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     concurrency:
@@ -95,7 +134,8 @@ jobs:
 
   closed-pr-cleanup:
     name: Delete closed PR caches
-    if: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' }}
+    needs: plan
+    if: ${{ needs.plan.outputs.run_closed_pr_cleanup == 'true' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
