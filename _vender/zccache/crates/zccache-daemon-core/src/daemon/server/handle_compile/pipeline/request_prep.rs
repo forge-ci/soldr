@@ -35,6 +35,7 @@ pub(super) struct ParsedRequestArguments {
     pub(super) dependency_mode: DependencyDiscoveryMode,
     pub(super) worktree_root: Option<NormalizedPath>,
     pub(super) effective_args: Vec<String>,
+    pub(super) rustc_injected_remap_len: usize,
     pub(super) request_cache_key_root: Option<NormalizedPath>,
 }
 
@@ -79,7 +80,10 @@ pub(super) async fn prepare_request_arguments(
         worktree_root.as_ref(),
     )
     .or(worktree_root);
-    let effective_args = effective_compile_args(
+    let EffectiveCompileArgs {
+        args: effective_args,
+        rustc_injected_remap_len,
+    } = effective_compile_args_with_meta(
         expanded_args,
         compiler_path,
         cwd,
@@ -124,6 +128,7 @@ pub(super) async fn prepare_request_arguments(
         dependency_mode,
         worktree_root,
         effective_args,
+        rustc_injected_remap_len,
         request_cache_key_root,
     })
 }
@@ -382,6 +387,7 @@ pub(super) async fn parse_single_compile_request(
     sid: &SessionId,
     compiler: &NormalizedPath,
     effective_args: &[String],
+    rustc_injected_remap_len: usize,
     raw_args: &[String],
     cwd: &Path,
     worktree_root: Option<&NormalizedPath>,
@@ -428,10 +434,17 @@ pub(super) async fn parse_single_compile_request(
                     &cwd_path,
                 )?;
             }
+            let direct_args = rustc_passthrough_args(
+                compiler.as_path(),
+                raw_args,
+                effective_args,
+                rustc_injected_remap_len,
+                true,
+            );
             let response = run_compiler_direct(
                 state,
                 compiler,
-                raw_args,
+                direct_args.as_ref(),
                 cwd,
                 &state.sessions,
                 sid,
@@ -542,10 +555,17 @@ pub(super) async fn parse_single_compile_request(
         record_session_stat(&state.sessions, sid, |tracker| {
             tracker.record_non_cacheable()
         });
+        let direct_args = rustc_passthrough_args(
+            compiler.as_path(),
+            raw_args,
+            effective_args,
+            rustc_injected_remap_len,
+            false,
+        );
         return Err(run_compiler_direct(
             state,
             compiler,
-            raw_args,
+            direct_args.as_ref(),
             cwd,
             &state.sessions,
             sid,
