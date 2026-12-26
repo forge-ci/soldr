@@ -35,6 +35,11 @@ on:
         required: false
         type: string
         default: ""
+      dylint_test_targets:
+        description: Also run Dylint on test targets (full CI only, soldr#5365)
+        required: false
+        type: boolean
+        default: false
       # soldr#1664 — `shared_key` input removed. It was `required: true`,
       # so every caller had to supply it, but the body never read it:
       # the cache step keys off `build-and-test-${{ inputs.target }}`
@@ -696,6 +701,21 @@ jobs:
             target/dylint/libraries
             target/dylint/target
           key: ${{ steps.dylint_trees.outputs.cache-primary-key }}
+
+      # soldr#5365: `./push` and `ci-test` run Dylint on lib and bin targets
+      # only (`dylint_targets`), to keep the push fast. Test targets are
+      # linted here, on the host, in full CI: a finding in test code shows up
+      # with the nightly run, a day later at most, not at the push. It runs
+      # after the Dylint tree saves so the saved trees do not grow.
+      - name: Dylint on test targets (full CI, host only)
+        if: inputs.dylint_test_targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset CARGO_BUILD_JOBS SOLDR_JOBS
+          source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
+          export SOLDR_RUSTC_WRAPPER="$source_soldr"
+          "$source_soldr" cargo dylint --all -- --workspace --lib --bins --tests
 
       - name: Stop canonical host CI cache
         id: host_ci_cache_stop

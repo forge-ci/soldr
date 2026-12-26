@@ -42,6 +42,9 @@ pub(crate) use soldr_core::test_util::TEST_PROCESS_ENV_LOCK;
 #[cfg(test)]
 pub(crate) type EnvVarGuard = soldr_core::test_util::ScopedEnv;
 
+#[cfg(test)]
+pub(crate) mod test_search_path;
+
 /// RAII guard that changes the process working directory for a test and
 /// restores it on drop (including unwind).
 ///

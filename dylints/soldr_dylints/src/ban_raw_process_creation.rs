@@ -142,9 +142,21 @@ fn filename_is_in_scope(normalized: &str) -> bool {
     let is_ui_fixture = normalized.starts_with("ui/") || normalized.contains("/ui/");
     let is_daemon_source = normalized.contains("/crates/soldr-daemon/src/")
         || normalized.starts_with("crates/soldr-daemon/src/");
-    let is_test_fixture =
-        normalized.contains("/crates/soldr-daemon/src/") && normalized.contains("/tests/");
+    let is_test_fixture = is_daemon_source && normalized.contains("/tests/");
     is_ui_fixture || (is_daemon_source && !is_test_fixture)
+}
+
+/// soldr#5365: workspace sources reach the lint as workspace-relative paths,
+/// so the daemon's `tests/` folders must be exempt in that form too.
+#[test]
+fn daemon_test_folders_are_exempt_for_relative_and_absolute_paths() {
+    for root in ["", "/work/soldr/"] {
+        let test =
+            format!("{root}crates/soldr-daemon/src/daemon/lifecycle/tests/signal_targets.rs");
+        assert!(!filename_is_in_scope(&test), "{test}");
+        let production = format!("{root}crates/soldr-daemon/src/daemon/lifecycle/mod.rs");
+        assert!(filename_is_in_scope(&production), "{production}");
+    }
 }
 
 #[test]

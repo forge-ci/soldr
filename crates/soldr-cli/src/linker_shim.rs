@@ -185,13 +185,14 @@ pub async fn materialize_linker_driver_shim_resolving(
         materialize_linker_driver_shim(paths, target, injection, None)?;
         return Ok(None);
     };
+    let search = crate::core::EnvKey::Path.get_os();
     let resolved = resolve_driver_clang(
         paths,
         LldNeed::new(driver_arg_needs_lld(driver_arg), rustc_supplies_lld),
         mode,
+        search.as_deref(),
     )
     .await?;
-    let search = crate::core::EnvKey::Path.get_os();
     let on_path = |name: &str| {
         search
             .as_deref()
@@ -434,14 +435,12 @@ async fn resolve_driver_clang(
     paths: &crate::core::SoldrPaths,
     need: LldNeed,
     mode: FetchMode,
+    search: Option<&std::ffi::OsStr>,
 ) -> Result<ResolvedClang, SoldrError> {
     // The one canonical install path (it carries the bundle revision, soldr#3810).
     let managed_complete = crate::fetch::managed_llvm_install_dir(paths).join(".complete");
-    let search = crate::core::EnvKey::Path.get_os();
-    let system_clang = search
-        .as_deref()
-        .and_then(|search| crate::exec_cmd::find_on_path("clang", search));
-    let usable_system_clang = usable_system_clang(system_clang.as_ref(), need, search.as_deref());
+    let system_clang = search.and_then(|search| crate::exec_cmd::find_on_path("clang", search));
+    let usable_system_clang = usable_system_clang(system_clang.as_ref(), need, search);
     if managed_complete.is_file()
         || crate::fetch::managed_llvm_lower_dir(paths).is_some()
         || crate::core::EnvKey::SoldrLlvmDir.get_os().is_some()
@@ -684,11 +683,13 @@ pub(crate) async fn resolve_driver_clang_for_tests(
     paths: &crate::core::SoldrPaths,
     needs_lld: bool,
     rustc_supplies_lld: bool,
+    search: &Path,
 ) -> Result<(PathBuf, bool), SoldrError> {
     resolve_driver_clang(
         paths,
         LldNeed::new(needs_lld, rustc_supplies_lld),
         FetchMode::Background,
+        Some(search.as_os_str()),
     )
     .await
     .map(|resolved| (resolved.clang, resolved.needs_fetch))

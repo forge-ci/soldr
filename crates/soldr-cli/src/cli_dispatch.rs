@@ -178,16 +178,24 @@ pub(crate) fn prepend_path_dirs_to_env(dirs: &[std::path::PathBuf]) {
         return;
     }
     let current = crate::core::EnvKey::Path.get_os().unwrap_or_default();
-    let mut existing: Vec<std::path::PathBuf> = std::env::split_paths(&current).collect();
+    if let Some(joined) = path_with_prepended(dirs, &current) {
+        crate::core::EnvKey::Path.set_var(joined);
+    }
+}
+
+/// `current` with `dirs` in front; `None` when they are there already.
+pub(crate) fn path_with_prepended(
+    dirs: &[std::path::PathBuf],
+    current: &std::ffi::OsStr,
+) -> Option<std::ffi::OsString> {
+    let mut existing: Vec<std::path::PathBuf> = std::env::split_paths(current).collect();
     if existing.starts_with(dirs) {
-        return;
+        return None;
     }
     let mut combined = Vec::with_capacity(dirs.len() + existing.len());
     combined.extend_from_slice(dirs);
     combined.append(&mut existing);
-    if let Ok(joined) = std::env::join_paths(combined) {
-        crate::core::EnvKey::Path.set_var(joined);
-    }
+    std::env::join_paths(combined).ok()
 }
 
 pub(crate) fn extract_as_pin(args: &[String]) -> Result<(Option<String>, Vec<String>), SoldrError> {

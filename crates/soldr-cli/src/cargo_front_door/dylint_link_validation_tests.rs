@@ -265,14 +265,6 @@ mod subcommand_bootstrap_dylint_probe_tests {
         std::fs::write(&dylint_link, "#!/bin/sh\nexit 0\n").unwrap();
         crate::platform::fs::permissions::make_executable(&dylint_link).unwrap();
 
-        // Prepend `bin_dir` rather than replacing PATH so sibling tests running
-        // concurrently still resolve `/usr/bin` utilities like `cat`.
-        let mut path_entries = vec![bin_dir.clone()];
-        if let Some(existing) = crate::core::EnvKey::Path.get_os() {
-            path_entries.extend(std::env::split_paths(&existing));
-        }
-        let joined_path = std::env::join_paths(path_entries).expect("join PATH");
-        let _path = EnvVarGuard::set(crate::core::EnvKey::Path, &joined_path);
         let _cargo_home = EnvVarGuard::set(
             crate::core::EnvKey::CargoHome,
             tmp.path().join("cargo-home"),
@@ -282,7 +274,11 @@ mod subcommand_bootstrap_dylint_probe_tests {
         let args = vec!["dylint".to_string(), "--all".to_string()];
         kernal_api::rt::tokio::runtime::Runtime::new()
             .unwrap()
-            .block_on(ensure_known_subcommand_tool(&args, &paths))
+            .block_on(ensure_known_subcommand_tool_in(
+                &args,
+                &paths,
+                Some(bin_dir.as_os_str()),
+            ))
             .expect("ensure_known_subcommand_tool");
 
         assert_eq!(
