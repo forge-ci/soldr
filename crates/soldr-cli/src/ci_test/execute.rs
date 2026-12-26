@@ -207,7 +207,10 @@ fn run_nextest_and_dylint_branches(
         stage_named(plan, "nextest-compile")?,
         stage_named(plan, "nextest")?,
     ];
-    let verifier = PlanDylintVerifier(plan);
+    let verifier = PlanDylintVerifier {
+        plan,
+        report_path: &factory.ci_test_report_path,
+    };
     let mut dylint = match skip_libraries {
         Some(skip) => DylintBranch::full_from_plan(plan, skip, &verifier)?,
         None => DylintBranch::from_plan(plan)?,
@@ -232,7 +235,10 @@ fn run_parallel_nextest_compile_and_dylint_compile(
     skip_libraries: bool,
 ) -> Result<i32, SoldrError> {
     let nextest_compile = stage_named(plan, "nextest-compile")?;
-    let verifier = PlanDylintVerifier(plan);
+    let verifier = PlanDylintVerifier {
+        plan,
+        report_path: &factory.ci_test_report_path,
+    };
     let dylint = DylintBranch::compilation_from_plan(plan, skip_libraries, &verifier)?;
     supervise_parallel_stage_and_dylint(factory, nextest_compile, dylint, &verifier)
 }
@@ -732,6 +738,10 @@ impl StageCommandFactory {
             self.cargo_build_jobs.as_deref(),
             self.soldr_jobs.as_deref(),
         );
+        let _ = std::fs::remove_file(crate::verdict::gate::ci_test_replay_marker_path(
+            &self.ci_test_report_path,
+            &stage.name,
+        ));
         command.env_key(
             crate::core::EnvKey::SoldrCiTestReportPath,
             &self.ci_test_report_path,

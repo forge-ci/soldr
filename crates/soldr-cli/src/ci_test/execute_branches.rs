@@ -10,19 +10,35 @@ pub(super) trait DylintBranchVerifier {
     fn ui_tests_complete(&self) -> Result<(), SoldrError>;
 }
 
-pub(super) struct PlanDylintVerifier<'a>(pub(super) &'a CiTestPlan);
+pub(super) struct PlanDylintVerifier<'a> {
+    pub(super) plan: &'a CiTestPlan,
+    pub(super) report_path: &'a std::path::Path,
+}
 
 impl DylintBranchVerifier for PlanDylintVerifier<'_> {
     fn libraries_complete(&self) -> Result<(), SoldrError> {
-        verify_target_tree("Dylint library", &self.0.dylint_target_trees.libraries)
+        verify_target_tree("Dylint library", &self.plan.dylint_target_trees.libraries)
     }
 
     fn analysis_complete(&self) -> Result<(), SoldrError> {
-        verify_target_tree("Dylint analysis", &self.0.dylint_target_trees.analysis)
+        // soldr#5393: when `dylint-workspace` took a passing verdict hit, the
+        // front door returned before launching cargo-dylint so the analysis
+        // target tree was never populated. Non-replayed runs still fail closed.
+        if crate::verdict::gate::stage_replayed_verdict(
+            self.report_path,
+            "dylint-workspace",
+            "dylint",
+        ) {
+            eprintln!(
+                "soldr ci-test: Dylint analysis target-tree check skipped (dylint-workspace replayed a passing verdict)"
+            );
+            return Ok(());
+        }
+        verify_target_tree("Dylint analysis", &self.plan.dylint_target_trees.analysis)
     }
 
     fn ui_tests_complete(&self) -> Result<(), SoldrError> {
-        verify_dylint_test_targets(self.0)
+        verify_dylint_test_targets(self.plan)
     }
 }
 
