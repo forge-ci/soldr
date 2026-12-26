@@ -14,10 +14,10 @@ import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TypedDict
 
 import pytest
 import yaml
+from conftest import load_script_module
 
 import soldr._env as _env
 from soldr._env import EnvKey
@@ -110,9 +110,25 @@ class PolicyStep(Enum):
     VERIFY = "verify"
 
 
-AdmissionInputs = TypedDict(
-    "AdmissionInputs", {"check-owner-attestation": bool, "check-pr-python": str}
-)
+@dataclass(frozen=True)
+class AdmissionInputs:
+    check_owner: bool
+    check_every_pr: bool
+
+
+def parse_admission_inputs(raw: object) -> AdmissionInputs:
+    match raw:
+        case {
+            "check-owner-attestation": bool() as owner,
+            "check-pr-python": str() as gate,
+        }:
+            return AdmissionInputs(
+                check_owner=owner,
+                check_every_pr=gate
+                == "${{ github.event.pull_request.number != null }}",
+            )
+        case _:
+            raise ValueError("expected a boolean owner switch and a PR gate expression")
 
 
 @dataclass(frozen=True)
@@ -125,10 +141,12 @@ class Admission:
     gated_jobs: frozenset[AdmissionJob]
 
 
-def parse_needs(raw: str | list[str]) -> frozenset[AdmissionJob]:
-    return frozenset(
-        AdmissionJob(name) for name in ([raw] if isinstance(raw, str) else raw)
-    )
+def parse_needs(raw: object) -> frozenset[AdmissionJob]:
+    if isinstance(raw, str):
+        return frozenset({AdmissionJob(raw)})
+    if not isinstance(raw, list) or not all(isinstance(name, str) for name in raw):
+        raise ValueError("needs must be a job name or list of job names")
+    return frozenset(AdmissionJob(name) for name in raw)
 
 
 def parse_admission() -> Admission:
@@ -142,18 +160,18 @@ def parse_admission() -> Admission:
     assert "*.py" in head["with"]["sparse-checkout"].splitlines()
     assert head["with"]["sparse-checkout-cone-mode"] is False
     assert tool["with"]["repository"] == "zackees/ci.yml"
-    assert tool["with"]["ref"] in (REPO_ROOT / "ci.toml").read_text(encoding="utf-8")
+    gate = load_script_module(REPO_ROOT / "ci/local_gate.py", "ci_pre_local_gate")
+    assert tool["with"]["ref"] == gate.ci_lint_ref()
     assert policy["working-directory"] == tool["with"]["path"] == ".ci-lint"
     assert (
         policy["run"]
         == "python3 -m ci_lint py lint --root .. --exclude '_vender/zccache/**'"
     )
     jobs = _load("ci.yml")["jobs"]
-    caller: AdmissionInputs = jobs[AdmissionJob.OWNER.value]["with"]
+    caller = parse_admission_inputs(jobs[AdmissionJob.OWNER.value]["with"])
     return Admission(
-        check_owner=caller["check-owner-attestation"],
-        check_every_pr=caller["check-pr-python"]
-        == "${{ github.event.pull_request.number != null }}"
+        check_owner=caller.check_owner,
+        check_every_pr=caller.check_every_pr
         and all(step["if"] == "${{ inputs.check-pr-python }}" for step in steps[:3]),
         scan_before_verify=PolicyStep(policy["id"]) is PolicyStep.SCAN
         and PolicyStep(verifier["id"]) is PolicyStep.VERIFY,
@@ -165,6 +183,18 @@ def parse_admission() -> Admission:
             if AdmissionJob.MODE in parse_needs(jobs[job.value]["needs"])
         ),
     )
+
+
+def test_admission_rejects_quoted_boolean() -> None:
+    with pytest.raises(ValueError):
+        parse_admission_inputs(
+            yaml.safe_load('check-owner-attestation: "false"\ncheck-pr-python: gate')
+        )
+
+
+def test_admission_rejects_mapping_instead_of_job_list() -> None:
+    with pytest.raises(ValueError):
+        parse_needs(yaml.safe_load("ci-mode: false"))
 
 
 def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
