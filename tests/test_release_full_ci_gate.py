@@ -88,7 +88,7 @@ def test_workflow_requires_gate_before_build_and_preserves_npm_recovery() -> Non
     assert "post_pypi_gate" in jobs["publish-npm"]["needs"]
     assert (
         jobs["publish-npm"]["if"]
-        == "needs.post_pypi_gate.outputs.allow_publish_npm == 'true'"
+        == "${{ always() && !cancelled() && needs.post_pypi_gate.outputs.allow_publish_npm == 'true' }}"
     )
     assert "validate_npm_release_recovery.py" in str(jobs["publish-npm"]["steps"])
 
@@ -123,7 +123,7 @@ def test_npm_recovery_cannot_bypass_full_candidate_gate() -> None:
     assert "post_pypi_gate" in jobs["publish-npm"]["needs"]
     assert (
         jobs["publish-npm"]["if"]
-        == "needs.post_pypi_gate.outputs.allow_publish_npm == 'true'"
+        == "${{ always() && !cancelled() && needs.post_pypi_gate.outputs.allow_publish_npm == 'true' }}"
     )
     assert "full_ci_gate" in jobs["post_pypi_gate"]["needs"]
     gate_job = jobs["full_ci_gate"]

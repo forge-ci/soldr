@@ -34,6 +34,7 @@ MIGRATED_WORKFLOWS: tuple[str, ...] = (
     "ci-pre.yml",
     "cache-budget.yml",
     "_build-and-test.yml",
+    "release-watchdog.yml",
 )
 
 # Migrated gate jobs in ci.yml.
@@ -60,6 +61,19 @@ _TOKEN_RE = re.compile(
     r"|(?P<always>\balways\s*\(\s*\))"
     r"|(?P<fn>[A-Za-z_][A-Za-z0-9_]*\s*\()"
 )
+
+# GEN-043e canonical Stage-2 gate consumer: safely consumes a single Stage-1
+# typed gate output even when upstream optional legs were skipped.
+_CANONICAL_STAGE2_GATE_RE = re.compile(
+    r"^always\(\)\s*&&\s*!cancelled\(\)\s*&&\s*"
+    r"needs\.[A-Za-z0-9_-]+\.outputs\.[A-Za-z0-9_-]+\s*==\s*'true'$"
+)
+
+
+def is_canonical_stage2_gate(raw: object) -> bool:
+    if not isinstance(raw, str):
+        return False
+    return _CANONICAL_STAGE2_GATE_RE.fullmatch(strip_gha_wrapper(raw)) is not None
 
 
 @dataclass(frozen=True)
@@ -139,10 +153,12 @@ def _audit_job(workflow_name: str, job_id: str, job: dict) -> list[str]:
             metrics.has_always
             and len(_needs_list(job)) >= 2
             and not _uses_needs_json(job)
+            and not is_canonical_stage2_gate(cond)
         ):
             violations.append(
                 f"EXPR-003 {workflow_name}:{job_id}.if uses always() with "
-                f"{len(_needs_list(job))} needs without toJSON(needs): {cond!r}"
+                f"{len(_needs_list(job))} needs without toJSON(needs) or "
+                f"canonical Stage-2 gate expression: {cond!r}"
             )
     for idx, step in enumerate(job.get("steps") or []):
         if not isinstance(step, dict):
@@ -179,7 +195,7 @@ def test_migrated_workflow_gates_meet_complexity_budget(workflow_name: str) -> N
             continue
         violations.extend(_audit_job(workflow_name, job_id, job))
         cond = job.get("if")
-        if isinstance(cond, str):
+        if isinstance(cond, str) and not is_canonical_stage2_gate(cond):
             metrics = analyze_expression(cond)
             if metrics.bool_ops >= 2:
                 multi_op_job_ifs[metrics.normalized] += 1
@@ -203,7 +219,7 @@ def test_migrated_ci_yml_gates_meet_complexity_budget() -> None:
         job = jobs[job_id]
         violations.extend(_audit_job("ci.yml", job_id, job))
         cond = job.get("if")
-        if isinstance(cond, str):
+        if isinstance(cond, str) and not is_canonical_stage2_gate(cond):
             metrics = analyze_expression(cond)
             if metrics.bool_ops >= 2:
                 multi_op_job_ifs[metrics.normalized] += 1
@@ -231,3 +247,36 @@ def test_tokenizer_ignores_operators_inside_string_literals_and_catches_real_one
     over = analyze_expression("${{ a && b && c && d && e }}")
     assert over.bool_ops == 4
     assert not over.mixes_and_or
+
+
+@pytest.mark.parametrize("workflow_name", MIGRATED_WORKFLOWS)
+def test_stage2_gate_consumers_carry_canonical_gen043e_guard(
+    workflow_name: str,
+) -> None:
+    """GEN-043e (soldr#5465): every Stage-2 job consuming a toJSON(needs) gate
+    output must carry `always() && !cancelled()` so skipped optional upstream
+    legs cannot transitively skip the consumer."""
+    doc = yaml.safe_load((WORKFLOWS / workflow_name).read_text(encoding="utf-8"))
+    jobs = doc.get("jobs") or {}
+    stage1_gates = {
+        jid
+        for jid, job in jobs.items()
+        if isinstance(job, dict) and _uses_needs_json(job)
+    }
+    violations: list[str] = []
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict) or job_id in stage1_gates:
+            continue
+        cond = job.get("if")
+        if not isinstance(cond, str):
+            continue
+        consumed_gates = [
+            gate for gate in stage1_gates if f"needs.{gate}.outputs." in cond
+        ]
+        if consumed_gates and not is_canonical_stage2_gate(cond):
+            violations.append(
+                f"GEN-043e {workflow_name}:{job_id} consumes Stage-1 gate(s) "
+                f"{consumed_gates} without canonical `always() && !cancelled() && "
+                f"needs.<gate>.outputs.<flag> == 'true'`: {cond!r}"
+            )
+    assert not violations, "\n".join(violations)

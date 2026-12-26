@@ -457,6 +457,13 @@ def checks(base: str | None = None) -> list[Check]:
             script("check_run_block_comments.py"),
             Lane.GUARDS,
         ),
+        # soldr#5465: enforce 48h sunset on optional ci/fleet-patch-lease.toml
+        # emergency host overrides so patched binaries can never linger past 48h.
+        Check(
+            "Fleet-patch 48h sunset lease",
+            (*PY, "python", "ci/fleet_patch_lease.py"),
+            Lane.GUARDS,
+        ),
         Check(
             "Verify workflow path filters still match",
             script("verify_workflow_paths.py"),

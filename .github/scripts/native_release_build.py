@@ -23,6 +23,9 @@ from pathlib import Path
 from types import MappingProxyType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_plan  # noqa: E402  # pylint: disable=wrong-import-position
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -183,6 +186,10 @@ def build_matrix_binary(driver: Path, target: str) -> None:
     )
 
     env = _env.snapshot()
+    concurrency = release_plan.compute_build_concurrency(
+        release_plan.BuildConcurrencyInput(forge_ci=_env.flag(EnvKey.FORGE_CI, env))
+    )
+    release_plan.apply_build_concurrency(env, concurrency)
     if target.endswith("-apple-darwin"):
         env["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] = "packed"
 

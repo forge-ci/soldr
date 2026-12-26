@@ -26,6 +26,7 @@ for _path in (_ROOT / "src", _CI_DIR):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+import fleet_patch_lease  # noqa: E402  # pylint: disable=wrong-import-position
 import pipeline_health  # noqa: E402  # pylint: disable=wrong-import-position
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -151,6 +152,8 @@ def evaluate_push_guard(
     repo: str = pipeline_health.DEFAULT_REPO,
     runner: pipeline_health.CommandRunner = pipeline_health.default_runner,
     timeout: float = GUARD_TIMEOUT_SECS,
+    lease_path: Path = fleet_patch_lease.DEFAULT_LEASE_PATH,
+    clock: pipeline_health.Clock = pipeline_health.default_clock,
 ) -> GuardDecision:
     """Run the pre-push pipeline health check and return a GuardDecision."""
     if should_skip_guard(argv, remote_gate_active=remote_gate_active):
@@ -178,6 +181,8 @@ def evaluate_push_guard(
         repo=repo,
         runner=runner,
         timeout=timeout,
+        lease_path=lease_path,
+        clock=clock,
     )
     if report.probe_error is not None:
         return GuardDecision(
@@ -243,6 +248,7 @@ def main(
         repo=args.repo,
         runner=runner,
         timeout=args.timeout,
+        lease_path=args.repo_root / "ci" / "fleet-patch-lease.toml",
     )
     if decision.message:
         print(decision.message, file=sys.stderr)

@@ -54,6 +54,10 @@ on:
         description: "macOS ARM64 smoke runner label (default: macos-15; override during hosted outages, soldr#5403)."
         type: string
         default: "macos-15"
+      run_advisory_macos_replay:
+        description: "Opt-in: run the advisory 46m x86_64-apple-darwin Recovery guest replay (soldr#5465)."
+        type: boolean
+        default: false
 permissions:
   actions: read
   contents: write
@@ -84,11 +88,11 @@ jobs:
 
   prepare:
     name: Detect explicit release candidate
-    needs: route
     if: inputs.channel != 'dev'
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
-    # Version/tag lookups only; observed max 0.2 min over 10 runs.
-    timeout-minutes: 15
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    # RUN-006 (soldr#5465): lightweight release control job on forge-quick;
+    # observed max 0.2 min over 10 runs.
+    timeout-minutes: 5
     outputs:
       should_release: ${{ steps.validate.outputs.should_release }}
       should_publish_github_release: ${{ steps.validate.outputs.should_publish_github_release }}
@@ -114,26 +118,36 @@ jobs:
       run_build_sdist: ${{ steps.plan.outputs.run_build_sdist }}
       run_smoke: ${{ steps.plan.outputs.run_smoke }}
       run_execution_contract: ${{ steps.plan.outputs.run_execution_contract }}
+      run_advisory_macos_replay: ${{ steps.plan.outputs.run_advisory_macos_replay }}
       plan_json: ${{ steps.plan.outputs.plan_json }}
 
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ inputs.candidate_sha || github.sha }}
-          submodules: recursive
           fetch-depth: 0
-
-      # soldr#2763: pin the interpreter this job's scripts run under. The
-      # runner image's `python3` drifts per platform -- v0.9.3 died on macOS
-      # ARM64, whose python3 predates `Path.hardlink_to` (3.10+).
-      - name: Setup Python 3.13
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.13"
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_full_ci_gate.py
+            .github/scripts/release_completeness.py
+            .github/scripts/release_detect.py
+            .github/scripts/release_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+            Cargo.toml
+            package.json
+            ci/canonical-targets.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
         with:
+          # The forge-quick image seeds uv 0.13.7 in the tool cache; an unpinned
+          # setup-uv downloads latest and trips the 256 MiB memguard.
+          version: "0.13.7"
           enable-cache: false
 
       - name: Require merged candidate identity
@@ -176,27 +190,36 @@ jobs:
           PLAN_NPM_RELEASE_REF: ${{ inputs.npm_release_ref }}
           PLAN_REF: ${{ github.ref }}
           PLAN_MACOS_ARM64_RUNNER: ${{ inputs.macos_arm64_runner }}
-        run: uv run --no-project --python 3.13 .github/scripts/release_plan.py plan --dry-run "$PLAN_DRY_RUN" --should-release "$PLAN_SHOULD_RELEASE" --should-publish-github-release "$PLAN_PUBLISH_GITHUB" --should-publish-pypi "$PLAN_PUBLISH_PYPI" --should-publish-npm "$PLAN_PUBLISH_NPM" --github-release-immutable "$PLAN_GITHUB_IMMUTABLE" --promote-run-id "$PLAN_PROMOTE_RUN_ID" --npm-release-ref "$PLAN_NPM_RELEASE_REF" --ref "$PLAN_REF" --macos-arm64-runner "$PLAN_MACOS_ARM64_RUNNER"
+          PLAN_ADVISORY_REPLAY: ${{ inputs.run_advisory_macos_replay }}
+        run: uv run --no-project --python 3.13 .github/scripts/release_plan.py plan --dry-run "$PLAN_DRY_RUN" --should-release "$PLAN_SHOULD_RELEASE" --should-publish-github-release "$PLAN_PUBLISH_GITHUB" --should-publish-pypi "$PLAN_PUBLISH_PYPI" --should-publish-npm "$PLAN_PUBLISH_NPM" --github-release-immutable "$PLAN_GITHUB_IMMUTABLE" --promote-run-id "$PLAN_PROMOTE_RUN_ID" --npm-release-ref "$PLAN_NPM_RELEASE_REF" --ref "$PLAN_REF" --macos-arm64-runner "$PLAN_MACOS_ARM64_RUNNER" --run-advisory-macos-replay "$PLAN_ADVISORY_REPLAY"
 
   full_ci_gate:
     name: Verify exact-SHA full CI
-    needs: [route, prepare]
+    needs: [prepare]
     if: needs.prepare.outputs.run_full_ci_gate == 'true'
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           ref: ${{ needs.prepare.outputs.commit_sha || inputs.candidate_sha }}
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.13"
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_full_ci_gate.py
+            .github/scripts/release_promotion_gate.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
         with:
+          version: "0.13.7"
           enable-cache: false
       - name: Verify completed full CI run and required jobs
         env:
@@ -351,6 +374,14 @@ jobs:
           "$driver" --version
 
       # ── Build release binary ──
+      # soldr#5465: decide compile parallelism once in release_plan.py so
+      # 16-vCPU Forge Dell runners run uncapped while 4-vCPU hosted fallback
+      # runners retain the safe cap=2 (after setup_ci_swap.sh above).
+      - name: Configure release build concurrency (soldr#5465)
+        if: ${{ !matrix.is_native_arm64_musl }}
+        shell: bash
+        run: uv run --no-project --python 3.13 .github/scripts/release_plan.py build-env
+
       # soldr#3071: apple-darwin joined this blessed-build path (the same
       # Linux cross path Windows uses) once native macOS runners were
       # removed from CI. Only ARM64 musl remains native (its catalogue
@@ -371,11 +402,6 @@ jobs:
           # every Linux target except aarch64-unknown-linux-musl).
           CARGO_PROFILE_RELEASE_LTO: ${{ matrix.release_lto }}
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.release_codegen_units }}
-          # soldr#2453: bound Cargo's producer queue and zccache's admission
-          # gate so the swap headroom above is a safety valve, not the primary
-          # defense. These lanes previously ran unbounded on a 4-vCPU runner.
-          CARGO_BUILD_JOBS: "2"
-          SOLDR_JOBS: "2"
           # GNU build-id (soldr#786 linux+macOS follow-up): a separately
           # shipped `.debug` symbol file (soldr#3038: a post-link objcopy
           # carve-out, not rustc's split-debuginfo) is useless without a
@@ -879,7 +905,7 @@ jobs:
     needs:
       - prepare
       - pre_smoke_gate
-    if: needs.pre_smoke_gate.outputs.allow_smoke == 'true'
+    if: ${{ always() && !cancelled() && needs.pre_smoke_gate.outputs.allow_smoke == 'true' }}
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -922,7 +948,7 @@ jobs:
     needs:
       - prepare
       - pre_smoke_gate
-    if: needs.pre_smoke_gate.outputs.allow_smoke == 'true'
+    if: ${{ always() && !cancelled() && needs.pre_smoke_gate.outputs.allow_smoke == 'true' }}
     runs-on: ${{ needs.prepare.outputs.macos_arm64_runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
@@ -960,7 +986,7 @@ jobs:
     needs:
       - prepare
       - pre_smoke_gate
-    if: needs.pre_smoke_gate.outputs.allow_smoke == 'true'
+    if: ${{ always() && !cancelled() && needs.pre_smoke_gate.outputs.allow_smoke == 'true' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -1018,7 +1044,7 @@ jobs:
   e2e_macos_x64_build:
     name: cross-build x86_64-apple-darwin for replay (linux host)
     needs: [route, prepare, full_ci_gate]
-    if: needs.prepare.outputs.run_smoke == 'true'
+    if: needs.prepare.outputs.run_advisory_macos_replay == 'true'
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
       runs_on: ${{ needs.route.outputs.runs-on }}
@@ -1037,7 +1063,7 @@ jobs:
       - route
       - prepare
       - e2e_macos_x64_build
-    if: needs.prepare.outputs.run_smoke == 'true'
+    if: needs.prepare.outputs.run_advisory_macos_replay == 'true'
     uses: ./.github/workflows/_ci-target-run.yml
     with:
       # soldr#5192: the Recovery guest needs /dev/kvm, which forge-pool Dell
@@ -1095,7 +1121,7 @@ jobs:
     # The separate Recovery replay remains advisory (soldr#3088). `pre_publish_gate`
     # evaluates build, build_sdist, all three native smokes, and
     # release_execution_contract inside `.github/scripts/release_plan.py` (#5404).
-    if: needs.pre_publish_gate.outputs.allow_publish_github == 'true'
+    if: ${{ always() && !cancelled() && needs.pre_publish_gate.outputs.allow_publish_github == 'true' }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Artifact download + attestation; observed max 0.6 min.
     timeout-minutes: 30
@@ -1230,29 +1256,35 @@ jobs:
   verify_github_release:
     name: Verify GitHub Release assets
     needs:
-      - route
       - prepare
       - post_github_gate
-    if: needs.post_github_gate.outputs.allow_verify_github == 'true'
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
-    # Asset-set assertion against the GitHub API; observed max 0.1 min.
-    timeout-minutes: 15
+    if: ${{ always() && !cancelled() && needs.post_github_gate.outputs.allow_verify_github == 'true' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    # RUN-006 (soldr#5465): asset-set assertion against the GitHub API;
+    # observed max 0.1 min.
+    timeout-minutes: 5
 
     steps:
       # Needed since soldr#2469 step 2.2: the expected-asset list is
       # generated from ci/canonical-targets.json by a repo script.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      # soldr#2763: pin the interpreter this job's scripts run under. The
-      # runner image's `python3` drifts per platform -- v0.9.3 died on macOS
-      # ARM64, whose python3 predates `Path.hardlink_to` (3.10+).
-      - name: Setup Python 3.13
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
-          python-version: "3.13"
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/verify_github_release_assets.py
+            .github/scripts/release_completeness.py
+            ci/canonical-targets.json
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
         with:
+          version: "0.13.7"
           enable-cache: false
 
       - name: Verify expected release assets
@@ -1276,7 +1308,7 @@ jobs:
     # Explicit recovery can add missing PyPI files when an earlier partial
     # publish made the corresponding GitHub Release immutable. Evaluated in
     # `post_verify_gate` via `.github/scripts/release_plan.py` (#5404).
-    if: needs.post_verify_gate.outputs.allow_publish_pypi == 'true'
+    if: ${{ always() && !cancelled() && needs.post_verify_gate.outputs.allow_publish_pypi == 'true' }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Wheel download + twine upload; observed max 1.9 min.
     timeout-minutes: 30
@@ -1347,7 +1379,7 @@ jobs:
     needs:
       - prepare
       - post_pypi_gate
-    if: needs.post_pypi_gate.outputs.allow_smoke_dylint == 'true'
+    if: ${{ always() && !cancelled() && needs.post_pypi_gate.outputs.allow_smoke_dylint == 'true' }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -1389,7 +1421,7 @@ jobs:
       - prepare
       - full_ci_gate
       - post_pypi_gate
-    if: needs.post_pypi_gate.outputs.allow_publish_npm == 'true'
+    if: ${{ always() && !cancelled() && needs.post_pypi_gate.outputs.allow_publish_npm == 'true' }}
     # REL-013 (forge-ci/ci.yml docs/policy-general.md): npm trusted publishing
     # attaches sigstore provenance, which npm accepts only from GitHub-hosted
     # runners, so this job keeps a literal hosted runner (named exception in
@@ -1470,30 +1502,36 @@ jobs:
   release-completeness:
     name: Release surface completeness gate
     needs:
-      - route
       - prepare
       - post_publish_gate
       - smoke-published-dylint
-    if: ${{ !cancelled() && needs.post_publish_gate.outputs.allow_completeness == 'true' }}
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
-    timeout-minutes: 15
+    if: ${{ always() && !cancelled() && needs.post_publish_gate.outputs.allow_completeness == 'true' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
     steps:
       - name: Require published Dylint smoke
         if: needs.smoke-published-dylint.result != 'success'
         shell: bash
         run: exit 1
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      # soldr#2763: pin the interpreter this job's scripts run under. The
-      # runner image's `python3` drifts per platform -- v0.9.3 died on macOS
-      # ARM64, whose python3 predates `Path.hardlink_to` (3.10+).
-      - name: Setup Python 3.13
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
-          python-version: "3.13"
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_completeness.py
+            ci/canonical-targets.json
+            Cargo.toml
+            crates/*/Cargo.toml
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
         with:
+          version: "0.13.7"
           enable-cache: false
 
       - name: Verify every public release surface is complete

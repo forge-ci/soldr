@@ -20,7 +20,6 @@ CAP_KEYS = ("CARGO_BUILD_JOBS", "SOLDR_JOBS")
 
 JOBS = [
     ("cook-size-gate.yml", "cook-size-gate"),
-    ("auto-release.yml", "build"),
 ]
 
 
@@ -52,6 +51,28 @@ def test_swap_is_enabled_before_the_first_compile_cap(workflow: str, job: str) -
         f"{workflow}:{job} enlarges swap at step {swap[0]}, after its first cap at "
         f"step {capped[0]}"
     )
+
+
+def test_auto_release_build_keeps_swap_before_concurrency_planner_and_drops_hardcoded_caps() -> (
+    None
+):
+    # soldr#5465: 16-vCPU Forge Dell release legs run uncapped; the 4-vCPU
+    # hosted fallback cap is decided by `release_plan.py build-env` after
+    # `setup_ci_swap.sh` enlarges swap.
+    steps = _steps("auto-release.yml", "build")
+    assert not any(_sets_cap(step) for step in steps), (
+        "auto-release.yml:build must not hardcode CARGO_BUILD_JOBS / SOLDR_JOBS "
+        "in YAML; delegate to release_plan.py build-env (soldr#5465)"
+    )
+    swap = [index for index, step in enumerate(steps) if _enlarges_swap(step)]
+    planner = [
+        index
+        for index, step in enumerate(steps)
+        if "release_plan.py build-env" in (step.get("run") or "")
+    ]
+    assert swap, "auto-release.yml:build must keep setup_ci_swap.sh"
+    assert planner, "auto-release.yml:build must invoke release_plan.py build-env"
+    assert swap[0] < planner[0]
 
 
 def test_perf_matrix_bench_keeps_swap_and_sets_no_cap() -> None:

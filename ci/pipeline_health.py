@@ -33,7 +33,14 @@ from enum import Enum
 from pathlib import Path
 from typing import cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+_CI_DIR = Path(__file__).resolve().parent
+_ROOT = _CI_DIR.parent
+for _path in (_ROOT / "src", _CI_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+import fleet_patch_lease as _lease  # noqa: E402  # pylint: disable=wrong-import-position
+
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
@@ -44,6 +51,8 @@ FAST_TIMEOUT_SECS = 5.0
 MERGE_QUEUE_WINDOW_HOURS = 24
 DAILY_DEGRADED_STREAK = 3
 WEEKLY_DEGRADED_STREAK = 2
+RELEASE_BLACKOUT_RED_HOURS = 24
+UNPUBLISHED_VERSION_ALARM_HOURS = 48
 DRY_RUN_TITLE_PREFIX = "Release dry run"
 RELEASE_ATTEMPT_PREFIX = "release attempt "
 
@@ -98,6 +107,10 @@ class SignalCode(Enum):
     CB3_AUTO_RELEASE = "CB-3"
     CB4_CANCELLED_CHECKS = "CB-4"
     CB5_SCHEDULED_SUITES = "CB-5"
+    CB6_RELEASE_BLACKOUT_OR_PATCH_LEASE = "CB-6"
+
+
+CircuitBreakerId = SignalCode
 
 
 class SignalLevel(Enum):
@@ -261,6 +274,16 @@ class SignalReport:
 
 
 @dataclass(frozen=True)
+class ReleaseBlackoutInput:
+    """Eagerly parsed inputs for CB-6 release blackout and 48h patch-lease checks."""
+
+    auto_release_runs: tuple[WorkflowRun, ...]
+    fleet_patch_lease: _lease.LeaseEvaluationInput
+    now: datetime
+    cargo_version_unpublished_since: datetime | None = None
+
+
+@dataclass(frozen=True)
 class PipelineSnapshot:
     """Raw typed inputs gathered from GitHub APIs prior to evaluation."""
 
@@ -273,6 +296,8 @@ class PipelineSnapshot:
     cancelled_pr_checks: tuple[CancelledPrCheck, ...]
     scheduled_runs: tuple[ScheduledSuiteHistory, ...]
     probe_errors: tuple[str, ...] = ()
+    fleet_patch_lease: _lease.LeaseEvaluationInput | None = None
+    cargo_version_unpublished_since: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -901,6 +926,103 @@ def verdict_exit_code(verdict: PipelineVerdict) -> int:
             return 2
 
 
+@dataclass(frozen=True)
+class _RedReleaseStreak:
+    first_red_run_id: int
+    latest_url: str
+    hours: float | None
+
+
+def _contiguous_red_release_streak(
+    runs: Sequence[WorkflowRun], now: datetime
+) -> _RedReleaseStreak | None:
+    completed_non_dry = [
+        run
+        for run in runs
+        if run.status is RunStatus.COMPLETED and not is_dry_run_release(run)
+    ]
+    if (
+        not completed_non_dry
+        or completed_non_dry[0].conclusion not in ALARM_CONCLUSIONS
+    ):
+        return None
+    first_red = completed_non_dry[0]
+    for run in completed_non_dry[1:]:
+        if run.conclusion in ALARM_CONCLUSIONS:
+            first_red = run
+        else:
+            break
+    first_ts = parse_timestamp(first_red.created_at)
+    hours = (
+        max(0.0, (now - first_ts).total_seconds() / 3600.0)
+        if first_ts is not None
+        else None
+    )
+    return _RedReleaseStreak(
+        first_red_run_id=first_red.run_id,
+        latest_url=completed_non_dry[0].html_url,
+        hours=hours,
+    )
+
+
+def evaluate_cb6_release_blackout(inp: ReleaseBlackoutInput) -> SignalReport:
+    """Evaluate CB-6: >= 24h continuous red Auto Release, >= 48h unpublished
+    Cargo.toml version, or expired/invalid 48h ci/fleet-patch-lease.toml.
+    """
+    red_reasons: list[str] = []
+    ok_notes: list[str] = []
+    urls: list[str] = []
+
+    streak = _contiguous_red_release_streak(inp.auto_release_runs, inp.now)
+    if streak is None:
+        ok_notes.append("no active >=24h Auto Release blackout")
+    elif streak.hours is None:
+        ok_notes.append("Auto Release red timestamp unavailable")
+    elif streak.hours >= RELEASE_BLACKOUT_RED_HOURS:
+        red_reasons.append(
+            f"Auto Release continuously red for {streak.hours:.1f}h "
+            f"(>= {RELEASE_BLACKOUT_RED_HOURS}h threshold; since run #{streak.first_red_run_id})"
+        )
+        if streak.latest_url:
+            urls.append(streak.latest_url)
+    else:
+        ok_notes.append(
+            f"Auto Release red {streak.hours:.1f}h (< {RELEASE_BLACKOUT_RED_HOURS}h blackout alarm)"
+        )
+
+    if inp.cargo_version_unpublished_since is not None:
+        unpublished_hours = max(
+            0.0,
+            (inp.now - inp.cargo_version_unpublished_since).total_seconds() / 3600.0,
+        )
+        if unpublished_hours >= UNPUBLISHED_VERSION_ALARM_HOURS:
+            red_reasons.append(
+                f"Cargo.toml version unpublished for {unpublished_hours:.1f}h "
+                f"(>= {UNPUBLISHED_VERSION_ALARM_HOURS}h threshold)"
+            )
+        else:
+            ok_notes.append(
+                f"unpublished Cargo.toml age {unpublished_hours:.1f}h "
+                f"(< {UNPUBLISHED_VERSION_ALARM_HOURS}h)"
+            )
+
+    lease_eval = _lease.evaluate_fleet_patch_lease(inp.fleet_patch_lease)
+    if lease_eval.is_violation:
+        red_reasons.append(lease_eval.summary)
+    else:
+        ok_notes.append(lease_eval.summary)
+
+    level = SignalLevel.RED if red_reasons else SignalLevel.OK
+    summary = "; ".join(red_reasons if red_reasons else ok_notes)
+    return SignalReport(
+        code=SignalCode.CB6_RELEASE_BLACKOUT_OR_PATCH_LEASE,
+        title="Release Blackout / Patch Lease",
+        level=level,
+        summary=summary,
+        urls=tuple(urls),
+    )
+
+
 def evaluate_snapshot(
     snapshot: PipelineSnapshot,
     *,
@@ -909,6 +1031,13 @@ def evaluate_snapshot(
     """Pure evaluation of a PipelineSnapshot into a PipelineHealthReport."""
     current = now if now is not None else default_clock()
     scheduled_reports = evaluate_scheduled_suites(snapshot.scheduled_runs)
+    lease_input = (
+        snapshot.fleet_patch_lease
+        if snapshot.fleet_patch_lease is not None
+        else _lease.LeaseEvaluationInput(
+            present=False, lease=None, parse_error=None, now=current
+        )
+    )
     signals = (
         evaluate_cb1_main_ci(snapshot.main_ci_runs),
         evaluate_cb2_merge_queue(
@@ -919,6 +1048,14 @@ def evaluate_snapshot(
         ),
         evaluate_cb4_cancelled_checks(snapshot.cancelled_pr_checks),
         evaluate_cb5_scheduled_suites(scheduled_reports),
+        evaluate_cb6_release_blackout(
+            ReleaseBlackoutInput(
+                auto_release_runs=snapshot.auto_release_runs,
+                fleet_patch_lease=lease_input,
+                now=current,
+                cargo_version_unpublished_since=snapshot.cargo_version_unpublished_since,
+            )
+        ),
     )
     return PipelineHealthReport(
         repo=snapshot.repo,
@@ -1065,6 +1202,8 @@ def collect_snapshot(
     timeout: float = DEFAULT_TIMEOUT_SECS,
     gh_bin: str = "gh",
     scheduled_workflows: Sequence[ScheduledWorkflowSpec] = SCHEDULED_WORKFLOWS,
+    lease_path: Path = _lease.DEFAULT_LEASE_PATH,
+    now: datetime | None = None,
 ) -> PipelineSnapshot:
     """Query GitHub APIs via `gh api` and return a typed PipelineSnapshot."""
     errors: list[str] = []
@@ -1154,6 +1293,7 @@ def collect_snapshot(
         cancelled_pr_checks=cancelled,
         scheduled_runs=tuple(scheduled_histories),
         probe_errors=tuple(errors),
+        fleet_patch_lease=_lease.load_lease_input(lease_path, now=now),
     )
 
 
@@ -1165,16 +1305,20 @@ def probe_pipeline_health(
     timeout: float = DEFAULT_TIMEOUT_SECS,
     gh_bin: str = "gh",
     scheduled_workflows: Sequence[ScheduledWorkflowSpec] = SCHEDULED_WORKFLOWS,
+    lease_path: Path = _lease.DEFAULT_LEASE_PATH,
 ) -> PipelineHealthReport:
-    """Collect live GitHub pipeline state and evaluate CB-1..CB-5."""
+    """Collect live GitHub pipeline state and evaluate CB-1..CB-6."""
+    current = clock()
     snapshot = collect_snapshot(
         repo=repo,
         runner=runner,
         timeout=timeout,
         gh_bin=gh_bin,
         scheduled_workflows=scheduled_workflows,
+        lease_path=lease_path,
+        now=current,
     )
-    return evaluate_snapshot(snapshot, now=clock())
+    return evaluate_snapshot(snapshot, now=current)
 
 
 def probe_stop_the_line_fast(
@@ -1183,8 +1327,23 @@ def probe_stop_the_line_fast(
     runner: CommandRunner = default_runner,
     timeout: float = FAST_TIMEOUT_SECS,
     gh_bin: str = "gh",
+    lease_path: Path = _lease.DEFAULT_LEASE_PATH,
+    clock: Clock = default_clock,
 ) -> FastHealthReport:
-    """Fast 2-call Stop-the-Line check (main CI + non-dry-run Auto Release)."""
+    """Fast 2-call Stop-the-Line check (main CI + Auto Release + 48h patch lease)."""
+    lease_eval = _lease.evaluate_fleet_patch_lease(
+        _lease.load_lease_input(lease_path, now=clock())
+    )
+    if lease_eval.is_violation:
+        return FastHealthReport(
+            repo=repo,
+            verdict=PipelineVerdict.RED_STOP_THE_LINE,
+            main_ci=None,
+            auto_release=None,
+            failing_urls=(),
+            summary=f"CB-6: {lease_eval.summary}",
+        )
+
     main_out = _gh_api(
         runner,
         f"repos/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=5",
