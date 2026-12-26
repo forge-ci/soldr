@@ -636,6 +636,27 @@ fn prune_closure_inner_variants_accepts_canonical_closure_under_symlinked_ancest
     assert!(!stale_variant.exists());
 }
 
+#[test]
+fn interrupted_retirement_removes_only_the_staged_link() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(tmp.path().join("owned"));
+    let now = SystemTime::UNIX_EPOCH + 100 * DAY;
+    let closure = make_closure(
+        &paths.root,
+        "nightly-2026-11-13-x86_64-unknown-linux-gnu-909fca1f8b245539",
+        now - HOUR,
+    );
+    let canonical = make_inner_variant(&closure, "ban_dirs_home_dir", &[b'k'; 256], now - HOUR);
+    let staged = closure.join(".retiring-ban_dirs_home_dir-1111111111111111-42-0");
+    if crate::platform::fs::links::create("ban_dirs_home_dir", &staged, true).is_err() {
+        return; // host cannot create directory links
+    }
+    let report = sweep_default(&paths, now);
+    assert!(fs::symlink_metadata(&staged).is_err(), "{report:?}");
+    assert!(canonical.is_dir());
+    assert_eq!(report.removed, 1);
+}
+
 /// soldr#5243 follow-up: crash-orphaned `.retiring-*` directories left behind
 /// by interrupted variant migration are reaped under the parent closure lock
 /// and `.cargo-lock` probe.
