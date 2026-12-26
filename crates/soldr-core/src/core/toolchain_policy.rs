@@ -5,6 +5,8 @@
 //! `rust-analyzer` (concrete semver floor) while letting `soldr` resolve
 //! floating Rust and Dylint channels from `toolchain-channels.v1.json`.
 
+#[path = "toolchain_conformance.rs"]
+mod conformance;
 #[path = "toolchain_policy_resolve.rs"]
 mod resolve;
 
@@ -15,8 +17,15 @@ use serde::{Deserialize, Serialize};
 
 use super::toolchain_channel::ToolchainChannel;
 use super::toolchain_channels::{DylintBundleName, DEFAULT_FLOATING_CHANNEL_NAME};
-use super::SoldrError;
+use super::{SoldrError, TargetSpec};
 
+pub use conformance::{
+    blessed_dylint_alternatives, blessed_rust_alternatives, check_blessed_dylint_selection,
+    check_blessed_rust_channel, check_blessed_rust_std, format_unblessed_error,
+    format_unblessed_warning, is_blessed_rust_channel, is_bundle_blessed_for_host,
+    ToolchainConformanceMode, UnblessedComponent, UnblessedToolchainDiagnostic,
+    BLESSED_TOOLCHAIN_POLICY_EXPIRES, BLESSED_TOOLCHAIN_POLICY_ID, UNBLESSED_WARNING_BANNER_PREFIX,
+};
 pub use resolve::{resolve_toolchain, ToolchainEnvOverrides};
 
 /// Environment variable overriding the channel policy (`floating`, `canary`,
@@ -195,12 +204,13 @@ impl DylintChannelPolicy {
     }
 }
 
-/// Which Cargo.toml metadata table declared the policy.
+/// Which manifest table declared the policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PolicySource {
     WorkspaceMetadata,
     PackageMetadata,
+    SoldrToml,
 }
 
 impl PolicySource {
@@ -209,14 +219,17 @@ impl PolicySource {
         match self {
             Self::WorkspaceMetadata => "workspace.metadata.soldr.toolchain",
             Self::PackageMetadata => "package.metadata.soldr.toolchain",
+            Self::SoldrToml => "soldr.toml [toolchain]",
         }
     }
 }
 
-/// Parsed `[workspace.metadata.soldr.toolchain]` or `[package.metadata.soldr.toolchain]`.
+/// Parsed `[workspace.metadata.soldr.toolchain]`, `[package.metadata.soldr.toolchain]`,
+/// or `soldr.toml` `[toolchain]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolchainPolicy {
     pub channel: ToolchainChannelMode,
+    pub conformance: ToolchainConformanceMode,
     pub stable: AxisOverride<ToolchainChannel>,
     pub nightly: AxisOverride<ToolchainChannel>,
     pub dylint: DylintChannelPolicy,
@@ -281,6 +294,10 @@ pub struct ToolchainResolutionInputs {
     pub policy: Option<ToolchainPolicy>,
     pub rust_toolchain_floor: Option<String>,
     pub library_dylint_nightly: Option<String>,
+    /// Optional cross-targets requested for pre-compiled `rust-std` conformance checks (soldr#5469).
+    pub requested_targets: Vec<TargetSpec>,
+    /// Optional host triple used to validate per-host `driver_assets` in `dylint_bundles` (soldr#5469).
+    pub host_triple: Option<String>,
 }
 
 /// Fully resolved Rust + Dylint toolchain tuple and provenance metadata.
@@ -288,6 +305,8 @@ pub struct ToolchainResolutionInputs {
 pub struct ResolvedToolchain {
     pub requested_channel: String,
     pub channel_mode: EffectiveChannelMode,
+    #[serde(default)]
+    pub conformance_mode: ToolchainConformanceMode,
     pub stable: String,
     pub resolved_rust_channel: String,
     pub nightly: String,
@@ -301,6 +320,8 @@ pub struct ResolvedToolchain {
     pub policy_source: Option<String>,
     pub msrv_train: Option<String>,
     pub dylint_advisory: Option<String>,
+    #[serde(default)]
+    pub unblessed_warning: Option<UnblessedToolchainDiagnostic>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -309,6 +330,8 @@ struct RawToolchainPolicy {
     channel: Option<String>,
     #[serde(default)]
     pin: Option<String>,
+    #[serde(default)]
+    conformance: Option<String>,
     #[serde(default)]
     stable: Option<String>,
     #[serde(default)]
@@ -320,84 +343,111 @@ struct RawToolchainPolicy {
 }
 
 /// Read `[workspace.metadata.soldr.toolchain]` (preferred) or
-/// `[package.metadata.soldr.toolchain]` from `dir/Cargo.toml`.
+/// `[package.metadata.soldr.toolchain]` from `dir/Cargo.toml`, falling back to
+/// `[toolchain]` in `dir/soldr.toml` when `Cargo.toml` declares neither section.
 ///
-/// Returns `Ok(None)` when `Cargo.toml` is absent or declares neither section.
+/// Returns `Ok(None)` when neither file declares a toolchain policy section.
 pub fn read_toolchain_policy(dir: &Path) -> Result<Option<ToolchainPolicy>, SoldrError> {
     let manifest_path = dir.join("Cargo.toml");
-    if !manifest_path.is_file() {
+    if manifest_path.is_file() {
+        let text =
+            std::fs::read_to_string(&manifest_path).map_err(|source| SoldrError::ManifestRead {
+                kind: "Cargo.toml",
+                path: manifest_path.clone(),
+                source,
+            })?;
+        let parsed: toml::Value =
+            toml::from_str(&text).map_err(|err| SoldrError::ManifestParse {
+                kind: "Cargo.toml",
+                path: manifest_path.clone(),
+                detail: err.to_string(),
+            })?;
+
+        let section = if let Some(table) = parsed
+            .get("workspace")
+            .and_then(|v| v.get("metadata"))
+            .and_then(|v| v.get("soldr"))
+            .and_then(|v| v.get("toolchain"))
+        {
+            Some((PolicySource::WorkspaceMetadata, table))
+        } else {
+            parsed
+                .get("package")
+                .and_then(|v| v.get("metadata"))
+                .and_then(|v| v.get("soldr"))
+                .and_then(|v| v.get("toolchain"))
+                .map(|table| (PolicySource::PackageMetadata, table))
+        };
+
+        if let Some((source, table)) = section {
+            let raw: RawToolchainPolicy =
+                table.clone().try_into().map_err(|err: toml::de::Error| {
+                    SoldrError::ManifestParse {
+                        kind: source.as_str(),
+                        path: manifest_path.clone(),
+                        detail: err.to_string(),
+                    }
+                })?;
+            return build_policy(raw, source, manifest_path).map(Some);
+        }
+    }
+
+    let soldr_toml_path = dir.join("soldr.toml");
+    if !soldr_toml_path.is_file() {
         return Ok(None);
     }
     let text =
-        std::fs::read_to_string(&manifest_path).map_err(|source| SoldrError::ManifestRead {
-            kind: "Cargo.toml",
-            path: manifest_path.clone(),
+        std::fs::read_to_string(&soldr_toml_path).map_err(|source| SoldrError::ManifestRead {
+            kind: "soldr.toml",
+            path: soldr_toml_path.clone(),
             source,
         })?;
     let parsed: toml::Value = toml::from_str(&text).map_err(|err| SoldrError::ManifestParse {
-        kind: "Cargo.toml",
-        path: manifest_path.clone(),
+        kind: "soldr.toml",
+        path: soldr_toml_path.clone(),
         detail: err.to_string(),
     })?;
-
-    let (source, table) = if let Some(table) = parsed
-        .get("workspace")
-        .and_then(|v| v.get("metadata"))
-        .and_then(|v| v.get("soldr"))
-        .and_then(|v| v.get("toolchain"))
-    {
-        (PolicySource::WorkspaceMetadata, table)
-    } else if let Some(table) = parsed
-        .get("package")
-        .and_then(|v| v.get("metadata"))
-        .and_then(|v| v.get("soldr"))
-        .and_then(|v| v.get("toolchain"))
-    {
-        (PolicySource::PackageMetadata, table)
-    } else {
+    let Some(table) = parsed.get("toolchain") else {
         return Ok(None);
     };
-
     let raw: RawToolchainPolicy =
         table
             .clone()
             .try_into()
             .map_err(|err: toml::de::Error| SoldrError::ManifestParse {
-                kind: source.as_str(),
-                path: manifest_path.clone(),
+                kind: PolicySource::SoldrToml.as_str(),
+                path: soldr_toml_path.clone(),
                 detail: err.to_string(),
             })?;
-
-    build_policy(raw, source, manifest_path).map(Some)
+    build_policy(raw, PolicySource::SoldrToml, soldr_toml_path).map(Some)
 }
 
 /// Walk `start_dir` and its ancestors to find the nearest `Cargo.toml` declaring
-/// `[workspace.metadata.soldr.toolchain]` or `[package.metadata.soldr.toolchain]`,
-/// stopping at the workspace root or `.git` boundary.
+/// `[workspace.metadata.soldr.toolchain]` / `[package.metadata.soldr.toolchain]`
+/// or `soldr.toml` declaring `[toolchain]`, stopping at the workspace root or
+/// `.git` boundary.
 pub fn read_toolchain_policy_from_ancestors(
     start_dir: &Path,
 ) -> Result<Option<ToolchainPolicy>, SoldrError> {
-    let mut package_fallback: Option<ToolchainPolicy> = None;
+    let mut fallback: Option<ToolchainPolicy> = None;
     for ancestor in start_dir.ancestors() {
         let manifest_path = ancestor.join("Cargo.toml");
-        if manifest_path.is_file() {
-            if let Some(policy) = read_toolchain_policy(ancestor)? {
-                if policy.source == PolicySource::WorkspaceMetadata {
-                    return Ok(Some(policy));
-                }
-                if package_fallback.is_none() {
-                    package_fallback = Some(policy);
-                }
+        if let Some(policy) = read_toolchain_policy(ancestor)? {
+            if policy.source == PolicySource::WorkspaceMetadata {
+                return Ok(Some(policy));
             }
-            if is_workspace_manifest(&manifest_path) {
-                break;
+            if fallback.is_none() {
+                fallback = Some(policy);
             }
+        }
+        if manifest_path.is_file() && is_workspace_manifest(&manifest_path) {
+            break;
         }
         if ancestor.join(".git").exists() {
             break;
         }
     }
-    Ok(package_fallback)
+    Ok(fallback)
 }
 
 fn is_workspace_manifest(manifest_path: &Path) -> bool {
@@ -451,6 +501,10 @@ fn build_policy(
         }
     };
 
+    let conformance = match raw.conformance {
+        Some(value) => ToolchainConformanceMode::parse(&value)?,
+        None => ToolchainConformanceMode::StrictBlessed,
+    };
     let stable = AxisOverride::parse_opt(raw.stable, "stable")?;
     let nightly = AxisOverride::parse_opt(raw.nightly, "nightly")?;
     let dylint = match raw.dylint {
@@ -468,6 +522,7 @@ fn build_policy(
 
     Ok(ToolchainPolicy {
         channel,
+        conformance,
         stable,
         nightly,
         dylint,

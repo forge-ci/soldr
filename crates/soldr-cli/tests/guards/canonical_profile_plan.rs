@@ -19,13 +19,14 @@ fn plan(selection: &str) -> Value {
         "[package]\nname = 'lint'\nversion = '0.1.0'",
     )
     .unwrap();
+    let blessed_nightly = soldr_cli::fetch::known_tools::DYLINT_DRIVER_NIGHTLY;
     std::fs::write(
         dir.path().join("dylints/lint/rust-toolchain.toml"),
-        "[toolchain]\nchannel = 'nightly-2026-08-15'",
+        format!("[toolchain]\nchannel = '{blessed_nightly}'"),
     )
     .unwrap();
     let host = soldr_cli::pyo3_detect::host_triple();
-    let channel = format!("nightly-2026-08-15-{host}");
+    let channel = format!("{blessed_nightly}-{host}");
     let output = isolated_soldr_command()
         .current_dir(dir.path())
         .args(["ci-test", "--explain-plan", "--format", "json"])

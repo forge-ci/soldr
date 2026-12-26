@@ -140,3 +140,150 @@ dylint = "floating"
         "standard Cargo must ignore [package.metadata.soldr.toolchain] without warnings: {stderr}"
     );
 }
+
+#[test]
+fn cli_strict_blessed_rejects_unblessed_compiler_and_legacy_dylint() {
+    // 1. RED (StrictBlessed default): pinning 1.102.0 fails non-zero before compile.
+    let strict_ws = unique_temp_dir("blessed-strict-red-1102");
+    fs::write(strict_ws.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    fs::write(
+        strict_ws.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.102.0\"\n",
+    )
+    .unwrap();
+    let red_compiler = isolated_soldr_command()
+        .args(["toolchain", "resolve", "--offline"])
+        .current_dir(&strict_ws)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+        .output()
+        .expect("run soldr toolchain resolve on 1.102.0");
+    assert!(
+        !red_compiler.status.success(),
+        "unblessed 1.102.0 must exit non-zero under default StrictBlessed"
+    );
+    let red_stderr = String::from_utf8_lossy(&red_compiler.stderr);
+    assert!(red_stderr.contains("1.102.0"), "{red_stderr}");
+    assert!(red_stderr.contains("floating (1.100.1)"), "{red_stderr}");
+    assert!(
+        red_stderr.contains("POL-TOOLCHAIN-STRICT-Q1-2027 (expires 2027-03-31)"),
+        "{red_stderr}"
+    );
+    assert!(
+        red_stderr.contains("conformance = \"allow-unblessed\""),
+        "{red_stderr}"
+    );
+
+    // 2. RED (StrictBlessed default): legacy Dylint 6.2.0 fails non-zero.
+    let red_dylint_ws = unique_temp_dir("blessed-strict-red-dylint62");
+    fs::write(
+        red_dylint_ws.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.toolchain]\ndylint = \"6.2.0-nightly-2026-08-15\"\n",
+    )
+    .unwrap();
+    let red_dylint = isolated_soldr_command()
+        .args(["toolchain", "resolve", "--offline"])
+        .current_dir(&red_dylint_ws)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+        .output()
+        .expect("run soldr toolchain resolve on dylint 6.2.0");
+    assert!(
+        !red_dylint.status.success(),
+        "legacy dylint 6.2.0 must exit non-zero under default StrictBlessed"
+    );
+    let red_dylint_stderr = String::from_utf8_lossy(&red_dylint.stderr);
+    assert!(
+        red_dylint_stderr.contains("6.2.0-nightly-2026-08-15"),
+        "{red_dylint_stderr}"
+    );
+    assert!(
+        red_dylint_stderr.contains("6.6.0-nightly-2026-11-13"),
+        "{red_dylint_stderr}"
+    );
+}
+
+#[test]
+fn cli_allow_unblessed_emits_yellow_warning_and_blessed_default_is_silent() {
+    // 1. GREEN (Cargo.toml opt-out): conformance = "allow-unblessed" succeeds and emits
+    //    plain-text warning when non-TTY + NO_COLOR, and bold-yellow ANSI under GHA.
+    let opt_out_ws = unique_temp_dir("blessed-allow-unblessed-green");
+    fs::write(
+        opt_out_ws.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.toolchain]\nchannel = \"1.102.0\"\nconformance = \"allow-unblessed\"\n",
+    )
+    .unwrap();
+    let plain_out = isolated_soldr_command()
+        .args(["toolchain", "resolve", "--json", "--offline"])
+        .current_dir(&opt_out_ws)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+        .env_key(soldr_cli::core::EnvKey::NoColor, "1")
+        .output()
+        .expect("run soldr toolchain resolve with allow-unblessed (plain)");
+    assert!(
+        plain_out.status.success(),
+        "allow-unblessed must succeed:\nstderr: {}",
+        String::from_utf8_lossy(&plain_out.stderr)
+    );
+    let plain_stderr = String::from_utf8_lossy(&plain_out.stderr);
+    assert!(
+        plain_stderr.contains("[SOLDR WARNING: DEGENERATE UNBLESSED TOOLCHAIN]"),
+        "{plain_stderr}"
+    );
+    assert!(
+        !plain_stderr.contains("\x1b["),
+        "NO_COLOR non-TTY stderr must omit ANSI: {plain_stderr:?}"
+    );
+    let doc: Value = serde_json::from_slice(&plain_out.stdout).expect("valid JSON");
+    assert_eq!(doc["conformance_mode"], "allow-unblessed");
+    assert_eq!(doc["resolved_rust_channel"], "1.102.0");
+    assert_eq!(
+        doc["unblessed_warning"]["policy_id"],
+        "POL-TOOLCHAIN-STRICT-Q1-2027"
+    );
+    assert_eq!(doc["unblessed_warning"]["policy_expires"], "2027-03-31");
+
+    // Bold-yellow ANSI check when stderr color is enabled (GITHUB_ACTIONS=true, NO_COLOR unset).
+    let ansi_out = isolated_soldr_command()
+        .args(["toolchain", "resolve", "--json", "--offline"])
+        .current_dir(&opt_out_ws)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+        .env_remove_key(soldr_cli::core::EnvKey::NoColor)
+        .env_key(soldr_cli::core::EnvKey::GithubActions, "true")
+        .output()
+        .expect("run soldr toolchain resolve with allow-unblessed (ansi)");
+    assert!(ansi_out.status.success());
+    let ansi_stderr = String::from_utf8_lossy(&ansi_out.stderr);
+    assert!(
+        ansi_stderr.contains("\x1b[1;33m[SOLDR WARNING: DEGENERATE UNBLESSED TOOLCHAIN]"),
+        "expected bold-yellow ANSI banner: {ansi_stderr:?}"
+    );
+    assert!(ansi_stderr.contains("\x1b[0m"), "{ansi_stderr:?}");
+
+    // 2. GREEN (Blessed default): floating (1.100.1) + 6.6.0-nightly-2026-11-13
+    //    succeeds with ZERO warnings.
+    let blessed_ws = unique_temp_dir("blessed-default-zero-warnings");
+    fs::write(
+        blessed_ws.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.toolchain]\nchannel = \"floating\"\n",
+    )
+    .unwrap();
+    let blessed_out = isolated_soldr_command()
+        .args(["toolchain", "resolve", "--json", "--offline"])
+        .current_dir(&blessed_ws)
+        .env_remove_key(soldr_cli::core::EnvKey::RustupToolchain)
+        .output()
+        .expect("run soldr toolchain resolve on blessed floating");
+    assert!(blessed_out.status.success());
+    let blessed_stderr = String::from_utf8_lossy(&blessed_out.stderr);
+    assert!(
+        !blessed_stderr.contains("SOLDR WARNING"),
+        "blessed default must emit zero warnings: {blessed_stderr}"
+    );
+    let blessed_doc: Value = serde_json::from_slice(&blessed_out.stdout).expect("valid JSON");
+    assert_eq!(blessed_doc["conformance_mode"], "strict-blessed");
+    assert!(blessed_doc["unblessed_warning"].is_null());
+    assert_eq!(blessed_doc["resolved_rust_channel"], "1.100.1");
+    assert_eq!(
+        blessed_doc["resolved_dylint_bundle"],
+        "6.6.0-nightly-2026-11-13"
+    );
+}

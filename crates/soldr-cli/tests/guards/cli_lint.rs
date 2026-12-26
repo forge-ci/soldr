@@ -252,8 +252,9 @@ fn lint_rust_uses_canonical_commands_without_a_redundant_check() {
     let dylint = fake_script_path(&tools, "cargo-dylint");
     let dylint_link = fake_script_path(&tools, "dylint-link");
     write_fake_script(&dylint_link, successful_tool_script());
+    let blessed_nightly = soldr_cli::fetch::known_tools::DYLINT_DRIVER_NIGHTLY;
     let dylint_channel = format!(
-        "nightly-2026-05-26-{}",
+        "{blessed_nightly}-{}",
         soldr_cli::pyo3_detect::host_triple()
     );
     let dylint_release = "1.89.0-nightly";

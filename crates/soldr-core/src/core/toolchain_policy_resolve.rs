@@ -3,8 +3,10 @@
 //! and `rust-toolchain.toml` floors (soldr#5422).
 
 use super::{
-    AxisOverride, DylintChannelPolicy, EffectiveChannelMode, ManifestSource, ResolutionSource,
-    ResolvedToolchain, ToolchainChannelMode, ToolchainResolutionInputs,
+    blessed_dylint_alternatives, check_blessed_dylint_selection, check_blessed_rust_channel,
+    check_blessed_rust_std, AxisOverride, DylintChannelPolicy, EffectiveChannelMode,
+    ManifestSource, ResolutionSource, ResolvedToolchain, ToolchainChannelMode,
+    ToolchainConformanceMode, ToolchainResolutionInputs, UnblessedComponent,
     SOLDR_TOOLCHAIN_CHANNEL_ENV_VAR, SOLDR_TOOLCHAIN_CHANNEL_SHA256_ENV_VAR,
 };
 use crate::core::toolchain_channels::{
@@ -72,8 +74,45 @@ pub fn resolve_toolchain(
     manifest_sha256: &str,
     manifest_source: ManifestSource,
 ) -> Result<ResolvedToolchain, SoldrError> {
+    let conformance = inputs
+        .policy
+        .as_ref()
+        .map_or(ToolchainConformanceMode::StrictBlessed, |p| p.conformance);
+
     let selection = select_rust_channel(inputs, manifest, manifest_source)?;
-    let dylint = select_dylint_axis(inputs, manifest, selection.base_channel)?;
+    let mut unblessed_warning =
+        check_blessed_rust_channel(&selection.resolved_rust_channel, conformance, manifest)?;
+
+    for target in &inputs.requested_targets {
+        if let Some(diag) = check_blessed_rust_std(
+            target,
+            &selection.resolved_rust_channel,
+            conformance,
+            manifest,
+        )? {
+            if unblessed_warning.is_none() {
+                unblessed_warning = Some(diag);
+            }
+        }
+    }
+
+    let dylint = select_dylint_axis(inputs, manifest, selection.base_channel, conformance)?;
+    let dylint_label = dylint.bundle_name.as_ref().map_or_else(
+        || format!("{} (dylint {})", dylint.nightly, dylint.dylint_version),
+        ToString::to_string,
+    );
+    if let Some(diag) = check_blessed_dylint_selection(
+        &dylint_label,
+        dylint.bundle_name.as_ref(),
+        Some(&dylint.dylint_version),
+        inputs.host_triple.as_deref(),
+        conformance,
+        manifest,
+    )? {
+        if unblessed_warning.is_none() {
+            unblessed_warning = Some(diag);
+        }
+    }
 
     let dylint_bundles = match inputs
         .policy
@@ -87,6 +126,7 @@ pub fn resolve_toolchain(
     Ok(ResolvedToolchain {
         requested_channel: selection.requested_channel,
         channel_mode: selection.channel_mode,
+        conformance_mode: conformance,
         stable: selection.resolved_rust_channel.clone(),
         resolved_rust_channel: selection.resolved_rust_channel,
         nightly: dylint.nightly,
@@ -103,6 +143,7 @@ pub fn resolve_toolchain(
             .map(|p| p.source.as_str().to_string()),
         msrv_train: selection.msrv_train,
         dylint_advisory: dylint.advisory,
+        unblessed_warning,
     })
 }
 
@@ -267,6 +308,7 @@ fn select_dylint_axis(
     inputs: &ToolchainResolutionInputs,
     manifest: &ToolchainChannelsManifest,
     base_channel: &ChannelSpec,
+    conformance: ToolchainConformanceMode,
 ) -> Result<DylintSelection, SoldrError> {
     let default_bundle = manifest
         .bundle(&base_channel.dylint_bundle)
@@ -298,13 +340,36 @@ fn select_dylint_axis(
 
     match dylint_policy {
         DylintChannelPolicy::PinnedBundle(bundle_id) => {
-            let (name, spec) = lookup_explicit_bundle(manifest, bundle_id)?;
-            Ok(DylintSelection {
-                nightly: spec.nightly.clone(),
-                dylint_version: spec.cargo_dylint_version.clone(),
-                bundle_name: Some(name),
-                advisory: None,
-            })
+            match lookup_explicit_bundle(manifest, bundle_id) {
+                Some((name, spec)) => Ok(DylintSelection {
+                    nightly: spec.nightly.clone(),
+                    dylint_version: spec.cargo_dylint_version.clone(),
+                    bundle_name: Some(name),
+                    advisory: None,
+                }),
+                None => match conformance {
+                    ToolchainConformanceMode::StrictBlessed => {
+                        Err(SoldrError::UnblessedToolchain {
+                            component: UnblessedComponent::DylintBundle,
+                            requested: bundle_id.to_string(),
+                            blessed_alternatives: blessed_dylint_alternatives(
+                                manifest,
+                                inputs.host_triple.as_deref(),
+                            ),
+                        })
+                    }
+                    ToolchainConformanceMode::AllowUnblessed => {
+                        let (version, nightly) =
+                            parse_unlisted_bundle_hint(bundle_id.as_str(), &default_bundle.nightly);
+                        Ok(DylintSelection {
+                            nightly,
+                            dylint_version: version,
+                            bundle_name: None,
+                            advisory: None,
+                        })
+                    }
+                },
+            }
         }
         DylintChannelPolicy::LibraryPin | DylintChannelPolicy::Floating => {
             if let Some(lib_nightly) = trimmed_opt(inputs.library_dylint_nightly.as_deref()) {
@@ -338,25 +403,27 @@ fn select_dylint_axis(
 fn lookup_explicit_bundle<'a>(
     manifest: &'a ToolchainChannelsManifest,
     requested: &DylintBundleName,
-) -> Result<(DylintBundleName, &'a DylintBundleSpec), SoldrError> {
+) -> Option<(DylintBundleName, &'a DylintBundleSpec)> {
     if let Some(spec) = manifest.bundle(requested) {
-        return Ok((requested.clone(), spec));
+        return Some((requested.clone(), spec));
     }
     if let Some((name, spec)) = manifest.bundle_for_dylint_version(requested.as_str()) {
-        return Ok((name.clone(), spec));
+        return Some((name.clone(), spec));
     }
-    Err(SoldrError::InvalidConfiguration {
-        message: format!(
-            "unknown dylint bundle {:?} (available: {})",
-            requested.as_str(),
-            manifest
-                .bundle_names()
-                .iter()
-                .map(DylintBundleName::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    })
+    None
+}
+
+fn parse_unlisted_bundle_hint(raw: &str, fallback_nightly: &str) -> (String, String) {
+    if let Some((ver, nightly_tail)) = raw.split_once("-nightly-") {
+        return (
+            ver.trim_start_matches('v').to_string(),
+            format!("nightly-{nightly_tail}"),
+        );
+    }
+    (
+        raw.trim_start_matches('v').to_string(),
+        fallback_nightly.to_string(),
+    )
 }
 
 fn build_dylint_advisory(

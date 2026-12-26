@@ -151,3 +151,61 @@ fn dylint_toolchain_resolve_plan_uses_floating_channel_when_policy_present() {
         crate::dylint_toolchain::ChannelProvenance::FloatingChannel
     );
 }
+
+#[test]
+fn dylint_toolchain_resolve_plan_rejects_unblessed_legacy_pin_unless_toml_opts_out() {
+    let _env = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let workspace = temp.path().join("ws");
+    let lib = workspace.join("dylints/legacy_lint");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        workspace.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[workspace.metadata.dylint]\nlibraries = [{ path = \"dylints/*\" }]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"nightly-2026-08-15\"\n",
+    )
+    .unwrap();
+
+    let soldr_root = temp.path().join("soldr-root");
+    let _root_guard = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
+    let _no_rustup = crate::EnvVarGuard::remove(crate::core::EnvKey::RustupToolchain);
+    let _no_dylint = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintToolchain);
+    let _no_cfg = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintConfiguredToolchain);
+    let _no_prep = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintPreparedIdentity);
+
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let err = rt
+        .block_on(crate::dylint_toolchain::resolve_plan(None, &workspace))
+        .expect_err("legacy nightly-2026-08-15 lint pin must fail under default StrictBlessed");
+    assert!(matches!(
+        err,
+        SoldrError::UnblessedToolchain {
+            component: crate::core::UnblessedComponent::DylintBundle,
+            ..
+        }
+    ));
+    let msg = err.to_string();
+    assert!(msg.contains("6.2.0-nightly-2026-08-15"), "{msg}");
+    assert!(msg.contains("POL-TOOLCHAIN-STRICT-Q1-2027"), "{msg}");
+
+    // Opting out via soldr.toml permits the legacy nightly (returning true = warning emitted).
+    std::fs::write(
+        workspace.join("soldr.toml"),
+        "[toolchain]\nconformance = \"allow-unblessed\"\n",
+    )
+    .unwrap();
+    let paths = SoldrPaths::with_root(soldr_root);
+    assert!(
+        enforce_blessed_dylint_channel(&workspace, "nightly-2026-08-15", &paths)
+            .expect("soldr.toml allow-unblessed must permit legacy nightly")
+    );
+}

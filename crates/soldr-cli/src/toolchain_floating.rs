@@ -6,9 +6,12 @@
 use std::path::Path;
 
 use crate::core::{
+    blessed_dylint_alternatives, check_blessed_dylint_selection, format_unblessed_warning,
     read_rust_toolchain_manifest_from_ancestors, read_toolchain_policy_from_ancestors,
-    resolve_toolchain, DylintBundleName, ResolvedToolchain, SoldrError, SoldrPaths,
-    ToolchainEnvOverrides, ToolchainResolutionInputs,
+    resolve_toolchain, toolchain_channels::canonical_dated_nightly, DylintBundleName,
+    ResolvedToolchain, SoldrError, SoldrPaths, TargetSpec, TargetTriple, ToolchainConformanceMode,
+    ToolchainEnvOverrides, ToolchainResolutionInputs, UnblessedComponent,
+    UnblessedToolchainDiagnostic,
 };
 use crate::fetch::toolchain_channels::{
     load_cached_or_embedded_toolchain_channels, load_toolchain_channels,
@@ -27,6 +30,22 @@ pub(crate) struct FloatingDylintSelection {
     pub advisory: Option<String>,
 }
 
+/// Emit the bold-yellow (TTY/GHA) or plain-text (non-TTY) warning banner for
+/// an explicit `conformance = "allow-unblessed"` opt-out (soldr#5469).
+pub(crate) fn emit_unblessed_warning(diagnostic: &UnblessedToolchainDiagnostic) {
+    let use_ansi = crate::color_choice::stderr_enabled();
+    eprintln!("{}", format_unblessed_warning(diagnostic, use_ansi));
+}
+
+/// Read the workspace's [`ToolchainConformanceMode`] from `Cargo.toml` or
+/// `soldr.toml` (defaults to [`ToolchainConformanceMode::StrictBlessed`]).
+pub(crate) fn workspace_conformance_mode(
+    workspace_root: &Path,
+) -> Result<ToolchainConformanceMode, SoldrError> {
+    Ok(read_toolchain_policy_from_ancestors(workspace_root)?
+        .map_or(ToolchainConformanceMode::StrictBlessed, |p| p.conformance))
+}
+
 /// Resolve the effective Rust and Dylint toolchain for `workspace_root`.
 pub(crate) async fn resolve_workspace_toolchain(
     workspace_root: &Path,
@@ -36,8 +55,21 @@ pub(crate) async fn resolve_workspace_toolchain(
     let paths = SoldrPaths::new()?;
     let env = ToolchainEnvOverrides::from_process();
     let policy = read_toolchain_policy_from_ancestors(workspace_root)?;
-    let floor = read_rust_toolchain_manifest_from_ancestors(workspace_root)?.channel;
+    let tc_manifest = read_rust_toolchain_manifest_from_ancestors(workspace_root)?;
+    let floor = tc_manifest.channel;
+    let requested_targets = tc_manifest
+        .targets
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|raw| !raw.trim().is_empty())
+        .map(|raw| {
+            TargetSpec::parse(&raw).map_err(|err| SoldrError::InvalidConfiguration {
+                message: format!("invalid rust-toolchain.toml target {raw:?}: {err}"),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let library_dylint_nightly = detect_library_dylint_nightly(workspace_root);
+    let host_triple = TargetTriple::host().ok().map(|t| t.triple());
 
     let options = ToolchainChannelsLoadOptions {
         expected_sha256: env.soldr_toolchain_channel_sha256.clone(),
@@ -53,12 +85,19 @@ pub(crate) async fn resolve_workspace_toolchain(
         policy,
         rust_toolchain_floor: floor,
         library_dylint_nightly,
+        requested_targets,
+        host_triple,
     };
-    resolve_toolchain(&inputs, &loaded.manifest, &loaded.sha256, loaded.source)
+    let resolved = resolve_toolchain(&inputs, &loaded.manifest, &loaded.sha256, loaded.source)?;
+    if let Some(ref warning) = resolved.unblessed_warning {
+        emit_unblessed_warning(warning);
+    }
+    Ok(resolved)
 }
 
 /// Resolve a floating Dylint nightly + bundle when `[workspace.metadata.soldr.toolchain]`
-/// (or `[package.metadata.soldr.toolchain]`) is declared on `workspace_root`.
+/// (or `[package.metadata.soldr.toolchain]` / `soldr.toml` `[toolchain]`) is declared on
+/// `workspace_root`.
 ///
 /// Returns `Ok(None)` when the workspace declares no `soldr.toolchain` policy,
 /// keeping 100% backwards-compatible `rust-toolchain.toml` / version-map
@@ -72,6 +111,7 @@ pub(crate) async fn resolve_dylint_floating_override(
     };
     let env = ToolchainEnvOverrides::from_process();
     let floor = read_rust_toolchain_manifest_from_ancestors(workspace_root)?.channel;
+    let host_triple = TargetTriple::host().ok().map(|t| t.triple());
     let options = ToolchainChannelsLoadOptions {
         expected_sha256: env.soldr_toolchain_channel_sha256.clone(),
         ..Default::default()
@@ -84,8 +124,13 @@ pub(crate) async fn resolve_dylint_floating_override(
         policy: Some(policy),
         rust_toolchain_floor: floor,
         library_dylint_nightly: None,
+        requested_targets: Vec::new(),
+        host_triple,
     };
     let resolved = resolve_toolchain(&inputs, &loaded.manifest, &loaded.sha256, loaded.source)?;
+    if let Some(ref warning) = resolved.unblessed_warning {
+        emit_unblessed_warning(warning);
+    }
     let bundle_spec = resolved
         .resolved_dylint_bundle
         .as_ref()
@@ -99,6 +144,74 @@ pub(crate) async fn resolve_dylint_floating_override(
         rustc_commit_hash: bundle_spec.and_then(|b| b.rustc_commit_hash.clone()),
         advisory: resolved.dylint_advisory,
     }))
+}
+
+/// Enforce `POL-TOOLCHAIN-STRICT-Q1-2027` (expires `2027-03-31`, soldr#5469)
+/// for a resolved Dylint nightly channel (and optional explicit version).
+///
+/// Under [`ToolchainConformanceMode::StrictBlessed`] (default), returns
+/// [`SoldrError::UnblessedToolchain`] immediately when no active pre-compiled
+/// bundle matches for the host triple. Under [`ToolchainConformanceMode::AllowUnblessed`],
+/// emits the loud yellow warning banner and returns `Ok(true)` (warning emitted).
+pub(crate) fn enforce_blessed_dylint_channel(
+    workspace_root: &Path,
+    channel: &str,
+    paths: &SoldrPaths,
+) -> Result<bool, SoldrError> {
+    enforce_blessed_dylint_channel_and_version(workspace_root, channel, None, paths)
+}
+
+pub(crate) fn enforce_blessed_dylint_channel_and_version(
+    workspace_root: &Path,
+    channel: &str,
+    expected_version: Option<&str>,
+    paths: &SoldrPaths,
+) -> Result<bool, SoldrError> {
+    let conformance = workspace_conformance_mode(workspace_root)?;
+    let loaded = load_cached_or_embedded_toolchain_channels(paths);
+    let host_triple = TargetTriple::host().ok().map(|t| t.triple());
+    let bundle_name = loaded
+        .manifest
+        .bundle_for_nightly(channel)
+        .map(|(name, _)| name.clone());
+    let requested_label = match (expected_version, bundle_name.as_ref()) {
+        (Some(ver), _) => format!("dylint {ver} ({})", canonical_dated_nightly(channel)),
+        (None, Some(name)) => name.to_string(),
+        (None, None) => canonical_dated_nightly(channel).to_string(),
+    };
+    if let Some(warning) = check_blessed_dylint_selection(
+        &requested_label,
+        bundle_name.as_ref(),
+        expected_version,
+        host_triple.as_deref(),
+        conformance,
+        &loaded.manifest,
+    )? {
+        emit_unblessed_warning(&warning);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Build an [`UnblessedToolchainDiagnostic`] for a missing pre-compiled Dylint
+/// driver asset on the current host (when catalogue lookup missed and a cold
+/// source compile would otherwise be attempted, soldr#5469).
+pub(crate) fn missing_prebuilt_dylint_diagnostic(
+    channel: &str,
+    version: &str,
+    paths: &SoldrPaths,
+) -> UnblessedToolchainDiagnostic {
+    let loaded = load_cached_or_embedded_toolchain_channels(paths);
+    let host_triple = TargetTriple::host().ok().map(|t| t.triple());
+    let host_label = host_triple.as_deref().unwrap_or("unknown-host");
+    UnblessedToolchainDiagnostic::new(
+        UnblessedComponent::DylintBundle,
+        format!(
+            "dylint {version} ({} for {host_label})",
+            canonical_dated_nightly(channel)
+        ),
+        blessed_dylint_alternatives(&loaded.manifest, host_triple.as_deref()),
+    )
 }
 
 pub(crate) fn emit_dylint_upgrade_advisory(
@@ -119,7 +232,9 @@ pub(crate) fn maybe_dylint_upgrade_advisory(
     library_nightly: &str,
     paths: &SoldrPaths,
 ) -> Option<String> {
-    let policy = read_toolchain_policy_from_ancestors(workspace_root).ok()??;
+    let mut policy = read_toolchain_policy_from_ancestors(workspace_root).ok()??;
+    // Advisory-only query: conformance enforcement runs at the resolver/driver gates.
+    policy.conformance = ToolchainConformanceMode::AllowUnblessed;
     let loaded = load_cached_or_embedded_toolchain_channels(paths);
     let inputs = ToolchainResolutionInputs {
         policy: Some(policy),
