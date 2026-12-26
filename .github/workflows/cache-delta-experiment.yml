@@ -324,7 +324,7 @@ jobs:
   compare:
     name: Side-by-side comparison
     needs: [route, delta, baseline]
-    if: always()
+    if: ${{ always() && !cancelled() }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # A single step that formats the two jobs' outputs into a markdown table
     # -- seconds of work (soldr#1978 item 8).
@@ -333,6 +333,7 @@ jobs:
       - name: Emit comparison summary
         shell: bash
         env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
           DELTA_COOK_HIT: ${{ needs.delta.outputs.cook-cache-hit }}
           DELTA_DELTA_HIT: ${{ needs.delta.outputs.delta-cache-hit }}
           DELTA_COOK_BYTES: ${{ needs.delta.outputs.cook-bytes }}

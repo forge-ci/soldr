@@ -158,7 +158,7 @@ jobs:
   ci-mode:
     name: CI mode
     needs: owner-attestation
-    if: ${{ !cancelled() && needs.owner-attestation.result != 'failure' && github.event.action != 'closed' }} # ci-lint: allow GEN-043 planner runs when PR-only owner-attestation skips on merge_group/push/schedule
+    if: ${{ !cancelled() && needs.owner-attestation.result != 'failure' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # The merge_group trust check (ci-lint merge_queue_trust) reads the queue
@@ -201,6 +201,7 @@ jobs:
       run_signed_lint: ${{ steps.plan.outputs.run_signed_lint }}
       run_full_e2e: ${{ steps.plan.outputs.run_full_e2e }}
       run_test_tier: ${{ steps.plan.outputs.run_test_tier }}
+      run_macos_recovery_replay: ${{ steps.plan.outputs.run_macos_recovery_replay }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -771,7 +772,7 @@ jobs:
   e2e-linux-x64:
     name: build
     needs: [ci-mode, build-linux-x64]
-    if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
+    if: ${{ needs.ci-mode.outputs.run_test_tier == 'true' }}
     uses: ./.github/workflows/_bootstrap-e2e.yml
     with:
       runs_on: ${{ needs.ci-mode.outputs.runs-on }}
@@ -818,7 +819,7 @@ jobs:
   e2e-cross-bootstrap-soldr:
     name: bootstrap soldr for darwin/msvc cross-builds
     needs: [ci-mode, build-linux-x64]
-    if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
+    if: ${{ needs.ci-mode.outputs.run_test_tier == 'true' }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') }}
     # Bounds the shared prerequisite; cold-cache successes are normally under 3m.
     # Cold Dell runners: the build finishes near 14 min and the post-step
@@ -1128,7 +1129,7 @@ jobs:
   e2e-macos-arm64-build:
     name: cross-build aarch64-apple-darwin (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr]
-    if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.e2e-cross-bootstrap-soldr.result == 'success' }}
+    if: ${{ needs.ci-mode.outputs.run_test_tier == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1512,7 +1513,7 @@ jobs:
             --max-glibc "${{ matrix.max_glibc }}" dist/*.whl
 
       - name: Smoke the release helper's host wheel
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: matrix.smoke_host_wheel
         shell: bash
         run: |
           set -euo pipefail
@@ -1547,7 +1548,7 @@ jobs:
   reld-dogfood-proof-linux:
     name: reld dogfood proof (linux x64)
     needs: [ci-mode, build-linux-x64]
-    if: ${{ !cancelled() && needs.ci-mode.outputs.mode != 'minimal' && needs.build-linux-x64.result == 'success' }}
+    if: ${{ needs.ci-mode.outputs.run_test_tier == 'true' }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') }}
     # Cold Dell runners: the driver build alone took 10.5 min and the proof
     # build crossed 20 (release full CI 47574616657, 3 attempts).
@@ -1757,7 +1758,7 @@ jobs:
   macos-recovery-replay:
     name: macOS Recovery replay
     needs: ci-mode
-    if: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'macos-replay' }}
+    if: ${{ needs.ci-mode.outputs.run_macos_recovery_replay == 'true' }}
     uses: ./.github/workflows/macos-recovery-replay.yml
     permissions:
       contents: read
@@ -1950,7 +1951,7 @@ jobs:
   cancel-on-bootstrap-failure:
     name: Cancel run (bootstrap soldr failed)
     needs: e2e-cross-bootstrap-soldr
-    if: ${{ !cancelled() && failure() && needs.e2e-cross-bootstrap-soldr.result == 'failure' && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && needs.e2e-cross-bootstrap-soldr.result == 'failure' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -1959,7 +1960,8 @@ jobs:
       # No checkout, so `gh` has no git repo to infer the owner/name from;
       # GH_REPO supplies it (run 33899935849's sentinel died with "failed to
       # determine base repo" and the run kept going).
-      - run: gh run cancel ${{ github.run_id }}
+      - if: ${{ github.event_name == 'pull_request' }}
+        run: gh run cancel ${{ github.run_id }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -1967,7 +1969,7 @@ jobs:
   cancel-on-e2e-linux-x64-failure:
     name: Cancel run (e2e-linux-x64 build failed)
     needs: e2e-linux-x64
-    if: ${{ !cancelled() && failure() && needs.e2e-linux-x64.result == 'failure' && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && needs.e2e-linux-x64.result == 'failure' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -1976,7 +1978,8 @@ jobs:
       # No checkout, so `gh` has no git repo to infer the owner/name from;
       # GH_REPO supplies it (run 33899935849's sentinel died with "failed to
       # determine base repo" and the run kept going).
-      - run: gh run cancel ${{ github.run_id }}
+      - if: ${{ github.event_name == 'pull_request' }}
+        run: gh run cancel ${{ github.run_id }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

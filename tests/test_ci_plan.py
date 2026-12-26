@@ -27,11 +27,13 @@ def _inp(
     docs_only: bool = False,
     rust_changed: bool = True,
     ui_changed: bool = True,
+    pr_label: str = "",
 ):
     return PLAN.CiPlanInput(
         mode=PLAN.parse_ci_mode(mode),
         event=PLAN.parse_ci_event(event),
         pr_action=PLAN.parse_pr_action(pr_action),
+        pr_label=pr_label,
         ref=ref,
         repo_private=repo_private,
         owner_verdict=PLAN.parse_attestation_verdict(owner_verified),
@@ -314,6 +316,7 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "run_signed_lint": "false",
         "run_full_e2e": "false",
         "run_test_tier": "false",
+        "run_macos_recovery_replay": "false",
     }
 
 
@@ -467,6 +470,96 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
     )
     assert kv_closed["rust_changed"] == "true"
     assert kv_closed["run_build_linux_x64"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("event", "action", "label", "expected"),
+    [
+        ("pull_request", "labeled", "macos-replay", True),
+        ("pull_request", "labeled", "ci-full", False),
+        ("pull_request", "synchronize", "macos-replay", False),
+        ("push", "labeled", "macos-replay", False),
+    ],
+)
+def test_macos_recovery_replay_flag(
+    event: str, action: str, label: str, expected: bool
+) -> None:
+    plan = PLAN.compute_ci_plan(_inp(event=event, pr_action=action, pr_label=label))
+    assert plan.run_macos_recovery_replay is expected
+
+
+@pytest.mark.parametrize(
+    (
+        "ci_mode_res",
+        "path_res",
+        "lint_res",
+        "run_build",
+        "expected_lint",
+        "cancelled",
+        "allow",
+    ),
+    [
+        ("success", "success", "success", "true", "success", False, "true"),
+        ("success", "success", "skipped", "true", "skipped", False, "true"),
+        ("success", "success", "failure", "true", "success", False, "false"),
+        ("success", "success", "skipped", "true", "success", False, "false"),
+        ("success", "failure", "success", "true", "success", False, "false"),
+        ("success", "success", "success", "false", "success", False, "false"),
+        ("failure", "success", "success", "true", "success", False, "false"),
+        ("success", "success", "success", "true", "success", True, "false"),
+    ],
+)
+def test_build_linux_gate_evaluation(
+    ci_mode_res: str,
+    path_res: str,
+    lint_res: str,
+    run_build: str,
+    expected_lint: str,
+    cancelled: bool,
+    allow: str,
+) -> None:
+    needs = PLAN.parse_needs_json(
+        json.dumps(
+            {
+                "ci-mode": {
+                    "result": ci_mode_res,
+                    "outputs": {
+                        "run_build_linux_x64": run_build,
+                        "expected_lint_result": expected_lint,
+                    },
+                },
+                "path-selection": {"result": path_res},
+                "lint": {"result": lint_res},
+            }
+        )
+    )
+    entries = PLAN.evaluate_build_linux_gate(needs, cancelled=cancelled)
+    assert {e.key: e.value for e in entries} == {"allow_build_linux_x64": allow}
+
+
+def test_cli_gate_build_linux_x64(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "gate.out"
+    monkeypatch.setenv(
+        "NEEDS_JSON",
+        json.dumps(
+            {
+                "ci-mode": {
+                    "result": "success",
+                    "outputs": {
+                        "run_build_linux_x64": "true",
+                        "expected_lint_result": "skipped",
+                    },
+                },
+                "path-selection": {"result": "success"},
+                "lint": {"result": "skipped"},
+            }
+        ),
+    )
+    rc = PLAN.main(["--gate", "build-linux-x64", "--github-output", str(out)])
+    assert rc == 0
+    assert out.read_text(encoding="utf-8").strip() == "allow_build_linux_x64=true"
 
 
 def test_ci_plan_script_is_stdlib_only() -> None:

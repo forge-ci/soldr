@@ -107,12 +107,49 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Plan target-run ${{ inputs.target }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    outputs:
+      timeout_minutes: ${{ steps.plan.outputs.timeout_minutes }}
+      runs_on: ${{ steps.plan.outputs.runs_on }}
+      is_recovery: ${{ steps.plan.outputs.is_recovery }}
+      need_exec_preflight: ${{ steps.plan.outputs.need_exec_preflight }}
+      provision_arm_objcopy: ${{ steps.plan.outputs.provision_arm_objcopy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/workflow_gate_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Compute target-run execution plan
+        id: plan
+        env:
+          PLAN_POOL_RUNS_ON: ${{ inputs.pool_runs_on }}
+        run: >-
+          python3 .github/scripts/workflow_gate_plan.py target-run
+          --target "${{ inputs.target }}"
+          --runs-on "${{ inputs.runs_on }}"
+          --pool-runs-on "$PLAN_POOL_RUNS_ON"
+          --use-forge-pool "${{ inputs.use_forge_pool }}"
+          --target-execution "${{ inputs.target_execution }}"
+          --run-pep517-smoke "${{ inputs.run_pep517_smoke }}"
+          --extended-replay "${{ inputs.extended_replay }}"
+
   target-run:
     name: target-run ${{ inputs.target }} (${{ matrix.replay.label }})
-    # soldr#5192: x86_64-recovery boots a KVM guest. Forge-pool Dell
-    # containers get no /dev/kvm (gh-runner least-privilege policy), so that
-    # lane never takes the pool route and always lands on `runs_on`.
-    runs-on: ${{ inputs.use_forge_pool && inputs.pool_runs_on != '' && inputs.target_execution != 'x86_64-recovery' && fromJSON(inputs.pool_runs_on) || inputs.runs_on }}
+    needs: plan
+    # soldr#5192, #5418: `workflow_gate_plan.py target-run` computes the runner
+    # JSON (keeping x86_64-recovery off KVM-less Dell containers) and timeout.
+    runs-on: ${{ fromJSON(needs.plan.outputs.runs_on) }}
     permissions:
       contents: read
       id-token: write
@@ -120,17 +157,7 @@ jobs:
       fail-fast: false
       matrix:
         replay: ${{ fromJSON(inputs.replay_partitions) }}
-    # The PEP 517 smoke adds native wheel compilation plus 3m/15m inner smoke
-    # limits on top of its replay budget (soldr#2615). A target may request a
-    # larger bounded replay budget when native archive execution proves
-    # slower. x86_64-recovery now replays the same owned nextest partition
-    # every other target-run lane replays, just packed into one guest script
-    # (soldr#3078): Recovery boot+drive (README.md of zackees/docker-mac-x64:
-    # ~6 min with one retry, ~10 min worst case) plus toolchain provisioning
-    # plus the archive replay itself, bounded by the action's own
-    # run-timeout (3600s) below. 90 gives that headroom on top of the job's
-    # own setup/teardown steps.
-    timeout-minutes: ${{ inputs.target_execution == 'x86_64-recovery' && 90 || inputs.run_pep517_smoke && 65 || inputs.extended_replay && 55 || 30 }}
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.timeout_minutes) }}
     env:
       SOLDR_GITHUB_TOKEN: ${{ github.token }}
       # The extracted full-suite archive legitimately leaves hosted Windows
@@ -410,7 +437,7 @@ jobs:
       # supplies that runtime. Verify the executable now so the expensive test
       # replay cannot fail several minutes later with an opaque strip warning.
       - name: Provision native ARM rust-objcopy runtime
-        if: ${{ inputs.target == 'aarch64-apple-darwin' && inputs.target_execution != 'x86_64-recovery' }}
+        if: ${{ needs.plan.outputs.provision_arm_objcopy == 'true' }}
         shell: bash
         run: >-
           python .github/scripts/provision_macos_objcopy.py

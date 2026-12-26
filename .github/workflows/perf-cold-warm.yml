@@ -37,13 +37,13 @@ on:
   workflow_dispatch:
     inputs:
       run_mode:
-        description: Demo mode
+        description: Demo mode (warm-only | purge-and-cold)
         type: choice
         required: true
-        default: Warm build only
+        default: warm-only
         options:
-          - Warm build only
-          - Purge cache and run cold build before warm build
+          - warm-only
+          - purge-and-cold
       fixture:
         description: Which fixture to build cold/warm
         type: choice
@@ -83,6 +83,32 @@ jobs:
       id-token: write
     with:
       route_only: true
+
+  plan:
+    name: Plan cold/warm bench
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    outputs:
+      run_cold: ${{ steps.plan.outputs.run_cold }}
+      install_sqlite_deps: ${{ steps.plan.outputs.install_sqlite_deps }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/workflow_gate_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Compute bench plan
+        id: plan
+        run: >-
+          python3 .github/scripts/workflow_gate_plan.py perf-cold-warm
+          --run-mode "${{ inputs.run_mode }}"
+          --fixture "${{ inputs.fixture }}"
 
   build-soldr:
     needs: route
@@ -135,7 +161,8 @@ jobs:
     # Cache deletion only. soldr#1978 item 8.
     timeout-minutes: 5
     name: Purge demo caches
-    if: ${{ inputs.run_mode == 'Purge cache and run cold build before warm build' }}
+    needs: plan
+    if: ${{ needs.plan.outputs.run_cold == 'true' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     steps:
       - name: Delete prior perf-cold-warm cache entries
@@ -199,9 +226,10 @@ jobs:
     # is deliberately loose. soldr#1978 item 8.
     timeout-minutes: 90
     name: Cold build (${{ inputs.fixture }})
-    if: ${{ inputs.run_mode == 'Purge cache and run cold build before warm build' }}
+    if: ${{ needs.plan.outputs.run_cold == 'true' }}
     needs:
       - route
+      - plan
       - build-soldr
       - purge-demo-caches
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
@@ -216,7 +244,7 @@ jobs:
           rustup show active-toolchain || rustup toolchain install stable --profile minimal --no-self-update  # ci-lint: allow RUST-001 bootstrap: runner toolchain provisioning before soldr is on PATH
 
       - name: Install fixture native deps
-        if: inputs.fixture == 'sqlite-link'
+        if: needs.plan.outputs.install_sqlite_deps == 'true'
         run: |
           which gcc || sudo apt-get install -y gcc
 
@@ -300,6 +328,37 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  warm-gate:
+    name: Gate warm build
+    needs:
+      - plan
+      - build-soldr
+      - cold-build
+    if: ${{ always() && !cancelled() }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    outputs:
+      allow_warm_build: ${{ steps.gate.outputs.allow_warm_build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/workflow_gate_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Evaluate warm-build gate
+        id: gate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: >-
+          python3 .github/scripts/workflow_gate_plan.py perf-cold-warm-gate
+          --run-cold "${{ needs.plan.outputs.run_cold }}"
+
   warm-build:
     # Warm counterpart of cold-build on the same fixture; also unobserved.
     # soldr#1978 item 8.
@@ -307,13 +366,11 @@ jobs:
     name: Warm build (${{ inputs.fixture }})
     needs:
       - route
-      - build-soldr
-      - cold-build
-    # In purge mode we wait for cold-build to succeed (otherwise the
-    # cache it was supposed to save isn't there). In warm-only mode
-    # cold-build is skipped, and we just expect a cache from a
-    # prior run to exist — same semantics as setup-soldr's demo.
-    if: ${{ always() && needs.build-soldr.result == 'success' && (inputs.run_mode != 'Purge cache and run cold build before warm build' || needs.cold-build.result == 'success') }}
+      - plan
+      - warm-gate
+    # `always()` is required because `cold-build` is skipped in `warm-only` mode,
+    # which makes GitHub's implicit transitive `success()` false.
+    if: ${{ always() && !cancelled() && needs.warm-gate.outputs.allow_warm_build == 'true' }} # ci-lint: allow GEN-043 canonical Stage-2 gate consumer across skipped cold-build ancestor
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     env:
       SOLDR_DEBUG: "1"
@@ -326,7 +383,7 @@ jobs:
           rustup show active-toolchain || rustup toolchain install stable --profile minimal --no-self-update  # ci-lint: allow RUST-001 bootstrap: runner toolchain provisioning before soldr is on PATH
 
       - name: Install fixture native deps
-        if: inputs.fixture == 'sqlite-link'
+        if: needs.plan.outputs.install_sqlite_deps == 'true'
         run: |
           which gcc || sudo apt-get install -y gcc
 
@@ -363,7 +420,7 @@ jobs:
       - name: Note cache miss
         if: steps.zccache-cache.outputs.cache-hit != 'true'
         run: |
-          echo "::warning::warm-build started with no cached zccache state. Either this is the first run on this branch (use the 'Purge cache and run cold build before warm build' mode once), or the cold-build job failed to save a usable cache." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "::warning::warm-build started with no cached zccache state. Either this is the first run on this branch (use the 'purge-and-cold' mode once), or the cold-build job failed to save a usable cache." | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Build (warm)
         id: build

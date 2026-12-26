@@ -96,6 +96,7 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/ci_mode.py",
         ".github/scripts/ci_summary.py",
         ".github/scripts/cross_stress_matrix.py",
+        ".github/scripts/cross_target_plan.py",
         ".github/scripts/dev_build_gate.py",
         ".github/scripts/forge_artifact_transfer.py",
         ".github/scripts/forge_env.py",
@@ -109,6 +110,7 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/windows_e2e_policy.py",
         "ci/fleet_patch_lease.py",
         "ci/release_watchdog.py",
+        ".github/scripts/workflow_gate_plan.py",
     }
 )
 VERSIONED_UBUNTU = re.compile(r"^ubuntu-[0-9]{2}\.[0-9]{2}(?:-arm)?$")

@@ -46,6 +46,8 @@ import pipeline_health as _ph  # noqa: E402  # pylint: disable=wrong-import-posi
 import release_completeness as _comp  # noqa: E402  # pylint: disable=wrong-import-position
 import release_plan as _plan  # noqa: E402  # pylint: disable=wrong-import-position
 
+from soldr._env import flag_value as _parse_bool_flag  # noqa: E402
+
 WATCHDOG_ISSUE_TITLE = (
     "stop-the-line: release blackout / fleet-patch lease watchdog (CB-6)"
 )
@@ -257,6 +259,27 @@ def parse_existing_watchdog_issue(payload: str) -> ExistingWatchdogIssue | None:
     return None
 
 
+@dataclass(frozen=True)
+class CanaryGateInput:
+    """Typed Stage-1 input deciding whether the weekly canary job runs."""
+
+    schedule: str
+    run_canary_input: bool
+
+
+WEEKLY_CANARY_CRON = "0 6 * * 0"
+
+
+def should_run_canary(inp: CanaryGateInput) -> bool:
+    """Return True on the Sunday 06:00 UTC schedule or explicit manual dispatch."""
+    return inp.schedule.strip() == WEEKLY_CANARY_CRON or inp.run_canary_input
+
+
+def _write_canary_output(path: Path, run_canary: bool) -> None:
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(f"run_canary={'true' if run_canary else 'false'}\n")
+
+
 def _run_watchdog(
     args: argparse.Namespace,
     *,
@@ -305,6 +328,18 @@ def _run_watchdog(
     )
     print(f"CB-6 [{_signal_level_wire(signal.level)}]: {signal.summary}")
     print(f"watchdog action: {_action_kind_wire(action.kind)}")
+
+    run_canary = should_run_canary(
+        CanaryGateInput(
+            schedule=str(getattr(args, "schedule", "") or ""),
+            run_canary_input=_parse_bool_flag(
+                str(getattr(args, "run_canary", "") or "")
+            ),
+        )
+    )
+    github_output = getattr(args, "github_output", "")
+    if isinstance(github_output, str) and github_output.strip():
+        _write_canary_output(Path(github_output), run_canary)
 
     if not args.dry_run:
         match action.kind:
@@ -437,6 +472,9 @@ def main(
     p_watch.add_argument("--timeout", type=float, default=_ph.DEFAULT_TIMEOUT_SECS)
     p_watch.add_argument("--dry-run", action="store_true")
     p_watch.add_argument("--fail-on-red", action="store_true")
+    p_watch.add_argument("--schedule", default="")
+    p_watch.add_argument("--run-canary", default="")
+    p_watch.add_argument("--github-output", default="")
 
     sub.add_parser("canary", help="run weekly dry-run release-planner canary check")
 

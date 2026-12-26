@@ -186,6 +186,10 @@ def cmd_gate(args: argparse.Namespace) -> int:
             force=args.force,
         )
     )
+    out_path = _env.get(EnvKey.GITHUB_OUTPUT, "").strip()
+    if out_path:
+        with Path(out_path).open("a", encoding="utf-8") as handle:
+            handle.write("run_dev=true\n")
     return 0
 
 

@@ -102,8 +102,41 @@ jobs:
           PYTHONPATH: ../.ci-lint
         run: python3 .github/scripts/verify_owner_attestation.py
 
+  plan:
+    name: Plan CI Pre cache controls
+    if: ${{ !inputs.check-owner-attestation }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run_cache_janitor: ${{ steps.plan.outputs.run_cache_janitor }}
+      run_cache_budget: ${{ steps.plan.outputs.run_cache_budget }}
+      require_live_budget: ${{ steps.plan.outputs.require_live_budget }}
+      reason: ${{ steps.plan.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/cache_budget_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+      - name: Compute CI Pre job plan
+        id: plan
+        run: >-
+          python3 .github/scripts/cache_budget_plan.py
+          --surface ci-pre
+          --check-owner-attestation "${{ inputs.check-owner-attestation }}"
+          --run-janitor "${{ inputs.run-janitor }}"
+
   cache-janitor:
     name: Cache janitor
+    needs: plan
     # Deleting needs a writable token. A fork PR's token is read-only, so the
     # sweep runs on pushes, schedule, dispatch and same-repository PRs only.
     # A merge_group run holds no job in the `cache-janitor` group: GitHub
@@ -113,11 +146,10 @@ jobs:
     # 42312793051). cache-budget.yml's `queue-cache-sweep` sweeps after each
     # queue run completes, and the push to main that follows each merge runs
     # this sweep plus ci.yml's end-of-run one, so nothing goes unswept.
-    # soldr#5391: only cache-budget.yml enters the `cache-janitor` group
-    # (`ci.yml` passes `run-janitor: false`), and pull_request / merge_group
-    # events are also excluded here so no PR or queue run can ever be cancelled
-    # by a newer request for `cache-janitor`.
-    if: ${{ !inputs.check-owner-attestation && inputs.run-janitor && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+    # soldr#5391, #5418: `cache_budget_plan.py --surface ci-pre` enforces the
+    # exact policy (only cache-budget.yml enters `cache-janitor`; pull_request,
+    # pull_request_target, merge_group, fork PRs, and run-janitor=false never do).
+    if: ${{ needs.plan.outputs.run_cache_janitor == 'true' }}
     # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
     # and an unset FORGE_QUICK_LABELS stay on hosted.
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
@@ -156,16 +188,14 @@ jobs:
   cache-budget:
     # Kept from ci.yml's former job so the check still reads the same.
     name: Repository Actions cache budget
+    needs: plan
     # No `needs: cache-janitor` and no concurrency: the verdict runs at once
     # and evaluates live state on its own, so it never queues behind a sweep.
     # On main/schedule a transient overage that a concurrent sweep is still
     # deleting can fail one run; the next run sees the converged state.
-    # soldr#3342: the post-main-CI `workflow_run` trigger exists to sweep after
-    # main's cache save. The verdict runs beside the janitor and reads the state
-    # from before its deletions land, so on that event it could only ever report
-    # the very overage the sweep is removing. The next main push, schedule or PR
-    # judges the converged state.
-    if: ${{ !inputs.check-owner-attestation && github.event_name != 'workflow_run' }}
+    # soldr#3342, #5418: `cache_budget_plan.py --surface ci-pre` excludes
+    # post-main-CI `workflow_run` events and computes `require_live_budget` once.
+    if: ${{ needs.plan.outputs.run_cache_budget == 'true' }}
     # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
     # and an unset FORGE_QUICK_LABELS stay on hosted.
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
@@ -198,8 +228,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
-          # Fork PR tokens can be read-only; keep the intentional skip there.
-          REQUIRE_LIVE: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          # Fork PR tokens can be read-only; computed by cache_budget_plan.py.
+          REQUIRE_LIVE: ${{ needs.plan.outputs.require_live_budget }}
         run: |
           args=(--event-name "$EVENT_NAME" --ref "$REF")
           if [[ "$REQUIRE_LIVE" == "true" ]]; then args+=(--require-live --prune-over-budget --max-deletes 40); fi

@@ -76,8 +76,7 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
         "${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}"
     )
     assert jobs["ci-mode"].get("if") == (
-        "${{ !cancelled() && needs.owner-attestation.result != 'failure' && "
-        "github.event.action != 'closed' }}"
+        "${{ !cancelled() && needs.owner-attestation.result != 'failure' }}"
     )
     assert jobs["owner-attestation"]["with"]["check-owner-attestation"] is True
     assert pre["if"] == "${{ inputs.check-owner-attestation }}"
@@ -131,14 +130,18 @@ def test_attested_quick_lanes_override_the_implicit_success_check() -> None:
     linux = jobs["build-linux-x64"]["if"]
     assert "!cancelled()" in linux
     assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in linux
+    # Test-tier descendants depend on build-linux-x64 / e2e-cross-bootstrap-soldr
+    # via GitHub's implicit success() plus the typed run_test_tier flag.
     for name, upstream in (
         ("e2e-linux-x64", "build-linux-x64"),
         ("e2e-cross-bootstrap-soldr", "build-linux-x64"),
         ("e2e-macos-arm64-build", "e2e-cross-bootstrap-soldr"),
         ("reld-dogfood-proof-linux", "build-linux-x64"),
     ):
-        assert "!cancelled()" in jobs[name]["if"], name
-        assert f"needs.{upstream}.result == 'success'" in jobs[name]["if"], name
+        assert upstream in jobs[name]["needs"], name
+        assert (
+            jobs[name]["if"] == "${{ needs.ci-mode.outputs.run_test_tier == 'true' }}"
+        ), name
 
 
 def test_mode_is_decided_once_and_dispatch_requires_candidate_sha() -> None:
@@ -202,12 +205,12 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         job = _job(name)
         assert "ci-mode" in job, name
         expected = (
-            "!= 'minimal'"
+            "needs.ci-mode.outputs.run_test_tier == 'true'"
             if name in {"e2e-cross-bootstrap-soldr", "e2e-macos-arm64-build"}
-            else "== 'full'"
+            else "needs.ci-mode.outputs.mode == 'full'"
         )
-        assert f"needs.ci-mode.outputs.mode {expected}" in job, name
-    assert "needs.ci-mode.outputs.mode != 'minimal'" in _job("e2e-linux-x64")
+        assert expected in job, name
+    assert "needs.ci-mode.outputs.run_test_tier == 'true'" in _job("e2e-linux-x64")
     # soldr#4395: hosted macOS never runs in the test tier.
     assert "needs.ci-mode.outputs.mode == 'full'" in _job("reld-live-fetch-macos-arm64")
     scheduled = set(
@@ -323,7 +326,7 @@ def test_label_changes_recompute_mode_on_same_head_sha() -> None:
 
 
 def test_ci_test_adds_the_linux_x64_e2e_cell_without_the_full_matrix() -> None:
-    assert "needs.ci-mode.outputs.mode != 'minimal'" in _job("e2e-linux-x64")
+    assert "needs.ci-mode.outputs.run_test_tier == 'true'" in _job("e2e-linux-x64")
     assert "needs.ci-mode.outputs.mode == 'full'" in _job("e2e-linux-arm64-build")
 
 
@@ -419,7 +422,7 @@ def test_native_arm_replay_provisions_rust_objcopy_runtime_before_tests() -> Non
     replay = target_run.index("- name: Run owned pre-built native tests")
     assert provision < replay
     step = target_run[provision:replay]
-    assert "inputs.target == 'aarch64-apple-darwin'" in step
+    assert "needs.plan.outputs.provision_arm_objcopy == 'true'" in step
     assert "python .github/scripts/provision_macos_objcopy.py" in step
     assert '--soldr "$SOLDR_BIN"' in step
     assert '--channel "$RUSTUP_TOOLCHAIN"' in step

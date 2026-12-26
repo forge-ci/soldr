@@ -34,13 +34,21 @@ CONDITIONAL = re.compile(
     r"^\$\{\{\s*(?:inputs\.[A-Za-z0-9_-]+(?:\s*==\s*'[^']*')?\s*&&\s*[0-9]+\s*\|\|\s*)+"
     + r"[0-9]+\s*\}\}$"
 )
+# soldr#5418 / GEN-043: Stage-1 typed planners emit bounded integer timeouts
+# via `needs.<plan_job>.outputs.timeout_minutes` (range-verified by planner tests).
+PLANNER_TIMEOUT = re.compile(
+    r"^\$\{\{\s*fromJSON\(needs\.[A-Za-z0-9_-]+\.outputs\.timeout_minutes\)\s*\}\}$"
+)
 
 
 def _timeout_value_is_valid(value: str) -> bool:
-    """A literal 1..360 integer, or boolean-input gates over static values."""
+    """A literal 1..360 integer, boolean-input gates over static values, or a
+    Stage-1 planner `timeout_minutes` output."""
 
     if INTEGER.fullmatch(value):
         return 1 <= int(value) <= 360
+    if PLANNER_TIMEOUT.fullmatch(value) is not None:
+        return True
     if CONDITIONAL.fullmatch(value) is None:
         return False
     branches = re.findall(r"(?:&&|\|\|)\s*([0-9]+)", value)

@@ -25,14 +25,19 @@ this file.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
+from conftest import load_script_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CROSS_BUILD = REPO_ROOT / ".github" / "workflows" / "_ci-cross-build-linux.yml"
+CROSS_TARGET_PLAN: Any = load_script_module(
+    REPO_ROOT / ".github" / "scripts" / "cross_target_plan.py",
+    "cross_target_plan_debuginfo_test",
+)
 TARGET_RUN = REPO_ROOT / ".github" / "workflows" / "_ci-target-run.yml"
 CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
@@ -105,8 +110,7 @@ def test_the_override_is_scoped_to_windows_gnu(cross_build_steps: list[dict]) ->
     sidecar and the size problem does not exist.
     """
     condition = find_step(cross_build_steps, OVERRIDE).get("if", "")
-    assert "pc-windows-gnu" in condition, condition
-    assert "inputs.target" in condition, condition
+    assert condition == "steps.target_plan.outputs.is_windows_gnu == 'true'", condition
 
 
 def cross_built_targets() -> list[str]:
@@ -132,22 +136,25 @@ def cross_built_targets() -> list[str]:
 def test_the_condition_selects_gnu_windows_targets_and_no_others(
     cross_build_steps: list[dict],
 ) -> None:
-    """Evaluate the real predicate against the real target list.
+    """Evaluate the real Stage-1 predicate against the real target list.
 
-    `contains(inputs.target, 'pc-windows-gnu')` is a substring test, and the
-    obvious wrong shortening — `'windows'` — silently also matches all three
-    msvc triples. So this applies the actual needle to the actual targets
-    instead of asserting on the condition's text.
+    `_ci-cross-build-linux.yml` delegates target classification to
+    `cross_target_plan.py` (GEN-043 / soldr#5418) so the workflow checks the
+    flat boolean `steps.target_plan.outputs.is_windows_gnu == 'true'`. Verify
+    both the wiring and that `classify_target_family` selects every
+    `*-pc-windows-gnu` target and no others.
     """
     condition = find_step(cross_build_steps, OVERRIDE).get("if", "")
-    match = re.search(r"contains\(\s*inputs\.target\s*,\s*'([^']+)'\s*\)", condition)
-    assert match, f"condition is not a recognisable contains(): {condition!r}"
-    needle = match.group(1)
+    assert condition == "steps.target_plan.outputs.is_windows_gnu == 'true'", condition
 
-    selected = [t for t in cross_built_targets() if needle in t]
+    selected = [
+        t
+        for t in cross_built_targets()
+        if CROSS_TARGET_PLAN.classify_target_family(t).is_windows_gnu
+    ]
     expected = [t for t in cross_built_targets() if t.endswith("-pc-windows-gnu")]
     assert selected == expected, (
-        f"needle {needle!r} selects {selected}, expected exactly {expected}"
+        f"is_windows_gnu selects {selected}, expected exactly {expected}"
     )
     assert selected, "no windows-gnu target is being cross-built at all"
 
@@ -167,7 +174,7 @@ def test_the_reason_travels_with_the_override(cross_build_steps: list[dict]) -> 
 def test_the_target_run_listing_reports_sizes() -> None:
     """The number that explains the lane must be visible in the lane's log."""
     doc = yaml.safe_load(TARGET_RUN.read_text(encoding="utf-8"))
-    steps = next(iter(doc["jobs"].values()))["steps"]
+    steps = doc["jobs"]["target-run"]["steps"]
     listing = next(
         step for step in steps if (step.get("name") or "") == "List artifact contents"
     )

@@ -33,6 +33,8 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
+    outputs:
+      run_canary: ${{ steps.watchdog.outputs.run_canary }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -52,13 +54,15 @@ jobs:
           persist-credentials: false
 
       - name: Evaluate CB-6 release blackout and fleet-patch lease
+        id: watchdog
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 ci/release_watchdog.py watchdog --repo "${{ github.repository }}" ${{ inputs.dry_run_alerts && '--dry-run' || '' }}
+        run: python3 ci/release_watchdog.py watchdog --repo "${{ github.repository }}" --schedule "${{ github.event.schedule }}" --run-canary "${{ inputs.run_canary }}" --github-output "$GITHUB_OUTPUT" ${{ inputs.dry_run_alerts && '--dry-run' || '' }}
 
   dry_run_canary:
     name: Weekly dry-run release-planner canary
-    if: ${{ github.event.schedule == '0 6 * * 0' || inputs.run_canary }}
+    needs: watchdog
+    if: ${{ needs.watchdog.outputs.run_canary == 'true' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:

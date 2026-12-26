@@ -151,8 +151,7 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
     mode = ci.job(contract.MODE)
     assert contract.OWNER in mode.needs
     assert mode.condition == (
-        "${{ !cancelled() && needs.owner-attestation.result != 'failure' && "
-        "github.event.action != 'closed' }}"
+        "${{ !cancelled() && needs.owner-attestation.result != 'failure' }}"
     )
     assert not mode.continue_on_error
     for key in (contract.LINT, contract.PYTHON, contract.LINUX):
@@ -176,8 +175,10 @@ JANITOR_LOCK = Concurrency(group="cache-janitor", cancel_in_progress=False)
 
 
 def test_ci_attestation_side_entries_are_retired() -> None:
+    """CI Pre reads commit receipts directly, without publishing cache entries."""
     jobs = load_workflow(WorkflowFile.PRE).jobs
     assert {job.key for job in jobs} == {
+        contract.PLAN,
         contract.JANITOR,
         contract.BUDGET,
         contract.OWNER,
@@ -188,30 +189,41 @@ def test_ci_attestation_side_entries_are_retired() -> None:
 
 
 def test_the_janitor_is_one_repo_wide_uncancelled_sweep() -> None:
-    janitor = load_workflow(WorkflowFile.PRE).job(contract.JANITOR)
+    pre = load_workflow(WorkflowFile.PRE)
+    plan = pre.job(contract.PLAN)
+    janitor = pre.job(contract.JANITOR)
     assert janitor.concurrency == JANITOR_LOCK
     assert janitor.permissions.actions is Access.WRITE
     for flag in ("--prune", "--apply", "--sweep-only", "--require-live"):
         assert flag in janitor.commands
-    assert "inputs.run-janitor" in janitor.condition
-    assert "github.event_name != 'pull_request'" in janitor.condition
-    assert "github.event_name != 'merge_group'" in janitor.condition
+    # soldr#5391, #5418: cache_budget_plan.py --surface ci-pre enforces that
+    # PRs, merge_group, and run-janitor=false never enter cache-janitor.
+    assert "cache_budget_plan.py" in plan.commands
+    assert "--surface ci-pre" in plan.commands
+    assert "--run-janitor" in plan.commands
+    assert janitor.needs == {contract.PLAN}
+    assert janitor.condition == "${{ needs.plan.outputs.run_cache_janitor == 'true' }}"
 
 
 def test_the_verdict_keeps_its_check_name_and_never_waits() -> None:
     verdict = load_workflow(WorkflowFile.PRE).job(contract.BUDGET)
     assert verdict.name == "Repository Actions cache budget"
+    # soldr#3047: the verdict prunes an over-budget family, so it can write,
+    # but only on same-repository events (REQUIRE_LIVE gates the flag).
     assert verdict.permissions.actions is Access.WRITE
-    assert (
-        verdict.condition
-        == "${{ !inputs.check-owner-attestation && github.event_name != 'workflow_run' }}"
-    )
+    # soldr#3342, #5418: cache_budget_plan.py --surface ci-pre excludes the
+    # post-main-CI workflow_run event and computes require_live_budget once.
+    assert verdict.needs == {contract.PLAN}
+    assert verdict.condition == "${{ needs.plan.outputs.run_cache_budget == 'true' }}"
     assert "--event-name" in verdict.commands and "--ref" in verdict.commands
     assert (
         'if [[ "$REQUIRE_LIVE" == "true" ]]; then args+=(--require-live --prune-over-budget'
         in verdict.commands
     )
-    assert "head.repo.full_name == github.repository" in verdict.steps[-1].require_live
+    assert (
+        verdict.steps[-1].require_live
+        == "${{ needs.plan.outputs.require_live_budget }}"
+    )
 
 
 def test_only_the_janitor_is_serialized() -> None:
@@ -320,9 +332,28 @@ def test_the_budget_script_is_stdlib_only_with_a_runtime_floor() -> None:
 
 
 def test_a_merge_group_run_holds_no_job_in_the_cache_janitor_group() -> None:
+    """A displaced pending sweep cancels its run (runs 41335680472, 42312793051)."""
     pre = load_workflow(WorkflowFile.PRE)
     ci = load_workflow(WorkflowFile.CI)
-    assert "github.event_name != 'merge_group'" in pre.job(contract.JANITOR).condition
+    planner = load_script_module(
+        REPO_ROOT / ".github" / "scripts" / "cache_budget_plan.py",
+        "cache_budget_plan_ci_pre_guard",
+    )
+    assert (
+        pre.job(contract.JANITOR).condition
+        == "${{ needs.plan.outputs.run_cache_janitor == 'true' }}"
+    )
+    merge_ctx = planner.EventContext(
+        event_kind=planner.EventKind.MERGE_GROUP,
+        ref="refs/heads/gh-readonly-queue/main/pr-1-abc",
+        pr_action=planner.PullRequestAction.OTHER,
+        workflow_run_event=planner.EventKind.OTHER,
+        is_fork_pr=False,
+    )
+    assert (
+        planner.decide_ci_pre(merge_ctx, run_janitor_input=True).run_cache_janitor
+        is False
+    )
     assert (
         ci.job(contract.QUEUE_JANITOR).condition
         == "always() && github.event_name == 'push'"

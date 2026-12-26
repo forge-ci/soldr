@@ -191,6 +191,20 @@ jobs:
           submodules: recursive
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
 
+      # Stage-1 typed target-facts planner (soldr#5418): single source of truth
+      # for target family flags, SDK cache eligibility, local bootstrap rules,
+      # and the 5-target cook allowlist.
+      - name: Resolve target build plan
+        id: target_plan
+        shell: bash
+        run: >-
+          python3 .github/scripts/cross_target_plan.py
+          --target "${{ inputs.target }}"
+          --bootstrap-artifact "${{ inputs.bootstrap_artifact_name }}"
+          --forge-node-cache "${{ env.FORGE_NODE_CACHE }}"
+          --event-name "${{ github.event_name }}"
+          --github-output "$GITHUB_OUTPUT"
+
       # soldr#2453: give the all-miss cross-build room to spill transient
       # LLVM/LTO peaks instead of tripping the OOM killer. Bounding
       # CARGO_BUILD_JOBS/SOLDR_JOBS (above) narrowed but did not close the
@@ -224,7 +238,7 @@ jobs:
       # ships rather than being uniquely burdened. Every other target keeps
       # soldr#1168's line tables, and this override touches only this lane.
       - name: Keep DWARF out of windows-gnu images (soldr#2883)
-        if: contains(inputs.target, 'pc-windows-gnu')
+        if: steps.target_plan.outputs.is_windows_gnu == 'true'
         shell: bash
         run: |
           echo "CARGO_PROFILE_CI_NEXTEST_DEBUG=false" >> "$GITHUB_ENV"
@@ -242,7 +256,7 @@ jobs:
       # The roundtrip probes below clean first-party outputs between calls and
       # require zccache to materialize the missing PE files from its own cache.
       - name: Isolate Windows cache roundtrip
-        if: contains(inputs.target, 'pc-windows-msvc')
+        if: steps.target_plan.outputs.is_windows_msvc == 'true'
         shell: bash
         run: |
           echo "ZCCACHE_CACHE_DIR=$RUNNER_TEMP/soldr-windows-cross-zccache-${{ inputs.target }}" >> "$GITHUB_ENV"
@@ -310,7 +324,7 @@ jobs:
       # persists the SDK across jobs on the node.
       - name: Restore MSVC CRT+SDK (via XWIN_CACHE_DIR)
         id: xwin_cache
-        if: env.FORGE_NODE_CACHE != '1' && contains(inputs.target, 'pc-windows-msvc')
+        if: steps.target_plan.outputs.restore_xwin_cache == 'true'
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/sdk/${{ inputs.target }}/xwin/2026-06-22
@@ -322,7 +336,7 @@ jobs:
       # lanes never reuse the wrong SDK slice.
       - name: Restore Apple SDK (x86_64)
         id: apple_sdk_x86_64_cache
-        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'x86_64-apple-darwin'
+        if: steps.target_plan.outputs.restore_apple_sdk_x64 == 'true'
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-x86_64
@@ -330,7 +344,7 @@ jobs:
 
       - name: Restore Apple SDK (aarch64)
         id: apple_sdk_aarch64_cache
-        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'aarch64-apple-darwin'
+        if: steps.target_plan.outputs.restore_apple_sdk_arm64 == 'true'
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-aarch64
@@ -396,7 +410,7 @@ jobs:
 
       - name: Restore cached bootstrap soldr binaries
         id: bootstrap_cache
-        if: (contains(inputs.target, 'apple-darwin') || contains(inputs.target, 'pc-windows-msvc')) && inputs.bootstrap_artifact_name == ''
+        if: steps.target_plan.outputs.need_local_bootstrap == 'true'
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ runner.temp }}/soldr-bin
@@ -409,7 +423,7 @@ jobs:
           key: bootstrap-soldr-blessed-linux-gnu${{ env.PR_CACHE_TAG }}-${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
 
       - name: Bootstrap soldr for SDK / blessed-build prep
-        if: (contains(inputs.target, 'apple-darwin') || contains(inputs.target, 'pc-windows-msvc')) && inputs.bootstrap_artifact_name == '' && steps.bootstrap_cache.outputs.cache-hit != 'true'
+        if: steps.target_plan.outputs.need_local_bootstrap == 'true' && steps.bootstrap_cache.outputs.cache-hit != 'true'
         shell: bash
         env:
           # Keep the throwaway bootstrap uncached while still routing the
@@ -441,7 +455,7 @@ jobs:
       # switching PATH to the source-built bootstrap binary (matching
       # `_build-and-test.yml`'s explicit handoff).
       - name: Expose bootstrap soldr on PATH
-        if: inputs.bootstrap_artifact_name != '' || contains(inputs.target, 'apple-darwin') || contains(inputs.target, 'pc-windows-msvc')
+        if: steps.target_plan.outputs.expose_bootstrap == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -491,12 +505,7 @@ jobs:
       # used by the cook step's `cache:` input below and must stay in sync
       # with it. soldr#3121: both now name the same five targets explicitly.
       - name: Prepare blessed target env for cook
-        if: >-
-          inputs.target == 'aarch64-pc-windows-msvc'
-          || inputs.target == 'x86_64-pc-windows-msvc'
-          || inputs.target == 'x86_64-pc-windows-gnu'
-          || inputs.target == 'x86_64-unknown-linux-gnu'
-          || inputs.target == 'aarch64-unknown-linux-gnu'
+        if: steps.target_plan.outputs.cook_enabled == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -567,7 +576,7 @@ jobs:
           SOLDR_SAVE_PROFILE: ${{ inputs.bootstrap_artifact_name != '' && 'cook' || '' }}
         uses: zackees/setup-soldr/cook@e8afda6905e71b904237ee6e71befdc4ee178e7e
         with:
-          cache: ${{ (inputs.target == 'x86_64-pc-windows-gnu' || inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-pc-windows-msvc' || inputs.target == 'x86_64-pc-windows-msvc' || inputs.target == 'aarch64-unknown-linux-gnu') && 'true' || 'false' }}
+          cache: ${{ steps.target_plan.outputs.cook_enabled }}
           # soldr#3019: fatal on `main`, a warning on pull requests.
           #
           # soldr#3013 made a cook that produced nothing visible; this is the
@@ -712,7 +721,7 @@ jobs:
       # and never reach the "Expose bootstrap soldr on PATH" step, so they
       # still build the proof driver locally.
       - name: Build current Soldr GNU proof driver
-        if: contains(inputs.target, 'unknown-linux-gnu') && inputs.bootstrap_artifact_name == ''
+        if: steps.target_plan.outputs.build_local_gnu_proof_driver == 'true'
         shell: bash
         env:
           RUSTC_WRAPPER: ""
@@ -732,7 +741,7 @@ jobs:
       # temporary Rust + cc-rs C/C++ + CMake + pkg-config fixture and inspects
       # its ELF machine and GLIBC ceiling.
       - name: Prove catalogue GNU lifecycle without Zig
-        if: contains(inputs.target, 'unknown-linux-gnu')
+        if: steps.target_plan.outputs.is_linux_gnu == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -776,7 +785,7 @@ jobs:
       #     `cargo zigbuild --target <triple>.2.17` pins it explicitly and
       #     reaches 2.16.
       - name: Check glibc baseline of the gnu binary (soldr#1060 ratchet)
-        if: contains(inputs.target, 'unknown-linux-gnu')
+        if: steps.target_plan.outputs.is_linux_gnu == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -796,7 +805,7 @@ jobs:
       # by the readelf check above and by the identical toolchain/sysroot
       # this lane's x86_64 leg already exercises end-to-end.
       - name: Prove the gnu binary launches on glibc 2.17 (soldr#1060 item 3)
-        if: inputs.target == 'x86_64-unknown-linux-gnu'
+        if: steps.target_plan.outputs.run_glibc_container_smoke == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -814,7 +823,7 @@ jobs:
       # per-arch as of soldr#2146 for exactly that reason: a single 11.0 ceiling
       # was above what x86_64 should achieve, so it never bound there.
       - name: Ratchet the macOS minimum version (soldr#1060)
-        if: contains(inputs.target, 'apple-darwin')
+        if: steps.target_plan.outputs.is_apple_darwin == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -823,7 +832,7 @@ jobs:
             "target/${{ inputs.target }}/ci-nextest/soldr"
 
       - name: Ratchet the Windows DLL imports (soldr#1060)
-        if: contains(inputs.target, 'pc-windows-msvc')
+        if: steps.target_plan.outputs.is_windows_msvc == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -845,7 +854,7 @@ jobs:
       # inspection it is arch-independent, so the aarch64-musl lane gets the
       # same PR-time guard rather than waiting for release.
       - name: Verify the musl binary is statically linked (soldr#1060)
-        if: contains(inputs.target, 'linux-musl')
+        if: steps.target_plan.outputs.is_linux_musl == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -857,7 +866,7 @@ jobs:
       # job (`ci/push_rust_lint.py` / client `soldr lint` attestation).
 
       - name: Validate warm Windows cache restoration (ci-nextest binary)
-        if: contains(inputs.target, 'pc-windows-msvc')
+        if: steps.target_plan.outputs.is_windows_msvc == 'true'
         shell: bash
         run: |
           python3 .github/scripts/windows_msvc_cache_roundtrip.py \
@@ -927,7 +936,7 @@ jobs:
       # lane, so it keeps only the cheaper binary-phase probe above; x64
       # keeps this one.
       - name: Validate warm Windows cache restoration (nextest archive)
-        if: inputs.target == 'x86_64-pc-windows-msvc'
+        if: steps.target_plan.outputs.run_windows_archive_roundtrip == 'true'
         shell: bash
         run: |
           python3 .github/scripts/windows_msvc_cache_roundtrip.py \
@@ -958,21 +967,21 @@ jobs:
       # zackees/ci.yml#6: the SDKs are immutable downloads shared with main;
       # a PR restores main's entries above but never saves its own copies.
       - name: Save MSVC CRT+SDK (via XWIN_CACHE_DIR)
-        if: env.FORGE_NODE_CACHE != '1' && contains(inputs.target, 'pc-windows-msvc') && github.event_name != 'pull_request' && steps.xwin_cache.outputs.cache-hit != 'true'
+        if: steps.target_plan.outputs.save_xwin_cache_eligible == 'true' && github.event_name != 'pull_request' && steps.xwin_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/sdk/${{ inputs.target }}/xwin/2026-06-22
           key: soldr-xwin-cache-${{ inputs.target }}-v2026-06-22
 
       - name: Save Apple SDK (x86_64)
-        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'x86_64-apple-darwin' && github.event_name != 'pull_request' && steps.apple_sdk_x86_64_cache.outputs.cache-hit != 'true'
+        if: steps.target_plan.outputs.save_apple_sdk_x64_eligible == 'true' && github.event_name != 'pull_request' && steps.apple_sdk_x86_64_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-x86_64
           key: soldr-apple-sdk-14.5-darwin-x86_64-v1
 
       - name: Save Apple SDK (aarch64)
-        if: env.FORGE_NODE_CACHE != '1' && inputs.target == 'aarch64-apple-darwin' && github.event_name != 'pull_request' && steps.apple_sdk_aarch64_cache.outputs.cache-hit != 'true'
+        if: steps.target_plan.outputs.save_apple_sdk_arm64_eligible == 'true' && github.event_name != 'pull_request' && steps.apple_sdk_aarch64_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: ${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}/bin/apple-sdk/14.5/darwin-aarch64
