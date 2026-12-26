@@ -250,15 +250,17 @@ def test_a_dry_run_skips_every_post_publish_verifier() -> None:
     workflow = (
         Path(__file__).parents[1] / ".github" / "workflows" / "auto-release.yml"
     ).read_text(encoding="utf-8")
-    for job in (
-        "verify_github_release",
-        "smoke-published-dylint",
-        "release-completeness",
-    ):
+    expected_gates = {
+        "verify_github_release": "needs.post_github_gate.outputs.allow_verify_github == 'true'",
+        "smoke-published-dylint": "needs.post_pypi_gate.outputs.allow_smoke_dylint == 'true'",
+        "release-completeness": "needs.post_publish_gate.outputs.allow_completeness == 'true'",
+    }
+    for job, gate_expr in expected_gates.items():
         start = workflow.index(f"\n  {job}:")
         condition = workflow[start : workflow.index("\n    runs-on:", start)]
-        assert "dry_run != 'true'" in condition, job
+        assert gate_expr in condition, (job, condition)
     contract = workflow.index("\n  release_execution_contract:")
     assert (
-        "dry_run == 'true'" in workflow[contract : workflow.index("runs-on:", contract)]
+        "needs.prepare.outputs.run_execution_contract == 'true'"
+        in workflow[contract : workflow.index("runs-on:", contract)]
     )

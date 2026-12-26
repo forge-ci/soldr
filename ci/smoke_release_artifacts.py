@@ -741,6 +741,14 @@ def main() -> int:  # noqa: C901
         action="store_true",
         help="start the shipped daemon and require its native status and cache report",
     )
+    parser.add_argument(
+        "--allow-unsigned",
+        action="store_true",
+        help=(
+            "skip Authenticode signature verification on Windows (only for "
+            "non-main dry runs where Azure OIDC signing is unavailable, soldr#5396)"
+        ),
+    )
     args = parser.parse_args()
 
     target: str = args.target
@@ -786,7 +794,10 @@ def main() -> int:  # noqa: C901
             sys.exit(f"missing soldr PDB sidecar in {archive}")
         print(f"PDB sidecar present: {pdbs}")
         if sys.platform == "win32":
-            check_authenticode(extract, wheels[0])
+            if args.allow_unsigned:
+                print("Authenticode verification skipped (--allow-unsigned)")
+            else:
+                check_authenticode(extract, wheels[0])
 
     soldr_bin = extract / f"soldr{suffix}"
     size = soldr_bin.stat().st_size

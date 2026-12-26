@@ -169,14 +169,21 @@ def test_release_workflow_and_docs_wire_sdist_end_to_end() -> None:
         "auto-release.yml interpolates v-prefixed version directly into a PEP 440 filename"
     )
 
-    for job_id in ("publish", "publish-pypi"):
-        job = jobs[job_id]
-        needs = job.get("needs", [])
-        assert "build_sdist" in needs, f"{job_id} must depend on build_sdist"
-        cond = str(job.get("if", ""))
-        assert "needs.build_sdist.result == 'success'" in cond, (
-            f"{job_id} `if:` must require build_sdist success"
-        )
+    # Two-stage typed release gate (soldr#5404): pre_publish_gate requires
+    # build_sdist success (or explicit promote_run_id skip) and gates both
+    # publish and post_verify_gate -> publish-pypi.
+    assert "build_sdist" in jobs["pre_publish_gate"].get("needs", [])
+    assert "pre_publish_gate" in jobs["publish"].get("needs", [])
+    assert (
+        jobs["publish"]["if"]
+        == "needs.pre_publish_gate.outputs.allow_publish_github == 'true'"
+    )
+    assert "pre_publish_gate" in jobs["post_verify_gate"].get("needs", [])
+    assert "post_verify_gate" in jobs["publish-pypi"].get("needs", [])
+    assert (
+        jobs["publish-pypi"]["if"]
+        == "needs.post_verify_gate.outputs.allow_publish_pypi == 'true'"
+    )
 
     publish_pypi = workflow_text[workflow_text.index("  publish-pypi:") :]
     assert publish_pypi.index("pypi-sdist-soldr") < publish_pypi.index(

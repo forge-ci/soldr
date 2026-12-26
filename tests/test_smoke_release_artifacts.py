@@ -326,3 +326,53 @@ def test_check_authenticode_covers_archive_and_wheel_pe_files(
 
     monkeypatch.setattr(MODULE, "authenticode_status", lambda _binary: "Valid")
     MODULE.check_authenticode(extract, wheel)
+
+
+def test_allow_unsigned_flag_skips_authenticode_only_when_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """soldr#5396: non-main dry runs pass --allow-unsigned; default still enforces signing."""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    wheel = _write_wheel(dist, version="0.9.70")
+    archive = dist / "soldr-v0.9.70-x86_64-pc-windows-msvc.tar.zst"
+    archive.write_bytes(b"placeholder")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+
+    def fake_extract(_archive: Path, destination: Path) -> None:
+        destination.mkdir(parents=True, exist_ok=True)
+        for member in MODULE.required_members("x86_64-pc-windows-msvc"):
+            size = MODULE.MIN_SOLDR_BYTES if member == "soldr.exe" else 16
+            (destination / member).write_bytes(b"M" * size)
+        (destination / "soldr.pdb").write_bytes(b"pdb")
+
+    auth_calls: list[Path] = []
+
+    def fake_auth(_extract: Path, wheel_path: Path) -> None:
+        auth_calls.append(wheel_path)
+
+    monkeypatch.setattr(MODULE, "extract_archive", fake_extract)
+    monkeypatch.setattr(MODULE, "check_authenticode", fake_auth)
+    monkeypatch.setattr(MODULE, "check_version_output", lambda *_args: None)
+    monkeypatch.setattr(MODULE, "run", lambda *_args: None)
+    monkeypatch.setattr(MODULE.sys, "platform", "win32")
+
+    base_argv = [
+        "smoke_release_artifacts.py",
+        "--target",
+        "x86_64-pc-windows-msvc",
+        "--expected-version",
+        "v0.9.70",
+        "--dist",
+        str(dist),
+    ]
+    monkeypatch.setattr(MODULE.sys, "argv", base_argv)
+    assert MODULE.main() == 0
+    assert auth_calls == [wheel]
+
+    auth_calls.clear()
+    monkeypatch.setattr(MODULE.sys, "argv", [*base_argv, "--allow-unsigned"])
+    assert MODULE.main() == 0
+    assert auth_calls == []

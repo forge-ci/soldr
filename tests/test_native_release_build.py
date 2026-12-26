@@ -167,9 +167,13 @@ def test_the_workflow_invokes_matrix_binary_and_keeps_the_profile_env() -> None:
         Path(__file__).parents[1] / ".github" / "workflows" / "auto-release.yml"
     ).read_text(encoding="utf-8")
     assert "native_release_build.py matrix-binary" in workflow
-    # The profile values are matrix expressions and must stay in YAML --
-    # moving them into Python would mean reimplementing the matrix there.
-    assert "CARGO_PROFILE_RELEASE_LTO: ${{ contains(matrix.target," in workflow
+    # The profile values are derived per-target by release_plan.py and consumed
+    # from the enriched build matrix.
+    assert "CARGO_PROFILE_RELEASE_LTO: ${{ matrix.release_lto }}" in workflow
+    assert (
+        "CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.release_codegen_units }}"
+        in workflow
+    )
     # The inline implementation must be gone, not merely bypassed.
     blessed_step = workflow.split("Build ARM64 musl")[0].split(
         "Build release binary (soldr-driven)"

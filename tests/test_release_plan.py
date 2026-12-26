@@ -1,0 +1,674 @@
+"""Exhaustive state-machine tests for `.github/scripts/release_plan.py` (soldr#5396, #5403, #5404).
+
+Covers:
+- Run 51879679274 regression (`build_sdist=failure`, `smoke_macos_arm64=cancelled`)
+- Split-brain npm publish hazard (`smoke_windows=failure`, `smoke_macos_arm64=success`)
+- Dry-run Windows signing on `main` / tag vs feature branch (`AADSTS7002131`)
+- `promote_run_id` skipping `build` + `build_sdist` cleanly
+- `github_release_immutable` + `force_pypi_publish` recovery
+- `npm_release_ref` recovery path
+- Workflow cancellation (`cancelled=True` or any `cancelled` upstream job)
+- `macos_arm64_runner` override (`#5403`)
+- Enriched build matrix typed booleans
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from conftest import load_script_module
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = REPO_ROOT / ".github" / "scripts" / "release_plan.py"
+COMPLETENESS = REPO_ROOT / ".github" / "scripts" / "release_completeness.py"
+PLAN = load_script_module(SCRIPT, "release_plan")
+COMP = load_script_module(COMPLETENESS, "release_completeness_for_plan")
+
+
+def _plan(
+    *,
+    dry_run: bool = False,
+    should_release: bool = True,
+    should_publish_github_release: bool = True,
+    should_publish_pypi: bool = True,
+    should_publish_npm: bool = True,
+    github_release_immutable: bool = False,
+    promote_run_id: str = "",
+    npm_release_ref: str = "",
+    ref: str = "refs/heads/main",
+    macos_arm64_runner: str = "macos-15",
+):
+    return PLAN.compute_plan(
+        PLAN.ReleasePlanInput(
+            dry_run=dry_run,
+            should_release=should_release,
+            should_publish_github_release=should_publish_github_release,
+            should_publish_pypi=should_publish_pypi,
+            should_publish_npm=should_publish_npm,
+            github_release_immutable=github_release_immutable,
+            promote_run_id=promote_run_id,
+            npm_release_ref=npm_release_ref,
+            ref=ref,
+            macos_arm64_runner=macos_arm64_runner,
+        )
+    )
+
+
+def _eval(
+    stage: str,
+    plan,
+    needs: dict[str, str],
+    *,
+    needs_outputs: dict[str, dict[str, str]] | None = None,
+    event: str = "workflow_dispatch",
+    force_pypi_publish: bool = False,
+    cancelled: bool = False,
+) -> dict[str, str]:
+    inp = PLAN.GateInputs(
+        plan=plan,
+        needs={k: PLAN.parse_job_result(v) for k, v in needs.items()},
+        needs_outputs=needs_outputs or {},
+        event=PLAN.parse_dispatch_event(event),
+        force_pypi_publish=force_pypi_publish,
+        cancelled=cancelled,
+    )
+    return {
+        entry.key: entry.value
+        for entry in PLAN.evaluate_gate(PLAN.parse_gate_stage(stage), inp)
+    }
+
+
+def _green_pre_publish_needs() -> dict[str, str]:
+    return {
+        "prepare": "success",
+        "full_ci_gate": "success",
+        "build": "success",
+        "build_sdist": "success",
+        "smoke_macos_x64": "success",
+        "smoke_macos_arm64": "success",
+        "smoke_windows": "success",
+        "release_execution_contract": "success",
+    }
+
+
+class TestReleasePlan:
+    @pytest.mark.parametrize(
+        ("dry_run", "ref", "expected_sign", "expected_allow_unsigned"),
+        [
+            (False, "refs/heads/main", True, False),
+            (False, "refs/heads/feat/test", True, False),
+            (True, "refs/heads/main", True, False),
+            (True, "refs/tags/v0.9.70", True, False),
+            (True, "refs/heads/feat/dry-run", False, True),
+            (True, "refs/pull/5396/merge", False, True),
+        ],
+    )
+    def test_windows_signing_skips_only_non_main_dry_runs(
+        self,
+        dry_run: bool,
+        ref: str,
+        expected_sign: bool,
+        expected_allow_unsigned: bool,
+    ) -> None:
+        plan = _plan(
+            dry_run=dry_run,
+            should_publish_github_release=not dry_run,
+            should_publish_pypi=not dry_run,
+            should_publish_npm=not dry_run,
+            ref=ref,
+        )
+        assert plan.should_sign_windows is expected_sign
+        assert plan.allow_unsigned_windows_smoke is expected_allow_unsigned
+        assert plan.windows_smoke_flags == (
+            "--allow-unsigned" if expected_allow_unsigned else ""
+        )
+
+    def test_macos_arm64_runner_override_and_default(self) -> None:
+        assert _plan(macos_arm64_runner="").macos_arm64_runner == "macos-15"
+        assert _plan(macos_arm64_runner="   ").macos_arm64_runner == "macos-15"
+        assert (
+            _plan(macos_arm64_runner="macos-15-xlarge").macos_arm64_runner
+            == "macos-15-xlarge"
+        )
+
+    def test_enriched_build_matrix_replaces_negative_target_exclusions(self) -> None:
+        raw = [
+            {
+                "name": row.name,
+                "runner": row.runner,
+                "target": row.target,
+                "setup_target": row.setup_target,
+                "binary": row.binary,
+            }
+            for row in COMP.build_matrix()
+        ]
+        signed = PLAN.enrich_build_matrix(raw, should_sign_windows=True)
+        unsigned = PLAN.enrich_build_matrix(raw, should_sign_windows=False)
+        by_target_signed = {row["target"]: row for row in signed}
+        by_target_unsigned = {row["target"]: row for row in unsigned}
+
+        host_wheel_targets = [
+            row["target"] for row in signed if row["smoke_host_wheel"]
+        ]
+        assert host_wheel_targets == ["x86_64-unknown-linux-gnu"]
+        assert by_target_signed["x86_64-pc-windows-msvc"]["sign_windows"] is True
+        assert by_target_signed["aarch64-pc-windows-msvc"]["sign_windows"] is True
+        assert by_target_unsigned["x86_64-pc-windows-msvc"]["sign_windows"] is False
+        assert by_target_unsigned["aarch64-pc-windows-msvc"]["sign_windows"] is False
+        assert by_target_signed["x86_64-unknown-linux-gnu"]["sign_windows"] is False
+        assert by_target_signed["x86_64-unknown-linux-gnu"]["check_glibc"] is True
+        assert by_target_signed["aarch64-unknown-linux-musl"]["is_native_arm64_musl"]
+        assert (
+            by_target_signed["x86_64-pc-windows-msvc"]["stage_debug_symbols"] is False
+        )
+        assert by_target_signed["x86_64-apple-darwin"]["stage_debug_symbols"] is True
+
+
+class TestReleaseGates:
+    def test_run_51879679274_blocks_verify_dylint_npm_and_completeness(self) -> None:
+        """Exact regression for run 51879679274 (soldr#5396):
+        build_sdist=failure, smoke_macos_arm64=cancelled -> publish skipped,
+        verify_github_release skipped, publish-pypi skipped,
+        smoke-published-dylint skipped, publish-npm skipped,
+        release-completeness skipped.
+        """
+        plan = _plan()
+        pre_needs = _green_pre_publish_needs()
+        pre_needs["build_sdist"] = "failure"
+        pre_needs["smoke_macos_arm64"] = "cancelled"
+
+        pre = _eval("pre-publish", plan, pre_needs)
+        assert pre == {
+            "pre_publish_ok": "false",
+            "allow_publish_github": "false",
+            "allow_publish_pypi_base": "false",
+            "allow_publish_npm_base": "false",
+        }
+
+        after_gh = _eval(
+            "after-github",
+            plan,
+            {"prepare": "success", "pre_publish_gate": "success", "publish": "skipped"},
+        )
+        assert after_gh == {"allow_verify_github": "false"}
+
+        after_verify = _eval(
+            "after-verify",
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "verify_github_release": "skipped",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        )
+        assert after_verify == {"allow_publish_pypi": "false"}
+
+        after_pypi = _eval(
+            "after-pypi",
+            plan,
+            {
+                "prepare": "success",
+                "full_ci_gate": "success",
+                "pre_publish_gate": "success",
+                "publish": "skipped",
+                "verify_github_release": "skipped",
+                "publish-pypi": "skipped",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        )
+        assert after_pypi == {
+            "allow_smoke_dylint": "false",
+            "allow_publish_npm": "false",
+        }
+
+        post = _eval(
+            "post-publish",
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "publish": "skipped",
+                "verify_github_release": "skipped",
+                "publish-pypi": "skipped",
+                "smoke-published-dylint": "skipped",
+                "publish-npm": "skipped",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        )
+        assert post == {"allow_completeness": "false"}
+
+    def test_windows_smoke_failure_blocks_npm_even_when_macos_arm64_succeeds(
+        self,
+    ) -> None:
+        """Closes the split-brain npm hazard where smoke_windows failed but
+        smoke_macos_arm64 succeeded."""
+        plan = _plan()
+        pre_needs = _green_pre_publish_needs()
+        pre_needs["smoke_windows"] = "failure"
+
+        pre = _eval("pre-publish", plan, pre_needs)
+        assert pre["pre_publish_ok"] == "false"
+        assert pre["allow_publish_github"] == "false"
+        assert pre["allow_publish_npm_base"] == "false"
+
+        after_pypi = _eval(
+            "after-pypi",
+            plan,
+            {
+                "prepare": "success",
+                "full_ci_gate": "success",
+                "pre_publish_gate": "success",
+                "publish": "skipped",
+                "verify_github_release": "skipped",
+                "publish-pypi": "skipped",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        )
+        assert after_pypi == {
+            "allow_smoke_dylint": "false",
+            "allow_publish_npm": "false",
+        }
+
+    def test_normal_green_release_flows_through_all_stages(self) -> None:
+        plan = _plan()
+        assert _eval(
+            "pre-smoke",
+            plan,
+            {"prepare": "success", "full_ci_gate": "success", "build": "success"},
+        ) == {"allow_smoke": "true"}
+
+        pre = _eval("pre-publish", plan, _green_pre_publish_needs())
+        assert pre == {
+            "pre_publish_ok": "true",
+            "allow_publish_github": "true",
+            "allow_publish_pypi_base": "true",
+            "allow_publish_npm_base": "true",
+        }
+
+        assert _eval(
+            "after-github",
+            plan,
+            {"prepare": "success", "pre_publish_gate": "success", "publish": "success"},
+        ) == {"allow_verify_github": "true"}
+
+        assert _eval(
+            "after-verify",
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "verify_github_release": "success",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        ) == {"allow_publish_pypi": "true"}
+
+        assert _eval(
+            "after-pypi",
+            plan,
+            {
+                "prepare": "success",
+                "full_ci_gate": "success",
+                "pre_publish_gate": "success",
+                "publish": "success",
+                "verify_github_release": "success",
+                "publish-pypi": "success",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        ) == {
+            "allow_smoke_dylint": "true",
+            "allow_publish_npm": "true",
+        }
+
+        assert _eval(
+            "post-publish",
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "publish": "success",
+                "verify_github_release": "success",
+                "publish-pypi": "success",
+                "smoke-published-dylint": "success",
+                "publish-npm": "success",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        ) == {"allow_completeness": "true"}
+
+    def test_promote_run_id_allows_skipped_build_and_sdist(self) -> None:
+        plan = _plan(promote_run_id="999999")
+        assert plan.run_build is False
+        assert plan.run_build_sdist is False
+        assert plan.run_smoke is True
+
+        assert _eval(
+            "pre-smoke",
+            plan,
+            {"prepare": "success", "full_ci_gate": "success", "build": "skipped"},
+        ) == {"allow_smoke": "true"}
+
+        pre_needs = _green_pre_publish_needs()
+        pre_needs["build"] = "skipped"
+        pre_needs["build_sdist"] = "skipped"
+        pre = _eval("pre-publish", plan, pre_needs)
+        assert pre["pre_publish_ok"] == "true"
+        assert pre["allow_publish_github"] == "true"
+
+    def test_dry_run_never_publishes_or_runs_post_publish_verifiers(self) -> None:
+        plan = _plan(
+            dry_run=True,
+            should_release=True,
+            should_publish_github_release=False,
+            should_publish_pypi=False,
+            should_publish_npm=False,
+        )
+        pre = _eval("pre-publish", plan, _green_pre_publish_needs())
+        assert pre == {
+            "pre_publish_ok": "true",
+            "allow_publish_github": "false",
+            "allow_publish_pypi_base": "false",
+            "allow_publish_npm_base": "false",
+        }
+        assert _eval(
+            "after-github",
+            plan,
+            {"prepare": "success", "pre_publish_gate": "success", "publish": "skipped"},
+        ) == {"allow_verify_github": "false"}
+        assert _eval(
+            "after-pypi",
+            plan,
+            {
+                "prepare": "success",
+                "full_ci_gate": "success",
+                "pre_publish_gate": "success",
+                "publish": "skipped",
+                "verify_github_release": "skipped",
+                "publish-pypi": "skipped",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        ) == {
+            "allow_smoke_dylint": "false",
+            "allow_publish_npm": "false",
+        }
+        assert _eval(
+            "post-publish",
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "publish": "skipped",
+                "verify_github_release": "skipped",
+                "publish-pypi": "skipped",
+                "smoke-published-dylint": "skipped",
+                "publish-npm": "skipped",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        ) == {"allow_completeness": "false"}
+
+    def test_immutable_github_release_with_force_pypi_publish_recovers_pypi_and_npm(
+        self,
+    ) -> None:
+        plan = _plan(
+            should_publish_github_release=False,
+            should_publish_pypi=True,
+            should_publish_npm=True,
+            github_release_immutable=True,
+        )
+        pre = _eval("pre-publish", plan, _green_pre_publish_needs())
+        assert pre["pre_publish_ok"] == "true"
+        assert pre["allow_publish_github"] == "false"
+
+        assert _eval(
+            "after-github",
+            plan,
+            {"prepare": "success", "pre_publish_gate": "success", "publish": "skipped"},
+        ) == {"allow_verify_github": "false"}
+
+        # Without force_pypi_publish, PyPI stays blocked when verify skipped.
+        assert _eval(
+            "after-verify",
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "verify_github_release": "skipped",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+            force_pypi_publish=False,
+        ) == {"allow_publish_pypi": "false"}
+
+        # With force_pypi_publish on workflow_dispatch, PyPI + Dylint + npm + completeness run.
+        assert _eval(
+            "after-verify",
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "verify_github_release": "skipped",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+            force_pypi_publish=True,
+        ) == {"allow_publish_pypi": "true"}
+
+        assert _eval(
+            "after-pypi",
+            plan,
+            {
+                "prepare": "success",
+                "full_ci_gate": "success",
+                "pre_publish_gate": "success",
+                "publish": "skipped",
+                "verify_github_release": "skipped",
+                "publish-pypi": "success",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        ) == {
+            "allow_smoke_dylint": "true",
+            "allow_publish_npm": "true",
+        }
+
+        assert _eval(
+            "post-publish",
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "publish": "skipped",
+                "verify_github_release": "skipped",
+                "publish-pypi": "success",
+                "smoke-published-dylint": "success",
+                "publish-npm": "success",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        ) == {"allow_completeness": "true"}
+
+    def test_immutable_github_release_skips_pypi_when_already_published_but_runs_dylint_and_npm(
+        self,
+    ) -> None:
+        plan = _plan(
+            should_publish_github_release=False,
+            should_publish_pypi=False,
+            should_publish_npm=True,
+            github_release_immutable=True,
+        )
+        pre = _eval("pre-publish", plan, _green_pre_publish_needs())
+        assert pre["pre_publish_ok"] == "true"
+
+        after_pypi = _eval(
+            "after-pypi",
+            plan,
+            {
+                "prepare": "success",
+                "full_ci_gate": "success",
+                "pre_publish_gate": "success",
+                "publish": "skipped",
+                "verify_github_release": "skipped",
+                "publish-pypi": "skipped",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        )
+        assert after_pypi == {
+            "allow_smoke_dylint": "true",
+            "allow_publish_npm": "true",
+        }
+
+    def test_npm_release_ref_recovery_runs_only_full_ci_gate_and_publish_npm(
+        self,
+    ) -> None:
+        plan = _plan(npm_release_ref="v0.9.69")
+        assert plan.is_npm_recovery is True
+        assert plan.run_full_ci_gate is True
+        assert plan.run_build is False
+        assert plan.run_smoke is False
+        assert plan.run_execution_contract is False
+
+        pre = _eval(
+            "pre-publish",
+            plan,
+            {
+                "prepare": "success",
+                "full_ci_gate": "success",
+                "build": "skipped",
+                "build_sdist": "skipped",
+                "smoke_macos_x64": "skipped",
+                "smoke_macos_arm64": "skipped",
+                "smoke_windows": "skipped",
+                "release_execution_contract": "skipped",
+            },
+        )
+        assert pre["pre_publish_ok"] == "false"
+        assert pre["allow_publish_github"] == "false"
+        assert pre["allow_publish_npm_base"] == "true"
+
+        after_pypi = _eval(
+            "after-pypi",
+            plan,
+            {
+                "prepare": "success",
+                "full_ci_gate": "success",
+                "pre_publish_gate": "success",
+                "publish": "skipped",
+                "verify_github_release": "skipped",
+                "publish-pypi": "skipped",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        )
+        assert after_pypi == {
+            "allow_smoke_dylint": "false",
+            "allow_publish_npm": "true",
+        }
+
+        post = _eval(
+            "post-publish",
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "publish": "skipped",
+                "verify_github_release": "skipped",
+                "publish-pypi": "skipped",
+                "smoke-published-dylint": "skipped",
+                "publish-npm": "success",
+            },
+            needs_outputs={"pre_publish_gate": pre},
+        )
+        assert post == {"allow_completeness": "false"}
+
+    def test_cancelled_run_denies_every_gate(self) -> None:
+        plan = _plan()
+        assert _eval(
+            "pre-publish", plan, _green_pre_publish_needs(), cancelled=True
+        ) == {
+            "pre_publish_ok": "false",
+            "allow_publish_github": "false",
+            "allow_publish_pypi_base": "false",
+            "allow_publish_npm_base": "false",
+        }
+        assert _eval(
+            "after-github",
+            plan,
+            {"prepare": "success", "pre_publish_gate": "success", "publish": "success"},
+            cancelled=True,
+        ) == {"allow_verify_github": "false"}
+
+
+def test_cli_plan_and_gate_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out_plan = tmp_path / "plan.out"
+    matrix = json.dumps(
+        [
+            {
+                "name": "Win x64",
+                "runner": "ubuntu-24.04",
+                "target": "x86_64-pc-windows-msvc",
+                "setup_target": "x86_64-pc-windows-msvc",
+                "binary": "soldr.exe",
+            }
+        ]
+    )
+    assert (
+        PLAN.main(
+            [
+                "plan",
+                "--dry-run",
+                "true",
+                "--should-release",
+                "true",
+                "--ref",
+                "refs/heads/feat/dry-run",
+                "--macos-arm64-runner",
+                "macos-15-large",
+                "--build-matrix-json",
+                matrix,
+                "--github-output",
+                str(out_plan),
+            ]
+        )
+        == 0
+    )
+    kv = dict(
+        line.split("=", 1) for line in out_plan.read_text(encoding="utf-8").splitlines()
+    )
+    assert kv["should_sign_windows"] == "false"
+    assert kv["allow_unsigned_windows_smoke"] == "true"
+    assert kv["windows_smoke_flags"] == "--allow-unsigned"
+    assert kv["macos_arm64_runner"] == "macos-15-large"
+    enriched = json.loads(kv["build_matrix"])
+    assert enriched[0]["sign_windows"] is False
+
+    out_gate = tmp_path / "gate.out"
+    monkeypatch.setenv("PLAN_JSON", kv["plan_json"])
+    monkeypatch.setenv(
+        "NEEDS_JSON",
+        json.dumps({k: {"result": v} for k, v in _green_pre_publish_needs().items()}),
+    )
+    assert (
+        PLAN.main(["gate", "--stage", "pre-publish", "--github-output", str(out_gate)])
+        == 0
+    )
+    gate_kv = dict(
+        line.split("=", 1) for line in out_gate.read_text(encoding="utf-8").splitlines()
+    )
+    assert gate_kv["pre_publish_ok"] == "true"
+    assert gate_kv["allow_publish_github"] == "false"
+
+
+def test_release_plan_script_is_stdlib_only() -> None:
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    non_stdlib = {
+        name
+        for name in imported
+        if name not in {"__future__", "soldr"} and name not in sys.stdlib_module_names
+    }
+    assert not non_stdlib, non_stdlib

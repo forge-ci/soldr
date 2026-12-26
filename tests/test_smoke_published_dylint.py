@@ -256,10 +256,7 @@ def test_windows_monitor_and_release_gate_orchestrate_the_tested_script() -> Non
     assert "python-version: '3.13'" in monitor
     assert "astral-sh/setup-uv@" in monitor
     assert "smoke-published-dylint:" in release
-    assert (
-        "needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped'"
-        in release
-    )
+    assert "needs.post_pypi_gate.outputs.allow_smoke_dylint == 'true'" in release
     assert (
         'ci/smoke_published_dylint.py --expected-version "${{ needs.prepare.outputs.version }}"'
         in release

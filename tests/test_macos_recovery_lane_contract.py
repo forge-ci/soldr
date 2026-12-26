@@ -37,8 +37,9 @@ def test_hosted_macos_runner_labels_are_confined_to_opt_in_and_release() -> None
                 offenders.append(f"{workflow.name}: {line.strip()}")
     assert offenders == [
         # Sorted by workflow filename.
+        # Note: auto-release.yml smoke_macos_arm64 uses an overridable runner
+        # input defaulting to macos-15 (soldr#5403).
         "auto-release.yml: runs-on: macos-15-intel",
-        "auto-release.yml: runs-on: macos-15",
         "ci.yml: runs_on: macos-15-intel",
         "ci.yml: runs_on: macos-15",
         # soldr#3276 §6: reld live-fetch evidence job. Uses the same hosted
@@ -48,6 +49,11 @@ def test_hosted_macos_runner_labels_are_confined_to_opt_in_and_release() -> None
         # already provisions.
         "ci.yml: runs-on: macos-15",
     ]
+    release_text = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
+    assert (
+        "runs-on: ${{ needs.prepare.outputs.macos_arm64_runner || 'macos-15' }}"
+        in release_text
+    )
 
 
 SCAN_ROOTS = (".github", "ci", "docs", "tests")
@@ -262,12 +268,21 @@ def test_release_publish_is_not_gated_on_the_macos_x64_replay() -> None:
 
 
 def test_release_publish_keeps_the_native_macos_and_windows_smokes() -> None:
-    """soldr#3088 dropped exactly one gate. The two native release smokes --
-    the real per-OS signal on the shipped binaries -- stay required."""
+    """soldr#3088 dropped exactly one gate. The native release smokes --
+    the real per-OS signal on the shipped binaries -- stay required via
+    `pre_publish_gate` (soldr#5404)."""
     publish_job = _publish_job()
-    for job in ("smoke_macos_x64", "smoke_windows"):
-        assert f"      - {job}\n" in publish_job, job
-        assert f"needs.{job}.result == 'success'" in publish_job, job
+    assert "      - pre_publish_gate\n" in publish_job
+    assert (
+        "needs.pre_publish_gate.outputs.allow_publish_github == 'true'" in publish_job
+    )
+    release_text = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
+    pre_publish_gate = release_text.split("\n  pre_publish_gate:\n", 1)[1].split(
+        "\n  post_github_gate:", 1
+    )[0]
+    for job in ("smoke_macos_x64", "smoke_macos_arm64", "smoke_windows"):
+        assert f"      - {job}\n" in pre_publish_gate, job
+    assert "release_plan.py gate --stage pre-publish" in pre_publish_gate
 
 
 def _needs_and_if(publish_job: str) -> str:
