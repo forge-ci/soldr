@@ -21,6 +21,21 @@ import os
 import re
 import shlex
 import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
+
+_HOOKS_DIR = Path(__file__).resolve().parent
+_ROOT = _HOOKS_DIR.parents[1]
+for _entry in (_ROOT / "src", _ROOT / "ci", _HOOKS_DIR):
+    if str(_entry) not in sys.path:
+        sys.path.insert(0, str(_entry))
+
+import pipeline_banner  # noqa: E402  # pylint: disable=wrong-import-position
+import pipeline_health  # noqa: E402  # pylint: disable=wrong-import-position
+
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 
 # Anything in this set, invoked bare, is denied. The user is expected to
 # route through `soldr <tool> ...` (or `uv run --no-project soldr <tool> ...`).
@@ -80,6 +95,141 @@ UV_RUN_REBUILD_GUARD_FLAGS = {"--no-project", "--no-sync", "--frozen"}
 # Used to strip leading shell env-var assignments before evaluating the real
 # command, so `RUSTUP_TOOLCHAIN=foo cargo build` is recognized as `cargo build`.
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+ADMIN_MERGE_OVERRIDE_ENV = "SOLDR_ALLOW_ADMIN_MERGE"
+RED_PIPELINE_OVERRIDE_ENV = "SOLDR_PUSH_ALLOW_RED_MAIN"
+GH_GLOBAL_FLAGS_WITH_VALUES = frozenset({"-R", "--repo", "-H", "--hostname"})
+
+
+@dataclass(frozen=True)
+class _EnvAssignment:
+    name: str
+    value: str
+
+
+@dataclass(frozen=True)
+class _GuardBlock:
+    tool: str
+    reason: str
+
+
+def _extract_env_assignments(tokens: list[str]) -> tuple[_EnvAssignment, ...]:
+    """Return leading `KEY=VALUE` assignments from a shell segment."""
+    found: list[_EnvAssignment] = []
+    for token in tokens:
+        if not ENV_ASSIGN_RE.match(token):
+            break
+        key, _, value = token.partition("=")
+        found.append(_EnvAssignment(name=key, value=value))
+    return tuple(found)
+
+
+def _override_enabled(
+    inline_assignments: tuple[_EnvAssignment, ...],
+    env_name: str,
+) -> bool:
+    """True when an explicit break-glass env var is enabled inline or in process env."""
+    for assignment in reversed(inline_assignments):
+        if assignment.name == env_name:
+            return _env.flag_value(assignment.value)
+    raw = _env.snapshot().get(env_name, "")
+    return _env.flag_value(raw)
+
+
+def _gh_pr_subcommand_args(tokens: list[str], subcommand: str) -> list[str] | None:
+    """Return args following `gh [global flags] pr <subcommand>`, or None."""
+    if not tokens or tokens[0] != "gh":
+        return None
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "|":
+            return None
+        if token in GH_GLOBAL_FLAGS_WITH_VALUES:
+            index += 2
+            continue
+        if any(token.startswith(f"{flag}=") for flag in GH_GLOBAL_FLAGS_WITH_VALUES):
+            index += 1
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        break
+    if (
+        index + 1 < len(tokens)
+        and tokens[index] == "pr"
+        and tokens[index + 1] == subcommand
+    ):
+        rest: list[str] = []
+        for token in tokens[index + 2 :]:
+            if token == "|":
+                break
+            rest.append(token)
+        return rest
+    return None
+
+
+def _has_flag(args: list[str], flag: str) -> bool:
+    """Return True when `flag` is passed (supports `--flag` and `--flag=<truthy>`)."""
+    prefix = f"{flag}="
+    for token in args:
+        if token == "--":
+            return False
+        if token == flag:
+            return True
+        if token.startswith(prefix):
+            return not _env.is_off_value(token[len(prefix) :])
+    return False
+
+
+def _check_gh_pr_guard(
+    tokens: list[str],
+    inline_assignments: tuple[_EnvAssignment, ...],
+    *,
+    pipeline_cache_path: Path | None = None,
+    now_epoch: float | None = None,
+) -> _GuardBlock | None:
+    """Deny `gh pr merge --admin` unless break-glass is set, and guard Stop-the-Line."""
+    merge_args = _gh_pr_subcommand_args(tokens, "merge")
+    if merge_args is not None and _has_flag(merge_args, "--admin"):
+        if not _override_enabled(inline_assignments, ADMIN_MERGE_OVERRIDE_ENV):
+            return _GuardBlock(
+                tool="gh pr merge --admin",
+                reason=(
+                    "Bypassing CI and the merge queue with `gh pr merge --admin` is "
+                    "blocked by policy (soldr#5416). Enqueue normally with "
+                    "`gh pr merge <pr> --auto --squash` instead. For an owner-authorized "
+                    f"break-glass emergency, set `{ADMIN_MERGE_OVERRIDE_ENV}=1`."
+                ),
+            )
+
+    if pipeline_cache_path is None:
+        return None
+    ready_args = _gh_pr_subcommand_args(tokens, "ready")
+    auto_merge = merge_args is not None and _has_flag(merge_args, "--auto")
+    if ready_args is None and not auto_merge:
+        return None
+    if _override_enabled(inline_assignments, RED_PIPELINE_OVERRIDE_ENV):
+        return None
+    record = pipeline_banner.read_fresh_cache(
+        pipeline_cache_path,
+        now_epoch=time.time() if now_epoch is None else now_epoch,
+    )
+    if (
+        record is not None
+        and record.verdict is pipeline_health.PipelineVerdict.RED_STOP_THE_LINE
+    ):
+        tool = "gh pr ready" if ready_args is not None else "gh pr merge --auto"
+        urls = f" ({', '.join(record.failing_urls)})" if record.failing_urls else ""
+        return _GuardBlock(
+            tool=tool,
+            reason=(
+                f"STOP-THE-LINE active: {record.summary}{urls}. Run "
+                "`uv run --no-project python ci/pipeline_health.py` first. "
+                f"If this PR fixes the red pipeline, set `{RED_PIPELINE_OVERRIDE_ENV}=1`."
+            ),
+        )
+    return None
 
 
 def strip_env_prefix(tokens):
@@ -249,15 +399,30 @@ def _check_direct_test_runner(tokens):
     return None
 
 
-def check_command(command):  # noqa: C901
+def check_command(  # noqa: C901
+    command: str,
+    *,
+    pipeline_cache_path: Path | None = None,
+    now_epoch: float | None = None,
+):
     """Check a command string for forbidden bare invocations.
 
     Returns (tool, reason) if forbidden, None if allowed.
     """
     for segment_tokens in tokenize_segments(command):
+        inline_assignments = _extract_env_assignments(segment_tokens)
         tokens = strip_env_prefix(segment_tokens)
         if not tokens:
             continue
+
+        gh_guard = _check_gh_pr_guard(
+            tokens,
+            inline_assignments,
+            pipeline_cache_path=pipeline_cache_path,
+            now_epoch=now_epoch,
+        )
+        if gh_guard is not None:
+            return (gh_guard.tool, gh_guard.reason)
 
         direct_test = _check_direct_test_runner(tokens)
         if direct_test is not None:
@@ -343,13 +508,16 @@ def deny(reason):
     )
 
 
-def extract_command(data):
+def extract_command(data: object) -> str:
     """Best-effort extraction across shell tool event shapes."""
-    tool_input = data.get("tool_input", {})
+    if not isinstance(data, dict):
+        return ""
+    tool_input = cast(dict[str, object], data).get("tool_input", {})
     if not isinstance(tool_input, dict):
         return ""
+    tool_map = cast(dict[str, object], tool_input)
     for key in ("command", "script", "cmd"):
-        value = tool_input.get(key)
+        value = tool_map.get(key)
         if isinstance(value, str) and value.strip():
             return value
     return ""
@@ -369,7 +537,10 @@ def main():
     if not command:
         sys.exit(0)
 
-    result = check_command(command)
+    result = check_command(
+        command,
+        pipeline_cache_path=pipeline_banner.default_cache_path(),
+    )
     if result:
         _, reason = result
         deny(reason)
