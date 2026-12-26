@@ -177,32 +177,67 @@ async fn run_with_watchdog_passes_through_fast_success() {
     assert_eq!(result.expect("fast future must pass through"), 42);
 }
 
-#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
-async fn run_with_watchdog_times_out_on_genuine_silence() {
-    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    // No activity is ever written under `dir`, so every 30s sample reports
-    // the same (zero) marker and the watchdog must fire once the no-progress
-    // timeout elapses.
-    let paths = crate::core::SoldrPaths::with_root(dir.path().to_path_buf());
-    let config = WatchdogConfig::with_timeout(Duration::from_secs(120));
-
-    let result: Result<i32, SoldrError> =
-        run_with_watchdog("cook", dir.path().to_path_buf(), &paths, config, async {
-            // Never resolves within the test's paused-time budget.
-            std::future::pending::<()>().await;
-            Ok(0)
-        })
-        .await;
-
-    let err = result.expect_err("silent future must trip the watchdog");
-    let message = err.to_string();
+/// Run a watchdog-firing test in its own isolated `--exact` child process
+/// when invoked inside a shared libtest binary so `terminate_cook_descendants`
+/// (and stall-dump backtrace capture) can never SIGTERM sibling tests'
+/// children (soldr#5380). Under `cargo nextest` or `--exact <this_test>`, the
+/// process is already isolated and executes `body` directly.
+fn run_in_isolated_process(exact_test_name: &str, body: impl FnOnce()) {
+    if crate::cook_watchdog_dump::running_in_isolated_test_process() {
+        body();
+        return;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test executable"));
+    child.args(["--exact", exact_test_name, "--nocapture"]);
+    let output = crate::core::command_output_with_timeout(&mut child, exact_test_name)
+        .expect("run isolated cook-watchdog test child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        message.contains("no progress for 120s"),
-        "unexpected message: {message}"
+        output.status.success() && stdout.contains("1 passed"),
+        "isolated test `{exact_test_name}` failed (status={:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
     );
-    assert!(
-        message.contains("stack dump at"),
-        "unexpected message: {message}"
+}
+
+#[test]
+fn run_with_watchdog_times_out_on_genuine_silence() {
+    run_in_isolated_process(
+        "cook_watchdog::tests::run_with_watchdog_times_out_on_genuine_silence",
+        || {
+            let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .expect("paused tokio runtime");
+            runtime.block_on(async {
+                let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+                // No activity is ever written under `dir`, so every 30s sample reports
+                // the same (zero) marker and the watchdog must fire once the no-progress
+                // timeout elapses.
+                let paths = crate::core::SoldrPaths::with_root(dir.path().to_path_buf());
+                let config = WatchdogConfig::with_timeout(Duration::from_secs(120));
+
+                let result: Result<i32, SoldrError> =
+                    run_with_watchdog("cook", dir.path().to_path_buf(), &paths, config, async {
+                        // Never resolves within the test's paused-time budget.
+                        std::future::pending::<()>().await;
+                        Ok(0)
+                    })
+                    .await;
+
+                let err = result.expect_err("silent future must trip the watchdog");
+                let message = err.to_string();
+                assert!(
+                    message.contains("no progress for 120s"),
+                    "unexpected message: {message}"
+                );
+                assert!(
+                    message.contains("stack dump at"),
+                    "unexpected message: {message}"
+                );
+            });
+        },
     );
 }
 
@@ -211,64 +246,79 @@ async fn run_with_watchdog_times_out_on_genuine_silence() {
 /// spawn) with no target-directory activity, then asserts the watchdog (a)
 /// writes a dump directory naming that child's pid/cmdline and (b)
 /// terminates it.
-#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio", start_paused = true)]
-async fn run_with_watchdog_stall_integration_dumps_and_kills_real_child() {
-    use running_process::{CommandSpec, NativeProcess, ProcessConfig, StderrMode, StdinMode};
+#[test]
+fn run_with_watchdog_stall_integration_dumps_and_kills_real_child() {
+    run_in_isolated_process(
+        "cook_watchdog::tests::run_with_watchdog_stall_integration_dumps_and_kills_real_child",
+        || {
+            let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .expect("paused tokio runtime");
+            runtime.block_on(async {
+                use running_process::{
+                    CommandSpec, NativeProcess, ProcessConfig, StderrMode, StdinMode,
+                };
 
-    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-    let paths = crate::core::SoldrPaths::with_root(dir.path().to_path_buf());
-    let config = WatchdogConfig::with_timeout(Duration::from_secs(120));
+                let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+                let paths = crate::core::SoldrPaths::with_root(dir.path().to_path_buf());
+                let config = WatchdogConfig::with_timeout(Duration::from_secs(120));
 
-    let child_config = ProcessConfig {
-        command: CommandSpec::Argv(vec!["sleep".to_string(), "300".to_string()]),
-        cwd: None,
-        env: None,
-        capture: false,
-        stderr_mode: StderrMode::Stdout,
-        creationflags: None,
-        create_process_group: false,
-        stdin_mode: StdinMode::Null,
-        nice: None,
-        address_space_limit_bytes: None,
-    };
-    let child = NativeProcess::new(child_config);
-    child.start().expect("spawn fake cook child (sleep)");
-    let child_pid = child.pid().expect("child pid");
+                let child_config = ProcessConfig {
+                    command: CommandSpec::Argv(vec!["sleep".to_string(), "300".to_string()]),
+                    cwd: None,
+                    env: None,
+                    capture: false,
+                    stderr_mode: StderrMode::Stdout,
+                    creationflags: None,
+                    create_process_group: false,
+                    stdin_mode: StdinMode::Null,
+                    nice: None,
+                    address_space_limit_bytes: None,
+                };
+                let child = NativeProcess::new(child_config);
+                child.start().expect("spawn fake cook child (sleep)");
+                let child_pid = child.pid().expect("child pid");
 
-    let result: Result<(), SoldrError> =
-        run_with_watchdog("cook", dir.path().to_path_buf(), &paths, config, async {
-            std::future::pending::<()>().await;
-            Ok(())
-        })
-        .await;
+                let result: Result<(), SoldrError> =
+                    run_with_watchdog("cook", dir.path().to_path_buf(), &paths, config, async {
+                        std::future::pending::<()>().await;
+                        Ok(())
+                    })
+                    .await;
 
-    let err = result.expect_err("no activity anywhere must trip the watchdog");
-    let message = err.to_string();
-    let dump_dir = message
-        .rsplit("stack dump at ")
-        .next()
-        .expect("message names the dump dir")
-        .trim();
+                let err = result.expect_err("no activity anywhere must trip the watchdog");
+                let message = err.to_string();
+                let dump_dir = message
+                    .rsplit("stack dump at ")
+                    .next()
+                    .expect("message names the dump dir")
+                    .trim();
 
-    let descendants = std::fs::read_to_string(format!("{dump_dir}/cook-descendants.txt"))
-        .expect("cook-descendants.txt written");
-    assert!(
-        descendants.contains(&child_pid.to_string()),
-        "expected child pid {child_pid} in dump:\n{descendants}"
+                let descendants =
+                    std::fs::read_to_string(format!("{dump_dir}/cook-descendants.txt"))
+                        .expect("cook-descendants.txt written");
+                assert!(
+                    descendants.contains(&child_pid.to_string()),
+                    "expected child pid {child_pid} in dump:\n{descendants}"
+                );
+                assert!(
+                    descendants.contains("sleep"),
+                    "expected child cmdline in dump:\n{descendants}"
+                );
+
+                // The watchdog terminates the descendant tree before returning; give the
+                // signal a moment to land, then confirm the process is gone.
+                std::thread::sleep(Duration::from_millis(500));
+                assert!(
+                    !kernal_api::platform::process::is_alive(child_pid),
+                    "expected the sleep child to have been terminated"
+                );
+
+                let _ = child.wait(Some(Duration::from_secs(2)));
+                let _ = child.close();
+            });
+        },
     );
-    assert!(
-        descendants.contains("sleep"),
-        "expected child cmdline in dump:\n{descendants}"
-    );
-
-    // The watchdog terminates the descendant tree before returning; give the
-    // signal a moment to land, then confirm the process is gone.
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(
-        !kernal_api::platform::process::is_alive(child_pid),
-        "expected the sleep child to have been terminated"
-    );
-
-    let _ = child.wait(Some(Duration::from_secs(2)));
-    let _ = child.close();
 }
