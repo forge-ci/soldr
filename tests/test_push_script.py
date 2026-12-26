@@ -544,7 +544,7 @@ def test_push_local_python_preflight_blocks_before_remote_or_push(
     prooft_called: list[object] = []
     code = push_mod.main(
         [],
-        env={},
+        env=_env.child_env({}),
         repo_root=tmp_path,
         run_cmd=lambda cmd: (remote_called.append(cmd), 0)[1],
         exec_prooft=lambda cmd, _env: (prooft_called.append(cmd), 0)[1],
