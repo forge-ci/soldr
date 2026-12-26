@@ -523,10 +523,10 @@ impl LeaseDirectory {
         if let Err(error) = fs::rename(&resolved, &staging) {
             hidden.into_iter().for_each(HiddenFromGit::undo);
             record.iter().for_each(|record| forget(record));
-            return match error.kind() {
-                io::ErrorKind::NotFound => Ok(DeleteOutcome::Missing),
-                _ => Err(unknown("rename aside", error)),
-            };
+            if error.kind() == io::ErrorKind::NotFound {
+                return Ok(DeleteOutcome::Missing);
+            }
+            return Err(unknown("rename aside", error));
         }
         drop(keep);
         drop(exclusive);
