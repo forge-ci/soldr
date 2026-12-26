@@ -206,6 +206,7 @@ impl StageSpawner for StageCommandFactory {
 struct RunningStage<'a> {
     stage: &'a Stage,
     child: Child,
+    stderr_tap: super::warning_gate::StderrTap,
     started: Instant,
 }
 
@@ -335,8 +336,14 @@ fn supervise_peer_chain_and_dylint<'a>(
         if let Some(status) = peer_status {
             let completed = peer.take().expect("polled peer child exists");
             report_completed(&completed, status);
+            let warnings = completed.stderr_tap.finish();
+            let code = super::warning_gate::enforce_stage_warnings(
+                &completed.stage.name,
+                exit_code(status),
+                &warnings,
+            );
             hooks.after_exit(completed.stage);
-            if status.success() {
+            if code == 0 {
                 if let Some(next) = remaining_peers.next() {
                     let spawned = hooks
                         .before_spawn(next)
@@ -351,7 +358,7 @@ fn supervise_peer_chain_and_dylint<'a>(
                     }
                 }
             } else {
-                first_failure.get_or_insert(exit_code(status));
+                first_failure.get_or_insert(code);
                 eprintln!(
                     "soldr ci-test: `{}` failed; letting the Dylint branch finish so this run reports every failure",
                     completed.stage.name
@@ -370,10 +377,16 @@ fn supervise_peer_chain_and_dylint<'a>(
         if let Some(status) = dylint_status {
             let completed = dylint.take().expect("polled Dylint child exists");
             report_completed(&completed, status);
-            if !status.success() {
+            let warnings = completed.stderr_tap.finish();
+            let code = super::warning_gate::enforce_stage_warnings(
+                &completed.stage.name,
+                exit_code(status),
+                &warnings,
+            );
+            if code != 0 {
                 // A failed lint stage stops its own branch (later stages
                 // depend on it) but not the peer.
-                first_failure.get_or_insert(exit_code(status));
+                first_failure.get_or_insert(code);
                 if let Some(running) = &peer {
                     eprintln!(
                         "soldr ci-test: Dylint branch failed; letting `{}` finish so this run reports every failure",
@@ -436,9 +449,12 @@ fn spawn_running<'a>(
     spawner: &impl StageSpawner,
     stage: &'a Stage,
 ) -> Result<RunningStage<'a>, SoldrError> {
+    let mut child = spawner.spawn_stage(stage)?;
+    let stderr_tap = super::warning_gate::StderrTap::attach(child.stderr.take());
     Ok(RunningStage {
         stage,
-        child: spawner.spawn_stage(stage)?,
+        child,
+        stderr_tap,
         started: Instant::now(),
     })
 }
@@ -832,6 +848,7 @@ impl StageCommandFactory {
         }
         crate::cargo_front_door::configure_cargo_child_for_timeout(&mut command);
         command.env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
+        command.stderr(std::process::Stdio::piped());
         crate::exit_guard::mark_spoke();
         let _spawn = crate::core::spawn_exclusion::spawn_shared(); // soldr#3098
         command.spawn().map_err(|error| {

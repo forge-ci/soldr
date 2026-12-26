@@ -357,11 +357,9 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
             "--lib",
             "--tests",
             "--target",
-            host,
-            "--test-threads",
-            "1"
+            host
         ]),
-        "the sole test-profile compile feeds Nextest execution; do not insert a dev-profile warm-up"
+        "the sole test-profile compile feeds Nextest execution; do not pass --test-threads to --no-run or insert a dev-profile warm-up"
     );
     assert_eq!(nextest_compile["executes_compiler"], true);
     assert_eq!(
@@ -385,21 +383,34 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
         .filter(|arg| arg.as_str() != Some("--no-run"))
         .cloned()
         .collect();
-    // soldr#3100: the run stage alone carries `--no-fail-fast`; strip it so
-    // the binary selection is still compared verbatim.
+    // soldr#3100 + soldr#5437: the run stage alone carries `--no-fail-fast`
+    // and `--test-threads <n>`; strip them so the binary selection is still
+    // compared verbatim.
     assert!(run_args
+        .iter()
+        .any(|arg| arg.as_str() == Some("--no-fail-fast")));
+    assert!(run_args
+        .iter()
+        .any(|arg| arg.as_str() == Some("--test-threads")));
+    assert!(!compile_args
         .iter()
         .any(|arg| arg.as_str() == Some("--no-fail-fast")));
     assert!(!compile_args
         .iter()
-        .any(|arg| arg.as_str() == Some("--no-fail-fast")));
-    let run_args: Vec<_> = run_args
-        .iter()
-        .filter(|arg| arg.as_str() != Some("--no-fail-fast"))
-        .cloned()
-        .collect();
+        .any(|arg| arg.as_str() == Some("--test-threads")));
+    let mut run_selection = Vec::new();
+    let mut iter = run_args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            Some("--no-fail-fast") => {}
+            Some("--test-threads") => {
+                let _ = iter.next();
+            }
+            _ => run_selection.push(arg.clone()),
+        }
+    }
     assert_eq!(
-        compile_without_no_run, run_args,
+        compile_without_no_run, run_selection,
         "Nextest execution must select exactly the binaries compiled by nextest-compile"
     );
     assert!(

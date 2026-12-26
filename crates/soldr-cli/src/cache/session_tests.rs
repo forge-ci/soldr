@@ -210,6 +210,28 @@ fn finalize_build_session_stats_reports_unreachable_daemon_loudly() {
     assert!(!session.session_stats_path.exists());
 }
 
+/// soldr#5437: when the daemon IS reachable and `BuildSessionEnd` returned no
+/// compile stats (e.g., zero-compile / non-compiler / nested dylint session),
+/// do not emit a stderr warning.
+#[test]
+fn finalize_build_session_stats_is_silent_when_daemon_reachable_without_scoped_stats() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    let session = crate::build_cache_session::BuildCacheSession {
+        cache_dir: tmp.path().to_path_buf(),
+        session_id: "sess-5437-empty".to_string(),
+        session_log_path: logs.join("session.log"),
+        session_stats_path: logs.join("last-session-stats.json"),
+        journal_path: logs.join("compile_journal.jsonl"),
+        final_stats: std::sync::OnceLock::new(),
+    };
+
+    finalize_build_session_stats_with(&session, None, || Ok(compile_stats(0)))
+        .expect("reachable daemon returning no scoped stats must not warn");
+    assert!(!session.session_stats_path.exists());
+}
+
 /// soldr#4982: when scoped stats are present but auxiliary `compile_stats`
 /// fails, `last-session-stats.json` is still persisted AND the daemon query
 /// failure is reported rather than swallowed.

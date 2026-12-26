@@ -153,7 +153,7 @@ mod tests {
         ] {
             std::fs::write(dir.path().join("Cargo.toml"), format!("[workspace.metadata.soldr.cargo]\n{selection}\nclippy-args = ['-W', 'clippy::all']")).unwrap();
             let (profile, _) = profile_from(dir.path()).unwrap().unwrap();
-            let mut stages = [stage("clippy", &[]), stage("nextest-compile", &["--no-run", "--test-threads", "4"]),
+            let mut stages = [stage("clippy", &[]), stage("nextest-compile", &["--no-run"]),
                 stage("nextest", &["--no-fail-fast", "--test-threads", "4"]),
                 stage("nextest-archive", &["--archive-file", "tests.tar.zst", "--archive-format", "tar-zst"])];
             let scope = apply(dir.path(), &invocation(), "host", &mut stages).unwrap();
@@ -166,8 +166,10 @@ mod tests {
             }
             assert_eq!(scope.all_features, profile.features == CanonicalFeatures::All);
             assert_eq!(scope.no_default_features, !profile.default_features);
-            assert!(stages[1].command.ends_with(&["--no-run".into(), "--test-threads".into(), "4".into()]));
+            assert!(stages[1].command.ends_with(&["--no-run".into()]));
+            assert!(!stages[1].command.contains(&"--test-threads".into()));
             assert!(stages[2].command.contains(&"--no-fail-fast".into()));
+            assert!(stages[2].command.ends_with(&["--test-threads".into(), "4".into()]));
             assert!(stages[3].command.contains(&"tests.tar.zst".into()));
         }
     }

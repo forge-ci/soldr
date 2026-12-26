@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "soldr host-platform leaf: the one crate that selects Windows/Linux/macOS mechanics"
 publish = false
 

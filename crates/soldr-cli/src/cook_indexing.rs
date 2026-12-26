@@ -90,6 +90,7 @@ fn can_skip_chef(args: &CookArgs) -> bool {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct RecipeSanitizeReport {
     plugin_keys_removed: usize,
+    target_edition_keys_removed: usize,
     path_dependencies_rewritten: usize,
     patches_removed: usize,
     has_local_workspace_paths: bool,
@@ -99,6 +100,56 @@ impl RecipeSanitizeReport {
     fn needs_exact_supplement(self) -> bool {
         self.path_dependencies_rewritten > 0 || self.patches_removed > 0
     }
+}
+
+/// Sanitize cargo-chef's generated manifest keys (`plugin = false/true` and
+/// deprecated target-level `[lib]` / `[[bin]]` / `[[test]]` / `[[bench]]` /
+/// `[[example]]` `edition = ...`) in place inside `recipe_path` (soldr#5437).
+/// Used by `dylint_cook.rs` before `cargo chef cook --no-build`.
+pub(crate) fn sanitize_cargo_chef_recipe_manifests(recipe_path: &Path) -> Result<usize, SoldrError> {
+    let raw = std::fs::read_to_string(recipe_path)?;
+    let mut recipe: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+        SoldrError::InvalidConfiguration {
+            message: format!(
+                "soldr cook: failed to parse cargo-chef recipe {}: {e}",
+                recipe_path.display()
+            ),
+        }
+    })?;
+    let Some(manifests) = recipe
+        .get_mut("skeleton")
+        .and_then(|value| value.get_mut("manifests"))
+        .and_then(|value| value.as_array_mut())
+    else {
+        return Ok(0);
+    };
+    let mut removed_total = 0usize;
+    for manifest in manifests {
+        let Some(contents_value) = manifest.get_mut("contents") else {
+            continue;
+        };
+        let Some(contents) = contents_value.as_str() else {
+            continue;
+        };
+        let (no_plugin, plugin_count) = strip_generated_plugin_lines(contents);
+        let (sanitized, edition_count) = strip_generated_target_edition_lines(&no_plugin);
+        let count = plugin_count + edition_count;
+        if count > 0 {
+            removed_total += count;
+            *contents_value = serde_json::Value::String(sanitized);
+        }
+    }
+    if removed_total > 0 {
+        let encoded =
+            serde_json::to_vec(&recipe).map_err(|e| SoldrError::InvalidConfiguration {
+                message: format!(
+                    "soldr cook: failed to serialize sanitized recipe {}: {e}",
+                    recipe_path.display()
+                ),
+            })?;
+        std::fs::write(recipe_path, encoded)?;
+    }
+    Ok(removed_total)
 }
 
 fn sanitize_cargo_chef_recipe(
@@ -148,16 +199,24 @@ fn sanitize_cargo_chef_recipe(
         let Some(contents) = contents_value.as_str() else {
             continue;
         };
-        let (sanitized, count) = strip_generated_plugin_lines(contents);
-        report.plugin_keys_removed += count;
+        let (no_plugin, plugin_count) = strip_generated_plugin_lines(contents);
+        let (sanitized, edition_count) = strip_generated_target_edition_lines(&no_plugin);
+        report.plugin_keys_removed += plugin_count;
+        report.target_edition_keys_removed += edition_count;
         let owner = manifest_dir_of(&relative);
         let rewritten = rewrite_excluded_paths_to_registry(&sanitized, &owner, &paths, &mut report);
-        if let Some(contents) = rewritten.or_else(|| (count > 0).then_some(sanitized)) {
+        if let Some(contents) =
+            rewritten.or_else(|| (plugin_count + edition_count > 0).then_some(sanitized))
+        {
             *contents_value = serde_json::Value::String(contents);
         }
     }
 
-    if report.plugin_keys_removed + report.path_dependencies_rewritten + report.patches_removed > 0
+    if report.plugin_keys_removed
+        + report.target_edition_keys_removed
+        + report.path_dependencies_rewritten
+        + report.patches_removed
+        > 0
     {
         let encoded = serde_json::to_vec(&recipe).map_err(|e| {
             SoldrError::Other(format!(
@@ -534,6 +593,37 @@ fn strip_generated_plugin_lines(contents: &str) -> (String, usize) {
     for line in contents.split_inclusive('\n') {
         let trimmed = line.trim();
         if matches!(trimmed, "plugin = false" | "plugin = true") {
+            removed += 1;
+            continue;
+        }
+        out.push_str(line);
+    }
+    (out, removed)
+}
+
+/// Remove cargo-chef-generated `edition = "..."` fields inside Cargo target
+/// tables (`[lib]`, `[[bin]]`, `[[example]]`, `[[test]]`, `[[bench]]`), while
+/// keeping `[package] edition = "..."` intact (soldr#5437). Cargo warns that
+/// target-level `edition` is deprecated even when `[package].edition` matches.
+fn strip_generated_target_edition_lines(contents: &str) -> (String, usize) {
+    let mut out = String::with_capacity(contents.len());
+    let mut removed = 0usize;
+    let mut in_target_table = false;
+    for line in contents.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_target_table = matches!(
+                trimmed,
+                "[lib]" | "[[bin]]" | "[[example]]" | "[[test]]" | "[[bench]]"
+            );
+            out.push_str(line);
+            continue;
+        }
+        if in_target_table
+            && trimmed
+                .strip_prefix("edition")
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+        {
             removed += 1;
             continue;
         }

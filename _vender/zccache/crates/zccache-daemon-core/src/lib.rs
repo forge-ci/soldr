@@ -9,6 +9,10 @@
 // #2027: compiler children are spawned only through
 // `daemon::server::compiler_spawn` (see this crate's clippy.toml).
 #![deny(clippy::disallowed_methods)]
+// soldr#5437: the async connection dispatch chain in `daemon::server::run`
+// exceeds the default trait-solver recursion limit of 128 under rustc 1.100+
+// (`recursion_depth_exceeding_limit` future-incompat lint, rust-lang/rust#159228).
+#![recursion_limit = "256"]
 
 // Subsystem-crate aliases (mirrors the former `zccache` facade so the moved
 // daemon code's `crate::core` / `crate::ipc` / … paths keep resolving).

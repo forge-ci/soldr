@@ -32,9 +32,16 @@ fn wait_one(
     mut child: Child,
     stage: &Stage,
 ) -> Result<i32, SoldrError> {
+    let stderr_tap = super::super::warning_gate::StderrTap::attach(child.stderr.take());
     let status = crate::platform::wait::wait_for(&mut child, crate::platform::wait::LONG_CHILD)?;
     report_status(stage, &child, status);
-    Ok(stage_exit_code(spawner, stage, status))
+    let warnings = stderr_tap.finish();
+    let code = stage_exit_code(spawner, stage, status);
+    Ok(super::super::warning_gate::enforce_stage_warnings(
+        &stage.name,
+        code,
+        &warnings,
+    ))
 }
 
 /// A stage's exit code after the soldr#3785 audit policy (soldr#4134).
@@ -54,6 +61,14 @@ pub(super) fn wait_parallel(
 ) -> Result<i32, SoldrError> {
     // Each child's effective code, decided once when it is first seen done.
     let mut codes: Vec<Option<i32>> = vec![None; children.len()];
+    let mut taps: Vec<Option<super::super::warning_gate::StderrTap>> = children
+        .iter_mut()
+        .map(|(_, child)| {
+            Some(super::super::warning_gate::StderrTap::attach(
+                child.stderr.take(),
+            ))
+        })
+        .collect();
     loop {
         let mut complete = 0;
         for index in 0..children.len() {
@@ -71,7 +86,16 @@ pub(super) fn wait_parallel(
                     complete += 1;
                     let code = *codes[index].get_or_insert_with(|| {
                         report_status(stage, child, status);
-                        stage_exit_code(spawner, stage, status)
+                        let warnings = taps[index]
+                            .take()
+                            .map(super::super::warning_gate::StderrTap::finish)
+                            .unwrap_or_default();
+                        let base = stage_exit_code(spawner, stage, status);
+                        super::super::warning_gate::enforce_stage_warnings(
+                            &stage.name,
+                            base,
+                            &warnings,
+                        )
                     });
                     (code != 0).then_some((child.id(), code))
                 } else {

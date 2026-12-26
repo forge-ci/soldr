@@ -112,7 +112,7 @@ async fn freeze_in(
             "lint-ci",
             "policy",
             PREFLIGHT,
-            vec!["soldr".into(), "lint".into(), "ci".into()],
+            vec!["soldr".into(), "lint".into()],
             &[],
             root,
         ));
@@ -212,11 +212,11 @@ async fn freeze_in(
         "--tests".into(),
         "--target".into(),
         target.clone(),
-        "--test-threads".into(),
-        nextest_test_threads.clone(),
     ]);
     nextest_args.extend(scope_args.clone());
     // Compile the selected test binaries before executing or archiving them.
+    // soldr#5437: do not pass `--test-threads` to `--no-run` (nextest warns
+    // `ignoring --test-threads because --no-run was specified`).
     let mut nextest_compile = vec!["nextest".into(), "run".into(), "--no-run".into()];
     nextest_compile.extend(nextest_args.clone());
     let nextest_compile_deps: &[&str] = if invocation.skip_attested_lint {
@@ -236,10 +236,12 @@ async fn freeze_in(
     // default fail-fast stopped scheduling after the first failure, so a red
     // run reported only the tests executed until then. The run stage keeps
     // going; it still exits non-zero when any test failed. `--no-run` makes
-    // the flag meaningless on the compile stage, so it is not shared.
+    // `--no-fail-fast` and `--test-threads` meaningless on the compile stage,
+    // so they belong only on the run stage.
     if !invocation.no_run {
         let mut nextest = vec!["nextest".into(), "run".into(), "--no-fail-fast".into()];
         nextest.extend(nextest_args);
+        nextest.extend(["--test-threads".into(), nextest_test_threads.clone()]);
         nextest.extend(invocation.scope.nextest_filter_args());
         stages.push(stage(
             "nextest",
@@ -278,8 +280,11 @@ async fn freeze_in(
         ));
     }
     for (name, args) in [
-        ("cargo-deny-bans", vec!["deny", "check", "bans"]),
-        ("cargo-audit", vec!["audit"]),
+        (
+            "cargo-deny-bans",
+            vec!["deny", "check", "-D", "warnings", "bans"],
+        ),
+        ("cargo-audit", vec!["audit", "--deny", "unsound"]),
         // The vendored zccache workspace runs its own dependency checks upstream.
         (
             "cargo-machete",

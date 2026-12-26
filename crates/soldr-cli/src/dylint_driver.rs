@@ -360,16 +360,26 @@ fn run_version_probe(
 }
 
 /// Where cargo-dylint keeps its per-toolchain drivers. An explicit
-/// `DYLINT_DRIVER_PATH` always wins; otherwise soldr owns the location, and
-/// scopes it to `version` (`<root>/dylint/drivers/v<version>`), so a soldr
-/// pinning another cargo-dylint never finds, rejects or overwrites this
-/// one's drivers (gh-runner remote gate, 2026-12-19).
+/// `DYLINT_DRIVER_PATH` always wins (matching cargo-dylint's own precedence),
+/// followed by an explicit `DYLINT_HOME` (`$DYLINT_HOME/drivers`); otherwise
+/// soldr owns the location, and scopes it to `version`
+/// (`<root>/dylint/drivers/v<version>`), so a soldr pinning another
+/// cargo-dylint never finds, rejects or overwrites this one's drivers
+/// (gh-runner remote gate, 2026-12-19).
 pub(crate) fn driver_root(paths: &SoldrPaths, version: DylintDriverVersion) -> DylintDriverRoot {
-    crate::core::EnvKey::DylintDriverPath
+    if let Some(value) = crate::core::EnvKey::DylintDriverPath
         .get_os()
         .filter(|value| !value.is_empty())
-        .map(|value| DylintDriverRoot::caller_override(PathBuf::from(value)))
-        .unwrap_or_else(|| DylintDriverRoot::soldr_owned(&paths.root, version))
+    {
+        return DylintDriverRoot::caller_override(PathBuf::from(value));
+    }
+    if let Some(home) = crate::core::EnvKey::DylintHome
+        .get_os()
+        .filter(|value| !value.is_empty())
+    {
+        return DylintDriverRoot::caller_override(PathBuf::from(home).join("drivers"));
+    }
+    DylintDriverRoot::soldr_owned(&paths.root, version)
 }
 
 /// cargo-dylint's driver directory name: `<nightly>-<host triple>`.
@@ -695,11 +705,17 @@ pub(crate) fn driver_source_build_warning(
 
 /// Give the dylint driver cargo-dylint builds a stable soldr-owned
 /// home instead of the tool's own unmanaged default (normally
-/// `~/.dylint_drivers` or wherever `$DYLINT_DRIVER_PATH` happens to
+/// `~/.dylint_drivers` or wherever `$DYLINT_HOME/drivers` happens to
 /// point). A fixed path means warm runs reuse the already-built
 /// driver and CI caches have something deterministic to restore.
-/// Respects an explicit caller-set `DYLINT_DRIVER_PATH` — soldr never
-/// clobbers a user override.
+///
+/// Exports `DYLINT_HOME` (cargo-dylint 6.6.0's non-deprecated contract,
+/// storing drivers at `$DYLINT_HOME/drivers/<nightly>-<host>/dylint-driver`)
+/// by linking `<soldr_root>/dylint/homes/v<version>/drivers` to the
+/// host-contract storage `<soldr_root>/dylint/drivers/v<version>`. Falls back
+/// to `DYLINT_DRIVER_PATH` only if the symlink cannot be created.
+/// Respects an explicit caller-set `DYLINT_DRIVER_PATH` or `DYLINT_HOME` —
+/// soldr never clobbers a user override.
 pub(crate) fn apply_dylint_driver_path(command: &mut std::process::Command) {
     apply_dylint_driver_path_for_channel(command, None);
 }
@@ -708,7 +724,9 @@ pub(crate) fn apply_dylint_driver_path_for_channel(
     command: &mut std::process::Command,
     channel: Option<&str>,
 ) {
-    if crate::core::EnvKey::DylintDriverPath.get_os().is_some() {
+    if crate::core::EnvKey::DylintDriverPath.get_os().is_some()
+        || crate::core::EnvKey::DylintHome.get_os().is_some()
+    {
         return;
     }
     let Ok(paths) = crate::core::SoldrPaths::new() else {
@@ -721,6 +739,14 @@ pub(crate) fn apply_dylint_driver_path_for_channel(
     let Ok(version) = version else {
         return;
     };
+    apply_dylint_home_for_paths(command, &paths, version);
+}
+
+pub(crate) fn apply_dylint_home_for_paths(
+    command: &mut std::process::Command,
+    paths: &SoldrPaths,
+    version: DylintDriverVersion,
+) {
     let root = DylintDriverRoot::soldr_owned(&paths.root, version);
     let driver_dir = root.path();
     if std::fs::create_dir_all(driver_dir).is_err() {
@@ -728,6 +754,20 @@ pub(crate) fn apply_dylint_driver_path_for_channel(
         // to the tool's own default rather than pointing at a
         // nonexistent path.
         return;
+    }
+    let dylint_home = paths
+        .root
+        .join("dylint")
+        .join("homes")
+        .join(version.directory_name());
+    if std::fs::create_dir_all(&dylint_home).is_ok() {
+        let drivers_link = dylint_home.join("drivers");
+        if let Some(target) = driver_dir.to_str() {
+            if crate::platform::fs::links::create_idempotent(target, &drivers_link, true).is_ok() {
+                command.env_key(crate::core::EnvKey::DylintHome, &dylint_home);
+                return;
+            }
+        }
     }
     command.env_key(crate::core::EnvKey::DylintDriverPath, driver_dir);
 }

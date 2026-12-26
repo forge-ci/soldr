@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Native Nextest run-wrapper for soldr ci-test (soldr#3453)"
 publish = false
 

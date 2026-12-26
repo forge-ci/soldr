@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "soldr foundation: shared types, config, paths, wire schema, defender plumbing, test watchdog"
 publish = false
 

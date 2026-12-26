@@ -35,8 +35,10 @@ impl Direction {
         destination: RawFd,
         committed: Arc<AtomicBool>,
     ) -> io::Result<Self> {
-        let source = AsyncFd::new(duplicate(source)?)?;
-        let destination = AsyncFd::new(duplicate(destination)?)?;
+        // SAFETY: `duplicate` returns a fresh `OwnedFd` moved directly into
+        // `AsyncFd`, so neither fd can be closed while registered.
+        let source = unsafe { AsyncFd::register(duplicate(source)?) }?;
+        let destination = unsafe { AsyncFd::register(duplicate(destination)?) }?;
         let (pipe_read, pipe_write) = pipe()?;
         Ok(Self {
             source,
