@@ -132,9 +132,11 @@ def test_the_janitor_is_one_repo_wide_uncancelled_sweep() -> None:
     run = " ".join(step.get("run", "") for step in janitor["steps"])
     for flag in ("--prune", "--apply", "--sweep-only", "--require-live"):
         assert flag in run
-    # Sweeps on every event with a writable token: skips fork PRs only.
+    # soldr#5391: PRs and merge_group never enter the janitor concurrency group,
+    # and callers can opt out via `inputs.run-janitor`.
+    assert "inputs.run-janitor" in janitor["if"]
     assert "github.event_name != 'pull_request'" in janitor["if"]
-    assert "head.repo.full_name == github.repository" in janitor["if"]
+    assert "github.event_name != 'merge_group'" in janitor["if"]
 
 
 def test_the_verdict_keeps_its_check_name_and_never_waits() -> None:
@@ -181,6 +183,7 @@ def test_ci_calls_ci_pre_first_and_nothing_waits_for_it() -> None:
     jobs = document["jobs"]
     assert next(iter(jobs)) == "ci-pre"
     assert jobs["ci-pre"]["uses"] == "./.github/workflows/ci-pre.yml"
+    assert jobs["ci-pre"]["with"] == {"run-janitor": False}
     assert jobs["ci-pre"]["permissions"] == {
         "contents": "read",
         "actions": "write",
@@ -205,8 +208,8 @@ def test_ci_calls_ci_pre_first_and_nothing_waits_for_it() -> None:
 def test_cache_budget_yml_is_a_thin_caller_with_one_janitor() -> None:
     document = _load("cache-budget.yml")
     triggers = _triggers(document)
-    # Every push except main (ci.yml's own push trigger covers main).
-    assert triggers["push"] == {"branches-ignore": ["main"]}
+    # Every push except main and merge-queue temp branches (soldr#5391).
+    assert triggers["push"] == {"branches-ignore": ["main", "gh-readonly-queue/**"]}
     assert "schedule" in triggers and "workflow_dispatch" in triggers
     # soldr#3342: sweep again after main's CI has saved its new cache generation.
     assert triggers["workflow_run"] == {
@@ -217,18 +220,24 @@ def test_cache_budget_yml_is_a_thin_caller_with_one_janitor() -> None:
     assert triggers["pull_request"] == {"types": ["closed"]}
     assert "concurrency" not in document, "the janitor job owns concurrency"
     jobs = document["jobs"]
-    assert jobs["ci-pre"]["uses"] == "./.github/workflows/ci-pre.yml"
-    assert jobs["ci-pre"]["if"] == (
-        "${{ github.event_name != 'pull_request' "
-        "&& github.event.workflow_run.event != 'merge_group' }}"
+    assert jobs["plan"]["timeout-minutes"] == 5
+    assert "cache_budget_plan.py" in " ".join(
+        step.get("run", "") for step in jobs["plan"]["steps"]
     )
+    assert jobs["ci-pre"]["uses"] == "./.github/workflows/ci-pre.yml"
+    assert jobs["ci-pre"]["needs"] == "plan"
+    assert jobs["ci-pre"]["if"] == "${{ needs.plan.outputs.run_ci_pre == 'true' }}"
+    assert jobs["ci-pre"]["with"] == {
+        "run-janitor": "${{ needs.plan.outputs.run_janitor == 'true' }}"
+    }
     text = (WORKFLOWS / "cache-budget.yml").read_text(encoding="utf-8")
     assert "--prune" not in text, "sweeping lives only in ci-pre.yml"
 
 
 def test_the_closed_pr_job_targets_only_that_prs_ref() -> None:
     job = _load("cache-budget.yml")["jobs"]["closed-pr-cleanup"]
-    assert "github.event.action == 'closed'" in job["if"]
+    assert job["needs"] == "plan"
+    assert job["if"] == "${{ needs.plan.outputs.run_closed_pr_cleanup == 'true' }}"
     step = next(s for s in job["steps"] if "run" in s)
     assert step["env"]["PR_REF"] == (
         "refs/pull/${{ github.event.pull_request.number }}/merge"
@@ -297,7 +306,8 @@ def test_a_merge_group_run_holds_no_job_in_the_cache_janitor_group() -> None:
 
 def test_queue_traffic_is_still_swept_after_the_run_completes() -> None:
     job = _load("cache-budget.yml")["jobs"]["queue-cache-sweep"]
-    assert "github.event.workflow_run.event == 'merge_group'" in job["if"]
+    assert job["needs"] == "plan"
+    assert job["if"] == "${{ needs.plan.outputs.run_queue_sweep == 'true' }}"
     assert job["concurrency"] == {"group": "cache-janitor", "cancel-in-progress": False}
     assert job["permissions"]["actions"] == "write"
     step = next(s for s in job["steps"] if "run" in s)

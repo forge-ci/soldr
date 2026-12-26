@@ -43,14 +43,19 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
+import socket
 import stat
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -171,6 +176,7 @@ class CacheLayer(Enum):
 class ForgeAction(Enum):
     PROBE = "probe"
     SELECT = "select"
+    HOST_BUDGET = "host-budget"
     ATTACH = "attach"
     STAGE = "stage"
     CLEANUP_STAGE = "cleanup-stage"
@@ -1086,6 +1092,90 @@ def _probe_impl(
     )
 
 
+MIRROR_PROBE_TIMEOUT_SECONDS = 2.0
+_MIRROR_URL_RE = re.compile(r"(?:sparse\+)?(https?://[^\s\"'#,}]+)")
+
+
+def _extract_mirror_url(config_path: Path) -> str | None:
+    """Return the first HTTP(S) registry URL in a Cargo mirror TOML file."""
+    text = config_path.read_text(encoding="utf-8")
+    match = _MIRROR_URL_RE.search(text)
+    return match.group(1) if match else None
+
+
+# stringly: edge
+def _probe_mirror_url(
+    url: str, *, timeout: float = MIRROR_PROBE_TIMEOUT_SECONDS
+) -> bool:
+    """Fast TCP + HTTP HEAD health check for a local Cargo mirror (soldr#5403).
+
+    Returns True for any HTTP response < 500 (including 404/405, which proves
+    the mirror daemon is reachable and answering HTTP); returns False on TCP
+    refusal, timeout, transport error, or 5xx.
+    """
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.hostname
+    if not host:
+        return False
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            pass
+    except OSError:
+        return False
+    req = urllib.request.Request(url, method="HEAD")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            return isinstance(status, int) and status < 500
+    except urllib.error.HTTPError as exc:
+        return exc.code < 500
+    except (OSError, http.client.HTTPException, urllib.error.URLError):
+        return False
+
+
+def check_cargo_mirror_health(
+    env: Mapping[str, str], *, timeout: float = MIRROR_PROBE_TIMEOUT_SECONDS
+) -> bool:
+    """Clear `FORGE_CARGO_MIRROR_CONFIG` in GITHUB_ENV if its mirror is down (#5403).
+
+    Returns True when no mirror is configured or the mirror is healthy; returns
+    False when the mirror was unreachable and cleared.
+    """
+    raw_cfg = _env_key(env, EnvKey.FORGE_CARGO_MIRROR_CONFIG).strip()
+    if not raw_cfg:
+        return True
+    cfg_path = Path(raw_cfg)
+    reason = ""
+    healthy = False
+    try:
+        if not cfg_path.is_file():
+            reason = f"config file not found: {cfg_path}"
+        else:
+            url = _extract_mirror_url(cfg_path)
+            if url is None:
+                # Config exists without an HTTP URL (e.g. local vendored dir).
+                return True
+            healthy = _probe_mirror_url(url, timeout=timeout)
+            if not healthy:
+                reason = f"mirror {url} did not respond within {timeout:.1f}s"
+    except OSError as exc:
+        reason = f"could not read {cfg_path}: {exc}"
+    if healthy:
+        return True
+    print(
+        f"::warning::forge_env: FORGE_CARGO_MIRROR_CONFIG unhealthy ({reason}); "
+        "clearing FORGE_CARGO_MIRROR_CONFIG so Cargo falls back to upstream "
+        "crates.io (soldr#5403)"
+    )
+    github_env = _env_key(env, EnvKey.GITHUB_ENV).strip()
+    if github_env:
+        _write_kv_file(
+            Path(github_env), (EnvEntry(EnvKey.FORGE_CARGO_MIRROR_CONFIG.value, ""),)
+        )
+    return False
+
+
 def probe(
     env: Mapping[str, str],
     target: str,
@@ -1105,7 +1195,48 @@ def probe(
     except Exception as exc:
         contract = _safe_error_contract(target, rt, exc)
     _emit_contract(env, contract)
+    check_cargo_mirror_health(env)
     return contract
+
+
+def emit_host_budget(env: Mapping[str, str], target: str) -> tuple[EnvEntry, ...]:
+    """Emit typed Linux host-CI memory budget and cache-save flags (soldr#5404).
+
+    Replaces duplicated target ternaries and drifted main-save conditions in
+    `.github/workflows/_build-and-test.yml`.
+    """
+    is_linux_x64 = target == DEFAULT_TARGET
+    cache_mode = parse_cache_mode(env.get("FORGE_CACHE_MODE", ""))
+    is_node = cache_mode is CacheMode.NODE
+    is_main_ref = _env_key(env, EnvKey.GITHUB_REF).strip() == "refs/heads/main"
+    save_actions = _env.flag_value(env.get("FORGE_SAVE_TO_ACTIONS", ""))
+    snapshot_remote = bool(env.get("FORGE_SNAPSHOT_REMOTE", "").strip())
+    entries = (
+        EnvEntry("SOLDR_MEMORY_BUDGET_MIB", "16384" if is_linux_x64 else ""),
+        EnvEntry(
+            "SOLDR_ADAPTIVE_MEMORY_RESERVE_BYTES",
+            "4294967296" if is_linux_x64 else "",
+        ),
+        EnvEntry(
+            "SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES",
+            "2147483648" if is_linux_x64 else "",
+        ),
+        EnvEntry("SOLDR_CI_TEST_MEMORY_RESERVE_MIB", "8192" if is_linux_x64 else ""),
+        EnvEntry("SOLDR_CI_TEST_PER_TEST_MEMORY_MIB", "2048" if is_linux_x64 else ""),
+        EnvEntry("SOLDR_CACHE_LIFECYCLE", "job" if is_node else "command"),
+        # soldr#5398: align workflow shutdown timeout with daemon
+        # SHUTDOWN_COMPILE_DRAIN = 60s.
+        EnvEntry("SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS", "60"),
+        EnvEntry("SAVE_ACTIONS_MAIN", "1" if (save_actions and is_main_ref) else "0"),
+        EnvEntry(
+            "CAPTURE_SNAPSHOT_MAIN",
+            "1" if (is_node and snapshot_remote and is_main_ref) else "0",
+        ),
+    )
+    github_env = _env_key(env, EnvKey.GITHUB_ENV).strip()
+    if github_env:
+        _write_kv_file(Path(github_env), entries)
+    return entries
 
 
 def select(env: Mapping[str, str]) -> CacheDomainDir:
@@ -1693,6 +1824,8 @@ def main(argv: list[str]) -> int:
             )
         case ForgeAction.SELECT:
             select(env)
+        case ForgeAction.HOST_BUDGET:
+            emit_host_budget(env, args.target)
         case ForgeAction.CHECK_FRESHNESS:
             check_freshness(env)
         case ForgeAction.SCOPE_VERSION:

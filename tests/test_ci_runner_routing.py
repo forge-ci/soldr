@@ -23,6 +23,9 @@ QUICK = fleet_runs_on("FORGE_QUICK_LABELS")
 # uv seeded in the forge-quick image tool cache (soldrix image/quick).
 FORGE_QUICK_UV = "0.13.7"
 ROUTED = "${{ fromJSON(needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
+ROUTED_QUICK = (
+    "${{ fromJSON(needs.route.outputs.quick-runs-on || '\"ubuntu-24.04\"') }}"
+)
 # soldr#4624, soldr#5011: always() jobs fall back to hosted ubuntu-24.04 once
 # any need failed or was cancelled so a dead run cannot stall in the forge
 # pool queue. GitHub Actions forbids status-check functions in runs-on.
@@ -38,20 +41,20 @@ EXPECTED = {
         "cancel-superseded": QUICK,
         "ci-mode": QUICK,
         "path-selection": QUICK,
-        "lint-docs": QUICK,
+        "lint-docs": ROUTED_QUICK,
         "lint-pool": QUICK,
         "lint": ROUTED_LINT,
         "signed-lint": ROUTED,
         "python-tests": ROUTED,
-        "windows-e2e-policy": QUICK,
+        "windows-e2e-policy": ROUTED_QUICK,
         "e2e-cross-bootstrap-soldr": ROUTED,
-        "wheel-cross-policy": QUICK,
+        "wheel-cross-policy": ROUTED_QUICK,
         "reld-dogfood-proof-linux": ROUTED,
         "full-coverage": ROUTED_WHEN_GREEN,
         "ci-summary": ROUTED_WHEN_GREEN,
         "cancel-on-bootstrap-failure": QUICK,
         "cancel-on-e2e-linux-x64-failure": QUICK,
-        "queue-cache-janitor": QUICK,
+        "queue-cache-janitor": ROUTED_QUICK,
     },
     "auto-release.yml": {
         "prepare": ROUTED,
@@ -63,6 +66,12 @@ EXPECTED = {
         "publish-pypi": ROUTED,
         "publish-npm": "ubuntu-24.04",
         "release-completeness": ROUTED,
+        "pre_smoke_gate": QUICK,
+        "pre_publish_gate": QUICK,
+        "post_github_gate": QUICK,
+        "post_verify_gate": QUICK,
+        "post_pypi_gate": QUICK,
+        "post_publish_gate": QUICK,
         "dev_gate": QUICK,
         "dev_build": ROUTED,
         "dev_publish": ROUTED,
@@ -73,6 +82,7 @@ EXPECTED = {
         "deploy-pages": ROUTED,
     },
     "cache-budget.yml": {
+        "plan": QUICK,
         "queue-cache-sweep": QUICK,
         "closed-pr-cleanup": QUICK,
     },
@@ -158,7 +168,7 @@ def test_linux_job_routes_through_the_unified_router(
 def test_quick_jobs_fit_the_forge_quick_budget() -> None:
     for workflow, jobs in EXPECTED.items():
         for job_id, runs_on in jobs.items():
-            if runs_on != QUICK:
+            if runs_on not in (QUICK, ROUTED_QUICK):
                 continue
             job = _jobs(workflow)[job_id]
             # The image ends a job at 300 s (forge-ci/ci.yml#686). Below that,
@@ -309,9 +319,9 @@ def test_always_jobs_in_ci_never_queue_on_forge_pool_after_failure_or_cancel() -
     for job_id, job in jobs.items():
         if "always()" in str(job.get("if") or ""):
             always_jobs.add(job_id)
-            assert job.get("runs-on") in (QUICK, ROUTED_WHEN_GREEN), (
-                f"ci.yml:{job_id} uses always() without QUICK or ROUTED_WHEN_GREEN: "
-                f"{job.get('runs-on')!r}"
+            assert job.get("runs-on") in (QUICK, ROUTED_QUICK, ROUTED_WHEN_GREEN), (
+                f"ci.yml:{job_id} uses always() without QUICK, ROUTED_QUICK or "
+                f"ROUTED_WHEN_GREEN: {job.get('runs-on')!r}"
             )
     assert {"full-coverage", "ci-summary", "queue-cache-janitor"} <= always_jobs
 

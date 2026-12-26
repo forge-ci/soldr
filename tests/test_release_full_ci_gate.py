@@ -5,10 +5,10 @@ from __future__ import annotations
 import importlib.util
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import yaml
+from conftest import load_script_module
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "release_full_ci_gate.py"
@@ -81,9 +81,15 @@ def test_workflow_requires_gate_before_build_and_preserves_npm_recovery() -> Non
     assert "push" not in workflow.get("on", workflow.get(True, {}))
     jobs = workflow["jobs"]
     assert "full_ci_gate" in jobs["build"]["needs"]
-    assert "needs.full_ci_gate.result == 'success'" in jobs["build"]["if"]
-    assert "needs.prepare.result == 'skipped'" in jobs["publish-npm"]["if"]
-    assert "inputs.npm_release_ref != ''" in jobs["publish-npm"]["if"]
+    # Without always(), GitHub Actions implicitly requires every job in `needs:`
+    # (including full_ci_gate) to conclude success.
+    assert "always()" not in jobs["build"]["if"]
+    assert jobs["build"]["if"] == "needs.prepare.outputs.run_build == 'true'"
+    assert "post_pypi_gate" in jobs["publish-npm"]["needs"]
+    assert (
+        jobs["publish-npm"]["if"]
+        == "needs.post_pypi_gate.outputs.allow_publish_npm == 'true'"
+    )
     assert "validate_npm_release_recovery.py" in str(jobs["publish-npm"]["steps"])
 
 
@@ -114,12 +120,14 @@ def test_npm_recovery_cannot_bypass_full_candidate_gate() -> None:
         "jobs"
     ]
     assert "full_ci_gate" in jobs["publish-npm"]["needs"]
-    assert jobs["publish-npm"]["if"].startswith(
-        "always() && needs.full_ci_gate.result == 'success' &&"
+    assert "post_pypi_gate" in jobs["publish-npm"]["needs"]
+    assert (
+        jobs["publish-npm"]["if"]
+        == "needs.post_pypi_gate.outputs.allow_publish_npm == 'true'"
     )
+    assert "full_ci_gate" in jobs["post_pypi_gate"]["needs"]
     gate_job = jobs["full_ci_gate"]
-    assert "always()" in gate_job["if"]
-    assert "inputs.npm_release_ref != ''" in gate_job["if"]
+    assert gate_job["if"] == "needs.prepare.outputs.run_full_ci_gate == 'true'"
     verifier = next(
         step
         for step in gate_job["steps"]
@@ -145,23 +153,45 @@ def test_npm_recovery_cannot_bypass_full_candidate_gate() -> None:
     "result", ["", "skipped", "failure", "cancelled", "neutral", "success"]
 )
 def test_actual_recovery_publish_condition_requires_success(result: str) -> None:
-    jobs = yaml.safe_load((ROOT / ".github/workflows/auto-release.yml").read_text())[
-        "jobs"
-    ]
-    expression = jobs["publish-npm"]["if"].replace("&&", " and ").replace("||", " or ")
-    # Evaluate the actual workflow boolean expression with a recovery event;
-    # the skipped normal release graph must not authorize publication.
-    context = {
-        "always": lambda: True,
-        "inputs": SimpleNamespace(npm_release_ref="v1.2.3"),
-        "needs": SimpleNamespace(
-            full_ci_gate=SimpleNamespace(result=result),
-            prepare=SimpleNamespace(result="skipped"),
-        ),
+    release_plan = load_script_module(
+        ROOT / ".github" / "scripts" / "release_plan.py", "release_plan_for_gate_test"
+    )
+    plan = release_plan.compute_plan(
+        release_plan.ReleasePlanInput(
+            dry_run=False,
+            should_release=False,
+            should_publish_github_release=False,
+            should_publish_pypi=False,
+            should_publish_npm=False,
+            github_release_immutable=False,
+            promote_run_id="",
+            npm_release_ref="v1.2.3",
+            ref="refs/heads/main",
+            macos_arm64_runner="macos-15",
+        )
+    )
+    entries = {
+        e.key: e.value
+        for e in release_plan.evaluate_gate(
+            release_plan.GateStage.AFTER_PYPI,
+            release_plan.GateInputs(
+                plan=plan,
+                needs={
+                    "prepare": release_plan.JobResult.SUCCESS,
+                    "full_ci_gate": release_plan.parse_job_result(result),
+                    "pre_publish_gate": release_plan.JobResult.SUCCESS,
+                    "publish": release_plan.JobResult.SKIPPED,
+                    "verify_github_release": release_plan.JobResult.SKIPPED,
+                    "publish-pypi": release_plan.JobResult.SKIPPED,
+                },
+                needs_outputs={"pre_publish_gate": {"pre_publish_ok": "false"}},
+                event=release_plan.DispatchEvent.WORKFLOW_DISPATCH,
+                force_pypi_publish=False,
+                cancelled=False,
+            ),
+        )
     }
-    # Expression is read only from this repository workflow, with no builtins.
-    # pylint: disable=eval-used
-    assert eval(expression, {"__builtins__": {}}, context) is (result == "success")
+    assert (entries["allow_publish_npm"] == "true") is (result == "success")
 
 
 def janitor(status: str = "completed", conclusion: str | None = "cancelled") -> dict:

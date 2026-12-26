@@ -23,6 +23,14 @@ on:
       check-owner-attestation:
         type: boolean
         default: false
+      # soldr#5391: ci.yml passes run-janitor=false so PRs and main pushes
+      # never enter the shared `cache-janitor` concurrency group inside CI runs
+      # (where supersession cancelled CI Pre / Cache janitor). cache-budget.yml
+      # owns repo-wide sweeps on feature pushes, schedule, and post-CI
+      # workflow_run.
+      run-janitor:
+        type: boolean
+        default: true
     outputs:
       verified:
         value: ${{ jobs.owner-attestation.outputs.verified }}
@@ -91,7 +99,11 @@ jobs:
     # 42312793051). cache-budget.yml's `queue-cache-sweep` sweeps after each
     # queue run completes, and the push to main that follows each merge runs
     # this sweep plus ci.yml's end-of-run one, so nothing goes unswept.
-    if: ${{ !inputs.check-owner-attestation && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    # soldr#5391: only cache-budget.yml enters the `cache-janitor` group
+    # (`ci.yml` passes `run-janitor: false`), and pull_request / merge_group
+    # events are also excluded here so no PR or queue run can ever be cancelled
+    # by a newer request for `cache-janitor`.
+    if: ${{ !inputs.check-owner-attestation && inputs.run-janitor && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
     # forge-quick through the kill switch (RUN-004, soldr#4351); fork PRs
     # and an unset FORGE_QUICK_LABELS stay on hosted.
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}

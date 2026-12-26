@@ -110,7 +110,8 @@ def test_drain_reason_is_case_insensitive_and_age_boundary_holds() -> None:
     assert fr.pool_unavailable(_status(at_boundary), ORG, LABELS) is False
 
 
-def test_http_exception_keeps_pool_preference() -> None:
+def test_http_exception_fails_safe_to_hosted() -> None:
+    """soldr#5403: Signal transport error falls back to hosted runners."""
     import http.client
 
     def incomplete(_org: str) -> object:
@@ -121,11 +122,15 @@ def test_http_exception_keeps_pool_preference() -> None:
             "GITHUB_EVENT_NAME": "push",
             "FORGE_ORG": ORG,
             "FORGE_POOL_LABELS": json.dumps(LABELS),
+            "FORGE_QUICK_LABELS": json.dumps(["self-hosted", "forge-quick"]),
         },
         fetch_status=incomplete,
     )
-    assert decision.eligible is True
-    assert decision.pool_unavailable is False
+    assert decision.eligible is False
+    assert decision.pool_unavailable is True
+    assert decision.lease_eligible is False
+    assert json.loads(decision.runs_on) == "ubuntu-24.04"
+    assert json.loads(decision.quick_runs_on) == ["self-hosted", "forge-quick"]
     assert decision.reason == "pool-status-unknown"
 
 
@@ -228,6 +233,7 @@ def test_decide_route_fails_closed_for_forks_without_calling_signal(
     assert decision.lease_eligible is False
     assert decision.pool_unavailable is False
     assert json.loads(decision.runs_on) == "ubuntu-24.04"
+    assert json.loads(decision.quick_runs_on) == "ubuntu-24.04"
     assert json.loads(decision.lease_fallback) == "ubuntu-24.04"
     assert decision.reason == "fork-pr"
 
@@ -278,16 +284,17 @@ def test_main_writes_normalized_github_outputs(
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
     monkeypatch.setenv("FORGE_POOL_LABELS", json.dumps(LABELS))
+    monkeypatch.setenv("FORGE_QUICK_LABELS", json.dumps(["self-hosted", "forge-quick"]))
     monkeypatch.setenv("FORGE_ORG", ORG)
     monkeypatch.setenv("FORGE_POOL_LEASE_CLASS", "linux-x64-large")
     monkeypatch.delenv("FORGE_POOL_MODE", raising=False)
     monkeypatch.delenv("FORGE_PR_IS_FORK", raising=False)
     assert fr.main() == 0
 
-    expected_runs_on = (
-        json.dumps("ubuntu-24.04") if unavailable is True else json.dumps(LABELS)
-    )
-    expected_eligible = "false" if unavailable is True else "true"
+    use_pool = unavailable is False
+    expected_runs_on = json.dumps(LABELS) if use_pool else json.dumps("ubuntu-24.04")
+    expected_quick = json.dumps(["self-hosted", "forge-quick"])
+    expected_eligible = "true" if use_pool else "false"
     expected_reason = (
         "pool-unavailable"
         if unavailable is True
@@ -295,9 +302,10 @@ def test_main_writes_normalized_github_outputs(
     )
     assert _read_outputs(out) == [
         f"eligible={expected_eligible}",
-        f"pool-unavailable={str(unavailable is True).lower()}",
+        f"pool-unavailable={str(not use_pool).lower()}",
         f"lease-eligible={expected_eligible}",
         f"runs-on={expected_runs_on}",
+        f"quick-runs-on={expected_quick}",
         f"lease-fallback={expected_runs_on}",
         f"reason={expected_reason}",
     ]

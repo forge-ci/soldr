@@ -1,0 +1,241 @@
+"""Exhaustive unit tests for `.github/scripts/ci_plan.py` (soldr#5404)."""
+
+from __future__ import annotations
+
+import ast
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from conftest import load_script_module
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = REPO_ROOT / ".github" / "scripts" / "ci_plan.py"
+PLAN = load_script_module(SCRIPT, "ci_plan")
+
+
+def _inp(
+    *,
+    mode: str = "minimal",
+    event: str = "pull_request",
+    pr_action: str = "opened",
+    ref: str = "refs/pull/1/merge",
+    repo_private: bool = False,
+    owner_verified: str = "",
+    gate_skip_lint: bool = False,
+    docs_only: bool = False,
+):
+    return PLAN.CiPlanInput(
+        mode=PLAN.parse_ci_mode(mode),
+        event=PLAN.parse_ci_event(event),
+        pr_action=PLAN.parse_pr_action(pr_action),
+        ref=ref,
+        repo_private=repo_private,
+        owner_verdict=PLAN.parse_attestation_verdict(owner_verified),
+        gate_skip_lint=gate_skip_lint,
+        docs_only=docs_only,
+    )
+
+
+@pytest.mark.parametrize("mode", ["minimal", "test", "full"])
+@pytest.mark.parametrize(
+    "event", ["pull_request", "push", "merge_group", "schedule", "workflow_dispatch"]
+)
+@pytest.mark.parametrize("owner_verified", ["", "true", "false"])
+@pytest.mark.parametrize("gate_skip_lint", [False, True])
+@pytest.mark.parametrize("docs_only", [False, True])
+def test_run_lint_and_run_lint_docs_are_strictly_mutually_exclusive(
+    mode: str,
+    event: str,
+    owner_verified: str,
+    gate_skip_lint: bool,
+    docs_only: bool,
+) -> None:
+    """Fixes the ci.yml:321 vs 334/362 drift where docs-only push could match both."""
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            mode=mode,
+            event=event,
+            ref="refs/heads/main" if event == "push" else "refs/pull/1/merge",
+            owner_verified=owner_verified,
+            gate_skip_lint=gate_skip_lint,
+            docs_only=docs_only,
+        )
+    )
+    assert plan.run_lint != plan.run_lint_docs
+    assert plan.expected_lint_result is (
+        PLAN.ExpectedJobResult.SKIPPED
+        if plan.skip_lint
+        else PLAN.ExpectedJobResult.SUCCESS
+    )
+
+
+def test_docs_only_push_to_main_runs_real_lint_never_lint_docs() -> None:
+    plan = PLAN.compute_ci_plan(
+        _inp(
+            mode="test",
+            event="push",
+            ref="refs/heads/main",
+            docs_only=True,
+        )
+    )
+    assert plan.effective_docs_only is False
+    assert plan.run_lint is True
+    assert plan.run_lint_docs is False
+    assert plan.run_lint_full_steps is True
+    assert plan.run_build_linux_x64 is True
+    assert plan.run_signed_lint is True
+
+
+def test_docs_only_minimal_pr_runs_lint_docs_and_skips_linux_build() -> None:
+    plan = PLAN.compute_ci_plan(
+        _inp(mode="minimal", event="pull_request", docs_only=True)
+    )
+    assert plan.effective_docs_only is True
+    assert plan.run_lint_docs is True
+    assert plan.run_lint is False
+    assert plan.run_build_linux_x64 is False
+
+
+def test_docs_only_unattested_owner_pr_or_full_mode_forces_real_lint_and_build() -> (
+    None
+):
+    unattested = PLAN.compute_ci_plan(
+        _inp(
+            mode="minimal",
+            event="pull_request",
+            owner_verified="false",
+            docs_only=True,
+        )
+    )
+    assert unattested.owner_unattested is True
+    assert unattested.effective_docs_only is False
+    assert unattested.run_lint is True
+    assert unattested.run_lint_docs is False
+    assert unattested.run_lint_full_steps is True
+    assert unattested.run_build_linux_x64 is True
+
+    full_docs = PLAN.compute_ci_plan(
+        _inp(mode="full", event="pull_request", owner_verified="true", docs_only=True)
+    )
+    assert full_docs.skip_lint is False
+    assert full_docs.effective_docs_only is False
+    assert full_docs.run_lint is True
+    assert full_docs.run_lint_docs is False
+    assert full_docs.run_build_linux_x64 is True
+
+
+def test_attested_pr_and_merge_group_skip_lint_but_still_run_build_linux_x64() -> None:
+    pr = PLAN.compute_ci_plan(
+        _inp(mode="minimal", event="pull_request", owner_verified="true")
+    )
+    assert pr.skip_lint is True
+    assert pr.run_lint is False
+    assert pr.run_lint_docs is True
+    assert pr.run_build_linux_x64 is True
+    assert pr.expected_lint_result is PLAN.ExpectedJobResult.SKIPPED
+
+    mq = PLAN.compute_ci_plan(
+        _inp(mode="minimal", event="merge_group", gate_skip_lint=True)
+    )
+    assert mq.skip_lint is True
+    assert mq.run_lint is False
+    assert mq.run_lint_docs is True
+    assert mq.run_build_linux_x64 is True
+    assert mq.expected_lint_result is PLAN.ExpectedJobResult.SKIPPED
+
+
+def test_closed_pr_disables_all_work_lanes() -> None:
+    closed = PLAN.compute_ci_plan(
+        _inp(mode="minimal", event="pull_request", pr_action="closed")
+    )
+    assert closed.run_lint is False
+    assert closed.run_lint_docs is False
+    assert closed.run_build_linux_x64 is False
+    assert closed.run_signed_lint is False
+    assert closed.run_full_e2e is False
+    assert closed.run_test_tier is False
+
+
+def test_signed_lint_requires_public_main_push() -> None:
+    assert (
+        PLAN.compute_ci_plan(
+            _inp(mode="test", event="push", ref="refs/heads/main", repo_private=False)
+        ).run_signed_lint
+        is True
+    )
+    assert (
+        PLAN.compute_ci_plan(
+            _inp(mode="test", event="push", ref="refs/heads/main", repo_private=True)
+        ).run_signed_lint
+        is False
+    )
+    assert (
+        PLAN.compute_ci_plan(
+            _inp(mode="test", event="push", ref="refs/heads/other", repo_private=False)
+        ).run_signed_lint
+        is False
+    )
+
+
+def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
+    out = tmp_path / "ci_plan.out"
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"action": "synchronize"}), encoding="utf-8")
+    rc = PLAN.main(
+        [
+            "--mode",
+            "minimal",
+            "--owner-verified",
+            "true",
+            "--gate-skip-lint",
+            "false",
+            "--repo-private",
+            "false",
+            "--docs-only",
+            "false",
+            "--event-name",
+            "pull_request",
+            "--event-path",
+            str(event),
+            "--ref",
+            "refs/pull/7/merge",
+            "--github-output",
+            str(out),
+        ]
+    )
+    assert rc == 0
+    kv = dict(
+        line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines()
+    )
+    assert kv == {
+        "skip_lint": "true",
+        "owner_unattested": "false",
+        "effective_docs_only": "false",
+        "run_lint": "false",
+        "run_lint_docs": "true",
+        "run_lint_full_steps": "false",
+        "run_build_linux_x64": "true",
+        "expected_lint_result": "skipped",
+        "run_signed_lint": "false",
+        "run_full_e2e": "false",
+        "run_test_tier": "false",
+    }
+
+
+def test_ci_plan_script_is_stdlib_only() -> None:
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    non_stdlib = {
+        name
+        for name in imported
+        if name not in {"__future__", "soldr", "ci_path_policy"}
+        and name not in sys.stdlib_module_names
+    }
+    assert not non_stdlib, non_stdlib

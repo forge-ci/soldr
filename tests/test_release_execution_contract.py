@@ -351,28 +351,29 @@ def test_publish_requires_execution_contract_gate() -> None:
     publish = workflow.split("\n  publish:\n", 1)[1].split(
         "\n  verify_github_release:", 1
     )[0]
+    pre_publish_gate = workflow.split("\n  pre_publish_gate:\n", 1)[1].split(
+        "\n  post_github_gate:", 1
+    )[0]
     assert "--verify-execution-contract" in gate
-    assert "release_execution_contract" in publish.split("    if:", 1)[0]
-    assert "needs.release_execution_contract.result == 'success'" in publish
+    assert "release_execution_contract" in pre_publish_gate.split("    if:", 1)[0]
+    assert "release_plan.py gate --stage pre-publish" in pre_publish_gate
+    assert "pre_publish_gate" in publish.split("    if:", 1)[0]
+    assert "needs.pre_publish_gate.outputs.allow_publish_github == 'true'" in publish
 
-    for name, following in (
-        ("publish-pypi", "smoke-published-dylint"),
-        ("publish-npm", "release-completeness"),
-    ):
-        job = workflow.split(f"\n  {name}:\n", 1)[1].split(f"\n  {following}:", 1)[0]
-        assert "release_execution_contract" in job.split("    if:", 1)[0]
-        assert "needs.release_execution_contract.result == 'success'" in job
+    pypi = workflow.split("\n  publish-pypi:\n", 1)[1].split(
+        "\n  smoke-published-dylint:", 1
+    )[0]
+    assert "post_verify_gate" in pypi.split("    if:", 1)[0]
+    assert "needs.post_verify_gate.outputs.allow_publish_pypi == 'true'" in pypi
 
-    assert "should_publish_pypi == 'true'" in gate
-    assert "should_publish_npm == 'true'" in gate
-    # npm-only recovery verifies an already immutable release in its own job;
-    # prepare and release artifact smoke jobs intentionally skip on that path.
-    assert "inputs.npm_release_ref != ''" not in gate
     npm = workflow.split("\n  publish-npm:\n", 1)[1].split(
         "\n  release-completeness:", 1
     )[0]
-    assert "needs.prepare.result == 'skipped'" in npm
+    assert "post_pypi_gate" in npm.split("    if:", 1)[0]
+    assert "needs.post_pypi_gate.outputs.allow_publish_npm == 'true'" in npm
     assert "validate_npm_release_recovery.py" in npm
+
+    assert "needs.prepare.outputs.run_execution_contract == 'true'" in gate
     # Runs inside forge-quick's 256 MiB cgroup using stdlib Python directly.
     assert "astral-sh/setup-uv" not in gate
     assert "uv run" not in gate
@@ -385,13 +386,15 @@ def test_publish_requires_execution_contract_gate() -> None:
 def test_publish_npm_allows_skipped_verify_github_release() -> None:
     """soldr#3966: immutable GitHub release skips verify_github_release; npm must still publish."""
     workflow = WORKFLOW.read_text(encoding="utf-8")
+    post_pypi_gate = workflow.split("\n  post_pypi_gate:\n", 1)[1].split(
+        "\n  post_publish_gate:", 1
+    )[0]
+    assert "verify_github_release" in post_pypi_gate.split("    if:", 1)[0]
+    assert "release_plan.py gate --stage after-pypi" in post_pypi_gate
     npm = workflow.split("\n  publish-npm:\n", 1)[1].split(
         "\n  release-completeness:", 1
     )[0]
-    assert (
-        "(needs.verify_github_release.result == 'success' || needs.verify_github_release.result == 'skipped')"
-        in npm
-    )
+    assert "needs.post_pypi_gate.outputs.allow_publish_npm == 'true'" in npm
 
 
 def test_smoke_published_dylint_bounds_runtime_and_captures_logs() -> None:

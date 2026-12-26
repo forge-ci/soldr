@@ -122,8 +122,14 @@ def test_canonical_ci_owns_docs_and_retained_pr_signals() -> None:
     # instead: the no-op exists, reports lint, and is unambiguous.
     assert jobs["lint-docs"]["name"].startswith("Lint")
     assert jobs["lint-docs"]["name"] != jobs["lint"]["name"]
-    assert "docs_only == 'true'" in jobs["lint-docs"]["if"]
-    assert "docs_only != 'true'" in jobs["build-linux-x64"]["if"]
+    assert (
+        jobs["lint-docs"]["if"]
+        == "${{ needs.ci-mode.outputs.run_lint_docs == 'true' }}"
+    )
+    assert (
+        "needs.ci-mode.outputs.run_build_linux_x64 == 'true'"
+        in jobs["build-linux-x64"]["if"]
+    )
     assert jobs["ci-pre"]["uses"] == "./.github/workflows/ci-pre.yml"
     assert jobs["setup-soldr-action"]["uses"].endswith("setup-soldr-action.yml")
     assert jobs["cook-size-gate"]["uses"].endswith("cook-size-gate.yml")

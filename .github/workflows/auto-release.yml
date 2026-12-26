@@ -50,6 +50,10 @@ on:
         description: "channel=dev only: skip the green main-push CI proof (emergencies). The commit must still be merged on main."
         type: boolean
         default: false
+      macos_arm64_runner:
+        description: "macOS ARM64 smoke runner label (default: macos-15; override during hosted outages, soldr#5403)."
+        type: string
+        default: "macos-15"
 permissions:
   actions: read
   contents: write
@@ -81,7 +85,7 @@ jobs:
   prepare:
     name: Detect explicit release candidate
     needs: route
-    if: inputs.npm_release_ref == '' && inputs.channel != 'dev'
+    if: inputs.channel != 'dev'
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Version/tag lookups only; observed max 0.2 min over 10 runs.
     timeout-minutes: 15
@@ -99,7 +103,18 @@ jobs:
       npm_has_version: ${{ steps.validate.outputs.npm_has_version }}
       version: ${{ steps.validate.outputs.version }}
       commit_sha: ${{ steps.validate.outputs.commit_sha }}
-      build_matrix: ${{ steps.build_matrix.outputs.matrix }}
+      build_matrix: ${{ steps.plan.outputs.build_matrix }}
+      should_sign_windows: ${{ steps.plan.outputs.should_sign_windows }}
+      allow_unsigned_windows_smoke: ${{ steps.plan.outputs.allow_unsigned_windows_smoke }}
+      windows_smoke_flags: ${{ steps.plan.outputs.windows_smoke_flags }}
+      macos_arm64_runner: ${{ steps.plan.outputs.macos_arm64_runner }}
+      is_npm_recovery: ${{ steps.plan.outputs.is_npm_recovery }}
+      run_full_ci_gate: ${{ steps.plan.outputs.run_full_ci_gate }}
+      run_build: ${{ steps.plan.outputs.run_build }}
+      run_build_sdist: ${{ steps.plan.outputs.run_build_sdist }}
+      run_smoke: ${{ steps.plan.outputs.run_smoke }}
+      run_execution_contract: ${{ steps.plan.outputs.run_execution_contract }}
+      plan_json: ${{ steps.plan.outputs.plan_json }}
 
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -122,6 +137,7 @@ jobs:
           enable-cache: false
 
       - name: Require merged candidate identity
+        if: inputs.npm_release_ref == ''
         env:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: uv run --no-project --python 3.13 python .github/scripts/release_full_ci_gate.py --verify-candidate --candidate-sha "$CANDIDATE_SHA"
@@ -131,20 +147,41 @@ jobs:
       # completeness contract cannot drift apart separately again.
       - name: Generate release build matrix from the target contract
         id: build_matrix
+        if: inputs.npm_release_ref == ''
         run: echo "matrix=$(uv run --no-project --python 3.13 .github/scripts/release_completeness.py --build-matrix)" >> "$GITHUB_OUTPUT"
 
       - name: Compare candidate version against PyPI
         id: validate
+        if: inputs.npm_release_ref == ''
         env:
           FORCE_PYPI_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.force_pypi_publish || false }}
           RELEASE_DRY_RUN: ${{ inputs.dry_run }}
           GH_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.13 .github/scripts/release_detect.py --commit-sha "${{ inputs.candidate_sha }}"
 
+      # Two-stage typed decision planner (soldr#5396, #5403, #5404): compute
+      # flat booleans, Windows signing eligibility, macOS runner override, and
+      # enriched build matrix once in unit-tested Python.
+      - name: Compute typed release plan
+        id: plan
+        env:
+          BUILD_MATRIX_JSON: ${{ steps.build_matrix.outputs.matrix || '[]' }}
+          PLAN_DRY_RUN: ${{ steps.validate.outputs.dry_run || inputs.dry_run }}
+          PLAN_SHOULD_RELEASE: ${{ steps.validate.outputs.should_release || 'false' }}
+          PLAN_PUBLISH_GITHUB: ${{ steps.validate.outputs.should_publish_github_release || 'false' }}
+          PLAN_PUBLISH_PYPI: ${{ steps.validate.outputs.should_publish_pypi || 'false' }}
+          PLAN_PUBLISH_NPM: ${{ steps.validate.outputs.should_publish_npm || 'false' }}
+          PLAN_GITHUB_IMMUTABLE: ${{ steps.validate.outputs.github_release_immutable || 'false' }}
+          PLAN_PROMOTE_RUN_ID: ${{ inputs.promote_run_id }}
+          PLAN_NPM_RELEASE_REF: ${{ inputs.npm_release_ref }}
+          PLAN_REF: ${{ github.ref }}
+          PLAN_MACOS_ARM64_RUNNER: ${{ inputs.macos_arm64_runner }}
+        run: uv run --no-project --python 3.13 .github/scripts/release_plan.py plan --dry-run "$PLAN_DRY_RUN" --should-release "$PLAN_SHOULD_RELEASE" --should-publish-github-release "$PLAN_PUBLISH_GITHUB" --should-publish-pypi "$PLAN_PUBLISH_PYPI" --should-publish-npm "$PLAN_PUBLISH_NPM" --github-release-immutable "$PLAN_GITHUB_IMMUTABLE" --promote-run-id "$PLAN_PROMOTE_RUN_ID" --npm-release-ref "$PLAN_NPM_RELEASE_REF" --ref "$PLAN_REF" --macos-arm64-runner "$PLAN_MACOS_ARM64_RUNNER"
+
   full_ci_gate:
     name: Verify exact-SHA full CI
     needs: [route, prepare]
-    if: always() && (needs.prepare.outputs.should_release == 'true' || inputs.npm_release_ref != '')
+    if: needs.prepare.outputs.run_full_ci_gate == 'true'
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     permissions:
@@ -184,7 +221,7 @@ jobs:
       - route
       - prepare
       - full_ci_gate
-    if: needs.prepare.outputs.should_release == 'true' && needs.full_ci_gate.result == 'success' && inputs.promote_run_id == ''
+    if: needs.prepare.outputs.run_build == 'true'
     runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
     # Azure Artifact Signing trusts this repo's OIDC subject for
     # refs/heads/main, tags, or a GitHub environment. Releases are dispatched
@@ -235,7 +272,7 @@ jobs:
           enable-cache: false
 
       - name: Install native musl build tools
-        if: contains(matrix.target, 'musl')
+        if: matrix.is_musl
         shell: bash
         run: |
           set -euo pipefail
@@ -320,7 +357,7 @@ jobs:
       # compiler is i386-hosted and cannot execute on the native ARM64
       # runner it builds on).
       - name: Build release binary (soldr-driven)
-        if: matrix.target != 'aarch64-unknown-linux-musl'
+        if: ${{ !matrix.is_native_arm64_musl }}
         shell: bash
         env:
           SOLDR_RELEASE_CI: "1"
@@ -332,8 +369,8 @@ jobs:
           # place would have silently made the Cargo.toml change a no-op for
           # every release binary built through this step (all of Windows and
           # every Linux target except aarch64-unknown-linux-musl).
-          CARGO_PROFILE_RELEASE_LTO: ${{ contains(matrix.target, 'pc-windows-msvc') && 'false' || 'thin' }}
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ contains(matrix.target, 'pc-windows-msvc') && '16' || '1' }}
+          CARGO_PROFILE_RELEASE_LTO: ${{ matrix.release_lto }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.release_codegen_units }}
           # soldr#2453: bound Cargo's producer queue and zccache's admission
           # gate so the swap headroom above is a safety valve, not the primary
           # defense. These lanes previously ran unbounded on a 4-vCPU runner.
@@ -373,7 +410,7 @@ jobs:
         run: target_u="${MATRIX_TARGET//-/_}"; target_u_upper="$(printf '%s' "$target_u" | tr '[:lower:]' '[:upper:]')"; unset "CC_${target_u}" "CXX_${target_u}" "AR_${target_u}" "RANLIB_${target_u}" "CFLAGS_${target_u}" "CXXFLAGS_${target_u}" "CARGO_TARGET_${target_u_upper}_LINKER" CARGO_ENCODED_RUSTFLAGS XWIN_CACHE_DIR CMAKE; [[ "$MATRIX_TARGET" == *-unknown-linux-* ]] || unset "CARGO_TARGET_${target_u_upper}_RUSTFLAGS"; env -u "PKG_CONFIG_PATH_${MATRIX_TARGET}" uv run --no-project --python 3.13 .github/scripts/native_release_build.py matrix-binary --target '${{ matrix.target }}'
 
       - name: Build ARM64 musl release binary natively
-        if: matrix.target == 'aarch64-unknown-linux-musl'
+        if: matrix.is_native_arm64_musl
         shell: bash
         env:
           CC_aarch64_unknown_linux_musl: musl-gcc
@@ -404,7 +441,7 @@ jobs:
       # the artifact exists to serve. Verify before staging, so a bad binary
       # is never published.
       - name: Verify musl binary is statically linked (soldr#1060)
-        if: contains(matrix.target, 'musl')
+        if: matrix.is_musl
         shell: bash
         run: |
           set -euo pipefail
@@ -433,7 +470,7 @@ jobs:
       # intended signal -- raise the ceiling deliberately, with a note, rather
       # than by reflex.
       - name: Check glibc baseline of gnu binary (soldr#1060 gate)
-        if: contains(matrix.target, 'unknown-linux-gnu')
+        if: matrix.check_glibc
         shell: bash
         run: |
           set -euo pipefail
@@ -459,7 +496,7 @@ jobs:
       # cross toolchain's target-prefixed binutils, and fails loudly naming
       # every location it searched rather than shipping an uncarved binary.
       - name: Provision cross-capable binutils for symbol staging (soldr#3085)
-        if: ${{ !contains(matrix.target, 'pc-windows-msvc') }}
+        if: matrix.stage_debug_symbols
         continue-on-error: true
         shell: bash
         run: soldr rustup component add llvm-tools-preview
@@ -517,7 +554,7 @@ jobs:
       # import set so a NEW non-system dependency cannot appear unnoticed, and
       # names the redistributable one on every pass so the cost stays visible.
       - name: Ratchet the Windows DLL imports (soldr#1060)
-        if: contains(matrix.target, 'pc-windows-msvc')
+        if: matrix.is_windows
         shell: bash
         run: uv run --no-project --python 3.13 .github/scripts/verify_release_bundle.py --target "${{ matrix.target }}" --check windows-imports
 
@@ -541,12 +578,12 @@ jobs:
       # not inline here -- they must stay in step with
       # crates/soldr-cli/src/blessed_build/darwin_arch.rs.
       - name: Ratchet the macOS minimum version (soldr#1060)
-        if: contains(matrix.target, 'apple-darwin')
+        if: matrix.is_darwin
         shell: bash
         run: uv run --no-project --python 3.13 .github/scripts/verify_release_bundle.py --target "${{ matrix.target }}" --check macos-min-version
 
       - name: Verify every bundled musl binary is static (soldr#1060)
-        if: contains(matrix.target, 'musl')
+        if: matrix.is_musl
         shell: bash
         run: uv run --no-project --python 3.13 .github/scripts/verify_release_bundle.py --target "${{ matrix.target }}" --check static
 
@@ -565,7 +602,7 @@ jobs:
       # bundles sit at or below this ceiling (aarch64 cargo-chef is 2.18), so
       # this reports today rather than blocking.
       - name: Check glibc baseline of every bundled gnu binary (soldr#1060)
-        if: contains(matrix.target, 'unknown-linux-gnu')
+        if: matrix.check_glibc
         shell: bash
         run: uv run --no-project --python 3.13 .github/scripts/verify_release_bundle.py --target "${{ matrix.target }}" --check glibc-baseline --max-glibc 2.39
 
@@ -576,7 +613,7 @@ jobs:
       # archive and the release checksums all describe the signed bytes; the
       # script fails the step if any staged PE is left unsigned.
       - name: Azure login for Authenticode signing
-        if: contains(matrix.target, 'pc-windows-msvc')
+        if: matrix.sign_windows
         uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -584,7 +621,7 @@ jobs:
           allow-no-subscriptions: true
 
       - name: Authenticode-sign staged Windows binaries
-        if: contains(matrix.target, 'pc-windows-msvc')
+        if: matrix.sign_windows
         shell: bash
         env:
           AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
@@ -668,19 +705,19 @@ jobs:
           --expected-version "${{ needs.prepare.outputs.version }}"
 
       - name: Assert linux-gnu wheels are tagged manylinux_2_17
-        if: contains(matrix.target, 'unknown-linux-gnu')
+        if: matrix.check_glibc
         # soldr#2469 2.2: logic lives in the unit-tested script.
         run: uv run --no-project --python 3.13 .github/scripts/wheel_filename_lints.py manylinux
 
       - name: Assert linux-gnu wheel binary honours the 2.17 floor (soldr#1060)
-        if: contains(matrix.target, 'unknown-linux-gnu')
+        if: matrix.check_glibc
         shell: bash
         run: |
           set -euo pipefail
           uv run --no-project --python 3.13 .github/scripts/verify_wheel_glibc.py --max-glibc 2.17 dist/*.whl
 
       - name: Assert linux-musl wheels are tagged musllinux_1_2
-        if: contains(matrix.target, 'unknown-linux-musl')
+        if: matrix.is_musl
         # soldr#2469 2.2: logic lives in the unit-tested script.
         run: uv run --no-project --python 3.13 .github/scripts/wheel_filename_lints.py musllinux
 
@@ -696,11 +733,7 @@ jobs:
         # (wrong platform). Musl wheels run under Alpine; Windows wheels run
         # in the smoke_windows job below; apple-darwin wheels run in the
         # smoke_macos_x64 and smoke_macos_arm64 jobs below.
-        if: |
-          !contains(matrix.target, 'musl') &&
-          !contains(matrix.target, 'pc-windows-msvc') &&
-          !contains(matrix.target, 'apple-darwin') &&
-          matrix.target != 'aarch64-unknown-linux-gnu'
+        if: matrix.smoke_host_wheel
         shell: bash
         env:
           EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
@@ -709,7 +742,7 @@ jobs:
 
       - name: Smoke test musllinux wheel on Alpine
         # Both musl lanes run on matching native-architecture Linux hosts.
-        if: contains(matrix.target, 'musl')
+        if: matrix.is_musl
         shell: bash
         env:
           EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
@@ -721,7 +754,7 @@ jobs:
         # musllinux. Keep this direct binary smoke too: the standalone
         # musl binary is statically linked so it CAN run on glibc, and
         # it catches broken tarball artifacts before release upload.
-        if: contains(matrix.target, 'musl')
+        if: matrix.is_musl
         shell: bash
         env:
           EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
@@ -768,7 +801,7 @@ jobs:
       - route
       - prepare
       - full_ci_gate
-    if: needs.prepare.outputs.should_release == 'true' && needs.full_ci_gate.result == 'success' && inputs.promote_run_id == ''
+    if: needs.prepare.outputs.run_build_sdist == 'true'
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 45
     steps:
@@ -845,9 +878,8 @@ jobs:
     name: Smoke Intel macOS release artifacts
     needs:
       - prepare
-      - full_ci_gate
-      - build
-    if: always() && needs.prepare.outputs.should_release == 'true' && needs.full_ci_gate.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.promote_run_id != ''))
+      - pre_smoke_gate
+    if: needs.pre_smoke_gate.outputs.allow_smoke == 'true'
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -889,10 +921,9 @@ jobs:
     name: Smoke ARM64 macOS release artifacts
     needs:
       - prepare
-      - full_ci_gate
-      - build
-    if: always() && needs.prepare.outputs.should_release == 'true' && needs.full_ci_gate.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.promote_run_id != ''))
-    runs-on: macos-15
+      - pre_smoke_gate
+    if: needs.pre_smoke_gate.outputs.allow_smoke == 'true'
+    runs-on: ${{ needs.prepare.outputs.macos_arm64_runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -928,9 +959,8 @@ jobs:
     name: Smoke Windows release artifacts (${{ matrix.arch }})
     needs:
       - prepare
-      - full_ci_gate
-      - build
-    if: always() && needs.prepare.outputs.should_release == 'true' && needs.full_ci_gate.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.promote_run_id != ''))
+      - pre_smoke_gate
+    if: needs.pre_smoke_gate.outputs.allow_smoke == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -979,7 +1009,8 @@ jobs:
           set -euo pipefail
           uv run --no-project --python 3.13 ci/smoke_release_artifacts.py \
             --target '${{ matrix.target }}' \
-            --expected-version '${{ needs.prepare.outputs.version }}'
+            --expected-version '${{ needs.prepare.outputs.version }}' \
+            ${{ needs.prepare.outputs.windows_smoke_flags }}
 
   # Advisory Recovery-guest replay of the positively-owned Intel macOS nextest
   # partition, pinned to the release commit. The shipped archive/wheel are
@@ -987,7 +1018,7 @@ jobs:
   e2e_macos_x64_build:
     name: cross-build x86_64-apple-darwin for replay (linux host)
     needs: [route, prepare, full_ci_gate]
-    if: needs.prepare.outputs.should_release == 'true' && needs.full_ci_gate.result == 'success'
+    if: needs.prepare.outputs.run_smoke == 'true'
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
       runs_on: ${{ needs.route.outputs.runs-on }}
@@ -1006,7 +1037,7 @@ jobs:
       - route
       - prepare
       - e2e_macos_x64_build
-    if: needs.prepare.outputs.should_release == 'true'
+    if: needs.prepare.outputs.run_smoke == 'true'
     uses: ./.github/workflows/_ci-target-run.yml
     with:
       # soldr#5192: the Recovery guest needs /dev/kvm, which forge-pool Dell
@@ -1028,13 +1059,7 @@ jobs:
   release_execution_contract:
     name: Require execution for release-blocking targets
     needs: prepare
-    if: >-
-      always() && (
-        needs.prepare.outputs.dry_run == 'true' ||
-        needs.prepare.outputs.should_publish_github_release == 'true' ||
-        needs.prepare.outputs.should_publish_pypi == 'true' ||
-        needs.prepare.outputs.should_publish_npm == 'true'
-      )
+    if: needs.prepare.outputs.run_execution_contract == 'true'
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
@@ -1066,16 +1091,11 @@ jobs:
     needs:
       - route
       - prepare
-      - build
-      - build_sdist
-      - smoke_macos_x64
-      - smoke_macos_arm64
-      - smoke_windows
-      - release_execution_contract
-    # The separate Recovery replay remains advisory (soldr#3088). Both native
-    # macOS release smoke jobs and `build_sdist` above gate publication of
-    # shipped artifacts so an sdist failure never mints an immutable release.
-    if: always() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.promote_run_id != '')) && (needs.build_sdist.result == 'success' || (needs.build_sdist.result == 'skipped' && inputs.promote_run_id != '')) && needs.prepare.outputs.should_publish_github_release == 'true' && needs.smoke_macos_x64.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.smoke_windows.result == 'success' && needs.release_execution_contract.result == 'success'
+      - pre_publish_gate
+    # The separate Recovery replay remains advisory (soldr#3088). `pre_publish_gate`
+    # evaluates build, build_sdist, all three native smokes, and
+    # release_execution_contract inside `.github/scripts/release_plan.py` (#5404).
+    if: needs.pre_publish_gate.outputs.allow_publish_github == 'true'
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Artifact download + attestation; observed max 0.6 min.
     timeout-minutes: 30
@@ -1212,9 +1232,8 @@ jobs:
     needs:
       - route
       - prepare
-      - build
-      - publish
-    if: always() && needs.prepare.outputs.should_release == 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.promote_run_id != '')) && needs.prepare.outputs.github_release_immutable != 'true' && needs.prepare.outputs.dry_run != 'true'
+      - post_github_gate
+    if: needs.post_github_gate.outputs.allow_verify_github == 'true'
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Asset-set assertion against the GitHub API; observed max 0.1 min.
     timeout-minutes: 15
@@ -1247,11 +1266,7 @@ jobs:
     needs:
       - route
       - prepare
-      - build
-      - build_sdist
-      - verify_github_release
-      - smoke_macos_arm64
-      - release_execution_contract
+      - post_verify_gate
     # Fleet pattern (kernal-api, bosn, clud, running-process): the PyPI trusted
     # publisher must be registered against workflow `auto-release.yml` with
     # environment `pypi`, and the OIDC token is minted for that environment.
@@ -1259,8 +1274,9 @@ jobs:
     permissions:
       id-token: write
     # Explicit recovery can add missing PyPI files when an earlier partial
-    # publish made the corresponding GitHub Release immutable.
-    if: always() && (needs.build_sdist.result == 'success' || (needs.build_sdist.result == 'skipped' && inputs.promote_run_id != '')) && needs.release_execution_contract.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.prepare.outputs.should_publish_pypi == 'true' && (needs.verify_github_release.result == 'success' || (needs.prepare.outputs.github_release_immutable == 'true' && github.event_name == 'workflow_dispatch' && inputs.force_pypi_publish))
+    # publish made the corresponding GitHub Release immutable. Evaluated in
+    # `post_verify_gate` via `.github/scripts/release_plan.py` (#5404).
+    if: needs.post_verify_gate.outputs.allow_publish_pypi == 'true'
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Wheel download + twine upload; observed max 1.9 min.
     timeout-minutes: 30
@@ -1330,8 +1346,8 @@ jobs:
     name: Smoke published Dylint on Windows x64
     needs:
       - prepare
-      - publish-pypi
-    if: always() && needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.dry_run != 'true' && (needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped')
+      - post_pypi_gate
+    if: needs.post_pypi_gate.outputs.allow_smoke_dylint == 'true'
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -1372,12 +1388,8 @@ jobs:
       - route
       - prepare
       - full_ci_gate
-      - build
-      - verify_github_release
-      - publish-pypi
-      - smoke_macos_arm64
-      - release_execution_contract
-    if: always() && needs.full_ci_gate.result == 'success' && ((inputs.npm_release_ref != '' && needs.prepare.result == 'skipped') || (needs.release_execution_contract.result == 'success' && needs.smoke_macos_arm64.result == 'success' && needs.prepare.outputs.should_publish_npm == 'true' && (needs.verify_github_release.result == 'success' || needs.verify_github_release.result == 'skipped') && (needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped')))
+      - post_pypi_gate
+    if: needs.post_pypi_gate.outputs.allow_publish_npm == 'true'
     # REL-013 (forge-ci/ci.yml docs/policy-general.md): npm trusted publishing
     # attaches sigstore provenance, which npm accepts only from GitHub-hosted
     # runners, so this job keeps a literal hosted runner (named exception in
@@ -1460,12 +1472,9 @@ jobs:
     needs:
       - route
       - prepare
-      - publish
-      - verify_github_release
-      - publish-pypi
+      - post_publish_gate
       - smoke-published-dylint
-      - publish-npm
-    if: always() && needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.dry_run != 'true'
+    if: ${{ !cancelled() && needs.post_publish_gate.outputs.allow_completeness == 'true' }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 15
     steps:
@@ -1493,6 +1502,226 @@ jobs:
         run: >-
           uv run --no-project --python 3.13 .github/scripts/release_completeness.py
           --version "${{ needs.prepare.outputs.version }}"
+
+  # ---------- Two-stage typed release gates (soldr#5396, #5404) ----------
+  # Thin forge-quick gate jobs evaluate NEEDS_JSON + PLAN_JSON in stdlib-only
+  # Python (`.github/scripts/release_plan.py`) so every release consumer reads
+  # a single flat boolean with zero duplicated or mixed-precedence expressions.
+
+  pre_smoke_gate:
+    name: Gate release artifact smokes
+    needs:
+      - prepare
+      - full_ci_gate
+      - build
+    if: ${{ !cancelled() && inputs.channel != 'dev' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      allow_smoke: ${{ steps.gate.outputs.allow_smoke }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          ref: ${{ inputs.candidate_sha || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Evaluate pre-smoke gate
+        id: gate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+        run: python3 .github/scripts/release_plan.py gate --stage pre-smoke
+
+  pre_publish_gate:
+    name: Gate release publication
+    needs:
+      - prepare
+      - full_ci_gate
+      - build
+      - build_sdist
+      - smoke_macos_x64
+      - smoke_macos_arm64
+      - smoke_windows
+      - release_execution_contract
+    if: ${{ !cancelled() && inputs.channel != 'dev' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      pre_publish_ok: ${{ steps.gate.outputs.pre_publish_ok }}
+      allow_publish_github: ${{ steps.gate.outputs.allow_publish_github }}
+      allow_publish_pypi_base: ${{ steps.gate.outputs.allow_publish_pypi_base }}
+      allow_publish_npm_base: ${{ steps.gate.outputs.allow_publish_npm_base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          ref: ${{ inputs.candidate_sha || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Evaluate pre-publish gate
+        id: gate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+        run: python3 .github/scripts/release_plan.py gate --stage pre-publish
+
+  post_github_gate:
+    name: Gate GitHub release verification
+    needs:
+      - prepare
+      - pre_publish_gate
+      - publish
+    if: ${{ !cancelled() && inputs.channel != 'dev' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      allow_verify_github: ${{ steps.gate.outputs.allow_verify_github }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          ref: ${{ inputs.candidate_sha || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Evaluate post-github gate
+        id: gate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+        run: python3 .github/scripts/release_plan.py gate --stage after-github
+
+  post_verify_gate:
+    name: Gate PyPI publication
+    needs:
+      - prepare
+      - pre_publish_gate
+      - verify_github_release
+    if: ${{ !cancelled() && inputs.channel != 'dev' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      allow_publish_pypi: ${{ steps.gate.outputs.allow_publish_pypi }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          ref: ${{ inputs.candidate_sha || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Evaluate post-verify gate
+        id: gate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+          FORCE_PYPI_PUBLISH: ${{ inputs.force_pypi_publish }}
+        run: python3 .github/scripts/release_plan.py gate --stage after-verify
+
+  post_pypi_gate:
+    name: Gate Dylint smoke and npm publication
+    needs:
+      - prepare
+      - full_ci_gate
+      - pre_publish_gate
+      - publish
+      - verify_github_release
+      - publish-pypi
+    if: ${{ !cancelled() && inputs.channel != 'dev' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      allow_smoke_dylint: ${{ steps.gate.outputs.allow_smoke_dylint }}
+      allow_publish_npm: ${{ steps.gate.outputs.allow_publish_npm }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          ref: ${{ inputs.candidate_sha || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Evaluate post-pypi gate
+        id: gate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+        run: python3 .github/scripts/release_plan.py gate --stage after-pypi
+
+  post_publish_gate:
+    name: Gate release completeness
+    needs:
+      - prepare
+      - pre_publish_gate
+      - publish
+      - verify_github_release
+      - publish-pypi
+      - smoke-published-dylint
+      - publish-npm
+    if: ${{ !cancelled() && inputs.channel != 'dev' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      allow_completeness: ${{ steps.gate.outputs.allow_completeness }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          ref: ${{ inputs.candidate_sha || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Evaluate post-publish gate
+        id: gate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+        run: python3 .github/scripts/release_plan.py gate --stage post-publish
 
   # ---------- Dev channel (inputs.channel == 'dev') ----------
   # Bootstrap chain: the RELEASE soldr pinned by setup-soldr below builds

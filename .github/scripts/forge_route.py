@@ -13,6 +13,7 @@ Outputs written to ``GITHUB_OUTPUT``:
   pool-unavailable  ``true`` / ``false``
   lease-eligible    ``true`` / ``false`` (eligible and ``FORGE_POOL_LEASE_CLASS`` set)
   runs-on           JSON runs-on value for pool jobs (or hosted fallback)
+  quick-runs-on     JSON runs-on value for forge-quick jobs (or hosted fallback)
   lease-fallback    JSON fallback for ``actions/pool-select`` (Forge-ci first)
   reason            Machine-readable routing reason
 """
@@ -61,6 +62,7 @@ class RouteDecision:
     pool_unavailable: bool
     lease_eligible: bool
     runs_on: str
+    quick_runs_on: str
     lease_fallback: str
     reason: str
 
@@ -70,6 +72,7 @@ class RouteDecision:
             OutputEntry("pool-unavailable", str(self.pool_unavailable).lower()),
             OutputEntry("lease-eligible", str(self.lease_eligible).lower()),
             OutputEntry("runs-on", self.runs_on),
+            OutputEntry("quick-runs-on", self.quick_runs_on),
             OutputEntry("lease-fallback", self.lease_fallback),
             OutputEntry("reason", self.reason),
         )
@@ -194,16 +197,30 @@ def fetch_pool_status(org: str) -> object:
 
 
 def _hosted_decision(
-    hosted_json: str, *, unavailable: bool, reason: str
+    hosted_json: str,
+    *,
+    unavailable: bool,
+    reason: str,
+    quick_runs_on: str | None = None,
 ) -> RouteDecision:
     return RouteDecision(
         eligible=False,
         pool_unavailable=unavailable,
         lease_eligible=False,
         runs_on=hosted_json,
+        quick_runs_on=quick_runs_on if quick_runs_on is not None else hosted_json,
         lease_fallback=hosted_json,
         reason=reason,
     )
+
+
+def _resolve_quick_runs_on(
+    env: Mapping[str, str], hosted_json: str, *, fork_pr: bool
+) -> str:
+    if fork_pr:
+        return hosted_json
+    quick_labels = _parse_pool_labels(env.get("FORGE_QUICK_LABELS", ""))
+    return json.dumps(quick_labels) if quick_labels is not None else hosted_json
 
 
 def decide_route(
@@ -217,11 +234,20 @@ def decide_route(
 
     if is_fork_pr(env):
         print("::notice title=route::Fork or untrusted PR event; routing to hosted")
-        return _hosted_decision(hosted_json, unavailable=False, reason="fork-pr")
+        return _hosted_decision(
+            hosted_json, unavailable=False, reason="fork-pr", quick_runs_on=hosted_json
+        )
+
+    quick_json = _resolve_quick_runs_on(env, hosted_json, fork_pr=False)
 
     if env.get("FORGE_POOL_MODE", "").strip().lower() == "hosted":
         print("::notice title=route::FORGE_POOL_MODE=hosted; routing to hosted")
-        return _hosted_decision(hosted_json, unavailable=False, reason="mode-hosted")
+        return _hosted_decision(
+            hosted_json,
+            unavailable=False,
+            reason="mode-hosted",
+            quick_runs_on=quick_json,
+        )
 
     raw_labels = env.get("FORGE_POOL_LABELS") or env.get("FLEET_LABELS", "")
     labels = _parse_pool_labels(raw_labels)
@@ -229,7 +255,12 @@ def decide_route(
         print(
             "::notice title=route::FORGE_POOL_LABELS unset or invalid; routing to hosted"
         )
-        return _hosted_decision(hosted_json, unavailable=False, reason="no-pool-labels")
+        return _hosted_decision(
+            hosted_json,
+            unavailable=False,
+            reason="no-pool-labels",
+            quick_runs_on=quick_json,
+        )
 
     org = (
         env.get("FORGE_ORG")
@@ -247,12 +278,23 @@ def decide_route(
     if unavailable is True:
         print("::notice title=route::No online, undrained dispatcher matches the pool")
         return _hosted_decision(
-            hosted_json, unavailable=True, reason="pool-unavailable"
+            hosted_json,
+            unavailable=True,
+            reason="pool-unavailable",
+            quick_runs_on=quick_json,
         )
     if unavailable is None:
-        print("::warning title=route::Signal status unknown; keeping pool preference")
-    else:
-        print("::notice title=route::An online, undrained dispatcher matches the pool")
+        # soldr#5403: fail safe to hosted runners when Signal is unreachable or
+        # returns an unreadable status so jobs never stall indefinitely waiting
+        # for an unreachable pool.
+        print("::warning title=route::Signal status unknown; falling back to hosted")
+        return _hosted_decision(
+            hosted_json,
+            unavailable=True,
+            reason="pool-status-unknown",
+            quick_runs_on=quick_json,
+        )
+    print("::notice title=route::An online, undrained dispatcher matches the pool")
 
     pool_json = json.dumps(labels)
     lease_class = env.get("FORGE_POOL_LEASE_CLASS", "").strip()
@@ -261,8 +303,9 @@ def decide_route(
         pool_unavailable=False,
         lease_eligible=bool(lease_class),
         runs_on=pool_json,
+        quick_runs_on=quick_json,
         lease_fallback=pool_json,
-        reason="pool-eligible" if unavailable is False else "pool-status-unknown",
+        reason="pool-eligible",
     )
 
 

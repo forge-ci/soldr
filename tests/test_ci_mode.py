@@ -31,20 +31,17 @@ def test_owner_attestation_controls_lint_and_is_required() -> None:
     job = _job("ci-mode")
     assert "needs: owner-attestation" in job
     assert "needs.owner-attestation.outputs.verified" in job
-    assert "needs.ci-mode.outputs.skip_lint != 'true'" in _job("lint")
-    assert "github.event_name == 'merge_group' && steps.gate.outputs.skip_lint" in job
+    assert "needs.ci-mode.outputs.run_lint == 'true'" in _job("lint")
+    assert "ci_plan.py" in job
+    assert "--gate-skip-lint" in job
 
 
 def test_full_mode_requires_hosted_lint_even_with_attestation() -> None:
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    assert jobs["ci-mode"]["outputs"]["skip_lint"] == (
-        "${{ steps.mode.outputs.mode != 'full' && "
-        "((github.event_name == 'pull_request' && "
-        "needs.owner-attestation.outputs.verified == 'true') || "
-        "(github.event_name == 'merge_group' && steps.gate.outputs.skip_lint == 'true')) "
-        "&& 'true' || 'false' }}"
+    assert (
+        jobs["ci-mode"]["outputs"]["skip_lint"] == "${{ steps.plan.outputs.skip_lint }}"
     )
     assert "CI_SKIP_LINT" not in jobs["full-coverage"]["env"]
 
@@ -89,10 +86,8 @@ def test_attested_quick_lanes_override_the_implicit_success_check() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     linux = jobs["build-linux-x64"]["if"]
     assert "!cancelled()" in linux
-    assert (
-        "needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true'"
-        in linux
-    )
+    assert "needs.ci-mode.outputs.run_build_linux_x64 == 'true'" in linux
+    assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in linux
     for name, upstream in (
         ("e2e-linux-x64", "build-linux-x64"),
         ("e2e-cross-bootstrap-soldr", "build-linux-x64"),
@@ -126,9 +121,12 @@ def test_docs_only_pr_can_request_full_ci_without_duplicate_lint_status() -> Non
 
 
 def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
-    for name in ("lint", "build-linux-x64"):
-        assert "ci-mode" in _job(name)
-        assert "|| needs.path-selection.outputs.docs_only != 'true'" in _job(name)
+    assert "ci-mode" in _job("lint")
+    assert "needs.ci-mode.outputs.run_lint == 'true'" in _job("lint")
+    assert "ci-mode" in _job("build-linux-x64")
+    assert "needs.ci-mode.outputs.run_build_linux_x64 == 'true'" in _job(
+        "build-linux-x64"
+    )
     full_jobs = (
         "pep517-daemon-smoke",
         "windows-e2e-policy",
@@ -453,9 +451,12 @@ def test_expensive_smokes_run_only_in_full_mode_on_candidate_sha() -> None:
 
 
 def test_full_mode_overrides_documentation_only_skip() -> None:
-    assert "needs.ci-mode.outputs.mode != 'full'" in _job("lint-docs")
-    for name in ("lint", "build-linux-x64"):
-        assert "needs.ci-mode.outputs.mode == 'full'" in _job(name)
+    assert "needs.ci-mode.outputs.run_lint_docs == 'true'" in _job("lint-docs")
+    assert "needs.ci-mode.outputs.run_lint == 'true'" in _job("lint")
+    assert "needs.ci-mode.outputs.run_build_linux_x64 == 'true'" in _job(
+        "build-linux-x64"
+    )
+    assert "ci_plan.py" in _job("ci-mode")
 
 
 @pytest.mark.parametrize("permission", ["read", "triage", "none", None, "unknown"])
@@ -771,7 +772,11 @@ def test_attestation_admission_reads_commit_trailers_not_cache_side_entries() ->
 
     job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ci-mode"]
     assert "actions" not in job["permissions"]
-    assert "needs.owner-attestation.outputs.verified" in job["outputs"]["skip_lint"]
+    assert job["outputs"]["skip_lint"] == "${{ steps.plan.outputs.skip_lint }}"
+    plan = next(step for step in job["steps"] if step.get("id") == "plan")
+    assert (
+        "needs.owner-attestation.outputs.verified" in plan["env"]["PLAN_OWNER_VERIFIED"]
+    )
     gate = next(step for step in job["steps"] if step.get("id") == "gate")
     assert "ci_lint local-gate verify --repo . --trust --github-output" in gate["run"]
     checkout = job["steps"][0]

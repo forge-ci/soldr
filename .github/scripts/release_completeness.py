@@ -85,28 +85,35 @@ def _workflow_job(workflow: str, name: str) -> str | None:
     return match.group(1) if match else None
 
 
-def _job_needs(job: str, dependency: str) -> bool:
+def _job_needs_list(job: str) -> list[str]:
     scalar_or_inline = re.search(
         r"^[ \t]+needs:[ \t]*(\S.*?)[ \t]*$", job, re.MULTILINE
     )
     if scalar_or_inline:
         value = scalar_or_inline.group(1).strip()
         if value.startswith("[") and value.endswith("]"):
-            return dependency in {
-                item.strip().strip("'\"") for item in value[1:-1].split(",")
-            }
-        return value.strip("'\"") == dependency
+            return [
+                item.strip().strip("'\"")
+                for item in value[1:-1].split(",")
+                if item.strip()
+            ]
+        return [value.strip("'\"")]
     block = re.search(
         r"^[ \t]+needs:[ \t]*$\n(?P<items>(?:[ \t]+-[ \t]+[^\n]+\n?)*)",
         job,
         re.MULTILINE,
     )
     if not block:
-        return False
-    return dependency in {
+        return []
+    return [
         line.split("-", 1)[1].strip().strip("'\"")
         for line in block.group("items").splitlines()
-    }
+        if line.strip()
+    ]
+
+
+def _job_needs(job: str, dependency: str) -> bool:
+    return dependency in _job_needs_list(job)
 
 
 def _job_requires_success(job: str, dependency: str) -> bool:
@@ -114,6 +121,44 @@ def _job_requires_success(job: str, dependency: str) -> bool:
     dotted = f"needs.{dependency}.result == 'success'"
     bracketed = f"needs['{dependency}'].result == 'success'"
     return dotted in job or bracketed in job
+
+
+def _job_gated_via_release_plan(
+    release_workflow: str, publisher: str, release_gate: str
+) -> bool:
+    """Whether a publisher is gated by a `release_plan.py gate` chain over `release_gate`.
+
+    In the two-stage typed gate architecture (soldr#5404), publishers consume a
+    single boolean output (`needs.<gate>.outputs.allow_<...> == 'true'`) from a
+    typed gate job (`pre_publish_gate` / `post_verify_gate` / `post_pypi_gate`)
+    whose upstream gate chain depends on `release_gate` and requires it to
+    succeed inside `.github/scripts/release_plan.py`.
+    """
+    direct_gates = [
+        dep
+        for dep in _job_needs_list(publisher)
+        if re.search(
+            rf"needs\.{re.escape(dep)}\.outputs\.allow_[A-Za-z0-9_]+\s*==\s*'true'",
+            publisher,
+        )
+    ]
+    if not direct_gates:
+        return False
+    seen: set[str] = set()
+    stack = list(direct_gates)
+    while stack:
+        gate_name = stack.pop()
+        if gate_name in seen:
+            continue
+        seen.add(gate_name)
+        gate_body = _workflow_job(release_workflow, gate_name)
+        if gate_body is None or "release_plan.py gate" not in gate_body:
+            continue
+        gate_deps = _job_needs_list(gate_body)
+        if release_gate in gate_deps:
+            return True
+        stack.extend(gate_deps)
+    return False
 
 
 def release_execution_failures(  # noqa: C901
@@ -234,7 +279,17 @@ def release_execution_failures(  # noqa: C901
                     f"shipped {artifact}; missing {', '.join(missing_tokens)}"
                 )
             for publisher_name, publisher in publishers.items():
-                if publisher is None or not _job_needs(publisher, release_gate):
+                if publisher is None:
+                    failures.append(
+                        f"{prefix} release gate {release_gate!r} for the shipped "
+                        f"{artifact} is not a {publisher_name} dependency"
+                    )
+                    continue
+                if _job_gated_via_release_plan(
+                    release_workflow, publisher, release_gate
+                ):
+                    continue
+                if not _job_needs(publisher, release_gate):
                     failures.append(
                         f"{prefix} release gate {release_gate!r} for the shipped "
                         f"{artifact} is not a {publisher_name} dependency"

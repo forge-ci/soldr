@@ -1939,3 +1939,122 @@ def test_host_ci_roots_follow_the_soldr_host_contract() -> None:
     )
     assert isinstance(private, by_name[rules["private_overlay_uses"]])
     assert isinstance(writable, by_name[rules["shared_writable_uses"]])
+
+
+def test_probe_clears_unresponsive_cargo_mirror_within_timeout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5403: an unreachable local Cargo mirror clears FORGE_CARGO_MIRROR_CONFIG
+    fast instead of stalling Cargo for 26 minutes."""
+    import socket
+    import time
+
+    mod = _load_script()
+    # Bind and immediately close an ephemeral TCP socket to get a guaranteed refused port.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        closed_port = sock.getsockname()[1]
+
+    mirror_cfg = tmp_path / "cargo-mirror.toml"
+    mirror_cfg.write_text(
+        f'[source.forge-mirror]\nregistry = "sparse+http://127.0.0.1:{closed_port}/index/"\n',
+        encoding="utf-8",
+    )
+    github_env = tmp_path / "github-env"
+    env = {
+        "RUNNER_ENVIRONMENT": "self-hosted",
+        "RUNNER_NAME": "dell-e640-mirror-test",
+        "FORGE_CARGO_MIRROR_CONFIG": str(mirror_cfg),
+        "GITHUB_EVENT_NAME": "push",
+        "GITHUB_ENV": str(github_env),
+        "RUNNER_WORKSPACE": str(tmp_path / "rws"),
+    }
+    started = time.monotonic()
+    mod.probe(env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws")
+    elapsed = time.monotonic() - started
+    assert elapsed <= 3.0, f"mirror health probe took {elapsed:.2f}s (> 3.0s)"
+    out = capsys.readouterr().out
+    assert "::warning::forge_env: FORGE_CARGO_MIRROR_CONFIG unhealthy" in out
+    assert _read_kv(github_env)["FORGE_CARGO_MIRROR_CONFIG"] == ""
+
+
+def test_probe_preserves_healthy_cargo_mirror(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5403: a responding local HTTP mirror leaves FORGE_CARGO_MIRROR_CONFIG intact."""
+    import http.server
+    import threading
+
+    mod = _load_script()
+
+    class _OkHandler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OkHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        mirror_cfg = tmp_path / "cargo-mirror.toml"
+        mirror_cfg.write_text(
+            f'[source.forge-mirror]\nregistry = "sparse+http://127.0.0.1:{port}/index/"\n',
+            encoding="utf-8",
+        )
+        github_env = tmp_path / "github-env"
+        env = {
+            "RUNNER_ENVIRONMENT": "self-hosted",
+            "RUNNER_NAME": "dell-e640-mirror-ok",
+            "FORGE_CARGO_MIRROR_CONFIG": str(mirror_cfg),
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_ENV": str(github_env),
+            "RUNNER_WORKSPACE": str(tmp_path / "rws"),
+        }
+        mod.probe(env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws")
+        out = capsys.readouterr().out
+        assert "FORGE_CARGO_MIRROR_CONFIG unhealthy" not in out
+        assert _read_kv(github_env).get("FORGE_CARGO_MIRROR_CONFIG") is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_host_budget_emits_linux_budgets_and_main_save_flags(tmp_path: Path) -> None:
+    mod = _load_script()
+    gh_env = tmp_path / "github-env"
+    entries = mod.emit_host_budget(
+        {
+            "FORGE_CACHE_MODE": "actions",
+            "FORGE_SAVE_TO_ACTIONS": "1",
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_ENV": str(gh_env),
+        },
+        "x86_64-unknown-linux-gnu",
+    )
+    kv = {e.key: e.value for e in entries}
+    assert kv["SOLDR_MEMORY_BUDGET_MIB"] == "16384"
+    assert kv["SOLDR_CACHE_LIFECYCLE"] == "command"
+    assert kv["SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS"] == "60"
+    assert kv["SAVE_ACTIONS_MAIN"] == "1"
+    assert kv["CAPTURE_SNAPSHOT_MAIN"] == "0"
+
+    pr_kv = {
+        e.key: e.value
+        for e in mod.emit_host_budget(
+            {
+                "FORGE_CACHE_MODE": "node",
+                "FORGE_SAVE_TO_ACTIONS": "0",
+                "FORGE_SNAPSHOT_REMOTE": "s3://snap",
+                "GITHUB_REF": "refs/heads/main",
+            },
+            "aarch64-unknown-linux-gnu",
+        )
+    }
+    assert pr_kv["SOLDR_MEMORY_BUDGET_MIB"] == ""
+    assert pr_kv["SOLDR_CACHE_LIFECYCLE"] == "job"
+    assert pr_kv["SAVE_ACTIONS_MAIN"] == "0"
+    assert pr_kv["CAPTURE_SNAPSHOT_MAIN"] == "1"
