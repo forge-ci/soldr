@@ -637,8 +637,8 @@ def test_native_linux_integration_backstop_runs_on_pull_requests() -> None:
     # The serial gate stays behind the real Lint job and CI mode. A docs-only
     # PR reports a cheap Lint context, so the host lane skips only that case.
     assert "\n    needs: [route, ci-mode, path-selection, lint]\n" in block
-    assert "needs.path-selection.outputs.docs_only != 'true'" in block
-    assert "needs.lint.result == 'success'" in block
+    assert "needs.ci-mode.outputs.run_build_linux_x64 == 'true'" in block
+    assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in block
     assert "soldr#1676" in block
     assert "canonical native exception" in block
 
@@ -1055,7 +1055,7 @@ def test_mac_x64_distribution_uses_pinned_setup_soldr_and_the_blessed_build() ->
     assert "Build native macOS release binary through pinned Soldr" not in release
     blessed_build = _step_block(release, "Build release binary (soldr-driven)")
     assert "apple-darwin" not in blessed_build
-    assert "matrix.target != 'aarch64-unknown-linux-musl'" in blessed_build
+    assert "!matrix.is_native_arm64_musl" in blessed_build
 
     assert '"darwin-x64": { triple: "x86_64-apple-darwin"' in install
     assert "intentionally not published" not in install
@@ -1169,10 +1169,9 @@ def test_release_supports_isolated_npm_recovery_from_an_immutable_ref() -> None:
     assert "      npm_release_ref:\n" in release
     assert '        type: string\n        default: ""\n' in release
     assert "if: inputs.npm_release_ref == ''" in prepare
-    assert "needs.prepare.result == 'skipped'" in publish_npm
+    assert "release_plan.py plan" in prepare
+    assert "needs.post_pypi_gate.outputs.allow_publish_npm == 'true'" in publish_npm
     assert "inputs.npm_release_ref != ''" in publish_npm
-    assert "needs.prepare.outputs.should_publish_npm == 'true'" in publish_npm
-    assert "needs.verify_github_release.result == 'success'" in publish_npm
     assert (
         "ref: ${{ inputs.npm_release_ref != '' && "
         "format('refs/tags/{0}', inputs.npm_release_ref) || "
@@ -1206,7 +1205,7 @@ def test_windows_wheel_packages_the_authenticode_signed_executable() -> None:
     assert "include: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}" in matrix
     assert ".github/scripts/prepare_release_wheel.py" in wheel_step
     assert "--target-dir target" not in wheel_step
-    assert "!contains(matrix.target, 'pc-windows-msvc')" in wheel_smoke
+    assert "if: matrix.smoke_host_wheel" in wheel_smoke
 
     # The bootstrap-driver step still resolves the suffix inline; the release
     # build step's copy moved into `native_release_build.matrix_driver()`
@@ -1280,10 +1279,9 @@ def test_partial_immutable_release_can_recover_missing_pypi_wheels() -> None:
         "release detection must read the real GitHub release object to learn "
         "whether it is immutable"
     )
-    assert "github_release_immutable != 'true'" in release
-    assert "needs.verify_github_release.result == 'success'" in pypi_job
-    assert "github.event_name == 'workflow_dispatch'" in pypi_job
-    assert "inputs.force_pypi_publish" in pypi_job
+    assert "post_verify_gate" in pypi_job
+    assert "needs.post_verify_gate.outputs.allow_publish_pypi == 'true'" in pypi_job
+    assert "FORCE_PYPI_PUBLISH: ${{ inputs.force_pypi_publish }}" in release
     assert "skip-existing: true" in pypi_job
 
 

@@ -86,10 +86,15 @@ env:
 
 jobs:
   # CI Pre (zackees/ci.yml#6) runs cache maintenance independently of CI admission.
+  # soldr#5391: pass run-janitor=false so PRs and main pushes never enter the
+  # shared `cache-janitor` concurrency group inside CI runs; cache-budget.yml
+  # owns repo-wide sweeps and ci.yml's queue-cache-janitor owns main pushes.
   ci-pre:
     if: ${{ github.event.action != 'closed' }}
     name: CI Pre
     uses: ./.github/workflows/ci-pre.yml
+    with:
+      run-janitor: false
     permissions:
       contents: read
       actions: write
@@ -102,6 +107,7 @@ jobs:
     uses: ./.github/workflows/ci-pre.yml
     with:
       check-owner-attestation: true
+      run-janitor: false
     permissions:
       contents: read
       actions: write
@@ -120,6 +126,7 @@ jobs:
       contents: read
     outputs:
       runs-on: ${{ steps.priority.outputs.runs-on || steps.policy.outputs.runs-on || '"ubuntu-24.04"' }}
+      quick-runs-on: ${{ steps.policy.outputs.quick-runs-on || '"ubuntu-24.04"' }}
       lease-eligible: ${{ steps.policy.outputs.lease-eligible || 'false' }}
       lease-fallback: ${{ steps.policy.outputs.lease-fallback || '"ubuntu-24.04"' }}
       pool-unavailable: ${{ steps.policy.outputs.pool-unavailable || 'false' }}
@@ -141,12 +148,14 @@ jobs:
         env:
           FORGE_ORG: ${{ github.repository_owner }}
           FORGE_POOL_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+          FORGE_QUICK_LABELS: ${{ vars.FORGE_QUICK_LABELS }}
           FORGE_POOL_MODE: ${{ vars.FORGE_POOL_MODE }}
           FORGE_POOL_LEASE_CLASS: ${{ vars.FORGE_POOL_LEASE_CLASS }}
         run: python3 .github/scripts/forge_route.py
       - name: Select the merge-queue priority lane
         id: priority
         if: steps.policy.outputs.eligible == 'true'
+        continue-on-error: true
         uses: forge-ci/ci.yml/actions/pool-select@837ae7f3ed55d1aaa74044601a62842845400d67
         with:
           labels: ${{ vars.FORGE_POOL_LABELS }}
@@ -202,10 +211,20 @@ jobs:
       # inside local-gate.toml's [gate.trust] policy. Never 'true' on
       # push/dispatch.
       trusted: ${{ steps.gate.outputs.trusted }}
-      owner_unattested: ${{ needs.owner-attestation.outputs.verified == 'false' }}
-      # Full coverage requires hosted Lint. Other tiers can use CI Pre's
-      # exact-head PR proof or the merge-group local-gate verdict.
-      skip_lint: ${{ steps.mode.outputs.mode != 'full' && ((github.event_name == 'pull_request' && needs.owner-attestation.outputs.verified == 'true') || (github.event_name == 'merge_group' && steps.gate.outputs.skip_lint == 'true')) && 'true' || 'false' }}
+      owner_unattested: ${{ steps.plan.outputs.owner_unattested }}
+      # Typed CI decision outputs computed once by `.github/scripts/ci_plan.py`
+      # (soldr#5404): replaces the 11-op skip_lint ternary and fixes lint-docs
+      # vs lint drift.
+      skip_lint: ${{ steps.plan.outputs.skip_lint }}
+      effective_docs_only: ${{ steps.plan.outputs.effective_docs_only }}
+      run_lint: ${{ steps.plan.outputs.run_lint }}
+      run_lint_docs: ${{ steps.plan.outputs.run_lint_docs }}
+      run_lint_full_steps: ${{ steps.plan.outputs.run_lint_full_steps }}
+      run_build_linux_x64: ${{ steps.plan.outputs.run_build_linux_x64 }}
+      expected_lint_result: ${{ steps.plan.outputs.expected_lint_result }}
+      run_signed_lint: ${{ steps.plan.outputs.run_signed_lint }}
+      run_full_e2e: ${{ steps.plan.outputs.run_full_e2e }}
+      run_test_tier: ${{ steps.plan.outputs.run_test_tier }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -232,6 +251,8 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/ci_mode.py
+            .github/scripts/ci_path_policy.py
+            .github/scripts/ci_plan.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -264,6 +285,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: PYTHONPATH=.ci-lint python3 -m ci_lint local-gate verify --repo . --trust --github-output
+      - name: Compute typed CI job plan
+        id: plan
+        env:
+          PLAN_MODE: ${{ steps.mode.outputs.mode }}
+          PLAN_OWNER_VERIFIED: ${{ needs.owner-attestation.outputs.verified }}
+          PLAN_GATE_SKIP_LINT: ${{ steps.gate.outputs.skip_lint || 'false' }}
+          PLAN_REPO_PRIVATE: ${{ github.event.repository.private || false }}
+        run: python3 .ci-selector/.github/scripts/ci_plan.py --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE"
 
   path-selection:
     if: ${{ github.event.action != 'closed' }}
@@ -317,9 +346,9 @@ jobs:
   # (`needs.lint.*`) refers to the job id, not this display name.
   lint-docs:
     name: Lint (docs no-op)
-    needs: [ci-mode, path-selection]
-    if: ${{ needs.ci-mode.outputs.skip_lint == 'true' || (needs.ci-mode.outputs.owner_unattested != 'true' && needs.ci-mode.outputs.mode != 'full' && needs.path-selection.outputs.docs_only == 'true') }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    needs: [route, ci-mode, path-selection]
+    if: ${{ needs.ci-mode.outputs.run_lint_docs == 'true' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     steps:
       - run: echo "documentation-only change or attested head (GATE-008, see CI mode) — canonical CI Lint satisfied"
@@ -331,7 +360,7 @@ jobs:
   lint-pool:
     name: Select Lint runner
     needs: [route, ci-mode, path-selection]
-    if: ${{ (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && needs.ci-mode.outputs.skip_lint != 'true' }}
+    if: ${{ needs.ci-mode.outputs.run_lint == 'true' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     continue-on-error: true
@@ -359,7 +388,7 @@ jobs:
   lint:
     name: Lint
     needs: [route, ci-mode, path-selection, lint-pool]
-    if: ${{ (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && needs.ci-mode.outputs.skip_lint != 'true' }}
+    if: ${{ needs.ci-mode.outputs.run_lint == 'true' }}
     runs-on: ${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Allow cold all-target lint when CI supplies the missing local proof.
     timeout-minutes: 90
@@ -402,7 +431,7 @@ jobs:
       # domain root) before setup-soldr runs.
       - name: Probe forge environment
         id: forge
-        if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
+        if: ${{ needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
         shell: bash
         run: |
           uv run --no-project --python 3.13 python .github/scripts/forge_env.py probe \
@@ -410,7 +439,7 @@ jobs:
             --workspace "$GITHUB_WORKSPACE"
 
       - name: Set up Soldr bootstrap for hosted attestation
-        if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
+        if: ${{ needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
         uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
         with:
           # Forge-ci first (soldr#4649, #4653, #5122): retain persistent node
@@ -428,7 +457,7 @@ jobs:
           cook-delta: false
 
       - name: Select persistent lint cache domain
-        if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
+        if: ${{ needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
         shell: bash
         run: |
           uv run --no-project --python 3.13 python .github/scripts/forge_env.py select
@@ -443,7 +472,7 @@ jobs:
       # immediately after `install -D` so the ~1.7 GiB bootstrap tree does
       # not persist under github.workspace/target during the lint wave.
       - name: Build Soldr for hosted attestation
-        if: ${{ github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' }}
+        if: ${{ needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/soldr-hosted-lint/target
@@ -468,7 +497,7 @@ jobs:
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint
 
       - name: Shut down hosted lint Soldr daemon
-        if: ${{ always() && (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true') }}
+        if: ${{ always() && needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
         timeout-minutes: 3
         continue-on-error: true
         shell: bash
@@ -485,7 +514,7 @@ jobs:
           fi
 
       - name: Release forge environment
-        if: ${{ always() && (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true') }}
+        if: ${{ always() && needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
         timeout-minutes: 3
         continue-on-error: true
         shell: bash
@@ -498,8 +527,8 @@ jobs:
 
   signed-lint:
     name: Signed lint attestations
-    needs: [route, lint]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    needs: [route, ci-mode, lint]
+    if: ${{ needs.ci-mode.outputs.run_signed_lint == 'true' }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 10
     permissions:
@@ -512,6 +541,8 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          enable-cache: false
       - name: Sign and verify the passing lint lanes
         run: ./push --sign-ci "$RUNNER_TEMP/prooft-attestations"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -578,7 +609,7 @@ jobs:
     # An attested non-full run skips Lint. Use an explicit status check here
     # and in its test-tier descendants so that skip cannot suppress them.
     needs: [route, ci-mode, path-selection, lint]
-    if: ${{ github.event.action != 'closed' && (!cancelled() && (needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && (needs.lint.result == 'success' || (needs.lint.result == 'skipped' && needs.ci-mode.outputs.skip_lint == 'true'))) }}
+    if: ${{ !cancelled() && needs.ci-mode.outputs.run_build_linux_x64 == 'true' && needs.path-selection.result == 'success' && needs.lint.result == needs.ci-mode.outputs.expected_lint_result }}
     permissions:
       contents: read
     uses: ./.github/workflows/_build-and-test.yml
@@ -721,9 +752,9 @@ jobs:
   # both outputs true, including on a PR with the older fast-build label.
   windows-e2e-policy:
     name: Windows E2E policy
-    needs: [ci-mode, build-linux-x64]
+    needs: [route, ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     outputs:
       run_windows_e2e: ${{ steps.policy.outputs.run_windows_e2e }}
@@ -1246,9 +1277,9 @@ jobs:
   # skips the policy job and the build job before allocating either runner.
   wheel-cross-policy:
     name: wheel lane policy
-    needs: [ci-mode, build-linux-x64]
+    needs: [route, ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.policy.outputs.matrix }}
@@ -1821,7 +1852,7 @@ jobs:
       CI_MODE: ${{ needs.ci-mode.outputs.mode }}
       CI_TRUSTED: ${{ needs.ci-mode.outputs.trusted }}
       CI_SKIP_LINT: ${{ needs.ci-mode.outputs.skip_lint }}
-      DOCS_ONLY: ${{ needs.path-selection.outputs.docs_only == 'true' && needs.ci-mode.outputs.owner_unattested != 'true' }}
+      DOCS_ONLY: ${{ needs.ci-mode.outputs.effective_docs_only }}
       AUTHOR_PERMISSION: ${{ needs.ci-mode.outputs.author_permission }}
       GITHUB_TOKEN: ${{ github.token }}
       EXPECTED_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
@@ -1930,7 +1961,7 @@ jobs:
     name: End-of-queue cache janitor
     needs: [route, cancel-superseded, ci-pre, owner-attestation, python-tests, ci-mode, path-selection, lint-docs, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: always() && github.event_name == 'push'
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.route.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     concurrency:
       group: cache-janitor

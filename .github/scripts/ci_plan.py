@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Typed CI job-decision planner for `.github/workflows/ci.yml` (soldr#5404).
+
+Runs inside `ci-mode` after `ci_mode.py` and the optional local-gate verifier,
+reusing `ci_path_policy.py` against the already-checked-out history so `ci-mode`
+emits flat, mutually-exclusive boolean outputs:
+
+- `skip_lint` — replaces the 11-op YAML ternary on `ci-mode.outputs.skip_lint`.
+- `owner_unattested` — `true` iff `owner-attestation.outputs.verified == 'false'`.
+- `effective_docs_only` — `true` iff `docs_only` applies (PR, not full mode,
+  not owner_unattested).
+- `run_lint_docs` / `run_lint` — provably mutually exclusive on every non-closed
+  run (fixes the `ci.yml` drift where a docs-only push could match both).
+- `run_lint_full_steps` — replaces the 6x repeated `push || owner_unattested`
+  expression inside `lint`.
+- `run_build_linux_x64` + `expected_lint_result` (`'skipped'` or `'success'`) —
+  replaces the 9-op mixed `&&`/`||` gate on `build-linux-x64`.
+- `run_signed_lint`, `run_full_e2e`, `run_test_tier` — single-decision booleans
+  for downstream CI lanes.
+
+Usage:
+    python3 .ci-selector/.github/scripts/ci_plan.py \
+      --mode "$MODE" \
+      --owner-verified "$OWNER_VERIFIED" \
+      --gate-skip-lint "$GATE_SKIP_LINT" \
+      --repo-private "$REPO_PRIVATE"
+"""
+
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import cast
+
+STDLIB_PYTHON_FLOOR = (3, 10)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"ci_plan.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR.parents[1] / "src"))
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from ci_path_policy import (  # noqa: E402  # pylint: disable=wrong-import-position
+    parse_pull_request_range,
+    pull_request_paths,
+    select as select_paths,
+)
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
+
+class CiModeKind(Enum):
+    MINIMAL = "minimal"
+    TEST = "test"
+    FULL = "full"
+
+
+class CiEventKind(Enum):
+    PULL_REQUEST = "pull_request"
+    PUSH = "push"
+    MERGE_GROUP = "merge_group"
+    SCHEDULE = "schedule"
+    WORKFLOW_DISPATCH = "workflow_dispatch"
+    OTHER = "other"
+
+
+class AttestationVerdict(Enum):
+    VERIFIED = "true"
+    UNATTESTED = "false"
+    NONE = ""
+
+
+class PrEventAction(Enum):
+    CLOSED = "closed"
+    OTHER = "other"
+
+
+class ExpectedJobResult(Enum):
+    SUCCESS = "success"
+    SKIPPED = "skipped"
+
+
+# stringly: edge
+def parse_ci_mode(raw: str) -> CiModeKind:
+    cleaned = raw.strip().lower()
+    for member in CiModeKind:
+        if member.value == cleaned:
+            return member
+    raise ValueError(f"unknown CI mode: {raw!r}")
+
+
+# stringly: edge
+def parse_ci_event(raw: str) -> CiEventKind:
+    cleaned = raw.strip().lower()
+    for member in CiEventKind:
+        if member is not CiEventKind.OTHER and member.value == cleaned:
+            return member
+    return CiEventKind.OTHER
+
+
+# stringly: edge
+def parse_attestation_verdict(raw: str) -> AttestationVerdict:
+    cleaned = raw.strip().lower()
+    if cleaned == AttestationVerdict.VERIFIED.value:
+        return AttestationVerdict.VERIFIED
+    if cleaned == AttestationVerdict.UNATTESTED.value:
+        return AttestationVerdict.UNATTESTED
+    return AttestationVerdict.NONE
+
+
+# stringly: edge
+def parse_pr_action(raw: str) -> PrEventAction:
+    return (
+        PrEventAction.CLOSED
+        if raw.strip().lower() == PrEventAction.CLOSED.value
+        else PrEventAction.OTHER
+    )
+
+
+# stringly: edge
+def parse_bool(raw: str) -> bool:
+    return raw.strip().lower() == "true"
+
+
+# stringly: edge
+def bool_wire(value: bool) -> str:
+    return "true" if value else "false"
+
+
+# stringly: edge
+def expected_result_wire(value: ExpectedJobResult) -> str:
+    return value.value
+
+
+@dataclass(frozen=True)
+class OutputEntry:
+    key: str
+    value: str
+
+
+@dataclass(frozen=True)
+class CiPlanInput:
+    mode: CiModeKind
+    event: CiEventKind
+    pr_action: PrEventAction
+    ref: str
+    repo_private: bool
+    owner_verdict: AttestationVerdict
+    gate_skip_lint: bool
+    docs_only: bool
+
+
+@dataclass(frozen=True)
+class CiPlan:
+    skip_lint: bool
+    owner_unattested: bool
+    effective_docs_only: bool
+    run_lint: bool
+    run_lint_docs: bool
+    run_lint_full_steps: bool
+    run_build_linux_x64: bool
+    expected_lint_result: ExpectedJobResult
+    run_signed_lint: bool
+    run_full_e2e: bool
+    run_test_tier: bool
+
+    def output_entries(self) -> tuple[OutputEntry, ...]:
+        return (
+            OutputEntry("skip_lint", bool_wire(self.skip_lint)),
+            OutputEntry("owner_unattested", bool_wire(self.owner_unattested)),
+            OutputEntry("effective_docs_only", bool_wire(self.effective_docs_only)),
+            OutputEntry("run_lint", bool_wire(self.run_lint)),
+            OutputEntry("run_lint_docs", bool_wire(self.run_lint_docs)),
+            OutputEntry("run_lint_full_steps", bool_wire(self.run_lint_full_steps)),
+            OutputEntry("run_build_linux_x64", bool_wire(self.run_build_linux_x64)),
+            OutputEntry(
+                "expected_lint_result",
+                expected_result_wire(self.expected_lint_result),
+            ),
+            OutputEntry("run_signed_lint", bool_wire(self.run_signed_lint)),
+            OutputEntry("run_full_e2e", bool_wire(self.run_full_e2e)),
+            OutputEntry("run_test_tier", bool_wire(self.run_test_tier)),
+        )
+
+
+def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
+    """Compute mutually-exclusive, flat CI lane decisions."""
+    is_closed = (
+        inp.event is CiEventKind.PULL_REQUEST and inp.pr_action is PrEventAction.CLOSED
+    )
+    owner_unattested = inp.owner_verdict is AttestationVerdict.UNATTESTED
+    pr_attested_skip = (
+        inp.event is CiEventKind.PULL_REQUEST
+        and inp.owner_verdict is AttestationVerdict.VERIFIED
+    )
+    queue_attested_skip = inp.event is CiEventKind.MERGE_GROUP and inp.gate_skip_lint
+    # Full coverage always requires hosted Lint.
+    skip_lint = (inp.mode is not CiModeKind.FULL) and (
+        pr_attested_skip or queue_attested_skip
+    )
+
+    # Documentation-only shortcut applies only to non-full, non-unattested PRs
+    # (never push to main, which must run Lint + signed-lint).
+    effective_docs_only = (
+        (inp.event is CiEventKind.PULL_REQUEST)
+        and inp.docs_only
+        and (not owner_unattested)
+        and (inp.mode is not CiModeKind.FULL)
+    )
+
+    if is_closed:
+        run_lint_docs = False
+        run_lint = False
+        run_build_linux_x64 = False
+    else:
+        run_lint_docs = skip_lint or effective_docs_only
+        run_lint = not run_lint_docs
+        run_build_linux_x64 = not effective_docs_only
+
+    run_lint_full_steps = (inp.event is CiEventKind.PUSH) or owner_unattested
+    expected_lint_result = (
+        ExpectedJobResult.SKIPPED if skip_lint else ExpectedJobResult.SUCCESS
+    )
+    run_signed_lint = (
+        (not is_closed)
+        and (inp.event is CiEventKind.PUSH)
+        and (inp.ref == "refs/heads/main")
+        and (not inp.repo_private)
+    )
+    run_full_e2e = (not is_closed) and (inp.mode is CiModeKind.FULL)
+    run_test_tier = (not is_closed) and (inp.mode is not CiModeKind.MINIMAL)
+
+    return CiPlan(
+        skip_lint=skip_lint,
+        owner_unattested=owner_unattested,
+        effective_docs_only=effective_docs_only,
+        run_lint=run_lint,
+        run_lint_docs=run_lint_docs,
+        run_lint_full_steps=run_lint_full_steps,
+        run_build_linux_x64=run_build_linux_x64,
+        expected_lint_result=expected_lint_result,
+        run_signed_lint=run_signed_lint,
+        run_full_e2e=run_full_e2e,
+        run_test_tier=run_test_tier,
+    )
+
+
+def _event_action_from_text(event_text: str) -> PrEventAction:
+    if not event_text:
+        return PrEventAction.OTHER
+    try:
+        parsed: object = json.loads(event_text)
+    except ValueError:
+        return PrEventAction.OTHER
+    if not isinstance(parsed, dict):
+        return PrEventAction.OTHER
+    raw = cast(dict[str, object], parsed).get("action")
+    return parse_pr_action(raw) if isinstance(raw, str) else PrEventAction.OTHER
+
+
+def _detect_docs_only(event_name: str, event_text: str) -> bool:
+    if parse_ci_event(event_name) is not CiEventKind.PULL_REQUEST:
+        return False
+    pr_range = parse_pull_request_range(event_text)
+    if pr_range is None:
+        return False
+    return select_paths(event_name, pull_request_paths(pr_range)).docs_only
+
+
+def _write_outputs(path: Path, entries: tuple[OutputEntry, ...]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        for entry in entries:
+            handle.write(f"{entry.key}={entry.value}\n")
+
+
+def _resolve_env(env: Mapping[str, str], key: EnvKey) -> str:
+    return env.get(key.value, "").strip()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", required=True)
+    parser.add_argument("--owner-verified", default="")
+    parser.add_argument("--gate-skip-lint", default="false")
+    parser.add_argument("--repo-private", default="false")
+    parser.add_argument("--docs-only", default="")
+    parser.add_argument("--event-name", default="")
+    parser.add_argument("--event-path", default="")
+    parser.add_argument("--ref", default="")
+    parser.add_argument("--github-output", default="")
+    args = parser.parse_args(argv)
+
+    env = _env.snapshot()
+    event_name = args.event_name.strip() or _resolve_env(env, EnvKey.GITHUB_EVENT_NAME)
+    event_path = args.event_path.strip() or _resolve_env(env, EnvKey.GITHUB_EVENT_PATH)
+    ref = args.ref.strip() or _resolve_env(env, EnvKey.GITHUB_REF)
+    event_text = (
+        Path(event_path).read_text(encoding="utf-8")
+        if event_path and Path(event_path).is_file()
+        else ""
+    )
+
+    docs_only = (
+        parse_bool(args.docs_only)
+        if args.docs_only.strip()
+        else _detect_docs_only(event_name, event_text)
+    )
+    plan = compute_ci_plan(
+        CiPlanInput(
+            mode=parse_ci_mode(args.mode),
+            event=parse_ci_event(event_name),
+            pr_action=_event_action_from_text(event_text),
+            ref=ref,
+            repo_private=parse_bool(args.repo_private),
+            owner_verdict=parse_attestation_verdict(args.owner_verified),
+            gate_skip_lint=parse_bool(args.gate_skip_lint),
+            docs_only=docs_only,
+        )
+    )
+    entries = plan.output_entries()
+    out = args.github_output.strip() or _resolve_env(env, EnvKey.GITHUB_OUTPUT)
+    if out:
+        _write_outputs(Path(out), entries)
+    summary = ", ".join(f"{e.key}={e.value}" for e in entries)
+    print(f"ci_plan: {summary}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

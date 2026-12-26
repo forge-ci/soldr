@@ -87,6 +87,8 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     assert selector.get("filter") == "blob:none"
     assert set(selector["sparse-checkout"].splitlines()) == {
         ".github/scripts/ci_mode.py",
+        ".github/scripts/ci_path_policy.py",
+        ".github/scripts/ci_plan.py",
         *ENV_ADAPTER_FILES,
     }
     assert selector.get("sparse-checkout-cone-mode") is False

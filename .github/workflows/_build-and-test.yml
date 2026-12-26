@@ -82,14 +82,9 @@ jobs:
       RUST_BACKTRACE: "1"
       CARGO_TERM_COLOR: always
       # The shared fsx host guards runner memory even when memory.max is
-      # unbounded. Budget the source daemon and Nextest before either starts.
-      # The daemon uses 2 GiB per slot with a 4 GiB reserve out of 16 GiB
-      # (6 startup slots, soldr#4740); Nextest reserves 8 GiB at 2 GiB/test.
-      SOLDR_MEMORY_BUDGET_MIB: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '16384' || '' }}
-      SOLDR_ADAPTIVE_MEMORY_RESERVE_BYTES: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '4294967296' || '' }}
-      SOLDR_ADAPTIVE_MEMORY_PER_SLOT_BYTES: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '2147483648' || '' }}
-      SOLDR_CI_TEST_MEMORY_RESERVE_MIB: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '8192' || '' }}
-      SOLDR_CI_TEST_PER_TEST_MEMORY_MIB: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && '2048' || '' }}
+      # unbounded. Target-specific memory budgets (16 GiB daemon / 8 GiB
+      # Nextest reserve on Linux x64, soldr#4740) and main-save flags are
+      # emitted by `forge_env.py host-budget` below (soldr#5404).
       # Keep Cargo/Soldr job counts and NEXTEST_TEST_THREADS unset (soldr#4519):
       # `soldr ci-test` sizes Nextest threads from CPU/RAM (`test_admission.rs`)
       # and zccache handles exclusive compiler admission for heavyweight units.
@@ -225,10 +220,10 @@ jobs:
         shell: bash
         run: |
           python3 .github/scripts/forge_env.py select
-          # soldr#4742: node mode persists across commands without Actions
-          # archiving, so flush at job boundaries instead of every command.
-          echo "SOLDR_CACHE_LIFECYCLE=${{ env.FORGE_CACHE_MODE == 'node' && 'job' || 'command' }}" >> "$GITHUB_ENV"
-          echo "SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS=30" >> "$GITHUB_ENV"
+          # soldr#4742, #5398, #5404: emit target memory budgets, lifecycle
+          # mode, 60s shutdown timeout, and unified SAVE_ACTIONS_MAIN /
+          # CAPTURE_SNAPSHOT_MAIN flags in one tested step.
+          python3 .github/scripts/forge_env.py host-budget --target "${{ inputs.target }}"
           echo "CARGO_LOG=cargo::core::compiler::fingerprint=info" >> "$GITHUB_ENV"
 
       # Restore the Tier-2 per-unit zccache object store (soldr#3039, #3041, #3102).
@@ -675,7 +670,7 @@ jobs:
       # zackees/ci.yml#6: keyed on toolchain identity only and shared with
       # main -- a PR restores main's entry but never saves its own copy.
       - name: Stage Dylint driver for Actions cache save (soldr#4442)
-        if: env.FORGE_SAVE_TO_ACTIONS == '1' && github.event_name != 'pull_request' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
+        if: env.SAVE_ACTIONS_MAIN == '1' && steps.dylint_driver_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 .github/scripts/forge_env.py stage --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
 
@@ -777,13 +772,16 @@ jobs:
       # source-built soldr, whose embedded zccache matches the store's version.
       # soldr#4618: also on the node path, or the persistent store grows without bound.
       # soldr#5247: with its own cap there, because later jobs start from this store.
+      # soldr#5262: skip trimming on PRs (their Actions cache is never saved and
+      # Dell PR overlays are ephemeral) and bound execution to 120s so the
+      # required Linux x64 check cannot stall on store maintenance.
       - name: Measure, prune and trim the Tier-2 zccache store (soldr#3120, soldr#3252)
-        if: always() && steps.host_ci_cache_stop.outcome == 'success'
+        if: always() && steps.host_ci_cache_stop.outcome == 'success' && github.event_name != 'pull_request'
         timeout-minutes: 3
         continue-on-error: true
         shell: bash
         run: |
-          python3 .github/scripts/measure_zccache_working_set.py \
+          timeout -k 10s 120s python3 .github/scripts/measure_zccache_working_set.py \
             --store "$SOLDR_CACHE_DIR/cache/zccache/daemon-state" \
             --since-file "${{ runner.temp }}/zccache-unit-restored-at" \
             --prune-dead-version-dirs \
@@ -811,7 +809,7 @@ jobs:
       # Cargo.toml pin and reports staged=false when no live tree remains, so
       # a generation carrying only dead versions is never saved.
       - name: Stage Tier-2 zccache store for Actions cache save (soldr#4442)
-        if: ${{ env.FORGE_SAVE_TO_ACTIONS == '1' && github.ref == 'refs/heads/main' }}
+        if: ${{ env.SAVE_ACTIONS_MAIN == '1' }}
         id: zccache_unit_stage
         shell: bash
         run: python3 .github/scripts/forge_env.py stage --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
@@ -921,7 +919,7 @@ jobs:
       # soldr#4708 / #4259: forge-ci-first post-build snapshot capture on main.
       # Skipped on hosted runners, PRs, and failed runs.
       - name: Capture Git-DAG cache snapshot to forge-ci remote (soldr#4259)
-        if: success() && env.FORGE_CACHE_MODE == 'node' && env.FORGE_SNAPSHOT_REMOTE != '' && github.ref == 'refs/heads/main'
+        if: success() && env.CAPTURE_SNAPSHOT_MAIN == '1'
         continue-on-error: true
         shell: bash
         run: soldr cache snapshot capture --remote "$FORGE_SNAPSHOT_REMOTE" --json || true
