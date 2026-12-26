@@ -342,7 +342,7 @@ dump_one_pid() {
     -ex "set pagination off" \
     -ex "set print thread-events off" \
     -ex "info threads" \
-    -ex "thread apply all bt full 64" \
+    -ex "thread apply all bt 64" \
     -p "$pid" 2>&1 || true
 }
 
@@ -472,7 +472,7 @@ def _acceptance() -> int:  # noqa: C901
             "--config",
             'build.rustflags=["--cfg","tokio_unstable"]',
             "--config",
-            "profile.dev.debug=2",
+            'profile.dev.debug="line-tables-only"',
             "build",
             "-p",
             "soldr-cli",
