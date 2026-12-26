@@ -289,6 +289,7 @@
       "modules": [
         "cargo_target_dir_parity",
         "cli_save",
+        "cli_toolchain_floating",
         "cli_toolchain_home_boundary",
         "doctor_standalone_zccache",
         "python_compat_sysroot",

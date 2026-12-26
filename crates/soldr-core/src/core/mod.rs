@@ -59,9 +59,11 @@ mod target_triple;
 mod temp;
 pub mod tool_output;
 pub mod toolchain_channel;
+pub mod toolchain_channels;
 pub mod toolchain_homes;
 pub mod toolchain_install_tripwire;
 mod toolchain_manifest;
+pub mod toolchain_policy;
 mod toolchain_resolve;
 pub mod toolchain_verify;
 /// soldr#5134 — typed root/store directories and platform IPC endpoints.
@@ -125,12 +127,26 @@ pub use temp::{
     SOLDR_TMPDIR_ENV_VAR,
 };
 pub use toolchain_channel::{ToolchainChannel, ToolchainChannelError};
+pub use toolchain_channels::{
+    embedded_toolchain_channels_json, embedded_toolchain_channels_manifest,
+    embedded_toolchain_channels_sha256, max_semver_channel, ChannelRustSpec, ChannelSpec,
+    ChannelToolsSpec, DriverAssetRef, DylintBundleName, DylintBundleSpec, DylintBundleStatus,
+    ToolchainChannelsManifest, DEFAULT_FLOATING_CHANNEL_NAME, TOOLCHAIN_CHANNELS_ASSET_NAME,
+    TOOLCHAIN_CHANNELS_SCHEMA_VERSION,
+};
 pub use toolchain_install_tripwire::{
     forbid_toolchain_install_tripwire, FORBID_TOOLCHAIN_INSTALL_ENV_VAR, TEST_RUSTUP_BIN_ENV_VAR,
 };
 pub use toolchain_manifest::{
     read_rust_toolchain_manifest, read_rust_toolchain_manifest_from_ancestors, PluginSpec,
     RustToolchainManifest, SoldrCookManifest, SoldrManifestSection, SoldrTestManifest,
+};
+pub use toolchain_policy::{
+    read_toolchain_policy, read_toolchain_policy_from_ancestors, resolve_toolchain, AxisOverride,
+    DylintChannelPolicy, EffectiveChannelMode, FloatingChannelTrack, ManifestSource, PolicySource,
+    ResolutionSource, ResolvedToolchain, ToolchainChannelMode, ToolchainEnvOverrides,
+    ToolchainPolicy, ToolchainResolutionInputs, SOLDR_TOOLCHAIN_CHANNEL_ENV_VAR,
+    SOLDR_TOOLCHAIN_CHANNEL_SHA256_ENV_VAR,
 };
 pub use toolchain_resolve::{
     apply_implicit_rustup_home, apply_implicit_toolchain_homes, find_rust_toolchain_manifest,

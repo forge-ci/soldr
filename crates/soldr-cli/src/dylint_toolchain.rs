@@ -95,6 +95,9 @@ pub(crate) enum ChannelProvenance {
     LintLibraries,
     /// Tier 4 — the workspace root `rust-toolchain.toml` `[toolchain].channel`.
     RootManifest,
+    /// Tier 4.5 — floating channel resolved from `[workspace.metadata.soldr.toolchain]`
+    /// and `toolchain-channels.v1.json` (soldr#5422).
+    FloatingChannel,
     /// Tier 5 — derived from a Rust `major.minor` through the catalogue's
     /// `rust-nightly-versions.v1.json` map.
     VersionMap,
@@ -117,6 +120,9 @@ impl ChannelProvenance {
                  (workspace.metadata.dylint.libraries -> rust-toolchain.toml)"
             }
             Self::RootManifest => "the workspace root rust-toolchain.toml [toolchain].channel",
+            Self::FloatingChannel => {
+                "the resolved floating toolchain channel ([workspace.metadata.soldr.toolchain])"
+            }
             Self::VersionMap => {
                 "rust-nightly-versions.v1.json, derived from the workspace's Rust version"
             }
@@ -196,7 +202,7 @@ impl DylintToolchainPlan {
             crate::core::EnvKey::SoldrDylintPreparedIdentity,
             self.cache_identity(),
         );
-        crate::dylint_driver::apply_dylint_driver_path(command);
+        crate::dylint_driver::apply_dylint_driver_path_for_channel(command, Some(&self.channel));
         disable_parallel_frontend_in_cache(command);
         build_flags::apply_build_rustflags(command);
         // soldr#3991: with DYLINT_LINK_ENABLE_COPY_LIBRARY set, cargo-dylint
@@ -354,41 +360,51 @@ async fn resolve_plan_inner(
         return Ok(plan.with_provenance(requested.provenance));
     }
     let paths = crate::core::SoldrPaths::new()?;
-    let plan = if let Some(channel) = requested.channel.as_deref().filter(|c| is_dated_nightly(c)) {
-        // The channel is already named, so the version map is only an
-        // identity shortcut: a catalogue that lacks the map (or is
-        // unreachable) must not block a lint library that declares its own
-        // nightly (soldr#2945).
-        let map = crate::fetch::fetch_verified_catalogue_asset(
+    let (declared, provenance) = match requested.channel.as_deref().filter(|c| is_dated_nightly(c))
+    {
+        Some(ch) => {
+            if requested.provenance == ChannelProvenance::LintLibraries {
+                crate::toolchain_floating::emit_dylint_upgrade_advisory(workspace_root, ch, &paths);
+            }
+            (Some(ch.to_string()), requested.provenance)
+        }
+        None => match crate::toolchain_floating::resolve_dylint_floating_override(
+            workspace_root,
             &paths,
-            "zackees",
-            "soldr-toolchain",
-            "assets",
-            MAP_ASSET,
         )
-        .await;
-        plan_for_declared_nightly(
-            channel,
+        .await?
+        {
+            Some(f) => {
+                if let (Some(rel), Some(commit)) = (f.rustc_release, f.rustc_commit_hash) {
+                    return Ok(DylintToolchainPlan::identity(f.nightly, rel, commit)
+                        .with_provenance(ChannelProvenance::FloatingChannel));
+                }
+                (Some(f.nightly), ChannelProvenance::FloatingChannel)
+            }
+            None => (None, ChannelProvenance::VersionMap),
+        },
+    };
+    let map = crate::fetch::fetch_verified_catalogue_asset(
+        &paths,
+        "zackees",
+        "soldr-toolchain",
+        "assets",
+        MAP_ASSET,
+    )
+    .await;
+    let plan = match declared {
+        Some(channel) => plan_for_declared_nightly(
+            &channel,
             map,
             plan_from_installed_explicit_nightly,
             install_explicit_if_unmapped.then_some(install_and_observe_explicit_nightly),
-        )?
-        .with_provenance(requested.provenance)
-    } else {
-        let bytes = crate::fetch::fetch_verified_catalogue_asset(
-            &paths,
-            "zackees",
-            "soldr-toolchain",
-            "assets",
-            MAP_ASSET,
-        )
-        .await?;
-        // No tier named a nightly outright, so the channel that comes back is
-        // the map's own choice, whatever the Rust version was derived from.
-        let version = requested_rust_version(requested.channel.as_deref())?;
-        select_from_map(&bytes, &version)?.with_provenance(ChannelProvenance::VersionMap)
+        )?,
+        None => select_from_map(
+            &map?,
+            &requested_rust_version(requested.channel.as_deref())?,
+        )?,
     };
-    Ok(plan)
+    Ok(plan.with_provenance(provenance))
 }
 
 /// Resolve the identity of a nightly the precedence chain already named.

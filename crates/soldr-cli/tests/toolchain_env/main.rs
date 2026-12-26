@@ -14,6 +14,7 @@ mod cli_optimize;
 mod cli_save;
 mod cli_toolchain;
 mod cli_toolchain_doctor;
+mod cli_toolchain_floating;
 mod cli_toolchain_home_boundary;
 mod doctor_standalone_zccache;
 mod msvc_host_discovery_windows;
