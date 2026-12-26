@@ -618,12 +618,11 @@ async fn finish_graceful_shutdown(
     // so their wrappers get an `Exit` frame instead of a closed stream.
     drain_inflight_compiles(paths, "graceful-shutdown").await;
     record_shutdown_phase(paths, state, LifecycleEventKind::ShutdownPhaseMaintenance);
-    // The maintenance pass and RSS watchdog observe shutdown and may
-    // still be writing. Wait for both before releasing root ownership.
-    for handle in [Some(maintenance_handle), rss_ceiling_handle]
-        .into_iter()
-        .flatten()
-    {
+    // Cooperative shutdown checks normally let maintenance exit in ms; bound
+    // the wait so a single slow blocking syscall under host I/O pressure cannot
+    // starve `ShutdownPhaseCompileService` (soldr#5398).
+    await_maintenance_for_shutdown(maintenance_handle, SHUTDOWN_MAINTENANCE_DRAIN).await;
+    if let Some(handle) = rss_ceiling_handle {
         let _ = handle.await;
     }
 
@@ -644,6 +643,29 @@ async fn finish_graceful_shutdown(
         LifecycleEventKind::DiedShutdown
     };
     append_lifecycle_event(paths, event);
+}
+
+/// Longest a graceful shutdown waits for background maintenance to yield
+/// cooperatively before moving on to `ShutdownPhaseCompileService` (soldr#5398).
+const SHUTDOWN_MAINTENANCE_DRAIN: Duration = Duration::from_secs(2);
+
+async fn await_maintenance_for_shutdown(
+    maintenance_handle: kernal_api::rt::tokio::task::JoinHandle<()>,
+    budget: Duration,
+) -> bool {
+    let abort_handle = maintenance_handle.abort_handle();
+    if kernal_api::rt::tokio::time::timeout(budget, maintenance_handle)
+        .await
+        .is_ok()
+    {
+        return true;
+    }
+    abort_handle.abort();
+    kernal_api::log::tracing::warn!(
+        budget_ms = budget.as_millis() as u64,
+        "graceful shutdown maintenance wait timed out; aborting maintenance task to continue store flush (soldr#5398)"
+    );
+    false
 }
 
 /// Longest a graceful shutdown waits for running compiles. Kept well under
@@ -829,13 +851,30 @@ fn select_existing_daemon_pid(
 
 #[cfg(test)]
 mod endpoint_occupancy_tests {
-    use super::select_existing_daemon_pid;
+    use super::{await_maintenance_for_shutdown, select_existing_daemon_pid};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn protocol_mismatched_daemon_still_blocks_direct_startup() {
         assert_eq!(select_existing_daemon_pid(Some(41), None), Some(41));
         assert_eq!(select_existing_daemon_pid(None, Some(42)), Some(42));
         assert_eq!(select_existing_daemon_pid(None, None), None);
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn maintenance_shutdown_wait_bounds_stalled_pass_promptly() {
+        let (_tx, rx) = kernal_api::rt::tokio::sync::oneshot::channel::<()>();
+        let stalled = kernal_api::rt::tokio::spawn(async move {
+            let _ = rx.await;
+        });
+        let started = Instant::now();
+        let finished = await_maintenance_for_shutdown(stalled, Duration::from_millis(120)).await;
+        assert!(!finished, "stalled maintenance handle must time out");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "maintenance shutdown wait must stay bounded: {:?}",
+            started.elapsed()
+        );
     }
 }
 

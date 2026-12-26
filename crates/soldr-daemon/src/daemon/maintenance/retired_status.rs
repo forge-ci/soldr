@@ -1,6 +1,41 @@
-//! Retired embedded-store usage in daemon maintenance status.
+//! Retired embedded-store usage and reclamation in daemon maintenance.
 
-use super::{MaintenanceContext, MaintenanceStatus};
+use std::time::SystemTime;
+
+use crate::core::SoldrPaths;
+
+use super::{
+    ComponentOutcome, MaintenanceContext, MaintenanceKind, MaintenanceStatus, FULL_STALE_AGE,
+    PRESSURE_STALE_AGE,
+};
+
+/// Reclaim retired embedded stores and legacy identity roots, when the plan
+/// calls for it.
+pub(super) fn legacy_zccache_outcome(
+    paths: &SoldrPaths,
+    kind: MaintenanceKind,
+    now: SystemTime,
+    policy_actions: &[crate::cache_lib::gc_policy::EvictionAction],
+) -> Option<ComponentOutcome> {
+    let action = policy_actions.iter().find(|action| {
+        action.category_id == crate::cache_lib::gc_policy::GcCategoryId::LegacyZccache
+    })?;
+    let default_age = if kind == MaintenanceKind::Full {
+        FULL_STALE_AGE
+    } else {
+        PRESSURE_STALE_AGE
+    };
+    let legacy = crate::zccache_embedded::sweep_legacy_cache_roots(
+        paths,
+        now,
+        action.older_than.unwrap_or(default_age),
+    );
+    Some(ComponentOutcome {
+        items_removed: legacy.removed as u64,
+        bytes_reclaimed: legacy.bytes_reclaimed,
+        error: (legacy.failed > 0).then(|| format!("{} legacy roots retained", legacy.failed)),
+    })
+}
 
 /// Read-only; no maintenance lease is needed.
 pub(super) fn measure_retired(context: &MaintenanceContext, status: &mut MaintenanceStatus) {

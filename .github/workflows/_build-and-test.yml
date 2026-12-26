@@ -700,7 +700,7 @@ jobs:
       - name: Stop canonical host CI cache
         id: host_ci_cache_stop
         if: always() && steps.host_ci_cache.outcome == 'success'
-        timeout-minutes: 2
+        timeout-minutes: 3
         continue-on-error: true
         shell: bash
         run: |
@@ -719,8 +719,9 @@ jobs:
           # separate checkpoint and use the lifecycle events to time the drain.
           echo "Stopping the host CI Soldr daemon"
           status=0
-          # soldr#4591: cap cache shutdown so broker remove still runs inside timeout-minutes.
-          time -p timeout -k 10s 45s "$source_soldr" cache shutdown --no-depgraph-save --shutdown-timeout-seconds 30 --json \
+          # soldr#4591 / soldr#5398: align shutdown timeout above SHUTDOWN_COMPILE_DRAIN (60s)
+          # while capping total time so broker remove still runs inside timeout-minutes.
+          time -p timeout -k 10s 90s "$source_soldr" cache shutdown --no-depgraph-save --shutdown-timeout-seconds 75 --json \
             || status=$?
           lifecycle="$SOLDR_CACHE_DIR/cache/soldr-daemon/lifecycle.jsonl"
           if [[ -r "$lifecycle" ]]; then
