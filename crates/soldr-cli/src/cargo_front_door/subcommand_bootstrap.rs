@@ -103,7 +103,7 @@ pub(crate) async fn ensure_known_subcommand_tool(
 /// [`ensure_known_subcommand_tool`] with the `PATH` to look tools up on as an
 /// argument, so a test can supply one without touching the process environment.
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
-async fn ensure_known_subcommand_tool_in(
+pub(crate) async fn ensure_known_subcommand_tool_in(
     args: &[String],
     paths: &SoldrPaths,
     search_path: Option<&std::ffi::OsStr>,

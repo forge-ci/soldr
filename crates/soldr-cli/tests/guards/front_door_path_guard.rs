@@ -53,3 +53,47 @@ fn cargo_front_door_never_replaces_the_process_path() {
         offenders.join("\n")
     );
 }
+
+/// soldr#5368: the same holds for every unit-test file of the crate. A line
+/// that only restores a saved value (`Some(..) =>`, `None =>`) replaces nothing.
+fn collect_test_file_offenders(dir: &Path, out: &mut Vec<String>) {
+    for entry in fs::read_dir(dir).expect("read soldr-cli sources") {
+        let path = entry.expect("directory entry").path();
+        if path.is_dir() {
+            collect_test_file_offenders(&path, out);
+            continue;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if !name.ends_with("tests.rs") {
+            continue;
+        }
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim_start();
+            let restores = line.starts_with("Some(") || line.starts_with("None =>");
+            if !restores && PATH_WRITES.iter().any(|write| line.contains(write)) {
+                out.push(format!("  {}:{}", path.display(), index + 1));
+            }
+        }
+    }
+}
+
+#[test]
+fn unit_test_files_never_replace_the_process_path() {
+    let dir = common::workspace_root().join("crates/soldr-cli/src");
+    if !dir.is_dir() {
+        eprintln!("front_door_path_guard: skipping — {} absent", dir.display());
+        return;
+    }
+    let mut offenders = Vec::new();
+    collect_test_file_offenders(&dir, &mut offenders);
+    offenders.sort();
+    assert!(
+        offenders.is_empty(),
+        "soldr#5368: pass the search path to the code under test, or run the \
+         test in a child process, instead of writing the process PATH:\n{}",
+        offenders.join("\n")
+    );
+}
