@@ -99,6 +99,31 @@ def run(
     return completed.stdout
 
 
+def run_json(args: list[str], *, env: Mapping[str, str]) -> dict:
+    """Run a `--json` command and parse its stdout alone.
+
+    soldr reports slow phases on stderr, so output merged by `run` is not JSON
+    on a busy host. The notices are passed on, and named if the parse fails.
+    """
+    completed = run_captured(
+        args, check=False, env=_env.child_env(env), text=True, capture_output=True
+    )
+    if completed.stderr:
+        print(completed.stderr, end="", file=sys.stderr, flush=True)
+    if completed.returncode:
+        raise RuntimeError(
+            f"command failed ({completed.returncode}): {' '.join(args)}\n"
+            f"{completed.stdout}"
+        )
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"{' '.join(args)} did not print JSON ({exc}); stdout was:\n"
+            f"{completed.stdout}"
+        ) from exc
+
+
 def stop_soldr_broker(soldr: str, env: Mapping[str, str]) -> None:
     # Routes are path-derived (soldr#2479), so this checkout-built binary's
     # broker is the isolated one; no program name is needed to reach it.
@@ -169,8 +194,8 @@ def require_no_zig(text: str, context: str) -> None:
 
 
 def assert_plan(soldr: str, target: str, env: Mapping[str, str]) -> None:
-    payload = json.loads(
-        run([soldr, "env", "--target", target, "--json"], env=_env.child_env(env))
+    payload = run_json(
+        [soldr, "env", "--target", target, "--json"], env=_env.child_env(env)
     )
     plan = payload["target_plan"]
     rendered = json.dumps(plan, sort_keys=True)

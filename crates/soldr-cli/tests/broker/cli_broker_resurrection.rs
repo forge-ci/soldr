@@ -24,6 +24,11 @@ const POLL: Duration = Duration::from_millis(50);
 /// the real hang detector.
 const RESURRECTION_TEST_ENVELOPE: Duration = Duration::from_secs(120);
 
+/// How long a cold front door may take. A Dell once stood still for 96 s in
+/// the middle of a run (soldr#5311), which failed healthy tests at 60 s and
+/// 90 s. The budgets in `.config/nextest.toml` must stay above this wait.
+const COLD_START_WAIT: Duration = Duration::from_secs(180);
+
 fn stage_incumbent_broker(home: &Path) -> std::path::PathBuf {
     let broker_dir = home.join(".soldr").join("broker");
     std::fs::create_dir_all(&broker_dir).expect("create incumbent broker directory");
@@ -448,8 +453,8 @@ fn issue_2920_concurrent_newer_clients_retire_one_known_bad_broker() {
         })
         .collect();
     // Eight cold front doors at once: under a loaded full host run one needed
-    // longer than 45 s (soldr#4918); a real wedge still fails at 90 s.
-    let deadline = Instant::now() + Duration::from_secs(90);
+    // longer than 45 s (soldr#4918); a real wedge still fails.
+    let deadline = Instant::now() + COLD_START_WAIT;
     let mut failures = Vec::new();
     for child in &mut children {
         match wait_for_child(child, deadline) {
@@ -774,8 +779,7 @@ fn issue_2476_sigstop_owner_is_fenced_after_lease_expiry() {
     // The lease expiry is wall-clock, but the replacement's cold broker
     // bring-up is CPU/IO-bound: in a full host run it bound its endpoint just
     // after a 30 s window while unrelated tests were also running 40-50 s.
-    let replacement_status =
-        wait_for_child(&mut replacement, Instant::now() + Duration::from_secs(60));
+    let replacement_status = wait_for_child(&mut replacement, Instant::now() + COLD_START_WAIT);
 
     let _ = Command::new("kill").args(["-CONT", &pid]).status();
     let resumed_status =
@@ -842,7 +846,7 @@ fn broker_starts_after_uncontended_image_staging_outlives_lease() {
     );
     let output = common::tracked_child::spawn_tracked(&mut command)
         .expect("spawn front door")
-        .wait_bounded(Duration::from_secs(90));
+        .wait_bounded(COLD_START_WAIT);
     let log = wait_for_successful_bind(&home, Instant::now() + Duration::from_secs(15));
     drop(cleanup);
     let stderr = String::from_utf8_lossy(&output.stderr);

@@ -161,7 +161,9 @@ def test_quick_jobs_fit_the_forge_quick_budget() -> None:
             if runs_on != QUICK:
                 continue
             job = _jobs(workflow)[job_id]
-            assert job["timeout-minutes"] <= 2, (workflow, job_id)
+            # The image ends a job at 300 s (forge-ci/ci.yml#686). Below that,
+            # healthy jobs are cancelled when the shared host is busy.
+            assert job["timeout-minutes"] == 5, (workflow, job_id)
             assert "container" not in job and "services" not in job
             # forge-quick containers enforce a 256 MiB cgroup memory ceiling
             # (pre-kill at 85%). Every checkout must be sparse so git never
@@ -191,7 +193,7 @@ def _needs(job: dict) -> list[str]:
 def test_reusable_router_runs_forge_route_on_forge_quick() -> None:
     selector = _jobs("_ci-cross-build-linux.yml")["route"]
     assert selector["runs-on"] == QUICK
-    assert selector["timeout-minutes"] <= 2
+    assert selector["timeout-minutes"] == 5
     assert selector["continue-on-error"] is True
     assert "container" not in selector and "services" not in selector
     assert "runs-on" in selector["outputs"]
@@ -212,7 +214,7 @@ def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
     assert "fleet" not in jobs
     router = jobs["route"]
     assert router["runs-on"] == QUICK
-    assert router["timeout-minutes"] <= 2
+    assert router["timeout-minutes"] == 5
     assert router["continue-on-error"] is True
     assert "container" not in router and "services" not in router
     checkout = next(
@@ -230,7 +232,7 @@ def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
     assert not any(step.get("id") == "lint" for step in router["steps"])
     lint_pool = jobs["lint-pool"]
     assert lint_pool["runs-on"] == QUICK
-    assert lint_pool["timeout-minutes"] <= 2
+    assert lint_pool["timeout-minutes"] == 5
     assert lint_pool["continue-on-error"] is True
     assert lint_pool["permissions"]["id-token"] == "write"
     assert {"route", "ci-mode", "path-selection"} <= set(_needs(lint_pool))

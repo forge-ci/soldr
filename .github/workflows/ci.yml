@@ -114,7 +114,7 @@ jobs:
     name: Route runners
     if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     continue-on-error: true
     permissions:
       contents: read
@@ -163,7 +163,7 @@ jobs:
     name: Cancel superseded queue runs
     if: ${{ !cancelled() && github.event_name == 'merge_group' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       contents: read
       actions: write
@@ -188,7 +188,7 @@ jobs:
     name: CI mode
     needs: owner-attestation
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     # The merge_group trust check (ci-lint merge_queue_trust) reads the queue
     # commit, the compare to the base, and the queued PR over the API.
     permissions:
@@ -243,7 +243,7 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         with:
           repository: zackees/ci.yml
-          ref: 396051e5a3739cfb2d21814f9ea62f532e46ac14
+          ref: 47c89d9af474b8e8a70ad2ebde6b423adf6f4e8a
           path: .ci-lint
           filter: blob:none
           persist-credentials: false
@@ -269,7 +269,7 @@ jobs:
     if: ${{ github.event.action != 'closed' }}
     name: CI path selection
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.select.outputs.docs_only }}
     steps:
@@ -320,7 +320,7 @@ jobs:
     needs: [ci-mode, path-selection]
     if: ${{ needs.ci-mode.outputs.skip_lint == 'true' || (needs.ci-mode.outputs.owner_unattested != 'true' && needs.ci-mode.outputs.mode != 'full' && needs.path-selection.outputs.docs_only == 'true') }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
       - run: echo "documentation-only change or attested head (GATE-008, see CI mode) — canonical CI Lint satisfied"
 
@@ -333,7 +333,7 @@ jobs:
     needs: [route, ci-mode, path-selection]
     if: ${{ (github.event_name == 'push' || needs.ci-mode.outputs.owner_unattested == 'true' || needs.ci-mode.outputs.mode == 'full' || needs.path-selection.outputs.docs_only != 'true') && needs.ci-mode.outputs.skip_lint != 'true' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     continue-on-error: true
     permissions:
       contents: read
@@ -724,7 +724,7 @@ jobs:
     needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     outputs:
       run_windows_e2e: ${{ steps.policy.outputs.run_windows_e2e }}
       run_platform_e2e: ${{ steps.policy.outputs.run_platform_e2e }}
@@ -760,7 +760,8 @@ jobs:
     # Bounds the shared prerequisite; cold-cache successes are normally under 3m.
     # Cold Dell runners: the build finishes near 14 min and the post-step
     # cache save then crossed 15 (release full CI 47574616657, 3 attempts).
-    timeout-minutes: 30
+    # A Dell with load 207 needed more than 30 (run 51799354879, attempt 2).
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -1248,7 +1249,7 @@ jobs:
     needs: [ci-mode, build-linux-x64]
     if: ${{ needs.ci-mode.outputs.mode == 'full' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     outputs:
       matrix: ${{ steps.policy.outputs.matrix }}
       reason: ${{ steps.policy.outputs.reason }}
@@ -1884,7 +1885,7 @@ jobs:
     needs: e2e-cross-bootstrap-soldr
     if: ${{ !cancelled() && failure() && needs.e2e-cross-bootstrap-soldr.result == 'failure' && github.event_name == 'pull_request' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       actions: write
     steps:
@@ -1901,7 +1902,7 @@ jobs:
     needs: e2e-linux-x64
     if: ${{ !cancelled() && failure() && needs.e2e-linux-x64.result == 'failure' && github.event_name == 'pull_request' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       actions: write
     steps:
@@ -1930,7 +1931,7 @@ jobs:
     needs: [route, cancel-superseded, ci-pre, owner-attestation, python-tests, ci-mode, path-selection, lint-docs, lint, build-linux-x64, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: always() && github.event_name == 'push'
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     concurrency:
       group: cache-janitor
       cancel-in-progress: false
@@ -1948,7 +1949,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: zackees/ci.yml
-          ref: 396051e5a3739cfb2d21814f9ea62f532e46ac14
+          ref: 47c89d9af474b8e8a70ad2ebde6b423adf6f4e8a
           path: .ci-lint
           filter: blob:none
           persist-credentials: false

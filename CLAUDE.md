@@ -588,7 +588,8 @@ zccache asset dependency.
   `timeout-minutes` to at least 1.5x the slowest successful run, and when a
   healthy job hits its limit, raise the limit wherever the same margin is thin.
   `tests/test_ci_time_limit_margin.py` holds the measured durations.
-  `forge-quick` jobs are the exception: the runner pool ends them at 120 s.
+  `forge-quick` jobs use 5: the runner image ends every job at 300 s
+  (forge-ci/ci.yml#686).
 
 ## Per-file line ceiling (soldr#1966)
 

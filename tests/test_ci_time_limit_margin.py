@@ -22,7 +22,8 @@ SLOWEST_SUCCESS = {
     ("_bootstrap-e2e.yml", "bootstrap-e2e"): 17.4,
     ("_build-and-test.yml", "build-and-test"): 89.5,
     ("_ci-cross-build-linux.yml", "cross-build"): 44.9,
-    ("ci.yml", "e2e-cross-bootstrap-soldr"): 16.6,
+    # Cut off at 30 min while still compiling, on a Dell with load 207.
+    ("ci.yml", "e2e-cross-bootstrap-soldr"): 30.0,
     ("ci.yml", "lint"): 46.2,
     ("ci.yml", "pep517-daemon-smoke"): 28.9,
     ("ci.yml", "python-tests"): 7.8,
