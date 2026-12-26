@@ -55,8 +55,8 @@ sys.path.insert(0, str(SCRIPT_DIR.parents[1] / "src"))
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from ci_path_policy import (  # noqa: E402  # pylint: disable=wrong-import-position
-    parse_pull_request_range,
-    pull_request_paths,
+    PathSelection,
+    changed_paths_for_event,
 )
 from ci_path_policy import (  # noqa: E402  # pylint: disable=wrong-import-position
     select as select_paths,
@@ -165,6 +165,7 @@ class CiPlanInput:
     owner_verdict: AttestationVerdict
     gate_skip_lint: bool
     docs_only: bool
+    rust_changed: bool = True
 
 
 @dataclass(frozen=True)
@@ -172,6 +173,7 @@ class CiPlan:
     skip_lint: bool
     owner_unattested: bool
     effective_docs_only: bool
+    rust_changed: bool
     run_lint: bool
     run_lint_docs: bool
     run_lint_full_steps: bool
@@ -187,6 +189,7 @@ class CiPlan:
             OutputEntry("skip_lint", bool_wire(self.skip_lint)),
             OutputEntry("owner_unattested", bool_wire(self.owner_unattested)),
             OutputEntry("effective_docs_only", bool_wire(self.effective_docs_only)),
+            OutputEntry("rust_changed", bool_wire(self.rust_changed)),
             OutputEntry("run_lint", bool_wire(self.run_lint)),
             OutputEntry("run_lint_docs", bool_wire(self.run_lint_docs)),
             OutputEntry("run_lint_full_steps", bool_wire(self.run_lint_full_steps)),
@@ -218,13 +221,25 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         pr_attested_skip or queue_attested_skip
     )
 
-    # Documentation-only shortcut applies only to non-full, non-unattested PRs
-    # (never push to main, which must run Lint + signed-lint).
+    is_path_scoped = inp.event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
+    effective_rust_changed = (not is_path_scoped) or inp.rust_changed
+
+    # Documentation-only shortcut applies only to minimal, non-unattested
+    # PR / merge_group runs (never push to main, ci-test, or ci-full).
     effective_docs_only = (
-        (inp.event is CiEventKind.PULL_REQUEST)
+        is_path_scoped
         and inp.docs_only
         and (not owner_unattested)
-        and (inp.mode is not CiModeKind.FULL)
+        and (inp.mode is CiModeKind.MINIMAL)
+    )
+
+    # soldr#5440: skip Linux x64 Rust build/test on minimal PR / merge_group
+    # when zero Rust/build inputs changed. Always run on push, schedule,
+    # workflow_dispatch, ci-test, or ci-full.
+    skip_rust_build = (
+        is_path_scoped
+        and (not effective_rust_changed)
+        and (inp.mode is CiModeKind.MINIMAL)
     )
 
     if is_closed:
@@ -234,7 +249,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     else:
         run_lint_docs = skip_lint or effective_docs_only
         run_lint = not run_lint_docs
-        run_build_linux_x64 = not effective_docs_only
+        run_build_linux_x64 = (not effective_docs_only) and (not skip_rust_build)
 
     run_lint_full_steps = (inp.event is CiEventKind.PUSH) or owner_unattested
     expected_lint_result = (
@@ -265,6 +280,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         skip_lint=skip_lint,
         owner_unattested=owner_unattested,
         effective_docs_only=effective_docs_only,
+        rust_changed=effective_rust_changed,
         run_lint=run_lint,
         run_lint_docs=run_lint_docs,
         run_lint_full_steps=run_lint_full_steps,
@@ -290,13 +306,13 @@ def _event_action_from_text(event_text: str) -> PrEventAction:
     return parse_pr_action(raw) if isinstance(raw, str) else PrEventAction.OTHER
 
 
-def _detect_docs_only(event_name: str, event_text: str) -> bool:
-    if parse_ci_event(event_name) is not CiEventKind.PULL_REQUEST:
-        return False
-    pr_range = parse_pull_request_range(event_text)
-    if pr_range is None:
-        return False
-    return select_paths(event_name, pull_request_paths(pr_range)).docs_only
+def _detect_path_selection(event_name: str, event_text: str) -> PathSelection:
+    if parse_ci_event(event_name) not in (
+        CiEventKind.PULL_REQUEST,
+        CiEventKind.MERGE_GROUP,
+    ):
+        return PathSelection(docs_only=False, rust_changed=True)
+    return select_paths(event_name, changed_paths_for_event(event_name, event_text))
 
 
 def _write_outputs(path: Path, entries: tuple[OutputEntry, ...]) -> None:
@@ -317,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gate-skip-lint", default="false")
     parser.add_argument("--repo-private", default="false")
     parser.add_argument("--docs-only", default="")
+    parser.add_argument("--rust-changed", default="")
     parser.add_argument("--event-name", default="")
     parser.add_argument("--event-path", default="")
     parser.add_argument("--ref", default="")
@@ -333,10 +350,18 @@ def main(argv: list[str] | None = None) -> int:
         else ""
     )
 
+    detected: PathSelection | None = None
+    if not args.docs_only.strip() or not args.rust_changed.strip():
+        detected = _detect_path_selection(event_name, event_text)
     docs_only = (
         parse_bool(args.docs_only)
         if args.docs_only.strip()
-        else _detect_docs_only(event_name, event_text)
+        else (detected.docs_only if detected is not None else False)
+    )
+    rust_changed = (
+        parse_bool(args.rust_changed)
+        if args.rust_changed.strip()
+        else (detected.rust_changed if detected is not None else True)
     )
     plan = compute_ci_plan(
         CiPlanInput(
@@ -348,6 +373,7 @@ def main(argv: list[str] | None = None) -> int:
             owner_verdict=parse_attestation_verdict(args.owner_verified),
             gate_skip_lint=parse_bool(args.gate_skip_lint),
             docs_only=docs_only,
+            rust_changed=rust_changed,
         )
     )
     entries = plan.output_entries()
