@@ -354,12 +354,14 @@ pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Re
 /// Active per-key coordination lease for a shared Dylint library store entry
 /// (soldr#4488).
 ///
-/// Held across the `cargo-dylint` run so publication (including Cargo's build,
-/// Soldr's atomic suffixed-library pre-placement, and upstream's post-build
-/// `copy_library` check) and library loading stay coordinated per key while
-/// unrelated keys run independently.
+/// Held while `cargo-dylint` publishes (Cargo's build, Soldr's atomic
+/// suffixed-library pre-placement, and upstream's post-build `copy_library`
+/// check) and until the check loads its own copies of the libraries
+/// ([`LeaseHandoff`], soldr#5338). Unrelated keys run independently.
 pub(crate) struct LibraryStoreKeyLease {
     _lock: gc::LockFile,
+    /// How many lint libraries this store entry is published for.
+    libraries: usize,
     store: PathBuf,
 }
 
@@ -849,9 +851,9 @@ pub(crate) fn share_library_build(
         let store = inputs.store_dir(&store_root, channel, host_triple);
         // Per-key lock (soldr#4318, soldr#4488): other keys proceed in
         // parallel, and contention waits rather than falling back to a local
-        // rebuild. Retain the lock across `cargo-dylint` (shared for
-        // `--no-build` readers, exclusive for publishers) so the upstream
-        // post-build `copy_library` step and driver loading stay coordinated.
+        // rebuild. The caller keeps the lock (shared for `--no-build` readers,
+        // exclusive for publishers) past the upstream post-build
+        // `copy_library` step, until the check has its own library copies.
         let key_lock = gc::lock_key(&store)?;
         let link_targets: Vec<PathBuf> = std::iter::once(target_dir.to_path_buf())
             .chain(targets.into_iter().map(|triple| target_dir.join(triple)))
@@ -887,6 +889,7 @@ pub(crate) fn share_library_build(
         };
         Ok(Some(LibraryStoreKeyLease {
             _lock: retained_lock,
+            libraries: inputs.libraries.len(),
             store,
         }))
     })();
@@ -952,11 +955,14 @@ fn invocation_targets(
 
 #[path = "dylint_library_store_gc.rs"]
 mod gc;
+#[path = "dylint_library_store_handoff.rs"]
+mod handoff;
 #[path = "dylint_library_store_metadata.rs"]
 mod metadata;
 #[path = "dylint_library_store_seed.rs"]
 mod seed;
 pub(crate) use gc::run;
+pub(crate) use handoff::{take_over, LeaseHandoff, PublishedLibraries};
 
 #[cfg(test)]
 #[path = "dylint_library_store_tests.rs"]

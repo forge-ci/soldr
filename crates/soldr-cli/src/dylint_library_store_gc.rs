@@ -82,7 +82,7 @@ pub(super) fn lock_key_shared(store: &Path) -> std::io::Result<LockFile> {
     Ok(LockFile(file))
 }
 
-fn try_lock_key(store: &Path) -> std::io::Result<Option<LockFile>> {
+pub(super) fn try_lock_key(store: &Path) -> std::io::Result<Option<LockFile>> {
     try_lock(open_lock(&key_lock_path(store))?)
 }
 
