@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BASH = r"""
 set -euo pipefail
 export CARGO_HOME=/root/.cargo
-export CARGO_PROFILE_DEV_DEBUG=2
+# The copied fixture is a separate workspace and cannot inherit Soldr's dev profile.
+export CARGO_PROFILE_DEV_DEBUG=line-tables-only
 export CARGO_PROFILE_DEV_STRIP=none
 export SOLDR_CACHE_DIR=/tmp/dylint-cook/cache
 export SOLDR_CARGO_WAIT_TIMEOUT_SECS=0
@@ -68,7 +69,7 @@ dump_stacks() {
       -ex "set pagination off" \
       -ex "set print thread-events off" \
       -ex "info threads" \
-      -ex "thread apply all bt full 64" \
+      -ex "thread apply all bt 64" \
       -p "$pid" >>"$output" 2>&1 || true
   done
 }
