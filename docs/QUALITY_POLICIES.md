@@ -1,0 +1,131 @@
+# Soldr Quality Policies
+
+Canonical code-quality, pipeline-hygiene, and typed-boundary standards enforced across `forge-ci/soldr`. Every policy here is backed by an automated guard, ratchet, or linter — *"if it can be a check, the check is the rule."*
+
+For turn-0 orientation see [`AGENTS.md`](../AGENTS.md); for durable trap post-mortems see [`docs/knowledge/index.md`](knowledge/index.md).
+
+---
+
+## 1. Stop-the-Line & Pipeline-First Policy (#5392, #5412, `GEN-041`/`GEN-042`)
+
+Red `main`, a wedged merge queue, or a red `Auto Release` is **never** background noise.
+
+1. **Pre-flight health check before feature work:** inspect `main` CI, merge-queue status, the latest `Auto Release` run, and recurring scheduled workflows before opening or stacking feature PRs.
+2. **Halt feature PRs when the pipeline is red:** when `main` CI or `Auto Release` is red, stop feature work and fix the pipeline first. Never normalize a failing `main` lane as *"rerun before blaming the PR."*
+3. **Inspect annotations on silent failures:** on any 0-line, `cancelled`, or `startup_failure` job, read `/repos/forge-ci/soldr/check-runs/<id>/annotations` before speculating or retrying — GitHub Actions puts YAML/expression/concurrency errors in annotations rather than step logs.
+4. **Sibling-sweep before merging:** whenever a bug class surfaces (concurrency-group race, YAML expression bug, missing `EnvKey`, SQLite open-in-loop, path-length failure), grep every workflow/crate for sibling occurrences and fix them in the same sweep.
+5. **Break flake loops early (`GEN-041`/`GEN-042`):** do not serially rerun slow workflows on expired Signal leases; query recent runs via `ghd`/`gh`, diagnose root cause, prove RED -> GREEN locally, and ship a focused unblocker on routine CI (never `ci-full` unless required by platform/release scope).
+
+See [`docs/knowledge/self-hosting-stop-the-line.md`](knowledge/self-hosting-stop-the-line.md).
+
+---
+
+## 2. Self-Hosting Bootstrap Blast Radius
+
+`soldr` builds `soldr`, and `zackees/setup-soldr` distributes the last published `soldr` release across the entire `forge-ci` fleet:
+
+- A broken `Auto Release` pipeline **strands every fix merged to `main`**. Every CI runner in `soldr` and downstream repos continues executing the previous published release until a new release completes end-to-end.
+- Fleet-patched builds (`0.9.x+dell.*` on Dell workers) are an **emergency bridge (<= 48 hours)**, never steady state. Every emergency patch must be followed immediately by unblocking `Auto Release` and shipping an immutable release.
+- Check live release state (`Cargo.toml`, `package.json`, PyPI `soldr`, npm `@zackees/soldr`, `git ls-remote --tags origin vX.Y.Z`) and drive releases through `ci/release.py` (see [`RELEASE.md`](../RELEASE.md)).
+
+---
+
+## 3. Zero-Stringly Policy (Parse at the Edge, Enums Internally)
+
+Closed-set domains, environment keys, target triples, error categories, and CI job decisions must be **parsed once at the I/O boundary** into typed enums/structs and passed typed everywhere inside. Stringly-typed comparisons invite silent typo drift, partial spelling sets (`"true"` without `"1"`/`"yes"`/`"on"`), and unexhausted branches.
+
+See [`docs/knowledge/zero-stringly-values.md`](knowledge/zero-stringly-values.md).
+
+### 3.1 GitHub Actions YAML (`GEN-043` / `EXPR-001`..`004`, #5404)
+
+Workflow YAML is orchestration-only. Complex decision logic belongs in unit-tested, stdlib-only Python planners that parse GitHub event/needs payloads at the edge and emit flat boolean outputs:
+
+| Rule | Constraint | Enforced by |
+|---|---|---|
+| `EXPR-001` | `<= 3` logical operators (`&&` / `\|\|`) in any job or step `if:` expression | `tests/test_workflow_gate_expressions.py` |
+| `EXPR-002` | Never mix `&&` and `\|\|` in the same `if:` expression | `tests/test_workflow_gate_expressions.py` |
+| `EXPR-003` | No unguarded `always()` on a job with `>= 2` `needs:` dependencies | `tests/test_workflow_gate_expressions.py` |
+| `EXPR-004` | No duplicated multi-op job `if:` gates within a workflow | `tests/test_workflow_gate_expressions.py` |
+
+Canonical two-stage typed planners:
+- `.github/scripts/ci_plan.py` — `ci.yml` mode, docs-only, lint-skip, and E2E lane booleans.
+- `.github/scripts/release_plan.py` — `auto-release.yml` `plan` (in `prepare`) and `gate --stage <stage>` (in thin `forge-quick` gate jobs).
+- `.github/scripts/cache_budget_plan.py` — `cache-budget.yml` and `ci-pre.yml` single-janitor ownership booleans.
+
+See [`docs/knowledge/two-stage-workflow-gates.md`](knowledge/two-stage-workflow-gates.md).
+
+### 3.2 Python (`PY-002`, `PY-003`, `lint_stringly.py`, `src/soldr/_env.py`)
+
+Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`, `.github/actions/`, `tools/`, and `bench/`:
+
+| Policy / Rule | Requirement | Enforced by |
+|---|---|---|
+| `STR001` | No `==`/`!=`/`in`/`not in` between a tag-like string literal and a non-literal; compare enum members | `.github/scripts/lint_stringly.py` (`ci/python-stringly-baseline.json`) |
+| `STR002` | No `str`-annotated closed-set field (`mode`, `kind`, `state`, `status`, `phase`, `tier`, `policy`, `reason`, `outcome`, ...) in dataclasses / NamedTuples / TypedDicts | `.github/scripts/lint_stringly.py` |
+| `STR003` | No `.value` / `.name` reads on repo enums (except `EnvKey`) outside edge functions (`main`, `parse_*`, or `# stringly: edge`) | `.github/scripts/lint_stringly.py` |
+| `STR004` | No multi-member `Literal["a", "b", ...]` — define an `Enum` | `.github/scripts/lint_stringly.py` |
+| `STR005` | No `StrEnum` / `(str, Enum)` — use plain `Enum` so enums never silently compare equal to raw strings | `.github/scripts/lint_stringly.py` |
+| `PY-002` | Use dataclasses / typed records, never heterogeneous tuples or non-boundary raw dicts | `ci-lint py lint` (via `ci/local_gate.py`) |
+| `PY-003` | No capture-then-wait `subprocess.run(..., capture_output=True)`; use `soldr._process` / `running-process` | `ci-lint py lint` (via `ci/local_gate.py`) |
+| `ENV-002` / Typed env | Read/write process env exclusively via `src/soldr/_env.py` + generated `EnvKey` (`src/soldr/_env_keys.py` from `docs/env.json`) | `.github/scripts/env_access_ratchet.py` |
+| Canonical env flags | Parse boolean env flags via `soldr._env.flag` / `is_off_value` / `foreign_flag`, never hand-rolled truthy sets | `.github/scripts/env_flag_boundary.py` (`ci/python-env-flag-baseline.json`) |
+| Static typing & style (`GEN-004` / `GATE-020` / `PY-004`) | `basedpyright` (strict on new planners/scripts), `ruff check` (`I`, `C901 <= 10`, `RUF100`), `ruff format --check` | `soldr lint` / `./lint` |
+
+### 3.3 Rust (`TargetTriple`, closed-set enums, `EnvKey`, `SoldrError` ratchet, Dylint)
+
+| Policy / Guard | Requirement | Enforced by |
+|---|---|---|
+| `TargetTriple` | Parse target triples at the edge into `soldr_core::core::TargetTriple` (`crates/soldr-core/src/core/target_triple.rs`) rather than ad-hoc string matching | Code review + crate API |
+| `EnvKey` (`GEN-035`) | Every `SOLDR_*`, `ZCCACHE_*`, and foreign env key is an `EnvKey` variant (`crates/soldr-core/src/core/env_keys.rs`), synced to `docs/env.json` | `crates/soldr-cli/tests/guards/env_registry_guard.rs` |
+| `env_flag` (#2740) | Canonical boolean env parsing lives only in `crates/soldr-core/src/core/env_flag.rs` | `.github/scripts/env_flag_boundary.py` |
+| `SoldrError::Other` ratchet (#5136) | Use structured `SoldrError` variants; per-crate `Other(...)` counts only shrink (`soldr-core`, `soldr-daemon`, `soldr-cache`, `soldr-platform`, `soldr-agent`, `soldr-cli-diagnostics`, `soldr-cli-remote`, `soldr-nextest-wrapper` are pinned at `0`) | `crates/soldr-cli/tests/guards/soldr_error_other_ratchet.rs` |
+| Dylint architectural bans | `ban_raw_command_new`, `ban_raw_process_creation`, `ban_raw_pid_signal`, `ban_raw_ipc_transport`, `ban_raw_local_socket_name`, `ban_raw_network_access`, `ban_raw_sync_primitive`, `ban_sqlite_open_in_loop`, `ban_swallowed_child_stdio`, `ban_direct_rustc_wrapper_env_mutation`, `ban_direct_state_db_open_in_cli` | `dylints/soldr_dylints/src/` via `soldr test` / `soldr lint` |
+| Platform cfg boundary | Host `cfg(target_os)` selection stays inside `crates/soldr-platform/src/platform_{win,linux,macos}/`; raw IPC stays inside `.../ipc/` | `.github/scripts/platform_cfg_boundary_ratchet.py` + `ban_raw_ipc_transport` |
+| Protobuf schema parity (#2753) | Binary transports and persisted metadata use `prost` matching `.proto` files; `bincode` is denied by Clippy | `.github/scripts/check_proto_drift.py` + `clippy.toml` |
+| Per-file LOC & complexity (`RUST-018`) | 1,500-line shrink-only file ratchet; clippy `too_many_lines` (100) and `cognitive_complexity` (25) | `.github/scripts/loc_ratchet.py` + Clippy |
+
+---
+
+## 4. Decentralized Agent Docs & OKF Knowledge Bundle (`GEN-044`)
+
+Oversized root instruction files silently truncate in agent harnesses (~22 KiB–40 KiB), hiding rules placed past the fold. `forge-ci/ci.yml` `GEN-044` enforces:
+
+- **`GEN-044a` (root budget):** canonical root `AGENTS.md` stays `<= 16,384` bytes and `<= 300` lines.
+- **`GEN-044b` (single source):** `CLAUDE.md` symlinks to `AGENTS.md` (or uses a 1-line `@AGENTS.md` include / `<= 10`-line pointer) — never two divergent instruction files.
+- **`GEN-044c` (valid links):** all relative links in `AGENTS.md`, `CLAUDE.md`, and `docs/knowledge/**/*.md` resolve to tracked files with zero local machine paths.
+- **`GEN-044d` (OKF knowledge bundle):** `docs/knowledge/index.md` is linked from root `AGENTS.md`, every Markdown file in `docs/knowledge/` carries flat YAML frontmatter (`type`, `description`, plus `title` on concept notes, quoting any value containing ` #`), and `index.md` stays synced via `ci-lint agent-docs --fix`.
+- **`GEN-044e` (subtree budget):** nested `AGENTS.md` / `CLAUDE.md` files stay `<= 8,192` bytes and `<= 150` lines.
+
+See [`docs/knowledge/decentralized-agent-docs.md`](knowledge/decentralized-agent-docs.md).
+
+---
+
+## 5. Local Verification Commands
+
+```bash
+# Full local lint gate (Rust Clippy/Dylint, Python ruff/basedpyright, all static guards)
+soldr lint
+soldr lint gate run
+
+# Individual zero-stringly & boundary guards
+uv run --no-project python .github/scripts/lint_stringly.py
+uv run --no-project python .github/scripts/env_access_ratchet.py
+uv run --no-project python .github/scripts/env_flag_boundary.py
+uv run --no-project python .github/scripts/check_proto_drift.py
+uv run --no-project python .github/scripts/platform_cfg_boundary_ratchet.py
+uv run --no-project python .github/scripts/loc_ratchet.py
+
+# Workflow gate expression guard (GEN-043 / EXPR-001..004) & doc guards
+uv run --no-project --with pytest --with pyyaml python -m pytest \
+  tests/test_workflow_gate_expressions.py \
+  tests/test_agent_docs_policy.py \
+  tests/test_release_gate_docs.py \
+  tests/test_proto_drift.py
+
+# Rust guard tests (SoldrError::Other ratchet, MSRV lockstep, EnvKey registry, multicall layout)
+soldr test -p soldr-cli -- guards
+
+# Decentralized agent docs & OKF knowledge bundle (GEN-044)
+ci-lint agent-docs --repo .            # verify 0 violations, 0 needs_review
+ci-lint agent-docs --repo . --fix      # regenerate docs/knowledge/index.md after adding concepts
+```

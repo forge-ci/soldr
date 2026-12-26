@@ -9,10 +9,9 @@
 - workflow and dependency immutability
 - user verification of published artifacts
 
-This document describes the current hardening posture for the `0.5.x` line and the remaining policy work before the first attested secure release.
-
 Related documentation:
 
+- [RELEASE.md](./RELEASE.md)
 - [docs/RELEASE_VERIFICATION.md](./docs/RELEASE_VERIFICATION.md)
 - [docs/RELEASE_GOVERNANCE_CHECKLIST.md](./docs/RELEASE_GOVERNANCE_CHECKLIST.md)
 - [docs/TRUST_BOUNDARIES.md](./docs/TRUST_BOUNDARIES.md)
@@ -22,21 +21,29 @@ Related documentation:
 The repository currently enforces several baseline controls:
 
 - Rust dependencies are locked in `Cargo.lock`.
-- CI and release builds use `cargo ...`.
-- CI now enforces `cargo fmt --check` and `cargo clippy -D warnings`.
-- No Cargo `git` dependencies are currently used; dependencies resolve from crates.io.
-- Third-party GitHub Actions in the repository workflows are pinned to full commit SHAs.
-- The e2e bootstrap fixture input is pinned to an exact Git commit in the workflow inputs.
-- Releases are promoted from reviewed version bumps on `main` through `.github/workflows/auto-release.yml`.
-- The release workflow refuses to publish unless the workspace version is strictly greater than the latest version on PyPI.
-- PyPI publication uses OIDC Trusted Publishing bound to `auto-release.yml`; no long-lived PyPI tokens exist in the repo or in any environment.
+- `main` is protected by active repository ruleset `25877035`: pull requests
+  merge through the **merge queue** and must pass the required `CI summary`
+  check (no direct pushes, linear history, no force pushes).
+- CI enforces `cargo fmt --check`, Clippy (`-D warnings`), Dylint, Python
+  static checks, and workflow gate guards (`GEN-043`).
+- No Cargo `git` dependencies are used; dependencies resolve from crates.io
+  (or audited vendored `[patch]` trees included in the release sdist).
+- Third-party GitHub Actions in repository workflows are pinned to full commit SHAs.
+- The e2e bootstrap fixture input is pinned to an exact Git commit in workflow inputs.
+- Releases are dispatched explicitly through `.github/workflows/auto-release.yml`
+  (driven by `ci/release.py`) and gated on a green exact-SHA `CI full <sha>`
+  run (`full_ci_gate` via `release_full_ci_gate.py`).
+- PyPI publication uses OIDC Trusted Publishing bound to `forge-ci/soldr`
+  `auto-release.yml` in the `pypi` environment; no long-lived PyPI tokens exist
+  in the repo.
 - Release assets are attested in GitHub Actions before publication.
-- Release tags are minted by the workflow's built-in `GITHUB_TOKEN`; no GitHub App or PAT is involved.
+- Release tags (`vX.Y.Z`) are minted by the workflow's built-in `GITHUB_TOKEN`;
+  no standalone release GitHub App or PAT is involved.
 - Immutable GitHub Releases are enabled.
 
 These controls reduce drift, but they do not make the full release pipeline hermetic.
 
-The current `0.5.x` line does not claim hermetic builds, and it does not claim that third-party binaries fetched later by `soldr` are repository-verified just because `soldr` downloaded them.
+`soldr` does not claim hermetic builds, and it does not claim that third-party binaries fetched later by `soldr` are repository-verified just because `soldr` downloaded them unless pinned via `SOLDR_CHECKSUMS_FILE` / `SOLDR_TRUST_MODE=strict`.
 
 ## What is pinned
 
@@ -76,19 +83,26 @@ When a pinned dependency, action, or external input is updated, the change shoul
 
 Current state:
 
-- releases are validated in GitHub Actions from the merged `main` commit that bumped the workspace version
-- `.github/workflows/auto-release.yml` is the single release path; it derives the version from `Cargo.toml` and only proceeds when that version is strictly greater than the latest version published on PyPI
-- the release workflow does **not** currently re-run lint, build, test,
-  integration, or e2e checks before publishing; the only pre-publication
-  validation is what ran on the version-bump PR (restoring release-time
-  gates is tracked in soldr#2469)
+- reviewed version-bump PRs land on `main` through the merge queue under active
+  repository ruleset `25877035` (`CI summary` required)
+- `.github/workflows/auto-release.yml` is dispatch-only (`workflow_dispatch`)
+  and requires a completed exact-SHA `CI full <sha>` run (`full_ci_gate`)
+  before building or publishing
+- `.github/workflows/auto-release.yml` itself does **not** currently re-run
+  lint, unit test, or full CI e2e suites inline; it relies on the exact-SHA
+  `full_ci_gate` plus pre-publish artifact smokes and `release_plan.py` staged
+  gates
 - release tags are minted with the workflow's built-in `GITHUB_TOKEN`; no GitHub App or PAT is involved
-- PyPI wheels are uploaded through OIDC Trusted Publishing bound to `auto-release.yml`
-- release assets are published to GitHub Releases with a generated checksum manifest
+- PyPI wheels and the release sdist are uploaded through OIDC Trusted Publishing
+  bound to `auto-release.yml` (`pypi` environment); npm publishes `@zackees/soldr`
+  in the `release` environment
+- release assets are published to immutable GitHub Releases with a generated
+  `SHA256SUMS.txt` manifest and `soldr-<tag>-info.json`
 - release assets are attested in GitHub Actions prior to publication
-- the intentional authorization step is the reviewed version-bump merge to `main` — note that `main` is not currently branch-protected (soldr#2469) and there is no environment approval gate at release time
-- immutable releases and any tag-protection settings still depend on repository configuration outside the git tree
-- current user-facing verification guidance is checksum verification plus `gh attestation verify`
+- immutable releases and repository rulesets depend on GitHub repository
+  configuration outside the git tree (audited by `settings-audit.yml` and
+  [docs/RELEASE_GOVERNANCE_CHECKLIST.md](./docs/RELEASE_GOVERNANCE_CHECKLIST.md))
+- current user-facing verification guidance is checksum verification plus `gh attestation verify --repo forge-ci/soldr`
 
 Current verification policy:
 
@@ -97,18 +111,9 @@ Current verification policy:
 - offline attestation bundles may be archived, but separate Sigstore tooling is not required for the normal verification path
 - SBOM publication is not currently required for the release line
 - reproducible-build claims are not currently made for `soldr`
-- no extra signed release metadata is currently published beyond `SHA256SUMS` and GitHub provenance attestations
-
-Hermeticity and runtime-trust policy (final for `0.5`):
-
-- `0.5.x` release verification covers published `soldr` artifacts, not every external input used during CI
-- `0.5.x` does not claim hermetic builds; documented dependencies on GitHub-hosted runners, `rustup`, crates.io, GitHub APIs/Releases, live `apt`, and the pinned bootstrap test repository are accepted as the final input set for this line
-- Cargo vendoring, toolchain mirroring, OS-package mirroring, and bootstrap fixture source mirroring are explicitly out of scope for `0.5`; any revisit is scoped to a future `1.0.0-rc` hardening milestone
-- SBOMs are not required for `0.5`; GitHub provenance attestations plus `SHA256SUMS` are the verification story
-- reproducible-build claims are not made for `0.5`
-- runtime third-party binary trust is enforced as of `0.6.x` via SHA-256 pinning and `SOLDR_TRUST_MODE=strict` (originally tracked in [#42](https://github.com/zackees/soldr/issues/42), closed)
-
-`1.0.0-rc` remains gated on actual compilation-cache integration rather than release hardening alone.
+- runtime third-party binary trust is enforced via SHA-256 recording and opt-in
+  pinning (`SOLDR_CHECKSUMS_FILE` / `SOLDR_TRUST_MODE=strict`,
+  [#42](https://github.com/forge-ci/soldr/issues/42))
 
 ## Reporting a security issue
 

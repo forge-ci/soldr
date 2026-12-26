@@ -1,40 +1,86 @@
 # CI/CD Workflows
 
-GitHub Actions workflow definitions.
+GitHub Actions workflow definitions for `forge-ci/soldr`.
 
-- **ci.yml** - The only pull-request workflow entry point. It owns the
-  required `Lint` context (including a cheap Markdown-only path), calls
-  `ci-pre.yml` first, and makes path-selected calls to the setup-soldr,
-  cook-size, and labeled macOS Recovery workflows.
-- **ci-pre.yml** - "CI Pre" (zackees/ci.yml#6): the Actions-cache janitor and
-  the budget verdict. Reusable only; stdlib `python3`, no installs, and no
-  `ci.yml` job waits for it. `cache-budget.yml` calls it for non-main pushes,
-  the schedule and dispatch, sweeps after each merge-queue run completes, and
-  deletes a closed PR's caches on `pull_request: closed`. See docs/CI_CACHE.md.
-- **_build-and-test.yml** - Reusable per-platform workspace build and test template.
-- **_bootstrap-e2e.yml** - Reusable bootstrap test that builds soldr, then uses that binary to build a third-party fixture.
-- **setup-soldr-action.yml** - Reusable dogfood smoke test for setup-soldr;
-  it retains push-to-main and manual operation while ci.yml invokes it for its
-  former PR path set.
+## Merge Queue, Required Check & Two-Stage Typed Gates (`GEN-043`)
 
-Normal build/test workflows use `zackees/setup-soldr` for Rust build acceleration, excluding `auto-release.yml`. Jobs that build soldr before running soldr self-tests or bootstrap tests stop the setup-soldr builder daemon before the test phase, run the test phase with a fresh `SOLDR_CACHE_DIR` / `ZCCACHE_CACHE_DIR`, and request `SOLDR_CACHE_LIFECYCLE=command` for the isolated test cache when supported by soldr.
+- `main` is protected by repository ruleset `25877035`: pull requests land
+  through the **merge queue** (`merge_group`) with required status check
+  **`CI summary`**.
+- Only `ci.yml` may declare `pull_request` or `pull_request_target`, except a
+  `pull_request: [closed]` cleanup trigger (`cache-budget.yml`), enforced by
+  `.github/scripts/check_pr_workflow_triggers.py`.
+- All workflows enforce **`GEN-043` (`EXPR-001`..`004`)** via
+  `tests/test_workflow_gate_expressions.py`: `<= 3` logical ops per `if:`, no
+  mixed `&&`/`||`, no unguarded `always()` with `>= 2` `needs:`, and no
+  duplicated multi-op job gates. Complex decisions live in stdlib-only,
+  unit-tested Python planners:
+  - `.github/scripts/ci_plan.py` (`ci.yml` mode, docs-only, lint-skip, and E2E lane booleans)
+  - `.github/scripts/release_plan.py` (`auto-release.yml` `plan` + `gate --stage <stage>` jobs)
+  - `.github/scripts/cache_budget_plan.py` (`cache-budget.yml` + `ci-pre.yml` single-janitor ownership)
 
-Only `ci.yml` may declare `pull_request` or `pull_request_target`, except a
-`pull_request` trigger limited to `types: [closed]`, which runs only after a PR
-closes and so can never gate a merge (cache-budget.yml's cleanup). The
-structural guard `.github/scripts/check_pr_workflow_triggers.py` scans both
-`*.yml` and `*.yaml`; reusable `workflow_call` files are allowed. Docs-only
-PRs do trigger canonical CI so the required `Lint` context reports, but its
-path selection avoids the expensive platform fan-out.
+## Core Workflows
 
-`macos-recovery-replay.yml`, `setup-soldr-action.yml`, and
-`cook-size-gate.yml` retain schedule, main-push, or manual operational surfaces
-as applicable and are called from ci.yml for PRs.
-`build-all-from-linux.yml` is manual-only because ci.yml already covers its
-canonical target validation; `lint-docs-shim.yml` was removed when ci.yml took
-over Markdown-only `Lint` reporting.
+- **`ci.yml`** — The single pull-request and `merge_group` entry point, plus
+  `push` to `main`, nightly full matrix (`schedule`), and exact-SHA release
+  validation (`workflow_dispatch` with `candidate_sha`). Calls `ci-pre.yml`
+  with `run-janitor: false`, evaluates `ci_mode.py` + `ci_plan.py`, and emits
+  the required `CI summary` check. See [`docs/CI_MODES.md`](../../docs/CI_MODES.md).
+- **`auto-release.yml`** — Dispatch-only release workflow (`workflow_dispatch`,
+  driven by `ci/release.py`). Enforces `full_ci_gate` (`CI full <sha>`), builds
+  or promotes all targets + sdist, runs native macOS/Windows smokes, publishes
+  GitHub Release -> PyPI (`pypi` env) -> npm (`release` env, `@zackees/soldr`),
+  and verifies completeness via `release_plan.py`. See [`RELEASE.md`](../../RELEASE.md).
+- **`ci-pre.yml`** — Reusable Actions-cache janitor, budget verdict, and owner
+  attestation verifier (`stdlib` Python only, 2-min timeouts). Called by
+  `ci.yml` (with `run-janitor: false`) and `cache-budget.yml` (which owns
+  janitor sweeps so live CI runs never race `cache-janitor`, `soldr#5391`).
+- **`cache-budget.yml`** — Event caller for `ci-pre.yml` on non-main/non-queue
+  pushes, post-CI `workflow_run` sweeps (including merge-queue cleanup),
+  `pull_request: [closed]` PR cache deletion, 6-hourly `schedule`, and manual
+  dispatch, planned by `cache_budget_plan.py`.
+- **`_build-and-test.yml`**, **`_bootstrap-e2e.yml`**,
+  **`_ci-cross-build-linux.yml`**, **`_ci-target-run.yml`** — Reusable
+  `workflow_call` templates for per-platform builds, bootstrap fixtures,
+  Linux cross-builds, and target archive execution.
+- **`setup-soldr-action.yml`** & **`cook-size-gate.yml`** — Reusable dogfood
+  smoke and cook-size gate workflows called from `ci.yml` in full mode and
+  available via manual dispatch.
 
-Exceptions:
+## Scheduled Workflows (12)
 
-- **auto-release.yml** remains conservative and keeps its existing release artifact build path.
-- **parent-cache-bench.yml**, **perf-cold-warm.yml**, **perf-matrix.yml**, **cache-delta-experiment.yml** intentionally compare cache strategies or preserve experiment topology, so setup-soldr is not forced onto the control rows. The third-party comparison surface (`cache-benchmark.yml` and friends) lives in `zackees/setup-soldr` now — see soldr#674.
+| Workflow | Cron (UTC) | Purpose |
+|---|---|---|
+| `cache-budget.yml` | `17 1,7,13,19 * * *` | Six-hourly Actions cache janitor & budget enforcement |
+| `benchmark-stats.yml` | `17 3 * * *` | Nightly benchmark metrics rollup |
+| `macos-recovery-replay.yml` | `23 3 * * *` | Nightly macOS x64 Recovery guest replay (also PR label `macos-replay`) |
+| `perf-matrix.yml` | `23 4 * * *` | Nightly cold/warm performance matrix (see `PERF.md`) |
+| `parent-cache-bench.yml` | `43 4 * * *` | Nightly parent-cache sharing benchmark |
+| `ci.yml` | `17 7 * * *` | Nightly full-matrix CI sweep on `main` |
+| `dylint-cache-acceptance.yml` | `0 4 * * 1` | Weekly Dylint cache-hit acceptance test |
+| `dylint-cook-acceptance.yml` | `0 5 * * 1` | Weekly Dylint cook acceptance test |
+| `nextest-cacheability.yml` | `0 6 * * 1` | Weekly Nextest test-harness cacheability verification |
+| `settings-audit.yml` | `17 6 * * 1` | Weekly live repository settings & ruleset audit |
+| `win-gnu-smoke.yml` | `31 7 * * 1` | Weekly Windows GNU cross/smoke check |
+| `published-dylint-smoke.yml` | `17 9 * * 1` | Weekly published-wheel Dylint smoke test |
+
+## Manual & Diagnostic Workflows
+
+- `build-all-from-linux.yml`, `cross-compile-all-targets.yml`,
+  `cross-compile-stress.yml`, `docker-linux-cross-smoke.yml`,
+  `macos-universal2-probe.yml`, `windows-guest-probe.yml`,
+  `baseline-zero-deps.yml`, `cargo-orchestration-telemetry.yml`,
+  `perf-cold-warm.yml`, `cache-delta-experiment.yml` — on-demand cross-build,
+  probe, and benchmark workflows.
+
+## Builder & Cache Isolation Conventions
+
+Normal build/test workflows use `zackees/setup-soldr` for Rust build
+acceleration. Jobs that build `soldr` before running `soldr` self-tests or
+bootstrap tests stop the builder daemon before the test phase, run tests with a
+fresh `SOLDR_CACHE_DIR` / `ZCCACHE_CACHE_DIR`, and isolate per-test roots via
+`soldr-nextest-wrapper`.
+
+Benchmark/experiment workflows (`parent-cache-bench.yml`, `perf-cold-warm.yml`,
+`perf-matrix.yml`, `cache-delta-experiment.yml`) intentionally compare cache
+strategies and do not force `setup-soldr` onto control rows.

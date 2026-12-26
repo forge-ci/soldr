@@ -1,6 +1,6 @@
 # Release Verification
 
-This document describes how to verify a published `soldr` release today.
+This document describes how to verify a published `soldr` release from `forge-ci/soldr` today.
 
 It is intentionally limited to what the repository currently implements.
 
@@ -13,7 +13,7 @@ The current `soldr` verification policy is:
 - Sigstore-compatible offline verification remains possible through downloaded attestation bundles, but it is not the primary documented path
 - `soldr` does not currently require or publish SBOMs for the release line
 - `soldr` does not currently claim independently reproducible builds
-- `soldr` does not currently publish extra signed metadata beyond the checksum manifest and GitHub provenance attestations
+- `soldr` does not currently publish extra signed metadata beyond the checksum manifest, `soldr-<tag>-info.json`, and GitHub provenance attestations
 
 Those positions are deliberate. They may be revisited later, but they are the current release policy rather than open questions.
 
@@ -21,33 +21,38 @@ Those positions are deliberate. They may be revisited later, but they are the cu
 
 For a normal `soldr` release:
 
-- a reviewed version bump is merged to `main` (not currently
-  branch-protected — no required checks or rulesets; soldr#2469 tracks
-  restoring protection)
-- `.github/workflows/auto-release.yml` derives the tag directly from `Cargo.toml` at that merged commit
-- the workflow does **not** currently re-run lint, build, test,
-  integration, or e2e jobs for that commit before publishing; the only
-  validation is what ran on the PR (target state: soldr#2469 Phase 1)
-- release archives are built from that exact commit
+- a reviewed version bump merges to `main` through the **merge queue** under
+  active repository ruleset `25877035`, which requires the `CI summary` check
+  before landing on `main`
+- `.github/workflows/auto-release.yml` is dispatch-only (`workflow_dispatch`,
+  normally driven via `ci/release.py`) and derives the tag directly from
+  `Cargo.toml` at the exact `candidate_sha` on `origin/main`
+- `full_ci_gate` (`release_full_ci_gate.py`) refuses to build unless a
+  completed `CI full <candidate_sha>` run of `ci.yml` succeeded with both
+  `CI mode` and `Full coverage` green; `.github/workflows/auto-release.yml`
+  itself does **not** currently re-run lint, unit test, or full CI e2e suites
+  inline, relying instead on the exact-SHA `full_ci_gate` plus pre-publish
+  artifact smokes and `release_plan.py` staged gates (`GEN-043`)
+- release archives and wheels are built from that exact commit (or promoted
+  verbatim from a verified dry-run via `release_promotion_gate.py`)
 - two publications declare an environment: **PyPI** runs in the `pypi`
-  environment (the PyPI trusted publisher is registered against workflow
-  `auto-release.yml` plus that environment, matching the fleet pattern in
-  kernal-api / bosn / clud / running-process) and **npm** runs in the
-  `release` environment; the GitHub Release publication declares no
-  environment. Neither environment has protection rules or a deployment
-  branch policy today, so neither is an approval gate for any surface
-  (verified 2026-08-21; soldr#2469 Phase 4 is the target state)
-- the version tag is created through the release workflow path; no
-  repository rulesets protect tags today (soldr#2469)
+  environment (the PyPI trusted publisher is registered against `forge-ci/soldr`
+  workflow `auto-release.yml` plus that environment, matching the fleet pattern
+  in `kernal-api` / `bosn` / `clud` / `running-process`) and **npm** runs in the
+  `release` environment; the GitHub Release publication declares no environment.
+  Neither environment requires manual click-through approval so releases remain
+  scriptable through `ci/release.py`
+- the version tag `vX.Y.Z` is created by `auto-release.yml` using `GITHUB_TOKEN`
 - the published GitHub Release is immutable once published
-- a SHA-256 checksum manifest is published with the release assets
+- a SHA-256 checksum manifest (`SHA256SUMS.txt`) and `soldr-<tag>-info.json`
+  are published with the release assets
 - GitHub build provenance attestations are generated for the published assets
 - PyPI wheels are built in the same platform jobs as the GitHub Release
   archives, and the workflow checks that each wheel embeds the same `soldr`
   binary bytes as the matching release build output
-- the npm package is a JavaScript launcher that downloads and verifies the
-  matching GitHub Release archive, so npm installations use those same release
-  binaries rather than a separate npm-specific build
+- the npm package (`@zackees/soldr`) is a JavaScript launcher that downloads
+  and verifies the matching GitHub Release archive, so npm installations use
+  those same release binaries rather than a separate npm-specific build
 
 ## What It Does Not Guarantee Yet
 
@@ -57,7 +62,7 @@ The current release flow does not yet claim all of the following:
 - independently reproduced builds by a second builder
 - fully hermetic inputs for rustup, crates.io, OS packages, or third-party test inputs
 
-The release-governance and hermetic-input follow-up items remain tracked in issues [#11](https://github.com/zackees/soldr/issues/11), [#41](https://github.com/zackees/soldr/issues/41), and [#42](https://github.com/zackees/soldr/issues/42). SBOM publication and independently reproduced builds are intentionally outside the current release claim.
+The release-governance and hermetic-input follow-up items remain tracked in issues [#11](https://github.com/forge-ci/soldr/issues/11), [#41](https://github.com/forge-ci/soldr/issues/41), and [#42](https://github.com/forge-ci/soldr/issues/42). SBOM publication and independently reproduced builds are intentionally outside the current release claim.
 
 ## Release Asset Names
 
@@ -75,13 +80,13 @@ Current release assets follow this shape:
 
 Both macOS archives and wheels are cross-built on Linux through the blessed
 Apple SDK path. Publication is gated on `smoke_macos_x64` and
-`smoke_macos_arm64`, running on hosted `macos-15-intel` and `macos-15`.
+`smoke_macos_arm64`, running on hosted `macos-15-intel` and `macos-15` (with
+optional `macos_arm64_runner` override in `release_plan.py`, `#5403`).
 Those jobs download the exact release artifacts, execute the shipped binaries,
 install and import the shipped wheels, and smoke the daemon/cache route on
 their matching native architectures. The Intel job also verifies the archive's
 Mach-O x86_64 identity; the ARM64 job checks its corresponding architecture.
-A Linux-side METADATA read is only a
-preliminary check, not execution evidence.
+A Linux-side METADATA read is only a preliminary check, not execution evidence.
 
 `e2e_macos_x64_build` / `e2e_macos_x64_replay` (soldr#3078) also run at
 release time as a separate Recovery-guest diagnostic. They cross-build
@@ -89,8 +94,7 @@ release time as a separate Recovery-guest diagnostic. They cross-build
 nextest partition with toolchain provisioning. The dedicated
 `macos-recovery-replay.yml` workflow runs nightly against `main`, on
 `workflow_dispatch`, and on pull requests labelled `macos-replay`; soldr#3116
-moved it out of `ci.yml`, where it had set the run's wall clock (34-40 min of
-a wedged guest) without a green result in 25 runs.
+moved it out of `ci.yml`.
 
 The Recovery replay is **advisory, not a publication gate** (soldr#3088).
 Both native macOS artifact-smoke jobs and `smoke_windows` gate publication;
@@ -127,15 +131,15 @@ This is the primary documented verification path for `soldr`:
 
 ```bash
 gh attestation verify soldr-vX.Y.Z-x86_64-unknown-linux-gnu.tar.zst \
-  --repo zackees/soldr
+  --repo forge-ci/soldr
 ```
 
 For stricter identity validation, also pin the signer workflow:
 
 ```bash
 gh attestation verify soldr-vX.Y.Z-x86_64-unknown-linux-gnu.tar.zst \
-  --repo zackees/soldr \
-  --signer-workflow zackees/soldr/.github/workflows/auto-release.yml
+  --repo forge-ci/soldr \
+  --signer-workflow forge-ci/soldr/.github/workflows/auto-release.yml
 ```
 
 This validates that GitHub has a matching attestation for the artifact and that the attestation was produced by the expected repository and workflow.
@@ -158,7 +162,7 @@ GitHub CLI also supports downloading attestation bundles and verifying them offl
 Relevant commands:
 
 ```bash
-gh attestation download soldr-vX.Y.Z-x86_64-unknown-linux-gnu.tar.zst --repo zackees/soldr
+gh attestation download soldr-vX.Y.Z-x86_64-unknown-linux-gnu.tar.zst --repo forge-ci/soldr
 gh attestation trusted-root
 ```
 
