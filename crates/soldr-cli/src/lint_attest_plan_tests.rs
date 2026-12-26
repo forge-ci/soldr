@@ -263,3 +263,31 @@ fn ruff_steps_scan_the_same_trees_as_ci_lint() {
         }
     }
 }
+
+// soldr#5261: `rust/all/ci-static` promises formatting, so the plan must run
+// rustfmt and refuse to authorize without it.
+#[test]
+fn plan_requires_rustfmt_for_the_ci_static_gate() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    write_nine_target_workspace(dir.path());
+    let plan = build_plan(
+        dir.path(),
+        "x86_64-unknown-linux-gnu",
+        &AttestPlanOptions::default(),
+    )
+    .unwrap();
+
+    let gate = "rust/all/ci-static".to_owned();
+    assert!(plan.required_gates.contains(&gate));
+    let step = plan
+        .steps
+        .iter()
+        .find(|step| step.gate == gate)
+        .expect("a step proves the gate");
+    assert_eq!(
+        step.argv,
+        ["soldr", "cargo", "fmt", "--all", "--", "--check"]
+    );
+    let report = evaluate_plan_report(&plan, Vec::new());
+    assert!(report.missing_gates.contains(&gate));
+}
