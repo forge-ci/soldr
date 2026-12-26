@@ -615,7 +615,7 @@ fn run_offline_cook_gc(
     paths: &SoldrPaths,
     config: &crate::core::CookConfig,
 ) -> Result<Option<crate::cache_lib::cook_gc::CookEvictReport>, std::io::Error> {
-    let Some(owner) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths)? else {
+    let Some(owner) = crate::daemon::lifecycle::OfflineRootGuard::try_acquire(paths)? else {
         return Ok(None);
     };
     Ok(Some(crate::daemon::offline_state_db::cook_evict_pass(
@@ -629,13 +629,14 @@ fn run_offline_daemon_event_prune(
     paths: &SoldrPaths,
     cutoff_ms: i64,
 ) -> Result<Option<u64>, String> {
-    let Some(owner) = crate::daemon::lifecycle::RootOwnershipGuard::try_acquire(paths)
+    let Some(owner) = crate::daemon::lifecycle::OfflineRootGuard::try_acquire(paths)
         .map_err(|error| error.to_string())?
     else {
         return Ok(None);
     };
     crate::daemon::offline_state_db::prune_events_older_than(
         owner.state_db_proof(),
+        paths,
         &crate::cache_lib::events_db(paths),
         cutoff_ms,
     )
@@ -822,10 +823,6 @@ fn run_soldr_target_purge_background(
     let deadline = std::time::Instant::now() + BLOCK_TIER_PRUNE_BUDGET;
     let mut budget_exhausted = false;
     let mut removed_rows = Vec::new();
-    // The per-candidate re-check below must read fresh rows, but it reuses
-    // one registry connection to do it (soldr#5150).
-    let registry_owner = std::cell::OnceCell::new();
-    let mut registry = super::FreshRegistryRows::new(paths, &registry_owner);
     for cand in report.candidates {
         if !on_volume.contains(cand.path.as_path()) {
             continue;
@@ -840,8 +837,13 @@ fn run_soldr_target_purge_background(
         if crate::cache_lib::target_inventory::is_pinned_target(&cand.path) {
             continue;
         }
-        if background_log.is_some() && !target_still_cold(&cand.path, &options, || registry.rows())
-        {
+        // Each read opens the registry anew on purpose: keeping the handle
+        // would keep the root across the deletions, and a starting daemon
+        // waits for it (soldr#5310). The open is nothing beside the delete.
+        #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_sqlite_open_in_loop))]
+        let still_cold = background_log.is_none()
+            || target_still_cold(&cand.path, &options, || super::daemon_registry_rows(paths));
+        if !still_cold {
             continue;
         }
         on_volume_matched += 1;
@@ -893,6 +895,10 @@ fn run_soldr_target_purge_background(
 // below for how the outcome is reported.
 include!("auto_reclaim.rs");
 include!("stale_targets.rs");
+
+#[cfg(test)]
+#[path = "reclaim_review_tests.rs"]
+mod reclaim_review_tests;
 #[cfg(test)]
 #[path = "auto_tests.rs"]
 mod tests;

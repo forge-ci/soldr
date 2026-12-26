@@ -62,7 +62,7 @@ fn sweep_fs_phase_child_holds_the_barrier() {
     let config = paths.load_config().expect("fixture config");
     // Parks in `fs_phase_barrier` for as long as the parent needs, then
     // runs the real delete loop.
-    let outcome = sweep_workspace_targets(&paths, &config, MaintenanceKind::Full);
+    let outcome = sweep_workspace_targets(&paths, &config, MaintenanceKind::Full, &|| false);
     // Handed back out-of-band so the parent can assert the sweep really
     // entered its delete loop rather than no-opping past it.
     if let Some(dir) = soldr_core::core::EnvKey::SoldrTestSweepFsBarrierDir
@@ -1416,4 +1416,85 @@ fn run_once_performs_build_safe_isolated_toolchain_backfill_and_gc() {
                 .expect("shutdown");
         }
     });
+}
+
+/// soldr#5310: manual maintenance stops between components, and inside the long
+/// ones, once a daemon is waiting for the root.
+#[test]
+fn local_components_give_way() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("owned"));
+    let trash = paths.root.join("trash-C/item");
+    std::fs::create_dir_all(&trash).unwrap();
+    let archive = history_gc::history_root(&paths).join("1");
+    std::fs::create_dir_all(&archive).unwrap();
+    std::fs::write(archive.join("payload"), b"x").unwrap();
+    history_gc::mark_history_complete(&archive).unwrap();
+    let telemetry_db = crate::cache_lib::builds_db(&paths);
+    db::ensure_initialized(&telemetry_db).unwrap();
+
+    let shutdown = ShutdownSignal::default();
+    shutdown.stop_when(|| true);
+    run_local_components(
+        &paths,
+        &telemetry_db,
+        MaintenanceKind::Full,
+        SystemTime::now() + Duration::from_secs(400 * 86_400),
+        true,
+        false,
+        false,
+        &shutdown,
+    );
+    assert!(archive.is_dir(), "history swept while a daemon waited");
+    assert!(trash.is_dir(), "trash swept while a daemon waited");
+}
+
+/// soldr#5310: the store pass is not started once a daemon is waiting.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn the_store_pass_is_not_started_for_a_waiting_daemon() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("owned"));
+    std::fs::create_dir_all(&paths.cache).unwrap();
+    let service = Arc::new(
+        crate::zccache_embedded::SoldrZccacheService::start(&paths)
+            .await
+            .unwrap(),
+    );
+    let shutdown = Arc::new(ShutdownSignal::default());
+    shutdown.stop_when(|| true);
+    let context = MaintenanceContext {
+        paths: paths.clone(),
+        db_path: crate::cache_lib::builds_db(&paths),
+        compile_service: Arc::clone(&service),
+        shutdown,
+        activity: MaintenanceActivity::default(),
+    };
+    let mut status = MaintenanceStatus::new(&context, MaintenanceKind::Full, SystemTime::now());
+    measure_store(&context, true, SystemTime::now(), &mut status).await;
+    assert!(status.zccache.is_none(), "measured for {status:?}");
+}
+
+/// soldr#5310: a daemon that arrives just before the store is opened gets the
+/// root without waiting for that.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn manual_maintenance_opens_no_store_for_a_waiting_daemon() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let root = temp.path().join("owned");
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = SoldrPaths::with_root(std::fs::canonicalize(&root).unwrap());
+    let mut waiting = None;
+    let arriving = paths.clone();
+    let _armed = crate::daemon::test_point::arm(move |point| {
+        if point == "manual_before_service" {
+            waiting = crate::daemon::lifecycle::root_offline::announce_waiting(&arriving);
+        }
+        let _ = &waiting;
+    });
+    let outcome = run_manual_root(paths.root.clone()).await;
+    assert!(
+        outcome
+            .as_ref()
+            .is_err_and(|error| error.contains("daemon is waiting")),
+        "{outcome:?}"
+    );
 }

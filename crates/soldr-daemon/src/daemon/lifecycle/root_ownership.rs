@@ -151,38 +151,66 @@ impl RootOwnershipGuard {
         paths: &SoldrPaths,
         budget: Duration,
         poll: Duration,
-        mut is_serving: impl FnMut() -> Option<u32>,
+        is_serving: impl FnMut() -> Option<u32>,
     ) -> std::io::Result<RootAcquireOutcome> {
-        let deadline = Instant::now() + budget;
-        let mut waited = false;
-        loop {
-            if let Some(guard) = Self::try_acquire(paths)? {
-                let own = crate::daemon::generation_key::current_generation_key();
-                crate::daemon::other_generations::prune_foreign_generation_claims(
-                    paths,
-                    own.as_deref(),
-                );
-                return Ok(RootAcquireOutcome::Acquired(guard));
-            }
-            if let Some(pid) = is_serving() {
-                return Ok(RootAcquireOutcome::AlreadyServing(pid));
-            }
-            if let Some(owner) = recorded_generation_owners(paths)
+        Self::acquire_with(paths, budget, poll, is_serving, || {
+            recorded_generation_owners(paths)
                 .into_iter()
                 .find(crate::daemon::other_generations::owner_is_live)
-            {
-                return Ok(RootAcquireOutcome::HeldByOtherGeneration(owner));
+        })
+    }
+
+    pub(super) fn acquire_with(
+        paths: &SoldrPaths,
+        budget: Duration,
+        poll: Duration,
+        mut is_serving: impl FnMut() -> Option<u32>,
+        mut live_owner: impl FnMut() -> Option<GenerationOwner>,
+    ) -> std::io::Result<RootAcquireOutcome> {
+        let deadline = Instant::now() + budget;
+        let mut announced = false;
+        // Held until this returns, so no offline writer overtakes us.
+        let mut waiting = None;
+        loop {
+            if let Some(guard) = Self::try_acquire(paths)? {
+                return Ok(Self::acquired(paths, guard));
+            }
+            if waiting.is_none() {
+                waiting = super::root_offline::announce_waiting(paths);
+            }
+            let serving = is_serving();
+            // A command-line holder is no daemon: whatever a route claim says
+            // (a recycled PID can make either check below lie), wait for it.
+            if !super::root_offline::offline_holder_present(paths) {
+                if let Some(pid) = serving {
+                    return Ok(RootAcquireOutcome::AlreadyServing(pid));
+                }
+                if let Some(owner) = live_owner() {
+                    // It may have released between the attempt and the probe.
+                    if let Some(guard) = Self::try_acquire(paths)? {
+                        return Ok(Self::acquired(paths, guard));
+                    }
+                    crate::daemon::test_point::reached("second_probe");
+                    // Or a command may have taken over while we were looking.
+                    if !super::root_offline::offline_holder_present(paths) {
+                        // That command may have released just before the probe.
+                        if let Some(guard) = Self::try_acquire(paths)? {
+                            return Ok(Self::acquired(paths, guard));
+                        }
+                        return Ok(RootAcquireOutcome::HeldByOtherGeneration(owner));
+                    }
+                }
             }
             if Instant::now() >= deadline {
                 return Ok(RootAcquireOutcome::TimedOut);
             }
-            if !waited {
-                waited = true;
+            if !announced {
+                announced = true;
                 let pid = std::process::id();
                 let lock = root_owner_lock_path(paths);
                 let message = format!(
                     "root ownership is busy with no daemon serving; lock={} pid={pid} \
-                     waiting up to {budget:?} for the previous owner to finish exiting",
+                     waiting up to {budget:?} for the holder to release it",
                     lock.display()
                 );
                 eprintln!("soldr-daemon: {message}");
@@ -190,6 +218,12 @@ impl RootOwnershipGuard {
             }
             std::thread::sleep(poll);
         }
+    }
+
+    fn acquired(paths: &SoldrPaths, guard: Self) -> RootAcquireOutcome {
+        let own = crate::daemon::generation_key::current_generation_key();
+        crate::daemon::other_generations::prune_foreign_generation_claims(paths, own.as_deref());
+        RootAcquireOutcome::Acquired(guard)
     }
 }
 

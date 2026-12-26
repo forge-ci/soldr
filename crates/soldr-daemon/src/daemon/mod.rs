@@ -102,6 +102,7 @@ pub mod startup_typestate;
 /// soldr#4534 — coalescing background writer for `RecordTargetTouch` so
 /// concurrent builds do not contend on `targets.sqlite3` with per-compile opens.
 pub mod target_touch_batcher;
+pub(crate) mod test_point;
 pub mod unit_memory_history;
 pub mod unit_memory_kv;
 /// soldr#5134 — verified daemon process IDs, claim provenance, and lock state.

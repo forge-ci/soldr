@@ -671,3 +671,88 @@ fn pressure_keep_latest_trims_stale_generations_and_preserves_newest_and_locked(
         .iter()
         .any(|(p, r)| p == &locked_target && r == "active_cargo_lock"));
 }
+
+/// With a daemon owning the registry, a build lands between the listing and the
+/// removal.
+#[test]
+fn pressure_keeps_a_target_built_after_the_daemon_listed_it() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let target = make_target(&temp.path().join("dev"), "app");
+    let now = 1_800_000_000_i64;
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let listed = target.clone();
+    let volume = volume_key_or_empty(&target);
+    let inventory =
+        pressure_inventory_from_daemon(std::slice::from_ref(&volume), &OneVolume, now, move || {
+            let first = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            Ok(vec![crate::cache_lib::target_registry::TargetRow {
+                path: listed.clone(),
+                last_used: if first { now - 10 * 86_400 } else { now },
+            }])
+        })
+        .expect("inventory");
+    let entry = inventory.list().unwrap().remove(0);
+    let reread = inventory.get(&entry.path).unwrap().unwrap();
+    assert_eq!(reread.last_build_unix, now, "kept the stale row");
+}
+
+/// The row is read again with the Cargo lock held.
+#[test]
+fn pressure_rereads_the_row_with_the_cargo_lock_held() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dev = temp.path().join("dev");
+    let target = make_target(&dev, "app");
+    std::fs::write(target.join("debug/.cargo-lock"), b"").unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
+    std::fs::create_dir_all(&paths.root).unwrap();
+    let now = 1_800_000_000_i64;
+    let mut inventory = TargetInventory::open_in_memory().unwrap();
+    inventory
+        .record_build(&target, "vol-x", now - 10_000, GIB, false)
+        .unwrap();
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = held.clone();
+    inventory.set_recheck(move |copy, path| {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path.join("debug/.cargo-lock"))
+            .unwrap();
+        seen.lock()
+            .unwrap()
+            .push(try_lock_exclusive_owned(file).is_err());
+        // A build finished while the lock probe walked the tree.
+        copy.record_build(path, "vol-x", now, 0, false).unwrap();
+    });
+    let options = PressureOptions {
+        min_age_secs: 3_600,
+        dev_roots: vec![dev.clone()],
+        now_unix: now,
+        cooldown_secs: DEFAULT_NO_PROGRESS_COOLDOWN_SECS,
+        budget: Duration::from_secs(30),
+        exclude_tree: None,
+    };
+    let disk = MutableDiskProbe::new(1000 * GIB, 80 * GIB);
+    let report = reclaim_volume_from_shortlist(
+        &paths,
+        &inventory,
+        "vol-x",
+        &dev,
+        &AutoGcConfig::default(),
+        &disk,
+        &options,
+        None,
+        |_| {},
+    );
+    assert!(target.exists(), "{report:?}");
+    assert_eq!(*held.lock().unwrap(), vec![true]);
+}
+
+/// Every path is on the one volume it was keyed by at listing.
+struct OneVolume;
+
+impl VolumeProbe for OneVolume {
+    fn volume_key(&self, path: &Path) -> Option<String> {
+        Some(volume_key_or_empty(path))
+    }
+}
