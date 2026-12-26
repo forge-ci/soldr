@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""Verify bootstrap soldr and $source_soldr resolve aligned Forge codegen plugins (soldr#5474).
+
+When bootstrap ``soldr`` (used in ``Build ci-test driver``) and ``$source_soldr``
+(used in ``soldr ci-test``) resolve different Forge codegen plugin SHA-256
+digests (for example ``34a56b01...`` from Forge v0.2.2 vs ``845ee723...`` from
+Forge v0.2.3 in job 160834942598), Cargo stamps a different
+``SOLDR_CODEGEN_IDENTITY`` into every code-generating unit's dep-info and every
+``rustc`` zccache key misses (0.5% hit rate).
+
+All external inputs (build logs, ``forge-pins.json``, ``rustc -vV`` output, CLI
+flags) are eagerly parsed at the edge into frozen typed dataclasses
+(``CodegenIdentity`` -> ``CodegenAlignmentCheck``) and then evaluated by the
+pure ``evaluate_alignment()`` decision function.
+"""
+
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import NoReturn, cast
+
+STDLIB_PYTHON_FLOOR = (3, 10)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"check_codegen_plugin_alignment.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+FORGE_LINE_RE = re.compile(
+    r"soldr:\s*info:\s*codegen\s+backend=forge\s*"
+    r"\([^,)]+,\s*(?P<host>[^,\s)]+),\s*rustc\s+(?P<commit>[0-9a-fA-F]+|unknown),\s*"
+    r"plugin\s+sha256=(?P<sha256>[0-9a-fA-F]{64})\)"
+)
+LLVM_LINE_RE = re.compile(
+    r"soldr:\s*info:\s*codegen\s+backend=llvm\s*\((?P<detail>[^)]*)\)"
+)
+
+
+def _assert_never(value: NoReturn) -> NoReturn:
+    raise AssertionError(f"unexpected value: {value!r}")
+
+
+class CodegenBackend(Enum):
+    """Resolved rustc codegen backend reported by soldr."""
+
+    FORGE = "forge"
+    LLVM = "llvm"
+
+
+class AlignmentStatus(Enum):
+    """Pure classification returned by ``evaluate_alignment``."""
+
+    ALIGNED = "aligned"
+    DRIFT_PLUGIN_SHA256 = "drift_plugin_sha256"
+    DRIFT_BACKEND = "drift_backend"
+    MISSING_BOOTSTRAP = "missing_bootstrap"
+    MISSING_SOURCE = "missing_source"
+
+
+# stringly: edge
+def backend_wire(backend: CodegenBackend) -> str:
+    return backend.value
+
+
+# stringly: edge
+def status_wire(status: AlignmentStatus) -> str:
+    return status.value
+
+
+@dataclass(frozen=True)
+class RustcIdentity:
+    """Host triple and compiler commit hash parsed from ``rustc -vV``."""
+
+    host: str
+    commit_hash: str
+
+
+@dataclass(frozen=True)
+class CodegenIdentity:
+    """Codegen backend and Forge plugin SHA-256 resolved by one soldr binary."""
+
+    backend: CodegenBackend
+    plugin_sha256: str | None
+    host: str | None
+    rustc_commit: str | None
+    label: str
+
+
+@dataclass(frozen=True)
+class CodegenAlignmentCheck:
+    """Typed, eagerly parsed inputs to ``evaluate_alignment``."""
+
+    bootstrap: CodegenIdentity | None
+    source: CodegenIdentity | None
+    pinned_source: CodegenIdentity | None
+    strict: bool = False
+
+
+@dataclass(frozen=True)
+class AlignmentVerdict:
+    """Result of evaluating ``CodegenAlignmentCheck``."""
+
+    status: AlignmentStatus
+    exit_code: int
+    headline: str
+    detail: str
+
+
+def parse_rustc_version_text(text: str) -> RustcIdentity | None:
+    """Parse ``host:`` and ``commit-hash:`` lines from ``rustc -vV`` output."""
+    host: str | None = None
+    commit_hash: str | None = None
+    for raw_line in text.splitlines():
+        line = ANSI_RE.sub("", raw_line).strip()
+        if line.startswith("host: "):
+            host = line[len("host: ") :].strip()
+        elif line.startswith("commit-hash: "):
+            commit_hash = line[len("commit-hash: ") :].strip()
+    if not host or not commit_hash:
+        return None
+    return RustcIdentity(host=host, commit_hash=commit_hash)
+
+
+def parse_codegen_log_text(text: str, *, label: str) -> CodegenIdentity | None:
+    """Parse the last ``soldr: info: codegen backend=...`` line in a build log."""
+    found: CodegenIdentity | None = None
+    for raw_line in text.splitlines():
+        line = ANSI_RE.sub("", raw_line)
+        forge_match = FORGE_LINE_RE.search(line)
+        if forge_match is not None:
+            found = CodegenIdentity(
+                backend=CodegenBackend.FORGE,
+                plugin_sha256=forge_match.group("sha256").lower(),
+                host=forge_match.group("host"),
+                rustc_commit=forge_match.group("commit"),
+                label=label,
+            )
+            continue
+        if LLVM_LINE_RE.search(line) is not None:
+            found = CodegenIdentity(
+                backend=CodegenBackend.LLVM,
+                plugin_sha256=None,
+                host=None,
+                rustc_commit=None,
+                label=label,
+            )
+    return found
+
+
+def parse_forge_pin_for(
+    pins_json: str,
+    *,
+    host: str,
+    rustc_commit: str,
+    label: str = "forge-pins.json",
+) -> CodegenIdentity | None:
+    """Resolve the pinned Forge plugin SHA-256 from ``forge-pins.json``."""
+    raw: object = json.loads(pins_json)
+    if not isinstance(raw, list):
+        raise ValueError("forge-pins.json must be a JSON array")
+    rows = cast(list[object], raw)
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        row = cast(dict[object, object], item)
+        row_host = row.get("host")
+        row_commit = row.get("commit")
+        row_plugin = row.get("plugin")
+        if (
+            isinstance(row_host, str)
+            and isinstance(row_commit, str)
+            and isinstance(row_plugin, str)
+            and row_host == host
+            and row_commit == rustc_commit
+        ):
+            return CodegenIdentity(
+                backend=CodegenBackend.FORGE,
+                plugin_sha256=row_plugin.lower(),
+                host=row_host,
+                rustc_commit=row_commit,
+                label=label,
+            )
+    return None
+
+
+def _read_optional_text(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def parse_alignment_check(
+    *,
+    bootstrap_log: Path | None,
+    source_log: Path | None,
+    forge_pins: Path | None,
+    target: str | None,
+    rustc_version_file: Path | None,
+    strict: bool,
+) -> CodegenAlignmentCheck:
+    """Eagerly read and parse all files into a frozen ``CodegenAlignmentCheck``."""
+    bootstrap_text = _read_optional_text(bootstrap_log)
+    bootstrap = (
+        parse_codegen_log_text(bootstrap_text, label=str(bootstrap_log))
+        if bootstrap_text is not None
+        else None
+    )
+
+    source_text = _read_optional_text(source_log)
+    source = (
+        parse_codegen_log_text(source_text, label=str(source_log))
+        if source_text is not None
+        else None
+    )
+
+    rustc_text = _read_optional_text(rustc_version_file)
+    rustc_id = parse_rustc_version_text(rustc_text) if rustc_text is not None else None
+
+    resolved_host = (
+        (rustc_id.host if rustc_id is not None else None)
+        or (bootstrap.host if bootstrap is not None else None)
+        or (source.host if source is not None else None)
+        or target
+    )
+    resolved_commit = (
+        (rustc_id.commit_hash if rustc_id is not None else None)
+        or (bootstrap.rustc_commit if bootstrap is not None else None)
+        or (source.rustc_commit if source is not None else None)
+    )
+
+    pinned_source: CodegenIdentity | None = None
+    pins_text = _read_optional_text(forge_pins)
+    if (
+        pins_text is not None
+        and resolved_host is not None
+        and resolved_commit is not None
+    ):
+        pinned_source = parse_forge_pin_for(
+            pins_text,
+            host=resolved_host,
+            rustc_commit=resolved_commit,
+            label=str(forge_pins),
+        )
+
+    return CodegenAlignmentCheck(
+        bootstrap=bootstrap,
+        source=source,
+        pinned_source=pinned_source,
+        strict=strict,
+    )
+
+
+def _format_identity(identity: CodegenIdentity) -> str:
+    if identity.backend is CodegenBackend.FORGE:
+        digest = identity.plugin_sha256 or "<missing-sha256>"
+        return f"forge (plugin sha256={digest}, from {identity.label})"
+    if identity.backend is CodegenBackend.LLVM:
+        return f"llvm (from {identity.label})"
+    _assert_never(identity.backend)
+
+
+def _drift_verdict(
+    *,
+    status: AlignmentStatus,
+    strict: bool,
+    headline: str,
+    detail: str,
+) -> AlignmentVerdict:
+    return AlignmentVerdict(
+        status=status,
+        exit_code=1 if strict else 0,
+        headline=headline,
+        detail=detail,
+    )
+
+
+def evaluate_alignment(check: CodegenAlignmentCheck) -> AlignmentVerdict:
+    """Pure decision function on a parsed ``CodegenAlignmentCheck``."""
+    effective_source = check.source if check.source is not None else check.pinned_source
+
+    # If both a live source log and forge-pins.json are present, verify they agree.
+    if (
+        check.source is not None
+        and check.pinned_source is not None
+        and check.source.backend is CodegenBackend.FORGE
+        and check.pinned_source.backend is CodegenBackend.FORGE
+        and check.source.plugin_sha256 != check.pinned_source.plugin_sha256
+    ):
+        return _drift_verdict(
+            status=AlignmentStatus.DRIFT_PLUGIN_SHA256,
+            strict=check.strict,
+            headline=(
+                "Forge codegen plugin SHA-256 mismatch between $source_soldr "
+                "and forge-pins.json"
+            ),
+            detail=(
+                f"$source_soldr resolved {_format_identity(check.source)}, but "
+                f"pinned source expects {_format_identity(check.pinned_source)}."
+            ),
+        )
+
+    if check.bootstrap is None:
+        return AlignmentVerdict(
+            status=AlignmentStatus.MISSING_BOOTSTRAP,
+            exit_code=0,
+            headline="Forge codegen alignment check skipped (no bootstrap codegen log)",
+            detail=(
+                "No `soldr: info: codegen backend=...` line was observed for "
+                "bootstrap `soldr` (for example when a shared driver artifact "
+                "was reused)."
+            ),
+        )
+
+    if effective_source is None:
+        return AlignmentVerdict(
+            status=AlignmentStatus.MISSING_SOURCE,
+            exit_code=0,
+            headline="Forge codegen alignment check skipped (no source codegen identity)",
+            detail=(
+                "Neither a `$source_soldr` build log nor a matching "
+                "`forge-pins.json` entry was available for comparison."
+            ),
+        )
+
+    if check.bootstrap.backend is not effective_source.backend:
+        return _drift_verdict(
+            status=AlignmentStatus.DRIFT_BACKEND,
+            strict=check.strict,
+            headline=(
+                "Codegen backend mismatch between bootstrap `soldr` and `$source_soldr`"
+            ),
+            detail=(
+                f"bootstrap `soldr` used {_format_identity(check.bootstrap)}, "
+                f"while `$source_soldr` resolves {_format_identity(effective_source)}. "
+                "This changes SOLDR_CODEGEN_IDENTITY on every code-generating "
+                "unit and forces a cold rebuild across Cargo and zccache."
+            ),
+        )
+
+    if (
+        check.bootstrap.backend is CodegenBackend.FORGE
+        and check.bootstrap.plugin_sha256 != effective_source.plugin_sha256
+    ):
+        return _drift_verdict(
+            status=AlignmentStatus.DRIFT_PLUGIN_SHA256,
+            strict=check.strict,
+            headline=(
+                "Forge codegen plugin SHA-256 drift between bootstrap `soldr` "
+                "and `$source_soldr`"
+            ),
+            detail=(
+                f"bootstrap `soldr` used {_format_identity(check.bootstrap)}, "
+                f"while `$source_soldr` resolves {_format_identity(effective_source)}. "
+                "Different plugin SHA-256s rewrite SOLDR_CODEGEN_IDENTITY on "
+                "every crate and bust every rustc zccache key (soldr#5474). "
+                "Align the released/Dell bootstrap `soldr` binary with "
+                "crates/soldr-fetch/src/fetch/forge-pins.json."
+            ),
+        )
+
+    return AlignmentVerdict(
+        status=AlignmentStatus.ALIGNED,
+        exit_code=0,
+        headline="Forge codegen plugin alignment OK",
+        detail=(
+            f"bootstrap `soldr` ({_format_identity(check.bootstrap)}) matches "
+            f"`$source_soldr` ({_format_identity(effective_source)})."
+        ),
+    )
+
+
+# stringly: edge
+def render_report_json(check: CodegenAlignmentCheck, verdict: AlignmentVerdict) -> str:
+    """Serialize ``CodegenAlignmentCheck`` and ``AlignmentVerdict`` as JSON."""
+
+    def _encode(identity: CodegenIdentity | None) -> object:
+        if identity is None:
+            return None
+        return {
+            "backend": backend_wire(identity.backend),
+            "plugin_sha256": identity.plugin_sha256,
+            "host": identity.host,
+            "rustc_commit": identity.rustc_commit,
+            "label": identity.label,
+        }
+
+    payload: object = {
+        "status": status_wire(verdict.status),
+        "exit_code": verdict.exit_code,
+        "strict": check.strict,
+        "headline": verdict.headline,
+        "detail": verdict.detail,
+        "bootstrap": _encode(check.bootstrap),
+        "source": _encode(check.source),
+        "pinned_source": _encode(check.pinned_source),
+    }
+    return json.dumps(payload, indent=2) + "\n"
+
+
+def _is_drift(status: AlignmentStatus) -> bool:
+    if status in (
+        AlignmentStatus.DRIFT_PLUGIN_SHA256,
+        AlignmentStatus.DRIFT_BACKEND,
+    ):
+        return True
+    if status in (
+        AlignmentStatus.ALIGNED,
+        AlignmentStatus.MISSING_BOOTSTRAP,
+        AlignmentStatus.MISSING_SOURCE,
+    ):
+        return False
+    _assert_never(status)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--bootstrap-log",
+        type=Path,
+        default=None,
+        help="stderr log captured from bootstrap `soldr` (`Build ci-test driver`)",
+    )
+    parser.add_argument(
+        "--source-log",
+        type=Path,
+        default=None,
+        help="stderr log captured from `$source_soldr` (`soldr ci-test`)",
+    )
+    parser.add_argument(
+        "--forge-pins",
+        type=Path,
+        default=None,
+        help="path to crates/soldr-fetch/src/fetch/forge-pins.json",
+    )
+    parser.add_argument(
+        "--target",
+        default=None,
+        help="host target triple fallback when rustc -vV is not supplied",
+    )
+    parser.add_argument(
+        "--rustc-version-file",
+        type=Path,
+        default=None,
+        help="file containing `rustc -vV` output for pin lookup",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit 1 on codegen backend or plugin SHA-256 drift",
+    )
+    parser.add_argument(
+        "--json-out",
+        type=Path,
+        default=None,
+        help="optional path to write a machine-readable JSON verdict",
+    )
+    args = parser.parse_args(argv)
+
+    check = parse_alignment_check(
+        bootstrap_log=args.bootstrap_log,
+        source_log=args.source_log,
+        forge_pins=args.forge_pins,
+        target=args.target,
+        rustc_version_file=args.rustc_version_file,
+        strict=bool(args.strict),
+    )
+    verdict = evaluate_alignment(check)
+
+    if args.json_out is not None:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(
+            render_report_json(check, verdict),
+            encoding="utf-8",
+        )
+
+    if _is_drift(verdict.status):
+        annotation = "error" if check.strict else "warning"
+        print(f"::{annotation}::{verdict.headline}: {verdict.detail}")
+    else:
+        print(f"{verdict.headline}: {verdict.detail}")
+    return verdict.exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

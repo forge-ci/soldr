@@ -279,6 +279,17 @@ def main(argv: "list[str] | None" = None) -> int:
         default=None,
         help="write the summary that was evaluated to this file",
     )
+    parser.add_argument(
+        "--since-epoch",
+        type=float,
+        default=None,
+        help="scope fallback journal scans to files/records at or after this Unix epoch",
+    )
+    parser.add_argument(
+        "--since-file",
+        default=None,
+        help="path to a file containing the Unix epoch cutoff for fallback journal scans",
+    )
     args = parser.parse_args(argv)
 
     summary: dict | None = None
@@ -288,7 +299,12 @@ def main(argv: "list[str] | None" = None) -> int:
             print(error_line)
 
     if summary is None:
-        journal_files = analyze_compile_journal.discover_journal_files(args.paths)
+        since_epoch = analyze_compile_journal.parse_since_epoch(
+            args.since_epoch, args.since_file
+        )
+        journal_files = analyze_compile_journal.discover_journal_files(
+            args.paths, since_epoch=since_epoch
+        )
         if not journal_files:
             print(
                 "check_third_party_compiles: nothing to check — no compile "
@@ -309,6 +325,7 @@ def main(argv: "list[str] | None" = None) -> int:
             repo_root=repo_root,
             lockfiles=lockfiles,
             dedupe=True,
+            since_epoch=since_epoch,
         )
 
     if args.json_out:

@@ -10,9 +10,12 @@
 //! - **Shared runtime & maintenance:** started on the daemon's Tokio handle so
 //!   `console-subscriber` sees soldr and zccache tasks together, while soldr
 //!   owns the 5-minute / 24-hour disk-maintenance schedule.
-//! - **Identity & cache root:** uses product `soldr`, broker route as
-//!   `instance_id` (giving distinct writer locks per daemon image), and cache
-//!   root `<soldr_cache_root>/zccache/`.
+//! - **Identity & cache root:** uses product `soldr`, schema-keyed
+//!   `EmbeddedCacheSchema::CURRENT` as `instance_id` (sharing warm dep-graph
+//!   and artifact state across rebuilds with the same zccache schema while
+//!   isolating incompatible schemas; daemon socket/PID/route-claim isolation
+//!   stays per-binary under `SOLDR_BROKER_SERVICE`), and cache root
+//!   `<soldr_cache_root>/zccache/daemon-state/<schema>/`.
 //! - **Audit context:** [`SoldrZccacheService::compile`] assigns a synthetic
 //!   per-invocation `AuditId` (build-session correlation lives in daemon
 //!   `BuildSession{Start,End}` events).
@@ -264,8 +267,10 @@ impl SoldrZccacheService {
         (disk_limits, disk_policy): (DiskCacheLimits, EmbeddedDiskPolicy),
     ) -> Result<Self, EmbeddedServiceError> {
         let identity = derive_identity();
-        // Broker generations may share one Soldr root. The route-scoped host
-        // identity isolates their mutable zccache snapshots and writer locks.
+        // Share one schema-keyed store across daemon binary rebuilds that speak
+        // the same zccache schema (soldr#5474). Daemon sockets/PIDs stay
+        // per-route, while RootOwnershipGuard + CacheRootWriterLock serialize
+        // live writers.
         let prepare_started = std::time::Instant::now();
         let cache_root = node_cache::prepare_root(paths, &identity)?;
         let prepare_root_ms = prepare_started.elapsed().as_millis() as u64;
@@ -847,24 +852,21 @@ fn split_compiler_and_args(
     Ok((compiler, it.collect()))
 }
 
+#[path = "zccache_embedded_schema.rs"]
+mod schema;
+pub use schema::EmbeddedCacheSchema;
+
 fn derive_identity() -> HostIdentity {
-    let route = crate::daemon::backend_handle_adoption::broker_service_name().ok();
-    identity_for_route(route.as_deref())
+    identity_for_schema(EmbeddedCacheSchema::CURRENT)
 }
 
-fn identity_for_route(route: Option<&str>) -> HostIdentity {
-    let id = match route {
-        Some(route) => format!("embedded-v1-{route}"),
-        // Direct test helpers without a registered broker route still need a
-        // deterministic identity; production daemons receive their route in
-        // SOLDR_BROKER_SERVICE from the singleton broker.
-        None => format!("embedded-v1-soldr-v{}", crate::core::MANAGED_SHIM_VERSION),
-    };
-    HostIdentity {
-        product: "soldr".to_string(),
-        instance_id: id.clone(),
-        workspace_id: id,
-    }
+fn identity_for_schema(schema: EmbeddedCacheSchema) -> HostIdentity {
+    schema.host_identity()
+}
+
+/// Effective dep-graph snapshot path for the embedded backend (soldr#5474).
+pub fn embedded_depgraph_path(paths: &SoldrPaths) -> PathBuf {
+    EmbeddedCacheSchema::depgraph_path_in(&embedded_cache_root(paths))
 }
 
 /// Effective version directory used by the embedded backend. Keeping this in

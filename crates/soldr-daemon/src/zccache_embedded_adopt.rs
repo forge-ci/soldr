@@ -238,7 +238,10 @@ fn sibling_stores_largest_first(
         let is_generation = path
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("embedded-v1-"));
+            .is_some_and(|name| {
+                name.starts_with("embedded-v1-")
+                    && !name.starts_with(schema::EMBEDDED_SCHEMA_DIR_PREFIX)
+            });
         if !is_generation || path == stable_root {
             continue;
         }

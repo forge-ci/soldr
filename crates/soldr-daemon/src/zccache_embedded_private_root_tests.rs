@@ -105,25 +105,110 @@ fn identity_is_portable_across_cache_roots() {
 }
 
 #[test]
-fn identity_is_scoped_to_soldr_version() {
-    assert_eq!(
-        identity_for_route(None).instance_id,
-        format!("embedded-v1-soldr-v{}", crate::core::MANAGED_SHIM_VERSION)
+fn identity_is_keyed_by_cache_schema_not_binary_route() {
+    let schema = EmbeddedCacheSchema::CURRENT;
+    let identity = identity_for_schema(schema);
+    assert_eq!(identity.product, "soldr");
+    assert_eq!(identity.instance_id, schema.dir_name());
+    assert_eq!(identity.workspace_id, schema.dir_name());
+    assert!(
+        identity
+            .instance_id
+            .starts_with(schema::EMBEDDED_SCHEMA_DIR_PREFIX),
+        "schema directory name must start with {}: got {}",
+        schema::EMBEDDED_SCHEMA_DIR_PREFIX,
+        identity.instance_id
     );
 }
 
 #[test]
-fn broker_routes_have_distinct_private_cache_roots() {
+fn different_binary_hashes_with_same_schema_share_daemon_state_depgraph() {
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = SoldrPaths::with_root(temp.path().join("root"));
-    let a = identity_for_route(Some("soldr-daemon-image-a"));
-    let b = identity_for_route(Some("soldr-daemon-image-b"));
+    let binary_a = temp.path().join("soldr-commit-a");
+    let binary_b = temp.path().join("soldr-commit-b");
+    std::fs::write(&binary_a, b"soldr-binary-commit-a").unwrap();
+    std::fs::write(&binary_b, b"soldr-binary-commit-b").unwrap();
+
+    // Per-binary broker routes stay distinct so daemon socket/PID/route-claim
+    // separation is preserved across rebuilds.
+    let route_a = crate::daemon::backend_handle_adoption::broker_route_identity(&paths, &binary_a)
+        .expect("route a");
+    let route_b = crate::daemon::backend_handle_adoption::broker_route_identity(&paths, &binary_b)
+        .expect("route b");
+    assert_ne!(route_a.image_hash, route_b.image_hash);
     assert_ne!(
-        private_zccache_cache_root(&paths, &a),
-        private_zccache_cache_root(&paths, &b)
+        route_a.service_name, route_b.service_name,
+        "daemon socket/PID route names must stay isolated per executable hash"
     );
-    assert!(private_zccache_cache_root(&paths, &a)
-        .starts_with(paths.cache.join("zccache/daemon-state")));
+
+    // Yet both instances speak the same EmbeddedCacheSchema and therefore
+    // resolve the exact same daemon-state root and dep-graph path (soldr#5474).
+    let root_a =
+        crate::daemon::backend_handle_adoption::with_generation_key(&route_a.service_name, || {
+            private_zccache_cache_root(&paths, &derive_identity())
+        });
+    let root_b =
+        crate::daemon::backend_handle_adoption::with_generation_key(&route_b.service_name, || {
+            private_zccache_cache_root(&paths, &derive_identity())
+        });
+    assert_eq!(
+        root_a, root_b,
+        "two soldr binaries with different executable hashes and the same zccache schema must share daemon-state/"
+    );
+    assert_eq!(
+        EmbeddedCacheSchema::depgraph_path_in(&root_a),
+        EmbeddedCacheSchema::depgraph_path_in(&root_b),
+        "both soldr binaries must resolve the same depgraph/depgraph.bin path"
+    );
+    assert!(root_a.starts_with(paths.cache.join("zccache/daemon-state")));
+}
+
+#[test]
+fn incompatible_cache_schemas_isolate_daemon_state_roots() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("root"));
+    let current = EmbeddedCacheSchema::CURRENT;
+    let bumped_format = EmbeddedCacheSchema {
+        store_format_version: current.store_format_version + 1,
+        ..current
+    };
+    let bumped_protocol = EmbeddedCacheSchema {
+        zccache_protocol_version: current.zccache_protocol_version + 1,
+        ..current
+    };
+    let bumped_artifact = EmbeddedCacheSchema {
+        artifact_cache_schema_version: current.artifact_cache_schema_version + 1,
+        ..current
+    };
+    let current_root = private_zccache_cache_root(&paths, &identity_for_schema(current));
+    for other in [bumped_format, bumped_protocol, bumped_artifact] {
+        let other_root = private_zccache_cache_root(&paths, &identity_for_schema(other));
+        assert_ne!(
+            current_root, other_root,
+            "incompatible schema {other:?} must not share {current_root:?}"
+        );
+    }
+}
+
+#[test]
+fn adopt_never_adopts_incompatible_schema_directory() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join(".soldr"));
+    let parent = paths.cache.join("zccache").join("daemon-state");
+    let old_schema = parent.join("embedded-v1-schema-p25-c1");
+    let version = zccache::core::config::versioned_subdir();
+    std::fs::create_dir_all(old_schema.join(&version)).unwrap();
+    std::fs::write(old_schema.join(&version).join("index.bin"), vec![0_u8; 512]).unwrap();
+    adopt::record_lineage(&old_schema, Some("/ci/soldr"));
+
+    let new_schema = parent.join(EmbeddedCacheSchema::CURRENT.dir_name());
+    adopt::adopt_sibling_store(&paths, &new_schema, Some("/ci/soldr")).unwrap();
+    assert!(
+        !new_schema.exists(),
+        "adoption must never rename an incompatible schema store into the new schema root"
+    );
+    assert!(old_schema.exists());
 }
 
 #[test]
