@@ -347,22 +347,18 @@ async fn resolve_plan_inner(
     workspace_root: &Path,
     install_explicit_if_unmapped: bool,
 ) -> Result<DylintToolchainPlan, SoldrError> {
+    use crate::toolchain_floating::enforce_blessed_dylint_channel as enforce_blessed;
     let requested = requested_toolchain_channel(requested_channel, workspace_root)?;
-    // The retained / configured environment carries a full compiler identity,
-    // so reusing it skips both the catalogue fetch and the rustc probe. It is
-    // consulted only when it names the channel the precedence chain already
-    // selected: that is what makes an explicit `+toolchain` beat an inherited
-    // `SOLDR_DYLINT_TOOLCHAIN` (soldr#2945) while leaving the nested-invocation
-    // fast path — where the two always agree — exactly as it was.
+    let paths = crate::core::SoldrPaths::new()?;
+    // Reuse retained/configured identity only when it matches the selected channel (soldr#2945).
     if let Some(plan) = plan_from_environment_identity(requested.channel.as_deref())? {
-        // Attribute to the tier that *chose* the channel, not to the
-        // environment that merely happened to already know its identity.
+        enforce_blessed(workspace_root, &plan.channel, &paths)?;
         return Ok(plan.with_provenance(requested.provenance));
     }
-    let paths = crate::core::SoldrPaths::new()?;
     let (declared, provenance) = match requested.channel.as_deref().filter(|c| is_dated_nightly(c))
     {
         Some(ch) => {
+            enforce_blessed(workspace_root, ch, &paths)?;
             if requested.provenance == ChannelProvenance::LintLibraries {
                 crate::toolchain_floating::emit_dylint_upgrade_advisory(workspace_root, ch, &paths);
             }
@@ -399,10 +395,14 @@ async fn resolve_plan_inner(
             plan_from_installed_explicit_nightly,
             install_explicit_if_unmapped.then_some(install_and_observe_explicit_nightly),
         )?,
-        None => select_from_map(
-            &map?,
-            &requested_rust_version(requested.channel.as_deref())?,
-        )?,
+        None => {
+            let plan = select_from_map(
+                &map?,
+                &requested_rust_version(requested.channel.as_deref())?,
+            )?;
+            enforce_blessed(workspace_root, &plan.channel, &paths)?;
+            plan
+        }
     };
     Ok(plan.with_provenance(provenance))
 }

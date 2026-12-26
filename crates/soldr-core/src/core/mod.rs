@@ -150,11 +150,16 @@ pub use toolchain_manifest::{
     RustToolchainManifest, SoldrCookManifest, SoldrManifestSection, SoldrTestManifest,
 };
 pub use toolchain_policy::{
+    blessed_dylint_alternatives, blessed_rust_alternatives, check_blessed_dylint_selection,
+    check_blessed_rust_channel, check_blessed_rust_std, format_unblessed_error,
+    format_unblessed_warning, is_blessed_rust_channel, is_bundle_blessed_for_host,
     read_toolchain_policy, read_toolchain_policy_from_ancestors, resolve_toolchain, AxisOverride,
     DylintChannelPolicy, EffectiveChannelMode, FloatingChannelTrack, ManifestSource, PolicySource,
-    ResolutionSource, ResolvedToolchain, ToolchainChannelMode, ToolchainEnvOverrides,
-    ToolchainPolicy, ToolchainResolutionInputs, SOLDR_TOOLCHAIN_CHANNEL_ENV_VAR,
-    SOLDR_TOOLCHAIN_CHANNEL_SHA256_ENV_VAR,
+    ResolutionSource, ResolvedToolchain, ToolchainChannelMode, ToolchainConformanceMode,
+    ToolchainEnvOverrides, ToolchainPolicy, ToolchainResolutionInputs, UnblessedComponent,
+    UnblessedToolchainDiagnostic, BLESSED_TOOLCHAIN_POLICY_EXPIRES, BLESSED_TOOLCHAIN_POLICY_ID,
+    SOLDR_TOOLCHAIN_CHANNEL_ENV_VAR, SOLDR_TOOLCHAIN_CHANNEL_SHA256_ENV_VAR,
+    UNBLESSED_WARNING_BANNER_PREFIX,
 };
 pub use toolchain_resolve::{
     apply_implicit_rustup_home, apply_implicit_toolchain_homes, find_rust_toolchain_manifest,
@@ -295,6 +300,18 @@ pub enum SoldrError {
     /// Invalid toolchain, plugin, or driver configuration/version pin (soldr#5136).
     #[error("{message}")]
     InvalidConfiguration { message: String },
+    /// Requested Rust compiler, target `rust-std`, or Dylint bundle lacks a
+    /// blessed pre-compiled artifact under `POL-TOOLCHAIN-STRICT-Q1-2027`
+    /// (expires `2027-03-31`, soldr#5469).
+    #[error(
+        "{}",
+        toolchain_policy::format_unblessed_error(component, requested, blessed_alternatives)
+    )]
+    UnblessedToolchain {
+        component: UnblessedComponent,
+        requested: String,
+        blessed_alternatives: Vec<String>,
+    },
     #[error("{0}")]
     Other(String),
     /// An install would write into the read-only `SOLDR_TOOLCHAIN_LOWER`

@@ -26,7 +26,9 @@ use std::{
     time::Duration,
 };
 
-use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths, TargetTriple};
+use crate::core::{
+    suppress_windows_console_window, SoldrError, SoldrPaths, TargetTriple, ToolchainConformanceMode,
+};
 use crate::dylint_toolchain::{is_fully_qualified_nightly, DylintToolchainPlan};
 use crate::fetch::{DylintDriverRoot, DylintDriverVersion};
 use crate::resolve_toolchain_binary_for_channel;
@@ -470,17 +472,53 @@ fn prepend_command_paths(
     Ok(())
 }
 
+/// Validate that `(plan.channel, version)` has a blessed pre-compiled Dylint
+/// driver bundle for the host triple under `POL-TOOLCHAIN-STRICT-Q1-2027`
+/// (expires `2027-03-31`, soldr#5469).
+///
+/// Returns `Ok(true)` if an `allow-unblessed` warning banner was emitted,
+/// `Ok(false)` when blessed, or `Err(SoldrError::UnblessedToolchain)` under
+/// default `StrictBlessed`.
+pub(crate) fn check_blessed_driver_conformance(
+    plan: &DylintToolchainPlan,
+    version: DylintDriverVersion,
+    workspace_root: &Path,
+    paths: &SoldrPaths,
+) -> Result<bool, SoldrError> {
+    let version_str = version.to_string();
+    crate::toolchain_floating::enforce_blessed_dylint_channel_and_version(
+        workspace_root,
+        &plan.channel,
+        Some(&version_str),
+        paths,
+    )
+}
+
 /// Resolve a missing driver from soldr-toolchain before cargo-dylint can
 /// trigger its implicit source-build fallback.
 ///
-/// Binary-or-exit stays the default (soldr#2432/#2484). soldr#2945 adds the
-/// escape hatch the nested wrapper guard already honoured — the *same*
-/// variable, so a user who sets it once is not stopped twice by two guards
-/// that disagree about which switch turns them off.
+/// Under `POL-TOOLCHAIN-STRICT-Q1-2027` (expires `2027-03-31`, soldr#5469),
+/// `StrictBlessed` is the default: an unblessed Dylint bundle or a missing
+/// pre-compiled driver fails immediately with [`SoldrError::UnblessedToolchain`]
+/// instead of silently falling back to a cold source compile. Repositories
+/// opting out via `conformance = "allow-unblessed"` in `Cargo.toml` / `soldr.toml`
+/// emit a loud bold-yellow warning banner and may use Tier 2 / Tier 3 fallbacks.
 pub(crate) async fn ensure_prebuilt_driver(
     plan: &DylintToolchainPlan,
     paths: &SoldrPaths,
 ) -> Result<(), SoldrError> {
+    let workspace_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    ensure_prebuilt_driver_in(plan, &workspace_root, paths).await
+}
+
+pub(crate) async fn ensure_prebuilt_driver_in(
+    plan: &DylintToolchainPlan,
+    workspace_root: &Path,
+    paths: &SoldrPaths,
+) -> Result<(), SoldrError> {
+    let version = crate::toolchain_floating::driver_version_for_channel(&plan.channel, paths)?;
+    let warned = check_blessed_driver_conformance(plan, version, workspace_root, paths)?;
+
     // soldr#2436 vs. soldr#2349: classify the entry probe, because the two failure
     // verdicts want opposite responses. A driver that is missing (or
     // answers with the wrong identity) is what the fetch + build tiers
@@ -499,7 +537,6 @@ pub(crate) async fn ensure_prebuilt_driver(
     if !local_build_fallback_applies(verdict) {
         return Err(probe_error);
     }
-    let version = crate::toolchain_floating::driver_version_for_channel(&plan.channel, paths)?;
     let root = driver_root(paths, version);
     let (installed_from_catalogue, catalogue_outcome) =
         match crate::fetch::ensure_dylint_driver(paths, version, &plan.channel, &root).await {
@@ -538,6 +575,24 @@ pub(crate) async fn ensure_prebuilt_driver(
     // host, not a build input the local tier can improve on.
     if !local_build_fallback_applies(verdict) {
         return Err(catalogue_error);
+    }
+
+    // POL-TOOLCHAIN-STRICT-Q1-2027 (expires 2027-03-31, soldr#5469):
+    // never silently fall back to cold source-building a Dylint driver under
+    // default StrictBlessed mode; require explicit `*.toml` opt-out.
+    let conformance = crate::toolchain_floating::workspace_conformance_mode(workspace_root)?;
+    let missing_diag = crate::toolchain_floating::missing_prebuilt_dylint_diagnostic(
+        &plan.channel,
+        &version.to_string(),
+        paths,
+    );
+    match conformance {
+        ToolchainConformanceMode::StrictBlessed => return Err(missing_diag.into_error()),
+        ToolchainConformanceMode::AllowUnblessed => {
+            if !warned {
+                crate::toolchain_floating::emit_unblessed_warning(&missing_diag);
+            }
+        }
     }
 
     unpublished_driver_pin_check(plan, &version.to_string())?;

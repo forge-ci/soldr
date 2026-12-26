@@ -72,6 +72,11 @@ pub(crate) fn render_resolve_output(
     }
 
     writeln!(out, "channel_mode: {}", resolved.channel_mode.as_str())?;
+    writeln!(
+        out,
+        "conformance_mode: {}",
+        resolved.conformance_mode.as_str()
+    )?;
     writeln!(out, "requested_channel: {}", resolved.requested_channel)?;
     writeln!(out, "stable: {}", resolved.stable)?;
     writeln!(out, "nightly: {}", resolved.nightly)?;
@@ -99,6 +104,9 @@ pub(crate) fn render_resolve_output(
     }
     if let Some(advisory) = resolved.dylint_advisory.as_deref() {
         writeln!(out, "advisory: {advisory}")?;
+    }
+    if let Some(warning) = resolved.unblessed_warning.as_ref() {
+        writeln!(out, "unblessed_warning: {}", warning.message)?;
     }
     out.flush()?;
     Ok(())

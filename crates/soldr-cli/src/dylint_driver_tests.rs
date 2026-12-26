@@ -983,3 +983,105 @@ fn unpublished_driver_pin_only_warns_outside_clud() {
     let _clud = crate::EnvVarGuard::remove(crate::core::EnvKey::CludSessionId);
     unpublished_driver_pin_check(&sample_plan(), "6.6.0").expect("warning, not error");
 }
+
+// ---------------------------------------------------------------------
+// POL-TOOLCHAIN-STRICT-Q1-2027 (expires 2027-03-31, soldr#5469):
+// StrictBlessed refuses unsupported/legacy Dylint bundles before cold
+// source builds; *.toml `conformance = "allow-unblessed"` opts out.
+// ---------------------------------------------------------------------
+
+#[test]
+fn strict_blessed_driver_conformance_rejects_legacy_6_2_and_allows_active_6_6() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let workspace = temp.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+
+    // Active blessed 6.6.0-nightly-2026-11-13 passes with zero warnings.
+    let active_plan = DylintToolchainPlan::identity(
+        "nightly-2026-11-13-x86_64-unknown-linux-gnu".to_string(),
+        "1.102.0-nightly".to_string(),
+        "0123456789abcdef0123456789abcdef01234567".to_string(),
+    );
+    assert!(
+        !check_blessed_driver_conformance(
+            &active_plan,
+            DylintDriverVersion::new(6, 6, 0),
+            &workspace,
+            &paths,
+        )
+        .expect("blessed active bundle must succeed"),
+        "blessed active bundle must emit zero warnings"
+    );
+
+    // Legacy 6.2.0-nightly-2026-08-15 fails immediately with UnblessedToolchain.
+    let legacy_plan = DylintToolchainPlan::identity(
+        "nightly-2026-08-15-x86_64-unknown-linux-gnu".to_string(),
+        "1.99.0-nightly".to_string(),
+        "0123456789abcdef0123456789abcdef01234567".to_string(),
+    );
+    let err = check_blessed_driver_conformance(
+        &legacy_plan,
+        DylintDriverVersion::new(6, 2, 0),
+        &workspace,
+        &paths,
+    )
+    .expect_err("legacy 6.2.0 must fail under default StrictBlessed");
+    assert!(matches!(
+        err,
+        SoldrError::UnblessedToolchain {
+            component: crate::core::UnblessedComponent::DylintBundle,
+            ..
+        }
+    ));
+    let msg = err.to_string();
+    assert!(msg.contains("POL-TOOLCHAIN-STRICT-Q1-2027"), "{msg}");
+    assert!(msg.contains("6.6.0-nightly-2026-11-13"), "{msg}");
+
+    // Explicit Cargo.toml opt-out permits legacy 6.2.0 and reports warning emitted.
+    std::fs::write(
+        workspace.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.toolchain]\nconformance = \"allow-unblessed\"\n",
+    )
+    .unwrap();
+    assert!(
+        check_blessed_driver_conformance(
+            &legacy_plan,
+            DylintDriverVersion::new(6, 2, 0),
+            &workspace,
+            &paths,
+        )
+        .expect("AllowUnblessed must permit legacy 6.2.0"),
+        "AllowUnblessed must emit warning for legacy 6.2.0"
+    );
+}
+
+#[test]
+fn ensure_prebuilt_driver_refuses_legacy_6_2_before_network_or_source_build() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let workspace = temp.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+
+    let legacy_plan = DylintToolchainPlan::identity(
+        "nightly-2026-08-15-x86_64-unknown-linux-gnu".to_string(),
+        "1.99.0-nightly".to_string(),
+        "0123456789abcdef0123456789abcdef01234567".to_string(),
+    );
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let err = rt
+        .block_on(ensure_prebuilt_driver_in(&legacy_plan, &workspace, &paths))
+        .expect_err("ensure_prebuilt_driver_in must fail closed for unblessed 6.2.0");
+    assert!(matches!(
+        err,
+        SoldrError::UnblessedToolchain {
+            component: crate::core::UnblessedComponent::DylintBundle,
+            ..
+        }
+    ));
+}
