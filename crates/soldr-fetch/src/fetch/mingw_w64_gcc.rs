@@ -6,6 +6,7 @@
 //! relocatable package root with `bin/gcc.exe`, `bin/g++.exe`,
 //! binutils, headers, import libraries, and runtime DLLs.
 
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use std::path::{Path, PathBuf};
 
 use crate::core::{SoldrError, SoldrPaths};
@@ -242,7 +243,7 @@ pub fn runtime_dlls(bundle_root: &Path) -> Vec<PathBuf> {
 /// `.complete` marker; `package` is its extracted payload root.
 pub fn managed_restore_present(bundle_dir: &Path, package: &Path) -> bool {
     let has_tool = |tool: &str| bin_dir(package).join(exe_name(tool)).is_file();
-    bundle_dir.join(".complete").is_file()
+    bundle_dir.join(BUNDLE_STAMP).is_file()
         && has_tool("gcc")
         && has_tool("dlltool")
         && has_tool("windres")

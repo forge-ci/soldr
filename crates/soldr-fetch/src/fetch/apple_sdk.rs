@@ -8,6 +8,7 @@
 //!      by `(SDK version, SDK shape)` and sha256-verified before
 //!      extraction.
 
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -304,7 +305,7 @@ fn lower_sdk_dir_with_lower(
     lower: Option<&Path>,
 ) -> Option<PathBuf> {
     for lower_dir in super::toolchain_lower::bin_candidates_with_lower(paths, install_dir, lower) {
-        if cache_stamp_is_current(&lower_dir.join(".complete"), selection) {
+        if cache_stamp_is_current(&lower_dir.join(BUNDLE_STAMP), selection) {
             let expected = lower_dir.join(format!("MacOSX{}.sdk", selection.version));
             if let Ok(found) = find_extracted_sdk_dir(&lower_dir, &expected) {
                 if validate_extracted_sdk(&found).is_ok() {
@@ -324,7 +325,7 @@ async fn fetch_managed_sdk(
     paths.ensure_dirs()?;
     let selection = resolve_apple_sdk_selection(target_triple);
     let install_dir = install_dir_for_selection(paths, &selection);
-    let stamp = install_dir.join(".complete");
+    let stamp = install_dir.join(BUNDLE_STAMP);
     let expected_sdk_dir = sdk_dir_for_selection(paths, &selection);
 
     if cache_stamp_is_current(&stamp, &selection) {
@@ -406,7 +407,7 @@ async fn fetch_managed_sdk(
             .strip_prefix(&staging)
             .map_err(|_| SoldrError::Archive("Apple SDK path escaped staging directory".into()))?
             .to_path_buf();
-        std::fs::write(staging.join(".complete"), expected_cache_stamp(&selection))?;
+        std::fs::write(staging.join(BUNDLE_STAMP), expected_cache_stamp(&selection))?;
 
         // Promote only after extraction and validation have succeeded.  A
         // pre-existing install is moved aside rather than synchronously

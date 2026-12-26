@@ -28,6 +28,7 @@
 //! the runtime toolchain catalogue and rejects any digest mismatch before
 //! downloading.
 
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -115,7 +116,7 @@ pub async fn ensure_xwin_cache(
     // soldr#4319: serve a stamped xwin bundle from the read-only lower in place
     // (never mutating case aliases or consulting the catalogue).
     for lower_dir in super::toolchain_lower::root_candidates(paths, &install_dir) {
-        if lower_dir.join(".complete").is_file() {
+        if lower_dir.join(BUNDLE_STAMP).is_file() {
             if let Some(cache_dir) = resolve_xwin_cache_dir(&lower_dir) {
                 return Ok(BundleLocation::ReadOnlyLower(ReadOnlyLowerDir::new(
                     cache_dir,
@@ -130,7 +131,7 @@ pub async fn ensure_xwin_cache(
         &install_dir,
     );
     paths.ensure_dirs()?;
-    let stamp = install_dir.join(".complete");
+    let stamp = install_dir.join(BUNDLE_STAMP);
     if stamp.is_file() && case_aliases_stamp(&install_dir).is_file() {
         if let Some(cache_dir) = resolve_xwin_cache_dir(&install_dir) {
             return Ok(BundleLocation::WritableManaged(cache_dir));
@@ -197,7 +198,10 @@ pub async fn ensure_xwin_cache(
     // file on disk is `driverspecs.h`). On the case-sensitive Linux CI
     // filesystems that include fails fatally. Materialize the aliases
     // both directions before declaring the cache usable.
-    std::fs::write(staging.path().join(".complete"), MANAGED_XWIN_CACHE_VERSION)?;
+    std::fs::write(
+        staging.path().join(BUNDLE_STAMP),
+        MANAGED_XWIN_CACHE_VERSION,
+    )?;
     finish_case_aliases(staging.path(), &WritableManagedDir::new(staged_cache_dir))?;
     super::archive::promote_staged_tool_dir(staging.path(), &install_dir)?;
     let cache_dir = resolve_xwin_cache_dir(&install_dir)

@@ -12,6 +12,7 @@
 //! 3. Managed fetch from `https://ziglang.org/download/...`, cached under
 //!    `~/.soldr/bin/zig-<MANAGED_ZIG_VERSION>/`.
 
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -58,7 +59,7 @@ pub async fn ensure_zig(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
     // before touching writable dirs or the network.
     for lower_dir in super::toolchain_lower::bin_candidates(paths, &install_dir) {
         let lower_bin = managed_zig_binary_path(&lower_dir);
-        if lower_dir.join(".complete").is_file() && lower_bin.is_file() {
+        if lower_dir.join(BUNDLE_STAMP).is_file() && lower_bin.is_file() {
             if let Some(parent) = lower_bin.parent() {
                 return Ok(parent.to_path_buf());
             }
@@ -67,7 +68,7 @@ pub async fn ensure_zig(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
     super::toolchain_lower::record_lower_miss(paths, "zig", MANAGED_ZIG_VERSION, &install_dir);
     paths.ensure_dirs()?;
 
-    let stamp = install_dir.join(".complete");
+    let stamp = install_dir.join(BUNDLE_STAMP);
     let cached_bin = managed_zig_binary_path(&install_dir);
     if stamp.is_file() && cached_bin.is_file() {
         if let Some(parent) = cached_bin.parent() {
@@ -181,7 +182,7 @@ async fn install_pinned_zig(
             resolved.display()
         )));
     }
-    std::fs::write(staging.path().join(".complete"), MANAGED_ZIG_VERSION)?;
+    std::fs::write(staging.path().join(BUNDLE_STAMP), MANAGED_ZIG_VERSION)?;
     let staging_path = staging.persist();
     if let Err(error) = super::archive::promote_staged_tool_dir(&staging_path, install_dir) {
         let _ = std::fs::remove_dir_all(&staging_path);
@@ -317,7 +318,7 @@ fn install_zig_archive(bin_dir: &Path, archive: &Path, asset: &str) -> Result<Pa
     // Windows, where Unix mode bits are meaningless).
     let source = std::fs::metadata(&resolved)?.permissions();
     crate::platform::fs::permissions::make_executable_from(&resolved, &source)?;
-    std::fs::write(staging.path().join(".complete"), MANAGED_ZIG_VERSION)?;
+    std::fs::write(staging.path().join(BUNDLE_STAMP), MANAGED_ZIG_VERSION)?;
 
     let staging_path = staging.persist();
     if let Err(error) = super::archive::promote_staged_tool_dir(&staging_path, &install_dir) {
@@ -334,7 +335,7 @@ fn install_zig_archive(bin_dir: &Path, archive: &Path, asset: &str) -> Result<Pa
 
 fn completed_zig_dir(install_dir: &Path) -> Option<PathBuf> {
     let bin = managed_zig_binary_path(install_dir);
-    if install_dir.join(".complete").is_file() && bin.is_file() {
+    if install_dir.join(BUNDLE_STAMP).is_file() && bin.is_file() {
         bin.parent().map(Path::to_path_buf)
     } else {
         None

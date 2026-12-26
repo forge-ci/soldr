@@ -14,6 +14,7 @@
 //! 4. Returns the extracted sysroot root (`lib/`, `include/`,
 //!    `lib/pkgconfig/`).
 
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
 use kernal_api::hash::Sha256Hasher;
 use std::fs;
@@ -93,7 +94,7 @@ fn package_inventory(package: &Path) -> io::Result<String> {
 /// Record the inventory of a verified GNU/Linux package before publication.
 pub fn seal_gnu_linux_bundle(root: &Path) -> io::Result<()> {
     fs::write(
-        root.join(".complete"),
+        root.join(BUNDLE_STAMP),
         package_inventory(&root.join("package"))?,
     )
 }
@@ -124,7 +125,7 @@ pub async fn ensure_syslib_bundle(
     // in place without touching locks, writable dirs, or the catalogue.
     for lower_root in super::toolchain_lower::bin_candidates(paths, &install_root) {
         let lower_sysroot = lower_root.join("package");
-        let lower_stamp = lower_root.join(".complete");
+        let lower_stamp = lower_root.join(BUNDLE_STAMP);
         if bundle_hit(lib, &lower_sysroot, &lower_stamp) {
             return Ok(lower_sysroot);
         }
@@ -134,7 +135,7 @@ pub async fn ensure_syslib_bundle(
     let url = asset_url_for(lib, version, slug);
 
     let sysroot = install_root.join("package");
-    let stamp = install_root.join(".complete");
+    let stamp = install_root.join(BUNDLE_STAMP);
 
     if bundle_hit(lib, &sysroot, &stamp) {
         return Ok(sysroot);
@@ -210,7 +211,7 @@ pub async fn ensure_syslib_bundle(
         seal_gnu_linux_bundle(staging.path())?;
     } else {
         fs::write(
-            staging.path().join(".complete"),
+            staging.path().join(BUNDLE_STAMP),
             format!("{lib} {version} {slug}"),
         )?;
     }

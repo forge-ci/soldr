@@ -2,6 +2,7 @@
 //!
 //! Compose in a private staging tree, then rename under sdk/. Never overlay a
 //! running LLVM installation: other slots may be using its Linux/Darwin files.
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 
@@ -102,7 +103,7 @@ async fn ensure_from_index(
     let mut publish_parent = parent.clone();
     if root.exists() {
         let Err(why) = validate(&root, relative, &identity) else {
-            let _ = std::fs::write(parent.join(".complete"), format!("{identity}\n"));
+            let _ = std::fs::write(parent.join(BUNDLE_STAMP), format!("{identity}\n"));
             return Ok(root.join(relative));
         };
         // soldr#5000: a published tree that lost files after its rename (cache
@@ -162,12 +163,12 @@ async fn ensure_from_index(
         staging.path().join(LLVM_VERSION_RECORD),
         managed_llvm_version_tag(),
     )?;
-    std::fs::write(staging.path().join(".complete"), &identity)?;
+    std::fs::write(staging.path().join(BUNDLE_STAMP), &identity)?;
     validate(staging.path(), relative, &identity)?;
     crate::platform::fs::permissions::restore_mode(staging.path(), Some(0o755))?;
     std::fs::rename(staging.path(), &root)?;
     if publish_parent == parent {
-        let _ = std::fs::write(parent.join(".complete"), format!("{identity}\n"));
+        let _ = std::fs::write(parent.join(BUNDLE_STAMP), format!("{identity}\n"));
     }
     eprintln!(
         "soldr: trust: verified {} sha256={}",
@@ -282,7 +283,7 @@ fn recorded_lower_tree(parent: &Path, resource: &Path, relative: &str) -> Option
 /// Names the first failing check, so a damaged tree is diagnosable.
 fn validate(root: &Path, relative: &str, identity: &str) -> Result<(), SoldrError> {
     let resource = root.join(relative);
-    let failed = if std::fs::read_to_string(root.join(".complete"))
+    let failed = if std::fs::read_to_string(root.join(BUNDLE_STAMP))
         .ok()
         .as_deref()
         != Some(identity)

@@ -7,6 +7,7 @@
 //! an exact version override is set, verifies the row's SHA-256, and caches
 //! the extracted `package/lib` and `package/include` tree per target slug.
 
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use std::path::PathBuf;
 
 use super::manifest_lookup::{self, ManifestIndex};
@@ -127,7 +128,7 @@ async fn resolve_python_version_for_slug(
             for entry in entries.flatten() {
                 let version = entry.file_name().to_string_lossy().into_owned();
                 let bundle = entry.path().join(slug);
-                if bundle.join(".complete").is_file() && bundle.join("package").is_dir() {
+                if bundle.join(BUNDLE_STAMP).is_file() && bundle.join("package").is_dir() {
                     if let Some(key) = version_key(&version) {
                         lower_versions.push((key, version));
                     }
