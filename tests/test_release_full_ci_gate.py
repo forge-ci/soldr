@@ -176,15 +176,32 @@ def test_actual_recovery_publish_condition_requires_success(result: str) -> None
             release_plan.GateStage.AFTER_PYPI,
             release_plan.GateInputs(
                 plan=plan,
-                needs={
-                    "prepare": release_plan.JobResult.SUCCESS,
-                    "full_ci_gate": release_plan.parse_job_result(result),
-                    "pre_publish_gate": release_plan.JobResult.SUCCESS,
-                    "publish": release_plan.JobResult.SKIPPED,
-                    "verify_github_release": release_plan.JobResult.SKIPPED,
-                    "publish-pypi": release_plan.JobResult.SKIPPED,
-                },
-                needs_outputs={"pre_publish_gate": {"pre_publish_ok": "false"}},
+                needs=release_plan.ParsedNeeds(
+                    entries=(
+                        release_plan.NeedEntry(
+                            "prepare", release_plan.JobResult.SUCCESS
+                        ),
+                        release_plan.NeedEntry(
+                            "full_ci_gate", release_plan.parse_job_result(result)
+                        ),
+                        release_plan.NeedEntry(
+                            "pre_publish_gate",
+                            release_plan.JobResult.SUCCESS,
+                            outputs=(
+                                release_plan.OutputEntry("pre_publish_ok", "false"),
+                            ),
+                        ),
+                        release_plan.NeedEntry(
+                            "publish", release_plan.JobResult.SKIPPED
+                        ),
+                        release_plan.NeedEntry(
+                            "verify_github_release", release_plan.JobResult.SKIPPED
+                        ),
+                        release_plan.NeedEntry(
+                            "publish-pypi", release_plan.JobResult.SKIPPED
+                        ),
+                    )
+                ),
                 event=release_plan.DispatchEvent.WORKFLOW_DISPATCH,
                 force_pypi_publish=False,
                 cancelled=False,
