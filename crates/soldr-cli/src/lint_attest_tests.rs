@@ -6,8 +6,9 @@ fn fixture(body: &str) -> toml::Value {
 
 #[test]
 fn parse_expands_aliases_without_tools_on_path() {
-    let empty = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let _path = crate::EnvVarGuard::set(crate::core::EnvKey::Path, empty.path());
+    if crate::test_search_path::rerun_with_search_path("") {
+        return;
+    }
     let mut value = fixture(
         r#"schema = 1
 checks = [{ id = "rust/{target}/clippy", step = "clippy", targets = "cross" }]"#,
@@ -364,14 +365,15 @@ fn execution_transports_verdict_keys_and_persists_each_outcome() {
 fn offline_attestation_refuses_missing_plugins_without_fetching() {
     let _lock = crate::TEST_PROCESS_ENV_LOCK.lock();
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let _path = crate::EnvVarGuard::set(crate::core::EnvKey::Path, temp.path());
+    let search = Some(temp.path().as_os_str());
     let _offline = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrAttestOffline, "1");
     let paths = SoldrPaths::with_root(temp.path().join("state"));
     let runtime = kernal_api::rt::tokio::runtime::Runtime::new().unwrap();
     for sub in ["nextest", "dylint"] {
-        let outcome = runtime.block_on(crate::cargo_front_door::ensure_known_subcommand_tool(
+        let outcome = runtime.block_on(crate::cargo_front_door::ensure_known_subcommand_tool_in(
             &[sub.into(), "run".into()],
             &paths,
+            search,
         ));
         let message = match outcome {
             Err(err) => err.to_string(),
@@ -392,9 +394,10 @@ fn offline_attestation_refuses_missing_plugins_without_fetching() {
     ));
     std::fs::write(binary, "local installation").unwrap();
     let outcome = runtime
-        .block_on(crate::cargo_front_door::ensure_known_subcommand_tool(
+        .block_on(crate::cargo_front_door::ensure_known_subcommand_tool_in(
             &["nextest".into(), "run".into()],
             &paths,
+            search,
         ))
         .unwrap();
     assert!(outcome.bin_dirs.contains(&dir));

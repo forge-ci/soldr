@@ -231,10 +231,12 @@ fn prune_ephemeral_target_dir(base_target_dir: &Path, target_dir: &Path) {
 
 /// Resolve the workspace's base target directory without spawning `cargo metadata`.
 pub(crate) fn find_base_target_dir(cwd: &Path) -> PathBuf {
-    if let Some(explicit) = crate::core::EnvKey::CargoTargetDir
-        .get_os()
-        .filter(|v| !v.is_empty())
-    {
+    find_base_target_dir_from(cwd, crate::core::EnvKey::CargoTargetDir.get_os())
+}
+
+/// [`find_base_target_dir`] with `CARGO_TARGET_DIR` as an argument.
+fn find_base_target_dir_from(cwd: &Path, explicit: Option<std::ffi::OsString>) -> PathBuf {
+    if let Some(explicit) = explicit.filter(|v| !v.is_empty()) {
         let path = PathBuf::from(explicit);
         return if path.is_absolute() {
             path
