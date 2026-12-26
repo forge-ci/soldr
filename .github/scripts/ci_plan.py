@@ -53,9 +53,12 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from ci_path_policy import (  # noqa: E402  # pylint: disable=wrong-import-position
     parse_pull_request_range,
     pull_request_paths,
+)
+from ci_path_policy import (  # noqa: E402  # pylint: disable=wrong-import-position
     select as select_paths,
 )
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
