@@ -60,6 +60,7 @@ mod rsp_cache;
 mod rustc_codegen_backend_key;
 mod rustc_depinfo;
 mod rustc_link_key;
+mod rustc_passthrough_remap;
 mod server_ipc;
 mod session_errors;
 mod session_staged_attribution;

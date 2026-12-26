@@ -40,6 +40,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         dependency_mode,
         worktree_root,
         effective_args,
+        rustc_injected_remap_len,
         request_cache_key_root,
     } = match prepare_request_arguments(
         state,
@@ -117,6 +118,7 @@ pub(in crate::daemon::server::handle_compile) async fn handle_compile_request(
         &sid,
         &compiler,
         &effective_args,
+        rustc_injected_remap_len,
         args,
         cwd,
         worktree_root.as_ref(),

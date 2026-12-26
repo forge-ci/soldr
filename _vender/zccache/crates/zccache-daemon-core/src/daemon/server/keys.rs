@@ -396,19 +396,45 @@ pub(super) fn request_key_root(
     }
 }
 
+pub(super) struct EffectiveCompileArgs {
+    pub(super) args: Vec<String>,
+    /// Number of `--remap-path-prefix` argv elements auto-injected for a
+    /// rustc-like invocation (`0`, `2`, or `4`). Located at `args[..n]` for
+    /// `rustc`/`clippy-driver`, or `args[1..1 + n]` for `dylint-driver`.
+    pub(super) rustc_injected_remap_len: usize,
+}
+
+#[cfg(test)]
 pub(super) fn effective_compile_args(
-    mut expanded_args: Vec<String>,
+    expanded_args: Vec<String>,
     compiler_path: &Path,
     cwd: &Path,
     worktree_root: Option<&NormalizedPath>,
     client_env: Option<&[(String, String)]>,
 ) -> Vec<String> {
+    effective_compile_args_with_meta(expanded_args, compiler_path, cwd, worktree_root, client_env)
+        .args
+}
+
+pub(super) fn effective_compile_args_with_meta(
+    mut expanded_args: Vec<String>,
+    compiler_path: &Path,
+    cwd: &Path,
+    worktree_root: Option<&NormalizedPath>,
+    client_env: Option<&[(String, String)]>,
+) -> EffectiveCompileArgs {
     if !path_remap_auto_enabled(client_env) {
-        return expanded_args;
+        return EffectiveCompileArgs {
+            args: expanded_args,
+            rustc_injected_remap_len: 0,
+        };
     }
 
     let Some(root) = worktree_root else {
-        return expanded_args;
+        return EffectiveCompileArgs {
+            args: expanded_args,
+            rustc_injected_remap_len: 0,
+        };
     };
 
     let root_path = root.as_path();
@@ -417,7 +443,10 @@ pub(super) fn effective_compile_args(
     }
 
     if !compiler_supports_ffile_prefix_map(compiler_path) {
-        return expanded_args;
+        return EffectiveCompileArgs {
+            args: expanded_args,
+            rustc_injected_remap_len: 0,
+        };
     }
 
     // Inject the three siblings together. Modern clang treats
@@ -448,24 +477,30 @@ pub(super) fn effective_compile_args(
     }
 
     if auto_args.is_empty() {
-        return expanded_args;
+        return EffectiveCompileArgs {
+            args: expanded_args,
+            rustc_injected_remap_len: 0,
+        };
     }
 
     auto_args.reserve(expanded_args.len());
     auto_args.append(&mut expanded_args);
-    auto_args
+    EffectiveCompileArgs {
+        args: auto_args,
+        rustc_injected_remap_len: 0,
+    }
 }
 
-/// Rustc arm of [`effective_compile_args`]: the worktree-root remap, plus a
-/// remap of an `OUT_DIR` outside that root onto a per-unit destination so
-/// generated sources `include!`d from another checkout's target dir leave no
+/// Rustc arm of [`effective_compile_args_with_meta`]: the worktree-root remap,
+/// plus a remap of an `OUT_DIR` outside that root onto a per-unit destination
+/// so generated sources `include!`d from another checkout's target dir leave no
 /// absolute path in the outputs (zccache#2359).
 fn effective_rustc_args(
     mut expanded_args: Vec<String>,
     compiler_path: &Path,
     root_path: &Path,
     client_env: Option<&[(String, String)]>,
-) -> Vec<String> {
+) -> EffectiveCompileArgs {
     let mut injected = Vec::with_capacity(4);
     if !rust_args_have_remap_for_old(&expanded_args, root_path) {
         injected.push("--remap-path-prefix".to_string());
@@ -478,19 +513,214 @@ fn effective_rustc_args(
         }
     }
     if injected.is_empty() {
-        return expanded_args;
+        return EffectiveCompileArgs {
+            args: expanded_args,
+            rustc_injected_remap_len: 0,
+        };
     }
 
-    let mut effective = Vec::with_capacity(expanded_args.len() + injected.len());
+    let injected_len = injected.len();
+    let mut effective = Vec::with_capacity(expanded_args.len() + injected_len);
     if crate::compiler::is_dylint_driver(&compiler_path.to_string_lossy()) {
         if expanded_args.is_empty() {
-            return expanded_args;
+            return EffectiveCompileArgs {
+                args: expanded_args,
+                rustc_injected_remap_len: 0,
+            };
         };
         effective.push(expanded_args.remove(0));
     }
     effective.append(&mut injected);
     effective.append(&mut expanded_args);
-    effective
+    EffectiveCompileArgs {
+        args: effective,
+        rustc_injected_remap_len: injected_len,
+    }
+}
+
+/// Returns whether a rustc-like argv is an actual crate compilation (a single
+/// `.rs` source input with no probe/query flags such as `--version`, `-vV`,
+/// `--print`, `--help`, or `--explain`).
+pub(super) fn is_rustc_compile_invocation(compiler_path: &Path, args: &[String]) -> bool {
+    if !compiler_is_rustc_like(compiler_path) {
+        return false;
+    }
+    let rustc_args =
+        match crate::compiler::dylint_inner_rustc_args(&compiler_path.to_string_lossy(), args) {
+            Ok(Some((_inner, inner_args))) => inner_args,
+            Ok(None) => args,
+            Err(_) => return false,
+        };
+
+    let mut source_count = 0usize;
+    let mut after_double_dash = false;
+    let mut i = 0;
+    while i < rustc_args.len() {
+        let arg = rustc_args[i].as_str();
+        if !after_double_dash {
+            if arg == "--" {
+                after_double_dash = true;
+                i += 1;
+                continue;
+            }
+            if matches!(arg, "-h" | "--help" | "-V" | "--version" | "-vV" | "-Vv")
+                || arg == "--print"
+                || arg.starts_with("--print=")
+                || arg == "--explain"
+                || arg.starts_with("--explain=")
+            {
+                return false;
+            }
+            if matches!(
+                arg,
+                "-C" | "--codegen"
+                    | "-W"
+                    | "--warn"
+                    | "-A"
+                    | "--allow"
+                    | "-D"
+                    | "--deny"
+                    | "-F"
+                    | "--forbid"
+                    | "--force-warn"
+                    | "-Z"
+            ) {
+                if rustc_args.get(i + 1).is_some_and(|v| v == "help") {
+                    return false;
+                }
+                i += 2;
+                continue;
+            }
+            if let Some(rest) = arg
+                .strip_prefix("-C")
+                .or_else(|| arg.strip_prefix("--codegen="))
+                .or_else(|| arg.strip_prefix("-W"))
+                .or_else(|| arg.strip_prefix("--warn="))
+                .or_else(|| arg.strip_prefix("-A"))
+                .or_else(|| arg.strip_prefix("--allow="))
+                .or_else(|| arg.strip_prefix("-D"))
+                .or_else(|| arg.strip_prefix("--deny="))
+                .or_else(|| arg.strip_prefix("-F"))
+                .or_else(|| arg.strip_prefix("--forbid="))
+                .or_else(|| arg.strip_prefix("--force-warn="))
+                .or_else(|| arg.strip_prefix("-Z"))
+            {
+                if rest == "help" {
+                    return false;
+                }
+                i += 1;
+                continue;
+            }
+            let width =
+                crate::compiler::rustc_concurrency::rustc_concurrency_flag_width(rustc_args, i);
+            if width != 0 {
+                i += width;
+                continue;
+            }
+            if matches!(
+                arg,
+                "--edition"
+                    | "--crate-type"
+                    | "--crate-name"
+                    | "--emit"
+                    | "--out-dir"
+                    | "--target"
+                    | "--cap-lints"
+                    | "--extern"
+                    | "--error-format"
+                    | "--json"
+                    | "--color"
+                    | "--diagnostic-width"
+                    | "--sysroot"
+                    | "--cfg"
+                    | "--check-cfg"
+                    | "-o"
+                    | "-L"
+                    | "-l"
+                    | "--remap-path-prefix"
+                    | "--env-set"
+            ) {
+                i += 2;
+                continue;
+            }
+            if arg.starts_with('-') && !arg.starts_with("--") {
+                if arg == "-" {
+                    return false;
+                }
+                if !arg.starts_with("-L")
+                    && !arg.starts_with("-l")
+                    && !arg.starts_with("-o")
+                    && arg[1..].contains(['h', 'V'])
+                {
+                    return false;
+                }
+                i += 1;
+                continue;
+            }
+            if arg.starts_with('-') {
+                i += 1;
+                continue;
+            }
+        }
+        if !arg.ends_with(".rs") {
+            return false;
+        }
+        source_count += 1;
+        if source_count > 1 {
+            return false;
+        }
+        i += 1;
+    }
+    source_count == 1
+}
+
+/// Arguments to pass to `run_compiler_direct` for a rustc-like passthrough
+/// compile (`NonCacheable` crate types like `cdylib`, incomplete native inputs,
+/// etc.; soldr#5402).
+///
+/// Preserves the caller's `raw_args` (including `@response_file` tokens) while
+/// injecting the session's auto `--remap-path-prefix` flags so emitted `.rmeta`
+/// / `.rlib` artifacts do not embed checkout-specific paths and poison sibling
+/// worktrees. Probes (`--version`, `-vV`, `--print ...`, `--help`, `--explain`,
+/// stdin `-`) and non-rustc compilers always receive `raw_args` verbatim.
+pub(super) fn rustc_passthrough_args<'a>(
+    compiler_path: &Path,
+    raw_args: &'a [String],
+    effective_args: &'a [String],
+    rustc_injected_remap_len: usize,
+    require_compile_shape: bool,
+) -> std::borrow::Cow<'a, [String]> {
+    if rustc_injected_remap_len == 0 || !compiler_is_rustc_like(compiler_path) {
+        return std::borrow::Cow::Borrowed(raw_args);
+    }
+    if require_compile_shape && !is_rustc_compile_invocation(compiler_path, effective_args) {
+        return std::borrow::Cow::Borrowed(raw_args);
+    }
+
+    let compiler_str = compiler_path.to_string_lossy();
+    if crate::compiler::is_dylint_driver(&compiler_str) {
+        let Some(injected) = effective_args.get(1..1 + rustc_injected_remap_len) else {
+            return std::borrow::Cow::Borrowed(raw_args);
+        };
+        if raw_args.is_empty()
+            || crate::compiler::dylint_inner_rustc_args(&compiler_str, raw_args).is_err()
+        {
+            return std::borrow::Cow::Borrowed(effective_args);
+        }
+        let mut out = Vec::with_capacity(raw_args.len() + injected.len());
+        out.push(raw_args[0].clone());
+        out.extend_from_slice(injected);
+        out.extend_from_slice(&raw_args[1..]);
+        std::borrow::Cow::Owned(out)
+    } else {
+        let Some(injected) = effective_args.get(..rustc_injected_remap_len) else {
+            return std::borrow::Cow::Borrowed(raw_args);
+        };
+        let mut out = Vec::with_capacity(raw_args.len() + injected.len());
+        out.extend_from_slice(injected);
+        out.extend_from_slice(raw_args);
+        std::borrow::Cow::Owned(out)
+    }
 }
 
 pub(super) fn normalize_request_arg(arg: &str, key_root: Option<&Path>) -> String {
