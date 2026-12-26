@@ -37,6 +37,38 @@ pub fn replace(target: &str, dest: &Path, is_dir: bool) -> std::io::Result<()> {
     })
 }
 
+/// Atomically swap the entries at `a` and `b` (`RENAME_EXCHANGE`), so
+/// neither path is ever missing. Fails on filesystems without the flag,
+/// overlayfs among them.
+pub fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    const RENAME_EXCHANGE: libc::c_uint = 2;
+    let siblings = a != b && a.parent() == b.parent();
+    let a = std::ffi::CString::new(a.as_os_str().as_bytes())?;
+    let b = std::ffi::CString::new(b.as_os_str().as_bytes())?;
+    // SAFETY: both pointers are NUL-terminated strings that outlive the call.
+    let status = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            RENAME_EXCHANGE,
+        )
+    };
+    if status == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    // For distinct siblings, EINVAL can mean the filesystem lacks RENAME_EXCHANGE.
+    match error.raw_os_error() {
+        Some(libc::ENOSYS) => Err(std::io::ErrorKind::Unsupported.into()),
+        Some(libc::EINVAL) if siblings => Err(std::io::ErrorKind::Unsupported.into()),
+        _ => Err(error),
+    }
+}
+
 /// Remove a symlink itself (never its target).
 pub fn remove(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path)

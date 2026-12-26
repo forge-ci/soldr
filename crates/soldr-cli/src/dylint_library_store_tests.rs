@@ -1206,6 +1206,79 @@ fn scrub_promoted_fingerprints_never_follows_symlinks() {
     );
 }
 
+/// soldr#5286: a reader without the key lock must find the variant entry at
+/// every step of a promotion and of a duplicate retirement.
+#[test]
+fn variant_entry_stays_a_directory_at_every_migration_step() {
+    let probe = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let a = probe.path().join("a");
+    let b = probe.path().join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    match crate::platform::fs::links::exchange(&a, &b) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => return,
+        Err(error) => panic!("exchange probe failed: {error}"),
+    }
+    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let _clear_marker = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let store = paths
+        .root
+        .join("dylint/libraries/nightly-2026-11-13-x86_64-unknown-linux-gnu-909fca1f8b245539");
+    link_libraries_dir(&tmp.path().join("wt/target"), &store).unwrap();
+    seed::record_libraries(&store, &[PathBuf::from("dylints/ban_dirs_home_dir")]).unwrap();
+    let store = store.canonicalize().unwrap();
+
+    for (case, hash) in [
+        ("promote", "1111111111111111"),
+        ("retire", "2222222222222222"),
+    ] {
+        let variant = store.join(format!("ban_dirs_home_dir-{hash}"));
+        std::fs::create_dir_all(variant.join("release")).unwrap();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        swap::STEP_HOOK.with(|hook| {
+            let (seen, variant) = (seen.clone(), variant.clone());
+            *hook.borrow_mut() = Some(Box::new(move || {
+                seen.borrow_mut().push(variant.join("release").is_dir());
+            }));
+        });
+        let args = vec![
+            "build".to_string(),
+            "--target-dir".to_string(),
+            variant.to_string_lossy().into_owned(),
+        ];
+        let rewritten = prepare_nested_library_target_args(&paths, &args, true);
+        swap::STEP_HOOK.with(|hook| *hook.borrow_mut() = None);
+
+        assert!(rewritten.is_some(), "{case}: variant must migrate");
+        let seen = seen.borrow();
+        assert!(!seen.is_empty(), "{case}: hook never ran");
+        assert!(
+            seen.iter().all(|present| *present),
+            "{case}: variant entry was missing between steps: {seen:?}"
+        );
+    }
+}
+
+/// soldr#5286: the link staged at the canonical path by a promotion that died
+/// before its exchange must not block later promotions.
+#[test]
+fn a_leftover_staged_self_link_is_replaced() {
+    if !crate::platform::fs::links::REPLACE_IS_ATOMIC {
+        return; // no atomic swap on this host
+    }
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let parent = tmp.path().canonicalize().unwrap();
+    let canonical = parent.join("ban_dirs_home_dir");
+    crate::platform::fs::links::create("ban_dirs_home_dir", &canonical, true).unwrap();
+
+    assert!(sanitize_canonical_dir(&parent, &canonical));
+    assert!(std::fs::symlink_metadata(&canonical).is_err());
+}
+
 /// Security regression: broken multi-hop escaping symlinks and symlink loops
 /// at `<closure>/<crate>` are strictly rejected untouched.
 #[test]
