@@ -795,10 +795,11 @@ def _stage_nextest_list_all() -> list[str]:
 # system C compiler, linker or SDK (`system_c_compiler=False`, `sdk=False`
 # in the executor contract), and soldr ships no managed LLVM for an
 # x86_64-macOS host, so a native link cannot succeed there by construction
-# (`linker \`cc\` not found`, soldr#3846). They still run on the real
-# macos-15-intel lane, which has Xcode; only this guest skips them.
+# (`linker \`cc\` not found`, soldr#3846, soldr#5395). They still run on the
+# real macos-15-intel lane, which has Xcode; only this guest skips them.
 RECOVERY_NATIVE_LINK_TESTS = (
     "cold_first_compile::bare_check_verb_cold_on_an_explicit_root",
+    "contributor_mode::unreachable_broker_during_build_fails_fast_and_no_cache_allows_build",
 )
 
 

@@ -56,7 +56,9 @@ def test_cross_worktree_registration_trace_is_collected() -> None:
     ) in script
 
 
-def test_watchdog_symbol_smoke_uses_full_debug_info_and_real_gdb_attach() -> None:
+def test_watchdog_symbol_smoke_uses_line_tables_and_real_gdb_attach() -> None:
+    """soldr#5400: keep only line tables (`line-tables-only`) and `bt 64` so
+    debug info does not exhaust runner disk space (matching soldr#5387)."""
     script = dylint_acceptance.BASH
     assert "run_symbolized_watchdog_smoke" in script
     assert 'dump_one_pid "$command_pid"' in script
@@ -65,11 +67,46 @@ def test_watchdog_symbol_smoke_uses_full_debug_info_and_real_gdb_attach() -> Non
     assert "grep -Fq 'exe=/target/debug/soldr'" in script
     assert "grep -Eq 'soldr_(cli|daemon|core)::'" in script
     assert "grep -Eq 'crates/soldr-(cli|daemon|core)/src/[^ ]*\\.rs:[0-9]+'" in script
+    assert "thread apply all bt 64" in script
 
-    source = (
-        Path(__file__).parents[1] / ".github" / "scripts" / "dylint_cache_acceptance.py"
+    root = Path(__file__).parents[1]
+    cache_source = (
+        root / ".github" / "scripts" / "dylint_cache_acceptance.py"
     ).read_text(encoding="utf-8")
-    assert '"profile.dev.debug=2"' in source
+    cook_source = (
+        root / ".github" / "scripts" / "dylint_cook_acceptance.py"
+    ).read_text(encoding="utf-8")
+
+    assert 'profile.dev.debug="line-tables-only"' in cache_source
+    for name, src in (
+        ("dylint_cache_acceptance.py", cache_source),
+        ("dylint_cook_acceptance.py", cook_source),
+    ):
+        assert "profile.dev.debug=2" not in src, f"{name} must not set debug=2"
+        assert "CARGO_PROFILE_DEV_DEBUG=2" not in src, f"{name} must not set DEBUG=2"
+        assert "bt full" not in src, f"{name} must not pass `bt full` to gdb"
+
+
+def test_dylint_cache_workflow_passes_github_token_to_setup_uv() -> None:
+    """soldr#5400: authenticate setup-uv against GitHub API."""
+    import yaml
+
+    workflow_path = (
+        Path(__file__).parents[1]
+        / ".github"
+        / "workflows"
+        / "dylint-cache-acceptance.yml"
+    )
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["dylint-cache"]["steps"]
+    uv_steps = [
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+    ]
+    assert len(uv_steps) == 1
+    with_block = uv_steps[0].get("with") or {}
+    assert with_block.get("github-token") == "${{ github.token }}"
 
 
 def test_acceptance_uses_the_per_checkout_perf_runner_identity() -> None:

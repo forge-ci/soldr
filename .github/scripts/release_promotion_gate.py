@@ -122,7 +122,7 @@ def main() -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--candidate-sha", required=True)
     parser.add_argument(
-        "--repository", default=_env.get(EnvKey.GITHUB_REPOSITORY, "zackees/soldr")
+        "--repository", default=_env.get(EnvKey.GITHUB_REPOSITORY, "forge-ci/soldr")
     )
     parser.add_argument(
         "--build-matrix",

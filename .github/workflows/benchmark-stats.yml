@@ -183,18 +183,28 @@ jobs:
         working-directory: soldr
         run: bash bench/run_canaries.sh
 
-      # soldr#1166 — the previous "one big apt install" step spent ~15 min
-      # here because Azure's Ubuntu mirror ran at ~62 kB/s and python3-
-      # matplotlib pulled in scipy + numpy + blas + lapack + friends
-      # (~55 MB of debs). Split into two steps: matplotlib/Pillow come
-      # from PyPI wheels via uv (~30 s), sccache stays apt-pinned for
-      # measurement-reproducibility per #785/#790.
-      - name: Install pinned sccache (apt)
+      # soldr#1166, soldr#5399 — install matplotlib/Pillow from PyPI wheels via
+      # uv and sccache from a pinned, SHA-256-verified upstream static musl
+      # tarball rather than an Ubuntu-release-specific apt pin (which broke on
+      # Ubuntu 26.04 resolute runners while preserving measurement
+      # reproducibility per #785/#790).
+      - name: Install pinned sccache
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --allow-downgrades --no-install-recommends \
-            sccache=0.7.7-2ubuntu0.1
+          SCCACHE_VERSION="v0.23.0"
+          SCCACHE_ARCHIVE="sccache-${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          SCCACHE_SHA256="14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb"
+          SCCACHE_URL="https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/${SCCACHE_ARCHIVE}"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          curl -fsSL -o "$TMP_DIR/$SCCACHE_ARCHIVE" "$SCCACHE_URL"
+          printf '%s  %s\n' "$SCCACHE_SHA256" "$TMP_DIR/$SCCACHE_ARCHIVE" | sha256sum -c -
+          tar -xzf "$TMP_DIR/$SCCACHE_ARCHIVE" -C "$TMP_DIR"
+          BIN_DIR="$HOME/sccache/bin"
+          mkdir -p "$BIN_DIR"
+          install -m 0755 "$TMP_DIR/sccache-${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" "$BIN_DIR/sccache"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          "$BIN_DIR"/sccache --version
 
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2

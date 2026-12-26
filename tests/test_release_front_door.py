@@ -82,7 +82,7 @@ class FakeGit:
             rows = [{"number": self.open_attempt, "title": title}]
             out = json.dumps(rows if self.open_attempt else [])
         elif args[:3] == ["gh", "issue", "create"]:
-            out = "https://github.com/zackees/soldr/issues/4242\n"
+            out = "https://github.com/forge-ci/soldr/issues/4242\n"
         return subprocess.CompletedProcess(args, code, out, "")
 
     def dispatched(self) -> list[list[str]]:
@@ -251,3 +251,74 @@ def test_a_refusal_opens_no_attempt() -> None:
     git = FakeGit(tag_sha=OTHER)
     assert REL.main(["start", "--sha", SHA], run=git) == 1
     assert not [c for c in git.calls if c[:2] == ["gh", "issue"]]
+
+
+def test_release_front_door_targets_forge_ci_repo_and_avoids_search_lag() -> None:
+    """soldr#5397: query forge-ci/soldr directly before falling back to search."""
+    assert REL.REPO == "forge-ci/soldr"
+
+    title = REL.attempt_title("1.2.3", SHA)
+    calls: list[list[str]] = []
+
+    def runner(argv: Sequence[str]) -> subprocess.CompletedProcess:
+        args = list(argv)
+        calls.append(args)
+        # Simulate GitHub Search indexing lag: `--search` returns nothing, while
+        # the direct open-issue list sees the just-opened attempt issue.
+        if args[:3] == ["gh", "issue", "list"] and "--search" not in args:
+            payload = [
+                {"number": 999, "title": "unrelated open issue"},
+                {"number": 5361, "title": title},
+            ]
+            return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
+        if args[:3] == ["gh", "issue", "list"]:
+            return subprocess.CompletedProcess(args, 0, "[]", "")
+        raise AssertionError(f"unexpected command: {args}")
+
+    issue = REL.find_or_open_attempt("1.2.3", SHA, runner)
+    assert issue == 5361
+    assert len(calls) == 1
+    assert "--repo" in calls[0]
+    assert calls[0][calls[0].index("--repo") + 1] == "forge-ci/soldr"
+    assert "--search" not in calls[0]
+    assert "--limit" in calls[0]
+
+
+def test_find_or_open_attempt_falls_back_to_search_when_not_in_recent_list() -> None:
+    """soldr#5397: an older attempt beyond the direct list limit is still reused."""
+    title = REL.attempt_title("1.2.3", SHA)
+    calls: list[list[str]] = []
+
+    def runner(argv: Sequence[str]) -> subprocess.CompletedProcess:
+        args = list(argv)
+        calls.append(args)
+        if args[:3] == ["gh", "issue", "list"] and "--search" in args:
+            return subprocess.CompletedProcess(
+                args, 0, json.dumps([{"number": 5369, "title": title}]), ""
+            )
+        if args[:3] == ["gh", "issue", "list"]:
+            return subprocess.CompletedProcess(args, 0, "[]", "")
+        raise AssertionError(f"unexpected command: {args}")
+
+    assert REL.find_or_open_attempt("1.2.3", SHA, runner) == 5369
+    assert len(calls) == 2
+    for call in calls:
+        assert call[call.index("--repo") + 1] == "forge-ci/soldr"
+
+
+def test_release_scripts_default_github_repo_to_forge_ci_soldr() -> None:
+    """soldr#5397: no release helper falls back to the pre-transfer zackees/soldr."""
+    scripts = [
+        ROOT / "ci" / "release.py",
+        ROOT / ".github" / "scripts" / "release_completeness.py",
+        ROOT / ".github" / "scripts" / "release_detect.py",
+        ROOT / ".github" / "scripts" / "release_promotion_gate.py",
+        ROOT / ".github" / "scripts" / "release_publish.py",
+        ROOT / ".github" / "scripts" / "verify_github_release_assets.py",
+    ]
+    for path in scripts:
+        text = path.read_text(encoding="utf-8")
+        assert '"zackees/soldr"' not in text, f"stale repo default in {path.name}"
+        assert '"forge-ci/soldr"' in text, (
+            f"missing forge-ci/soldr default in {path.name}"
+        )

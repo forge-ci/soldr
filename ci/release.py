@@ -56,7 +56,7 @@ assert _GATE_SPEC and _GATE_SPEC.loader
 GATE = importlib.util.module_from_spec(_GATE_SPEC)
 _GATE_SPEC.loader.exec_module(GATE)
 
-REPO = "zackees/soldr"
+REPO = "forge-ci/soldr"
 CI_WORKFLOW = "ci.yml"
 RELEASE_WORKFLOW = "auto-release.yml"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -324,8 +324,23 @@ def attempt_directive(version: str, sha: str, targets: list[str]) -> str:
 def find_or_open_attempt(version: str, sha: str, run: Runner) -> int:
     """The open attempt issue for (version, SHA), opened when there is none."""
     title = attempt_title(version, sha)
-    out = _ok(
-        run,
+    # soldr#5397: query recent open issues directly before falling back to
+    # GitHub Search (`--search`), whose indexing lag can miss a freshly opened
+    # attempt and otherwise create duplicates.
+    for query in (
+        [
+            "gh",
+            "issue",
+            "list",
+            "--repo",
+            REPO,
+            "--state",
+            "open",
+            "--limit",
+            "100",
+            "--json",
+            "number,title",
+        ],
         [
             "gh",
             "issue",
@@ -339,10 +354,11 @@ def find_or_open_attempt(version: str, sha: str, run: Runner) -> int:
             "--json",
             "number,title",
         ],
-    )
-    for item in json.loads(out):
-        if item.get("title") == title:
-            return int(item["number"])
+    ):
+        out = _ok(run, query)
+        for item in json.loads(out):
+            if item.get("title") == title:
+                return int(item["number"])
     url = _ok(
         run,
         [

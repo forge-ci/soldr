@@ -50,7 +50,7 @@ CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "auto-release.yml"
 NPM_PACKAGE = "@zackees/soldr"
 PYPI_PROJECT = "soldr"
-GITHUB_REPO = _env.get(EnvKey.GITHUB_REPOSITORY, "zackees/soldr")
+GITHUB_REPO = _env.get(EnvKey.GITHUB_REPOSITORY, "forge-ci/soldr")
 
 # Wheel platform tag per canonical triple. Parity with the contract's
 # included targets is unit-tested; a new target must extend this table

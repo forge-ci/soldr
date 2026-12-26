@@ -60,7 +60,7 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GITHUB_REPO = _env.get(EnvKey.GITHUB_REPOSITORY, "zackees/soldr")
+GITHUB_REPO = _env.get(EnvKey.GITHUB_REPOSITORY, "forge-ci/soldr")
 
 VERSION_PATTERN = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$")
 
