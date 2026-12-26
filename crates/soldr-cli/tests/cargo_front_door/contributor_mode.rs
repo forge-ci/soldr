@@ -3,7 +3,6 @@
 
 use crate::common;
 use soldr_cli::core::{CommandEnvExt as _, EnvKey};
-use soldr_platform::wait;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -27,14 +26,17 @@ impl Project {
         )
         .expect("write manifest");
         fs::write(worktree.join("src/lib.rs"), "pub fn local() {}\n").expect("write source");
-        let git = wait::output_for(
-            Command::new("git")
-                .args(["init", "--quiet"])
-                .current_dir(&worktree),
-            wait::PROBE,
+        // An empty repository written by hand: the macOS Recovery replay
+        // guest has no git binary.
+        for dir in ["objects", "refs/heads"] {
+            fs::create_dir_all(worktree.join(".git").join(dir)).expect("create Git directory");
+        }
+        fs::write(worktree.join(".git/HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+        fs::write(
+            worktree.join(".git/config"),
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
         )
-        .expect("start git");
-        assert!(git.status.success(), "{git:?}");
+        .expect("write Git config");
         Self {
             root,
             home,
