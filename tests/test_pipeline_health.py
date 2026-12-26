@@ -45,32 +45,56 @@ def _make_runner(
     return _run
 
 
-def _runs_json(
-    items: Sequence[tuple[int, str, str, str, str]],
-) -> str:
-    """Build GitHub Actions workflow_runs JSON from (id, status, conclusion, title, url)."""
+@dataclass(frozen=True)
+class _RunSpec:
+    run_id: int
+    status: str
+    conclusion: str
+    title: str
+    url: str
+
+
+@dataclass(frozen=True)
+class _MqEventSpec:
+    pr_num: int
+    created_at: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class _CancelledCheckSpec:
+    pr_num: int
+    pr_title: str
+    check_name: str
+    conclusion: str
+    check_id: int
+    url: str
+
+
+def _runs_json(items: Sequence[_RunSpec]) -> str:
+    """Build GitHub Actions workflow_runs JSON from typed _RunSpec entries."""
     return json.dumps(
         {
             "workflow_runs": [
                 {
-                    "id": run_id,
+                    "id": item.run_id,
                     "name": "CI",
                     "event": "push",
                     "head_branch": "main",
                     "head_sha": "a" * 40,
-                    "status": status,
-                    "conclusion": conclusion,
-                    "display_title": title,
-                    "html_url": url,
+                    "status": item.status,
+                    "conclusion": item.conclusion,
+                    "display_title": item.title,
+                    "html_url": item.url,
                     "created_at": "2026-12-26T18:00:00Z",
                 }
-                for run_id, status, conclusion, title, url in items
+                for item in items
             ]
         }
     )
 
 
-def _mq_graphql(events: Sequence[tuple[int, str, str]]) -> str:
+def _mq_graphql(events: Sequence[_MqEventSpec]) -> str:
     return json.dumps(
         {
             "data": {
@@ -78,14 +102,17 @@ def _mq_graphql(events: Sequence[tuple[int, str, str]]) -> str:
                     "pullRequests": {
                         "nodes": [
                             {
-                                "number": pr_num,
+                                "number": ev.pr_num,
                                 "timelineItems": {
                                     "nodes": [
-                                        {"createdAt": created_at, "reason": reason}
+                                        {
+                                            "createdAt": ev.created_at,
+                                            "reason": ev.reason,
+                                        }
                                     ]
                                 },
                             }
-                            for pr_num, created_at, reason in events
+                            for ev in events
                         ]
                     }
                 }
@@ -94,9 +121,7 @@ def _mq_graphql(events: Sequence[tuple[int, str, str]]) -> str:
     )
 
 
-def _cancelled_graphql(
-    items: Sequence[tuple[int, str, str, str, int, str]],
-) -> str:
+def _cancelled_graphql(items: Sequence[_CancelledCheckSpec]) -> str:
     return json.dumps(
         {
             "data": {
@@ -104,8 +129,8 @@ def _cancelled_graphql(
                     "pullRequests": {
                         "nodes": [
                             {
-                                "number": pr_num,
-                                "title": pr_title,
+                                "number": item.pr_num,
+                                "title": item.pr_title,
                                 "commits": {
                                     "nodes": [
                                         {
@@ -114,10 +139,10 @@ def _cancelled_graphql(
                                                     "contexts": {
                                                         "nodes": [
                                                             {
-                                                                "name": check_name,
-                                                                "conclusion": conclusion,
-                                                                "databaseId": check_id,
-                                                                "detailsUrl": url,
+                                                                "name": item.check_name,
+                                                                "conclusion": item.conclusion,
+                                                                "databaseId": item.check_id,
+                                                                "detailsUrl": item.url,
                                                             }
                                                         ]
                                                     }
@@ -127,7 +152,7 @@ def _cancelled_graphql(
                                     ]
                                 },
                             }
-                            for pr_num, pr_title, check_name, conclusion, check_id, url in items
+                            for item in items
                         ]
                     }
                 }
@@ -144,7 +169,7 @@ def _green_routes() -> list[_Route]:
                 0,
                 _runs_json(
                     [
-                        (
+                        _RunSpec(
                             1001,
                             "completed",
                             "success",
@@ -162,7 +187,7 @@ def _green_routes() -> list[_Route]:
                 0,
                 _runs_json(
                     [
-                        (
+                        _RunSpec(
                             1002,
                             "completed",
                             "success",
@@ -180,14 +205,14 @@ def _green_routes() -> list[_Route]:
                 0,
                 _runs_json(
                     [
-                        (
+                        _RunSpec(
                             1003,
                             "completed",
                             "failure",
                             "Release dry run abcdef",
                             "https://github.com/forge-ci/soldr/actions/runs/1003",
                         ),
-                        (
+                        _RunSpec(
                             1004,
                             "completed",
                             "success",
@@ -220,7 +245,9 @@ def _green_routes() -> list[_Route]:
             ph.CommandOutput(
                 0,
                 # An ejection older than 24h must be ignored.
-                _mq_graphql([(5100, "2026-12-24T12:00:00Z", "MERGE_CONFLICT")]),
+                _mq_graphql(
+                    [_MqEventSpec(5100, "2026-12-24T12:00:00Z", "MERGE_CONFLICT")]
+                ),
                 "",
             ),
         ),
@@ -249,21 +276,21 @@ def test_degraded_daily_scheduled_streak_exits_one() -> None:
                 0,
                 _runs_json(
                     [
-                        (
+                        _RunSpec(
                             2003,
                             "completed",
                             "failure",
                             "Bench",
                             "https://github.com/forge-ci/soldr/actions/runs/2003",
                         ),
-                        (
+                        _RunSpec(
                             2002,
                             "completed",
                             "failure",
                             "Bench",
                             "https://github.com/forge-ci/soldr/actions/runs/2002",
                         ),
-                        (
+                        _RunSpec(
                             2001,
                             "completed",
                             "failure",
@@ -295,14 +322,14 @@ def test_degraded_weekly_scheduled_streak_exits_one() -> None:
                 0,
                 _runs_json(
                     [
-                        (
+                        _RunSpec(
                             3002,
                             "completed",
                             "timed_out",
                             "win-gnu",
                             "https://github.com/forge-ci/soldr/actions/runs/3002",
                         ),
-                        (
+                        _RunSpec(
                             3001,
                             "completed",
                             "failure",
@@ -333,7 +360,7 @@ def test_degraded_cancelled_open_pr_checks_exits_one() -> None:
                 0,
                 _cancelled_graphql(
                     [
-                        (
+                        _CancelledCheckSpec(
                             5412,
                             "feat: something",
                             "CI Pre / Cache janitor",
@@ -366,7 +393,7 @@ def test_red_main_ci_exits_two() -> None:
                 0,
                 _runs_json(
                     [
-                        (
+                        _RunSpec(
                             4001,
                             "completed",
                             "failure",
@@ -396,8 +423,8 @@ def test_red_merge_queue_two_ejections_in_24h_exits_two() -> None:
                 0,
                 _mq_graphql(
                     [
-                        (5401, "2026-12-26T10:00:00Z", "CHECKS_FAILED"),
-                        (5402, "2026-12-26T15:00:00Z", "CHECKS_FAILED"),
+                        _MqEventSpec(5401, "2026-12-26T10:00:00Z", "CHECKS_FAILED"),
+                        _MqEventSpec(5402, "2026-12-26T15:00:00Z", "CHECKS_FAILED"),
                     ]
                 ),
                 "",
@@ -420,7 +447,7 @@ def test_red_auto_release_and_duplicate_attempt_issues_exit_two() -> None:
                 0,
                 _runs_json(
                     [
-                        (
+                        _RunSpec(
                             5001,
                             "completed",
                             "failure",

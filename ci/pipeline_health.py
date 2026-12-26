@@ -941,9 +941,15 @@ def _gh_api(
     return runner([gh_bin, "api", endpoint, *extra_args], timeout)
 
 
-def _split_repo(repo: str) -> tuple[str, str]:
+@dataclass(frozen=True)
+class _RepoSlug:
+    owner: str
+    name: str
+
+
+def _split_repo(repo: str) -> _RepoSlug:
     owner, _, name = repo.partition("/")
-    return owner, name
+    return _RepoSlug(owner=owner, name=name)
 
 
 _MERGE_QUEUE_GRAPHQL = """
@@ -1028,7 +1034,8 @@ def _fetch_graphql(
     *,
     gh_bin: str = "gh",
 ) -> str | None:
-    owner, name = _split_repo(repo)
+    slug = _split_repo(repo)
+    owner, name = slug.owner, slug.name
     out = _gh_api(
         runner,
         "graphql",
