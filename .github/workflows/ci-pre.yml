@@ -23,6 +23,9 @@ on:
       check-owner-attestation:
         type: boolean
         default: false
+      check-pr-python:
+        type: boolean
+        default: false
       # soldr#5391: ci.yml passes run-janitor=false so PRs and main pushes
       # never enter the shared `cache-janitor` concurrency group inside CI runs
       # (where supersession cancelled CI Pre / Cache janitor). cache-budget.yml
@@ -58,7 +61,7 @@ jobs:
       verified: ${{ steps.verify.outputs.verified }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
+        if: ${{ inputs.check-pr-python }}
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
@@ -69,16 +72,25 @@ jobs:
             /src/soldr/_env.py
             /src/soldr/_env_keys.py
             /src/soldr/_process.py
+            *.py
+            !/_vender/zccache/
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
+        if: ${{ inputs.check-pr-python }}
         with:
           repository: zackees/ci.yml
           ref: 47c89d9af474b8e8a70ad2ebde6b423adf6f4e8a
           path: .ci-lint
           sparse-checkout: ci_lint
           persist-credentials: false
+      # Scan PR files as data from the pinned tool checkout. The policy has
+      # zero allowances; a PR must not be able to grant itself a baseline.
+      - name: Check Python records and subprocess policy (PY-002, PY-003)
+        id: python-policy
+        if: ${{ inputs.check-pr-python }}
+        working-directory: .ci-lint
+        run: python3 -m ci_lint py lint --root .. --exclude '_vender/zccache/**'
       - name: Verify required lint receipts on the exact PR head
         id: verify
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}

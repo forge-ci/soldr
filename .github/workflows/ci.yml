@@ -107,6 +107,7 @@ jobs:
     uses: ./.github/workflows/ci-pre.yml
     with:
       check-owner-attestation: true
+      check-pr-python: ${{ github.event.pull_request.number != null }}
       run-janitor: false
     permissions:
       contents: read

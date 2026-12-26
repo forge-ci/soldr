@@ -91,6 +91,41 @@ def test_ci_pre_installs_nothing_and_is_fast() -> None:
         assert all(step["with"]["sparse-checkout"] for step in checkouts), job_id
 
 
+def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
+    # #5428: an unattested PR reached the heavy lint runner before PY-002 failed.
+    workflow = _load("ci-pre.yml")
+    inputs = _triggers(workflow)["workflow_call"]["inputs"]
+    assert inputs["check-pr-python"] == {"type": "boolean", "default": False}
+    steps = workflow["jobs"]["owner-attestation"]["steps"]
+    head, tool, policy, verifier = steps
+    assert policy["id"] == "python-policy"
+    assert verifier["id"] == "verify"
+    assert all(
+        step["if"] == "${{ inputs.check-pr-python }}" for step in (head, tool, policy)
+    )
+    assert head["with"]["ref"] == "${{ github.event.pull_request.head.sha }}"
+    assert "*.py" in head["with"]["sparse-checkout"].splitlines()
+    assert head["with"]["sparse-checkout-cone-mode"] is False
+    assert tool["with"]["repository"] == "zackees/ci.yml"
+    assert tool["with"]["ref"] in (REPO_ROOT / "ci.toml").read_text(encoding="utf-8")
+    assert policy["working-directory"] == tool["with"]["path"] == ".ci-lint"
+    assert (
+        policy["run"]
+        == "python3 -m ci_lint py lint --root .. --exclude '_vender/zccache/**'"
+    )
+    assert not policy.get("continue-on-error")
+    jobs = _load("ci.yml")["jobs"]
+    admission = jobs["owner-attestation"]["with"]
+    assert admission["check-owner-attestation"] is True
+    assert (
+        admission["check-pr-python"]
+        == "${{ github.event.pull_request.number != null }}"
+    )
+    assert jobs["ci-mode"]["needs"] == "owner-attestation"
+    for name in ("lint", "python-tests", "build-linux-x64"):
+        assert "ci-mode" in jobs[name]["needs"]
+
+
 def test_cache_control_never_executes_pr_authored_helper_with_write_token() -> None:
     for job_id in ("cache-janitor", "cache-budget"):
         job = _load("ci-pre.yml")["jobs"][job_id]
