@@ -103,7 +103,7 @@ pub(super) fn remove_dangling_link(link: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn try_lock_key(store: &Path) -> std::io::Result<Option<LockFile>> {
+pub(super) fn try_lock_key(store: &Path) -> std::io::Result<Option<LockFile>> {
     try_lock(open_lock(&key_lock_path(store))?)
 }
 
