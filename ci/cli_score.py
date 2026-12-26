@@ -181,11 +181,16 @@ class Decision:
     layouts: dict[str, Layout]
 
 
+_BASELINE_LAYOUT = "baseline"
+_FACADE_CRATE = "soldr-cli"
+_INDEX_KEY = "index"
+
+
 def score(root: Path, plan: dict) -> Decision:
     weights = plan.get("weights", WEIGHTS)
     if not weights or not all(math.isfinite(v) and v > 0 for v in weights.values()):
         raise ValueError("provide positive finite weights")
-    if not plan["layouts"] or "baseline" in plan["layouts"]:
+    if not plan["layouts"] or _BASELINE_LAYOUT in plan["layouts"]:
         raise ValueError("provide a named alternative to baseline")
     layouts = {
         name: evaluate(root, spec, weights) for name, spec in plan["layouts"].items()
@@ -238,7 +243,7 @@ def sibling(
 ) -> Sibling:
     name = cut["package"]
     deps = cut["ready_after"]
-    if "soldr-cli" in deps or name == "soldr-cli":
+    if _FACADE_CRATE in deps or name == _FACADE_CRATE:
         raise ValueError("only independent sibling cuts are supported")
     released = max((ready(libs[d], starts) for d in deps), default=0.0)
     duration = number(cut["duration"])
@@ -281,14 +286,14 @@ def model(root: Path, plan: dict) -> dict[str, Estimate]:
     sample = read(root / plan["sample"])
     units = sample["report"]["units"]
     libs = {u["package"]: u for u in units if not u["target"]}
-    starts = {u["index"]: u["start"] for u in units if "index" in u}
-    cli = libs["soldr-cli"]
+    starts = {u[_INDEX_KEY]: u["start"] for u in units if _INDEX_KEY in u}
+    cli = libs[_FACADE_CRATE]
     tail = number(sample["wall"] - cli["start"] - cli["duration"])
     overhead = number(plan["overhead"])
     jobs = plan["jobs"]
     if not isinstance(jobs, int) or jobs < 1:
         raise ValueError("jobs must be a positive integer")
-    if "baseline" in plan["layouts"]:
+    if _BASELINE_LAYOUT in plan["layouts"]:
         raise ValueError("baseline is reserved for the unmodified layout")
     results = {"baseline": schedule(cli, tail, [], jobs)}
     for name, layout in plan["layouts"].items():

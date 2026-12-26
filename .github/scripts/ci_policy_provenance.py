@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -37,13 +38,47 @@ def _path(value: Any) -> str:
     return value
 
 
+class GitObjectKind(Enum):
+    TREE = "tree"
+    BLOB = "blob"
+    COMMIT = "commit"
+
+
+class GitFileMode(Enum):
+    TREE = "040000"
+    FILE = "100644"
+    EXECUTABLE = "100755"
+    SYMLINK = "120000"
+    SUBMODULE = "160000"
+
+
+@dataclass(frozen=True)
+class _GitEntryType:
+    kind: GitObjectKind
+    mode: GitFileMode
+
+
+def parse_git_entry_type(kind: object, mode: object) -> _GitEntryType | None:
+    if kind == "tree" and mode == "040000":
+        return _GitEntryType(GitObjectKind.TREE, GitFileMode.TREE)
+    if kind == "blob" and mode == "100644":
+        return _GitEntryType(GitObjectKind.BLOB, GitFileMode.FILE)
+    if kind == "blob" and mode == "100755":
+        return _GitEntryType(GitObjectKind.BLOB, GitFileMode.EXECUTABLE)
+    if kind == "blob" and mode == "120000":
+        return _GitEntryType(GitObjectKind.BLOB, GitFileMode.SYMLINK)
+    if kind == "commit" and mode == "160000":
+        return _GitEntryType(GitObjectKind.COMMIT, GitFileMode.SUBMODULE)
+    return None
+
+
 @dataclass(frozen=True)
 class TreeEntry:
     """One Git tree row: path, object kind, file mode and object SHA."""
 
     path: str
-    kind: str
-    mode: str
+    kind: GitObjectKind
+    mode: GitFileMode
     sha: str
 
 
@@ -65,16 +100,10 @@ def _entries(evidence: dict, expected_sha: str) -> list[TreeEntry]:
         if path in seen:
             raise ValueError("duplicate path in tree inventory")
         seen.add(path)
-        kind, mode = row["type"], row["mode"]
-        if (kind, mode) not in (
-            ("tree", "040000"),
-            ("blob", "100644"),
-            ("blob", "100755"),
-            ("blob", "120000"),
-            ("commit", "160000"),
-        ):
+        parsed = parse_git_entry_type(row["type"], row["mode"])
+        if parsed is None:
             raise ValueError("unrecognized Git tree entry")
-        result.append(TreeEntry(path, kind, mode, _sha(row["sha"])))
+        result.append(TreeEntry(path, parsed.kind, parsed.mode, _sha(row["sha"])))
     return result
 
 
@@ -124,11 +153,12 @@ def verify_policy_trees(  # noqa: C901
         }
         for path in sorted(paths):
             old, new = base.get(path), proposed.get(path)
-            if old == new and old and old.kind == "tree":
+            if old == new and old and old.kind is GitObjectKind.TREE:
                 continue
             checked.append(path)
             if any(
-                entry and entry.mode in ("120000", "160000") for entry in (old, new)
+                entry and entry.mode in (GitFileMode.SYMLINK, GitFileMode.SUBMODULE)
+                for entry in (old, new)
             ):
                 failures.append(f"{path}: policy symlink or submodule is unsupported")
             if old != new:

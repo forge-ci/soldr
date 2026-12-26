@@ -35,14 +35,40 @@ import re
 import statistics
 import sys
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 
 # Dependency-free capture also works when this script is invoked by absolute path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# pylint: disable-next=wrong-import-position,wrong-import-order
+from _ci_domain import (  # noqa: E402 -- source-relative bootstrap precedes this import
+    GitHubEvent,
+    JobConclusion,
+    JobStatus,
+    parse_github_event,
+    parse_job_conclusion,
+    parse_job_status,
+)
+
 # pylint: disable-next=wrong-import-position
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     checked_output,
 )
+
+
+class _PageKey(Enum):
+    WORKFLOW_RUNS = "workflow_runs"
+    JOBS = "jobs"
+
+
+def parse_page_key(raw: str) -> _PageKey | None:
+    if raw == "workflow_runs":
+        return _PageKey.WORKFLOW_RUNS
+    if raw == "jobs":
+        return _PageKey.JOBS
+    return None
+
 
 PAGE_SIZE = 100
 EVENT_WINDOW_SECONDS = 120
@@ -76,7 +102,7 @@ def pages(api, endpoint, key, params=None):
         count = data.get("total_count")
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             raise ValueError(f"{endpoint}: missing or invalid total_count")
-        if key == "workflow_runs" and count >= 1000:
+        if parse_page_key(key) is _PageKey.WORKFLOW_RUNS and count >= 1000:
             raise ValueError(
                 f"{endpoint}: search reaches GitHub's 1000-run limit; narrow the time range"
             )
@@ -125,7 +151,8 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
         raise ValueError("empty SHA")
     if weights is not None and any(value <= 0 for value in weights.values()):
         raise ValueError("weights must be positive")
-    if event == "workflow_dispatch":
+    parsed_event = parse_github_event(event)
+    if parsed_event is GitHubEvent.WORKFLOW_DISPATCH:
         if anchor_run_id is None:
             raise ValueError("workflow_dispatch requires an anchor run ID")
         if not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
@@ -180,7 +207,7 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
         run
         for run in event_runs
         if anchor_time is None
-        or event == "workflow_dispatch"
+        or parsed_event is GitHubEvent.WORKFLOW_DISPATCH
         or abs((parse_time(run["created_at"]) - anchor_time).total_seconds())
         <= EVENT_WINDOW_SECONDS
     ]
@@ -204,13 +231,14 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
     descendants = [
         run
         for run in descendants
-        if run["event"] == "workflow_run" and parse_time(run["created_at"]) >= earliest
+        if parse_github_event(run["event"]) is GitHubEvent.WORKFLOW_RUN
+        and parse_time(run["created_at"]) >= earliest
     ]
     runs = list({run["id"]: run for run in [*runs, *descendants]}.values())
     parents = {
         run["id"]: parse_parent_receipt(run.get("display_title"), run["id"])
         for run in runs
-        if run["event"] == "workflow_run"
+        if parse_github_event(run["event"]) is GitHubEvent.WORKFLOW_RUN
     }
     # Receipts provide causation, not just a shared SHA or timestamp. Include
     # transitive descendants even hours after the direct event's anchor.
@@ -225,8 +253,8 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
     unknown_weights = []
     for run in sorted(runs, key=lambda item: item["id"]):
         if (
-            event != "workflow_dispatch"
-            and run["event"] != "workflow_run"
+            parsed_event is not GitHubEvent.WORKFLOW_DISPATCH
+            and parse_github_event(run["event"]) is not GitHubEvent.WORKFLOW_RUN
             and run["head_sha"] != sha
         ):
             continue  # Defensive against an API filter regression.
@@ -260,7 +288,7 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
             continue
         if run["id"] in parents:
             info["trigger_run_id"] = parents[run["id"]]
-        if run["status"] != "completed":
+        if parse_job_status(run["status"]) is not JobStatus.COMPLETED:
             raise ValueError(
                 f"run {run['id']} is not completed; rerun after it finishes"
             )
@@ -273,7 +301,7 @@ def collect_sha(api, repo, sha, event, *, weights=None, anchor_run_id=None):  # 
                 # Skipped jobs never allocate a runner. GitHub may still
                 # attach synthetic timestamps; retain their coverage outcome
                 # without charging that span or assigning a runner weight.
-                if job.get("conclusion") == "skipped":
+                if parse_job_conclusion(job.get("conclusion")) is JobConclusion.SKIPPED:
                     duration, timestamp_skew = 0, 0
                 else:
                     duration, timestamp_skew = seconds(

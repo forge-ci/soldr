@@ -95,6 +95,7 @@ import sys
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
+from enum import Enum
 from typing import Any, Protocol
 
 # Loaded with importlib.util.spec_from_file_location rather than a package
@@ -167,12 +168,30 @@ class IntervalLike(Protocol):
         ...
 
 
+class CompilerKind(Enum):
+    CC = "cc"
+    RUSTC = "rustc"
+
+
+class CompileOutcome(Enum):
+    HIT = "hit"
+    MISS = "miss"
+
+
+def parse_compile_outcome(raw: str) -> CompileOutcome | None:
+    if raw == "hit":
+        return CompileOutcome.HIT
+    if raw == "miss":
+        return CompileOutcome.MISS
+    return None
+
+
 @dataclass(frozen=True)
 class Slot:
     """One `(kind, outcome)` accumulator key."""
 
-    kind: str
-    outcome: str
+    kind: CompilerKind
+    outcome: CompileOutcome
 
 
 @dataclass(frozen=True)
@@ -219,7 +238,7 @@ class HitMiss:
 class MissReason:
     """How many attributed miss records carried one `miss_reason`."""
 
-    reason: str
+    detail: str
     count: int
 
 
@@ -284,7 +303,7 @@ class Measurement:
                 row.name: {"hit": row.hit, "miss": row.miss}
                 for row in getattr(self, field)
             }
-        wire["miss_reasons"] = {row.reason: row.count for row in self.miss_reasons}
+        wire["miss_reasons"] = {row.detail: row.count for row in self.miss_reasons}
         return wire
 
 
@@ -354,7 +373,7 @@ def measure(
         }
     )
 
-    slots = [Slot(kind, outcome) for kind in _KINDS for outcome in _OUTCOMES]
+    slots = [Slot(kind, outcome) for kind in CompilerKind for outcome in CompileOutcome]
     counts: dict[Slot, int] = dict.fromkeys(slots, 0)
     wall_seconds: dict[Slot, float] = dict.fromkeys(slots, 0.0)
     intervals: dict[Slot, list[IntervalLike]] = {slot: [] for slot in slots}
@@ -363,37 +382,41 @@ def measure(
     source_miss: Counter[str] = Counter()
     tree_hit: Counter[str] = Counter()
     tree_miss: Counter[str] = Counter()
-    units: dict[str, set[str]] = {"hit": set(), "miss": set()}
+    units: dict[CompileOutcome, set[str]] = {
+        CompileOutcome.HIT: set(),
+        CompileOutcome.MISS: set(),
+    }
 
     for record in attributed:
         # Only `hit`/`miss` participate in by_kind/totals; any other outcome
         # (e.g. `link_miss`) is still counted in `attributed_records` above
         # but excluded here -- it is neither a cache hit nor a compile in
         # the strict sense the two cost metrics are answering for.
-        if record.outcome not in _OUTCOMES:
+        outcome = parse_compile_outcome(record.outcome_label)
+        if outcome is None:
             continue
         # pylint: disable-next=protected-access
         is_cc = analyze_compile_journal._is_native_compiler(record.compiler)
-        key = Slot("cc" if is_cc else "rustc", record.outcome)
+        key = Slot(CompilerKind.CC if is_cc else CompilerKind.RUSTC, outcome)
         counts[key] += 1
         wall_seconds[key] += (record.latency_ns or 0) / 1e9
         # pylint: disable-next=protected-access
         interval = analyze_compile_journal._interval(record)
         if interval is not None:
             intervals[key].append(interval)
-        if record.outcome == "miss" and record.miss_reason:
-            miss_reasons[record.miss_reason] += 1
+        if outcome is CompileOutcome.MISS and record.miss_cause:
+            miss_reasons[record.miss_cause] += 1
         # Provenance, so a total that spans two archived builds cannot be
         # mistaken for one build's cost -- see the module docstring.
-        if record.outcome == "hit":
+        if outcome is CompileOutcome.HIT:
             source_hit[record.source] += 1
             tree_hit[record.tree] += 1
         else:
             source_miss[record.source] += 1
             tree_miss[record.tree] += 1
-        units[record.outcome].add(record.crate_name)
+        units[outcome].add(record.crate_name)
 
-    def bucket(kind: str, outcome: str) -> KindOutcome:
+    def bucket(kind: CompilerKind, outcome: CompileOutcome) -> KindOutcome:
         slot = Slot(kind, outcome)
         return KindOutcome(
             count=counts[slot],
@@ -402,12 +425,20 @@ def measure(
         )
 
     by_kind = ByKind(
-        cc=KindBuckets(hit=bucket("cc", "hit"), miss=bucket("cc", "miss")),
-        rustc=KindBuckets(hit=bucket("rustc", "hit"), miss=bucket("rustc", "miss")),
+        cc=KindBuckets(
+            hit=bucket(CompilerKind.CC, CompileOutcome.HIT),
+            miss=bucket(CompilerKind.CC, CompileOutcome.MISS),
+        ),
+        rustc=KindBuckets(
+            hit=bucket(CompilerKind.RUSTC, CompileOutcome.HIT),
+            miss=bucket(CompilerKind.RUSTC, CompileOutcome.MISS),
+        ),
     )
 
-    cc_miss, rustc_miss = Slot("cc", "miss"), Slot("rustc", "miss")
-    cc_hit, rustc_hit = Slot("cc", "hit"), Slot("rustc", "hit")
+    cc_miss = Slot(CompilerKind.CC, CompileOutcome.MISS)
+    rustc_miss = Slot(CompilerKind.RUSTC, CompileOutcome.MISS)
+    cc_hit = Slot(CompilerKind.CC, CompileOutcome.HIT)
+    rustc_hit = Slot(CompilerKind.RUSTC, CompileOutcome.HIT)
     miss_records = counts[cc_miss] + counts[rustc_miss]
     hit_records = counts[cc_hit] + counts[rustc_hit]
     miss_wall = wall_seconds[cc_miss] + wall_seconds[rustc_miss]
@@ -443,12 +474,12 @@ def measure(
         by_source=_split(source_hit, source_miss),
         by_tree=_split(tree_hit, tree_miss),
         unit_overlap=UnitOverlap(
-            miss_units=len(units["miss"]),
-            hit_units=len(units["hit"]),
-            both=len(units["miss"] & units["hit"]),
+            miss_units=len(units[CompileOutcome.MISS]),
+            hit_units=len(units[CompileOutcome.HIT]),
+            both=len(units[CompileOutcome.MISS] & units[CompileOutcome.HIT]),
         ),
         miss_reasons=[
-            MissReason(reason=reason, count=count)
+            MissReason(detail=reason, count=count)
             for reason, count in sorted(miss_reasons.items())
         ],
         totals=totals,
@@ -534,7 +565,7 @@ def render_text(summary: Measurement) -> str:  # noqa: C901
     lines.append("miss reasons (attributed miss records):")
     if summary.miss_reasons:
         for row in summary.miss_reasons:
-            lines.append(f"  {row.reason}: {row.count}")
+            lines.append(f"  {row.detail}: {row.count}")
     else:
         lines.append("  (none)")
 

@@ -91,10 +91,25 @@ def test_python_env_flag_ok_escape_and_definition_site() -> None:
     assert _boundary.python_in_scope("ci/push_rust_lint.py")
 
 
-def test_python_baseline_ratchet_catches_growth_and_staleness() -> None:
-    check = _boundary.check_python_baseline(
-        _boundary.PythonFlagCounts({"ci/a.py": 2, "ci/new.py": 1}),
-        _boundary.PythonFlagCounts({"ci/a.py": 1, "ci/b.py": 2}),
+def test_workspace_has_zero_python_violations() -> None:
+    assert _boundary.scan_python(REPO_ROOT) == {}
+
+
+def test_python_zero_tolerance_fails_unconditionally(monkeypatch: Any) -> None:
+    fake_findings = _boundary.PythonFindingsByFile(
+        {
+            "ci/bad.py": [
+                _boundary.PythonFlagFinding(
+                    line=12, detail="direct env == 'true'/'false' comparison"
+                )
+            ]
+        }
     )
-    assert len(check.violations) == 2
-    assert check.stale == ("ci/b.py: 2 -> 0",)
+    monkeypatch.setattr(_boundary_dynamic, "violations", lambda: [])
+    monkeypatch.setattr(_boundary_dynamic, "scan_python", lambda _root: fake_findings)
+    assert _boundary.main([]) == 1
+
+    monkeypatch.setattr(
+        _boundary_dynamic, "scan_python", lambda _root: _boundary.PythonFindingsByFile()
+    )
+    assert _boundary.main([]) == 0

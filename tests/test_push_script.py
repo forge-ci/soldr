@@ -158,7 +158,7 @@ def test_push_rust_lint_skips_cross_dylint_on_non_platform_rust_changes(
         ROOT,
         ["crates/soldr-cli/src/lint_steps.rs"],
     )
-    assert plan.skip_reason is not None
+    assert plan.skip_note is not None
     assert plan.skipped_count == 2
     # Longest first (soldr#4779): both host passes, then the matrix passes.
     assert [(c.tool, c.target) for c in plan.checks] == [
@@ -174,7 +174,7 @@ def test_push_rust_lint_skips_cross_dylint_on_non_platform_rust_changes(
         ROOT,
         ["crates/soldr-platform/src/lib.rs"],
     )
-    assert full.skip_reason is None
+    assert full.skip_note is None
     assert full.skipped_count == 0
     assert len(full.checks) == 6
 
@@ -196,7 +196,7 @@ def test_push_rust_lint_skips_every_check_when_no_change_reaches_rust(
     )
     assert plan.checks == ()
     assert plan.skipped_count == 4
-    assert plan.skip_reason is not None
+    assert plan.skip_note is not None
 
     for changed in (None, [], ["ci/push_rust_lint.py"], ["src/soldr/__init__.py"]):
         assert len(runner.select_checks(targets, host, ROOT, changed).checks) >= 3

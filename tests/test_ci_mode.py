@@ -303,23 +303,23 @@ def test_label_changes_recompute_mode_on_same_head_sha() -> None:
     event = {"pull_request": {"head": {"sha": SHA}, "labels": labels}}
     assert MODE.select_mode(
         "pull_request", event, "", author_permission="write"
-    ) == MODE.ModeSelection("minimal", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.MINIMAL, SHA)
     labels.append({"name": "ci-test"})
     assert MODE.select_mode(
         "pull_request", event, "", author_permission="write"
-    ) == MODE.ModeSelection("test", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.TEST, SHA)
     labels.append({"name": "ci-full"})
     assert MODE.select_mode(
         "pull_request", event, "", author_permission="write"
-    ) == MODE.ModeSelection("full", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.FULL, SHA)
     labels.pop()
     assert MODE.select_mode(
         "pull_request", event, "", author_permission="write"
-    ) == MODE.ModeSelection("test", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.TEST, SHA)
     labels.pop()
     assert MODE.select_mode(
         "pull_request", event, "", author_permission="write"
-    ) == MODE.ModeSelection("minimal", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.MINIMAL, SHA)
 
 
 def test_ci_test_adds_the_linux_x64_e2e_cell_without_the_full_matrix() -> None:
@@ -329,14 +329,16 @@ def test_ci_test_adds_the_linux_x64_e2e_cell_without_the_full_matrix() -> None:
 
 def test_dispatch_requires_full_sha_and_push_is_linux_only() -> None:
     assert MODE.select_mode("workflow_dispatch", {}, SHA) == MODE.ModeSelection(
-        "full", SHA
+        MODE.CiMode.FULL, SHA
     )
     # A main push must not fan out to hosted macOS/Windows-arm runners: the
     # full matrix is the exact-SHA dispatch (release gate), nightly or ci-full.
     assert MODE.select_mode("push", {"after": SHA}, "") == MODE.ModeSelection(
-        "test", SHA
+        MODE.CiMode.TEST, SHA
     )
-    assert MODE.select_mode("schedule", {}, SHA) == MODE.ModeSelection("full", SHA)
+    assert MODE.select_mode("schedule", {}, SHA) == MODE.ModeSelection(
+        MODE.CiMode.FULL, SHA
+    )
     with pytest.raises(ValueError, match="schedule requires"):
         MODE.select_mode("schedule", {}, "")
     with pytest.raises(ValueError, match="40-character"):
@@ -518,7 +520,7 @@ def test_external_author_is_full_without_labels(permission, association) -> None
     }
     assert MODE.select_mode(
         "pull_request", event, "", author_permission=permission
-    ) == MODE.ModeSelection("full", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.FULL, SHA)
 
 
 @pytest.mark.parametrize("permission", ["write", "maintain", "admin"])
@@ -532,7 +534,7 @@ def test_effective_writer_keeps_minimal_even_from_a_fork(permission) -> None:
     }
     assert MODE.select_mode(
         "pull_request", event, "", author_permission=permission
-    ) == MODE.ModeSelection("minimal", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.MINIMAL, SHA)
 
 
 def test_external_label_removal_and_revoked_permission_cannot_downgrade() -> None:
@@ -540,17 +542,17 @@ def test_external_label_removal_and_revoked_permission_cannot_downgrade() -> Non
     event = {"pull_request": {"head": {"sha": SHA}, "labels": labels}}
     assert MODE.select_mode(
         "pull_request", event, "", author_permission="read"
-    ) == MODE.ModeSelection("full", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.FULL, SHA)
     labels.clear()
     assert MODE.select_mode(
         "pull_request", event, "", author_permission="read"
-    ) == MODE.ModeSelection("full", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.FULL, SHA)
     assert MODE.select_mode(
         "pull_request", event, "", author_permission="write"
-    ) == MODE.ModeSelection("minimal", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.MINIMAL, SHA)
     assert MODE.select_mode(
         "pull_request", event, "", author_permission=None
-    ) == MODE.ModeSelection("full", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.FULL, SHA)
 
 
 @pytest.mark.parametrize("age", [61, 3600, -60])
@@ -661,7 +663,7 @@ def test_permission_api_failure_is_unknown_and_selects_full(monkeypatch) -> None
     assert permission is None
     assert MODE.select_mode(
         "pull_request", event, "", author_permission=permission
-    ) == MODE.ModeSelection("full", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.FULL, SHA)
 
 
 @pytest.mark.parametrize(
@@ -710,10 +712,10 @@ def test_one_selector_is_portable_to_every_fleet_identity(
     assert MODE.SELECTOR_SCHEMA == "fleet-ci-mode/v1"
     assert MODE.select_mode(
         "pull_request", event, "", author_permission=permission
-    ) == MODE.ModeSelection("full", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.FULL, SHA)
     assert MODE.select_mode(
         "pull_request", event, "", author_permission="write"
-    ) == MODE.ModeSelection("minimal", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.MINIMAL, SHA)
 
 
 @pytest.mark.parametrize("job", ["setup-soldr-action", "cook-size-gate"])
@@ -725,7 +727,7 @@ def test_full_smokes_receive_no_repository_secrets(job) -> None:
 def test_merge_queue_runs_linux_lane_on_exact_group_identity():
     event = {"merge_group": {"head_sha": SHA}}
     assert MODE.select_mode("merge_group", event, "") == MODE.ModeSelection(
-        "minimal", SHA
+        MODE.CiMode.MINIMAL, SHA
     )
     with pytest.raises(ValueError, match="merge_group"):
         MODE.select_mode("merge_group", {"merge_group": {"head_sha": "main"}}, "")
@@ -743,14 +745,14 @@ def test_reviewed_adapter_aliases_use_common_selection(alias, canonical, mode):
         "",
         author_permission="write",
         label_aliases=MODE.LabelAliases((MODE.LabelAlias(alias, canonical),)),
-    ) == MODE.ModeSelection(mode, SHA)
+    ) == MODE.ModeSelection(MODE.parse_ci_mode(mode), SHA)
     assert MODE.select_mode(
         "pull_request",
         event,
         "",
         author_permission="read",
         label_aliases=MODE.LabelAliases((MODE.LabelAlias(alias, canonical),)),
-    ) == MODE.ModeSelection("full", SHA)
+    ) == MODE.ModeSelection(MODE.CiMode.FULL, SHA)
 
 
 @pytest.mark.parametrize(

@@ -125,13 +125,13 @@ def test_a_running_ci_with_a_failed_job_dispatches_a_fresh_ci() -> None:
     )
     git = FakeGit(ci_runs=[ci_run(7, "in_progress", jobs=jobs)])
     plan = REL.plan_start(SHA, git, now=NOW)
-    assert plan.action == "dispatch-ci"
+    assert plan.action is REL.PlanAction.DISPATCH_CI
 
 
 def test_a_run_queued_past_the_age_cap_dispatches_a_fresh_ci() -> None:
     old = (NOW - timedelta(seconds=REL.STALE_RUN_AGE_SECS + 60)).isoformat()
     git = FakeGit(ci_runs=[ci_run(7, "queued", jobs=(Job("CI mode"),), created_at=old)])
-    assert REL.plan_start(SHA, git, now=NOW).action == "dispatch-ci"
+    assert REL.plan_start(SHA, git, now=NOW).action is REL.PlanAction.DISPATCH_CI
 
 
 def test_a_young_healthy_run_still_waits() -> None:
@@ -139,7 +139,7 @@ def test_a_young_healthy_run_still_waits() -> None:
     jobs = (Job("CI mode"), Job("Lint", "in_progress", ""))
     git = FakeGit(ci_runs=[ci_run(7, "in_progress", jobs=jobs, created_at=young)])
     plan = REL.plan_start(SHA, git, now=NOW)
-    assert (plan.action, plan.detail) == ("wait-for-ci", "7")
+    assert (plan.action, plan.detail) == (REL.PlanAction.WAIT_FOR_CI, "7")
 
 
 def test_a_dead_run_does_not_hide_a_live_one() -> None:
@@ -147,7 +147,7 @@ def test_a_dead_run_does_not_hide_a_live_one() -> None:
     live = ci_run(8, "in_progress", jobs=(Job("Lint", "in_progress", ""),))
     git = FakeGit(ci_runs=[dead, live])
     plan = REL.plan_start(SHA, git, now=NOW)
-    assert (plan.action, plan.detail) == ("wait-for-ci", "8")
+    assert (plan.action, plan.detail) == (REL.PlanAction.WAIT_FOR_CI, "8")
 
 
 def test_a_green_ci_dispatches_the_release_with_its_run_id() -> None:

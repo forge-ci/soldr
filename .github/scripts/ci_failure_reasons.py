@@ -62,7 +62,7 @@ class Explanation:
     """The rendered cause of one failed job."""
 
     job: str
-    reason: str
+    detail: str
 
 
 _SIGNATURES = tuple(

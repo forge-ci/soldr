@@ -23,14 +23,24 @@ import argparse
 import hashlib
 import http.client
 import json
+import sys
 import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, replace
-from pathlib import PurePosixPath, PureWindowsPath
+from enum import Enum
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urljoin
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# pylint: disable-next=wrong-import-position,wrong-import-order
+from _ci_domain import (  # noqa: E402
+    TargetArch,
+    TargetOs,
+    parse_target_arch,
+    parse_target_os,
+)
 from catalogue_http import (
     OriginFetchError,
     display_url,
@@ -407,35 +417,53 @@ def normalize_arch(value: str) -> str:
     return arch_key
 
 
+class _LinuxLibc(Enum):
+    GLIBC = "glibc"
+    OTHER = "other"
+
+
+def parse_linux_libc(raw: str) -> _LinuxLibc:
+    return _LinuxLibc.GLIBC if raw in {"gnu", "glibc"} else _LinuxLibc.OTHER
+
+
+def _is_latest_request(value: str) -> bool:
+    return not value or value.lower() == _LATEST_TAG
+
+
+_LATEST_TAG = "latest"
+_COLON_CHAR = ":"
+
+
 def platform_candidates(
     os_key: str, arch_key: str, extra: str | None
 ) -> list[Platform]:
     base = Platform(os=os_key, arch=arch_key)
+    target_os = parse_target_os(os_key)
+    target_arch = parse_target_arch(arch_key)
     if extra:
         normalized = extra.lower()
-        if os_key == "linux":
-            libc = "glibc" if normalized in {"gnu", "glibc"} else normalized
-            if libc == "glibc":
+        if target_os is TargetOs.LINUX:
+            if parse_linux_libc(normalized) is _LinuxLibc.GLIBC:
                 return [replace(base, libc="glibc"), replace(base, libc="musl")]
-            return [replace(base, libc=libc)]
+            return [replace(base, libc=normalized)]
         return [replace(base, abi=normalized)]
 
-    if os_key == "linux":
+    if target_os is TargetOs.LINUX:
         return [replace(base, libc="glibc"), replace(base, libc="musl"), base]
-    if os_key == "windows":
+    if target_os is TargetOs.WINDOWS:
         return [
             replace(base, abi="msvc"),
             replace(base, abi="gnu"),
             replace(base, abi="gnullvm"),
             base,
         ]
-    if os_key == "darwin" and arch_key != "universal2":
+    if target_os is TargetOs.DARWIN and target_arch is not TargetArch.UNIVERSAL2:
         return [base, Platform(os="darwin", arch="universal2")]
     return [base]
 
 
 def version_forms(value: str) -> set[str]:
-    if value in {"", "latest"}:
+    if _is_latest_request(value):
         return {value}
     bare = value.removeprefix("v")
     return {value, bare, f"v{bare}"}
@@ -447,7 +475,7 @@ def find_release(manifest: ToolManifest, requested: str) -> Release:
         raise SystemExit("tool manifest has no releases")
 
     selected = requested
-    if requested in {"", "latest"}:
+    if _is_latest_request(requested):
         selected = (
             manifest.latest_stable or manifest.stable or releases[0].version or ""
         )
@@ -491,7 +519,7 @@ def normalize_catalogue_asset(  # noqa: C901
         or filename in {".", ".."}
         or "/" in filename
         or "\\" in filename
-        or ":" in filename
+        or _COLON_CHAR in filename
         or any(ord(char) < 32 or ord(char) == 127 for char in filename)
         or PurePosixPath(filename).name != filename
         or PureWindowsPath(filename).name != filename

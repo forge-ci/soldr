@@ -123,6 +123,7 @@ import sys
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
@@ -166,8 +167,6 @@ _FORGE_ENV_KEYS: tuple[str, ...] = (
 )
 _FORGE_RUNNER_PREFIXES: tuple[str, ...] = ("dell-", "forge-pool-", "forge-quick-")
 _FORGE_EXACT_LABELS: frozenset[str] = frozenset({"forge-pool", "forge-quick"})
-_TRUTHY_STRINGS: frozenset[str] = frozenset({"1", "true", "yes", "on"})
-_FALSY_STRINGS: frozenset[str] = frozenset({"0", "false", "no", "off"})
 
 
 def _parse_runner_labels(raw: str) -> tuple[str, ...]:
@@ -202,6 +201,68 @@ def _has_forge_markers(env: Mapping[str, str]) -> bool:
     )
 
 
+class _CookLayer(Enum):
+    BASE = "base"
+    DELTA = "delta"
+
+
+class _EvictPolicy(Enum):
+    NEWEST_PER_LINEAGE = "newest-per-lineage"
+    NEWEST = "newest"
+    OTHER = "other"
+
+
+class _PrState(Enum):
+    OPEN = "open"
+    CLOSED = "closed"
+
+
+class _BudgetEvent(Enum):
+    PULL_REQUEST = "pull_request"
+    PUSH = "push"
+    WORKFLOW_DISPATCH = "workflow_dispatch"
+    OTHER = "other"
+
+
+def parse_cook_layer(raw: str) -> _CookLayer | None:
+    if raw == "base":
+        return _CookLayer.BASE
+    if raw == "delta":
+        return _CookLayer.DELTA
+    return None
+
+
+def parse_evict_policy(raw: str) -> _EvictPolicy:
+    if raw == "newest-per-lineage":
+        return _EvictPolicy.NEWEST_PER_LINEAGE
+    if raw == "newest":
+        return _EvictPolicy.NEWEST
+    return _EvictPolicy.OTHER
+
+
+def parse_pr_state(raw: str) -> _PrState | None:
+    if raw == "open":
+        return _PrState.OPEN
+    if raw == "closed":
+        return _PrState.CLOSED
+    return None
+
+
+def parse_budget_event(raw: str) -> _BudgetEvent:
+    if raw == "pull_request":
+        return _BudgetEvent.PULL_REQUEST
+    if raw == "push":
+        return _BudgetEvent.PUSH
+    if raw == "workflow_dispatch":
+        return _BudgetEvent.WORKFLOW_DISPATCH
+    return _BudgetEvent.OTHER
+
+
+_GITHUB_HOSTED_ENV = "github-hosted"
+_GH_API_CMD = "api"
+_BASE64_ENCODING = "base64"
+
+
 def is_forge_ci_env(env: Mapping[str, str] | None = None) -> bool:
     """Return True when the runner environment indicates a Forge CI runner.
 
@@ -210,12 +271,12 @@ def is_forge_ci_env(env: Mapping[str, str] | None = None) -> bool:
     per-family limits.
     """
     mapping = _env.snapshot() if env is None else env
-    if mapping.get("RUNNER_ENVIRONMENT", "").strip().lower() == "github-hosted":
+    if mapping.get("RUNNER_ENVIRONMENT", "").strip().lower() == _GITHUB_HOSTED_ENV:
         return False
-    explicit = mapping.get("FORGE_CI", "").strip().lower()
-    if explicit in _TRUTHY_STRINGS:
+    explicit = mapping.get(EnvKey.FORGE_CI.value, "")
+    if _env.flag_value(explicit):
         return True
-    if explicit in _FALSY_STRINGS:
+    if _env.is_off_value(explicit):
         return False
     return _has_forge_markers(mapping)
 
@@ -519,10 +580,10 @@ def _try_direct_github_api(args: list[str], token: str) -> str | None:
             token,
         )
         return ""
-    if len(args) == 2 and args[0] == "api":
+    if len(args) == 2 and args[0] == _GH_API_CMD:
         endpoint = args[1].lstrip("/")
         return _github_api_request("GET", f"https://api.github.com/{endpoint}", token)
-    if len(args) == 4 and args[0] == "api" and args[2:] == ["--jq", ".state"]:
+    if len(args) == 4 and args[0] == _GH_API_CMD and args[2:] == ["--jq", ".state"]:
         endpoint = args[1].lstrip("/")
         payload = json.loads(
             _github_api_request("GET", f"https://api.github.com/{endpoint}", token)
@@ -845,7 +906,7 @@ COOK_KEY = re.compile(
 def fetch_main_lock_hash(repo: str) -> str:
     """Hash the raw Cargo.lock bytes at the live main ref, not this checkout."""
     payload = json.loads(run_gh(["api", f"repos/{repo}/contents/Cargo.lock?ref=main"]))
-    if not isinstance(payload, dict) or payload.get("encoding") != "base64":
+    if not isinstance(payload, dict) or payload.get("encoding") != _BASE64_ENCODING:
         raise ValueError("main Cargo.lock response is not base64 content")
     encoded = payload.get("content")
     if not isinstance(encoded, str):
@@ -900,20 +961,25 @@ def cook_lineage_candidates(
     retired = [
         entry
         for entry in on_main
-        if (match := COOK_KEY.fullmatch(entry.key)) and match.group(1) == "delta"
+        if (match := COOK_KEY.fullmatch(entry.key))
+        and parse_cook_layer(match.group(1)) is _CookLayer.DELTA
     ]
     if not current_main_lock:
         return retired
     current_shapes: set[str] = set()
     for entry in on_main:
         match = COOK_KEY.fullmatch(entry.key)
-        if match and match.group(1) == "base" and match.group(3) == current_main_lock:
+        if (
+            match
+            and parse_cook_layer(match.group(1)) is _CookLayer.BASE
+            and match.group(3) == current_main_lock
+        ):
             current_shapes.add(cook_shape(match))
     for entry in on_main:
         match = COOK_KEY.fullmatch(entry.key)
         if (
             match
-            and match.group(1) == "base"
+            and parse_cook_layer(match.group(1)) is _CookLayer.BASE
             and match.group(3) != current_main_lock
             and cook_shape(match) in current_shapes
         ):
@@ -1230,11 +1296,16 @@ def eviction_candidates(
         used = sum(e.size_bytes for e in live)
         if used <= max_bytes:
             continue
+        parsed_policy = parse_evict_policy(policy)
         protected: set[int] = set()
-        if policy in ("newest-per-lineage", "newest"):
+        if parsed_policy in (_EvictPolicy.NEWEST_PER_LINEAGE, _EvictPolicy.NEWEST):
             newest: dict[str, CacheEntry] = {}
             for entry in (e for e in live if e.ref == "refs/heads/main"):
-                lineage = lineage_of(entry.key) if policy != "newest" else ""
+                lineage = (
+                    lineage_of(entry.key)
+                    if parsed_policy is not _EvictPolicy.NEWEST
+                    else ""
+                )
                 current = newest.get(lineage)
                 if current is None or (entry.created_at or "") > (
                     current.created_at or ""
@@ -1269,7 +1340,7 @@ def fetch_pr_state(repo: str, number: int) -> str | None:
         print(f"  PR #{number}: state lookup failed ({error}); keeping its entries")
         return None
     state = state.strip()
-    return state if state in {"open", "closed"} else None
+    return state if parse_pr_state(state) is not None else None
 
 
 def closed_pr_candidates(
@@ -1293,17 +1364,20 @@ def closed_pr_candidates(
         state = pr_state(number) if pr_state is not None else None
         if state is None:
             print(f"  PR #{number}: state unknown; kept {len(pr_entries)} entr(ies)")
-        elif state == "closed":
+        elif parse_pr_state(state) is _PrState.CLOSED:
             closed.extend(pr_entries)
     return closed
 
 
 def _protected_main_ids(live: list[CacheEntry], policy: str) -> set[int]:
-    if policy not in ("newest-per-lineage", "newest"):
+    parsed_policy = parse_evict_policy(policy)
+    if parsed_policy not in (_EvictPolicy.NEWEST_PER_LINEAGE, _EvictPolicy.NEWEST):
         return set()
     newest: dict[str, CacheEntry] = {}
     for entry in (e for e in live if e.ref == "refs/heads/main"):
-        lineage = lineage_of(entry.key) if policy != "newest" else ""
+        lineage = (
+            lineage_of(entry.key) if parsed_policy is not _EvictPolicy.NEWEST else ""
+        )
         current = newest.get(lineage)
         if current is None or (entry.created_at or "") > (current.created_at or ""):
             newest[lineage] = entry
@@ -1418,9 +1492,13 @@ def enforcement_mode(event_name: str, ref: str) -> str:
       failed on main's pre-existing overage, which that PR did not cause).
     * main, schedule, a dispatch on main, and local runs (no event): hard fail.
     """
-    if event_name == "pull_request":
+    parsed_event = parse_budget_event(event_name)
+    if parsed_event is _BudgetEvent.PULL_REQUEST:
         return "pr"
-    if event_name in ("push", "workflow_dispatch") and ref != "refs/heads/main":
+    if (
+        parsed_event in (_BudgetEvent.PUSH, _BudgetEvent.WORKFLOW_DISPATCH)
+        and ref != "refs/heads/main"
+    ):
         return "warn"
     return "fail"
 

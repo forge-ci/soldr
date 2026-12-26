@@ -42,6 +42,7 @@ import tomllib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -68,11 +69,48 @@ class ReleaseError(Exception):
     """A refusal: nothing was dispatched."""
 
 
+class RunStatus(Enum):
+    QUEUED = "queued"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    OTHER = "other"
+
+
+class RunConclusion(Enum):
+    EMPTY = ""
+    SUCCESS = "success"
+    CANCELLED = "cancelled"
+    FAILURE = "failure"
+    TIMED_OUT = "timed_out"
+    STARTUP_FAILURE = "startup_failure"
+    OTHER = "other"
+
+
+class PlanAction(Enum):
+    DISPATCH_RELEASE = "dispatch-release"
+    WAIT_FOR_CI = "wait-for-ci"
+    DISPATCH_CI = "dispatch-ci"
+
+
+def parse_run_status(raw: str) -> RunStatus:
+    for member in RunStatus:
+        if member is not RunStatus.OTHER and member.value == raw:
+            return member
+    return RunStatus.OTHER
+
+
+def parse_run_conclusion(raw: str) -> RunConclusion:
+    for member in RunConclusion:
+        if member is not RunConclusion.OTHER and member.value == raw:
+            return member
+    return RunConclusion.OTHER
+
+
 @dataclass(frozen=True)
 class CiRun:
     run_id: int
-    status: str
-    conclusion: str
+    status: RunStatus
+    conclusion: RunConclusion
     created_at: str = ""
 
 
@@ -80,7 +118,13 @@ class CiRun:
 # as dead (e.g. a self-hosted job no runner will ever pick up), so `start`
 # dispatches a fresh run instead of waiting on it forever.
 STALE_RUN_AGE_SECS = 6 * 60 * 60
-_FAILED_JOB_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure"})
+_FAILED_JOB_CONCLUSIONS = frozenset(
+    {
+        RunConclusion.FAILURE,
+        RunConclusion.TIMED_OUT,
+        RunConclusion.STARTUP_FAILURE,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -88,7 +132,7 @@ class Plan:
     """What `start` decided, and the command it ran (if any)."""
 
     version: str
-    action: str
+    action: PlanAction
     detail: str
 
 
@@ -165,8 +209,8 @@ def ci_full_runs(sha: str, run: Runner) -> list[CiRun]:
     return [
         CiRun(
             int(item["databaseId"]),
-            item["status"],
-            item.get("conclusion") or "",
+            parse_run_status(item["status"]),
+            parse_run_conclusion(item.get("conclusion") or ""),
             item.get("createdAt") or "",
         )
         for item in json.loads(out)
@@ -177,9 +221,9 @@ def ci_full_runs(sha: str, run: Runner) -> list[CiRun]:
 def ci_run_proves(ci: CiRun, run: Runner) -> bool:
     """Same acceptance as auto-release's release_full_ci_gate.py: a green run,
     or one held back only by non-gating jobs (the ci-pre Cache janitor)."""
-    if ci.status == "completed" and ci.conclusion == "success":
+    if ci.status is RunStatus.COMPLETED and ci.conclusion is RunConclusion.SUCCESS:
         return True
-    if ci.conclusion not in ("", "cancelled"):
+    if ci.conclusion not in (RunConclusion.EMPTY, RunConclusion.CANCELLED):
         return False
     out = _ok(
         run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"]
@@ -187,14 +231,18 @@ def ci_run_proves(ci: CiRun, run: Runner) -> bool:
     return GATE.jobs_prove_full_ci(json.loads(out).get("jobs", []))
 
 
-def _job_conclusions(ci: CiRun, run: Runner) -> list[str]:
+def _job_conclusions(ci: CiRun, run: Runner) -> list[RunConclusion]:
     out = _ok(
         run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"]
     )
     jobs: object = json.loads(out).get("jobs", [])
     if not isinstance(jobs, list):
         return []
-    return [str(job.get("conclusion") or "") for job in jobs if isinstance(job, dict)]
+    return [
+        parse_run_conclusion(str(job.get("conclusion") or ""))
+        for job in jobs
+        if isinstance(job, dict)
+    ]
 
 
 def _run_age_secs(ci: CiRun, now: datetime) -> float | None:
@@ -235,23 +283,24 @@ def plan_start(sha: str, run: Runner, now: datetime | None = None) -> Plan:
     runs = ci_full_runs(sha, run)
     passed = next((r for r in runs if ci_run_proves(r, run)), None)
     if passed is not None:
-        return Plan(version, "dispatch-release", str(passed.run_id))
+        return Plan(version, PlanAction.DISPATCH_RELEASE, str(passed.run_id))
     current = now or datetime.now(timezone.utc)
     running = next(
         (
             r
             for r in runs
-            if r.status != "completed" and not ci_run_is_dead(r, run, current)
+            if r.status is not RunStatus.COMPLETED
+            and not ci_run_is_dead(r, run, current)
         ),
         None,
     )
     if running is not None:
-        return Plan(version, "wait-for-ci", str(running.run_id))
-    return Plan(version, "dispatch-ci", "")
+        return Plan(version, PlanAction.WAIT_FOR_CI, str(running.run_id))
+    return Plan(version, PlanAction.DISPATCH_CI, "")
 
 
 def execute(plan: Plan, sha: str, run: Runner) -> str:
-    if plan.action == "dispatch-release":
+    if plan.action is PlanAction.DISPATCH_RELEASE:
         _ok(
             run,
             [
@@ -270,7 +319,7 @@ def execute(plan: Plan, sha: str, run: Runner) -> str:
             ],
         )
         return f"dispatched {RELEASE_WORKFLOW} for v{plan.version} with full CI run {plan.detail}"
-    if plan.action == "wait-for-ci":
+    if plan.action is PlanAction.WAIT_FOR_CI:
         return (
             f"full CI run {plan.detail} for {sha} is still running; "
             "run `start` again once it succeeds"
@@ -405,6 +454,11 @@ def record_transition(issue: int, message: str, run: Runner) -> None:
     )
 
 
+# stringly: edge
+def _format_ci_run(ci: CiRun) -> str:
+    return f"full CI run {ci.run_id}: {ci.status.value} {ci.conclusion.value}".rstrip()
+
+
 def status(sha: str, run: Runner) -> str:
     validate_sha(sha, run)
     version = version_at(sha, run)
@@ -416,7 +470,7 @@ def status(sha: str, run: Runner) -> str:
     if not runs:
         lines.append("full CI: none dispatched")
     for ci in runs:
-        lines.append(f"full CI run {ci.run_id}: {ci.status} {ci.conclusion}".rstrip())
+        lines.append(_format_ci_run(ci))
     return "\n".join(lines)
 
 

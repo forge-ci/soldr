@@ -19,7 +19,7 @@ from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-posi
 @dataclass(frozen=True)
 class ElfVerdict:
     ok: bool
-    reason: str
+    detail: str
 
 
 def is_elf_amd64(path: Path) -> ElfVerdict:
@@ -66,7 +66,7 @@ def main() -> int:
         f"- target: `{args.target}`\n"
         f"- fixture: `{fixture.name}` (C + C++)\n"
         f"- output: `{binary}`\n"
-        f"- verdict: {'OK' if verdict.ok else 'FAIL'} — {verdict.reason}\n"
+        f"- verdict: {'OK' if verdict.ok else 'FAIL'} — {verdict.detail}\n"
     )
     print(report)
     if args.summary:

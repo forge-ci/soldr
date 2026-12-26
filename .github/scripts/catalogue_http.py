@@ -108,7 +108,6 @@ TOOLCHAIN_REDIRECT_ENV_VAR = EnvKey.SOLDR_TOOLCHAIN_REDIRECT.value
 REDIRECT_TIMEOUT_SECS = 5
 MAX_REDIRECT_BODY_BYTES = 64 * 1024
 MAX_REDIRECT_ORIGINS = 16
-_OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
 T = TypeVar("T")
 
@@ -214,7 +213,7 @@ def toolchain_origins(
     chosen = (explicit or env.get(TOOLCHAIN_ORIGIN_ENV_VAR, "")).strip()
     if chosen:
         return [chosen.rstrip("/")]
-    if env.get(TOOLCHAIN_REDIRECT_ENV_VAR, "").strip().lower() in _OFF_VALUES:
+    if _env.is_off_value(env.get(TOOLCHAIN_REDIRECT_ENV_VAR, "")):
         return effective_origins([])
     url = env.get(TOOLCHAIN_REDIRECT_URL_ENV_VAR, "").strip()
     return effective_origins(fetch(url or DEFAULT_TOOLCHAIN_REDIRECT_URL) or [])

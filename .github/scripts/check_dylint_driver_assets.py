@@ -378,7 +378,7 @@ class DriverFailure:
 
     triple: str
     asset_name: str
-    reason: str
+    detail: str
 
 
 @dataclass(frozen=True)
@@ -456,7 +456,7 @@ def failure_report(
     """The whole diagnosis, so the reader never has to open this script."""
     rows = "\n".join(
         f"  {failure.triple}\n    expected asset: {failure.asset_name}\n"
-        f"    catalogue says: {failure.reason}"
+        f"    catalogue says: {failure.detail}"
         for failure in failures
     )
     libraries = ", ".join(library_paths)

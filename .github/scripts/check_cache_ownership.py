@@ -108,12 +108,16 @@ import pathlib
 import re
 import sys
 from dataclasses import dataclass
+from enum import Enum
 
 import yaml
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "src"))
 # pylint: disable-next=wrong-import-position,wrong-import-order
 import cache_families  # noqa: E402 -- sibling-module bootstrap precedes this import
+
+from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
@@ -295,6 +299,7 @@ def action_id(uses: str) -> str:
     return uses.split("@", 1)[0].strip().rstrip("/").lower()
 
 
+# stringly: edge
 def _truthy(value: object) -> bool:
     """Whether a `with:` input turns a layer on.
 
@@ -305,7 +310,7 @@ def _truthy(value: object) -> bool:
     if isinstance(value, bool):
         return value
     text = str(value).strip().lower()
-    if text in {"false", "off", "no", "0", "", "none"}:
+    if not text or text == "none" or _env.is_off_value(text):
         return False
     return True
 
@@ -374,8 +379,7 @@ def _classify(workflow: str, job: str, index: int, step: dict) -> list[Persisted
     # `prebuild-deps: soldr-cook` runs setup-soldr's early cook. No workflow
     # selects it today (both callers pass `none`), but it is the same store as
     # the `setup-soldr/cook` subaction and must be classified if it returns.
-    prebuild = str(with_block.get("prebuild-deps", "none")).strip().lower()
-    if prebuild not in {"none", "false", ""}:
+    if _is_enabled_setup_prebuild(with_block):
         enabled.append("cook")
     return [
         PersistedStep(workflow, job, index, name, f"setup-soldr:{layer}", text)
@@ -383,9 +387,48 @@ def _classify(workflow: str, job: str, index: int, step: dict) -> list[Persisted
     ]
 
 
-# --------------------------------------------------------------------------
-# R1 / R5 -- the manifest itself
-# --------------------------------------------------------------------------
+class _CacheTier(Enum):
+    SAME_RUN_TRANSPORT = "same-run-transport"
+    OTHER = "other"
+
+
+class _StepMechanism(Enum):
+    SETUP_SOLDR_TARGET_CACHE = "setup-soldr:target-cache"
+    SETUP_SOLDR_COOK = "setup-soldr/cook"
+    SETUP_SOLDR_COOK_COLON = "setup-soldr:cook"
+    ACTIONS_CACHE = "actions/cache"
+    OTHER = "other"
+
+
+def parse_cache_tier(raw: object) -> _CacheTier:
+    return (
+        _CacheTier.SAME_RUN_TRANSPORT
+        if raw == "same-run-transport"
+        else _CacheTier.OTHER
+    )
+
+
+def parse_step_mechanism(raw: str) -> _StepMechanism:
+    for member in _StepMechanism:
+        if member is not _StepMechanism.OTHER and member.value == raw:
+            return member
+    return _StepMechanism.OTHER
+
+
+_COOK_MECHANISMS = frozenset(
+    {_StepMechanism.SETUP_SOLDR_COOK, _StepMechanism.SETUP_SOLDR_COOK_COLON}
+)
+_PREBUILD_DISABLED = frozenset({"none", "false", ""})
+_FULL_TOKEN = "full"
+
+
+# stringly: edge
+def _prebuild_enabled(raw: object) -> bool:
+    return str(raw).strip().lower() not in _PREBUILD_DISABLED
+
+
+def _is_enabled_setup_prebuild(with_block: dict) -> bool:
+    return _prebuild_enabled(with_block.get("prebuild-deps", "none"))
 
 
 def manifest_problems(manifest: dict) -> list[str]:  # noqa: C901
@@ -456,13 +499,20 @@ def manifest_problems(manifest: dict) -> list[str]:  # noqa: C901
                 f"declare it under 'tiers' or 'exceptions' first"
             )
         mechanism = str(entry.get("mechanism", ""))
-        if tier == "same-run-transport" and mechanism not in ARTIFACT_MECHANISMS:
+        parsed_tier = parse_cache_tier(tier)
+        if (
+            parsed_tier is _CacheTier.SAME_RUN_TRANSPORT
+            and mechanism not in ARTIFACT_MECHANISMS
+        ):
             problems.append(
                 f"R5 entry {entry_id!r} claims 'same-run-transport' with mechanism "
                 f"{mechanism!r}. Transport is run-keyed upload/download-artifact; a "
                 "cross-run cache cannot be transport."
             )
-        if mechanism in DURABLE_MECHANISMS and tier == "same-run-transport":
+        if (
+            mechanism in DURABLE_MECHANISMS
+            and parsed_tier is _CacheTier.SAME_RUN_TRANSPORT
+        ):
             problems.append(
                 f"R5 entry {entry_id!r} uses the cross-run mechanism {mechanism!r} "
                 "and may not claim 'same-run-transport'."
@@ -757,9 +807,10 @@ def is_broad_target_restore(step: PersistedStep) -> bool:
     `target-cache` in `full` mode does too -- `thin` is the dependency-scoped
     slice and is fine.
     """
-    if step.mechanism == "setup-soldr:target-cache":
-        return "full" in step.text.lower()
-    if step.mechanism != "actions/cache":
+    mechanism = parse_step_mechanism(step.mechanism)
+    if mechanism is _StepMechanism.SETUP_SOLDR_TARGET_CACHE:
+        return _FULL_TOKEN in step.text.lower()
+    if mechanism is not _StepMechanism.ACTIONS_CACHE:
         return False
     return any(line.strip() in BROAD_TARGET_PATHS for line in step.text.splitlines())
 
@@ -788,7 +839,7 @@ def cook_ordering_problems(steps: list[PersistedStep]) -> list[str]:
             (
                 s
                 for s in ordered
-                if s.mechanism in {"setup-soldr/cook", "setup-soldr:cook"}
+                if parse_step_mechanism(s.mechanism) in _COOK_MECHANISMS
             ),
             None,
         )

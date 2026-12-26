@@ -12,6 +12,7 @@ import argparse
 import json
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
+from enum import Enum
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -35,6 +36,17 @@ class JunitCounts:
     skipped: int
 
 
+class RunPhase(Enum):
+    COMPLETED = "completed"
+    LISTED = "listed"
+    SETUP = "setup"
+
+
+# stringly: edge
+def _phase_wire(phase: RunPhase) -> str:
+    return phase.value
+
+
 @dataclass(frozen=True)
 class RunSummary:
     """The stable per-target summary; `asdict` is the emitted JSON schema."""
@@ -42,7 +54,7 @@ class RunSummary:
     schema_version: int
     target: str
     partition: str | None
-    phase: str
+    phase: RunPhase
     discovered: int | None
     ignored: int | None
     executed: int | None
@@ -62,6 +74,7 @@ def _int_attr(element: ET.Element, name: str) -> int:
     return count
 
 
+# stringly: edge
 def read_test_list(path: Path | None) -> ListCounts | None:  # noqa: C901
     if path is None:
         return None
@@ -104,6 +117,7 @@ def read_test_list(path: Path | None) -> ListCounts | None:  # noqa: C901
     return ListCounts(discovered, ignored)
 
 
+# stringly: edge
 def read_junit(path: Path | None) -> JunitCounts | None:
     if path is None or not path.is_file():
         return None
@@ -179,11 +193,11 @@ def build_summary(
                 f"ignored={ignored}"
             )
     if run is not None:
-        phase = "completed"
+        phase = RunPhase.COMPLETED
     elif discovered is not None:
-        phase = "listed"
+        phase = RunPhase.LISTED
     else:
-        phase = "setup"
+        phase = RunPhase.SETUP
     return RunSummary(
         schema_version=SCHEMA_VERSION,
         target=target,
@@ -201,7 +215,7 @@ def build_summary(
 def append_markdown(path: Path, summary: RunSummary) -> None:
     values = [
         summary.target,
-        summary.phase,
+        _phase_wire(summary.phase),
         summary.discovered,
         summary.executed,
         summary.passed,
@@ -239,7 +253,13 @@ def main() -> int:
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
-        json.dumps(asdict(summary), indent=2) + "\n", encoding="utf-8"
+        json.dumps(
+            asdict(summary),
+            indent=2,
+            default=lambda value: value.value if isinstance(value, Enum) else value,
+        )
+        + "\n",
+        encoding="utf-8",
     )
     if args.github_summary is not None:
         append_markdown(args.github_summary, summary)

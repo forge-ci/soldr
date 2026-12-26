@@ -8,6 +8,8 @@ import shutil
 import stat
 import subprocess
 import sys
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
@@ -29,30 +31,75 @@ def append_github_env(name: EnvKey, value: str) -> None:
         fh.write(f"{name.value}={value}\n")
 
 
-def rustup_init_target_triple() -> str:  # noqa: C901
+class _HostOs(Enum):
+    WINDOWS = "windows"
+    DARWIN = "darwin"
+    LINUX = "linux"
+
+
+class _HostArch(Enum):
+    X86_64 = "x86_64"
+    AARCH64 = "aarch64"
+    X86 = "x86"
+
+
+@dataclass(frozen=True)
+class _PlatformKey:
+    host_os: _HostOs
+    host_arch: _HostArch
+
+
+_RUSTUP_TRIPLES: dict[_PlatformKey, str] = {
+    _PlatformKey(_HostOs.WINDOWS, _HostArch.X86_64): "x86_64-pc-windows-msvc",
+    _PlatformKey(_HostOs.WINDOWS, _HostArch.AARCH64): "aarch64-pc-windows-msvc",
+    _PlatformKey(_HostOs.WINDOWS, _HostArch.X86): "i686-pc-windows-msvc",
+    _PlatformKey(_HostOs.DARWIN, _HostArch.AARCH64): "aarch64-apple-darwin",
+    _PlatformKey(_HostOs.DARWIN, _HostArch.X86_64): "x86_64-apple-darwin",
+    _PlatformKey(_HostOs.LINUX, _HostArch.X86_64): "x86_64-unknown-linux-gnu",
+    _PlatformKey(_HostOs.LINUX, _HostArch.AARCH64): "aarch64-unknown-linux-gnu",
+    _PlatformKey(_HostOs.LINUX, _HostArch.X86): "i686-unknown-linux-gnu",
+}
+
+
+# stringly: edge
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def parse_host_os(raw: str) -> _HostOs | None:
+    lowered = raw.lower()
+    if lowered == "windows":
+        return _HostOs.WINDOWS
+    if lowered == "darwin":
+        return _HostOs.DARWIN
+    if lowered == "linux":
+        return _HostOs.LINUX
+    return None
+
+
+def parse_host_arch(raw: str) -> _HostArch | None:
+    lowered = raw.lower()
+    if lowered in {"amd64", "x86_64"}:
+        return _HostArch.X86_64
+    if lowered in {"arm64", "aarch64"}:
+        return _HostArch.AARCH64
+    if lowered in {"x86", "i386", "i686"}:
+        return _HostArch.X86
+    return None
+
+
+def rustup_init_target_triple() -> str:
     system = platform.system().lower()
     machine = platform.machine().lower()
-
-    if system == "windows":
-        if machine in {"amd64", "x86_64"}:
-            return "x86_64-pc-windows-msvc"
-        if machine in {"arm64", "aarch64"}:
-            return "aarch64-pc-windows-msvc"
-        if machine in {"x86", "i386", "i686"}:
-            return "i686-pc-windows-msvc"
-    elif system == "darwin":
-        if machine in {"arm64", "aarch64"}:
-            return "aarch64-apple-darwin"
-        if machine in {"amd64", "x86_64"}:
-            return "x86_64-apple-darwin"
-    elif system == "linux":
-        if machine in {"amd64", "x86_64"}:
-            return "x86_64-unknown-linux-gnu"
-        if machine in {"arm64", "aarch64"}:
-            return "aarch64-unknown-linux-gnu"
-        if machine in {"x86", "i386", "i686"}:
-            return "i686-unknown-linux-gnu"
-
+    host_os = parse_host_os(system)
+    host_arch = parse_host_arch(machine)
+    triple = (
+        _RUSTUP_TRIPLES.get(_PlatformKey(host_os, host_arch))
+        if host_os is not None and host_arch is not None
+        else None
+    )
+    if triple is not None:
+        return triple
     raise RuntimeError(f"unsupported platform for rustup bootstrap: {system}/{machine}")
 
 
@@ -63,7 +110,7 @@ def rustup_init_url() -> str:
 
 
 def download_rustup_init(destination_dir: Path) -> Path:
-    filename = "rustup-init.exe" if os.name == "nt" else "rustup-init"
+    filename = "rustup-init.exe" if _is_windows() else "rustup-init"
     destination = destination_dir / filename
     if destination.exists():
         return destination
@@ -81,7 +128,7 @@ def download_rustup_init(destination_dir: Path) -> Path:
             f"setup-soldr failed to download rustup-init from {url}: {exc}"
         ) from exc
 
-    if os.name != "nt":
+    if not _is_windows():
         destination.chmod(destination.stat().st_mode | stat.S_IEXEC)
 
     return destination

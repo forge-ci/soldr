@@ -86,8 +86,8 @@ def test_evicts_expired_and_over_cap_sandboxes_and_reports_reclaimed_bytes(
     assert not expired.exists()
     pruned_by_name = {item.path.name: item for item in summary.pruned}
     assert set(pruned_by_name) == {"cccc333333", "dddd444444"}
-    assert pruned_by_name["cccc333333"].reason == "over_keep_max"
-    assert pruned_by_name["dddd444444"].reason == "expired"
+    assert pruned_by_name["cccc333333"].reason is GC.PruneReason.OVER_KEEP_MAX
+    assert pruned_by_name["dddd444444"].reason is GC.PruneReason.EXPIRED
     assert summary.reclaimed_bytes == 4096 + 8192
     line = GC.format_prune_summary(summary)
     assert line is not None
@@ -158,7 +158,7 @@ def test_recently_modified_sandbox_is_preserved_by_grace_period(tmp_path: Path) 
     assert recent.is_dir()
     assert summary.pruned == ()
     assert [(s.path.name, s.reason) for s in summary.skipped] == [
-        ("cccc333333", "recent")
+        ("cccc333333", GC.SkipReason.RECENT)
     ]
     line = GC.format_prune_summary(summary)
     assert line is not None
@@ -202,8 +202,8 @@ def test_locked_sandbox_is_skipped_until_lock_is_released(tmp_path: Path) -> Non
         assert not idle_old.exists()
         assert [item.path.name for item in summary.pruned] == ["dddd444444"]
         assert sorted((s.path.name, s.reason) for s in summary.skipped) == [
-            ("bbbb222222", "locked"),
-            ("cccc333333", "locked"),
+            ("bbbb222222", GC.SkipReason.LOCKED),
+            ("cccc333333", GC.SkipReason.LOCKED),
         ]
     finally:
         shared_lock.close()
@@ -267,8 +267,8 @@ def test_proc_live_references_protect_sandbox_without_unreadable_pids_blocking_g
     assert not idle.exists()
     assert [item.path.name for item in summary.pruned] == ["cccc333333"]
     assert sorted((s.path.name, s.reason) for s in summary.skipped) == [
-        ("aaaa111111", "live_proc"),
-        ("bbbb222222", "live_proc"),
+        ("aaaa111111", GC.SkipReason.LIVE_PROC),
+        ("bbbb222222", GC.SkipReason.LIVE_PROC),
     ]
 
 
@@ -451,5 +451,5 @@ def test_unreadable_sandbox_fails_closed_without_blocking_other_evictions(
     assert not removable.exists()
     assert [item.path.name for item in summary.pruned] == ["good000002"]
     assert [(s.path.name, s.reason) for s in summary.skipped] == [
-        ("bad0000001", "unreadable")
+        ("bad0000001", GC.SkipReason.UNREADABLE)
     ]

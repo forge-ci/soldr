@@ -173,15 +173,16 @@ def parse_cache_hit_pairs(raw: list[str] | None) -> list[CacheHit]:
     return pairs
 
 
+# stringly: edge
 def describe_cache_hit(value: str) -> str:
     """`actions/cache`'s `cache-hit` output is the literal string `true` on an
     exact hit and empty on anything else (miss, or a restore-keys partial
     restore); normalize both plus the boolean-ish spellings a hand-written
     `--cache-hit` argument might use."""
     normalized = value.strip().lower()
-    if normalized in ("true", "hit", "1", "yes"):
+    if _env.flag_value(normalized) or normalized == "hit":
         return "restored (cache hit)"
-    if normalized in ("", "false", "miss", "0", "no"):
+    if not normalized or _env.is_off_value(normalized) or normalized == "miss":
         return "rebuilt (cache miss)"
     return f"unknown ({value!r})"
 
@@ -201,6 +202,9 @@ def marker_state(path: pathlib.Path) -> str:
         return "absent"
 
 
+_ABSENT_MARKER = "absent"
+
+
 def describe_library_stage(before: str | None, path: pathlib.Path) -> str:
     """Skip vs. rebuilt vs. did-not-run for the Dylint library marker.
 
@@ -216,11 +220,11 @@ def describe_library_stage(before: str | None, path: pathlib.Path) -> str:
     if not before:
         return "unknown (no --library-stage-skip-marker-before snapshot)"
     after = marker_state(path)
-    if before == "absent" and after == "absent":
+    if before == _ABSENT_MARKER and after == _ABSENT_MARKER:
         return "did not run (no marker before or after ci-test)"
-    if before == "absent":
+    if before == _ABSENT_MARKER:
         return "rebuilt (marker created this run)"
-    if after == "absent":
+    if after == _ABSENT_MARKER:
         return "marker disappeared during this run (tree wiped?) — treat as rebuilt"
     if before == after:
         return "skipped (marker unchanged — library build cache hit)"

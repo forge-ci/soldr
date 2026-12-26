@@ -853,7 +853,7 @@ def test_direct_r2_handoff_telemetry_normalization(
     ]
     for payload in cases:
         telem = MOD._parse_native_handoff_telemetry(json.dumps(payload), "direct")
-        assert telem.mode == "direct-r2", payload
+        assert telem.mode is MOD.TransferMode.DIRECT_R2, payload
         assert telem.size_bytes == payload["size_bytes"]
 
     monkeypatch.setattr(
@@ -1616,7 +1616,7 @@ def test_python_direct_r2_fallbacks_relay_chunked_and_http_unsupported(
             res = MOD.upload_direct_streaming(
                 state.base_url, "up-tok", key, tar_path, ttl_secs=3600
             )
-            assert res.mode == "direct"
+            assert res.mode is MOD.TransferMode.DIRECT
             assert res.size_bytes == len(payload)
             assert state.relay_uploads[-1] == _RelayUploadRecord(
                 key=key, authorization="Bearer up-tok", body=payload
@@ -1630,7 +1630,7 @@ def test_python_direct_r2_fallbacks_relay_chunked_and_http_unsupported(
         res_small = MOD.upload_direct_streaming(
             state.base_url, "up-tok", "soldr/90/small.tar", tar_path, ttl_secs=3600
         )
-        assert res_small.mode == "direct"
+        assert res_small.mode is MOD.TransferMode.DIRECT
         assert len(state.init_requests) == init_count_before
 
         # End-to-end cmd_handoff with relay_chunked emits mode=direct
@@ -1708,7 +1708,7 @@ def test_download_plain_retries_transient_500_and_fails_fast_on_403(
             initial_backoff_s=0.01,
         )
         assert state.attempts == 3
-        assert res.mode == "redirect-r2"
+        assert res.mode is MOD.TransferMode.REDIRECT_R2
         assert res.size_bytes == len(payload)
         assert res.sha256 == expected_sha
         assert dest_ok.read_bytes() == payload
@@ -1873,7 +1873,7 @@ def test_acquire_lease_polls_409_direct_r2_until_ready() -> None:
             direct_r2_min_wait_secs=5.0,
             poll_interval_secs=0.01,
         )
-        assert lease.mode == "r2_direct"
+        assert lease.mode is MOD.TransferMode.LEASE_R2_DIRECT
         assert lease.url == "https://r2.example/k"
         assert len(calls) == 3
 

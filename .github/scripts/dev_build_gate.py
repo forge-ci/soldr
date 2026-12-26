@@ -75,16 +75,24 @@ def asset_name(target: str) -> str:
     return f"soldr-{target}.tar.zst"
 
 
+MAIN_BRANCH = "main"
+
+
+# stringly: edge
+def _is_green_main_push(run: dict, sha: str) -> bool:
+    return (
+        run.get("event") == "push"
+        and run.get("head_branch") == MAIN_BRANCH
+        and run.get("head_sha") == sha
+        and str(run.get("path", "")).split("@", 1)[0] == CI_WORKFLOW
+        and run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+    )
+
+
 def _ci_green(sha: str, runs: list[dict]) -> dict | None:
     for run in runs:
-        if (
-            run.get("event") == "push"
-            and run.get("head_branch") == "main"
-            and run.get("head_sha") == sha
-            and str(run.get("path", "")).split("@", 1)[0] == CI_WORKFLOW
-            and run.get("status") == "completed"
-            and run.get("conclusion") == "success"
-        ):
+        if _is_green_main_push(run, sha):
             return run
     return None
 
@@ -353,6 +361,9 @@ def cmd_collect(args: argparse.Namespace) -> int:
     return 0
 
 
+_SKIP_ACTION = "skip"
+
+
 def publish_plan(existing: Mapping[str, str] | None, digests: Mapping[str, str]) -> str:
     """`create` the release with every asset at once, or `skip` an identical one.
 
@@ -363,12 +374,12 @@ def publish_plan(existing: Mapping[str, str] | None, digests: Mapping[str, str])
     if existing is None:
         return "create"
     for name, digest in digests.items():
-        if republish_action(existing, name, digest) != "skip":
+        if republish_action(existing, name, digest) != _SKIP_ACTION:
             raise GateError(
                 f"dev release exists without {name}; immutable releases cannot "
                 "gain assets, so this commit cannot be published again"
             )
-    return "skip"
+    return _SKIP_ACTION
 
 
 def cmd_publish(args: argparse.Namespace) -> int:
@@ -383,7 +394,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
     action = publish_plan(existing, digests)
     for name, digest in digests.items():
         print(f"{name} {digest} {action}")
-    if action == "skip":
+    if action == _SKIP_ACTION:
         return 0
     files = []
     for archive in archives:

@@ -70,7 +70,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           filter: blob:none
-          sparse-checkout: .github/scripts/cross_stress_matrix.py
+          sparse-checkout: |
+            .github/scripts/cross_stress_matrix.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 

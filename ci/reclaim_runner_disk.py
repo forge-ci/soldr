@@ -51,7 +51,7 @@ def free_gib(path: Path) -> float:
 def is_github_hosted_linux(env: dict[str, str]) -> bool:
     return (
         sys.platform.startswith("linux")
-        and env.get("GITHUB_ACTIONS") == "true"
+        and _env.flag(EnvKey.GITHUB_ACTIONS, env)
         and env.get("RUNNER_ENVIRONMENT", "github-hosted") == "github-hosted"
     )
 

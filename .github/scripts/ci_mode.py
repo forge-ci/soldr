@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
+from enum import Enum
 from pathlib import Path
 
 STDLIB_PYTHON_FLOOR = (3, 10)
@@ -66,11 +67,26 @@ class LabelAliases:
         return name
 
 
+class CiMode(Enum):
+    MINIMAL = "minimal"
+    TEST = "test"
+    FULL = "full"
+
+
+def parse_ci_mode(raw: CiMode | str) -> CiMode:
+    if isinstance(raw, CiMode):
+        return raw
+    for member in CiMode:
+        if member.value == raw:
+            return member
+    raise ValueError(f"missing or unknown CI mode: {raw!r}")
+
+
 @dataclass(frozen=True)
 class ModeSelection:
     """The selected CI tier and the lowercase commit it is pinned to."""
 
-    mode: str
+    mode: CiMode
     checkout_sha: str
 
 
@@ -92,6 +108,75 @@ def label_aliases_from_adapter(adapter: dict) -> LabelAliases:
     )
 
 
+class _GitHubEvent(Enum):
+    PULL_REQUEST = "pull_request"
+    PUSH = "push"
+    WORKFLOW_DISPATCH = "workflow_dispatch"
+    MERGE_GROUP = "merge_group"
+    SCHEDULE = "schedule"
+    OTHER = "other"
+
+
+class _AuthorPermission(Enum):
+    ADMIN = "admin"
+    MAINTAIN = "maintain"
+    WRITE = "write"
+    READ = "read"
+    NONE = "none"
+    UNKNOWN = "unknown"
+
+
+class _PrLabel(Enum):
+    CI_FULL = "ci-full"
+    CI_TEST = "ci-test"
+
+
+_WRITER_PERMISSIONS = frozenset(
+    {_AuthorPermission.WRITE, _AuthorPermission.MAINTAIN, _AuthorPermission.ADMIN}
+)
+_VALID_API_PERMISSIONS = frozenset(
+    {
+        _AuthorPermission.ADMIN,
+        _AuthorPermission.WRITE,
+        _AuthorPermission.READ,
+        _AuthorPermission.NONE,
+    }
+)
+
+
+def parse_github_event(raw: object) -> _GitHubEvent:
+    if isinstance(raw, _GitHubEvent):
+        return raw
+    if isinstance(raw, str):
+        for member in _GitHubEvent:
+            if member is not _GitHubEvent.OTHER and member.value == raw:
+                return member
+    return _GitHubEvent.OTHER
+
+
+def parse_author_permission(raw: object) -> _AuthorPermission:
+    if isinstance(raw, _AuthorPermission):
+        return raw
+    if isinstance(raw, str):
+        for member in _AuthorPermission:
+            if member is not _AuthorPermission.UNKNOWN and member.value == raw:
+                return member
+    return _AuthorPermission.UNKNOWN
+
+
+def parse_pr_labels(names: set[str]) -> set[_PrLabel]:
+    found: set[_PrLabel] = set()
+    for member in _PrLabel:
+        if member.value in names:
+            found.add(member)
+    return found
+
+
+# stringly: edge
+def _pr_is_open(data: dict) -> bool:
+    return data.get("state") == "open"
+
+
 def select_mode(
     event_name: str,
     event: dict,
@@ -101,13 +186,14 @@ def select_mode(
     label_aliases: LabelAliases | None = None,
 ) -> ModeSelection:
     aliases = label_aliases or LabelAliases()
-    if event_name in ("workflow_dispatch", "schedule"):
+    parsed_event = parse_github_event(event_name)
+    if parsed_event in (_GitHubEvent.WORKFLOW_DISPATCH, _GitHubEvent.SCHEDULE):
         # Nightly (schedule) is the deferred full matrix; the workflow passes
         # github.sha as its candidate so both events bind one exact commit.
         if not re.fullmatch(r"[0-9a-fA-F]{40}", candidate_sha):
             raise ValueError(f"{event_name} requires a full 40-character candidate SHA")
-        return ModeSelection("full", candidate_sha.lower())
-    if event_name == "merge_group":
+        return ModeSelection(CiMode.FULL, candidate_sha.lower())
+    if parsed_event is _GitHubEvent.MERGE_GROUP:
         group = event.get("merge_group")
         sha = group.get("head_sha") if isinstance(group, dict) else None
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
@@ -115,8 +201,8 @@ def select_mode(
         # Fast queue: the merge group validates the linux x64 host lane only
         # (lint + build-linux-x64). The full matrix is deferred to the nightly
         # schedule, candidate dispatch and `ci-full`, never deleted.
-        return ModeSelection("minimal", sha.lower())
-    if event_name == "pull_request":
+        return ModeSelection(CiMode.MINIMAL, sha.lower())
+    if parsed_event is _GitHubEvent.PULL_REQUEST:
         pr = event.get("pull_request")
         if not isinstance(pr, dict):
             raise ValueError("pull_request payload is missing")
@@ -134,16 +220,18 @@ def select_mode(
             if isinstance(labels, list)
             else set()
         )
+        parsed_labels = parse_pr_labels(names)
+        parsed_perm = parse_author_permission(author_permission)
         mode = (
-            "full"
-            if author_permission not in {"write", "maintain", "admin"}
-            or "ci-full" in names
-            else "test"
-            if "ci-test" in names
-            else "minimal"
+            CiMode.FULL
+            if parsed_perm not in _WRITER_PERMISSIONS
+            or _PrLabel.CI_FULL in parsed_labels
+            else CiMode.TEST
+            if _PrLabel.CI_TEST in parsed_labels
+            else CiMode.MINIMAL
         )
         return ModeSelection(mode, sha.lower())
-    if event_name == "push":
+    if parsed_event is _GitHubEvent.PUSH:
         sha = event.get("after")
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
             raise ValueError("push commit SHA is missing or invalid")
@@ -152,7 +240,7 @@ def select_mode(
         # release smoke jobs waited behind it). The full matrix runs on the
         # nightly schedule, an exact-SHA candidate dispatch (the only run
         # release_full_ci_gate.py accepts) and any `ci-full` PR.
-        return ModeSelection("test", sha.lower())
+        return ModeSelection(CiMode.TEST, sha.lower())
     raise ValueError(f"unsupported CI event: {event_name}")
 
 
@@ -175,7 +263,7 @@ def permission_from_response(
     return (
         permission
         if isinstance(permission, str)
-        and permission in {"admin", "write", "read", "none"}
+        and parse_author_permission(permission) in _VALID_API_PERMISSIONS
         else None
     )
 
@@ -268,7 +356,7 @@ def lookup_current_pull_request(
                 data.get("number") != number
                 or not isinstance(current_base, dict)
                 or current_base.get("full_name") != repository
-                or data.get("state") != "open"
+                or not _pr_is_open(data)
                 or not isinstance(labels, list)
                 or any(
                     not isinstance(label, dict)
@@ -322,7 +410,7 @@ def main() -> int:
             label_aliases_from_adapter(adapter) if adapter is not None else None
         ),
     )
-    mode, sha = selection.mode, selection.checkout_sha
+    mode, sha = selection.mode.value, selection.checkout_sha
     verify_checkout(sha, args.checked_out_sha)
     if not args.github_output:
         raise ValueError("GITHUB_OUTPUT is required")

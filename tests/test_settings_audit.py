@@ -58,7 +58,7 @@ def test_a_changed_setting_is_drift() -> None:
     )
     (finding,) = AUDIT.audit(REPO, BASELINE, changed)
     assert (
-        finding.kind == "drift"
+        finding.kind is AUDIT.FindingKind.DRIFT
         and finding.setting == "actions_permissions.sha_pinning_required"
     )
 
@@ -66,13 +66,16 @@ def test_a_changed_setting_is_drift() -> None:
 def test_newly_protected_main_is_drift() -> None:
     protected = live(**{f"/repos/{REPO}/branches/main/protection": {"url": "x"}})
     (finding,) = AUDIT.audit(REPO, BASELINE, protected)
-    assert finding.setting == "branch_protected" and finding.kind == "drift"
+    assert (
+        finding.setting == "branch_protected"
+        and finding.kind is AUDIT.FindingKind.DRIFT
+    )
 
 
 def test_an_unreadable_endpoint_is_unverified_not_passed() -> None:
     hidden = live(**{f"/repos/{REPO}/immutable-releases": AUDIT.Unreadable("HTTP 403")})
     (finding,) = AUDIT.audit(REPO, BASELINE, hidden)
-    assert finding.kind == "unverified"
+    assert finding.kind is AUDIT.FindingKind.UNVERIFIED
 
 
 def test_only_drift_fails_the_audit(monkeypatch) -> None:
@@ -92,4 +95,4 @@ def test_a_field_github_omits_without_admin_is_unverified() -> None:
         k: v for k, v in BASELINE["repository"].items() if not k.startswith("allow_")
     }
     findings = AUDIT.audit(REPO, BASELINE, live(**{f"/repos/{REPO}": trimmed}))
-    assert findings and all(f.kind == "unverified" for f in findings)
+    assert findings and all(f.kind is AUDIT.FindingKind.UNVERIFIED for f in findings)

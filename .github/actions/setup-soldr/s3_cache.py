@@ -39,6 +39,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Iterable, Union
 from urllib.parse import quote
@@ -490,16 +491,38 @@ def plan_deletion(
 # --- placement ---------------------------------------------------------------
 
 
+class CacheStore(Enum):
+    GITHUB = "github"
+    S3 = "s3"
+
+
+def parse_cache_store(raw: CacheStore | str) -> CacheStore:
+    if isinstance(raw, CacheStore):
+        return raw
+    if raw.strip().lower() == "s3":
+        return CacheStore.S3
+    return CacheStore.GITHUB
+
+
+# stringly: edge
+def _cache_store_wire(store: CacheStore) -> str:
+    return store.value
+
+
 @dataclass(frozen=True)
 class Placement:
     """Where one artifact is written. Exactly one store, decided once."""
 
-    store: str  # "github" | "s3"
-    reason: str
+    store: CacheStore
+    detail: str
 
 
 def choose_placement(
-    *, size: int, gh_used: int, gh_budget: int, prefer: str = "github"
+    *,
+    size: int,
+    gh_used: int,
+    gh_budget: int,
+    prefer: CacheStore | str = CacheStore.GITHUB,
 ) -> Placement:
     """Pick the single home for an artifact of ``size`` bytes.
 
@@ -507,16 +530,16 @@ def choose_placement(
     else, so no layer is ever uploaded twice and the janitor never has to move
     anything between stores.
 
-    ``prefer="s3"`` forces the second tier -- used for layers whose size makes a
+    ``prefer=CacheStore.S3`` forces the second tier -- used for layers whose size makes a
     GitHub slot expensive (the release cook layers are 0.7--1.4 GB each, while
     the dev ones are ~20 MB). A forced preference is still reported with the
     budget arithmetic so the log explains itself.
     """
-    if prefer == "s3":
-        return Placement("s3", "preferred tier for this artifact class")
+    if parse_cache_store(prefer) is CacheStore.S3:
+        return Placement(CacheStore.S3, "preferred tier for this artifact class")
     if gh_used + size <= gh_budget:
-        return Placement("github", "fits the GitHub budget")
-    return Placement("s3", "GitHub budget would be exceeded")
+        return Placement(CacheStore.GITHUB, "fits the GitHub budget")
+    return Placement(CacheStore.S3, "GitHub budget would be exceeded")
 
 
 # --- save --------------------------------------------------------------------
@@ -615,7 +638,7 @@ def config_from_env(env: dict) -> Config | None:
 
 def _families_from_env(env: dict) -> list[dict]:
     out = []
-    if env.get(EnvKey.INPUT_CACHE.value, "").strip().lower() == "true":
+    if _env.flag(EnvKey.INPUT_CACHE, env):
         out.append(
             {
                 "family": "setup",
@@ -624,7 +647,7 @@ def _families_from_env(env: dict) -> list[dict]:
                 "prefixes": [env.get(EnvKey.SETUP_CACHE_RESTORE_PREFIX.value, "")],
             }
         )
-    if env.get(EnvKey.INPUT_COOK_CACHE.value, "").strip().lower() == "true":
+    if _env.flag(EnvKey.INPUT_COOK_CACHE, env):
         # `soldr cook`'s dependency layers. Same restore-prefix semantics as the
         # other families: the consumer computes the key, we only need its prefix
         # so a newer archive of the same platform/profile can satisfy the miss.
@@ -636,7 +659,7 @@ def _families_from_env(env: dict) -> list[dict]:
                 "prefixes": [env.get(EnvKey.SETUP_COOK_CACHE_RESTORE_PREFIX.value, "")],
             }
         )
-    if env.get(EnvKey.INPUT_BUILD_CACHE.value, "").strip().lower() == "true":
+    if _env.flag(EnvKey.INPUT_BUILD_CACHE, env):
         out.append(
             {
                 "family": "build",
@@ -852,7 +875,7 @@ def cmd_placement(env: dict) -> int:
     budget = resolve_limit(
         env.get(EnvKey.INPUT_GH_CACHE_BUDGET.value, "") or GH_CACHE_BUDGET_DEFAULT
     )
-    prefer = env.get(EnvKey.INPUT_PLACEMENT_PREFER.value, "auto").strip().lower()
+    prefer = parse_cache_store(env.get(EnvKey.INPUT_PLACEMENT_PREFER.value, "auto"))
     used = gh_cache_used_bytes(env)
     if used is None:
         # Unknown usage: stay on GitHub. Measured on obs-rust/obs-studio, a
@@ -861,26 +884,28 @@ def cmd_placement(env: dict) -> int:
         # hot artifact to the paid tier because a usage lookup failed trades a
         # benign LRU eviction for a permanent slowdown. Say so in the log.
         placement = Placement(
-            "github", "GitHub cache usage unavailable; assume level 1 is fine"
+            CacheStore.GITHUB,
+            "GitHub cache usage unavailable; assume level 1 is fine",
         )
     else:
         placement = choose_placement(
             size=size,
             gh_used=used,
             gh_budget=budget,
-            prefer="s3" if prefer == "s3" else "github",
+            prefer=prefer,
         )
         placement = Placement(
             placement.store,
-            f"{placement.reason} (size={size} used={used} budget={budget})",
+            f"{placement.detail} (size={size} used={used} budget={budget})",
         )
-    print(f"s3-cache placement: {placement.store} -- {placement.reason}")
+    store_name = _cache_store_wire(placement.store)
+    print(f"s3-cache placement: {store_name} -- {placement.detail}")
     target = env.get(EnvKey.GITHUB_OUTPUT.value, "").strip()
     if target:
         # Write through the env the caller passed, not os.environ: cmd_placement
         # is unit-tested with a dict and must not depend on the process env.
         with open(target, "a", encoding="utf-8") as fh:
-            fh.write(f"placement={placement.store}\n")
+            fh.write(f"placement={store_name}\n")
             fh.write(f"placement_size_bytes={size}\n")
     return 0
 

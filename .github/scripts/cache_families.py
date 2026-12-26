@@ -39,6 +39,7 @@ import json
 import pathlib
 import re
 import tomllib
+from enum import Enum
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 CI_TOML = REPO_ROOT / "ci.toml"
@@ -85,14 +86,32 @@ def parse_size(text: object) -> int | None:
     return int(float(match.group(1)) * SIZE_UNITS[match.group(2).upper()])
 
 
+class _CardinalityScope(Enum):
+    PLATFORM = "platform"
+    CROSS_PLATFORM = "cross-platform"
+    OS = "os"
+    SINGLE = "single"
+
+
+def parse_cardinality_scope(per: object) -> _CardinalityScope:
+    if per == "platform":
+        return _CardinalityScope.PLATFORM
+    if per == "cross-platform":
+        return _CardinalityScope.CROSS_PLATFORM
+    if per == "os":
+        return _CardinalityScope.OS
+    return _CardinalityScope.SINGLE
+
+
 def cardinality(ci_toml: dict, per: object) -> int:
     """`per`'s multiplier, as ci-lint's `_cardinality` computes it."""
     platforms = ci_toml.get("platforms") or {}
-    if per == "platform":
+    scope = parse_cardinality_scope(per)
+    if scope is _CardinalityScope.PLATFORM:
         return len(platforms)
-    if per == "cross-platform":
+    if scope is _CardinalityScope.CROSS_PLATFORM:
         return max(len(platforms) - 1, 0)
-    if per == "os":
+    if scope is _CardinalityScope.OS:
         return len({spec.get("group") for spec in platforms.values()})
     return 1
 
@@ -183,7 +202,7 @@ def compose_budget(ci_toml: dict, groups: dict) -> dict:
             owner[family_id] = group_id
             prefixes.extend(family_prefixes(family_id, families[family_id]))
             max_bytes += family_footprint(ci_toml, family_id, families[family_id])
-        spec = {k: v for k, v in group.items() if k != "ci_toml_families"}
+        spec = {k: v for k, v in group.items() if k != _CI_TOML_FAMILIES_KEY}
         spec.update(
             key_prefixes=prefixes, max_bytes=max_bytes, ci_toml_families=members
         )
@@ -208,6 +227,11 @@ def load_ci_toml(path: pathlib.Path = CI_TOML) -> dict:
         return tomllib.load(handle)
 
 
+_CI_TOML_FAMILIES_KEY = "ci_toml_families"
+_BUDGET_KEY = "budget"
+_FAMILY_GROUPS_KEY = "family_groups"
+
+
 def with_budget(manifest: dict, ci_toml_path: pathlib.Path = CI_TOML) -> dict:
     """`manifest` with its `budget` composed from ci.toml.
 
@@ -215,7 +239,7 @@ def with_budget(manifest: dict, ci_toml_path: pathlib.Path = CI_TOML) -> dict:
     fixture) is returned unchanged; the repository's manifest carries
     `family_groups` instead, and a guard test keeps it that way.
     """
-    if "budget" in manifest or "family_groups" not in manifest:
+    if _BUDGET_KEY in manifest or _FAMILY_GROUPS_KEY not in manifest:
         return manifest
     return {
         **manifest,

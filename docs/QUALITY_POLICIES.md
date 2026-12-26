@@ -68,7 +68,7 @@ Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`
 | `PY-002` | Use dataclasses / typed records, never heterogeneous tuples or non-boundary raw dicts | `ci-lint py lint` (via `ci/local_gate.py`) |
 | `PY-003` | No capture-then-wait `subprocess.run(..., capture_output=True)`; use `soldr._process` / `running-process` | `ci-lint py lint` (via `ci/local_gate.py`) |
 | `ENV-002` / Typed env | Read/write process env exclusively via `src/soldr/_env.py` + generated `EnvKey` (`src/soldr/_env_keys.py` from `docs/env.json`) | `.github/scripts/env_access_ratchet.py` |
-| Canonical env flags | Parse boolean env flags via `soldr._env.flag` / `is_off_value` / `foreign_flag`, never hand-rolled truthy sets | `.github/scripts/env_flag_boundary.py` (`ci/python-env-flag-baseline.json`) |
+| Canonical env flags | Parse boolean env flags via `soldr._env.flag` / `is_off_value` / `foreign_flag`, never hand-rolled truthy sets | `.github/scripts/env_flag_boundary.py` (zero tolerance) |
 | Static typing & style (`GEN-004` / `GATE-020` / `PY-004`) | `basedpyright` (strict on new planners/scripts), `ruff check` (`I`, `C901 <= 10`, `RUF100`), `ruff format --check` | `soldr lint` / `./lint` |
 
 ### 3.3 Rust (`TargetTriple`, closed-set enums, `EnvKey`, `SoldrError` ratchet, Dylint)

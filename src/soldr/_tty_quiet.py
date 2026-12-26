@@ -25,14 +25,16 @@ from soldr import _env
 from soldr._env import EnvKey
 
 
+# stringly: edge
+def _keep_tty_echo() -> bool:
+    raw = _env.get(EnvKey.SOLDR_PEP517_TTY_ECHO, "").strip().lower()
+    return _env.flag_value(raw) or raw == "keep"
+
+
 @contextmanager
 def quiet_tty_echo() -> Iterator[None]:
     """Suppress tty echo for the duration of the block; restore on exit."""
-    if _env.get(EnvKey.SOLDR_PEP517_TTY_ECHO, "").strip().lower() in {
-        "1",
-        "on",
-        "keep",
-    }:
+    if _keep_tty_echo():
         yield
         return
     try:

@@ -144,8 +144,7 @@ def verify_setup_soldr_pins(repo_root: Path = REPO_ROOT) -> None:
 
 
 def truthy_env(name: EnvKey) -> bool:
-    value = _env.get(name, "").strip().lower()
-    return value not in {"", "0", "false", "no", "off"}
+    return _env.foreign_flag(name)
 
 
 def create_or_update_pin_pr(

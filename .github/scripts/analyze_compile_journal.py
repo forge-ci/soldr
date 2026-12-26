@@ -126,6 +126,7 @@ import re
 import sys
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -190,6 +191,53 @@ BASELINE_METRIC_PATHS: dict[str, MetricPath] = {
 }
 
 
+class RecordParty(Enum):
+    FIRST = "first"
+    THIRD = "third"
+    UNCLASSIFIED = "unclassified"
+
+
+class DuplicateFlavour(Enum):
+    CROSS_GENERATION = "cross_generation"
+    CONCURRENT = "concurrent"
+    SEQUENTIAL = "sequential"
+
+
+def parse_record_party(raw: RecordParty | str) -> RecordParty:
+    if isinstance(raw, RecordParty):
+        return raw
+    if raw == "first":
+        return RecordParty.FIRST
+    if raw == "third":
+        return RecordParty.THIRD
+    return RecordParty.UNCLASSIFIED
+
+
+def parse_duplicate_flavour(raw: str) -> DuplicateFlavour:
+    if raw == "cross_generation":
+        return DuplicateFlavour.CROSS_GENERATION
+    if raw == "concurrent":
+        return DuplicateFlavour.CONCURRENT
+    return DuplicateFlavour.SEQUENTIAL
+
+
+class JournalOutcome(Enum):
+    HIT = "hit"
+    MISS = "miss"
+    LINK_HIT = "link_hit"
+    LINK_MISS = "link_miss"
+    ERROR = "error"
+    BYPASS = "bypass"
+    OTHER = "other"
+
+
+def parse_journal_outcome(raw: str) -> JournalOutcome:
+    for member in JournalOutcome:
+        if member is not JournalOutcome.OTHER and member.value == raw:
+            return member
+    return JournalOutcome.OTHER
+
+
 @dataclass
 class Record:
     """One parsed zccache `JournalEntry`, plus soldr-derived fields.
@@ -202,8 +250,9 @@ class Record:
     source: str
     ts: str | None
     ts_ns: int | None
-    outcome: str
-    miss_reason: str | None
+    outcome: JournalOutcome
+    outcome_label: str
+    miss_cause: str | None
     context_key: str | None
     daemon_generation: str | None
     latency_ns: int | None
@@ -259,7 +308,7 @@ class DirtyEntry:
 
     crate: str
     version: str
-    reason: str
+    detail: str
 
 
 @dataclass(frozen=True)
@@ -578,6 +627,7 @@ def _is_native_compiler(compiler: str | None) -> bool:
     return basename in NATIVE_COMPILER_BASENAMES
 
 
+# stringly: edge
 def _derive_crate_name_and_type(  # noqa: C901
     obj: dict, compiler: str | None, args: list[str]
 ) -> CrateIdentity:
@@ -646,6 +696,7 @@ def classify_tree(out_dir: str) -> str:
     return "other"
 
 
+# stringly: edge
 def record_from_json(obj: Any, source: str) -> Record | None:
     """Build a `Record` from one decoded journal JSON object.
 
@@ -716,8 +767,9 @@ def record_from_json(obj: Any, source: str) -> Record | None:
         source=source,
         ts=ts,
         ts_ns=ts_ns,
-        outcome=outcome_raw,
-        miss_reason=miss_reason,
+        outcome=parse_journal_outcome(outcome_raw),
+        outcome_label=outcome_raw,
+        miss_cause=miss_reason,
         context_key=context_key,
         daemon_generation=daemon_generation,
         latency_ns=latency_ns,
@@ -911,7 +963,7 @@ def parse_cargo_logs(text: str) -> ParsedCargoLog:
                 DirtyEntry(
                     crate=dirty_match.group("name"),
                     version=dirty_match.group("version"),
-                    reason=_extract_dirty_reason(line, lines, index, dirty_match.end()),
+                    detail=_extract_dirty_reason(line, lines, index, dirty_match.end()),
                 )
             )
             continue
@@ -1006,10 +1058,10 @@ def _compute_duplicates(records: list[Record]) -> DuplicatesStats:
         identities.append(DuplicateIdentity(key, members[0].crate_name, len(members)))
         for record in members:
             others = [member for member in members if member is not record]
-            flavour = _classify_duplicate(record, others)
-            if flavour == "cross_generation":
+            flavour = parse_duplicate_flavour(_classify_duplicate(record, others))
+            if flavour is DuplicateFlavour.CROSS_GENERATION:
                 cross_generation += 1
-            elif flavour == "concurrent":
+            elif flavour is DuplicateFlavour.CONCURRENT:
                 concurrent += 1
             else:
                 sequential += 1
@@ -1037,7 +1089,12 @@ def _compute_cost(records: list[Record]) -> CostStats:
     grouping the four-bucket join uses; both are emitted so a later phase
     never has to guess which one a threshold was written against.
     """
-    misses = [r for r in records if r.party == "third" and r.outcome == "miss"]
+    misses = [
+        r
+        for r in records
+        if parse_record_party(r.party) is RecordParty.THIRD
+        and r.outcome is JournalOutcome.MISS
+    ]
     total_wall = sum((r.latency_ns or 0) for r in misses) / 1e9
 
     grouped: dict[CostKey, list[Record]] = {}
@@ -1068,8 +1125,13 @@ def _compute_cost(records: list[Record]) -> CostStats:
     )
 
 
+# stringly: edge
+def _is_uncacheable_input(cause: str | None) -> bool:
+    return cause == "uncacheable_input"
+
+
 def _compute_uncacheable(records: list[Record]) -> UncacheableStats:
-    matches = [r for r in records if r.miss_reason == "uncacheable_input"]
+    matches = [r for r in records if _is_uncacheable_input(r.miss_cause)]
     counts: dict[UncacheableKey, int] = {}
     order: list[UncacheableKey] = []
     for record in matches:
@@ -1078,7 +1140,7 @@ def _compute_uncacheable(records: list[Record]) -> UncacheableStats:
             record.crate_type,
             record.dylint_link,
             record.test_harness,
-            record.party == "first",
+            parse_record_party(record.party) is RecordParty.FIRST,
         )
         if key not in counts:
             counts[key] = 0
@@ -1113,7 +1175,7 @@ def _compute_cargo_summary(
         for dirty_entry in parsed.dirty:
             dirty_units += 1
             crate = dirty_entry.crate
-            reason = dirty_entry.reason
+            reason = dirty_entry.detail
             dirty_reasons[reason] += 1
             bucket = per_crate.setdefault(crate, CrateCargoCounts(crate))
             bucket.dirty += 1
@@ -1145,10 +1207,20 @@ def _compute_buckets(
     lockfile_names: set[str],
     workspace_names: set[str],
 ) -> BucketStats:
-    third_party = [r for r in records if r.party == "third"]
+    third_party = [
+        r for r in records if parse_record_party(r.party) is RecordParty.THIRD
+    ]
     third_party_total = len(third_party)
-    compiling_hit = sum(1 for r in third_party if r.outcome in ("hit", "link_hit"))
-    compiling_miss = sum(1 for r in third_party if r.outcome in ("miss", "link_miss"))
+    compiling_hit = sum(
+        1
+        for r in third_party
+        if r.outcome in (JournalOutcome.HIT, JournalOutcome.LINK_HIT)
+    )
+    compiling_miss = sum(
+        1
+        for r in third_party
+        if r.outcome in (JournalOutcome.MISS, JournalOutcome.LINK_MISS)
+    )
     compiling_other = third_party_total - compiling_hit - compiling_miss
 
     fresh: int | None = None
@@ -1186,8 +1258,14 @@ def _compute_buckets(
 
 def _party_stats(records: list[Record], party: str) -> PartyStats:
     subset = [r for r in records if r.party == party]
-    hits = sum(1 for r in subset if r.outcome in ("hit", "link_hit"))
-    misses = sum(1 for r in subset if r.outcome in ("miss", "link_miss"))
+    hits = sum(
+        1 for r in subset if r.outcome in (JournalOutcome.HIT, JournalOutcome.LINK_HIT)
+    )
+    misses = sum(
+        1
+        for r in subset
+        if r.outcome in (JournalOutcome.MISS, JournalOutcome.LINK_MISS)
+    )
     crates = sorted({r.crate_name for r in subset})
     return PartyStats(records=len(subset), hits=hits, misses=misses, crates=crates)
 
@@ -1299,15 +1377,17 @@ def _build_summary(
     lockfile_names: set[str],
     workspace_names: set[str],
 ) -> Summary:
-    outcomes: Counter[str] = Counter(r.outcome for r in records if r.outcome)
-    miss_reasons: Counter[str] = Counter(
-        r.miss_reason for r in records if r.miss_reason
+    outcomes: Counter[str] = Counter(
+        r.outcome_label for r in records if r.outcome_label
     )
+    miss_reasons: Counter[str] = Counter(r.miss_cause for r in records if r.miss_cause)
     trees: Counter[str] = Counter(r.tree for r in records)
 
     first_party_stats = _party_stats(records, "first")
     third_base = _party_stats(records, "third")
-    unclassified_count = sum(1 for r in records if r.party == "unclassified")
+    unclassified_count = sum(
+        1 for r in records if parse_record_party(r.party) is RecordParty.UNCLASSIFIED
+    )
 
     cost = _compute_cost(records)
     third_party_stats = ThirdPartyStats(

@@ -677,13 +677,13 @@ def test_prune_reports_a_failed_deletion(s3, monkeypatch) -> None:
 
 def test_placement_prefers_github_when_it_fits(s3) -> None:
     p = s3.choose_placement(size=400, gh_used=1024, gh_budget=4096)
-    assert (p.store, p.reason) == ("github", "fits the GitHub budget")
+    assert (p.store, p.detail) == (s3.CacheStore.GITHUB, "fits the GitHub budget")
 
 
 def test_placement_falls_to_s3_when_github_would_overflow(s3) -> None:
     p = s3.choose_placement(size=4096, gh_used=1024, gh_budget=4096)
-    assert p.store == "s3"
-    assert "exceeded" in p.reason
+    assert p.store is s3.CacheStore.S3
+    assert "exceeded" in p.detail
 
 
 def test_placement_can_be_forced_for_a_large_layer_class(s3) -> None:
@@ -691,8 +691,8 @@ def test_placement_can_be_forced_for_a_large_layer_class(s3) -> None:
     # is placed on S3 even with room on GitHub, because one slot there is worth
     # several dev layers.
     p = s3.choose_placement(size=1358, gh_used=0, gh_budget=7168, prefer="s3")
-    assert p.store == "s3"
-    assert "preferred" in p.reason
+    assert p.store is s3.CacheStore.S3
+    assert "preferred" in p.detail
 
 
 def test_deletion_is_a_noop_under_budget(s3) -> None:

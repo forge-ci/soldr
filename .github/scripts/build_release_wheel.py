@@ -22,7 +22,11 @@ from pathlib import Path
 from types import MappingProxyType
 
 # Use regular-file capture without an installed Python dependency.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# pylint: disable-next=wrong-import-position,wrong-import-order
+from _ci_domain import is_windows_host  # noqa: E402
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
@@ -59,6 +63,9 @@ def validate_target(target: str) -> None:
         raise ValueError(f"unsupported release wheel target: {target}")
 
 
+_RELEASE_PROFILE = "release"
+
+
 def build_environment(
     target: str, base: Mapping[str, str]
 ) -> MappingProxyType[str, str]:
@@ -67,7 +74,7 @@ def build_environment(
     validate_target(target)
     env = dict(base)
     configured_profile = env.get("SOLDR_PEP517_PROFILE", "").strip()
-    if configured_profile and configured_profile != "release":
+    if configured_profile and configured_profile != _RELEASE_PROFILE:
         raise ValueError(
             f"release wheel requires SOLDR_PEP517_PROFILE=release, got {configured_profile!r}"
         )
@@ -157,8 +164,8 @@ def maturin_build_command(maturin: Path, target: str) -> list[str]:
 def venv_executable(venv: Path, name: str) -> Path:
     """Return an executable path inside a platform-native virtualenv."""
 
-    scripts = "Scripts" if os.name == "nt" else "bin"
-    suffix = ".exe" if os.name == "nt" else ""
+    scripts = "Scripts" if is_windows_host() else "bin"
+    suffix = ".exe" if is_windows_host() else ""
     return venv / scripts / f"{name}{suffix}"
 
 
@@ -236,7 +243,7 @@ def with_toolchain_shims(
     env["PATH"] = (
         f"{rustc.parent}{os.pathsep}{shim_dir}{os.pathsep}{env.get('PATH', '')}"
     )
-    suffix = ".exe" if os.name == "nt" else ""
+    suffix = ".exe" if is_windows_host() else ""
     env["CARGO"] = str(shim_dir / f"cargo{suffix}")
     env["RUSTC"] = str(rustc)
     return MappingProxyType(env)

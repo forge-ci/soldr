@@ -9,6 +9,7 @@ import json
 import re
 import sys
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -42,9 +43,32 @@ class JsonDocument:
         return self.fields.get(key, default)
 
 
+class _JobOutcome(Enum):
+    SUCCESS = "success"
+    CANCELLED = "cancelled"
+    ABANDONED = "abandoned"
+    OTHER = "other"
+
+
+def parse_job_outcome(raw: object) -> _JobOutcome:
+    if raw == "success":
+        return _JobOutcome.SUCCESS
+    if raw == "cancelled":
+        return _JobOutcome.CANCELLED
+    if raw == "abandoned":
+        return _JobOutcome.ABANDONED
+    return _JobOutcome.OTHER
+
+
+_LINT_JOB = "lint"
+_REQUIRED_JOBS_KEY = "required_jobs"
+_RUN_JOB_FIELD = "run_job"
+
+
 def required_jobs(contract: JsonDocument, *, skip_lint: bool = False) -> set[str]:  # noqa: C901
-    declared = contract.get("required_jobs", list(EXTRA_REQUIRED))
-    if "required_jobs" in contract.fields and (
+    declared = contract.get(_REQUIRED_JOBS_KEY, list(EXTRA_REQUIRED))
+    has_required_jobs = _REQUIRED_JOBS_KEY in contract.fields
+    if has_required_jobs and (
         not isinstance(contract.get("schema_version"), int)
         or isinstance(contract.get("schema_version"), bool)
         or contract.get("schema_version") != 1
@@ -69,7 +93,7 @@ def required_jobs(contract: JsonDocument, *, skip_lint: bool = False) -> set[str
     for target in targets:
         if not isinstance(target, dict) or not isinstance(target.get("ci"), dict):
             raise ValueError("target must declare a ci object")
-        if "required_jobs" in contract.fields:
+        if has_required_jobs:
             identity = target.get("triple")
             if (
                 not isinstance(identity, str)
@@ -81,19 +105,19 @@ def required_jobs(contract: JsonDocument, *, skip_lint: bool = False) -> set[str
                 )
             identities.add(identity)
         ci = target["ci"]
-        for field in ("build_job", "run_job"):
+        for field in ("build_job", _RUN_JOB_FIELD):
             job = ci.get(field)
-            if field == "run_job" and job is None:
+            if field == _RUN_JOB_FIELD and job is None:
                 continue
             if not isinstance(job, str) or not re.fullmatch(
                 r"[A-Za-z_][A-Za-z0-9_-]*", job
             ):
                 raise ValueError(f"target {field} must be a valid job ID")
         jobs.add(ci["build_job"])
-        if ci.get("run_job"):
-            jobs.add(ci["run_job"])
-    if skip_lint and "lint" in jobs:
-        jobs.remove("lint")
+        if ci.get(_RUN_JOB_FIELD):
+            jobs.add(ci[_RUN_JOB_FIELD])
+    if skip_lint and _LINT_JOB in jobs:
+        jobs.remove(_LINT_JOB)
         jobs.add("lint-docs")
     return jobs
 
@@ -120,7 +144,8 @@ def coverage_failures(
     for job in sorted(required_jobs(contract, skip_lint=skip_lint)):
         result = needs.get(job)
         state = result.get("result") if isinstance(result, dict) else "missing"
-        if state in {"cancelled", "abandoned"}:
+        outcome = parse_job_outcome(state)
+        if outcome in (_JobOutcome.CANCELLED, _JobOutcome.ABANDONED):
             # No runner means no execution proof, even for capacity starvation.
             # `needs` cannot attest runner allocation; never infer a waiver from
             # a cancellation. Keep the required check and release gate closed.
@@ -128,7 +153,7 @@ def coverage_failures(
                 f"{job}: {state} (execution unproven; runner capacity does not "
                 "waive required coverage; rerun the lane)"
             )
-        elif state != "success":
+        elif outcome is not _JobOutcome.SUCCESS:
             failures.append(f"{job}: {state or 'missing'}")
     for target in contract.fields["targets"]:
         ci = target["ci"]
@@ -157,7 +182,7 @@ def main() -> int:
         not args.expected_sha or not args.selected_sha
     ):
         raise ValueError("portable coverage and reports require both candidate SHAs")
-    skip_lint = _env.get(EnvKey.CI_SKIP_LINT) == "true"
+    skip_lint = _env.flag(EnvKey.CI_SKIP_LINT)
     failures = coverage_failures(
         contract,
         needs,

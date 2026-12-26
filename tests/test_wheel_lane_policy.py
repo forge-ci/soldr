@@ -50,7 +50,7 @@ policy = _load_policy()
 )
 def test_non_pull_request_events_always_run(event_name: str) -> None:
     decision = policy.decide_wheel_lane(event_name=event_name, changed_paths=[])
-    assert decision.run, decision.reason
+    assert decision.run, decision.explanation
 
 
 @pytest.mark.parametrize(
@@ -68,8 +68,8 @@ def test_wheel_relevant_paths_select_the_lane(path: str) -> None:
     decision = policy.decide_wheel_lane(
         event_name="pull_request", changed_paths=["README.md", path]
     )
-    assert decision.run, decision.reason
-    assert path in decision.reason
+    assert decision.run, decision.explanation
+    assert path in decision.explanation
 
 
 def test_unrelated_pull_request_skips_the_lane() -> None:
@@ -80,13 +80,13 @@ def test_unrelated_pull_request_skips_the_lane() -> None:
             "crates/soldr-cache/src/lib.rs",
         ],
     )
-    assert not decision.run, decision.reason
+    assert not decision.run, decision.explanation
 
 
 def test_empty_diff_fails_open() -> None:
     # A gate that silently stops gating is worse than one runner-minute.
     decision = policy.decide_wheel_lane(event_name="pull_request", changed_paths=[])
-    assert decision.run, decision.reason
+    assert decision.run, decision.explanation
 
 
 def test_windows_style_paths_are_normalized() -> None:

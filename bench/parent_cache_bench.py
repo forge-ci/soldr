@@ -61,6 +61,7 @@ import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
@@ -268,12 +269,44 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def resolve_target(target: str) -> str | None:
-    """Return the clone URL for non-self targets, None for self."""
+class BenchTargetKind(Enum):
+    SELF = "self"
+    ZCCACHE = "zccache"
+    REPO = "repo"
+
+
+@dataclass(frozen=True)
+class BenchTarget:
+    kind: BenchTargetKind
+    clone_url: str | None
+
+
+class WorktreeLayout(Enum):
+    IN_TREE = "in-tree"
+    EXTERNAL = "external"
+
+
+# stringly: edge
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def parse_worktree_layout(raw: str | WorktreeLayout) -> WorktreeLayout:
+    if isinstance(raw, WorktreeLayout):
+        return raw
+    if raw == "external":
+        return WorktreeLayout.EXTERNAL
+    if raw == "in-tree":
+        return WorktreeLayout.IN_TREE
+    raise ValueError(f"unknown worktree layout: {raw!r}")
+
+
+def parse_bench_target(target: str) -> BenchTarget:
+    """Return the parsed target kind and clone URL (None for self)."""
     if target == "self":
-        return None
+        return BenchTarget(BenchTargetKind.SELF, None)
     if target == "zccache":
-        return ZCCACHE_REPO_URL
+        return BenchTarget(BenchTargetKind.ZCCACHE, ZCCACHE_REPO_URL)
     if target.startswith("repo:"):
         url = target[len("repo:") :]
         if not url:
@@ -281,12 +314,17 @@ def resolve_target(target: str) -> str | None:
                 "error: --target repo: requires a URL after the colon", file=sys.stderr
             )
             sys.exit(2)
-        return url
+        return BenchTarget(BenchTargetKind.REPO, url)
     print(
         f"error: unknown --target '{target}' (expected self, zccache, or repo:URL)",
         file=sys.stderr,
     )
     sys.exit(2)
+
+
+def resolve_target(target: str) -> str | None:
+    """Return the clone URL for non-self targets, None for self."""
+    return parse_bench_target(target).clone_url
 
 
 def _defender_exclusion_paths() -> list[str] | None:
@@ -296,7 +334,7 @@ def _defender_exclusion_paths() -> list[str] | None:
     Defender isn't installed, or the user lacks permission to query it.
     Failure here is informational only -- it should never break the bench.
     """
-    if sys.platform != "win32":
+    if not _is_windows():
         return None
     if shutil.which("powershell") is None:
         return None
@@ -348,7 +386,7 @@ def preflight(target: str) -> None:
             file=sys.stderr,
         )
         sys.exit(2)
-    if target == "self":
+    if parse_bench_target(target).kind is BenchTargetKind.SELF:
         cwd = Path.cwd()
         if not (cwd / ".git").exists():
             print(
@@ -501,7 +539,7 @@ def _stall_profiler(
     every interval_seconds; once elapsed exceeds threshold, dumps a
     snapshot and continues until stop_event is set.
     """
-    if sys.platform != "win32" or threshold_seconds <= 0:
+    if not _is_windows() or threshold_seconds <= 0:
         return
     cpu_times = ProcessCpuTimes()
     while not stop_event.is_set():
@@ -531,7 +569,7 @@ def time_build(
     start = time.monotonic()
     stop_event = threading.Event()
     profiler: threading.Thread | None = None
-    if sys.platform == "win32" and stall_profile_seconds > 0:
+    if _is_windows() and stall_profile_seconds > 0:
         profiler = threading.Thread(
             target=_stall_profiler,
             args=(label, start, stop_event, stall_profile_seconds),
@@ -654,9 +692,9 @@ def _layouts(spec: str) -> list[str]:
     return layouts
 
 
-def _sibling_target_dir(layout: str, scratch_root: Path) -> str | None:
+def _sibling_target_dir(layout: str | WorktreeLayout, scratch_root: Path) -> str | None:
     """B's CARGO_TARGET_DIR; None removes it so B uses <worktree>/target."""
-    if layout == "external":
+    if parse_worktree_layout(layout) is WorktreeLayout.EXTERNAL:
         return str(scratch_root / "target-b-external")
     return None
 

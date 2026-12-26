@@ -28,8 +28,8 @@ def test_summary_keeps_unmeasured_capabilities_explicit():
         disk=probe.DiskMeasure(),
     )
     assert report.decision == "no-go"
-    assert report.reason == "KVM is unavailable on this runner"
-    assert report.nextest.status == "not-run"
+    assert report.detail == "KVM is unavailable on this runner"
+    assert report.nextest.status is probe.NextestStatus.NOT_RUN
     assert report.capabilities.powershell == "not-measured"
     assert report.timings.iso_download_seconds is None
     assert report.timings.runtime_prep_seconds is None
@@ -122,13 +122,13 @@ def test_guest_exception_is_named_in_no_go_report():
         timings=probe.PhaseTimings(observed_total_seconds=510),
         guest=probe.GuestResult(
             error="native executable could not start",
-            nextest=probe.NextestResult(status="not-run", run=0),
+            nextest=probe.NextestResult(status=probe.NextestStatus.NOT_RUN, run=0),
         ),
         disk=probe.DiskMeasure(),
     )
     assert report.decision == "no-go"
     assert report.guest_error == "native executable could not start"
-    assert "native executable could not start" in report.reason
+    assert "native executable could not start" in report.detail
 
 
 def test_dockur_log_timings_do_not_invent_a_boot_boundary():
@@ -691,7 +691,7 @@ def test_restored_disk_that_boots_setup_media_is_a_reinstall():
         cache=probe.cache_budget(1, BUDGET_MANIFEST, 0),
     )
     assert report.decision == "no-go"
-    assert "reinstall" in report.reason.lower()
+    assert "reinstall" in report.detail.lower()
 
 
 def _green_restore_timings(**overrides):

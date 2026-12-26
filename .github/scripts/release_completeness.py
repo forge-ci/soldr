@@ -31,6 +31,7 @@ import sys
 import tomllib
 import urllib.request
 from dataclasses import asdict, dataclass
+from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -67,12 +68,45 @@ WHEEL_TAGS: dict[str, str] = {
 }
 
 
+class _ReleaseStatus(Enum):
+    INCLUDED = "included"
+    OTHER = "other"
+
+
+class _ExecutionStatus(Enum):
+    NOT_EXECUTED = "not-executed"
+    REQUIRED_BEFORE_PUBLICATION = "required-before-publication"
+    OTHER = "other"
+
+
+class _ArtifactKind(Enum):
+    ARCHIVE = "archive"
+    WHEEL = "wheel"
+
+
+def parse_release_status(raw: object) -> _ReleaseStatus:
+    return _ReleaseStatus.INCLUDED if raw == "included" else _ReleaseStatus.OTHER
+
+
+def parse_execution_status(raw: object) -> _ExecutionStatus:
+    if raw == "not-executed":
+        return _ExecutionStatus.NOT_EXECUTED
+    if raw == "required-before-publication":
+        return _ExecutionStatus.REQUIRED_BEFORE_PUBLICATION
+    return _ExecutionStatus.OTHER
+
+
+# stringly: edge
+def _artifact_wire(kind: _ArtifactKind) -> str:
+    return kind.value
+
+
 def included_triples(contract_path: Path = CONTRACT) -> list[str]:
     data = json.loads(contract_path.read_text(encoding="utf-8"))
     return [
         entry["triple"]
         for entry in data["targets"]
-        if entry["release"]["status"] == "included"
+        if parse_release_status(entry["release"]["status"]) is _ReleaseStatus.INCLUDED
     ]
 
 
@@ -173,7 +207,9 @@ def release_execution_failures(  # noqa: C901
     for entry in data["targets"]:
         release = entry["release"]
         gate = release.get("execution_gate")
-        if release["status"] != "included" or not isinstance(gate, dict):
+        if parse_release_status(
+            release["status"]
+        ) is not _ReleaseStatus.INCLUDED or not isinstance(gate, dict):
             continue
         if gate.get("required") is not True:
             continue
@@ -184,21 +220,21 @@ def release_execution_failures(  # noqa: C901
         )
         statuses = {
             artifact: (
-                execution.get(artifact, {}).get("status")
+                execution.get(_artifact_wire(artifact), {}).get("status")
                 if isinstance(execution, dict)
-                and isinstance(execution.get(artifact), dict)
+                and isinstance(execution.get(_artifact_wire(artifact)), dict)
                 else None
             )
-            for artifact in ("archive", "wheel")
+            for artifact in (_ArtifactKind.ARCHIVE, _ArtifactKind.WHEEL)
         }
         prefix = f"{entry['triple']}: release execution required by soldr#{gate.get('issue')}"
         if not isinstance(run_job, str) or not run_job.strip():
             failures.append(f"{prefix} but ci.run_job is missing")
             for artifact, status in statuses.items():
-                if status != "not-executed":
+                if parse_execution_status(status) is not _ExecutionStatus.NOT_EXECUTED:
                     failures.append(
                         f"{prefix} and has no run job, but manifest provenance "
-                        f"claims {artifact} status {status!r} instead of 'not-executed'"
+                        f"claims {_artifact_wire(artifact)} status {status!r} instead of 'not-executed'"
                     )
             continue
         workflow = ci_workflow_path.read_text(encoding="utf-8")
@@ -224,13 +260,17 @@ def release_execution_failures(  # noqa: C901
             for name in ("publish", "publish-pypi", "publish-npm")
         }
         for artifact, status in statuses.items():
-            if status == "not-executed":
+            artifact_label = _artifact_wire(artifact)
+            parsed_status = parse_execution_status(status)
+            if parsed_status is _ExecutionStatus.NOT_EXECUTED:
                 failures.append(
                     f"{prefix} has ci.run_job {run_job!r}, but manifest provenance "
-                    f"still records {artifact} as 'not-executed'"
+                    f"still records {artifact_label} as 'not-executed'"
                 )
                 continue
-            record = execution.get(artifact) if isinstance(execution, dict) else None
+            record = (
+                execution.get(artifact_label) if isinstance(execution, dict) else None
+            )
             release_gate = record.get("gate_job") if isinstance(record, dict) else None
             gate_job = (
                 _workflow_job(release_workflow, release_gate)
@@ -238,23 +278,23 @@ def release_execution_failures(  # noqa: C901
                 else None
             )
             if (
-                status != "required-before-publication"
+                parsed_status is not _ExecutionStatus.REQUIRED_BEFORE_PUBLICATION
                 or not isinstance(release_gate, str)
                 or gate_job is None
             ):
                 failures.append(
-                    f"{prefix} has no real release gate for the shipped {artifact}; "
+                    f"{prefix} has no real release gate for the shipped {artifact_label}; "
                     f"provenance status={status!r}, gate_job={release_gate!r}"
                 )
                 continue
             if entry["triple"] not in gate_job:
                 failures.append(
                     f"{prefix} release gate {release_gate!r} is not target-matched "
-                    f"to the shipped {artifact}"
+                    f"to the shipped {artifact_label}"
                 )
             artifact_name = (
                 f"release-soldr-{entry['triple']}"
-                if artifact == "archive"
+                if artifact is _ArtifactKind.ARCHIVE
                 else f"pypi-soldr-{entry['triple']}"
             )
             if (
@@ -263,10 +303,10 @@ def release_execution_failures(  # noqa: C901
             ):
                 failures.append(
                     f"{prefix} release gate {release_gate!r} does not download "
-                    f"the shipped {artifact} artifact {artifact_name!r}"
+                    f"the shipped {artifact_label} artifact {artifact_name!r}"
                 )
             required_smoke_tokens = ["ci/smoke_release_artifacts.py"]
-            if artifact == "wheel":
+            if artifact is _ArtifactKind.WHEEL:
                 required_smoke_tokens.append("--require-wheel-import")
             else:
                 required_smoke_tokens.append("--require-daemon-cache-smoke")
@@ -276,13 +316,13 @@ def release_execution_failures(  # noqa: C901
             if missing_tokens:
                 failures.append(
                     f"{prefix} release gate {release_gate!r} does not prove the "
-                    f"shipped {artifact}; missing {', '.join(missing_tokens)}"
+                    f"shipped {artifact_label}; missing {', '.join(missing_tokens)}"
                 )
             for publisher_name, publisher in publishers.items():
                 if publisher is None:
                     failures.append(
                         f"{prefix} release gate {release_gate!r} for the shipped "
-                        f"{artifact} is not a {publisher_name} dependency"
+                        f"{artifact_label} is not a {publisher_name} dependency"
                     )
                     continue
                 if _job_gated_via_release_plan(
@@ -292,13 +332,13 @@ def release_execution_failures(  # noqa: C901
                 if not _job_needs(publisher, release_gate):
                     failures.append(
                         f"{prefix} release gate {release_gate!r} for the shipped "
-                        f"{artifact} is not a {publisher_name} dependency"
+                        f"{artifact_label} is not a {publisher_name} dependency"
                     )
                 elif not _job_requires_success(publisher, release_gate):
                     failures.append(
                         f"{prefix} {publisher_name} does not require successful "
                         f"completion of release gate {release_gate!r} for the "
-                        f"shipped {artifact}"
+                        f"shipped {artifact_label}"
                     )
     return failures
 
@@ -325,7 +365,10 @@ def build_matrix(contract_path: Path = CONTRACT) -> list[BuildMatrixRow]:
     data = json.loads(contract_path.read_text(encoding="utf-8"))
     matrix: list[BuildMatrixRow] = []
     for entry in data["targets"]:
-        if entry["release"]["status"] != "included":
+        if (
+            parse_release_status(entry["release"]["status"])
+            is not _ReleaseStatus.INCLUDED
+        ):
             continue
         build = entry["release"]["build"]
         matrix.append(

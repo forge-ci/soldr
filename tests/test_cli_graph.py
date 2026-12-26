@@ -10,7 +10,7 @@ GRAPH = load_script_module(Path(__file__).parents[1] / "ci" / "cli_graph.py")
 
 def test_diamond_and_indirect_sibling() -> None:
     edges = [
-        GRAPH.Edge(a, b, "normal", "", "Cargo.toml", b)
+        GRAPH.Edge(a, b, GRAPH.EdgeKind.NORMAL, "", "Cargo.toml", b)
         for a, b in [("cli", "a"), ("cli", "b"), ("a", "core"), ("b", "core")]
     ]
     view = GRAPH.analyze(edges, {"a": 4, "core": 1, "b": 3, "cli": 2})
@@ -20,8 +20,8 @@ def test_diamond_and_indirect_sibling() -> None:
     assert view.dependents["core"].transitive == ["a", "b", "cli"]
     edges.extend(
         [
-            GRAPH.Edge("a", "helper", "normal", "", "a", "helper"),
-            GRAPH.Edge("helper", "b", "normal", "", "helper", "b"),
+            GRAPH.Edge("a", "helper", GRAPH.EdgeKind.NORMAL, "", "a", "helper"),
+            GRAPH.Edge("helper", "b", GRAPH.EdgeKind.NORMAL, "", "helper", "b"),
         ]
     )
     chain = GRAPH.analyze(edges)
@@ -49,11 +49,20 @@ def test_workspace_contexts(tmp_path: Path) -> None:
     edges = GRAPH.manifest_edges(tmp_path)
     assert (
         GRAPH.Edge(
-            "app", "base", "normal", "cfg(unix)", "crates/app/Cargo.toml", "shared"
+            "app",
+            "base",
+            GRAPH.EdgeKind.NORMAL,
+            "cfg(unix)",
+            "crates/app/Cargo.toml",
+            "shared",
         )
         in edges
     )
-    assert {e.kind for e in edges} == {"normal", "build", "dev"}
+    assert {e.kind for e in edges} == {
+        GRAPH.EdgeKind.NORMAL,
+        GRAPH.EdgeKind.BUILD,
+        GRAPH.EdgeKind.DEV,
+    }
     assert not GRAPH.analyze(edges).cycles
     assert not GRAPH.analyze(edges, kinds=("normal", "build")).cycles
     assert GRAPH.analyze(edges, kinds=("normal", "dev")).cycles
@@ -78,7 +87,7 @@ def test_module_cycle_and_alias_provenance(tmp_path: Path) -> None:
     assert [[e.site for e in cycle] for cycle in view.cycles] == [["a.rs:1", "b.rs:2"]]
     assert view.cycles[0][1].condition == "unix"
     assert view.longest_chain == [["c"], ["a", "b"], ["soldr-core"]]
-    assert {(e.source, e.target) for e in edges if e.kind == "dev"} == {
+    assert {(e.source, e.target) for e in edges if e.kind is GRAPH.EdgeKind.DEV} == {
         ("a", "c"),
         ("checks", "a"),
     }
@@ -99,9 +108,16 @@ def test_include_glob_and_test_path(tmp_path: Path) -> None:
     )
     (tmp_path / "extra.rs").write_text("use crate::helpers::helper;\n")
     assert GRAPH.module_edges(tmp_path, {}) == [
-        GRAPH.Edge("command", "helpers", "normal", "", "body.rs:1", "helper"),
         GRAPH.Edge(
-            "command", "helpers", "dev", "all(unix, test)", "extra.rs:1", "helpers"
+            "command", "helpers", GRAPH.EdgeKind.NORMAL, "", "body.rs:1", "helper"
+        ),
+        GRAPH.Edge(
+            "command",
+            "helpers",
+            GRAPH.EdgeKind.DEV,
+            "all(unix, test)",
+            "extra.rs:1",
+            "helpers",
         ),
     ]
 

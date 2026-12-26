@@ -34,14 +34,36 @@ import platform
 import subprocess
 import sys
 import tempfile
+from enum import Enum
 from pathlib import Path
 
-from release_artifacts import (
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# pylint: disable-next=wrong-import-position,wrong-import-order
+from _ci_domain import TargetArch, parse_target_arch  # noqa: E402
+from release_artifacts import (  # noqa: E402
     binary_suffix,
     normalized_release_version,
     runner_binary_suffix,
     version_json_status,
 )
+
+
+class _VersionStatus(Enum):
+    EMPTY = "empty"
+    MISMATCH = "mismatch"
+    INVALID = "invalid"
+    OK = "ok"
+
+
+def parse_version_status(raw: str | None) -> _VersionStatus:
+    if raw == "empty":
+        return _VersionStatus.EMPTY
+    if raw == "mismatch":
+        return _VersionStatus.MISMATCH
+    if raw == "invalid":
+        return _VersionStatus.INVALID
+    return _VersionStatus.OK
+
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -97,9 +119,10 @@ def native_arch_match(runner_os: str, runner_arch: str, target: str) -> bool:
         or (runner_os == "macOS" and target.endswith("-apple-darwin"))
         or (runner_os == "Windows" and target.endswith("-pc-windows-msvc"))
     )
-    arch_matches = (runner_arch == "x86_64" and target.startswith("x86_64-")) or (
-        runner_arch in {"aarch64", "arm64"} and target.startswith("aarch64-")
-    )
+    parsed_arch = parse_target_arch(runner_arch)
+    arch_matches = (
+        parsed_arch is TargetArch.X86_64 and target.startswith("x86_64-")
+    ) or (parsed_arch is TargetArch.AARCH64 and target.startswith("aarch64-"))
     return os_matches and arch_matches
 
 
@@ -120,13 +143,13 @@ def version_json_problem(output: str, expected_version: str) -> str | None:
     lives in ``release_artifacts`` so every release smoke gate follows the
     same contract.
     """
-    status = version_json_status(output, expected_version)
-    if status == "empty":
+    status = parse_version_status(version_json_status(output, expected_version))
+    if status is _VersionStatus.EMPTY:
         return (
             "ERROR: 'soldr version --json' produced empty stdout — likely a stub "
             "binary (soldr#1140 / soldr#1202)."
         )
-    if status in {"mismatch", "invalid"}:
+    if status in (_VersionStatus.MISMATCH, _VersionStatus.INVALID):
         return (
             "ERROR: 'soldr version --json' output does not include "
             f"soldr_version={expected_version} (soldr#1202)."

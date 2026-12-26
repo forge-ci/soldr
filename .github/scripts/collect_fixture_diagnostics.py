@@ -183,7 +183,7 @@ class SkippedFile:
     """An `index.json` `skipped` row: the source and why it was left behind."""
 
     path: str
-    reason: str
+    detail: str
 
 
 @dataclass(frozen=True)
@@ -201,7 +201,11 @@ class CollectionIndex:
 
     def to_dict(self) -> dict:
         """The `index.json` payload."""
-        return asdict(self)
+        data = asdict(self)
+        data["skipped"] = [
+            {"path": item.path, "reason": item.detail} for item in self.skipped
+        ]
+        return data
 
 
 def copy_capped(source: Path, destination: Path, max_bytes: int) -> CopyResult:

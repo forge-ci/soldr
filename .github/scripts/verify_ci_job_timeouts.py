@@ -53,6 +53,7 @@ class JobBlock:
     lines: tuple[str, ...]
 
 
+# stringly: edge
 def _job_blocks(workflow: str) -> list[JobBlock]:
     """Return top-level job blocks from the workflow's ``jobs`` section."""
 
@@ -85,6 +86,7 @@ def _job_blocks(workflow: str) -> list[JobBlock]:
     return blocks
 
 
+# stringly: edge
 def _timeout_values(lines: Sequence[str]) -> list[str]:
     """Read only four-space job keys, excluding nested step keys."""
 
@@ -96,6 +98,10 @@ def _timeout_values(lines: Sequence[str]) -> list[str]:
     return values
 
 
+_USES_KEY = "uses"
+_RUNS_ON_KEY = "runs-on"
+
+
 def find_timeout_violations(workflow: str) -> list[str]:
     """Return actionable errors for direct jobs without valid job timeouts."""
 
@@ -105,10 +111,10 @@ def find_timeout_violations(workflow: str) -> list[str]:
         keys = {
             match.group(1) for line in lines if (match := TOP_LEVEL_KEY.match(line))
         }
-        if "uses" in keys and "runs-on" not in keys:
+        if _USES_KEY in keys and _RUNS_ON_KEY not in keys:
             # Reusable-workflow callers cannot use jobs.<id>.timeout-minutes.
             continue
-        if "runs-on" not in keys:
+        if _RUNS_ON_KEY not in keys:
             continue
 
         values = _timeout_values(lines)

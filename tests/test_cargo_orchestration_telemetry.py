@@ -308,10 +308,21 @@ def test_run_case_explicit_int_still_stamps_cargo_build_jobs(
 
 
 def test_classify_failure_phase() -> None:
-    assert telemetry.classify_failure_phase(0, False, None) == "none"
-    assert telemetry.classify_failure_phase(1, False, None) == "pre_compiler"
-    assert telemetry.classify_failure_phase(1, False, 12) == "compiler"
-    assert telemetry.classify_failure_phase(0, True, None) == "pre_compiler"
+    assert (
+        telemetry.classify_failure_phase(0, False, None) is telemetry.FailurePhase.NONE
+    )
+    assert (
+        telemetry.classify_failure_phase(1, False, None)
+        is telemetry.FailurePhase.PRE_COMPILER
+    )
+    assert (
+        telemetry.classify_failure_phase(1, False, 12)
+        is telemetry.FailurePhase.COMPILER
+    )
+    assert (
+        telemetry.classify_failure_phase(0, True, None)
+        is telemetry.FailurePhase.PRE_COMPILER
+    )
 
 
 def test_log_reports_enomem(tmp_path: Path) -> None:
@@ -359,7 +370,7 @@ def test_run_case_classifies_pre_compiler_enomem_failure(tmp_path: Path) -> None
 
     assert result.returncode == 101
     assert result.first_compiler_offset_ms is None
-    assert result.failure_phase == "pre_compiler"
+    assert result.failure_phase is telemetry.FailurePhase.PRE_COMPILER
     assert result.enomem_in_log is True
 
 
@@ -399,7 +410,7 @@ def test_markdown_includes_the_required_cross_run_metrics() -> None:
                 ),
                 samples=2,
                 first_compiler_offset_ms=None,
-                failure_phase="?",
+                failure_phase=telemetry.FailurePhase.UNKNOWN,
                 enomem_in_log=False,
             )
         ]

@@ -210,7 +210,7 @@ def test_one_missing_triple_is_reported_by_name():
     assert failures[0].asset_name == GUARD.driver_asset_name(
         VERSION, CHANNEL, "aarch64-apple-darwin"
     )
-    assert failures[0].reason == "no catalogue row"
+    assert failures[0].detail == "no catalogue row"
 
 
 def test_several_missing_triples_are_all_reported():
@@ -260,14 +260,14 @@ def test_row_declaring_both_transports_fails():
     )
     failures = GUARD.missing_drivers(payload, VERSION, CHANNEL, EXPECTED_TRIPLES)
     assert len(failures) == len(EXPECTED_TRIPLES)
-    assert "exactly one transport shape" in failures[0].reason
+    assert "exactly one transport shape" in failures[0].detail
 
 
 def test_row_declaring_no_transport_at_all_fails():
     payload = catalogue(EXPECTED_TRIPLES, urls=[])
     failures = GUARD.missing_drivers(payload, VERSION, CHANNEL, EXPECTED_TRIPLES)
     assert len(failures) == len(EXPECTED_TRIPLES)
-    assert "invalid transport" in failures[0].reason
+    assert "invalid transport" in failures[0].detail
 
 
 def test_row_with_an_unknown_transport_key_fails():
@@ -291,7 +291,7 @@ def test_row_demanding_a_newer_client_capability_fails():
     payload = catalogue(EXPECTED_TRIPLES, min_client_version=99)
     failures = GUARD.missing_drivers(payload, VERSION, CHANNEL, EXPECTED_TRIPLES)
     assert len(failures) == len(EXPECTED_TRIPLES)
-    assert "capability" in failures[0].reason
+    assert "capability" in failures[0].detail
 
 
 def test_duplicate_rows_for_one_asset_fail():
@@ -300,7 +300,7 @@ def test_duplicate_rows_for_one_asset_fail():
     payload["entries"].append(copy.deepcopy(payload["entries"][0]))
     failures = GUARD.missing_drivers(payload, VERSION, CHANNEL, EXPECTED_TRIPLES)
     assert len(failures) == 1
-    assert "2 catalogue rows" in failures[0].reason
+    assert "2 catalogue rows" in failures[0].detail
 
 
 def test_legacy_v1_single_url_rows_are_accepted():
