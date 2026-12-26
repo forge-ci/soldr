@@ -18,7 +18,9 @@ pub(super) fn move_aside<H>(root: &Path, prefix: &str, held: H) -> Option<PathBu
     // Windows renames no tree with an open handle inside, the lock files
     // included. Released, whoever opens one first still blocks the rename.
     drop(held);
-    (cfg!(windows) && std::fs::rename(root, &aside).is_ok()).then_some(aside)
+    let windows =
+        crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows;
+    (windows && std::fs::rename(root, &aside).is_ok()).then_some(aside)
 }
 
 /// A named moment between two reclaim steps.

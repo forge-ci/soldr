@@ -108,7 +108,8 @@ fn stop_when_latches_after_the_waiter_gives_up() {
     let watched = paths.clone();
     signal
         .stop_when(move || crate::daemon::lifecycle::OfflineRootGuard::daemon_is_waiting(&watched));
-    let waiting = crate::daemon::lifecycle::announce_waiting(&paths).expect("announce");
+    let waiting =
+        crate::daemon::lifecycle::root_offline::announce_waiting(&paths).expect("announce");
     assert!(signal.is_requested());
     drop(waiting);
     assert!(signal.is_requested(), "forgot that it was asked to stop");

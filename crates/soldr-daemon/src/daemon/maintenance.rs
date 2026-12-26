@@ -800,7 +800,7 @@ fn run_local_components(
         }
     }
 
-    out.history = history_outcome(paths, db_path, now, shutdown);
+    out.history = history_gc::maintenance_outcome(paths, db_path, now, shutdown);
 
     if has_action(GcCategoryId::Pep517Targets) && !shutdown.is_requested() {
         (out.pep517_targets, out.pep517_wheels) =
@@ -841,36 +841,6 @@ fn run_local_components(
         out.verdicts = state_db_purge::run_verdicts_sweep(paths, now, &policy_actions);
     }
     out
-}
-
-fn history_outcome(
-    paths: &SoldrPaths,
-    db_path: &DbPath<BuildsDomain>,
-    now: SystemTime,
-    shutdown: &ShutdownSignal,
-) -> ComponentOutcome {
-    if shutdown.is_requested() {
-        return ComponentOutcome::default();
-    }
-    let history = history_gc::sweep_yielding(
-        paths,
-        db_path,
-        &history_gc::HistoryGcOptions {
-            now,
-            max_age: history_gc::DEFAULT_MAX_AGE,
-            max_bytes: history_gc::DEFAULT_MAX_BYTES,
-            migrate_pre_redaction: true,
-        },
-        &|| shutdown.is_requested(),
-    );
-    ComponentOutcome {
-        items_removed: (history.age_removed
-            + history.size_removed
-            + history.migration_removed
-            + history.legacy_files_removed) as u64,
-        bytes_reclaimed: history.bytes_reclaimed,
-        error: (history.failed > 0).then(|| format!("{} history deletion errors", history.failed)),
-    }
 }
 
 /// The daemon's periodic `target/` eviction pass.

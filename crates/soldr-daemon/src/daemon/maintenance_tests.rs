@@ -1486,7 +1486,7 @@ async fn manual_maintenance_opens_no_store_for_a_waiting_daemon() {
     let arriving = paths.clone();
     let _armed = crate::daemon::test_point::arm(move |point| {
         if point == "manual_before_service" {
-            waiting = crate::daemon::lifecycle::announce_waiting(&arriving);
+            waiting = crate::daemon::lifecycle::root_offline::announce_waiting(&arriving);
         }
         let _ = &waiting;
     });

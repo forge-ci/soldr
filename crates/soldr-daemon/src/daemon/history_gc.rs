@@ -6,6 +6,8 @@ use crate::cache_lib::state_store::{BuildsDomain, DbPath, StateDbHandle};
 use crate::cache_lib::target_registry::directory_size;
 use crate::core::SoldrPaths;
 use crate::daemon::db;
+use crate::daemon::maintenance::ComponentOutcome;
+use crate::daemon::shutdown_signal::ShutdownSignal;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -392,6 +394,37 @@ where
         |path| db::list_builds(path, u32::MAX, None).map_err(|error| error.to_string()),
         |db, ids| db::mark_archives_unavailable_in(db, ids).map_err(|error| error.to_string()),
     )
+}
+
+/// The history component of one maintenance pass; it yields to `shutdown`.
+pub(crate) fn maintenance_outcome(
+    paths: &SoldrPaths,
+    db_path: &DbPath<BuildsDomain>,
+    now: SystemTime,
+    shutdown: &ShutdownSignal,
+) -> ComponentOutcome {
+    if shutdown.is_requested() {
+        return ComponentOutcome::default();
+    }
+    let history = sweep_yielding(
+        paths,
+        db_path,
+        &HistoryGcOptions {
+            now,
+            max_age: DEFAULT_MAX_AGE,
+            max_bytes: DEFAULT_MAX_BYTES,
+            migrate_pre_redaction: true,
+        },
+        &|| shutdown.is_requested(),
+    );
+    ComponentOutcome {
+        items_removed: (history.age_removed
+            + history.size_removed
+            + history.migration_removed
+            + history.legacy_files_removed) as u64,
+        bytes_reclaimed: history.bytes_reclaimed,
+        error: (history.failed > 0).then(|| format!("{} history deletion errors", history.failed)),
+    }
 }
 
 #[cfg(test)]

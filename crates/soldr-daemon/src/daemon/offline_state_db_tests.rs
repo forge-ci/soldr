@@ -14,7 +14,8 @@ fn root_with_waiting_daemon(
     let owner = RootOwnershipGuard::try_acquire(&paths)
         .expect("io ok")
         .expect("free root");
-    let waiting = crate::daemon::lifecycle::announce_waiting(&paths).expect("announce");
+    let waiting =
+        crate::daemon::lifecycle::root_offline::announce_waiting(&paths).expect("announce");
     (paths, owner, waiting)
 }
 
@@ -122,7 +123,8 @@ fn a_sweep_that_gave_way_while_sizing_removes_nothing() {
     let give_way = || {
         asked.set(asked.get() + 1);
         if asked.get() == 1 {
-            *waiting.borrow_mut() = crate::daemon::lifecycle::announce_waiting(&paths);
+            *waiting.borrow_mut() =
+                crate::daemon::lifecycle::root_offline::announce_waiting(&paths);
         } else {
             waiting.borrow_mut().take();
         }
@@ -147,7 +149,8 @@ fn a_sweep_stops_at_the_first_yield_while_removing() {
     let waiting = std::cell::RefCell::new(None);
     let give_way = || {
         if waiting.borrow().is_none() && archives.iter().any(|archive| !archive.is_dir()) {
-            *waiting.borrow_mut() = crate::daemon::lifecycle::announce_waiting(&paths);
+            *waiting.borrow_mut() =
+                crate::daemon::lifecycle::root_offline::announce_waiting(&paths);
         }
         OfflineRootGuard::daemon_is_waiting(&paths)
     };
@@ -253,7 +256,7 @@ fn event_prune_stops_between_chunks_for_a_daemon() {
     crate::daemon::test_point::with(
         move |point| {
             if point == "event_chunk" {
-                waiting = crate::daemon::lifecycle::announce_waiting(&arriving);
+                waiting = crate::daemon::lifecycle::root_offline::announce_waiting(&arriving);
             }
             let _ = &waiting;
         },

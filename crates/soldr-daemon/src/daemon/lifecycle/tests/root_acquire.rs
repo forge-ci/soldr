@@ -356,7 +356,7 @@ fn a_daemon_announcing_while_the_marker_is_taken_is_given_way_to() {
     let taken = crate::daemon::test_point::with(
         move |point| {
             if point == "offline_marker_taken" {
-                waiting = crate::daemon::lifecycle::announce_waiting(&announcing);
+                waiting = crate::daemon::lifecycle::root_offline::announce_waiting(&announcing);
             }
             let _ = &waiting;
         },
