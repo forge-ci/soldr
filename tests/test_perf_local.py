@@ -105,8 +105,7 @@ def test_bosn_workspace_test_hands_off_from_bootstrap_to_source() -> None:
         [
             "sh",
             "-c",
-            '"/target/gate-source/soldr" cargo test --workspace --doc'
-            ' && "/target/gate-source/soldr" cargo nextest run --no-fail-fast --workspace'
+            '"/target/gate-source/soldr" cargo nextest run --no-fail-fast --workspace'
             " --lib --tests",
         ],
         [

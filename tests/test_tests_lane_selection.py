@@ -80,7 +80,7 @@ def test_unknown_change_set_runs_everything() -> None:
     assert HANDOFF.select_packages(ROOT, []).packages is None
 
 
-def test_plan_scopes_both_test_stages_to_the_selection() -> None:
+def test_plan_scopes_the_test_stage_to_the_selection() -> None:
     plan = HANDOFF.workspace_test_plan(
         target=Path("/target"),
         bootstrap=Path("/b/soldr"),
@@ -88,6 +88,6 @@ def test_plan_scopes_both_test_stages_to_the_selection() -> None:
     )
     script = plan.validation.argv[-1]
     assert "--workspace" not in script
-    assert script.count("-p soldr-cli -p soldr-core") == 2
+    assert script.count("-p soldr-cli -p soldr-core") == 1
     full = HANDOFF.workspace_test_plan(target=Path("/target"), bootstrap=Path("/b"))
-    assert full.validation.argv[-1].count("--workspace") == 2
+    assert full.validation.argv[-1].count("--workspace") == 1

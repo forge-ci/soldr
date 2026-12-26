@@ -231,10 +231,6 @@ pub(crate) async fn freeze(
             &root,
         ));
     }
-    let mut doctest = vec!["test".into()];
-    doctest.extend(workspace_selection(&invocation.scope));
-    doctest.extend(["--doc".into(), "--target".into(), target.clone()]);
-    doctest.extend(scope_args.clone());
     let tail_dependencies = tail_join_dependencies(DYLINT_TEST_STAGE);
     if invocation.no_run {
         let mut archive = vec!["nextest".into(), "archive".into()];
@@ -254,15 +250,6 @@ pub(crate) async fn freeze(
             COMPILER,
             cargo_command(&archive, &[]),
             &["nextest-compile", "dylint-workspace"],
-            &root,
-        ));
-    } else {
-        stages.push(stage(
-            "doctests",
-            "rustdoc",
-            COMPILER_AND_TEST,
-            cargo_command(&doctest, &[]),
-            &tail_dependencies,
             &root,
         ));
     }
@@ -344,19 +331,6 @@ pub(crate) async fn freeze(
             cargo_config: config.clone(),
             wrapper_identity: wrapper.clone(),
         });
-        domains.push(CompileDomain {
-            id: "rustdoc",
-            family: "rustdoc",
-            toolchain: stable_toolchain,
-            compiler_release: None,
-            compiler_commit: None,
-            target_triple: target.clone(),
-            target_directory: stable_target.display().to_string(),
-            profile: "test",
-            rustflags,
-            cargo_config: config.clone(),
-            wrapper_identity: wrapper,
-        });
     }
     let mut compiler_execution_groups = vec![
         group("stable-clippy", "stable", vec!["clippy".into()]),
@@ -396,8 +370,6 @@ pub(crate) async fn freeze(
             "stable",
             vec!["nextest-archive".into()],
         ));
-    } else {
-        compiler_execution_groups.push(group("doctests", "rustdoc", vec!["doctests".into()]));
     }
     Ok(CiTestPlan {
         schema_version: PLAN_SCHEMA_VERSION,
@@ -469,11 +441,6 @@ const PREFLIGHT: StageExecution = StageExecution {
 };
 const COMPILER: StageExecution = StageExecution {
     kind: "compiler",
-    concurrency_group: None,
-    executes_compiler: true,
-};
-const COMPILER_AND_TEST: StageExecution = StageExecution {
-    kind: "compiler-and-test",
     concurrency_group: None,
     executes_compiler: true,
 };

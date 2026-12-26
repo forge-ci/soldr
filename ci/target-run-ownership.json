@@ -327,6 +327,16 @@
       "reason": "Executable-mode preservation is a native Unix filesystem contract."
     },
     {
+      "id": "daemon-compile-boundaries-linux-once",
+      "package": "soldr-daemon",
+      "binary": "daemon_integration",
+      "modules": [
+        "compile_boundaries"
+      ],
+      "disposition": "native-linux-once",
+      "reason": "Compiler API checks require the build host's Rust toolchain and dependency rlibs, which are not part of the replay archive."
+    },
+    {
       "id": "daemon-windows-pipe-target-replay",
       "package": "soldr-daemon",
       "binary": "daemon_integration",

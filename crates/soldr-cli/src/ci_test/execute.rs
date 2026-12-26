@@ -38,8 +38,8 @@ pub(super) use super::executor_contract::{require_dependencies, validate_tail_de
 /// may launch nested compiler fixtures; those and Dylint still share the
 /// daemon's canonical admission gate.
 /// Dylint stages run in sequence with a separate target tree per domain.
-/// After both branches join, doctests and the three
-/// non-compiling policy consumers run together from that completed join.
+/// After both branches join, the three non-compiling policy consumers run
+/// together from that completed join.
 ///
 /// soldr#2349: the library half of the Dylint branch may be fast-forwarded
 /// by an input-keyed marker skip straight to `dylint-workspace`. The skip is
@@ -129,18 +129,12 @@ pub(crate) async fn run(
         return Ok(failure);
     }
     policy_prefetch.join().await;
-    // All four tail stages consume the same completed Nextest + Dylint join.
-    // The policy tools inspect manifests/advisories and do not compile; they
-    // are independent of rustdoc's doctest compile-and-run domain.
+    // All three tail stages consume the same completed Nextest + Dylint join.
+    // The policy tools inspect manifests/advisories and do not compile.
     run_group(
         &factory,
         plan,
-        &[
-            "doctests",
-            "cargo-deny-bans",
-            "cargo-audit",
-            "cargo-machete",
-        ],
+        &["cargo-deny-bans", "cargo-audit", "cargo-machete"],
     )
 }
 
@@ -169,10 +163,7 @@ async fn run_attested_tests(
     eprintln!("soldr ci-test: static checks verified by the local CI gate");
     factory.apply_prepared_dylint(prepare_dylint(factory.dylint.clone()).await?);
     let (code, _) = run_nextest_and_dylint_branches(factory, plan, None)?;
-    if let Some(failure) = failure_code(code) {
-        return Ok(failure);
-    }
-    run_group(factory, plan, &["doctests"])
+    Ok(failure_code(code).unwrap_or(0))
 }
 
 trait StageSpawner {

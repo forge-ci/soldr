@@ -83,6 +83,7 @@ workspace = true
 # Library crate owning CLI modules and re-exporting the extracted internal
 # crates; `src/main.rs` delegates straight into `soldr_cli::run()`.
 [lib]
+doctest = false
 name = "soldr_cli"
 path = "src/lib.rs"
 

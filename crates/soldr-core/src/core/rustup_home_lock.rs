@@ -107,6 +107,8 @@ impl RustupHomeLockPolicy {
 /// thread (`HELD_ON_THREAD`) and the lock is released when the locking frame
 /// returns:
 ///
+/// Enforced by `soldr-daemon/tests/daemon_integration/compile_boundaries.rs`.
+///
 /// ```compile_fail
 /// fn assert_send<T: Send>() {}
 /// assert_send::<soldr_core::core::rustup_home_lock::RustupHomeGuard>();

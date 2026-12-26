@@ -165,6 +165,8 @@ pub enum ClaimSource {
 /// signal may be sent. Passing an [`UnverifiedClaimOwner`] or raw `u32` to
 /// [`crate::daemon::lifecycle::terminate_verified_daemon`] fails to compile:
 ///
+/// Enforced by `soldr-daemon/tests/daemon_integration/compile_boundaries.rs`.
+///
 /// ```compile_fail
 /// use soldr_daemon::daemon::lifecycle::terminate_verified_daemon;
 /// terminate_verified_daemon(12345_u32, None);

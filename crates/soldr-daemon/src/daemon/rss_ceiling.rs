@@ -630,6 +630,8 @@ fn sample_tick(pid: u32, ceiling_bytes: u64, status: &mut RssCeilingStatus) -> T
 /// caller cannot accidentally enforce the ceiling against file-backed
 /// [`soldr_platform::host::resources::TotalRssBytes`]:
 ///
+/// Enforced by `soldr-daemon/tests/daemon_integration/compile_boundaries.rs`.
+///
 /// ```compile_fail,E0308
 /// use soldr_daemon::daemon::rss_ceiling::enforce_rss_ceiling;
 /// use soldr_platform::host::resources::{PrivateAnonBytes, TotalRssBytes};

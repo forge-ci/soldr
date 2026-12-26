@@ -1,8 +1,7 @@
 //! Prefetch the policy tail's tool binaries while the long stages run (soldr#3143).
 //!
-//! The tail group — `doctests`, `cargo-deny-bans`, `cargo-audit`,
-//! `cargo-machete` — waits on the Nextest + Dylint join. The three policy
-//! stages then each fetch their tool from GitHub Releases at the very end of
+//! The tail group — `cargo-deny-bans`, `cargo-audit`, `cargo-machete` —
+//! waits on the Nextest + Dylint join. The three policy stages then each fetch their tool from GitHub Releases at the very end of
 //! the gating job: on main run 34715053480 all three still logged
 //! `downloaded cargo-…` in the seconds after `nextest` exited.
 //!

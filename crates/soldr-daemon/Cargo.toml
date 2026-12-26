@@ -9,6 +9,9 @@ homepage.workspace = true
 description = "soldr daemon runtime: lifecycle, IPC server, v2 broker adoption, embedded zccache service"
 publish = false
 
+[lib]
+doctest = false
+
 [dependencies]
 soldr-core = { path = "../soldr-core" }
 soldr-cache = { path = "../soldr-cache" }

@@ -567,7 +567,7 @@ jobs:
     # Stage 2 of the serial gate (owner directive, 2026-09-04): Lint ->
     # this job -> everything else. `soldr ci-test` runs here and its DAG
     # already contains the Dylint stage (stable Clippy -> Dylint libraries
-    # -> workspace analysis / nextest / doctests), so a Dylint or test
+    # -> workspace analysis / nextest), so a Dylint or test
     # failure stops the run before a single cross-build lane starts.
     # soldr#1258 once removed `needs: lint` to save ~130 s of wallclock;
     # that trade was reversed because a red Lint left ten cross-build lanes

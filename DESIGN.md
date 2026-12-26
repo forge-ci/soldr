@@ -40,8 +40,9 @@ Compatible stable host work shares one target tree. Clippy subsumes a separate
 `soldr cargo check`, and Nextest performs the sole test-profile build through
 `--no-run` before the Dylint branch begins. The corresponding Fresh Nextest
 execution then overlaps the serial Dylint libraries -> workspace analysis ->
-UI-test branch; doctests are the explicit join and dependency policy follows
-them. Unset `CARGO_BUILD_JOBS` and `SOLDR_JOBS` remain unset so Cargo and the
+UI-test branch; dependency policy is the explicit join and follows
+both. There is no doctest stage (soldr#5300). Unset `CARGO_BUILD_JOBS` and
+`SOLDR_JOBS` remain unset so Cargo and the
 canonical Soldr compiler admission gate retain their normal parallelism.
 Explicit values are preserved byte-for-byte. Only `NEXTEST_TEST_THREADS` is
 chosen by ci-test when unset: the smaller of the CPU count and the per-test
@@ -52,7 +53,7 @@ but individual tests intentionally launch nested Cargo/compiler fixtures.
 Those compiles and Dylint share the daemon's canonical shared/exclusive
 admission; their dynamic child-jobserver count is not converted into a global
 Cargo cap. Host/cgroup memory remains observational telemetry, never an
-applied global Cargo job cap. Doctests remain a rustdoc execution family.
+applied global Cargo job cap.
 Dylint is the
 explicit exception: its exact pinned nightly uses separate nightly-keyed
 library, workspace-analysis, and UI-test trees and never contaminates the

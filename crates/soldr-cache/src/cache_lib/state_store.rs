@@ -203,6 +203,8 @@ impl DbDomain for CliStateDomain {
 /// Passing a `DbPath<TargetsDomain>` where a `DbPath<BuildsDomain>` is
 /// required is rejected at compile time:
 ///
+/// Enforced by `soldr-daemon/tests/daemon_integration/compile_boundaries.rs`.
+///
 /// ```compile_fail
 /// use soldr_cache::cache_lib::state_store::{open_db, BuildsDomain, DbPath, TargetsDomain};
 /// use std::path::PathBuf;

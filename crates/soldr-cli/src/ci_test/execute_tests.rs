@@ -100,7 +100,6 @@ fn tail_dependency_validation_pins_every_stage_to_the_shared_join() {
     let last_ui = "dylint-test-final";
     let dependencies = ["nextest", last_ui];
     let mut stages = [
-        test_stage("doctests"),
         test_stage("cargo-deny-bans"),
         test_stage("cargo-audit"),
         test_stage("cargo-machete"),
@@ -111,7 +110,7 @@ fn tail_dependency_validation_pins_every_stage_to_the_shared_join() {
 
     validate_tail_dependencies(&stages, last_ui).expect("shared join is valid");
 
-    stages[2].depends_on = vec!["doctests".into()];
+    stages[1].depends_on = vec!["cargo-deny-bans".into()];
     let error = validate_tail_dependencies(&stages, last_ui)
         .expect_err("the historical serial policy edge must be rejected");
     assert!(error.to_string().contains("cargo-audit"), "{error}");
@@ -239,7 +238,7 @@ fn only_nextest_execution_receives_the_memory_admission_controls() {
             "{key}: {execution:?}"
         );
     }
-    for stage in ["nextest-compile", "doctests", "dylint-test-soldr_dylints"] {
+    for stage in ["nextest-compile", "dylint-test-soldr_dylints"] {
         assert!(
             admission_keys(stage).is_empty(),
             "{stage} must not be gated"
@@ -294,16 +293,15 @@ fn parallel_failure_cancels_the_sibling_process_tree() {
     );
 }
 
-/// RED for soldr#3024: after the Nextest + Dylint join, doctests and the
-/// independent policy tools must all enter the tail before any one can finish.
+/// RED for soldr#3024: after the Nextest + Dylint join, the independent policy
+/// tools must all enter the tail before any one can finish.
 #[test]
-fn doctests_and_policy_tail_really_overlap() {
+fn policy_tail_really_overlaps() {
     if !posix_fixture_available() {
         return;
     }
     let directory = kernal_api::fs::TemporaryDirectory::new().expect("barrier directory");
     let stages = [
-        test_stage("doctests"),
         test_stage("cargo-deny-bans"),
         test_stage("cargo-audit"),
         test_stage("cargo-machete"),
@@ -341,20 +339,20 @@ fn doctests_and_policy_tail_really_overlap() {
 }
 
 #[test]
-fn failed_policy_tail_stage_cancels_doctest_process_tree() {
+fn failed_policy_tail_stage_cancels_sibling_process_tree() {
     if !posix_fixture_available() {
         return;
     }
     let directory = kernal_api::fs::TemporaryDirectory::new().expect("cancellation directory");
-    let stages = [test_stage("doctests"), test_stage("cargo-audit")];
+    let stages = [test_stage("cargo-deny-bans"), test_stage("cargo-audit")];
     let scripts = BTreeMap::from([
         (
-            "doctests".into(),
-            "touch \"$FIXTURE_DIR/doctests-started\"; sleep 30; touch \"$FIXTURE_DIR/doctests-finished\"".into(),
+            "cargo-deny-bans".into(),
+            "touch \"$FIXTURE_DIR/peer-started\"; sleep 30; touch \"$FIXTURE_DIR/peer-finished\"".into(),
         ),
         (
             "cargo-audit".into(),
-            "i=0; while [ \"$i\" -lt 100 ]; do [ -f \"$FIXTURE_DIR/doctests-started\" ] && exit 73; i=$((i + 1)); sleep 0.02; done; exit 74".into(),
+            "i=0; while [ \"$i\" -lt 100 ]; do [ -f \"$FIXTURE_DIR/peer-started\" ] && exit 73; i=$((i + 1)); sleep 0.02; done; exit 74".into(),
         ),
     ]);
     let spawner = ScriptSpawner {
@@ -366,7 +364,7 @@ fn failed_policy_tail_stage_cancels_doctest_process_tree() {
 
     assert_eq!(run_stage_group(&spawner, &stage_refs).unwrap(), 73);
     assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(!directory.path().join("doctests-finished").exists());
+    assert!(!directory.path().join("peer-finished").exists());
 }
 
 /// RED for soldr#4134: a `cargo-audit` finding on a PR that owns no
@@ -379,14 +377,14 @@ fn report_only_audit_finding_does_not_fail_the_policy_tail() {
     }
     let directory = kernal_api::fs::TemporaryDirectory::new().expect("audit directory");
     let stages = [
-        test_stage("doctests"),
+        test_stage("cargo-deny-bans"),
         test_stage("cargo-audit"),
         test_stage("cargo-machete"),
     ];
     let scripts = BTreeMap::from([
         (
-            "doctests".into(),
-            "sleep 0.3; touch \"$FIXTURE_DIR/doctests-finished\"".into(),
+            "cargo-deny-bans".into(),
+            "sleep 0.3; touch \"$FIXTURE_DIR/bans-finished\"".into(),
         ),
         ("cargo-audit".into(), "exit 1".into()),
         ("cargo-machete".into(), "exit 0".into()),
@@ -399,7 +397,7 @@ fn report_only_audit_finding_does_not_fail_the_policy_tail() {
     let stage_refs = stages.iter().collect::<Vec<_>>();
 
     assert_eq!(run_stage_group(&spawner, &stage_refs).unwrap(), 0);
-    assert!(directory.path().join("doctests-finished").is_file());
+    assert!(directory.path().join("bans-finished").is_file());
     assert_eq!(run_stage_group(&spawner, &[&stages[1]]).unwrap(), 0);
 }
 

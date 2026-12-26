@@ -1098,11 +1098,12 @@ fingerprint gate.
 
 By default, the stable host chain runs formatting and the CI policy scan (the scan plain `soldr lint`
 runs), Clippy, exactly one
-Nextest test-profile build/run, and doctests. After Clippy, Nextest overlaps the
-serial Dylint libraries -> workspace analysis -> UI-test branch. Doctests start
-only after both branches complete. `soldr cargo check` is not run because
+Nextest test-profile build/run. After Clippy, Nextest overlaps the serial
+Dylint libraries -> workspace analysis -> UI-test branch. No doctests run
+(soldr#5300); use `soldr cargo test --doc` to run them by hand.
+`soldr cargo check` is not run because
 Clippy subsumes the same workspace/all-targets host scope. Dependency policy
-then fans out across `soldr cargo deny check bans`, `soldr cargo audit`, and
+then fans out, once both branches complete, across `soldr cargo deny check bans`, `soldr cargo audit`, and
 `soldr cargo machete`. A `cargo audit` finding follows the soldr#3785 policy
 (soldr#4134): it blocks on any non-`pull_request` `GITHUB_EVENT_NAME` and on a
 change whose diff against the merge base with `origin/$GITHUB_BASE_REF`
@@ -1155,7 +1156,7 @@ runs tests by default; a target without a registered executor fails
 closed with target-specific `--no-run` guidance. `--no-run` runs formatting,
 Clippy, Dylint libraries and workspace analysis, and Nextest test compilation
 for the selected target, then writes a Nextest archive at a stable path. It
-skips Nextest execution, Dylint UI-test execution, and doctests. The archive
+skips Nextest execution and Dylint UI-test execution. The archive
 path is printed and included in the JSON plan. Target-directory, profile,
 toolchain, manifest, and release overrides remain rejected.
 

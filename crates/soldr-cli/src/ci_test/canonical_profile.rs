@@ -33,7 +33,7 @@ pub(super) fn apply(
             "clippy" => CompilingVerb::Clippy,
             "nextest" | "nextest-compile" => CompilingVerb::NextestRun,
             "nextest-archive" => CompilingVerb::NextestArchive,
-            "dylint-workspace" | "doctests" => CompilingVerb::Check,
+            "dylint-workspace" => CompilingVerb::Check,
             _ => continue,
         };
         let mut args = canonical::scoped_args(&profile, verb, target, &explicit);
@@ -47,12 +47,6 @@ pub(super) fn apply(
                     .position(|arg| arg == "--")
                     .ok_or_else(|| SoldrError::Other("missing Dylint argument separator".into()))?;
                 args.splice(0..1, stage.command[2..=separator].iter().cloned());
-            }
-            "doctests" => {
-                args[0] = "test".into();
-                // Cargo rejects --doc combined with target-kind selectors.
-                args.retain(|arg| arg != "--all-targets");
-                args.push("--doc".into());
             }
             "clippy" => {}
             "nextest" => {
@@ -160,8 +154,7 @@ mod tests {
             let (profile, _) = profile_from(dir.path()).unwrap().unwrap();
             let mut stages = [stage("clippy", &[]), stage("nextest-compile", &["--no-run", "--test-threads", "4"]),
                 stage("nextest", &["--no-fail-fast", "--test-threads", "4"]),
-                stage("nextest-archive", &["--archive-file", "tests.tar.zst", "--archive-format", "tar-zst"]),
-                stage("doctests", &[])];
+                stage("nextest-archive", &["--archive-file", "tests.tar.zst", "--archive-format", "tar-zst"])];
             let scope = apply(dir.path(), &invocation(), "host", &mut stages).unwrap();
             let expected: Vec<String> = canonical::command(&profile, CompilingVerb::Clippy, "host")
                 .split_whitespace().map(str::to_owned).collect();
@@ -175,9 +168,6 @@ mod tests {
             assert!(stages[1].command.ends_with(&["--no-run".into(), "--test-threads".into(), "4".into()]));
             assert!(stages[2].command.contains(&"--no-fail-fast".into()));
             assert!(stages[3].command.contains(&"tests.tar.zst".into()));
-            assert!(stages[4].command.contains(&"--doc".into()));
-            assert!(Selection::from_args(CompilingVerb::Test, &stages[4].command[2..], &[]).drift(&profile).is_empty());
-            assert!(!stages[4].command.contains(&"--all-targets".into()));
         }
     }
 

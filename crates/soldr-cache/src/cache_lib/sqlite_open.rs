@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 /// `write_txn` so a read-only handle cannot be passed to write-transaction or
 /// checkpoint helpers at compile time:
 ///
+/// Enforced by `soldr-daemon/tests/daemon_integration/compile_boundaries.rs`.
+///
 /// ```compile_fail
 /// use std::path::Path;
 /// use std::time::Duration;
@@ -387,6 +389,8 @@ fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
 ///
 /// [`quarantine_corrupt_files`] accepts only `&RecoveryLockGuard`, making an
 /// unlocked corruption quarantine a compile-time error:
+///
+/// Enforced by `soldr-daemon/tests/daemon_integration/compile_boundaries.rs`.
 ///
 /// ```compile_fail
 /// use std::path::Path;
