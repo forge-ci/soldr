@@ -9,6 +9,7 @@ use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};
 use kernal_api::rt::tokio::net::TcpListener;
 
 use super::*;
+use crate::core::CommandEnvExt as _;
 use crate::fetch::manifest_lookup::download_mirror_tests::MirrorEnv;
 use crate::platform::sync::Mutex as SyncMutex;
 
@@ -165,10 +166,7 @@ fn retried_part_stderr(quiet: &str) -> String {
             "--ignored",
             "--nocapture",
         ])
-        .env(
-            crate::core::EnvKey::SoldrInternalQuietDiagnostics.name(),
-            quiet,
-        );
+        .env_key(crate::core::EnvKey::SoldrInternalQuietDiagnostics, quiet);
     // nextest's slow-timeout bounds a hang first; this is only a backstop.
     let output = crate::platform::wait::output_for(&mut command, Duration::from_secs(600))
         .expect("run child test");
