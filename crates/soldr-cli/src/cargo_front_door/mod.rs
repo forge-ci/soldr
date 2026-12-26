@@ -225,6 +225,7 @@ async fn append_subcommand_transitive_bin_dirs(
     sub: &str,
     args: &[String],
     paths: &SoldrPaths,
+    search_path: Option<&std::ffi::OsStr>,
     extra_bin_dirs: &mut Vec<std::path::PathBuf>,
     extra_env: &mut Vec<(String, String)>,
     extra_cargo_args: &mut Vec<String>,
@@ -236,7 +237,7 @@ async fn append_subcommand_transitive_bin_dirs(
     // entry points — this transitive bootstrap and the plain-cargo-verb
     // early return in `ensure_known_subcommand_tool`, which never reaches
     // this function — cannot drift apart.
-    ensure_dylint_link_bin_dir(sub, args, paths, extra_bin_dirs).await?;
+    ensure_dylint_link_bin_dir(sub, args, paths, search_path, extra_bin_dirs).await?;
     if sub == "zigbuild" {
         let zig_dir = crate::fetch::ensure_zig(paths).await?;
         extra_bin_dirs.push(zig_dir.clone());

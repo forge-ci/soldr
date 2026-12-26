@@ -58,12 +58,14 @@ targets = [
 ]
 
 [workspace.metadata.soldr.lint]
-# soldr#4776: Dylint checks library and binary targets only. Every lint in
-# the library exempts test code, so `--all-targets` paid for ~4x the crates
-# without new findings. The two whole-file scans that do cover tests,
-# examples and benches run in the gate instead
-# (.github/scripts/platform_cfg_boundary_ratchet.py, env_flag_boundary.py).
-# `soldr lint`, `soldr ci-test` and `./push` all read this key.
+# soldr#4776: at the push, Dylint checks library and binary targets only, as
+# test targets cost about 3x more again. soldr#5365: not every lint exempts
+# test code, so full CI also runs Dylint on test targets (host only,
+# _build-and-test.yml): a finding there shows up a day later at most, not at
+# the push. The two whole-file scans that cover tests, examples and benches
+# run in the gate (.github/scripts/platform_cfg_boundary_ratchet.py,
+# env_flag_boundary.py). `soldr lint`, `soldr ci-test` and `./push` all read
+# this key.
 dylint_targets = ["lib", "bins"]
 
 [workspace.metadata.dylint]

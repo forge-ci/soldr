@@ -587,6 +587,7 @@ jobs:
       runner: ubuntu-24.04
       target: x86_64-unknown-linux-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
+      dylint_test_targets: ${{ needs.ci-mode.outputs.mode == 'full' }}
       # No `source_driver_artifact_name`: under the serial gate the bootstrap
       # producer (e2e-cross-bootstrap-soldr) runs AFTER this job, so its
       # artifact can never exist yet and the opportunistic download only
