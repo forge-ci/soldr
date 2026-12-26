@@ -403,7 +403,6 @@ fn warn_of_undeclared_builds(
     log_line(log_path, &line);
 }
 
-#[expect(clippy::too_many_arguments, reason = "one pressure candidate")]
 fn reclaim_one_pressure_entry(
     paths: &SoldrPaths,
     inventory: &TargetInventory,
