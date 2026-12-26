@@ -211,6 +211,7 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
     };
     let (seen_hit, seen_miss) = (seen(true), seen(false));
     if try_replay_stored_verdict(&store, &derivation.key, &cwd, &seen_hit) {
+        record_ci_test_verdict_replay(&derivation.tool, &derivation.key);
         return Gate::Replayed(0);
     }
     // soldr#3897: a workspace run whose members mostly kept their verdicts
@@ -236,7 +237,10 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
             crate_keys.len()
         );
         // Every member passed under these inputs, so the workspace did too.
+        let tool = armed.derivation.tool.clone();
+        let key = armed.derivation.key.clone();
         armed.record_all(None);
+        record_ci_test_verdict_replay(&tool, &key);
         return Gate::Replayed(0);
     }
     let _ = armed.store.note_seen(&seen_miss);
@@ -318,6 +322,58 @@ fn replay(record: &Record) {
         "soldr: {} skipped: inputs match a passing run (verdict {}){note}; SOLDR_VERDICTS=off forces a run",
         record.tool, record.key
     );
+}
+
+/// Path of the per-stage replay marker written when a `soldr ci-test` stage
+/// replays a passing verdict without launching its underlying tool (soldr#5393).
+pub(crate) fn ci_test_replay_marker_path(report_path: &Path, stage: &str) -> PathBuf {
+    let mut path = report_path.as_os_str().to_os_string();
+    path.push(".");
+    path.push(stage);
+    path.push(".verdict-replayed");
+    PathBuf::from(path)
+}
+
+/// Returns `true` when `stage` recorded a verdict replay for `expected_tool`
+/// under `report_path` (soldr#5393).
+pub(crate) fn stage_replayed_verdict(report_path: &Path, stage: &str, expected_tool: &str) -> bool {
+    let marker = ci_test_replay_marker_path(report_path, stage);
+    std::fs::read_to_string(marker)
+        .ok()
+        .and_then(|contents| contents.lines().next().map(|line| line == expected_tool))
+        .unwrap_or(false)
+}
+
+fn write_ci_test_replay_marker(report_path: &Path, stage: &str, tool: &str, key: &str) {
+    let marker = ci_test_replay_marker_path(report_path, stage);
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(error) = std::fs::write(&marker, format!("{tool}\n{key}\n")) {
+        debug(|| {
+            format!(
+                "could not write ci-test replay marker {}: {error}",
+                marker.display()
+            )
+        });
+    }
+}
+
+fn record_ci_test_verdict_replay(tool: &str, key: &str) {
+    let (Some(report_path), Some(stage)) = (
+        crate::core::EnvKey::SoldrCiTestReportPath
+            .get_os()
+            .filter(|value| !value.is_empty()),
+        crate::core::EnvKey::SoldrCiTestStage
+            .get_os()
+            .filter(|value| !value.is_empty()),
+    ) else {
+        return;
+    };
+    let Some(stage) = stage.to_str() else {
+        return;
+    };
+    write_ci_test_replay_marker(Path::new(&report_path), stage, tool, key);
 }
 
 impl Armed {

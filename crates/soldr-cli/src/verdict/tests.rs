@@ -987,3 +987,33 @@ fn issue_5132_subcommand_of_skips_global_flag_values() {
         Some("clippy")
     );
 }
+
+/// soldr#5393: per-stage replay markers match only the recorded stage and tool.
+#[test]
+fn ci_test_replay_marker_matches_only_expected_stage_and_tool() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let report = dir.path().join("compiler-events.jsonl");
+
+    assert!(!super::gate::stage_replayed_verdict(
+        &report,
+        "dylint-workspace",
+        "dylint"
+    ));
+
+    let marker = super::gate::ci_test_replay_marker_path(&report, "dylint-workspace");
+    std::fs::write(&marker, "dylint\nabcdef0123456789\n").expect("write marker");
+
+    assert!(super::gate::stage_replayed_verdict(
+        &report,
+        "dylint-workspace",
+        "dylint"
+    ));
+    assert!(!super::gate::stage_replayed_verdict(
+        &report,
+        "dylint-workspace",
+        "check"
+    ));
+    assert!(!super::gate::stage_replayed_verdict(
+        &report, "clippy", "dylint"
+    ));
+}

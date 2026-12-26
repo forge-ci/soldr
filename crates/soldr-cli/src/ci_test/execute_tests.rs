@@ -1174,3 +1174,220 @@ fn tree_populated_sees_either_cargo_layout() {
     assert!(super::tree_populated(&debug.join("build")));
     assert!(!super::tree_populated(&debug.join("deps")));
 }
+
+fn fixture_plan_with_dylint_trees(
+    workspace_root: &std::path::Path,
+    libraries: &std::path::Path,
+    analysis: &std::path::Path,
+    tests: &std::path::Path,
+) -> CiTestPlan {
+    use super::super::model::*;
+    CiTestPlan {
+        schema_version: PLAN_SCHEMA_VERSION,
+        command: "ci-test",
+        workspace_root: workspace_root.display().to_string(),
+        workspace_metadata: WorkspaceMetadata {
+            manifest_path: workspace_root.join("Cargo.toml").display().to_string(),
+            lockfile_path: workspace_root.join("Cargo.lock").display().to_string(),
+            cargo_config: Vec::new(),
+            fingerprint: "fixture".into(),
+        },
+        host_triple: "x86_64-unknown-linux-gnu".into(),
+        target_triple: "x86_64-unknown-linux-gnu".into(),
+        no_run: false,
+        archive_file: None,
+        scope: PlanScope {
+            packages: Vec::new(),
+            features: Vec::new(),
+            all_features: false,
+            no_default_features: false,
+        },
+        domains: Vec::new(),
+        stages: Vec::new(),
+        subsumed_steps: Vec::new(),
+        cook: CookDecision {
+            action: "skip",
+            reason: "fixture",
+        },
+        resource_limits: ResourceLimits {
+            cargo_build_jobs: None,
+            soldr_jobs: None,
+            nextest_test_threads: Some("2".into()),
+        },
+        test_admission: super::super::test_admission::resolve(
+            &super::super::test_admission::AdmissionInputs::from_process(),
+        ),
+        test_target_count: 0,
+        test_target_warn_threshold: 100,
+        dylint_target_trees: DylintTargetTrees {
+            libraries: libraries.display().to_string(),
+            analysis: analysis.display().to_string(),
+            tests: tests.display().to_string(),
+        },
+        compiler_execution_groups: Vec::new(),
+        observability: Observability {
+            freshness_authority: "cargo",
+            zccache_counters: "fixture",
+            stage_wall_time: "fixture",
+            stage_bytes: "fixture",
+        },
+    }
+}
+
+/// soldr#5393: when `dylint-workspace` takes a passing verdict hit, cargo-dylint
+/// never runs so `target/dylint/target/<nightly>` stays empty. The verifier must
+/// allow that genuine verdict replay so `dylint-test-*` and `nextest` finish.
+#[test]
+fn verdict_replayed_dylint_workspace_allows_empty_analysis_tree_and_finishes_dag() {
+    if !posix_fixture_available() {
+        return;
+    }
+    let directory = kernal_api::fs::TemporaryDirectory::new().expect("fixture dir");
+    let workspace_root = directory.path().join("workspace");
+    let libraries_dir = directory.path().join("dylint/libraries");
+    let analysis_dir = directory.path().join("dylint/analysis");
+    let tests_dir = directory.path().join("dylint/tests");
+    let report_path = directory.path().join("compiler-events.jsonl");
+    std::fs::create_dir_all(workspace_root.join("dylints")).expect("dylints dir");
+    std::fs::create_dir_all(&libraries_dir).expect("libraries dir");
+    std::fs::write(libraries_dir.join("liblint.so"), b"lint").expect("library artifact");
+    std::fs::create_dir_all(tests_dir.join("debug/deps")).expect("tests deps dir");
+    std::fs::write(tests_dir.join("debug/deps/libdep.rlib"), b"dep").expect("test dep");
+
+    let plan =
+        fixture_plan_with_dylint_trees(&workspace_root, &libraries_dir, &analysis_dir, &tests_dir);
+    let marker = crate::verdict::gate::ci_test_replay_marker_path(&report_path, "dylint-workspace");
+
+    let nextest_compile = test_stage("nextest-compile");
+    let nextest = test_stage("nextest");
+    let libraries = [test_stage("dylint-library-one")];
+    let workspace = test_stage("dylint-workspace");
+    let ui_tests = [test_stage("dylint-test-one")];
+    let scripts = BTreeMap::from([
+        ("nextest-compile".into(), "exit 0".into()),
+        (
+            "nextest".into(),
+            "sleep 0.2; touch \"$FIXTURE_DIR/nextest-done\"".into(),
+        ),
+        ("dylint-library-one".into(), "exit 0".into()),
+        (
+            "dylint-workspace".into(),
+            format!("printf 'dylint\\ndeadbeef\\n' > \"{}\"", marker.display()),
+        ),
+        (
+            "dylint-test-one".into(),
+            "touch \"$FIXTURE_DIR/ui-test-ran\"".into(),
+        ),
+    ]);
+    let spawner = ScriptSpawner {
+        directory: directory.path(),
+        scripts,
+    };
+    let mut branch = fixture_full_branch(&libraries, &workspace, &ui_tests);
+    let verifier = PlanDylintVerifier {
+        plan: &plan,
+        report_path: &report_path,
+    };
+
+    let code = supervise_peer_chain_and_dylint(
+        &spawner,
+        &[&nextest_compile, &nextest],
+        &mut NoPeerHooks,
+        &mut branch,
+        &verifier,
+    )
+    .expect("verdict-replayed dylint-workspace must not fail on an empty analysis tree");
+
+    assert_eq!(code, 0);
+    assert!(
+        directory.path().join("ui-test-ran").is_file(),
+        "dylint-test-one must still run after a verdict-replayed dylint-workspace"
+    );
+    assert!(
+        directory.path().join("nextest-done").is_file(),
+        "nextest must finish without being canceled"
+    );
+    assert!(
+        !tree_populated(&analysis_dir),
+        "fixture must keep analysis_dir empty to exercise the verdict-replay path"
+    );
+}
+
+/// soldr#5393 invariant: if `dylint-workspace` actually ran (no verdict replay
+/// marker, or a replay recorded for another tool) and exited 0 without
+/// populating `dylint_target_trees.analysis`, `analysis_complete()` must still
+/// fail closed.
+#[test]
+fn non_replayed_dylint_workspace_with_empty_analysis_tree_still_fails_closed() {
+    if !posix_fixture_available() {
+        return;
+    }
+    for (case, write_wrong_tool_marker) in [("no-marker", false), ("wrong-tool-marker", true)] {
+        let directory = kernal_api::fs::TemporaryDirectory::new().expect("fixture dir");
+        let workspace_root = directory.path().join("workspace");
+        let libraries_dir = directory.path().join("dylint/libraries");
+        let analysis_dir = directory.path().join("dylint/analysis");
+        let tests_dir = directory.path().join("dylint/tests");
+        let report_path = directory.path().join("compiler-events.jsonl");
+        std::fs::create_dir_all(workspace_root.join("dylints")).expect("dylints dir");
+        std::fs::create_dir_all(&libraries_dir).expect("libraries dir");
+        std::fs::write(libraries_dir.join("liblint.so"), b"lint").expect("library artifact");
+        std::fs::create_dir_all(tests_dir.join("debug/deps")).expect("tests deps dir");
+        std::fs::write(tests_dir.join("debug/deps/libdep.rlib"), b"dep").expect("test dep");
+
+        let plan = fixture_plan_with_dylint_trees(
+            &workspace_root,
+            &libraries_dir,
+            &analysis_dir,
+            &tests_dir,
+        );
+        let marker =
+            crate::verdict::gate::ci_test_replay_marker_path(&report_path, "dylint-workspace");
+        let workspace_script = if write_wrong_tool_marker {
+            format!("printf 'check\\ndeadbeef\\n' > \"{}\"", marker.display())
+        } else {
+            "exit 0".into()
+        };
+        let nextest_compile = test_stage("nextest-compile");
+        let nextest = test_stage("nextest");
+        let libraries = [test_stage("dylint-library-one")];
+        let workspace = test_stage("dylint-workspace");
+        let ui_tests = [test_stage("dylint-test-one")];
+        let scripts = BTreeMap::from([
+            ("nextest-compile".into(), "exit 0".into()),
+            ("nextest".into(), "sleep 30".into()),
+            ("dylint-library-one".into(), "exit 0".into()),
+            ("dylint-workspace".into(), workspace_script),
+            ("dylint-test-one".into(), "exit 0".into()),
+        ]);
+        let spawner = ScriptSpawner {
+            directory: directory.path(),
+            scripts,
+        };
+        let mut branch = fixture_full_branch(&libraries, &workspace, &ui_tests);
+        let verifier = PlanDylintVerifier {
+            plan: &plan,
+            report_path: &report_path,
+        };
+
+        let error = match supervise_peer_chain_and_dylint(
+            &spawner,
+            &[&nextest_compile, &nextest],
+            &mut NoPeerHooks,
+            &mut branch,
+            &verifier,
+        ) {
+            Ok(code) => panic!(
+                "{case}: non-replayed dylint-workspace with empty analysis tree must fail closed (got exit {code})"
+            ),
+            Err(error) => error,
+        };
+
+        assert!(
+            error
+                .to_string()
+                .contains("Dylint analysis target tree was not populated"),
+            "{case}: unexpected error: {error}"
+        );
+    }
+}

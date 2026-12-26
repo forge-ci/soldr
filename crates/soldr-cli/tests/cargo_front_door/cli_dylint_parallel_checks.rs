@@ -13,6 +13,12 @@ fn write_script(path: &Path, body: &str) {
     soldr_platform::fs::permissions::make_executable(path).expect("chmod fake tool");
 }
 
+fn pinned_dylint_version() -> &'static str {
+    soldr_cli::fetch::known_tools::lookup_by_crate("cargo-dylint")
+        .and_then(|spec| spec.pinned_version)
+        .expect("cargo-dylint must have a registry pin")
+}
+
 /// One checkout declaring the lint library `one`. Every checkout made here
 /// resolves to the same store entry; `source` is only in the lint's `src/`.
 fn checkout(root: &Path, name: &str, source: &str) -> PathBuf {
@@ -68,11 +74,12 @@ esac
         .replace("@DYLINT@", &cargo_dylint.display().to_string())
         .replace("@ROOT@", &root.display().to_string()),
     );
+    let dylint_version = pinned_dylint_version();
     write_script(
         &cargo_dylint,
         &r#"#!/bin/sh
 case "$1 $2" in
-  "dylint --version"|"--version "*) printf 'cargo-dylint 6.6.0\n'; exit 0 ;;
+  "dylint --version"|"--version "*) printf 'cargo-dylint @DYLINT_VERSION@\n'; exit 0 ;;
   "--help "*) exit 0 ;;
 esac
 release="$PWD/target/dylint/libraries/one/release"
@@ -81,6 +88,7 @@ cp "$PWD/lints/one/src/lib.rs" "$release/.staged.$$"
 mv "$release/.staged.$$" "$release/@LINT@"
 DYLINT_LIBS="[\"$release/@LINT@\"]" cargo check --workspace
 "#
+        .replace("@DYLINT_VERSION@", dylint_version)
         .replace("@LINT@", LINT),
     );
     write_script(
@@ -120,7 +128,11 @@ fn checks_sharing_a_library_store_overlap_and_load_their_own_build() {
     );
     let driver = root.join("drivers").join(&channel).join("dylint-driver");
     fs::create_dir_all(driver.parent().expect("driver parent")).expect("create driver dir");
-    write_script(&driver, "#!/bin/sh\nprintf 'dylint-driver 6.6.0\\n'\n");
+    let dylint_version = pinned_dylint_version();
+    write_script(
+        &driver,
+        &format!("#!/bin/sh\nprintf 'dylint-driver {dylint_version}\\n'\n"),
+    );
 
     let passes = ["a", "b"].map(|name| {
         let project = checkout(&root, name, &format!("// lint of {name}\n"));
@@ -130,6 +142,8 @@ fn checks_sharing_a_library_store_overlap_and_load_their_own_build() {
             .env_key(EnvKey::Home, root.join("home"))
             .env_key(EnvKey::SoldrHome, root.join("soldr-home"))
             .env_key(EnvKey::SoldrCacheDir, root.join("cache"))
+            .env_key(EnvKey::SoldrSharedToolsDir, "off")
+            .env_key(EnvKey::SoldrAttestOffline, "1")
             .env_key(EnvKey::SoldrTestCargoBin, &cargo)
             .env_key(EnvKey::SoldrTestRustcBin, &rustc)
             .env_key(EnvKey::DylintDriverPath, root.join("drivers"))

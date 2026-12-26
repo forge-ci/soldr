@@ -263,15 +263,18 @@ fn lint_rust_uses_canonical_commands_without_a_redundant_check() {
     let driver = fake_script_path(&driver_root.join(&dylint_channel), "dylint-driver");
     fs::create_dir_all(driver.parent().expect("driver parent"))
         .expect("create prebuilt driver dir");
+    let dylint_version = soldr_cli::fetch::known_tools::lookup_by_crate("cargo-dylint")
+        .and_then(|spec| spec.pinned_version)
+        .expect("cargo-dylint must have a registry pin");
     let driver_script = if matches!(
         soldr_platform::host::facts::os(),
         soldr_platform::host::facts::HostOs::Windows
     ) {
-        "@echo off\necho dylint-driver 6.6.0\nexit /b 0\n"
+        format!("@echo off\necho dylint-driver {dylint_version}\nexit /b 0\n")
     } else {
-        "#!/bin/sh\nprintf 'dylint-driver 6.6.0\\n'\n"
+        format!("#!/bin/sh\nprintf 'dylint-driver {dylint_version}\\n'\n")
     };
-    write_fake_script(&driver, driver_script);
+    write_fake_script(&driver, &driver_script);
     write_fake_script(
         &dylint,
         &driver_script.replace("dylint-driver", "cargo-dylint"),
