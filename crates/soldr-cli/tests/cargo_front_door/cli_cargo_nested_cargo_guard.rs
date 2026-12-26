@@ -125,6 +125,11 @@ fn run_outer_build(
         .current_dir(workspace)
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, cache_root)
         .env_key(soldr_cli::core::EnvKey::ZccacheDisable, "1")
+        // Keep Cargo in the group that spawn_tracked terminates on timeout.
+        .env_key(
+            soldr_cli::core::EnvKey::SoldrInternalInheritProcessGroup,
+            "1",
+        )
         // No front-door deadline: it would run from Cargo's launch and could
         // end a slow build before the nested Cargo ever started.
         .env_remove_key(soldr_cli::core::EnvKey::SoldrCargoWaitTimeoutSecs)
