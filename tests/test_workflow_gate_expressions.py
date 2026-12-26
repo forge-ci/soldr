@@ -41,7 +41,6 @@ MIGRATED_CI_JOBS: frozenset[str] = frozenset(
     {
         "ci-pre",
         "owner-attestation",
-        "route",
         "cancel-superseded",
         "ci-mode",
         "path-selection",
@@ -50,6 +49,7 @@ MIGRATED_CI_JOBS: frozenset[str] = frozenset(
         "lint",
         "signed-lint",
         "build-linux-x64",
+        "build-linux-x64-mq",
     }
 )
 

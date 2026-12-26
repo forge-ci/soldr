@@ -149,14 +149,62 @@ def test_skip_lint_requires_the_stand_in_and_the_host_suite():
     assert check(needs, **policy) == []
 
 
-def test_docs_gate_requires_successful_path_selection_and_docs_lint():
-    needs = {
-        job: {"result": "success"} for job in ["ci-mode", "path-selection", "docs-lint"]
-    }
+def test_docs_gate_requires_successful_ci_mode_and_docs_lint():
+    needs = {job: {"result": "success"} for job in ["ci-mode", "docs-lint"]}
     assert check(needs, mode="minimal", docs_only=True, author_permission="admin") == []
-    needs["path-selection"] = {"result": "failure"}
+    needs["ci-mode"] = {"result": "failure"}
     assert check(needs, mode="minimal", docs_only=True, author_permission="admin")
     assert check(needs, docs_only=True)
+
+
+def test_merge_group_parallel_linux_x64_mq_requires_both_lint_and_mq_build():
+    """soldr#5442: merge_group runs build-linux-x64-mq in parallel with lint;
+    ci-summary must fail if either lint or build-linux-x64-mq fails/skips."""
+    real_adapter = json.loads((ROOT / "ci/summary-contract.json").read_text())
+    real_full = json.loads((ROOT / "ci/canonical-targets.json").read_text())
+
+    def check_real(needs, **overrides):
+        inputs = {
+            "mode": "minimal",
+            "docs_only": False,
+            "event_name": "merge_group",
+            "author_permission": "unknown",
+            "expected_sha": SHA,
+            "selected_sha": SHA,
+            **overrides,
+        }
+        return SUMMARY.summary_failures(
+            doc(real_adapter), doc(real_full), doc(needs), **inputs
+        )
+
+    green = {
+        "ci-mode": {"result": "success"},
+        "lint": {"result": "success"},
+        "build-linux-x64": {"result": "skipped"},
+        "build-linux-x64-mq": {"result": "success"},
+        "path-selection": {"result": "skipped"},
+        "owner-attestation": {"result": "skipped"},
+    }
+    assert check_real(green) == []
+    assert "lint: failure" in check_real({**green, "lint": {"result": "failure"}})
+    assert "build-linux-x64-mq: failure" in check_real(
+        {**green, "build-linux-x64-mq": {"result": "failure"}}
+    )
+    assert "build-linux-x64-mq: skipped" in check_real(
+        {**green, "build-linux-x64-mq": {"result": "skipped"}}
+    )
+    # Attested merge_group skips lint -> requires lint-docs + build-linux-x64-mq.
+    attested = {
+        **green,
+        "lint": {"result": "skipped"},
+        "lint-docs": {"result": "success"},
+    }
+    assert check_real(attested, trusted=True, skip_lint=True) == []
+    assert "build-linux-x64-mq: failure" in check_real(
+        {**attested, "build-linux-x64-mq": {"result": "failure"}},
+        trusted=True,
+        skip_lint=True,
+    )
 
 
 def test_unknown_mode_fails_clearly():
@@ -448,7 +496,7 @@ def test_merge_summary_runs_even_when_selector_or_required_cells_fail() -> None:
     # The closing-PR run only cancels its queued siblings; it reports nothing.
     assert summary["if"] == "${{ always() && github.event.action != 'closed' }}"
     assert set(jobs["full-coverage"]["needs"]) <= set(summary["needs"])
-    assert {"lint-docs", "path-selection", "full-coverage"} <= set(summary["needs"])
+    assert {"lint-docs", "build-linux-x64-mq", "full-coverage"} <= set(summary["needs"])
 
 
 def test_run_attempt_audit_allows_only_a_superseded_cache_janitor():
@@ -890,12 +938,15 @@ def test_path_scoped_non_rust_run_accepts_skipped_build_linux_x64(event_name):
 @pytest.mark.parametrize("event_name", ["pull_request", "merge_group"])
 def test_unexpectedly_skipped_build_linux_x64_still_fails_when_required(event_name):
     contract = _real_contract_adapter()
+    host_job = (
+        "build-linux-x64-mq" if event_name == "merge_group" else "build-linux-x64"
+    )
     needs = {
         "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "true"}},
         "path-selection": {"result": "success"},
         "lint": {"result": "success"},
         "python-tests": {"result": "success"},
-        "build-linux-x64": {"result": "skipped"},
+        host_job: {"result": "skipped"},
     }
     failures = SUMMARY.summary_failures(
         doc(contract),
@@ -909,7 +960,7 @@ def test_unexpectedly_skipped_build_linux_x64_still_fails_when_required(event_na
         selected_sha=SHA,
         run_build_linux_x64=True,
     )
-    assert "build-linux-x64: skipped" in failures
+    assert f"{host_job}: skipped" in failures
 
 
 @pytest.mark.parametrize("bad_state", ["failure", "cancelled", "abandoned"])

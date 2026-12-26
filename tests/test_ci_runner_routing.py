@@ -37,28 +37,40 @@ ROUTED_QUICK_WHEN_GREEN = (
     "${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
     " && fromJSON(needs.route.outputs.quick-runs-on || '\"ubuntu-24.04\"') || 'ubuntu-24.04' }}"
 )
-ROUTED_LINT = "${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
+ROUTED_LINT = "${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.ci-mode.outputs.runs-on || '\"ubuntu-24.04\"') }}"
+# soldr#5442: ci.yml folds `route` into the single `ci-mode` planner job.
+CI_ROUTED = "${{ fromJSON(needs.ci-mode.outputs.runs-on || '\"ubuntu-24.04\"') }}"
+CI_ROUTED_QUICK = (
+    "${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '\"ubuntu-24.04\"') }}"
+)
+CI_ROUTED_WHEN_GREEN = (
+    "${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
+    " && fromJSON(needs.ci-mode.outputs.runs-on || '\"ubuntu-24.04\"') || 'ubuntu-24.04' }}"
+)
+CI_ROUTED_QUICK_WHEN_GREEN = (
+    "${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')"
+    " && fromJSON(needs.ci-mode.outputs.quick-runs-on || '\"ubuntu-24.04\"') || 'ubuntu-24.04' }}"
+)
 
 EXPECTED = {
     "ci.yml": {
-        "route": QUICK,
         "cancel-superseded": QUICK,
         "ci-mode": QUICK,
         "path-selection": QUICK,
-        "lint-docs": ROUTED_QUICK,
+        "lint-docs": CI_ROUTED_QUICK,
         "lint-pool": QUICK,
         "lint": ROUTED_LINT,
-        "signed-lint": ROUTED,
-        "python-tests": ROUTED,
-        "windows-e2e-policy": ROUTED_QUICK,
-        "e2e-cross-bootstrap-soldr": ROUTED,
-        "wheel-cross-policy": ROUTED_QUICK,
-        "reld-dogfood-proof-linux": ROUTED,
-        "full-coverage": ROUTED_WHEN_GREEN,
-        "ci-summary": ROUTED_QUICK_WHEN_GREEN,
+        "signed-lint": CI_ROUTED,
+        "python-tests": CI_ROUTED,
+        "windows-e2e-policy": CI_ROUTED_QUICK,
+        "e2e-cross-bootstrap-soldr": CI_ROUTED,
+        "wheel-cross-policy": CI_ROUTED_QUICK,
+        "reld-dogfood-proof-linux": CI_ROUTED,
+        "full-coverage": CI_ROUTED_WHEN_GREEN,
+        "ci-summary": CI_ROUTED_QUICK_WHEN_GREEN,
         "cancel-on-bootstrap-failure": QUICK,
         "cancel-on-e2e-linux-x64-failure": QUICK,
-        "queue-cache-janitor": ROUTED_QUICK,
+        "queue-cache-janitor": CI_ROUTED_QUICK,
     },
     "auto-release.yml": {
         "prepare": ROUTED,
@@ -172,7 +184,7 @@ def test_linux_job_routes_through_the_unified_router(
 def test_quick_jobs_fit_the_forge_quick_budget() -> None:
     for workflow, jobs in EXPECTED.items():
         for job_id, runs_on in jobs.items():
-            if runs_on not in (QUICK, ROUTED_QUICK):
+            if runs_on not in (QUICK, ROUTED_QUICK, CI_ROUTED_QUICK):
                 continue
             job = _jobs(workflow)[job_id]
             # The image ends a job at 300 s (forge-ci/ci.yml#686). Below that,
@@ -226,36 +238,38 @@ def test_reusable_router_runs_forge_route_on_forge_quick() -> None:
 def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
     jobs = _jobs("ci.yml")
     assert "fleet" not in jobs
-    router = jobs["route"]
-    assert router["runs-on"] == QUICK
-    assert router["timeout-minutes"] == 5
-    assert router["continue-on-error"] is True
-    assert "container" not in router and "services" not in router
+    # soldr#5442: runner routing is folded into the unified `ci-mode` planner job.
+    assert "route" not in jobs
+    planner = jobs["ci-mode"]
+    assert planner["runs-on"] == QUICK
+    assert planner["timeout-minutes"] == 5
+    assert "container" not in planner and "services" not in planner
     checkout = next(
         step
-        for step in router["steps"]
+        for step in planner["steps"]
         if str(step.get("uses", "")).startswith("actions/checkout@")
     )
     assert (
         checkout["uses"] == "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
     )
-    policy = next(step for step in router["steps"] if step.get("id") == "policy")
+    policy = next(step for step in planner["steps"] if step.get("id") == "policy")
+    assert policy.get("continue-on-error") is True
     assert "forge_route.py" in policy["run"]
-    # Lint's short-lived Signal lease must be reserved just-in-time after
-    # ci-mode + path-selection, not in `route`, or it expires before Lint starts.
-    assert not any(step.get("id") == "lint" for step in router["steps"])
+    # Lint's short-lived Signal lease must stay in the lease-only `lint-pool`
+    # job (SEC-002 restricts `id-token: write` to lease-only pool-select jobs).
+    assert not any(step.get("id") == "lint" for step in planner["steps"])
     lint_pool = jobs["lint-pool"]
     assert lint_pool["runs-on"] == QUICK
     assert lint_pool["timeout-minutes"] == 5
     assert lint_pool["continue-on-error"] is True
     assert lint_pool["permissions"]["id-token"] == "write"
-    assert {"route", "ci-mode", "path-selection"} <= set(_needs(lint_pool))
+    assert _needs(lint_pool) == ["ci-mode"]
     lint_step = next(step for step in lint_pool["steps"] if step.get("id") == "lint")
     assert (
         lint_step["uses"]
         == "forge-ci/ci.yml/actions/pool-select@837ae7f3ed55d1aaa74044601a62842845400d67"
     )
-    assert lint_step["if"] == "${{ needs.route.outputs.lease-eligible == 'true' }}"
+    assert lint_step["if"] == "${{ needs.ci-mode.outputs.lease-eligible == 'true' }}"
     assert "lint-pool" in _needs(jobs["lint"])
 
 
@@ -288,11 +302,21 @@ def test_no_workflow_has_inline_forge_pool_labels_runs_on_expressions() -> None:
         (w, j)
         for w, jobs in sorted(EXPECTED.items())
         for j, r in sorted(jobs.items())
-        if r in (ROUTED, ROUTED_LINT, ROUTED_WHEN_GREEN, ROUTED_QUICK_WHEN_GREEN)
+        if r
+        in (
+            ROUTED,
+            ROUTED_LINT,
+            ROUTED_WHEN_GREEN,
+            ROUTED_QUICK_WHEN_GREEN,
+            CI_ROUTED,
+            CI_ROUTED_WHEN_GREEN,
+            CI_ROUTED_QUICK_WHEN_GREEN,
+        )
     ],
 )
 def test_routed_jobs_depend_on_route(workflow: str, job_id: str) -> None:
-    assert "route" in _needs(_jobs(workflow)[job_id])
+    expected_router = "ci-mode" if workflow == "ci.yml" else "route"
+    assert expected_router in _needs(_jobs(workflow)[job_id])
 
 
 def test_ci_pre_has_no_route_job() -> None:
@@ -328,6 +352,9 @@ def test_always_jobs_in_ci_never_queue_on_forge_pool_after_failure_or_cancel() -
                 ROUTED_QUICK,
                 ROUTED_WHEN_GREEN,
                 ROUTED_QUICK_WHEN_GREEN,
+                CI_ROUTED_QUICK,
+                CI_ROUTED_WHEN_GREEN,
+                CI_ROUTED_QUICK_WHEN_GREEN,
             ), (
                 f"ci.yml:{job_id} uses always() without QUICK, ROUTED_QUICK, "
                 f"ROUTED_WHEN_GREEN, or ROUTED_QUICK_WHEN_GREEN: {job.get('runs-on')!r}"
@@ -336,11 +363,11 @@ def test_always_jobs_in_ci_never_queue_on_forge_pool_after_failure_or_cancel() -
 
 
 def test_ci_summary_meets_forge_quick_run_004_contract() -> None:
-    # soldr#4545, forge-ci/ci.yml#724: CI summary routes green runs to
-    # forge-quick (`quick-runs-on`) and obeys RUN-004 (timeout <= 5, no
-    # container/services, only allowlisted pre-seeded action SHAs).
+    # soldr#4545, forge-ci/ci.yml#724, soldr#5442: CI summary routes green runs
+    # to forge-quick (`quick-runs-on` from unified `ci-mode`) and obeys RUN-004
+    # (timeout <= 5, no container/services, only allowlisted pre-seeded action SHAs).
     summary = _jobs("ci.yml")["ci-summary"]
-    assert summary["runs-on"] == ROUTED_QUICK_WHEN_GREEN
+    assert summary["runs-on"] == CI_ROUTED_QUICK_WHEN_GREEN
     assert summary["timeout-minutes"] <= 5
     assert "container" not in summary
     assert "services" not in summary

@@ -110,13 +110,15 @@ def _unexpected_skipped_build_failure(
 ) -> list[str]:
     if not skip_build:
         return []
-    entry = needs.get("build-linux-x64")
-    if not isinstance(entry, dict):
-        return []
-    state = entry.get("result")
-    if state in ("skipped", "success"):
-        return []
-    return [f"build-linux-x64: {state or 'missing'}"]
+    failures: list[str] = []
+    for job_name in (_HOST_JOB_SERIAL, _HOST_JOB_MQ):
+        entry = needs.get(job_name)
+        if not isinstance(entry, dict):
+            continue
+        state = entry.get("result")
+        if state not in ("skipped", "success"):
+            failures.append(f"{job_name}: {state or 'missing'}")
+    return failures
 
 
 def expected_build_linux_x64(
@@ -148,6 +150,62 @@ class Selection(TypedDict):
     run_build_linux_x64: bool
 
 
+class SummaryEventKind(Enum):
+    PULL_REQUEST = "pull_request"
+    PUSH = "push"
+    MERGE_GROUP = "merge_group"
+    SCHEDULE = "schedule"
+    WORKFLOW_DISPATCH = "workflow_dispatch"
+    OTHER = "other"
+
+
+class SummaryModeKind(Enum):
+    MINIMAL = "minimal"
+    TEST = "test"
+    FULL = "full"
+    OTHER = "other"
+
+
+# stringly: edge
+def _parse_event_kind(raw: str) -> SummaryEventKind:
+    for member in SummaryEventKind:
+        if member is not SummaryEventKind.OTHER and member.value == raw:
+            return member
+    return SummaryEventKind.OTHER
+
+
+# stringly: edge
+def _parse_mode_kind(raw: str) -> SummaryModeKind:
+    for member in SummaryModeKind:
+        if member is not SummaryModeKind.OTHER and member.value == raw:
+            return member
+    return SummaryModeKind.OTHER
+
+
+_HOST_JOB_SERIAL = "build-linux-x64"
+_HOST_JOB_MQ = "build-linux-x64-mq"
+
+
+def _resolve_lint_and_build(
+    minimal_jobs: set[str],
+    docs_jobs: set[str],
+    *,
+    skip_lint: bool,
+    event_kind: SummaryEventKind,
+    mode_kind: SummaryModeKind,
+) -> set[str]:
+    lint_and_build = (
+        (minimal_jobs - {"lint"}) | docs_jobs if skip_lint else minimal_jobs
+    )
+    if (
+        event_kind is SummaryEventKind.MERGE_GROUP
+        and mode_kind is SummaryModeKind.MINIMAL
+        and _HOST_JOB_SERIAL in lint_and_build
+    ):
+        lint_and_build = (lint_and_build - {_HOST_JOB_SERIAL}) | {_HOST_JOB_MQ}
+    return lint_and_build
+
+
 def required_jobs(
     adapter: JsonDocument,
     full: JsonDocument,
@@ -155,6 +213,8 @@ def required_jobs(
     docs_only: bool,
     skip_lint: bool = False,
     skip_build_linux_x64: bool = False,
+    *,
+    event_name: str = "",
 ) -> set[str]:
     """Adapters declare a meaningful minimal gate and nonempty test expansion.
 
@@ -164,6 +224,11 @@ def required_jobs(
     then may the summary require `docs_jobs` instead of `minimal_jobs`. Using
     `trusted` here required `lint-docs` from PRs where Lint actually ran, which
     the workflow never starts (red summary on a green PR).
+
+    soldr#5442: `ci-mode` computes `docs_only` directly via `ci_plan.py`
+    (so `path-selection` is no longer a required policy prerequisite), and
+    minimal `merge_group` runs execute `build-linux-x64-mq` in parallel with
+    `lint` instead of waiting on `build-linux-x64`.
     """
     groups = {}
     for name in ("minimal_jobs", "docs_jobs", "test_jobs"):
@@ -181,19 +246,25 @@ def required_jobs(
         raise ValueError("tier jobs cannot name policy prerequisites")
     if not groups["test_jobs"] - groups["minimal_jobs"]:
         raise ValueError("test tier must add jobs beyond minimal")
-    jobs = {"ci-mode", "path-selection"}
-    lint_and_build = groups["minimal_jobs"]
-    if skip_lint:
-        lint_and_build = (lint_and_build - {"lint"}) | groups["docs_jobs"]
-    if mode == "minimal":
+    jobs = {"ci-mode"}
+    event_kind = _parse_event_kind(event_name)
+    mode_kind = _parse_mode_kind(mode)
+    lint_and_build = _resolve_lint_and_build(
+        groups["minimal_jobs"],
+        groups["docs_jobs"],
+        skip_lint=skip_lint,
+        event_kind=event_kind,
+        mode_kind=mode_kind,
+    )
+    if mode_kind is SummaryModeKind.MINIMAL:
         if docs_only:
             return jobs | groups["docs_jobs"]
         if skip_build_linux_x64:
-            lint_and_build = lint_and_build - {"build-linux-x64"}
+            lint_and_build = lint_and_build - {_HOST_JOB_SERIAL, _HOST_JOB_MQ}
         return jobs | lint_and_build
-    if mode == "test":
+    if mode_kind is SummaryModeKind.TEST:
         return jobs | lint_and_build | groups["test_jobs"]
-    if mode == "full":
+    if mode_kind is SummaryModeKind.FULL:
         return (
             jobs
             | lint_and_build
@@ -273,6 +344,7 @@ def summary_failures(
         docs_only,
         skip_lint,
         skip_build_linux_x64=skip_build,
+        event_name=event_name,
     )
     if "python-tests" in needs.fields:
         jobs.add("python-tests")
@@ -738,6 +810,7 @@ def main() -> int:
                     inputs["docs_only"],
                     inputs["skip_lint"],
                     skip_build_linux_x64=build_expected is ExpectedBuildResult.SKIPPED,
+                    event_name=inputs["event_name"],
                 )
             )
         except (ValueError, TypeError, KeyError) as error:

@@ -27,7 +27,6 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 # (workflow, job id) -> the first actions/checkout step must be this.
 BLOBLESS_JOBS = [
     ("ci.yml", "ci-mode"),
-    ("ci.yml", "path-selection"),
     ("ci.yml", "lint"),
     ("ci.yml", "windows-e2e-policy"),
     ("ci.yml", "wheel-cross-policy"),
@@ -58,7 +57,6 @@ def test_history_jobs_use_a_blobless_partial_clone(workflow: str, job_id: str) -
     ("workflow", "job_id"),
     [
         ("ci.yml", "ci-mode"),
-        ("ci.yml", "path-selection"),
         ("ci.yml", "windows-e2e-policy"),
         ("ci.yml", "wheel-cross-policy"),
     ],
@@ -78,14 +76,37 @@ ENV_ADAPTER_FILES = {
 
 
 def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
+    ci_mode_steps = _job("ci.yml", "ci-mode")["steps"]
     ci_mode_checkouts = [
-        s["with"]
-        for s in _job("ci.yml", "ci-mode")["steps"]
-        if "actions/checkout@" in s.get("uses", "")
+        s for s in ci_mode_steps if "actions/checkout@" in s.get("uses", "")
     ]
-    selector = next(c for c in ci_mode_checkouts if c.get("path") == ".ci-selector")
+    primary = ci_mode_checkouts[0]["with"]
+    assert primary.get("filter") == "blob:none"
+    assert primary.get("sparse-checkout-cone-mode") is False
+    assert set(primary["sparse-checkout"].splitlines()) == {
+        "ci.toml",
+        "local-gate.toml",
+        "ci-attestations.yml",
+        ".github/scripts/forge_route.py",
+        ".github/scripts/ci_mode.py",
+        ".github/scripts/ci_path_policy.py",
+        ".github/scripts/ci_plan.py",
+        *ENV_ADAPTER_FILES,
+    }
+
+    selector_step = next(
+        s for s in ci_mode_checkouts if s["with"].get("path") == ".ci-selector"
+    )
+    # soldr#5442: skip redundant base checkout on merge_group/push/schedule;
+    # retain it on pull_request/workflow_dispatch for base-repo isolation.
+    assert selector_step.get("if") == (
+        "${{ github.event_name == 'pull_request' || "
+        "github.event_name == 'workflow_dispatch' }}"
+    )
+    selector = selector_step["with"]
     assert selector.get("filter") == "blob:none"
     assert set(selector["sparse-checkout"].splitlines()) == {
+        ".github/scripts/forge_route.py",
         ".github/scripts/ci_mode.py",
         ".github/scripts/ci_path_policy.py",
         ".github/scripts/ci_plan.py",
@@ -93,26 +114,15 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     }
     assert selector.get("sparse-checkout-cone-mode") is False
 
+    # soldr#5442: path-selection is reduced to a zero-checkout PR-only compat
+    # stub; ci-mode owns ci_path_policy.py via ci_plan.py without setup-uv.
     path_job = _job("ci.yml", "path-selection")
     path_checkouts = [
-        s["with"] for s in path_job["steps"] if "actions/checkout@" in s.get("uses", "")
+        s for s in path_job["steps"] if "actions/checkout@" in s.get("uses", "")
     ]
-    policy = next(c for c in path_checkouts if c.get("path") == ".ci-policy")
-    assert policy.get("filter") == "blob:none"
-    assert policy.get("sparse-checkout-cone-mode") is False
-    sparse_entries = [
-        line.strip() for line in policy["sparse-checkout"].splitlines() if line.strip()
-    ]
-    assert sparse_entries == [
-        ".github/scripts/ci_path_policy.py",
-        "src/soldr/__init__.py",
-        "src/soldr/_env.py",
-        "src/soldr/_env_keys.py",
-        "src/soldr/_process.py",
-    ]
-    # path-selection runs stdlib Python directly without setup-uv (soldr#4548).
+    assert path_checkouts == []
     steps_text = " ".join(
-        f"{s.get('uses', '')} {s.get('run', '')}" for s in path_job["steps"]
+        f"{s.get('uses', '')} {s.get('run', '')}" for s in ci_mode_steps
     )
     assert "setup-uv" not in steps_text
     assert "uv run" not in steps_text
@@ -121,14 +131,14 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
 def test_path_selection_script_runs_from_declared_sparse_checkout(
     tmp_path: Path,
 ) -> None:
-    path_job = _job("ci.yml", "path-selection")
-    policy = next(
+    ci_mode_job = _job("ci.yml", "ci-mode")
+    selector = next(
         s["with"]
-        for s in path_job["steps"]
+        for s in ci_mode_job["steps"]
         if "actions/checkout@" in s.get("uses", "")
-        and s.get("with", {}).get("path") == ".ci-policy"
+        and s.get("with", {}).get("path") == ".ci-selector"
     )
-    for entry in policy["sparse-checkout"].splitlines():
+    for entry in selector["sparse-checkout"].splitlines():
         relative = Path(entry.strip())
         source = REPO_ROOT / relative
         destination = tmp_path / relative

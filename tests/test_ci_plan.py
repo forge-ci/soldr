@@ -66,11 +66,20 @@ def test_run_lint_and_run_lint_docs_are_strictly_mutually_exclusive(
         )
     )
     assert plan.run_lint != plan.run_lint_docs
-    assert plan.expected_lint_result is (
-        PLAN.ExpectedJobResult.SKIPPED
-        if plan.skip_lint
-        else PLAN.ExpectedJobResult.SUCCESS
+    assert plan.run_build_linux_x64 == (
+        plan.run_build_linux_x64_serial or plan.run_build_linux_x64_mq
     )
+    assert not (plan.run_build_linux_x64_serial and plan.run_build_linux_x64_mq)
+    expected_lint = (
+        PLAN.ExpectedJobResult.NEVER
+        if not plan.run_build_linux_x64_serial
+        else (
+            PLAN.ExpectedJobResult.SKIPPED
+            if plan.skip_lint
+            else PLAN.ExpectedJobResult.SUCCESS
+        )
+    )
+    assert plan.expected_lint_result is expected_lint
 
 
 def test_docs_only_push_to_main_runs_real_lint_never_lint_docs() -> None:
@@ -94,10 +103,14 @@ def test_docs_only_minimal_pr_runs_lint_docs_and_skips_linux_build() -> None:
     plan = PLAN.compute_ci_plan(
         _inp(mode="minimal", event="pull_request", docs_only=True)
     )
+    assert plan.docs_only is True
     assert plan.effective_docs_only is True
     assert plan.run_lint_docs is True
     assert plan.run_lint is False
     assert plan.run_build_linux_x64 is False
+    assert plan.run_build_linux_x64_serial is False
+    assert plan.run_build_linux_x64_mq is False
+    assert plan.expected_lint_result is PLAN.ExpectedJobResult.NEVER
 
 
 def test_docs_only_unattested_owner_pr_or_full_mode_forces_real_lint_and_build() -> (
@@ -136,6 +149,8 @@ def test_attested_pr_and_merge_group_skip_lint_but_still_run_build_linux_x64() -
     assert pr.run_lint is False
     assert pr.run_lint_docs is True
     assert pr.run_build_linux_x64 is True
+    assert pr.run_build_linux_x64_serial is True
+    assert pr.run_build_linux_x64_mq is False
     assert pr.expected_lint_result is PLAN.ExpectedJobResult.SKIPPED
     assert pr.skip_attested_lint is True
 
@@ -146,8 +161,29 @@ def test_attested_pr_and_merge_group_skip_lint_but_still_run_build_linux_x64() -
     assert mq.run_lint is False
     assert mq.run_lint_docs is True
     assert mq.run_build_linux_x64 is True
-    assert mq.expected_lint_result is PLAN.ExpectedJobResult.SKIPPED
+    assert mq.run_build_linux_x64_serial is False
+    assert mq.run_build_linux_x64_mq is True
+    assert mq.expected_lint_result is PLAN.ExpectedJobResult.NEVER
     assert mq.skip_attested_lint is True
+
+
+def test_merge_group_parallelizes_linux_x64_with_lint_while_pr_stays_serial() -> None:
+    """soldr#5442: unattested merge_group starts Linux x64 in parallel with Lint."""
+    mq = PLAN.compute_ci_plan(
+        _inp(mode="minimal", event="merge_group", gate_skip_lint=False)
+    )
+    assert mq.run_lint is True
+    assert mq.run_build_linux_x64 is True
+    assert mq.run_build_linux_x64_mq is True
+    assert mq.run_build_linux_x64_serial is False
+    assert mq.expected_lint_result is PLAN.ExpectedJobResult.NEVER
+
+    pr = PLAN.compute_ci_plan(_inp(mode="minimal", event="pull_request"))
+    assert pr.run_lint is True
+    assert pr.run_build_linux_x64 is True
+    assert pr.run_build_linux_x64_serial is True
+    assert pr.run_build_linux_x64_mq is False
+    assert pr.expected_lint_result is PLAN.ExpectedJobResult.SUCCESS
 
 
 def test_skip_attested_lint_gates_strictly_on_non_full_proven_pr_or_merge_group() -> (
@@ -258,6 +294,7 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines()
     )
     assert kv == {
+        "docs_only": "false",
         "skip_lint": "true",
         "owner_unattested": "false",
         "effective_docs_only": "false",
@@ -266,6 +303,8 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "run_lint_docs": "true",
         "run_lint_full_steps": "false",
         "run_build_linux_x64": "true",
+        "run_build_linux_x64_serial": "true",
+        "run_build_linux_x64_mq": "false",
         "expected_lint_result": "skipped",
         "skip_attested_lint": "true",
         "run_signed_lint": "false",

@@ -86,7 +86,7 @@
       "STR002": 2
     },
     ".github/scripts/ci_summary.py": {
-      "STR001": 32,
+      "STR001": 29,
       "STR002": 1
     },
     ".github/scripts/collect_fixture_diagnostics.py": {

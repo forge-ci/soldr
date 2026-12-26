@@ -633,11 +633,10 @@ def test_linux_zig_cross_lanes_use_current_checkout_soldr_bootstrap() -> None:
 
 def test_native_linux_integration_backstop_runs_on_pull_requests() -> None:
     ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
-    block = _job_block(ci, "build-linux-x64", "pep517-daemon-smoke")
+    block = _job_block(ci, "build-linux-x64", "build-linux-x64-mq")
     # The serial gate stays behind the real Lint job and CI mode. A docs-only
     # PR reports a cheap Lint context, so the host lane skips only that case.
-    assert "\n    needs: [route, ci-mode, path-selection, lint]\n" in block
-    assert "needs.ci-mode.outputs.run_build_linux_x64 == 'true'" in block
+    assert "\n    needs: [ci-mode, lint]\n" in block
     assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in block
     assert "soldr#1676" in block
     assert "canonical native exception" in block
@@ -647,7 +646,7 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
     ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     host_template = (WORKFLOWS / "_build-and-test.yml").read_text(encoding="utf-8")
     producer = _job_block(ci, "e2e-cross-bootstrap-soldr", "e2e-linux-x64-gnu-build")
-    host = _job_block(ci, "build-linux-x64", "pep517-daemon-smoke")
+    host = _job_block(ci, "build-linux-x64", "build-linux-x64-mq")
     producer_header = producer[: producer.index("    steps:")]
     verify = _step_block(ci, "Verify bootstrap soldr")
     upload = _step_block(ci, "Upload bootstrap soldr artifact")
@@ -658,8 +657,8 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
     # local source-build fallback rather than extending the native critical
     # path. The producer runs for opt-in ci-test and full modes.
     assert "needs.ci-mode.outputs.mode != 'minimal'" in producer_header
-    assert "\n    needs: [route, ci-mode, build-linux-x64]\n" in producer_header
-    assert re.search(r"(?m)^    needs: \[route, ci-mode, path-selection, lint\]$", host)
+    assert "\n    needs: [ci-mode, build-linux-x64]\n" in producer_header
+    assert re.search(r"(?m)^    needs: \[ci-mode, lint\]$", host)
     assert not re.search(r"(?m)^    needs: e2e-cross-bootstrap-soldr", host)
     # The producer's artifact cannot exist when the host starts, so the host
     # no longer asks for it; the template skips the download on an empty name.
