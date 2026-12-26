@@ -212,7 +212,7 @@ impl TrackedChild {
         ceiling: Duration,
     ) -> TrackedOutput {
         let started = Instant::now();
-        let mut reached = false;
+        let mut observed_at = None;
         let settled = loop {
             let settled =
                 soldr_platform::wait::try_wait_for(&mut self.child, Duration::from_millis(100))
@@ -220,21 +220,16 @@ impl TrackedChild {
             if settled.is_some() {
                 break settled;
             }
-            let since_event = std::fs::metadata(marker)
-                .and_then(|meta| meta.modified())
-                .map(|at| at.elapsed().unwrap_or_default());
-            if let Ok(since_event) = since_event {
-                if !reached {
-                    reached = true;
-                    // Also tells the nextest wrapper's silence watchdog that
-                    // the test is making progress.
-                    eprintln!("event reached after {:?}", started.elapsed());
-                }
-                if since_event >= after_event {
-                    break None;
-                }
+            if observed_at.is_none() && marker.exists() {
+                // Switch clocks once, even if the marker later disappears.
+                observed_at = Some(Instant::now());
+                eprintln!("event reached after {:?}", started.elapsed());
             }
-            if started.elapsed() >= ceiling {
+            let (start, budget) = match observed_at {
+                Some(event) => (event, after_event),
+                None => (started, ceiling),
+            };
+            if start.elapsed() >= budget {
                 break None;
             }
         };
