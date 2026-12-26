@@ -313,6 +313,9 @@ impl StoreInputs {
 /// pollute a keyed shared store (soldr#4938).
 pub(crate) fn link_libraries_dir(target_dir: &Path, store: &Path) -> std::io::Result<()> {
     let link = target_dir.join("dylint").join("libraries");
+    // Different store keys can publish to the same link. Serialize with cleanup
+    // by destination, always taking this lock after any store lock.
+    let _publication = gc::lock_key(&link)?;
     // soldr#4308: the link target is relative, so compare what it resolves to.
     let resolves_to_store = std::fs::read_link(&link).is_ok_and(|current| {
         current == store
@@ -919,6 +922,22 @@ fn remove_dangling_library_links(workspace_root: &Path, target_dir: &Path, args:
         .chain(targets.iter().map(|triple| target_dir.join(triple)))
     {
         let link = target.join("dylint").join("libraries");
+        // Avoid creating lock directories for absent targets. A publisher that
+        // already owns the destination will repair it; never race its rename.
+        if std::fs::symlink_metadata(&link).is_err() {
+            continue;
+        }
+        let _publication = match gc::try_lock_key(&link) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => continue,
+            Err(error) => {
+                eprintln!(
+                    "soldr: could not lock {} for cleanup: {error}",
+                    link.display()
+                );
+                continue;
+            }
+        };
         let dangling = std::fs::symlink_metadata(&link)
             .is_ok_and(|meta| crate::platform::fs::links::is_link_or_reparse(&meta))
             && std::fs::metadata(&link)
