@@ -1213,8 +1213,8 @@ fn variant_entry_stays_a_directory_at_every_migration_step() {
     let probe = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let a = probe.path().join("a");
     let b = probe.path().join("b");
-    std::fs::create_dir(&a).unwrap();
-    std::fs::create_dir(&b).unwrap();
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
     match crate::platform::fs::links::exchange(&a, &b) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::Unsupported => return,

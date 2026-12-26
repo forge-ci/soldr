@@ -74,7 +74,7 @@ fn only_unsupported_exchange_falls_back_to_rename() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let variant = tmp.path().join("lib-hash");
     let parked = tmp.path().join("lib");
-    std::fs::create_dir(&variant).unwrap();
+    std::fs::create_dir_all(&variant).unwrap();
     if crate::platform::fs::links::create("lib-hash", &parked, true).is_err() {
         return;
     }
