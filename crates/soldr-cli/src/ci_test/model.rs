@@ -34,6 +34,7 @@ impl OutputFormat {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Scope {
     pub(crate) packages: Vec<String>,
+    pub(crate) exclude: Vec<String>,
     pub(crate) features: Vec<String>,
     pub(crate) all_features: bool,
     pub(crate) no_default_features: bool,
@@ -50,6 +51,9 @@ impl Scope {
         let mut args = Vec::new();
         for package in &self.packages {
             args.extend(["--package".into(), package.clone()]);
+        }
+        for package in &self.exclude {
+            args.extend(["--exclude".into(), package.clone()]);
         }
         if !self.features.is_empty() {
             args.extend(["--features".into(), self.features.join(",")]);
@@ -132,9 +136,11 @@ pub(crate) struct CiTestPlan {
     pub(crate) observability: Observability,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub(crate) struct PlanScope {
     pub(crate) packages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) exclude: Vec<String>,
     pub(crate) features: Vec<String>,
     pub(crate) all_features: bool,
     pub(crate) no_default_features: bool,

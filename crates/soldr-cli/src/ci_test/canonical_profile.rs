@@ -17,6 +17,7 @@ pub(super) fn apply(
     let Some((mut profile, _)) = profile_from(root)? else {
         return Ok(PlanScope {
             packages: scope.packages.clone(),
+            exclude: scope.exclude.clone(),
             features: scope.features.clone(),
             all_features: scope.all_features,
             no_default_features: scope.no_default_features,
@@ -68,6 +69,7 @@ pub(super) fn apply(
             CanonicalPackages::Workspace => Vec::new(),
             CanonicalPackages::Explicit(packages) => packages,
         },
+        exclude: selection.exclude,
         all_features: selection.features == CanonicalFeatures::All,
         features: match selection.features {
             CanonicalFeatures::All => Vec::new(),

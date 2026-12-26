@@ -171,6 +171,7 @@ class CiPlanInput:
     gate_skip_lint: bool
     docs_only: bool
     rust_changed: bool = True
+    ui_changed: bool = True
 
 
 @dataclass(frozen=True)
@@ -180,6 +181,7 @@ class CiPlan:
     owner_unattested: bool
     effective_docs_only: bool
     rust_changed: bool
+    ui_changed: bool
     run_lint: bool
     run_lint_docs: bool
     run_lint_full_steps: bool
@@ -188,6 +190,7 @@ class CiPlan:
     run_build_linux_x64_mq: bool
     expected_lint_result: ExpectedJobResult
     skip_attested_lint: bool
+    headless_ci_test: bool
     run_signed_lint: bool
     run_full_e2e: bool
     run_test_tier: bool
@@ -199,6 +202,7 @@ class CiPlan:
             OutputEntry("owner_unattested", bool_wire(self.owner_unattested)),
             OutputEntry("effective_docs_only", bool_wire(self.effective_docs_only)),
             OutputEntry("rust_changed", bool_wire(self.rust_changed)),
+            OutputEntry("ui_changed", bool_wire(self.ui_changed)),
             OutputEntry("run_lint", bool_wire(self.run_lint)),
             OutputEntry("run_lint_docs", bool_wire(self.run_lint_docs)),
             OutputEntry("run_lint_full_steps", bool_wire(self.run_lint_full_steps)),
@@ -216,6 +220,7 @@ class CiPlan:
                 expected_result_wire(self.expected_lint_result),
             ),
             OutputEntry("skip_attested_lint", bool_wire(self.skip_attested_lint)),
+            OutputEntry("headless_ci_test", bool_wire(self.headless_ci_test)),
             OutputEntry("run_signed_lint", bool_wire(self.run_signed_lint)),
             OutputEntry("run_full_e2e", bool_wire(self.run_full_e2e)),
             OutputEntry("run_test_tier", bool_wire(self.run_test_tier)),
@@ -240,6 +245,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
 
     is_path_scoped = inp.event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
     effective_rust_changed = (not is_path_scoped) or inp.rust_changed
+    effective_ui_changed = (not is_path_scoped) or inp.ui_changed
 
     # Documentation-only shortcut applies only to minimal, non-unattested
     # PR / merge_group runs (never push to main, ci-test, or ci-full).
@@ -296,6 +302,16 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and (inp.event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP))
         and (skip_lint or owner_unattested)
     )
+    # soldr#5475: exclude `soldr-ui` and disable `soldr-cli`'s default `ui`
+    # feature on non-full PR / merge_group Linux CI runs when no UI crate or
+    # UI wiring path changed. Full mode (`ci-full`, schedule, dispatch), main
+    # pushes, and UI-touching PRs always compile and test the UI stack.
+    headless_ci_test = (
+        (not is_closed)
+        and (inp.mode is not CiModeKind.FULL)
+        and is_path_scoped
+        and (not effective_ui_changed)
+    )
     run_signed_lint = (
         (not is_closed)
         and (inp.event is CiEventKind.PUSH)
@@ -311,6 +327,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         owner_unattested=owner_unattested,
         effective_docs_only=effective_docs_only,
         rust_changed=effective_rust_changed,
+        ui_changed=effective_ui_changed,
         run_lint=run_lint,
         run_lint_docs=run_lint_docs,
         run_lint_full_steps=run_lint_full_steps,
@@ -319,6 +336,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_build_linux_x64_mq=run_build_linux_x64_mq,
         expected_lint_result=expected_lint_result,
         skip_attested_lint=skip_attested_lint,
+        headless_ci_test=headless_ci_test,
         run_signed_lint=run_signed_lint,
         run_full_e2e=run_full_e2e,
         run_test_tier=run_test_tier,
@@ -343,7 +361,7 @@ def _detect_path_selection(event_name: str, event_text: str) -> PathSelection:
         CiEventKind.PULL_REQUEST,
         CiEventKind.MERGE_GROUP,
     ):
-        return PathSelection(docs_only=False, rust_changed=True)
+        return PathSelection(docs_only=False, rust_changed=True, ui_changed=True)
     return select_paths(event_name, changed_paths_for_event(event_name, event_text))
 
 
@@ -366,6 +384,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-private", default="false")
     parser.add_argument("--docs-only", default="")
     parser.add_argument("--rust-changed", default="")
+    parser.add_argument("--ui-changed", default="")
     parser.add_argument("--event-name", default="")
     parser.add_argument("--event-path", default="")
     parser.add_argument("--ref", default="")
@@ -383,7 +402,11 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     detected: PathSelection | None = None
-    if not args.docs_only.strip() or not args.rust_changed.strip():
+    if (
+        not args.docs_only.strip()
+        or not args.rust_changed.strip()
+        or not args.ui_changed.strip()
+    ):
         detected = _detect_path_selection(event_name, event_text)
     docs_only = (
         parse_bool(args.docs_only)
@@ -394,6 +417,11 @@ def main(argv: list[str] | None = None) -> int:
         parse_bool(args.rust_changed)
         if args.rust_changed.strip()
         else (detected.rust_changed if detected is not None else True)
+    )
+    ui_changed = (
+        parse_bool(args.ui_changed)
+        if args.ui_changed.strip()
+        else (detected.ui_changed if detected is not None else True)
     )
     plan = compute_ci_plan(
         CiPlanInput(
@@ -406,6 +434,7 @@ def main(argv: list[str] | None = None) -> int:
             gate_skip_lint=parse_bool(args.gate_skip_lint),
             docs_only=docs_only,
             rust_changed=rust_changed,
+            ui_changed=ui_changed,
         )
     )
     entries = plan.output_entries()

@@ -1197,12 +1197,7 @@ fn fixture_plan_with_dylint_trees(
         no_run: false,
         skip_attested_lint: false,
         archive_file: None,
-        scope: PlanScope {
-            packages: Vec::new(),
-            features: Vec::new(),
-            all_features: false,
-            no_default_features: false,
-        },
+        scope: PlanScope::default(),
         domains: Vec::new(),
         stages: Vec::new(),
         subsumed_steps: Vec::new(),

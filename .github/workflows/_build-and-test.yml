@@ -47,6 +47,13 @@ on:
         required: false
         type: boolean
         default: false
+      headless:
+        description: >-
+          Exclude soldr-ui and disable soldr-cli's default ui feature on
+          headless non-UI Linux CI runs (soldr#5475)
+        required: false
+        type: boolean
+        default: false
       # soldr#1664 — `shared_key` input removed. It was `required: true`,
       # so every caller had to supply it, but the body never read it:
       # the cache step keys off `build-and-test-${{ inputs.target }}`
@@ -512,8 +519,12 @@ jobs:
           # soldr#3454: the Nextest wrapper is not shipped beside the driver;
           # ci-test's workspace nextest-compile builds it into the test
           # binaries' profile directory, where nextest_wrapper.sh finds it.
+          driver_extra_args=()
+          if [[ "${{ inputs.headless }}" == "true" ]]; then
+            driver_extra_args+=(--no-default-features)
+          fi
           soldr cargo build --profile dev -p soldr-cli --bin soldr \
-            --target ${{ inputs.target }}
+            --target ${{ inputs.target }} ${driver_extra_args[@]+"${driver_extra_args[@]}"}
           install -D "${GITHUB_WORKSPACE}/target/${{ inputs.target }}/debug/soldr" \
             "${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
 
@@ -611,6 +622,9 @@ jobs:
           ci_test_extra_args=()
           if [[ "${{ inputs.skip_attested_lint }}" == "true" ]]; then
             ci_test_extra_args+=(--skip-attested-lint)
+          fi
+          if [[ "${{ inputs.headless }}" == "true" ]]; then
+            ci_test_extra_args+=(--no-default-features --exclude soldr-ui)
           fi
           SOLDR_RUSTC_WRAPPER="$source_soldr" "$source_soldr" \
             ci-test --target "${{ inputs.target }}" ${ci_test_extra_args[@]+"${ci_test_extra_args[@]}"} \
