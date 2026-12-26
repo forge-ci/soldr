@@ -10,6 +10,12 @@ fn write_script(path: &Path, body: String) {
     soldr_platform::fs::permissions::make_executable(path).expect("chmod fake tool");
 }
 
+fn pinned_dylint_version() -> &'static str {
+    soldr_cli::fetch::known_tools::lookup_by_crate("cargo-dylint")
+        .and_then(|spec| spec.pinned_version)
+        .expect("cargo-dylint must have a registry pin")
+}
+
 fn install_dylint_toolchain(root: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let tools = root.join("tools");
     fs::create_dir_all(&tools).expect("create fake tool dir");
@@ -36,17 +42,18 @@ exec "{cargo_dylint}" "$@"
             cargo_dylint = cargo_dylint.display(),
         ),
     );
+    let dylint_version = pinned_dylint_version();
     write_script(
         &cargo_dylint,
         format!(
             r#"#!/bin/sh
 echo "cargo-dylint argv=$* wrapper=${{RUSTC_WRAPPER:-}}" >> "{log}"
 if [ "${{1:-}}" = "dylint" ] && [ "${{2:-}}" = "--version" ]; then
-  printf 'cargo-dylint 6.2.0\n'
+  printf 'cargo-dylint {dylint_version}\n'
   exit 0
 fi
 case "${{1:-}}" in
-  --version) printf 'cargo-dylint 6.6.0\n'; exit 0 ;;
+  --version) printf 'cargo-dylint {dylint_version}\n'; exit 0 ;;
   --help) exit 0 ;;
 esac
 echo "cargo-dylint pair wrapper=${{RUSTC_WRAPPER:-<unset>}} mirror=${{SOLDR_EFFECTIVE_RUSTC_WRAPPER:-<unset>}}" >> "{log}"
@@ -62,6 +69,7 @@ RUSTC_WORKSPACE_WRAPPER="{driver}" \
 "#,
             log = log.display(),
             driver = dylint_driver.display(),
+            dylint_version = dylint_version,
         ),
     );
     write_script(
@@ -138,7 +146,7 @@ fi
         .expect("create prebuilt driver dir");
     write_script(
         &prebuilt_driver,
-        "#!/bin/sh\nprintf 'dylint-driver 6.6.0\\n'\n".to_string(),
+        format!("#!/bin/sh\nprintf 'dylint-driver {dylint_version}\\n'\n"),
     );
 
     (cargo, rustc, zccache, driver_root)
@@ -159,8 +167,14 @@ fn dylint_command_for_channel(root: &Path, nightly: &str) -> std::process::Comma
             soldr_cli::core::EnvKey::Path,
             prepend_to_path(&root.join("tools")),
         )
+        .env_key(soldr_cli::core::EnvKey::Home, root.join("home"))
+        .env_key(soldr_cli::core::EnvKey::Userprofile, root.join("home"))
         .env_key(soldr_cli::core::EnvKey::SoldrHome, root.join("soldr-home"))
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("cache"))
+        .env_key(soldr_cli::core::EnvKey::SoldrSharedToolsDir, "off")
+        // Block live tool downloads so a stale fake cargo-dylint version fails
+        // loudly and immediately instead of fetching from the network (soldr#5394).
+        .env_key(soldr_cli::core::EnvKey::SoldrAttestOffline, "1")
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, rustc)
         .env_key(soldr_cli::core::EnvKey::DylintDriverPath, driver_root)
@@ -519,12 +533,11 @@ fn missing_prebuilt_driver_fails_before_cargo_dylint_launch() {
 
 /// A driver whose version probe hangs must be killed and reaped within the
 /// probe's deadline and its one retry — bounded failure, no orphaned child,
-/// no compiler process spawned (soldr#2436).
+/// no compiler process spawned (soldr#2436, soldr#5394).
 ///
-/// The front door downloads the pinned cargo-dylint before it probes, so the
-/// whole command has no useful time limit. The bound starts when the driver
-/// does, and the driver outlives the outer deadline, so only a kill can end
-/// the probe.
+/// The fake `cargo-dylint` on `PATH` reports the pinned version and network
+/// downloads are disabled, so the whole command completes in seconds without
+/// touching the network.
 #[test]
 fn hanging_driver_probe_is_killed_and_reaped() {
     if matches!(
@@ -537,7 +550,10 @@ fn hanging_driver_probe_is_killed_and_reaped() {
     let _broker = crate::common::BrokerHomeGuard::new(&root.join("cache"), &root.join("home"));
     let mut command = dylint_command(&root);
     // 1 s, then the 2 s retry, keeps the bounded-failure check fast.
-    command.env_key(soldr_cli::core::EnvKey::SoldrDylintProbeTimeoutSecs, "1");
+    command
+        .env_key(soldr_cli::core::EnvKey::SoldrDylintProbeTimeoutSecs, "1")
+        .env_key(soldr_cli::core::EnvKey::RustupHome, root.join("rustup"))
+        .env_key(soldr_cli::core::EnvKey::SoldrManifestDisable, "1");
     let channel = format!(
         "nightly-2026-05-26-{}",
         soldr_cli::pyo3_detect::host_triple()
@@ -555,9 +571,29 @@ fn hanging_driver_probe_is_killed_and_reaped() {
     );
 
     command.args(["dylint", "--all"]);
-    let output =
-        soldr_platform::wait::output_for(&mut command, std::time::Duration::from_secs(300))
-            .expect("soldr dylint must not wait for its hanging driver");
+    let output = soldr_platform::wait::output_for(&mut command, std::time::Duration::from_secs(60))
+        .expect("soldr dylint must not wait for its hanging driver");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("ignoring cargo-dylint"),
+        "fake cargo-dylint on PATH must match the known_tools pin without triggering a download: {stderr}"
+    );
+    assert!(
+        !root.join("soldr-home").exists(),
+        "no tool downloads may land under soldr-home during the fake-PATH probe"
+    );
+    let cache_bin_entries: Vec<_> = fs::read_dir(root.join("cache").join("bin"))
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        cache_bin_entries.is_empty(),
+        "no tool downloads may land under cache/bin during the fake-PATH probe: {cache_bin_entries:?}"
+    );
     // The pid file was last written when the retry's driver started. 1 s plus
     // the 2 s retry; 30 s leaves a 10x scheduler margin.
     let since_last_start = fs::metadata(&started_pids)
@@ -571,7 +607,6 @@ fn hanging_driver_probe_is_killed_and_reaped() {
         since_last_start < std::time::Duration::from_secs(30),
         "hanging probe must fail bounded, took {since_last_start:?} after the driver started"
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("version probe exceeded the 1-second deadline and the 2-second retry"),
         "unexpected stderr: {stderr}"
@@ -754,22 +789,24 @@ exit 0
             cargo_dylint = cargo_dylint.display(),
         ),
     );
+    let dylint_version = pinned_dylint_version();
     write_script(
         &cargo_dylint,
         format!(
             r#"#!/bin/sh
 echo "cargo-dylint argv=$* cache=${{SOLDR_CACHE_ENABLED:-<unset>}} wrapper=${{RUSTC_WRAPPER:-<unset>}}" >> "{log}"
 if [ "${{1:-}}" = "dylint" ] && [ "${{2:-}}" = "--version" ]; then
-  printf 'cargo-dylint 6.2.0\n'
+  printf 'cargo-dylint {dylint_version}\n'
   exit 0
 fi
 case "${{1:-}}" in
-  --version) printf 'cargo-dylint 6.6.0\n'; exit 0 ;;
+  --version) printf 'cargo-dylint {dylint_version}\n'; exit 0 ;;
   --help) exit 0 ;;
 esac
 cargo check --workspace
 "#,
             log = log.display(),
+            dylint_version = dylint_version,
         ),
     );
     write_script(&dylint_link, "#!/bin/sh\nexit 0\n".to_string());
@@ -822,9 +859,10 @@ fn nested_dylint_cargo_preserves_explicit_no_cache() {
     let prebuilt_driver = driver_root.join(&channel).join("dylint-driver");
     fs::create_dir_all(prebuilt_driver.parent().expect("driver parent"))
         .expect("create prebuilt driver dir");
+    let dylint_version = pinned_dylint_version();
     write_script(
         &prebuilt_driver,
-        "#!/bin/sh\nprintf 'dylint-driver 6.6.0\\n'\n".to_string(),
+        format!("#!/bin/sh\nprintf 'dylint-driver {dylint_version}\\n'\n"),
     );
 
     let output = isolated_soldr_command()
@@ -834,6 +872,8 @@ fn nested_dylint_cargo_preserves_explicit_no_cache() {
         .env_key(soldr_cli::core::EnvKey::Userprofile, root.join("home"))
         .env_key(soldr_cli::core::EnvKey::SoldrHome, root.join("soldr-home"))
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root.join("cache"))
+        .env_key(soldr_cli::core::EnvKey::SoldrSharedToolsDir, "off")
+        .env_key(soldr_cli::core::EnvKey::SoldrAttestOffline, "1")
         .env_key(soldr_cli::core::EnvKey::SoldrTestCargoBin, &cargo)
         .env_key(soldr_cli::core::EnvKey::SoldrTestRustcBin, &rustc)
         .env_key(soldr_cli::core::EnvKey::DylintDriverPath, &driver_root)
