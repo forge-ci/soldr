@@ -147,8 +147,9 @@ def test_x64_replay_lane_is_off_the_pull_request_critical_path() -> None:
     assert "workflow_call:" in replay
     assert "pull_request:" not in replay
     assert "macos-recovery-replay:" in ci
-    assert "github.event.label.name == 'macos-replay'" in ci
-    assert "github.event.label.name == 'macos-replay'" in replay
+    assert "needs.ci-mode.outputs.run_macos_recovery_replay == 'true'" in ci
+    assert "workflow_gate_plan.py macos-recovery-replay" in replay
+    assert "needs.plan.outputs.should_run == 'true'" in replay
     assert "uses: ./.github/workflows/_ci-cross-build-linux.yml" in replay
     assert "target: x86_64-apple-darwin" in replay
     # The build-only aarch64 lane is untouched by the move.

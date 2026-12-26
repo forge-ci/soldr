@@ -93,13 +93,26 @@ class AttestationVerdict(Enum):
 
 class PrEventAction(Enum):
     CLOSED = "closed"
+    LABELED = "labeled"
     OTHER = "other"
+
+
+class JobResult(Enum):
+    SUCCESS = "success"
+    FAILURE = "failure"
+    CANCELLED = "cancelled"
+    SKIPPED = "skipped"
+    MISSING = "missing"
 
 
 class ExpectedJobResult(Enum):
     SUCCESS = "success"
     SKIPPED = "skipped"
     NEVER = "never"
+
+
+class GateTarget(Enum):
+    BUILD_LINUX_X64 = "build-linux-x64"
 
 
 # stringly: edge
@@ -132,11 +145,40 @@ def parse_attestation_verdict(raw: str) -> AttestationVerdict:
 
 # stringly: edge
 def parse_pr_action(raw: str) -> PrEventAction:
-    return (
-        PrEventAction.CLOSED
-        if raw.strip().lower() == PrEventAction.CLOSED.value
-        else PrEventAction.OTHER
-    )
+    cleaned = raw.strip().lower()
+    if cleaned == PrEventAction.CLOSED.value:
+        return PrEventAction.CLOSED
+    if cleaned == PrEventAction.LABELED.value:
+        return PrEventAction.LABELED
+    return PrEventAction.OTHER
+
+
+# stringly: edge
+def parse_job_result(raw: object) -> JobResult:
+    if not isinstance(raw, str):
+        return JobResult.MISSING
+    cleaned = raw.strip().lower()
+    for member in JobResult:
+        if member.value == cleaned:
+            return member
+    return JobResult.MISSING
+
+
+# stringly: edge
+def parse_expected_result(raw: str) -> ExpectedJobResult:
+    cleaned = raw.strip().lower()
+    if cleaned == ExpectedJobResult.SKIPPED.value:
+        return ExpectedJobResult.SKIPPED
+    return ExpectedJobResult.SUCCESS
+
+
+# stringly: edge
+def parse_gate_target(raw: str) -> GateTarget:
+    cleaned = raw.strip().lower()
+    for member in GateTarget:
+        if member.value == cleaned:
+            return member
+    raise ValueError(f"unknown ci_plan gate target: {raw!r}")
 
 
 # stringly: edge
@@ -172,6 +214,7 @@ class CiPlanInput:
     docs_only: bool
     rust_changed: bool = True
     ui_changed: bool = True
+    pr_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -194,6 +237,7 @@ class CiPlan:
     run_signed_lint: bool
     run_full_e2e: bool
     run_test_tier: bool
+    run_macos_recovery_replay: bool
 
     def output_entries(self) -> tuple[OutputEntry, ...]:
         return (
@@ -224,6 +268,10 @@ class CiPlan:
             OutputEntry("run_signed_lint", bool_wire(self.run_signed_lint)),
             OutputEntry("run_full_e2e", bool_wire(self.run_full_e2e)),
             OutputEntry("run_test_tier", bool_wire(self.run_test_tier)),
+            OutputEntry(
+                "run_macos_recovery_replay",
+                bool_wire(self.run_macos_recovery_replay),
+            ),
         )
 
 
@@ -320,6 +368,11 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     )
     run_full_e2e = (not is_closed) and (inp.mode is CiModeKind.FULL)
     run_test_tier = (not is_closed) and (inp.mode is not CiModeKind.MINIMAL)
+    run_macos_recovery_replay = (
+        inp.event is CiEventKind.PULL_REQUEST
+        and inp.pr_action is PrEventAction.LABELED
+        and PrLabel.from_raw(inp.pr_label) is PrLabel.MACOS_REPLAY
+    )
 
     return CiPlan(
         docs_only=inp.docs_only,
@@ -340,20 +393,130 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_signed_lint=run_signed_lint,
         run_full_e2e=run_full_e2e,
         run_test_tier=run_test_tier,
+        run_macos_recovery_replay=run_macos_recovery_replay,
     )
 
 
-def _event_action_from_text(event_text: str) -> PrEventAction:
+class PrLabel(Enum):
+    MACOS_REPLAY = "macos-replay"
+    OTHER = ""
+
+    @classmethod
+    def from_raw(cls, raw: str) -> PrLabel:
+        try:
+            return cls(raw.strip())
+        except ValueError:
+            return cls.OTHER
+
+
+@dataclass(frozen=True)
+class NeedEntry:
+    job_id: str
+    result: JobResult
+    outputs: tuple[OutputEntry, ...] = ()
+
+
+@dataclass(frozen=True)
+class ParsedNeeds:
+    entries: tuple[NeedEntry, ...] = ()
+
+    def result(self, job_id: str) -> JobResult:
+        for entry in self.entries:
+            if entry.job_id == job_id:
+                return entry.result
+        return JobResult.MISSING
+
+    def output_str(self, job_id: str, key: str) -> str:
+        for entry in self.entries:
+            if entry.job_id == job_id:
+                for out in entry.outputs:
+                    if out.key == key:
+                        return out.value
+        return ""
+
+    def output_bool(self, job_id: str, key: str) -> bool:
+        return parse_bool(self.output_str(job_id, key))
+
+    def any_cancelled(self) -> bool:
+        return any(entry.result is JobResult.CANCELLED for entry in self.entries)
+
+
+def parse_needs_json(raw: str) -> ParsedNeeds:
+    parsed: object = json.loads(raw) if raw.strip() else {}
+    if not isinstance(parsed, dict):
+        return ParsedNeeds()
+    entries: list[NeedEntry] = []
+    for job_id, raw_entry in cast(dict[str, object], parsed).items():
+        if not isinstance(raw_entry, dict):
+            entries.append(NeedEntry(job_id=job_id, result=JobResult.MISSING))
+            continue
+        entry = cast(dict[str, object], raw_entry)
+        result = parse_job_result(entry.get("result"))
+        raw_out = entry.get("outputs")
+        out_entries: list[OutputEntry] = []
+        if isinstance(raw_out, dict):
+            for k, v in cast(dict[str, object], raw_out).items():
+                out_entries.append(
+                    OutputEntry(key=str(k), value="" if v is None else str(v))
+                )
+        entries.append(
+            NeedEntry(job_id=job_id, result=result, outputs=tuple(out_entries))
+        )
+    return ParsedNeeds(entries=tuple(entries))
+
+
+def evaluate_build_linux_gate(
+    needs: ParsedNeeds, *, cancelled: bool = False
+) -> tuple[OutputEntry, ...]:
+    """Decide whether `build-linux-x64` runs after `ci-mode`, `path-selection`, `lint`."""
+    expected_lint = parse_expected_result(
+        needs.output_str("ci-mode", "expected_lint_result")
+    )
+    expected_job_result = (
+        JobResult.SKIPPED
+        if expected_lint is ExpectedJobResult.SKIPPED
+        else JobResult.SUCCESS
+    )
+    allow = (
+        not cancelled
+        and not needs.any_cancelled()
+        and needs.result("ci-mode") is JobResult.SUCCESS
+        and needs.result("path-selection") is JobResult.SUCCESS
+        and needs.output_bool("ci-mode", "run_build_linux_x64")
+        and needs.result("lint") is expected_job_result
+    )
+    return (OutputEntry("allow_build_linux_x64", bool_wire(allow)),)
+
+
+@dataclass(frozen=True)
+class EventMeta:
+    pr_action: PrEventAction
+    pr_label: str
+
+
+def _event_action_and_label(event_text: str) -> EventMeta:
     if not event_text:
-        return PrEventAction.OTHER
+        return EventMeta(PrEventAction.OTHER, "")
     try:
         parsed: object = json.loads(event_text)
     except ValueError:
-        return PrEventAction.OTHER
+        return EventMeta(PrEventAction.OTHER, "")
     if not isinstance(parsed, dict):
-        return PrEventAction.OTHER
-    raw = cast(dict[str, object], parsed).get("action")
-    return parse_pr_action(raw) if isinstance(raw, str) else PrEventAction.OTHER
+        return EventMeta(PrEventAction.OTHER, "")
+    event_obj = cast(dict[str, object], parsed)
+    raw_action = event_obj.get("action")
+    action = (
+        parse_pr_action(raw_action)
+        if isinstance(raw_action, str)
+        else PrEventAction.OTHER
+    )
+    raw_label_obj = event_obj.get("label")
+    label_name = ""
+    if isinstance(raw_label_obj, dict):
+        raw_name = cast(dict[str, object], raw_label_obj).get("name")
+        if isinstance(raw_name, str):
+            label_name = raw_name.strip()
+    return EventMeta(action, label_name)
 
 
 def _detect_path_selection(event_name: str, event_text: str) -> PathSelection:
@@ -378,7 +541,8 @@ def _resolve_env(env: Mapping[str, str], key: EnvKey) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", required=True)
+    parser.add_argument("--gate", default="", choices=("", "build-linux-x64"))
+    parser.add_argument("--mode", default="")
     parser.add_argument("--owner-verified", default="")
     parser.add_argument("--gate-skip-lint", default="false")
     parser.add_argument("--repo-private", default="false")
@@ -392,6 +556,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     env = _env.snapshot()
+    out = args.github_output.strip() or _resolve_env(env, EnvKey.GITHUB_OUTPUT)
+
+    if args.gate.strip():
+        gate_target = parse_gate_target(args.gate)
+        if gate_target is GateTarget.BUILD_LINUX_X64:
+            parsed_needs = parse_needs_json(env.get("NEEDS_JSON", "{}"))
+            cancelled = parse_bool(env.get("WORKFLOW_CANCELLED", "false"))
+            entries = evaluate_build_linux_gate(parsed_needs, cancelled=cancelled)
+        else:  # pragma: no cover - exhaustive
+            raise AssertionError(f"unhandled gate target: {gate_target!r}")
+        if out:
+            _write_outputs(Path(out), entries)
+        summary = ", ".join(f"{e.key}={e.value}" for e in entries)
+        print(f"ci_plan gate ({args.gate}): {summary}")
+        return 0
+
+    if not args.mode.strip():
+        parser.error("--mode is required unless --gate is specified")
+
     event_name = args.event_name.strip() or _resolve_env(env, EnvKey.GITHUB_EVENT_NAME)
     event_path = args.event_path.strip() or _resolve_env(env, EnvKey.GITHUB_EVENT_PATH)
     ref = args.ref.strip() or _resolve_env(env, EnvKey.GITHUB_REF)
@@ -408,6 +591,7 @@ def main(argv: list[str] | None = None) -> int:
         or not args.ui_changed.strip()
     ):
         detected = _detect_path_selection(event_name, event_text)
+    meta = _event_action_and_label(event_text)
     docs_only = (
         parse_bool(args.docs_only)
         if args.docs_only.strip()
@@ -427,7 +611,8 @@ def main(argv: list[str] | None = None) -> int:
         CiPlanInput(
             mode=parse_ci_mode(args.mode),
             event=parse_ci_event(event_name),
-            pr_action=_event_action_from_text(event_text),
+            pr_action=meta.pr_action,
+            pr_label=meta.pr_label,
             ref=ref,
             repo_private=parse_bool(args.repo_private),
             owner_verdict=parse_attestation_verdict(args.owner_verified),
@@ -438,7 +623,6 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     entries = plan.output_entries()
-    out = args.github_output.strip() or _resolve_env(env, EnvKey.GITHUB_OUTPUT)
     if out:
         _write_outputs(Path(out), entries)
     summary = ", ".join(f"{e.key}={e.value}" for e in entries)

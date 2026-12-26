@@ -93,7 +93,7 @@ def workflow_steps() -> list[WorkflowStep]:
         WorkflowStep(
             name=step.get("name"), condition=step.get("if"), run=step.get("run")
         )
-        for step in next(iter(document["jobs"].values()))["steps"]
+        for step in document["jobs"]["target-run"]["steps"]
     ]
 
 

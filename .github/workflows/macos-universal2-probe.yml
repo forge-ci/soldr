@@ -47,7 +47,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        triple: [x86_64-apple-darwin, aarch64-apple-darwin]
+        include:
+          - triple: x86_64-apple-darwin
+            build_tests: true
+          - triple: aarch64-apple-darwin
+            build_tests: false
     env:
       SOLDR_GITHUB_TOKEN: ${{ github.token }}
       # soldr#2781. `soldr-daemon` at -C opt-level=3 -C codegen-units=1 is the
@@ -118,7 +122,7 @@ jobs:
       # binary universal2 would double archive size to prove nothing extra,
       # since only the x86_64 slice can be executed anywhere in this repo's CI.
       - name: Build the unit-test archive (x86_64 only)
-        if: matrix.triple == 'x86_64-apple-darwin'
+        if: matrix.build_tests
         run: |
           set -euo pipefail
           soldr cargo nextest archive \

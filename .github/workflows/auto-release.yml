@@ -1773,6 +1773,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      run_dev: ${{ steps.gate.outputs.run_dev }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -1795,6 +1797,7 @@ jobs:
           version: "0.13.7"
           enable-cache: false
       - name: Require a merged main commit with green main-push CI
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py gate --candidate-sha '${{ inputs.candidate_sha }}' ${{ inputs.force && '--force' || '' }}
@@ -1802,7 +1805,7 @@ jobs:
   dev_build:
     name: Dev build ${{ matrix.target }}
     needs: [route, dev_gate]
-    if: inputs.channel == 'dev' && needs.dev_gate.result == 'success'
+    if: ${{ needs.dev_gate.outputs.run_dev == 'true' }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 90
     permissions:
@@ -1941,7 +1944,7 @@ jobs:
   dev_publish:
     name: Publish dev-<sha> prerelease
     needs: [route, dev_gate, dev_build]
-    if: inputs.channel == 'dev' && needs.dev_build.result == 'success'
+    if: ${{ needs.dev_gate.outputs.run_dev == 'true' }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 15
     permissions:

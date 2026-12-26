@@ -50,12 +50,33 @@ jobs:
     with:
       route_only: true
 
+  plan:
+    name: Plan macOS Recovery replay
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.plan.outputs.should_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/workflow_gate_plan.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Decide macOS Recovery replay eligibility
+        id: plan
+        run: python3 .github/scripts/workflow_gate_plan.py macos-recovery-replay
+
   build:
     name: cross-build x86_64-apple-darwin (linux host)
-    needs: route
-    # On pull requests only the `macos-replay` label starts this; `labeled`
-    # fires for every label, so the gate is on the label that was applied.
-    if: ${{ github.event_name != 'pull_request' || github.event.label.name == 'macos-replay' }}
+    needs: [route, plan]
+    if: ${{ needs.plan.outputs.should_run == 'true' }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -72,8 +93,8 @@ jobs:
 
   replay:
     name: target-run x86_64-apple-darwin
-    needs: [route, build]
-    if: ${{ github.event_name != 'pull_request' || github.event.label.name == 'macos-replay' }}
+    needs: [route, plan, build]
+    if: ${{ needs.plan.outputs.should_run == 'true' }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read

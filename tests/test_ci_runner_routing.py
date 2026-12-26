@@ -128,6 +128,7 @@ EXPECTED = {
         "delete-disk": QUICK,
     },
     "ci-pre.yml": {
+        "plan": QUICK,
         "cache-janitor": QUICK,
         "cache-budget": QUICK,
     },
@@ -351,6 +352,11 @@ def test_always_jobs_in_ci_never_queue_on_forge_pool_after_failure_or_cancel() -
     for job_id, job in jobs.items():
         if "always()" in str(job.get("if") or ""):
             always_jobs.add(job_id)
+            if "uses" in job and "runs-on" not in job:
+                # Reusable-workflow callers delegate runner selection to their
+                # callee; require !cancelled() + a Stage-1 gate output here.
+                assert "!cancelled()" in str(job.get("if") or ""), job_id
+                continue
             assert job.get("runs-on") in (
                 QUICK,
                 ROUTED_QUICK,
@@ -411,8 +417,10 @@ def test_cancel_run_sentinels_scope_failure_to_direct_dependency() -> None:
         job = jobs[job_id]
         assert _needs(job) == [direct_dep], job_id
         assert job.get("if") == (
-            f"${{{{ !cancelled() && failure() && needs.{direct_dep}.result == 'failure'"
-            " && github.event_name == 'pull_request' }}"
+            f"${{{{ !cancelled() && needs.{direct_dep}.result == 'failure' }}}}"
+        ), job_id
+        assert (
+            job["steps"][0].get("if") == "${{ github.event_name == 'pull_request' }}"
         ), job_id
 
 

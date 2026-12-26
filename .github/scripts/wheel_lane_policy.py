@@ -59,6 +59,7 @@ WHEEL_MATRIX = [
         "target": "aarch64-unknown-linux-gnu",
         "expected_tag": "manylinux_2_17",
         "max_glibc": "2.17",
+        "smoke_host_wheel": False,
     },
     {
         "name": "linux-x64-host",
@@ -66,6 +67,7 @@ WHEEL_MATRIX = [
         "target": "x86_64-unknown-linux-gnu",
         "expected_tag": "manylinux_2_17",
         "max_glibc": "2.17",
+        "smoke_host_wheel": True,
     },
 ]
 

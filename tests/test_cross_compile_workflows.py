@@ -203,11 +203,8 @@ def test_reusable_cross_workflows_route_dell_jobs_with_hosted_fallbacks() -> Non
         "      use_forge_pool:\n        type: boolean\n        default: false\n"
         in target_run
     )
-    assert (
-        "runs-on: ${{ inputs.use_forge_pool && inputs.pool_runs_on != '' "
-        "&& inputs.target_execution != 'x86_64-recovery' "
-        "&& fromJSON(inputs.pool_runs_on) || inputs.runs_on }}" in target_run
-    )
+    assert "workflow_gate_plan.py target-run" in target_run
+    assert "runs-on: ${{ fromJSON(needs.plan.outputs.runs_on) }}" in target_run
 
     release = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
     release_build = _job_block(release, "e2e_macos_x64_build", "e2e_macos_x64_replay")
@@ -232,10 +229,29 @@ def test_recovery_replay_never_routes_to_the_kvm_less_forge_pool() -> None:
     assert _job_input(job, "use_forge_pool") == "false"
     assert "pool_runs_on:" not in job
     target_run = (WORKFLOWS / "_ci-target-run.yml").read_text(encoding="utf-8")
-    assert (
-        "inputs.target_execution != 'x86_64-recovery' && fromJSON(inputs.pool_runs_on)"
-        in target_run
+    assert "workflow_gate_plan.py target-run" in target_run
+    assert "runs-on: ${{ fromJSON(needs.plan.outputs.runs_on) }}" in target_run
+    from conftest import load_script_module
+
+    planner = load_script_module(
+        REPO_ROOT / ".github" / "scripts" / "workflow_gate_plan.py",
+        "workflow_gate_plan_recovery_guard",
     )
+    out = {
+        e.key: e.value
+        for e in planner.decide_target_run(
+            planner.TargetRunPlanInput(
+                target="x86_64-apple-darwin",
+                runs_on="ubuntu-24.04",
+                pool_runs_on='["self-hosted","forge-pool"]',
+                use_forge_pool=True,
+                target_execution=planner.TargetExecution.X86_64_RECOVERY,
+                run_pep517_smoke=False,
+                extended_replay=False,
+            )
+        )
+    }
+    assert out["runs_on"] == '"ubuntu-24.04"'
 
 
 def test_windows_gnu_target_run_is_bounded_and_disk_safe() -> None:
@@ -245,14 +261,13 @@ def test_windows_gnu_target_run_is_bounded_and_disk_safe() -> None:
 
     assert "extended_replay:" in target_run
     assert "default: false" in target_run
-    # soldr#3078: x86_64-recovery now replays a real nextest partition
-    # (toolchain provisioning included) inside the guest, so it gets a
-    # 90-minute budget instead of the smoke-only 30; the pre-existing
-    # run_pep517_smoke / extended_replay / default chain is unchanged.
-    assert "inputs.target_execution == 'x86_64-recovery' && 90" in target_run
-    assert "inputs.run_pep517_smoke && 65" in target_run
-    assert "inputs.extended_replay && 55" in target_run
-    assert "|| 30 }}" in target_run
+    # soldr#3078, #5418: timeout-minutes is computed in Stage-1
+    # `workflow_gate_plan.py target-run` (90 recovery / 65 pep517 / 55 extended / 30 default).
+    assert (
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.timeout_minutes) }}"
+        in target_run
+    )
+    assert "workflow_gate_plan.py target-run" in target_run
     assert _job_input(gnu_run, "extended_replay") == "true"
     partitions = json.loads(_job_input(gnu_run, "replay_partitions").strip("'"))
     assert partitions == [
@@ -320,7 +335,7 @@ def test_windows_msvc_ci_builds_and_archives_real_tests() -> None:
     # soldr#3121 added aarch64-pc-windows-msvc, x86_64-pc-windows-msvc and
     # aarch64-unknown-linux-gnu to the allowlist.
     assert COOK_CACHE_ALLOWLIST_INPUT in cross
-    assert "inputs.target == 'x86_64-unknown-linux-gnu'" in cross
+    assert "steps.target_plan.outputs.run_glibc_container_smoke == 'true'" in cross
     assert "expected binary missing: $binary; searching target tree" in cross
     assert 'find target -type f \\( -name "soldr" -o -name "soldr.exe" \\)' in cross
     assert "normalized binary layout:" in cross
@@ -502,7 +517,7 @@ def test_fast_build_only_skips_windows_e2e_for_low_risk_changes() -> None:
     #    can skip is not one, and it is the cheapest lane besides.
     linux_x64 = _job_block(ci, "e2e-linux-x64", "windows-e2e-policy")
     assert "run_platform_e2e" not in linux_x64
-    assert "needs.ci-mode.outputs.mode != 'minimal'" in linux_x64
+    assert "needs.ci-mode.outputs.run_test_tier == 'true'" in linux_x64
 
     # 2. The broader gate still protects macOS x64 in full mode. ARM64 is
     #    explicitly requested by ci-test as well, so it bypasses path policy.
@@ -510,7 +525,7 @@ def test_fast_build_only_skips_windows_e2e_for_low_risk_changes() -> None:
     assert "needs.windows-e2e-policy.outputs.run_platform_e2e == 'true'" in _job_block(
         ci, "e2e-macos-x64-build"
     )
-    assert "needs.ci-mode.outputs.mode != 'minimal'" in _job_block(
+    assert "needs.ci-mode.outputs.run_test_tier == 'true'" in _job_block(
         ci, "e2e-macos-arm64-build"
     )
     assert "fast-build" not in _job_block(ci, "e2e-macos-x64-build")
@@ -628,7 +643,7 @@ def test_linux_zig_cross_lanes_use_current_checkout_soldr_bootstrap() -> None:
 
     expose = cross[cross.index("      - name: Expose bootstrap soldr on PATH") :]
     expose = expose[: expose.index("      #", 10)]
-    assert "inputs.bootstrap_artifact_name != ''" in expose
+    assert "steps.target_plan.outputs.expose_bootstrap == 'true'" in expose
 
 
 def test_native_linux_integration_backstop_runs_on_pull_requests() -> None:
@@ -656,7 +671,7 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
     # producer runs AFTER the host (stage 3), so the host always takes the
     # local source-build fallback rather than extending the native critical
     # path. The producer runs for opt-in ci-test and full modes.
-    assert "needs.ci-mode.outputs.mode != 'minimal'" in producer_header
+    assert "needs.ci-mode.outputs.run_test_tier == 'true'" in producer_header
     assert "\n    needs: [ci-mode, build-linux-x64]\n" in producer_header
     assert re.search(r"(?m)^    needs: \[ci-mode, lint\]$", host)
     assert not re.search(r"(?m)^    needs: e2e-cross-bootstrap-soldr", host)
@@ -985,7 +1000,7 @@ def test_gnu_catalogue_fixture_is_part_of_both_gnu_ci_lanes() -> None:
     )
 
     assert "Prove catalogue GNU lifecycle without Zig" in cross
-    assert "contains(inputs.target, 'unknown-linux-gnu')" in cross
+    assert "steps.target_plan.outputs.is_linux_gnu == 'true'" in cross
     assert "gnu_linux_toolchain_e2e.py" in cross
     assert "Build current Soldr GNU proof driver" in cross
     assert "target/x86_64-unknown-linux-gnu/ci-bootstrap/soldr" in cross
@@ -1325,20 +1340,21 @@ def test_cross_build_sdk_caches_use_soldr_cache_dir_and_skip_node_cache() -> Non
     cross = (WORKFLOWS / "_ci-cross-build-linux.yml").read_text(encoding="utf-8")
     assert "${{ runner.temp }}/setup-soldr-soldr/" not in cross
     sdk_steps = (
-        "Restore MSVC CRT+SDK (via XWIN_CACHE_DIR)",
-        "Restore Apple SDK (x86_64)",
-        "Restore Apple SDK (aarch64)",
-        "Save MSVC CRT+SDK (via XWIN_CACHE_DIR)",
-        "Save Apple SDK (x86_64)",
-        "Save Apple SDK (aarch64)",
+        ("Restore MSVC CRT+SDK (via XWIN_CACHE_DIR)", "restore_xwin_cache"),
+        ("Restore Apple SDK (x86_64)", "restore_apple_sdk_x64"),
+        ("Restore Apple SDK (aarch64)", "restore_apple_sdk_arm64"),
+        ("Save MSVC CRT+SDK (via XWIN_CACHE_DIR)", "save_xwin_cache_eligible"),
+        ("Save Apple SDK (x86_64)", "save_apple_sdk_x64_eligible"),
+        ("Save Apple SDK (aarch64)", "save_apple_sdk_arm64_eligible"),
     )
     expected_root = (
         "${{ env.SOLDR_CACHE_DIR || format('{0}/setup-soldr-soldr', runner.temp) }}"
     )
-    for step_name in sdk_steps:
+    assert '--forge-node-cache "${{ env.FORGE_NODE_CACHE }}"' in cross
+    for step_name, output_key in sdk_steps:
         body = _step_block(cross, step_name)
         assert expected_root in body, step_name
-        assert "env.FORGE_NODE_CACHE != '1'" in body, step_name
+        assert f"steps.target_plan.outputs.{output_key} == 'true'" in body, step_name
 
     logs_upload = _step_block(cross, "Upload build log artifacts")
     assert "if: failure() || cancelled()" in logs_upload

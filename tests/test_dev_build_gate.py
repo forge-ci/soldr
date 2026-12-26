@@ -174,8 +174,12 @@ def test_auto_release_dev_channel_never_runs_the_production_path():
     assert set(channel["options"]) == {"release", "dev"}
     jobs = workflow["jobs"]
     assert "inputs.channel != 'dev'" in jobs["prepare"]["if"]
-    for name in ("dev_gate", "dev_build", "dev_publish"):
-        assert "inputs.channel == 'dev'" in str(jobs[name]["if"]), name
+    assert "inputs.channel == 'dev'" in str(jobs["dev_gate"]["if"])
+    for name in ("dev_build", "dev_publish"):
+        assert "dev_gate" in jobs[name]["needs"], name
+        assert jobs[name]["if"] == "${{ needs.dev_gate.outputs.run_dev == 'true' }}", (
+            name
+        )
     text = (ROOT / ".github" / "workflows" / "auto-release.yml").read_text()
     publish = str(jobs["dev_publish"])
     assert "dev_build_gate.py publish" in publish

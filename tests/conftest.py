@@ -263,20 +263,10 @@ DYLINT_TEST_STEPS = (
     "Test platform-cfg directory boundary lint",
 )
 
-# soldr#2996: the cook `cache:` input is gated by an explicit target
-# allowlist, not by falling through an exclusion list. soldr#3121 added
-# aarch64-pc-windows-msvc, x86_64-pc-windows-msvc and
-# aarch64-unknown-linux-gnu. Two guards -- _ci-cross-build-linux.yml's own
-# step and setup-soldr/cook's flags check -- pin this exact literal, so a
-# lane silently gaining or losing cook has to answer to both.
-COOK_CACHE_ALLOWLIST_INPUT = (
-    "cache: ${{ (inputs.target == 'x86_64-pc-windows-gnu' "
-    "|| inputs.target == 'x86_64-unknown-linux-gnu' "
-    "|| inputs.target == 'aarch64-pc-windows-msvc' "
-    "|| inputs.target == 'x86_64-pc-windows-msvc' "
-    "|| inputs.target == 'aarch64-unknown-linux-gnu') "
-    "&& 'true' || 'false' }}"
-)
+# soldr#2996, #3121, #5418: the cook `cache:` input is driven by the typed
+# Stage-1 planner (`cross_target_plan.py`), which holds the single canonical
+# 5-target COOK_ALLOWLIST (`tests/test_cross_target_plan.py`).
+COOK_CACHE_ALLOWLIST_INPUT = "cache: ${{ steps.target_plan.outputs.cook_enabled }}"
 
 
 def workflow_step(workflow: str, name: str) -> str:

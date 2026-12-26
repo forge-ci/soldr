@@ -91,7 +91,7 @@ def test_an_unreadable_payload_is_an_error_not_a_silent_default(
 
 def target_run_steps() -> list[dict]:
     doc = yaml.safe_load(TARGET_RUN.read_text(encoding="utf-8"))
-    return next(iter(doc["jobs"].values()))["steps"]
+    return doc["jobs"]["target-run"]["steps"]
 
 
 def test_the_lane_exports_the_channel_beside_cargo_and_rustc() -> None:

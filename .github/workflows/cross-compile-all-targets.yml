@@ -535,9 +535,11 @@ jobs:
   summary:
     name: Aggregate stats
     needs: [route, bootstrap-and-linux-x86, cross-compile]
-    if: always()
+    if: ${{ always() && !cancelled() }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 10
+    env:
+      NEEDS_JSON: ${{ toJSON(needs) }}
     defaults:
       run:
         # `summary` checks out the repo solely so the timestamper helper

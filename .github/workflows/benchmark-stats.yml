@@ -58,6 +58,7 @@ jobs:
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
       reason:     ${{ steps.check.outputs.reason }}
+      should_deploy_pages: ${{ steps.pages.outputs.should_deploy_pages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -68,6 +69,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/perf_gate.py
+            .github/scripts/workflow_gate_plan.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -99,6 +101,12 @@ jobs:
               exit 0
               ;;
           esac
+      - name: Decide Pages publication eligibility
+        id: pages
+        shell: bash
+        run: >-
+          python3 .github/scripts/workflow_gate_plan.py benchmark-pages
+          --default-branch "${{ github.event.repository.default_branch || 'main' }}"
 
   benchmark:
     name: Generate + publish benchmark stats
@@ -107,19 +115,9 @@ jobs:
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 60
     env:
-      # Single definition of "this run may publish". It was previously
-      # spelled out on each of the three publish steps below while the
-      # deploy-pages job used a DIFFERENT spelling that also allowed
-      # `schedule` (added by soldr#1213/#1214). The steps were never
-      # updated, so every nightly run did ~13 min of benchmark work, then
-      # skipped all three publish steps, and deploy-pages still demanded
-      # the `github-pages` artifact that was therefore never uploaded —
-      # failing with "No artifacts named github-pages were found".
-      #
-      # Keep this in sync with deploy-pages.if; the duplication is what
-      # caused the drift. On `schedule` the ref check is skipped because
-      # scheduled workflows always run against the default branch.
-      PUBLISH_PAGES: ${{ github.event_name == 'schedule' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
+      # Single typed decision computed once by `workflow_gate_plan.py benchmark-pages`
+      # in `gate` and shared verbatim with `deploy-pages` below (soldr#5418).
+      PUBLISH_PAGES: ${{ needs.gate.outputs.should_deploy_pages }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -283,13 +281,10 @@ jobs:
 
   deploy-pages:
     name: Deploy benchmark page
-    needs: [route, benchmark]
-    # soldr#1213 — allow nightly schedule to deploy pages too. On
-    # `schedule` GitHub does not populate `github.ref` from a branch push;
-    # scheduled workflows always run against the default branch, so the
-    # ref check still holds implicitly. Skip the branch-format check on
-    # schedule to avoid a false negative.
-    if: ${{ needs.benchmark.result == 'success' && (github.event_name == 'schedule' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))) }}
+    needs: [route, gate, benchmark]
+    # Implicit success() requires benchmark to succeed; should_deploy_pages
+    # comes from the Stage-1 gate job (soldr#5418).
+    if: ${{ needs.gate.outputs.should_deploy_pages == 'true' }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # soldr#1978 item 8 burn-down: a single actions/deploy-pages step; 15 min
     # covers a slow Pages deploy/queue with room to spare.

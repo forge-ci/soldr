@@ -158,8 +158,11 @@ def test_ci_lane_runs_the_verb_and_both_checks() -> None:
     smoke = next(
         step for step in steps if "Smoke the release helper" in step.get("name", "")
     )
-    assert smoke["if"] == "matrix.target == 'x86_64-unknown-linux-gnu'"
+    assert smoke["if"] == "matrix.smoke_host_wheel"
     assert "smoke_release_wheel.py" in smoke["run"]
+    cells = {cell["target"]: cell for cell in policy.WHEEL_MATRIX}
+    assert cells["x86_64-unknown-linux-gnu"]["smoke_host_wheel"] is True
+    assert cells["aarch64-unknown-linux-gnu"]["smoke_host_wheel"] is False
 
 
 def test_ci_lane_uses_daemon_admission_and_hosted_swap_headroom() -> None:
