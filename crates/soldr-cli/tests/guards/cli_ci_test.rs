@@ -352,12 +352,11 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
             "cargo",
             "nextest",
             "run",
-            "--no-run",
             "--workspace",
-            "--lib",
-            "--tests",
+            "--all-targets",
             "--target",
-            host
+            host,
+            "--no-run"
         ]),
         "the sole test-profile compile feeds Nextest execution; do not pass --test-threads to --no-run or insert a dev-profile warm-up"
     );

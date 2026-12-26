@@ -22,6 +22,7 @@ mod daemon_startup_order_lint;
 mod daemon_state_db_ownership_guard;
 mod env_lock_lint;
 mod env_registry_guard;
+mod feature_unification_guard;
 mod front_door_path_guard;
 mod headless_ui_decoupling;
 mod isolated_daemon_readiness_diagnostics;

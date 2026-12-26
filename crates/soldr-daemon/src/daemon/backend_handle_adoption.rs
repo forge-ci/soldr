@@ -422,9 +422,8 @@ pub fn publish_broker_route_claim(
     publish_broker_route_claim_inner(paths, daemon)
 }
 
-#[doc(hidden)]
-#[cfg(any(test, feature = "test-support"))]
-pub fn publish_broker_route_claim_for_test(
+#[cfg(test)]
+pub(crate) fn publish_broker_route_claim_for_test(
     paths: &SoldrPaths,
     daemon: &DaemonProcess,
 ) -> io::Result<()> {

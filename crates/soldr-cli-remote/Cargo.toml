@@ -26,7 +26,12 @@ zccache = { workspace = true }
 kernal-api = { workspace = true, features = ["archive", "http-server", "rt", "crypto", "hash-sha256", "p2p", "log-tracing"] }
 
 [dev-dependencies]
-kernal-api = { workspace = true, features = ["rt-test-util"] }
+# soldr#5472: enable `tokio/test-util` directly for paused-clock tests without
+# mutating `kernal-api`'s feature set.
+tokio = { version = "=1.53.3", default-features = false, features = ["test-util"] }
+
+[package.metadata.cargo-machete]
+ignored = ["tokio"]
 
 [lints]
 workspace = true

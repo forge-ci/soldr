@@ -5875,6 +5875,7 @@ dependencies = [
  "serde_json",
  "soldr-fetch",
  "soldr-platform",
+ "tokio",
  "tokio-tungstenite",
  "toml",
  "url",
@@ -5921,6 +5922,7 @@ dependencies = [
  "soldr-platform",
  "soldr-ui",
  "thiserror 2.0.20",
+ "tokio",
  "toml",
  "toml_edit",
  "zccache",
@@ -5969,6 +5971,7 @@ dependencies = [
  "soldr-core",
  "soldr-fetch",
  "soldr-platform",
+ "tokio",
  "zccache",
 ]
 
@@ -6001,6 +6004,7 @@ dependencies = [
  "soldr-core",
  "soldr-platform",
  "thiserror 2.0.20",
+ "tokio",
  "zccache",
 ]
 

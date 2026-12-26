@@ -21,7 +21,12 @@ toml.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-kernal-api = { workspace = true, features = ["rt-test-util"] }
+# soldr#5472: enable `tokio/test-util` directly for paused-clock tests without
+# mutating `kernal-api`'s feature set.
+tokio = { version = "=1.53.3", default-features = false, features = ["test-util"] }
+
+[package.metadata.cargo-machete]
+ignored = ["tokio"]
 
 [lints]
 workspace = true

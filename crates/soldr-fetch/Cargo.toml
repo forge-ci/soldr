@@ -35,8 +35,5 @@ n0-dns-resolver = { version = "=0.1.1", default-features = false }
 [build-dependencies]
 kernal-api = { workspace = true, features = ["archive"] }
 
-[dev-dependencies]
-kernal-api = { workspace = true, features = ["http-test-root"] }
-
 [lints]
 workspace = true

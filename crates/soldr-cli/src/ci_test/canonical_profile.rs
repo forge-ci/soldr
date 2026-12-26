@@ -10,6 +10,7 @@ use std::path::Path;
 pub(super) fn apply(
     root: &Path,
     invocation: &Invocation,
+    host: &str,
     target: &str,
     stages: &mut [Stage],
 ) -> Result<PlanScope, SoldrError> {
@@ -23,6 +24,8 @@ pub(super) fn apply(
             no_default_features: scope.no_default_features,
         });
     };
+    let (lint_config, _) = crate::cargo_metadata_soldr::lint_config_from(root)?;
+    let dylint_targets = lint_config.dylint_targets;
     // A requested cross target must remain explicit even for an implicit-host
     // profile. The plan's domain already records this intentional override.
     if invocation.requested_target.is_some() {
@@ -37,7 +40,19 @@ pub(super) fn apply(
             "dylint-workspace" => CompilingVerb::Check,
             _ => continue,
         };
-        let mut args = canonical::scoped_args(&profile, verb, target, &explicit);
+        let (stage_target, stage_explicit) = if stage.name == "dylint-workspace" {
+            // Dylint analysis always runs on the host toolchain (`dylint-analysis`
+            // domain) and honors declarative `[workspace.metadata.soldr.lint].dylint_targets`
+            // (soldr#4776, matching `lint_invocation::build_dylint_steps`).
+            let mut dylint_explicit = explicit.clone();
+            if let Some(targets) = dylint_targets.as_deref() {
+                dylint_explicit.extend(targets.iter().map(|t| t.cargo_flag().to_string()));
+            }
+            (host, dylint_explicit)
+        } else {
+            (target, explicit.clone())
+        };
+        let mut args = canonical::scoped_args(&profile, verb, stage_target, &stage_explicit);
         match stage.name.as_str() {
             "dylint-workspace" => {
                 // Keep the frozen Dylint library selection. Only Cargo's
@@ -158,7 +173,7 @@ mod tests {
             let mut stages = [stage("clippy", &[]), stage("nextest-compile", &["--no-run"]),
                 stage("nextest", &["--no-fail-fast", "--test-threads", "4"]),
                 stage("nextest-archive", &["--archive-file", "tests.tar.zst", "--archive-format", "tar-zst"])];
-            let scope = apply(dir.path(), &invocation(), "host", &mut stages).unwrap();
+            let scope = apply(dir.path(), &invocation(), "host", "host", &mut stages).unwrap();
             let expected: Vec<String> = canonical::command(&profile, CompilingVerb::Clippy, "host")
                 .split_whitespace().map(str::to_owned).collect();
             assert_eq!(stages[0].command, expected);
@@ -214,7 +229,7 @@ mod tests {
             ),
         ];
         let before = serde_json::to_value(&stages).unwrap();
-        apply(dir.path(), &invocation(), "host", &mut stages).unwrap();
+        apply(dir.path(), &invocation(), "host", "host", &mut stages).unwrap();
         assert_eq!(serde_json::to_value(&stages).unwrap(), before);
     }
 
@@ -227,7 +242,7 @@ mod tests {
         invocation.scope.features = vec!["base".into()];
         invocation.scope.no_default_features = true;
         let mut stages = [stage("clippy", &[])];
-        apply(dir.path(), &invocation, "host", &mut stages).unwrap();
+        apply(dir.path(), &invocation, "host", "host", &mut stages).unwrap();
         let args = &stages[0].command;
         assert_eq!(
             args.iter()
@@ -251,7 +266,7 @@ mod tests {
         invocation.scope.packages = vec!["a".into()];
         invocation.scope.features = vec!["extra".into()];
         let mut stages = [stage("clippy", &[])];
-        apply(dir.path(), &invocation, "host", &mut stages).unwrap();
+        apply(dir.path(), &invocation, "host", "host", &mut stages).unwrap();
         let args = &stages[0].command;
         assert!(args.windows(2).any(|w| w == ["--package", "a"]));
         assert!(args.windows(2).any(|w| w == ["--features", "extra"]));
@@ -290,7 +305,7 @@ mod tests {
                 "1",
             ],
         )];
-        apply(dir.path(), &invocation, "host", &mut stages).unwrap();
+        apply(dir.path(), &invocation, "host", "host", &mut stages).unwrap();
         let args = &stages[0].command;
         assert!(args.windows(2).any(|w| w == ["--test-threads", "4"]));
         assert!(args.windows(2).any(|w| w == ["-E", "test(foo)"]));
@@ -299,6 +314,70 @@ mod tests {
             &args[args.len() - 4..],
             ["--", "--nocapture", "--test-threads", "1"],
             "passthrough args must be preserved verbatim at the end: {args:?}"
+        );
+    }
+
+    #[test]
+    fn canonical_ci_dylint_workspace_preserves_dylint_targets_and_host_triple() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = []\n\
+             [workspace.metadata.soldr.lint]\ndylint_targets = ['lib', 'bins']\n\
+             [workspace.metadata.soldr.cargo]\npackages = 'workspace'\ndev-targets = true\n",
+        )
+        .unwrap();
+        let mut inv = invocation();
+        inv.requested_target = Some("aarch64-apple-darwin".into());
+        let mut stages = [
+            stage("clippy", &[]),
+            stage(
+                "dylint-workspace",
+                &[
+                    "soldr",
+                    "cargo",
+                    "dylint",
+                    "--no-build",
+                    "--lib-path",
+                    "/tmp/lib.so",
+                    "--",
+                    "--workspace",
+                    "--lib",
+                    "--bins",
+                ],
+            ),
+        ];
+        apply(
+            dir.path(),
+            &inv,
+            "x86_64-unknown-linux-gnu",
+            "aarch64-apple-darwin",
+            &mut stages,
+        )
+        .unwrap();
+        assert!(
+            stages[0].command.contains(&"--all-targets".to_string())
+                && stages[0]
+                    .command
+                    .windows(2)
+                    .any(|w| w == ["--target", "aarch64-apple-darwin"]),
+            "clippy must keep --all-targets and requested cross target: {:?}",
+            stages[0].command
+        );
+        assert!(
+            !stages[1].command.contains(&"--all-targets".to_string()),
+            "dylint-workspace must honor dylint_targets instead of --all-targets: {:?}",
+            stages[1].command
+        );
+        assert!(
+            stages[1].command.contains(&"--lib".to_string())
+                && stages[1].command.contains(&"--bins".to_string())
+                && stages[1]
+                    .command
+                    .windows(2)
+                    .any(|w| w == ["--target", "x86_64-unknown-linux-gnu"]),
+            "dylint-workspace must preserve --lib --bins and host triple: {:?}",
+            stages[1].command
         );
     }
 }

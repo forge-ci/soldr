@@ -449,7 +449,7 @@ async fn freeze_in(
         no_run: invocation.no_run,
         skip_attested_lint: invocation.skip_attested_lint,
         archive_file,
-        scope: super::canonical_profile::apply(root, invocation, &target, &mut stages)?,
+        scope: super::canonical_profile::apply(root, invocation, &host, &target, &mut stages)?,
         domains,
         stages,
         subsumed_steps,
