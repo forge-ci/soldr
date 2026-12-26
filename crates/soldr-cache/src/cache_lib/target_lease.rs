@@ -24,17 +24,20 @@
 //! locked file in `build-leases/` as a host-wide active build.
 
 use crate::cache_lib::artifact_lease::{
-    delete_artifact, ArtifactExclusive, ArtifactUse, DeleteOutcome, LeaseDirectory, Recheck,
-    Unprotected,
+    ArtifactExclusive, ArtifactUse, DeleteHooks, DeleteOutcome, KeepReason, LeaseDirectory,
+    Recheck, Unprotected,
 };
+use crate::cache_lib::build_active::{any_active, MaintenanceLease};
 use crate::cache_lib::cargo_lock::{lock_is_held, CargoLockGuard, CargoLockProbe};
 use crate::cache_lib::path_safety::is_link_or_reparse;
 use crate::cache_lib::target_registry::strip_verbatim_prefix;
 use crate::core::SoldrPaths;
+use crate::platform::host::facts::{os, HostOs};
 use kernal_api::hash::Sha256Hasher;
 use kernal_api::platform::fs::{
     lock_shared_owned_for, try_lock_exclusive_owned, try_lock_shared_owned, OwnedFileLock,
 };
+use std::cell::RefCell;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -330,26 +333,74 @@ struct TargetDeletionGuard {
 
 /// Remove a `target/` if nothing is using it: the one way to do so.
 ///
-/// Under the host-wide lease it takes this root's lease (all that an older
-/// soldr knows) and Cargo's own locks, then asks `keep_because` for the
-/// caller's reasons (too young, pinned), and holds everything across the
-/// rename. On Windows the held Cargo lock files can make the rename fail,
-/// which keeps the target.
+/// Under the host-wide lease it takes this root's target lease and Cargo's own
+/// locks, then asks `keep_because` for the caller's reasons (too young,
+/// pinned). Last, it takes the root's maintenance lease: the target stays while
+/// **any** build lease is held in this root (all that an older soldr takes),
+/// and no build can start before the rename. So a caller that already holds
+/// that lease gets the target kept.
+///
+/// All of it is held across the rename, except Cargo's lock files on Windows,
+/// which would make the rename fail; a running Cargo's own open handle still
+/// does.
 pub fn delete_target(
     paths: &SoldrPaths,
     target_dir: &Path,
     keep_because: impl FnOnce(&Path) -> io::Result<Option<String>>,
 ) -> DeleteOutcome {
-    delete_artifact(target_dir, |resolved| {
-        let guard = match lock_target_in_root(paths, resolved)? {
+    let close_cargo_locks = os() == HostOs::Windows;
+    delete_target_closing(paths, target_dir, close_cargo_locks, || (), keep_because)
+}
+
+/// [`delete_target`] with the Windows step as a flag, and a hook that runs
+/// just before the rename.
+pub(crate) fn delete_target_closing(
+    paths: &SoldrPaths,
+    target_dir: &Path,
+    close_cargo_locks: bool,
+    before_rename: impl Fn(),
+    keep_because: impl FnOnce(&Path) -> io::Result<Option<String>>,
+) -> DeleteOutcome {
+    let cargo_locks = RefCell::new(None);
+    let release = || {
+        if close_cargo_locks {
+            cargo_locks.borrow_mut().take();
+        }
+        before_rename();
+    };
+    let books = match LeaseDirectory::host() {
+        Ok(books) => books,
+        Err(error) => return DeleteOutcome::Kept(KeepReason::Unknown(error.to_string())),
+    };
+    let hooks = DeleteHooks {
+        before_rename: Some(&release),
+        ..DeleteHooks::default()
+    };
+    books.delete_artifact_hooked(target_dir, &hooks, |resolved| {
+        let mut guard = match lock_target_in_root(paths, resolved)? {
             Ok(guard) => guard,
             Err(reason) => return Ok(Recheck::Keep(reason.to_string())),
         };
-        Ok(match keep_because(resolved)? {
-            Some(why) => Recheck::Keep(why),
-            None => Recheck::Delete(guard),
-        })
+        if let Some(why) = keep_because(resolved)? {
+            return Ok(Recheck::Keep(why));
+        }
+        let Some(quiet) = lock_root_against_builds(paths)? else {
+            return Ok(Recheck::Keep(
+                "build_lease_active: a build or maintenance pass holds this root".into(),
+            ));
+        };
+        *cargo_locks.borrow_mut() = guard._cargo_locks.take();
+        Ok(Recheck::Delete((guard, quiet)))
     })
+}
+
+/// The root's maintenance lease, or `None` while any build lease is held in the
+/// root. Holding it keeps new builds of any soldr version waiting.
+fn lock_root_against_builds(paths: &SoldrPaths) -> io::Result<Option<MaintenanceLease>> {
+    if any_active(paths)? {
+        return Ok(None);
+    }
+    MaintenanceLease::try_acquire_with_reason(paths, "target deletion")
 }
 
 fn lock_target_in_root(

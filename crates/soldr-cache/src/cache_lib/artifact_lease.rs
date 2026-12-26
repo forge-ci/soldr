@@ -292,6 +292,8 @@ pub enum DeleteOutcome {
 pub(crate) struct DeleteHooks<'a> {
     pub before_lock: Option<&'a dyn Fn()>,
     pub after_release: Option<&'a dyn Fn(&Path)>,
+    /// Runs under every lock, just before the rename.
+    pub(crate) before_rename: Option<&'a dyn Fn()>,
 }
 
 impl LeaseDirectory {
@@ -424,7 +426,17 @@ impl LeaseDirectory {
     }
 
     /// Take the exclusive lease without waiting. `Ok(None)` means in use.
+    ///
+    /// Every deleter goes through here. **A missing lease directory is an
+    /// error**, and is not created: it was never used on this host, or it was
+    /// wiped and every held lease with it. Only users create it.
     pub fn try_exclusive(&self, artifact: &Path) -> io::Result<Option<ArtifactExclusive>> {
+        if !fs::metadata(&self.dir).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("lease directory {} is missing", self.dir.display()),
+            ));
+        }
         let lock_path = self.lock_path(artifact)?;
         match try_lock_exclusive_owned(self.open(&lock_path)?) {
             Ok(lock) => Ok(Some(ArtifactExclusive {
@@ -520,6 +532,9 @@ impl LeaseDirectory {
         // must be findable if this process dies.
         let hidden = HiddenFromGit::hide(&resolved);
         let record = self.record_pending(&staging);
+        if let Some(hook) = hooks.before_rename {
+            hook();
+        }
         if let Err(error) = fs::rename(&resolved, &staging) {
             hidden.into_iter().for_each(HiddenFromGit::undo);
             record.iter().for_each(|record| forget(record));
@@ -581,7 +596,12 @@ impl LeaseDirectory {
     fn record_pending(&self, staging: &Path) -> Option<PathBuf> {
         let pending = self.dir.join(PENDING_DIR);
         let record = pending.join(staging.file_name()?);
-        fs::create_dir_all(&pending).ok()?;
+        // Not recursive: a lease directory wiped just now stays wiped.
+        match fs::DirBuilder::new().create(&pending) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
         fs::write(&record, staging.to_str()?).ok()?;
         Some(record)
     }

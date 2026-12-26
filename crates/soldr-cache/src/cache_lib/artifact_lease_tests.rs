@@ -1,6 +1,8 @@
 use super::*;
+use crate::cache_lib::build_active::BuildActivityLease;
 use crate::cache_lib::target_lease::{
-    delete_target, try_lock_target_for_gc, TargetBuildLease, TargetBusyReason, TargetGcLockOutcome,
+    delete_target, delete_target_closing, try_lock_target_for_gc, TargetBuildLease,
+    TargetBusyReason, TargetGcLockOutcome,
 };
 use crate::core::{CommandEnvExt as _, SoldrPaths};
 use kernal_api::platform::fs::try_lock_exclusive_owned;
@@ -35,6 +37,8 @@ impl Fixture {
         let env = ScopedEnv::set(EnvKey::SoldrArtifactLeaseDir, &base);
         let books = LeaseDirectory::host().unwrap();
         assert!(books.path().starts_with(&base));
+        // Some user has leased on this host before: a deleter never creates it.
+        fs::create_dir_all(books.path()).unwrap();
         let target = temp.path().join("checkout").join("target");
         fs::create_dir_all(target.join("debug")).unwrap();
         fs::write(target.join("debug").join("unit"), "old").unwrap();
@@ -135,6 +139,7 @@ fn a_user_arriving_before_the_lock_keeps_the_files() {
     let hooks = DeleteHooks {
         before_lock: Some(&arrive),
         after_release: None,
+        ..DeleteHooks::default()
     };
 
     let outcome = fx
@@ -186,8 +191,8 @@ fn a_user_arriving_after_release_keeps_its_new_files() {
         assert_eq!(fx.books.reap_leftovers(staging.parent().unwrap()), 0);
     };
     let hooks = DeleteHooks {
-        before_lock: None,
         after_release: Some(&arrive),
+        ..DeleteHooks::default()
     };
 
     let outcome = fx
@@ -250,6 +255,7 @@ fn an_unusable_lease_directory_deletes_nothing() {
     let fx = Fixture::new();
     let (root_a, _) = fx.roots();
     let base = fx.temp.path().join("books");
+    fs::remove_dir_all(&base).unwrap();
     fs::write(&base, "a file where the directory belongs").unwrap();
 
     assert!(matches!(
@@ -368,8 +374,8 @@ fn subprocess_hold_artifact_lease() {
     } else if here.join(DELETER_MARKER).is_file() {
         let stop = |_: &Path| ready_and_park();
         let hooks = DeleteHooks {
-            before_lock: None,
             after_release: Some(&stop),
+            ..DeleteHooks::default()
         };
         let books = LeaseDirectory::host().unwrap();
         books.delete_artifact_hooked(&here.join("target"), &hooks, |_| Ok(Recheck::Delete(())));
@@ -429,7 +435,9 @@ fn a_user_learns_that_the_artifact_was_renamed_away_while_it_waited() {
 #[test]
 fn a_user_that_cannot_register_is_told() {
     let fx = Fixture::new();
-    fs::write(fx.temp.path().join("books"), "not a directory").unwrap();
+    let base = fx.temp.path().join("books");
+    fs::remove_dir_all(&base).unwrap();
+    fs::write(&base, "not a directory").unwrap();
 
     let unprotected = fx.books.acquire_use(&fx.target).unwrap_err();
 
@@ -463,8 +471,8 @@ fn the_renamed_tree_is_invisible_to_git() {
         seen.set(true);
     };
     let hooks = DeleteHooks {
-        before_lock: None,
         after_release: Some(&inspect),
+        ..DeleteHooks::default()
     };
 
     let outcome = fx
@@ -559,4 +567,99 @@ fn a_symlinked_spelling_shares_the_lease_and_the_link_is_not_deleted() {
 #[test]
 fn a_relative_lease_directory_is_refused() {
     assert!(LeaseDirectory::at("relative/books").is_err());
+}
+
+#[test]
+fn delete_target_keeps_a_target_while_any_build_lease_is_held_in_the_root() {
+    let fx = Fixture::new();
+    let (root_a, _) = fx.roots();
+    // All an older soldr holds: no target lease, only `build-leases/`.
+    let build = BuildActivityLease::acquire(&root_a, 7).unwrap();
+
+    let outcome = delete_target(&root_a, &fx.target, |_| Ok(None));
+
+    assert!(
+        matches!(&outcome, DeleteOutcome::Kept(KeepReason::Recheck(why)) if why.starts_with("build_lease_active")),
+        "{outcome:?}"
+    );
+    drop(build);
+    assert_eq!(
+        delete_target(&root_a, &fx.target, |_| Ok(None)),
+        DeleteOutcome::Deleted
+    );
+}
+
+#[test]
+fn a_deleter_never_creates_the_lease_directory() {
+    let fx = Fixture::new();
+    let (root_a, _) = fx.roots();
+    let base = fx.temp.path().join("books");
+    // Wiped, say by a temporary-file cleaner: every held lease is lost.
+    fs::remove_dir_all(&base).unwrap();
+
+    for outcome in [
+        fx.delete(),
+        delete_target(&root_a, &fx.target, |_| Ok(None)),
+    ] {
+        assert!(
+            matches!(outcome, DeleteOutcome::Kept(KeepReason::Unknown(_))),
+            "{outcome:?}"
+        );
+    }
+    assert!(matches!(
+        try_lock_target_for_gc(&root_a, &fx.target).unwrap(),
+        TargetGcLockOutcome::Busy(TargetBusyReason::HostLeaseUnreadable(_))
+    ));
+    assert_eq!(fx.books.reap_pending(), 0);
+    assert!(!base.exists(), "a deleter created the lease directory");
+
+    // A user creates it, and deleters work again.
+    drop(fx.books.acquire_use(&fx.target).unwrap());
+    assert_eq!(fx.delete(), DeleteOutcome::Deleted);
+}
+
+#[test]
+fn a_build_leases_the_soldr_root_it_uses() {
+    let fx = Fixture::new();
+    let (root_a, _) = fx.roots();
+
+    let build = BuildActivityLease::acquire(&root_a, 7).unwrap();
+
+    assert!(fx.books.try_exclusive(&root_a.root).unwrap().is_none());
+    drop(build);
+    assert!(fx.books.try_exclusive(&root_a.root).unwrap().is_some());
+}
+
+#[test]
+fn delete_target_can_let_go_of_cargos_lock_files_before_the_rename() {
+    let fx = Fixture::new();
+    let (root_a, _) = fx.roots();
+    let cargo_lock = fx.target.join("debug").join(".cargo-lock");
+    File::create(&cargo_lock).unwrap();
+    for (close, free) in [(false, false), (true, true)] {
+        let seen = Cell::new(None);
+        let probe = || {
+            let file = File::open(&cargo_lock).unwrap();
+            seen.set(Some(try_lock_exclusive_owned(file).is_ok()));
+        };
+
+        let outcome = delete_target_closing(&root_a, &fx.target, close, probe, |_| Ok(None));
+
+        assert_eq!(outcome, DeleteOutcome::Deleted);
+        assert_eq!(seen.get(), Some(free), "close={close}");
+        fs::create_dir_all(cargo_lock.parent().unwrap()).unwrap();
+        File::create(&cargo_lock).unwrap();
+    }
+}
+
+/// On Windows this is the test that the rename is not blocked by our handles.
+#[test]
+fn delete_target_removes_an_idle_target_that_has_a_cargo_lock() {
+    let fx = Fixture::new();
+    let (root_a, _) = fx.roots();
+    File::create(fx.target.join("debug").join(".cargo-lock")).unwrap();
+
+    let outcome = delete_target(&root_a, &fx.target, |_| Ok(None));
+
+    assert_eq!(outcome, DeleteOutcome::Deleted);
 }

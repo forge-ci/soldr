@@ -5,6 +5,7 @@
 //! therefore see a build owned by a different soldr process, and overlapping
 //! sessions cannot clear one another's activity.
 
+use crate::cache_lib::artifact_lease::{acquire_use, ArtifactUse};
 use crate::cache_lib::cargo_lock::lock_is_held;
 pub use crate::cache_lib::target_lease::{
     target_has_waiting_build, target_lease_key, target_lease_lock_path, try_lock_target_for_gc,
@@ -57,6 +58,8 @@ fn maintenance_holder_path(paths: &SoldrPaths) -> PathBuf {
 
 /// An OS-held lease that marks one build session active across processes.
 pub struct BuildActivityLease {
+    /// The host-wide lease on the soldr root this build uses.
+    _root_artifact: Option<ArtifactUse>,
     _root_lease: BuildRootLease,
     file: File,
     path: PathBuf,
@@ -64,6 +67,19 @@ pub struct BuildActivityLease {
 
 impl BuildActivityLease {
     pub fn acquire(paths: &SoldrPaths, session_id: u64) -> io::Result<Self> {
+        // Lease first, then create: a root deleter may be renaming it now. The
+        // build lease below is the second signal every root deleter checks, so
+        // a build without this one goes on.
+        let root_artifact = match acquire_use(&paths.root) {
+            Ok(lease) => Some(lease),
+            Err(unprotected) => {
+                kernal_api::log::tracing::warn!(
+                    %unprotected,
+                    "building with only the build lease to protect the soldr root"
+                );
+                None
+            }
+        };
         let dir = lease_dir(paths);
         fs::create_dir_all(&dir)?;
         let root_lease = BuildRootLease::acquire(paths)?;
@@ -76,6 +92,7 @@ impl BuildActivityLease {
             .open(&path)?;
         kernal_api::fs_try_lock_exclusive(&file)?;
         Ok(Self {
+            _root_artifact: root_artifact,
             _root_lease: root_lease,
             file,
             path,

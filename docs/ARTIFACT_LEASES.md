@@ -19,7 +19,9 @@ repositories join with `flock`. This page is the protocol (version `v1`).
    under it, renames the artifact to a sibling, releases, then removes the
    renamed tree.
 5. **Unknown means in use.** If the lock file cannot be opened or locked, or a
-   check cannot be run, delete nothing.
+   check cannot be run, delete nothing. **A deleter never creates `<base>/v1`:**
+   if it is missing, delete nothing. Only users create it, so a missing one was
+   never used or has been wiped together with every lease in it.
 6. **Never unlink or replace a lock file**, and keep the directory away from
    age-based temporary-file cleaners. A wiped directory loses every held lease.
 7. A lease covers exactly the path it names. A user of something inside a
@@ -86,17 +88,21 @@ missing lock file, because another user owns the directory, is unprotected
   only if `SOLDR_ARTIFACT_LEASE_DIR` points both at one directory on one kernel
   **and** both resolve the artifact to the same path: a bind mount at another
   path is another name, and another `HOME` is other books.
-- Older soldr versions know only files under `<root>`. soldr still takes
-  `<root>/target-leases/` and `<root>/build-leases/` as a build, and
-  `delete_target` and pruning honour `target-leases/`. They do **not** honour
-  `build-leases/`, which is all that soldr 0.9.67 takes, so a build of that
-  version is visible to them only through Cargo's lock (soldr#5327). An older
-  cleaner does not see these books at all.
+- Older soldr versions know only files under `<root>`. A build still takes them,
+  and `delete_target` honours them: `<root>/target-leases/` for the target (soldr
+  0.9.67 has none) and **any** lease in `<root>/build-leases/`, which keeps every
+  target while a build of any version runs in that root. Pruning inside a target
+  does not look at `build-leases/`. An older build in **another** root shows only
+  Cargo's lock, and an older cleaner does not see these books at all.
 - A new protocol version (`v2`) must also take the `v1` lock, as user and as
   deleter, until no `v1` program remains. Otherwise each is blind to the other.
 - The lock is released when the holding process exits, however it exits. It is
   not inherited by child programs soldr starts, so a killed soldr leaves only
-  Cargo's own lock behind.
+  Cargo's own lock behind, which Cargo drops before it runs test programs.
+  That is accepted: an inherited lock would be held for ever by any background
+  program a build leaves running. A deleter's age and idle checks cover the rest.
+- A soldr build also leases the soldr root it uses, before it creates anything in
+  it. Without that lease it goes on, since its build lease says the same.
 - soldr's build waits while a deleter holds the lock. It advertises that with a
   locked `v1/waiters/*.wait` file so that a long prune yields; scripts need not.
 
@@ -111,7 +117,7 @@ def lease_file(artifact):
     if sys.platform == "darwin":
         path = path.lower()
     name = hashlib.sha256(os.fsencode(path)).hexdigest()[:4] + ".lock"
-    os.makedirs(os.path.join(base, "v1"), exist_ok=True)
+    os.makedirs(os.path.join(base, "v1"), exist_ok=True)  # users only, never a deleter
     lock = os.path.join(base, "v1", name)
     if not os.path.exists(lock):
         open(lock, "ab").close()
@@ -141,6 +147,7 @@ flock -s "$(lease_file "$dir")" make -C "$dir"
 name=".soldr-deleting-$$-$(date +%s%N)"
 staging="$(dirname -- "$dir")/$name"
 books=${SOLDR_ARTIFACT_LEASE_DIR:-$HOME/.soldr-leases}/v1
+[ -d "$books" ] || exit 1            # a deleter never creates it
 source_lock=$(lease_file "$dir") && staging_lock=$(lease_file "$staging") && (
     flock -n -x 8 || exit 1
     still_idle "$dir" || exit 1
