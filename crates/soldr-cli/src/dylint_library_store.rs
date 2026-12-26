@@ -509,7 +509,11 @@ fn sanitize_canonical_dir(canonical_parent: &Path, canonical_dir: &Path) -> bool
         Err(_) => false,
         Ok(meta) if meta.is_dir() && !crate::platform::fs::links::is_link_or_reparse(&meta) => true,
         Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
-            if !is_strictly_internal_link_chain(canonical_parent, canonical_dir) {
+            // soldr#5286: a promotion that died before its exchange leaves a
+            // link to itself here.
+            let self_link = std::fs::read_link(canonical_dir)
+                .is_ok_and(|target| canonical_dir.file_name() == Some(target.as_os_str()));
+            if !self_link && !is_strictly_internal_link_chain(canonical_parent, canonical_dir) {
                 return false;
             }
             crate::platform::fs::links::remove(canonical_dir).is_ok()
@@ -682,19 +686,14 @@ fn promote_real_variant_dir(
     canonical_dir: &Path,
     crate_name: &str,
 ) -> Option<String> {
-    std::fs::rename(variant_path, canonical_dir).ok()?;
-    if crate::platform::fs::links::create(crate_name, variant_path, true).is_err() {
-        let _ = std::fs::rename(canonical_dir, variant_path);
-        return None;
-    }
+    swap::park_variant(variant_path, canonical_dir, crate_name).ok()?;
     let resolved_canonical = canonical_dir.canonicalize().ok();
     let valid = resolved_canonical.as_ref().is_some_and(|resolved| {
         resolved.parent() == Some(canonical_parent)
             && variant_path.canonicalize().ok().as_ref() == Some(resolved)
     });
     if !valid {
-        let _ = crate::platform::fs::links::remove(variant_path);
-        let _ = std::fs::rename(canonical_dir, variant_path);
+        swap::restore_variant(variant_path, canonical_dir);
         return None;
     }
     scrub_promoted_build_script_fingerprints(canonical_dir);
@@ -720,19 +719,14 @@ fn retire_duplicate_real_variant_dir(
         crate::cache_lib::dylint_libraries_gc::RETIRING_VARIANT_PREFIX,
         std::process::id(),
     ));
-    std::fs::rename(variant_path, &retired).ok()?;
-    if crate::platform::fs::links::create(crate_name, variant_path, true).is_err() {
-        let _ = std::fs::rename(&retired, variant_path);
-        return None;
-    }
+    swap::park_variant(variant_path, &retired, crate_name).ok()?;
     let resolved_canonical = canonical_dir.canonicalize().ok();
     let valid = resolved_canonical.as_ref().is_some_and(|resolved| {
         resolved.parent() == Some(canonical_parent)
             && variant_path.canonicalize().ok().as_ref() == Some(resolved)
     });
     if !valid {
-        let _ = crate::platform::fs::links::remove(variant_path);
-        let _ = std::fs::rename(&retired, variant_path);
+        swap::restore_variant(variant_path, &retired);
         return None;
     }
     let _ = std::fs::remove_dir_all(&retired);
@@ -961,6 +955,8 @@ mod handoff;
 mod metadata;
 #[path = "dylint_library_store_seed.rs"]
 mod seed;
+#[path = "dylint_library_store_swap.rs"]
+mod swap;
 pub(crate) use gc::run;
 pub(crate) use handoff::{take_over, LeaseHandoff, PublishedLibraries};
 

@@ -216,8 +216,6 @@ fn standard_wave_step_does_not_inject_per_step_build_jobs() {
 
 #[test]
 fn find_base_target_dir_prefers_workspace_root_manifest() {
-    let _env_lock = crate::TEST_PROCESS_ENV_LOCK.lock().expect("env lock");
-    let _clear = crate::EnvVarGuard::remove(crate::core::EnvKey::CargoTargetDir);
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let nested = tmp.path().join("crates/member");
     std::fs::create_dir_all(&nested).expect("mkdir");
@@ -228,7 +226,10 @@ fn find_base_target_dir_prefers_workspace_root_manifest() {
         "[package]\nname = \"member\"\nversion = \"0.1.0\"\n",
     )
     .expect("member manifest");
-    assert_eq!(find_base_target_dir(&nested), tmp.path().join("target"));
+    assert_eq!(
+        find_base_target_dir_from(&nested, None),
+        tmp.path().join("target")
+    );
 }
 
 fn cargo_step(label: &str, args: &[&str]) -> PlannedStep {

@@ -29,6 +29,9 @@ fn prepared_key(key: &str) -> crate::core::EnvName {
 #[test]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
+    if crate::test_search_path::rerun_with_search_path("/usr/bin:/bin") {
+        return;
+    }
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
         return;
     }
@@ -101,7 +104,6 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
     let _legacy_sys = EnvVarGuard::set(crate::core::EnvKey::SoldrUseLegacyVendoredSys, "1");
     let _system_cmake = EnvVarGuard::set(crate::core::EnvKey::SoldrUseSystemCmake, "1");
     let _manifest = EnvVarGuard::set(crate::core::EnvKey::SoldrManifestDisable, "1");
-    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, "/usr/bin:/bin");
     let _ambient_cc = EnvVarGuard::set(crate::core::EnvKey::Cc, "ambient-cc");
     let _ambient_cxx = EnvVarGuard::set(crate::core::EnvKey::Cxx, "ambient-cxx");
     let _ambient_ar = EnvVarGuard::set(crate::core::EnvKey::Ar, "ambient-ar");
@@ -258,6 +260,9 @@ fn managed_gnu_toolchain_is_exported_for_later_github_steps() {
 #[test]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
+    if crate::test_search_path::rerun_with_search_path("/usr/bin:/bin") {
+        return;
+    }
     if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Linux {
         return;
     }
@@ -320,7 +325,6 @@ fn managed_musl_toolchain_is_exported_without_zig_or_host_tools() {
     let _legacy_sys = EnvVarGuard::set(crate::core::EnvKey::SoldrUseLegacyVendoredSys, "1");
     let _system_cmake = EnvVarGuard::set(crate::core::EnvKey::SoldrUseSystemCmake, "1");
     let _manifest = EnvVarGuard::set(crate::core::EnvKey::SoldrManifestDisable, "1");
-    let _path = EnvVarGuard::set(crate::core::EnvKey::Path, "/usr/bin:/bin");
     let _output_guards: Vec<_> = output_keys
         .iter()
         .map(|key| EnvVarGuard::remove(prepared_key(key)))
