@@ -717,11 +717,11 @@ fn only_an_undeclared_build_lease_keeps_an_idle_target_from_stale_gc() {
             Ok(None)
         })
     };
-    let kept = |outcome: DeleteOutcome| match outcome {
-        DeleteOutcome::Kept(KeepReason::Recheck(why)) => {
-            assert!(why.starts_with(UNDECLARED_BUILD_REASON), "{why}");
-        }
-        other => panic!("not kept: {other:?}"),
+    let kept = |outcome: DeleteOutcome| {
+        let DeleteOutcome::Kept(KeepReason::Recheck(why)) = outcome else {
+            panic!("not kept: {outcome:?}");
+        };
+        assert!(why.starts_with(UNDECLARED_BUILD_REASON), "{why}");
     };
     let declared = |id| BuildActivityLease::acquire_declaring(&root_a, id, TargetLeases::Taken);
     let new = declared(1).unwrap();
@@ -736,7 +736,7 @@ fn only_an_undeclared_build_lease_keeps_an_idle_target_from_stale_gc() {
     fs::write(&field, "target_leases=maybe\n").unwrap();
     kept(delete());
     fs::remove_file(&field).unwrap();
-    fs::create_dir(&field).unwrap();
+    fs::create_dir_all(&field).unwrap();
     kept(delete());
     fs::remove_dir(&field).unwrap();
     drop(other);

@@ -35,6 +35,7 @@ use crate::cache_lib::path_safety::is_link_or_reparse;
 use crate::cache_lib::target_registry::strip_verbatim_prefix;
 use crate::core::SoldrPaths;
 use crate::platform::host::facts::{os, HostOs};
+use crate::platform::sync::Mutex;
 use kernal_api::hash::Sha256Hasher;
 use kernal_api::platform::fs::{
     lock_shared_owned_for, try_lock_exclusive_owned, try_lock_shared_owned, OwnedFileLock,
@@ -45,7 +46,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 static TARGET_WAITER_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -492,7 +492,7 @@ fn lock_root_against_builds(
         BuildsInRoot::Owned(lease) if lease.is_for(paths) => {
             return Ok(Ok(RootQuiet {
                 _lease: Some(lease),
-                _turn: None,
+                shared: None,
             }));
         }
         BuildsInRoot::Held(lease) if lease.is_for(paths) => {
@@ -501,24 +501,54 @@ fn lock_root_against_builds(
         // A lease on another root says nothing about this one.
         BuildsInRoot::AnyKeeps | BuildsInRoot::Owned(_) | BuildsInRoot::Held(_) => {}
     }
-    // Parallel deletions of one process take turns: the lease is exclusive.
-    static TURN: Mutex<()> = Mutex::new(());
-    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    if any_active(paths)? {
-        return Ok(Err(busy()));
+    share_maintenance(paths).map(|shared| shared.ok_or_else(busy))
+}
+
+/// The maintenance leases this process's deletions share, with their users.
+static SHARED: Mutex<Vec<(MaintenanceLease, usize)>> = Mutex::new(Vec::new());
+
+/// The lease is exclusive, so parallel deletions of one process use one
+/// between them. The lock is held for the bookkeeping only, never across a
+/// deletion, which may run for minutes (soldr#3836).
+fn share_maintenance(paths: &SoldrPaths) -> io::Result<Option<RootQuiet>> {
+    let mut shared = SHARED.lock();
+    if let Some((_, users)) = shared.iter_mut().find(|(lease, _)| lease.is_for(paths)) {
+        *users += 1;
+    } else {
+        if any_active(paths)? {
+            return Ok(None);
+        }
+        let lease = MaintenanceLease::try_acquire_with_reason(paths, "target deletion")?;
+        let Some(lease) = lease else {
+            return Ok(None);
+        };
+        shared.push((lease, 1));
     }
-    let lease = MaintenanceLease::try_acquire_with_reason(paths, "target deletion")?;
-    Ok(lease.ok_or_else(busy).map(|lease| RootQuiet {
-        _lease: Some(lease),
-        _turn: Some(turn),
+    Ok(Some(RootQuiet {
+        _lease: None,
+        shared: Some(paths.clone()),
     }))
 }
 
-/// Dropped in this order: the lease, then this process's turn.
 #[derive(Default)]
 struct RootQuiet {
     _lease: Option<MaintenanceLease>,
-    _turn: Option<MutexGuard<'static, ()>>,
+    shared: Option<SoldrPaths>,
+}
+
+impl Drop for RootQuiet {
+    fn drop(&mut self) {
+        let Some(paths) = self.shared.take() else {
+            return;
+        };
+        let mut shared = SHARED.lock();
+        if let Some(at) = shared.iter().position(|(lease, _)| lease.is_for(&paths)) {
+            shared[at].1 -= 1;
+            if shared[at].1 == 0 {
+                shared.swap_remove(at);
+            }
+        }
+    }
 }
 
 fn lock_target_in_root(
@@ -715,5 +745,24 @@ mod tests {
             !crate::cache_lib::build_active::any_active(&paths).unwrap(),
             "per-target leases must stay isolated from host-wide build-leases/"
         );
+    }
+
+    #[test]
+    fn overlapping_deletions_share_one_maintenance_lease_until_the_last_ends() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+        let quiet = || {
+            lock_root_against_builds(&paths, BuildsInRoot::AnyKeeps)
+                .unwrap()
+                .ok()
+        };
+        let free = || MaintenanceLease::try_acquire(&paths).unwrap().is_some();
+
+        let first = quiet().expect("idle root");
+        let second = quiet().expect("a second deletion does not wait for the first");
+        drop(first);
+        assert!(!free(), "released while a deletion was still running");
+        drop(second);
+        assert!(free());
     }
 }
