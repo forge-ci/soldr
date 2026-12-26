@@ -807,3 +807,53 @@ fn pressure_gc_keeps_a_target_that_a_living_build_has_leased() {
     let gone = pass();
     assert_eq!(gone.removed_targets, vec![target.clone()], "{gone:?}");
 }
+
+/// Under real pressure an old build that never ends is named, once per pass.
+#[test]
+fn pressure_gc_names_the_old_build_that_keeps_whole_targets() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let dev = tmp.path().join("dev");
+    let paths = SoldrPaths::with_root(tmp.path().join(".soldr"));
+    std::fs::create_dir_all(&paths.root).unwrap();
+    let now = 1_800_000_000_i64;
+    let inv = TargetInventory::open_in_memory().unwrap();
+    for name in ["one", "two"] {
+        let target = make_target(&dev, name);
+        inv.record_build(&target, "vol-o", now - 10_000, 40 * GIB, false)
+            .unwrap();
+    }
+    let _old = crate::cache_lib::build_active::BuildActivityLease::acquire(&paths, 9).unwrap();
+    let disk = ReactiveDiskProbe {
+        capacity: 1000 * GIB,
+        base_free: 80 * GIB,
+        tracked_targets: Vec::new(),
+    };
+    let options = PressureOptions {
+        min_age_secs: 3_600,
+        dev_roots: vec![dev.clone()],
+        now_unix: now,
+        cooldown_secs: 0,
+        budget: Duration::from_secs(30),
+        exclude_tree: None,
+    };
+    let log = tmp.path().join("auto-gc.log");
+
+    let report = reclaim_volume_from_shortlist(
+        &paths,
+        &inv,
+        "vol-o",
+        &dev,
+        &AutoGcConfig::default(),
+        &disk,
+        &options,
+        Some(&log),
+        |_| {},
+    );
+
+    assert!(report.removed_targets.is_empty(), "{report:?}");
+    let text = std::fs::read_to_string(&log).unwrap();
+    let warnings: Vec<_> = text.lines().filter(|l| l.contains("level=WARN")).collect();
+    assert_eq!(warnings.len(), 1, "{text}");
+    assert!(warnings[0].contains("kept_whole_targets=2"), "{text}");
+    assert!(warnings[0].contains("0000000000000009.lock"), "{text}");
+}

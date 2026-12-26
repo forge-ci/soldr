@@ -1,9 +1,10 @@
 use super::*;
-use crate::cache_lib::build_active::{BuildActivityLease, MaintenanceLease};
+use crate::cache_lib::build_active::{BuildActivityLease, MaintenanceLease, TargetLeases};
 use crate::cache_lib::target_lease::{
     delete_target, delete_target_closing, try_lock_target_for_gc, BuildsInRoot, TargetBuildLease,
     TargetBusyReason, TargetGcLockOutcome,
 };
+use crate::cache_lib::target_lease::UNDECLARED_BUILD_REASON;
 use crate::core::{CommandEnvExt as _, SoldrPaths};
 use kernal_api::platform::fs::try_lock_exclusive_owned;
 use soldr_core::test_util::ScopedEnv;
@@ -704,4 +705,51 @@ fn a_held_maintenance_lease_is_used_instead_of_taken_again() {
         DeleteOutcome::Deleted
     );
     assert!(MaintenanceLease::try_acquire(&root_a).unwrap().is_some());
+}
+
+/// Stale and pressure GC: what keeps an idle target, per build lease held.
+#[test]
+fn only_an_undeclared_build_lease_keeps_an_idle_target_from_stale_gc() {
+    let fx = Fixture::new();
+    let (root_a, _) = fx.roots();
+    let delete = || {
+        delete_target(&root_a, &fx.target, BuildsInRoot::UndeclaredKeeps, |_| {
+            Ok(None)
+        })
+    };
+    let kept = |outcome: DeleteOutcome| match outcome {
+        DeleteOutcome::Kept(KeepReason::Recheck(why)) => {
+            assert!(why.starts_with(UNDECLARED_BUILD_REASON), "{why}");
+        }
+        other => panic!("not kept: {other:?}"),
+    };
+    let declared = |id| BuildActivityLease::acquire_declaring(&root_a, id, TargetLeases::Taken);
+    let new = declared(1).unwrap();
+
+    // An older soldr, alone and beside a new build.
+    let old = BuildActivityLease::acquire(&root_a, 2).unwrap();
+    kept(delete());
+    drop(old);
+    // A field that cannot be read, or says something else, counts as old.
+    let other = declared(3).unwrap();
+    let field = root_a.root.join("build-leases/declared/0000000000000003");
+    fs::write(&field, "target_leases=maybe\n").unwrap();
+    kept(delete());
+    fs::remove_file(&field).unwrap();
+    fs::create_dir(&field).unwrap();
+    kept(delete());
+    fs::remove_dir(&field).unwrap();
+    drop(other);
+
+    // Only new leases: the idle target goes, the leased one stays.
+    let leased = fx.temp.path().join("checkout-2").join("target");
+    fs::create_dir_all(&leased).unwrap();
+    let build = TargetBuildLease::acquire(&root_a, &leased).unwrap();
+    assert_eq!(delete(), DeleteOutcome::Deleted);
+    let second = delete_target(&root_a, &leased, BuildsInRoot::UndeclaredKeeps, |_| {
+        Ok(None)
+    });
+    assert!(matches!(second, DeleteOutcome::Kept(_)), "{second:?}");
+    assert!(leased.exists());
+    drop((build, new));
 }

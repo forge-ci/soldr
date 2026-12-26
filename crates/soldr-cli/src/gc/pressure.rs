@@ -357,6 +357,9 @@ fn finalize_pressure_report(
     if current_free >= target_bytes {
         report.target_reached = true;
     }
+    if !report.target_reached {
+        warn_of_undeclared_builds(volume_key, report, log_path);
+    }
 
     if !report.target_reached
         && (report.reclaimed_bytes == 0 || report.free_bytes_after <= report.free_bytes_before)
@@ -374,6 +377,30 @@ fn finalize_pressure_report(
             }
         }
     }
+}
+
+/// One line naming the lease that keeps whole targets under real pressure, so
+/// that nobody has to search for it (soldr#5327).
+fn warn_of_undeclared_builds(
+    volume_key: &str,
+    report: &PressureVolumeReport,
+    log_path: Option<&Path>,
+) {
+    let prefix = crate::cache_lib::target_lease::UNDECLARED_BUILD_REASON;
+    let mut kept = report
+        .skipped_targets
+        .iter()
+        .filter(|(_, why)| why.starts_with(prefix));
+    let Some((_, holder)) = kept.next() else {
+        return;
+    };
+    let count = 1 + kept.count();
+    let line = format!(
+        "auto-gc pressure volume={volume_key} level=WARN kept_whole_targets={count} \
+         until an older or undeclared build ends: {holder}"
+    );
+    tracing::warn!("{line}");
+    log_line(log_path, &line);
 }
 
 #[expect(clippy::too_many_arguments, reason = "one pressure candidate")]

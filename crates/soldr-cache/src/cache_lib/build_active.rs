@@ -56,6 +56,102 @@ fn maintenance_holder_path(paths: &SoldrPaths) -> PathBuf {
     lease_dir(paths).join(MAINTENANCE_HOLDER_NAME)
 }
 
+/// Whether the build holding a lease also holds a `target/` lease on what it
+/// writes. Stale and pressure GC defer only to builds that do not (soldr#5327).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetLeases {
+    Taken,
+    NotDeclared,
+}
+
+/// The typed field as written to `build-leases/declared/<session>`. Any other
+/// content, and no file (an older soldr), mean [`TargetLeases::NotDeclared`].
+const TARGET_LEASES_TAKEN: &str = "target_leases=taken\n";
+
+fn declaration_path(session_lock: &Path) -> Option<PathBuf> {
+    Some(
+        session_lock
+            .parent()?
+            .join("declared")
+            .join(session_lock.file_stem()?),
+    )
+}
+
+fn declaration(session_lock: &Path) -> TargetLeases {
+    match declaration_path(session_lock).map(fs::read_to_string) {
+        Some(Ok(text)) if text == TARGET_LEASES_TAKEN => TargetLeases::Taken,
+        _ => TargetLeases::NotDeclared,
+    }
+}
+
+fn forget_declaration(session_lock: &Path) {
+    if let Some(path) = declaration_path(session_lock) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// A held build lease that does not declare target leases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndeclaredBuild {
+    /// The lease file, or the folder when that cannot be read.
+    pub lease: PathBuf,
+    /// How long ago the lease file was written; `None` when unknown.
+    pub held_for: Option<Duration>,
+}
+
+impl UndeclaredBuild {
+    fn at(lease: PathBuf) -> Self {
+        let held_for = fs::metadata(&lease)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|since| since.elapsed().ok());
+        Self { lease, held_for }
+    }
+}
+
+/// The first held build lease in the root that does not declare target leases.
+/// A lease that cannot be read or probed counts as one.
+pub fn undeclared_build(paths: &SoldrPaths) -> Option<UndeclaredBuild> {
+    let dir = lease_dir(paths);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(UndeclaredBuild::at(dir)),
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return Some(UndeclaredBuild::at(dir));
+        };
+        let name = entry.file_name();
+        if name == MAINTENANCE_LOCK_NAME
+            || name == MAINTENANCE_HOLDER_NAME
+            || entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        let path = entry.path();
+        if lease_is_held(&path) && declaration(&path) == TargetLeases::NotDeclared {
+            return Some(UndeclaredBuild::at(path));
+        }
+    }
+    None
+}
+
+/// Unreadable state counts as held.
+pub(crate) fn lease_is_held(path: &Path) -> bool {
+    let file = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(error) => return error.kind() != io::ErrorKind::NotFound,
+    };
+    match kernal_api::fs_try_lock_exclusive(&file) {
+        Ok(()) => {
+            let _ = kernal_api::fs_unlock(&file);
+            false
+        }
+        Err(_) => true,
+    }
+}
+
 /// An OS-held lease that marks one build session active across processes.
 pub struct BuildActivityLease {
     /// The host-wide lease on the soldr root this build uses.
@@ -66,7 +162,16 @@ pub struct BuildActivityLease {
 }
 
 impl BuildActivityLease {
+    /// A lease of a build that takes no `target/` lease.
     pub fn acquire(paths: &SoldrPaths, session_id: u64) -> io::Result<Self> {
+        Self::acquire_declaring(paths, session_id, TargetLeases::NotDeclared)
+    }
+
+    pub fn acquire_declaring(
+        paths: &SoldrPaths,
+        session_id: u64,
+        target_leases: TargetLeases,
+    ) -> io::Result<Self> {
         // Lease first, then create: a root deleter may be renaming it now. The
         // build lease below is the second signal every root deleter checks, so
         // a build without this one goes on.
@@ -84,6 +189,16 @@ impl BuildActivityLease {
         fs::create_dir_all(&dir)?;
         let root_lease = BuildRootLease::acquire(paths)?;
         let path = dir.join(format!("{session_id:016x}.lock"));
+        // Written before the lease can be seen as held. A failure only makes
+        // this build count as one without target leases.
+        if target_leases == TargetLeases::Taken {
+            if let Some(declared) = declaration_path(&path) {
+                let _ = fs::create_dir_all(dir.join("declared"))
+                    .and_then(|()| fs::write(declared, TARGET_LEASES_TAKEN));
+            }
+        } else {
+            forget_declaration(&path);
+        }
         let file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -108,6 +223,7 @@ impl Drop for BuildActivityLease {
     fn drop(&mut self) {
         let _ = kernal_api::fs_unlock(&self.file);
         let _ = fs::remove_file(&self.path);
+        forget_declaration(&self.path);
     }
 }
 
@@ -554,6 +670,7 @@ pub fn any_active(paths: &SoldrPaths) -> io::Result<bool> {
         match kernal_api::fs_try_lock_exclusive(&file) {
             Ok(()) => {
                 let _ = kernal_api::fs_unlock(&file);
+                forget_declaration(&path);
                 let _ = fs::remove_file(path);
             }
             Err(error) if lock_is_held(&error) => return Ok(true),

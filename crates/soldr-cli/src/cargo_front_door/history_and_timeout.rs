@@ -186,7 +186,9 @@ fn persist_build_log_history_inner(
     // The global stats file can already belong to a concurrent invocation.
     let archived_session_stats_path = session.final_stats.get().and_then(|raw| {
         let dest = archive_dir.join("last-session-stats.json");
-        std::fs::write(&dest, raw).ok().map(|()| dest.display().to_string())
+        std::fs::write(&dest, raw)
+            .ok()
+            .map(|()| dest.display().to_string())
     });
     let cache_summary = cache_stats_file::session_summary(session).fresh();
     let expected_compile_journal_entries = cache_summary
@@ -270,15 +272,16 @@ fn persist_build_log_history_inner(
         let proof = owner.state_db_proof();
         // Daemon unreachable — do the merge locally. Safe precisely because
         // `owner` holds `root-owner.lock` excluding any daemon from this root.
-        let mut record = crate::daemon::offline_state_db::get_build(proof, &builds_db, build_session_id)
-            .map_err(|e| SoldrError::Other(format!("read build history: {e}")))?
-            .unwrap_or_else(|| {
-                new_build_record(
-                    build_session_id,
-                    repo_root.display().to_string(),
-                    started_at_ms,
-                )
-            });
+        let mut record =
+            crate::daemon::offline_state_db::get_build(proof, &builds_db, build_session_id)
+                .map_err(|e| SoldrError::Other(format!("read build history: {e}")))?
+                .unwrap_or_else(|| {
+                    new_build_record(
+                        build_session_id,
+                        repo_root.display().to_string(),
+                        started_at_ms,
+                    )
+                });
         record.cache_summary = cache_summary;
         record.miss_reasons = miss_reasons;
         // soldr#1536: only recompute the aggregate when BuildSessionEnd did
@@ -371,12 +374,13 @@ fn write_always_on_build_log(
     // stderr when the front door captured one; empty otherwise.
     fingerprint_dirty: Vec<crate::build_log::FingerprintDirty>,
 ) -> Option<PathBuf> {
-    let toolchain = crate::dylint_rustup_home::child_home_origin(cargo_bin, dylint_scoped).map(
-        |origin| crate::build_log::ToolchainHomes {
-            home_origin: origin.as_str(),
-            binary: cargo_bin.to_path_buf(),
-        },
-    );
+    let toolchain =
+        crate::dylint_rustup_home::child_home_origin(cargo_bin, dylint_scoped).map(|origin| {
+            crate::build_log::ToolchainHomes {
+                home_origin: origin.as_str(),
+                binary: cargo_bin.to_path_buf(),
+            }
+        });
     let request = crate::build_log::BuildLogRequest {
         paths,
         session_id,
@@ -493,9 +497,7 @@ fn scrub_cached_fallback_diagnostics_once(
         .walk()
     {
         let entry = entry.map_err(std::io::Error::other)?;
-        if !entry.is_file()
-            || !entry.file_name().to_string_lossy().starts_with("output-")
-        {
+        if !entry.is_file() || !entry.file_name().to_string_lossy().starts_with("output-") {
             continue;
         }
         let path = entry.into_path();
@@ -796,7 +798,9 @@ fn wait_for_cargo_child_guarded(
                 return Err(cargo_timeout_error(child, context, timeout));
             }
         }
-        let mut wait_for = next_heartbeat.saturating_sub(elapsed).min(Duration::from_millis(100));
+        let mut wait_for = next_heartbeat
+            .saturating_sub(elapsed)
+            .min(Duration::from_millis(100));
         if let Some(timeout) = timeout {
             wait_for = wait_for.min(timeout.saturating_sub(elapsed));
         }
@@ -857,7 +861,10 @@ fn cargo_timeout_error(
     timeout: Duration,
 ) -> SoldrError {
     let kill_result = kill_cargo_process_tree(child);
-    let reap_result = crate::platform::wait::try_wait_for(child, Duration::from_secs(KILLED_CARGO_REAP_TIMEOUT_SECS));
+    let reap_result = crate::platform::wait::try_wait_for(
+        child,
+        Duration::from_secs(KILLED_CARGO_REAP_TIMEOUT_SECS),
+    );
     let timeout_secs = timeout.as_secs();
     let mut message = format!(
         "{context} timed out after {timeout_secs} seconds \
@@ -927,7 +934,10 @@ fn prepare_cargo_child(
 
 pub(crate) fn configure_cargo_child_for_timeout(command: &mut std::process::Command) {
     crate::platform::process::command::configure_parent_death(command);
-    if crate::core::EnvKey::SoldrInternalInheritProcessGroup.get_os().is_none() {
+    if crate::core::EnvKey::SoldrInternalInheritProcessGroup
+        .get_os()
+        .is_none()
+    {
         crate::platform::process::command::configure_process_group(command);
     } else {
         command.env_remove_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup);
@@ -948,11 +958,16 @@ fn current_unix_ms() -> i64 {
 fn begin_build_activity_lease(
     paths: &SoldrPaths,
     session_id: u64,
+    target_leases: crate::cache_lib::build_active::TargetLeases,
 ) -> Result<crate::cache_lib::build_active::BuildActivityLease, SoldrError> {
-    let lease = crate::cache_lib::build_active::BuildActivityLease::acquire(paths, session_id)
-        .map_err(|error| {
-            SoldrError::Other(format!("failed to acquire build activity lease: {error}"))
-        })?;
+    let lease = crate::cache_lib::build_active::BuildActivityLease::acquire_declaring(
+        paths,
+        session_id,
+        target_leases,
+    )
+    .map_err(|error| {
+        SoldrError::Other(format!("failed to acquire build activity lease: {error}"))
+    })?;
     crate::cache_lib::build_active::set(true);
     Ok(lease)
 }

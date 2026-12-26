@@ -853,7 +853,7 @@ fn run_soldr_target_purge_background(
         let outcome = crate::cache_lib::gc::delete_candidate_dir(
             paths,
             cand,
-            crate::cache_lib::target_lease::BuildsInRoot::NeverDefer,
+            crate::cache_lib::target_lease::BuildsInRoot::UndeclaredKeeps,
         );
         if outcome.removed {
             reclaimed = reclaimed.saturating_add(bytes);

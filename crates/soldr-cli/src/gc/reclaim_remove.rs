@@ -49,8 +49,9 @@ pub(super) fn delete_reclaimed_target(
     target: &Path,
     keep_because: impl FnOnce() -> Option<&'static str>,
 ) -> Result<(), String> {
-    // Other builds in the root never defer these two (soldr#4227, soldr#4489).
-    let outcome = delete_target(paths, target, BuildsInRoot::NeverDefer, |_| {
+    // Builds that lease their targets never defer these two (soldr#4227,
+    // soldr#4489).
+    let outcome = delete_target(paths, target, BuildsInRoot::UndeclaredKeeps, |_| {
         Ok(match keep_because() {
             Some(why) => Some(why.to_string()),
             None => {

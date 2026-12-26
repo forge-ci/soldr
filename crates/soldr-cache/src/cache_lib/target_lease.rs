@@ -27,7 +27,7 @@ use crate::cache_lib::artifact_lease::{
     ArtifactExclusive, ArtifactUse, DeleteHooks, DeleteOutcome, KeepReason, LeaseDirectory,
     Recheck, Unprotected,
 };
-use crate::cache_lib::build_active::{any_active, MaintenanceLease};
+use crate::cache_lib::build_active::{any_active, undeclared_build, MaintenanceLease};
 use crate::cache_lib::cargo_lock::{lock_is_held, CargoLockGuard, CargoLockProbe};
 use crate::cache_lib::path_safety::is_link_or_reparse;
 use crate::cache_lib::target_registry::strip_verbatim_prefix;
@@ -343,9 +343,10 @@ pub enum BuildsInRoot<'a> {
     Owned(MaintenanceLease),
     /// As [`Self::Owned`], for a caller that keeps the lease.
     Held(&'a MaintenanceLease),
-    /// Stale and pressure GC (soldr#4227, soldr#4489): other builds never
-    /// defer them. The target's own leases and Cargo's locks still count.
-    NeverDefer,
+    /// Stale and pressure GC (soldr#4227, soldr#4489): a build that holds
+    /// target leases does not defer them, its own target being leased. Any
+    /// other held build lease (an older soldr) keeps every target.
+    UndeclaredKeeps,
 }
 
 /// [`delete_target`] for callers that speak `io::Result`: a kept target is an
@@ -423,33 +424,45 @@ pub(crate) fn delete_target_closing(
         if let Some(why) = keep_because(resolved)? {
             return Ok(Recheck::Keep(why));
         }
-        let Some(quiet) = lock_root_against_builds(paths, builds)? else {
-            return Ok(Recheck::Keep(
-                "build_lease_active: a build or maintenance pass holds this root".into(),
-            ));
+        let quiet = match lock_root_against_builds(paths, builds)? {
+            Ok(quiet) => quiet,
+            Err(why) => return Ok(Recheck::Keep(why)),
         };
         *cargo_locks.borrow_mut() = guard._cargo_locks.take();
         Ok(Recheck::Delete((guard, quiet)))
     })
 }
 
-/// What must be held across the rename against other builds, or `None` to keep
-/// the target. A maintenance lease keeps new builds of any soldr version
-/// waiting.
+/// The start of [`DeleteOutcome::Kept`]'s reason when a build that declares no
+/// target lease keeps a target from stale or pressure GC.
+pub const UNDECLARED_BUILD_REASON: &str = "build_lease_without_target_leases";
+
+/// What must be held across the rename against other builds, or why the target
+/// is kept. A maintenance lease keeps new builds of any soldr version waiting.
 fn lock_root_against_builds(
     paths: &SoldrPaths,
     builds: BuildsInRoot<'_>,
-) -> io::Result<Option<RootQuiet>> {
+) -> io::Result<Result<RootQuiet, String>> {
+    let busy = || "build_lease_active: a build or maintenance pass holds this root".to_string();
     match builds {
-        BuildsInRoot::NeverDefer => return Ok(Some(RootQuiet::default())),
+        BuildsInRoot::UndeclaredKeeps => {
+            return Ok(match undeclared_build(paths) {
+                None => Ok(RootQuiet::default()),
+                Some(build) => Err(format!(
+                    "{UNDECLARED_BUILD_REASON}: {} held for {}s",
+                    build.lease.display(),
+                    build.held_for.map_or(0, |age| age.as_secs())
+                )),
+            });
+        }
         BuildsInRoot::Owned(lease) if lease.is_for(paths) => {
-            return Ok(Some(RootQuiet {
+            return Ok(Ok(RootQuiet {
                 _lease: Some(lease),
                 _turn: None,
             }));
         }
         BuildsInRoot::Held(lease) if lease.is_for(paths) => {
-            return Ok(Some(RootQuiet::default()));
+            return Ok(Ok(RootQuiet::default()));
         }
         // A lease on another root says nothing about this one.
         BuildsInRoot::AnyKeeps | BuildsInRoot::Owned(_) | BuildsInRoot::Held(_) => {}
@@ -458,10 +471,10 @@ fn lock_root_against_builds(
     static TURN: Mutex<()> = Mutex::new(());
     let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     if any_active(paths)? {
-        return Ok(None);
+        return Ok(Err(busy()));
     }
     let lease = MaintenanceLease::try_acquire_with_reason(paths, "target deletion")?;
-    Ok(lease.map(|lease| RootQuiet {
+    Ok(lease.ok_or_else(busy).map(|lease| RootQuiet {
         _lease: Some(lease),
         _turn: Some(turn),
     }))

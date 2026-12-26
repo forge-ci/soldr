@@ -88,12 +88,26 @@ missing lock file, because another user owns the directory, is unprotected
   only if `SOLDR_ARTIFACT_LEASE_DIR` points both at one directory on one kernel
   **and** both resolve the artifact to the same path: a bind mount at another
   path is another name, and another `HOME` is other books.
-- Older soldr versions know only files under `<root>`. A build still takes them,
-  and `delete_target` honours them: `<root>/target-leases/` for the target (soldr
-  0.9.67 has none) and **any** lease in `<root>/build-leases/`, which keeps every
-  target while a build of any version runs in that root. Pruning inside a target
-  does not look at `build-leases/`. An older build in **another** root shows only
-  Cargo's lock, and an older cleaner does not see these books at all.
+- Older soldr versions know only files under `<root>`. `delete_target` honours
+  `<root>/target-leases/` for the target (soldr 0.9.67 has none) and
+  `<root>/build-leases/` as below. Both help only when build and deleter use the
+  **same** root: a 0.9.68 or 0.9.69 build under another root is visible only
+  through Cargo's lock. An older cleaner does not see these books at all.
+- What another build in the same root means depends on who deletes:
+
+  | Deleter | A build lease in the root keeps every target |
+  |---|---|
+  | `gc purge`, `gc target --purge`, daemon sweep | always |
+  | stale and pressure GC, the automatic block tier | only if it does not declare target leases |
+
+  A build declares it in the typed field `build-leases/declared/<session>`
+  (`target_leases=taken`) when it also holds a target lease; then only its own
+  target is kept. No field (an older soldr), another value or an unreadable file
+  count as "does not". Stale and pressure GC are never deferred by a busy host
+  (soldr#4227, soldr#4489), and an older build must still not lose its target
+  (soldr#5327). Pruning inside an idle target does not look at build leases. When
+  pressure GC misses its goal because of such a lease, `auto-gc.log` gets one
+  `level=WARN` line naming it.
 - A new protocol version (`v2`) must also take the `v1` lock, as user and as
   deleter, until no `v1` program remains. Otherwise each is blind to the other.
 - The lock is released when the holding process exits, however it exits. It is

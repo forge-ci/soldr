@@ -2258,7 +2258,11 @@ fn build_session_waits_for_root_lease() {
         // pass releases the root, or a build could race a destructive GC
         // (soldr#1667). The paired BuildSessionStart publish is now a separate
         // caller step, so this asserts the lease-acquire wait directly.
-        let result = begin_build_activity_lease(&paths, 7);
+        let result = begin_build_activity_lease(
+            &paths,
+            7,
+            crate::cache_lib::build_active::TargetLeases::NotDeclared,
+        );
         done_tx.send(result.is_ok()).unwrap();
     });
 

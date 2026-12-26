@@ -64,7 +64,12 @@ impl FrontDoorBuildSession {
                     }
                 },
             );
-        let build_activity_lease = begin_build_activity_lease(paths, session_id)?;
+        // Declared only when this build's target is leased (soldr#5327).
+        let target_leases = match target_build_lease {
+            Some(_) => crate::cache_lib::build_active::TargetLeases::Taken,
+            None => crate::cache_lib::build_active::TargetLeases::NotDeclared,
+        };
+        let build_activity_lease = begin_build_activity_lease(paths, session_id, target_leases)?;
         profile.mark("build_activity_lease");
         // soldr#1843: publish BuildSessionStart concurrently with cargo (its ~740 ms IPC off the critical path), joined before BuildSessionEnd below.
         let publish = build_session::spawn_start_and_warn_on_jobs_drift(
