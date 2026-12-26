@@ -71,7 +71,7 @@ fn make_block(
         git_commit: "c1".into(),
         git_tree_id: "t1".into(),
         toolchain_hash: "1.100.1".into(),
-        target_triple: "x86_64-unknown-linux-gnu".into(),
+        target_triple: soldr_core::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into(),
         profile: "debug".into(),
         build_dir_layout: BuildDirLayout::NewLayout,
         lockfile_hash: "lock".into(),

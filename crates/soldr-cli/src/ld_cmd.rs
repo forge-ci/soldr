@@ -135,15 +135,16 @@ enum Family {
 }
 
 fn family(target: &str) -> Option<Family> {
-    if target.ends_with("-unknown-linux-gnu") {
+    let parsed = crate::core::TargetTriple::from_triple(target).ok()?;
+    if parsed.is_linux_gnu() {
         Some(Family::LinuxGnu)
-    } else if target.ends_with("-unknown-linux-musl") {
+    } else if parsed.is_linux_musl() {
         Some(Family::LinuxMusl)
-    } else if matches!(target, "x86_64-apple-darwin" | "aarch64-apple-darwin") {
+    } else if parsed.is_darwin() {
         Some(Family::Darwin)
-    } else if target == crate::fetch::mingw_w64_gcc::MINGW_W64_GCC_TARGET {
+    } else if parsed == crate::core::TargetTriple::X86_64_PC_WINDOWS_GNU {
         Some(Family::WindowsGnu)
-    } else if matches!(target, "x86_64-pc-windows-msvc" | "aarch64-pc-windows-msvc") {
+    } else if parsed.is_windows_msvc() {
         Some(Family::WindowsMsvc)
     } else {
         None
@@ -386,7 +387,9 @@ async fn prepare_darwin(
 }
 
 fn darwin_link_args(target: &str, sdk: &Path) -> Vec<String> {
-    let arch = if target.starts_with("aarch64") {
+    let arch = if crate::core::TargetTriple::from_triple(target)
+        .is_ok_and(crate::core::TargetTriple::is_aarch64)
+    {
         "arm64"
     } else {
         "x86_64"
@@ -476,7 +479,9 @@ async fn prepare_msvc(
     };
     // The same compiler-rt builtins the cc driver's lld-link shim carries
     // (__udivti3 and friends from C objects), soldr#4281.
-    let builtins = if target == "x86_64-pc-windows-msvc" {
+    let builtins = if crate::core::TargetTriple::from_triple(target).ok()
+        == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC)
+    {
         let resource = crate::fetch::msvc_resources::ensure(paths, &llvm_bin, target).await?;
         Some(resource.join("lib/windows/clang_rt.builtins-x86_64.lib"))
     } else {
@@ -491,7 +496,9 @@ async fn prepare_msvc(
 }
 
 fn msvc_link_args(target: &str, lib_dirs: &[PathBuf], builtins: Option<&Path>) -> Vec<String> {
-    let machine = if target.starts_with("aarch64") {
+    let machine = if crate::core::TargetTriple::from_triple(target)
+        .is_ok_and(crate::core::TargetTriple::is_aarch64)
+    {
         "ARM64"
     } else {
         "X64"

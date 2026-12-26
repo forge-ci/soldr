@@ -118,10 +118,8 @@ impl TemplateVars<'_> {
             "binary-ext" => self.target.binary_ext().to_string(),
             "target-arch" => parts.first().copied().unwrap_or_default().to_string(),
             "target-vendor" => parts.get(1).copied().unwrap_or_default().to_string(),
-            "target-family" => if triple.contains("windows") {
+            "target-family" => if self.target.is_windows() {
                 "windows"
-            } else if triple.starts_with("wasm") {
-                "wasm"
             } else {
                 "unix"
             }

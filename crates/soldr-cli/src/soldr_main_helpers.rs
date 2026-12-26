@@ -206,7 +206,11 @@ async fn provisioned_maturin_fetch_result(
 const MATURIN_USE_XWIN_ENV_VAR: &str = "MATURIN_USE_XWIN";
 
 fn maturin_xwin_policy(target: &str, explicit_maturin: Option<&str>) -> Option<&'static str> {
-    if explicit_maturin.is_some() || !target.to_ascii_lowercase().ends_with("-pc-windows-msvc") {
+    let lower = target.to_ascii_lowercase();
+    if explicit_maturin.is_some()
+        || !crate::core::TargetTriple::from_triple(&lower)
+            .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+    {
         return None;
     }
     Some("0")

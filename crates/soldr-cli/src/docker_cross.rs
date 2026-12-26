@@ -99,7 +99,8 @@ pub(crate) fn should_delegate_to_docker(host: Host, target: &str, env: &EnvSnaps
     if host != Host::Windows {
         return false;
     }
-    target.ends_with("-unknown-linux-gnu")
+    crate::core::TargetTriple::parse_ignoring_glibc_floor(target)
+        .is_ok_and(crate::core::TargetTriple::is_linux_gnu)
 }
 
 /// The version of soldr to install inside the container.

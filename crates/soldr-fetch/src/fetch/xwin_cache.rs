@@ -65,9 +65,13 @@ const CASE_INSENSITIVE_ALIASES_STAMP: &str = ".case-aliases-insensitive-v1";
 pub(super) fn xwin_bundle_spec(
     target_triple: &str,
 ) -> Result<(&'static str, &'static str), SoldrError> {
-    match target_triple {
-        "x86_64-pc-windows-msvc" => Ok((XWIN_CACHE_X86_64_URL, XWIN_CACHE_X86_64_SHA256)),
-        "aarch64-pc-windows-msvc" => Ok((XWIN_CACHE_AARCH64_URL, XWIN_CACHE_AARCH64_SHA256)),
+    match crate::core::TargetTriple::from_triple(target_triple) {
+        Ok(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC) => {
+            Ok((XWIN_CACHE_X86_64_URL, XWIN_CACHE_X86_64_SHA256))
+        }
+        Ok(crate::core::TargetTriple::AARCH64_PC_WINDOWS_MSVC) => {
+            Ok((XWIN_CACHE_AARCH64_URL, XWIN_CACHE_AARCH64_SHA256))
+        }
         _ => Err(SoldrError::UnsupportedPlatform(format!(
             "ensure_xwin_cache: no managed xwin bundle for triple {target_triple}; \
              supported: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc"

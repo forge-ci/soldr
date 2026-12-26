@@ -89,7 +89,7 @@ pub struct InstallArgs {
     pub features: Vec<String>,
     /// Target triple to build/install for. Defaults to the host triple.
     #[arg(long, value_name = "TRIPLE")]
-    pub target_triple: Option<String>,
+    pub target_triple: Option<TargetTriple>,
 
     // ---- OTHER ----
     /// Install root override (the PATH bin dir). Defaults to
@@ -221,8 +221,8 @@ async fn lookup_prebuilt(
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 async fn resolve(args: &InstallArgs, paths: &SoldrPaths) -> Result<ResolvedInstall, SoldrError> {
     let target = target::classify(&args.target)?;
-    let triple = match &args.target_triple {
-        Some(t) => TargetTriple::from_triple(t)?.triple(),
+    let triple = match args.target_triple {
+        Some(t) => t.triple(),
         None => TargetTriple::detect()?.triple(),
     };
     let form = if args.prebuilt {

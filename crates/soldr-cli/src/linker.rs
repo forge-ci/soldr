@@ -188,7 +188,23 @@ pub use crate::linker_project::{
     ProjectLinkerSelection, ReldCargoConfig,
 };
 
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_target_triple_string_ops))]
 pub(crate) fn target_kind(target: &str) -> TargetKind {
+    if let Ok(parsed) = crate::core::TargetTriple::parse_ignoring_glibc_floor(target) {
+        if parsed.is_windows_msvc() {
+            return TargetKind::WindowsMsvc;
+        }
+        if parsed.is_windows_gnu() {
+            return TargetKind::WindowsGnu;
+        }
+        if parsed.is_darwin() {
+            return TargetKind::Apple;
+        }
+        if parsed.is_linux() {
+            return TargetKind::Linux;
+        }
+    }
+    // Edge fallback for non-canonical triples (e.g. 32-bit, iOS, armv7).
     if target.contains("-windows-msvc") {
         TargetKind::WindowsMsvc
     } else if target.contains("-windows-gnu") {
@@ -766,7 +782,10 @@ fn effective_target(args: &[String], host: &str) -> String {
 /// elsewhere, and stripping it there would silently forfeit the fast linker
 /// for every derive crate.
 pub fn strip_fast_linker_for_proc_macro<'a>(args: &'a [String], host: &str) -> Cow<'a, [String]> {
-    if !builds_a_proc_macro(args) || !effective_target(args, host).ends_with("-pc-windows-msvc") {
+    if !builds_a_proc_macro(args)
+        || !crate::core::TargetTriple::from_triple(&effective_target(args, host))
+            .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+    {
         return Cow::Borrowed(args);
     }
     let mut out: Vec<String> = Vec::with_capacity(args.len());

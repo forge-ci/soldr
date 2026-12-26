@@ -864,7 +864,7 @@ struct WorkspaceIdentity {
     parent_shas: Vec<String>,
     tree_hash: String,
     toolchain_hash: String,
-    target_triple: String,
+    target_triple: crate::core::TargetSpec,
     lockfile_hash: String,
     compat_key: String,
 }
@@ -878,8 +878,8 @@ fn workspace_identity(workspace: &Path) -> WorkspaceIdentity {
         None => (String::new(), String::new(), Vec::new()),
     };
     let target_triple = TargetTriple::detect_in_dir(workspace)
-        .map(|t| t.to_string())
-        .unwrap_or_else(|_| "unknown".to_string());
+        .map(crate::core::TargetSpec::from)
+        .unwrap_or_else(|_| crate::core::TargetSpec::from_stored("unknown"));
     let toolchain_hash = compute_toolchain_hash(workspace);
     let lockfile_hash = compute_lockfile_hash(workspace);
     let zccache_compat = backend::compatibility();

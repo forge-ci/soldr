@@ -299,10 +299,8 @@ fn foreign_target_passthrough_needs_hint(
     }
     // Only hint for target families soldr actually manages a C toolchain
     // for — an exotic triple gets whatever cargo does today, unhinted.
-    let managed_family = triple.ends_with("-unknown-linux-gnu")
-        || triple.ends_with("-unknown-linux-musl")
-        || triple.ends_with("-pc-windows-gnu")
-        || triple.ends_with("-apple-darwin");
+    let managed_family = crate::core::TargetTriple::parse_ignoring_glibc_floor(triple)
+        .is_ok_and(|t| t.is_linux_gnu() || t.is_linux_musl() || t.is_windows_gnu() || t.is_darwin());
     if !managed_family {
         return false;
     }

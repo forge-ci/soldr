@@ -1,0 +1,34 @@
+error: struct field `link_mode` has closed-set suffix `_mode` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420)
+  --> $DIR/disallowed_stringly_fields.rs:3:5
+   |
+LL |     link_mode: &'static str,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_stringly_closed_set_struct_field)]` on by default
+
+error: struct field `target_triple` has closed-set suffix `_triple` with a stringly type; use `soldr_core::core::TargetTriple` (soldr#5420)
+  --> $DIR/disallowed_stringly_fields.rs:4:5
+   |
+LL |     target_triple: String,
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+error: struct field `driver_mode` has closed-set suffix `_mode` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420)
+  --> $DIR/disallowed_stringly_fields.rs:5:5
+   |
+LL |     driver_mode: Option<String>,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: struct field `soldr_outcome` has closed-set suffix `_outcome` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420)
+  --> $DIR/disallowed_stringly_fields.rs:6:5
+   |
+LL |     soldr_outcome: String,
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+error: struct field `codegen_backend` has closed-set suffix `_backend` with a stringly type; use a typed domain enum (with `Serialize`/`Deserialize` if persisted or serialized) (soldr#5420)
+  --> $DIR/disallowed_stringly_fields.rs:7:5
+   |
+LL |     codegen_backend: Option<&'static str>,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 5 previous errors
+

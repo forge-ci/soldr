@@ -117,7 +117,7 @@ fn toolchain_bin_cache_disabled() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ToolchainBinCacheScope {
     rustup_home: PathBuf,
-    host_triple: String,
+    host_triple: TargetTriple,
 }
 
 impl ToolchainBinCacheScope {
@@ -129,12 +129,12 @@ impl ToolchainBinCacheScope {
     fn current() -> Option<Self> {
         Self::from_home(
             crate::toolchain::effective_rustup_home()?,
-            TargetTriple::host().ok()?.triple().to_string(),
+            TargetTriple::host().ok()?,
             &std::env::current_dir().ok()?,
         )
     }
 
-    fn from_home(rustup_home: PathBuf, host_triple: String, cwd: &Path) -> Option<Self> {
+    fn from_home(rustup_home: PathBuf, host_triple: TargetTriple, cwd: &Path) -> Option<Self> {
         let absolute = if rustup_home.is_absolute() {
             rustup_home
         } else {
@@ -151,7 +151,7 @@ impl ToolchainBinCacheScope {
         let mut hasher = Sha256Hasher::new();
         hasher.update(self.rustup_home.to_string_lossy().as_bytes());
         hasher.update([0]);
-        hasher.update(self.host_triple.as_bytes());
+        hasher.update(self.host_triple.as_str().as_bytes());
         hasher.finalize().to_hex()
     }
 }

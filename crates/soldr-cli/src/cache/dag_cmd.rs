@@ -223,7 +223,7 @@ pub(crate) fn run_cache_dag_command(
                 git_commit: commit,
                 git_tree_id: tree_id,
                 toolchain_hash,
-                target_triple,
+                target_triple: crate::core::TargetSpec::from_stored(&target_triple),
                 profile,
                 build_dir_layout: parse_build_dir_layout(&layout)?,
                 lockfile_hash,

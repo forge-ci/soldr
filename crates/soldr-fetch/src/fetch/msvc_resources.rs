@@ -55,7 +55,9 @@ pub async fn ensure(
     let resource = llvm_bin
         .join(format!("../lib/clang/{major}"))
         .canonicalize()?;
-    if target != "x86_64-pc-windows-msvc" {
+    if crate::core::TargetTriple::from_triple(target).ok()
+        != Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC)
+    {
         return Ok(resource);
     }
     // soldr#4319 / soldr#5123: reuse a verified resource tree from

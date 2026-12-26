@@ -24,7 +24,8 @@ pub(super) async fn inject(
             // it may only be applied when the crate claiming
             // `links = "lzma"` is the one the bundle matches. Same
             // reasoning as the mimalloc gate; see soldr#2142.
-            if target_triple.contains("-unknown-linux-")
+            if crate::core::TargetTriple::parse_ignoring_glibc_floor(target_triple)
+                .is_ok_and(crate::core::TargetTriple::is_linux)
                 && links_provider::resolve(
                     &std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
                     "lzma",

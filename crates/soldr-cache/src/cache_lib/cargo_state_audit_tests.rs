@@ -87,7 +87,13 @@ fn reverse_audit_surfaces_cargo_dirty_despite_zccache_hit() {
     assert_eq!(report.soldr_hit_count, 2);
     assert_eq!(report.anomalies.len(), 2);
     assert_eq!(report.anomalies[0].crate_name, "alpha");
-    assert_eq!(report.anomalies[0].classification, "mtime_skew_false_dirty");
+    assert_eq!(
+        report.anomalies[0].classification,
+        soldr_core::core::ReverseAnomalyClassification::MtimeSkewFalseDirty
+    );
     assert_eq!(report.anomalies[1].crate_name, "beta");
-    assert_eq!(report.anomalies[1].classification, "env_noise_false_dirty");
+    assert_eq!(
+        report.anomalies[1].classification,
+        soldr_core::core::ReverseAnomalyClassification::EnvNoiseFalseDirty
+    );
 }

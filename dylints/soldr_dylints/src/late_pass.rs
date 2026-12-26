@@ -15,8 +15,9 @@ use rustc_span::{symbol::Symbol, FileName, RemapPathScopeComponents, Span};
 use crate::{
     ban_direct_rustc_wrapper_env_mutation, ban_direct_state_db_open_in_cli, ban_raw_command_new,
     ban_raw_ipc_transport, ban_raw_local_socket_name, ban_raw_network_access, ban_raw_pid_signal,
-    ban_raw_process_creation, ban_raw_sync_primitive, ban_sqlite_open_in_loop,
-    ban_swallowed_child_stdio,
+    ban_raw_process_creation, ban_raw_std_env_consts_cmp, ban_raw_sync_primitive,
+    ban_raw_target_triple_string_ops, ban_sqlite_open_in_loop,
+    ban_stringly_closed_set_struct_field, ban_swallowed_child_stdio,
 };
 
 /// Every lint the merged pass emits. `register_lints` registers exactly this
@@ -31,14 +32,17 @@ pub(crate) fn late_lints() -> LintVec {
         ban_raw_network_access::BAN_RAW_NETWORK_ACCESS,
         ban_raw_pid_signal::BAN_RAW_PID_SIGNAL,
         ban_raw_process_creation::BAN_RAW_PROCESS_CREATION,
+        ban_raw_std_env_consts_cmp::BAN_RAW_STD_ENV_CONSTS_CMP,
         ban_raw_sync_primitive::BAN_RAW_SYNC_PRIMITIVE,
         ban_raw_sync_primitive::BAN_PRODUCTION_BARRIER,
         ban_raw_sync_primitive::BAN_BLOCKING_IN_RAYON,
         ban_raw_sync_primitive::BAN_LONG_CHILD_INTERNAL_SYNC,
         ban_raw_sync_primitive::BAN_DISCARDED_WAIT_RESULT,
         ban_raw_sync_primitive::BAN_BLOCKING_IN_ASYNC,
+        ban_raw_target_triple_string_ops::BAN_RAW_TARGET_TRIPLE_STRING_OPS,
         ban_swallowed_child_stdio::BAN_SWALLOWED_CHILD_STDIO,
         ban_sqlite_open_in_loop::BAN_SQLITE_OPEN_IN_LOOP,
+        ban_stringly_closed_set_struct_field::BAN_STRINGLY_CLOSED_SET_STRUCT_FIELD,
     ]
 }
 
@@ -96,7 +100,12 @@ impl ExprCtx<'_, '_> {
 pub(crate) fn kind_is_linted(kind: &ExprKind<'_>) -> bool {
     matches!(
         kind,
-        ExprKind::MethodCall(..) | ExprKind::Path(..) | ExprKind::Struct(..) | ExprKind::Call(..)
+        ExprKind::MethodCall(..)
+            | ExprKind::Path(..)
+            | ExprKind::Struct(..)
+            | ExprKind::Call(..)
+            | ExprKind::Binary(..)
+            | ExprKind::Match(..)
     )
 }
 
@@ -124,13 +133,16 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
         ban_raw_network_access::check_expr(&ctx);
         ban_raw_pid_signal::check_expr(&ctx);
         ban_raw_process_creation::check_expr(&ctx);
+        ban_raw_std_env_consts_cmp::check_expr(&ctx);
         ban_raw_sync_primitive::check_expr(&ctx);
+        ban_raw_target_triple_string_ops::check_expr(&ctx);
         ban_swallowed_child_stdio::check_expr(&ctx);
         ban_sqlite_open_in_loop::check_expr(&ctx);
     }
 
     fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
         ban_raw_process_creation::check_item(cx, item);
+        ban_stringly_closed_set_struct_field::check_item(cx, item);
     }
 
     fn check_local(&mut self, cx: &LateContext<'tcx>, local: &'tcx LetStmt<'tcx>) {
@@ -178,8 +190,11 @@ const LATE_LINT_MODULES: &[&str] = &[
     "ban_raw_network_access",
     "ban_raw_pid_signal",
     "ban_raw_process_creation",
+    "ban_raw_std_env_consts_cmp",
     "ban_raw_sync_primitive",
+    "ban_raw_target_triple_string_ops",
     "ban_sqlite_open_in_loop",
+    "ban_stringly_closed_set_struct_field",
     "ban_swallowed_child_stdio",
 ];
 
@@ -194,7 +209,8 @@ fn merged_pass_carries_every_late_lint() {
         let path = entry.expect("dir entry").path();
         let text = std::fs::read_to_string(&path).expect("read lint source");
         if path.file_name().is_some_and(|name| name != "late_pass.rs")
-            && text.contains("pub(crate) fn check_expr(ctx: &ExprCtx")
+            && (text.contains("pub(crate) fn check_expr(ctx: &ExprCtx")
+                || text.contains("pub(crate) fn check_item<'tcx>("))
         {
             declared.push(
                 path.file_stem()
@@ -229,10 +245,20 @@ fn merged_pass_carries_every_late_lint() {
 
     let pass = std::fs::read_to_string(src.join("late_pass.rs")).expect("read late_pass.rs");
     for module in LATE_LINT_MODULES {
-        assert!(
-            pass.contains(&format!("{module}::check_expr(&ctx);")),
-            "SoldrLatePass::check_expr does not call {module}"
-        );
+        let text =
+            std::fs::read_to_string(src.join(format!("{module}.rs"))).expect("read lint module");
+        if text.contains("pub(crate) fn check_expr(ctx: &ExprCtx") {
+            assert!(
+                pass.contains(&format!("{module}::check_expr(&ctx);")),
+                "SoldrLatePass::check_expr does not call {module}"
+            );
+        }
+        if text.contains("pub(crate) fn check_item<'tcx>(") {
+            assert!(
+                pass.contains(&format!("{module}::check_item(cx, item);")),
+                "SoldrLatePass::check_item does not call {module}"
+            );
+        }
     }
     assert!(
         pass.contains("ban_raw_sync_primitive::check_local(cx, local);"),

@@ -109,12 +109,10 @@ fn auto_shape_for_target(target_triple: Option<&str>) -> AppleSdkShape {
     let Some(triple) = target_triple else {
         return AppleSdkShape::Universal2;
     };
-    if triple.starts_with("x86_64-apple-darwin") {
-        AppleSdkShape::ThinX86_64
-    } else if triple.starts_with("aarch64-apple-darwin") {
-        AppleSdkShape::ThinAArch64
-    } else {
-        AppleSdkShape::Universal2
+    match crate::core::TargetTriple::from_triple(triple) {
+        Ok(crate::core::TargetTriple::X86_64_APPLE_DARWIN) => AppleSdkShape::ThinX86_64,
+        Ok(crate::core::TargetTriple::AARCH64_APPLE_DARWIN) => AppleSdkShape::ThinAArch64,
+        _ => AppleSdkShape::Universal2,
     }
 }
 

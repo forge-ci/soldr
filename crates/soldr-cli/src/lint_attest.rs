@@ -44,7 +44,7 @@ struct Work {
 #[derive(Serialize)]
 struct ClientWork {
     v: u32,
-    kind: &'static str,
+    kind: crate::core::LintAttestStep,
     checks: Vec<ClientCheck>,
     digest: String,
 }
@@ -144,7 +144,7 @@ fn parse(value: &toml::Value, host: &str) -> Result<(Vec<Work>, Vec<String>), So
         .iter()
         .map(|target| {
             crate::target_alias::resolve_soldr_target_for_host(target, host)
-                .map(|v| v.rust_triple)
+                .map(|v| v.rust_triple.triple())
                 .map_err(|err| err.into_soldr_error(crate::target_alias::TargetSurface::Lint))
         })
         .collect::<Result<_, _>>()?;
@@ -291,7 +291,7 @@ fn client_work(work: &[Work]) -> Result<ClientWork, SoldrError> {
     let bytes = serde_json::to_vec(&checks).map_err(error)?;
     Ok(ClientWork {
         v: 1,
-        kind: "client-work",
+        kind: crate::core::LintAttestStep::ClientWork,
         checks,
         digest: Sha256Hasher::digest(bytes).to_hex(),
     })

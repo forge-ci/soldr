@@ -9,17 +9,21 @@
 //! runtime rustc probing.
 
 use std::path::Path;
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::toolchain_resolve::{detect_runtime_rustc_triple, read_explicit_target_override};
 use super::SoldrError;
+use crate::platform::host::facts::{HostArch, HostLibc, HostOs};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Arch {
     X86_64,
     Aarch64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[allow(clippy::enum_variant_names)] // `MacOs` ends with `Os` by design — it's the canonical Rust spelling.
 pub enum Os {
     Linux,
@@ -27,7 +31,7 @@ pub enum Os {
     Windows,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Env {
     Gnu,
     Musl,
@@ -35,14 +39,98 @@ pub enum Env {
     None,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TargetTriple {
     pub arch: Arch,
     pub os: Os,
     pub env: Env,
 }
 
+/// Soldr's canonical 9-target list as typed [`TargetTriple`] values.
+/// Order matches [`super::CANONICAL_TARGETS`] byte-for-byte.
+pub const CANONICAL_TARGET_TRIPLES: &[TargetTriple] = &[
+    TargetTriple::X86_64_PC_WINDOWS_MSVC,
+    TargetTriple::X86_64_PC_WINDOWS_GNU,
+    TargetTriple::AARCH64_PC_WINDOWS_MSVC,
+    TargetTriple::X86_64_APPLE_DARWIN,
+    TargetTriple::AARCH64_APPLE_DARWIN,
+    TargetTriple::X86_64_UNKNOWN_LINUX_GNU,
+    TargetTriple::AARCH64_UNKNOWN_LINUX_GNU,
+    TargetTriple::X86_64_UNKNOWN_LINUX_MUSL,
+    TargetTriple::AARCH64_UNKNOWN_LINUX_MUSL,
+];
+
 impl TargetTriple {
+    pub const X86_64_PC_WINDOWS_MSVC: Self = Self {
+        arch: Arch::X86_64,
+        os: Os::Windows,
+        env: Env::Msvc,
+    };
+    pub const X86_64_PC_WINDOWS_GNU: Self = Self {
+        arch: Arch::X86_64,
+        os: Os::Windows,
+        env: Env::Gnu,
+    };
+    pub const AARCH64_PC_WINDOWS_MSVC: Self = Self {
+        arch: Arch::Aarch64,
+        os: Os::Windows,
+        env: Env::Msvc,
+    };
+    pub const AARCH64_PC_WINDOWS_GNU: Self = Self {
+        arch: Arch::Aarch64,
+        os: Os::Windows,
+        env: Env::Gnu,
+    };
+    pub const X86_64_APPLE_DARWIN: Self = Self {
+        arch: Arch::X86_64,
+        os: Os::MacOs,
+        env: Env::None,
+    };
+    pub const AARCH64_APPLE_DARWIN: Self = Self {
+        arch: Arch::Aarch64,
+        os: Os::MacOs,
+        env: Env::None,
+    };
+    pub const X86_64_UNKNOWN_LINUX_GNU: Self = Self {
+        arch: Arch::X86_64,
+        os: Os::Linux,
+        env: Env::Gnu,
+    };
+    pub const AARCH64_UNKNOWN_LINUX_GNU: Self = Self {
+        arch: Arch::Aarch64,
+        os: Os::Linux,
+        env: Env::Gnu,
+    };
+    pub const X86_64_UNKNOWN_LINUX_MUSL: Self = Self {
+        arch: Arch::X86_64,
+        os: Os::Linux,
+        env: Env::Musl,
+    };
+    pub const AARCH64_UNKNOWN_LINUX_MUSL: Self = Self {
+        arch: Arch::Aarch64,
+        os: Os::Linux,
+        env: Env::Musl,
+    };
+
+    /// Resolve a supported host triple from typed `soldr-platform` host facts.
+    #[must_use]
+    pub const fn from_host_facts(os: HostOs, arch: HostArch, libc: HostLibc) -> Option<Self> {
+        let arch = match arch {
+            HostArch::X86_64 => Arch::X86_64,
+            HostArch::Aarch64 => Arch::Aarch64,
+            HostArch::Unknown(_) => return None,
+        };
+        let (os, env) = match os {
+            HostOs::Windows => (Os::Windows, Env::Msvc),
+            HostOs::MacOs => (Os::MacOs, Env::None),
+            HostOs::Linux => match libc {
+                HostLibc::Musl => (Os::Linux, Env::Musl),
+                HostLibc::Gnu | HostLibc::None => (Os::Linux, Env::Gnu),
+            },
+        };
+        Some(Self { arch, os, env })
+    }
+
     /// Detect the host triple for the currently-running soldr binary.
     ///
     /// Unlike [`TargetTriple::detect`], this intentionally ignores project
@@ -51,7 +139,7 @@ impl TargetTriple {
     /// match the runner that will execute them, not the Rust target being
     /// built.
     pub fn host() -> Result<Self, SoldrError> {
-        Self::from_triple(&compile_time_host_triple()?)
+        compile_time_host_triple()
     }
 
     /// Detect the active target for the current project context.
@@ -69,7 +157,7 @@ impl TargetTriple {
             return Self::from_triple(&triple);
         }
 
-        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        if crate::platform::host::facts::os() == HostOs::Windows {
             return Ok(Self {
                 arch: compile_time_arch()?,
                 os: Os::Windows,
@@ -81,7 +169,7 @@ impl TargetTriple {
             return Self::from_triple(&triple);
         }
 
-        Self::from_triple(&compile_time_fallback_triple()?)
+        compile_time_fallback_triple()
     }
 
     /// Parse a Rust target triple. Accepts only the exact supported triples
@@ -115,47 +203,152 @@ impl TargetTriple {
         Ok(Self { arch, os, env })
     }
 
+    /// Parse a Rust target triple, tolerating a trailing `.major.minor` glibc
+    /// floor suffix (e.g. `x86_64-unknown-linux-gnu.2.17`) on GNU Linux triples.
+    pub fn parse_ignoring_glibc_floor(raw: &str) -> Result<Self, SoldrError> {
+        let trimmed = raw.trim();
+        if let Ok(exact) = Self::from_triple(trimmed) {
+            return Ok(exact);
+        }
+        if let Some((base, suffix)) = trimmed.split_once('.') {
+            if !suffix.is_empty()
+                && suffix.starts_with(|c: char| c.is_ascii_digit())
+                && suffix.chars().all(|c| c.is_ascii_digit() || c == '.')
+            {
+                let parsed = Self::from_triple(base)?;
+                if parsed.is_linux_gnu() {
+                    return Ok(parsed);
+                }
+            }
+        }
+        Self::from_triple(trimmed)
+    }
+
+    /// Canonical static Rust target triple string, e.g. `"x86_64-pc-windows-msvc"`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match (self.arch, self.os, self.env) {
+            (Arch::X86_64, Os::Windows, Env::Msvc) => "x86_64-pc-windows-msvc",
+            (Arch::Aarch64, Os::Windows, Env::Msvc) => "aarch64-pc-windows-msvc",
+            (Arch::X86_64, Os::Windows, Env::Gnu) => "x86_64-pc-windows-gnu",
+            (Arch::Aarch64, Os::Windows, Env::Gnu) => "aarch64-pc-windows-gnu",
+            (Arch::X86_64, Os::Linux, Env::Gnu) => "x86_64-unknown-linux-gnu",
+            (Arch::Aarch64, Os::Linux, Env::Gnu) => "aarch64-unknown-linux-gnu",
+            (Arch::X86_64, Os::Linux, Env::Musl) => "x86_64-unknown-linux-musl",
+            (Arch::Aarch64, Os::Linux, Env::Musl) => "aarch64-unknown-linux-musl",
+            (Arch::X86_64, Os::MacOs, _) => "x86_64-apple-darwin",
+            (Arch::Aarch64, Os::MacOs, _) => "aarch64-apple-darwin",
+            (Arch::X86_64, _, _) => "x86_64-unknown-unknown",
+            (Arch::Aarch64, _, _) => "aarch64-unknown-unknown",
+        }
+    }
+
     /// Full Rust target triple, e.g. `x86_64-pc-windows-msvc`.
     pub fn triple(&self) -> String {
-        let arch = match self.arch {
-            Arch::X86_64 => "x86_64",
-            Arch::Aarch64 => "aarch64",
-        };
-        match (&self.os, &self.env) {
-            (Os::Windows, Env::Msvc) => format!("{arch}-pc-windows-msvc"),
-            (Os::Windows, Env::Gnu) => format!("{arch}-pc-windows-gnu"),
-            (Os::Linux, Env::Gnu) => format!("{arch}-unknown-linux-gnu"),
-            (Os::Linux, Env::Musl) => format!("{arch}-unknown-linux-musl"),
-            (Os::MacOs, _) => format!("{arch}-apple-darwin"),
-            _ => format!("{arch}-unknown-unknown"),
-        }
+        self.as_str().to_owned()
     }
 
-    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
-    pub fn archive_ext(&self) -> &'static str {
+    #[must_use]
+    pub const fn is_windows(self) -> bool {
+        matches!(self.os, Os::Windows)
+    }
+
+    #[must_use]
+    pub const fn is_windows_msvc(self) -> bool {
+        matches!((self.os, self.env), (Os::Windows, Env::Msvc))
+    }
+
+    #[must_use]
+    pub const fn is_windows_gnu(self) -> bool {
+        matches!((self.os, self.env), (Os::Windows, Env::Gnu))
+    }
+
+    #[must_use]
+    pub const fn is_darwin(self) -> bool {
+        matches!(self.os, Os::MacOs)
+    }
+
+    #[must_use]
+    pub const fn is_linux(self) -> bool {
+        matches!(self.os, Os::Linux)
+    }
+
+    #[must_use]
+    pub const fn is_linux_gnu(self) -> bool {
+        matches!((self.os, self.env), (Os::Linux, Env::Gnu))
+    }
+
+    #[must_use]
+    pub const fn is_linux_musl(self) -> bool {
+        matches!((self.os, self.env), (Os::Linux, Env::Musl))
+    }
+
+    #[must_use]
+    pub const fn is_x86_64(self) -> bool {
+        matches!(self.arch, Arch::X86_64)
+    }
+
+    #[must_use]
+    pub const fn is_aarch64(self) -> bool {
+        matches!(self.arch, Arch::Aarch64)
+    }
+
+    #[must_use]
+    pub const fn archive_ext(self) -> &'static str {
         match self.os {
             Os::Windows => "zip",
-            _ => "tar.gz",
+            Os::Linux | Os::MacOs => "tar.gz",
         }
     }
 
-    #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
-    pub fn binary_ext(&self) -> &'static str {
+    #[must_use]
+    pub const fn exe_suffix(self) -> &'static str {
         match self.os {
             Os::Windows => ".exe",
-            _ => "",
+            Os::Linux | Os::MacOs => "",
         }
+    }
+
+    #[must_use]
+    pub const fn binary_ext(self) -> &'static str {
+        self.exe_suffix()
+    }
+}
+
+impl AsRef<str> for TargetTriple {
+    fn as_ref(&self) -> &str {
+        self.as_str()
     }
 }
 
 impl std::fmt::Display for TargetTriple {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.triple())
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for TargetTriple {
+    type Err = SoldrError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_triple(s)
+    }
+}
+
+impl Serialize for TargetTriple {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for TargetTriple {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_triple(&raw).map_err(serde::de::Error::custom)
     }
 }
 
 pub(super) fn compile_time_arch() -> Result<Arch, SoldrError> {
-    use crate::platform::host::facts::HostArch;
     match crate::platform::host::facts::arch() {
         HostArch::X86_64 => Ok(Arch::X86_64),
         HostArch::Aarch64 => Ok(Arch::Aarch64),
@@ -166,7 +359,6 @@ pub(super) fn compile_time_arch() -> Result<Arch, SoldrError> {
 }
 
 pub(super) fn compile_time_host_os() -> Result<Os, SoldrError> {
-    use crate::platform::host::facts::HostOs;
     // Only the three supported OS trees compile at all (the crate's
     // cfg_select has no fallback), so this can never be anything else.
     match crate::platform::host::facts::os() {
@@ -176,41 +368,18 @@ pub(super) fn compile_time_host_os() -> Result<Os, SoldrError> {
     }
 }
 
-#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
-fn compile_time_fallback_triple() -> Result<String, SoldrError> {
-    let arch = match compile_time_arch()? {
-        Arch::X86_64 => "x86_64",
-        Arch::Aarch64 => "aarch64",
-    };
-    let triple = match compile_time_host_os()? {
-        Os::Windows => format!("{arch}-pc-windows-msvc"),
-        Os::MacOs => format!("{arch}-apple-darwin"),
-        Os::Linux => match crate::platform::host::facts::info().libc {
-            crate::platform::host::facts::HostLibc::Musl => format!("{arch}-unknown-linux-musl"),
-            _ => format!("{arch}-unknown-linux-gnu"),
-        },
-    };
-    Ok(triple)
+fn compile_time_fallback_triple() -> Result<TargetTriple, SoldrError> {
+    let info = crate::platform::host::facts::info();
+    TargetTriple::from_host_facts(info.os, info.arch, info.libc)
+        .ok_or_else(|| SoldrError::UnsupportedPlatform(format!("unsupported arch: {}", info.arch)))
 }
 
-#[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
-fn compile_time_host_triple() -> Result<String, SoldrError> {
-    let arch = match compile_time_arch()? {
-        Arch::X86_64 => "x86_64",
-        Arch::Aarch64 => "aarch64",
-    };
-    let triple = match compile_time_host_os()? {
-        Os::Windows => format!("{arch}-pc-windows-msvc"),
-        Os::MacOs => format!("{arch}-apple-darwin"),
-        Os::Linux => {
-            let env = match crate::platform::host::facts::libc() {
-                crate::platform::host::facts::HostLibc::Musl => "musl",
-                _ => "gnu",
-            };
-            format!("{arch}-unknown-linux-{env}")
-        }
-    };
-    Ok(triple)
+fn compile_time_host_triple() -> Result<TargetTriple, SoldrError> {
+    let os = crate::platform::host::facts::os();
+    let arch = crate::platform::host::facts::arch();
+    let libc = crate::platform::host::facts::libc();
+    TargetTriple::from_host_facts(os, arch, libc)
+        .ok_or_else(|| SoldrError::UnsupportedPlatform(format!("unsupported arch: {arch}")))
 }
 
 /// Pick the Linux libc to encode in the fallback target triple when no
@@ -339,10 +508,10 @@ mod tests {
         // Runtime arch: Windows runners come in x86_64 AND aarch64 on
         // GitHub Actions. Both are valid host triples — the test must
         // expect the runner's actual arch, not a hardcoded x86_64.
-        let expected_arch = if std::env::consts::ARCH == "x86_64" {
-            "x86_64"
-        } else {
-            "aarch64"
+        let expected_arch = match crate::platform::host::facts::arch() {
+            HostArch::X86_64 => "x86_64",
+            HostArch::Aarch64 => "aarch64",
+            HostArch::Unknown(other) => other,
         };
         assert_eq!(target.triple(), format!("{expected_arch}-pc-windows-msvc"));
     }
@@ -426,5 +595,45 @@ mod tests {
             }
         }
         assert!(TargetTriple::from_triple("  x86_64-unknown-linux-gnu\n").is_ok());
+    }
+
+    #[test]
+    fn canonical_target_triples_matches_canonical_targets_str_list() {
+        let from_typed: Vec<&str> = CANONICAL_TARGET_TRIPLES
+            .iter()
+            .map(|t| t.as_str())
+            .collect();
+        assert_eq!(from_typed, super::super::CANONICAL_TARGETS);
+    }
+
+    #[test]
+    fn predicates_and_serde_and_from_str_roundtrip() {
+        let msvc = TargetTriple::X86_64_PC_WINDOWS_MSVC;
+        assert!(msvc.is_windows());
+        assert!(msvc.is_windows_msvc());
+        assert!(!msvc.is_windows_gnu());
+        assert!(!msvc.is_darwin());
+        assert!(!msvc.is_linux());
+        assert!(msvc.is_x86_64());
+        assert!(!msvc.is_aarch64());
+        assert_eq!(msvc.exe_suffix(), ".exe");
+        assert_eq!(msvc.archive_ext(), "zip");
+
+        let musl: TargetTriple = "aarch64-unknown-linux-musl".parse().unwrap();
+        assert!(musl.is_linux());
+        assert!(musl.is_linux_musl());
+        assert!(!musl.is_linux_gnu());
+        assert!(musl.is_aarch64());
+        assert_eq!(musl.exe_suffix(), "");
+        assert_eq!(musl.archive_ext(), "tar.gz");
+
+        let json = serde_json::to_string(&musl).unwrap();
+        assert_eq!(json, "\"aarch64-unknown-linux-musl\"");
+        let parsed: TargetTriple = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, musl);
+
+        let floor =
+            TargetTriple::parse_ignoring_glibc_floor("x86_64-unknown-linux-gnu.2.17").unwrap();
+        assert_eq!(floor, TargetTriple::X86_64_UNKNOWN_LINUX_GNU);
     }
 }

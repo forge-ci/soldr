@@ -470,11 +470,26 @@ pub enum TargetKind {
     Unknown,
 }
 
-/// Classify a `--target` value or a bare token.
+/// Classify a `--target` value or a bare token from arbitrary CI workflow YAML.
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_target_triple_string_ops))]
 pub fn classify_triple(value: &str) -> TargetKind {
     let v = value.trim_matches(|c| c == '"' || c == '\'' || c == '=');
     if v.contains("${{") || v.contains('$') || v.contains("{{") {
         return TargetKind::Placeholder;
+    }
+    if let Ok(parsed) = crate::core::TargetTriple::parse_ignoring_glibc_floor(v) {
+        if parsed.is_darwin() {
+            return TargetKind::Apple;
+        }
+        if parsed.is_windows_msvc() {
+            return TargetKind::WindowsMsvc;
+        }
+        if parsed.is_windows_gnu() {
+            return TargetKind::WindowsGnu;
+        }
+        if parsed.is_linux() {
+            return TargetKind::Linux;
+        }
     }
     if v.contains("-apple-darwin") || v.contains("-apple-ios") || v.contains("-apple-") {
         return TargetKind::Apple;

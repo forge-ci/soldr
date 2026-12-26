@@ -380,7 +380,8 @@ fn add_link_self_contained_flag(prep: &mut BlessedPrep, base: &str, upper: &str)
 /// Unknown targets default to omitting the flag because passing it where it
 /// is unsupported is a hard error.
 fn supports_link_self_contained(base_triple: &str) -> bool {
-    base_triple == "x86_64-unknown-linux-gnu"
+    crate::core::TargetTriple::from_triple(base_triple).ok()
+        == Some(crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU)
 }
 
 // soldr#2519 removed `should_prepare_managed_linux`. It gated the Zig-backed
@@ -668,7 +669,7 @@ pub(crate) fn resolve_prepare_targets(
             .into_iter()
             .map(|input| {
                 crate::target_alias::resolve_soldr_target(&input)
-                    .map(|resolved| resolved.rust_triple)
+                    .map(|resolved| resolved.rust_triple.triple())
                     .map_err(|error| {
                         error.into_soldr_error(crate::target_alias::TargetSurface::Prepare)
                     })
@@ -867,7 +868,10 @@ fn plan_for_host(target: &str, _host: &str) -> Result<TargetPlan, SoldrError> {
             path_prepend: true,
             keys,
         },
-        supported_operations: if canonical && target == "x86_64-pc-windows-gnu" {
+        supported_operations: if canonical
+            && crate::core::TargetTriple::from_triple(target).ok()
+                == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_GNU)
+        {
             // The canonical GNU target has compiler, linker, sysroot, and
             // native replay coverage. It deliberately has no GNU-compatible
             // Python sysroot, so PEP 517 surfaces must not be advertised.

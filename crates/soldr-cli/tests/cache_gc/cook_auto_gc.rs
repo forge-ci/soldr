@@ -31,7 +31,7 @@ fn now_ms() -> u64 {
 fn make_key(seed: u8) -> CookKey {
     CookKey {
         recipe_hash: [seed; 32],
-        target_triple: "x86_64-unknown-linux-gnu".into(),
+        target_triple: soldr_cli::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into(),
         profile: "release".into(),
         channel: "1.94.1".into(),
         rustc_version: "rustc 1.94.1 (test)".into(),

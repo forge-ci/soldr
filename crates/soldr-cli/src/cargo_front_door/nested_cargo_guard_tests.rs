@@ -40,7 +40,7 @@ fn a_build_script_nested_build_on_the_outer_target_is_a_hazard() {
     assert_eq!(hazard.nested_pid, 300);
     assert_eq!(hazard.lock_holder_pid, ROOT);
     assert_eq!(hazard.phase_pid, 200);
-    assert_eq!(hazard.phase_kind, "build script");
+    assert_eq!(hazard.phase_kind, NestedPhaseKind::BuildScript);
     assert_eq!(hazard.exe_name, "cargo");
     assert_eq!(hazard.verb, "build");
     assert_eq!(hazard.head, "build -p helper");
@@ -244,7 +244,7 @@ fn a_compiler_is_a_lock_held_phase_with_its_out_dir_as_evidence() {
         argv(&["cargo", "build", "--target-dir", TARGET]),
     );
     let hazard = hazard(tree.assess(300, &no_cwd));
-    assert_eq!(hazard.phase_kind, "compiler");
+    assert_eq!(hazard.phase_kind, NestedPhaseKind::Compiler);
     assert_eq!(hazard.reason, HazardReason::SameTarget);
     tree.exited(300);
     tree.started(

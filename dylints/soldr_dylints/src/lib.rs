@@ -19,8 +19,11 @@ mod ban_raw_local_socket_name;
 mod ban_raw_network_access;
 mod ban_raw_pid_signal;
 mod ban_raw_process_creation;
+mod ban_raw_std_env_consts_cmp;
 mod ban_raw_sync_primitive;
+mod ban_raw_target_triple_string_ops;
 mod ban_sqlite_open_in_loop;
+mod ban_stringly_closed_set_struct_field;
 mod ban_swallowed_child_stdio;
 mod late_pass;
 
@@ -60,6 +63,9 @@ fn test_ui(lint: &str) {
         "ban_blocking_in_async",
         "ban_swallowed_child_stdio",
         "ban_sqlite_open_in_loop",
+        "ban_raw_target_triple_string_ops",
+        "ban_raw_std_env_consts_cmp",
+        "ban_stringly_closed_set_struct_field",
     ]
     .into_iter()
     .filter(|name| *name != lint)

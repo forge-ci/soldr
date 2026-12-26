@@ -26,6 +26,8 @@ pub mod canonical_targets;
 pub mod cargo_target_dir;
 pub mod clud;
 pub mod cpu_topology;
+/// soldr#5420 — shared closed-set domain enums (`OutputFormat`, `CacheOutcome`, etc.).
+pub mod domain_enums;
 /// soldr#4200 — central typed environment-variable key registry (`EnvKey`).
 pub mod env;
 pub mod env_family;
@@ -85,6 +87,7 @@ pub fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
+pub use crate::platform::host::facts::{HostArch, HostLibc, HostOs};
 pub use broker_types::{
     Blake3Digest, BoundedConcurrency, BrokerServiceName, BrokerVersion, InvalidBlake3Digest,
     InvalidBrokerServiceName, InvalidSessionId, InvalidVersionToken, ServiceVersion, SessionId,
@@ -92,6 +95,11 @@ pub use broker_types::{
 };
 pub use canonical_targets::{canonical_targets, is_canonical, CANONICAL_TARGETS};
 pub use clud::{running_under_clud, CLUD_SESSION_ENV_VAR};
+pub use domain_enums::{
+    CacheGcOutcome, CacheOutcome, CiTestStage, CodegenBackend, CompileBackend, CompileJobsSource,
+    DriverMode, LinkMode, LintAttestStep, OutputFormat, ReverseAnomalyClassification, ShimKind,
+    ZccacheBinarySource,
+};
 pub use env::{
     snapshot_vars, snapshot_vars_os, CommandEnvExt, EnvKey, EnvKeyMeta, EnvOwner, EnvParseError,
     EnvValue, EnvValueKind, EnvVisibility,
@@ -121,7 +129,7 @@ pub use scope::{
     SOLDR_TOOLCHAIN_LOWER_ENV_VAR,
 };
 pub use storage_kind::{SoldrStorageKind, StorageAccountingEntry};
-pub use target_triple::{Arch, Env, Os, TargetTriple};
+pub use target_triple::{Arch, Env, Os, TargetTriple, CANONICAL_TARGET_TRIPLES};
 pub use temp::{
     ensure_temp_root, ensure_temp_root_for, replace_file_with_dir, temp_root, temp_root_for,
     SOLDR_TMPDIR_ENV_VAR,

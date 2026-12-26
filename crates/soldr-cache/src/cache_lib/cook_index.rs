@@ -44,7 +44,7 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CookKey {
     pub recipe_hash: [u8; 32],
-    pub target_triple: String,
+    pub target_triple: soldr_core::core::TargetSpec,
     pub profile: String,
     pub channel: String,
     pub rustc_version: String,
@@ -110,7 +110,7 @@ pub fn ensure_initialized(db_path: &Path) -> Result<(), RegistryError> {
 fn cook_key_to_wire(key: &CookKey) -> proto::WireCookKey {
     proto::WireCookKey {
         recipe_hash: key.recipe_hash.to_vec(),
-        target_triple: key.target_triple.clone(),
+        target_triple: key.target_triple.triple(),
         profile: key.profile.clone(),
         channel: key.channel.clone(),
         rustc_version: key.rustc_version.clone(),
@@ -125,7 +125,7 @@ fn cook_key_from_wire(wire: proto::WireCookKey) -> Result<CookKey, WireDecodeErr
     recipe_hash.copy_from_slice(&wire.recipe_hash);
     Ok(CookKey {
         recipe_hash,
-        target_triple: wire.target_triple,
+        target_triple: soldr_core::core::TargetSpec::from_stored(&wire.target_triple),
         profile: wire.profile,
         channel: wire.channel,
         rustc_version: wire.rustc_version,
@@ -513,7 +513,7 @@ mod tests {
     fn sample_key(recipe_byte: u8) -> CookKey {
         CookKey {
             recipe_hash: [recipe_byte; 32],
-            target_triple: "x86_64-unknown-linux-gnu".into(),
+            target_triple: soldr_core::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into(),
             profile: "release".into(),
             channel: "1.94.1".into(),
             rustc_version: "rustc 1.94.1 (abcdef0)".into(),
@@ -558,9 +558,9 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let path = dir.path().join("cook.sqlite3");
         let mut a = sample_key(3);
-        a.target_triple = "x86_64-unknown-linux-gnu".into();
+        a.target_triple = soldr_core::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into();
         let mut b = sample_key(3);
-        b.target_triple = "aarch64-apple-darwin".into();
+        b.target_triple = soldr_core::core::TargetTriple::AARCH64_APPLE_DARWIN.into();
         upsert(&path, &a, &sample_entry(0xAA, 100, None)).expect("upsert a");
         upsert(&path, &b, &sample_entry(0xBB, 200, None)).expect("upsert b");
         let got_a = lookup(&path, &a).expect("lookup a").expect("hit a");
@@ -613,10 +613,11 @@ mod tests {
         let path = dir.path().join("cook.sqlite3");
         let origin = "https://github.com/zackees/soldr";
         let mut same_origin_diff_triple = sample_key(10);
-        same_origin_diff_triple.target_triple = "aarch64-apple-darwin".into();
+        same_origin_diff_triple.target_triple =
+            soldr_core::core::TargetTriple::AARCH64_APPLE_DARWIN.into();
         let same_origin_diff_triple_entry = sample_entry(0x11, 1, Some(origin));
         let mut diff_origin = sample_key(11);
-        diff_origin.target_triple = "x86_64-unknown-linux-gnu".into();
+        diff_origin.target_triple = soldr_core::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into();
         let diff_origin_entry = sample_entry(0x22, 1, Some("https://github.com/other/repo"));
         upsert(
             &path,
@@ -626,7 +627,7 @@ mod tests {
         .expect("upsert sodt");
         upsert(&path, &diff_origin, &diff_origin_entry).expect("upsert do");
         let mut miss = sample_key(12);
-        miss.target_triple = "x86_64-unknown-linux-gnu".into();
+        miss.target_triple = soldr_core::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into();
         let drift = drift_recipe_hashes(&path, &miss, Some(origin), 10).expect("drift");
         assert!(drift.is_empty());
     }

@@ -56,19 +56,10 @@ pub fn host_slug_for(host_triple: &str) -> Option<&'static str> {
 /// and falls through — the miss is the mechanism, not an error path
 /// we need to special-case).
 pub fn current_host_triple() -> &'static str {
-    use crate::platform::host::facts::{arch, libc, os, HostArch, HostLibc, HostOs};
+    use crate::platform::host::facts::{arch, libc, os};
 
-    match (os(), arch(), libc()) {
-        (HostOs::Windows, HostArch::X86_64, _) => "x86_64-pc-windows-msvc",
-        (HostOs::Windows, HostArch::Aarch64, _) => "aarch64-pc-windows-msvc",
-        (HostOs::MacOs, HostArch::X86_64, _) => "x86_64-apple-darwin",
-        (HostOs::MacOs, HostArch::Aarch64, _) => "aarch64-apple-darwin",
-        (HostOs::Linux, HostArch::X86_64, HostLibc::Musl) => "x86_64-unknown-linux-musl",
-        (HostOs::Linux, HostArch::Aarch64, HostLibc::Musl) => "aarch64-unknown-linux-musl",
-        (HostOs::Linux, HostArch::X86_64, _) => "x86_64-unknown-linux-gnu",
-        (HostOs::Linux, HostArch::Aarch64, _) => "aarch64-unknown-linux-gnu",
-        _ => "unsupported-host",
-    }
+    crate::core::TargetTriple::from_host_facts(os(), arch(), libc())
+        .map_or("unsupported-host", crate::core::TargetTriple::as_str)
 }
 
 /// Assets-branch URL for the cmake bundle. Catalogue layout:

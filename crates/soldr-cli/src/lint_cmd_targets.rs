@@ -63,8 +63,9 @@ pub(super) fn resolve_target_triples(raw: &[String]) -> Result<Vec<String>, Sold
         if target.rust_triple == host {
             continue;
         }
-        if !resolved.contains(&target.rust_triple) {
-            resolved.push(target.rust_triple);
+        let triple = target.rust_triple.triple();
+        if !resolved.contains(&triple) {
+            resolved.push(triple);
         }
     }
     Ok(resolved)

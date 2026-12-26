@@ -6,7 +6,7 @@ fn stage(name: &str, domain: &'static str, command: &[&str]) -> Stage {
     Stage {
         name: name.into(),
         domain,
-        kind: "policy",
+        kind: crate::core::CiTestStage::Policy,
         command: command.iter().map(|part| (*part).to_string()).collect(),
         working_directory: String::new(),
         depends_on: Vec::new(),

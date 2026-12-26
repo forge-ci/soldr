@@ -768,7 +768,10 @@ async fn apply_child_path_and_target(
         pyo3_plan.emit_diagnostic();
         pyo3_plan.apply_to_command(command)?;
     }
-    let native_cache_target = known_cargo_target.filter(|target| target.ends_with("-apple-darwin"));
+    let native_cache_target = known_cargo_target.filter(|target| {
+        crate::core::TargetTriple::from_triple(target)
+            .is_ok_and(crate::core::TargetTriple::is_darwin)
+    });
 
     let targets: Vec<_> = subcommand::cargo_args_targets(args).collect();
     if targets.len() > 1 {

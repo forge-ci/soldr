@@ -5,7 +5,7 @@ fn sample_key(tree: &str) -> SnapshotKey {
         repo: "forge-ci/soldr".into(),
         tree_hash: tree.into(),
         toolchain_hash: "rustc-1.98.1-abc123".into(),
-        target_triple: "x86_64-unknown-linux-gnu".into(),
+        target_triple: soldr_core::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU.into(),
         feature_set: BTreeSet::from(["default".into()]),
         lockfile_hash: "lock-sha-001".into(),
         dylint_driver_abi: Some("nightly-2026-08-01-dylint-4.1.0".into()),

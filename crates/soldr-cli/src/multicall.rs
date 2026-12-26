@@ -432,13 +432,17 @@ fn argv_has_msvc_target(args: &[OsString]) -> bool {
     while let Some(arg) = iter.next() {
         let arg = arg.to_string_lossy();
         if let Some(triple) = arg.strip_prefix("--target=") {
-            if triple.ends_with("-pc-windows-msvc") {
+            if crate::core::TargetTriple::from_triple(triple)
+                .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+            {
                 return true;
             }
         }
         if arg == "--target" {
             if let Some(next) = iter.peek() {
-                if next.to_string_lossy().ends_with("-pc-windows-msvc") {
+                if crate::core::TargetTriple::from_triple(&next.to_string_lossy())
+                    .is_ok_and(crate::core::TargetTriple::is_windows_msvc)
+                {
                     return true;
                 }
             }

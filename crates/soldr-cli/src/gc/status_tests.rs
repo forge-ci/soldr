@@ -102,7 +102,7 @@ fn summarize_auto_gc_log_counts_only_last_24h_passes_deferrals_and_reclaimed_byt
     assert_eq!(summary.deferred_build_active_24h, 1);
     assert_eq!(summary.bytes_reclaimed_24h, 3072);
     assert_eq!(summary.last_pass_unix, Some(recent + 63));
-    assert_eq!(summary.last_pass_status.as_deref(), Some("completed"));
+    assert_eq!(summary.last_pass_status, Some(AutoGcPassStatus::Completed));
 }
 
 #[test]

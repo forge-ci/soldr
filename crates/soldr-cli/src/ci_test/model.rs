@@ -15,21 +15,7 @@ use serde::Serialize;
 // the plan carries the measurements it came from.
 pub(crate) const PLAN_SCHEMA_VERSION: u32 = 6;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OutputFormat {
-    Human,
-    Json,
-}
-
-impl OutputFormat {
-    pub(crate) fn parse(value: &str) -> Option<Self> {
-        match value {
-            "human" | "text" => Some(Self::Human),
-            "json" => Some(Self::Json),
-            _ => None,
-        }
-    }
-}
+pub(crate) use crate::core::OutputFormat;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Scope {
@@ -100,8 +86,8 @@ pub(crate) struct CiTestPlan {
     pub(crate) command: &'static str,
     pub(crate) workspace_root: String,
     pub(crate) workspace_metadata: WorkspaceMetadata,
-    pub(crate) host_triple: String,
-    pub(crate) target_triple: String,
+    pub(crate) host_triple: crate::core::TargetSpec,
+    pub(crate) target_triple: crate::core::TargetSpec,
     pub(crate) no_run: bool,
     pub(crate) skip_attested_lint: bool,
     pub(crate) archive_file: Option<String>,
@@ -164,7 +150,7 @@ pub(crate) struct CompileDomain {
     pub(crate) compiler_release: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) compiler_commit: Option<String>,
-    pub(crate) target_triple: String,
+    pub(crate) target_triple: crate::core::TargetSpec,
     pub(crate) target_directory: String,
     pub(crate) profile: &'static str,
     pub(crate) rustflags: Option<String>,
@@ -176,7 +162,7 @@ pub(crate) struct CompileDomain {
 pub(crate) struct Stage {
     pub(crate) name: String,
     pub(crate) domain: &'static str,
-    pub(crate) kind: &'static str,
+    pub(crate) kind: crate::core::CiTestStage,
     pub(crate) command: Vec<String>,
     pub(crate) working_directory: String,
     pub(crate) depends_on: Vec<String>,

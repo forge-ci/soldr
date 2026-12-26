@@ -24,11 +24,7 @@ pub(crate) fn install_root(paths: &SoldrPaths, root_override: Option<&Path>) -> 
 /// `.exe` on Windows targets, empty otherwise. Mirrors
 /// `build_from_source_cmd::binary_ext_for_triple`.
 pub(crate) fn binary_ext_for_triple(triple: &str) -> &'static str {
-    if triple.contains("-pc-windows-") {
-        ".exe"
-    } else {
-        ""
-    }
+    crate::core::TargetTriple::from_triple(triple).map_or("", crate::core::TargetTriple::exe_suffix)
 }
 
 /// Placement outcome: the final on-PATH binary path.

@@ -121,7 +121,7 @@ struct CacheGcOutput {
     schema_version: u32,
     command: &'static str,
     /// `"ran"` or `"daemon_live"`.
-    outcome: &'static str,
+    outcome: crate::core::CacheGcOutcome,
     daemon_pid: Option<u32>,
     maintenance: Option<MaintenanceStatus>,
     stats: CacheStatsOutput,
@@ -135,7 +135,7 @@ pub(crate) async fn run_cache_gc_command(json: bool) -> Result<(), SoldrError> {
             return print_json(&CacheGcOutput {
                 schema_version: JSON_SCHEMA_VERSION,
                 command: "cache gc",
-                outcome: "daemon_live",
+                outcome: crate::core::CacheGcOutcome::DaemonLive,
                 daemon_pid: Some(pid),
                 maintenance: None,
                 stats,
@@ -161,7 +161,7 @@ pub(crate) async fn run_cache_gc_command(json: bool) -> Result<(), SoldrError> {
         print_json(&CacheGcOutput {
             schema_version: JSON_SCHEMA_VERSION,
             command: "cache gc",
-            outcome: "ran",
+            outcome: crate::core::CacheGcOutcome::Ran,
             daemon_pid: None,
             maintenance: Some(status),
             stats,
