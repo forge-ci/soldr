@@ -98,6 +98,33 @@ fn run_shims_command(json: bool) -> Result<(), SoldrError> {
     guarded_exit(install_shims::run_shims(&paths, json)?);
 }
 
+async fn run_toolchain_darwin(
+    target: &str,
+    sdk_version: &str,
+    universal_sdk: bool,
+    json: bool,
+) -> Result<(), SoldrError> {
+    let paths = SoldrPaths::new()?;
+    let prepared = crate::fetch::darwin_toolchain::ensure_darwin_toolchain(
+        &paths,
+        target,
+        sdk_version,
+        universal_sdk,
+    )
+    .await?;
+    let payload = serde_json::to_string_pretty(&prepared).map_err(|source| {
+        SoldrError::JsonSerialize {
+            context: "Darwin toolchain",
+            source,
+        }
+    })?;
+    if !json {
+        println!("Darwin toolchain: {}", prepared.root.display());
+    }
+    println!("{payload}");
+    Ok(())
+}
+
 async fn run_toolchain_subcommand(subcommand: ToolchainSubcommand) -> Result<(), SoldrError> {
     match subcommand {
         ToolchainSubcommand::Darwin {
@@ -105,23 +132,7 @@ async fn run_toolchain_subcommand(subcommand: ToolchainSubcommand) -> Result<(),
             sdk_version,
             universal_sdk,
             json,
-        } => {
-            let paths = SoldrPaths::new()?;
-            let prepared = crate::fetch::darwin_toolchain::ensure_darwin_toolchain(
-                &paths,
-                &target,
-                &sdk_version,
-                universal_sdk,
-            )
-            .await?;
-            let payload = serde_json::to_string_pretty(&prepared)
-                .map_err(|e| SoldrError::Other(format!("Darwin toolchain JSON: {e}")))?;
-            if !json {
-                println!("Darwin toolchain: {}", prepared.root.display());
-            }
-            println!("{payload}");
-            Ok(())
-        }
+        } => run_toolchain_darwin(&target, &sdk_version, universal_sdk, json).await,
         ToolchainSubcommand::Install => exit_with(toolchain::run_toolchain_install()),
         ToolchainSubcommand::Dedupe { json, extra } => {
             exit_with(crate::toolchain_store::run_toolchain_dedupe(json, &extra))
@@ -167,6 +178,21 @@ async fn run_toolchain_subcommand(subcommand: ToolchainSubcommand) -> Result<(),
         ToolchainSubcommand::Catalogue { json } => {
             exit_with(crate::fetch::manifest_lookup::run_toolchain_catalogue(json).await)
         }
+        ToolchainSubcommand::Assets { .. }
+        | ToolchainSubcommand::Materialize { .. }
+        | ToolchainSubcommand::Resolve { .. }
+        | ToolchainSubcommand::Sync { .. } => run_toolchain_channel_or_asset_subcommand(subcommand).await,
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "caller routes only Assets/Materialize/Resolve/Sync here"
+)]
+async fn run_toolchain_channel_or_asset_subcommand(
+    subcommand: ToolchainSubcommand,
+) -> Result<(), SoldrError> {
+    match subcommand {
         ToolchainSubcommand::Assets {
             json,
             host,
@@ -196,6 +222,39 @@ async fn run_toolchain_subcommand(subcommand: ToolchainSubcommand) -> Result<(),
             )
             .await,
         ),
+        ToolchainSubcommand::Resolve {
+            json,
+            channel,
+            offline,
+        } => exit_with(
+            crate::toolchain_resolve_cmd::run_toolchain_resolve(json, channel, offline).await,
+        ),
+        ToolchainSubcommand::Sync {
+            check,
+            channel,
+            bump_msrv,
+            offline,
+            json,
+        } => {
+            use crate::toolchain_sync_cmd::{SyncMode, SyncOutputFormat, ToolchainSyncArgs};
+            let mode = if check {
+                SyncMode::Check
+            } else {
+                SyncMode::Apply
+            };
+            let format = if json {
+                SyncOutputFormat::Json
+            } else {
+                SyncOutputFormat::Human
+            };
+            exit_with(
+                crate::toolchain_sync_cmd::run_toolchain_sync(ToolchainSyncArgs::new(
+                    mode, channel, bump_msrv, offline, format,
+                ))
+                .await,
+            )
+        }
+        _ => unreachable!("routed only for Assets/Materialize/Resolve/Sync"),
     }
 }
 

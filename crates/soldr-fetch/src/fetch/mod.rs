@@ -80,6 +80,7 @@ pub mod openssl_sysroot;
 /// not fetch this bundle (soldr#1610).
 pub mod python_sysroot;
 pub mod toolchain_assets;
+pub mod toolchain_channels;
 mod toolchain_lower;
 pub use dylint_driver_version::{DylintDriverRoot, DylintDriverVersion};
 mod toolchain_packaged;

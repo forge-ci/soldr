@@ -291,6 +291,39 @@ pub(crate) enum ToolchainSubcommand {
         #[arg(long)]
         all_targets: bool,
     },
+    /// Resolve the effective Rust channel, Dylint nightly, Dylint bundle, and
+    /// resolution source from `[workspace.metadata.soldr.toolchain]`,
+    /// `toolchain-channels.v1.json`, and `rust-toolchain.toml` (soldr#5422).
+    Resolve {
+        /// Emit the stable machine-facing JSON form (`schema_version: 1`).
+        #[arg(long)]
+        json: bool,
+        /// Override the requested channel (`floating`, `canary`, or an exact version pin).
+        #[arg(long, value_name = "CHANNEL")]
+        channel: Option<String>,
+        /// Skip network fetches and resolve from cache or embedded defaults only.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Compare or synchronize concrete floor files (`rust-toolchain.toml` and
+    /// any local `dylints/*` pins) with the resolved floating channel (soldr#5422).
+    Sync {
+        /// Check for drift and exit non-zero without modifying files on disk.
+        #[arg(long)]
+        check: bool,
+        /// Override the target channel (`floating`, `canary`, or an exact version pin).
+        #[arg(long, value_name = "CHANNEL")]
+        channel: Option<String>,
+        /// Also update `rust-version` in root `Cargo.toml` to match the channel MSRV train.
+        #[arg(long)]
+        bump_msrv: bool,
+        /// Skip network fetches and resolve from cache or embedded defaults only.
+        #[arg(long)]
+        offline: bool,
+        /// Emit the stable machine-facing JSON form (`schema_version: 1`).
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(clap::Subcommand)]

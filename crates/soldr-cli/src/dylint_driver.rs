@@ -153,7 +153,8 @@ pub(crate) fn probe_prebuilt_driver(
     paths: &SoldrPaths,
 ) -> Result<PathBuf, (DriverProbeVerdict, SoldrError)> {
     let unusable = |error: SoldrError| (DriverProbeVerdict::NoUsableDriver, error);
-    let expected = DylintDriverVersion::pinned().map_err(unusable)?;
+    let expected = crate::toolchain_floating::driver_version_for_channel(&plan.channel, paths)
+        .map_err(unusable)?;
     let driver_dir = driver_root(paths, expected)
         .toolchain_dir(&qualified_driver_channel(plan).map_err(unusable)?);
     let driver = ["dylint-driver", "dylint-driver.exe", "dylint-driver.cmd"]
@@ -488,7 +489,7 @@ pub(crate) async fn ensure_prebuilt_driver(
     if !local_build_fallback_applies(verdict) {
         return Err(probe_error);
     }
-    let version = DylintDriverVersion::pinned()?;
+    let version = crate::toolchain_floating::driver_version_for_channel(&plan.channel, paths)?;
     let root = driver_root(paths, version);
     let (installed_from_catalogue, catalogue_outcome) =
         match crate::fetch::ensure_dylint_driver(paths, version, &plan.channel, &root).await {
@@ -629,7 +630,11 @@ fn unpublished_driver_pin_check(
 ) -> Result<(), SoldrError> {
     let published = crate::fetch::known_tools::DYLINT_DRIVER_NIGHTLY;
     let channel = crate::dylint_libraries::canonical_channel(&plan.channel);
-    if channel == published {
+    if channel == published
+        || SoldrPaths::new().is_ok_and(|paths| {
+            crate::toolchain_floating::is_known_published_driver_nightly(channel, &paths)
+        })
+    {
         return Ok(());
     }
     let message = unpublished_driver_pin_message(plan, version, published);
@@ -696,13 +701,24 @@ pub(crate) fn driver_source_build_warning(
 /// Respects an explicit caller-set `DYLINT_DRIVER_PATH` — soldr never
 /// clobbers a user override.
 pub(crate) fn apply_dylint_driver_path(command: &mut std::process::Command) {
+    apply_dylint_driver_path_for_channel(command, None);
+}
+
+pub(crate) fn apply_dylint_driver_path_for_channel(
+    command: &mut std::process::Command,
+    channel: Option<&str>,
+) {
     if crate::core::EnvKey::DylintDriverPath.get_os().is_some() {
         return;
     }
     let Ok(paths) = crate::core::SoldrPaths::new() else {
         return;
     };
-    let Ok(version) = DylintDriverVersion::pinned() else {
+    let version = match channel {
+        Some(ch) => crate::toolchain_floating::driver_version_for_channel(ch, &paths),
+        None => DylintDriverVersion::pinned(),
+    };
+    let Ok(version) = version else {
         return;
     };
     let root = DylintDriverRoot::soldr_owned(&paths.root, version);
