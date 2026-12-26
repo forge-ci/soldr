@@ -50,6 +50,17 @@ pub(crate) struct CcArgs {
     #[arg(long, group = "print_tool")]
     pub(crate) print_runtime_dlls: bool,
 
+    /// Print the IDL compiler (Wine's `widl`, `win-*` targets) that stands in
+    /// for `midl.exe` on a Linux host instead of invoking the compiler
+    #[arg(long, group = "print_tool")]
+    pub(crate) print_widl: bool,
+
+    /// Print the directory with `mkfs.hfsplus`, `hfsplus` and `dmg` (`mac-*`
+    /// targets), which make a disk image on a Linux host, instead of invoking
+    /// the compiler
+    #[arg(long, group = "print_tool")]
+    pub(crate) print_dmg_tools: bool,
+
     /// Use the managed LLVM clang (and `ld.lld`) instead of the catalogue GCC
     /// (soldr#4127). On the host Linux target the driver links against the
     /// host libraries: no conda sysroot or `-L` flags are injected.
@@ -98,6 +109,10 @@ pub(crate) async fn run(args: CcArgs, language: Language) -> Result<i32, SoldrEr
     }
 
     let paths = SoldrPaths::new()?;
+    if args.print_widl || args.print_dmg_tools {
+        println!("{}", cross_tool_path(&paths, &args).await?.display());
+        return Ok(0);
+    }
     let (rust_triple, mut tools) = if args.clang {
         prepare_clang_for_target(&paths, &args.target, language).await?
     } else {
@@ -180,6 +195,33 @@ fn requests_print(args: &CcArgs) -> bool {
         || args.print_sysroot
         || args.print_rc
         || args.print_runtime_dlls
+        || args.print_widl
+        || args.print_dmg_tools
+}
+
+/// `--print-widl` / `--print-dmg-tools` (soldr#5299). These programs need no
+/// compiler, so nothing else is prepared for the target.
+async fn cross_tool_path(paths: &SoldrPaths, args: &CcArgs) -> Result<PathBuf, SoldrError> {
+    use crate::fetch::cross_tools;
+
+    let target = normalize_driver_target(&args.target);
+    let resolved = crate::target_alias::resolve_soldr_target(&target)
+        .map_err(|error| error.into_soldr_error(Language::C.target_surface()))?;
+    let triple = resolved.rust_triple.as_str();
+    if args.print_widl && triple.contains("-windows-") {
+        cross_tools::ensure_widl(paths).await
+    } else if args.print_dmg_tools && triple.ends_with("-apple-darwin") {
+        cross_tools::ensure_dmg_tools(paths).await
+    } else {
+        let (flag, system) = if args.print_widl {
+            ("--print-widl", "Windows")
+        } else {
+            ("--print-dmg-tools", "Apple macOS")
+        };
+        Err(SoldrError::Other(format!(
+            "soldr cc: {flag} is for {system} targets, not {triple}"
+        )))
+    }
 }
 
 /// Resolve a user-facing `--target` spelling and prepare the compiler
@@ -481,6 +523,8 @@ mod tests {
             print_sysroot: false,
             print_rc: false,
             print_runtime_dlls: false,
+            print_widl: false,
+            print_dmg_tools: false,
             clang: false,
             driver_mode: None,
             args: Vec::new(),
@@ -550,6 +594,8 @@ mod tests {
             print_sysroot: false,
             print_rc: false,
             print_runtime_dlls: false,
+            print_widl: false,
+            print_dmg_tools: false,
             clang: false,
             driver_mode: None,
             args: vec!["hello.c".to_string()],
