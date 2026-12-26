@@ -481,7 +481,7 @@ fn a_failed_rename_leaves_the_artifact_as_it_was() {
     let parent = fx.target.parent().unwrap();
     crate::platform::fs::permissions::restore_mode(parent, Some(0o555)).unwrap();
     // Windows has no modes and root ignores them.
-    let read_only = fs::create_dir(parent.join("probe")).is_err();
+    let read_only = fs::create_dir_all(parent.join("probe")).is_err();
 
     let outcome = read_only.then(|| fx.delete());
 
