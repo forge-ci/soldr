@@ -485,10 +485,14 @@ async fn materialize_catalogue_parts_on(
                     pauses[index] += delay;
                     waiting += 1;
                     let sleep = clock.sleep(delay);
-                    eprintln!(
-                        "soldr: catalogue part {} attempt {} failed: {error}; retrying in {delay:?}",
-                        parts[index].number, attempts[index]
-                    );
+                    // soldr#2554: `--json` callers read both streams as the
+                    // payload. A part that gives up still returns its error.
+                    if !crate::core::quiet::diagnostics_suppressed() {
+                        eprintln!(
+                            "soldr: catalogue part {} attempt {} failed: {error}; retrying in {delay:?}",
+                            parts[index].number, attempts[index]
+                        );
+                    }
                     inflight.spawn(async move {
                         sleep.await;
                         PartTask::Due(index)
