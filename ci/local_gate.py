@@ -206,6 +206,10 @@ PYTHON_LINT_CHECKS = (
             "_vender/zccache/**",
         ),
     ),
+    (
+        "Python stringly-typed closed-set ratchet",
+        (*PY, "python", ".github/scripts/lint_stringly.py"),
+    ),
 )
 
 
@@ -283,12 +287,6 @@ def checks(base: str | None = None) -> list[Check]:
         ),
         # ENV-002 checks the whole tree even in a shallow checkout.
         Check("Raw env-access ratchet", script("env_access_ratchet.py"), Lane.GUARDS),
-        # soldr#5131: stringly-typed Python closed-set ratchet (STR001-STR005).
-        Check(
-            "Python stringly-typed closed-set ratchet",
-            (*script("lint_stringly.py"), "--base-ref", base),
-            Lane.GUARDS,
-        ),
         # soldr#2493 — the 1000-line absolute ceiling for production sources.
         # Unlike the 1500-line ratchet above, this is a hard threshold: every
         # production file under crates/*/src must be at or under 1000 lines.

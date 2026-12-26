@@ -542,157 +542,155 @@ def main() -> int:
     deadline = time.monotonic() + SUMMARY_DEADLINE_SECONDS
     _ACTIVE_DEADLINE = deadline
     try:
-        return _run_main(args, deadline)
-    finally:
-        _ACTIVE_DEADLINE = prev_deadline
-
-
-def _run_main(args: argparse.Namespace, deadline: float) -> int:
-    adapter_raw = args.adapter.read_bytes()
-    full_raw = args.full_contract.read_bytes()
-    adapter = JsonDocument(json.loads(adapter_raw))
-    full = JsonDocument(json.loads(full_raw))
-    needs = JsonDocument(json.loads(_env.require(EnvKey.CI_NEEDS_JSON)))
-    cancelled = cancelled_attempt_result(needs, deadline=deadline)
-    if cancelled is not None:
-        return cancelled
-    inputs: Selection = {
-        "mode": _env.get(EnvKey.CI_MODE, ""),
-        "docs_only": _env.get(EnvKey.DOCS_ONLY, "") == "true",
-        "event_name": _env.get(EnvKey.GITHUB_EVENT_NAME, ""),
-        "author_permission": _env.get(EnvKey.AUTHOR_PERMISSION, "unknown"),
-        "expected_sha": _env.get(EnvKey.EXPECTED_SHA, ""),
-        "selected_sha": _env.get(EnvKey.SELECTED_SHA, ""),
-        "trusted": _env.get(EnvKey.CI_TRUSTED, "") == "true",
-        "skip_lint": _env.get(EnvKey.CI_SKIP_LINT, "") == "true",
-    }
-    infrastructure_jobs = []
-    selector_permission = inputs["author_permission"]
-    current_event = None
-    current_failures = []
-    if inputs["event_name"] == "pull_request":
-        # A failed-job rerun can reuse ci-mode's outputs from an earlier
-        # attempt. The merge decision must use permission at summary time.
+        adapter_raw = args.adapter.read_bytes()
+        full_raw = args.full_contract.read_bytes()
+        adapter = JsonDocument(json.loads(adapter_raw))
+        full = JsonDocument(json.loads(full_raw))
+        needs = JsonDocument(json.loads(_env.require(EnvKey.CI_NEEDS_JSON)))
+        cancelled = cancelled_attempt_result(needs, deadline=deadline)
+        if cancelled is not None:
+            return cancelled
+        inputs: Selection = {
+            "mode": _env.get(EnvKey.CI_MODE, ""),
+            "docs_only": _env.get(EnvKey.DOCS_ONLY, "") == "true",
+            "event_name": _env.get(EnvKey.GITHUB_EVENT_NAME, ""),
+            "author_permission": _env.get(EnvKey.AUTHOR_PERMISSION, "unknown"),
+            "expected_sha": _env.get(EnvKey.EXPECTED_SHA, ""),
+            "selected_sha": _env.get(EnvKey.SELECTED_SHA, ""),
+            "trusted": _env.get(EnvKey.CI_TRUSTED, "") == "true",
+            "skip_lint": _env.get(EnvKey.CI_SKIP_LINT, "") == "true",
+        }
+        infrastructure_jobs = []
+        selector_permission = inputs["author_permission"]
+        current_event = None
+        current_failures = []
+        if inputs["event_name"] == "pull_request":
+            # A failed-job rerun can reuse ci-mode's outputs from an earlier
+            # attempt. The merge decision must use permission at summary time.
+            try:
+                event = json.loads(
+                    Path(_env.get(EnvKey.GITHUB_EVENT_PATH, "")).read_text(
+                        encoding="utf-8"
+                    )
+                )
+                current_event = (
+                    SELECTOR["lookup_current_pull_request"](
+                        event,
+                        _env.get(EnvKey.GITHUB_REPOSITORY, ""),
+                        _env.get(EnvKey.GITHUB_TOKEN, ""),
+                    )
+                    if isinstance(event, dict)
+                    else None
+                )
+                permission = (
+                    SELECTOR["lookup_author_permission"](
+                        current_event,
+                        _env.get(EnvKey.GITHUB_REPOSITORY, ""),
+                        _env.get(EnvKey.GITHUB_TOKEN, ""),
+                    )
+                    if current_event is not None
+                    else None
+                )
+            except (OSError, ValueError):
+                permission = None
+            inputs["author_permission"] = permission or "unknown"
         try:
-            event = json.loads(
-                Path(_env.get(EnvKey.GITHUB_EVENT_PATH, "")).read_text(encoding="utf-8")
-            )
-            current_event = (
-                SELECTOR["lookup_current_pull_request"](
-                    event,
-                    _env.get(EnvKey.GITHUB_REPOSITORY, ""),
-                    _env.get(EnvKey.GITHUB_TOKEN, ""),
+            if inputs["event_name"] == "pull_request":
+                aliases = SELECTOR["label_aliases_from_adapter"](
+                    {
+                        "schema_version": adapter.get("schema_version"),
+                        "label_aliases": adapter.get("label_aliases", {}),
+                    }
                 )
-                if isinstance(event, dict)
-                else None
-            )
-            permission = (
-                SELECTOR["lookup_author_permission"](
+                current_failures = current_selection_failures(
                     current_event,
-                    _env.get(EnvKey.GITHUB_REPOSITORY, ""),
-                    _env.get(EnvKey.GITHUB_TOKEN, ""),
+                    mode=inputs["mode"],
+                    selected_sha=inputs["selected_sha"],
+                    permission=inputs["author_permission"],
+                    aliases=aliases,
                 )
+            failures = summary_failures(adapter, full, needs, **inputs)
+            failures += current_failures
+            try:
+                attempt_jobs = settled_run_attempt_jobs(
+                    _env.get(EnvKey.GITHUB_REPOSITORY, ""),
+                    _env.get(EnvKey.GITHUB_RUN_ID, ""),
+                    _env.get(EnvKey.GITHUB_RUN_ATTEMPT, ""),
+                    _env.get(EnvKey.GITHUB_TOKEN, ""),
+                    deadline=deadline,
+                )
+                infrastructure_jobs = [
+                    job["name"]
+                    for job in attempt_jobs
+                    if starved_nightly_probe(job, inputs["event_name"])
+                ]
+                audit = run_attempt_failures(
+                    [
+                        (
+                            {**job, "conclusion": "skipped"}
+                            if starved_nightly_probe(job, inputs["event_name"])
+                            else job
+                        )
+                        for job in attempt_jobs
+                    ]
+                )
+                failures += explain_audit_failures(audit, attempt_jobs)
+            except (OSError, ValueError) as error:
+                # Fail closed: an unauditable run is not a green run.
+                failures.append(f"cannot list run attempt jobs: {error}")
+            jobs = sorted(
+                required_jobs(
+                    adapter,
+                    full,
+                    inputs["mode"],
+                    inputs["docs_only"],
+                    inputs["skip_lint"],
+                )
+            )
+        except (ValueError, TypeError, KeyError) as error:
+            failures, jobs = [f"invalid CI contract or selection: {error}"], []
+        report = {
+            "schema": SCHEMA,
+            **inputs,
+            "selector_author_permission": selector_permission,
+            "current_pr_head": (
+                current_event["pull_request"].get("head", {}).get("sha")
                 if current_event is not None
                 else None
+            ),
+            "current_pr_labels": (
+                [label["name"] for label in current_event["pull_request"]["labels"]]
+                if current_event is not None
+                else None
+            ),
+            "adapter_sha256": hashlib.sha256(adapter_raw).hexdigest(),
+            "manifest_sha256": hashlib.sha256(full_raw).hexdigest(),
+            "required_jobs": jobs,
+            "outcomes": {
+                job: (
+                    needs.fields[job].get("result", "missing")
+                    if isinstance(needs.get(job), dict)
+                    else "missing"
+                )
+                for job in jobs
+            },
+            "failures": failures,
+            "infrastructure_jobs": infrastructure_jobs,
+            "success": not failures and not infrastructure_jobs,
+        }
+        args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        for failure in failures:
+            print(f"::error::CI summary failed: {failure}")
+        if infrastructure_jobs and not failures:
+            print(
+                "::warning::Nightly infrastructure incomplete: macos-15 probe had "
+                "no runner and executed no steps; coverage is unvalidated. "
+                "Rerun failed jobs when runner capacity recovers."
             )
-        except (OSError, ValueError):
-            permission = None
-        inputs["author_permission"] = permission or "unknown"
-    try:
-        if inputs["event_name"] == "pull_request":
-            aliases = SELECTOR["label_aliases_from_adapter"](
-                {
-                    "schema_version": adapter.get("schema_version"),
-                    "label_aliases": adapter.get("label_aliases", {}),
-                }
-            )
-            current_failures = current_selection_failures(
-                current_event,
-                mode=inputs["mode"],
-                selected_sha=inputs["selected_sha"],
-                permission=inputs["author_permission"],
-                aliases=aliases,
-            )
-        failures = summary_failures(adapter, full, needs, **inputs)
-        failures += current_failures
-        try:
-            attempt_jobs = settled_run_attempt_jobs(
-                _env.get(EnvKey.GITHUB_REPOSITORY, ""),
-                _env.get(EnvKey.GITHUB_RUN_ID, ""),
-                _env.get(EnvKey.GITHUB_RUN_ATTEMPT, ""),
-                _env.get(EnvKey.GITHUB_TOKEN, ""),
-                deadline=deadline,
-            )
-            infrastructure_jobs = [
-                job["name"]
-                for job in attempt_jobs
-                if starved_nightly_probe(job, inputs["event_name"])
-            ]
-            audit = run_attempt_failures(
-                [
-                    (
-                        {**job, "conclusion": "skipped"}
-                        if starved_nightly_probe(job, inputs["event_name"])
-                        else job
-                    )
-                    for job in attempt_jobs
-                ]
-            )
-            failures += explain_audit_failures(audit, attempt_jobs)
-        except (OSError, ValueError) as error:
-            # Fail closed: an unauditable run is not a green run.
-            failures.append(f"cannot list run attempt jobs: {error}")
-        jobs = sorted(
-            required_jobs(
-                adapter,
-                full,
-                inputs["mode"],
-                inputs["docs_only"],
-                inputs["skip_lint"],
-            )
-        )
-    except (ValueError, TypeError, KeyError) as error:
-        failures, jobs = [f"invalid CI contract or selection: {error}"], []
-    report = {
-        "schema": SCHEMA,
-        **inputs,
-        "selector_author_permission": selector_permission,
-        "current_pr_head": (
-            current_event["pull_request"].get("head", {}).get("sha")
-            if current_event is not None
-            else None
-        ),
-        "current_pr_labels": (
-            [label["name"] for label in current_event["pull_request"]["labels"]]
-            if current_event is not None
-            else None
-        ),
-        "adapter_sha256": hashlib.sha256(adapter_raw).hexdigest(),
-        "manifest_sha256": hashlib.sha256(full_raw).hexdigest(),
-        "required_jobs": jobs,
-        "outcomes": {
-            job: (
-                needs.fields[job].get("result", "missing")
-                if isinstance(needs.get(job), dict)
-                else "missing"
-            )
-            for job in jobs
-        },
-        "failures": failures,
-        "infrastructure_jobs": infrastructure_jobs,
-        "success": not failures and not infrastructure_jobs,
-    }
-    args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    for failure in failures:
-        print(f"::error::CI summary failed: {failure}")
-    if infrastructure_jobs and not failures:
-        print(
-            "::warning::Nightly infrastructure incomplete: macos-15 probe had "
-            "no runner and executed no steps; coverage is unvalidated. "
-            "Rerun failed jobs when runner capacity recovers."
-        )
-        return conclude_cancelled_attempt()
-    return int(bool(failures))
+            return conclude_cancelled_attempt()
+        return int(bool(failures))
+    finally:
+        _ACTIVE_DEADLINE = prev_deadline
 
 
 if __name__ == "__main__":
