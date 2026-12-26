@@ -288,3 +288,168 @@ async fn materialize_supports_newly_covered_cross_lint_assets() {
         .expect("materialize newly covered cross-lint assets");
     assert_eq!(done.len(), wanted.len());
 }
+
+#[test]
+fn default_list_includes_ninja_uv_bzip2_and_linux_only_libuuid() {
+    let list = default_list();
+
+    let ninja = find(&list, "ninja", None);
+    assert_eq!(
+        ninja.version,
+        super::super::cmake_tools::MANAGED_NINJA_VERSION
+    );
+    assert_eq!(
+        ninja.install_rel_path,
+        format!(
+            "bin/syslib/ninja/{}/linux-x64-gnu",
+            super::super::cmake_tools::MANAGED_NINJA_VERSION
+        )
+    );
+    assert_eq!(ninja.stamp, ".complete");
+    assert_eq!(
+        ninja.url.as_deref(),
+        Some(
+            super::super::cmake_tools::ninja_asset_url_for(
+                super::super::cmake_tools::MANAGED_NINJA_VERSION,
+                "linux-x64-gnu",
+            )
+            .as_str()
+        )
+    );
+
+    let uv = find(&list, "uv", None);
+    assert_eq!(uv.version, super::super::uv_tool::MANAGED_UV_VERSION);
+    assert_eq!(
+        uv.install_rel_path,
+        format!(
+            "bin/syslib/uv/{}/linux-x64-gnu",
+            super::super::uv_tool::MANAGED_UV_VERSION
+        )
+    );
+    assert_eq!(uv.stamp, ".complete");
+    assert_eq!(
+        uv.url.as_deref(),
+        Some(
+            super::super::uv_tool::asset_url_for(
+                super::super::uv_tool::MANAGED_UV_VERSION,
+                "linux-x64-gnu",
+            )
+            .as_str()
+        )
+    );
+
+    let bzip2_linux = find(&list, "bzip2", Some("x86_64-unknown-linux-gnu"));
+    assert_eq!(
+        bzip2_linux.version,
+        super::super::bzip2_sysroot::MANAGED_BZIP2_VERSION
+    );
+    assert_eq!(
+        bzip2_linux.install_rel_path,
+        format!(
+            "bin/syslib/bzip2/{}/linux-x64-gnu",
+            super::super::bzip2_sysroot::MANAGED_BZIP2_VERSION
+        )
+    );
+    assert_eq!(bzip2_linux.stamp, ".complete");
+
+    let bzip2_win = find(&list, "bzip2", Some("x86_64-pc-windows-msvc"));
+    assert_eq!(
+        bzip2_win.install_rel_path,
+        format!(
+            "bin/syslib/bzip2/{}/windows-x64",
+            super::super::bzip2_sysroot::MANAGED_BZIP2_VERSION
+        )
+    );
+
+    let libuuid_linux = find(&list, "libuuid", Some("x86_64-unknown-linux-gnu"));
+    assert_eq!(
+        libuuid_linux.version,
+        super::super::libuuid_sysroot::MANAGED_LIBUUID_VERSION
+    );
+    assert_eq!(
+        libuuid_linux.install_rel_path,
+        format!(
+            "bin/syslib/libuuid/{}/linux-x64-gnu",
+            super::super::libuuid_sysroot::MANAGED_LIBUUID_VERSION
+        )
+    );
+    assert_eq!(libuuid_linux.stamp, ".complete");
+
+    assert!(
+        !list
+            .iter()
+            .any(|s| s.asset == "libuuid" && s.target.as_deref() == Some("x86_64-pc-windows-msvc")),
+        "libuuid is Linux GNU only and must not be enumerated for Windows"
+    );
+}
+
+#[test]
+fn all_targets_bzip2_and_libuuid_match_platform_eligibility() {
+    let all = enumerate(HOST_LINUX_X86_64, &[], true).expect("enumerate --all-targets");
+
+    assert_eq!(
+        all.iter().filter(|s| s.asset == "ninja").count(),
+        1,
+        "ninja is a host tool enumerated once"
+    );
+    assert_eq!(
+        all.iter().filter(|s| s.asset == "uv").count(),
+        1,
+        "uv is a host tool enumerated once"
+    );
+
+    for target in ALL_TARGETS {
+        let expected_bzip2_slug = super::super::bzip2_sysroot::catalogue_slug_for(target)
+            .unwrap_or_else(|| panic!("expected bzip2 slug for {target}"));
+        let spec = find(&all, "bzip2", Some(target));
+        assert_eq!(
+            spec.install_rel_path,
+            format!(
+                "bin/syslib/bzip2/{}/{expected_bzip2_slug}",
+                super::super::bzip2_sysroot::MANAGED_BZIP2_VERSION
+            )
+        );
+    }
+
+    let mut libuuid_targets: Vec<&str> = all
+        .iter()
+        .filter(|s| s.asset == "libuuid")
+        .filter_map(|s| s.target.as_deref())
+        .collect();
+    libuuid_targets.sort_unstable();
+    assert_eq!(
+        libuuid_targets,
+        vec!["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"],
+        "libuuid must be enumerated strictly for Linux GNU triples"
+    );
+    assert_eq!(
+        find(&all, "libuuid", Some("aarch64-unknown-linux-gnu")).install_rel_path,
+        format!(
+            "bin/syslib/libuuid/{}/linux-arm64-gnu",
+            super::super::libuuid_sysroot::MANAGED_LIBUUID_VERSION
+        )
+    );
+}
+
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn materialize_supports_ninja_uv_bzip2_and_libuuid() {
+    let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let wanted: Vec<AssetSpec> = default_list()
+        .into_iter()
+        .filter(|s| matches!(s.asset.as_str(), "ninja" | "uv" | "bzip2" | "libuuid"))
+        .collect();
+    assert_eq!(
+        wanted.len(),
+        5,
+        "expected ninja, uv, bzip2 (linux + windows), and libuuid (linux): {wanted:?}"
+    );
+    for spec in &wanted {
+        let dir = root.path().join(&spec.install_rel_path);
+        std::fs::create_dir_all(dir.join("package")).unwrap();
+        std::fs::write(dir.join(&spec.stamp), "ok").unwrap();
+    }
+    let done = materialize(root.path(), &wanted)
+        .await
+        .expect("materialize ninja, uv, bzip2, and libuuid");
+    assert_eq!(done.len(), wanted.len());
+}

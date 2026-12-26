@@ -74,7 +74,82 @@ pub struct MaterializedAsset {
     pub install_rel_path: String,
 }
 
-fn syslib(lib: &str, version: &str, slug: &str, target: Option<&str>) -> AssetSpec {
+/// Typed identifier for every catalogued asset handled by [`enumerate`] and
+/// [`materialize`]. Parsing at the [`install_one`] edge keeps internal
+/// dispatch exhaustive so no enumerated asset can drift from its installer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssetKind {
+    Llvm,
+    LlvmTools,
+    Cmake,
+    Ninja,
+    Uv,
+    Reld,
+    GnuLinuxToolchain,
+    MuslLinuxToolchain,
+    MingwW64Cross,
+    AppleSdk,
+    Sqlite,
+    Zstd,
+    Lzma,
+    ZlibNg,
+    Bzip2,
+    Libuuid,
+    Xwin,
+    MsvcResources,
+}
+
+impl AssetKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Llvm => "llvm",
+            Self::LlvmTools => "llvm-tools",
+            Self::Cmake => "cmake",
+            Self::Ninja => "ninja",
+            Self::Uv => "uv",
+            Self::Reld => "reld",
+            Self::GnuLinuxToolchain => "gnu-linux-toolchain",
+            Self::MuslLinuxToolchain => "musl-linux-toolchain",
+            Self::MingwW64Cross => super::mingw_w64_gcc::MINGW_W64_CROSS_TOOL,
+            Self::AppleSdk => "apple-sdk",
+            Self::Sqlite => "sqlite",
+            Self::Zstd => "zstd",
+            Self::Lzma => "lzma",
+            Self::ZlibNg => "zlib-ng",
+            Self::Bzip2 => "bzip2",
+            Self::Libuuid => "libuuid",
+            Self::Xwin => "xwin",
+            Self::MsvcResources => "msvc-resources",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "llvm" => Some(Self::Llvm),
+            "llvm-tools" => Some(Self::LlvmTools),
+            "cmake" => Some(Self::Cmake),
+            "ninja" => Some(Self::Ninja),
+            "uv" => Some(Self::Uv),
+            "reld" => Some(Self::Reld),
+            "gnu-linux-toolchain" => Some(Self::GnuLinuxToolchain),
+            "musl-linux-toolchain" => Some(Self::MuslLinuxToolchain),
+            super::mingw_w64_gcc::MINGW_W64_CROSS_TOOL => Some(Self::MingwW64Cross),
+            "apple-sdk" => Some(Self::AppleSdk),
+            "sqlite" => Some(Self::Sqlite),
+            "zstd" => Some(Self::Zstd),
+            "lzma" => Some(Self::Lzma),
+            "zlib-ng" => Some(Self::ZlibNg),
+            "bzip2" => Some(Self::Bzip2),
+            "libuuid" => Some(Self::Libuuid),
+            "xwin" => Some(Self::Xwin),
+            "msvc-resources" => Some(Self::MsvcResources),
+            _ => None,
+        }
+    }
+}
+
+fn syslib(kind: AssetKind, version: &str, slug: &str, target: Option<&str>) -> AssetSpec {
+    let lib = kind.as_str();
     AssetSpec {
         asset: lib.to_string(),
         version: version.to_string(),
@@ -131,7 +206,7 @@ pub fn enumerate(
         super::llvm::MANAGED_LLVM_REVISION
     );
     out.push(AssetSpec {
-        asset: "llvm".into(),
+        asset: AssetKind::Llvm.as_str().into(),
         version: llvm_version.clone(),
         target: None,
         install_rel_path: format!("bin/llvm-{llvm_version}"),
@@ -139,21 +214,39 @@ pub fn enumerate(
         url: Some(llvm_url.into()),
         sha256: Some(llvm_sha.into()),
     });
-    out.push(syslib(
-        "llvm-tools",
-        super::llvm_tools_bundle::MANAGED_LLVM_TOOLS_VERSION,
-        "linux-x64-gnu",
-        None,
-    ));
-    out.push(syslib(
-        "cmake",
-        super::cmake_tools::MANAGED_CMAKE_VERSION,
-        "linux-x64-gnu",
-        None,
-    ));
+    if let Some(slug) = super::llvm_tools_bundle::host_slug_for(HOST_TRIPLE) {
+        out.push(syslib(
+            AssetKind::LlvmTools,
+            super::llvm_tools_bundle::MANAGED_LLVM_TOOLS_VERSION,
+            slug,
+            None,
+        ));
+    }
+    if let Some(slug) = super::cmake_tools::host_slug_for(HOST_TRIPLE) {
+        out.push(syslib(
+            AssetKind::Cmake,
+            super::cmake_tools::MANAGED_CMAKE_VERSION,
+            slug,
+            None,
+        ));
+        out.push(syslib(
+            AssetKind::Ninja,
+            super::cmake_tools::MANAGED_NINJA_VERSION,
+            slug,
+            None,
+        ));
+    }
+    if let Some(slug) = super::uv_tool::host_slug_for(HOST_TRIPLE) {
+        out.push(syslib(
+            AssetKind::Uv,
+            super::uv_tool::MANAGED_UV_VERSION,
+            slug,
+            None,
+        ));
+    }
     let (reld_dir, reld_url, reld_sha) = super::reld::managed_host_install()?;
     out.push(AssetSpec {
-        asset: "reld".into(),
+        asset: AssetKind::Reld.as_str().into(),
         version: super::reld::MANAGED_RELD_VERSION.into(),
         target: None,
         install_rel_path: format!("bin/{reld_dir}"),
@@ -173,7 +266,7 @@ pub fn enumerate(
 fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
     if let Some(gnu) = super::gnu_linux_toolchain::GnuLinuxToolchainTarget::for_triple(target) {
         out.push(syslib(
-            "gnu-linux-toolchain",
+            AssetKind::GnuLinuxToolchain,
             super::gnu_linux_toolchain::GNU_LINUX_TOOLCHAIN_VERSION,
             gnu.slug(),
             Some(target),
@@ -181,7 +274,7 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
     }
     if let Some(musl) = super::musl_linux_toolchain::MuslLinuxToolchainTarget::for_triple(target) {
         out.push(syslib(
-            "musl-linux-toolchain",
+            AssetKind::MuslLinuxToolchain,
             super::musl_linux_toolchain::MUSL_LINUX_TOOLCHAIN_VERSION,
             musl.slug(),
             Some(target),
@@ -189,7 +282,7 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
     }
     if target == super::mingw_w64_gcc::MINGW_W64_GCC_TARGET {
         out.push(syslib(
-            super::mingw_w64_gcc::MINGW_W64_CROSS_TOOL,
+            AssetKind::MingwW64Cross,
             super::mingw_w64_gcc::MINGW_W64_CROSS_VERSION,
             super::mingw_w64_gcc::MINGW_W64_CROSS_HOST_SLUG,
             Some(target),
@@ -198,7 +291,7 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
     if let Some(shape) = apple_sdk_shape_for_target(target) {
         let version = super::apple_sdk::MANAGED_APPLE_SDK_VERSION;
         out.push(AssetSpec {
-            asset: "apple-sdk".into(),
+            asset: AssetKind::AppleSdk.as_str().into(),
             version: version.into(),
             target: Some(target.to_string()),
             install_rel_path: format!("bin/apple-sdk/{version}/{}", shape.catalogue_slug()),
@@ -207,36 +300,10 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
             sha256: None,
         });
     }
-    let per_target: [(&str, &str, Option<&'static str>); 4] = [
-        (
-            "sqlite",
-            super::sqlite_sysroot::MANAGED_SQLITE_VERSION,
-            super::sqlite_sysroot::catalogue_slug_for(target),
-        ),
-        (
-            "zstd",
-            super::zstd_sysroot::MANAGED_ZSTD_VERSION,
-            super::zstd_sysroot::catalogue_slug_for(target),
-        ),
-        (
-            "lzma",
-            super::lzma_sysroot::MANAGED_LZMA_VERSION,
-            super::lzma_sysroot::catalogue_slug_for(target),
-        ),
-        (
-            "zlib-ng",
-            super::zlib_ng_sysroot::MANAGED_ZLIB_NG_VERSION,
-            super::zlib_ng_sysroot::catalogue_slug_for(target),
-        ),
-    ];
-    for (lib, version, slug) in per_target {
-        if let Some(slug) = slug {
-            out.push(syslib(lib, version, slug, Some(target)));
-        }
-    }
+    push_target_syslibs(target, out);
     if let Ok((url, sha256)) = super::xwin_cache::xwin_bundle_spec(target) {
         out.push(AssetSpec {
-            asset: "xwin".into(),
+            asset: AssetKind::Xwin.as_str().into(),
             version: super::xwin_cache::MANAGED_XWIN_CACHE_VERSION.into(),
             target: Some(target.to_string()),
             install_rel_path: format!(
@@ -252,7 +319,7 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
         == Some(crate::core::TargetTriple::X86_64_PC_WINDOWS_MSVC)
     {
         out.push(AssetSpec {
-            asset: "msvc-resources".into(),
+            asset: AssetKind::MsvcResources.as_str().into(),
             version: super::MANAGED_LLVM_VERSION.into(),
             target: Some(target.to_string()),
             install_rel_path: "sdk/windows-msvc/clang-resources".into(),
@@ -264,6 +331,46 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
             )),
             sha256: None,
         });
+    }
+}
+
+fn push_target_syslibs(target: &str, out: &mut Vec<AssetSpec>) {
+    let per_target: [(AssetKind, &str, Option<&'static str>); 6] = [
+        (
+            AssetKind::Sqlite,
+            super::sqlite_sysroot::MANAGED_SQLITE_VERSION,
+            super::sqlite_sysroot::catalogue_slug_for(target),
+        ),
+        (
+            AssetKind::Zstd,
+            super::zstd_sysroot::MANAGED_ZSTD_VERSION,
+            super::zstd_sysroot::catalogue_slug_for(target),
+        ),
+        (
+            AssetKind::Lzma,
+            super::lzma_sysroot::MANAGED_LZMA_VERSION,
+            super::lzma_sysroot::catalogue_slug_for(target),
+        ),
+        (
+            AssetKind::ZlibNg,
+            super::zlib_ng_sysroot::MANAGED_ZLIB_NG_VERSION,
+            super::zlib_ng_sysroot::catalogue_slug_for(target),
+        ),
+        (
+            AssetKind::Bzip2,
+            super::bzip2_sysroot::MANAGED_BZIP2_VERSION,
+            super::bzip2_sysroot::catalogue_slug_for(target),
+        ),
+        (
+            AssetKind::Libuuid,
+            super::libuuid_sysroot::MANAGED_LIBUUID_VERSION,
+            super::libuuid_sysroot::catalogue_slug_for(target),
+        ),
+    ];
+    for (kind, version, slug) in per_target {
+        if let Some(slug) = slug {
+            out.push(syslib(kind, version, slug, Some(target)));
+        }
     }
 }
 
@@ -316,51 +423,68 @@ pub fn select_from_file(all: &[AssetSpec], body: &str) -> Result<Vec<AssetSpec>,
 
 async fn install_one(paths: &SoldrPaths, spec: &AssetSpec) -> Result<(), SoldrError> {
     let target = spec.target.as_deref().unwrap_or(HOST_TRIPLE);
-    match spec.asset.as_str() {
-        "llvm" => super::llvm::ensure_llvm_toolchain(paths).await.map(drop),
-        "llvm-tools" => super::llvm_tools_bundle::ensure_llvm_tools_bundle(paths, HOST_TRIPLE)
+    let kind = AssetKind::parse(&spec.asset).ok_or_else(|| {
+        SoldrError::Other(format!(
+            "toolchain materialize: no installer for asset `{}`",
+            spec.asset
+        ))
+    })?;
+    match kind {
+        AssetKind::Llvm => super::llvm::ensure_llvm_toolchain(paths).await.map(drop),
+        AssetKind::LlvmTools => {
+            super::llvm_tools_bundle::ensure_llvm_tools_bundle(paths, HOST_TRIPLE)
+                .await
+                .map(drop)
+        }
+        AssetKind::Cmake => super::cmake_tools::ensure_cmake_bundle(paths, HOST_TRIPLE)
             .await
             .map(drop),
-        "cmake" => super::cmake_tools::ensure_cmake_bundle(paths, HOST_TRIPLE)
+        AssetKind::Ninja => super::cmake_tools::ensure_ninja_bundle(paths, HOST_TRIPLE)
             .await
             .map(drop),
-        "reld" => super::reld::ensure_reld(paths).await.map(drop),
-        "gnu-linux-toolchain" => super::gnu_linux_toolchain::ensure(paths, target)
+        AssetKind::Uv => super::uv_tool::ensure_uv_bundle(paths, HOST_TRIPLE)
             .await
             .map(drop),
-        "musl-linux-toolchain" => super::musl_linux_toolchain::ensure(paths, target)
+        AssetKind::Reld => super::reld::ensure_reld(paths).await.map(drop),
+        AssetKind::GnuLinuxToolchain => super::gnu_linux_toolchain::ensure(paths, target)
             .await
             .map(drop),
-        "mingw-w64-cross" => super::mingw_w64_gcc::ensure_mingw_w64_cross(paths)
+        AssetKind::MuslLinuxToolchain => super::musl_linux_toolchain::ensure(paths, target)
             .await
             .map(drop),
-        "apple-sdk" => super::apple_sdk::ensure_apple_sdk(paths, Some(target))
+        AssetKind::MingwW64Cross => super::mingw_w64_gcc::ensure_mingw_w64_cross(paths)
             .await
             .map(drop),
-        "sqlite" => super::sqlite_sysroot::ensure_sqlite_sysroot(paths, target)
+        AssetKind::AppleSdk => super::apple_sdk::ensure_apple_sdk(paths, Some(target))
             .await
             .map(drop),
-        "zstd" => super::zstd_sysroot::ensure_zstd_sysroot(paths, target)
+        AssetKind::Sqlite => super::sqlite_sysroot::ensure_sqlite_sysroot(paths, target)
             .await
             .map(drop),
-        "lzma" => super::lzma_sysroot::ensure_lzma_sysroot(paths, target)
+        AssetKind::Zstd => super::zstd_sysroot::ensure_zstd_sysroot(paths, target)
             .await
             .map(drop),
-        "zlib-ng" => super::zlib_ng_sysroot::ensure_zlib_ng_sysroot(paths, target)
+        AssetKind::Lzma => super::lzma_sysroot::ensure_lzma_sysroot(paths, target)
             .await
             .map(drop),
-        "xwin" => super::xwin_cache::ensure_xwin_cache(paths, target)
+        AssetKind::ZlibNg => super::zlib_ng_sysroot::ensure_zlib_ng_sysroot(paths, target)
             .await
             .map(drop),
-        "msvc-resources" => {
+        AssetKind::Bzip2 => super::bzip2_sysroot::ensure_bzip2_sysroot(paths, target)
+            .await
+            .map(drop),
+        AssetKind::Libuuid => super::libuuid_sysroot::ensure_libuuid_sysroot(paths, target)
+            .await
+            .map(drop),
+        AssetKind::Xwin => super::xwin_cache::ensure_xwin_cache(paths, target)
+            .await
+            .map(drop),
+        AssetKind::MsvcResources => {
             let llvm_bin = super::llvm::ensure_llvm_toolchain(paths).await?;
             super::msvc_resources::ensure(paths, &llvm_bin, target)
                 .await
                 .map(drop)
         }
-        other => Err(SoldrError::Other(format!(
-            "toolchain materialize: no installer for asset `{other}`"
-        ))),
     }
 }
 
