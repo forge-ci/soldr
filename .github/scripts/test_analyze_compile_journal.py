@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -385,7 +386,7 @@ class CargoLogParsingTests(unittest.TestCase):
             parsed.dirty,
             [
                 analyze_compile_journal.DirtyEntry(
-                    crate="foo", version="1.2.3", reason="FsStatusOutdated"
+                    crate="foo", version="1.2.3", detail="FsStatusOutdated"
                 )
             ],
         )
@@ -403,12 +404,12 @@ class CargoLogParsingTests(unittest.TestCase):
     def test_dirty_reason_falls_back_to_camel_case(self) -> None:
         text = "fingerprint dirty for foo v1.2.3\n    TargetInnerChanged happened\n"
         parsed = analyze_compile_journal.parse_cargo_logs(text)
-        self.assertEqual(parsed.dirty[0].reason, "TargetInnerChanged")
+        self.assertEqual(parsed.dirty[0].detail, "TargetInnerChanged")
 
     def test_no_reason_found_is_unknown(self) -> None:
         text = "fingerprint dirty for foo v1.2.3\nnothing useful here\nor here\n"
         parsed = analyze_compile_journal.parse_cargo_logs(text)
-        self.assertEqual(parsed.dirty[0].reason, "unknown")
+        self.assertEqual(parsed.dirty[0].detail, "unknown")
 
 
 class AnalyzeFixtureTests(unittest.TestCase):
@@ -670,6 +671,125 @@ class MainTests(unittest.TestCase):
         self.assertIn("cargo logs: none supplied", rendered)
         self.assertIn("four-bucket join", rendered)
         self.assertIn("unavailable (the zccache journal", rendered)
+
+
+class SessionScopingTests(unittest.TestCase):
+    """soldr#5474: scope compile-journal analysis to the current job session."""
+
+    def test_since_epoch_skips_stale_files_and_stale_records(self) -> None:
+        # 2026-09-01T19:47:00Z = 1788292020
+        cutoff_epoch = 1788292020.0
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            stale_dir = root / "daemon-state" / "old-daemon" / "logs"
+            active_dir = root / "daemon-state" / "current-daemon" / "logs"
+            stale_dir.mkdir(parents=True)
+            active_dir.mkdir(parents=True)
+
+            stale_file = stale_dir / "compile_journal.jsonl.20260830T000000Z"
+            _write_journal(
+                stale_file,
+                [
+                    {
+                        "ts": "2026-08-30T10:00:00Z",
+                        "outcome": "miss",
+                        "miss_reason": "context_not_found",
+                        "args": ["--crate-name", "stale_crate"],
+                        "cwd": "/somewhere",
+                    }
+                ],
+            )
+            os.utime(stale_file, (cutoff_epoch - 3600.0, cutoff_epoch - 3600.0))
+
+            active_file = active_dir / "compile_journal.jsonl"
+            _write_journal(
+                active_file,
+                [
+                    {
+                        "ts": "2026-09-01T19:46:50Z",
+                        "outcome": "miss",
+                        "miss_reason": "context_not_found",
+                        "args": ["--crate-name", "prior_job_crate"],
+                        "cwd": "/somewhere",
+                    },
+                    {
+                        "ts": "2026-09-01T19:47:05Z",
+                        "outcome": "hit",
+                        "args": ["--crate-name", "current_job_crate"],
+                        "cwd": "/somewhere",
+                    },
+                ],
+            )
+            os.utime(active_file, (cutoff_epoch + 10.0, cutoff_epoch + 10.0))
+
+            discovered = analyze_compile_journal.discover_journal_files(
+                [root], since_epoch=cutoff_epoch
+            )
+            self.assertEqual(discovered, [active_file])
+
+            summary = analyze_compile_journal.analyze_summary(
+                [root], since_epoch=cutoff_epoch
+            )
+            self.assertEqual(summary.inputs.journal_files, [str(active_file)])
+            self.assertEqual(summary.inputs.records_read, 1)
+            self.assertEqual(summary.inputs.stale_records_skipped, 1)
+            self.assertEqual(summary.totals.records, 1)
+            self.assertEqual(summary.first_party.crates, ["current_job_crate"])
+            self.assertEqual(summary.miss_reasons, [])
+            rendered = analyze_compile_journal.render_text(summary)
+            self.assertIn("1 stale records skipped", rendered)
+
+    def test_since_file_cli_scopes_and_missing_since_file_degrades(self) -> None:
+        cutoff_epoch = 1788292020.0
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            since_file = root / "zccache-unit-restored-at"
+            since_file.write_text(f"{int(cutoff_epoch)}\n", encoding="utf-8")
+
+            journal = root / "compile_journal.jsonl"
+            _write_journal(
+                journal,
+                [
+                    {
+                        "ts": "2026-09-01T19:40:00Z",
+                        "outcome": "miss",
+                        "args": ["--crate-name", "old"],
+                        "cwd": "/somewhere",
+                    },
+                    {
+                        "ts": "2026-09-01T19:48:00Z",
+                        "outcome": "hit",
+                        "args": ["--crate-name", "fresh"],
+                        "cwd": "/somewhere",
+                    },
+                ],
+            )
+            os.utime(journal, (cutoff_epoch + 60.0, cutoff_epoch + 60.0))
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                status = analyze_compile_journal.main(
+                    [str(root), "--since-file", str(since_file), "--json"]
+                )
+            self.assertEqual(status, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["totals"]["records"], 1)
+            self.assertEqual(payload["inputs"]["stale_records_skipped"], 1)
+
+            # Missing --since-file degrades gracefully without crashing.
+            err_buf = io.StringIO()
+            out_buf = io.StringIO()
+            with (
+                contextlib.redirect_stdout(out_buf),
+                contextlib.redirect_stderr(err_buf),
+            ):
+                fallback_status = analyze_compile_journal.main(
+                    [str(root), "--since-file", str(root / "missing"), "--json"]
+                )
+            self.assertEqual(fallback_status, 0)
+            self.assertIn("could not read --since-file", err_buf.getvalue())
+            fallback_payload = json.loads(out_buf.getvalue())
+            self.assertEqual(fallback_payload["totals"]["records"], 2)
 
 
 if __name__ == "__main__":

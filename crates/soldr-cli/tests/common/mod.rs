@@ -658,7 +658,10 @@ pub(crate) fn discovered_embedded_zccache_store(cache_root: &Path) -> PathBuf {
                 && path
                     .file_name()
                     .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with("embedded-v1-soldr-daemon-"))
+                    .is_some_and(|name| {
+                        name.starts_with("embedded-v1-schema-")
+                            || name.starts_with("embedded-v1-soldr-daemon-")
+                    })
         })
         .collect();
     routes.sort();

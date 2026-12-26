@@ -523,19 +523,35 @@ jobs:
           if [[ "${{ inputs.headless }}" == "true" ]]; then
             driver_extra_args+=(--no-default-features)
           fi
-          # soldr#5476: tee driver build output and record elapsed seconds so
+          # soldr#5474 + soldr#5476: tee driver build output and record elapsed
+          # seconds so check_codegen_plugin_alignment.py and
           # check_compile_cache_budget.py can read Build soldr wall time and
           # bootstrap Forge plugin sha256 directly.
           mkdir -p "$SOLDR_CACHE_DIR/logs"
           driver_build_start=$(date +%s)
           soldr cargo build --profile dev -p soldr-cli --bin soldr \
             --target ${{ inputs.target }} ${driver_extra_args[@]+"${driver_extra_args[@]}"} \
-            2>&1 | tee "$SOLDR_CACHE_DIR/logs/driver-build.log"
+            2>&1 | tee "$SOLDR_CACHE_DIR/logs/driver-build.log" "$SOLDR_CACHE_DIR/logs/bootstrap-driver-build.log"
           driver_build_end=$(date +%s)
           printf 'driver_build_wall_seconds=%s\n' "$((driver_build_end - driver_build_start))" \
             >> "$SOLDR_CACHE_DIR/logs/driver-build.log"
           install -D "${GITHUB_WORKSPACE}/target/${{ inputs.target }}/debug/soldr" \
             "${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
+
+      # soldr#5474: verify bootstrap soldr and source forge-pins.json resolve
+      # the same Forge codegen plugin SHA-256 before ci-test starts; a split
+      # (e.g. 34a56b01 vs 845ee723) rewrites SOLDR_CODEGEN_IDENTITY and busts
+      # every Cargo dep-info and zccache rustc key.
+      - name: Check Forge codegen plugin alignment (soldr#5474)
+        if: steps.shared_source_driver.outcome != 'success'
+        shell: bash
+        run: |
+          soldr rustc -vV > "${{ runner.temp }}/bootstrap-rustc-vV.txt"
+          python3 .github/scripts/check_codegen_plugin_alignment.py \
+            --bootstrap-log "$SOLDR_CACHE_DIR/logs/bootstrap-driver-build.log" \
+            --forge-pins crates/soldr-fetch/src/fetch/forge-pins.json \
+            --target "${{ inputs.target }}" \
+            --rustc-version-file "${{ runner.temp }}/bootstrap-rustc-vV.txt"
 
       # soldr#2901: the manifests and the RESOLVED feature tree must both
       # agree that zccache's `cli` (and everything it expands to) is off. A
@@ -904,6 +920,7 @@ jobs:
           # upload below carries it. It never fails the lane.
           python3 .github/scripts/analyze_compile_journal.py \
             "$SOLDR_CACHE_DIR/cache/zccache" \
+            --since-file "${{ runner.temp }}/zccache-unit-restored-at" \
             --cargo-logs "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log" \
             --lockfiles-from-repo \
             --compare-baseline .github/scripts/baselines/compile_journal_baseline_33536940076.json \
@@ -981,6 +998,7 @@ jobs:
           # threshold is real, it must be able to fail the lane.
           python3 .github/scripts/check_third_party_compiles.py \
             "$SOLDR_CACHE_DIR/cache/zccache" \
+            --since-file "${{ runner.temp }}/zccache-unit-restored-at" \
             --cargo-logs "$SOLDR_CACHE_DIR/logs/cargo-fingerprint.log" \
             --summary-json "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json" \
             --max-misses 100000 \

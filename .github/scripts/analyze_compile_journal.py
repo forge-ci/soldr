@@ -335,6 +335,7 @@ class JournalRead:
     records: list["Record"]
     malformed: int
     dropped: int
+    stale_skipped: int = 0
 
 
 @dataclass(frozen=True)
@@ -481,6 +482,7 @@ class InputsInfo:
     duplicate_lines_dropped: int = 0
     cargo_log_files: list[str] = field(default_factory=list)
     lockfiles: list[str] = field(default_factory=list)
+    stale_records_skipped: int = 0
 
 
 @dataclass(frozen=True)
@@ -787,15 +789,44 @@ def record_from_json(obj: Any, source: str) -> Record | None:
     )
 
 
-def discover_journal_files(paths: list[str | Path]) -> list[Path]:
+def parse_since_epoch(
+    since_epoch: float | None, since_file: str | Path | None
+) -> float | None:
+    """Resolve an optional session cutoff timestamp (Unix seconds).
+
+    Prefers an explicit ``since_epoch`` over ``since_file``. An unreadable or
+    malformed ``since_file`` emits a diagnostic to stderr and returns ``None``
+    so report-only analysis degrades gracefully rather than crashing.
+    """
+    if since_epoch is not None:
+        return since_epoch
+    if since_file is None:
+        return None
+    try:
+        raw = Path(since_file).read_text(encoding="utf-8").strip()
+        return float(raw)
+    except (OSError, ValueError) as error:
+        print(
+            f"analyze_compile_journal: could not read --since-file {since_file}: "
+            f"{error}",
+            file=sys.stderr,
+        )
+        return None
+
+
+def discover_journal_files(
+    paths: list[str | Path], *, since_epoch: float | None = None
+) -> list[Path]:
     """Resolve journal inputs to a sorted, deduplicated list of files.
 
     A file argument is read as-is. A directory argument is walked (never
     following symlinked subdirectories) for any file whose basename starts
     with `compile_journal` and contains `.jsonl` -- this matches both the
     live `compile_journal.jsonl` and rotated
-    `compile_journal.jsonl.<ISO8601-stamp>` siblings. Unreadable inputs are
-    skipped, never fatal.
+    `compile_journal.jsonl.<ISO8601-stamp>` siblings. When `since_epoch` is
+    set, files whose `mtime < since_epoch` are skipped before reading so
+    persistent runner slots do not re-scan stale journals from earlier jobs
+    (soldr#5474). Unreadable inputs are skipped, never fatal.
     """
     found: set[Path] = set()
     for raw in paths:
@@ -807,6 +838,15 @@ def discover_journal_files(paths: list[str | Path]) -> list[Path]:
                 found.update(_walk_for_journals(path))
         except OSError:
             continue
+    if since_epoch is not None:
+        recent: set[Path] = set()
+        for candidate in found:
+            try:
+                if candidate.stat().st_mtime >= since_epoch:
+                    recent.add(candidate)
+            except OSError:
+                continue
+        found = recent
     return sorted(found)
 
 
@@ -1307,10 +1347,22 @@ def repo_lockfiles(repo_root: Path | None = None) -> list[Path]:
     return found
 
 
-def _read_journals(journal_files: list[Path], dedupe: bool) -> JournalRead:
+def _is_stale_record(obj: object, since_ns: int | None) -> bool:
+    if since_ns is None or not isinstance(obj, dict):
+        return False
+    ts_raw = obj.get("ts")
+    ts_ns = _parse_ts_ns(ts_raw) if isinstance(ts_raw, str) and ts_raw else None
+    return ts_ns is not None and ts_ns < since_ns
+
+
+def _read_journals(
+    journal_files: list[Path], dedupe: bool, *, since_epoch: float | None = None
+) -> JournalRead:
     records: list[Record] = []
     malformed = 0
     dropped = 0
+    stale_skipped = 0
+    since_ns = int(since_epoch * 1_000_000_000) if since_epoch is not None else None
     seen: set[str] = set()
     for path in journal_files:
         try:
@@ -1326,6 +1378,9 @@ def _read_journals(journal_files: list[Path], dedupe: bool) -> JournalRead:
             except json.JSONDecodeError:
                 malformed += 1
                 continue
+            if _is_stale_record(obj, since_ns):
+                stale_skipped += 1
+                continue
             if dedupe:
                 # soldr#4632: key on the decoded record, not the line bytes.
                 # History directories each hold a copy of the journal window,
@@ -1340,7 +1395,7 @@ def _read_journals(journal_files: list[Path], dedupe: bool) -> JournalRead:
                 malformed += 1
                 continue
             records.append(record)
-    return JournalRead(records, malformed, dropped)
+    return JournalRead(records, malformed, dropped, stale_skipped)
 
 
 def _read_cargo_logs(paths: list[Path]) -> list[ParsedCargoLog]:
@@ -1371,6 +1426,7 @@ def _build_summary(
     records: list[Record],
     malformed_lines: int,
     duplicate_lines_dropped: int,
+    stale_records_skipped: int,
     cargo_log_files: list[Path],
     parsed_logs: list[ParsedCargoLog],
     lockfile_paths: list[Path],
@@ -1412,6 +1468,7 @@ def _build_summary(
             duplicate_lines_dropped=duplicate_lines_dropped,
             cargo_log_files=sorted(str(p) for p in cargo_log_files),
             lockfiles=sorted(str(p) for p in lockfile_paths),
+            stale_records_skipped=stale_records_skipped,
         ),
         totals=Totals(
             records=len(records),
@@ -1447,6 +1504,8 @@ def analyze(
     repo_root: Path | None = None,
     lockfiles: list[str | Path] | None = None,
     dedupe: bool = True,
+    *,
+    since_epoch: float | None = None,
 ) -> dict:
     """`analyze_summary(...)` as the JSON-ready payload (`Summary.to_dict()`).
 
@@ -1454,7 +1513,12 @@ def analyze(
     should prefer the typed `analyze_summary()`.
     """
     return analyze_summary(
-        journal_paths, cargo_log_paths, repo_root, lockfiles, dedupe
+        journal_paths,
+        cargo_log_paths,
+        repo_root,
+        lockfiles,
+        dedupe,
+        since_epoch=since_epoch,
     ).to_dict()
 
 
@@ -1464,6 +1528,8 @@ def analyze_summary(
     repo_root: Path | None = None,
     lockfiles: list[str | Path] | None = None,
     dedupe: bool = True,
+    *,
+    since_epoch: float | None = None,
 ) -> Summary:
     """Read journals (+ optional cargo logs / lockfiles) and summarize them.
 
@@ -1475,11 +1541,12 @@ def analyze_summary(
     cargo_log_paths = list(cargo_log_paths or [])
     lockfile_paths = [Path(p) for p in (lockfiles or [])]
 
-    journal_files = discover_journal_files(journal_paths)
-    journal = _read_journals(journal_files, dedupe)
+    journal_files = discover_journal_files(journal_paths, since_epoch=since_epoch)
+    journal = _read_journals(journal_files, dedupe, since_epoch=since_epoch)
     records = journal.records
     malformed_lines = journal.malformed
     duplicate_lines_dropped = journal.dropped
+    stale_records_skipped = journal.stale_skipped
 
     workspace_names = workspace_crate_names(resolved_root)
     for record in records:
@@ -1495,6 +1562,7 @@ def analyze_summary(
         records=records,
         malformed_lines=malformed_lines,
         duplicate_lines_dropped=duplicate_lines_dropped,
+        stale_records_skipped=stale_records_skipped,
         cargo_log_files=cargo_log_files,
         parsed_logs=parsed_logs,
         lockfile_paths=lockfile_paths,
@@ -1513,11 +1581,16 @@ def render_text(summary: Summary, top: int = 10, verbose: bool = False) -> str: 
     lines: list[str] = []
     inputs = summary.inputs
     lines.append("== Compile journal analysis ==")
+    stale_suffix = (
+        f", {inputs.stale_records_skipped} stale records skipped"
+        if inputs.stale_records_skipped
+        else ""
+    )
     lines.append(
         f"journals: {len(inputs.journal_files)} files, "
         f"{inputs.records_read} records read, "
         f"{inputs.malformed_lines} malformed, "
-        f"{inputs.duplicate_lines_dropped} duplicate lines dropped"
+        f"{inputs.duplicate_lines_dropped} duplicate lines dropped{stale_suffix}"
     )
     if inputs.cargo_log_files:
         lines.append(f"cargo logs: {len(inputs.cargo_log_files)} files")
@@ -1749,16 +1822,28 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         action="store_true",
         help="exit 1 when a compared metric is outside its tolerance",
     )
+    parser.add_argument(
+        "--since-epoch",
+        type=float,
+        default=None,
+        help="only include journal files with mtime >= epoch and records with ts >= epoch",
+    )
+    parser.add_argument(
+        "--since-file",
+        default=None,
+        help="path to a file containing the Unix epoch start timestamp for this job",
+    )
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo_root) if args.repo_root else None
     resolved_root = repo_root or _default_repo_root()
+    since_epoch = parse_since_epoch(args.since_epoch, args.since_file)
 
     lockfiles: list[str | Path] = list(args.lockfile)
     if args.lockfiles_from_repo:
         lockfiles.extend(repo_lockfiles(resolved_root))
 
-    journal_files = discover_journal_files(args.paths)
+    journal_files = discover_journal_files(args.paths, since_epoch=since_epoch)
     if not journal_files:
         notice = (
             f"analyze_compile_journal: no compile journals found under {args.paths!r}"
@@ -1774,6 +1859,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         repo_root=repo_root,
         lockfiles=lockfiles,
         dedupe=not args.no_dedupe,
+        since_epoch=since_epoch,
     )
 
     if args.json_out:
