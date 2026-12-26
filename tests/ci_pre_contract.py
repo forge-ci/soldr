@@ -44,6 +44,9 @@ class Field(Enum):
     ENV = "env"
 
 
+StepId = NewType("StepId", str)
+
+
 class AdmissionStep(Enum):
     SCAN = "python-policy"
     VERIFY = "verify"
@@ -79,6 +82,8 @@ class Trigger:
     ignored: tuple[str, ...] = ()
     workflows: tuple[str, ...] = ()
     actions: tuple[str, ...] = ()
+    ignored_paths: tuple[str, ...] = ()
+    ignored_tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -110,11 +115,32 @@ class Checkout:
     path: str
     persist_credentials: bool
     cone: bool
+    depth: int
+    clone_filter: str
+    submodules: str | bool
+
+
+@dataclass(frozen=True)
+class ActionInput:
+    name: str
+    value: bool | int | str
+
+
+def parse_action_inputs(raw: object) -> tuple[ActionInput, ...]:
+    if not isinstance(raw, dict):
+        raise ValueError("expected an input mapping")
+    fields: list[ActionInput] = []
+    for name, value in raw.items():
+        if not isinstance(value, (str, int, bool)):
+            raise ValueError(f"invalid action input {name}")
+        fields.append(ActionInput(_text(name), value))
+    return tuple(fields)
 
 
 @dataclass(frozen=True)
 class Step:
-    identifier: AdmissionStep | None
+    identifier: StepId | None
+    inputs: tuple[ActionInput, ...]
     uses: str
     run: str
     checks_python: bool
@@ -134,13 +160,14 @@ class Job:
     runs_on: str
     timeout: int | None
     needs: frozenset[JobId]
-    inputs: PreInputs | None
+    inputs: PreInputs | tuple[ActionInput, ...]
+    continue_on_error: bool
     permissions: Permissions
     concurrency: Concurrency | None
     steps: tuple[Step, ...]
 
     def step(self, identifier: AdmissionStep) -> Step:
-        return next(step for step in self.steps if step.identifier is identifier)
+        return next(step for step in self.steps if step.identifier == identifier.value)
 
     @property
     def checkouts(self) -> tuple[Checkout, ...]:
@@ -213,13 +240,21 @@ def parse_step(raw: object) -> Step:
         raise ValueError("expected a workflow step")
     uses = _text(raw.get("uses", ""))
     checkout = None
+    options = raw.get(Field.WITH.value, {})
+    inputs = parse_action_inputs(options)
     if uses.startswith("actions/checkout@"):
-        options = raw[Field.WITH.value]
-        if not isinstance(options, dict):
-            raise ValueError("expected checkout options")
+        depth = options.get("fetch-depth", 1)
+        if type(depth) is not int or depth < 0:
+            raise ValueError("expected nonnegative checkout depth")
+        submodules = options.get("submodules", False)
+        if not isinstance(submodules, (str, bool)):
+            raise ValueError("invalid submodule selection")
         checkout = Checkout(
-            ref=_text(options["ref"]),
-            sparse=tuple(_text(options["sparse-checkout"]).splitlines()),
+            ref=_text(options.get("ref", "")),
+            depth=depth,
+            clone_filter=_text(options.get("filter", "")),
+            submodules=submodules,
+            sparse=tuple(_text(options.get("sparse-checkout", "")).splitlines()),
             repository=_text(options.get("repository", "")),
             path=_text(options.get("path", "")),
             persist_credentials=_boolean(options.get("persist-credentials", True)),
@@ -229,7 +264,8 @@ def parse_step(raw: object) -> Step:
     if not isinstance(env, dict):
         raise ValueError("expected step environment")
     return Step(
-        identifier=AdmissionStep(raw["id"]) if "id" in raw else None,
+        identifier=StepId(_text(raw["id"])) if "id" in raw else None,
+        inputs=inputs,
         uses=uses,
         run=_text(raw.get("run", "")),
         checks_python=_text(raw.get(Field.CONDITION.value, ""))
@@ -242,7 +278,7 @@ def parse_step(raw: object) -> Step:
     )
 
 
-def parse_job(key: JobId, raw: object, source: WorkflowFile) -> Job:
+def parse_job(key: JobId, raw: object) -> Job:
     if not isinstance(raw, dict):
         raise ValueError(f"invalid job: {key}")
     uses = _text(raw.get("uses", ""))
@@ -258,8 +294,7 @@ def parse_job(key: JobId, raw: object, source: WorkflowFile) -> Job:
     permissions = raw.get(Field.PERMISSIONS.value, {})
     if not isinstance(permissions, dict):
         raise ValueError(f"invalid permissions: {key}")
-    # Only CI Pre and the budget workflow own steps covered by this contract.
-    steps = [] if source is WorkflowFile.CI else raw.get(Field.STEPS.value, [])
+    steps = raw.get(Field.STEPS.value, [])
     if not isinstance(steps, list):
         raise ValueError(f"invalid steps: {key}")
     return Job(
@@ -270,7 +305,10 @@ def parse_job(key: JobId, raw: object, source: WorkflowFile) -> Job:
         runs_on=_text(raw.get("runs-on", "")),
         timeout=timeout,
         needs=parse_needs(raw.get(Field.NEEDS.value, [])),
-        inputs=parse_inputs(raw[Field.WITH.value]) if uses == PRE_WORKFLOW else None,
+        inputs=parse_inputs(raw[Field.WITH.value])
+        if uses == PRE_WORKFLOW
+        else parse_action_inputs(raw.get(Field.WITH.value, {})),
+        continue_on_error=_boolean(raw.get("continue-on-error", False)),
         permissions=Permissions(
             **{_text(k).replace("-", "_"): Access(v) for k, v in permissions.items()}
         ),
@@ -298,6 +336,16 @@ def load_workflow(source: WorkflowFile) -> Workflow:
                 raise ValueError("check-pr-python must be boolean")
             default = _boolean(declared["default"])
         details = options if isinstance(options, dict) else {}
+        if event in {Event.PUSH, Event.PR, Event.RUN, Event.QUEUE}:
+            if not isinstance(options, dict) or set(details) - {
+                "branches",
+                "branches-ignore",
+                "workflows",
+                "types",
+                "paths-ignore",
+                "tags-ignore",
+            }:
+                raise ValueError(f"unexpected trigger filter on {event}")
         triggers.append(
             Trigger(
                 event,
@@ -305,13 +353,15 @@ def load_workflow(source: WorkflowFile) -> Workflow:
                 ignored=_names(details.get("branches-ignore", [])),
                 workflows=_names(details.get("workflows", [])),
                 actions=_names(details.get("types", [])),
+                ignored_paths=_names(details.get("paths-ignore", [])),
+                ignored_tags=_names(details.get("tags-ignore", [])),
             )
         )
     return Workflow(
         name=_text(raw["name"]),
         triggers=tuple(triggers),
         jobs=tuple(
-            parse_job(JobId(_text(key)), job, source)
+            parse_job(JobId(_text(key)), job)
             for key, job in raw[Field.JOBS.value].items()
         ),
         has_concurrency=Field.CONCURRENCY.value in raw,

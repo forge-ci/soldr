@@ -107,7 +107,11 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
     pre = load_workflow(WorkflowFile.PRE)
     assert pre.python_default is False
     admission = pre.job(contract.OWNER)
+    assert admission.condition == "${{ inputs.check-owner-attestation }}"
+    assert not admission.continue_on_error
     head, tool = admission.checkouts
+    assert head.depth == 0 and head.clone_filter == "blob:none"
+    assert not head.persist_credentials and not tool.persist_credentials
     assert head.ref == "${{ github.event.pull_request.head.sha }}"
     assert "*.py" in head.sparse and not head.cone
     assert tool.repository == "zackees/ci.yml"
@@ -117,6 +121,12 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
     verifier = admission.step(contract.AdmissionStep.VERIFY)
     assert admission.steps.index(policy) < admission.steps.index(verifier)
     assert all(
+        admission.steps.index(step) < admission.steps.index(policy)
+        for step in admission.steps
+        if step.checkout
+    )
+    assert head.path == verifier.directory == ".ci-head"
+    assert all(
         step.checks_python
         for step in admission.steps
         if step.checkout or step is policy
@@ -124,7 +134,7 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
     assert policy.directory == tool.path == ".ci-lint"
     assert (
         policy.run
-        == "python3 -m ci_lint py lint --root .. --exclude '_vender/zccache/**'"
+        == "python3 -m ci_lint py lint --root ../.ci-head --exclude '_vender/zccache/**'"
     )
     assert not policy.continue_on_error
     ci = load_workflow(WorkflowFile.CI)
@@ -132,7 +142,11 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
     assert caller.inputs == PreInputs(
         run_janitor=False, check_owner=True, check_python=Gate.EVERY_PR
     )
-    assert ci.job(contract.MODE).needs == {contract.OWNER}
+    assert caller.condition == "${{ github.event.action != 'closed' }}"
+    assert not caller.continue_on_error
+    mode = ci.job(contract.MODE)
+    assert contract.OWNER in mode.needs
+    assert not mode.condition and not mode.continue_on_error
     for key in (contract.LINT, contract.PYTHON, contract.LINUX):
         assert contract.MODE in ci.job(key).needs
 

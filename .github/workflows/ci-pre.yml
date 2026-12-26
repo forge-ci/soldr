@@ -64,6 +64,7 @@ jobs:
         if: ${{ inputs.check-pr-python }}
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: .ci-head
           fetch-depth: 0
           filter: blob:none
           sparse-checkout: |
@@ -90,14 +91,15 @@ jobs:
         id: python-policy
         if: ${{ inputs.check-pr-python }}
         working-directory: .ci-lint
-        run: python3 -m ci_lint py lint --root .. --exclude '_vender/zccache/**'
+        run: python3 -m ci_lint py lint --root ../.ci-head --exclude '_vender/zccache/**'
       - name: Verify required lint receipts on the exact PR head
         id: verify
+        working-directory: .ci-head
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PYTHONPATH: .ci-lint
+          PYTHONPATH: ../.ci-lint
         run: python3 .github/scripts/verify_owner_attestation.py
 
   cache-janitor:
