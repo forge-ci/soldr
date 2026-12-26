@@ -554,3 +554,71 @@ def test_push_local_python_preflight_blocks_before_remote_or_push(
     assert code == 1
     assert remote_called == []
     assert prooft_called == []
+
+
+def test_push_fast_guards_preflight_and_path_scoped_ownership(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    pf = load_script_module(ROOT / "ci" / "push_preflight.py", "soldr_push_preflight")
+
+    for rel in (
+        ".github/scripts/env_access_ratchet.py",
+        ".github/scripts/platform_cfg_boundary_ratchet.py",
+        ".github/scripts/check_base_sha_script_compat.py",
+        ".github/scripts/loc_ratchet.py",
+        ".github/scripts/test_target_run_ownership.py",
+    ):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("# stub\n", encoding="utf-8")
+
+    # 1. Ordinary diff runs the 4 fast static guards, NEVER target-run ownership tests.
+    ran: list[list[str]] = []
+    rc = pf.run_fast_guard_preflight(
+        tmp_path,
+        "main",
+        "origin",
+        {},
+        runner=lambda cmd: (ran.append(cmd), 0)[1],
+        git=lambda _r, *args: "crates/soldr-cli/src/main.rs\n"
+        if args[0] == "diff"
+        else "",
+    )
+    assert rc == 0
+    assert len(ran) == 4
+    assert all("test_target_run_ownership.py" not in " ".join(cmd) for cmd in ran)
+
+    # 2. Diff touching `crates/**/tests/**` adds path-scoped ownership tests.
+    ran_tests: list[list[str]] = []
+    rc_tests = pf.run_fast_guard_preflight(
+        tmp_path,
+        "main",
+        "origin",
+        {},
+        runner=lambda cmd: (ran_tests.append(cmd), 0)[1],
+        git=lambda _r, *args: "crates/soldr-cli/tests/foo.rs\n"
+        if args[0] == "diff"
+        else "",
+    )
+    assert rc_tests == 0
+    assert len(ran_tests) == 5
+    assert any("test_target_run_ownership.py" in " ".join(cmd) for cmd in ran_tests)
+
+    # 3. Diff touching `ci/target-run-ownership.json` also adds path-scoped ownership tests.
+    assert pf.touches_target_run_ownership_inputs(["ci/target-run-ownership.json"])
+    assert pf.touches_target_run_ownership_inputs(["crates/soldr-core/tests/x.rs"])
+    assert not pf.touches_target_run_ownership_inputs(["crates/soldr-core/src/lib.rs"])
+
+    # 4. A failing fast guard stops immediately with non-zero exit.
+    failed_ran: list[list[str]] = []
+    rc_fail = pf.run_fast_guard_preflight(
+        tmp_path,
+        "main",
+        "origin",
+        {},
+        runner=lambda cmd: (failed_ran.append(cmd), 1)[1],
+        git=lambda _r, *args: "docs/a.md\n" if args[0] == "diff" else "",
+    )
+    assert rc_fail == 1
+    assert len(failed_ran) == 1

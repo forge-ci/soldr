@@ -470,6 +470,14 @@ def checks(base: str | None = None) -> list[Check]:
             (*PY, "python", "ci/rule_health_audit.py"),
             Lane.GUARDS,
         ),
+        # soldr#5463: workflows run from PR HEAD while security-sensitive jobs
+        # check out scripts from base.sha / default_branch; catch unknown or
+        # head-only flags before CI fails on unrecognized arguments.
+        Check(
+            "Verify base.sha workflow script compatibility",
+            (*script("check_base_sha_script_compat.py"), "--base-ref", base),
+            Lane.GUARDS,
+        ),
         Check(
             "Local gate mirrors the remote quick gate (GATE-001/002)",
             (

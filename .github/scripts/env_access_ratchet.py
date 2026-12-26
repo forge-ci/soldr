@@ -79,6 +79,8 @@ PY_OS_ENV_NAMES = frozenset({"environ", "getenv", "putenv", "unsetenv"})
 
 
 def rust_count(source: str) -> int:
+    if source.find("env") == -1:
+        return 0
     masked = mask_comments_and_strings(source)
     return len(RUST_PROCESS_ENV_RE.findall(masked)) + len(
         RUST_CHILD_ENV_RE.findall(masked)
@@ -209,35 +211,41 @@ def _typed_child_env(scoped: ScopedKeyword) -> bool:
     return isinstance(value, ast.Name) and _adapter_built_name(value.id, scoped.scope)
 
 
-def python_count(source: str) -> int:
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
-        return 0
+def _python_os_env_count(tree: ast.AST) -> int:
     imported: set[str] = set()
+    os_attr_count = 0
+    load_names: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "os":
             for alias in node.names:
                 if alias.name in PY_OS_ENV_NAMES:
                     imported.add(alias.asname or alias.name)
-    count = 0
-    for node in ast.walk(tree):
-        if (
+        elif (
             isinstance(node, ast.Attribute)
             and node.attr in PY_OS_ENV_NAMES
             and isinstance(node.value, ast.Name)
             and node.value.id == "os"
         ):
-            count += 1
-        elif (
-            isinstance(node, ast.Name)
-            and node.id in imported
-            and isinstance(node.ctx, ast.Load)
-        ):
-            count += 1
-    count += sum(
-        1 for scoped in _env_keywords(tree, tree) if not _typed_child_env(scoped)
-    )
+            os_attr_count += 1
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            load_names.append(node.id)
+    if not imported:
+        return os_attr_count
+    return os_attr_count + sum(1 for name in load_names if name in imported)
+
+
+def python_count(source: str) -> int:
+    if source.find("env") == -1:
+        return 0
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return 0
+    count = _python_os_env_count(tree)
+    if source.find("env=") != -1 or source.find("env =") != -1:
+        count += sum(
+            1 for scoped in _env_keywords(tree, tree) if not _typed_child_env(scoped)
+        )
     return count
 
 

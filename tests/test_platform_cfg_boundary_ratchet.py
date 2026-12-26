@@ -99,3 +99,110 @@ def test_boundary_files_are_never_violations() -> None:
         Path("crates/soldr-platform/src/platform/fs/identity.rs")
     )
     assert not _ratchet.is_boundary(Path("crates/soldr-cli/src/broker_spawn.rs"))
+
+
+def _legacy_mask_comments_and_strings(source: str) -> str:  # noqa: C901
+    """Reference O(N^2) implementation kept solely for differential equivalence tests."""
+    import re
+
+    output: list[str] = []
+    index = 0
+    length = len(source)
+    while index < length:
+        raw = re.match(r'b?r(#*)"', source[index:])
+        if raw:
+            hashes = raw.group(1)
+            start = index
+            index += raw.end()
+            terminator = '"' + hashes
+            end = source.find(terminator, index)
+            if end == -1:
+                end = length
+            else:
+                end += len(terminator)
+            for char in source[start:end]:
+                output.append("\n" if char == "\n" else " ")
+            index = end
+            continue
+        if source.startswith("//", index):
+            while index < length and source[index] != "\n":
+                output.append(" ")
+                index += 1
+            continue
+        if source.startswith("/*", index):
+            depth = 1
+            output.append("  ")
+            index += 2
+            while index < length and depth:
+                if source.startswith("/*", index):
+                    depth += 1
+                    output.append("  ")
+                    index += 2
+                elif source.startswith("*/", index):
+                    depth -= 1
+                    output.append("  ")
+                    index += 2
+                else:
+                    output.append("\n" if source[index] == "\n" else " ")
+                    index += 1
+            continue
+        if source[index] == '"':
+            output.append(" ")
+            index += 1
+            while index < length:
+                char = source[index]
+                output.append("\n" if char == "\n" else " ")
+                index += 1
+                if char == "\\" and index < length:
+                    output.append(" ")
+                    index += 1
+                elif char == '"':
+                    break
+            continue
+        output.append(source[index])
+        index += 1
+    return "".join(output)
+
+
+def test_fast_mask_matches_legacy_byte_for_byte_on_tricky_rust_edge_cases() -> None:
+    cases = [
+        # Nested block comments, edge delimiters, unclosed comment
+        "/* outer /* inner */ still comment */ fn a() {}",
+        "/**/ fn a() {} /*/ unclosed",
+        "/*/*/\n#[cfg(windows)]",
+        "/* multi\n/* nested\n*/ line\n*/\nfn keep() {}",
+        # Raw strings & byte raw strings with hashes and embedded quotes/newlines
+        'let a = r"hello #[cfg(windows)]";\nlet b = r#"quote " inside"#;\n',
+        'let c = br##"raw\nline2 "# still raw"##; fn ok() {}',
+        'let d = br"unterminated raw string #[cfg(unix)]',
+        # Normal & byte strings with escapes, continuations, trailing backslash
+        'let s = b"escaped \\" quote \\\\ end";\n',
+        'let cont = "line1 \\\nline2 \\\\\nline3";\nfn after() {}',
+        'let eof_bs = "trailing \\',
+        # Char literals and lifetimes
+        "fn life<'a, 'static>(x: &'a str) -> char { let _ = 'a'; '\\'' }",
+        # Line comments containing quotes and comment openers
+        '// "unclosed quote /* /* r###"\n#[cfg(windows)]\nfn real() {}',
+        # Mixed identifier ending in r or br before quote
+        'foo_r"not really raw in rustc but legacy matches"; br#"x"#; b"y";',
+    ]
+    for case in cases:
+        expected = _legacy_mask_comments_and_strings(case)
+        actual = _ratchet.mask_comments_and_strings(case)
+        assert actual == expected, f"mismatch for case={case!r}"
+
+
+def test_fast_mask_matches_legacy_on_real_workspace_rust_files() -> None:
+    """Differential parity across real workspace `.rs` files (bounded size for speed)."""
+    checked = 0
+    for path in sorted((REPO_ROOT / "crates").rglob("*.rs")):
+        if path.stat().st_size > 4096:
+            continue
+        source = path.read_text(encoding="utf-8")
+        assert _ratchet.mask_comments_and_strings(
+            source
+        ) == _legacy_mask_comments_and_strings(source), path.as_posix()
+        checked += 1
+        if checked >= 60:
+            break
+    assert checked >= 20

@@ -417,6 +417,34 @@ def run_local_python_preflight(
     return code
 
 
+def run_local_fast_guards_preflight(
+    raw_argv: Sequence[str],
+    root: Path,
+    base: str,
+    remote: str,
+    environ: Mapping[str, str],
+    runner: Callable[[list[str]], int] | None = None,
+    git: Callable[..., str | None] = _git_out,
+) -> int:
+    """Run `<2.5s` static guards (and path-scoped target-run ownership tests)
+    locally before offloading to Dell or pushing into CI (soldr#5463)."""
+    if any(arg in BYPASS_FLAGS for arg in raw_argv):
+        return 0
+    if environ.get("SOLDR_REMOTE_GATE") == "1":
+        return 0
+    preflight_path = root / "ci" / "push_preflight.py"
+    if not preflight_path.is_file():
+        return 0
+    ci_dir = str(root / "ci")
+    if ci_dir not in sys.path:
+        sys.path.insert(0, ci_dir)
+    import push_preflight
+
+    return push_preflight.run_fast_guard_preflight(
+        root, base, remote, environ, runner=runner, git=git
+    )
+
+
 def _run_pipeline_guard(
     raw_argv: Sequence[str],
     root: Path,
@@ -482,6 +510,11 @@ def main(
         if preflight_code != 0:
             return preflight_code
     elif exec_prooft is None and run_cmd is None:
+        preflight_code = run_local_fast_guards_preflight(
+            raw_argv, root, base, remote, environ
+        )
+        if preflight_code != 0:
+            return preflight_code
         preflight_code = run_local_python_preflight(
             raw_argv, root, base, remote, environ
         )
