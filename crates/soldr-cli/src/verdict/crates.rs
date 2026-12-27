@@ -10,10 +10,12 @@
 //! a tool whose result for one crate does not depend on which other crates
 //! are selected. Cargo unifies features across the selected packages, so a
 //! crate can lint or doc-test differently under `-p` than under
-//! `--workspace`; rustfmt reads syntax only. Adapters therefore opt in with
-//! `per_package = true`, which the built-in table sets for `fmt` alone.
+//! `--workspace`; rustfmt reads syntax only, and `nextest-unit` (`--lib`) is
+//! guarded by canonical unified features (`feature_unification_guard.rs`,
+//! soldr#5687). Adapters therefore opt in with `per_package = true`, which
+//! the built-in table sets for `fmt` and `nextest-unit`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -26,6 +28,10 @@ pub struct Member {
     pub dir: String,
     /// Names of the workspace members it depends on (any dependency kind).
     pub deps: Vec<String>,
+    /// Whether this package declares a library target (`lib`, `rlib`, `dylib`,
+    /// `cdylib`, `staticlib`, or `proc-macro`). Binary-only crates must never
+    /// be narrowed to `-p <name> --lib`.
+    pub has_lib: bool,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +47,21 @@ struct Package {
     manifest_path: String,
     #[serde(default)]
     dependencies: Vec<Dependency>,
+    #[serde(default)]
+    targets: Vec<Target>,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    #[serde(default)]
+    kind: Vec<String>,
+}
+
+fn is_lib_target_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro"
+    )
 }
 
 #[derive(Deserialize)]
@@ -96,10 +117,16 @@ pub fn parse_metadata(json: &str, repo_root: &Path) -> Result<Vec<Member>, Strin
                 .collect();
             deps.sort();
             deps.dedup();
+            let has_lib = package.targets.is_empty()
+                || package
+                    .targets
+                    .iter()
+                    .any(|target| target.kind.iter().any(|kind| is_lib_target_kind(kind)));
             Ok(Member {
                 name: package.name.clone(),
                 dir: rel(manifest.parent().unwrap_or(manifest))?,
                 deps,
+                has_lib,
             })
         })
         .collect()
@@ -202,6 +229,57 @@ pub fn metadata_selector(args: &[String]) -> Vec<String> {
         }
     }
     Vec::new()
+}
+
+/// Whether `args` select library targets only (`--lib` without any
+/// integration/binary/example/bench/all-targets flag before `--`).
+pub fn selects_lib_only(args: &[String]) -> bool {
+    let mut has_lib = false;
+    for arg in args.iter().take_while(|a| a.as_str() != "--") {
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        if flag == "--lib" {
+            has_lib = true;
+        } else if matches!(
+            flag,
+            "--tests"
+                | "--test"
+                | "--bins"
+                | "--bin"
+                | "--examples"
+                | "--example"
+                | "--benches"
+                | "--bench"
+                | "--all-targets"
+        ) {
+            return false;
+        }
+    }
+    has_lib
+}
+
+/// Filter workspace members to those eligible for per-crate narrowing under
+/// `args` (soldr#5687). For `--lib`-only runs, binary-only crates (such as
+/// `soldr-nextest-wrapper`) are excluded so narrowing never emits `-p <bin>
+/// --lib` (which Cargo rejects); their sources automatically fold into
+/// `shared-files` during key derivation, conservatively invalidating all
+/// library crates whenever a wrapper/tool binary changes.
+pub fn filter_narrowable_members(members: Vec<Member>, args: &[String]) -> Vec<Member> {
+    if !selects_lib_only(args) {
+        return members;
+    }
+    let kept: BTreeSet<String> = members
+        .iter()
+        .filter(|member| member.has_lib)
+        .map(|member| member.name.clone())
+        .collect();
+    members
+        .into_iter()
+        .filter(|member| member.has_lib)
+        .map(|mut member| {
+            member.deps.retain(|dep| kept.contains(dep));
+            member
+        })
+        .collect()
 }
 
 /// Replace `--workspace`/`--all` with `-p <name>` for each of `run`.

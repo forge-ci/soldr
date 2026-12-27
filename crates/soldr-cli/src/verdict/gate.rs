@@ -287,9 +287,9 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
         record_ci_test_verdict_replay(&derivation.tool, &derivation.key);
         return Gate::Replayed(0);
     }
-    // soldr#3897: a workspace run whose members mostly kept their verdicts
-    // runs only the members that did not.
-    let crate_keys = ctx.derive_crates(args, &cwd).unwrap_or_default();
+    // soldr#3897, soldr#5687: a workspace run whose members mostly kept their
+    // verdicts runs only the members that did not.
+    let crate_keys = derive_crates_for_gate(&ctx, args, &cwd).unwrap_or_default();
     let missing: Vec<String> = crate_keys
         .iter()
         .filter(|(_, key)| store.lookup(key).is_none())
@@ -334,6 +334,53 @@ fn open_top_level(args: &[String], mode: Mode) -> Gate {
         .collect();
     crate::core::EnvKey::SoldrVerdictNested.set_var("1");
     Gate::Armed(Box::new(armed))
+}
+
+fn derive_crates_for_gate(
+    ctx: &Context,
+    args: &[String],
+    cwd: &Path,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    if !super::crates::selects_lib_only(args) {
+        return ctx.derive_crates(args, cwd);
+    }
+    let profile = ctx
+        .profile_for(args)
+        .ok_or_else(|| "not a pure check".to_string())?;
+    if !profile.per_package || !super::crates::selects_workspace(args) {
+        return Err("not a narrowable workspace run".into());
+    }
+    let cargo = crate::binaries::resolve_toolchain_binary("cargo")
+        .map_err(|err| format!("cannot resolve cargo: {err}"))?;
+    let mut command = super::context::metadata_command(&cargo, args, cwd);
+    let output = crate::core::command_output_with_timeout_duration(
+        &mut command,
+        "verdict cargo metadata",
+        std::time::Duration::from_secs(60),
+    )
+    .map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err("cargo metadata failed".into());
+    }
+    let members = super::crates::parse_metadata(
+        &String::from_utf8_lossy(&output.stdout),
+        &ctx.snapshot.root,
+    )?;
+    let narrowable = super::crates::filter_narrowable_members(members, args);
+    if narrowable.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    super::key::derive_crates(
+        &super::key::KeyRequest {
+            profile,
+            config: &ctx.config,
+            args,
+            cwd,
+            env: None,
+        },
+        &ctx.snapshot,
+        &narrowable,
+    )
 }
 
 fn try_replay_stored_verdict(store: &Store, key: &str, cwd: &Path, seen_hit: &Seen) -> bool {
