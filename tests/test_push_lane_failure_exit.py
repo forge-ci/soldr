@@ -123,7 +123,11 @@ def test_failed_lane_fails_push(
 def test_complete_attestation_pushes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    emitted = {"rust/x86_64-unknown-linux-gnu/dylint", "python/all/unchanged"}
+    emitted = {
+        "rust/x86_64-unknown-linux-gnu/dylint",
+        "python/all/unchanged",
+        "python/all/pytest",
+    }
     calls = _install_fakes(monkeypatch, tmp_path, lane_code=0, emitted=emitted)
     _patch_python_gate(monkeypatch)
     mod = _load(monkeypatch)

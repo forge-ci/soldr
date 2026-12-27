@@ -340,6 +340,103 @@ def load_rust_attestation(
     return LoadedRustAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
 
 
+class _PythonTestAttestationModule(Protocol):
+    PYTHON_PYTEST_GATE: str
+    PYTHON_PYTEST_UNCHANGED_GATE: str
+
+    def can_use_python_tests_unchanged(
+        self,
+        repo: Path,
+        base: str,
+        head: str,
+        *,
+        check_clean: bool = False,
+    ) -> bool: ...
+
+
+@dataclass(frozen=True)
+class LoadedPythonTestAttestation:
+    """Typed outcome of loading trusted `ci/python_test_attestation.py`."""
+
+    source: RustAttestationLoadSource
+    module: _PythonTestAttestationModule | None = None
+
+
+def _exec_python_test_attestation_file(
+    module_name: str, file_path: Path
+) -> _PythonTestAttestationModule | None:
+    spec = importlib.util.spec_from_file_location(module_name, file_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    prev_bytecode = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    prev_module = sys.modules.get(module_name)
+    sys.modules[module_name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except (OSError, ImportError, SyntaxError, ValueError):
+        if prev_module is None:
+            sys.modules.pop(module_name, None)
+        else:
+            sys.modules[module_name] = prev_module
+        return None
+    finally:
+        sys.dont_write_bytecode = prev_bytecode
+    return cast(_PythonTestAttestationModule, mod)
+
+
+def load_python_test_attestation(
+    repo: Path, base: str, *, script_root: Path | None = None
+) -> LoadedPythonTestAttestation:
+    """Load `ci/python_test_attestation.py` strictly from trusted staged/base sources."""
+    root = (
+        script_root if script_root is not None else Path(__file__).resolve().parents[2]
+    )
+    staged = root / "ci" / "python_test_attestation.py"
+    if staged.is_file():
+        loaded = _exec_python_test_attestation_file(
+            "_soldr_staged_python_test_attestation", staged
+        )
+        if loaded is not None:
+            return LoadedPythonTestAttestation(
+                source=RustAttestationLoadSource.STAGED_CHECKOUT,
+                module=loaded,
+            )
+    try:
+        blob = run_captured(
+            [
+                "git",
+                "-c",
+                "safe.directory=*",
+                "--no-optional-locks",
+                "show",
+                f"{base}:ci/python_test_attestation.py",
+            ],
+            cwd=repo,
+            capture_stdout=True,
+            capture_stderr=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except OSError:
+        return LoadedPythonTestAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
+    if blob.returncode == 0 and blob.stdout:
+        with tempfile.TemporaryDirectory(prefix="soldr-owner-pytest-") as tmpdir:
+            blob_path = Path(tmpdir) / "python_test_attestation.py"
+            blob_path.write_text(blob.stdout, encoding="utf-8")
+            loaded = _exec_python_test_attestation_file(
+                "_soldr_base_python_test_attestation", blob_path
+            )
+        if loaded is not None:
+            return LoadedPythonTestAttestation(
+                source=RustAttestationLoadSource.TRUSTED_BASE_BLOB,
+                module=loaded,
+            )
+    return LoadedPythonTestAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
+
+
 def _resolve_local_base_anchor(
     repo: Path,
     base: str,
@@ -512,7 +609,11 @@ def _try_verify_v3_dual(
             _V3DualState.FAIL_CLOSED, tuple(_format_v3_dag_failures(dag))
         )
     satisfied_jobs = cast(Sequence[str], getattr(dag, "satisfied_jobs", ()))
-    if "ci.yml:lint" in satisfied_jobs:
+    declared_jobs = cast(Sequence[str], loaded.definition.proof_policy.jobs())
+    requires_python_tests = allow_stamp and ("ci.yml:python-tests" in declared_jobs)
+    if "ci.yml:lint" in satisfied_jobs and (
+        not requires_python_tests or "ci.yml:python-tests" in satisfied_jobs
+    ):
         return _V3DualOutcome(_V3DualState.SATISFIED)
     if not allow_stamp:
         failures = _format_v3_dag_failures(dag) or (
@@ -681,6 +782,48 @@ def _select_legacy_rust_gates(
     return full_rust_gates
 
 
+def _select_legacy_python_test_gates(
+    repo: Path,
+    base: str,
+    head: str,
+    python_test_attest: _PythonTestAttestationModule | None,
+) -> tuple[_GateDefLike, ...]:
+    """Select legacy `python/all/pytest` or `python/all/pytest-unchanged` when declared on `base`."""
+    attest = importlib.import_module("ci_lint.attestations")
+    loaded = attest.load_definition(repo, rev=base)
+    if loaded is None or loaded.definition is None:
+        return ()
+    pytest_gate_name = (
+        python_test_attest.PYTHON_PYTEST_GATE
+        if python_test_attest is not None
+        else "python/all/pytest"
+    )
+    unchanged_gate_name = (
+        python_test_attest.PYTHON_PYTEST_UNCHANGED_GATE
+        if python_test_attest is not None
+        else "python/all/pytest-unchanged"
+    )
+    if loaded.definition.gate(pytest_gate_name) is None:
+        return ()
+    full_gate = cast(_GateDefLike, attest.GateDef(pytest_gate_name, "guards"))
+    if (
+        python_test_attest is None
+        or not python_test_attest.can_use_python_tests_unchanged(repo, base, head)
+    ):
+        return (full_gate,)
+    unchanged_gate = cast(_GateDefLike, attest.GateDef(unchanged_gate_name, "guards"))
+    probe_def = attest.Definition(
+        attest.VERSION, (unchanged_gate,), (), "soldr owner python-tests"
+    )
+    probe = attest.verify_commit(repo, head, probe_def, max_age_hours={})
+    if not probe.malformed and any(
+        status.gate == unchanged_gate_name and status.state == attest.VALID
+        for status in probe.statuses
+    ):
+        return (unchanged_gate,)
+    return (full_gate,)
+
+
 def verify(
     repo: Path,
     base: str,
@@ -701,6 +844,7 @@ def verify(
     )
     sorted_targets = _declared_rust_targets(repo, base, head)
     rust_attest = load_rust_attestation(repo, base).module
+    python_test_attest = load_python_test_attestation(repo, base).module
     v3_outcome = _try_verify_v3_dual(
         repo,
         base,
@@ -720,10 +864,16 @@ def verify(
     rust_gates = _select_legacy_rust_gates(
         repo, base, head, sorted_targets, rust_attest
     )
+    python_test_gates = (
+        _select_legacy_python_test_gates(repo, base, head, python_test_attest)
+        if allow_stamp
+        else ()
+    )
     gates: tuple[_GateDefLike, ...] = (
         *rust_gates,
         cast(_GateDefLike, attest.GateDef("general/all/lint-policy", "rust")),
         *cast(tuple[_GateDefLike, ...], python_gates),
+        *python_test_gates,
     )
     definition = attest.Definition(attest.VERSION, gates, (), "soldr owner lint")
     result = attest.verify_commit(repo, head, definition, max_age_hours={})

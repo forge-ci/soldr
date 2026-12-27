@@ -188,6 +188,12 @@ def basedpyright_threads(cpu_count: int | None = None) -> int:
     return max(1, min(cores, 8))
 
 
+def pytest_max_processes(cpu_count: int | None = None) -> int:
+    """Bounded xdist worker cap for `python-tests` (soldr#5634): min(cpu_count, 16)."""
+    cores = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
+    return max(2, min(cores, 16))
+
+
 # Shared uvx tool environment for both PY-002..PY-005 and GATE-001/002 (soldr#5573)
 # so uvx clones and builds forge-ci/ci.yml at most once per host/runner.
 CI_LINT_UVX_PREFIX = (
@@ -560,7 +566,9 @@ def checks(base: str | None = None) -> list[Check]:
                 "-n",
                 "auto",
                 "--maxprocesses",
-                "8",
+                str(pytest_max_processes()),
+                "--dist",
+                "worksteal",
             ),
             Lane.PYTHON_TESTS,
             slow=True,
@@ -704,7 +712,7 @@ class Captured:
     output: str
 
 
-def run_captured(argv: list[str]) -> Captured:
+def run_captured(argv: list[str], *, scrub_soldr_reentrancy: bool = False) -> Captured:
     """Run `argv` from the repository root with stdout and stderr captured
     through one temporary file, never a pipe (zackees/ci.yml PY-003): a full
     pipe blocks the child, and a soldr daemon or broker that inherits a pipe
@@ -714,6 +722,11 @@ def run_captured(argv: list[str]) -> Captured:
         proc = subprocess.run(
             argv,
             cwd=ROOT,
+            env=_env.child_env(
+                remove=(EnvKey.IN_SOLDR_PID, EnvKey.IN_SOLDR_ROLE)
+                if scrub_soldr_reentrancy
+                else ()
+            ),
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=subprocess.STDOUT,
@@ -1054,7 +1067,10 @@ def _run_plain(check: Check) -> Result:
                 f"{check.argv[0]} {found or 'unknown'} is older than {want}; "
                 f"upgrade it: uv tool upgrade {check.argv[0]}",
             )
-    proc = run_captured(list(check.argv))
+    proc = run_captured(
+        list(check.argv),
+        scrub_soldr_reentrancy=(check.lane is Lane.PYTHON_TESTS),
+    )
     return Result(check, proc.returncode, time.monotonic() - start, proc.output)
 
 

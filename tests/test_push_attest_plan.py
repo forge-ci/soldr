@@ -72,7 +72,8 @@ def test_run_lint_invokes_single_soldr_attest_plan_for_changed_and_unchanged_pyt
         calls.append(cmd)
         report_path = Path(cmd[cmd.index("--report-out") + 1])
         required = push_lint.required_rust_gates(NINE_TARGETS) | {
-            "general/all/lint-policy"
+            "general/all/lint-policy",
+            "python/all/tests",
         }
         if python_changed:
             required.update(
@@ -87,10 +88,17 @@ def test_run_lint_invokes_single_soldr_attest_plan_for_changed_and_unchanged_pyt
         report_path.write_text(_make_passing_report_json(required), encoding="utf-8")
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(push_lint, "soldr_supports_attest_plan", lambda _root: True)
+    monkeypatch.setattr(
+        push_lint, "soldr_supports_attest_plan", lambda _root, **_kw: True
+    )
     monkeypatch.setattr(
         push_lint.rust_attestation,
         "can_use_rust_unchanged",
+        lambda *_a, **_kw: False,
+    )
+    monkeypatch.setattr(
+        push_lint.python_test_attestation,
+        "can_use_python_tests_unchanged",
         lambda *_a, **_kw: False,
     )
     monkeypatch.setattr(push_lint.subprocess, "run", fake_run)
@@ -100,6 +108,7 @@ def test_run_lint_invokes_single_soldr_attest_plan_for_changed_and_unchanged_pyt
     assert calls[0][:3] == ["soldr", "lint", "attest-plan"]
     assert "--with-guards" in calls[0]
     assert "--base-ref" in calls[0]
+    assert "--with-python-tests" in calls[0]
     expected_py_flag = "--python-changed" if python_changed else "--python-unchanged"
     assert expected_py_flag in calls[0]
 
@@ -119,10 +128,17 @@ def test_run_lint_refuses_missing_skipped_or_python_test_failure(
         report_path.write_text(_make_passing_report_json(required), encoding="utf-8")
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(push_lint, "soldr_supports_attest_plan", lambda _root: True)
+    monkeypatch.setattr(
+        push_lint, "soldr_supports_attest_plan", lambda _root, **_kw: True
+    )
     monkeypatch.setattr(
         push_lint.rust_attestation,
         "can_use_rust_unchanged",
+        lambda *_a, **_kw: False,
+    )
+    monkeypatch.setattr(
+        push_lint.python_test_attestation,
+        "can_use_python_tests_unchanged",
         lambda *_a, **_kw: False,
     )
     monkeypatch.setattr(push_lint.subprocess, "run", fake_missing)
@@ -147,7 +163,19 @@ def test_run_lint_falls_back_when_bootstrap_soldr_lacks_attest_plan(
     push_lint = load_script_module("ci/push_lint.py", "push_lint_fallback_test")
 
     events: list[str] = []
-    monkeypatch.setattr(push_lint, "soldr_supports_attest_plan", lambda _root: False)
+    monkeypatch.setattr(
+        push_lint, "soldr_supports_attest_plan", lambda _root, **_kw: False
+    )
+    monkeypatch.setattr(
+        push_lint.rust_attestation,
+        "can_use_rust_unchanged",
+        lambda *_a, **_kw: False,
+    )
+    monkeypatch.setattr(
+        push_lint.python_test_attestation,
+        "can_use_python_tests_unchanged",
+        lambda *_a, **_kw: False,
+    )
     monkeypatch.setattr(
         push_lint.local_gate,
         "main",
@@ -159,9 +187,12 @@ def test_run_lint_falls_back_when_bootstrap_soldr_lacks_attest_plan(
     monkeypatch.setattr(
         push_lint, "run_rust_lint", lambda: (events.append("rust"), 0)[1]
     )
+    monkeypatch.setattr(
+        push_lint, "run_python_tests", lambda: (events.append("pytest"), 0)[1]
+    )
 
     assert push_lint.run_lint("abc1234", True, root=ROOT) == 0
-    assert events == ["guards:abc1234", "py", "rust"]
+    assert events == ["guards:abc1234", "py", "rust", "pytest"]
 
 
 def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_gates(
@@ -222,6 +253,11 @@ def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_g
             "can_use_rust_unchanged",
             lambda *_a, **_kw: False,
         )
+        monkeypatch.setattr(
+            push_lint.python_test_attestation,
+            "can_use_python_tests_unchanged",
+            lambda *_a, **_kw: not changed,
+        )
         monkeypatch.setattr(push_lint, "check_rustfmt", lambda: 0)
         monkeypatch.setattr(push_lint, "run_lint", lambda _base, _changed, **_kw: 0)
 
@@ -236,7 +272,7 @@ def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_g
         push_lint.main()
     assert stamped == []
 
-    # Clean run with changed Python -> stamps exact existing Python gates,
+    # Clean run with changed Python -> stamps exact existing Python gates + python/all/pytest,
     # compatible with push_prooft.emitted_gates.
     install_stubs(FakeRepo(["a" * 40, "a" * 40], [True, True]), changed=True)
     assert push_lint.main() == 0
@@ -245,6 +281,7 @@ def test_push_lint_main_refuses_dirty_or_moved_head_and_stamps_existing_prooft_g
             "python/all/ruff-format",
             "python/all/ruff-check",
             "python/all/basedpyright",
+            "python/all/pytest",
         ]
     ]
     bundle = {
@@ -271,11 +308,18 @@ def test_run_lint_rust_unchanged_fast_path_skips_rust_targets(
         report_path.write_text(_make_passing_report_json(required), encoding="utf-8")
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(push_lint, "soldr_supports_attest_plan", lambda _root: True)
+    monkeypatch.setattr(
+        push_lint, "soldr_supports_attest_plan", lambda _root, **_kw: True
+    )
     monkeypatch.setattr(
         push_lint.rust_attestation,
         "can_use_rust_unchanged",
         lambda *_a, **_kw: False,
+    )
+    monkeypatch.setattr(
+        push_lint.python_test_attestation,
+        "can_use_python_tests_unchanged",
+        lambda *_a, **_kw: True,
     )
     monkeypatch.setattr(push_lint.subprocess, "run", fake_run)
     code = push_lint.run_lint(
@@ -284,6 +328,7 @@ def test_run_lint_rust_unchanged_fast_path_skips_rust_targets(
     assert code == 0
     assert len(calls) == 1
     assert "--remote-only" not in calls[0]
+    assert "--with-python-tests" not in calls[0]
 
 
 def test_soldr_supports_attest_plan_separates_stderr_and_fails_closed(

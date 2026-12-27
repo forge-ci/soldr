@@ -176,6 +176,7 @@ jobs:
       # merge_group.
       docs_only: ${{ steps.plan.outputs.docs_only || 'false' }}
       skip_lint: ${{ steps.plan.outputs.skip_lint }}
+      skip_python_tests: ${{ steps.plan.outputs.skip_python_tests || 'false' }}
       effective_docs_only: ${{ steps.plan.outputs.effective_docs_only }}
       rust_changed: ${{ steps.plan.outputs.rust_changed }}
       ui_changed: ${{ steps.plan.outputs.ui_changed }}
@@ -236,6 +237,7 @@ jobs:
             .github/scripts/ci_path_policy.py
             .github/scripts/ci_plan.py
             .github/scripts/verify_owner_attestation.py
+            ci/python_test_attestation.py
             ci/rust_attestation.py
             src/soldr/__init__.py
             src/soldr/_env.py
@@ -721,13 +723,18 @@ jobs:
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
+      - name: Attested Python tests (GATE-008)
+        if: ${{ needs.ci-mode.outputs.skip_python_tests == 'true' }}
+        run: echo "Python tests satisfied by signed local attestation (GATE-008, see CI mode)"
       # The Nextest launch guard's tests call rg directly.
       - name: Install ripgrep
+        if: ${{ needs.ci-mode.outputs.skip_python_tests != 'true' }}
         run: |
           if command -v rg >/dev/null 2>&1; then exit 0; fi
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y ripgrep
       - name: Run Python suites
+        if: ${{ needs.ci-mode.outputs.skip_python_tests != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane python-tests

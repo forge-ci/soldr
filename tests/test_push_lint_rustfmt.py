@@ -20,6 +20,7 @@ class _PushLintModule(Protocol):
     importlib: ModuleType
     subprocess: ModuleType
     rust_attestation: ModuleType
+    python_test_attestation: ModuleType
 
     def main(self) -> int: ...
 
@@ -147,15 +148,31 @@ def test_main_runs_rustfmt_before_lint_and_attests_only_when_it_passes(
         return _FakeResult(returncode=fmt_status)
 
     def fake_run_lint(
-        _base: str, _changed: bool, *, rust_unchanged: bool = False
+        _base: str,
+        _changed: bool,
+        *,
+        with_python_tests: bool | None = None,
+        rust_unchanged: bool = False,
     ) -> int:
         assert rust_unchanged is False
+        assert with_python_tests is False
         events.append("lint")
         return 0
+
+    def fake_py_tests_unchanged(
+        _cwd: Path, _base: str, _head: str, *, check_clean: bool = False
+    ) -> bool:
+        assert check_clean is True
+        return True
 
     monkeypatch.setattr(push_lint, "fetch_base", fake_fetch_base)
     monkeypatch.setattr(
         push_lint.rust_attestation, "can_use_rust_unchanged", fake_rust_unchanged
+    )
+    monkeypatch.setattr(
+        push_lint.python_test_attestation,
+        "can_use_python_tests_unchanged",
+        fake_py_tests_unchanged,
     )
     monkeypatch.setattr(push_lint.subprocess, "run", fake_run)
     monkeypatch.setattr(push_lint, "run_lint", fake_run_lint)
@@ -189,15 +206,31 @@ def test_main_skips_rustfmt_on_rust_unchanged_fast_path(
         )
 
     def fake_run_lint(
-        _base: str, _changed: bool, *, rust_unchanged: bool = False
+        _base: str,
+        _changed: bool,
+        *,
+        with_python_tests: bool | None = None,
+        rust_unchanged: bool = False,
     ) -> int:
         assert rust_unchanged is True
+        assert with_python_tests is False
         events.append("lint")
         return 0
+
+    def fake_py_tests_unchanged(
+        _cwd: Path, _base: str, _head: str, *, check_clean: bool = False
+    ) -> bool:
+        assert check_clean is True
+        return True
 
     monkeypatch.setattr(push_lint, "fetch_base", fake_fetch_base)
     monkeypatch.setattr(
         push_lint.rust_attestation, "can_use_rust_unchanged", fake_rust_unchanged
+    )
+    monkeypatch.setattr(
+        push_lint.python_test_attestation,
+        "can_use_python_tests_unchanged",
+        fake_py_tests_unchanged,
     )
     monkeypatch.setattr(push_lint.subprocess, "run", unexpected_run)
     monkeypatch.setattr(push_lint, "run_lint", fake_run_lint)
@@ -209,6 +242,7 @@ def test_main_skips_rustfmt_on_rust_unchanged_fast_path(
             "general/all/lint-policy",
             "rust/all/unchanged",
             "python/all/unchanged",
+            "python/all/pytest-unchanged",
         ]
     ]
 

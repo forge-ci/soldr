@@ -969,21 +969,26 @@ def test_owner_attestation_accepts_compact_ci_proof_v3_and_rejects_tampered(
     policy = loaded.definition.proof_policy
     assert policy is not None
     surf = policy.surface("soldr-local-gate")
-    assert surf is not None
+    py_surf = policy.surface("soldr-python-tests")
+    assert surf is not None and py_surf is not None
     all_digests = {
         d.domain: d for d in proof_v3.compute_policy_digests(tmp_path, head, policy)
     }
-    trailer = proof_v3.make_proof(
-        surf.name,
-        cmd=surf.canonical_cmd,
-        domains=tuple(all_digests[d] for d in surf.proves_domains),
-        tree=git("rev-parse", f"{head}^{{tree}}"),
-        parents=(base,),
-        scope="forge-ci/soldr",
-        secs=9,
-    ).trailer()
-    assert len(trailer.encode("utf-8")) <= 512
-    git("commit", "--amend", "-qm", f"v3 change\n\n{trailer}")
+    trailers = [
+        proof_v3.make_proof(
+            s.name,
+            cmd=s.canonical_cmd,
+            domains=tuple(all_digests[d] for d in s.proves_domains),
+            tree=git("rev-parse", f"{head}^{{tree}}"),
+            parents=(base,),
+            scope="forge-ci/soldr",
+            secs=9,
+        ).trailer()
+        for s in (surf, py_surf)
+    ]
+    for line in trailers:
+        assert len(line.encode("utf-8")) <= 512
+    git("commit", "--amend", "-qm", "v3 change\n\n" + "\n".join(trailers))
     stamped_head = git("rev-parse", "HEAD")
 
     output = tmp_path / "output"

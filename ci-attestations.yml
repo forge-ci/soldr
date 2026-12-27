@@ -29,6 +29,8 @@ gates:
   python/all/unchanged: {lane: py-static}
   python/all/static: {lane: py-static}     # Ruff and basedpyright
   python/all/guards: {lane: guards}        # repository guards and PY-002/PY-003
+  python/all/pytest: {lane: guards}        # full Python test suite (ci/local_gate.py --lane python-tests)
+  python/all/pytest-unchanged: {lane: guards} # fail-closed fast-path: 0 Python/workflow/test inputs changed vs verified base
   rust/x86_64-pc-windows-msvc/clippy: {lane: rust}
   rust/x86_64-pc-windows-msvc/dylint: {lane: rust}
   rust/x86_64-pc-windows-gnu/clippy: {lane: rust}
@@ -70,6 +72,59 @@ domains:
       - ci/rust_attestation.py
   python_static:
     include-mandatory: python-static
+  python_tests:
+    include-mandatory: python-static
+    inputs:
+      - tests/**
+      - .github/**
+      - ci/**
+      - contracts/**
+      - scripts/**
+      - .claude/**
+      - push
+      - lint
+      - test
+      - ci.toml
+      - local-gate.toml
+      - ci-attestations.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - package.json
+      - docs/env.json
+      - docs/API.md
+      - docs/CI_MODES.md
+      - docs/DEBUG_SIDECARS.md
+      - docs/CONSTITUTION.md
+      - docs/ARCHITECTURE.md
+      - docs/QUALITY_POLICIES.md
+      - docs/RELEASE_GOVERNANCE_CHECKLIST.md
+      - docs/RELEASE_VERIFICATION.md
+      - docs/README.md
+      - docs/SETUP_SOLDR_PUBLIC_ACTION.md
+      - docs/knowledge/**
+      - docs/skills/**
+      - AGENTS.md
+      - CLAUDE.md
+      - dylints/**
+      - crates/**/Cargo.toml
+      - crates/**/tests/**
+      - crates/**/*.proto
+      - crates/soldr-fetch/src/fetch/forge-pins.json
+      - crates/soldr-fetch/src/fetch/known_tools.rs
+      - crates/soldr-fetch/src/fetch/toolchain_origin.rs
+      - crates/soldr-core/src/core/env_keys.rs
+      - crates/soldr-core/src/core/env_flag.rs
+      - crates/soldr-core/src/core/env_family.rs
+      - crates/soldr-core/src/core/env.rs
+      - crates/soldr-core/src/core/wire_proto.rs
+      - crates/soldr-cache/src/cache_lib/save.rs
+      - crates/soldr-cli-remote/src/wire.rs
+      - crates/soldr-agent/src/status.rs
+      - crates/soldr-cli/src/ci_test/audit_policy.rs
+      - crates/soldr-cli/src/ci_test/dylint_library_marker.rs
+      - crates/soldr-daemon/src/memory_estimate.rs
+      - crates/soldr-platform/**
   workflows:
     include-mandatory: workflows
   docs:
@@ -93,6 +148,12 @@ surfaces:
     stage: lint
     proves-domains: [repo_all]
     proves-gates: [general/all/lint-policy]
+  soldr-python-tests:
+    cmd: [uv, run, python, ci/local_gate.py, --lane, python-tests]
+    stage: lint
+    proves-domains: [python_tests]
+    proves-jobs: [ci.yml:python-tests]
+    proves-gates: [python/all/pytest]
   soldr-local-gate:
     cmd: [soldr, lint, gate, run]
     stage: lint

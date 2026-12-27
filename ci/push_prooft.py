@@ -58,7 +58,25 @@ def has_valid_v3_proof(root: Path, base: str, head_sha: str) -> bool:
 
     if not proof_v3_pilot.policy_has_v3_surfaces(root, rev=base):
         return False
-    verdict = proof_v3_pilot.verify_commit_dual(root, base, head_sha)
+    required_jobs: tuple[str, ...] = (proof_v3_pilot.DEFAULT_LINT_JOB,)
+    try:
+        attest = importlib.import_module("ci_lint.attestations")
+        loaded = attest.load_definition(root, rev=base)
+        if (
+            loaded is not None
+            and loaded.definition is not None
+            and loaded.definition.proof_policy is not None
+            and proof_v3_pilot.PYTHON_TESTS_JOB in loaded.definition.proof_policy.jobs()
+        ):
+            required_jobs = (
+                proof_v3_pilot.DEFAULT_LINT_JOB,
+                proof_v3_pilot.PYTHON_TESTS_JOB,
+            )
+    except ModuleNotFoundError:
+        pass
+    verdict = proof_v3_pilot.verify_commit_dual(
+        root, base, head_sha, required_jobs=required_jobs
+    )
     return verdict.outcome in (
         proof_v3_pilot.ProofVerificationOutcome.VERIFIED_V3,
         proof_v3_pilot.ProofVerificationOutcome.VERIFIED_EXTERNAL_OIDC,
@@ -71,6 +89,7 @@ def emit_v3_proof_after_lanes(
     *,
     rust_unchanged: bool,
     python_changed: bool,
+    python_tests_unchanged: bool = True,
     secs: int,
 ) -> bool:
     """Attach compact `Ci-Proof:` v3 trailer(s) to HEAD after passing lint lanes."""
@@ -81,6 +100,7 @@ def emit_v3_proof_after_lanes(
     surfaces = proof_v3_pilot.select_surfaces_for_push(
         rust_unchanged=rust_unchanged,
         python_changed=python_changed,
+        python_tests_unchanged=python_tests_unchanged,
     )
     proof_v3_pilot.emit_commit_proofs(
         root,
@@ -417,6 +437,11 @@ def main(argv: list[str]) -> int:
         emit_attest_sla_report,
     )
     from push_lint import fetch_base
+    from python_test_attestation import (
+        PYTHON_PYTEST_GATE,
+        PYTHON_PYTEST_UNCHANGED_GATE,
+        can_use_python_tests_unchanged,
+    )
     from rust_attestation import (
         GENERAL_LINT_POLICY_GATE,
         RUST_UNCHANGED_GATE,
@@ -459,6 +484,9 @@ def main(argv: list[str]) -> int:
     rust_unchanged = can_use_rust_unchanged(
         repo.root, base, before.sha, check_clean=True
     )
+    python_tests_unchanged = can_use_python_tests_unchanged(
+        repo.root, base, before.sha, check_clean=True
+    )
     required = (
         {RUST_UNCHANGED_GATE, GENERAL_LINT_POLICY_GATE}
         if rust_unchanged
@@ -469,6 +497,9 @@ def main(argv: list[str]) -> int:
         }
     )
     required.update(gate.path for gate in python_gates)
+    required.add(
+        PYTHON_PYTEST_UNCHANGED_GATE if python_tests_unchanged else PYTHON_PYTEST_GATE
+    )
     ran_lanes = bool(
         required - emitted_gates(repo.emit(before.sha))
     ) and not has_valid_v3_proof(repo.root, base, before.sha)
@@ -510,6 +541,7 @@ def main(argv: list[str]) -> int:
             repo.commit().sha,
             rust_unchanged=rust_unchanged,
             python_changed=python_changed,
+            python_tests_unchanged=python_tests_unchanged,
             secs=int(lane_secs),
         )
     head = repo.commit()
