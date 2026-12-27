@@ -33,10 +33,11 @@ enum CatalogueFetch {
 }
 
 pub(super) struct TreeWorker {
-    sender: Option<mpsc::SyncSender<(PathBuf, String)>>,
+    sender: Mutex<Option<mpsc::SyncSender<(PathBuf, String)>>>,
     stats: Arc<ProxyStats>,
     shutdown: Arc<AtomicBool>,
     inflight_fetch: Arc<Mutex<Option<AbortHandle>>>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl TreeWorker {
@@ -45,58 +46,70 @@ impl TreeWorker {
         stats: Arc<ProxyStats>,
         stats_persister: StatsPersister,
     ) -> io::Result<Self> {
-        let (sender, jobs) = mpsc::sync_channel::<(PathBuf, String)>(QUEUE_DEPTH);
         let runtime = Handle::current();
-        let counters = Arc::clone(&stats);
         let shutdown = Arc::new(AtomicBool::new(false));
         let inflight_fetch = Arc::new(Mutex::new(None));
         let worker_shutdown = Arc::clone(&shutdown);
         let worker_fetch = Arc::clone(&inflight_fetch);
-        std::thread::Builder::new()
+        let counters = Arc::clone(&stats);
+        Self::start_worker(stats, shutdown, inflight_fetch, move |jobs| {
+            let mut catalogue: Option<ArchiveIndex> = None;
+            let mut attempted = HashSet::new();
+            for (cache, digest) in jobs {
+                if worker_shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+                let archives = match catalogue.as_ref() {
+                    Some(archives) => archives,
+                    None => match fetch_archives(&runtime, &worker_shutdown, &worker_fetch) {
+                        CatalogueFetch::Ready(archives) => catalogue.insert(archives),
+                        CatalogueFetch::TimedOut => catalogue.insert(ArchiveIndex::new()),
+                        CatalogueFetch::Shutdown => break,
+                    },
+                };
+                if let Some(entries) = archives.get(&digest) {
+                    for entry in entries {
+                        if worker_shutdown.load(Ordering::Acquire) {
+                            return;
+                        }
+                        populate(
+                            &root,
+                            &cache,
+                            entry,
+                            &counters,
+                            &stats_persister,
+                            &mut attempted,
+                        );
+                    }
+                }
+            }
+        })
+    }
+
+    fn start_worker(
+        stats: Arc<ProxyStats>,
+        shutdown: Arc<AtomicBool>,
+        inflight_fetch: Arc<Mutex<Option<AbortHandle>>>,
+        body: impl FnOnce(mpsc::Receiver<(PathBuf, String)>) + Send + 'static,
+    ) -> io::Result<Self> {
+        let (sender, jobs) = mpsc::sync_channel::<(PathBuf, String)>(QUEUE_DEPTH);
+        let thread = std::thread::Builder::new()
             .name("soldr-tree-extract".into())
             .spawn(move || {
                 crate::platform::process::lower_current_thread_priority();
-                let mut catalogue: Option<ArchiveIndex> = None;
-                let mut attempted = HashSet::new();
-                for (cache, digest) in jobs {
-                    if worker_shutdown.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let archives = match catalogue.as_ref() {
-                        Some(archives) => archives,
-                        None => match fetch_archives(&runtime, &worker_shutdown, &worker_fetch) {
-                            CatalogueFetch::Ready(archives) => catalogue.insert(archives),
-                            CatalogueFetch::TimedOut => catalogue.insert(ArchiveIndex::new()),
-                            CatalogueFetch::Shutdown => break,
-                        },
-                    };
-                    if let Some(entries) = archives.get(&digest) {
-                        for entry in entries {
-                            if worker_shutdown.load(Ordering::Acquire) {
-                                return;
-                            }
-                            populate(
-                                &root,
-                                &cache,
-                                entry,
-                                &counters,
-                                &stats_persister,
-                                &mut attempted,
-                            );
-                        }
-                    }
-                }
+                body(jobs);
             })?;
         Ok(Self {
-            sender: Some(sender),
+            sender: Mutex::new(Some(sender)),
             stats,
             shutdown,
             inflight_fetch,
+            thread: Mutex::new(Some(thread)),
         })
     }
 
     pub(super) fn enqueue(&self, cache: &Path, digest: &str) {
-        let sent = self.sender.as_ref().is_some_and(|sender| {
+        let sent = self.sender.lock().as_ref().is_some_and(|sender| {
             sender
                 .try_send((cache.to_path_buf(), digest.to_owned()))
                 .is_ok()
@@ -107,15 +120,44 @@ impl TreeWorker {
                 .fetch_add(1, Ordering::Relaxed);
         }
     }
-}
 
-impl Drop for TreeWorker {
-    fn drop(&mut self) {
+    fn signal_stop(&self) {
         self.shutdown.store(true, Ordering::Release);
         if let Some(abort) = self.inflight_fetch.lock().take() {
             abort.abort();
         }
-        drop(self.sender.take());
+        drop(self.sender.lock().take());
+    }
+
+    /// Stop accepting new extractions, abort any in-flight catalogue fetch,
+    /// and wait (on the blocking pool) for the `"soldr-tree-extract"` OS
+    /// thread to finish any active extraction and exit (soldr#5568).
+    pub(super) async fn shutdown(&self) -> io::Result<()> {
+        self.signal_stop();
+        let Some(thread) = self.thread.lock().take() else {
+            return Ok(());
+        };
+        kernal_api::rt::tokio::task::spawn_blocking(move || {
+            crate::platform::wait::join_for(thread, soldr_platform::durability::FLUSH_BUDGET)
+                .map_err(|(_, error)| io::Error::from(error))
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+}
+
+pub(super) async fn shutdown_opt(worker: Option<&TreeWorker>) -> io::Result<()> {
+    match worker {
+        Some(worker) => worker.shutdown().await,
+        None => Ok(()),
+    }
+}
+
+impl Drop for TreeWorker {
+    fn drop(&mut self) {
+        // Non-blocking fallback for ungraceful drops (aborted tasks): never
+        // join the OS thread on Drop so Tokio executors cannot be stalled.
+        self.signal_stop();
     }
 }
 
@@ -370,5 +412,190 @@ mod tests {
             .join()
             .expect("tree worker must not panic on Tokio shutdown");
         assert!(matches!(outcome, CatalogueFetch::Shutdown));
+    }
+
+    #[kernal_api::rt::tokio::test(
+        crate = "kernal_api::rt::tokio",
+        flavor = "multi_thread",
+        worker_threads = 2
+    )]
+    async fn serve_until_waits_for_inflight_tree_worker_before_persisting_stats() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let store_dir = dir.path().to_path_buf();
+        let mut proxy =
+            super::super::Proxy::bind("127.0.0.1:0".parse().unwrap(), store_dir.clone(), None)
+                .await
+                .unwrap();
+
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::sync_channel(1);
+        let worker_exited = Arc::new(AtomicBool::new(false));
+
+        let stats = Arc::clone(&proxy.inner.stats);
+        let stats_persister = proxy.inner.stats_persister.clone();
+        let stamp_path = store_dir.join("trees/v1/test-tree/stamp.json");
+        let marker_path = stamp_path.clone();
+        let exited_flag = Arc::clone(&worker_exited);
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let inflight_fetch = Arc::new(Mutex::new(None));
+        let worker = TreeWorker::start_worker(
+            Arc::clone(&stats),
+            shutdown_flag,
+            inflight_fetch,
+            move |jobs| {
+                struct MarkExit(Arc<AtomicBool>);
+                impl Drop for MarkExit {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Release);
+                    }
+                }
+                let _mark = MarkExit(exited_flag);
+                for (_cache, _digest) in jobs {
+                    let _ = started_tx.send(());
+                    release_rx
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .expect("test must release in-flight extraction");
+                    fs::create_dir_all(marker_path.parent().unwrap()).unwrap();
+                    fs::write(&marker_path, b"{\"ok\":true}").unwrap();
+                    soldr_platform::durability::record_published(&marker_path);
+                    stats.tree_extracted.fetch_add(1, Ordering::Relaxed);
+                    stats_persister.schedule();
+                }
+            },
+        )
+        .unwrap();
+        worker.enqueue(&store_dir, "deadbeef");
+        Arc::get_mut(&mut proxy.inner)
+            .expect("unique proxy inner")
+            .trees = Some(worker);
+
+        kernal_api::rt::tokio::task::spawn_blocking(move || {
+            started_rx.recv_timeout(std::time::Duration::from_secs(5))
+        })
+        .await
+        .unwrap()
+        .expect("tree worker must start processing job");
+
+        let (shutdown_tx, shutdown_rx) = kernal_api::rt::tokio::sync::oneshot::channel::<()>();
+        let serve_task = kernal_api::rt::tokio::spawn(async move {
+            proxy
+                .serve_until(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+
+        shutdown_tx.send(()).unwrap();
+        kernal_api::rt::tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !serve_task.is_finished(),
+            "serve_until must not return while TreeWorker is still mutating the store"
+        );
+
+        release_tx.send(()).unwrap();
+        kernal_api::rt::tokio::time::timeout(std::time::Duration::from_secs(5), serve_task)
+            .await
+            .expect("serve_until should complete once TreeWorker finishes")
+            .expect("serve_until task must not panic")
+            .expect("serve_until must return Ok");
+
+        assert!(
+            worker_exited.load(Ordering::Acquire),
+            "TreeWorker OS thread must have exited before serve_until returned"
+        );
+        assert!(
+            stamp_path.is_file(),
+            "in-flight TreeWorker store writes must finish before serve_until returns"
+        );
+        let stats_bytes = fs::read(store_dir.join("stats.json")).unwrap();
+        let snapshot: serde_json::Value = serde_json::from_slice(&stats_bytes).unwrap();
+        assert_eq!(
+            snapshot["tree_extracted"], 1,
+            "stats_persister.shutdown() must persist TreeWorker's extracted count"
+        );
+    }
+
+    #[test]
+    fn serve_until_cancels_inflight_tree_fetch_and_joins_on_current_thread() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let store_dir = dir.path().to_path_buf();
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let worker_exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = Arc::clone(&worker_exited);
+
+        runtime.block_on(async move {
+            let mut proxy =
+                super::super::Proxy::bind("127.0.0.1:0".parse().unwrap(), store_dir.clone(), None)
+                    .await
+                    .unwrap();
+            let (started_tx, started_rx) = mpsc::sync_channel(1);
+            let handle = Handle::current();
+            let shutdown_flag = Arc::new(AtomicBool::new(false));
+            let inflight_fetch = Arc::new(Mutex::new(None));
+            let worker_shutdown = Arc::clone(&shutdown_flag);
+            let worker_fetch = Arc::clone(&inflight_fetch);
+            let worker = TreeWorker::start_worker(
+                Arc::clone(&proxy.inner.stats),
+                shutdown_flag,
+                inflight_fetch,
+                move |jobs| {
+                    struct MarkExit(Arc<AtomicBool>);
+                    impl Drop for MarkExit {
+                        fn drop(&mut self) {
+                            self.0.store(true, Ordering::Release);
+                        }
+                    }
+                    let _mark = MarkExit(exited_flag);
+                    let mut started_tx = Some(started_tx);
+                    for (_cache, _digest) in jobs {
+                        if let Some(tx) = started_tx.take() {
+                            let outcome = fetch_archives_with(
+                                &handle,
+                                &worker_shutdown,
+                                &worker_fetch,
+                                move || async move {
+                                    let _ = tx.send(());
+                                    kernal_api::rt::tokio::time::sleep(
+                                        std::time::Duration::from_secs(60),
+                                    )
+                                    .await;
+                                    Arc::new(ManifestIndex::empty())
+                                },
+                            );
+                            if matches!(outcome, CatalogueFetch::Shutdown) {
+                                break;
+                            }
+                        }
+                    }
+                },
+            )
+            .unwrap();
+            worker.enqueue(&store_dir, "cafebabe");
+            Arc::get_mut(&mut proxy.inner)
+                .expect("unique proxy inner")
+                .trees = Some(worker);
+
+            while started_rx.try_recv().is_err() {
+                kernal_api::rt::tokio::task::yield_now().await;
+            }
+
+            kernal_api::rt::tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                proxy.serve_until(async {}),
+            )
+            .await
+            .expect("serve_until must cancel in-flight fetch without deadlocking current_thread")
+            .expect("serve_until must succeed");
+
+            assert!(
+                worker_exited.load(Ordering::Acquire),
+                "TreeWorker OS thread must be joined before serve_until returns"
+            );
+        });
+
+        drop(runtime);
     }
 }

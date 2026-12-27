@@ -68,15 +68,24 @@ pub fn annotation(code: i32) -> String {
     )
 }
 
+/// Run the pre-exit steps of [`guarded_exit`] without terminating the process.
+///
+/// Split out so unit tests can verify silent-exit annotation and synchronous
+/// durability draining (even inside a Tokio runtime, soldr#5567) without
+/// calling `std::process::exit`.
+fn prepare_guarded_exit(code: i32) {
+    if needs_annotation(code, spoke()) {
+        eprintln!("{}", annotation(code));
+    }
+    soldr_platform::durability::flush_before_process_exit();
+}
+
 /// Exit the process, first guaranteeing that a non-zero exit is not silent.
 ///
 /// Replaces bare `std::process::exit` at soldr's CLI exit sites. Returns
 /// `!` for the same reason `std::process::exit` does — it never comes back.
 pub fn guarded_exit(code: i32) -> ! {
-    if needs_annotation(code, spoke()) {
-        eprintln!("{}", annotation(code));
-    }
-    drop(soldr_platform::durability::FlushGuard::default());
+    prepare_guarded_exit(code);
     std::process::exit(code)
 }
 
@@ -146,5 +155,22 @@ mod tests {
         // 101 specifically, because that is Rust's panic exit code and the
         // exact status the misreported rustup failure carried.
         assert!(!needs_annotation(101, true));
+    }
+
+    #[test]
+    fn prepare_guarded_exit_flushes_synchronously_inside_tokio_runtime() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let file = dir.path().join("published-sidecar");
+        std::fs::write(&file, b"ok").unwrap();
+        soldr_platform::durability::record_published(&file);
+
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            assert!(kernal_api::rt::tokio::runtime::Handle::try_current().is_ok());
+            prepare_guarded_exit(0);
+        });
     }
 }
