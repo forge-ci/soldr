@@ -81,47 +81,109 @@ fn stable_identity_key(target: &Path) -> Option<String> {
     }
 }
 
-/// Machine-scoped home for image-hash memo entries (soldr#2521 B1).
+/// Machine-scoped home for image-hash memo entries (soldr#2521 B1, soldr#5685).
 ///
-/// The memo is a pure `(canonical path, size, mtime) -> digest` map, so
-/// sharing one cache across every soldr root on the machine is safe by
-/// construction — the entry key already names the exact file, and the label
-/// comparison on both sides of a launch remains the integrity boundary (see
-/// module doc). Root-scoped placement guaranteed a cold miss for every
-/// isolated `HOME`/`SOLDR_CACHE_DIR`, which is exactly what CI test fixtures
-/// create: each broker/daemon test re-hashed the same multi-hundred-megabyte
-/// binaries from scratch, and on the slow target-run hosts that alone
-/// consumed most of the 30s daemon-route budget.
+/// The memo is a pure `(file identity, size, mtime) -> digest` map, so sharing
+/// one cache across every soldr root on the machine is safe by construction —
+/// the entry key already names the exact file, and the label comparison on
+/// both sides of a launch remains the integrity boundary (see module doc).
+/// Root-scoped placement guaranteed a cold miss for every isolated
+/// `HOME`/`SOLDR_CACHE_DIR`, which is exactly what CI test fixtures create:
+/// each broker/daemon test re-hashed the same multi-hundred-megabyte binaries
+/// from scratch, and on the slow target-run hosts that alone consumed most of
+/// the 30s daemon-route budget.
 ///
-/// Placement is per-user and outside any soldr root: the platform runtime
-/// dir on Unix (`$XDG_RUNTIME_DIR` / `/tmp/soldr-<uid>` style, uid-scoped),
-/// the per-user temp dir on Windows. The directory is created owner-only; if
-/// it cannot be created or secured (e.g. a pre-existing entry owned by
-/// another user), the caller's root-scoped `fallback` is returned instead —
-/// the memo only ever loses sharing, never correctness.
+/// Under `SOLDR_TEST_ISOLATED=1` (`soldr-nextest-wrapper`, soldr#3516), the
+/// wrapper replaces `$XDG_RUNTIME_DIR` and `$TMPDIR` per test so sockets,
+/// leases, daemons, and `~/.soldr` state stay strictly isolated. Putting the
+/// read-only-semantics hash memo inside that per-test runtime dir dropped the
+/// hit rate back to 0% across Nextest tests (soldr#5685). When isolated on
+/// Unix, prefer the uid-scoped `/tmp/soldr-<uid>/soldr-image-hash-v1`
+/// directory (outside `~/.soldr`, verified non-symlink and owned by the
+/// current UID, mode `0o700`), degrading cleanly to `machine_runtime_dir()`
+/// and then `fallback` if it cannot be created or secured.
 pub fn machine_scoped_cache_dir(fallback: &Path) -> PathBuf {
-    let base =
-        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-            // %TEMP% is already per-user on Windows, and deliberately NOT under
-            // %USERPROFILE% as far as this code is concerned: test fixtures remap
-            // HOME/USERPROFILE per test, while the ambient temp dir stays stable
-            // across the whole suite run.
-            std::env::temp_dir()
+    let os = crate::platform::host::facts::os();
+    let isolated = crate::core::EnvKey::SoldrTestIsolated.flag();
+    let uid = crate::platform::host::user::uid();
+    let runtime_dir = if os == crate::platform::host::facts::HostOs::Windows {
+        PathBuf::new()
+    } else {
+        crate::platform::ipc::endpoint::machine_runtime_dir()
+    };
+    let temp_dir = if os == crate::platform::host::facts::HostOs::Windows {
+        std::env::temp_dir()
+    } else {
+        PathBuf::new()
+    };
+    resolve_machine_scoped_cache_dir(
+        os,
+        isolated,
+        uid,
+        &runtime_dir,
+        &temp_dir,
+        Path::new("/tmp"),
+        fallback,
+    )
+}
+
+fn resolve_machine_scoped_cache_dir(
+    os: crate::platform::host::facts::HostOs,
+    isolated: bool,
+    uid: u32,
+    runtime_dir: &Path,
+    temp_dir: &Path,
+    isolated_unix_root: &Path,
+    fallback: &Path,
+) -> PathBuf {
+    if os == crate::platform::host::facts::HostOs::Windows {
+        if temp_dir.as_os_str().is_empty() {
+            return fallback.to_path_buf();
+        }
+        let shared = temp_dir.join("soldr-image-hash-v1");
+        return if secure_cache_dir(&shared, false) {
+            shared
         } else {
-            // Uid-scoped on multi-user hosts; world-writable /tmp is only ever
-            // the parent, never the cache dir itself.
-            crate::platform::ipc::endpoint::machine_runtime_dir()
+            fallback.to_path_buf()
         };
-    if base.as_os_str().is_empty() {
-        return fallback.to_path_buf();
     }
-    let shared = base.join("soldr-image-hash-v1");
-    let secured = std::fs::create_dir_all(&shared)
-        .and_then(|()| crate::platform::fs::permissions::make_private(&shared));
-    match secured {
-        Ok(()) => shared,
-        Err(_) => fallback.to_path_buf(),
+
+    // Under `SOLDR_TEST_ISOLATED=1` on Unix, preserve cross-test sharing of
+    // this pure immutable digest memo via a uid-scoped temp parent outside
+    // both `~/.soldr` and the per-test `$XDG_RUNTIME_DIR` (soldr#5685).
+    if isolated && !isolated_unix_root.as_os_str().is_empty() {
+        let base = isolated_unix_root.join(format!("soldr-{uid}"));
+        let shared = base.join("soldr-image-hash-v1");
+        if secure_cache_dir(&base, true) && secure_cache_dir(&shared, true) {
+            return shared;
+        }
     }
+
+    if !runtime_dir.as_os_str().is_empty() {
+        let shared = runtime_dir.join("soldr-image-hash-v1");
+        if secure_cache_dir(&shared, true) {
+            return shared;
+        }
+    }
+
+    fallback.to_path_buf()
+}
+
+fn secure_cache_dir(dir: &Path, verify_unix_owner: bool) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    if verify_unix_owner {
+        // Reject symlinks and directories owned by another user before
+        // applying owner-only permissions.
+        let Ok(meta) = std::fs::symlink_metadata(dir) else {
+            return false;
+        };
+        if !meta.is_dir() || !crate::platform::host::user::is_owned_by_current_uid(&meta) {
+            return false;
+        }
+    }
+    crate::platform::fs::permissions::make_private(dir).is_ok()
 }
 
 /// Return the blake3 hex digest of `target`, reusing a cached digest when the
@@ -771,5 +833,119 @@ mod tests {
 
         let got = cached_blake3_hex(&cache, &file).expect("recomputed hash");
         assert_eq!(got, zccache::hash::hash_bytes(b"payload").to_hex());
+    }
+
+    #[test]
+    fn isolated_unix_roots_share_hash_memo_across_per_test_runtime_dirs() {
+        let os = crate::platform::host::facts::os();
+        if os == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let shared_tmp = temp.path().join("shared-tmp");
+        std::fs::create_dir_all(&shared_tmp).expect("mkdir shared_tmp");
+        let uid = crate::platform::host::user::uid();
+
+        let runtime_a = temp.path().join("test-a/r");
+        let runtime_b = temp.path().join("test-b/r");
+        let fallback_a = temp.path().join("test-a/home/.soldr/cache/image-hash");
+        let fallback_b = temp.path().join("test-b/home/.soldr/cache/image-hash");
+
+        let dir_a = resolve_machine_scoped_cache_dir(
+            os,
+            true,
+            uid,
+            &runtime_a,
+            Path::new(""),
+            &shared_tmp,
+            &fallback_a,
+        );
+        let dir_b = resolve_machine_scoped_cache_dir(
+            os,
+            true,
+            uid,
+            &runtime_b,
+            Path::new(""),
+            &shared_tmp,
+            &fallback_b,
+        );
+
+        let expected = shared_tmp
+            .join(format!("soldr-{uid}"))
+            .join("soldr-image-hash-v1");
+        assert_eq!(dir_a, expected);
+        assert_eq!(dir_b, expected);
+        assert!(!fallback_a.exists());
+        assert!(!fallback_b.exists());
+        assert!(!runtime_a.exists());
+        assert!(!runtime_b.exists());
+
+        let binary = temp.path().join("soldr-bin");
+        std::fs::write(&binary, vec![0xCD_u8; 64 * 1024]).expect("write bin");
+        let mut a_events = 0_u32;
+        let hash_a = cached_blake3_hex_with_progress(&dir_a, &binary, |_, _| a_events += 1)
+            .expect("test A hash");
+        assert!(a_events > 0, "first isolated test should hash on miss");
+
+        let mut b_events = 0_u32;
+        let hash_b = cached_blake3_hex_with_progress(&dir_b, &binary, |_, _| b_events += 1)
+            .expect("test B hash");
+        assert_eq!(hash_a, hash_b);
+        assert_eq!(
+            b_events, 0,
+            "second isolated test must hit shared memo without re-hashing"
+        );
+    }
+
+    #[test]
+    fn isolated_unix_falls_back_when_shared_root_is_unsecurable() {
+        let os = crate::platform::host::facts::os();
+        if os == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let blocked_tmp = temp.path().join("blocked-tmp");
+        std::fs::create_dir_all(&blocked_tmp).expect("mkdir");
+        let uid = crate::platform::host::user::uid();
+        // Occupy the expected uid directory with a plain file so securing fails.
+        std::fs::write(blocked_tmp.join(format!("soldr-{uid}")), b"not-a-dir").expect("blocker");
+
+        let runtime_dir = temp.path().join("test-r");
+        let fallback = temp.path().join("fallback");
+        let resolved = resolve_machine_scoped_cache_dir(
+            os,
+            true,
+            uid,
+            &runtime_dir,
+            Path::new(""),
+            &blocked_tmp,
+            &fallback,
+        );
+        assert_eq!(resolved, runtime_dir.join("soldr-image-hash-v1"));
+    }
+
+    #[test]
+    fn non_isolated_unix_preserves_machine_runtime_dir_placement() {
+        let os = crate::platform::host::facts::os();
+        if os == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let shared_tmp = temp.path().join("shared-tmp");
+        let runtime_dir = temp.path().join("xdg-runtime");
+        let fallback = temp.path().join("fallback");
+        let uid = crate::platform::host::user::uid();
+
+        let resolved = resolve_machine_scoped_cache_dir(
+            os,
+            false,
+            uid,
+            &runtime_dir,
+            Path::new(""),
+            &shared_tmp,
+            &fallback,
+        );
+        assert_eq!(resolved, runtime_dir.join("soldr-image-hash-v1"));
+        assert!(!shared_tmp.exists());
     }
 }
