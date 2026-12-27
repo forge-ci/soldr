@@ -1,17 +1,35 @@
-//! Enforce the typed `ToolManifest` boundary inside `crates/soldr-core/src/core/tools/`
-//! (soldr#5524, soldr#5521, meta soldr#5511).
+//! Enforce the typed `ToolManifest` / `PlatformManifest` boundary across all 5
+//! shipped Rust tool roots (soldr#5524, soldr#5521, soldr#5660, meta soldr#5511):
 //!
-//! Every tool package under `crates/soldr-core/src/core/tools/<tool>/`:
-//! 1. Must be declared in `crates/soldr-core/src/core/tools/mod.rs` (and every
-//!    declared module must exist on disk — no orphaned directories or dead mods).
+//! 1. `crates/soldr-core/src/core/tools/`
+//! 2. `crates/soldr-cache/src/cache_lib/tools/`
+//! 3. `crates/soldr-fetch/src/fetch/tools/`
+//! 4. `crates/soldr-cli-build/src/tools/`
+//! 5. `crates/soldr-platform/src/platform/ops/`
+//!
+//! Because this guard scans pre-expansion Rust source (stripping only
+//! `#[cfg(test)]` items via `cfg_test_strip`), it also closes the inactive
+//! `#[cfg(target_os = "windows")]` / `#[cfg(target_os = "macos")]` blind spot
+//! where single-host HIR lints cannot inspect non-target branches.
+//!
+//! Every tool package under `<tools_root>/<tool>/`:
+//! 1. Must be declared in `<tools_root>/mod.rs` (and every declared module must
+//!    exist on disk — no orphaned directories or dead mods).
 //! 2. Must provide `manifest.rs` implementing `ToolManifest` with `fn render(`.
 //! 3. Must provide golden argv unit tests in `manifest.rs` (or a sibling
-//!    `manifest_tests.rs` / `*_manifest_tests.rs`) asserting rendered program/argv.
+//!    `manifest_tests.rs` / `*_manifest_tests.rs` / `manifest_conformance_tests.rs`)
+//!    asserting rendered program/argv.
 //! 4. Must keep ALL process/argv construction (`Command::new`, `ManagedCommand::new`,
-//!    `CommandSpec::new`, `.arg(`, `.args(`) and raw argv escape hatches
-//!    (`extra_args`, `raw_args`, or `fn run/exec/execute/invoke(..., args: &[&str])`)
+//!    `CommandSpec::new`, `.arg(`, `.args(`, `::arg(`, `::args(`) and raw argv escape
+//!    hatches (`extra_args`, `raw_args`, or `fn run/exec/execute/invoke(..., args: &[&str])`)
 //!    strictly inside `manifest.rs` or `*_manifest.rs` — NEVER inside client or
-//!    executor modules (`mod.rs`, `repository.rs`, `fixture.rs`, `client.rs`, etc.).
+//!    executor modules (`mod.rs`, `repository.rs`, `fixture.rs`, `client.rs`, etc.),
+//!    including inside inactive `#[cfg(target_os = ...)]` branches.
+//!
+//! Every module under `crates/soldr-platform/src/platform/ops/` outside `mod.rs`
+//! (which owns `InvocationPlan::to_command`) and `*_tests.rs` must render typed
+//! `InvocationPlan` values via `PlatformManifest::render` with zero raw `Command`
+//! construction or `.arg(`/`.args(` calls, including in inactive `#[cfg]` branches.
 
 use crate::common;
 use std::collections::BTreeSet;
@@ -152,6 +170,8 @@ fn is_manifest_file_name(file_name: &str) -> bool {
         || file_name.ends_with("_manifest.rs")
         || file_name == "manifest_tests.rs"
         || file_name.ends_with("_manifest_tests.rs")
+        || file_name == "manifest_conformance_tests.rs"
+        || file_name.ends_with("_manifest_conformance_tests.rs")
 }
 
 /// Parse top-level `mod <name>;` / `pub mod <name>;` declarations from `tools/mod.rs`.
@@ -181,12 +201,13 @@ fn parse_declared_tool_mods(mod_rs_source: &str) -> BTreeSet<String> {
     mods
 }
 
-/// Check one non-manifest `.rs` file inside `crates/soldr-core/src/core/tools/<tool>/`
-/// for forbidden process/argv construction or raw argv escape hatches.
+/// Check one non-manifest `.rs` file inside a typed tool root for forbidden
+/// process/argv construction or raw argv escape hatches (pre-expansion: scans
+/// inactive `#[cfg(target_os = ...)]` branches while stripping `#[cfg(test)]`).
 fn audit_client_source(rel_path: &str, raw_source: &str, is_fixture_module: bool) -> Vec<String> {
     // Fixture helpers (`fixture.rs`) are test-only modules themselves, so check
     // the entire file; for regular client modules, strip inline `#[cfg(test)]`
-    // unit tests while preserving line numbers.
+    // unit tests while preserving line numbers and ALL target_os `#[cfg]` code.
     let scoped = if is_fixture_module {
         raw_source.to_owned()
     } else {
@@ -197,19 +218,19 @@ fn audit_client_source(rel_path: &str, raw_source: &str, is_fixture_module: bool
 
     for (idx, line) in masked.lines().enumerate() {
         let lineno = idx + 1;
-        for token in ["Command::new(", "ManagedCommand::new(", "CommandSpec::new("] {
-            if contains_standalone_token(line, token) {
+        for token in ["Command::new", "ManagedCommand::new", "CommandSpec::new"] {
+            if contains_standalone_path(line, token) {
                 violations.push(format!(
                     "{rel_path}:{lineno}: process construction `{token}` is forbidden outside \
-                     `manifest.rs` / `*_manifest.rs` (soldr#5524)"
+                     `manifest.rs` / `*_manifest.rs` (soldr#5524, soldr#5660)"
                 ));
             }
         }
-        for method in [".arg(", ".args("] {
+        for method in [".arg(", ".args(", "::arg(", "::args("] {
             if line.contains(method) {
                 violations.push(format!(
                     "{rel_path}:{lineno}: ad-hoc argv assembly `{method}` is forbidden outside \
-                     `manifest.rs` / `*_manifest.rs` (soldr#5524)"
+                     `manifest.rs` / `*_manifest.rs` (soldr#5524, soldr#5660)"
                 ));
             }
         }
@@ -232,12 +253,15 @@ fn audit_client_source(rel_path: &str, raw_source: &str, is_fixture_module: bool
     violations
 }
 
-fn contains_standalone_token(line: &str, token: &str) -> bool {
+fn contains_standalone_path(line: &str, token: &str) -> bool {
     let mut rest = line;
     while let Some(pos) = rest.find(token) {
         let abs = line.len() - rest.len() + pos;
         let before = line[..abs].chars().next_back();
-        if !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+        let after = line[abs + token.len()..].chars().next();
+        let left_ok = !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let right_ok = !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if left_ok && right_ok {
             return true;
         }
         rest = &rest[pos + token.len()..];
@@ -419,21 +443,129 @@ fn audit_tools_root(tools_root: &Path) -> Vec<String> {
     violations
 }
 
+/// Tool roots that use the `<root>/<tool>/manifest.rs` (`ToolManifest`) layout.
+const TOOL_MANIFEST_ROOTS: &[&str] = &[
+    "crates/soldr-core/src/core/tools",
+    "crates/soldr-cache/src/cache_lib/tools",
+    "crates/soldr-fetch/src/fetch/tools",
+    "crates/soldr-cli-build/src/tools",
+];
+
+/// Platform ops root that uses `PlatformManifest` + `InvocationPlan` modules.
+const PLATFORM_OPS_ROOT: &str = "crates/soldr-platform/src/platform/ops";
+
+/// Audit `crates/soldr-platform/src/platform/ops/` pre-expansion:
+/// - `ops/mod.rs` owns `InvocationPlan::to_command`;
+/// - `ops_tests.rs` (or `*_tests.rs`) owns golden plan tests;
+/// - every other `.rs` file (`container.rs`, `host.rs`, `process.rs`, `shell.rs`,
+///   `exec.rs`, ...) must have ZERO raw `Command::new` / `.arg(` / `.args(`
+///   calls, including inside inactive `#[cfg(target_os = ...)]` branches.
+fn audit_platform_ops_root(ops_root: &Path) -> Vec<String> {
+    let mut violations = Vec::new();
+    let mod_rs = ops_root.join("mod.rs");
+    let Ok(mod_source) = std::fs::read_to_string(&mod_rs) else {
+        violations.push(format!("{}: missing ops root `mod.rs`", ops_root.display()));
+        return violations;
+    };
+
+    let declared_mods = parse_declared_tool_mods(&mod_source);
+    let mut rs_files = Vec::new();
+    collect_rs_files(ops_root, &mut rs_files);
+    rs_files.sort();
+
+    let mut has_golden_plan_tests = false;
+    for path in rs_files {
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if file_name == "mod.rs" {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(ops_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if file_name.ends_with("_tests.rs") || file_name == "tests.rs" {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if text.contains("#[test]")
+                    && (text.contains(".args()") || text.contains(".program()"))
+                {
+                    has_golden_plan_tests = true;
+                }
+            }
+            continue;
+        }
+        if let Some(stem) = file_name.strip_suffix(".rs") {
+            if path.parent() == Some(ops_root) && !declared_mods.contains(stem) {
+                violations.push(format!(
+                    "platform/ops/{rel}: orphaned ops module not declared in `platform/ops/mod.rs` \
+                     (soldr#5660)"
+                ));
+            }
+        }
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            violations.extend(audit_client_source(
+                &format!("platform/ops/{rel}"),
+                &text,
+                false,
+            ));
+        }
+    }
+
+    if !has_golden_plan_tests {
+        violations.push(
+            "platform/ops: missing golden InvocationPlan unit tests (`#[test]` asserting \
+             `.program()` / `.args()`) (soldr#5660)"
+                .to_owned(),
+        );
+    }
+
+    violations
+}
+
 #[test]
 fn typed_tools_enforce_manifest_boundary_and_golden_tests() {
-    let tools_root = common::workspace_root().join("crates/soldr-core/src/core/tools");
-    if !tools_root.is_dir() {
+    let workspace = common::workspace_root();
+    let core_root = workspace.join(TOOL_MANIFEST_ROOTS[0]);
+    if !core_root.is_dir() {
         // Pre-built archived test run without a checkout: skip like other source guards.
         return;
     }
-    let violations = audit_tools_root(&tools_root);
+
+    let mut all_violations = Vec::new();
+    for root_rel in TOOL_MANIFEST_ROOTS {
+        let root_path = workspace.join(root_rel);
+        if !root_path.is_dir() {
+            all_violations.push(format!(
+                "{root_rel}: expected typed tool root directory does not exist (soldr#5660)"
+            ));
+            continue;
+        }
+        for violation in audit_tools_root(&root_path) {
+            all_violations.push(format!("[{root_rel}] {violation}"));
+        }
+    }
+
+    let ops_path = workspace.join(PLATFORM_OPS_ROOT);
+    if !ops_path.is_dir() {
+        all_violations.push(format!(
+            "{PLATFORM_OPS_ROOT}: expected platform ops root directory does not exist (soldr#5660)"
+        ));
+    } else {
+        for violation in audit_platform_ops_root(&ops_path) {
+            all_violations.push(format!("[{PLATFORM_OPS_ROOT}] {violation}"));
+        }
+    }
+
     assert!(
-        violations.is_empty(),
-        "ToolManifest boundary guard failed (soldr#5524):\n  - {}\n\n\
+        all_violations.is_empty(),
+        "ToolManifest / PlatformManifest multi-crate boundary guard failed (soldr#5524, soldr#5660):\n  - {}\n\n\
          Move all argv/Command construction into `manifest.rs` (or `*_manifest.rs`) \
-         and ensure every tool under `crates/soldr-core/src/core/tools/` implements \
-         `ToolManifest` with golden argv unit tests.",
-        violations.join("\n  - ")
+         or `PlatformManifest::render` across all 5 Rust tool roots, including inside \
+         inactive `#[cfg(target_os = ...)]` branches.",
+        all_violations.join("\n  - ")
     );
 }
 
@@ -457,13 +589,11 @@ fn red_to_green_rejects_argv_and_command_construction_in_client_files() {
     "#;
     let violations = audit_client_source("tools/git/repository.rs", bad_client, false);
     assert!(
-        violations
-            .iter()
-            .any(|v| v.contains("ManagedCommand::new(")),
+        violations.iter().any(|v| v.contains("ManagedCommand::new")),
         "expected ManagedCommand::new violation, got: {violations:?}"
     );
     assert!(
-        violations.iter().any(|v| v.contains("Command::new(")),
+        violations.iter().any(|v| v.contains("Command::new")),
         "expected Command::new violation, got: {violations:?}"
     );
     assert!(
@@ -567,7 +697,7 @@ fn red_to_green_fixture_module_cannot_construct_argv_while_fixture_manifest_can(
     let red = audit_tools_root(tools_root);
     assert!(
         red.iter()
-            .any(|v| v.contains("tools/demo/fixture.rs") && v.contains("Command::new(")),
+            .any(|v| v.contains("tools/demo/fixture.rs") && v.contains("Command::new")),
         "expected fixture.rs failure, got: {red:?}"
     );
 
@@ -625,5 +755,147 @@ fn red_to_green_rejects_missing_manifest_orphan_dir_and_missing_golden_tests() {
             .iter()
             .any(|v| v.contains("tools/notest/manifest.rs") && v.contains("golden argv")),
         "expected missing golden argv test failure, got: {violations:?}"
+    );
+}
+
+#[test]
+fn red_to_green_inactive_cfg_target_os_blocks_cannot_smuggle_raw_argv() {
+    // Part A (#5660): Pre-expansion source scanning must catch raw `.arg(...)` /
+    // `.args(...)` / `Command::new` inside inactive `#[cfg(target_os = ...)]`
+    // branches that single-host HIR Dylint cannot expand.
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let tools_root = tmp.path().join("tools");
+    let demo = tools_root.join("demo");
+    std::fs::create_dir_all(&demo).unwrap();
+    std::fs::write(tools_root.join("mod.rs"), "pub mod demo;\n").unwrap();
+    std::fs::write(
+        demo.join("manifest.rs"),
+        r#"
+            impl ToolManifest for Manifest {
+                fn render(&self, _: Req) -> Command {
+                    let mut c = ManagedCommand::new("demo", ChildEnvPolicy::Probe).into_command();
+                    c.arg("--version");
+                    c
+                }
+            }
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn golden() {
+                    let cmd = Manifest.render(Req::Version);
+                    assert_eq!(cmd.get_program(), "demo");
+                    assert!(cmd.get_args().eq(["--version"]));
+                }
+            }
+        "#,
+    )
+    .unwrap();
+
+    // RED: inject raw `.arg("--secret")` inside an inactive Windows-only branch
+    // and `.args(["--hidden"])` inside an inactive macOS-only branch.
+    let smuggled_client = r#"
+        pub struct DemoClient;
+
+        impl DemoClient {
+            #[cfg(target_os = "windows")]
+            pub fn platform_probe(&self, cmd: &mut std::process::Command) {
+                cmd.arg("--secret");
+            }
+
+            #[cfg(target_os = "macos")]
+            pub fn mac_probe(&self) {
+                let mut c = std::process::Command::new("demo");
+                c.args(["--hidden"]);
+            }
+        }
+    "#;
+    std::fs::write(demo.join("mod.rs"), smuggled_client).unwrap();
+
+    let red = audit_tools_root(&tools_root);
+    assert!(
+        red.iter()
+            .any(|v| v.contains("tools/demo/mod.rs") && v.contains(".arg(")),
+        "expected RED violation for inactive #[cfg(target_os = \"windows\")] .arg(\"--secret\"), got: {red:?}"
+    );
+    assert!(
+        red.iter()
+            .any(|v| v.contains("tools/demo/mod.rs") && v.contains(".args(")),
+        "expected RED violation for inactive #[cfg(target_os = \"macos\")] .args(...), got: {red:?}"
+    );
+    assert!(
+        red.iter()
+            .any(|v| v.contains("tools/demo/mod.rs") && v.contains("Command::new")),
+        "expected RED violation for inactive #[cfg(target_os = \"macos\")] Command::new, got: {red:?}"
+    );
+
+    // GREEN: remove the smuggled raw argv calls and delegate via typed request.
+    let clean_client = r#"
+        pub struct DemoClient;
+
+        impl DemoClient {
+            #[cfg(target_os = "windows")]
+            pub fn platform_probe(&self) -> Req {
+                Req::Version
+            }
+
+            #[cfg(target_os = "macos")]
+            pub fn mac_probe(&self) -> Req {
+                Req::Version
+            }
+        }
+    "#;
+    std::fs::write(demo.join("mod.rs"), clean_client).unwrap();
+
+    let green = audit_tools_root(&tools_root);
+    assert!(
+        green.is_empty(),
+        "expected GREEN after removing raw argv calls from inactive #[cfg(target_os = ...)] branches, got: {green:?}"
+    );
+}
+
+#[test]
+fn red_to_green_inactive_cfg_target_os_blocks_rejected_in_platform_ops() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let ops_root = tmp.path().join("ops");
+    std::fs::create_dir_all(&ops_root).unwrap();
+    std::fs::write(ops_root.join("mod.rs"), "pub mod host;\nmod ops_tests;\n").unwrap();
+    std::fs::write(
+        ops_root.join("ops_tests.rs"),
+        "#[test] fn golden() { let _ = (plan.program(), plan.args()); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ops_root.join("host.rs"),
+        r#"
+            #[cfg(target_os = "windows")]
+            pub fn smuggled_win_probe(cmd: &mut std::process::Command) {
+                cmd.arg("--secret");
+            }
+        "#,
+    )
+    .unwrap();
+
+    let ops_red = audit_platform_ops_root(&ops_root);
+    assert!(
+        ops_red
+            .iter()
+            .any(|v| v.contains("platform/ops/host.rs") && v.contains(".arg(")),
+        "expected RED violation for inactive #[cfg(target_os = \"windows\")] in platform/ops, got: {ops_red:?}"
+    );
+
+    std::fs::write(
+        ops_root.join("host.rs"),
+        r#"
+            #[cfg(target_os = "windows")]
+            pub fn clean_win_probe() -> &'static str {
+                "typed-plan-only"
+            }
+        "#,
+    )
+    .unwrap();
+    let ops_green = audit_platform_ops_root(&ops_root);
+    assert!(
+        ops_green.is_empty(),
+        "expected GREEN for clean platform/ops module, got: {ops_green:?}"
     );
 }

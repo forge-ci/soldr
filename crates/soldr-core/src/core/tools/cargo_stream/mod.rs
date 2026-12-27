@@ -422,6 +422,9 @@ fn map_soldr_error(err: SoldrError) -> CargoStreamError {
 }
 
 #[cfg(test)]
+mod manifest_conformance_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;

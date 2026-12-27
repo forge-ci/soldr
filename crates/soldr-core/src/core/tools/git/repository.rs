@@ -26,7 +26,7 @@ pub enum WorktreeState {
 pub struct CommitId(String);
 
 impl CommitId {
-    fn parse(raw: &str) -> Result<Self, GitError> {
+    pub(super) fn parse(raw: &str) -> Result<Self, GitError> {
         if !valid_oid(raw) {
             return Err(GitError::InvalidOutput);
         }
@@ -70,7 +70,7 @@ pub struct CommitMetadata {
 }
 
 impl CommitMetadata {
-    fn parse(raw: &str) -> Result<Self, GitError> {
+    pub(super) fn parse(raw: &str) -> Result<Self, GitError> {
         let mut fields = raw.splitn(3, '\n');
         let tree = fields
             .next()
@@ -551,7 +551,7 @@ impl<'a> Git<'a> {
     }
 }
 
-fn decode_nul_paths(raw: &str) -> Result<Vec<String>, GitError> {
+pub(super) fn decode_nul_paths(raw: &str) -> Result<Vec<String>, GitError> {
     if !raw.is_empty() && !raw.ends_with('\0') {
         return Err(GitError::InvalidOutput);
     }

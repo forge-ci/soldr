@@ -342,6 +342,9 @@ pub async fn first_parent_ancestors(workspace_root: &Path, limit: usize) -> Vec<
 pub mod fixture;
 
 #[cfg(test)]
+mod manifest_conformance_tests;
+
+#[cfg(test)]
 mod tests {
     use super::fixture::{Config, Fixture};
     use super::*;

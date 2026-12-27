@@ -379,6 +379,10 @@ fn is_async_blocking_scoped(filename: &str) -> bool {
     filename.contains("crates/soldr-daemon/src/")
         || filename.contains("crates/soldr-agent/src/")
         || filename.contains("crates/soldr-core/src/core/tools/")
+        || filename.contains("crates/soldr-cache/src/cache_lib/tools/")
+        || filename.contains("crates/soldr-fetch/src/fetch/tools/")
+        || filename.contains("crates/soldr-cli-build/src/tools/")
+        || filename.contains("crates/soldr-platform/src/platform/ops/")
 }
 
 fn call_def_id<'tcx>(
@@ -452,4 +456,23 @@ fn ui() {
 #[test]
 fn ui_production_barrier() {
     crate::test_ui("ban_production_barrier");
+}
+
+#[test]
+fn async_blocking_scope_covers_all_five_tool_roots() {
+    for scoped in [
+        "crates/soldr-daemon/src/server.rs",
+        "crates/soldr-agent/src/worker.rs",
+        "crates/soldr-core/src/core/tools/git/repository.rs",
+        "crates/soldr-cache/src/cache_lib/tools/archive/mod.rs",
+        "crates/soldr-fetch/src/fetch/tools/curl/mod.rs",
+        "crates/soldr-cli-build/src/tools/uv/mod.rs",
+        "crates/soldr-platform/src/platform/ops/host.rs",
+    ] {
+        assert!(
+            is_async_blocking_scoped(scoped),
+            "expected `{scoped}` to be covered by BAN_BLOCKING_IN_ASYNC"
+        );
+    }
+    assert!(!is_async_blocking_scoped("crates/soldr-cli/src/main.rs"));
 }

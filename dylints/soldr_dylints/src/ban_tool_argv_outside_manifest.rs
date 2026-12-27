@@ -8,25 +8,27 @@ crate::declare_lint! {
     ///
     /// Rejects compiler-resolved process constructors and argv-mutation calls
     /// (`Command::new`, `ManagedCommand::new`, `Command::arg`, `Command::args`)
-    /// inside `crates/soldr-core/src/core/tools/<tool>/` outside `manifest.rs`
-    /// and `*_manifest.rs` (soldr#5524).
+    /// inside all 5 shipped Rust tool roots (`soldr-core/src/core/tools/<tool>/`,
+    /// `soldr-cache/src/cache_lib/tools/<tool>/`, `soldr-fetch/src/fetch/tools/<tool>/`,
+    /// `soldr-cli-build/src/tools/<tool>/`, and `soldr-platform/src/platform/ops/`)
+    /// outside `manifest.rs` and `*_manifest.rs` (soldr#5524, soldr#5660).
     ///
     /// ### Why is this bad?
     ///
     /// Typed tool clients must express operations through typed request enums
-    /// rendered exclusively by each tool's compiled `ToolManifest`. Allowing
-    /// `.arg(...)` / `.args(...)` or `Command::new(...)` inside client methods
-    /// re-introduces ad-hoc stringly CLI protocols and bypasses manifest golden
-    /// argv tests.
+    /// rendered exclusively by each tool's compiled `ToolManifest` or
+    /// `PlatformManifest`. Allowing `.arg(...)` / `.args(...)` or
+    /// `Command::new(...)` inside client methods re-introduces ad-hoc stringly
+    /// CLI protocols and bypasses manifest golden argv tests.
     ///
     /// ### Known good pattern
     ///
     /// Add a typed request variant in `manifest.rs` (or `*_manifest.rs`), render
-    /// argv inside `ToolManifest::render`, and delegate execution from the
-    /// client module via `crate::core::tools::execute(&self.manifest, req)`.
+    /// argv inside `ToolManifest::render` (or `PlatformManifest::render`), and
+    /// delegate execution from the client module via the shared transport.
     pub BAN_TOOL_ARGV_OUTSIDE_MANIFEST,
     Deny,
-    "keep process construction and argv assembly strictly inside tool manifest.rs / *_manifest.rs (soldr#5524)"
+    "keep process construction and argv assembly strictly inside tool manifest.rs / *_manifest.rs (soldr#5524, soldr#5660)"
 }
 
 const BANNED_PATHS: &[&[&str]] = &[
@@ -39,8 +41,17 @@ const BANNED_PATHS: &[&[&str]] = &[
     &["ManagedCommand", "new"],
 ];
 
+const TOOL_SUBDIR_ROOTS: &[&str] = &[
+    "crates/soldr-core/src/core/tools/",
+    "crates/soldr-cache/src/cache_lib/tools/",
+    "crates/soldr-fetch/src/fetch/tools/",
+    "crates/soldr-cli-build/src/tools/",
+];
+
+const PLATFORM_OPS_ROOT: &str = "crates/soldr-platform/src/platform/ops/";
+
 pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
-    if !filename_is_in_scope(&ctx.file) {
+    if !filename_is_in_scope(&ctx.file, ctx.is_test_crate) {
         return;
     }
     let Some(path) = ctx.def_path() else {
@@ -60,9 +71,9 @@ fn emit(cx: &LateContext<'_>, span: rustc_span::Span, api: &str) {
         Some(span),
         DiagDecorator(|diag| {
             diag.primary_message(format!(
-                "`{api}` is forbidden inside `crates/soldr-core/src/core/tools/<tool>/` outside \
-                 `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` \
-                 (soldr#5524)"
+                "`{api}` is forbidden inside typed tool modules outside `manifest.rs` / \
+                 `*_manifest.rs`; render argv inside `ToolManifest::render` or \
+                 `PlatformManifest::render` (soldr#5524, soldr#5660)"
             ));
         }),
     );
@@ -74,9 +85,11 @@ fn is_allowed_manifest_filename(normalized: &str) -> bool {
         || base.ends_with("_manifest.rs")
         || base == "manifest_tests.rs"
         || base.ends_with("_manifest_tests.rs")
+        || base == "manifest_conformance_tests.rs"
+        || base.ends_with("_manifest_conformance_tests.rs")
 }
 
-fn filename_is_in_scope(normalized: &str) -> bool {
+fn filename_is_in_scope(normalized: &str, is_test_crate: bool) -> bool {
     if is_allowed_manifest_filename(normalized) {
         return false;
     }
@@ -84,14 +97,28 @@ fn filename_is_in_scope(normalized: &str) -> bool {
     if is_ui_fixture {
         return true;
     }
-    const PREFIX: &str = "crates/soldr-core/src/core/tools/";
-    let Some(pos) = normalized.find(PREFIX) else {
+    if is_test_crate {
         return false;
-    };
-    let tail = &normalized[pos + PREFIX.len()..];
-    // Only files inside a `<tool>/` subdirectory are scoped; `tools/mod.rs`
-    // owns the shared `ToolManifest` trait and `execute` transport.
-    tail.contains('/')
+    }
+    for prefix in TOOL_SUBDIR_ROOTS {
+        if let Some(pos) = normalized.find(prefix) {
+            let tail = &normalized[pos + prefix.len()..];
+            // Only files inside a `<tool>/` subdirectory are scoped; root `mod.rs`
+            // and shared transport modules own `ToolManifest` and `execute`.
+            if tail.contains('/') {
+                return true;
+            }
+        }
+    }
+    if let Some(pos) = normalized.find(PLATFORM_OPS_ROOT) {
+        let tail = &normalized[pos + PLATFORM_OPS_ROOT.len()..];
+        // `platform/ops/mod.rs` owns `InvocationPlan::to_command`;
+        // test-only modules (`*_tests.rs`, `tests.rs`) are excluded.
+        if tail != "mod.rs" && !tail.ends_with("_tests.rs") && tail != "tests.rs" {
+            return true;
+        }
+    }
+    false
 }
 
 #[test]
@@ -100,30 +127,77 @@ fn ui() {
 }
 
 #[test]
-fn scope_rules_allow_manifests_and_tools_root_but_lint_client_modules() {
-    assert!(!filename_is_in_scope(
-        "crates/soldr-core/src/core/tools/mod.rs"
-    ));
-    assert!(!filename_is_in_scope(
-        "crates/soldr-core/src/core/tools/git/manifest.rs"
-    ));
-    assert!(!filename_is_in_scope(
-        "crates/soldr-core/src/core/tools/git/fixture_manifest.rs"
-    ));
-    assert!(!filename_is_in_scope(
-        "crates/soldr-core/src/core/tools/git/checkout_manifest.rs"
-    ));
-    assert!(!filename_is_in_scope("crates/soldr-core/src/core/other.rs"));
+fn scope_rules_cover_all_five_tool_roots_and_allow_manifests_and_transports() {
+    // Shared transports and manifests are allowed across all 5 roots.
+    for allowed in [
+        "crates/soldr-core/src/core/tools/mod.rs",
+        "crates/soldr-core/src/core/tools/async_transport.rs",
+        "crates/soldr-core/src/core/tools/git/manifest.rs",
+        "crates/soldr-core/src/core/tools/git/fixture_manifest.rs",
+        "crates/soldr-core/src/core/tools/git/checkout_manifest.rs",
+        "crates/soldr-core/src/core/tools/git/manifest_conformance_tests.rs",
+        "crates/soldr-core/src/core/tools/cargo_stream/manifest.rs",
+        "crates/soldr-core/src/core/tools/cargo_stream/manifest_conformance_tests.rs",
+        "crates/soldr-core/src/core/other.rs",
+        "crates/soldr-cache/src/cache_lib/tools/mod.rs",
+        "crates/soldr-cache/src/cache_lib/tools/archive/manifest.rs",
+        "crates/soldr-cache/src/cache_lib/tools/btrfs/manifest.rs",
+        "crates/soldr-fetch/src/fetch/tools/mod.rs",
+        "crates/soldr-fetch/src/fetch/tools/curl/manifest.rs",
+        "crates/soldr-fetch/src/fetch/tools/aria2/manifest.rs",
+        "crates/soldr-cli-build/src/tools/mod.rs",
+        "crates/soldr-cli-build/src/tools/uv/manifest.rs",
+        "crates/soldr-cli-build/src/tools/release/manifest.rs",
+        "crates/soldr-platform/src/platform/ops/mod.rs",
+        "crates/soldr-platform/src/platform/ops/ops_tests.rs",
+    ] {
+        assert!(
+            !filename_is_in_scope(allowed, false),
+            "expected `{allowed}` to be out of scope"
+        );
+    }
+
+    // Client modules across all 5 tool roots are in scope for production builds.
+    for scoped in [
+        "crates/soldr-core/src/core/tools/git/mod.rs",
+        "crates/soldr-core/src/core/tools/git/repository.rs",
+        "crates/soldr-core/src/core/tools/git/checkout.rs",
+        "crates/soldr-core/src/core/tools/cargo_stream/mod.rs",
+        "crates/soldr-cache/src/cache_lib/tools/archive/mod.rs",
+        "crates/soldr-cache/src/cache_lib/tools/btrfs/mod.rs",
+        "crates/soldr-cache/src/cache_lib/tools/erofs/mod.rs",
+        "crates/soldr-cache/src/cache_lib/tools/native/mod.rs",
+        "crates/soldr-fetch/src/fetch/tools/aria2/mod.rs",
+        "crates/soldr-fetch/src/fetch/tools/curl/mod.rs",
+        "crates/soldr-fetch/src/fetch/tools/xcrun/mod.rs",
+        "crates/soldr-cli-build/src/tools/prooft/mod.rs",
+        "crates/soldr-cli-build/src/tools/python/mod.rs",
+        "crates/soldr-cli-build/src/tools/release/mod.rs",
+        "crates/soldr-cli-build/src/tools/soldr/mod.rs",
+        "crates/soldr-cli-build/src/tools/uv/mod.rs",
+        "crates/soldr-platform/src/platform/ops/container.rs",
+        "crates/soldr-platform/src/platform/ops/host.rs",
+        "crates/soldr-platform/src/platform/ops/process.rs",
+        "crates/soldr-platform/src/platform/ops/shell.rs",
+        "crates/soldr-platform/src/platform/ops/exec.rs",
+    ] {
+        assert!(
+            filename_is_in_scope(scoped, false),
+            "expected `{scoped}` to be in scope"
+        );
+        assert!(
+            !filename_is_in_scope(scoped, true),
+            "expected `{scoped}` to skip `--test` harness crates"
+        );
+    }
+
+    // UI fixtures stay in scope regardless of test-crate flag, except *_manifest.rs.
     assert!(filename_is_in_scope(
-        "crates/soldr-core/src/core/tools/git/mod.rs"
+        "ui/ban_tool_argv_outside_manifest/disallowed_fn_ptr_alias.rs",
+        false
     ));
-    assert!(filename_is_in_scope(
-        "crates/soldr-core/src/core/tools/git/repository.rs"
-    ));
-    assert!(filename_is_in_scope(
-        "crates/soldr-core/src/core/tools/git/fixture.rs"
-    ));
-    assert!(filename_is_in_scope(
-        "crates/soldr-core/src/core/tools/cargo/mod.rs"
+    assert!(!filename_is_in_scope(
+        "ui/ban_tool_argv_outside_manifest/allowed_manifest.rs",
+        false
     ));
 }
