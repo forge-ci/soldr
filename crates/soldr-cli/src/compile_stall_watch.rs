@@ -351,6 +351,8 @@ mod tests {
                 ..Default::default()
             }),
             package_version: None,
+            active_resident_leases: Some(0),
+            has_active_build_lease: Some(false),
         }
     }
     #[test]

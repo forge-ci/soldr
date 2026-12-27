@@ -262,6 +262,8 @@ mod tests {
             maintenance_active: None,
             admission: None,
             package_version: package_version.map(str::to_string),
+            active_resident_leases: None,
+            has_active_build_lease: None,
         }
     }
 

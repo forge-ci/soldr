@@ -203,23 +203,13 @@ fn shutdown_daemon_after_stats(
     crate::daemon::client::shutdown(sock)
 }
 
-/// Query the soldr-daemon embedded zccache service for its cumulative
-/// compile counters, preserving the failure reason for callers that diagnose
-/// unreachable daemons (soldr#4982).
-fn embedded_compile_stats_result(paths: &SoldrPaths) -> Result<CompileStatsInfo, String> {
-    let sock = crate::daemon::server::server_sock_path(paths);
-    crate::daemon::client::compile_stats(&sock).map_err(|err| {
-        format!(
-            "soldr-daemon compile_stats failed at {}: {err:?}",
-            sock.display()
-        )
-    })
-}
+include!("session_finalize.rs");
 
 /// Query the soldr-daemon embedded zccache service for its cumulative
 /// compile counters. `None` when the daemon is not reachable.
 fn embedded_compile_stats(paths: &SoldrPaths) -> Option<CompileStatsInfo> {
-    embedded_compile_stats_result(paths).ok()
+    let sock = crate::daemon::server::server_sock_path(paths);
+    crate::daemon::client::compile_stats(&sock).ok()
 }
 
 fn session_baseline_path(
@@ -299,109 +289,6 @@ fn scoped_session_stats(
         }
     }
     Some(stats)
-}
-
-/// Publish the latest report atomically, retaining our own copy across
-/// concurrent finalization by other Cargo invocations (soldr#4966).
-///
-/// soldr#4982: never silently drop `last-session-stats.json` when the daemon
-/// is unreachable or fails to return compile statistics — log loudly so
-/// benchmark and CI consumers see why stats were not captured.
-pub(crate) fn finalize_build_session_stats(
-    session: &crate::build_cache_session::BuildCacheSession,
-    scoped: Option<CompileStatsInfo>,
-) {
-    let result = finalize_build_session_stats_with(session, scoped, || {
-        let paths = SoldrPaths::new().map_err(|err| format!("SoldrPaths::new failed: {err}"))?;
-        embedded_compile_stats_result(&paths)
-    });
-    record_fresh_units_in_embedded_journal(session);
-    if let Err(reason) = result {
-        kernal_api::log::tracing::warn!(
-            session_id = %session.session_id,
-            stats_path = %session.session_stats_path.display(),
-            "{reason}"
-        );
-        eprintln!("soldr: warning: {reason}");
-    }
-}
-
-fn finalize_build_session_stats_with(
-    session: &crate::build_cache_session::BuildCacheSession,
-    scoped: Option<CompileStatsInfo>,
-    query_current: impl FnOnce() -> Result<CompileStatsInfo, String>,
-) -> Result<(), String> {
-    use std::io::Write as _;
-    let (root, id) = (&session.cache_dir, &session.session_id);
-    let path = session_baseline_path(root, id)
-        .map_err(|err| format!("cannot resolve baseline path for session {id}: {err}"))?;
-    let baseline = read_session_baseline(root, id).unwrap_or_default();
-    let _ = std::fs::remove_file(path);
-    let Some(scoped) = scoped else {
-        match query_current() {
-            // soldr#5437: the daemon is reachable and answered `BuildSessionEnd`
-            // without scoped compile stats (e.g., zero-compile / non-compiler
-            // stage or nested dylint session). Log at debug level instead of
-            // emitting a noisy stderr warning.
-            Ok(_) => {
-                kernal_api::log::tracing::debug!(
-                    session_id = %id,
-                    "last-session-stats.json not written: daemon reachable, BuildSessionEnd returned no compile stats"
-                );
-                return Ok(());
-            }
-            Err(err) => {
-                return Err(format!(
-                    "last-session-stats.json not written for session {id}: {err}"
-                ));
-            }
-        }
-    };
-    let (current, current_warning) = match query_current() {
-        Ok(stats) => (Some(stats), None),
-        Err(err) => (None, Some(err)),
-    };
-    let Some(stats) = scoped_session_stats(&scoped, &baseline, current.as_ref()) else {
-        return Err(format!(
-            "last-session-stats.json not written for session {id}: failed to compute scoped stats"
-        ));
-    };
-    let mut stats = key_session_stats(stats, id);
-    stamp_fresh_units(&mut stats, session);
-    let json = serde_json::to_string(&stats)
-        .map_err(|err| format!("failed to serialize last-session-stats.json: {err}"))?;
-    let json = session.final_stats.get_or_init(|| json);
-    let Some(parent) = session.session_stats_path.parent() else {
-        return Err(format!(
-            "last-session-stats.json path has no parent directory: {}",
-            session.session_stats_path.display()
-        ));
-    };
-    let mut temp = kernal_api::fs::TemporaryFile::new_in(parent).map_err(|err| {
-        format!(
-            "failed to create temp file for {}: {err}",
-            session.session_stats_path.display()
-        )
-    })?;
-    temp.write_all(json.as_bytes()).map_err(|err| {
-        format!(
-            "failed to write {}: {err}",
-            session.session_stats_path.display()
-        )
-    })?;
-    temp.persist(&session.session_stats_path).map_err(|err| {
-        format!(
-            "failed to persist {}: {err}",
-            session.session_stats_path.display()
-        )
-    })?;
-    if let Some(warning) = current_warning {
-        return Err(format!(
-            "wrote scoped {} without auxiliary daemon timings: {warning}",
-            session.session_stats_path.display()
-        ));
-    }
-    Ok(())
 }
 
 /// Stamp the shared report so readers can detect a stale or concurrent

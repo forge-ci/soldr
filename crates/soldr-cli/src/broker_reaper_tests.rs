@@ -535,16 +535,67 @@ fn a_new_request_resets_the_unanswered_streak() {
 
 #[test]
 fn maintenance_work_is_busy_until_complete_and_legacy_status_is_unknown() {
-    for (compiles, maintenance, expected) in [
-        (Some(0), Some(true), DaemonLoad::Busy),
-        (Some(0), Some(false), DaemonLoad::Idle),
-        (Some(0), None, DaemonLoad::Unknown),
-        (None, Some(false), DaemonLoad::Unknown),
-        (Some(1), None, DaemonLoad::Busy),
-        (None, Some(true), DaemonLoad::Busy),
+    for (compiles, maintenance, resident_leases, build_lease, expected) in [
+        (Some(0), Some(true), Some(0), Some(false), DaemonLoad::Busy),
+        (Some(0), Some(false), Some(0), Some(false), DaemonLoad::Idle),
+        (Some(0), None, Some(0), Some(false), DaemonLoad::Unknown),
+        (None, Some(false), Some(0), Some(false), DaemonLoad::Unknown),
+        (Some(1), None, None, None, DaemonLoad::Busy),
+        (None, Some(true), None, None, DaemonLoad::Busy),
+        // soldr#5665: active resident-capacity or build leases are Busy even
+        // when compiles == 0 and maintenance == false, and legacy images that
+        // predate lease fields decode as Unknown (fail-safe).
+        (Some(0), Some(false), Some(1), Some(false), DaemonLoad::Busy),
+        (Some(0), Some(false), Some(0), Some(true), DaemonLoad::Busy),
+        (None, None, Some(2), None, DaemonLoad::Busy),
+        (None, None, None, Some(true), DaemonLoad::Busy),
+        (Some(0), Some(false), None, Some(false), DaemonLoad::Unknown),
+        (Some(0), Some(false), Some(0), None, DaemonLoad::Unknown),
+        (Some(0), Some(false), None, None, DaemonLoad::Unknown),
     ] {
-        assert_eq!(daemon_load(compiles, maintenance), expected);
+        assert_eq!(
+            daemon_load(compiles, maintenance, resident_leases, build_lease),
+            expected,
+            "compiles={compiles:?} maintenance={maintenance:?} resident={resident_leases:?} build={build_lease:?}"
+        );
     }
+}
+
+#[test]
+fn active_resident_or_build_lease_defers_reaping_until_idle_window_after_release() {
+    let (table, start) = reap_candidate_table();
+    let at = start + DEFAULT_GRACE * 2;
+    let route = || vec!["soldr-daemon-a".to_string()];
+
+    // Resident lease held (e.g. Nextest execution, soldr#5648/#5665).
+    assert!(defer_busy_candidates(&table, route(), at, |_| {
+        daemon_load(Some(0), Some(false), Some(1), Some(false))
+    })
+    .is_empty());
+
+    // Build lease held (front-door build active).
+    let at_build = at + DEFAULT_GRACE;
+    assert!(defer_busy_candidates(&table, route(), at_build, |_| {
+        daemon_load(Some(0), Some(false), Some(0), Some(true))
+    })
+    .is_empty());
+
+    // Grace window restarted at `at_build`.
+    let verdict = table
+        .lock()
+        .sweep(at_build + Duration::from_secs(1), DEFAULT_GRACE, |_| false);
+    assert_eq!(verdict[0].1, RouteVerdict::Draining);
+
+    // Once leases are released and the full idle grace window elapses, reap proceeds.
+    let after = at_build + DEFAULT_GRACE;
+    let verdict = table.lock().sweep(after, DEFAULT_GRACE, |_| false);
+    assert_eq!(verdict[0].1, RouteVerdict::Reap);
+    assert_eq!(
+        defer_busy_candidates(&table, route(), after, |_| {
+            daemon_load(Some(0), Some(false), Some(0), Some(false))
+        }),
+        route()
+    );
 }
 
 #[test]
@@ -553,7 +604,7 @@ fn maintenance_probe_defers_reaping_then_reaps_after_an_idle_window() {
     let at = start + DEFAULT_GRACE * 2;
     let route = || vec!["soldr-daemon-a".to_string()];
     assert!(defer_busy_candidates(&table, route(), at, |_| {
-        daemon_load(Some(0), Some(true))
+        daemon_load(Some(0), Some(true), Some(0), Some(false))
     })
     .is_empty());
     let verdict = table
@@ -566,7 +617,7 @@ fn maintenance_probe_defers_reaping_then_reaps_after_an_idle_window() {
     assert_eq!(verdict[0].1, RouteVerdict::Reap);
     assert_eq!(
         defer_busy_candidates(&table, route(), at + DEFAULT_GRACE, |_| {
-            daemon_load(Some(0), Some(false))
+            daemon_load(Some(0), Some(false), Some(0), Some(false))
         }),
         route()
     );
@@ -718,4 +769,259 @@ fn wait_for_reaped_daemon_exit_waits_after_fallback_terminate() {
     assert!(exited);
     assert!(!escalated);
     assert_eq!(waits, vec![(4242, Duration::from_secs(5))]);
+}
+
+#[test]
+fn reap_graceful_drain_timeout_covers_depgraph_flush_budget() {
+    // soldr#5665: real depgraph flushes take 15.8-27.8s; drain timeout must
+    // match SHUTDOWN_COMPILE_DRAIN (>= 60s) so the reaper does not SIGTERM a
+    // flushing daemon mid-checkpoint.
+    assert!(
+        REAP_GRACEFUL_DRAIN_TIMEOUT >= Duration::from_secs(60),
+        "REAP_GRACEFUL_DRAIN_TIMEOUT must be >= 60s, got {:?}",
+        REAP_GRACEFUL_DRAIN_TIMEOUT
+    );
+}
+
+#[expect(clippy::wildcard_enum_match_arm, reason = "test probe helper")]
+fn make_verified_test_handle(
+    service_name: &str,
+    session_socket: &str,
+) -> running_process::broker::backend_handle::BackendHandle {
+    use kernal_api::ipc::raw::local_socket::traits::tokio::Listener as _;
+    use kernal_api::rt::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use running_process::broker::backend_handle::{BackendHandle, DaemonProcess};
+    use running_process::broker::backend_sdk::MuxPoll;
+    use running_process::broker::protocol::Endpoint;
+
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let endpoint = Endpoint {
+            namespace_id: "shared".into(),
+            path: session_socket.to_string(),
+        };
+        let daemon = DaemonProcess::current_process(endpoint.clone(), Some(30))
+            .expect("current_process daemon identity");
+        let mux = crate::daemon::session_endpoint::soldr_session_endpoint_mux(daemon.clone());
+        let listener =
+            crate::platform::ipc::broker::bind_listener(session_socket, 8).expect("bind probe");
+        let (ready_tx, ready_rx) = kernal_api::rt::tokio::sync::oneshot::channel();
+        let responder = kernal_api::rt::tokio::spawn(async move {
+            let _ = ready_tx.send(());
+            let mut stream = listener.accept().await.expect("accept probe");
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            loop {
+                match mux.poll(&buf).expect("mux poll") {
+                    MuxPoll::NeedMoreBytes => {
+                        let n = stream.read(&mut chunk).await.expect("read probe");
+                        assert!(n > 0, "probe client disconnected early");
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    MuxPoll::ProbeAnswered { reply, .. } => {
+                        stream.write_all(&reply).await.expect("write probe reply");
+                        stream.flush().await.expect("flush probe reply");
+                        break;
+                    }
+                    other => panic!("unexpected mux poll: {other:?}"),
+                }
+            }
+        });
+        ready_rx.await.expect("responder ready");
+        let svc = service_name.to_string();
+        let handle = kernal_api::rt::tokio::task::spawn_blocking(move || {
+            BackendHandle::probe_with_service(svc, "0.9.99", &endpoint, &daemon)
+                .expect("probe verified test backend")
+        })
+        .await
+        .expect("probe join");
+        responder.await.expect("responder join");
+        handle
+    })
+}
+
+fn short_test_socket_path(stem: &str) -> (kernal_api::fs::TemporaryDirectory, String) {
+    let dir =
+        if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows {
+            kernal_api::fs::TemporaryDirectory::in_directory("/tmp", "brq-")
+        } else {
+            kernal_api::fs::TemporaryDirectory::new()
+        }
+        .expect("tempdir");
+    let path = dir.path().join(stem).to_string_lossy().into_owned();
+    (dir, path)
+}
+
+/// soldr#5665: reaping an idle route MUST quarantine it and remove it from
+/// `BackendRegistry` BEFORE sending `Shutdown`, so no new client dials a
+/// stopping daemon whose accept loops are aborted.
+#[test]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+fn reaping_idle_route_quarantines_and_removes_from_registry_before_shutdown() {
+    use running_process::broker::server::BrokerInstanceKey;
+
+    let (_dir, sock_path) = short_test_socket_path("d-reap-atomic.session.sock");
+    let handle = make_verified_test_handle("soldr-daemon-a", &sock_path);
+    let registry = std::sync::Mutex::new(BackendRegistry::new());
+    lock_registry(&registry).insert(BrokerInstanceKey::Shared, handle);
+    assert_eq!(lock_registry(&registry).len(), 1);
+
+    let (table, start) = reap_candidate_table();
+    let later = start + DEFAULT_GRACE;
+    let verdicts = table.lock().sweep(later, DEFAULT_GRACE, |_| false);
+    assert_eq!(verdicts[0].1, RouteVerdict::Reap);
+
+    let mut observed_registry_empty_before_shutdown = false;
+    let mut observed_quarantined_before_shutdown = false;
+    let did_reap = reap_idle_candidate_with(
+        &table,
+        &registry,
+        "soldr-daemon-a",
+        later,
+        DEFAULT_GRACE,
+        REAP_GRACEFUL_DRAIN_TIMEOUT,
+        REAP_TERMINATE_WAIT_TIMEOUT,
+        |_pid, _endpoint| {
+            // Assert state AT THE EXACT MOMENT `Shutdown` is about to be sent.
+            observed_registry_empty_before_shutdown = lock_registry(&registry).is_empty();
+            observed_quarantined_before_shutdown = table.lock().is_quarantined("soldr-daemon-a");
+            true
+        },
+        |_pid, _timeout| true,
+        |_pid| panic!("graceful exit must not escalate to SIGTERM"),
+    );
+
+    assert!(did_reap);
+    assert!(
+        observed_registry_empty_before_shutdown,
+        "stopping backend must be removed from BackendRegistry BEFORE sending Shutdown"
+    );
+    assert!(
+        observed_quarantined_before_shutdown,
+        "route must be quarantined BEFORE sending Shutdown"
+    );
+    assert!(
+        !table.lock().is_quarantined("soldr-daemon-a"),
+        "quarantine must lift once drain finishes"
+    );
+    assert!(
+        table.lock().owners_of("soldr-daemon-a").is_none(),
+        "idle route with no new requester must be forgotten after drain"
+    );
+}
+
+/// soldr#5665: if a fresh requester arrives AFTER `probe_daemon_load` returned
+/// `Idle` (before `claim_and_quarantine_idle_backend`), the lock-protected
+/// re-check must abort reaping and never stop the daemon.
+#[test]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+fn fresh_requester_arriving_before_claim_aborts_reap() {
+    use running_process::broker::server::BrokerInstanceKey;
+
+    let (_dir, sock_path) = short_test_socket_path("d-reap-abort.session.sock");
+    let handle = make_verified_test_handle("soldr-daemon-a", &sock_path);
+    let registry = std::sync::Mutex::new(BackendRegistry::new());
+    lock_registry(&registry).insert(BrokerInstanceKey::Shared, handle);
+
+    let (table, start) = reap_candidate_table();
+    let later = start + DEFAULT_GRACE;
+    let verdicts = table.lock().sweep(later, DEFAULT_GRACE, |_| false);
+    assert_eq!(verdicts[0].1, RouteVerdict::Reap);
+
+    // Simulate a new client arriving while `probe_daemon_load` was running.
+    table
+        .lock()
+        .record_request("soldr-daemon-a", identified(999, 77), later);
+
+    let mut stop_called = false;
+    let did_reap = reap_idle_candidate_with(
+        &table,
+        &registry,
+        "soldr-daemon-a",
+        later,
+        DEFAULT_GRACE,
+        REAP_GRACEFUL_DRAIN_TIMEOUT,
+        REAP_TERMINATE_WAIT_TIMEOUT,
+        |_pid, _endpoint| {
+            stop_called = true;
+            true
+        },
+        |_pid, _timeout| true,
+        |_pid| {},
+    );
+
+    assert!(!did_reap, "fresh requester must abort reap under lock");
+    assert!(
+        !stop_called,
+        "daemon must not be stopped when route became live"
+    );
+    assert_eq!(
+        lock_registry(&registry).len(),
+        1,
+        "live backend must remain registered"
+    );
+    assert!(!table.lock().is_quarantined("soldr-daemon-a"));
+    assert_eq!(
+        table.lock().owners_of("soldr-daemon-a").unwrap().len(),
+        1,
+        "fresh requester must remain tracked"
+    );
+}
+
+/// soldr#5665: if a fresh requester arrives DURING the daemon's graceful drain,
+/// `finish_reap` must lift quarantine WITHOUT forgetting the route, keeping the
+/// newly arrived requester in `route_owners`.
+#[test]
+#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_raw_sync_primitive))]
+fn fresh_requester_arriving_during_drain_prevents_forget() {
+    use running_process::broker::server::BrokerInstanceKey;
+
+    let (_dir, sock_path) = short_test_socket_path("d-reap-drain.session.sock");
+    let handle = make_verified_test_handle("soldr-daemon-a", &sock_path);
+    let registry = std::sync::Mutex::new(BackendRegistry::new());
+    lock_registry(&registry).insert(BrokerInstanceKey::Shared, handle);
+
+    let (table, start) = reap_candidate_table();
+    let later = start + DEFAULT_GRACE;
+    let verdicts = table.lock().sweep(later, DEFAULT_GRACE, |_| false);
+    assert_eq!(verdicts[0].1, RouteVerdict::Reap);
+
+    let did_reap = reap_idle_candidate_with(
+        &table,
+        &registry,
+        "soldr-daemon-a",
+        later,
+        DEFAULT_GRACE,
+        REAP_GRACEFUL_DRAIN_TIMEOUT,
+        REAP_TERMINATE_WAIT_TIMEOUT,
+        |_pid, _endpoint| true,
+        |_pid, _timeout| {
+            // While waiting for the stopping daemon to finish flushing, a new
+            // client arrives and registers itself as a requester for this route.
+            assert!(table.lock().is_quarantined("soldr-daemon-a"));
+            table.lock().record_request(
+                "soldr-daemon-a",
+                identified(7777, 42),
+                later + Duration::from_secs(5),
+            );
+            true
+        },
+        |_pid| panic!("graceful exit must not escalate"),
+    );
+
+    assert!(did_reap);
+    assert!(
+        !table.lock().is_quarantined("soldr-daemon-a"),
+        "quarantine must lift after drain so the waiting client can launch its replacement"
+    );
+    let owners = table
+        .lock()
+        .owners_of("soldr-daemon-a")
+        .cloned()
+        .expect("route must NOT be forgotten when a fresh requester arrived during drain");
+    assert_eq!(owners.len(), 1);
 }

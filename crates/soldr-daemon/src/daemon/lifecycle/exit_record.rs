@@ -188,6 +188,79 @@ impl DaemonExitRecord {
         }
         parts.join(" ")
     }
+
+    /// True when this record describes a clean graceful exit with zero
+    /// compiles cut (soldr#5665).
+    #[must_use]
+    pub fn is_clean_exit(&self) -> bool {
+        self.in_flight_compiles == 0
+            && matches!(
+                self.reason,
+                DaemonExitReason::StopRequest
+                    | DaemonExitReason::IdleTimeout
+                    | DaemonExitReason::OwnerExited
+                    | DaemonExitReason::BrokerReap
+                    | DaemonExitReason::MissingImage
+            )
+    }
+}
+
+/// Minimal typed envelope for inspecting `lifecycle.jsonl` event kinds.
+#[derive(Deserialize)]
+struct LifecycleEventEnvelope {
+    event: super::event_kind::LifecycleEventKind,
+}
+
+/// Return true when the latest lifecycle journal state for `paths` shows
+/// either a clean zero-compile daemon exit or an in-progress graceful shutdown
+/// (never a crash, signal kill, watchdog expiry, cut compile, or live `spawn`
+/// without a shutdown) (soldr#5665).
+pub fn daemon_lifecycle_shows_clean_shutdown(paths: &SoldrPaths) -> bool {
+    use super::event_kind::LifecycleEventKind;
+
+    let Ok(content) = fs::read_to_string(daemon_lifecycle_log_path(paths)) else {
+        return false;
+    };
+    let mut saw_graceful_marker = false;
+    for line in content.lines().rev() {
+        let Ok(envelope) = serde_json::from_str::<LifecycleEventEnvelope>(line) else {
+            continue;
+        };
+        match envelope.event {
+            LifecycleEventKind::DiedIdle | LifecycleEventKind::DiedShutdown => {
+                saw_graceful_marker = true;
+            }
+            LifecycleEventKind::DaemonExit => {
+                return serde_json::from_str::<DaemonExitRecord>(line)
+                    .ok()
+                    .is_some_and(|record| record.is_clean_exit());
+            }
+            LifecycleEventKind::ShutdownRequested
+            | LifecycleEventKind::BrokerReapRequested
+            | LifecycleEventKind::ShutdownPhaseEventBatcher
+            | LifecycleEventKind::ShutdownPhaseCompileService
+            | LifecycleEventKind::ShutdownPhaseDurability
+            | LifecycleEventKind::ShutdownPhaseMaintenance => {
+                return true;
+            }
+            LifecycleEventKind::Spawn => {
+                return saw_graceful_marker;
+            }
+            LifecycleEventKind::DiedPanic
+            | LifecycleEventKind::DiedSignalFast
+            | LifecycleEventKind::Exit
+            | LifecycleEventKind::ShutdownCutCompiles
+            | LifecycleEventKind::ShutdownWatchdogExpired
+            | LifecycleEventKind::DisplaceStaleRequested
+            | LifecycleEventKind::DrainTimeout
+            | LifecycleEventKind::PreviousDaemonVanishedWithoutAck
+            | LifecycleEventKind::DisplaceKillFallback
+            | LifecycleEventKind::UncleanShutdownDetected => {
+                return false;
+            }
+        }
+    }
+    saw_graceful_marker
 }
 
 /// Lightweight daemon identity captured at startup for hooks and watchdogs.
@@ -528,5 +601,47 @@ mod tests {
         let exit = read_last_daemon_exit(&paths).expect("unknown_unclean_exit record");
         assert_eq!(exit.pid, 99_999_999);
         assert_eq!(exit.reason, DaemonExitReason::UnknownUncleanExit);
+    }
+
+    #[test]
+    fn daemon_lifecycle_shows_clean_shutdown_distinguishes_clean_from_unclean() {
+        use super::super::{append_lifecycle_event, LifecycleEventKind};
+
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(temp.path().to_path_buf());
+        assert!(!daemon_lifecycle_shows_clean_shutdown(&paths));
+
+        // Live daemon with no shutdown recorded -> not clean shutdown (e.g. SIGKILL/OOM).
+        append_lifecycle_event(&paths, LifecycleEventKind::Spawn);
+        assert!(!daemon_lifecycle_shows_clean_shutdown(&paths));
+
+        // In-progress graceful shutdown -> clean shutdown.
+        append_lifecycle_event(&paths, LifecycleEventKind::ShutdownPhaseCompileService);
+        assert!(daemon_lifecycle_shows_clean_shutdown(&paths));
+
+        // Completed clean idle exit -> clean shutdown.
+        record_daemon_exit(
+            &paths,
+            &DaemonExitRecord::new(101, DaemonExitReason::IdleTimeout),
+        );
+        append_lifecycle_event(&paths, LifecycleEventKind::DiedIdle);
+        assert!(daemon_lifecycle_shows_clean_shutdown(&paths));
+
+        // New daemon started and died by signal -> NOT clean shutdown.
+        append_lifecycle_event(&paths, LifecycleEventKind::Spawn);
+        record_daemon_exit(
+            &paths,
+            &DaemonExitRecord::new(102, DaemonExitReason::Signal),
+        );
+        append_lifecycle_event(&paths, LifecycleEventKind::DiedSignalFast);
+        assert!(!daemon_lifecycle_shows_clean_shutdown(&paths));
+
+        // Graceful shutdown that cut in-flight compiles -> NOT clean shutdown.
+        append_lifecycle_event(&paths, LifecycleEventKind::Spawn);
+        let mut cut = DaemonExitRecord::new(103, DaemonExitReason::StopRequest);
+        cut.in_flight_compiles = 2;
+        record_daemon_exit(&paths, &cut);
+        append_lifecycle_event(&paths, LifecycleEventKind::DiedShutdown);
+        assert!(!daemon_lifecycle_shows_clean_shutdown(&paths));
     }
 }

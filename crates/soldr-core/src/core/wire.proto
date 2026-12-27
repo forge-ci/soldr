@@ -353,6 +353,13 @@ message WireStatusInfo {
   // root owner (soldr#4757) sends it as the broker Hello `wanted_version`,
   // the only version the owner's route admits.
   optional string package_version = 15;
+  // soldr#5665 -- active resident-capacity leases and OS-held front-door build
+  // lease state, mirroring the daemon idle watchdog (soldr#5647/#5648) so
+  // `broker_reaper::daemon_load()` never treats a daemon holding Nextest or
+  // build leases as idle. `optional` preserves wire-additive compatibility
+  // with older daemon images (absent decodes as unknown, never idle).
+  optional uint32 active_resident_leases = 16;
+  optional bool has_active_build_lease = 17;
 }
 
 message WireCookStats {

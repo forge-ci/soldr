@@ -1,9 +1,10 @@
 use super::super::report::zccache_analyze_failure_note;
 use super::super::{output_snippet, ANALYZE_NOTE_LIMIT};
 use super::{
-    clear_session_artifacts, compilation_delta, compute_session_stats,
+    classify_compile_stats_error, clear_session_artifacts, compilation_delta,
+    compute_session_stats, finalize_build_session_stats_classified,
     finalize_build_session_stats_with, key_session_stats, session_baseline_path,
-    validate_session_id,
+    validate_session_id, CompileStatsQueryError, FinalizeStatsOutcome,
 };
 
 fn compile_stats(total_compilations: u64) -> crate::daemon::protocol::CompileStatsInfo {
@@ -410,4 +411,118 @@ fn finalize_and_shutdown_preserve_typed_fresh_units() {
     )
     .expect("json");
     assert_eq!(after["fresh_units"], 9);
+}
+
+/// soldr#5665: post-build `compile_stats` hitting `NotRunning` or
+/// `UnexpectedEof` after a successful build whose daemon already exited cleanly
+/// must classify as `CleanDaemonExit` (debug trace only, no forbidden
+/// `soldr: warning:` tripping `#5437`), while unclean exits, protocol errors,
+/// or failed builds still warn loudly (`#4982`).
+#[test]
+fn classify_compile_stats_error_distinguishes_clean_shutdown_from_real_failures() {
+    use crate::daemon::client::ClientError;
+    use crate::daemon::lifecycle::{
+        append_lifecycle_event, record_daemon_exit, DaemonExitReason, DaemonExitRecord,
+        LifecycleEventKind,
+    };
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().to_path_buf());
+    let sock = tmp.path().join("soldr-daemon.sock");
+
+    // No lifecycle journal -> must warn even on NotRunning.
+    assert!(matches!(
+        classify_compile_stats_error(&paths, &sock, &ClientError::NotRunning, true),
+        CompileStatsQueryError::Warning(_)
+    ));
+
+    // Clean idle exit recorded -> NotRunning and UnexpectedEof on a successful
+    // build classify as CleanDaemonExit.
+    record_daemon_exit(
+        &paths,
+        &DaemonExitRecord::new(100, DaemonExitReason::IdleTimeout),
+    );
+    append_lifecycle_event(&paths, LifecycleEventKind::DiedIdle);
+    assert!(matches!(
+        classify_compile_stats_error(&paths, &sock, &ClientError::NotRunning, true),
+        CompileStatsQueryError::CleanDaemonExit(_)
+    ));
+    let eof = ClientError::Io(std::io::Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        "eof",
+    ));
+    assert!(matches!(
+        classify_compile_stats_error(&paths, &sock, &eof, true),
+        CompileStatsQueryError::CleanDaemonExit(_)
+    ));
+
+    // Failed build -> still warns even after clean daemon exit.
+    assert!(matches!(
+        classify_compile_stats_error(&paths, &sock, &ClientError::NotRunning, false),
+        CompileStatsQueryError::Warning(_)
+    ));
+
+    // Real protocol error -> still warns even on successful build.
+    assert!(matches!(
+        classify_compile_stats_error(
+            &paths,
+            &sock,
+            &ClientError::Protocol("corrupt frame".into()),
+            true,
+        ),
+        CompileStatsQueryError::Warning(_)
+    ));
+
+    // Unclean daemon exit (signal/crash) -> still warns loudly.
+    append_lifecycle_event(&paths, LifecycleEventKind::Spawn);
+    record_daemon_exit(
+        &paths,
+        &DaemonExitRecord::new(101, DaemonExitReason::Signal),
+    );
+    append_lifecycle_event(&paths, LifecycleEventKind::DiedSignalFast);
+    assert!(matches!(
+        classify_compile_stats_error(&paths, &sock, &ClientError::NotRunning, true),
+        CompileStatsQueryError::Warning(_)
+    ));
+}
+
+#[test]
+fn finalize_build_session_stats_classified_suppresses_warning_only_on_clean_daemon_exit() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    let session = crate::build_cache_session::BuildCacheSession {
+        cache_dir: tmp.path().to_path_buf(),
+        session_id: "sess-5665-clean".to_string(),
+        session_log_path: logs.join("session.log"),
+        session_stats_path: logs.join("last-session-stats.json"),
+        journal_path: logs.join("compile_journal.jsonl"),
+        fresh_units: Default::default(),
+        final_stats: std::sync::OnceLock::new(),
+    };
+
+    // Case 1: scoped=None + CleanDaemonExit -> CleanDaemonExit (no stderr warning).
+    let outcome = finalize_build_session_stats_classified(&session, None, || {
+        Err(CompileStatsQueryError::CleanDaemonExit("NotRunning".into()))
+    });
+    assert!(matches!(outcome, FinalizeStatsOutcome::CleanDaemonExit(_)));
+
+    // Case 2: scoped=Some + CleanDaemonExit -> writes last-session-stats.json
+    // AND returns CleanDaemonExit (no stderr warning).
+    let mut scoped = compile_stats(4);
+    scoped.cache_hits = 3;
+    scoped.cache_misses = 1;
+    let outcome = finalize_build_session_stats_classified(&session, Some(scoped), || {
+        Err(CompileStatsQueryError::CleanDaemonExit(
+            "UnexpectedEof".into(),
+        ))
+    });
+    assert!(matches!(outcome, FinalizeStatsOutcome::CleanDaemonExit(_)));
+    assert!(session.session_stats_path.exists());
+    let written: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&session.session_stats_path).expect("read stats"),
+    )
+    .expect("json");
+    assert_eq!(written["hits"], 3);
+    assert_eq!(written["misses"], 1);
 }

@@ -812,3 +812,109 @@ fn control_tunnel_reply_accept_requires_connected_backend_stream() {
         assert!(reply.error_detail.is_empty());
     });
 }
+
+/// soldr#5665: while a route is quarantined for graceful shutdown by the
+/// reaper, `BrokerState::route()` must return a retryable `ErrorRateLimited`
+/// refusal (never handing out the stopping backend) and
+/// `private_control_endpoint_for_service()` must return `None`.
+#[test]
+fn quarantined_route_refuses_hello_as_retryable_and_hides_control_endpoint() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let service_dir = temp.path().join("services");
+    std::fs::create_dir_all(&service_dir).expect("service dir");
+    let service_name = "soldr-daemon-quarantine-test";
+    let sock_a = unique_test_socket_path(temp.path(), "d-quar-a.session.sock");
+    let sock_b = unique_test_socket_path(temp.path(), "d-quar-b.session.sock");
+
+    runtime.block_on(async {
+        let handle_a = register_verified_test_backend(service_name, "0.9.0", &sock_a).await;
+        let handle_b = register_verified_test_backend("soldr-daemon-other", "0.9.0", &sock_b).await;
+
+        let state = test_broker_state_with_loader(service_dir);
+        {
+            let mut reg = state.registry.lock().unwrap();
+            reg.insert(BrokerInstanceKey::Shared, handle_a);
+            reg.insert(BrokerInstanceKey::Shared, handle_b);
+        }
+
+        let start = Instant::now();
+        {
+            let mut owners = state.route_owners.lock();
+            owners.record_request(
+                service_name,
+                crate::broker_reaper::RequesterKey::Identified(crate::broker_reaper::PidKey {
+                    pid: 1,
+                    start_token: 1,
+                }),
+                start,
+            );
+            let _ = owners.sweep(
+                start + crate::broker_reaper::DEFAULT_GRACE,
+                crate::broker_reaper::DEFAULT_GRACE,
+                |_| false,
+            );
+            let claimed = owners.claim_reap(
+                service_name,
+                start + crate::broker_reaper::DEFAULT_GRACE,
+                crate::broker_reaper::DEFAULT_GRACE,
+            );
+            assert!(claimed.is_some());
+        }
+
+        // Control endpoint lookup must hide the quarantined route while keeping
+        // unrelated live routes reachable.
+        assert!(
+            state
+                .private_control_endpoint_for_service(service_name)
+                .is_none(),
+            "quarantined route must not expose its stopping control endpoint"
+        );
+        assert!(
+            state
+                .private_control_endpoint_for_service("soldr-daemon-other")
+                .is_some(),
+            "unrelated live route must remain reachable during another route's quarantine"
+        );
+
+        // Hello routing for the quarantined route must return retryable
+        // ErrorRateLimited, never Negotiated pointing at the stopping backend.
+        let hello = Hello {
+            client_min_protocol: ENVELOPE_VERSION as u32,
+            client_max_protocol: ENVELOPE_VERSION as u32,
+            service_name: service_name.into(),
+            wanted_version: "0.9.0".into(),
+            client_version: env!("CARGO_PKG_VERSION").into(),
+            request_id: "test-quarantine".into(),
+            peer_pid: std::process::id(),
+            client_lib_name: "soldr".into(),
+            client_lib_version: env!("CARGO_PKG_VERSION").into(),
+            peer_attestation_nonce: client_host_attestation(),
+            ..Default::default()
+        };
+        let frame = Frame {
+            envelope_version: PROTOCOL_VERSION,
+            kind: FrameKind::Request as i32,
+            payload_protocol: CONTROL_PAYLOAD_PROTOCOL,
+            payload: hello.encode_to_vec(),
+            request_id: 88,
+            payload_encoding: PayloadEncoding::None as i32,
+            deadline_unix_ms: 0,
+            traceparent: String::new(),
+            tracestate: String::new(),
+        };
+        let peer = running_process::broker::server::PeerIdentity {
+            pid: std::process::id(),
+            uid_or_sid: "test-user".into(),
+        };
+        let reply = state.route(frame, peer);
+        assert!(
+            retryable_route_refusal(&reply).is_some(),
+            "quarantined route must produce retryable ErrorRateLimited refusal, got: {reply:?}"
+        );
+    });
+}

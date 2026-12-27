@@ -497,6 +497,14 @@ pub struct WireStatusInfo {
     /// that predates the field.
     #[prost(string, optional, tag = "15")]
     pub package_version: Option<String>,
+    /// soldr#5665 -- count of clients queued for or holding a resident-capacity
+    /// lease. `None` from an image that predates the field (unknown, never idle).
+    #[prost(uint32, optional, tag = "16")]
+    pub active_resident_leases: Option<u32>,
+    /// soldr#5665 -- whether a front-door build currently holds (or waits on)
+    /// `BuildRootLease`. `None` from an image that predates the field.
+    #[prost(bool, optional, tag = "17")]
+    pub has_active_build_lease: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, Message)]

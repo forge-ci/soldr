@@ -270,6 +270,7 @@ fn handle_aborted_cargo_run(
         setup.command_lifetime_shutdown_timeout,
         end_stats,
         args,
+        false,
     );
     let build_log_paths = session.persist_history(prepared, -1, ended_at_ms, daemon_finalized);
     let build_log = session.write_build_log(prepared, ended_at_ms, -1, Vec::new());
@@ -519,6 +520,7 @@ fn complete_cargo_run(
         setup.command_lifetime_shutdown_timeout,
         end_stats,
         &prepared.args,
+        status.success(),
     );
     profile.mark("finish_zccache_session");
     finalize_session_logs_and_stats(

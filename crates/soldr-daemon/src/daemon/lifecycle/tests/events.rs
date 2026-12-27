@@ -244,6 +244,8 @@ mod status_retry_tests {
             maintenance_active: Some(false),
             admission: None,
             package_version: None,
+            active_resident_leases: Some(0),
+            has_active_build_lease: Some(false),
         }
     }
 
