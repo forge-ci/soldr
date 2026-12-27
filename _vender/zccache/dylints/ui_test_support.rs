@@ -88,9 +88,21 @@ fn prepare_dylint_library(manifest_dir: &std::path::Path, crate_name: &str) {
     );
 }
 
+/// Prevent `compiletest_rs 0.11.2` (`dylint_testing`) from aborting multi-fixture
+/// UI suites silently after fixture #1 with `ColorOutOfRange` under `TERM=dumb`
+/// (soldr#5505): `compiletest_rs::test_opts` hardcodes `ColorConfig::AutoColor`
+/// and `tester::TestOpts::use_color()` returns `false` when `nocapture` is true
+/// (`RUST_TEST_NOCAPTURE=1`).
+pub(crate) fn guard_dumb_term_color() {
+    if std::env::var("TERM").ok().as_deref() == Some("dumb") {
+        std::env::set_var("RUST_TEST_NOCAPTURE", "1");
+    }
+}
+
 pub(crate) fn run(crate_name: &str, manifest_dir: &str) {
     let manifest_dir = std::path::Path::new(manifest_dir);
     let _guard = CurrentDirGuard::set(manifest_dir);
+    guard_dumb_term_color();
     prepare_dylint_library(manifest_dir, crate_name);
     dylint_testing::ui_test(crate_name, "ui");
 }

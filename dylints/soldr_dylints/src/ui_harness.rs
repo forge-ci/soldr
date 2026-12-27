@@ -200,6 +200,28 @@ fn format_target_rustcflags(flags: &[String]) -> String {
     }
 }
 
+fn stage_built_library(debug_dir: &Path, crate_name: &str, toolchain: &str) -> PathBuf {
+    let suffixed = debug_dir.join(suffixed_library_filename(crate_name, toolchain));
+    let plain = debug_dir.join(plain_library_filename(crate_name));
+    if plain.is_file() {
+        let tmp = debug_dir.join(format!(
+            ".{}.{}.tmp",
+            suffixed_library_filename(crate_name, toolchain),
+            std::process::id()
+        ));
+        std::fs::copy(&plain, &tmp).expect("copy built lint library to temp path");
+        std::fs::rename(&tmp, &suffixed).expect("rename lint library to suffixed path");
+        return suffixed;
+    }
+    assert!(
+        suffixed.is_file(),
+        "expected built lint library at {} or {}",
+        suffixed.display(),
+        plain.display()
+    );
+    suffixed
+}
+
 fn materialize_library(source: LibrarySource) -> PathBuf {
     match source {
         LibrarySource::Prebuilt(path) => {
@@ -240,25 +262,7 @@ fn materialize_library(source: LibrarySource) -> PathBuf {
             );
             let effective_target = target_dir.unwrap_or_else(|| manifest_dir.join("target"));
             let debug_dir = effective_target.join("debug");
-            let suffixed = debug_dir.join(suffixed_library_filename(CRATE_NAME, &toolchain));
-            let plain = debug_dir.join(plain_library_filename(CRATE_NAME));
-            if plain.is_file() {
-                let tmp = debug_dir.join(format!(
-                    ".{}.{}.tmp",
-                    suffixed_library_filename(CRATE_NAME, &toolchain),
-                    std::process::id()
-                ));
-                std::fs::copy(&plain, &tmp).expect("copy built lint library to temp path");
-                std::fs::rename(&tmp, &suffixed).expect("rename lint library to suffixed path");
-                return suffixed;
-            }
-            assert!(
-                suffixed.is_file(),
-                "expected built lint library at {} or {}",
-                suffixed.display(),
-                plain.display()
-            );
-            suffixed
+            stage_built_library(&debug_dir, CRATE_NAME, &toolchain)
         }
     }
 }
@@ -291,6 +295,32 @@ fn initialize_runtime() -> &'static UiRuntime {
     })
 }
 
+fn build_test_opts(config: &compiletest_rs::Config) -> tester::TestOpts {
+    // soldr#5466 / soldr#5505: `compiletest_rs::test_opts` hardcodes
+    // `ColorConfig::AutoColor`, which triggers `term::Error::ColorOutOfRange`
+    // under `TERM=dumb` on a PTY. Force `NeverColor` so `tester` never invokes
+    // terminal color escapes.
+    let mut opts = compiletest_rs::test_opts(config);
+    opts.color = tester::ColorConfig::NeverColor;
+    opts
+}
+
+fn assert_console_result(lint: &str, result: std::io::Result<bool>) {
+    match result {
+        Ok(true) => {}
+        Ok(false) => panic!("Dylint UI tests failed for ui/{lint}"),
+        Err(err) => panic!("compiletest I/O failure for ui/{lint}: {err}"),
+    }
+}
+
+fn run_console_suite(lint: &str, opts: &tester::TestOpts, tests: Vec<tester::TestDescAndFn>) {
+    assert!(
+        !tests.is_empty(),
+        "ui/{lint} discovered zero compiletest UI fixtures"
+    );
+    assert_console_result(lint, tester::run_tests_console(opts, tests));
+}
+
 pub(crate) fn run_ui_suite(lint: &str, flags: Vec<String>) {
     let _guard = UI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let runtime = initialize_runtime();
@@ -302,23 +332,13 @@ pub(crate) fn run_ui_suite(lint: &str, flags: Vec<String>) {
         color: tester::ColorConfig::NeverColor,
         ..compiletest_rs::Config::default()
     };
-    // soldr#5466: `compiletest_rs::test_opts` hardcodes `ColorConfig::AutoColor`
-    // and `compiletest_rs::run_tests` swallows `Err(e)` (such as `ColorOutOfRange`
-    // under `TERM=dumb`), silently aborting after the first fixture with exit 0.
-    // Call `make_tests` + `tester::run_tests_console` directly with `NeverColor`
-    // and fail loudly on any test failure or I/O error.
-    let mut opts = compiletest_rs::test_opts(&config);
-    opts.color = tester::ColorConfig::NeverColor;
+    // soldr#5466 / soldr#5505: `compiletest_rs::run_tests` swallows `Err(e)`
+    // (such as `ColorOutOfRange` under `TERM=dumb`), silently aborting after
+    // the first fixture with exit 0. Call `make_tests` + `run_console_suite`
+    // directly with `NeverColor` and fail loudly on any failure or I/O error.
+    let opts = build_test_opts(&config);
     let tests = compiletest_rs::make_tests(&config);
-    assert!(
-        !tests.is_empty(),
-        "ui/{lint} discovered zero compiletest UI fixtures"
-    );
-    match tester::run_tests_console(&opts, tests) {
-        Ok(true) => {}
-        Ok(false) => panic!("Dylint UI tests failed for ui/{lint}"),
-        Err(err) => panic!("compiletest I/O failure for ui/{lint}: {err}"),
-    }
+    run_console_suite(lint, &opts, tests);
 }
 
 #[cfg(test)]
@@ -412,5 +432,217 @@ mod tests {
             format_target_rustcflags(&["-Afoo".to_owned(), "-Abar".to_owned()]),
             "-Afoo -Abar --emit=metadata -Zui-testing"
         );
+    }
+
+    #[test]
+    fn build_test_opts_forces_never_color_over_compiletest_auto_color() {
+        let config = compiletest_rs::Config {
+            color: tester::ColorConfig::NeverColor,
+            ..compiletest_rs::Config::default()
+        };
+        let upstream = compiletest_rs::test_opts(&config);
+        assert!(
+            matches!(upstream.color, tester::ColorConfig::AutoColor),
+            "expected upstream compiletest_rs::test_opts to return AutoColor"
+        );
+
+        let opts = build_test_opts(&config);
+        assert!(
+            matches!(opts.color, tester::ColorConfig::NeverColor),
+            "build_test_opts must force ColorConfig::NeverColor"
+        );
+        assert!(!opts.use_color(), "NeverColor must disable terminal color");
+    }
+
+    #[test]
+    fn assert_console_result_panics_on_failure_and_io_error() {
+        assert_console_result("ok_suite", Ok(true));
+
+        let failed = std::panic::catch_unwind(|| {
+            assert_console_result("failing_suite", Ok(false));
+        })
+        .expect_err("Ok(false) must panic loudly");
+        let failed_msg = panic_message(&*failed);
+        assert!(
+            failed_msg.contains("Dylint UI tests failed for ui/failing_suite"),
+            "unexpected failure panic: {failed_msg}"
+        );
+
+        let io_err = std::panic::catch_unwind(|| {
+            assert_console_result(
+                "io_error_suite",
+                Err(std::io::Error::other("ColorOutOfRange")),
+            );
+        })
+        .expect_err("Err(_) must panic loudly instead of silently passing");
+        let io_msg = panic_message(&*io_err);
+        assert!(
+            io_msg.contains("compiletest I/O failure for ui/io_error_suite")
+                && io_msg.contains("ColorOutOfRange"),
+            "unexpected I/O error panic: {io_msg}"
+        );
+    }
+
+    #[test]
+    fn run_console_suite_executes_all_fixtures_and_fails_loudly_on_mismatch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        fn synthetic_fixture(
+            name: &'static str,
+            body: impl FnOnce() + Send + 'static,
+        ) -> tester::TestDescAndFn {
+            tester::TestDescAndFn {
+                desc: tester::TestDesc {
+                    name: tester::TestName::StaticTestName(name),
+                    ignore: false,
+                    should_panic: tester::ShouldPanic::No,
+                    allow_fail: false,
+                    test_type: tester::TestType::IntegrationTest,
+                },
+                testfn: tester::TestFn::DynTestFn(Box::new(body)),
+            }
+        }
+
+        let config = compiletest_rs::Config {
+            color: tester::ColorConfig::NeverColor,
+            ..compiletest_rs::Config::default()
+        };
+        let mut opts = build_test_opts(&config);
+        opts.test_threads = Some(1);
+
+        let pass_count = Arc::new(AtomicUsize::new(0));
+        let p1 = Arc::clone(&pass_count);
+        let p2 = Arc::clone(&pass_count);
+        run_console_suite(
+            "passing_multi_fixture",
+            &opts,
+            vec![
+                synthetic_fixture("fixture_1_ok", move || {
+                    p1.fetch_add(1, Ordering::SeqCst);
+                }),
+                synthetic_fixture("fixture_2_ok", move || {
+                    p2.fetch_add(1, Ordering::SeqCst);
+                }),
+            ],
+        );
+        assert_eq!(
+            pass_count.load(Ordering::SeqCst),
+            2,
+            "all passing fixtures must execute"
+        );
+
+        let fail_count = Arc::new(AtomicUsize::new(0));
+        let f1 = Arc::clone(&fail_count);
+        let f2 = Arc::clone(&fail_count);
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_console_suite(
+                "failing_multi_fixture",
+                &opts,
+                vec![
+                    synthetic_fixture("fixture_1_mismatch", move || {
+                        f1.fetch_add(1, Ordering::SeqCst);
+                        panic!("simulated stderr mismatch in fixture 1");
+                    }),
+                    synthetic_fixture("fixture_2_must_still_run", move || {
+                        f2.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ],
+            );
+        }))
+        .expect_err("a failing fixture must panic loudly, never return ok");
+        let msg = panic_message(&*err);
+        assert!(
+            msg.contains("Dylint UI tests failed for ui/failing_multi_fixture"),
+            "unexpected panic message: {msg}"
+        );
+        assert_eq!(
+            fail_count.load(Ordering::SeqCst),
+            2,
+            "fixture #2 must still execute after fixture #1 fails (no ColorOutOfRange abort)"
+        );
+    }
+
+    #[test]
+    fn stage_built_library_refreshes_stale_suffixed_copy_from_plain() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "soldr-dylints-stage-test-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create temp debug dir");
+        let _guard = TempDirGuard(root.clone());
+
+        let toolchain = "nightly-2026-11-13-x86_64-unknown-linux-gnu";
+        let suffixed_path = root.join(suffixed_library_filename(CRATE_NAME, toolchain));
+        let plain_path = root.join(plain_library_filename(CRATE_NAME));
+
+        // Pre-seed a stale suffixed library alongside a freshly built plain library.
+        std::fs::write(&suffixed_path, b"stale-old-cdylib").expect("write stale suffixed");
+        std::fs::write(&plain_path, b"fresh-new-cdylib").expect("write fresh plain");
+
+        let resolved = stage_built_library(&root, CRATE_NAME, toolchain);
+        assert_eq!(resolved, suffixed_path);
+        assert_eq!(
+            std::fs::read(&suffixed_path).expect("read refreshed suffixed"),
+            b"fresh-new-cdylib",
+            "stale suffixed @toolchain library must be overwritten by newer plain library"
+        );
+
+        let leftover_tmps: Vec<_> = std::fs::read_dir(&root)
+            .expect("read temp dir")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.ends_with(".tmp"))
+            })
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "stage_built_library left temp files behind: {leftover_tmps:?}"
+        );
+
+        // When only the suffixed copy exists (e.g. emitted directly by dylint-link),
+        // it is accepted as-is.
+        std::fs::remove_file(&plain_path).expect("remove plain copy");
+        let fallback = stage_built_library(&root, CRATE_NAME, toolchain);
+        assert_eq!(fallback, suffixed_path);
+        assert_eq!(
+            std::fs::read(&suffixed_path).expect("read suffixed fallback"),
+            b"fresh-new-cdylib"
+        );
+
+        // When neither exists, fail loudly.
+        std::fs::remove_file(&suffixed_path).expect("remove suffixed copy");
+        let missing = std::panic::catch_unwind(|| {
+            stage_built_library(&root, CRATE_NAME, toolchain);
+        })
+        .expect_err("missing both plain and suffixed libraries must panic");
+        assert!(
+            panic_message(&*missing).contains("expected built lint library"),
+            "unexpected missing-library panic"
+        );
+    }
+
+    fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+        if let Some(msg) = payload.downcast_ref::<&str>() {
+            (*msg).to_owned()
+        } else if let Some(msg) = payload.downcast_ref::<String>() {
+            msg.clone()
+        } else {
+            "<non-string panic payload>".to_owned()
+        }
     }
 }

@@ -902,6 +902,12 @@ def lint_dylint_libraries(*, compile_only: bool = False) -> int:
     env["RUSTC"] = rustc.stdout.strip()
     env["RUSTUP_TOOLCHAIN"] = DYLINT_TOOLCHAIN
     env["CARGO_TARGET_DIR"] = str(SCRIPT_DIR / "target" / "dylint-library-tests")
+    # soldr#5505: compiletest_rs 0.11.2 (via dylint_testing) hardcodes
+    # ColorConfig::AutoColor and silently swallows ColorOutOfRange under
+    # TERM=dumb on a PTY, aborting multi-fixture suites with exit 0. Setting
+    # RUST_TEST_NOCAPTURE=1 forces tester::TestOpts::use_color() == False.
+    if env.get("TERM") == "dumb":
+        env["RUST_TEST_NOCAPTURE"] = "1"
     command = ["soldr", "rustup", "run", DYLINT_TOOLCHAIN, "cargo", "test"]
     if compile_only:
         command.append("--no-run")
