@@ -365,6 +365,64 @@ def test_dropped_stream_consumer_cleans_up_without_orphans(tmp_path: Path) -> No
     asyncio.run(_run())
 
 
+def test_stream_concurrent_stdout_and_stderr_burst_drops_zero_bytes() -> None:
+    """P1 regression: simultaneous stdout+stderr readiness must not drop bytes."""
+
+    async def _run() -> None:
+        code = (
+            "import sys; "
+            "out = ''.join(f'OUT:{i:04d}\\n' for i in range(120)); "
+            "err = ''.join(f'ERR:{i:04d}\\n' for i in range(120)); "
+            "sys.stdout.write(out); sys.stdout.flush(); "
+            "sys.stderr.write(err); sys.stderr.flush()"
+        )
+        expected_out = "".join(f"OUT:{i:04d}\n" for i in range(120)).encode("utf-8")
+        expected_err = "".join(f"ERR:{i:04d}\n" for i in range(120)).encode("utf-8")
+        for trial in range(20):
+            stream = await AsyncCommandStream.spawn(
+                _py_cmd(code),
+                policy=AsyncCommandPolicy(
+                    deadline_secs=15.0,
+                    output_limits=OutputLimits(read_chunk_bytes=256),
+                ),
+            )
+            got_out = bytearray()
+            got_err = bytearray()
+            async with stream:
+                async for chunk in stream:
+                    if chunk.stream is OutputStream.STDOUT:
+                        got_out.extend(chunk.data)
+                    else:
+                        got_err.extend(chunk.data)
+                outcome = await stream.finish()
+            assert outcome.reason is TerminationReason.COMPLETED, trial
+            assert outcome.returncode == 0, trial
+            assert bytes(got_out) == expected_out, (
+                f"stdout dropped bytes on trial {trial}"
+            )
+            assert bytes(got_err) == expected_err, (
+                f"stderr dropped bytes on trial {trial}"
+            )
+
+    asyncio.run(_run())
+
+
+def test_stream_spawn_empty_argv_returns_spawn_failed() -> None:
+    """AsyncCommandStream.spawn([]) returns SPAWN_FAILED cleanly like execute_async."""
+
+    async def _run() -> None:
+        stream = await AsyncCommandStream.spawn([])
+        async with stream:
+            assert await stream.next_chunk() is None
+            outcome = await stream.finish()
+        assert outcome.reason is TerminationReason.SPAWN_FAILED
+        assert outcome.returncode is None
+        assert outcome.spawn_error == "empty command argv"
+        assert outcome.partial.cleanup is CleanupState.NOT_NEEDED
+
+    asyncio.run(_run())
+
+
 def test_async_git_client_valid_negative_invalid_missing_and_plan_equivalence(
     tmp_path: Path,
 ) -> None:

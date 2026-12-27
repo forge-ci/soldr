@@ -22,6 +22,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -613,23 +614,6 @@ async def _supervise_buffered(
         raise
 
 
-@dataclass(frozen=True)
-class _ReadTaskSet:
-    stdout_task: asyncio.Task[bytes] | None
-    stderr_task: asyncio.Task[bytes] | None
-    cancel_task: asyncio.Task[None] | None
-
-    def all_tasks(self) -> list[asyncio.Task[object]]:
-        tasks: list[asyncio.Task[object]] = []
-        if self.stdout_task is not None:
-            tasks.append(self.stdout_task)  # type: ignore[arg-type]
-        if self.stderr_task is not None:
-            tasks.append(self.stderr_task)  # type: ignore[arg-type]
-        if self.cancel_task is not None:
-            tasks.append(self.cancel_task)  # type: ignore[arg-type]
-        return tasks
-
-
 class AsyncCommandStream:
     """Demand-driven, drop/close-safe async subprocess output stream."""
 
@@ -648,6 +632,9 @@ class AsyncCommandStream:
         self._deadline_at = deadline_at
         self._stdout_pipe = proc.stdout if proc is not None else None
         self._stderr_pipe = proc.stderr if proc is not None else None
+        self._stdout_task: asyncio.Task[bytes] | None = None
+        self._stderr_task: asyncio.Task[bytes] | None = None
+        self._buffered_chunks: deque[StreamChunk] = deque()
         self._stdout_bytes = 0
         self._stderr_bytes = 0
         self._stdout_state = (
@@ -681,6 +668,26 @@ class AsyncCommandStream:
                 started,
                 deadline_at,
                 terminal=_pre_cancelled_outcome(started),
+            )
+        if not argv:
+            return cls(
+                None,
+                active_policy,
+                started,
+                deadline_at,
+                terminal=AsyncCommandOutcome(
+                    reason=TerminationReason.SPAWN_FAILED,
+                    returncode=None,
+                    stdout=b"",
+                    stderr=b"",
+                    partial=PartialOutputStatus(
+                        stdout=PipeDrainState.PARTIAL,
+                        stderr=PipeDrainState.PARTIAL,
+                        cleanup=CleanupState.NOT_NEEDED,
+                    ),
+                    elapsed_secs=time.monotonic() - started,
+                    spawn_error="empty command argv",
+                ),
             )
         try:
             proc = await _spawn_isolated(argv, cwd=cwd, policy=active_policy)
@@ -748,27 +755,56 @@ class AsyncCommandStream:
     ) -> None:
         await self.aclose()
 
-    def _build_read_tasks(self, chunk_size: int) -> _ReadTaskSet:
-        stdout_task = (
-            asyncio.create_task(self._stdout_pipe.read(chunk_size))
-            if self._stdout_pipe is not None
-            else None
-        )
-        stderr_task = (
-            asyncio.create_task(self._stderr_pipe.read(chunk_size))
-            if self._stderr_pipe is not None
-            else None
-        )
-        cancel_task = (
-            asyncio.create_task(self._policy.cancellation.wait())
-            if self._policy.cancellation is not None
-            else None
-        )
-        return _ReadTaskSet(
-            stdout_task=stdout_task,
-            stderr_task=stderr_task,
-            cancel_task=cancel_task,
-        )
+    async def _cancel_pending_pipe_tasks(self) -> None:
+        pending: list[asyncio.Task[object]] = []
+        if self._stdout_task is not None:
+            pending.append(self._stdout_task)  # type: ignore[arg-type]
+            self._stdout_task = None
+        if self._stderr_task is not None:
+            pending.append(self._stderr_task)  # type: ignore[arg-type]
+            self._stderr_task = None
+        if pending:
+            await _cancel_tasks(pending)
+
+    def _prepare_wait_tasks(
+        self, chunk_size: int, cancel_task: asyncio.Task[None] | None
+    ) -> list[asyncio.Task[object]]:
+        if self._stdout_task is None and self._stdout_pipe is not None:
+            self._stdout_task = asyncio.create_task(self._stdout_pipe.read(chunk_size))
+        if self._stderr_task is None and self._stderr_pipe is not None:
+            self._stderr_task = asyncio.create_task(self._stderr_pipe.read(chunk_size))
+        tasks: list[asyncio.Task[object]] = []
+        if self._stdout_task is not None:
+            tasks.append(self._stdout_task)  # type: ignore[arg-type]
+        if self._stderr_task is not None:
+            tasks.append(self._stderr_task)  # type: ignore[arg-type]
+        if cancel_task is not None:
+            tasks.append(cancel_task)  # type: ignore[arg-type]
+        return tasks
+
+    async def _drain_done_pipe_tasks(self, done: set[asyncio.Task[object]]) -> None:
+        """Process every completed pipe read deterministically (stdout then stderr)."""
+        stdout_data: bytes | None = None
+        stderr_data: bytes | None = None
+        if self._stdout_task is not None and self._stdout_task in done:
+            stdout_data = self._stdout_task.result()
+            self._stdout_task = None
+        if self._stderr_task is not None and self._stderr_task in done:
+            stderr_data = self._stderr_task.result()
+            self._stderr_task = None
+
+        if stdout_data is not None:
+            emitted = await self._handle_stream_bytes(OutputStream.STDOUT, stdout_data)
+            if self._terminal is not None:
+                return
+            if emitted is not None:
+                self._buffered_chunks.append(emitted)
+        if stderr_data is not None:
+            emitted = await self._handle_stream_bytes(OutputStream.STDERR, stderr_data)
+            if self._terminal is not None:
+                return
+            if emitted is not None:
+                self._buffered_chunks.append(emitted)
 
     async def _handle_stream_bytes(
         self, stream: OutputStream, data: bytes
@@ -805,10 +841,45 @@ class AsyncCommandStream:
         self._stderr_bytes += len(data)
         return StreamChunk(stream=OutputStream.STDERR, data=data)
 
+    async def _wait_next_pipe_event(
+        self, chunk_size: int, remaining: float
+    ) -> set[asyncio.Task[object]] | None:
+        """Await the next pipe read or cancellation/timeout; abort on timeout/cancel."""
+        cancel_task = (
+            asyncio.create_task(self._policy.cancellation.wait())
+            if self._policy.cancellation is not None
+            else None
+        )
+        wait_tasks = self._prepare_wait_tasks(chunk_size, cancel_task)
+        try:
+            done, _ = await asyncio.wait(
+                wait_tasks,
+                timeout=remaining,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        except asyncio.CancelledError:
+            if cancel_task is not None:
+                await _cancel_tasks([cancel_task])
+            await self._cancel_pending_pipe_tasks()
+            await asyncio.shield(self.aclose())
+            raise
+
+        if cancel_task is not None and cancel_task not in done:
+            await _cancel_tasks([cancel_task])
+        if not done:
+            await self._abort(TerminationReason.TIMED_OUT)
+            return None
+        if cancel_task is not None and cancel_task in done:
+            await self._abort(TerminationReason.CANCELLED)
+            return None
+        return done
+
     async def next_chunk(self) -> StreamChunk | None:
         """Pull the next bounded chunk directly from stdout/stderr."""
         if self._terminal is not None:
             return None
+        if self._buffered_chunks:
+            return self._buffered_chunks.popleft()
         chunk_size = self._policy.output_limits.effective_chunk_size()
         while self._stdout_pipe is not None or self._stderr_pipe is not None:
             if self._policy.is_cancelled():
@@ -819,40 +890,14 @@ class AsyncCommandStream:
                 await self._abort(TerminationReason.TIMED_OUT)
                 return None
 
-            read_set = self._build_read_tasks(chunk_size)
-            all_tasks = read_set.all_tasks()
-            try:
-                done, _ = await asyncio.wait(
-                    all_tasks,
-                    timeout=remaining,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-            except asyncio.CancelledError:
-                await _cancel_tasks(all_tasks)
-                await asyncio.shield(self.aclose())
-                raise
-
-            if not done:
-                await _cancel_tasks(all_tasks)
-                await self._abort(TerminationReason.TIMED_OUT)
+            done = await self._wait_next_pipe_event(chunk_size, remaining)
+            if done is None:
                 return None
-            if read_set.cancel_task is not None and read_set.cancel_task in done:
-                await _cancel_tasks(all_tasks)
-                await self._abort(TerminationReason.CANCELLED)
+            await self._drain_done_pipe_tasks(done)
+            if self._terminal is not None:
                 return None
-
-            chosen = next(iter(done))
-            await _cancel_tasks([t for t in all_tasks if t is not chosen])
-            stream = (
-                OutputStream.STDOUT
-                if chosen is read_set.stdout_task
-                else OutputStream.STDERR
-            )
-            data = chosen.result()
-            assert isinstance(data, bytes)
-            emitted = await self._handle_stream_bytes(stream, data)
-            if emitted is not None or self._terminal is not None:
-                return emitted
+            if self._buffered_chunks:
+                return self._buffered_chunks.popleft()
         return None
 
     async def _abort(
@@ -863,6 +908,8 @@ class AsyncCommandStream:
     ) -> None:
         if self._terminal is not None:
             return
+        await self._cancel_pending_pipe_tasks()
+        self._buffered_chunks.clear()
         cleanup = (
             await _terminate_tree_async(self._proc, self._policy.cleanup_budget_secs)
             if self._proc is not None
@@ -887,6 +934,7 @@ class AsyncCommandStream:
 
     async def aclose(self) -> None:
         """Terminate and reap any live process owned by this stream."""
+        await self._cancel_pending_pipe_tasks()
         if not self._finished and self._proc is not None:
             await self._abort(TerminationReason.CANCELLED)
 

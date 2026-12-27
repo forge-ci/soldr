@@ -221,7 +221,7 @@ class ListIssuesRequest:
 
 @dataclass(frozen=True)
 class ApiGetTagRefRequest:
-    """GET ``repos/<repo>/git/refs/tags/<tag>``."""
+    """GET ``repos/<repo>/git/ref/tags/<tag>``."""
 
     tag: TagName
 
@@ -480,7 +480,7 @@ def _render_read(repo: str, request: GhReadRequest) -> _RenderedGhOp:
         case ApiGetTagRefRequest(tag=tag):
             return _RenderedGhOp(
                 "api_get_tag_ref",
-                ("gh", "api", f"repos/{repo}/git/refs/tags/{tag.value}"),
+                ("gh", "api", f"repos/{repo}/git/ref/tags/{tag.value}"),
             )
         case ViewReleaseRequest(tag=tag, json_fields=fields):
             args = ["gh", "release", "view", tag.value, "--repo", repo]
