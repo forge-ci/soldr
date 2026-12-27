@@ -77,7 +77,7 @@ const NOT_YET_LEASED: &[(&str, &str)] = &[
     ),
     (
         "crates/soldr-cache/src/cache_lib/trash_gc.rs",
-        "sweep_trash",
+        "sweep_trash_yielding",
     ),
     (
         "crates/soldr-cli/src/blessed_build.rs",
@@ -89,6 +89,7 @@ const NOT_YET_LEASED: &[(&str, &str)] = &[
         "execute_plan",
     ),
     ("crates/soldr-cli/src/cc_clang_cross.rs", "write_drivers"),
+    ("crates/soldr-cli/src/cook_watchdog_dump.rs", "prune_dumps"),
     (
         "crates/soldr-cli/src/dylint_library_store.rs",
         "link_libraries_dir",
@@ -104,6 +105,10 @@ const NOT_YET_LEASED: &[(&str, &str)] = &[
     (
         "crates/soldr-cli/src/dylint_library_store_gc.rs",
         "prune_with_decisions",
+    ),
+    (
+        "crates/soldr-cli/src/dylint_library_store_handoff.rs",
+        "prune",
     ),
     (
         "crates/soldr-cli/src/lint_steps_parallel.rs",
@@ -147,10 +152,6 @@ const NOT_YET_LEASED: &[(&str, &str)] = &[
     ("crates/soldr-cli/src/gc/mod.rs", "remove_target_dir"),
     ("crates/soldr-cli/src/gc/orphan_roots.rs", "reclaim"),
     (
-        "crates/soldr-cli/src/gc/pressure.rs",
-        "reclaim_one_pressure_entry",
-    ),
-    (
         "crates/soldr-cli/src/gc/purge.rs",
         "run_gc_purge_registry_src_command",
     ),
@@ -164,12 +165,8 @@ const NOT_YET_LEASED: &[(&str, &str)] = &[
     ),
     ("crates/soldr-cli/src/gc/purge.rs", "delete_path"),
     (
-        "crates/soldr-cli/src/gc/stale_targets.rs",
-        "reclaim_one_stale_target",
-    ),
-    (
-        "crates/soldr-cli/src/gc/stale_targets.rs",
-        "reclaim_idle_private_roots",
+        "crates/soldr-cli/src/gc/reclaim_remove.rs",
+        "remove_reclaimed_dir",
     ),
     (
         "crates/soldr-cli/src/gc/stale_versions.rs",
@@ -197,6 +194,10 @@ const NOT_YET_LEASED: &[(&str, &str)] = &[
     ),
     (
         "crates/soldr-daemon/src/daemon/history_gc.rs",
+        "sweep_presized",
+    ),
+    (
+        "crates/soldr-daemon/src/daemon/history_gc.rs",
         "sweep_with_ops",
     ),
     (
@@ -206,10 +207,6 @@ const NOT_YET_LEASED: &[(&str, &str)] = &[
     (
         "crates/soldr-fetch/src/fetch/apple_sdk.rs",
         "fetch_managed_sdk",
-    ),
-    (
-        "crates/soldr-fetch/src/fetch/archive.rs",
-        "promote_staged_tool_dir",
     ),
     (
         "crates/soldr-fetch/src/fetch/gnu_linux_toolchain.rs",
@@ -223,7 +220,7 @@ const NOT_YET_LEASED: &[(&str, &str)] = &[
     ),
     (
         "crates/soldr-fetch/src/fetch/uv_env.rs",
-        "provision_pypi_tool_via_uv",
+        "remove_stale_env_entry",
     ),
     ("crates/soldr-fetch/src/fetch/zig.rs", "install_pinned_zig"),
     ("crates/soldr-fetch/src/fetch/zig.rs", "install_zig_archive"),
@@ -251,10 +248,12 @@ const NOT_YET_LEASED: &[(&str, &str)] = &[
 const HOLDS_NOTHING_ALLOWED: &[&str] = &[];
 
 fn holds_nothing(text: &str) -> bool {
-    common::production_lines(text).iter().any(|line| {
-        let line = line.trim();
-        !line.starts_with("//") && line.contains("Recheck::Delete(())")
-    })
+    crate::cfg_test_strip::strip_cfg_test_items(text)
+        .lines()
+        .any(|line| {
+            let line = line.trim();
+            !line.starts_with("//") && line.contains("Recheck::Delete(())")
+        })
 }
 
 fn walk_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -302,7 +301,8 @@ fn declared_fn(line: &str) -> Option<&str> {
 fn removing_functions(text: &str) -> BTreeSet<String> {
     let mut current = "<file>";
     let mut found = BTreeSet::new();
-    for line in common::production_lines(text) {
+    let production = crate::cfg_test_strip::strip_cfg_test_items(text);
+    for line in production.lines() {
         let line = line.trim();
         if line.starts_with("//") {
             continue;
@@ -394,7 +394,22 @@ fn the_list_has_no_stale_entries() {
 
 #[test]
 fn the_scan_sees_calls_and_passed_functions_but_not_test_modules() {
-    let text = "pub(crate) fn a() {\n    std::fs::remove_dir_all(p)?;\n}\n// remove_dir_all\nfn b<T>() {\n    run(std::fs::remove_dir_all)\n}\n#[cfg(test)]\nmod tests {\n    fn c() { remove_dir_all(p) }\n}\n";
+    let text = "\
+#[cfg(test)]
+fn early_helper() { std::fs::remove_dir_all(p); }
+
+pub(crate) fn a() {
+    std::fs::remove_dir_all(p)?;
+}
+// remove_dir_all
+fn b<T>() {
+    run(std::fs::remove_dir_all)
+}
+#[cfg(test)]
+mod tests {
+    fn c() { remove_dir_all(p) }
+}
+";
     let found: Vec<_> = removing_functions(text).into_iter().collect();
     assert_eq!(found, ["a", "b"]);
 }
