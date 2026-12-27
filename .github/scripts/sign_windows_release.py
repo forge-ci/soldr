@@ -30,6 +30,8 @@ Usage (CI):
     python3 .github/scripts/sign_windows_release.py verify --package-dir dist/package
 """
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import argparse
@@ -41,12 +43,15 @@ import sys
 import tempfile
 import urllib.request
 import zipfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
+from typing import NoReturn
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
@@ -75,12 +80,106 @@ class SigningError(RuntimeError):
     """A signing precondition or post-signing check failed."""
 
 
+class CliMode(Enum):
+    """CLI operation mode for `sign_windows_release.py`."""
+
+    SIGN = "sign"
+    VERIFY = "verify"
+
+
+class PeFailureKind(Enum):
+    """Typed category of Windows PE signing or parse verification failure."""
+
+    MALFORMED_PE = "malformed-pe"
+    MISSING_SIGNATURE = "missing-signature"
+    INVALID_SIGNATURE = "invalid-signature"
+
+
+class PeInvariant(Enum):
+    """Specific PE structure or Authenticode invariant that failed (#5459)."""
+
+    BAD_WHEEL_ARCHIVE = "bad-wheel-archive"
+    MISSING_MZ_HEADER = "missing-mz-header"
+    TRUNCATED_DOS_HEADER = "truncated-dos-header"
+    TRUNCATED_PE_HEADER = "truncated-pe-header"
+    MISSING_PE_SIGNATURE = "missing-pe-signature"
+    TRUNCATED_OPTIONAL_HEADER = "truncated-optional-header"
+    UNKNOWN_OPTIONAL_MAGIC = "unknown-optional-header-magic"
+    TRUNCATED_SECURITY_DIRECTORY = "truncated-security-directory"
+    TRUNCATED_WIN_CERTIFICATE = "truncated-win-certificate"
+    EMPTY_SECURITY_DIRECTORY = "empty-security-directory"
+    INVALID_WIN_CERTIFICATE_HEADER = "invalid-win-certificate-header"
+    WRONG_PUBLISHER = "wrong-publisher"
+    MISSING_RFC3161_TIMESTAMP = "missing-rfc3161-timestamp"
+
+
+def _assert_never(value: NoReturn) -> NoReturn:
+    raise AssertionError(f"unexpected value: {value!r}")
+
+
+# stringly: edge
+def parse_cli_mode(raw: str) -> CliMode:
+    cleaned = raw.strip().lower()
+    for member in CliMode:
+        if member.value == cleaned:
+            return member
+    raise SigningError(f"unknown signing mode: {raw!r}")
+
+
+# stringly: edge
+def _invariant_wire(invariant: PeInvariant) -> str:
+    return invariant.value
+
+
 @dataclass(frozen=True)
 class PeImage:
-    """One Windows PE to verify: a display name and its bytes."""
+    """One Windows PE to verify: display name, bytes, and optional container/member."""
 
     name: str
     data: bytes
+    artifact: str = ""
+    member: str = ""
+
+
+@dataclass(frozen=True)
+class _PeParseResult:
+    """Internal result of parsing a PE image's security directory."""
+
+    blob: bytes | None
+    failure_invariant: PeInvariant | None = None
+    failure_detail: str = ""
+
+
+@dataclass(frozen=True)
+class ImageDiagnostic:
+    """Typed per-image verification failure diagnostic (#5459)."""
+
+    image_name: str
+    artifact: str
+    member: str
+    kind: PeFailureKind
+    invariant: PeInvariant
+    detail: str
+    remediation: str
+
+    def format_line(self) -> str:
+        if self.artifact and self.member and self.artifact != self.member:
+            location = (
+                f"{self.image_name} (artifact={self.artifact}, member={self.member})"
+            )
+        else:
+            location = (
+                f"{self.image_name} (executable={self.artifact or self.image_name})"
+            )
+        return (
+            f"  {location}: [{_invariant_wire(self.invariant)}] "
+            f"{self.detail}. Next: {self.remediation}"
+        )
+
+
+REBUILD_MALFORMED_REMEDIATION = (
+    "Rebuild the malformed Windows artifact before retrying signing."
+)
 
 
 @dataclass(frozen=True)
@@ -102,14 +201,14 @@ def endpoint_host(endpoint: str) -> str:
     return host
 
 
-def _required_env(env: dict[str, str], name: str) -> str:
+def _required_env(env: Mapping[str, str], name: str) -> str:
     value = env.get(name, "").strip()
     if not value:
         raise SigningError(f"{name} is not set (expected an org Actions secret)")
     return value
 
 
-def config_from_env(env: dict[str, str]) -> SigningConfig:
+def config_from_env(env: Mapping[str, str]) -> SigningConfig:
     return SigningConfig(
         endpoint_host=endpoint_host(_required_env(env, "AZURE_SIGNING_ENDPOINT")),
         account=_required_env(env, "AZURE_SIGNING_ACCOUNT"),
@@ -214,69 +313,286 @@ def pe_files(directory: Path) -> list[Path]:
     return sorted(p for p in directory.rglob("*") if p.is_file() and is_pe_name(p.name))
 
 
-def authenticode_blob(data: bytes) -> bytes | None:
-    """Return the PE's WIN_CERTIFICATE table, or None when it has none."""
-    if data[:2] != b"MZ" or len(data) < 0x40:
-        raise SigningError("not a PE image (missing MZ header)")
+def _parse_authenticode_blob(data: bytes) -> _PeParseResult:
+    """Parse the PE's WIN_CERTIFICATE table without raising ``struct.error``."""
+    if len(data) < 2 or data[:2] != b"MZ":
+        return _PeParseResult(
+            blob=None,
+            failure_invariant=PeInvariant.MISSING_MZ_HEADER,
+            failure_detail="not a PE image (missing MZ header)",
+        )
+    if len(data) < 0x40:
+        return _PeParseResult(
+            blob=None,
+            failure_invariant=PeInvariant.TRUNCATED_DOS_HEADER,
+            failure_detail=(
+                f"truncated PE DOS header (need at least 64 bytes for e_lfanew, "
+                f"got {len(data)})"
+            ),
+        )
     (pe_offset,) = struct.unpack_from("<I", data, 0x3C)
+    if pe_offset + 4 > len(data):
+        return _PeParseResult(
+            blob=None,
+            failure_invariant=PeInvariant.TRUNCATED_PE_HEADER,
+            failure_detail=(
+                f"truncated PE header (e_lfanew={pe_offset:#x} exceeds image "
+                f"length {len(data)})"
+            ),
+        )
     if data[pe_offset : pe_offset + 4] != b"PE\0\0":
-        raise SigningError("not a PE image (missing PE signature)")
+        return _PeParseResult(
+            blob=None,
+            failure_invariant=PeInvariant.MISSING_PE_SIGNATURE,
+            failure_detail=(
+                f"not a PE image (missing PE\\0\\0 signature at offset {pe_offset:#x})"
+            ),
+        )
     optional = pe_offset + 24
+    if optional + 2 > len(data):
+        return _PeParseResult(
+            blob=None,
+            failure_invariant=PeInvariant.TRUNCATED_OPTIONAL_HEADER,
+            failure_detail=(
+                f"truncated PE optional header (need magic at offset "
+                f"{optional:#x}, image length {len(data)})"
+            ),
+        )
     (magic,) = struct.unpack_from("<H", data, optional)
     directories = {0x10B: optional + 96, 0x20B: optional + 112}.get(magic)
     if directories is None:
-        raise SigningError(f"unknown PE optional-header magic {magic:#x}")
+        return _PeParseResult(
+            blob=None,
+            failure_invariant=PeInvariant.UNKNOWN_OPTIONAL_MAGIC,
+            failure_detail=f"unknown PE optional-header magic {magic:#x}",
+        )
     entry = directories + SECURITY_DIRECTORY_INDEX * 8
+    if entry + 8 > len(data):
+        return _PeParseResult(
+            blob=None,
+            failure_invariant=PeInvariant.TRUNCATED_SECURITY_DIRECTORY,
+            failure_detail=(
+                f"truncated PE optional header security directory (need bytes "
+                f"{entry:#x}..{entry + 8:#x}, image length {len(data)})"
+            ),
+        )
     offset, size = struct.unpack_from("<II", data, entry)
     if offset == 0 or size == 0:
-        return None
-    return data[offset : offset + size]
+        return _PeParseResult(blob=None)
+    if offset + size > len(data):
+        return _PeParseResult(
+            blob=None,
+            failure_invariant=PeInvariant.TRUNCATED_WIN_CERTIFICATE,
+            failure_detail=(
+                f"truncated WIN_CERTIFICATE table (offset={offset:#x}, "
+                f"size={size}, image length {len(data)})"
+            ),
+        )
+    return _PeParseResult(blob=data[offset : offset + size])
 
 
-def signature_problem(data: bytes, publisher: str) -> str | None:
-    """Describe why ``data`` is not a timestamped signature by ``publisher``."""
-    blob = authenticode_blob(data)
+def authenticode_blob(data: bytes) -> bytes | None:
+    """Return the PE's WIN_CERTIFICATE table, or None when it has none."""
+    parsed = _parse_authenticode_blob(data)
+    if parsed.failure_invariant is not None:
+        raise SigningError(parsed.failure_detail)
+    return parsed.blob
+
+
+@dataclass(frozen=True)
+class _ImageLocation:
+    """Resolved artifact/container name and member path for one PE image."""
+
+    artifact: str
+    member: str
+
+
+def _resolve_image_location(image: PeImage) -> _ImageLocation:
+    if image.artifact or image.member:
+        return _ImageLocation(
+            artifact=image.artifact or image.name, member=image.member
+        )
+    if "!" in image.name:
+        artifact, _, member = image.name.partition("!")
+        return _ImageLocation(artifact=artifact, member=member)
+    return _ImageLocation(artifact=image.name, member="")
+
+
+def diagnose_image(image: PeImage, publisher: str) -> ImageDiagnostic | None:
+    """Inspect one Windows PE and return a typed diagnostic on any failure (#5459)."""
+    location = _resolve_image_location(image)
+    artifact = location.artifact
+    member = location.member
+    parsed = _parse_authenticode_blob(image.data)
+    if parsed.failure_invariant is not None:
+        return ImageDiagnostic(
+            image_name=image.name,
+            artifact=artifact,
+            member=member,
+            kind=PeFailureKind.MALFORMED_PE,
+            invariant=parsed.failure_invariant,
+            detail=parsed.failure_detail,
+            remediation=REBUILD_MALFORMED_REMEDIATION,
+        )
+    blob = parsed.blob
     if blob is None or len(blob) < 8:
-        return "no Authenticode signature (empty PE security directory)"
+        return ImageDiagnostic(
+            image_name=image.name,
+            artifact=artifact,
+            member=member,
+            kind=PeFailureKind.MISSING_SIGNATURE,
+            invariant=PeInvariant.EMPTY_SECURITY_DIRECTORY,
+            detail="no Authenticode signature (empty PE security directory)",
+            remediation=(
+                "Sign the Windows artifact with Azure Artifact Signing and "
+                "re-verify before publishing."
+            ),
+        )
     _length, revision, cert_type = struct.unpack_from("<IHH", blob, 0)
     if revision != WIN_CERT_REVISION_2 or cert_type != WIN_CERT_TYPE_PKCS_SIGNED_DATA:
-        return f"unexpected WIN_CERTIFICATE revision/type {revision:#x}/{cert_type:#x}"
+        return ImageDiagnostic(
+            image_name=image.name,
+            artifact=artifact,
+            member=member,
+            kind=PeFailureKind.INVALID_SIGNATURE,
+            invariant=PeInvariant.INVALID_WIN_CERTIFICATE_HEADER,
+            detail=(
+                f"unexpected WIN_CERTIFICATE revision/type {revision:#x}/{cert_type:#x}"
+            ),
+            remediation=REBUILD_MALFORMED_REMEDIATION,
+        )
     if publisher.encode("utf-8") not in blob:
-        return f"signature does not name publisher {publisher!r}"
+        return ImageDiagnostic(
+            image_name=image.name,
+            artifact=artifact,
+            member=member,
+            kind=PeFailureKind.INVALID_SIGNATURE,
+            invariant=PeInvariant.WRONG_PUBLISHER,
+            detail=f"signature does not name publisher {publisher!r}",
+            remediation=(
+                "Re-sign the Windows artifact with the expected Azure Artifact "
+                "Signing publisher profile."
+            ),
+        )
     if RFC3161_TIMESTAMP_OID not in blob:
-        return "signature carries no RFC 3161 timestamp"
+        return ImageDiagnostic(
+            image_name=image.name,
+            artifact=artifact,
+            member=member,
+            kind=PeFailureKind.INVALID_SIGNATURE,
+            invariant=PeInvariant.MISSING_RFC3161_TIMESTAMP,
+            detail="signature carries no RFC 3161 timestamp",
+            remediation=(
+                "Re-sign the Windows artifact with RFC 3161 timestamping enabled."
+            ),
+        )
     return None
 
 
-def verify_paths(named: list[PeImage], publisher: str) -> None:
+def signature_problem(data: bytes, publisher: str) -> str | None:
+    """Describe why ``data`` is malformed or lacks a timestamped signature by ``publisher``."""
+    diag = diagnose_image(PeImage(name="<bytes>", data=data), publisher)
+    if diag is None:
+        return None
+    return (
+        f"[{_invariant_wire(diag.invariant)}] {diag.detail}. Next: {diag.remediation}"
+    )
+
+
+def collect_diagnostics(
+    named: Sequence[PeImage], publisher: str
+) -> tuple[ImageDiagnostic, ...]:
+    """Verify every PE image and return all diagnostics without early abort."""
+    diagnostics: list[ImageDiagnostic] = []
+    for image in named:
+        diag = diagnose_image(image, publisher)
+        if diag is not None:
+            diagnostics.append(diag)
+    return tuple(diagnostics)
+
+
+def verify_paths(named: Sequence[PeImage], publisher: str) -> None:
     if not named:
         raise SigningError("no Windows PE files found to verify")
-    failures = []
+    diagnostics: list[ImageDiagnostic] = []
     for image in named:
-        name = image.name
-        problem = signature_problem(image.data, publisher)
-        if problem:
-            failures.append(f"  {name}: {problem}")
+        diag = diagnose_image(image, publisher)
+        if diag is not None:
+            diagnostics.append(diag)
         else:
-            print(f"signed: {name}")
-    if failures:
-        raise SigningError("unsigned Windows release binaries:\n" + "\n".join(failures))
+            print(f"signed: {image.name}")
+    if diagnostics:
+        lines = "\n".join(diag.format_line() for diag in diagnostics)
+        raise SigningError(
+            f"Windows release binary verification failed "
+            f"({len(diagnostics)}/{len(named)} image(s) failed):\n{lines}"
+        )
 
 
 def verify_package_dir(package_dir: Path, publisher: str) -> None:
     verify_paths(
-        [PeImage(str(p), p.read_bytes()) for p in pe_files(package_dir)], publisher
+        [
+            PeImage(
+                name=str(p),
+                data=p.read_bytes(),
+                artifact=str(p),
+                member=p.relative_to(package_dir).as_posix(),
+            )
+            for p in pe_files(package_dir)
+        ],
+        publisher,
     )
 
 
+def verify_wheels(wheels: Sequence[Path], publisher: str) -> None:
+    """Verify all PE members across one or more wheels, aggregating every failure."""
+    named: list[PeImage] = []
+    archive_diagnostics: list[ImageDiagnostic] = []
+    for wheel in wheels:
+        try:
+            with zipfile.ZipFile(wheel) as archive:
+                for info in archive.infolist():
+                    if is_pe_name(info.filename):
+                        named.append(
+                            PeImage(
+                                name=f"{wheel.name}!{info.filename}",
+                                data=archive.read(info),
+                                artifact=wheel.name,
+                                member=info.filename,
+                            )
+                        )
+        except zipfile.BadZipFile as exc:
+            archive_diagnostics.append(
+                ImageDiagnostic(
+                    image_name=wheel.name,
+                    artifact=wheel.name,
+                    member="",
+                    kind=PeFailureKind.MALFORMED_PE,
+                    invariant=PeInvariant.BAD_WHEEL_ARCHIVE,
+                    detail=f"malformed wheel zip archive ({exc})",
+                    remediation=REBUILD_MALFORMED_REMEDIATION,
+                )
+            )
+    if not named and not archive_diagnostics:
+        raise SigningError("no Windows PE files found to verify")
+    diagnostics: list[ImageDiagnostic] = list(archive_diagnostics)
+    for image in named:
+        diag = diagnose_image(image, publisher)
+        if diag is not None:
+            diagnostics.append(diag)
+        else:
+            print(f"signed: {image.name}")
+    if diagnostics:
+        total = len(named) + len(archive_diagnostics)
+        lines = "\n".join(diag.format_line() for diag in diagnostics)
+        raise SigningError(
+            f"Windows release binary verification failed "
+            f"({len(diagnostics)}/{total} image(s) failed):\n{lines}"
+        )
+
+
 def verify_wheel(wheel: Path, publisher: str) -> None:
-    with zipfile.ZipFile(wheel) as archive:
-        named = [
-            PeImage(f"{wheel.name}!{info.filename}", archive.read(info))
-            for info in archive.infolist()
-            if is_pe_name(info.filename)
-        ]
-    verify_paths(named, publisher)
+    verify_wheels((wheel,), publisher)
 
 
 def record_hash(data: bytes) -> str:
@@ -284,9 +600,9 @@ def record_hash(data: bytes) -> str:
     return "sha256=" + digest.decode("ascii")
 
 
-def rewrite_record(record: str, replaced: dict[str, bytes]) -> str:
+def rewrite_record(record: str, replaced: Mapping[str, bytes]) -> str:
     """Update RECORD rows for every member whose bytes changed."""
-    lines = []
+    lines: list[str] = []
     for line in record.splitlines():
         path = line.rsplit(",", 2)[0] if line.count(",") >= 2 else line
         if path in replaced:
@@ -296,7 +612,7 @@ def rewrite_record(record: str, replaced: dict[str, bytes]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def rebuild_wheel(wheel: Path, replaced: dict[str, bytes]) -> None:
+def rebuild_wheel(wheel: Path, replaced: Mapping[str, bytes]) -> None:
     """Rewrite ``wheel`` with ``replaced`` member bytes and a matching RECORD."""
     rebuilt = wheel.with_suffix(".signing")
     with zipfile.ZipFile(wheel) as source, zipfile.ZipFile(rebuilt, "w") as out:
@@ -343,20 +659,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        mode = parse_cli_mode(args.mode)
         config = config_from_env(_env.snapshot())
-        if args.mode == "sign":
-            jar = fetch_jsign(args.jsign_dir)
-            token = access_token()
-            if args.package_dir is not None:
-                run_jsign(jar, config, pe_files(args.package_dir), token)
-            else:
-                for wheel in args.wheel:
-                    sign_wheel(jar, config, wheel, token)
+        match mode:
+            case CliMode.SIGN:
+                jar = fetch_jsign(args.jsign_dir)
+                token = access_token()
+                if args.package_dir is not None:
+                    run_jsign(jar, config, pe_files(args.package_dir), token)
+                else:
+                    for wheel in args.wheel:
+                        sign_wheel(jar, config, wheel, token)
+            case CliMode.VERIFY:
+                pass
+            case _:
+                _assert_never(mode)
         if args.package_dir is not None:
             verify_package_dir(args.package_dir, config.publisher)
         else:
-            for wheel in args.wheel:
-                verify_wheel(wheel, config.publisher)
+            verify_wheels(args.wheel, config.publisher)
     except SigningError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

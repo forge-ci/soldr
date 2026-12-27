@@ -776,3 +776,390 @@ def test_release_plan_script_is_stdlib_only() -> None:
         if name not in {"__future__", "soldr"} and name not in sys.stdlib_module_names
     }
     assert not non_stdlib, non_stdlib
+
+
+class TestPublishStageAndSmokeDiagnostics:
+    """RED -> GREEN tests for forge-ci/soldr#5459 Finding 1.
+
+    Synthetic failed PyPI, skipped smoke, failed smoke, and good smoke must
+    each produce an actionable explanation naming the blocking job, expected vs
+    actual status, run link, next action, and whether artifact verification ran.
+    """
+
+    @staticmethod
+    def _run_context():
+        return PLAN.RunContext(
+            server_url="https://github.com",
+            repository="forge-ci/soldr",
+            run_id="52099999999",
+            run_attempt="2",
+        )
+
+    @staticmethod
+    def _post_publish_inputs(
+        plan,
+        statuses: Mapping[str, str],
+        *,
+        pre_publish_ok: bool = True,
+        cancelled: bool = False,
+    ):
+        entries = []
+        for job_id, res in statuses.items():
+            outputs = (
+                (PLAN.OutputEntry("pre_publish_ok", PLAN.bool_wire(pre_publish_ok)),)
+                if job_id == "pre_publish_gate"
+                else ()
+            )
+            entries.append(
+                PLAN.NeedEntry(
+                    job_id=job_id,
+                    result=PLAN.parse_job_result(res),
+                    outputs=outputs,
+                )
+            )
+        return PLAN.GateInputs(
+            plan=plan,
+            needs=PLAN.ParsedNeeds(entries=tuple(entries)),
+            event=PLAN.DispatchEvent.WORKFLOW_DISPATCH,
+            force_pypi_publish=False,
+            cancelled=cancelled,
+        )
+
+    def test_failed_pypi_explains_upstream_publish_failure_and_verification_did_not_run(
+        self,
+    ) -> None:
+        plan = _plan()
+        inp = self._post_publish_inputs(
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "publish": "success",
+                "verify_github_release": "success",
+                "publish-pypi": "failure",
+                "smoke-published-dylint": "skipped",
+                "publish-npm": "skipped",
+            },
+        )
+        diag = PLAN.diagnose_published_dylint_smoke(
+            inp, run_context=self._run_context()
+        )
+        assert diag.outcome is PLAN.SmokeRequirementOutcome.UPSTREAM_PUBLISH_FAILED
+        assert diag.passed is False
+        assert diag.blocking_job is PLAN.ReleaseJob.PUBLISH_PYPI
+        assert diag.actual_status is PLAN.JobResult.FAILURE
+        assert diag.verification_ran is False
+        assert diag.verification_execution is PLAN.VerificationExecution.DID_NOT_RUN
+
+        rendered = diag.render()
+        assert "publish-pypi" in rendered
+        assert "expected" in rendered.lower() and "success" in rendered.lower()
+        assert "failure" in rendered.lower()
+        assert "artifact verification ran: no" in rendered.lower()
+        assert (
+            "https://github.com/forge-ci/soldr/actions/runs/52099999999/attempts/2"
+            in rendered
+        )
+        assert "next action:" in rendered.lower()
+
+        # after-pypi gate denial must also explain why allow_smoke_dylint &
+        # allow_publish_npm were denied instead of emitting only booleans.
+        after_pypi = PLAN.evaluate_gate_with_diagnostics(
+            PLAN.GateStage.AFTER_PYPI, inp, run_context=self._run_context()
+        )
+        assert GateResult(after_pypi.outputs) == {
+            "allow_smoke_dylint": "false",
+            "allow_publish_npm": "false",
+        }
+        report = after_pypi.render_report()
+        assert "allow_smoke_dylint" in report
+        assert "publish-pypi" in report
+        assert "failure" in report
+        assert (
+            "https://github.com/forge-ci/soldr/actions/runs/52099999999/attempts/2"
+            in report
+        )
+
+    def test_skipped_smoke_after_green_publish_is_distinguished_from_upstream_failure(
+        self,
+    ) -> None:
+        plan = _plan()
+        inp = self._post_publish_inputs(
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "publish": "success",
+                "verify_github_release": "success",
+                "publish-pypi": "success",
+                "smoke-published-dylint": "skipped",
+                "publish-npm": "success",
+            },
+        )
+        diag = PLAN.diagnose_published_dylint_smoke(
+            inp, run_context=self._run_context()
+        )
+        assert diag.outcome is PLAN.SmokeRequirementOutcome.SMOKE_SKIPPED
+        assert diag.passed is False
+        assert diag.blocking_job is PLAN.ReleaseJob.SMOKE_PUBLISHED_DYLINT
+        assert diag.actual_status is PLAN.JobResult.SKIPPED
+        assert diag.verification_ran is False
+        assert diag.verification_execution is PLAN.VerificationExecution.DID_NOT_RUN
+
+        rendered = diag.render()
+        assert "smoke-published-dylint" in rendered
+        assert "skipped" in rendered.lower()
+        assert "artifact verification ran: no" in rendered.lower()
+        assert "post_pypi_gate" in rendered
+        assert (
+            "https://github.com/forge-ci/soldr/actions/runs/52099999999/attempts/2"
+            in rendered
+        )
+
+    def test_failed_smoke_reports_actual_smoke_failure_and_verification_ran(
+        self,
+    ) -> None:
+        plan = _plan()
+        inp = self._post_publish_inputs(
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "publish": "success",
+                "verify_github_release": "success",
+                "publish-pypi": "success",
+                "smoke-published-dylint": "failure",
+                "publish-npm": "success",
+            },
+        )
+        diag = PLAN.diagnose_published_dylint_smoke(
+            inp, run_context=self._run_context()
+        )
+        assert diag.outcome is PLAN.SmokeRequirementOutcome.SMOKE_FAILED
+        assert diag.passed is False
+        assert diag.blocking_job is PLAN.ReleaseJob.SMOKE_PUBLISHED_DYLINT
+        assert diag.actual_status is PLAN.JobResult.FAILURE
+        assert diag.verification_ran is True
+        assert diag.verification_execution is PLAN.VerificationExecution.RAN_AND_FAILED
+
+        rendered = diag.render()
+        assert "smoke-published-dylint" in rendered
+        assert "failure" in rendered.lower()
+        assert "artifact verification ran: yes" in rendered.lower()
+        assert "smoke-published-dylint-windows-x64-log" in rendered
+        assert (
+            "https://github.com/forge-ci/soldr/actions/runs/52099999999/attempts/2"
+            in rendered
+        )
+
+    def test_good_smoke_reports_passed_verification(self) -> None:
+        plan = _plan()
+        inp = self._post_publish_inputs(
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "publish": "success",
+                "verify_github_release": "success",
+                "publish-pypi": "success",
+                "smoke-published-dylint": "success",
+                "publish-npm": "success",
+            },
+        )
+        diag = PLAN.diagnose_published_dylint_smoke(
+            inp, run_context=self._run_context()
+        )
+        assert diag.outcome is PLAN.SmokeRequirementOutcome.SMOKE_PASSED
+        assert diag.passed is True
+        assert diag.blocking_job is PLAN.ReleaseJob.NONE
+        assert diag.actual_status is PLAN.JobResult.SUCCESS
+        assert diag.verification_ran is True
+        assert diag.verification_execution is PLAN.VerificationExecution.RAN_AND_PASSED
+
+        rendered = diag.render()
+        assert "passed" in rendered.lower()
+        assert "artifact verification ran: yes" in rendered.lower()
+
+    def test_cli_require_smoke_exit_codes_and_step_summary(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        plan = _plan()
+        summary_file = tmp_path / "summary.md"
+        monkeypatch.setenv("PLAN_JSON", plan.to_json())
+        monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+        monkeypatch.setenv("GITHUB_REPOSITORY", "forge-ci/soldr")
+        monkeypatch.setenv("GITHUB_RUN_ID", "52012345678")
+        monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+        # Failed PyPI -> exit 1 with structured error annotation and summary.
+        monkeypatch.setenv(
+            "NEEDS_JSON",
+            json.dumps(
+                {
+                    "prepare": {"result": "success"},
+                    "pre_publish_gate": {
+                        "result": "success",
+                        "outputs": {"pre_publish_ok": "true"},
+                    },
+                    "publish": {"result": "success"},
+                    "verify_github_release": {"result": "success"},
+                    "publish-pypi": {"result": "failure"},
+                    "smoke-published-dylint": {"result": "skipped"},
+                    "publish-npm": {"result": "skipped"},
+                }
+            ),
+        )
+        rc_fail = PLAN.main(["require-smoke"])
+        assert rc_fail == 1
+        captured = capsys.readouterr()
+        combined = captured.out + captured.err
+        assert "publish-pypi" in combined
+        assert "::error::" in combined
+        assert (
+            "https://github.com/forge-ci/soldr/actions/runs/52012345678/attempts/1"
+            in combined
+        )
+        assert "publish-pypi" in summary_file.read_text(encoding="utf-8")
+
+        # Good smoke -> exit 0.
+        monkeypatch.setenv(
+            "NEEDS_JSON",
+            json.dumps(
+                {
+                    "prepare": {"result": "success"},
+                    "pre_publish_gate": {
+                        "result": "success",
+                        "outputs": {"pre_publish_ok": "true"},
+                    },
+                    "publish": {"result": "success"},
+                    "verify_github_release": {"result": "success"},
+                    "publish-pypi": {"result": "success"},
+                    "smoke-published-dylint": {"result": "success"},
+                    "publish-npm": {"result": "success"},
+                }
+            ),
+        )
+        rc_ok = PLAN.main(["require-smoke"])
+        assert rc_ok == 0
+        ok_out = capsys.readouterr().out
+        assert "artifact verification ran: yes" in ok_out.lower()
+
+    def test_auto_release_require_smoke_uses_release_plan_not_bare_exit_1(self) -> None:
+        workflow_text = (
+            REPO_ROOT / ".github" / "workflows" / "auto-release.yml"
+        ).read_text(encoding="utf-8")
+        section = workflow_text.split("\n  release-completeness:\n", 1)[1].split(
+            "\n  # ---------- Two-stage typed release gates", 1
+        )[0]
+        assert "run: exit 1" not in section
+        assert "python3 .github/scripts/release_plan.py require-smoke" in section
+        assert ".github/scripts/release_plan.py" in section
+        assert "- publish-pypi" in section
+        assert "NEEDS_JSON: ${{ toJSON(needs) }}" in section
+        assert "PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}" in section
+        # Checkout must precede the require-smoke step so release_plan.py exists.
+        assert section.index("actions/checkout@") < section.index(
+            "Require published Dylint smoke"
+        )
+
+    @pytest.mark.parametrize(
+        ("failing_job", "expected_job"),
+        [
+            ("publish", PLAN.ReleaseJob.PUBLISH),
+            ("verify_github_release", PLAN.ReleaseJob.VERIFY_GITHUB_RELEASE),
+        ],
+    )
+    def test_upstream_github_publish_or_verify_failure_is_named_as_blocker(
+        self, failing_job: str, expected_job
+    ) -> None:
+        plan = _plan()
+        statuses = {
+            "prepare": "success",
+            "pre_publish_gate": "success",
+            "publish": "success",
+            "verify_github_release": "success",
+            "publish-pypi": "skipped",
+            "smoke-published-dylint": "skipped",
+            "publish-npm": "skipped",
+        }
+        statuses[failing_job] = "failure"
+        if failing_job == "publish":
+            statuses["verify_github_release"] = "skipped"
+        inp = self._post_publish_inputs(plan, statuses)
+        diag = PLAN.diagnose_published_dylint_smoke(
+            inp, run_context=self._run_context()
+        )
+        assert diag.outcome is PLAN.SmokeRequirementOutcome.UPSTREAM_PUBLISH_FAILED
+        assert diag.blocking_job is expected_job
+        assert diag.verification_ran is False
+        assert failing_job in diag.render()
+
+    def test_cancelled_smoke_reports_cancelled_and_incomplete_verification(
+        self,
+    ) -> None:
+        plan = _plan()
+        inp = self._post_publish_inputs(
+            plan,
+            {
+                "prepare": "success",
+                "pre_publish_gate": "success",
+                "publish": "success",
+                "verify_github_release": "success",
+                "publish-pypi": "success",
+                "smoke-published-dylint": "cancelled",
+                "publish-npm": "skipped",
+            },
+        )
+        diag = PLAN.diagnose_published_dylint_smoke(
+            inp, run_context=self._run_context()
+        )
+        assert diag.outcome is PLAN.SmokeRequirementOutcome.SMOKE_CANCELLED
+        assert diag.passed is False
+        assert diag.blocking_job is PLAN.ReleaseJob.SMOKE_PUBLISHED_DYLINT
+        assert diag.actual_status is PLAN.JobResult.CANCELLED
+        assert diag.verification_ran is False
+        assert "cancelled" in diag.render().lower()
+
+    def test_cli_gate_after_pypi_prints_denial_explanation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        plan = _plan()
+        out_file = tmp_path / "gate.out"
+        monkeypatch.setenv("PLAN_JSON", plan.to_json())
+        monkeypatch.setenv("GITHUB_SERVER_URL", "https://github.com")
+        monkeypatch.setenv("GITHUB_REPOSITORY", "forge-ci/soldr")
+        monkeypatch.setenv("GITHUB_RUN_ID", "52077777777")
+        monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+        monkeypatch.setenv(
+            "NEEDS_JSON",
+            json.dumps(
+                {
+                    "prepare": {"result": "success"},
+                    "full_ci_gate": {"result": "success"},
+                    "pre_publish_gate": {
+                        "result": "success",
+                        "outputs": {"pre_publish_ok": "true"},
+                    },
+                    "publish": {"result": "success"},
+                    "verify_github_release": {"result": "success"},
+                    "publish-pypi": {"result": "failure"},
+                }
+            ),
+        )
+        assert (
+            PLAN.main(
+                ["gate", "--stage", "after-pypi", "--github-output", str(out_file)]
+            )
+            == 0
+        )
+        out = capsys.readouterr().out
+        assert "allow_smoke_dylint=false" in out
+        assert "Blocking job: publish-pypi" in out
+        assert "Actual status: failure" in out
+        assert "Artifact verification ran: no" in out
+        assert (
+            "https://github.com/forge-ci/soldr/actions/runs/52077777777/attempts/1"
+            in out
+        )

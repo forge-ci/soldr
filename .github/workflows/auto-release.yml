@@ -1503,21 +1503,23 @@ jobs:
     name: Release surface completeness gate
     needs:
       - prepare
-      - post_publish_gate
+      - pre_publish_gate
+      - publish
+      - verify_github_release
+      - publish-pypi
       - smoke-published-dylint
+      - publish-npm
+      - post_publish_gate
     if: ${{ always() && !cancelled() && needs.post_publish_gate.outputs.allow_completeness == 'true' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
-      - name: Require published Dylint smoke
-        if: needs.smoke-published-dylint.result != 'success'
-        shell: bash
-        run: exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/release_completeness.py
+            .github/scripts/release_plan.py
             ci/canonical-targets.json
             Cargo.toml
             crates/*/Cargo.toml
@@ -1527,6 +1529,12 @@ jobs:
             src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - name: Require published Dylint smoke
+        if: needs.smoke-published-dylint.result != 'success'
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+        run: python3 .github/scripts/release_plan.py require-smoke
 
       - name: Setup uv for pinned release scripts
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
