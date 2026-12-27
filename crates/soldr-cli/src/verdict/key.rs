@@ -8,7 +8,7 @@
 //! the derivation cannot account for is a reason not to skip, never a
 //! reason to guess.
 
-use crate::core::{CommandEnvExt as _, EnvKey};
+use crate::core::EnvKey;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -78,47 +78,51 @@ fn probe(
         .map_err(|err| format!("{context} failed: {err}"))
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let mut command =
-        crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe).into_command();
-    command
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env_key(crate::core::EnvKey::GitOptionalLocks, "0");
-    let output = probe(&mut command, "verdict git probe")?;
-    if !output.status.success() {
-        return Err(format!("`git {}` failed", args.join(" ")));
-    }
-    Ok(output.stdout)
-}
-
 impl Snapshot {
     /// Read the index and working-tree status of the repo containing `cwd`.
-    pub fn discover(cwd: &Path) -> Result<Self, String> {
-        let top = git(cwd, &["rev-parse", "--show-toplevel"])
+    pub async fn discover(cwd: &Path) -> Result<Self, String> {
+        let root = crate::core::tools::git::Git::new(cwd)
+            .toplevel()
+            .await
             .map_err(|_| "not inside a git checkout".to_string())?;
-        let root = PathBuf::from(String::from_utf8_lossy(&top).trim());
-        let index = git(&root, &["ls-files", "-s", "-z"])?;
-        let status = git(
-            &root,
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-                "--no-renames",
-            ],
-        )?;
+        let git = crate::core::tools::git::Git::new(&root);
+        let index = git
+            .ls_files_index()
+            .await
+            .map_err(|err| format!("`git ls-files -s -z` failed: {err}"))?;
+        let status = git
+            .status_porcelain_v1(crate::core::tools::git::UntrackedFiles::All)
+            .await
+            .map_err(|err| {
+                format!(
+                    "`git status --porcelain=v1 -z --untracked-files=all --no-renames` failed: {err}"
+                )
+            })?;
+        let tracked = index
+            .into_iter()
+            .map(|entry| (entry.path, entry.oid))
+            .collect();
+        let dirty = status
+            .into_iter()
+            .map(|entry| {
+                let state = match entry.kind {
+                    crate::core::tools::git::PorcelainV1Kind::Untracked => Dirty::Untracked,
+                    crate::core::tools::git::PorcelainV1Kind::Deleted => Dirty::Deleted,
+                    crate::core::tools::git::PorcelainV1Kind::Modified => Dirty::Modified,
+                };
+                (entry.path, state)
+            })
+            .collect();
         Ok(Self {
-            tracked: parse_ls_files(&index),
-            dirty: parse_status(&status),
+            tracked,
+            dirty,
             root,
         })
     }
 }
 
 /// `git ls-files -s -z`: `<mode> <oid> <stage>\t<path>\0`.
+#[cfg(test)]
 pub(crate) fn parse_ls_files(raw: &[u8]) -> BTreeMap<String, String> {
     raw.split(|b| *b == 0)
         .filter_map(|entry| {
@@ -131,6 +135,7 @@ pub(crate) fn parse_ls_files(raw: &[u8]) -> BTreeMap<String, String> {
 }
 
 /// `git status --porcelain=v1 -z --no-renames`: `XY <path>\0`.
+#[cfg(test)]
 pub(crate) fn parse_status(raw: &[u8]) -> BTreeMap<String, Dirty> {
     raw.split(|b| *b == 0)
         .filter_map(|entry| {

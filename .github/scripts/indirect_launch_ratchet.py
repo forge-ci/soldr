@@ -51,22 +51,13 @@ EXEMPT_SHELL_OWNER = "crates/soldr-platform/src/platform/ops/shell.rs"
 GIT_TOOL_OWNER_PREFIX = "crates/soldr-core/src/core/tools/git/"
 TOOLS_ROOT_REL = Path("crates/soldr-core/src/core/tools")
 
-# Exact bidirectional zero-slack baselines. Lower or remove entries as legacy
-# sites migrate; never raise.
-PY_INDIRECT_BASELINE: dict[str, int] = {
-    ".github/scripts/build_release_wheel.py": 1,
-    ".github/scripts/install_soldr_maturin.py": 1,
-    "ci/smoke_release_artifacts.py": 2,
-}
+# Exact bidirectional zero-slack baselines (all zeroed in soldr#5663).
+# Never raise; new sites must use typed ToolManifest / ReleaseProbeManifest.
+PY_INDIRECT_BASELINE: dict[str, int] = {}
 
-RUST_INDIRECT_BASELINE: dict[str, int] = {
-    "crates/soldr-cli/src/optimize_detect.rs": 1,
-    "crates/soldr-core/src/defender.rs": 2,
-}
+RUST_INDIRECT_BASELINE: dict[str, int] = {}
 
-RUST_RAW_GIT_BASELINE: dict[str, int] = {
-    "crates/soldr-cli/src/verdict/key.rs": 1,
-}
+RUST_RAW_GIT_BASELINE: dict[str, int] = {}
 
 SHELL_EXECUTABLES: frozenset[str] = frozenset(
     {

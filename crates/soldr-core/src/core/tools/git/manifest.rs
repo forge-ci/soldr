@@ -32,6 +32,13 @@ pub enum ReplaceObjects {
     Disabled,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UntrackedFiles {
+    #[default]
+    Normal,
+    All,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum ProbeDeadline {
     Standard,
@@ -70,6 +77,10 @@ pub(super) enum Request<'a> {
     WorktreeList,
     WorktreeFiles,
     StagedFiles,
+    LsFilesIndex,
+    StatusPorcelainV1 {
+        untracked: UntrackedFiles,
+    },
     AllUntrackedPaths,
     LsRemote {
         remote_url: &'a str,
@@ -236,6 +247,19 @@ fn append_request(cmd: &mut Command, request: Request<'_>) {
             "--exclude-standard",
         ]),
         Request::StagedFiles => cmd.args(["ls-files", "-z", "--stage"]),
+        Request::LsFilesIndex => cmd.args(["ls-files", "-s", "-z"]),
+        Request::StatusPorcelainV1 {
+            untracked: UntrackedFiles::Normal,
+        } => cmd.args(["status", "--porcelain=v1", "-z", "--no-renames"]),
+        Request::StatusPorcelainV1 {
+            untracked: UntrackedFiles::All,
+        } => cmd.args([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ]),
         Request::AllUntrackedPaths => {
             cmd.args(["ls-files", "-z", "--others", "--exclude-standard"])
         }
@@ -590,5 +614,41 @@ mod tests {
         assert!(batch
             .get_envs()
             .any(|(k, v)| k == "GIT_NO_REPLACE_OBJECTS" && v == Some("1".as_ref())));
+    }
+
+    #[test]
+    fn ls_files_index_and_status_porcelain_v1_render_golden_argv() {
+        let manifest = Manifest::new(Path::new("."));
+        assert!(manifest.render(Request::LsFilesIndex).get_args().eq([
+            "--no-optional-locks",
+            "ls-files",
+            "-s",
+            "-z",
+        ]));
+        assert!(manifest
+            .render(Request::StatusPorcelainV1 {
+                untracked: UntrackedFiles::Normal,
+            })
+            .get_args()
+            .eq([
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+            ]));
+        assert!(manifest
+            .render(Request::StatusPorcelainV1 {
+                untracked: UntrackedFiles::All,
+            })
+            .get_args()
+            .eq([
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--no-renames",
+            ]));
     }
 }

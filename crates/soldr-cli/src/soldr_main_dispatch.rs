@@ -79,7 +79,6 @@ fn try_dispatch_pure_sync_command(
         Commands::HostContract { file } => run_host_contract_command(file),
         Commands::SessionEnd { id, clear, json } => cache::run_session_end_command(id, clear, json),
         Commands::Broker { command } => crate::broker_cmd::run_broker_command(command),
-        Commands::Verdict { args } => exit_with(crate::verdict::cli::run(&args)),
         other => return Ok(Some(other)),
     };
     handled.map(|()| None)
@@ -221,10 +220,10 @@ async fn dispatch_toolchain_command(
             refresh_defender_probe,
             remove_shadowing_shim: fix,
         } => exit_with(doctor::run_doctor(json, refresh_defender_probe, fix).await),
-        Commands::Optimize(args) => exit_with(optimize::run_optimize(args)),
+        Commands::Optimize(args) => exit_with(optimize::run_optimize(args).await),
         Commands::Shims { json } => run_shims_command(json),
         Commands::DefenderExclusions { subcommand } => {
-            exit_with(optimize::run_defender_exclusions(subcommand))
+            exit_with(optimize::run_defender_exclusions(subcommand).await)
         }
         other => return Ok(Some(other)),
     };
@@ -266,7 +265,7 @@ async fn dispatch_state_command(command: Commands, flags: DispatchFlags) -> Resu
         Commands::SessionEnd { id, clear, json } => cache::run_session_end_command(id, clear, json),
         Commands::Daemon { command } => run_daemon_command(command).await,
         Commands::Broker { command } => crate::broker_cmd::run_broker_command(command),
-        Commands::Verdict { args } => exit_with(crate::verdict::cli::run(&args)),
+        Commands::Verdict { args } => exit_with(crate::verdict::cli::run(&args).await),
         Commands::External(args) => Box::pin(run_external_command(args, flags)).await,
         // Listed rather than `_` so a new command still fails to compile until
         // it is routed to a family.

@@ -16,8 +16,8 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn discover(cwd: &Path) -> Result<Self, String> {
-        let snapshot = Snapshot::discover(cwd)?;
+    pub async fn discover(cwd: &Path) -> Result<Self, String> {
+        let snapshot = Snapshot::discover(cwd).await?;
         let config = profiles::workspace_config(&super::workspace_root(cwd, &snapshot.root));
         let profiles = profiles::effective(&config);
         Ok(Self {

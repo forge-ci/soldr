@@ -22,10 +22,17 @@ from pathlib import Path
 from types import MappingProxyType
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (Path(__file__).resolve().parent, _REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position,wrong-import-order
 from _ci_domain import is_windows_host  # noqa: E402
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    InvocationPlan,
+    ProcessOutput,
+    ReleaseProbeClient,
+)
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -303,17 +310,16 @@ def run_hook(*, target: str, hook: str, base_env: Mapping[str, str]) -> None:
     )
     python = venv_executable(SOLDR_MATURIN_VENV, "python")
     run(soldr_maturin_install_command(python), env=_env.child_env(host_env))
-    run(
-        [
-            str(python),
-            "-c",
-            (
-                "from importlib.metadata import version; "
-                f"assert version('{SOLDR_MATURIN_PACKAGE}') == "
-                f"'{SOLDR_MATURIN_VERSION}'"
-            ),
-        ],
-        env=_env.child_env(host_env),
+
+    def _run_probe_transport(plan: InvocationPlan) -> ProcessOutput:
+        run(list(plan.argv), env=_env.child_env(host_env))
+        return ProcessOutput(returncode=0, stdout="", stderr="")
+
+    ReleaseProbeClient(transport=_run_probe_transport).check_dist_version(
+        python,
+        SOLDR_MATURIN_PACKAGE,
+        SOLDR_MATURIN_VERSION,
+        inherited_output=True,
     )
     maturin = venv_executable(SOLDR_MATURIN_VENV, "maturin")
     target_env = with_toolchain_shims(target_env, SOLDR_TOOLCHAIN_SHIMS, rustc)

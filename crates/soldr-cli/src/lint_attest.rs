@@ -677,7 +677,8 @@ async fn execute(
         policy,
         &plan,
         WaveMode::Attestation(&mut jobs.children[..cargo_count]),
-    )?;
+    )
+    .await?;
     for result in &outcome.results {
         std::io::stderr().write_all(&result.output).map_err(error)?;
     }

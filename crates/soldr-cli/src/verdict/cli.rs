@@ -26,7 +26,7 @@ const USAGE: &str =
 /// Exit code for "this invocation would run, not skip".
 const EXIT_NO_SKIP: i32 = 2;
 
-pub fn run(args: &[String]) -> Result<i32, SoldrError> {
+pub async fn run(args: &[String]) -> Result<i32, SoldrError> {
     let Some((sub, rest)) = args.split_first() else {
         eprintln!("{USAGE}");
         return Ok(2);
@@ -39,9 +39,9 @@ pub fn run(args: &[String]) -> Result<i32, SoldrError> {
     let store = Store::default_location()
         .ok_or_else(|| SoldrError::Other("cannot locate the soldr root".into()))?;
     match sub.as_str() {
-        "key" => key(cargo_args, json),
-        "explain" => explain(cargo_args, &store),
-        "rekey" => rekey(flags, json),
+        "key" => key(cargo_args, json).await,
+        "explain" => explain(cargo_args, &store).await,
+        "rekey" => rekey(flags, json).await,
         "ls" => ls(&store, json),
         "gc" => gc(flags, &store),
         "paths" => paths(&store, json),
@@ -57,9 +57,11 @@ fn current_dir() -> Result<std::path::PathBuf, SoldrError> {
     Ok(std::env::current_dir()?)
 }
 
-fn key(cargo_args: &[String], json: bool) -> Result<i32, SoldrError> {
+async fn key(cargo_args: &[String], json: bool) -> Result<i32, SoldrError> {
     let cwd = current_dir()?;
-    let result = Context::discover(&cwd).and_then(|ctx| ctx.derive(cargo_args, &cwd));
+    let result = Context::discover(&cwd)
+        .await
+        .and_then(|ctx| ctx.derive(cargo_args, &cwd));
     match (result, json) {
         (Ok(derivation), false) => {
             println!("{}", derivation.key);
@@ -83,9 +85,12 @@ fn key(cargo_args: &[String], json: bool) -> Result<i32, SoldrError> {
     }
 }
 
-fn explain(cargo_args: &[String], store: &Store) -> Result<i32, SoldrError> {
+async fn explain(cargo_args: &[String], store: &Store) -> Result<i32, SoldrError> {
     let cwd = current_dir()?;
-    let derivation = match Context::discover(&cwd).and_then(|ctx| ctx.derive(cargo_args, &cwd)) {
+    let derivation = match Context::discover(&cwd)
+        .await
+        .and_then(|ctx| ctx.derive(cargo_args, &cwd))
+    {
         Ok(derivation) => derivation,
         Err(reason) => {
             println!("runs every time: {reason}");
@@ -141,14 +146,14 @@ struct Rekeyed {
 
 /// Re-derive the keys of the invocations a previous job logged. Used by a
 /// remote tier to fetch exactly the verdicts the coming job can use.
-fn rekey(flags: &[String], json: bool) -> Result<i32, SoldrError> {
+async fn rekey(flags: &[String], json: bool) -> Result<i32, SoldrError> {
     let Some(file) = flags.iter().find(|f| !f.starts_with("--")) else {
         eprintln!("usage: soldr verdict rekey [--json] <seen.jsonl>");
         return Ok(2);
     };
     let text = std::fs::read_to_string(file)?;
     let cwd = current_dir()?;
-    let context = Context::discover(&cwd);
+    let context = Context::discover(&cwd).await;
     let mut done = BTreeSet::new();
     for line in text.lines() {
         let Ok(seen) = serde_json::from_str::<Seen>(line) else {

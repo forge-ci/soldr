@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::cache::print_json;
 use crate::JSON_SCHEMA_VERSION;
 
-use crate::defender::{apply_exclusions, current_exclusion_list, is_admin};
+use crate::defender::{apply_exclusions_async, current_exclusion_list_async, is_admin};
 use crate::optimize_windows::{relaunch_elevated, ELEVATED_HELPER_FLAG};
 
 use crate::defender::find_powershell;
@@ -282,7 +282,7 @@ fn build_plan(
 #[expect(clippy::cognitive_complexity, reason = "baseline, zackees/ci.yml#229")]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
 #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
-pub(crate) fn run_optimize(args: OptimizeArgs) -> Result<i32, SoldrError> {
+pub(crate) async fn run_optimize(args: OptimizeArgs) -> Result<i32, SoldrError> {
     let platform = detect_platform();
     let scope = args.scope;
     let ci_label = detect_ci();
@@ -331,7 +331,8 @@ pub(crate) fn run_optimize(args: OptimizeArgs) -> Result<i32, SoldrError> {
         } else {
             ToolDetectionMode::Live
         },
-    );
+    )
+    .await;
 
     if !args.dry_run && !tools.defender_present {
         let mut output = base_output(platform, scope, args.undo, args.dry_run);
@@ -416,7 +417,7 @@ pub(crate) fn run_optimize(args: OptimizeArgs) -> Result<i32, SoldrError> {
         let existing = if args.dry_run {
             Vec::new()
         } else {
-            current_exclusion_list(&powershell)
+            current_exclusion_list_async(&powershell).await
         };
         let to_remove = filter_undo_entries(&managed, &existing, scope_filter);
 
@@ -454,7 +455,7 @@ pub(crate) fn run_optimize(args: OptimizeArgs) -> Result<i32, SoldrError> {
             return elevate_or_explain(&powershell, &paths.root, args.json, output, true);
         }
 
-        let applied = apply_exclusions(&powershell, &plan, &existing);
+        let applied = apply_exclusions_async(&powershell, &plan, &existing).await;
 
         // Prune successfully removed entries from the managed file.
         let mut new_managed = managed.clone();
@@ -502,8 +503,8 @@ pub(crate) fn run_optimize(args: OptimizeArgs) -> Result<i32, SoldrError> {
         return elevate_or_explain(&powershell, &paths.root, args.json, output, false);
     }
 
-    let existing = current_exclusion_list(&powershell);
-    let applied = apply_exclusions(&powershell, &plan, &existing);
+    let existing = current_exclusion_list_async(&powershell).await;
+    let applied = apply_exclusions_async(&powershell, &plan, &existing).await;
 
     // Persist what we just added.
     let mut managed = load_managed_file(&managed_path);
@@ -700,7 +701,7 @@ fn rebuild_argv_for_helper(output: &OptimizeOutput, undo: bool) -> Vec<String> {
 ///
 /// Sharing the implementation keeps a single source of truth for the
 /// Defender path taxonomy, CI auto-skip, and UAC handshake.
-pub(crate) fn run_defender_exclusions(
+pub(crate) async fn run_defender_exclusions(
     sub: crate::DefenderExclusionsSubcommand,
 ) -> Result<i32, SoldrError> {
     use crate::DefenderExclusionsSubcommand;
@@ -730,7 +731,7 @@ pub(crate) fn run_defender_exclusions(
             as_elevated_helper: false,
         },
     };
-    run_optimize(args)
+    run_optimize(args).await
 }
 
 #[cfg(test)]

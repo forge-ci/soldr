@@ -8,8 +8,9 @@
 //! query / apply helpers, and test seams.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
+use crate::platform::ops::host::{parse_defender_exclusions, HostOpsClient, SafePath};
+use crate::platform::ops::{CommandRunner as _, SystemRunner};
 use serde::{Deserialize, Serialize};
 
 /// Test seam: when set, the helper that would normally call
@@ -119,7 +120,7 @@ pub fn apply_exclusions(
                     }
                     match run_defender_command(
                         powershell,
-                        "Add-MpPreference",
+                        ExclusionAction::Add,
                         &action.path,
                         test_log_path.as_deref(),
                     ) {
@@ -140,7 +141,7 @@ pub fn apply_exclusions(
                     }
                     match run_defender_command(
                         powershell,
-                        "Remove-MpPreference",
+                        ExclusionAction::Remove,
                         &action.path,
                         test_log_path.as_deref(),
                     ) {
@@ -159,6 +160,73 @@ pub fn apply_exclusions(
         .collect()
 }
 
+/// Async variant of [`apply_exclusions`] backed by [`HostOpsClient`].
+pub async fn apply_exclusions_async(
+    powershell: &Path,
+    plan: &[PathAction],
+    existing_exclusions: &[String],
+) -> Vec<PathAction> {
+    let test_log_path = crate::core::EnvKey::SoldrTestDefenderLog
+        .get_os()
+        .map(PathBuf::from);
+    let client = HostOpsClient::new();
+    let mut results = Vec::with_capacity(plan.len());
+    for action in plan {
+        let mut out = action.clone();
+        let already_excluded = exclusion_list_contains(existing_exclusions, &action.path);
+        match action.action {
+            ExclusionAction::Add => {
+                if already_excluded {
+                    out.status = ActionStatus::AlreadyApplied;
+                    out.detail = Some("already on Defender exclusion list".into());
+                    results.push(out);
+                    continue;
+                }
+                match run_defender_command_async(
+                    &client,
+                    powershell,
+                    ExclusionAction::Add,
+                    &action.path,
+                    test_log_path.as_deref(),
+                )
+                .await
+                {
+                    Ok(()) => out.status = ActionStatus::Applied,
+                    Err(err) => {
+                        out.status = ActionStatus::Failed;
+                        out.detail = Some(err);
+                    }
+                }
+            }
+            ExclusionAction::Remove => {
+                if !already_excluded {
+                    out.status = ActionStatus::Skipped;
+                    out.detail = Some("not present in Defender exclusion list".into());
+                    results.push(out);
+                    continue;
+                }
+                match run_defender_command_async(
+                    &client,
+                    powershell,
+                    ExclusionAction::Remove,
+                    &action.path,
+                    test_log_path.as_deref(),
+                )
+                .await
+                {
+                    Ok(()) => out.status = ActionStatus::Applied,
+                    Err(err) => {
+                        out.status = ActionStatus::Failed;
+                        out.detail = Some(err);
+                    }
+                }
+            }
+        }
+        results.push(out);
+    }
+    results
+}
+
 fn exclusion_list_contains(list: &[String], path: &str) -> bool {
     let needle = normalize_path(path);
     list.iter().any(|p| normalize_path(p) == needle)
@@ -168,39 +236,75 @@ fn normalize_path(path: &str) -> String {
     path.replace('/', "\\").to_ascii_lowercase()
 }
 
+fn defender_cmdlet_label(action: ExclusionAction) -> &'static str {
+    match action {
+        ExclusionAction::Add => "Add-MpPreference",
+        ExclusionAction::Remove => "Remove-MpPreference",
+    }
+}
+
+fn write_defender_test_log(log: &Path, action: ExclusionAction, path: &str) -> Result<(), String> {
+    let cmdlet = defender_cmdlet_label(action);
+    let line = format!("{cmdlet}\t{path}\n");
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .map_err(|e| format!("failed to open test log: {e}"))?
+        .write_all_str(&line)
+}
+
 fn run_defender_command(
     powershell: &Path,
-    cmdlet: &str,
+    action: ExclusionAction,
     path: &str,
     test_log: Option<&Path>,
 ) -> Result<(), String> {
     if let Some(log) = test_log {
-        let line = format!("{cmdlet}\t{path}\n");
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-            .map_err(|e| format!("failed to open test log: {e}"))?
-            .write_all_str(&line)?;
-        return Ok(());
+        return write_defender_test_log(log, action, path);
     }
-    let escaped = path.replace('\'', "''");
-    let script = format!("{cmdlet} -ExclusionPath '{escaped}'");
-    let output = crate::platform::wait::output_for(
-        Command::new(powershell).args(["-NoProfile", "-Command", &script]),
-        crate::platform::wait::PROBE,
-    )
-    .map_err(|e| format!("failed to invoke PowerShell: {e}"))?;
-    if output.status.success() {
+    let safe_path = SafePath::parse(path).map_err(|e| format!("invalid exclusion path: {e}"))?;
+    let client = HostOpsClient::new();
+    let plan = match action {
+        ExclusionAction::Add => client.plan_add_defender_exclusion(powershell, &safe_path),
+        ExclusionAction::Remove => client.plan_remove_defender_exclusion(powershell, &safe_path),
+    };
+    let output = SystemRunner::new()
+        .execute(&plan)
+        .map_err(|e| format!("failed to invoke PowerShell: {e}"))?;
+    if output.success() {
         Ok(())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         Err(format!(
-            "{cmdlet} exited with {}: {}",
-            output.status.code().unwrap_or(-1),
+            "{} exited with {}: {}",
+            defender_cmdlet_label(action),
+            output.exit_code.unwrap_or(-1),
             stderr.trim()
         ))
     }
+}
+
+async fn run_defender_command_async(
+    client: &HostOpsClient,
+    powershell: &Path,
+    action: ExclusionAction,
+    path: &str,
+    test_log: Option<&Path>,
+) -> Result<(), String> {
+    if let Some(log) = test_log {
+        return write_defender_test_log(log, action, path);
+    }
+    let safe_path = SafePath::parse(path).map_err(|e| format!("invalid exclusion path: {e}"))?;
+    let outcome = match action {
+        ExclusionAction::Add => client.add_defender_exclusion(powershell, &safe_path).await,
+        ExclusionAction::Remove => {
+            client
+                .remove_defender_exclusion(powershell, &safe_path)
+                .await
+        }
+    };
+    outcome.map_err(|e| format!("{} failed: {e}", defender_cmdlet_label(action)))
 }
 
 trait WriteAllStr {
@@ -223,26 +327,27 @@ pub fn current_exclusion_list(powershell: &Path) -> Vec<String> {
             .map(|s| s.lines().map(str::to_string).collect())
             .unwrap_or_default();
     }
-    let output = crate::platform::wait::output_for(
-        Command::new(powershell).args([
-            "-NoProfile",
-            "-Command",
-            "(Get-MpPreference).ExclusionPath | ForEach-Object { $_ }",
-        ]),
-        crate::platform::wait::PROBE,
-    );
-    let Ok(output) = output else {
+    let plan = HostOpsClient::new().plan_list_defender_exclusions(powershell);
+    let Ok(output) = SystemRunner::new().execute(&plan) else {
         return Vec::new();
     };
-    if !output.status.success() {
+    if !output.success() {
         return Vec::new();
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect()
+    parse_defender_exclusions(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Async variant of [`current_exclusion_list`] backed by [`HostOpsClient`].
+pub async fn current_exclusion_list_async(powershell: &Path) -> Vec<String> {
+    if let Some(path) = crate::core::EnvKey::SoldrTestDefenderExisting.get_os() {
+        return std::fs::read_to_string(&path)
+            .map(|s| s.lines().map(str::to_string).collect())
+            .unwrap_or_default();
+    }
+    HostOpsClient::new()
+        .list_defender_exclusions(powershell)
+        .await
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

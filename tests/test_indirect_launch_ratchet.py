@@ -158,4 +158,9 @@ def test_bidirectional_ratchet_enforces_both_directions() -> None:
 
 
 def test_live_repo_passes_indirect_launch_and_manifest_guard() -> None:
+    assert GUARD.PY_INDIRECT_BASELINE == {}
+    assert GUARD.RUST_INDIRECT_BASELINE == {}
+    assert GUARD.RUST_RAW_GIT_BASELINE == {}
+    assert GUARD.collect_repo_findings(ROOT) == []
+    assert GUARD.audit_tool_manifest_boundary(ROOT / GUARD.TOOLS_ROOT_REL) == []
     assert GUARD.main([]) == 0

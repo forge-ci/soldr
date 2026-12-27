@@ -19,19 +19,15 @@ const GIT_TOOL_OWNER_PREFIX: &str = "crates/soldr-core/src/core/tools/git/";
 
 /// Exact zero-slack per-file baseline for production indirect shell/interpreter
 /// launches (`sh`, `bash`, `dash`, `zsh`, `cmd`, `powershell`, `pwsh`, `env`,
-/// `python -c`, or variable-named shell constructors). Lower as sites migrate;
+/// `python -c`, or variable-named shell constructors). Zeroed in soldr#5663;
 /// never raise.
-const INDIRECT_LAUNCH_BASELINE: &[(&str, usize)] = &[
-    ("crates/soldr-cli/src/optimize_detect.rs", 1),
-    ("crates/soldr-core/src/defender.rs", 2),
-];
+const INDIRECT_LAUNCH_BASELINE: &[(&str, usize)] = &[];
 
 /// Exact zero-slack per-file baseline for remaining production raw `git`
-/// invocations outside `crates/soldr-core/src/core/tools/git/` (soldr#5512).
-/// Every new Git call MUST use `soldr_core::core::tools::git::Git` (or
-/// `ShallowCheckout` for shallow clones). Lower as legacy sites migrate; never
-/// raise.
-const RAW_GIT_LAUNCH_BASELINE: &[(&str, usize)] = &[("crates/soldr-cli/src/verdict/key.rs", 1)];
+/// invocations outside `crates/soldr-core/src/core/tools/git/` (soldr#5512,
+/// zeroed in soldr#5663). Every Git call MUST use
+/// `soldr_core::core::tools::git::Git` (or `ShallowCheckout`). Never raise.
+const RAW_GIT_LAUNCH_BASELINE: &[(&str, usize)] = &[];
 
 const SHELL_EXECUTABLES: &[&str] = &[
     "sh",

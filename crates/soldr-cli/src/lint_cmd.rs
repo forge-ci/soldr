@@ -674,7 +674,7 @@ pub(crate) async fn run_lint(
             let mut steps = plan.rust_plan(false, &cross_targets).await?;
             if cargo_front_door::porcelain_lint::requested() {
                 // soldr#3958: one folded summary for the whole plan.
-                return lint_steps::run_porcelain(steps, policy);
+                return lint_steps::run_porcelain(steps, policy).await;
             }
             if let Some(code) = try_remote_lint(args, &mut steps, policy).await? {
                 return Ok(code);
@@ -684,7 +684,7 @@ pub(crate) async fn run_lint(
         LintMode::Python => {
             let steps = plan.rust_plan(false, &[]).await?;
             if cargo_front_door::porcelain_lint::requested() {
-                return lint_steps::run_porcelain(steps, policy);
+                return lint_steps::run_porcelain(steps, policy).await;
             }
             lint_steps::run_planned_steps(steps, policy).await
         }

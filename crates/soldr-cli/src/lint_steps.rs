@@ -175,7 +175,7 @@ pub(crate) fn mark_resident_child(
 /// first failing step, whose output is printed in full. Consecutive read-only
 /// compile lints (`clippy` / `dylint`) run concurrently with bounded
 /// parallelism and disjoint cross-target directories (soldr#4519).
-pub(crate) fn run_porcelain(
+pub(crate) async fn run_porcelain(
     steps: Vec<PlannedStep>,
     policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
@@ -202,7 +202,9 @@ pub(crate) fn run_porcelain(
                     policy,
                     &mut evidence,
                     &mut outcomes,
-                )? {
+                )
+                .await?
+                {
                     failure_output = Some(log.step_output(mark));
                     index = end;
                     break;
@@ -395,7 +397,9 @@ pub(crate) async fn run_planned_steps(
                     host_triple,
                     policy,
                     &mut evidence,
-                )? {
+                )
+                .await?
+                {
                     record_missing_tail(&mut evidence, &steps[end..], host_triple);
                     let _ = crate::remote_build::attestation_v2::write_step_report_if_requested(
                         &evidence,
@@ -467,7 +471,7 @@ fn parallel_wave_end(steps: &[PlannedStep], start: usize) -> usize {
     clippy::too_many_arguments,
     reason = "parallel porcelain wave runner threads log, targets, and execution flags"
 )]
-fn run_porcelain_parallel_wave(
+async fn run_porcelain_parallel_wave(
     log: &mut LintLog,
     wave_steps: &[PlannedStep],
     soldr: &Path,
@@ -489,7 +493,8 @@ fn run_porcelain_parallel_wave(
         crate::lint_steps_parallel::WaveMode::Standard(
             crate::front_door_policy::ProgressVerbosity::Quiet,
         ),
-    )?;
+    )
+    .await?;
     let mut failed_mark = None;
     for (result_pos, result) in wave_outcome.results.into_iter().enumerate() {
         let mark =
@@ -512,7 +517,7 @@ fn run_porcelain_parallel_wave(
     Ok(failed_mark)
 }
 
-fn run_planned_parallel_wave(
+async fn run_planned_parallel_wave(
     wave_steps: &[PlannedStep],
     soldr: &Path,
     cwd: &Path,
@@ -532,7 +537,8 @@ fn run_planned_parallel_wave(
         crate::lint_steps_parallel::WaveMode::Standard(
             crate::front_door_policy::ProgressVerbosity::Verbose,
         ),
-    )?;
+    )
+    .await?;
     let mut stderr = std::io::stderr().lock();
     for result in &wave_outcome.results {
         use std::io::Write as _;
