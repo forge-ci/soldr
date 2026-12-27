@@ -27,6 +27,9 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+import soldr._env as _env
+from soldr._env import EnvKey
+
 
 class _HostOs(Enum):
     WINDOWS = "windows"
@@ -130,7 +133,7 @@ class OutputLimits:
 class EnvOverride:
     """Single typed environment variable override or removal."""
 
-    key: str
+    key: EnvKey
     value: str | None
 
 
@@ -187,14 +190,16 @@ async def _spawn_isolated(
     policy: AsyncCommandPolicy,
 ) -> asyncio.subprocess.Process:
     cwd_str = str(cwd) if cwd is not None else None
-    env_map: dict[str, str] | None = None
-    if policy.env_overrides:
-        env_map = dict(os.environ)
-        for override in policy.env_overrides:
-            if override.value is None:
-                env_map.pop(override.key, None)
-            else:
-                env_map[override.key] = override.value
+    env_map = _env.child_env(
+        values={
+            override.key: override.value
+            for override in policy.env_overrides
+            if override.value is not None
+        },
+        remove=tuple(
+            override.key for override in policy.env_overrides if override.value is None
+        ),
+    )
     if _HOST_OS is _HostOs.WINDOWS:
         create_new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
