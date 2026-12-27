@@ -1158,7 +1158,15 @@ fn is_windows_host() -> bool {
 #[test]
 fn a_timed_out_fixture_child_is_reaped_with_its_tree_and_its_output() {
     let mut cmd = lingering_grandchild_command();
-    let child = common::tracked_child::spawn_tracked(&mut cmd).expect("spawn lingering fixture");
+    let mut child =
+        common::tracked_child::spawn_tracked(&mut cmd).expect("spawn lingering fixture");
+    // Wait for the child to actually start and flush `"hi"` before starting
+    // the 2s timeout window, so slow process startup under CI load cannot
+    // race the timeout before `"hi"` is emitted (soldr#5668).
+    assert!(
+        child.wait_for_stdout("hi", Instant::now() + Duration::from_secs(15)),
+        "lingering fixture never emitted 'hi' on stdout within 15s"
+    );
     let started = Instant::now();
     let result = child.wait_bounded(Duration::from_secs(2));
     let elapsed = started.elapsed();

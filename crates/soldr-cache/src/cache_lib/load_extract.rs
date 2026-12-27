@@ -676,15 +676,17 @@ impl Drop for ExtractDispatch {
 /// the staged file is open for writing. A no-op in production builds.
 mod extract_test_hooks {
     #[cfg(test)]
-    pub(crate) type Hook = Box<dyn Fn(&std::path::Path) + Send + Sync + 'static>;
+    pub(crate) type Hook = std::sync::Arc<dyn Fn(&std::path::Path) + Send + Sync + 'static>;
     #[cfg(test)]
-    pub(crate) static HOOK: crate::platform::sync::Mutex<Option<Hook>> = crate::platform::sync::Mutex::new(None);
+    pub(crate) static HOOK: crate::platform::sync::Mutex<Option<Hook>> =
+        crate::platform::sync::Mutex::new(None);
 
     #[cfg(test)]
     pub(crate) fn staged_file_open_for_write(staged: &std::path::Path) {
-        // The hook runs while the registry lock is held; hooks are
-        // test-owned, short, and only ever installed by one test.
-        if let Some(hook) = HOOK.lock().as_ref() {
+        // Clone the hook Arc before invoking so the mutex is never held across
+        // blocking worker synchronization in multi-worker extraction tests.
+        let hook = HOOK.lock().clone();
+        if let Some(hook) = hook {
             hook(staged);
         }
     }

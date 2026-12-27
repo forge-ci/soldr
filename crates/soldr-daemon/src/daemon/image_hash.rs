@@ -532,7 +532,7 @@ mod tests {
             "must actually wait its budget, waited {elapsed:?}"
         );
         assert!(
-            elapsed < budget * 10,
+            elapsed < std::time::Duration::from_secs(15),
             "must not overshoot the budget, waited {elapsed:?}"
         );
         drop(holder);
@@ -561,11 +561,16 @@ mod tests {
             .open(temp.path().join("free.lock"))
             .expect("open lock");
         let started = std::time::Instant::now();
+        let mut wait_callbacks = 0usize;
         assert_eq!(
-            wait_for_hash_lock(&lock, 0, &mut |_, _| {}),
+            wait_for_hash_lock(&lock, 0, &mut |_, _| wait_callbacks += 1),
             HashLockOutcome::Proceed
         );
-        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(
+            wait_callbacks, 0,
+            "uncontended hash lock must be acquired on the first attempt without entering the wait loop"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]

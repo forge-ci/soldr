@@ -57,21 +57,19 @@ fn ensure_msvc_env_for_native_makes_link_exe_findable_on_plain_powershell() {
         }
     }
 
-    // ----- Save the env we're about to mutate. -----
-    let saved_lib = soldr_cli::core::EnvKey::Lib.get_os();
-    let saved_include = soldr_cli::core::EnvKey::Include.get_os();
-    let saved_libpath = soldr_cli::core::EnvKey::Libpath.get_os();
+    // ----- Serialize process env mutation & install panic-safe RAII guards (soldr#5668). -----
+    let _env_lock = soldr_core::test_util::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let saved_path = soldr_cli::core::EnvKey::Path.get_os();
-    let saved_optout = soldr_cli::core::EnvKey::SoldrMsvcDiscovery.get_os();
+    let _env_guards = [
+        soldr_core::test_util::ScopedEnv::remove(soldr_cli::core::EnvKey::Lib),
+        soldr_core::test_util::ScopedEnv::remove(soldr_cli::core::EnvKey::Include),
+        soldr_core::test_util::ScopedEnv::remove(soldr_cli::core::EnvKey::Libpath),
+        soldr_core::test_util::ScopedEnv::remove(soldr_cli::core::EnvKey::SoldrMsvcDiscovery),
+        soldr_core::test_util::ScopedEnv::restore_on_drop(soldr_cli::core::EnvKey::Path),
+    ];
 
-    // ----- Sanitize: simulate a plain PowerShell with no vcvars. -----
-    // Remove LIB / INCLUDE / LIBPATH entirely.
-    soldr_cli::core::EnvKey::Lib.remove_var();
-    soldr_cli::core::EnvKey::Include.remove_var();
-    soldr_cli::core::EnvKey::Libpath.remove_var();
-    // Make sure the opt-out var isn't set to a disabling value left
-    // over from earlier tests in this process.
-    soldr_cli::core::EnvKey::SoldrMsvcDiscovery.remove_var();
     // Strip any PATH entries that contain a `link.exe` so the test
     // really proves *our* injection put it back. We rebuild PATH
     // from only directories that DON'T already resolve link.exe.
@@ -105,35 +103,15 @@ fn ensure_msvc_env_for_native_makes_link_exe_findable_on_plain_powershell() {
         .expect("discovery should succeed on a Windows host with VS installed");
 
     // ----- GREEN check: env is now usable. -----
-    // Snapshot results BEFORE restoring saved env so failure messages
-    // describe the state we actually care about.
+    // Snapshot results BEFORE dropping `_env_guards` so failure messages
+    // describe the state we actually care about and restoration runs first.
     let applied_was_true = applied;
     let link_after = which_on_path("link.exe");
     let lib_after = soldr_cli::core::EnvKey::Lib.get_os();
     let include_after = soldr_cli::core::EnvKey::Include.get_os();
     let libpath_after = soldr_cli::core::EnvKey::Libpath.get_os();
-
-    // ----- Restore. -----
-    match saved_lib {
-        Some(v) => soldr_cli::core::EnvKey::Lib.set_var(v),
-        None => soldr_cli::core::EnvKey::Lib.remove_var(),
-    }
-    match saved_include {
-        Some(v) => soldr_cli::core::EnvKey::Include.set_var(v),
-        None => soldr_cli::core::EnvKey::Include.remove_var(),
-    }
-    match saved_libpath {
-        Some(v) => soldr_cli::core::EnvKey::Libpath.set_var(v),
-        None => soldr_cli::core::EnvKey::Libpath.remove_var(),
-    }
-    match saved_path {
-        Some(v) => soldr_cli::core::EnvKey::Path.set_var(v),
-        None => soldr_cli::core::EnvKey::Path.remove_var(),
-    }
-    match saved_optout {
-        Some(v) => soldr_cli::core::EnvKey::SoldrMsvcDiscovery.set_var(v),
-        None => soldr_cli::core::EnvKey::SoldrMsvcDiscovery.remove_var(),
-    }
+    drop(_env_guards);
+    drop(_env_lock);
 
     // ----- Now assert (after restoration is safely done). -----
     assert!(

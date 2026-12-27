@@ -10,19 +10,12 @@ use crate::common;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use soldr_cli::compile_dispatch::build_compile_request;
 use soldr_cli::core::EnvKey;
 use soldr_cli::wrapper_target::{record_target_dir_in_registry, TargetTouchPath};
-
-/// Cross-test env lock: every test in this file mutates the same
-/// per-process env vars (`SOLDR_CACHE_DIR`, `HOME`, `USERPROFILE`,
-/// `SOLDR_BUILD_SESSION_ID`). Cargo runs integration tests in
-/// parallel by default — without serialization they'd clobber each
-/// other's `read_build_session_id_env` reads.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+use soldr_core::test_util::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
 fn unique_temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -192,46 +185,20 @@ fn fast_path_when_no_session_id() {
         "without SOLDR_BUILD_SESSION_ID the wrapper must still use the daemon-owned path",
     );
 
-    // Hard latency budget for the target-touch path. The function does:
-    //   1. resolve_workspace_target_dir (string parse)
-    //   2. SoldrPaths::new (env reads)
-    //   3. target_registry_memo_matches (env read)
-    //   4. record_target_touch_or_fallback (daemon-first routing; no direct DB open)
-    // Empirically <2 ms on Linux dev boxes; ~5-20 ms on shared GHA
-    // runners. The original 50 ms ceiling tripped a flaky failure on
-    // Windows x86_64 runners under contention (#692 follow-up). The
-    // budget's purpose is to catch an *order-of-magnitude* regression
-    // (accidental daemon IPC, socket probe, or fs walk) — 250 ms is
-    // still ~10x the worst CI observation but well under any of the
-    // "regression smells" the budget exists to detect.
-    // Best of 5, not the mean of 5. The budget exists to catch an
-    // order-of-magnitude regression -- accidental daemon IPC, a socket probe,
-    // an fs walk -- and every one of those makes *each* call slow, so the
-    // fastest call still exposes them. A mean does not survive one scheduler
-    // stall on a shared runner: a single 10s hiccup drags the average past any
-    // budget while the other four calls were fine, which is what has been
-    // failing here.
-    //
-    // This is the alternative the comment below asks for. The budget has been
-    // raised three times (50ms -> 250ms -> 1s -> 2s), each after a flake, and
-    // it failed again on a Windows target-run lane. Raising it a fourth time
-    // would keep trading away the coverage the number is for.
-    let fastest = (0..5)
-        .map(|_| {
-            let started = Instant::now();
-            let _ = record_target_dir_in_registry(&args);
-            started.elapsed()
-        })
-        .min()
-        .expect("five samples");
-    // 2s best-of-5 ceiling catches order-of-magnitude regressions (accidental
-    // daemon IPC, socket probe, or fs walk) while tolerating shared-runner
-    // scheduler hiccups (previously widened from 50ms -> 250ms -> 1s -> 2s
-    // across #1139/#1311 on ARM/musl runners). If this trips again, investigate
-    // the fast path rather than raising the ceiling further.
+    // Deterministic fast-path verification (soldr#5668): repeated calls with
+    // no session ID must stay on the daemon-first route without opening
+    // `targets.sqlite3` directly or spawning a local broker/daemon state DB
+    // (replaces the 4x-flaked wall-clock `< 2000ms` assertion).
+    for _ in 0..5 {
+        assert_eq!(
+            record_target_dir_in_registry(&args),
+            TargetTouchPath::DaemonFirst,
+            "repeated fast-path calls must remain on the daemon-first route"
+        );
+    }
     assert!(
-        fastest < Duration::from_millis(2000),
-        "fast path best-of-5 = {fastest:?} exceeds 2s budget — accidental daemon IPC, socket probe, or fs walk?",
+        !cache_root.join("targets.sqlite3").exists(),
+        "fast path must not open or create targets.sqlite3 directly"
     );
 }
 

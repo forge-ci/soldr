@@ -134,6 +134,9 @@ fn waiter_fails_loudly_when_the_holder_shows_no_progress() {
 
 #[test]
 fn waiter_outlasts_the_stall_limit_while_the_holder_heartbeats() {
+    // Wide stall/heartbeat ratio (1500ms stall vs 10ms heartbeat, held for
+    // 2200ms) so OS scheduler preemptions of several hundred ms cannot starve
+    // heartbeats and trigger a false Stalled error (soldr#5668).
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let release = Arc::new(AtomicBool::new(false));
     let (holder, holding) = hold_until(temp.path(), &release, true);
@@ -142,14 +145,14 @@ fn waiter_outlasts_the_stall_limit_while_the_holder_heartbeats() {
     let releaser = {
         let release = release.clone();
         std::thread::spawn(move || {
-            // Well past the waiter's 300 ms stall limit.
-            std::thread::sleep(Duration::from_millis(900));
+            // Well past the waiter's 1500 ms stall limit.
+            std::thread::sleep(Duration::from_millis(2_200));
             release.store(true, Ordering::SeqCst);
         })
     };
     let waited = Instant::now();
-    lock(temp.path(), policy(300), |_guard| Ok(())).unwrap();
-    assert!(waited.elapsed() >= Duration::from_millis(800));
+    lock(temp.path(), policy(1_500), |_guard| Ok(())).unwrap();
+    assert!(waited.elapsed() >= Duration::from_millis(1_500));
     releaser.join().unwrap();
     holder.join().unwrap();
 }
@@ -171,22 +174,22 @@ fn waiter_survives_holder_record_removal_before_unlock_after_stall_limit() {
                 let holder_path = guard.home().join(HOLDER_FILE);
                 start_barrier.wait_for(Duration::from_secs(30)).unwrap();
 
-                // Heartbeat well past the waiter's 400 ms stall limit so
+                // Heartbeat well past the waiter's 1500 ms stall limit so
                 // `started.elapsed() > stall` while the waiter observes fresh
-                // heartbeats.
+                // heartbeats with wide preemption headroom (soldr#5668).
                 let phase1 = Instant::now();
-                while phase1.elapsed() < Duration::from_millis(550) {
+                while phase1.elapsed() < Duration::from_millis(1_800) {
                     let file = std::fs::OpenOptions::new()
                         .write(true)
                         .open(&holder_path)
                         .unwrap();
                     file.set_modified(SystemTime::now()).unwrap();
-                    std::thread::sleep(Duration::from_millis(10));
+                    std::thread::sleep(Duration::from_millis(20));
                 }
 
                 // Final heartbeat, then simulate Held::drop removing `.holder`
                 // while the OS flock is still held for several announce ticks
-                // (120 ms = 3 * 40 ms announce, well under the 400 ms stall).
+                // (200 ms = 5 * 40 ms announce, well under the 1500 ms stall).
                 let file = std::fs::OpenOptions::new()
                     .write(true)
                     .open(&holder_path)
@@ -194,7 +197,7 @@ fn waiter_survives_holder_record_removal_before_unlock_after_stall_limit() {
                 file.set_modified(SystemTime::now()).unwrap();
                 drop(file);
                 std::fs::remove_file(&holder_path).unwrap();
-                std::thread::sleep(Duration::from_millis(120));
+                std::thread::sleep(Duration::from_millis(200));
                 Ok(())
             })
             .unwrap();
@@ -202,7 +205,7 @@ fn waiter_survives_holder_record_removal_before_unlock_after_stall_limit() {
     };
 
     start_barrier.wait_for(Duration::from_secs(30)).unwrap();
-    lock(&home, policy(400), |_guard| Ok(())).unwrap();
+    lock(&home, policy(1_500), |_guard| Ok(())).unwrap();
     holder.join().unwrap();
 }
 

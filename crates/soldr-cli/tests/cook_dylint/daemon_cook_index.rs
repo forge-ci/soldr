@@ -204,7 +204,9 @@ fn cook_lookup_recipe_miss_falls_back_to_newest_same_origin_artifact() {
         "cook a".to_string(),
     )
     .expect("CookRecord a");
-    std::thread::sleep(Duration::from_millis(2));
+    // Back-to-back record relies on the daemon's strictly monotonic cook
+    // timestamp rather than a racy 2ms sleep below Windows' 15.6ms clock tick
+    // (soldr#5668).
     cook_record(
         &sock,
         [6u8; 32],

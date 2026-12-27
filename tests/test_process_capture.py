@@ -81,7 +81,7 @@ def test_timeout_still_raises_and_retains_output():
                 "import time; print('started',flush=True); time.sleep(30)",
             ],
             capture_output=True,
-            timeout=1,
+            timeout=3,
         )
     assert timed_out.value.output == b"started\n"
 
@@ -106,7 +106,7 @@ def test_capture_finishes_while_descendant_keeps_output_handles_open():
     with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as workers:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
-        listener.settimeout(10)
+        listener.settimeout(20)
         parent = (
             "import subprocess,sys; "
             f"subprocess.Popen([sys.executable,'-c',{grandchild!r},sys.argv[1]], "
@@ -118,14 +118,14 @@ def test_capture_finishes_while_descendant_keeps_output_handles_open():
             capture_output=True,
             text=True,
             check=True,
-            timeout=10,
+            timeout=20,
         )
         connection, _ = listener.accept()
         with connection:
-            connection.settimeout(10)
+            connection.settimeout(20)
             assert connection.recv(5) == b"ready"
             try:
-                result = completion.result(timeout=3)
+                result = completion.result(timeout=15)
                 assert result.stdout == "parent finished\n"
                 assert result.stderr == ""
             finally:

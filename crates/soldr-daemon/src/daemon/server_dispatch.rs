@@ -715,7 +715,7 @@ where
                 channel,
                 rustc_version,
             };
-            let now_ms = current_unix_ms();
+            let now_ms = next_cook_unix_ms();
             let entry = CookEntry {
                 sha256,
                 size_bytes,
@@ -752,11 +752,30 @@ where
             let _ = state
                 .dbs
                 .cook
-                .run(move |db| cook_index::touch_in(db, &sha256, current_unix_ms()))
+                .run(move |db| cook_index::touch_in(db, &sha256, next_cook_unix_ms()))
                 .await;
         }
     }
     Ok(())
+}
+
+/// Strictly monotonic wall-clock milliseconds for cook-index entries so
+/// back-to-back `CookRecord` / `CookTouch` requests within the same OS clock
+/// tick (notably Windows' 15.6 ms timer resolution) preserve insertion order
+/// in same-origin fallback queries (soldr#5668).
+fn next_cook_unix_ms() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_COOK_UNIX_MS: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let prev = LAST_COOK_UNIX_MS.load(Ordering::Relaxed);
+        let next = current_unix_ms().max(prev.saturating_add(1));
+        if LAST_COOK_UNIX_MS
+            .compare_exchange_weak(prev, next, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
+        {
+            return next;
+        }
+    }
 }
 
 /// Hold an opaque embedded-service capacity guard for the lifetime of one

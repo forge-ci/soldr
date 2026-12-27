@@ -177,17 +177,17 @@ async fn active_store_pass_yields_promptly_on_shutdown_while_tracking_activity()
     });
 
     started_rx.await.unwrap();
-    let started = std::time::Instant::now();
     shutdown.request();
-    let outcome = waiter.await.unwrap();
+    // `release_tx` is not sent until below, so `waiter` returning here
+    // deterministically proves shutdown preempted the in-flight store pass
+    // without relying on a tight wall-clock threshold (soldr#5668).
+    let outcome = kernal_api::rt::tokio::time::timeout(Duration::from_secs(10), waiter)
+        .await
+        .expect("shutdown wait must return without waiting for the store pass")
+        .unwrap();
     assert!(
         outcome.is_none(),
         "store pass waiter must yield immediately on shutdown"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "shutdown wait must return promptly: {:?}",
-        started.elapsed()
     );
     assert!(
         activity.is_active(),

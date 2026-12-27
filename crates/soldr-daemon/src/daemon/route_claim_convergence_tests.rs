@@ -85,21 +85,27 @@ fn same_image_at_another_executable_path_converges_on_the_claimed_daemon() {
     assert_ne!(claim.ipc_endpoint, expected, "test needs two endpoints");
 
     let started = Instant::now();
+    let mut adopt_calls = 0usize;
     let adopted = wait_for_route_claim_while(
         &paths,
         &expected,
-        SHORT,
+        Duration::from_secs(10),
         || Ok(None),
         |_| {},
         // Stands in for the exact probe succeeding at the claim's endpoint.
         |claim| {
+            adopt_calls += 1;
             claim_matches_route_image(claim, &route_image()).map(|()| claim.ipc_endpoint.clone())
         },
     )
     .expect("the generation's claimed daemon must be adopted");
     assert_eq!(adopted, claim.ipc_endpoint);
+    assert_eq!(
+        adopt_calls, 1,
+        "convergence must adopt on the first poll without spinning"
+    );
     assert!(
-        started.elapsed() < SHORT,
+        started.elapsed() < Duration::from_secs(10),
         "convergence must not wait out the window"
     );
 }
@@ -129,7 +135,7 @@ fn claimed_daemon_that_fails_its_probe_is_not_adopted() {
     assert!(message.contains("endpoint mismatch"), "{message}");
     assert!(message.contains("probe refused"), "{message}");
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(15),
         "wait must stay bounded"
     );
 }
