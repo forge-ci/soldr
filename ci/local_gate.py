@@ -421,6 +421,12 @@ def checks(base: str | None = None) -> list[Check]:
             script("indirect_launch_ratchet.py"),
             Lane.GUARDS,
         ),
+        # Bidirectional zero-slack + version-gated ratchet against cache bypasses (#5675).
+        Check(
+            "Cache-bypass ratchet (#5675)",
+            script("no_cache_ratchet.py"),
+            Lane.GUARDS,
+        ),
         # soldr#5548 — enforce Python async typed-command boundary on migrated
         # async tool families (no sync public twins, no blocking waits/resolve).
         Check(
