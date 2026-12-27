@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Require the selected CI tier on one candidate before a PR may merge."""
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import argparse
@@ -11,10 +13,11 @@ import runpy
 import sys
 import time
 import urllib.request
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, cast
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -25,12 +28,15 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
 
 # Resolve the adapter from the same reviewed checkout as this policy.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
-COVERAGE = runpy.run_path(str(Path(__file__).with_name("ci_full_coverage.py")))
-SELECTOR = runpy.run_path(str(Path(__file__).with_name("ci_mode.py")))
-REASONS = runpy.run_path(str(Path(__file__).with_name("ci_failure_reasons.py")))
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+COVERAGE = runpy.run_path(str(_SCRIPTS_DIR / "ci_full_coverage.py"))
+SELECTOR = runpy.run_path(str(_SCRIPTS_DIR / "ci_mode.py"))
+REASONS = runpy.run_path(str(_SCRIPTS_DIR / "ci_failure_reasons.py"))
+PLAN = runpy.run_path(str(_SCRIPTS_DIR / "ci_plan.py"))
+DIAG = runpy.run_path(str(_SCRIPTS_DIR / "ci_summary_diagnostics.py"))
 SCHEMA = "fleet-ci-summary/v1"
 
 # Shared wall-clock budget for forge-quick runners (soldr#4545, forge-ci/ci.yml#724):
@@ -39,13 +45,14 @@ SCHEMA = "fleet-ci-summary/v1"
 SUMMARY_DEADLINE_SECONDS = 90.0
 CLEANUP_HEADROOM_SECONDS = 10.0
 HTTP_TIMEOUT_SECONDS = 15.0
+REPLACEMENT_LOOKUP_TIMEOUT_SECONDS = 5.0
 SETTLE_MAX_ATTEMPTS = 8
 SETTLE_SLEEP_SECONDS = 10.0
-_ACTIVE_DEADLINE: float | None = None
+_active_deadline: float | None = None
 
 
 def _remaining_seconds(deadline: float | None) -> float | None:
-    effective = _ACTIVE_DEADLINE if deadline is None else deadline
+    effective = _active_deadline if deadline is None else deadline
     if effective is None:
         return None
     return max(0.0, effective - time.monotonic())
@@ -62,22 +69,20 @@ def _request_timeout(
     return min(default, remaining)
 
 
-class _GitHubEvent(Enum):
-    PULL_REQUEST = "pull_request"
-    PUSH = "push"
-    WORKFLOW_DISPATCH = "workflow_dispatch"
-    MERGE_GROUP = "merge_group"
-    SCHEDULE = "schedule"
-    OTHER = "other"
-
-
-class _AuthorPermission(Enum):
-    ADMIN = "admin"
-    MAINTAIN = "maintain"
-    WRITE = "write"
-    READ = "read"
-    NONE = "none"
-    UNKNOWN = "unknown"
+_GitHubEvent = SELECTOR["_GitHubEvent"]
+_AuthorPermission = SELECTOR["_AuthorPermission"]
+_WRITER_PERMISSIONS = SELECTOR["_WRITER_PERMISSIONS"]
+_SUPPORTED_EVENTS = frozenset(
+    {
+        _GitHubEvent.PULL_REQUEST,
+        _GitHubEvent.PUSH,
+        _GitHubEvent.WORKFLOW_DISPATCH,
+        _GitHubEvent.MERGE_GROUP,
+        _GitHubEvent.SCHEDULE,
+    }
+)
+parse_github_event = SELECTOR["parse_github_event"]
+parse_author_permission = SELECTOR["parse_author_permission"]
 
 
 class _JobStatus(Enum):
@@ -92,44 +97,12 @@ class _JobConclusion(Enum):
     OTHER = "other"
 
 
-_WRITER_PERMISSIONS = frozenset(
-    {_AuthorPermission.WRITE, _AuthorPermission.MAINTAIN, _AuthorPermission.ADMIN}
-)
-_SUPPORTED_EVENTS = frozenset(
-    {
-        _GitHubEvent.PULL_REQUEST,
-        _GitHubEvent.PUSH,
-        _GitHubEvent.WORKFLOW_DISPATCH,
-        _GitHubEvent.MERGE_GROUP,
-        _GitHubEvent.SCHEDULE,
-    }
-)
-
-
-def parse_github_event(raw: object) -> _GitHubEvent:
-    if isinstance(raw, _GitHubEvent):
-        return raw
-    if isinstance(raw, str):
-        for member in _GitHubEvent:
-            if member is not _GitHubEvent.OTHER and member.value == raw:
-                return member
-    return _GitHubEvent.OTHER
-
-
-def parse_author_permission(raw: object) -> _AuthorPermission:
-    if isinstance(raw, _AuthorPermission):
-        return raw
-    if isinstance(raw, str):
-        for member in _AuthorPermission:
-            if member is not _AuthorPermission.UNKNOWN and member.value == raw:
-                return member
-    return _AuthorPermission.UNKNOWN
-
-
+# stringly: edge
 def parse_job_status(raw: object) -> _JobStatus:
     return _JobStatus.COMPLETED if raw == "completed" else _JobStatus.OTHER
 
 
+# stringly: edge
 def parse_job_conclusion(raw: object) -> _JobConclusion:
     if raw == "success":
         return _JobConclusion.SUCCESS
@@ -140,18 +113,65 @@ def parse_job_conclusion(raw: object) -> _JobConclusion:
     return _JobConclusion.OTHER
 
 
-def _has_python_tests(needs: JsonDocument) -> bool:
-    return needs.get("python-tests") is not None
-
-
 @dataclass(frozen=True)
 class JsonDocument:
     """A parsed JSON object whose schema the consumers validate field by field."""
 
-    fields: dict
+    fields: Any
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.fields.get(key, default)
+
+
+@dataclass(frozen=True)
+class SummaryEnv:
+    """All environment inputs parsed once at the CLI boundary."""
+
+    needs_raw: str
+    mode_input: str
+    docs_only: bool
+    event_name: str
+    event_path: str
+    author_permission: str
+    expected_sha: str
+    selected_sha: str
+    trusted: bool
+    skip_lint: bool
+    attempt_cancelled: bool
+    repository: str
+    run_id: str
+    run_attempt: str
+    server_url: str
+    github_ref: str
+    token: str
+    step_summary_path: str
+
+    def secrets(self) -> tuple[str, ...]:
+        return (self.token,) if self.token else ()
+
+
+def read_summary_env() -> SummaryEnv:
+    """Parse every summary environment variable once at entry."""
+    return SummaryEnv(
+        needs_raw=_env.require(EnvKey.CI_NEEDS_JSON),
+        mode_input=_env.get(EnvKey.CI_MODE, ""),
+        docs_only=_env.flag(EnvKey.DOCS_ONLY),
+        event_name=_env.get(EnvKey.GITHUB_EVENT_NAME, ""),
+        event_path=_env.get(EnvKey.GITHUB_EVENT_PATH, ""),
+        author_permission=_env.get(EnvKey.AUTHOR_PERMISSION, "unknown"),
+        expected_sha=_env.get(EnvKey.EXPECTED_SHA, ""),
+        selected_sha=_env.get(EnvKey.SELECTED_SHA, ""),
+        trusted=_env.flag(EnvKey.CI_TRUSTED),
+        skip_lint=_env.flag(EnvKey.CI_SKIP_LINT),
+        attempt_cancelled=_env.flag(EnvKey.CI_ATTEMPT_CANCELLED),
+        repository=_env.get(EnvKey.GITHUB_REPOSITORY, ""),
+        run_id=_env.get(EnvKey.GITHUB_RUN_ID, ""),
+        run_attempt=_env.get(EnvKey.GITHUB_RUN_ATTEMPT, ""),
+        server_url=_env.get(EnvKey.GITHUB_SERVER_URL, "https://github.com"),
+        github_ref=_env.get(EnvKey.GITHUB_REF, ""),
+        token=_env.get(EnvKey.GITHUB_TOKEN, ""),
+        step_summary_path=_env.get(EnvKey.GITHUB_STEP_SUMMARY, ""),
+    )
 
 
 class ExpectedBuildResult(Enum):
@@ -161,29 +181,52 @@ class ExpectedBuildResult(Enum):
     SKIPPED = "skipped"
 
 
-# stringly: edge
-def _is_path_scoped_minimal(mode: str, event_name: str) -> bool:
-    return mode == "minimal" and event_name in ("pull_request", "merge_group")
+_HOST_JOB_SERIAL = "build-linux-x64"
+_HOST_JOB_MQ = "build-linux-x64-mq"
 
 
 # stringly: edge
+def _parse_ci_mode_output_bool(needs: JsonDocument, key: str, *, default: bool) -> bool:
+    selector = needs.get("ci-mode")
+    if not isinstance(selector, Mapping):
+        return default
+    outputs = cast(Mapping[str, object], selector).get("outputs")
+    if not isinstance(outputs, Mapping):
+        return default
+    raw = cast(Mapping[str, object], outputs).get(key)
+    if not isinstance(raw, str):
+        return default
+    cleaned = raw.strip().lower()
+    if cleaned == "false":
+        return False
+    if cleaned == "true":
+        return True
+    return default
+
+
 def _parse_run_build_linux_x64(needs: JsonDocument) -> bool:
     """Read ci-mode's `run_build_linux_x64` output from `needs`; fail closed."""
-    selector = needs.get("ci-mode")
-    if not isinstance(selector, dict):
-        return True
-    outputs = selector.get("outputs")
-    if not isinstance(outputs, dict):
-        return True
-    raw = outputs.get("run_build_linux_x64")
-    if isinstance(raw, str) and raw.strip().lower() == "false":
-        return False
-    return True
+    return _parse_ci_mode_output_bool(needs, "run_build_linux_x64", default=True)
+
+
+def _parse_owner_unattested(needs: JsonDocument) -> bool:
+    return _parse_ci_mode_output_bool(needs, "owner_unattested", default=False)
+
+
+def _parse_raw_docs_only(needs: JsonDocument, *, fallback: bool) -> bool:
+    return _parse_ci_mode_output_bool(needs, "docs_only", default=fallback)
 
 
 # stringly: edge
 def _expected_build_wire(value: ExpectedBuildResult) -> str:
     return value.value
+
+
+# stringly: edge
+def _expected_from_plan(plan_expected: Any) -> ExpectedBuildResult:
+    if plan_expected is PLAN["ExpectedJobResult"].SKIPPED:
+        return ExpectedBuildResult.SKIPPED
+    return ExpectedBuildResult.SUCCESS
 
 
 # stringly: edge
@@ -195,9 +238,9 @@ def _unexpected_skipped_build_failure(
     failures: list[str] = []
     for job_name in (_HOST_JOB_SERIAL, _HOST_JOB_MQ):
         entry = needs.get(job_name)
-        if not isinstance(entry, dict):
+        if not isinstance(entry, Mapping):
             continue
-        state = entry.get("result")
+        state = cast(Mapping[str, object], entry).get("result")
         if state not in ("skipped", "success"):
             failures.append(f"{job_name}: {state or 'missing'}")
     return failures
@@ -211,17 +254,25 @@ def expected_build_linux_x64(
     run_build_linux_x64: bool = True,
 ) -> ExpectedBuildResult:
     """Return whether `build-linux-x64` is expected to succeed or be skipped."""
-    if _is_path_scoped_minimal(mode, event_name) and (
-        docs_only or not run_build_linux_x64
-    ):
-        return ExpectedBuildResult.SKIPPED
-    return ExpectedBuildResult.SUCCESS
+    try:
+        parsed_mode = PLAN["parse_ci_mode"](mode)
+    except ValueError:
+        return ExpectedBuildResult.SUCCESS
+    parsed_event = PLAN["parse_ci_event"](event_name)
+    plan_expected = PLAN["expected_build_linux_x64_result"](
+        mode=parsed_mode,
+        event=parsed_event,
+        effective_docs_only=docs_only,
+        run_build_linux_x64=run_build_linux_x64,
+    )
+    return _expected_from_plan(plan_expected)
 
 
-class Selection(TypedDict):
+@dataclass(frozen=True)
+class SelectionInputs:
     """The resolved mode and identity supplied by the workflow."""
 
-    mode: Any
+    mode_raw: str
     docs_only: bool
     event_name: str
     author_permission: str
@@ -230,66 +281,49 @@ class Selection(TypedDict):
     trusted: bool
     skip_lint: bool
     run_build_linux_x64: bool
-
-
-class SummaryEventKind(Enum):
-    PULL_REQUEST = "pull_request"
-    PUSH = "push"
-    MERGE_GROUP = "merge_group"
-    SCHEDULE = "schedule"
-    WORKFLOW_DISPATCH = "workflow_dispatch"
-    OTHER = "other"
-
-
-class SummaryModeKind(Enum):
-    MINIMAL = "minimal"
-    TEST = "test"
-    FULL = "full"
-    OTHER = "other"
-
-
-# stringly: edge
-def _parse_event_kind(raw: str) -> SummaryEventKind:
-    for member in SummaryEventKind:
-        if member is not SummaryEventKind.OTHER and member.value == raw:
-            return member
-    return SummaryEventKind.OTHER
-
-
-# stringly: edge
-def _parse_mode_kind(raw: str) -> SummaryModeKind:
-    for member in SummaryModeKind:
-        if member is not SummaryModeKind.OTHER and member.value == raw:
-            return member
-    return SummaryModeKind.OTHER
-
-
-_HOST_JOB_SERIAL = "build-linux-x64"
-_HOST_JOB_MQ = "build-linux-x64-mq"
-
-
-def _resolve_lint_and_build(
-    minimal_jobs: set[str],
-    docs_jobs: set[str],
-    *,
-    skip_lint: bool,
-    event_kind: SummaryEventKind,
-    mode_kind: SummaryModeKind,
-) -> set[str]:
-    lint_and_build = (
-        (minimal_jobs - {"lint"}) | docs_jobs if skip_lint else minimal_jobs
-    )
-    if (
-        event_kind is SummaryEventKind.MERGE_GROUP
-        and mode_kind is SummaryModeKind.MINIMAL
-        and _HOST_JOB_SERIAL in lint_and_build
-    ):
-        lint_and_build = (lint_and_build - {_HOST_JOB_SERIAL}) | {_HOST_JOB_MQ}
-    return lint_and_build
+    owner_unattested: bool = False
+    raw_docs_only: bool | None = None
 
 
 def _parse_mode(mode: Any) -> Any:
     return SELECTOR["parse_ci_mode"](mode)
+
+
+def build_required_job_plan(
+    adapter: JsonDocument,
+    full: JsonDocument,
+    *,
+    mode: Any,
+    docs_only: bool,
+    skip_lint: bool = False,
+    run_build_linux_x64: bool = True,
+    event_name: str = "",
+    owner_unattested: bool = False,
+    raw_docs_only: bool | None = None,
+) -> Any:
+    """Build the ONE unified `RequiredJobPlan` shared by validation and reporting (#5447)."""
+    contract = PLAN["parse_adapter_contract"](adapter.fields)
+    mode_str = mode.value if isinstance(mode, Enum) else str(mode)
+    parsed_mode = PLAN["parse_ci_mode"](mode_str)
+    parsed_event = PLAN["parse_ci_event"](event_name)
+    full_required: frozenset[str] = frozenset()
+    if parsed_mode is PLAN["CiModeKind"].FULL:
+        full_required = frozenset(
+            COVERAGE["required_jobs"](
+                COVERAGE["JsonDocument"](full.fields), skip_lint=False
+            )
+        )
+    return PLAN["compute_required_job_plan"](
+        adapter=contract,
+        full_required_jobs=full_required,
+        mode=parsed_mode,
+        event=parsed_event,
+        docs_only=docs_only,
+        skip_lint=skip_lint,
+        run_build_linux_x64=run_build_linux_x64,
+        owner_unattested=owner_unattested,
+        raw_docs_only=raw_docs_only,
+    )
 
 
 def required_jobs(
@@ -302,70 +336,22 @@ def required_jobs(
     *,
     event_name: str = "",
 ) -> set[str]:
-    """Adapters declare a meaningful minimal gate and nonempty test expansion.
-
-    `skip_lint` is ci-mode's GATE-010 output: the head is trusted AND every gate
-    mapped to the Lint job carries a stamp-valid `Ci-Attestation:` trailer. Only
-    then does the workflow skip `lint` and run the `lint-docs` stand-in, so only
-    then may the summary require `docs_jobs` instead of `minimal_jobs`. Using
-    `trusted` here required `lint-docs` from PRs where Lint actually ran, which
-    the workflow never starts (red summary on a green PR).
-
-    soldr#5442: `ci-mode` computes `docs_only` directly via `ci_plan.py`
-    (so `path-selection` is no longer a required policy prerequisite), and
-    minimal `merge_group` runs execute `build-linux-x64-mq` in parallel with
-    `lint` instead of waiting on `build-linux-x64`.
-    """
-    groups = {}
-    for name in ("minimal_jobs", "docs_jobs", "test_jobs"):
-        groups[name] = COVERAGE["required_jobs"](
-            COVERAGE["JsonDocument"](
-                {
-                    "schema_version": adapter.get("schema_version"),
-                    "required_jobs": adapter.get(name),
-                    "targets": [],
-                }
-            )
-        )
-    policy_jobs = {"ci-mode", "path-selection", "full-coverage"}
-    if any(group & policy_jobs for group in groups.values()):
-        raise ValueError("tier jobs cannot name policy prerequisites")
-    if not groups["test_jobs"] - groups["minimal_jobs"]:
-        raise ValueError("test tier must add jobs beyond minimal")
-    jobs = {"ci-mode"}
-    event_kind = _parse_event_kind(event_name)
-    mode_kind = _parse_mode_kind(mode)
-    lint_and_build = _resolve_lint_and_build(
-        groups["minimal_jobs"],
-        groups["docs_jobs"],
+    """Return the required job set from the unified `ci_plan.py` obligation planner."""
+    plan = build_required_job_plan(
+        adapter,
+        full,
+        mode=mode,
+        docs_only=docs_only,
         skip_lint=skip_lint,
-        event_kind=event_kind,
-        mode_kind=mode_kind,
+        run_build_linux_x64=not skip_build_linux_x64,
+        event_name=event_name,
     )
-    if mode_kind is SummaryModeKind.MINIMAL:
-        if docs_only:
-            return jobs | groups["docs_jobs"]
-        if skip_build_linux_x64:
-            lint_and_build = lint_and_build - {_HOST_JOB_SERIAL, _HOST_JOB_MQ}
-        return jobs | lint_and_build
-    if mode_kind is SummaryModeKind.TEST:
-        return jobs | lint_and_build | groups["test_jobs"]
-    if mode_kind is SummaryModeKind.FULL:
-        return (
-            jobs
-            | lint_and_build
-            | groups["test_jobs"]
-            | COVERAGE["required_jobs"](
-                COVERAGE["JsonDocument"](full.fields), skip_lint=skip_lint
-            )
-            | {"full-coverage"}
-        )
-    raise ValueError("missing or unknown CI mode")
+    return set(plan.required_jobs)
 
 
 def _event_mode_policy_failures(
-    parsed_event: _GitHubEvent,
-    parsed_permission: _AuthorPermission,
+    parsed_event: Any,
+    parsed_permission: Any,
     parsed_mode: Any,
     *,
     trusted: bool,
@@ -395,10 +381,6 @@ def _event_mode_policy_failures(
         ci_mode_enum.FULL,
     ):
         failures.append("merge queue requires the linux host lane or full CI")
-    # A trusted merge_group entry is ci-mode's merge-queue credit
-    # (forge-ci/ci.yml#538): the queue tree equals an attested PR head tree.
-    # Only writers can enqueue, and the event carries no PR author, so its
-    # permission is always "unknown" there and is not consulted.
     trusted_queue = (
         parsed_event is _GitHubEvent.MERGE_GROUP and parsed_mode is ci_mode_enum.MINIMAL
     )
@@ -410,6 +392,56 @@ def _event_mode_policy_failures(
     if trusted and not (trusted_pr or trusted_queue):
         failures.append("attested skip is limited to a writer's minimal PR")
     return failures
+
+
+def evaluate_summary_plan(
+    full: JsonDocument,
+    needs: JsonDocument,
+    plan: Any,
+    *,
+    mode: Any,
+    event_name: str,
+    author_permission: str,
+    expected_sha: str,
+    selected_sha: str,
+    trusted: bool = False,
+) -> list[str]:
+    """Evaluate one pre-computed `RequiredJobPlan` against `needs` and policy."""
+    ci_mode_enum = SELECTOR["CiMode"]
+    try:
+        parsed_mode = _parse_mode(mode)
+    except ValueError:
+        parsed_mode = None
+    failures = _event_mode_policy_failures(
+        parse_github_event(event_name),
+        parse_author_permission(author_permission),
+        parsed_mode,
+        trusted=trusted,
+    )
+    skip_build = plan.expected_build_linux_x64 is PLAN["ExpectedJobResult"].SKIPPED
+    failures += COVERAGE["coverage_failures"](
+        COVERAGE["JsonDocument"](
+            {
+                "schema_version": 1,
+                "required_jobs": plan.sorted_required_jobs(),
+                "targets": [],
+            }
+        ),
+        COVERAGE["JsonDocument"](needs.fields),
+        expected_sha=expected_sha,
+        selected_sha=selected_sha,
+    )
+    failures += _unexpected_skipped_build_failure(needs, skip_build=skip_build)
+    failures += [div.detail for div in plan.divergences]
+    if parsed_mode is ci_mode_enum.FULL:
+        failures += COVERAGE["coverage_failures"](
+            COVERAGE["JsonDocument"](full.fields),
+            COVERAGE["JsonDocument"](needs.fields),
+            expected_sha=expected_sha,
+            selected_sha=selected_sha,
+            skip_lint=False,
+        )
+    return sorted(set(failures))
 
 
 def summary_failures(
@@ -426,105 +458,71 @@ def summary_failures(
     trusted: bool = False,
     skip_lint: bool = False,
     run_build_linux_x64: bool = True,
+    owner_unattested: bool = False,
 ) -> list[str]:
-    ci_mode_enum = SELECTOR["CiMode"]
-    try:
-        parsed_mode = _parse_mode(mode)
-    except ValueError:
-        parsed_mode = None
-    failures = _event_mode_policy_failures(
-        parse_github_event(event_name),
-        parse_author_permission(author_permission),
-        parsed_mode,
-        trusted=trusted,
-    )
-    # This bit comes from reviewed ci-mode's attestation verifier. It is not
-    # evidence furnished by a PR artifact, and never replaces test/full cells.
-    build_expected = expected_build_linux_x64(
-        mode=mode,
-        event_name=event_name,
-        docs_only=docs_only,
-        run_build_linux_x64=run_build_linux_x64,
-    )
-    skip_build = build_expected is ExpectedBuildResult.SKIPPED
-    jobs = required_jobs(
+    plan = build_required_job_plan(
         adapter,
         full,
-        mode,
-        docs_only,
-        skip_lint,
-        skip_build_linux_x64=skip_build,
+        mode=mode,
+        docs_only=docs_only,
+        skip_lint=skip_lint,
+        run_build_linux_x64=run_build_linux_x64,
         event_name=event_name,
+        owner_unattested=owner_unattested,
     )
-    if _has_python_tests(needs):
-        jobs.add("python-tests")
-    failures += COVERAGE["coverage_failures"](
-        COVERAGE["JsonDocument"](
-            {"schema_version": 1, "required_jobs": sorted(jobs), "targets": []}
-        ),
-        COVERAGE["JsonDocument"](needs.fields),
+    return evaluate_summary_plan(
+        full,
+        needs,
+        plan,
+        mode=mode,
+        event_name=event_name,
+        author_permission=author_permission,
         expected_sha=expected_sha,
         selected_sha=selected_sha,
+        trusted=trusted,
     )
-    failures += _unexpected_skipped_build_failure(needs, skip_build=skip_build)
-    if parsed_mode is ci_mode_enum.FULL:
-        # Retain the canonical refusal of build-only/blocked execution cells.
-        failures += COVERAGE["coverage_failures"](
-            COVERAGE["JsonDocument"](full.fields),
-            COVERAGE["JsonDocument"](needs.fields),
-            expected_sha=expected_sha,
-            selected_sha=selected_sha,
-            skip_lint=skip_lint,
-        )
-    return sorted(set(failures))
 
 
-# Jobs that legitimately run after (or alongside) the summary: the summary is
-# their prerequisite, or they exist only to cancel an already-failing run.
 _AUDIT_EXEMPT_PREFIXES = ("CI summary", "Cancel run (", "End-of-queue cache janitor")
-# CI Pre must never be waited on (tests/test_ci_pre_workflow.py), so it may
-# still be running; once it has finished, its conclusion is audited like any.
 _AUDIT_UNORDERED_PREFIXES = ("CI Pre",)
 _AUDIT_OK_CONCLUSIONS = frozenset({_JobConclusion.SUCCESS, _JobConclusion.SKIPPED})
 _AUDIT_SUPERSEDABLE_CONCLUSIONS = {
     "CI Pre / Cache janitor": _JobConclusion.CANCELLED,
 }
+_AUDIT_SUPERSEDABLE_NAMES = frozenset(_AUDIT_SUPERSEDABLE_CONCLUSIONS)
 
 
 # stringly: edge
-def _has_runner_name_field(job: dict) -> bool:
-    return "runner_name" in job
+def _has_runner_name_field(job: object) -> bool:
+    return isinstance(job, Mapping) and "runner_name" in cast(Mapping[str, object], job)
 
 
-def starved_nightly_probe(job: dict, event_name: str) -> bool:
-    """Only an explicitly unassigned, unexecuted nightly probe is infrastructure.
-
-    Missing API fields are not evidence. A started or failed macOS job must
-    retain the ordinary failure verdict; PR and queue gates never relax.
-    """
+def starved_nightly_probe(job: object, event_name: str) -> bool:
+    """Only an explicitly unassigned, unexecuted nightly probe is infrastructure."""
+    if not isinstance(job, Mapping):
+        return False
+    job_map = cast(Mapping[str, object], job)
     return (
         parse_github_event(event_name) is _GitHubEvent.SCHEDULE
-        and job.get("name") == "reld live fetch (macos arm64)"
-        and parse_job_status(job.get("status")) is _JobStatus.COMPLETED
-        and parse_job_conclusion(job.get("conclusion")) is _JobConclusion.CANCELLED
-        and _has_runner_name_field(job)
-        and job["runner_name"] in (None, "")
-        and job.get("runner_id") == 0
-        and job.get("steps") == []
+        and job_map.get("name") == "reld live fetch (macos arm64)"
+        and parse_job_status(job_map.get("status")) is _JobStatus.COMPLETED
+        and parse_job_conclusion(job_map.get("conclusion")) is _JobConclusion.CANCELLED
+        and _has_runner_name_field(job_map)
+        and job_map["runner_name"] in (None, "")
+        and job_map.get("runner_id") == 0
+        and job_map.get("steps") == []
     )
 
 
-def run_attempt_failures(jobs: list[dict]) -> list[str]:
-    """Fail on any job of this run attempt that did not succeed (obs gate_jobs).
-
-    ``needs`` only reflects declared prerequisites; this audit lists every job
-    GitHub recorded for the attempt -- reusable-workflow children included --
-    so a failed or cancelled job cannot hide behind one aggregating context.
-    """
+def run_attempt_failures(jobs: Sequence[object]) -> list[str]:
+    """Fail on any job of this run attempt that did not succeed (obs gate_jobs)."""
     if not jobs:
         return ["run attempt job list is empty"]
-    failures = []
-    for job in jobs:
+    failures: list[str] = []
+    for raw_job in jobs:
+        if not isinstance(raw_job, Mapping):
+            continue
+        job = cast(Mapping[str, object], raw_job)
         name = str(job.get("name", ""))
         if name.startswith(_AUDIT_EXEMPT_PREFIXES):
             continue
@@ -541,39 +539,113 @@ def run_attempt_failures(jobs: list[dict]) -> list[str]:
     return failures
 
 
-_AUDIT_FAILED = re.compile(r"^job '(.+)' concluded failure$")
+_AUDIT_FAILED = re.compile(
+    r"^job '(.+)' concluded (?:failure|timed_out|startup_failure|action_required)$"
+)
 
 
-def explain_audit_failures(audit: list[str], jobs: list[dict]) -> list[str]:
-    """Append each failed job's cause (ci_failure_reasons.py) to its audit line.
+@dataclass(frozen=True)
+class ExplainedAudit:
+    """Audit lines enriched with bounded failure explanations."""
 
-    Diagnostic only: the same number of failures is returned, so the verdict
-    cannot change, and a missing explanation leaves the line as it was.
-    """
+    lines: list[str]
+    reasons: tuple[Any, ...]
+
+
+@dataclass(frozen=True)
+class LivePrLookup:
+    """Fresh pull-request payload and author permission fetched at summary time."""
+
+    event: JsonDocument | None
+    permission: str | None
+
+
+@dataclass(frozen=True)
+class EvaluationResult:
+    """Outcome of evaluating the unified plan and settled attempt jobs."""
+
+    plan: Any | None
+    failures: list[str]
+    infrastructure_jobs: list[str]
+    diagnostics: list[Any]
+    reason_pairs: tuple[Any, ...]
+    first_cause: Any | None
+    cancelled_siblings: tuple[str, ...]
+    cancellation_note: str
+
+
+def _explain_audit_detailed(
+    audit: list[str],
+    jobs: Sequence[object],
+    *,
+    deadline: float | None = None,
+    repository: str | None = None,
+    token: str | None = None,
+    run_id: str = "",
+    attempt: str = "",
+    server_url: str = "https://github.com",
+    write_summary: bool = True,
+) -> ExplainedAudit:
+    """Append each failed job's cause (ci_failure_reasons.py) to its audit line."""
     failed = {m.group(1) for line in audit if (m := _AUDIT_FAILED.match(line))}
     if not failed:
-        return audit
+        return ExplainedAudit(lines=audit, reasons=())
+    repo_val = (
+        _env.get(EnvKey.GITHUB_REPOSITORY, "") if repository is None else repository
+    )
+    tok_val = _env.get(EnvKey.GITHUB_TOKEN, "") if token is None else token
+    eff_deadline = _active_deadline if deadline is None else deadline
     try:
-        explanations = REASONS["explain"](
-            jobs,
-            _env.get(EnvKey.GITHUB_REPOSITORY, ""),
-            _env.get(EnvKey.GITHUB_TOKEN, ""),
-            failed=failed,
-        )
+        explain_fn = REASONS["explain"]
+        try:
+            explanations = explain_fn(
+                jobs,
+                repo_val,
+                tok_val,
+                failed=failed,
+                fetch=REASONS["fetch_log"],
+                deadline=eff_deadline,
+                cleanup_headroom=CLEANUP_HEADROOM_SECONDS,
+                run_id=run_id,
+                attempt=attempt,
+                server_url=server_url,
+                clock=time.monotonic,
+            )
+        except TypeError:
+            explanations = explain_fn(jobs, repo_val, tok_val, failed=failed)
     except Exception as error:  # never let diagnosis change the verdict
-        print(f"::warning::CI summary: could not explain failed jobs: {error}")
-        return audit
-    reasons = {item.job: item.detail for item in explanations}
-    write_step_summary(reasons)
-    explained = []
+        safe_err = DIAG["sanitize_diagnostic_text"](
+            str(error), secrets=(tok_val,) if tok_val else ()
+        )
+        print(f"::warning::CI summary: could not explain failed jobs: {safe_err}")
+        return ExplainedAudit(lines=audit, reasons=())
+    reason_lookup = {item.job: item.detail for item in explanations}
+    pairs = tuple(
+        DIAG["ReasonPair"](job=item.job, detail=item.detail) for item in explanations
+    )
+    if write_summary:
+        write_step_summary(reason_lookup)
+    explained: list[str] = []
     for line in audit:
         m = _AUDIT_FAILED.match(line)
-        reason = reasons.get(m.group(1)) if m else None
+        reason = reason_lookup.get(m.group(1)) if m else None
         explained.append(f"{line} -- {reason}" if reason else line)
-    return explained
+    return ExplainedAudit(lines=explained, reasons=pairs)
 
 
-def write_step_summary(reasons: dict[str, str]) -> None:
+def explain_audit_failures(
+    audit: list[str],
+    jobs: Sequence[object],
+    *,
+    deadline: float | None = None,
+) -> list[str]:
+    """Append each failed job's cause to its audit line and write step summary."""
+    return _explain_audit_detailed(
+        audit, jobs, deadline=deadline, write_summary=True
+    ).lines
+
+
+def write_step_summary(reasons: Mapping[str, str]) -> None:
     path = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
     if not path or not reasons:
         return
@@ -584,9 +656,18 @@ def write_step_summary(reasons: dict[str, str]) -> None:
         handle.write(f"## Why CI failed\n\n| Job | Cause |\n| --- | --- |\n{rows}\n")
 
 
-def list_run_attempt_jobs(repository: str, run_id: str, attempt: str, token: str):
+def append_step_summary_markdown(path: str, content: str) -> None:
+    if not path or not content:
+        return
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(content)
+
+
+def list_run_attempt_jobs(
+    repository: str, run_id: str, attempt: str, token: str
+) -> list[object]:
     """Every job of one run attempt, following pagination."""
-    jobs: list[dict] = []
+    jobs: list[object] = []
     page = 1
     while True:
         timeout = _request_timeout()
@@ -600,16 +681,66 @@ def list_run_attempt_jobs(repository: str, run_id: str, attempt: str, token: str
             },
         )
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = json.loads(response.read().decode("utf-8"))
-        batch = body.get("jobs", [])
+            body: Any = json.loads(response.read().decode("utf-8"))
+        batch = cast(list[object], body.get("jobs", []))
         jobs += batch
-        # total_count can lag the job records. Never let a stale count hide
-        # a full page's successor (and a failed job on that page).
         if not batch or (
             len(batch) < 100 and len(jobs) >= int(body.get("total_count", 0))
         ):
             return jobs
         page += 1
+
+
+def lookup_replacement_run(
+    repository: str,
+    run_id: str,
+    token: str,
+    *,
+    event_name: str = "",
+    head_sha: str = "",
+    deadline: float | None = None,
+) -> str:
+    """Best-effort lookup of a newer replacement workflow run for true supersession."""
+    if not repository or not run_id or not token:
+        return ""
+    try:
+        current_id = int(run_id)
+    except ValueError:
+        return ""
+    remaining = _remaining_seconds(deadline)
+    timeout = REPLACEMENT_LOOKUP_TIMEOUT_SECONDS
+    if remaining is not None:
+        budget = remaining - CLEANUP_HEADROOM_SECONDS
+        if budget <= 0.5:
+            return ""
+        timeout = min(REPLACEMENT_LOOKUP_TIMEOUT_SECONDS, budget)
+    try:
+        request = urllib.request.Request(
+            f"https://api.github.com/repos/{repository}/actions/runs?per_page=10",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            loaded: object = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(loaded, Mapping):
+        return ""
+    raw_runs = cast(Mapping[str, object], loaded).get("workflow_runs")
+    if not isinstance(raw_runs, list):
+        return ""
+    return cast(
+        str,
+        DIAG["pick_replacement_url"](
+            cast(list[object], raw_runs),
+            current_id=current_id,
+            event_name=event_name,
+            head_sha=head_sha,
+        ),
+    )
 
 
 def settled_run_attempt_jobs(
@@ -619,26 +750,22 @@ def settled_run_attempt_jobs(
     token: str,
     *,
     deadline: float | None = None,
-):
-    """Refresh stale job states before auditing; CI Pre is never waited on.
-
-    Empty lists and unfinished jobs get bounded retries within the shared
-    deadline (leaving cleanup headroom for forge-quick's 120 s watchdog).
-    Exhaustion returns the last snapshot for the normal fail-closed audit;
-    an unfinished job never becomes a successful job.
-    """
-    global _ACTIVE_DEADLINE
-    prev_deadline = _ACTIVE_DEADLINE
+) -> list[object]:
+    """Refresh stale job states before auditing; CI Pre is never waited on."""
+    global _active_deadline
+    prev_deadline = _active_deadline
     if deadline is not None:
-        _ACTIVE_DEADLINE = deadline
+        _active_deadline = deadline
     try:
         for number in range(1, SETTLE_MAX_ATTEMPTS + 1):
             jobs = list_run_attempt_jobs(repository, run_id, attempt, token)
             pending = [
-                str(job.get("name", ""))
+                str(cast(Mapping[str, object], job).get("name", ""))
                 for job in jobs
-                if parse_job_status(job.get("status")) is not _JobStatus.COMPLETED
-                and not str(job.get("name", "")).startswith(
+                if isinstance(job, Mapping)
+                and parse_job_status(cast(Mapping[str, object], job).get("status"))
+                is not _JobStatus.COMPLETED
+                and not str(cast(Mapping[str, object], job).get("name", "")).startswith(
                     _AUDIT_EXEMPT_PREFIXES + _AUDIT_UNORDERED_PREFIXES
                 )
             ]
@@ -664,11 +791,11 @@ def settled_run_attempt_jobs(
                 time.sleep(SETTLE_SLEEP_SECONDS)
         raise AssertionError("unreachable job listing attempt")
     finally:
-        _ACTIVE_DEADLINE = prev_deadline
+        _active_deadline = prev_deadline
 
 
 def current_selection_failures(
-    event: dict | None,
+    event: object,
     *,
     mode: Any,
     selected_sha: str,
@@ -694,7 +821,7 @@ def current_selection_failures(
         parsed_mode = _parse_mode(mode)
     except ValueError:
         parsed_mode = None
-    failures = []
+    failures: list[str] = []
     if selected_sha.lower() != current_sha:
         failures.append("selected candidate is not the current PR head")
     ranks = {
@@ -730,27 +857,18 @@ def force_cancel_run(repository: str, run_id: str, token: str) -> None:
         pass
 
 
-# How long to wait for GitHub to cancel this job before failing closed.
-# Bounded to fit forge-quick's 120 s wall-clock watchdog (soldr#4545, ci.yml#724).
 CANCEL_GRACE_SECONDS = 30
 
 
 def conclude_cancelled_attempt(*, deadline: float | None = None) -> int:
-    """Turn this job into `cancelled` for a cancelled (e.g. superseded) attempt.
-
-    `always()` still runs the summary after the run is cancelled, and the jobs
-    it judges -- ci-mode included -- are cancelled with empty outputs. Judging
-    them would report FAILURE on the head for a change nobody found faulty and
-    leave a red required context beside the newer, healthy attempt; succeeding
-    would be a false pass. The honest verdict is the attempt's own: cancelled.
-    If GitHub does not cancel this job in time, fail closed.
-    """
+    """Turn this job into `cancelled` for a cancelled (e.g. superseded) attempt."""
     print("::warning::CI summary: run attempt was cancelled; concluding cancelled")
+    token = _env.get(EnvKey.GITHUB_TOKEN, "")
     try:
         force_cancel_run(
             _env.get(EnvKey.GITHUB_REPOSITORY, ""),
             _env.get(EnvKey.GITHUB_RUN_ID, ""),
-            _env.get(EnvKey.GITHUB_TOKEN, ""),
+            token,
         )
         remaining = _remaining_seconds(deadline)
         grace = (
@@ -764,235 +882,612 @@ def conclude_cancelled_attempt(*, deadline: float | None = None) -> int:
         if grace > 0.0:
             time.sleep(grace)
     except (OSError, ValueError) as error:
-        print(f"::error::CI summary failed: cannot cancel the attempt: {error}")
+        safe = DIAG["sanitize_diagnostic_text"](
+            str(error), secrets=(token,) if token else ()
+        )
+        print(f"::error::CI summary failed: cannot cancel the attempt: {safe}")
         return 1
     print("::error::CI summary failed: the cancelled attempt was not cancelled")
     return 1
 
 
-def cancelled_attempt_result(
-    needs: JsonDocument, *, deadline: float | None = None
-) -> int | None:
-    """Recognize selector cancellation before validating its missing outputs.
+def _build_candidate_identity(env: SummaryEnv, event_doc: JsonDocument | None) -> Any:
+    return DIAG["build_candidate_identity"](
+        event_name=env.event_name,
+        expected_sha=env.expected_sha,
+        selected_sha=env.selected_sha,
+        github_ref=env.github_ref,
+        event_fields=event_doc.fields if event_doc is not None else None,
+    )
 
-    A cancellation flag alone must never mask a failing required job, including
-    reusable-workflow children visible only in the attempt's complete API list.
-    """
+
+def _enrich_required_job_failures(
+    session: SummarySession,
+    *,
+    failures: list[str],
+    plan: Any,
+    attempt_jobs: Sequence[object],
+) -> Any:
+    return DIAG["enrich_required_job_failures"](
+        failures=failures,
+        required_job_ids=plan.sorted_required_jobs(),
+        mode_label=PLAN["ci_mode_wire"](plan.mode),
+        skip_lint=plan.skip_lint,
+        needs=session.needs.fields,
+        attempt_jobs=attempt_jobs,
+        run_ctx=session.run_ctx,
+        candidate=session.candidate,
+        secrets=session.summary_env.secrets(),
+    )
+
+
+@dataclass(frozen=True)
+class SummarySession:
+    """Loaded contract documents, environment, and run context for one CLI invocation."""
+
+    adapter: JsonDocument
+    full: JsonDocument
+    adapter_raw: bytes
+    full_raw: bytes
+    summary_env: SummaryEnv
+    needs: JsonDocument
+    run_ctx: Any
+    candidate: Any
+    report_path: Path | None = None
+
+
+def _write_summary_report(
+    session: SummarySession,
+    *,
+    inputs: SelectionInputs,
+    selector_permission: str,
+    current_event: JsonDocument | None,
+    result: EvaluationResult,
+) -> None:
+    if session.report_path is None:
+        return
+    plan = result.plan
+    build_expected = (
+        _expected_from_plan(plan.expected_build_linux_x64)
+        if plan is not None
+        else ExpectedBuildResult.SUCCESS
+    )
+    jobs: list[str] = plan.sorted_required_jobs() if plan is not None else []
+    pr_snap = DIAG["extract_pr_head_and_labels"](
+        current_event.fields if current_event is not None else None
+    )
+    report = {
+        "schema": SCHEMA,
+        "mode": inputs.mode_raw,
+        "docs_only": inputs.docs_only,
+        "event_name": inputs.event_name,
+        "author_permission": inputs.author_permission,
+        "expected_sha": inputs.expected_sha,
+        "selected_sha": inputs.selected_sha,
+        "trusted": inputs.trusted,
+        "skip_lint": inputs.skip_lint,
+        "run_build_linux_x64": inputs.run_build_linux_x64,
+        "candidate_kind": DIAG["candidate_kind_wire"](session.candidate.kind),
+        "candidate_label": session.candidate.label(),
+        "run_url": session.run_ctx.attempt_url(),
+        "expected_build_linux_x64": _expected_build_wire(build_expected),
+        "selector_author_permission": selector_permission,
+        "current_pr_head": pr_snap.head_sha,
+        "current_pr_labels": pr_snap.labels,
+        "adapter_sha256": hashlib.sha256(session.adapter_raw).hexdigest(),
+        "manifest_sha256": hashlib.sha256(session.full_raw).hexdigest(),
+        "required_jobs": jobs,
+        "outcomes": {
+            job: (
+                session.needs.fields[job].get("result", "missing")
+                if isinstance(session.needs.get(job), Mapping)
+                else "missing"
+            )
+            for job in jobs
+        },
+        "failures": result.failures,
+        "diagnostics": [d.to_json_obj() for d in result.diagnostics],
+        "first_cause": DIAG["format_first_cause_json"](result.first_cause),
+        "cancelled_siblings": list(result.cancelled_siblings),
+        "infrastructure_jobs": result.infrastructure_jobs,
+        "success": not result.failures and not result.infrastructure_jobs,
+    }
+    session.report_path.write_text(
+        json.dumps(report, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def _try_build_plan_for_cancelled(session: SummarySession) -> Any | None:
+    if not session.summary_env.mode_input:
+        return None
+    try:
+        return build_required_job_plan(
+            session.adapter,
+            session.full,
+            mode=session.summary_env.mode_input,
+            docs_only=session.summary_env.docs_only,
+            skip_lint=session.summary_env.skip_lint,
+            run_build_linux_x64=_parse_run_build_linux_x64(session.needs),
+            event_name=session.summary_env.event_name,
+            owner_unattested=_parse_owner_unattested(session.needs),
+        )
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def _emit_cancelled_primary_failure(
+    session: SummarySession,
+    *,
+    analysis: Any,
+    attempt_jobs: Sequence[object],
+    list_error: str,
+    deadline: float | None,
+) -> int:
+    senv = session.summary_env
+    secrets = senv.secrets()
+    primary_lines = DIAG["format_primary_audit_lines"](analysis)
+    if not attempt_jobs and not list_error:
+        primary_lines.append("run attempt job list is empty")
+    if list_error:
+        primary_lines.append(list_error)
+    explained_result = _explain_audit_detailed(
+        primary_lines,
+        attempt_jobs,
+        deadline=deadline,
+        repository=senv.repository,
+        token=senv.token,
+        run_id=senv.run_id,
+        attempt=senv.run_attempt,
+        server_url=senv.server_url,
+        write_summary=False,
+    )
+    note = DIAG["cancellation_context_note"](analysis)
+    final_failures = [
+        DIAG["sanitize_diagnostic_text"](line, secrets=secrets)
+        for line in explained_result.lines
+    ]
+    if note:
+        final_failures.append(DIAG["sanitize_diagnostic_text"](note, secrets=secrets))
+    inputs = SelectionInputs(
+        mode_raw=senv.mode_input,
+        docs_only=senv.docs_only,
+        event_name=senv.event_name,
+        author_permission=senv.author_permission,
+        expected_sha=senv.expected_sha,
+        selected_sha=senv.selected_sha,
+        trusted=senv.trusted,
+        skip_lint=senv.skip_lint,
+        run_build_linux_x64=_parse_run_build_linux_x64(session.needs),
+        owner_unattested=_parse_owner_unattested(session.needs),
+    )
+    result = EvaluationResult(
+        plan=_try_build_plan_for_cancelled(session),
+        failures=final_failures,
+        infrastructure_jobs=[],
+        diagnostics=[],
+        reason_pairs=explained_result.reasons,
+        first_cause=analysis.first_cause,
+        cancelled_siblings=analysis.cancelled_siblings,
+        cancellation_note=note
+        or "Run was cancelled after a primary job failure; original cause retained.",
+    )
+    _write_summary_report(
+        session,
+        inputs=inputs,
+        selector_permission=senv.author_permission,
+        current_event=None,
+        result=result,
+    )
+    md = DIAG["render_step_summary_markdown"](
+        candidate=session.candidate,
+        run_ctx=session.run_ctx,
+        required_diagnostics=[],
+        failure_reasons=result.reason_pairs,
+        divergences=[],
+        cancellation_note=result.cancellation_note,
+        secrets=secrets,
+    )
+    append_step_summary_markdown(senv.step_summary_path, md)
+    for failure in final_failures:
+        print(f"::error::CI summary failed: {failure}")
+    return 1
+
+
+def cancelled_attempt_result(
+    needs: JsonDocument,
+    *,
+    deadline: float | None = None,
+    session: SummarySession | None = None,
+) -> int | None:
+    """Handle cancelled attempts with settlement, first-cause retention, and reporting (#5448)."""
+    eff_env = session.summary_env if session is not None else read_summary_env()
     selector = needs.get("ci-mode", {})
     cancelled_selector = (
-        isinstance(selector, dict)
-        and parse_job_conclusion(selector.get("result")) is _JobConclusion.CANCELLED
-        and selector.get("outputs") == {}
-        and not _env.get(EnvKey.CI_MODE, "")
+        isinstance(selector, Mapping)
+        and parse_job_conclusion(cast(Mapping[str, object], selector).get("result"))
+        is _JobConclusion.CANCELLED
+        and cast(Mapping[str, object], selector).get("outputs") == {}
+        and not eff_env.mode_input
     )
-    if not cancelled_selector and not _env.flag(EnvKey.CI_ATTEMPT_CANCELLED):
+    if not cancelled_selector and not eff_env.attempt_cancelled:
         return None
-    allowed_cancelled = _AUDIT_OK_CONCLUSIONS | {_JobConclusion.CANCELLED}
-    failures = [
-        f"job {name!r} concluded {value.get('result')}"
-        for name, value in needs.fields.items()
-        if parse_job_conclusion(value.get("result")) not in allowed_cancelled
-    ]
+
+    eff_session = session or SummarySession(
+        adapter=JsonDocument({}),
+        full=JsonDocument({}),
+        adapter_raw=b"",
+        full_raw=b"",
+        summary_env=eff_env,
+        needs=needs,
+        run_ctx=DIAG["RunContext"](
+            repository=eff_env.repository,
+            run_id=eff_env.run_id,
+            run_attempt=eff_env.run_attempt,
+            server_url=eff_env.server_url,
+        ),
+        candidate=_build_candidate_identity(eff_env, None),
+        report_path=None,
+    )
+    secrets = eff_env.secrets()
+
+    attempt_jobs: list[object] = []
+    list_error = ""
     try:
-        jobs = list_run_attempt_jobs(
-            _env.get(EnvKey.GITHUB_REPOSITORY, ""),
-            _env.get(EnvKey.GITHUB_RUN_ID, ""),
-            _env.get(EnvKey.GITHUB_RUN_ATTEMPT, ""),
-            _env.get(EnvKey.GITHUB_TOKEN, ""),
-        )
-        # Only cancelled jobs are expected in a cancelled attempt. Preserve all
-        # other audit failures, including empty lists and unfinished jobs.
-        failures += run_attempt_failures(
-            [
-                (
-                    {**job, "conclusion": "skipped"}
-                    if parse_job_conclusion(job.get("conclusion"))
-                    is _JobConclusion.CANCELLED
-                    else job
-                )
-                for job in jobs
-            ]
+        attempt_jobs = settled_run_attempt_jobs(
+            eff_env.repository,
+            eff_env.run_id,
+            eff_env.run_attempt,
+            eff_env.token,
+            deadline=deadline,
         )
     except (OSError, ValueError) as error:
-        failures.append(f"cannot list run attempt jobs: {error}")
-    if failures:
-        for failure in failures:
-            print(f"::error::CI summary failed: {failure}")
-        return 1
+        list_error = DIAG["sanitize_diagnostic_text"](
+            f"cannot list run attempt jobs: {error}", secrets=secrets
+        )
+
+    analysis = DIAG["analyze_cancellation"](
+        needs=needs.fields,
+        attempt_jobs=attempt_jobs,
+        run_ctx=eff_session.run_ctx,
+        exempt_prefixes=_AUDIT_EXEMPT_PREFIXES,
+        unordered_prefixes=_AUDIT_UNORDERED_PREFIXES,
+        supersedable_jobs=_AUDIT_SUPERSEDABLE_NAMES,
+    )
+    if analysis.has_primary_failure or list_error or not attempt_jobs:
+        return _emit_cancelled_primary_failure(
+            eff_session,
+            analysis=analysis,
+            attempt_jobs=attempt_jobs,
+            list_error=list_error,
+            deadline=deadline,
+        )
+
+    replacement_url = lookup_replacement_run(
+        eff_env.repository,
+        eff_env.run_id,
+        eff_env.token,
+        event_name=eff_env.event_name,
+        head_sha=eff_env.expected_sha,
+        deadline=deadline,
+    )
+    attempt_url = eff_session.run_ctx.attempt_url()
+    details: list[str] = [
+        f"candidate={eff_session.candidate.label()} "
+        f"({DIAG['candidate_kind_wire'](eff_session.candidate.kind)})",
+        "no required job failed (superseded or manually cancelled)",
+    ]
+    if attempt_url:
+        details.append(f"attempt={attempt_url}")
+    if replacement_url:
+        details.append(f"replacement={replacement_url}")
+    print(f"::notice::CI summary cancellation: {'; '.join(details)}")
     return conclude_cancelled_attempt(deadline=deadline)
 
 
+def _load_event_doc(event_path: str) -> JsonDocument | None:
+    if not event_path:
+        return None
+    try:
+        loaded: object = json.loads(Path(event_path).read_text(encoding="utf-8"))
+        return JsonDocument(loaded) if isinstance(loaded, Mapping) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _lookup_live_pr_state(
+    event_doc: JsonDocument | None,
+    env: SummaryEnv,
+    *,
+    deadline: float,
+) -> LivePrLookup:
+    if event_doc is None:
+        return LivePrLookup(event=None, permission=None)
+    try:
+        timeout = _request_timeout(deadline, default=20.0)
+        lookup_pr = SELECTOR["lookup_current_pull_request"]
+        try:
+            current_event = lookup_pr(
+                event_doc.fields, env.repository, env.token, timeout=timeout
+            )
+        except TypeError:
+            current_event = lookup_pr(event_doc.fields, env.repository, env.token)
+        if current_event is None:
+            return LivePrLookup(event=None, permission=None)
+        timeout = _request_timeout(deadline, default=20.0)
+        lookup_perm = SELECTOR["lookup_author_permission"]
+        try:
+            permission = lookup_perm(
+                current_event, env.repository, env.token, timeout=timeout
+            )
+        except TypeError:
+            permission = lookup_perm(current_event, env.repository, env.token)
+        return LivePrLookup(event=JsonDocument(current_event), permission=permission)
+    except (OSError, ValueError):
+        return LivePrLookup(event=None, permission=None)
+
+
+def _evaluate_live_summary(
+    session: SummarySession,
+    *,
+    inputs: SelectionInputs,
+    current_event: JsonDocument | None,
+    deadline: float,
+) -> EvaluationResult:
+    current_failures: list[str] = []
+    if parse_github_event(inputs.event_name) is _GitHubEvent.PULL_REQUEST:
+        aliases = SELECTOR["label_aliases_from_adapter"](
+            {
+                "schema_version": session.adapter.get("schema_version"),
+                "label_aliases": session.adapter.get("label_aliases", {}),
+            }
+        )
+        current_failures = current_selection_failures(
+            current_event.fields if current_event is not None else None,
+            mode=inputs.mode_raw,
+            selected_sha=inputs.selected_sha,
+            permission=inputs.author_permission,
+            aliases=aliases,
+        )
+    plan = build_required_job_plan(
+        session.adapter,
+        session.full,
+        mode=inputs.mode_raw,
+        docs_only=inputs.docs_only,
+        skip_lint=inputs.skip_lint,
+        run_build_linux_x64=inputs.run_build_linux_x64,
+        event_name=inputs.event_name,
+        owner_unattested=inputs.owner_unattested,
+        raw_docs_only=inputs.raw_docs_only,
+    )
+    failures = evaluate_summary_plan(
+        session.full,
+        session.needs,
+        plan,
+        mode=inputs.mode_raw,
+        event_name=inputs.event_name,
+        author_permission=inputs.author_permission,
+        expected_sha=inputs.expected_sha,
+        selected_sha=inputs.selected_sha,
+        trusted=inputs.trusted,
+    )
+    failures += current_failures
+    return _audit_and_enrich(
+        session, plan=plan, inputs=inputs, failures=failures, deadline=deadline
+    )
+
+
+def _audit_and_enrich(
+    session: SummarySession,
+    *,
+    plan: Any,
+    inputs: SelectionInputs,
+    failures: list[str],
+    deadline: float,
+) -> EvaluationResult:
+    senv = session.summary_env
+    secrets = senv.secrets()
+    try:
+        attempt_jobs = settled_run_attempt_jobs(
+            senv.repository,
+            senv.run_id,
+            senv.run_attempt,
+            senv.token,
+            deadline=deadline,
+        )
+    except (OSError, ValueError) as error:
+        enriched = _enrich_required_job_failures(
+            session, failures=failures, plan=plan, attempt_jobs=[]
+        )
+        safe_err = DIAG["sanitize_diagnostic_text"](str(error), secrets=secrets)
+        return EvaluationResult(
+            plan=plan,
+            failures=[*enriched.lines, f"cannot list run attempt jobs: {safe_err}"],
+            infrastructure_jobs=[],
+            diagnostics=enriched.diagnostics,
+            reason_pairs=(),
+            first_cause=None,
+            cancelled_siblings=(),
+            cancellation_note="",
+        )
+
+    infrastructure_jobs = [
+        str(cast(Mapping[str, object], job)["name"])
+        for job in attempt_jobs
+        if isinstance(job, Mapping)
+        and starved_nightly_probe(cast(object, job), inputs.event_name)
+    ]
+    adjusted_jobs: list[object] = [
+        (
+            {**cast(Mapping[str, object], job), "conclusion": "skipped"}
+            if isinstance(job, Mapping)
+            and starved_nightly_probe(cast(object, job), inputs.event_name)
+            else job
+        )
+        for job in attempt_jobs
+    ]
+    analysis = DIAG["analyze_cancellation"](
+        needs=session.needs.fields,
+        attempt_jobs=adjusted_jobs,
+        run_ctx=session.run_ctx,
+        exempt_prefixes=_AUDIT_EXEMPT_PREFIXES,
+        unordered_prefixes=_AUDIT_UNORDERED_PREFIXES,
+        supersedable_jobs=_AUDIT_SUPERSEDABLE_NAMES,
+    )
+    first_cause = analysis.first_cause if analysis.has_primary_failure else None
+    cancelled_siblings: tuple[str, ...] = ()
+    cancellation_note = ""
+    if analysis.has_primary_failure and analysis.cancelled_siblings:
+        cancelled_siblings = analysis.cancelled_siblings
+        cancellation_note = DIAG["cancellation_context_note"](analysis)
+        audit = DIAG["format_primary_audit_lines"](analysis)
+        failures = [f for f in failures if ": cancelled (" not in f]
+    else:
+        audit = run_attempt_failures(adjusted_jobs)
+
+    explained = _explain_audit_detailed(
+        audit,
+        attempt_jobs,
+        deadline=deadline,
+        repository=senv.repository,
+        token=senv.token,
+        run_id=senv.run_id,
+        attempt=senv.run_attempt,
+        server_url=senv.server_url,
+        write_summary=False,
+    )
+    enriched = _enrich_required_job_failures(
+        session, failures=failures, plan=plan, attempt_jobs=attempt_jobs
+    )
+    final_failures = list(enriched.lines) + [
+        DIAG["sanitize_diagnostic_text"](line, secrets=secrets)
+        for line in explained.lines
+    ]
+    if cancellation_note:
+        final_failures.append(
+            DIAG["sanitize_diagnostic_text"](cancellation_note, secrets=secrets)
+        )
+    return EvaluationResult(
+        plan=plan,
+        failures=final_failures,
+        infrastructure_jobs=infrastructure_jobs,
+        diagnostics=enriched.diagnostics,
+        reason_pairs=explained.reasons,
+        first_cause=first_cause,
+        cancelled_siblings=cancelled_siblings,
+        cancellation_note=cancellation_note,
+    )
+
+
 def main() -> int:
-    global _ACTIVE_DEADLINE
+    global _active_deadline
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adapter", type=Path, required=True)
     parser.add_argument("--full-contract", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
-    prev_deadline = _ACTIVE_DEADLINE
+    prev_deadline = _active_deadline
     deadline = time.monotonic() + SUMMARY_DEADLINE_SECONDS
-    _ACTIVE_DEADLINE = deadline
+    _active_deadline = deadline
     try:
         adapter_raw = args.adapter.read_bytes()
         full_raw = args.full_contract.read_bytes()
-        adapter = JsonDocument(json.loads(adapter_raw))
-        full = JsonDocument(json.loads(full_raw))
-        needs = JsonDocument(json.loads(_env.require(EnvKey.CI_NEEDS_JSON)))
-        cancelled = cancelled_attempt_result(needs, deadline=deadline)
+        env = read_summary_env()
+        needs = JsonDocument(json.loads(env.needs_raw))
+        event_doc = _load_event_doc(env.event_path)
+        session = SummarySession(
+            adapter=JsonDocument(json.loads(adapter_raw)),
+            full=JsonDocument(json.loads(full_raw)),
+            adapter_raw=adapter_raw,
+            full_raw=full_raw,
+            summary_env=env,
+            needs=needs,
+            run_ctx=DIAG["RunContext"](
+                repository=env.repository,
+                run_id=env.run_id,
+                run_attempt=env.run_attempt,
+                server_url=env.server_url,
+            ),
+            candidate=_build_candidate_identity(env, event_doc),
+            report_path=args.report,
+        )
+        cancelled = cancelled_attempt_result(needs, deadline=deadline, session=session)
         if cancelled is not None:
             return cancelled
-        inputs: Selection = {
-            "mode": _env.get(EnvKey.CI_MODE, ""),
-            "docs_only": _env.flag(EnvKey.DOCS_ONLY),
-            "event_name": _env.get(EnvKey.GITHUB_EVENT_NAME, ""),
-            "author_permission": _env.get(EnvKey.AUTHOR_PERMISSION, "unknown"),
-            "expected_sha": _env.get(EnvKey.EXPECTED_SHA, ""),
-            "selected_sha": _env.get(EnvKey.SELECTED_SHA, ""),
-            "trusted": _env.flag(EnvKey.CI_TRUSTED),
-            "skip_lint": _env.flag(EnvKey.CI_SKIP_LINT),
-            "run_build_linux_x64": _parse_run_build_linux_x64(needs),
-        }
-        infrastructure_jobs = []
-        selector_permission = inputs["author_permission"]
-        current_event = None
-        current_failures = []
-        if inputs["event_name"] == "pull_request":
-            # A failed-job rerun can reuse ci-mode's outputs from an earlier
-            # attempt. The merge decision must use permission at summary time.
-            try:
-                event = json.loads(
-                    Path(_env.get(EnvKey.GITHUB_EVENT_PATH, "")).read_text(
-                        encoding="utf-8"
-                    )
-                )
-                current_event = (
-                    SELECTOR["lookup_current_pull_request"](
-                        event,
-                        _env.get(EnvKey.GITHUB_REPOSITORY, ""),
-                        _env.get(EnvKey.GITHUB_TOKEN, ""),
-                    )
-                    if isinstance(event, dict)
-                    else None
-                )
-                permission = (
-                    SELECTOR["lookup_author_permission"](
-                        current_event,
-                        _env.get(EnvKey.GITHUB_REPOSITORY, ""),
-                        _env.get(EnvKey.GITHUB_TOKEN, ""),
-                    )
-                    if current_event is not None
-                    else None
-                )
-            except (OSError, ValueError):
-                permission = None
-            inputs["author_permission"] = permission or "unknown"
+
+        selector_permission = env.author_permission
+        current_event: JsonDocument | None = None
+        effective_permission = selector_permission
+        if parse_github_event(env.event_name) is _GitHubEvent.PULL_REQUEST:
+            live_pr = _lookup_live_pr_state(event_doc, env, deadline=deadline)
+            current_event = live_pr.event
+            effective_permission = live_pr.permission or "unknown"
+
+        inputs = SelectionInputs(
+            mode_raw=env.mode_input,
+            docs_only=env.docs_only,
+            event_name=env.event_name,
+            author_permission=effective_permission,
+            expected_sha=env.expected_sha,
+            selected_sha=env.selected_sha,
+            trusted=env.trusted,
+            skip_lint=env.skip_lint,
+            run_build_linux_x64=_parse_run_build_linux_x64(needs),
+            owner_unattested=_parse_owner_unattested(needs),
+            raw_docs_only=_parse_raw_docs_only(needs, fallback=env.docs_only),
+        )
         try:
-            if inputs["event_name"] == "pull_request":
-                aliases = SELECTOR["label_aliases_from_adapter"](
-                    {
-                        "schema_version": adapter.get("schema_version"),
-                        "label_aliases": adapter.get("label_aliases", {}),
-                    }
-                )
-                current_failures = current_selection_failures(
-                    current_event,
-                    mode=inputs["mode"],
-                    selected_sha=inputs["selected_sha"],
-                    permission=inputs["author_permission"],
-                    aliases=aliases,
-                )
-            failures = summary_failures(adapter, full, needs, **inputs)
-            failures += current_failures
-            try:
-                attempt_jobs = settled_run_attempt_jobs(
-                    _env.get(EnvKey.GITHUB_REPOSITORY, ""),
-                    _env.get(EnvKey.GITHUB_RUN_ID, ""),
-                    _env.get(EnvKey.GITHUB_RUN_ATTEMPT, ""),
-                    _env.get(EnvKey.GITHUB_TOKEN, ""),
-                    deadline=deadline,
-                )
-                infrastructure_jobs = [
-                    job["name"]
-                    for job in attempt_jobs
-                    if starved_nightly_probe(job, inputs["event_name"])
-                ]
-                audit = run_attempt_failures(
-                    [
-                        (
-                            {**job, "conclusion": "skipped"}
-                            if starved_nightly_probe(job, inputs["event_name"])
-                            else job
-                        )
-                        for job in attempt_jobs
-                    ]
-                )
-                failures += explain_audit_failures(audit, attempt_jobs)
-            except (OSError, ValueError) as error:
-                # Fail closed: an unauditable run is not a green run.
-                failures.append(f"cannot list run attempt jobs: {error}")
-            build_expected = expected_build_linux_x64(
-                mode=inputs["mode"],
-                event_name=inputs["event_name"],
-                docs_only=inputs["docs_only"],
-                run_build_linux_x64=inputs["run_build_linux_x64"],
-            )
-            jobs = sorted(
-                required_jobs(
-                    adapter,
-                    full,
-                    inputs["mode"],
-                    inputs["docs_only"],
-                    inputs["skip_lint"],
-                    skip_build_linux_x64=build_expected is ExpectedBuildResult.SKIPPED,
-                    event_name=inputs["event_name"],
-                )
+            result = _evaluate_live_summary(
+                session, inputs=inputs, current_event=current_event, deadline=deadline
             )
         except (ValueError, TypeError, KeyError) as error:
-            build_expected = ExpectedBuildResult.SUCCESS
-            failures, jobs = [f"invalid CI contract or selection: {error}"], []
-        report = {
-            "schema": SCHEMA,
-            **inputs,
-            "expected_build_linux_x64": _expected_build_wire(build_expected),
-            "selector_author_permission": selector_permission,
-            "current_pr_head": (
-                current_event["pull_request"].get("head", {}).get("sha")
-                if current_event is not None
-                else None
-            ),
-            "current_pr_labels": (
-                [label["name"] for label in current_event["pull_request"]["labels"]]
-                if current_event is not None
-                else None
-            ),
-            "adapter_sha256": hashlib.sha256(adapter_raw).hexdigest(),
-            "manifest_sha256": hashlib.sha256(full_raw).hexdigest(),
-            "required_jobs": jobs,
-            "outcomes": {
-                job: (
-                    needs.fields[job].get("result", "missing")
-                    if isinstance(needs.get(job), dict)
-                    else "missing"
-                )
-                for job in jobs
-            },
-            "failures": failures,
-            "infrastructure_jobs": infrastructure_jobs,
-            "success": not failures and not infrastructure_jobs,
-        }
-        args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        for failure in failures:
+            safe_err = DIAG["sanitize_diagnostic_text"](
+                str(error), secrets=env.secrets()
+            )
+            result = EvaluationResult(
+                plan=None,
+                failures=[f"invalid CI contract or selection: {safe_err}"],
+                infrastructure_jobs=[],
+                diagnostics=[],
+                reason_pairs=(),
+                first_cause=None,
+                cancelled_siblings=(),
+                cancellation_note="",
+            )
+
+        _write_summary_report(
+            session,
+            inputs=inputs,
+            selector_permission=selector_permission,
+            current_event=current_event,
+            result=result,
+        )
+        divergences = (
+            [div.detail for div in result.plan.divergences]
+            if result.plan is not None
+            else []
+        )
+        md = DIAG["render_step_summary_markdown"](
+            candidate=session.candidate,
+            run_ctx=session.run_ctx,
+            required_diagnostics=result.diagnostics,
+            failure_reasons=result.reason_pairs,
+            divergences=divergences,
+            cancellation_note=result.cancellation_note,
+            secrets=env.secrets(),
+        )
+        append_step_summary_markdown(env.step_summary_path, md)
+        for failure in result.failures:
             print(f"::error::CI summary failed: {failure}")
-        if infrastructure_jobs and not failures:
+        if result.infrastructure_jobs and not result.failures:
             print(
                 "::warning::Nightly infrastructure incomplete: macos-15 probe had "
                 "no runner and executed no steps; coverage is unvalidated. "
                 "Rerun failed jobs when runner capacity recovers."
             )
             return conclude_cancelled_attempt()
-        return int(bool(failures))
+        return int(bool(result.failures))
     finally:
-        _ACTIVE_DEADLINE = prev_deadline
+        _active_deadline = prev_deadline
 
 
 if __name__ == "__main__":

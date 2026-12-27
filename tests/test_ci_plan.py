@@ -507,6 +507,8 @@ def test_macos_recovery_replay_flag(
         ("success", "success", "success", "false", "success", False, "false"),
         ("failure", "success", "success", "true", "success", False, "false"),
         ("success", "success", "success", "true", "success", True, "false"),
+        ("success", "success", "success", "true", "never", False, "false"),
+        ("success", "success", "success", "true", "", False, "false"),
     ],
 )
 def test_build_linux_gate_evaluation(
@@ -577,3 +579,59 @@ def test_ci_plan_script_is_stdlib_only() -> None:
         and name not in sys.stdlib_module_names
     }
     assert not non_stdlib, non_stdlib
+
+
+@pytest.mark.parametrize("mode", ["minimal", "test", "full"])
+@pytest.mark.parametrize(
+    "event", ["pull_request", "merge_group", "push", "schedule", "workflow_dispatch"]
+)
+@pytest.mark.parametrize("docs_only", [False, True])
+@pytest.mark.parametrize("rust_changed", [False, True])
+@pytest.mark.parametrize("owner_verified", ["", "true", "false"])
+@pytest.mark.parametrize("gate_skip_lint", [False, True])
+def test_planner_and_required_job_plan_agree_across_full_matrix(
+    mode: str,
+    event: str,
+    docs_only: bool,
+    rust_changed: bool,
+    owner_verified: str,
+    gate_skip_lint: bool,
+) -> None:
+    """soldr#5447: scheduling (compute_ci_plan) and summary obligations (compute_required_job_plan)
+    share one unified decision model with zero divergences across every tier/event/trust combination."""
+    contract_raw = json.loads(
+        (REPO_ROOT / "ci" / "summary-contract.json").read_text(encoding="utf-8")
+    )
+    adapter = PLAN.parse_adapter_contract(contract_raw)
+    sched = PLAN.compute_ci_plan(
+        _inp(
+            mode=mode,
+            event=event,
+            ref="refs/heads/main" if event == "push" else "refs/pull/1/merge",
+            owner_verified=owner_verified,
+            gate_skip_lint=gate_skip_lint,
+            docs_only=docs_only,
+            rust_changed=rust_changed,
+        )
+    )
+    req = PLAN.compute_required_job_plan(
+        adapter=adapter,
+        full_required_jobs=frozenset({"e2e-windows-x64", "setup-soldr-action"}),
+        mode=PLAN.parse_ci_mode(mode),
+        event=PLAN.parse_ci_event(event),
+        docs_only=sched.effective_docs_only,
+        raw_docs_only=sched.docs_only,
+        skip_lint=sched.skip_lint,
+        run_build_linux_x64=sched.run_build_linux_x64,
+        owner_unattested=sched.owner_unattested,
+    )
+    assert req.divergences == (), req.divergences
+    assert req.effective_docs_only == sched.effective_docs_only
+    assert req.run_build_linux_x64 == sched.run_build_linux_x64
+    assert req.expected_lint_result is sched.expected_lint_result
+    assert "python-tests" in req.required_jobs
+    if mode in ("test", "full"):
+        assert req.effective_docs_only is False
+        assert "build-linux-x64" in req.required_jobs
+        assert "e2e-linux-x64" in req.required_jobs
+        assert sched.skip_lint is False

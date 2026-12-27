@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -169,7 +170,29 @@ def parse_expected_result(raw: str) -> ExpectedJobResult:
     cleaned = raw.strip().lower()
     if cleaned == ExpectedJobResult.SKIPPED.value:
         return ExpectedJobResult.SKIPPED
-    return ExpectedJobResult.SUCCESS
+    if cleaned == ExpectedJobResult.SUCCESS.value:
+        return ExpectedJobResult.SUCCESS
+    return ExpectedJobResult.NEVER
+
+
+# stringly: edge
+def ci_mode_wire(value: CiModeKind) -> str:
+    return value.value
+
+
+# stringly: edge
+def ci_event_wire(value: CiEventKind) -> str:
+    return value.value
+
+
+# stringly: edge
+def job_result_wire(value: JobResult) -> str:
+    return value.value
+
+
+# stringly: edge
+def divergence_kind_wire(value: PlanDivergenceKind) -> str:
+    return value.value
 
 
 # stringly: edge
@@ -275,6 +298,359 @@ class CiPlan:
         )
 
 
+HOST_JOB_SERIAL = "build-linux-x64"
+HOST_JOB_MQ = "build-linux-x64-mq"
+LINT_JOB = "lint"
+POLICY_PREREQUISITE_JOBS: frozenset[str] = frozenset(
+    {"ci-mode", "path-selection", "full-coverage"}
+)
+_VALID_JOB_ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+
+
+class PlanDivergenceKind(Enum):
+    """Detected disagreement between planner outputs and the summary contract."""
+
+    DOCS_SHORTCUT_ON_NON_MINIMAL = "docs_shortcut_on_non_minimal"
+    UNATTESTED_DOCS_SHORTCUT = "unattested_docs_shortcut"
+    BUILD_SKIPPED_ON_REQUIRED_TIER = "build_skipped_on_required_tier"
+    LINT_SKIP_IN_FULL_MODE = "lint_skip_in_full_mode"
+
+
+@dataclass(frozen=True)
+class PlanDivergence:
+    """One actionable planner-vs-contract disagreement."""
+
+    code: PlanDivergenceKind
+    detail: str
+
+
+@dataclass(frozen=True)
+class AdapterContract:
+    """Validated tier-job declarations parsed once from `ci/summary-contract.json`."""
+
+    always_jobs: frozenset[str]
+    minimal_jobs: frozenset[str]
+    docs_jobs: frozenset[str]
+    test_jobs: frozenset[str]
+
+
+@dataclass(frozen=True)
+class RequiredJobPlan:
+    """Single source of truth for required jobs, intentional skips, and plan checks.
+
+    Shared by scheduling (`ci_plan.py`), validation (`ci_summary.py`), and
+    reported outcomes so evaluation and reporting can never drift apart (#5447).
+    """
+
+    mode: CiModeKind
+    event: CiEventKind
+    effective_docs_only: bool
+    raw_docs_only: bool
+    skip_lint: bool
+    owner_unattested: bool
+    run_build_linux_x64: bool
+    expected_build_linux_x64: ExpectedJobResult
+    expected_lint_result: ExpectedJobResult
+    host_build_job: str
+    required_jobs: frozenset[str]
+    always_jobs: frozenset[str]
+    intentionally_skipped_jobs: frozenset[str]
+    divergences: tuple[PlanDivergence, ...]
+
+    def sorted_required_jobs(self) -> list[str]:
+        return sorted(self.required_jobs)
+
+
+def _validate_job_id_list(
+    raw: object, *, field_name: str, allow_empty: bool = False
+) -> frozenset[str]:
+    if not isinstance(raw, list):
+        raise ValueError(f"{field_name} must be a list of unique job names")
+    items = cast(list[object], raw)
+    if (not allow_empty and not items) or any(
+        not isinstance(job, str) or _VALID_JOB_ID_RE.fullmatch(job) is None
+        for job in items
+    ):
+        raise ValueError(f"{field_name} must be a list of valid job names")
+    names = [cast(str, job) for job in items]
+    if len(set(names)) != len(names):
+        raise ValueError(f"{field_name} must contain unique job names")
+    return frozenset(names)
+
+
+def parse_adapter_contract(raw: object) -> AdapterContract:
+    """Parse and validate `summary-contract.json` once at the boundary."""
+    if not isinstance(raw, Mapping):
+        raise ValueError("portable coverage contract must be a JSON object")
+    raw_map = cast(Mapping[str, object], raw)
+    schema_version = raw_map.get("schema_version")
+    if (
+        not isinstance(schema_version, int)
+        or isinstance(schema_version, bool)
+        or schema_version != 1
+    ):
+        raise ValueError("portable coverage contract requires schema_version 1")
+    raw_always = raw_map.get("always_jobs")
+    always_jobs: frozenset[str] = (
+        frozenset()
+        if raw_always is None
+        else _validate_job_id_list(
+            raw_always, field_name="always_jobs", allow_empty=True
+        )
+    )
+    minimal_jobs = _validate_job_id_list(
+        raw_map.get("minimal_jobs"), field_name="minimal_jobs"
+    )
+    docs_jobs = _validate_job_id_list(raw_map.get("docs_jobs"), field_name="docs_jobs")
+    test_jobs = _validate_job_id_list(raw_map.get("test_jobs"), field_name="test_jobs")
+    for group in (always_jobs, minimal_jobs, docs_jobs, test_jobs):
+        if group & POLICY_PREREQUISITE_JOBS:
+            raise ValueError("tier jobs cannot name policy prerequisites")
+    if not (test_jobs - minimal_jobs):
+        raise ValueError("test tier must add jobs beyond minimal")
+    return AdapterContract(
+        always_jobs=always_jobs,
+        minimal_jobs=minimal_jobs,
+        docs_jobs=docs_jobs,
+        test_jobs=test_jobs,
+    )
+
+
+def _is_path_scoped_event(event: CiEventKind) -> bool:
+    return event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
+
+
+def _compute_effective_docs_only(
+    *,
+    mode: CiModeKind,
+    event: CiEventKind,
+    docs_only: bool,
+    owner_unattested: bool,
+) -> bool:
+    return (
+        _is_path_scoped_event(event)
+        and docs_only
+        and (not owner_unattested)
+        and (mode is CiModeKind.MINIMAL)
+    )
+
+
+def _uses_merge_queue_host_job(mode: CiModeKind, event: CiEventKind) -> bool:
+    return event is CiEventKind.MERGE_GROUP and mode is CiModeKind.MINIMAL
+
+
+def expected_build_linux_x64_result(
+    *,
+    mode: CiModeKind,
+    event: CiEventKind,
+    effective_docs_only: bool,
+    run_build_linux_x64: bool,
+) -> ExpectedJobResult:
+    """Return whether Linux x64 host validation is expected to succeed or be skipped."""
+    if (
+        mode is CiModeKind.MINIMAL
+        and _is_path_scoped_event(event)
+        and (effective_docs_only or not run_build_linux_x64)
+    ):
+        return ExpectedJobResult.SKIPPED
+    return ExpectedJobResult.SUCCESS
+
+
+def _collect_intentionally_skipped(
+    *,
+    adapter: AdapterContract,
+    effective_docs_only: bool,
+    effective_skip_lint: bool,
+    expected_build: ExpectedJobResult,
+    uses_mq_host: bool,
+    required: set[str],
+) -> frozenset[str]:
+    skipped: set[str] = set()
+    if effective_docs_only or effective_skip_lint:
+        skipped.add(LINT_JOB)
+    else:
+        skipped |= adapter.docs_jobs
+    if expected_build is ExpectedJobResult.SKIPPED:
+        skipped |= {HOST_JOB_SERIAL, HOST_JOB_MQ}
+    elif uses_mq_host:
+        skipped.add(HOST_JOB_SERIAL)
+    else:
+        skipped.add(HOST_JOB_MQ)
+    return frozenset(skipped - required)
+
+
+def _collect_plan_divergences(
+    *,
+    mode: CiModeKind,
+    event: CiEventKind,
+    docs_only: bool,
+    effective_docs_only: bool,
+    owner_unattested: bool,
+    run_build_linux_x64: bool,
+    expected_build: ExpectedJobResult,
+    skip_lint: bool,
+    host_build_job: str,
+    required: set[str],
+) -> tuple[PlanDivergence, ...]:
+    divergences: list[PlanDivergence] = []
+    expected_jobs_str = ", ".join(sorted(required))
+    mode_label = ci_mode_wire(mode)
+    event_label = ci_event_wire(event)
+    if docs_only and not effective_docs_only:
+        code = (
+            PlanDivergenceKind.UNATTESTED_DOCS_SHORTCUT
+            if owner_unattested
+            else PlanDivergenceKind.DOCS_SHORTCUT_ON_NON_MINIMAL
+        )
+        reason_text = (
+            f"on unattested {event_label} ({mode_label} tier), where "
+            "effective_docs_only must be false"
+            if owner_unattested
+            else f"on {event_label} ({mode_label} tier), but the docs shortcut "
+            "only applies to minimal PR/merge_group runs"
+        )
+        divergences.append(
+            PlanDivergence(
+                code=code,
+                detail=(
+                    f"planner/contract divergence: planner claimed docs_only=true "
+                    f"{reason_text}; expected required jobs: [{expected_jobs_str}]"
+                ),
+            )
+        )
+    if (not run_build_linux_x64) and expected_build is ExpectedJobResult.SUCCESS:
+        divergences.append(
+            PlanDivergence(
+                code=PlanDivergenceKind.BUILD_SKIPPED_ON_REQUIRED_TIER,
+                detail=(
+                    f"planner/contract divergence: planner set run_build_linux_x64=false "
+                    f"on {event_label} ({mode_label} tier, docs_only={bool_wire(docs_only)}), "
+                    f"but contract requires {host_build_job}; expected required jobs: "
+                    f"[{expected_jobs_str}]"
+                ),
+            )
+        )
+    if skip_lint and mode is CiModeKind.FULL:
+        divergences.append(
+            PlanDivergence(
+                code=PlanDivergenceKind.LINT_SKIP_IN_FULL_MODE,
+                detail=(
+                    f"planner/contract divergence: planner set skip_lint=true on "
+                    f"{event_label} (full tier), but full CI always requires hosted "
+                    f"lint; expected required jobs: [{expected_jobs_str}]"
+                ),
+            )
+        )
+    return tuple(divergences)
+
+
+def compute_required_job_plan(
+    *,
+    adapter: AdapterContract,
+    full_required_jobs: frozenset[str],
+    mode: CiModeKind,
+    event: CiEventKind,
+    docs_only: bool,
+    skip_lint: bool = False,
+    run_build_linux_x64: bool = True,
+    owner_unattested: bool = False,
+    raw_docs_only: bool | None = None,
+) -> RequiredJobPlan:
+    """Compute the canonical required-job obligation set and check planner agreement.
+
+    Both `ci_summary.py` validation and report generation consume this single
+    `RequiredJobPlan` so outcomes and requirements can never diverge (#5447).
+    """
+    effective_docs_only = _compute_effective_docs_only(
+        mode=mode,
+        event=event,
+        docs_only=docs_only,
+        owner_unattested=owner_unattested,
+    )
+    effective_skip_lint = skip_lint and (mode is not CiModeKind.FULL)
+    expected_build = expected_build_linux_x64_result(
+        mode=mode,
+        event=event,
+        effective_docs_only=effective_docs_only,
+        run_build_linux_x64=run_build_linux_x64,
+    )
+    uses_mq_host = _uses_merge_queue_host_job(mode, event)
+    host_build_job = HOST_JOB_MQ if uses_mq_host else HOST_JOB_SERIAL
+
+    lint_and_build: set[str] = set(
+        (adapter.minimal_jobs - {LINT_JOB}) | adapter.docs_jobs
+        if effective_skip_lint
+        else adapter.minimal_jobs
+    )
+    if uses_mq_host and HOST_JOB_SERIAL in lint_and_build:
+        lint_and_build = (lint_and_build - {HOST_JOB_SERIAL}) | {HOST_JOB_MQ}
+
+    required: set[str] = {"ci-mode"} | set(adapter.always_jobs)
+    if mode is CiModeKind.MINIMAL:
+        if effective_docs_only:
+            required |= adapter.docs_jobs
+        else:
+            if expected_build is ExpectedJobResult.SKIPPED:
+                lint_and_build = lint_and_build - {HOST_JOB_SERIAL, HOST_JOB_MQ}
+            required |= lint_and_build
+    elif mode is CiModeKind.TEST:
+        required |= lint_and_build | adapter.test_jobs
+    elif mode is CiModeKind.FULL:
+        required |= (
+            lint_and_build | adapter.test_jobs | full_required_jobs | {"full-coverage"}
+        )
+
+    run_build_serial = (expected_build is ExpectedJobResult.SUCCESS) and (
+        not uses_mq_host
+    )
+    expected_lint_result = (
+        ExpectedJobResult.NEVER
+        if not run_build_serial
+        else (
+            ExpectedJobResult.SKIPPED
+            if effective_skip_lint
+            else ExpectedJobResult.SUCCESS
+        )
+    )
+    intentionally_skipped = _collect_intentionally_skipped(
+        adapter=adapter,
+        effective_docs_only=effective_docs_only,
+        effective_skip_lint=effective_skip_lint,
+        expected_build=expected_build,
+        uses_mq_host=uses_mq_host,
+        required=required,
+    )
+    divergences = _collect_plan_divergences(
+        mode=mode,
+        event=event,
+        docs_only=docs_only,
+        effective_docs_only=effective_docs_only,
+        owner_unattested=owner_unattested,
+        run_build_linux_x64=run_build_linux_x64,
+        expected_build=expected_build,
+        skip_lint=skip_lint,
+        host_build_job=host_build_job,
+        required=required,
+    )
+
+    return RequiredJobPlan(
+        mode=mode,
+        event=event,
+        effective_docs_only=effective_docs_only,
+        raw_docs_only=docs_only if raw_docs_only is None else raw_docs_only,
+        skip_lint=effective_skip_lint,
+        owner_unattested=owner_unattested,
+        run_build_linux_x64=(expected_build is ExpectedJobResult.SUCCESS),
+        expected_build_linux_x64=expected_build,
+        expected_lint_result=expected_lint_result,
+        host_build_job=host_build_job,
+        required_jobs=frozenset(required),
+        always_jobs=adapter.always_jobs,
+        intentionally_skipped_jobs=intentionally_skipped,
+        divergences=divergences,
+    )
+
+
 def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     """Compute mutually-exclusive, flat CI lane decisions."""
     is_closed = (
@@ -286,22 +662,24 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         and inp.owner_verdict is AttestationVerdict.VERIFIED
     )
     queue_attested_skip = inp.event is CiEventKind.MERGE_GROUP and inp.gate_skip_lint
-    # Full coverage always requires hosted Lint.
-    skip_lint = (inp.mode is not CiModeKind.FULL) and (
+    # Attested lint skip is limited to minimal PR / merge_group runs; test and
+    # full tiers always run hosted Lint so downstream test-tier lanes never
+    # inherit a skipped lint ancestor (soldr#5446, soldr#5447, soldr#5522).
+    skip_lint = (inp.mode is CiModeKind.MINIMAL) and (
         pr_attested_skip or queue_attested_skip
     )
 
-    is_path_scoped = inp.event in (CiEventKind.PULL_REQUEST, CiEventKind.MERGE_GROUP)
+    is_path_scoped = _is_path_scoped_event(inp.event)
     effective_rust_changed = (not is_path_scoped) or inp.rust_changed
     effective_ui_changed = (not is_path_scoped) or inp.ui_changed
 
     # Documentation-only shortcut applies only to minimal, non-unattested
     # PR / merge_group runs (never push to main, ci-test, or ci-full).
-    effective_docs_only = (
-        is_path_scoped
-        and inp.docs_only
-        and (not owner_unattested)
-        and (inp.mode is CiModeKind.MINIMAL)
+    effective_docs_only = _compute_effective_docs_only(
+        mode=inp.mode,
+        event=inp.event,
+        docs_only=inp.docs_only,
+        owner_unattested=owner_unattested,
     )
 
     # soldr#5440: skip Linux x64 Rust build/test on minimal PR / merge_group
@@ -325,10 +703,8 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     # soldr#5442: PR CI already vetted the diff before merge-queue entry, so
     # minimal merge_group runs execute Linux x64 in parallel with Lint via
     # `build-linux-x64-mq` instead of waiting serially behind Lint.
-    run_build_linux_x64_mq = (
-        run_build_linux_x64
-        and (inp.event is CiEventKind.MERGE_GROUP)
-        and (inp.mode is CiModeKind.MINIMAL)
+    run_build_linux_x64_mq = run_build_linux_x64 and _uses_merge_queue_host_job(
+        inp.mode, inp.event
     )
     run_build_linux_x64_serial = run_build_linux_x64 and (not run_build_linux_x64_mq)
 
@@ -472,6 +848,8 @@ def evaluate_build_linux_gate(
     expected_lint = parse_expected_result(
         needs.output_str("ci-mode", "expected_lint_result")
     )
+    if expected_lint is ExpectedJobResult.NEVER:
+        return (OutputEntry("allow_build_linux_x64", bool_wire(False)),)
     expected_job_result = (
         JobResult.SKIPPED
         if expected_lint is ExpectedJobResult.SKIPPED

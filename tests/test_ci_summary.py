@@ -180,11 +180,14 @@ def test_merge_group_parallel_linux_x64_mq_requires_both_lint_and_mq_build():
     green = {
         "ci-mode": {"result": "success"},
         "lint": {"result": "success"},
+        "python-tests": {"result": "success"},
         "build-linux-x64": {"result": "skipped"},
         "build-linux-x64-mq": {"result": "success"},
         "path-selection": {"result": "skipped"},
     }
     assert check_real(green) == []
+    without_python = {k: v for k, v in green.items() if k != "python-tests"}
+    assert "python-tests: missing" in check_real(without_python)
     assert "lint: failure" in check_real({**green, "lint": {"result": "failure"}})
     assert "build-linux-x64-mq: failure" in check_real(
         {**green, "build-linux-x64-mq": {"result": "failure"}}
@@ -1060,3 +1063,731 @@ def test_cli_merge_group_reads_run_build_linux_x64_from_needs(
         "skipped" if run_build_output == "false" else "success"
     )
     assert report["success"] is (expected_exit == 0)
+
+
+# ---------------------------------------------------------------------------
+# soldr#5446, #5447, #5448 regression suite
+# ---------------------------------------------------------------------------
+
+
+def _setup_real_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    needs: dict,
+    attempt_jobs: list[dict],
+    event_name: str = "pull_request",
+    mode: str = "minimal",
+    docs_only: bool = False,
+    skip_lint: bool = False,
+    trusted: bool = False,
+    author_permission: str = "admin",
+    pr_number: int = 5433,
+    run_id: str = "52014307171",
+    attempt: str = "1",
+    token: str = "ghs_test_secret_token_9999",
+):
+    adapter_path = tmp_path / "adapter.json"
+    manifest_path = tmp_path / "full.json"
+    report_path = tmp_path / "summary.json"
+    step_summary_path = tmp_path / "step-summary.md"
+    event_path = tmp_path / "event.json"
+    adapter_path.write_text(json.dumps(_real_contract_adapter()), encoding="utf-8")
+    manifest_path.write_text(
+        (ROOT / "ci/canonical-targets.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    pr_event = {
+        "number": pr_number,
+        "pull_request": {
+            "user": {"login": "zackees"},
+            "head": {"sha": SHA},
+            "labels": [],
+        },
+    }
+    event_path.write_text(json.dumps(pr_event), encoding="utf-8")
+    monkeypatch.setattr(SUMMARY, "list_run_attempt_jobs", lambda *_: attempt_jobs)
+    monkeypatch.setitem(
+        SUMMARY.SELECTOR, "lookup_current_pull_request", lambda *_, **__: pr_event
+    )
+    monkeypatch.setitem(
+        SUMMARY.SELECTOR,
+        "lookup_author_permission",
+        lambda *_, **__: author_permission,
+    )
+    for key, value in {
+        "CI_NEEDS_JSON": json.dumps(needs),
+        "CI_MODE": mode,
+        "DOCS_ONLY": "true" if docs_only else "false",
+        "CI_SKIP_LINT": "true" if skip_lint else "false",
+        "CI_TRUSTED": "true" if trusted else "false",
+        "AUTHOR_PERMISSION": author_permission,
+        "GITHUB_EVENT_NAME": event_name,
+        "GITHUB_EVENT_PATH": str(event_path),
+        "GITHUB_REPOSITORY": "forge-ci/soldr",
+        "GITHUB_RUN_ID": run_id,
+        "GITHUB_RUN_ATTEMPT": attempt,
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_TOKEN": token,
+        "GITHUB_STEP_SUMMARY": str(step_summary_path),
+        "EXPECTED_SHA": SHA,
+        "SELECTED_SHA": SHA,
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("CI_ATTEMPT_CANCELLED", raising=False)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "ci_summary.py",
+            "--adapter",
+            str(adapter_path),
+            "--full-contract",
+            str(manifest_path),
+            "--report",
+            str(report_path),
+        ],
+    )
+    return report_path, step_summary_path
+
+
+def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5446 / #5433: replace bare `build-linux-x64: skipped` with causal trace and links."""
+    gate_url = (
+        "https://github.com/forge-ci/soldr/actions/runs/52014307171/job/160824272482"
+    )
+    consumer_url = (
+        "https://github.com/forge-ci/soldr/actions/runs/52014307171/job/160824373135"
+    )
+    needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {
+                "mode": "minimal",
+                "docs_only": "false",
+                "effective_docs_only": "false",
+                "skip_lint": "true",
+                "run_build_linux_x64": "true",
+                "expected_lint_result": "skipped",
+            },
+        },
+        "lint": {"result": "skipped"},
+        "lint-docs": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "gate-build-linux-x64": {
+            "result": "success",
+            "outputs": {"allow_build_linux_x64": "true"},
+        },
+        "build-linux-x64": {"result": "skipped"},
+    }
+    attempt_jobs = [
+        {
+            "name": "CI mode",
+            "id": 160824000001,
+            "status": "completed",
+            "conclusion": "success",
+        },
+        {
+            "name": "Lint",
+            "id": 160824000002,
+            "status": "completed",
+            "conclusion": "skipped",
+        },
+        {
+            "name": "Lint (docs no-op)",
+            "id": 160824000003,
+            "status": "completed",
+            "conclusion": "success",
+        },
+        {
+            "name": "Python tests",
+            "id": 160824000004,
+            "status": "completed",
+            "conclusion": "success",
+        },
+        {
+            "name": "Gate Linux x64",
+            "id": 160824272482,
+            "html_url": gate_url,
+            "status": "completed",
+            "conclusion": "success",
+        },
+        {
+            "name": "Linux x64",
+            "id": 160824373135,
+            "html_url": consumer_url,
+            "status": "completed",
+            "conclusion": "skipped",
+            "runner_id": 0,
+            "runner_name": "",
+            "steps": [],
+        },
+    ]
+    report_path, step_summary_path = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=needs,
+        attempt_jobs=attempt_jobs,
+        skip_lint=True,
+        trusted=True,
+    )
+    # Skipped jobs never ran; log fetcher must never be called for them.
+    monkeypatch.setitem(
+        SUMMARY.REASONS,
+        "fetch_log",
+        lambda *_args, **_kwargs: pytest.fail("must not fetch logs for a skipped job"),
+    )
+
+    assert SUMMARY.main() == 1
+    stdout = capsys.readouterr().out
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    step_md = step_summary_path.read_text(encoding="utf-8")
+
+    assert report["success"] is False
+    assert report["candidate_kind"] == "pr_head"
+    assert "PR #5433 head" in report["candidate_label"]
+    assert len(report["failures"]) == 1
+    diag_line = report["failures"][0]
+    for expected_fragment in (
+        "Required Linux x64 validation never started",
+        "Gate Linux x64 allowed it",
+        "Lint was intentionally skipped",
+        "No runner was assigned because the job was skipped, not queued",
+        "lost its explicit status guard",
+        "test rerun will not fix a skipped job",
+        gate_url,
+        consumer_url,
+    ):
+        assert expected_fragment in diag_line, expected_fragment
+        assert expected_fragment in stdout, expected_fragment
+    assert gate_url in step_md and consumer_url in step_md
+    assert report["diagnostics"][0]["cause"] == "skipped_ancestor_guard"
+    assert report["diagnostics"][0]["runner_assigned"] is False
+
+
+@pytest.mark.parametrize(
+    ("scenario", "needs_overrides", "api_linux", "expected_cause", "expected_fragment"),
+    [
+        (
+            "denied-gate",
+            {
+                "gate-build-linux-x64": {
+                    "result": "success",
+                    "outputs": {"allow_build_linux_x64": "false"},
+                },
+                "lint": {"result": "success"},
+            },
+            {
+                "status": "completed",
+                "conclusion": "skipped",
+                "runner_id": 0,
+                "steps": [],
+            },
+            "gate_denied",
+            "allow_build_linux_x64=false",
+        ),
+        (
+            "failed-route",
+            {"route": {"result": "failure"}, "lint": {"result": "skipped"}},
+            {
+                "status": "completed",
+                "conclusion": "skipped",
+                "runner_id": 0,
+                "steps": [],
+            },
+            "upstream_failed",
+            "upstream prerequisite(s) failed (route=failure)",
+        ),
+        (
+            "missing-output",
+            {
+                "ci-mode": {
+                    "result": "success",
+                    "outputs": {"mode": "minimal", "run_build_linux_x64": "true"},
+                },
+                "lint": {"result": "success"},
+            },
+            {
+                "status": "completed",
+                "conclusion": "skipped",
+                "runner_id": 0,
+                "steps": [],
+            },
+            "missing_planner_output",
+            "expected_lint_result",
+        ),
+        (
+            "cancelled-upstream",
+            {"lint": {"result": "cancelled"}},
+            {
+                "status": "completed",
+                "conclusion": "skipped",
+                "runner_id": 0,
+                "steps": [],
+            },
+            "upstream_cancelled",
+            "upstream prerequisite(s) were cancelled (lint=cancelled)",
+        ),
+        (
+            "queued-not-skipped",
+            {"lint": {"result": "success"}},
+            {"status": "queued", "conclusion": None, "runner_id": 0, "steps": []},
+            "queued_or_in_progress",
+            "status=queued",
+        ),
+        (
+            "direct-skipped-lint-no-gate",
+            {
+                "ci-mode": {
+                    "result": "success",
+                    "outputs": {
+                        "mode": "minimal",
+                        "run_build_linux_x64": "true",
+                        "expected_lint_result": "skipped",
+                    },
+                },
+                "lint": {"result": "skipped"},
+            },
+            {
+                "status": "completed",
+                "conclusion": "skipped",
+                "runner_id": 0,
+                "steps": [],
+            },
+            "skipped_ancestor_guard",
+            "Lint was intentionally skipped",
+        ),
+    ],
+)
+def test_required_skip_diagnoses_all_causal_branches(
+    scenario: str,
+    needs_overrides: dict,
+    api_linux: dict,
+    expected_cause: str,
+    expected_fragment: str,
+) -> None:
+    """soldr#5446: classify denied gate, failed route, missing output, cancelled, queued, skipped-lint."""
+    needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {
+                "mode": "minimal",
+                "run_build_linux_x64": "true",
+                "expected_lint_result": "success",
+            },
+        },
+        "build-linux-x64": {"result": "skipped"},
+        **needs_overrides,
+    }
+    attempt_jobs = [
+        {"name": "Linux x64", "id": 999, **api_linux},
+    ]
+    run_ctx = SUMMARY.DIAG["RunContext"](
+        repository="forge-ci/soldr", run_id="100", run_attempt="1"
+    )
+    candidate = SUMMARY.DIAG["CandidateIdentity"](
+        kind=SUMMARY.DIAG["CandidateKind"].PR_HEAD,
+        expected_sha=SHA,
+        selected_sha=SHA,
+        pr_number=5433,
+    )
+    diag = SUMMARY.DIAG["diagnose_required_job"](
+        job_id="build-linux-x64",
+        needs=needs,
+        attempt_jobs=attempt_jobs,
+        run_ctx=run_ctx,
+        candidate=candidate,
+        mode_label="minimal",
+        skip_lint=(scenario == "direct-skipped-lint-no-gate"),
+    )
+    assert diag is not None, scenario
+    assert SUMMARY.DIAG["skip_cause_wire"](diag.cause) == expected_cause, scenario
+    assert expected_fragment in diag.format_error_line(), diag.format_error_line()
+
+
+@pytest.mark.parametrize("event_name", ["pull_request", "merge_group"])
+def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event_name: str
+) -> None:
+    """soldr#5446: attested skipped-lint PR/merge_group and legitimate docs skip stay green."""
+    host_job = (
+        "build-linux-x64-mq" if event_name == "merge_group" else "build-linux-x64"
+    )
+    needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {
+                "mode": "minimal",
+                "docs_only": "false",
+                "skip_lint": "true",
+                "run_build_linux_x64": "true",
+                "expected_lint_result": (
+                    "never" if event_name == "merge_group" else "skipped"
+                ),
+            },
+        },
+        "lint": {"result": "skipped"},
+        "lint-docs": {"result": "success"},
+        "python-tests": {"result": "success"},
+        host_job: {"result": "success"},
+    }
+    attempt_jobs = [
+        _job("CI mode", "success"),
+        _job("Lint", "skipped"),
+        _job("Lint (docs no-op)", "success"),
+        _job("Python tests", "success"),
+        _job("Linux x64", "success"),
+    ]
+    report_path, _ = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=needs,
+        attempt_jobs=attempt_jobs,
+        event_name=event_name,
+        skip_lint=True,
+        trusted=True,
+        author_permission="admin" if event_name == "pull_request" else "unknown",
+    )
+    assert SUMMARY.main() == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["success"] is True
+    assert report["candidate_kind"] == (
+        "merge_group_tree" if event_name == "merge_group" else "pr_head"
+    )
+    assert "python-tests" in report["required_jobs"]
+    assert report["outcomes"]["python-tests"] == "success"
+
+    # Legitimate docs-only skip on minimal PR / merge_group also passes.
+    docs_needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {
+                "mode": "minimal",
+                "docs_only": "true",
+                "run_build_linux_x64": "false",
+            },
+        },
+        "lint": {"result": "skipped"},
+        "lint-docs": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "skipped"},
+    }
+    report_path, _ = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=docs_needs,
+        attempt_jobs=[
+            _job("CI mode", "success"),
+            _job("Lint (docs no-op)", "success"),
+            _job("Python tests", "success"),
+            _job("Linux x64", "skipped"),
+        ],
+        event_name=event_name,
+        docs_only=True,
+        author_permission="admin" if event_name == "pull_request" else "unknown",
+    )
+    assert SUMMARY.main() == 0
+    docs_report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert docs_report["success"] is True
+    assert docs_report["expected_build_linux_x64"] == "skipped"
+
+
+def test_python_tests_missing_and_failed_match_human_and_json_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5447: python-tests is modeled independently of needs presence and shared across validation/report."""
+    base_needs = {
+        "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "true"}},
+        "lint": {"result": "success"},
+        "build-linux-x64": {"result": "success"},
+    }
+    # 1. Remove python-tests from otherwise green needs -> fails with wiring suggestion.
+    report_path, step_path = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=base_needs,
+        attempt_jobs=[
+            _job("CI mode", "success"),
+            _job("Lint", "success"),
+            _job("Linux x64", "success"),
+            _job("Python tests", "success"),
+        ],
+    )
+    assert SUMMARY.main() == 1
+    out_missing = capsys.readouterr().out
+    report_missing = json.loads(report_path.read_text(encoding="utf-8"))
+    step_missing = step_path.read_text(encoding="utf-8")
+
+    assert "python-tests" in report_missing["required_jobs"]
+    assert report_missing["outcomes"]["python-tests"] == "missing"
+    assert any("jobs.ci-summary.needs" in f for f in report_missing["failures"])
+    assert "python-tests: missing" in out_missing
+    assert "jobs.ci-summary.needs" in out_missing
+    assert "jobs.ci-summary.needs" in step_missing
+
+    # 2. Inject a failed python-tests entry -> appears in BOTH human output and JSON outcomes.
+    step_path.unlink()
+    failed_needs = {**base_needs, "python-tests": {"result": "failure"}}
+    report_path, step_path = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=failed_needs,
+        attempt_jobs=[
+            _job("CI mode", "success"),
+            _job("Lint", "success"),
+            _job("Linux x64", "success"),
+            {
+                "name": "Python tests",
+                "id": 4242,
+                "status": "completed",
+                "conclusion": "failure",
+                "steps": [{"name": "Run Python suites", "conclusion": "failure"}],
+            },
+        ],
+    )
+    monkeypatch.setitem(
+        SUMMARY.REASONS,
+        "fetch_log",
+        lambda *_args, **_kwargs: "##[error]pytest failed in test_ci_summary.py\n",
+    )
+    assert SUMMARY.main() == 1
+    out_failed = capsys.readouterr().out
+    report_failed = json.loads(report_path.read_text(encoding="utf-8"))
+    assert "python-tests" in report_failed["required_jobs"]
+    assert report_failed["outcomes"]["python-tests"] == "failure"
+    assert any("python-tests: failure" in f for f in report_failed["failures"])
+    assert "python-tests: failure" in out_failed
+
+
+def test_divergent_5433_planner_docs_shortcut_on_test_tier_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5447: report exact tier, docs decision, and expected job set when planner diverges."""
+    needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {
+                "mode": "test",
+                "docs_only": "true",
+                "run_build_linux_x64": "false",
+                "expected_lint_result": "never",
+            },
+        },
+        "lint": {"result": "skipped"},
+        "lint-docs": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "skipped"},
+        "e2e-linux-x64": {"result": "skipped"},
+        "e2e-cross-bootstrap-soldr": {"result": "skipped"},
+        "e2e-macos-arm64-build": {"result": "skipped"},
+    }
+    report_path, step_path = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=needs,
+        attempt_jobs=[_job("CI mode", "success"), _job("Python tests", "success")],
+        mode="test",
+        docs_only=True,
+    )
+    assert SUMMARY.main() == 1
+    out = capsys.readouterr().out
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    step_md = step_path.read_text(encoding="utf-8")
+
+    assert any(
+        "planner/contract divergence" in f
+        and "test tier" in f
+        and "docs_only=true" in f
+        and "e2e-linux-x64" in f
+        for f in report["failures"]
+    )
+    assert "planner/contract divergence" in out
+    assert "Planner / contract divergences" in step_md
+
+
+def test_bootstrap_failure_with_sentinel_cancellation_retains_first_cause_and_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5448: settle stale snapshot, retain first cause, write JSON report, do not blame cancelled siblings."""
+    now = [1000.0]
+    sleeps: list[float] = []
+
+    def fake_monotonic() -> float:
+        return now[0]
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(SUMMARY.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(SUMMARY.time, "sleep", fake_sleep)
+
+    needs = {
+        "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "true"}},
+        "lint": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "success"},
+        "e2e-cross-bootstrap-soldr": {"result": "failure"},
+        "e2e-linux-x64": {"result": "cancelled"},
+        "e2e-macos-arm64-build": {"result": "cancelled"},
+    }
+    bootstrap_url = (
+        "https://github.com/forge-ci/soldr/actions/runs/52014307171/job/9001"
+    )
+    snapshots = iter(
+        [
+            [
+                {
+                    "name": "bootstrap soldr for darwin/msvc cross-builds",
+                    "id": 9001,
+                    "status": "in_progress",
+                    "conclusion": None,
+                }
+            ],
+            [
+                {
+                    "name": "bootstrap soldr for darwin/msvc cross-builds",
+                    "id": 9001,
+                    "html_url": bootstrap_url,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "started_at": "2026-12-27T00:00:00Z",
+                    "completed_at": "2026-12-27T00:05:00Z",
+                    "steps": [
+                        {"name": "Build bootstrap soldr", "conclusion": "failure"}
+                    ],
+                },
+                {
+                    "name": "Cancel run (bootstrap soldr failed)",
+                    "id": 9002,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "completed_at": "2026-12-27T00:05:02Z",
+                },
+                {
+                    "name": "build",
+                    "id": 9003,
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "completed_at": "2026-12-27T00:05:05Z",
+                },
+                {
+                    "name": "cross-build aarch64-apple-darwin (linux host)",
+                    "id": 9004,
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "completed_at": "2026-12-27T00:05:06Z",
+                },
+            ],
+        ]
+    )
+    report_path, step_path = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=needs,
+        attempt_jobs=[],
+        mode="test",
+    )
+    monkeypatch.setenv("CI_ATTEMPT_CANCELLED", "true")
+    monkeypatch.setattr(SUMMARY, "list_run_attempt_jobs", lambda *_: next(snapshots))
+    monkeypatch.setattr(
+        SUMMARY,
+        "force_cancel_run",
+        lambda *_: pytest.fail("must not cancel failed run"),
+    )
+    monkeypatch.setitem(
+        SUMMARY.REASONS,
+        "fetch_log",
+        lambda *_args,
+        **_kwargs: "error[E0425]: cannot find value `missing_sym` in this scope\n",
+    )
+
+    assert SUMMARY.main() == 1
+    assert sleeps == [10.0]
+    out = capsys.readouterr().out
+    assert report_path.exists()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    step_md = step_path.read_text(encoding="utf-8")
+
+    assert report["success"] is False
+    assert (
+        report["first_cause"]["job"] == "bootstrap soldr for darwin/msvc cross-builds"
+    )
+    assert report["first_cause"]["step"] == "Build bootstrap soldr"
+    assert report["first_cause"]["url"] == bootstrap_url
+    assert set(report["cancelled_siblings"]) == {
+        "build",
+        "cross-build aarch64-apple-darwin (linux host)",
+    }
+    assert not any("concluded cancelled" in f for f in report["failures"])
+    assert any("E0425" in f and bootstrap_url in f for f in report["failures"])
+    assert "not root causes" in out
+    assert "bootstrap soldr for darwin/msvc cross-builds" in step_md
+
+
+def test_pure_supersession_links_replacement_run_and_concludes_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5448: pure supersession preserves honest cancellation and links replacement run."""
+    report_path, _ = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs={"ci-mode": {"result": "cancelled", "outputs": {}}},
+        attempt_jobs=[_job("CI mode", "cancelled"), _job("Lint", "cancelled")],
+        run_id="5000",
+        attempt="1",
+    )
+    monkeypatch.setenv("CI_MODE", "")
+    monkeypatch.setenv("CI_ATTEMPT_CANCELLED", "true")
+    replacement_url = "https://github.com/forge-ci/soldr/actions/runs/5009"
+    monkeypatch.setattr(
+        SUMMARY, "lookup_replacement_run", lambda *_, **__: replacement_url
+    )
+    cancel_calls: list[tuple] = []
+    monkeypatch.setattr(
+        SUMMARY, "force_cancel_run", lambda *args: cancel_calls.append(args)
+    )
+    monkeypatch.setattr(SUMMARY, "CANCEL_GRACE_SECONDS", 0)
+
+    SUMMARY.main()
+    out = capsys.readouterr().out
+    assert cancel_calls
+    assert not report_path.exists()
+    assert replacement_url in out
+    assert "https://github.com/forge-ci/soldr/actions/runs/5000/attempts/1" in out
+
+
+def test_diagnostics_redact_secrets_from_errors_and_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5448: never leak bearer tokens or GITHUB_TOKEN into annotations, summary, or JSON."""
+    secret = "ghs_SuperSecretTokenValue1234567890"
+    needs = {
+        "ci-mode": {"result": "success", "outputs": {"run_build_linux_x64": "true"}},
+        "lint": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "success"},
+    }
+    report_path, step_path = _setup_real_cli(
+        tmp_path,
+        monkeypatch,
+        needs=needs,
+        attempt_jobs=[],
+        event_name="merge_group",
+        author_permission="unknown",
+        token=secret,
+    )
+
+    def leak_error(*_args):
+        raise OSError(f"HTTP 403 Bearer {secret} denied for token {secret}")
+
+    monkeypatch.setattr(SUMMARY, "list_run_attempt_jobs", leak_error)
+    assert SUMMARY.main() == 1
+    out = capsys.readouterr().out
+    report_text = report_path.read_text(encoding="utf-8")
+    assert secret not in out
+    assert secret not in report_text
+    assert "[REDACTED]" in report_text
+    if step_path.exists():
+        assert secret not in step_path.read_text(encoding="utf-8")

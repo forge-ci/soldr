@@ -134,3 +134,110 @@ def test_a_broken_explainer_leaves_the_audit_untouched(monkeypatch):
 
     monkeypatch.setitem(SUMMARY.REASONS, "explain", boom)
     assert SUMMARY.explain_audit_failures(audit, []) == audit
+
+
+def test_explain_bounds_six_slow_fetches_to_remaining_deadline_with_fake_clock(
+    monkeypatch,
+):
+    """soldr#5448: six slow log fetches must never exceed the shared monotonic deadline."""
+    now = [100.0]
+    monkeypatch.setattr(REASONS.time, "monotonic", lambda: now[0])
+
+    jobs = [
+        {
+            "name": f"Target {i}",
+            "id": 1000 + i,
+            "conclusion": "failure",
+            "html_url": f"https://github.com/forge-ci/soldr/actions/runs/77/job/{1000 + i}",
+            "steps": [{"name": f"Run step {i}", "conclusion": "failure"}],
+        }
+        for i in range(6)
+    ]
+    observed_timeouts: list[float] = []
+
+    def slow_fetch(_repo: str, _job_id: int, _token: str, *, timeout: float) -> str:
+        observed_timeouts.append(timeout)
+        now[0] += 12.0
+        return f"{TS}error[E0425]: missing symbol\n"
+
+    # 30s total remaining, 10s cleanup headroom -> 20s diagnostic budget.
+    # First fetch uses 12s (budget left 8s), second fetch uses 12s (budget left 0s),
+    # remaining 4 jobs MUST degrade immediately without making HTTP requests.
+    explanations = REASONS.explain(
+        jobs,
+        "forge-ci/soldr",
+        "ghs_secret_12345",
+        failed={f"Target {i}" for i in range(6)},
+        fetch=slow_fetch,
+        deadline=130.0,
+        cleanup_headroom=10.0,
+        per_request_timeout=15.0,
+    )
+    assert len(explanations) == 6
+    assert len(observed_timeouts) == 2
+    assert observed_timeouts[0] == 15.0
+    assert observed_timeouts[1] == 8.0
+    assert explanations[0].log_status is REASONS.LogFetchStatus.OK
+    assert explanations[1].log_status is REASONS.LogFetchStatus.OK
+    for idx in range(2, 6):
+        item = explanations[idx]
+        assert item.log_status is REASONS.LogFetchStatus.DEADLINE_EXHAUSTED
+        assert f"Run step {idx}" in item.detail
+        assert f"/job/{1000 + idx}" in item.detail
+        assert "deadline exhausted" in item.detail
+
+
+def test_explain_degrades_explicitly_on_403_and_timeout_without_leaking_token():
+    """soldr#5448: distinguish HTTP 403 denial and timeout while preserving step/URL and redacting secrets."""
+    import io
+    import urllib.error
+
+    secret = "ghs_TopSecretLogToken999999"
+    jobs = [
+        {
+            "name": "Linux x64",
+            "id": 501,
+            "conclusion": "failure",
+            "html_url": "https://github.com/forge-ci/soldr/actions/runs/88/job/501",
+            "steps": [
+                {"name": "Run prescribed host validation", "conclusion": "failure"}
+            ],
+        },
+        {
+            "name": "Windows x64",
+            "id": 502,
+            "conclusion": "failure",
+            "html_url": "https://github.com/forge-ci/soldr/actions/runs/88/job/502",
+            "steps": [{"name": "Replay archive", "conclusion": "failure"}],
+        },
+    ]
+
+    def fault_fetch(_repo: str, job_id: int, _token: str, *, timeout: float) -> str:
+        if job_id == 501:
+            raise urllib.error.HTTPError(
+                url="https://api.github.com/jobs/501/logs",
+                code=403,
+                msg=f"Forbidden Bearer {secret}",
+                hdrs={},  # type: ignore[arg-type]
+                fp=io.BytesIO(b""),
+            )
+        raise TimeoutError("timed out")
+
+    explanations = REASONS.explain(
+        jobs,
+        "forge-ci/soldr",
+        secret,
+        failed={"Linux x64", "Windows x64"},
+        fetch=fault_fetch,
+    )
+    by_job = {e.job: e for e in explanations}
+    assert by_job["Linux x64"].log_status is REASONS.LogFetchStatus.DENIED_403
+    assert "HTTP 403" in by_job["Linux x64"].detail
+    assert "Run prescribed host validation" in by_job["Linux x64"].detail
+    assert "/job/501" in by_job["Linux x64"].detail
+    assert secret not in by_job["Linux x64"].detail
+
+    assert by_job["Windows x64"].log_status is REASONS.LogFetchStatus.TIMEOUT
+    assert "timed out" in by_job["Windows x64"].detail
+    assert "Replay archive" in by_job["Windows x64"].detail
+    assert "/job/502" in by_job["Windows x64"].detail

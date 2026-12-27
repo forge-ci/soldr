@@ -189,6 +189,9 @@ def test_path_selection_script_runs_from_declared_sparse_checkout(
             "ci-summary",
             {
                 ".github/scripts/ci_summary.py",
+                ".github/scripts/ci_summary_diagnostics.py",
+                ".github/scripts/ci_plan.py",
+                ".github/scripts/ci_path_policy.py",
                 *ENV_ADAPTER_FILES,
                 ".github/scripts/ci_failure_reasons.py",
                 ".github/scripts/ci_full_coverage.py",
