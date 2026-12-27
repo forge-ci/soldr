@@ -470,6 +470,7 @@ marker = "main"
         b"fn main() { println!(\"branch fallback demo\"); }\n",
     );
     let mut generate_lock = Command::new(common::cargo_bin());
+    common::scrub_outer_soldr_env(&mut generate_lock);
     generate_lock.arg("generate-lockfile").current_dir(&repo);
     run_command_success(generate_lock, "cargo generate-lockfile");
     run_git_in(&repo, &["add", "Cargo.toml", "Cargo.lock", "src/main.rs"]);

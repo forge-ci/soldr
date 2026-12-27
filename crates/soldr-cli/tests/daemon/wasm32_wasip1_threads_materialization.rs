@@ -341,7 +341,9 @@ fn journal_lines(cache_root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Extract the schema-owned `outcome` field from a known-new JSONL tail.
+/// Extract the schema-owned `outcome` field from compile records in a
+/// known-new JSONL tail, skipping non-compile lifecycle event records
+/// (such as `{"event":"session_fresh_units",...}`).
 ///
 /// The journal is the embedded service's authoritative cache record. Its
 /// schema has no `cached` boolean: the current zccache journal records `hit`,
@@ -349,17 +351,25 @@ fn journal_lines(cache_root: &Path) -> Vec<String> {
 fn journal_outcomes(lines: &[String]) -> Vec<String> {
     #[derive(serde::Deserialize)]
     struct CompileJournalRecord {
-        outcome: String,
+        outcome: Option<String>,
+        event: Option<String>,
     }
 
     lines
         .iter()
-        .map(|line| {
-            serde_json::from_str::<CompileJournalRecord>(line)
-                .unwrap_or_else(|error| {
-                    panic!("parse newly appended compile journal record: {error}")
-                })
-                .outcome
+        .filter_map(|line| {
+            let record =
+                serde_json::from_str::<CompileJournalRecord>(line).unwrap_or_else(|error| {
+                    panic!("parse newly appended compile journal record ({line}): {error}")
+                });
+            if let Some(outcome) = record.outcome {
+                return Some(outcome);
+            }
+            assert!(
+                record.event.is_some(),
+                "newly appended compile journal record has neither `outcome` nor `event`: {line}"
+            );
+            None
         })
         .collect()
 }
@@ -383,6 +393,8 @@ fn assert_success(output: &Output, operation: &str) {
 #[test]
 fn journal_outcomes_use_the_schema_owned_cache_classification() {
     let lines = vec![
+        r#"{"event":"session_fresh_units","session_id":"13114172794503163695","fresh_units":0}"#
+            .to_owned(),
         r#"{"outcome":"miss"}"#.to_owned(),
         r#"{"outcome":"link_hit"}"#.to_owned(),
         r#"{"outcome":"error"}"#.to_owned(),
