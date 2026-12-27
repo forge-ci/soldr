@@ -7,7 +7,7 @@
 
 use crate::cache::print_json;
 use crate::core::{SoldrError, SoldrPaths};
-use crate::{GcCargoArgs, GcSweepArgs, JSON_SCHEMA_VERSION, SOLDR_GC_CARGO_TOOLCHAIN_ENV_VAR};
+use crate::{GcCargoArgs, GcSweepArgs, JSON_SCHEMA_VERSION};
 use serde::Serialize;
 
 use super::purge::{resolve_gc_dev_roots, run_gc_purge_candidates};

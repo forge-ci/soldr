@@ -410,7 +410,10 @@ pub(crate) fn run_gc_command(invocation: GcInvocation) -> Result<(), SoldrError>
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "assembles structured GC report output from independent phase summaries"
+)]
 fn build_gc_output(
     is_summary: bool,
     db_path: &std::path::Path,
@@ -560,9 +563,6 @@ pub(crate) fn emit_startup_target_warning_if_due() {
 // ---------------------------------------------------------------------------
 // soldr gc target — cross-repo target/ reclamation (#574).
 // ---------------------------------------------------------------------------
-
-/// Env-var override for the walk root used by `soldr gc target`.
-pub(crate) const SOLDR_GC_TARGET_ROOT_ENV_VAR: &str = "SOLDR_GC_TARGET_ROOT";
 
 const GC_TARGET_JSON_SCHEMA_VERSION: u32 = 1;
 

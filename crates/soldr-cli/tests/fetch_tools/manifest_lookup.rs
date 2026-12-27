@@ -20,8 +20,6 @@
 //!     whose pinned sha256 does not match the actual download is an
 //!     error, not a silent fallback (same trust posture as `apple_sdk`).
 
-#![allow(clippy::module_name_repetitions)]
-
 use std::sync::Arc;
 
 use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};

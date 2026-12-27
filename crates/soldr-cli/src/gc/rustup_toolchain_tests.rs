@@ -2,7 +2,6 @@
 //! 1,000-line production-source ceiling.
 
 use super::*;
-use super::*;
 
 fn names(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()

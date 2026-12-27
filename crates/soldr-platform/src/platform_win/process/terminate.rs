@@ -636,10 +636,9 @@ pub fn signal_pid(pid: u32, force: bool) -> io::Result<()> {
 /// `TerminateProcess(pid, 1)`: the kernel kill, no code runs in the target.
 fn kill_pid(pid: u32) -> io::Result<()> {
     use std::os::windows::raw::HANDLE;
-    // Win32 API spelling - clippy would rename to Dword.
-    #[allow(clippy::upper_case_acronyms)]
+    #[expect(clippy::upper_case_acronyms, reason = "Win32 FFI type spelling")]
     type DWORD = u32;
-    #[allow(clippy::upper_case_acronyms)]
+    #[expect(clippy::upper_case_acronyms, reason = "Win32 FFI type spelling")]
     type BOOL = i32;
     const PROCESS_TERMINATE: DWORD = 0x0001;
     extern "system" {

@@ -31,6 +31,14 @@ pub(crate) fn binary_ext_for_triple(triple: &str) -> &'static str {
 #[derive(Debug, Clone)]
 pub(crate) struct Placement {
     pub binary: PathBuf,
+    #[expect(
+        clippy::allow_attributes,
+        reason = "read in cfg(test) placement assertions"
+    )]
+    #[allow(
+        dead_code,
+        reason = "records whether placed binary dir is already on PATH for diagnostics/tests"
+    )]
     pub on_path: bool,
 }
 

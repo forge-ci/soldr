@@ -22,12 +22,10 @@ use crate::trampoline::{
     refresh_sidecar_after_cargo, strip_no_trampoline_flag, try_run_trampoline, FellThroughPlan,
     TrampolineDecision,
 };
-use crate::zccache::{
-    cache_lifecycle_from_env, command_lifetime_shutdown_timeout, CacheLifecycle,
-    SOLDR_CACHE_LIFECYCLE_ENV_VAR, SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS_ENV_VAR,
-};
+use crate::zccache::{cache_lifecycle_from_env, command_lifetime_shutdown_timeout, CacheLifecycle};
+#[cfg(test)]
+use crate::zccache::{SOLDR_CACHE_LIFECYCLE_ENV_VAR, SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS_ENV_VAR};
 use crate::{gc, resolve_toolchain_binary_for_channel};
-use kernal_api::log::tracing;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -97,9 +95,6 @@ use config_args::insert_cargo_global_args;
 use nested_cargo_guard::NestedCargoGuard;
 
 const CARGO_WAIT_TIMEOUT_ENV_VAR: &str = "SOLDR_CARGO_WAIT_TIMEOUT_SECS";
-/// Internal one-hop marker for commands that must share their Soldr parent's
-/// process group. The nested process consumes it before spawning Cargo.
-pub(crate) const INHERIT_PARENT_PROCESS_GROUP_ENV: &str = "SOLDR_INTERNAL_INHERIT_PROCESS_GROUP";
 const CARGO_TIMEOUT_RETRY_DISABLE_ENV_VAR: &str = "SOLDR_NO_CARGO_TIMEOUT_RETRY";
 const CARGO_WAIT_HEARTBEAT_SECS: u64 = 60;
 const KILLED_CARGO_REAP_TIMEOUT_SECS: u64 = 5;
@@ -118,20 +113,18 @@ const BUILD_HISTORY_RETRY_POLL: Duration = Duration::from_millis(25);
 // reach into `crate::cargo_front_door::*` using the names that existed
 // on the flat file. Re-export them from the sub-modules so the public
 // API is byte-for-byte identical after the split.
-pub(crate) use disk::{
-    available_space, existing_filesystem_probe_path, low_disk_warning_for_free_bytes,
-    low_disk_warning_for_path,
-};
-pub(crate) use inputs::{
-    build_env_inputs, cargo_config_hash, cargo_feature_inputs, cargo_profile, cargo_target_triple,
-    file_hash_or_missing, path_string, rustflags_inputs, selected_cargo_args, sha256_bytes,
-    stable_hash_json, workspace_manifest_hashes,
-};
-pub(crate) use profile_debug::CargoProfileDebugDefault;
+pub(crate) use disk::{available_space, existing_filesystem_probe_path};
+#[cfg(test)]
+pub(crate) use disk::{low_disk_warning_for_free_bytes, low_disk_warning_for_path};
+pub(crate) use inputs::cargo_target_triple;
+#[cfg(test)]
+pub(crate) use inputs::{build_env_inputs, stable_hash_json};
+#[cfg(test)]
+pub(crate) use subcommand::cargo_args_specify_target;
 pub(crate) use subcommand::{
     cargo_args_are_cacheable, cargo_args_may_compile_unmediated,
-    cargo_args_should_apply_rustfmt_shim, cargo_args_specify_target,
-    cargo_args_use_reserved_no_cache, first_cargo_subcommand, first_cargo_subcommand_index,
+    cargo_args_should_apply_rustfmt_shim, cargo_args_use_reserved_no_cache, first_cargo_subcommand,
+    first_cargo_subcommand_index,
 };
 
 /// 64-bit build session id: high 32 bits = unix-ms truncated, low 32

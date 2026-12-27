@@ -1,5 +1,4 @@
 use super::*;
-use crate::core::CommandEnvExt as _;
 
 #[test]
 fn compile_requests_choose_source_for_lints_and_target_for_registry_dependencies() {

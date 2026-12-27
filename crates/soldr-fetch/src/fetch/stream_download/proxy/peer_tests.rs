@@ -1,4 +1,49 @@
 use super::peer::is_tailnet_ip;
+use super::{read_head, MAX_HEAD_BYTES};
+
+#[test]
+fn read_head_rejects_malformed_truncated_and_oversized_inputs() {
+    let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut empty: &[u8] = b"";
+        let err = read_head(&mut empty).await.err().expect("empty stream fails");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        let mut truncated: &[u8] = b"GET /foo HTTP/1.1\r\nHost: example.com\r\n";
+        let err = read_head(&mut truncated)
+            .await
+            .err()
+            .expect("truncated head without CRLFCRLF fails");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        let mut partial_crlf: &[u8] = b"GET /foo HTTP/1.1\r\n\r";
+        let err = read_head(&mut partial_crlf)
+            .await
+            .err()
+            .expect("partial delimiter fails");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        let oversized_bytes = vec![b'A'; MAX_HEAD_BYTES + 1];
+        let mut oversized: &[u8] = &oversized_bytes;
+        let err = read_head(&mut oversized)
+            .await
+            .err()
+            .expect("oversized head fails");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        let mut valid: &[u8] =
+            b"GET /github.com/org/repo HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nAccept: */*\r\n\r\ntrailing";
+        let head = read_head(&mut valid).await.expect("valid head parses");
+        assert_eq!(head.method, "GET");
+        assert_eq!(head.target, "/github.com/org/repo");
+        assert_eq!(head.header("host"), Some("127.0.0.1:8080"));
+        assert_eq!(head.header("accept"), Some("*/*"));
+        assert_eq!(head.body, b"trailing");
+    });
+}
 
 #[test]
 fn peer_listener_requires_a_tailnet_address() {

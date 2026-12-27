@@ -14,14 +14,16 @@ prior attributes and discard the queued reports so they do not land on the
 shell prompt either. Anything that is not an interactive POSIX tty is a no-op.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Iterator
 
-from soldr import _env
+import soldr._env as _env
 from soldr._env import EnvKey
 
 
@@ -32,7 +34,7 @@ def _keep_tty_echo() -> bool:
 
 
 @contextmanager
-def quiet_tty_echo() -> Iterator[None]:
+def quiet_tty_echo() -> Generator[None, None, None]:
     """Suppress tty echo for the duration of the block; restore on exit."""
     if _keep_tty_echo():
         yield

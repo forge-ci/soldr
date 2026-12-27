@@ -1,7 +1,5 @@
 //! Real-child failure reporting when Cargo dies with an inherited stderr writer.
 
-#![allow(clippy::expect_used, clippy::unwrap_used)]
-
 use crate::common::*;
 use soldr_cli::core::CommandEnvExt as _;
 

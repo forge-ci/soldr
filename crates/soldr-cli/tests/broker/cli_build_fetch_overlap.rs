@@ -14,14 +14,12 @@
 //!   (the explicit legacy passthrough) and `soldr cargo check` run
 //!   zero `cargo fetch` subprocesses.
 
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::{fs, process::Command};
 
 /// The target used across these tests. It is pre-seeded with a fake
 /// catalogue-backed GNU bundle so the overlap coverage stays hermetic and

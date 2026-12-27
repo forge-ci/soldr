@@ -20,7 +20,10 @@
 
 use std::cfg_select;
 
-#[allow(dead_code)] // The bootstrap module expands every registered key.
+#[expect(
+    dead_code,
+    reason = "bootstrap module expands every registered env key across crates"
+)]
 mod bootstrap_env;
 mod platform;
 pub use platform::{executable, fs, host, ipc, process, sync, wait};

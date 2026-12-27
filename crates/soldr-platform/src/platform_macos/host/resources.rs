@@ -65,7 +65,10 @@ pub(crate) fn mach_host_port() -> libc::mach_port_t {
     // `libc` marks the Mach bindings deprecated in favor of the `mach2` crate;
     // a new third-party dependency for one call is not worth it, and the
     // symbol is stable system API.
-    #[allow(deprecated)]
+    #[expect(
+        deprecated,
+        reason = "libc::mach_host_self is stable macOS system API without adding mach2 dep"
+    )]
     *HOST.get_or_init(|| unsafe { libc::mach_host_self() })
 }
 

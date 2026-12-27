@@ -19,8 +19,6 @@
 //! sends its own `daemon stop` and would race a test that signals the
 //! child itself.
 
-#![allow(clippy::print_stdout)]
-
 use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

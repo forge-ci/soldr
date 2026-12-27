@@ -237,7 +237,7 @@ def test_main_push_requires_the_linux_test_tier():
         ), mode
 
 
-def _job(name, conclusion="success", status="completed"):
+def _job(name, conclusion: str | None = "success", status="completed"):
     return {"name": name, "status": status, "conclusion": conclusion}
 
 

@@ -529,9 +529,13 @@ pub struct CompileStatsInfo {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedProfileInfo {
+    #[serde(default)]
     pub counters: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
     pub timings_ns: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
     pub bytes: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
     pub failures: std::collections::BTreeMap<String, u64>,
 }
 

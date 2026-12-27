@@ -22,7 +22,6 @@ use soldr_core::cargo_args::{CargoProfile, ParsedCargoInvocation};
 const WRAPPER_PACKAGE: &str = "soldr-nextest-wrapper";
 const NEXTEST_CONFIG_REL: &str = ".config/nextest.toml";
 const WRAPPER_SHIM_MARKER: &str = "nextest_wrapper.sh";
-pub(crate) const NO_LAZY_BUILD_ENV_VAR: &str = "SOLDR_NEXTEST_WRAPPER_NO_LAZY_BUILD";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PrebuildPlan {

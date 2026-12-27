@@ -17,7 +17,6 @@ const COOK_REPLY_TIMEOUT: Duration =
 /// `Err(ClientError::NotRunning)` means the daemon endpoint is not
 /// reachable — caller must NOT treat this as a hard error; the hot
 /// path falls through to a normal cargo run.
-#[allow(clippy::too_many_arguments)]
 pub fn cook_lookup(
     sock_path: &Path,
     recipe_hash: [u8; 32],
@@ -39,7 +38,10 @@ pub fn cook_lookup(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cook lookup with branch lineage wire RPC passes flat request parameters"
+)]
 #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn cook_lookup_with_branch_lineage(
     sock_path: &Path,
@@ -117,7 +119,10 @@ pub enum CookLookupOutcome {
 /// after writing `<sha256>.tar.zst` to `~/.soldr/cache/cook/`. Blocks
 /// for the daemon's `Ack` reply before emitting its `soldr cook: indexed`
 /// line.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cook record wire RPC passes flat request parameters"
+)]
 pub fn cook_record(
     sock_path: &Path,
     recipe_hash: [u8; 32],
@@ -145,7 +150,10 @@ pub fn cook_record(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cook record with branch wire RPC passes flat request parameters"
+)]
 pub fn cook_record_with_branch(
     sock_path: &Path,
     recipe_hash: [u8; 32],
@@ -179,7 +187,10 @@ pub fn cook_record_with_branch(
 /// Register a cook artifact with the wall-time observations used by the
 /// restore cost gate. The compatibility wrapper above intentionally leaves
 /// these at zero for old callers, which makes hydration skip conservatively.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cook record with branch timing wire RPC passes flat request parameters"
+)]
 #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn cook_record_with_branch_timing(
     sock_path: &Path,

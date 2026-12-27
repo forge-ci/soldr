@@ -25,16 +25,16 @@ fn scoped_stats_ignore_other_builds_but_keep_isolated_timings() {
     all.time_saved_ms = 9000;
     let baseline = compile_stats(0);
     let overlap = super::scoped_session_stats(&ours, &baseline, Some(&all)).unwrap();
-    assert_eq!(overlap["hits"], 7);
-    assert_eq!(overlap["misses"], 0);
-    assert_eq!(overlap["non_cacheable"], 6);
-    assert_eq!(overlap["compilations"], 13);
-    assert_eq!(overlap["time_saved_ms"], 0);
+    assert_eq!(overlap.hits, Some(7));
+    assert_eq!(overlap.misses, Some(0));
+    assert_eq!(overlap.non_cacheable, Some(6));
+    assert_eq!(overlap.compilations, Some(13));
+    assert_eq!(overlap.time_saved_ms, Some(0));
 
     all = ours.clone();
     all.time_saved_ms = 1234;
     let isolated = super::scoped_session_stats(&ours, &baseline, Some(&all)).unwrap();
-    assert_eq!(isolated["time_saved_ms"], 1234);
+    assert_eq!(isolated.time_saved_ms, Some(1234));
 }
 
 #[test]
@@ -94,10 +94,10 @@ fn session_stats_are_keyed_to_the_session_that_wrote_them() {
     current.cache_misses = 9;
     let stats = compute_session_stats(Some(&baseline), Some(&current)).expect("stats");
     let keyed = key_session_stats(stats, "build-session-7f3a");
-    assert_eq!(keyed["session_id"], serde_json::json!("build-session-7f3a"));
-    assert_eq!(keyed["status"], serde_json::json!("ok"));
-    assert_eq!(keyed["hits"], serde_json::json!(42));
-    assert_eq!(keyed["misses"], serde_json::json!(0));
+    assert_eq!(keyed.session_id.as_deref(), Some("build-session-7f3a"));
+    assert_eq!(keyed.status.as_deref(), Some("ok"));
+    assert_eq!(keyed.hits, Some(42));
+    assert_eq!(keyed.misses, Some(0));
 }
 
 #[test]
@@ -118,14 +118,16 @@ fn session_stats_diff_phase_profile_counters() {
     });
 
     let stats = compute_session_stats(Some(&baseline), Some(&current)).expect("stats");
-    assert_eq!(stats["phase_profile"]["staged"]["counters"]["published"], 4);
-    assert_eq!(stats["phase_profile"]["staged"]["counters"]["salvaged"], 1);
-    assert_eq!(
-        stats["phase_profile"]["staged"]["timings_ns"]["publish"],
-        60
-    );
-    assert_eq!(stats["phase_profile"]["staged"]["bytes"]["copied"], 25);
-    assert_eq!(stats["phase_profile"]["staged"]["failures"]["copy"], 1);
+    let staged = stats
+        .phase_profile
+        .as_ref()
+        .and_then(|profile| profile.staged.as_ref())
+        .expect("staged profile");
+    assert_eq!(staged.counters.get("published").copied(), Some(4));
+    assert_eq!(staged.counters.get("salvaged").copied(), Some(1));
+    assert_eq!(staged.timings_ns.get("publish").copied(), Some(60));
+    assert_eq!(staged.bytes.get("copied").copied(), Some(25));
+    assert_eq!(staged.failures.get("copy").copied(), Some(1));
 }
 
 #[test]

@@ -5,6 +5,8 @@ child's exit closes the wait even if a broker or daemon inherited its output
 handles, and output volume cannot fill a pipe while the parent waits (#3528).
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import locale
@@ -13,7 +15,7 @@ import subprocess
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
-from typing import Any, BinaryIO, Literal, overload
+from typing import Any, BinaryIO, Literal, cast, overload
 
 _Command = Sequence[str | os.PathLike[str]] | str
 _Path = str | os.PathLike[str]
@@ -199,8 +201,9 @@ def run_captured(
                 raise ValueError("stdin and input arguments may not both be used")
             kwargs["stdin"] = _input_file(stack, data, encoding, errors)
         try:
-            result: subprocess.CompletedProcess[Any] = subprocess.run(
-                args, check=False, **kwargs
+            result = cast(
+                subprocess.CompletedProcess[Any],
+                subprocess.run(args, check=False, **kwargs),
             )
         except subprocess.TimeoutExpired as error:
             error.output = _read_output(

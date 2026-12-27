@@ -771,10 +771,6 @@ pub(crate) fn driver_source_build_warning(
 /// to `DYLINT_DRIVER_PATH` only if the symlink cannot be created.
 /// Respects an explicit caller-set `DYLINT_DRIVER_PATH` or `DYLINT_HOME` —
 /// soldr never clobbers a user override.
-pub(crate) fn apply_dylint_driver_path(command: &mut std::process::Command) {
-    apply_dylint_driver_path_for_channel(command, None);
-}
-
 pub(crate) fn apply_dylint_driver_path_for_channel(
     command: &mut std::process::Command,
     channel: Option<&str>,

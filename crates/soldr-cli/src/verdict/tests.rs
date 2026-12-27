@@ -846,7 +846,7 @@ fn nextest_external_inputs_and_nonworkspace_runs_stay_ungated() {
 /// perturbations DO change it, and misses explain the differing components.
 #[test]
 fn key_policy_invariance_table_and_miss_diff() {
-    use super::policy::{diff_components, select_env, KeyClass, PathRoots};
+    use super::policy::{select_env, KeyClass, PathRoots};
 
     let nextest = profiles::builtin()
         .into_iter()

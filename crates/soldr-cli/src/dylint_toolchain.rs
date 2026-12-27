@@ -20,17 +20,15 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use crate::core::{
-    command_output_with_timeout, suppress_windows_console_window, SoldrError, SoldrPaths,
-};
+use crate::core::{SoldrError, SoldrPaths};
 use crate::dylint_libraries::is_dated_nightly;
 use crate::dylint_toolchain_readiness::{
     dylint_toolchain_readiness_at, ensure_dylint_toolchain_ready_at,
     partial_dylint_toolchain_error, DylintToolchainReadiness,
 };
+use crate::resolve_toolchain_binary_for_channel;
 #[cfg(test)]
 use crate::toolchain_readiness::TOOLCHAIN_CHANNEL_MANIFEST;
-use crate::{apply_implicit_toolchain_homes, resolve_toolchain_binary_for_channel};
 
 #[path = "dylint_toolchain_compiler.rs"]
 mod compiler;
@@ -49,20 +47,17 @@ use marker::{prepared_marker_path, write_prepared_marker};
 #[cfg(test)]
 use marker::{sanitize_marker_key, write_prepared_marker_at};
 
+#[cfg(test)]
 pub(crate) const TOOLCHAIN_ENV_VAR: &str = "SOLDR_DYLINT_TOOLCHAIN";
+#[cfg(test)]
 pub(crate) const COMPILER_RELEASE_ENV_VAR: &str = "SOLDR_DYLINT_RUSTC_RELEASE";
+#[cfg(test)]
 pub(crate) const COMPILER_COMMIT_ENV_VAR: &str = "SOLDR_DYLINT_RUSTC_COMMIT_HASH";
+#[cfg(test)]
 pub(crate) const CACHE_IDENTITY_ENV_VAR: &str = "SOLDR_DYLINT_CACHE_IDENTITY";
+#[cfg(test)]
 pub(crate) const PREPARED_IDENTITY_ENV_VAR: &str = "SOLDR_DYLINT_PREPARED_IDENTITY";
-pub(crate) const SUCCESS_MARKER_ENV_VAR: &str = "SOLDR_DYLINT_SUCCESS_MARKER";
-pub(crate) const CONFIGURED_TOOLCHAIN_ENV_VAR: &str = "SOLDR_DYLINT_CONFIGURED_TOOLCHAIN";
-pub(crate) const CONFIGURED_COMPILER_RELEASE_ENV_VAR: &str =
-    "SOLDR_DYLINT_CONFIGURED_RUSTC_RELEASE";
-pub(crate) const CONFIGURED_COMPILER_COMMIT_ENV_VAR: &str =
-    "SOLDR_DYLINT_CONFIGURED_RUSTC_COMMIT_HASH";
 
-/// Freshness window override (seconds) for the prepared-plan marker; `0` disables caching.
-pub(crate) const PREPARE_TTL_ENV_VAR: &str = "SOLDR_DYLINT_PREPARE_TTL_SECS";
 /// When truthy, skips the prepared-plan marker and re-runs full verification.
 pub(crate) const REVERIFY_ENV_VAR: &str = "SOLDR_DYLINT_REVERIFY";
 
@@ -225,6 +220,7 @@ impl DylintToolchainPlan {
 
 /// Makes cargo-dylint delegate the toolchain-suffixed library copy to
 /// dylint-link; soldr strips it from every Dylint command (soldr#3991).
+#[cfg(test)]
 pub(crate) const DYLINT_LINK_COPY_LIBRARY_ENV_VAR: &str = "DYLINT_LINK_ENABLE_COPY_LIBRARY";
 
 pub(crate) fn write_success_marker(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {

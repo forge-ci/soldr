@@ -34,9 +34,6 @@ pub(crate) const NO_TRAMPOLINE_FLAG: &str = "--no-trampoline";
 /// Env-var opt-out (`SOLDR_NO_TRAMPOLINE=1`).
 pub(crate) const NO_TRAMPOLINE_ENV_VAR: &str = "SOLDR_NO_TRAMPOLINE";
 
-/// Verbose tracing of fall-through reasons (`SOLDR_TRAMPOLINE_LOG=1`).
-pub(crate) const TRAMPOLINE_LOG_ENV_VAR: &str = "SOLDR_TRAMPOLINE_LOG";
-
 /// Outcome of `try_run_trampoline`.
 pub(crate) enum TrampolineDecision {
     /// The trampoline executed the binary; soldr should exit with this code.
@@ -622,7 +619,6 @@ fn trailing_user_args(args: &[String]) -> Vec<String> {
 mod layout;
 pub(crate) use layout::{
     compute_layout, effective_target_triple, find_nearest_manifest, resolve_bin_name,
-    resolve_target_dir, Layout,
 };
 
 // ---------------------------------------------------------------------------

@@ -9,9 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::binaries::resolve_toolchain_binary;
 use crate::build_from_source_cmd::apply_source_build_cache_wrapper;
-use crate::core::{
-    suppress_windows_console_window, InstallerWatchdogConfig, SoldrError, SoldrPaths,
-};
+use crate::core::{InstallerWatchdogConfig, SoldrError, SoldrPaths};
 
 use super::cache;
 use super::fill;

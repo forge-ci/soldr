@@ -73,7 +73,7 @@ fn compose_pipe_name(user_identity: &[u8], cache_root: &Path) -> String {
     format!("soldr-daemon-{identity}-{cache}")
 }
 
-#[allow(clippy::upper_case_acronyms)]
+#[expect(clippy::upper_case_acronyms, reason = "Win32 FFI type spelling")]
 fn windows_user_identity() -> Result<Vec<u8>, String> {
     type DWORD = u32;
     type BOOL = i32;

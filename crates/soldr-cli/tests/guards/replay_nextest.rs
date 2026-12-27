@@ -1,7 +1,5 @@
 //! Process-level coverage for offline nextest archive replay.
 
-#![allow(clippy::expect_used, clippy::unwrap_used)]
-
 use soldr_cli::core::CommandEnvExt as _;
 use std::path::Path;
 use std::process::Command;

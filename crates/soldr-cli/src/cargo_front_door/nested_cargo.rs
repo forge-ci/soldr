@@ -63,6 +63,7 @@ pub(crate) enum TargetDirClaim {
 /// (`build`, `test`, `check`, `clippy`, `run`, `bench`, `doc`, `rustc`, …)
 /// plus the other first-party verbs that compile, link, or rewrite the
 /// workspace, and Cargo's built-in single-letter aliases.
+#[cfg(test)]
 pub(crate) const BUILD_LIKE_VERBS: &[&str] = &[
     "build",
     "b",

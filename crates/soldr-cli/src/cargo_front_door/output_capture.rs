@@ -1,4 +1,3 @@
-use crate::core::CommandEnvExt as _;
 fn resolved_toolchain_is_nightly(explicit_toolchain: Option<&str>) -> bool {
     let candidate = explicit_toolchain
         .map(str::to_owned)

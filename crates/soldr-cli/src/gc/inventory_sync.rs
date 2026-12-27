@@ -55,20 +55,6 @@ pub(super) fn reconcile_inventory_offline(
     report
 }
 
-/// Core reconciliation against an already-opened [`TargetInventory`].
-#[cfg(test)]
-pub(super) fn reconcile_inventory_in(
-    paths: &SoldrPaths,
-    inventory: &TargetInventory,
-    now_unix: i64,
-) -> InventorySyncReport {
-    let (inbox, existing) = read_inventory(paths, inventory);
-    let findings = discover(paths, &existing);
-    let mut report = apply(inventory, &existing, &findings, now_unix);
-    report.inbox_private_roots_ingested = inbox;
-    report
-}
-
 fn read_inventory(
     paths: &SoldrPaths,
     inventory: &TargetInventory,

@@ -1,4 +1,7 @@
-#![allow(missing_docs)]
+#![expect(
+    missing_docs,
+    reason = "internal Linux IPC control backend re-exported through platform::ipc"
+)]
 
 use kernal_api::ipc::raw::local_socket::traits::Stream as _;
 use kernal_api::ipc::raw::local_socket::ToFsName as _;

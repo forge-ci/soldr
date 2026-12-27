@@ -2,7 +2,6 @@
 //! issue #359. Network-touching scenarios (a real `cargo-chef` fetch +
 //! cook run against a small example project) are gated behind the
 //! `SOLDR_TEST_NETWORK` env var so they do not run in CI by default.
-#![allow(unused_imports)]
 
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;

@@ -3,8 +3,6 @@
 //! These tests sandbox `$CARGO_HOME` to a tempdir so the walker never
 //! touches the developer's real `~/.cargo`.
 
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 
@@ -12,7 +10,6 @@ use crate::common::*;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Construct a fake `$CARGO_HOME` containing a `registry/src/<reg>`
 /// scaffold so the walker has somewhere to look. Returns the

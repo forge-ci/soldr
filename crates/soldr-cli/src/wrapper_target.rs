@@ -116,7 +116,6 @@ pub fn read_build_session_id_env() -> Option<u64> {
 mod memo_tests {
     use super::*;
     use crate::platform::sync::Mutex;
-    use std::ffi::OsString;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 

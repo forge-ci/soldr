@@ -34,6 +34,14 @@ pub(crate) enum ForeignRouteResolution {
     /// it must send `wanted_version` (soldr#5210).
     AdoptForeign {
         owner: GenerationOwner,
+        #[expect(
+            clippy::allow_attributes,
+            reason = "read in Debug diagnostics and cfg(test) assertions"
+        )]
+        #[allow(
+            dead_code,
+            reason = "carries foreign daemon StatusInfo for diagnostics and tests"
+        )]
         info: Box<StatusInfo>,
         wanted_version: String,
     },

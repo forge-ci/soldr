@@ -2,8 +2,6 @@
 //! Exposes env-detection probes (`detect-musl-cc`, shared-target warning,
 //! host diagnostics) consumed by setup-soldr#133.
 
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 

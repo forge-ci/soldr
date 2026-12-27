@@ -15,14 +15,12 @@
 
 use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use crate::core::{InstallerWatchdogConfig, SoldrError, SoldrPaths};
-use crate::fetch::xwin_cache::ensure_xwin_case_aliases;
 
 pub const RUSTUP_TARGET_ADD_TIMEOUT_ENV_VAR: &str = "SOLDR_RUSTUP_TARGET_ADD_TIMEOUT_SECS";
 
-pub(crate) use crate::prepare_github_env::{append_env, apply_blessed_prep_env, TargetScope};
+pub(crate) use crate::prepare_github_env::{apply_blessed_prep_env, TargetScope};
 
 /// Parse the `--target` argument into a list of triples.
 ///

@@ -165,7 +165,6 @@ pub(crate) fn run(
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     use super::{is_invocation, run, validate, InheritedProvenance};
 

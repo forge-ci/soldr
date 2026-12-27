@@ -20,6 +20,8 @@ Exit codes:
   2 - RED_STOP_THE_LINE
 """
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import argparse
@@ -474,7 +476,7 @@ def _json_root_object(text: str) -> object:
 def parse_workflow_runs(payload: str, workflow_file: str) -> tuple[WorkflowRun, ...]:
     root = _json_root_object(payload)
     raw_runs = (
-        _json_items(root, "workflow_runs")
+        _json_items(cast(dict[str, object], root), "workflow_runs")
         if isinstance(root, dict)
         else (tuple(cast(list[object], root)) if isinstance(root, list) else ())
     )
@@ -482,24 +484,21 @@ def parse_workflow_runs(payload: str, workflow_file: str) -> tuple[WorkflowRun, 
     for item in raw_runs:
         if not isinstance(item, dict):
             continue
+        m = cast(dict[str, object], item)
         runs.append(
             WorkflowRun(
-                run_id=_json_int(item, "id") or _json_int(item, "databaseId"),
-                name=_json_str(item, "name"),
+                run_id=_json_int(m, "id") or _json_int(m, "databaseId"),
+                name=_json_str(m, "name"),
                 workflow_file=workflow_file,
-                event=_json_str(item, "event"),
-                head_branch=_json_str(item, "head_branch")
-                or _json_str(item, "headBranch"),
-                head_sha=_json_str(item, "head_sha") or _json_str(item, "headSha"),
-                status=parse_run_status(cast(dict[str, object], item).get("status")),
-                conclusion=parse_run_conclusion(
-                    cast(dict[str, object], item).get("conclusion")
-                ),
-                html_url=_json_str(item, "html_url") or _json_str(item, "url"),
-                created_at=_json_str(item, "created_at")
-                or _json_str(item, "createdAt"),
-                display_title=_json_str(item, "display_title")
-                or _json_str(item, "displayTitle"),
+                event=_json_str(m, "event"),
+                head_branch=_json_str(m, "head_branch") or _json_str(m, "headBranch"),
+                head_sha=_json_str(m, "head_sha") or _json_str(m, "headSha"),
+                status=parse_run_status(m.get("status")),
+                conclusion=parse_run_conclusion(m.get("conclusion")),
+                html_url=_json_str(m, "html_url") or _json_str(m, "url"),
+                created_at=_json_str(m, "created_at") or _json_str(m, "createdAt"),
+                display_title=_json_str(m, "display_title")
+                or _json_str(m, "displayTitle"),
             )
         )
     return tuple(runs)
@@ -514,13 +513,14 @@ def parse_release_attempt_issues(payload: str) -> tuple[ReleaseAttemptIssue, ...
         mapping = cast(dict[str, object], item)
         if "pull_request" in mapping:
             continue
-        title = _json_str(item, "title")
+        title = _json_str(mapping, "title")
         if title.lower().startswith(RELEASE_ATTEMPT_PREFIX):
             issues.append(
                 ReleaseAttemptIssue(
-                    number=_json_int(item, "number"),
+                    number=_json_int(mapping, "number"),
                     title=title,
-                    html_url=_json_str(item, "html_url") or _json_str(item, "url"),
+                    html_url=_json_str(mapping, "html_url")
+                    or _json_str(mapping, "url"),
                 )
             )
     return tuple(issues)
@@ -611,18 +611,17 @@ def parse_cancelled_pr_checks(payload: str) -> tuple[CancelledPrCheck, ...]:
             for ctx in _json_items(contexts, "nodes"):
                 if not isinstance(ctx, dict):
                     continue
-                conclusion = parse_run_conclusion(
-                    cast(dict[str, object], ctx).get("conclusion")
-                )
+                ctx_map = cast(dict[str, object], ctx)
+                conclusion = parse_run_conclusion(ctx_map.get("conclusion"))
                 if conclusion is not RunConclusion.CANCELLED:
                     continue
                 cancelled.append(
                     CancelledPrCheck(
                         pr_number=pr_number,
                         pr_title=pr_title,
-                        check_name=_json_str(ctx, "name"),
-                        check_run_id=_json_int(ctx, "databaseId"),
-                        html_url=_json_str(ctx, "detailsUrl"),
+                        check_name=_json_str(ctx_map, "name"),
+                        check_run_id=_json_int(ctx_map, "databaseId"),
+                        html_url=_json_str(ctx_map, "detailsUrl"),
                     )
                 )
     return tuple(cancelled)
@@ -638,11 +637,11 @@ def parse_run_jobs(payload: str) -> tuple[RunJob, ...]:
         mapping = cast(dict[str, object], item)
         jobs.append(
             RunJob(
-                job_id=_json_int(item, "id"),
-                name=_json_str(item, "name"),
+                job_id=_json_int(mapping, "id"),
+                name=_json_str(mapping, "name"),
                 status=parse_run_status(mapping.get("status")),
                 conclusion=parse_run_conclusion(mapping.get("conclusion")),
-                html_url=_json_str(item, "html_url"),
+                html_url=_json_str(mapping, "html_url"),
             )
         )
     return tuple(jobs)
@@ -661,10 +660,10 @@ def parse_check_annotations(payload: str, job: RunJob) -> tuple[CheckAnnotation,
                 job_name=job.name,
                 job_conclusion=job.conclusion,
                 level=parse_annotation_level(mapping.get("annotation_level")),
-                title=_json_str(item, "title"),
-                message=_json_str(item, "message"),
-                path=_json_str(item, "path"),
-                start_line=_json_int(item, "start_line"),
+                title=_json_str(mapping, "title"),
+                message=_json_str(mapping, "message"),
+                path=_json_str(mapping, "path"),
+                start_line=_json_int(mapping, "start_line"),
             )
         )
     return tuple(annotations)

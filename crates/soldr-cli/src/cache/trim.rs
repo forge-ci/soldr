@@ -356,6 +356,10 @@ fn trim_dir_size(path: &std::path::Path) -> u64 {
 }
 
 struct TrimIncrementalEntry {
+    #[expect(
+        dead_code,
+        reason = "path retained for trim diagnostics and structural symmetry"
+    )]
     path: std::path::PathBuf,
     size_bytes: u64,
 }

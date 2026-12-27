@@ -23,7 +23,10 @@
 //! `remove_var` would silently hand every later test a different environment
 //! than it started with.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared across integration test binaries that each use a subset of helpers"
+)]
 
 use soldr_cli::core::EnvKey;
 use soldr_core::test_util::ScopedEnv;

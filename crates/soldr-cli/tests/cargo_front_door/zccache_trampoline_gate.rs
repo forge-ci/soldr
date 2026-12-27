@@ -1,7 +1,5 @@
 //! Gate tests for the Soldr-owned `soldr zccache` compatibility surface.
 
-#![allow(clippy::print_stdout)]
-
 use soldr_cli::core::CommandEnvExt as _;
 use std::process::Output;
 

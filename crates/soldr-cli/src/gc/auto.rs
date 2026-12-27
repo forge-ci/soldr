@@ -27,7 +27,6 @@ use super::purge::resolve_gc_dev_roots;
 mod schedule;
 use schedule::{auto_gc_throttle_expired, request_sweep, run_reserved_sweep, touch_auto_gc_marker};
 const AUTO_GC_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
-const AUTO_GC_DISABLE_ENV_VAR: &str = "SOLDR_AUTO_GC_DISABLED";
 /// Retain daemon event rows for 30 days when no daemon owns this root.
 const DAEMON_EVENT_TTL_MS: i64 =
     crate::cache_lib::gc_policy::DAEMON_EVENTS_FULL_AGE.as_millis() as i64;
@@ -735,16 +734,38 @@ struct Tier2Outcome {
     /// Bytes actually deleted.
     reclaimed: u64,
     /// Eligible candidates returned by `scan` (passed threshold + guards).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "per-stage Tier-2 diagnostic counter surfaced via Debug and unit tests (#705)"
+        )
+    )]
     candidates: usize,
     /// Skipped rows (under threshold or guard-rejected).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "per-stage Tier-2 diagnostic counter surfaced via Debug and unit tests (#705)"
+        )
+    )]
     skipped: usize,
     /// Registry rows whose path no longer existed and were dropped.
+    #[expect(
+        dead_code,
+        reason = "per-stage Tier-2 diagnostic counter surfaced via Debug logs (#705)"
+    )]
     dropped_missing: usize,
     /// Candidates that survived the eligibility scan AND matched a
     /// volume in `workspace_targets`. If `candidates > 0` but
     /// `on_volume_matched == 0`, the on-volume filter ate everything
     /// (a path-normalisation drift between the registry rows and the
     /// volume-grouped paths the orchestrator handed us).
+    #[expect(
+        dead_code,
+        reason = "per-stage Tier-2 diagnostic counter surfaced via Debug logs (#705)"
+    )]
     on_volume_matched: usize,
 }
 

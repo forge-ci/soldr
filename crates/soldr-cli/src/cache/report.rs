@@ -4,11 +4,84 @@
 use crate::core::{SoldrError, SoldrPaths};
 use crate::zccache::session_cache_dir;
 use crate::JSON_SCHEMA_VERSION;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use super::{output_snippet, print_json, EMBEDDED_ZCCACHE_VERSION};
+#[cfg(test)]
+use super::output_snippet;
+use super::{print_json, EMBEDDED_ZCCACHE_VERSION};
+
+/// Typed `phase_profile` container inside `last-session-stats.json` (soldr#5467).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct PhaseProfileStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) staged: Option<crate::daemon::protocol::StagedProfileInfo>,
+    #[serde(flatten)]
+    pub(super) extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Typed `last-session-stats.json` record with forward-compatible pass-through
+/// for unknown zccache fields (soldr#430, soldr#5467).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct SessionStatsRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hits: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) misses: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) non_cacheable: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) errors: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) compilations: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) time_saved_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hit_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) phase_profile: Option<PhaseProfileStats>,
+    /// Verbatim pass-through for newer zccache `SessionStats` fields so
+    /// downstream consumers receive them without waiting on a soldr release
+    /// (`cache_report_json_passes_through_unknown_session_stat_fields`, soldr#430).
+    #[serde(flatten)]
+    pub(super) extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CacheDiagnosisKind {
+    CachePublicationFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CacheDiagnosisSeverity {
+    Warning,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct CacheDiagnosis {
+    pub(super) kind: CacheDiagnosisKind,
+    pub(super) severity: CacheDiagnosisSeverity,
+    pub(super) message: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct ExtensionCacheBucket {
+    pub(super) hits: u64,
+    pub(super) misses: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct CacheRollups {
+    pub(super) by_extension: BTreeMap<String, ExtensionCacheBucket>,
+}
 
 #[derive(Serialize)]
 pub(super) struct CacheReportOutput {
@@ -33,22 +106,15 @@ pub(super) struct CacheReportOutput {
     /// Whether this report selected immutable workspace history or the legacy
     /// global last-writer-wins files.
     session_source: &'static str,
-    /// Verbatim contents of `last-session-stats.json`, parsed into a JSON
-    /// value. `null` if the file is missing or unparseable. Kept as a raw
-    /// `Value` (not a typed struct) on purpose: zccache evolves its
-    /// `SessionStats` shape across protocol versions, and downstream
-    /// consumers (perf-rust-cluster, `ci/perf_local.py`) rely on new
-    /// fields like `phase_profile` (zccache PROTOCOL_VERSION 9) reaching
-    /// them without a soldr release. See soldr#430 — the
-    /// `cache_report_json_passes_through_unknown_session_stat_fields`
-    /// integration test locks this contract in.
-    last_session: Option<serde_json::Value>,
+    /// Typed contents of `last-session-stats.json` with forward-compatible
+    /// pass-through for unknown fields (`soldr#430`). `null` if missing or unparseable.
+    last_session: Option<SessionStatsRecord>,
     /// Output of `zccache analyze --json` over the per-session journal,
     /// when an analyzer surface is available. `null` otherwise.
-    rollups: Option<serde_json::Value>,
+    rollups: Option<CacheRollups>,
     /// Rule-derived diagnoses produced from the session stats (e.g.
     /// `add_publication_diagnosis`).
-    diagnoses: Vec<serde_json::Value>,
+    diagnoses: Vec<CacheDiagnosis>,
     /// Why a particular field came back null, when relevant. Each entry
     /// is a short string the user can search the soldr docs for.
     notes: Vec<String>,
@@ -106,7 +172,7 @@ fn collect_cache_report_output_with_history(
 
     let last_session = if session_stats_present {
         match std::fs::read_to_string(&session_stats_path) {
-            Ok(s) => match serde_json::from_str::<serde_json::Value>(s.trim()) {
+            Ok(s) => match serde_json::from_str::<SessionStatsRecord>(s.trim()) {
                 Ok(v) => Some(v),
                 Err(e) => {
                     notes.push(format!("last_session: unparseable JSON ({e})"));
@@ -130,7 +196,7 @@ fn collect_cache_report_output_with_history(
     // per-session `last_session` stats above are still read from disk
     // when present; the analyze rollup is dropped.
     let _ = &zccache_dir;
-    let rollups: Option<serde_json::Value> = None;
+    let rollups: Option<CacheRollups> = None;
     if journal_present {
         notes.push(
             "rollups: `zccache analyze` is unavailable — compile caching runs through the soldr-daemon embedded zccache service (see `soldr daemon status`)"
@@ -266,25 +332,30 @@ fn file_modified_unix_ms(path: &Path) -> Option<i64> {
 }
 
 fn add_publication_diagnosis(
-    last_session: &Option<serde_json::Value>,
-    diagnoses: &mut Vec<serde_json::Value>,
+    last_session: &Option<SessionStatsRecord>,
+    diagnoses: &mut Vec<CacheDiagnosis>,
 ) {
     let Some(stats) = last_session else {
         return;
     };
-    let misses = stats.get("misses").and_then(serde_json::Value::as_u64);
+    let misses = stats.misses;
     let publication_success = stats
-        .pointer("/phase_profile/staged/counters/publication_success")
-        .and_then(serde_json::Value::as_u64);
+        .phase_profile
+        .as_ref()
+        .and_then(|profile| profile.staged.as_ref())
+        .and_then(|staged| staged.counters.get("publication_success"))
+        .copied();
     if matches!((misses, publication_success), (Some(misses), Some(0)) if misses > 0) {
-        diagnoses.push(serde_json::json!({
-            "kind": "cache_publication_failed",
-            "severity": "warning",
-            "message": "cacheable compilations succeeded but none became durable; the cache will not warm",
-        }));
+        diagnoses.push(CacheDiagnosis {
+            kind: CacheDiagnosisKind::CachePublicationFailed,
+            severity: CacheDiagnosisSeverity::Warning,
+            message:
+                "cacheable compilations succeeded but none became durable; the cache will not warm",
+        });
     }
 }
 
+#[cfg(test)]
 pub(super) fn zccache_analyze_failure_note(
     status_code: Option<i32>,
     stdout: &[u8],
@@ -339,38 +410,31 @@ fn print_cache_report_output(output: &CacheReportOutput) {
         }
     );
     if let Some(stats) = &output.last_session {
-        if let Some(rate) = stats.get("hit_rate").and_then(|v| v.as_f64()) {
+        if let Some(rate) = stats.hit_rate {
             println!("  hit_rate:      {:.1}%", rate * 100.0);
         }
-        if let Some(hits) = stats.get("hits").and_then(|v| v.as_u64()) {
-            let misses = stats.get("misses").and_then(|v| v.as_u64()).unwrap_or(0);
+        if let Some(hits) = stats.hits {
+            let misses = stats.misses.unwrap_or(0);
             println!("  hits/misses:   {hits}/{misses}");
         }
-        if let Some(saved_ms) = stats.get("time_saved_ms").and_then(|v| v.as_u64()) {
+        if let Some(saved_ms) = stats.time_saved_ms {
             println!("  time_saved:    {saved_ms} ms");
         }
     }
     if let Some(rollups) = &output.rollups {
-        if let Some(by_ext) = rollups.get("by_extension").and_then(|v| v.as_object()) {
-            if !by_ext.is_empty() {
-                println!("  by extension:");
-                for (ext, bucket) in by_ext {
-                    let h = bucket.get("hits").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let m = bucket.get("misses").and_then(|v| v.as_u64()).unwrap_or(0);
-                    println!("    {ext:<14}  hits={h}  misses={m}");
-                }
+        if !rollups.by_extension.is_empty() {
+            println!("  by extension:");
+            for (ext, bucket) in &rollups.by_extension {
+                println!(
+                    "    {ext:<14}  hits={}  misses={}",
+                    bucket.hits, bucket.misses
+                );
             }
         }
     }
     for diagnosis in &output.diagnoses {
-        if diagnosis
-            .get("severity")
-            .and_then(serde_json::Value::as_str)
-            == Some("warning")
-        {
-            if let Some(message) = diagnosis.get("message").and_then(serde_json::Value::as_str) {
-                println!("  WARNING: {message}");
-            }
+        if diagnosis.severity == CacheDiagnosisSeverity::Warning {
+            println!("  WARNING: {}", diagnosis.message);
         }
     }
     if !output.notes.is_empty() {
@@ -455,22 +519,8 @@ mod tests {
             "the active workspace must use its archived build session, not the global last-writer-wins file",
         );
         assert!(report.session_stats_present);
-        assert_eq!(
-            report
-                .last_session
-                .as_ref()
-                .and_then(|v| v.get("hits"))
-                .and_then(serde_json::Value::as_u64),
-            Some(23)
-        );
-        assert_eq!(
-            report
-                .last_session
-                .as_ref()
-                .and_then(|v| v.get("misses"))
-                .and_then(serde_json::Value::as_u64),
-            Some(5)
-        );
+        assert_eq!(report.last_session.as_ref().and_then(|v| v.hits), Some(23));
+        assert_eq!(report.last_session.as_ref().and_then(|v| v.misses), Some(5));
         assert_eq!(report.session_id.as_deref(), Some("42"));
         assert_eq!(report.session_source, "workspace-history");
         assert_eq!(
@@ -516,9 +566,9 @@ mod tests {
         let report =
             collect_cache_report_output_with_history(&paths, &workspace_root, Some(vec![record]))
                 .expect("collect report");
-        assert!(report.diagnoses.iter().any(|diagnosis| {
-            diagnosis.get("kind").and_then(serde_json::Value::as_str)
-                == Some("cache_publication_failed")
-        }));
+        assert!(report
+            .diagnoses
+            .iter()
+            .any(|diagnosis| diagnosis.kind == super::CacheDiagnosisKind::CachePublicationFailed));
     }
 }

@@ -12,13 +12,6 @@ use soldr_core::core::env_flag;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Env-var override for the warn threshold (in GiB).
-pub(crate) const WARN_FREE_GB_ENV_VAR: &str = "SOLDR_TARGET_WARN_FREE_GB";
-/// Env-var override for the block threshold (in GiB).
-pub(crate) const BLOCK_FREE_GB_ENV_VAR: &str = "SOLDR_TARGET_BLOCK_FREE_GB";
-/// Env-var that disables the watchdog entirely when set to a falsy
-/// value (`0` / `false` / `no` / `off`, case-insensitive).
-pub(crate) const AUTO_PRUNE_ENABLED_ENV_VAR: &str = "SOLDR_TARGET_AUTO_PRUNE_ENABLED";
 /// Test seam — when set, overrides the real `kernal_api::platform::resources::available_space`
 /// probe so unit tests can drive every threshold edge.
 ///
@@ -125,6 +118,7 @@ pub(crate) fn free_bytes_for(path: &Path) -> io::Result<u64> {
 /// into it), falling back to the project's CWD when `target/` hasn't
 /// been created yet. Callers pass `cwd` separately so tests can drive
 /// both branches without changing the process CWD.
+#[cfg(test)]
 pub(crate) fn build_volume_path(cwd: &Path, target_dir: Option<&Path>) -> PathBuf {
     if let Some(dir) = target_dir {
         if dir.exists() {
@@ -236,11 +230,6 @@ pub(crate) fn render_block_message(free_bytes: u64, threshold_gib: u64) -> Strin
     )
 }
 
-/// Test seam — when set, stands in for the real reclaim so the decision
-/// logic can be unit-tested without a registry, a config, or deleting
-/// anything. The reclaim itself is exercised by the auto-GC tests.
-pub(crate) const TEST_RECLAIM_BYTES_ENV_VAR: &str = "SOLDR_TEST_RECLAIM_BYTES";
-
 fn reclaim_bytes(volume_path: &Path) -> u64 {
     if let Some(raw) = crate::core::EnvKey::SoldrTestReclaimBytes.get_os() {
         return raw.to_string_lossy().trim().parse::<u64>().unwrap_or(0);
@@ -346,7 +335,6 @@ fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::sync::Mutex;
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

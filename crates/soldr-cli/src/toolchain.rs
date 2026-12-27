@@ -14,7 +14,7 @@ use crate::{
 use kernal_api::hash::Sha256Hasher;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 /// Escape hatch for soldr#1766: allow a build to proceed with no
 /// `rust-toolchain.toml` anywhere at or above the working directory.

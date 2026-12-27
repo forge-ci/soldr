@@ -142,7 +142,6 @@ pub fn join_for<T>(
         backoff_sleep(&mut backoff, deadline);
     }
     // Finished: this join returns immediately.
-    #[allow(clippy::disallowed_methods)]
     handle.join().map_err(|_| (None, WaitError::Disconnected))
 }
 
@@ -497,7 +496,6 @@ impl Barrier {
     }
 
     /// Arrive and wait for the rest of this generation, at most `bound`.
-    #[allow(clippy::disallowed_methods)]
     #[must_use = "Barrier::wait_for timeout must be handled explicitly"]
     pub fn wait_for(&self, bound: Duration) -> Result<(), WaitError> {
         let deadline = Instant::now() + bound;
@@ -540,7 +538,6 @@ pub fn block_on_for<F: std::future::Future>(
     future: F,
     bound: Duration,
 ) -> Result<F::Output, WaitError> {
-    #[allow(clippy::disallowed_methods)]
     runtime
         .block_on(async { kernal_api::rt::tokio::time::timeout(bound, future).await })
         .map_err(|_| WaitError::TimedOut(bound))
@@ -553,7 +550,6 @@ pub fn block_on_handle_for<F: std::future::Future>(
     future: F,
     bound: Duration,
 ) -> Result<F::Output, WaitError> {
-    #[allow(clippy::disallowed_methods)]
     runtime
         .block_on(async { kernal_api::rt::tokio::time::timeout(bound, future).await })
         .map_err(|_| WaitError::TimedOut(bound))

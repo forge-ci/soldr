@@ -172,7 +172,10 @@ pub(super) fn attach_build_log_history(
 }
 
 #[cfg(test)]
-#[allow(unused_must_use)]
+#[expect(
+    unused_must_use,
+    reason = "unit tests ignore non-asserted helper Results"
+)]
 mod finalize_build_session_tests {
     //! soldr#1536 regression guards: build-session finalization must be
     //! proportional to the CURRENT session, not to the full retained

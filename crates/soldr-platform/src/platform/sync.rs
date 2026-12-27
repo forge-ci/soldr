@@ -82,7 +82,6 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Current waiters and holders. Its own critical sections are a push, a field
 /// update or a remove -- never a wait -- so it cannot wedge.
-#[allow(clippy::disallowed_types)] // the one raw lock: the boundary's own bookkeeping
 fn registry() -> &'static std::sync::Mutex<Vec<Entry>> {
     static REGISTRY: OnceLock<std::sync::Mutex<Vec<Entry>>> = OnceLock::new();
     REGISTRY.get_or_init(|| std::sync::Mutex::new(Vec::new()))
@@ -301,7 +300,6 @@ fn try_result<G>(result: Result<G, TryLockError<G>>) -> Option<G> {
 
 /// A mutex whose waits are bounded. See the module docs for the two flavors.
 #[derive(Debug, Default)]
-#[allow(clippy::disallowed_types)]
 pub struct Mutex<T: ?Sized> {
     inner: std::sync::Mutex<T>,
 }
@@ -404,7 +402,6 @@ impl<T: ?Sized> DerefMut for MutexGuard<'_, T> {
 /// wait, so a loop of short timed waits never trips the watchdog but a single
 /// wait longer than [`hold_limit`] does.
 #[derive(Debug, Default)]
-#[allow(clippy::disallowed_types)]
 pub struct Condvar {
     inner: std::sync::Condvar,
 }
@@ -481,7 +478,6 @@ impl Condvar {
 
 /// A reader-writer lock whose waits are bounded. See the module docs.
 #[derive(Debug, Default)]
-#[allow(clippy::disallowed_types)]
 pub struct RwLock<T: ?Sized> {
     inner: std::sync::RwLock<T>,
 }
@@ -632,7 +628,6 @@ impl<T: ?Sized> AsyncMutex<T> {
         let site = Location::caller();
         async move {
             let ticket = Ticket(register_waiting("AsyncMutex", site, None));
-            #[allow(clippy::disallowed_methods)]
             let guard = self.inner.lock().await;
             mark_holding(ticket.0);
             AsyncMutexGuard {
@@ -731,7 +726,6 @@ impl<T: ?Sized> AsyncRwLock<T> {
         let site = Location::caller();
         async move {
             let ticket = Ticket(register_waiting("AsyncRwLock(read)", site, None));
-            #[allow(clippy::disallowed_methods)]
             let guard = self.inner.read().await;
             mark_holding(ticket.0);
             AsyncRwLockReadGuard {
@@ -747,7 +741,6 @@ impl<T: ?Sized> AsyncRwLock<T> {
         let site = Location::caller();
         async move {
             let ticket = Ticket(register_waiting("AsyncRwLock(write)", site, None));
-            #[allow(clippy::disallowed_methods)]
             let guard = self.inner.write().await;
             mark_holding(ticket.0);
             AsyncRwLockWriteGuard {

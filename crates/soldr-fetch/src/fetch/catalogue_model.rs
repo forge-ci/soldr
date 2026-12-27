@@ -102,8 +102,10 @@ pub(super) struct WireV2Catalogue {
     schema_version: u32,
     generation: String,
     publication_state: PublicationStateBinding,
-    // Accepted under #[serde(deny_unknown_fields)] wire contract.
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "accepted under #[serde(deny_unknown_fields)] wire contract"
+    )]
     #[serde(default)]
     generated_at: Option<String>,
     #[serde(default)]

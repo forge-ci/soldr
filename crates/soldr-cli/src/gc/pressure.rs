@@ -54,6 +54,11 @@ pub(super) struct PressureOptions {
 #[derive(Debug, Clone, Default)]
 #[expect(clippy::struct_excessive_bools, reason = "baseline, soldr#5136")]
 pub(super) struct PressureVolumeReport {
+    #[expect(
+        clippy::allow_attributes,
+        reason = "read in Debug diagnostics and cfg(test) assertions"
+    )]
+    #[allow(dead_code, reason = "identifies volume in Debug logs and unit tests")]
     pub(super) volume_key: String,
     pub(super) free_bytes_before: u64,
     pub(super) free_bytes_after: u64,

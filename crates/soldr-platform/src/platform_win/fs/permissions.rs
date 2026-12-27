@@ -11,7 +11,10 @@ pub fn restore_mode(_path: &Path, _mode: Option<u32>) -> std::io::Result<()> {
 /// Adopt the source's permission set onto `file` with
 /// FILE_ATTRIBUTE_READONLY cleared. The temp copy must carry the
 /// original's flags (read-only travels) rather than its own defaults.
-#[allow(clippy::permissions_set_readonly_false)] // Windows clears only FILE_ATTRIBUTE_READONLY.
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "Windows clears only FILE_ATTRIBUTE_READONLY without opening POSIX permissions"
+)]
 pub fn make_writable_like(
     file: &std::fs::File,
     source: &std::fs::Permissions,

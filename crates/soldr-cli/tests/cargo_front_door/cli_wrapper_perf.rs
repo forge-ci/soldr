@@ -6,8 +6,6 @@
 //! directly, short-circuits on `SOLDR_TARGET_REGISTRY_RECORDED` memo hits
 //! (`MemoSkipped`), and stays within a coarse latency budget.
 
-#![allow(clippy::print_stdout)]
-
 use crate::common;
 
 use std::ffi::OsString;

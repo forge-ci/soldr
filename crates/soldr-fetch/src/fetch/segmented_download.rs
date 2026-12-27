@@ -777,7 +777,10 @@ async fn fetch_segment_with_retries(
 /// tests exercising one clock/pool behavior at a time) wants to vary a
 /// different subset, and a struct would just move the same argument
 /// count to construction call sites instead of removing it.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each caller passes a distinct subset of segment transfer inputs"
+)]
 async fn fetch_segment_once(
     client: &kernal_api::http::Client,
     url: &str,

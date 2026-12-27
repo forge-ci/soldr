@@ -42,7 +42,10 @@ pub fn remove_unix_socket_if_matches(_path: &Path, _expected: SocketIdentity) ->
     ))
 }
 
-#[allow(dead_code)] // Unix-path type kept for trait-surface parity; never constructed on Windows.
+#[expect(
+    dead_code,
+    reason = "Unix-path type kept for trait-surface parity; never constructed on Windows"
+)]
 struct WindowsControlListener;
 
 impl ControlListener for WindowsControlListener {

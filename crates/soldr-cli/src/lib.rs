@@ -7,11 +7,6 @@
 //! glob-re-exported at the crate root so `crate::<item>` paths resolve
 //! across the tree.
 
-// Cross-target `--lib` checks and cfg-gated host surfaces intentionally leave
-// some CLI/facade items unused on a given host; retired external-cache paths
-// are guarded by `tests/guards/` so they cannot hide behind this allowance.
-#![allow(dead_code, unused_imports)]
-
 /// Global allocator for the whole `soldr` multicall binary (soldr#3038).
 ///
 /// Uses `mimalloc` instead of the default system allocator so long-lived

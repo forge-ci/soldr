@@ -43,14 +43,6 @@ impl CookMode {
             Self::Full | Self::PrepareOnly | Self::CookOnly { .. } => None,
         }
     }
-
-    #[must_use]
-    pub(crate) fn cook_only_recipe_path(&self) -> Option<&Path> {
-        match self {
-            Self::CookOnly { recipe_path } => Some(recipe_path.as_path()),
-            Self::Full | Self::PrepareOnly | Self::FromSibling { .. } => None,
-        }
-    }
 }
 
 /// How the temporary `cargo chef` recipe file is placed and retained.
@@ -66,6 +58,7 @@ pub(crate) enum RecipeDisposition {
 }
 
 impl RecipeDisposition {
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn explicit_path(&self) -> Option<&Path> {
         match self {

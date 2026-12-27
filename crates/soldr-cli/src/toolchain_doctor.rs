@@ -199,6 +199,7 @@ pub(crate) fn probe_musl_cc(host: &HostInfo) -> ProbeResult {
 /// Probe whether the current workspace already contains a pre-populated
 /// `target/` directory (via `.fingerprint/` detection, mirroring
 /// `detect-shared-target-warning.ts`).
+#[cfg(test)]
 pub(crate) fn probe_shared_target_warning(workspace: &Path) -> ProbeResult {
     probe_target_dir(workspace.join("target"))
 }

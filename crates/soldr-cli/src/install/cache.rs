@@ -11,14 +11,10 @@
 //! crashed/half acquisition is never mistaken for a complete cache entry.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use crate::core::{SoldrError, SoldrPaths};
 
-/// Env override for the source-cache TTL, in days.
-pub(crate) const TTL_DAYS_ENV_VAR: &str = "SOLDR_INSTALL_SRC_TTL_DAYS";
-/// Env kill switch for the source-cache TTL sweep.
-pub(crate) const NO_GC_ENV_VAR: &str = "SOLDR_NO_INSTALL_SRC_GC";
 /// Global floor: never delete an entry younger than one hour — a
 /// concurrent install may still be using it. Mirrors
 /// `AutoGcConfig::default_min_age_secs`.

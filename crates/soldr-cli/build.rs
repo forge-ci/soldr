@@ -7,7 +7,10 @@
 //! 2. Delay-loads the desktop UI's Windows DLLs (soldr#5308) so reduced Windows
 //!    images without graphics/UI DLLs still run every non-UI command.
 
-#[allow(dead_code)] // Shared registry, only build inputs are used here.
+#[expect(
+    dead_code,
+    reason = "shared bootstrap env registry; build scripts read only a subset of keys"
+)]
 #[path = "../soldr-platform/src/bootstrap_env.rs"]
 mod bootstrap_env;
 use bootstrap_env::EnvKey;

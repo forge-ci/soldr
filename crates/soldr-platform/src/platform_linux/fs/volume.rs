@@ -35,7 +35,14 @@ fn magic(c_path: &std::ffi::CStr) -> Option<i64> {
     // SAFETY: `c_path` is NUL-terminated and `fs` is a valid out pointer;
     // `assume_init` runs only after statfs returned 0 and filled it.
     if unsafe { libc::statfs(c_path.as_ptr(), fs.as_mut_ptr()) } == 0 {
-        #[allow(clippy::unnecessary_cast)]
+        #[expect(
+            clippy::allow_attributes,
+            reason = "f_type width varies across Linux libc/arch targets so unnecessary_cast only fires on some targets"
+        )]
+        #[allow(
+            clippy::unnecessary_cast,
+            reason = "f_type is i64 on x86_64 glibc but unsigned or narrower on musl/other arches"
+        )]
         Some(unsafe { fs.assume_init() }.f_type as i64)
     } else {
         None

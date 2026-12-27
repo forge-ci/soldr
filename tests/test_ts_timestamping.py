@@ -70,7 +70,9 @@ def test_line_body_is_passed_through_byte_for_byte():
     body = b"\x1b[32mok\x1b[0m \xff\xfe raw"
     result = _ts_step(body + b"\n")
     line = result.stdout.splitlines()[0]
-    assert line[PREFIX_RE.match(line).end() :] == body
+    match = PREFIX_RE.match(line)
+    assert match is not None
+    assert line[match.end() :] == body
 
 
 def test_a_final_line_without_a_newline_is_still_emitted():
@@ -79,7 +81,9 @@ def test_a_final_line_without_a_newline_is_still_emitted():
     result = _ts_step(b"first\nno trailing newline")
     lines = result.stdout.splitlines()
     assert len(lines) == 2
-    assert lines[1][PREFIX_RE.match(lines[1]).end() :] == b"no trailing newline"
+    match = PREFIX_RE.match(lines[1])
+    assert match is not None
+    assert lines[1][match.end() :] == b"no trailing newline"
 
 
 def test_crlf_input_keeps_its_carriage_return():
@@ -95,10 +99,11 @@ def test_empty_input_is_not_an_error():
 
 def test_elapsed_seconds_are_monotonically_non_decreasing():
     result = _ts_step(b"a\nb\nc\nd\n")
-    values = [
-        float(PREFIX_RE.match(line).group().strip())
-        for line in result.stdout.splitlines()
-    ]
+    values = []
+    for line in result.stdout.splitlines():
+        match = PREFIX_RE.match(line)
+        assert match is not None
+        values.append(float(match.group().strip()))
     assert values == sorted(values), values
 
 
@@ -155,7 +160,10 @@ def test_both_timestampers_emit_the_same_prefix_shape():
     # keeps them aligned.
     piped = _ts_step(b"same\n").stdout.splitlines()[0]
     wrapped = _run_with_ts(sys.executable, "-c", "print('same')").stdout.splitlines()[0]
-    assert PREFIX_RE.match(piped).end() == PREFIX_RE.match(wrapped).end()
+    piped_match = PREFIX_RE.match(piped)
+    wrapped_match = PREFIX_RE.match(wrapped)
+    assert piped_match is not None and wrapped_match is not None
+    assert piped_match.end() == wrapped_match.end()
     assert piped.endswith(b"same") and wrapped.endswith(b"same")
 
 

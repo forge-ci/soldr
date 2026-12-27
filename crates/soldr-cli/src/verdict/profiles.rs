@@ -65,7 +65,10 @@ fn default_true() -> bool {
     true
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "table-row constructor takes independent profile metadata columns"
+)]
 fn row(
     name: &str,
     subcommand: &str,

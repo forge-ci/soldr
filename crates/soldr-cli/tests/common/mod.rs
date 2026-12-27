@@ -1,11 +1,10 @@
 //! Shared helpers for the `cli_*` integration test binaries. Each binary
-//! pulls in `mod common;`; `#![allow(dead_code)]` silences unused-helper warnings on a
-//! per-binary basis without sprinkling allows over individual helpers. The
-//! same situation applies to imports: some integration binaries use
-//! `serde_json::Value` / `std::io::Write` / `Duration` / `Instant`, others
-//! don't — `#![allow(unused_imports)]` keeps the common-helpers pattern
-//! working under `-D warnings`.
-#![allow(dead_code, unused_imports)]
+//! pulls in `mod common;`; inner allows silence per-binary unused helpers/imports.
+#![allow(
+    dead_code,
+    unused_imports,
+    reason = "shared across integration test binaries that each use a subset of helpers"
+)]
 
 use soldr_cli::core::CommandEnvExt as _;
 mod clippy_tools;
@@ -91,7 +90,6 @@ pub(crate) fn cargo_bin() -> std::ffi::OsString {
 /// Companion to `soldr_bin` for tests that need the daemon binary.
 /// Prefers `SOLDR_DAEMON_BIN`; falls back to the multicall `soldr-daemon`
 /// runtime alias materialized next to `soldr_bin()`.
-#[allow(dead_code)]
 pub(crate) fn soldr_daemon_bin() -> PathBuf {
     if let Some(p) = soldr_cli::core::EnvKey::SoldrDaemonBin.get_os() {
         return PathBuf::from(p);
@@ -186,7 +184,6 @@ pub(crate) fn files_equal(left: &Path, right: &Path) -> bool {
 }
 
 /// Resolve the runtime checkout used by source-coupled archived tests.
-#[allow(dead_code)]
 pub(crate) fn workspace_root() -> PathBuf {
     if let Some(path) = soldr_cli::core::EnvKey::SoldrTestWorkspaceRoot.get_os() {
         return PathBuf::from(path);
@@ -207,7 +204,6 @@ pub(crate) fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-#[allow(dead_code)]
 pub(crate) fn crate_root() -> PathBuf {
     workspace_root().join("crates").join("soldr-cli")
 }
@@ -216,7 +212,6 @@ pub(crate) fn crate_root() -> PathBuf {
 /// (set by the cross-build CI when fixtures are packaged separately
 /// from the test binary); falls back to `<crate_root>/tests/fixtures`
 /// via [`workspace_root`].
-#[allow(dead_code)]
 pub(crate) fn fixtures_dir() -> PathBuf {
     if let Some(p) = soldr_cli::core::EnvKey::SoldrTestFixturesDir.get_os() {
         return PathBuf::from(p);

@@ -8,8 +8,6 @@
 //! declares the pin — so no real home and no real rustup is ever
 //! involved, and no test can actually uninstall anything on the host.
 
-#![allow(unused_imports)]
-
 use crate::common;
 use crate::common::*;
 use serde_json::Value;

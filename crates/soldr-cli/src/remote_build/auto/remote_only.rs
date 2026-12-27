@@ -11,7 +11,7 @@ use std::io;
 use std::path::Path;
 
 use super::super::attestation_v2::{self, SignedAttestationV2};
-use super::super::{artifacts, control, snapshot};
+use super::super::{artifacts, control};
 use super::{find_worker_strict, start_worktree, BuildMode};
 use crate::core::SoldrError;
 

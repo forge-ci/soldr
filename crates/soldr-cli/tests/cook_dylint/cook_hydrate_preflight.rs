@@ -12,8 +12,6 @@
 //! everything so the host developer's soldr singleton stays
 //! untouched (see meta #579 + `docs/CONTRIBUTING_COOK.md`).
 
-#![allow(clippy::print_stdout)]
-
 use soldr_cli::core::CommandEnvExt as _;
 use std::fs::File;
 use std::io::Write;

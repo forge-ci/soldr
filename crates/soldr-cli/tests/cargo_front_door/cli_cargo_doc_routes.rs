@@ -3,8 +3,6 @@
 //! This module owns the doc-specific fake toolchain and route harness so the
 //! general wrapper contract module can remain within the repository LOC ratchet.
 
-#![allow(unused_imports)]
-
 use crate::common;
 use crate::common::*;
 use soldr_cli::core::CommandEnvExt as _;

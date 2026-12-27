@@ -5,8 +5,6 @@
 //! then runs `soldr daemon builds list --json` / `... slow --threshold-ms <ms>`
 //! through the CLI and asserts the JSON payload shape and filters.
 
-#![allow(clippy::print_stdout)]
-
 use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

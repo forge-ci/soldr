@@ -107,7 +107,10 @@ pub fn adopt_route_generation_claim(
 /// executable path; that daemon is adopted once it authenticates as this
 /// route's image. An actual child exit ends the wait unless the generation's
 /// daemon is already serving, in which case the request converges on it.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "convergence loop takes route identity, timeouts, and wake callbacks"
+)]
 pub fn wait_for_broker_backend_handle_while(
     paths: &SoldrPaths,
     service_name: &str,

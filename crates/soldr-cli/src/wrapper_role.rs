@@ -4,7 +4,6 @@
 //! also a native CLI command, so ambient RUSTC_WRAPPER alone is insufficient:
 //! a callback must prove a live Soldr ancestor and the executing wrapper image.
 
-use crate::core::CommandEnvExt as _;
 /// Native commands own route registration; true callbacks never enter here.
 pub(crate) fn run_native_compiler(raw_args: &[String]) -> Result<i32, crate::core::SoldrError> {
     if crate::cache_lib::cache_enabled_in_current_process()
@@ -108,6 +107,7 @@ fn ancestor_is_live(claimed: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::CommandEnvExt as _;
 
     fn args(tool: &str) -> Vec<String> {
         vec!["soldr".into(), tool.into()]

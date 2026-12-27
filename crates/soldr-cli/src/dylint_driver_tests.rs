@@ -20,7 +20,6 @@
 //! not actually exclude those readers (`env_lock_lint.rs`'s whole point).
 
 use super::*;
-use crate::core::CommandEnvExt as _;
 use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
 fn sample_plan() -> DylintToolchainPlan {

@@ -13,9 +13,6 @@
 use super::cook_hydrate::resolve_profile_name;
 use soldr_core::cargo_args::{CargoSubcommand, ChefPhase, ParsedCargoInvocation};
 
-/// Never set by a user; `soldr cook` sets it for itself.
-const SOLDR_COOK_HYDRATE_PROFILE_ENV: &str = "SOLDR_COOK_HYDRATE_PROFILE";
-
 /// Called by `soldr cook` before any phase.
 pub(crate) fn publish_cook_profile(profile: &str) {
     crate::core::EnvKey::SoldrCookHydrateProfile.set_var(profile);

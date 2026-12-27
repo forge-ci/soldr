@@ -508,25 +508,23 @@ fn is_excerpt_evidence(trimmed: &str) -> bool {
 /// The rendered text of the FIRST compiler-message error in a
 /// `--message-format=json` stream, when this stream is one.
 fn first_json_error_rendered(output: &str) -> Option<String> {
+    use super::porcelain_errors::{CargoDiagnosticLevel, CargoJsonMessage, CargoMessageReason};
+
     for line in output.lines() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Ok(record) = serde_json::from_str::<CargoJsonMessage>(line) else {
             continue;
         };
-        if value.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-message") {
+        if record.reason != CargoMessageReason::CompilerMessage {
             continue;
         }
-        if value
-            .pointer("/message/level")
-            .and_then(serde_json::Value::as_str)
-            != Some("error")
-        {
+        let Some(message) = record.message else {
+            continue;
+        };
+        if message.level != Some(CargoDiagnosticLevel::Error) {
             continue;
         }
-        if let Some(rendered) = value
-            .pointer("/message/rendered")
-            .and_then(serde_json::Value::as_str)
-        {
-            return Some(rendered.to_string());
+        if let Some(rendered) = message.rendered {
+            return Some(rendered);
         }
     }
     None

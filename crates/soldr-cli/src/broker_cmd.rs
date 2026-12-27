@@ -4,7 +4,6 @@
 //! remains supported and safe.
 
 use kernal_api::platform::process::{self, ProcessIdentity, ProcessIdentityCapture};
-use std::time::{Duration, Instant};
 
 use crate::core::SoldrError;
 use crate::exit_guard::{self, guarded_exit};
@@ -833,7 +832,6 @@ fn try_cooperative_shutdown(socket_path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use clap::CommandFactory;
 
     #[test]

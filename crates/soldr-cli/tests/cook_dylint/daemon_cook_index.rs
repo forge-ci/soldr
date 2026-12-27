@@ -18,8 +18,6 @@
 //! tests, satisfying the "host ~/.soldr/ is byte-identical before and
 //! after the test suite" acceptance gate.
 
-#![allow(clippy::print_stdout)]
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

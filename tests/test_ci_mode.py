@@ -19,6 +19,16 @@ COVERAGE = load_script_module(
 SHA = "a" * 40
 
 
+class _MockHttpResponse(io.BytesIO):
+    def __init__(self, body: bytes, headers: dict[str, str]) -> None:
+        super().__init__(body)
+        self.headers = headers
+
+
+def _mock_http_response(payload: object, date: str) -> _MockHttpResponse:
+    return _MockHttpResponse(json.dumps(payload).encode(), {"Date": date})
+
+
 def _job(name: str) -> str:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     match = re.search(rf"^  {re.escape(name)}:\s*$", workflow, re.MULTILINE)
@@ -626,11 +636,10 @@ def test_live_lookup_is_bound_to_base_repo_and_requests_fresh_data(monkeypatch) 
 
     def respond(request, timeout):
         requests.append((request, timeout))
-        response = io.BytesIO(
-            json.dumps({"permission": "write", "user": {"login": "writer"}}).encode()
+        return _mock_http_response(
+            {"permission": "write", "user": {"login": "writer"}},
+            "Thu, 01 Oct 2026 17:00:00 GMT",
         )
-        response.headers = {"Date": "Thu, 01 Oct 2026 17:00:00 GMT"}
-        return response
 
     monkeypatch.setattr(MODE.urllib.request, "urlopen", respond)
     monkeypatch.setattr(MODE.time, "time", lambda: 1790874005)
@@ -698,13 +707,10 @@ def test_one_selector_is_portable_to_every_fleet_identity(
 
     def respond(request, timeout):
         requested.append(request.full_url)
-        response = io.BytesIO(
-            json.dumps(
-                {"permission": "read", "user": {"login": "contributor"}}
-            ).encode()
+        return _mock_http_response(
+            {"permission": "read", "user": {"login": "contributor"}},
+            "Thu, 01 Oct 2026 17:00:00 GMT",
         )
-        response.headers = {"Date": "Thu, 01 Oct 2026 17:00:00 GMT"}
-        return response
 
     monkeypatch.setattr(MODE.urllib.request, "urlopen", respond)
     monkeypatch.setattr(MODE.time, "time", lambda: 1790874005)
@@ -800,9 +806,7 @@ def test_current_pr_lookup_binds_fresh_metadata_to_original_scope(
 
     def respond(request, timeout):
         requests.append(request.full_url)
-        response = io.BytesIO(json.dumps(data).encode())
-        response.headers = {"Date": "Thu, 01 Oct 2026 17:00:00 GMT"}
-        return response
+        return _mock_http_response(data, "Thu, 01 Oct 2026 17:00:00 GMT")
 
     monkeypatch.setattr(MODE.urllib.request, "urlopen", respond)
     monkeypatch.setattr(

@@ -16,7 +16,7 @@ pub(crate) fn session_debug_enabled() -> bool {
 }
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kernal_api::ipc::raw::local_socket::tokio::Stream;
 use kernal_api::rt::tokio::io::{AsyncReadExt, AsyncWriteExt};

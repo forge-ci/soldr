@@ -1,5 +1,4 @@
 use super::*;
-use crate::core::CommandEnvExt as _;
 use std::collections::BTreeMap;
 
 fn test_stage(name: &str) -> Stage {

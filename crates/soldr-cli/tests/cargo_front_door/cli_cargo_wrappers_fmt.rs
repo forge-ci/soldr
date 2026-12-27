@@ -1,4 +1,3 @@
-use soldr_cli::core::CommandEnvExt as _;
 #[test]
 fn cargo_fmt_routes_rustfmt_through_zccache_formatter() {
     for (label, args) in [

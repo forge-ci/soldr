@@ -1,16 +1,12 @@
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
-use std::io::Write;
-use std::process::Command;
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
 fn fake_toolchain_plugin_cargo_script(log_path: &Path) -> String {

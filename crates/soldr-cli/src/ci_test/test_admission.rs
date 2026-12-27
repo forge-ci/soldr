@@ -21,24 +21,6 @@ pub(crate) const NEXTEST_TEST_THREADS_ENV: &str = "NEXTEST_TEST_THREADS";
 /// Replaces the probed available memory, in MiB -- for a container that can
 /// only see its own cgroup while the VM around it is short, and for tests.
 pub(crate) const MEMORY_AVAILABLE_MIB_ENV: &str = "SOLDR_CI_TEST_MEMORY_AVAILABLE_MIB";
-/// Replaces the logical CPU count used for admission.
-pub(crate) const LOGICAL_CPUS_ENV: &str = "SOLDR_CI_TEST_LOGICAL_CPUS";
-/// Host/runner-supplied logical CPU allocation (e.g. from a container or
-/// self-hosted runner descriptor) when cgroup `cpu.max` is left unbounded.
-pub(crate) const RUNNER_CPUS_ENV: &str = "SOLDR_RUNNER_CPUS";
-/// Upper bound on automatically measured Nextest concurrency; `0` uncapped.
-/// Does not override an explicit `NEXTEST_TEST_THREADS` and never raises
-/// concurrency above measured memory capacity or `logical_cpus`.
-pub(crate) const NEXTEST_MAX_THREADS_ENV: &str = "SOLDR_NEXTEST_MAX_THREADS";
-/// Host-level persistent runner descriptor (e.g. `/etc/forge/setup-soldr.json`)
-/// that may optionally declare `"nextest_max_threads"` or `"runner_cpus"`.
-pub(crate) const PERSISTENT_DESCRIPTOR_ENV: &str = "SETUP_SOLDR_PERSISTENT_DESCRIPTOR";
-/// Memory one ordinary test process tree is budgeted, in MiB.
-pub(crate) const PER_TEST_MEMORY_MIB_ENV: &str = "SOLDR_CI_TEST_PER_TEST_MEMORY_MIB";
-/// Memory held back for the daemon, the overlapping Dylint branch, and the OS.
-pub(crate) const MEMORY_RESERVE_MIB_ENV: &str = "SOLDR_CI_TEST_MEMORY_RESERVE_MIB";
-/// Per-test process-tree ceiling, in MiB; `0` disables it.
-pub(crate) const TEST_MEMORY_CEILING_MIB_ENV: &str = "SOLDR_CI_TEST_TEST_MEMORY_CEILING_MIB";
 
 const MIB: u64 = 1024 * 1024;
 /// The #2885 cook container peaked near 3.08 GiB with four tests resident,
@@ -102,6 +84,7 @@ pub(crate) struct MemoryReading {
 /// preference (`history_admission::available_bytes`): test processes are not
 /// charged to a compiler, and the soldr#2885 failure was a VM that ran short
 /// while the container's own cgroup had room.
+#[cfg(test)]
 pub(crate) fn tightest_available(
     snapshot: &HostResourceSnapshot,
     os_available: Option<u64>,

@@ -132,6 +132,7 @@ impl BrokerLease {
     /// Compete for the one-row lease. A dead/reused owner is reclaimed
     /// immediately; expiry authorizes takeover even when the former owner is
     /// still live or SIGSTOP'd.
+    #[cfg(test)]
     pub(crate) fn acquire(path: &Path) -> Result<Self, BrokerLeaseError> {
         Self::acquire_in(&mut LeaseDatabase::new(path))
     }

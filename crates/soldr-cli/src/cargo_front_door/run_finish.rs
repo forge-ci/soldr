@@ -1,4 +1,3 @@
-use crate::core::CommandEnvExt as _;
 // The build session of `run_cargo_front_door` (run.rs): session start, the
 // child cargo run, and its completion -- the aborted path and the normal one.
 
@@ -559,7 +558,10 @@ fn detect_hollow_dylint_pass(
         .flatten()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "post-build finalizer coordinates prepared state, daemon metrics, and log sinks"
+)]
 fn finalize_session_logs_and_stats(
     prepared: &PreparedCargo,
     session: &mut FrontDoorBuildSession,

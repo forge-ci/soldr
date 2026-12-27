@@ -4,6 +4,8 @@ Regenerate with ``python ci/gen_env_keys_py.py`` after changing the Rust
 registry (``crates/soldr-core/src/core/env_keys.rs``) and ``docs/env.json``.
 """
 
+# pyright: strict
+
 from enum import Enum
 
 

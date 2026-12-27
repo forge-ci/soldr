@@ -2,8 +2,10 @@
 //! production-source ceiling.
 
 use super::*;
+use crate::fetch::xwin_cache::ensure_xwin_case_aliases;
+use crate::prepare_github_env::append_env;
 use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
-use std::ffi::{OsStr, OsString};
+use std::time::Duration;
 
 fn reld_selection(
     choice: crate::linker::LinkerChoice,

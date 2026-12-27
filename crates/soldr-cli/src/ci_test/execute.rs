@@ -1,7 +1,6 @@
 use super::dylint_library_marker;
 use super::execute_report::{
-    format_duplicate_warning, summarize_compiler_report, write_compiler_run_report, CompilerEvent,
-    CompilerIdentity,
+    format_duplicate_warning, summarize_compiler_report, write_compiler_run_report,
 };
 use super::model::{CiTestPlan, Stage};
 use super::nextest_resident_lease;
@@ -23,7 +22,7 @@ const CI_TEST_CARGO_RUNNER_ENV: &str = "SOLDR_CI_TEST_CARGO_RUNNER";
 
 pub(super) use super::executor_contract::validate_executor_contract;
 #[cfg(test)]
-pub(super) use super::executor_contract::{require_dependencies, validate_tail_dependencies};
+pub(super) use super::executor_contract::validate_tail_dependencies;
 
 /// Execute the frozen plan in its dependency order. After Clippy, two chains
 /// run side by side: stable Nextest compilation -> Fresh Nextest execution,
@@ -485,24 +484,6 @@ fn cancel_running(running: &mut Option<RunningStage<'_>>) {
 
 fn failure_code(code: i32) -> Option<i32> {
     (code != 0).then_some(code)
-}
-
-fn run_named_prefix(
-    factory: &StageCommandFactory,
-    plan: &CiTestPlan,
-    prefix: &str,
-) -> Result<i32, SoldrError> {
-    for stage in plan
-        .stages
-        .iter()
-        .filter(|stage| stage.name.starts_with(prefix))
-    {
-        let code = run_group(factory, plan, &[stage.name.as_str()])?;
-        if code != 0 {
-            return Ok(code);
-        }
-    }
-    Ok(0)
 }
 
 fn run_group(

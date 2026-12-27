@@ -8,7 +8,10 @@ use kernal_api::rt::tokio::{
 use super::async_fill::AsyncArchive;
 use super::ProxyStats;
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "proxy download handler threads request state, archive, and fallback callback"
+)]
 pub async fn serve<F>(
     archive: &AsyncArchive,
     range: Option<Range<u64>>,

@@ -1,15 +1,11 @@
-#![allow(unused_imports)]
-
 use crate::common;
 
 use crate::common::*;
 use serde_json::Value;
-use std::io::Write;
 use std::process::Command;
 use std::{
     fs,
-    path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
 #[test]

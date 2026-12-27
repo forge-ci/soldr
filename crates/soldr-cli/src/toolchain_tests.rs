@@ -2,8 +2,8 @@
 //! production-source ceiling.
 
 use super::*;
-use std::ffi::{OsStr, OsString};
 use std::sync::Mutex;
+use std::time::Duration;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 

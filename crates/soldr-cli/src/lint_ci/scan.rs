@@ -285,9 +285,13 @@ fn yaml_command_flags(physical: &[&str]) -> Vec<bool> {
 
         loop {
             match state {
-                State::Pending(_) => {
+                State::Pending(key_indent) => {
                     if blank {
                         break;
+                    }
+                    if indent <= key_indent {
+                        state = State::Outside;
+                        continue;
                     }
                     state = State::InBlock(indent);
                     flags[idx] = true;

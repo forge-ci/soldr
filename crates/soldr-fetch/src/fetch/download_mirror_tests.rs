@@ -83,8 +83,7 @@ const ORIGIN_URL: &str = "https://github.com/forge-ci/mirror-fixture/releases/do
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) struct MirrorEnv(
-    // Held for RAII lock duration until Drop.
-    #[allow(dead_code)] MutexGuard<'static, ()>,
+    #[expect(dead_code, reason = "held for RAII lock duration until Drop")] MutexGuard<'static, ()>,
 );
 
 impl MirrorEnv {

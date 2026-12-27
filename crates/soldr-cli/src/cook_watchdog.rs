@@ -27,8 +27,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 // sleeps but never the elapsed time, and the no-progress timeout never fires.
 use kernal_api::rt::tokio::time::Instant;
 
-/// Env var controlling the no-progress deadline. `0` disables the watchdog.
-pub const NO_PROGRESS_ENV_VAR: &str = "SOLDR_COOK_NO_PROGRESS_SECS";
 /// Default no-progress deadline: 15 minutes.
 pub const DEFAULT_NO_PROGRESS_SECS: u64 = 900;
 /// Heartbeat cadence while the watchdog is armed.

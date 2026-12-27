@@ -9,6 +9,8 @@ This module is the reviewed adapter: it is the only place the ENV-002 ratchet
 allows raw ``os.environ`` access.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import os

@@ -59,7 +59,10 @@ pub(super) fn has_build_dir_new_layout(src_profile: &Path) -> bool {
 
 /// Seed eligible registry and git units from Cargo's `build-dir-new-layout`
 /// (`src_profile/build/<pkg>/<hash>/{out,run,fingerprint}`).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "build-dir sibling seeding threads options, directories, and commit callback"
+)]
 pub(super) fn seed_build_dir_new_layout<F>(
     opts: &SiblingSeedOptions,
     src_profile: &Path,
@@ -297,7 +300,10 @@ fn build_dir_unit_leaks_workspace_path(
     Ok(false)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "build-dir unit staging threads unit metadata, directories, and commit callback"
+)]
 fn stage_and_commit_build_dir_unit<F>(
     unit: &BuildDirUnit,
     src_profile: &Path,

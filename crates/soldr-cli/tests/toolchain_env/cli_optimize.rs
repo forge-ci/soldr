@@ -3,8 +3,6 @@
 //! Windows) the stubbed PowerShell flow that verifies the right
 //! cmdlets are invoked without actually elevating.
 
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 

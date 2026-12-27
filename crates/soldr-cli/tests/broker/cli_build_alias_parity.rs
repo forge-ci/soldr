@@ -5,8 +5,6 @@
 //! `soldr cargo build`, advertises the blessed surface in `--help`, and
 //! resolves canonical target aliases through the CLI.
 
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 

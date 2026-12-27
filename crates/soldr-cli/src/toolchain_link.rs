@@ -7,7 +7,6 @@
 //! writes them to a caller-chosen directory and supports idempotent re-runs
 //! plus `--force` overwrites.
 
-use crate::core::CommandEnvExt as _;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -181,6 +180,7 @@ fn emit_human(output: &ToolchainLinkOutput) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::CommandEnvExt as _;
     use serde_json::Value;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};

@@ -62,7 +62,11 @@ pub async fn pipe_server_connect(server: &mut PipeServer) -> io::Result<()> {
 /// Observe the client process id at the other end of a connected pipe
 /// (`GetNamedPipeClientProcessId`). Best-effort telemetry: a failure
 /// yields `None` and the peer is reported unknown.
-#[allow(clippy::upper_case_acronyms, non_snake_case)]
+#[expect(
+    clippy::upper_case_acronyms,
+    non_snake_case,
+    reason = "Win32 FFI type and function spelling"
+)]
 pub fn peer_identity_of_pipe_server(server: &mut PipeServer) -> Option<u32> {
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::raw::HANDLE;
@@ -85,7 +89,11 @@ pub fn peer_identity_of_pipe_server(server: &mut PipeServer) -> Option<u32> {
 /// Resolve the executable path of `pid`, used to attribute a shutdown
 /// request to the requesting process. `None` when the process cannot be
 /// opened or its image name queried (already exited, access denied).
-#[allow(clippy::upper_case_acronyms, non_snake_case)]
+#[expect(
+    clippy::upper_case_acronyms,
+    non_snake_case,
+    reason = "Win32 FFI type and function spelling"
+)]
 pub fn process_executable(pid: u32) -> Option<String> {
     use std::os::windows::raw::HANDLE;
     type BOOL = i32;
