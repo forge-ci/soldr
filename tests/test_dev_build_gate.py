@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
 import sys
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -304,3 +308,324 @@ def test_auto_release_forge_quick_scripts_run_from_sparse_checkout(
             check=False,
         )
         assert proc.returncode == 0, f"{job_name}/{script} failed: {proc.stderr}"
+
+
+@dataclass(frozen=True)
+class _GhReply:
+    returncode: int
+    stdout: str = ""
+    stderr: str = ""
+
+
+@dataclass
+class _FakeGh:
+    replies: list[_GhReply]
+    calls: list[list[str]] = field(default_factory=list)
+
+    def __call__(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        cmd = list(args)
+        self.calls.append(cmd)
+        reply = self.replies.pop(0) if self.replies else _GhReply(0)
+        return subprocess.CompletedProcess(
+            cmd, reply.returncode, reply.stdout, reply.stderr
+        )
+
+
+REPO = "forge-ci/soldr"
+TAG = f"dev-{SHA}"
+
+
+def _make_dev_dist(tmp_path: Path) -> Path:
+    dist = tmp_path / "dev-dist"
+    dist.mkdir()
+    (dist / "soldr-x86_64-unknown-linux-gnu.tar.zst").write_bytes(b"archive-bytes")
+    return dist
+
+
+def _draft_view_json(archive_names: Sequence[str], *, is_draft: bool = True) -> str:
+    assets = [
+        {"name": item_name, "size": item_size}
+        for name in archive_names
+        for item_name, item_size in ((name, 13), (f"{name}.sha256", 96))
+    ]
+    return json.dumps({"isDraft": is_draft, "assets": assets})
+
+
+def test_ensure_tag_creates_missing_tag_via_git_refs_api() -> None:
+    run = _FakeGh(
+        [
+            _GhReply(1, stderr="gh: Not Found (HTTP 404)"),
+            _GhReply(0, stdout='{"ref": "refs/tags/' + TAG + '"}'),
+        ]
+    )
+    state = gate.ensure_tag(REPO, TAG, SHA, run=run)
+    assert state == gate.TagState.CREATED
+    assert run.calls == [
+        ["gh", "api", f"repos/{REPO}/git/ref/tags/{TAG}"],
+        [
+            "gh",
+            "api",
+            f"repos/{REPO}/git/refs",
+            "-X",
+            "POST",
+            "-f",
+            f"ref=refs/tags/{TAG}",
+            "-f",
+            f"sha={SHA}",
+        ],
+    ]
+
+
+def test_ensure_tag_skips_when_tag_already_exists() -> None:
+    run = _FakeGh([_GhReply(0, stdout='{"ref": "refs/tags/' + TAG + '"}')])
+    state = gate.ensure_tag(REPO, TAG, SHA, run=run)
+    assert state == gate.TagState.EXISTING
+    assert run.calls == [["gh", "api", f"repos/{REPO}/git/ref/tags/{TAG}"]]
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "gh: Resource not accessible by integration (HTTP 403)",
+        "gh: Internal Server Error (HTTP 500)",
+        "connection refused",
+        "",
+    ],
+)
+def test_ensure_tag_fails_loudly_on_non_404_get_error(stderr: str) -> None:
+    run = _FakeGh([_GhReply(1, stderr=stderr)])
+    with pytest.raises(gate.GateError, match="failed to check tag"):
+        gate.ensure_tag(REPO, TAG, SHA, run=run)
+    assert len(run.calls) == 1
+
+
+def test_ensure_tag_fails_loudly_on_post_error() -> None:
+    run = _FakeGh(
+        [
+            _GhReply(1, stderr="gh: Not Found (HTTP 404)"),
+            _GhReply(1, stderr="HTTP 403: Resource not accessible by integration"),
+        ]
+    )
+    with pytest.raises(gate.GateError, match="HTTP 403"):
+        gate.ensure_tag(REPO, TAG, SHA, run=run)
+    assert len(run.calls) == 2
+
+
+def test_publish_creates_missing_tag_before_draft_release_then_verifies_and_publishes(
+    tmp_path: Path,
+) -> None:
+    dist = _make_dev_dist(tmp_path)
+    run = _FakeGh(
+        [
+            _GhReply(1, stderr="release not found"),
+            _GhReply(1, stderr="gh: Not Found (HTTP 404)"),
+            _GhReply(0, stdout="{}"),
+            _GhReply(0, stdout=""),
+            _GhReply(
+                0,
+                stdout=_draft_view_json(["soldr-x86_64-unknown-linux-gnu.tar.zst"]),
+            ),
+            _GhReply(0, stdout=""),
+        ]
+    )
+    assert (
+        gate.publish_dev_release(
+            sha=SHA,
+            repo=REPO,
+            dist=dist,
+            built_by="soldr 0.9.69",
+            run=run,
+        )
+        == 0
+    )
+    verbs = [call[:3] for call in run.calls]
+    assert verbs == [
+        ["gh", "release", "view"],
+        ["gh", "api", f"repos/{REPO}/git/ref/tags/{TAG}"],
+        ["gh", "api", f"repos/{REPO}/git/refs"],
+        ["gh", "release", "create"],
+        ["gh", "release", "view"],
+        ["gh", "release", "edit"],
+    ]
+    create_call = run.calls[3]
+    assert "--draft" in create_call
+    assert "--prerelease" in create_call
+    assert "--latest=false" in create_call
+    assert create_call[create_call.index("--target") + 1] == SHA
+    edit_call = run.calls[5]
+    assert "--draft=false" in edit_call
+    assert "--prerelease" in edit_call
+    assert "--latest=false" in edit_call
+
+
+def test_publish_skips_tag_create_when_tag_exists_and_publishes_draft(
+    tmp_path: Path,
+) -> None:
+    dist = _make_dev_dist(tmp_path)
+    run = _FakeGh(
+        [
+            _GhReply(1, stderr="release not found"),
+            _GhReply(0, stdout='{"ref": "refs/tags/' + TAG + '"}'),
+            _GhReply(0, stdout=""),
+            _GhReply(
+                0,
+                stdout=_draft_view_json(["soldr-x86_64-unknown-linux-gnu.tar.zst"]),
+            ),
+            _GhReply(0, stdout=""),
+        ]
+    )
+    assert (
+        gate.publish_dev_release(
+            sha=SHA,
+            repo=REPO,
+            dist=dist,
+            built_by="soldr 0.9.69",
+            run=run,
+        )
+        == 0
+    )
+    verbs = [call[:3] for call in run.calls]
+    assert verbs == [
+        ["gh", "release", "view"],
+        ["gh", "api", f"repos/{REPO}/git/ref/tags/{TAG}"],
+        ["gh", "release", "create"],
+        ["gh", "release", "view"],
+        ["gh", "release", "edit"],
+    ]
+
+
+def test_publish_aborts_before_release_create_on_non_404_tag_get_error(
+    tmp_path: Path,
+) -> None:
+    dist = _make_dev_dist(tmp_path)
+    run = _FakeGh(
+        [
+            _GhReply(1, stderr="release not found"),
+            _GhReply(1, stderr="HTTP 403: Resource not accessible by integration"),
+        ]
+    )
+    with pytest.raises(gate.GateError, match="HTTP 403"):
+        gate.publish_dev_release(
+            sha=SHA,
+            repo=REPO,
+            dist=dist,
+            built_by="soldr 0.9.69",
+            run=run,
+        )
+    assert len(run.calls) == 2
+    assert all(call[:3] != ["gh", "release", "create"] for call in run.calls)
+
+
+def test_publish_refuses_to_publish_incomplete_draft(tmp_path: Path) -> None:
+    dist = _make_dev_dist(tmp_path)
+    incomplete = json.dumps(
+        {
+            "isDraft": True,
+            "assets": [{"name": "soldr-x86_64-unknown-linux-gnu.tar.zst", "size": 13}],
+        }
+    )
+    run = _FakeGh(
+        [
+            _GhReply(1, stderr="release not found"),
+            _GhReply(0, stdout="{}"),
+            _GhReply(0, stdout=""),
+            _GhReply(0, stdout=incomplete),
+        ]
+    )
+    with pytest.raises(gate.GateError, match="incomplete"):
+        gate.publish_dev_release(
+            sha=SHA,
+            repo=REPO,
+            dist=dist,
+            built_by="soldr 0.9.69",
+            run=run,
+        )
+    assert all(call[:3] != ["gh", "release", "edit"] for call in run.calls)
+
+
+def test_publish_resumes_existing_draft_with_clobber_and_publishes(
+    tmp_path: Path,
+) -> None:
+    dist = _make_dev_dist(tmp_path)
+    run = _FakeGh(
+        [
+            _GhReply(0, stdout=json.dumps({"isDraft": True, "assets": []})),
+            _GhReply(0, stdout="{}"),
+            _GhReply(0, stdout=""),
+            _GhReply(
+                0,
+                stdout=_draft_view_json(["soldr-x86_64-unknown-linux-gnu.tar.zst"]),
+            ),
+            _GhReply(0, stdout=""),
+        ]
+    )
+    assert (
+        gate.publish_dev_release(
+            sha=SHA,
+            repo=REPO,
+            dist=dist,
+            built_by="soldr 0.9.69",
+            run=run,
+        )
+        == 0
+    )
+    verbs = [call[:3] for call in run.calls]
+    assert verbs == [
+        ["gh", "release", "view"],
+        ["gh", "api", f"repos/{REPO}/git/ref/tags/{TAG}"],
+        ["gh", "release", "upload"],
+        ["gh", "release", "view"],
+        ["gh", "release", "edit"],
+    ]
+    assert "--clobber" in run.calls[2]
+
+
+def test_publish_skips_when_published_release_already_has_identical_assets(
+    tmp_path: Path,
+) -> None:
+    dist = _make_dev_dist(tmp_path)
+    archive_name = "soldr-x86_64-unknown-linux-gnu.tar.zst"
+    digest = gate._sha256(dist / archive_name)
+    published_dir = dist / ".published"
+    published_dir.mkdir()
+    (published_dir / f"{archive_name}.sha256").write_text(
+        f"{digest}  {archive_name}\n", encoding="utf-8"
+    )
+    run = _FakeGh(
+        [
+            _GhReply(
+                0,
+                stdout=_draft_view_json([archive_name], is_draft=False),
+            ),
+            _GhReply(0, stdout=""),
+        ]
+    )
+    assert (
+        gate.publish_dev_release(
+            sha=SHA,
+            repo=REPO,
+            dist=dist,
+            built_by="soldr 0.9.69",
+            run=run,
+        )
+        == 0
+    )
+    verbs = [call[:3] for call in run.calls]
+    assert verbs == [
+        ["gh", "release", "view"],
+        ["gh", "release", "download"],
+    ]
+
+
+def test_auto_release_dev_publish_has_immutable_release_permissions() -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    perms = (
+        workflow["jobs"]["dev_publish"].get("permissions") or workflow["permissions"]
+    )
+    assert perms["contents"] == "write"
+    assert perms["attestations"] == "write"
+    assert perms["id-token"] == "write"

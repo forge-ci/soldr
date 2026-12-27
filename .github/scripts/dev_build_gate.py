@@ -23,6 +23,8 @@ merged pull request's merge commit reachable from main. The full hosted
 macOS/Windows matrix is deliberately not required: that is release-only.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -31,17 +33,20 @@ import json
 import re
 import subprocess
 import sys
-import tempfile
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Protocol, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
+    run_captured,
+)
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -54,6 +59,8 @@ SHA_RE = re.compile(r"[0-9a-f]{40}")
 TAG_PREFIX = "dev-"
 CI_WORKFLOW = ".github/workflows/ci.yml"
 ON_MAIN = {"behind", "identical"}
+EXCERPT_CHARS = 500
+_HTTP_404_RE = re.compile(r"\bHTTP\s+404\b|\"status\"\s*:\s*\"404\"")
 
 
 class GateError(RuntimeError):
@@ -70,6 +77,43 @@ class DevGatePlan:
         return json.dumps(
             {"run_dev": self.run_dev}, separators=(",", ":"), ensure_ascii=True
         )
+
+
+class TagState(Enum):
+    """Outcome of idempotent `ensure_tag` pre-creation."""
+
+    EXISTING = "existing"
+    CREATED = "created"
+
+
+class GhRunner(Protocol):
+    """Subprocess runner boundary for `gh` invocations."""
+
+    def __call__(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]: ...
+
+
+class GitHubObject(Protocol):
+    """Read-only structural view of a decoded GitHub JSON object."""
+
+    def get(self, key: str, default: Any = None, /) -> Any: ...
+
+    def __getitem__(self, key: str, /) -> Any: ...
+
+
+@dataclass(frozen=True)
+class ReleaseAsset:
+    """One asset entry returned by `gh release view --json assets`."""
+
+    name: str
+    size: int
+
+
+@dataclass(frozen=True)
+class ReleaseView:
+    """Typed view of an existing GitHub release."""
+
+    is_draft: bool
+    assets: tuple[ReleaseAsset, ...]
 
 
 def require_sha(sha: str) -> str:
@@ -92,7 +136,7 @@ MAIN_BRANCH = "main"
 
 
 # stringly: edge
-def _is_green_main_push(run: dict, sha: str) -> bool:
+def _is_green_main_push(run: GitHubObject, sha: str) -> bool:
     return (
         run.get("event") == "push"
         and run.get("head_branch") == MAIN_BRANCH
@@ -103,7 +147,7 @@ def _is_green_main_push(run: dict, sha: str) -> bool:
     )
 
 
-def _ci_green(sha: str, runs: list[dict]) -> dict | None:
+def _ci_green(sha: str, runs: Sequence[GitHubObject]) -> GitHubObject | None:
     for run in runs:
         if _is_green_main_push(run, sha):
             return run
@@ -114,8 +158,8 @@ def evaluate(
     sha: str,
     *,
     compare_status: str,
-    pulls: list[dict],
-    runs: list[dict],
+    pulls: Sequence[GitHubObject],
+    runs: Sequence[GitHubObject],
     force: bool = False,
 ) -> str:
     """Return a proof line, or raise GateError naming the missing condition."""
@@ -145,7 +189,7 @@ def republish_action(existing: Mapping[str, str], name: str, sha256: str) -> str
     )
 
 
-def prune_plan(releases: list[dict], *, keep: int) -> list[str]:
+def prune_plan(releases: Sequence[GitHubObject], *, keep: int) -> list[str]:
     """Tags of dev prereleases beyond the newest `keep`, newest first."""
     if keep < 1:
         raise GateError("keep must be at least 1")
@@ -156,8 +200,8 @@ def prune_plan(releases: list[dict], *, keep: int) -> list[str]:
         and str(r.get("tag_name", "")).startswith(TAG_PREFIX)
         and SHA_RE.fullmatch(str(r["tag_name"])[len(TAG_PREFIX) :])
     ]
-    dev.sort(key=lambda r: r.get("created_at", ""), reverse=True)
-    return [r["tag_name"] for r in dev[keep:]]
+    dev.sort(key=lambda r: str(r.get("created_at", "")), reverse=True)
+    return [str(r["tag_name"]) for r in dev[keep:]]
 
 
 # --- GitHub I/O -------------------------------------------------------------
@@ -175,28 +219,253 @@ def _api(path: str) -> Any:
         return json.load(response)
 
 
-def _gh(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-    """Run `gh`, capturing stdout to a temporary file rather than a pipe (PY-003)."""
-    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as out:
-        proc = subprocess.run(["gh", *args], text=True, stdout=out, check=check)
-        out.seek(0)
-        return subprocess.CompletedProcess(proc.args, proc.returncode, out.read())
+def default_runner(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    """Run a command with file-backed capture (PY-003); never raises on non-zero."""
+    return run_captured(list(args), capture_output=True, text=True, check=False)
+
+
+def gh_output_excerpt(completed: subprocess.CompletedProcess[str]) -> str:
+    """One-line excerpt of a gh call's stderr (else stdout) for diagnostics."""
+    text = (completed.stderr or "").strip() or (completed.stdout or "").strip()
+    flat = " ".join(text.split())
+    return flat[:EXCERPT_CHARS] if flat else "<no output>"
+
+
+def _forward_stderr(
+    args: Sequence[str], completed: subprocess.CompletedProcess[str]
+) -> None:
+    """Forward non-empty gh stderr lines so diagnostics are never swallowed."""
+    prefix = " ".join(list(args)[:3])
+    for line in (completed.stderr or "").splitlines():
+        if line.strip():
+            print(f"{prefix}: {line}", file=sys.stderr)
+
+
+def _is_not_found(completed: subprocess.CompletedProcess[str]) -> bool:
+    combined = f"{completed.stderr or ''}\n{completed.stdout or ''}"
+    return _HTTP_404_RE.search(combined) is not None
+
+
+def _parse_release_view(payload: str) -> ReleaseView:
+    raw = cast(Mapping[str, Any], json.loads(payload))
+    raw_assets = cast(Sequence[Mapping[str, Any]], raw.get("assets", ()))
+    assets = tuple(
+        ReleaseAsset(
+            name=str(entry.get("name", "")),
+            size=int(entry.get("size", 0)),
+        )
+        for entry in raw_assets
+    )
+    return ReleaseView(is_draft=bool(raw.get("isDraft", False)), assets=assets)
+
+
+class GhClient:
+    """Typed GitHub CLI client wrapping an injectable `GhRunner`."""
+
+    def __init__(self, run: GhRunner = default_runner) -> None:
+        self._run = run
+
+    def _call(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        completed = self._run(args)
+        _forward_stderr(args, completed)
+        return completed
+
+    def _checked(self, args: Sequence[str], *, context: str) -> str:
+        completed = self._call(args)
+        if completed.returncode != 0:
+            raise GateError(f"{context}: {gh_output_excerpt(completed)}")
+        return completed.stdout
+
+    def get_tag_ref(self, repo: str, tag: str) -> subprocess.CompletedProcess[str]:
+        return self._call(["gh", "api", f"repos/{repo}/git/ref/tags/{tag}"])
+
+    def create_tag_ref(
+        self, repo: str, tag: str, sha: str
+    ) -> subprocess.CompletedProcess[str]:
+        return self._call(
+            [
+                "gh",
+                "api",
+                f"repos/{repo}/git/refs",
+                "-X",
+                "POST",
+                "-f",
+                f"ref=refs/tags/{tag}",
+                "-f",
+                f"sha={sha}",
+            ]
+        )
+
+    def view_release(self, repo: str, tag: str) -> ReleaseView | None:
+        completed = self._call(
+            [
+                "gh",
+                "release",
+                "view",
+                tag,
+                "--repo",
+                repo,
+                "--json",
+                "isDraft,assets",
+            ]
+        )
+        if completed.returncode != 0:
+            return None
+        return _parse_release_view(completed.stdout)
+
+    def download_asset(self, repo: str, tag: str, pattern: str, workdir: Path) -> None:
+        self._checked(
+            [
+                "gh",
+                "release",
+                "download",
+                tag,
+                "--repo",
+                repo,
+                "--pattern",
+                pattern,
+                "--dir",
+                str(workdir),
+                "--clobber",
+            ],
+            context=f"failed to download asset {pattern} from release {tag}",
+        )
+
+    def create_draft_release(
+        self,
+        repo: str,
+        tag: str,
+        sha: str,
+        files: Sequence[str],
+        *,
+        built_by: str,
+    ) -> None:
+        self._checked(
+            [
+                "gh",
+                "release",
+                "create",
+                tag,
+                *files,
+                "--repo",
+                repo,
+                "--draft",
+                "--target",
+                sha,
+                "--prerelease",
+                "--latest=false",
+                "--title",
+                f"soldr dev build {sha[:12]}",
+                "--notes",
+                f"Dev-channel build of {sha} for commit pins. Not a release: "
+                "not on PyPI, npm or crates.io, never latest.\n\n"
+                f"built_by: {built_by}\n",
+            ],
+            context=f"failed to create draft release {tag}",
+        )
+
+    def upload_release_assets(self, repo: str, tag: str, files: Sequence[str]) -> None:
+        self._checked(
+            [
+                "gh",
+                "release",
+                "upload",
+                tag,
+                *files,
+                "--repo",
+                repo,
+                "--clobber",
+            ],
+            context=f"failed to upload assets to draft release {tag}",
+        )
+
+    def publish_release(self, repo: str, tag: str) -> None:
+        self._checked(
+            [
+                "gh",
+                "release",
+                "edit",
+                tag,
+                "--repo",
+                repo,
+                "--draft=false",
+                "--prerelease",
+                "--latest=false",
+            ],
+            context=f"failed to publish draft release {tag}",
+        )
+
+    def list_releases_ndjson(self, repo: str) -> str:
+        return self._checked(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                f"repos/{repo}/releases?per_page=100",
+                "--jq",
+                ".[] | {tag_name, prerelease, created_at}",
+            ],
+            context=f"failed to list releases for {repo}",
+        )
+
+    def delete_release(self, repo: str, tag: str) -> None:
+        self._checked(
+            [
+                "gh",
+                "release",
+                "delete",
+                tag,
+                "--repo",
+                repo,
+                "--yes",
+                "--cleanup-tag",
+            ],
+            context=f"failed to prune release {tag}",
+        )
+
+
+def ensure_tag(
+    repo: str, tag: str, sha: str, *, run: GhRunner = default_runner
+) -> TagState:
+    """Create `refs/tags/<tag>` at `sha` via `/git/refs` unless it already exists."""
+    client = GhClient(run)
+    probe = client.get_tag_ref(repo, tag)
+    if probe.returncode == 0:
+        print(f"tag {tag} already exists - skipping create")
+        return TagState.EXISTING
+    if not _is_not_found(probe):
+        raise GateError(
+            f"failed to check tag {tag} via repos/{repo}/git/ref/tags/{tag}: "
+            f"{gh_output_excerpt(probe)}"
+        )
+    created = client.create_tag_ref(repo, tag, sha)
+    if created.returncode != 0:
+        raise GateError(
+            f"failed to create tag {tag} via repos/{repo}/git/refs: "
+            f"{gh_output_excerpt(created)}"
+        )
+    return TagState.CREATED
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
-    sha, repo = require_sha(args.candidate_sha), args.repository
-    compare = _api(f"repos/{repo}/compare/main...{sha}")
-    pulls = _api(f"repos/{repo}/commits/{sha}/pulls")
-    runs = _api(
-        f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=50"
+    sha, repo = require_sha(str(args.candidate_sha)), str(args.repository)
+    compare = cast(GitHubObject, _api(f"repos/{repo}/compare/main...{sha}"))
+    pulls = cast(Sequence[GitHubObject], _api(f"repos/{repo}/commits/{sha}/pulls"))
+    runs_payload = cast(
+        GitHubObject,
+        _api(
+            f"repos/{repo}/actions/workflows/ci.yml/runs"
+            f"?head_sha={sha}&event=push&per_page=50"
+        ),
     )
+    runs = cast(Sequence[GitHubObject], runs_payload.get("workflow_runs", ()))
     print(
         evaluate(
             sha,
             compare_status=str(compare.get("status", "")),
             pulls=list(pulls),
-            runs=list(runs.get("workflow_runs", [])),
-            force=args.force,
+            runs=list(runs),
+            force=bool(args.force),
         )
     )
     out_path = _env.get(EnvKey.GITHUB_OUTPUT, "").strip()
@@ -216,27 +485,18 @@ def _sha256(path: Path) -> str:
 
 
 def _published_sha256s(
-    tag: str, repo: str, workdir: Path
+    tag: str,
+    repo: str,
+    workdir: Path,
+    *,
+    client: GhClient,
+    view: ReleaseView,
 ) -> MappingProxyType[str, str]:
-    view = _gh("release", "view", tag, "--repo", repo, "--json", "assets", check=False)
-    if view.returncode:
-        return MappingProxyType({})
-    names = {a["name"] for a in json.loads(view.stdout)["assets"]}
-    found = {}
-    for name in names:
+    names = {asset.name for asset in view.assets}
+    found: dict[str, str] = {}
+    for name in sorted(names):
         if name.endswith(".sha256") and name[: -len(".sha256")] in names:
-            _gh(
-                "release",
-                "download",
-                tag,
-                "--repo",
-                repo,
-                "--pattern",
-                name,
-                "--dir",
-                str(workdir),
-                "--clobber",
-            )
+            client.download_asset(repo, tag, name, workdir)
             found[name[: -len(".sha256")]] = (
                 (workdir / name).read_text(encoding="utf-8").split()[0]
             )
@@ -260,18 +520,18 @@ def workspace_version(cargo_toml: Path) -> str:
     """`v<[workspace.package].version>`, the release scripts' version form."""
     import tomllib  # pylint: disable=import-outside-toplevel
 
-    data = tomllib.loads(cargo_toml.read_text())
-    return "v" + data["workspace"]["package"]["version"]
+    data = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+    return "v" + str(data["workspace"]["package"]["version"])
 
 
 def cmd_version(args: argparse.Namespace) -> int:
-    print(workspace_version(Path(args.cargo_toml)))
+    print(workspace_version(Path(str(args.cargo_toml))))
     return 0
 
 
 def parse_env_file(text: str) -> MappingProxyType[str, str]:
     """`KEY=value` lines as written to GITHUB_ENV by the release scripts."""
-    env = {}
+    env: dict[str, str] = {}
     for line in text.splitlines():
         key, sep, value = line.partition("=")
         if sep and key.strip():
@@ -339,13 +599,14 @@ def package_steps(
 
 
 def cmd_package(args: argparse.Namespace) -> int:
-    require_sha(args.commit)
+    commit = require_sha(str(args.commit))
+    target = str(args.target)
     version = workspace_version(Path("Cargo.toml"))
     run = [sys.executable]
-    stage = package_steps(args.target, version, args.commit, {})[0]
+    stage = package_steps(target, version, commit, {})[0]
     if args.build_dir:
         # The dev x86_64 build lands in the dev profile directory.
-        stage = [*stage, "--release-dir", args.build_dir]
+        stage = [*stage, "--release-dir", str(args.build_dir)]
     subprocess.run([*run, *stage], check=True)
     env_file = Path("dist/support.env")
     env_file.parent.mkdir(parents=True, exist_ok=True)
@@ -355,7 +616,7 @@ def cmd_package(args: argparse.Namespace) -> int:
             *run,
             ".github/scripts/fetch_release_support_binaries.py",
             "--target",
-            args.target,
+            target,
             "--driver",
             "target/release/soldr",
             "--issue-url",
@@ -368,14 +629,14 @@ def cmd_package(args: argparse.Namespace) -> int:
         check=True,
     )
     env = parse_env_file(env_file.read_text(encoding="utf-8"))
-    for step in package_steps(args.target, version, args.commit, env)[1:]:
+    for step in package_steps(target, version, commit, env)[1:]:
         subprocess.run([*run, *step], check=True)
-    print(collect_archive(Path("dist"), Path(args.out), args.target))
+    print(collect_archive(Path("dist"), Path(str(args.out)), target))
     return 0
 
 
 def cmd_collect(args: argparse.Namespace) -> int:
-    print(collect_archive(Path(args.dist), Path(args.out), args.target))
+    print(collect_archive(Path(str(args.dist)), Path(str(args.out)), str(args.target)))
     return 0
 
 
@@ -400,67 +661,91 @@ def publish_plan(existing: Mapping[str, str] | None, digests: Mapping[str, str])
     return _SKIP_ACTION
 
 
-def cmd_publish(args: argparse.Namespace) -> int:
-    sha, repo, dist = require_sha(args.candidate_sha), args.repository, Path(args.dist)
+def _write_sidecars(archives: Sequence[Path], digests: Mapping[str, str]) -> list[str]:
+    files: list[str] = []
+    for archive in archives:
+        side = archive.with_name(archive.name + ".sha256")
+        side.write_text(f"{digests[archive.name]}  {archive.name}\n", encoding="utf-8")
+        files.extend((str(archive), str(side)))
+    return files
+
+
+def _verify_draft_assets(
+    tag: str, expected_names: Sequence[str], view: ReleaseView | None
+) -> None:
+    if view is None:
+        raise GateError(f"draft release {tag} is incomplete: release not found")
+    if not view.is_draft:
+        raise GateError(f"draft release {tag} is incomplete: release is not a draft")
+    sizes = {asset.name: asset.size for asset in view.assets}
+    missing = [name for name in expected_names if sizes.get(name, 0) <= 0]
+    if missing:
+        raise GateError(
+            f"draft release {tag} is incomplete: missing or empty assets {missing}"
+        )
+
+
+def publish_dev_release(
+    *,
+    sha: str,
+    repo: str,
+    dist: Path,
+    built_by: str,
+    run: GhRunner = default_runner,
+) -> int:
+    """Pre-create tag, create/resume draft release, verify assets, then publish."""
+    sha = require_sha(sha)
     tag = dev_tag(sha)
     archives = sorted(dist.glob("soldr-*.tar.zst"))
     if not archives:
         raise GateError(f"no soldr-<target>.tar.zst archives under {dist}")
     digests = {archive.name: _sha256(archive) for archive in archives}
-    exists = _gh("release", "view", tag, "--repo", repo, check=False).returncode == 0
-    existing = _published_sha256s(tag, repo, dist / ".published") if exists else None
-    action = publish_plan(existing, digests)
+    client = GhClient(run)
+    existing_view = client.view_release(repo, tag)
+    if existing_view is not None and not existing_view.is_draft:
+        existing = _published_sha256s(
+            tag, repo, dist / ".published", client=client, view=existing_view
+        )
+        action = publish_plan(existing, digests)
+        for name, digest in digests.items():
+            print(f"{name} {digest} {action}")
+        return 0
+    action = publish_plan(None, digests)
     for name, digest in digests.items():
         print(f"{name} {digest} {action}")
-    if action == _SKIP_ACTION:
-        return 0
-    files = []
-    for archive in archives:
-        side = archive.with_name(archive.name + ".sha256")
-        side.write_text(f"{digests[archive.name]}  {archive.name}\n", encoding="utf-8")
-        files += [str(archive), str(side)]
-    # One call: gh uploads every asset to a draft, then publishes it.
-    _gh(
-        "release",
-        "create",
-        tag,
-        *files,
-        "--repo",
-        repo,
-        "--target",
-        sha,
-        "--prerelease",
-        "--latest=false",
-        "--title",
-        f"soldr dev build {sha[:12]}",
-        "--notes",
-        f"Dev-channel build of {sha} for commit pins. Not a release: "
-        "not on PyPI, npm or crates.io, never latest.\n\n"
-        f"built_by: {args.built_by}\n",
-    )
+    files = _write_sidecars(archives, digests)
+    ensure_tag(repo, tag, sha, run=run)
+    if existing_view is not None and existing_view.is_draft:
+        client.upload_release_assets(repo, tag, files)
+    else:
+        client.create_draft_release(repo, tag, sha, files, built_by=built_by)
+    expected_names = [Path(path).name for path in files]
+    _verify_draft_assets(tag, expected_names, client.view_release(repo, tag))
+    client.publish_release(repo, tag)
     return 0
 
 
-def cmd_prune(args: argparse.Namespace) -> int:
-    out = _gh(
-        "api",
-        "--paginate",
-        f"repos/{args.repository}/releases?per_page=100",
-        "--jq",
-        ".[] | {tag_name, prerelease, created_at}",
+def cmd_publish(args: argparse.Namespace) -> int:
+    return publish_dev_release(
+        sha=str(args.candidate_sha),
+        repo=str(args.repository),
+        dist=Path(str(args.dist)),
+        built_by=str(args.built_by),
     )
-    releases = [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
-    for tag in prune_plan(releases, keep=args.keep):
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    repo = str(args.repository)
+    client = GhClient(default_runner)
+    out = client.list_releases_ndjson(repo)
+    releases = [
+        cast(GitHubObject, json.loads(line))
+        for line in out.splitlines()
+        if line.strip()
+    ]
+    for tag in prune_plan(releases, keep=int(args.keep)):
         print(f"pruning {tag}")
-        _gh(
-            "release",
-            "delete",
-            tag,
-            "--repo",
-            args.repository,
-            "--yes",
-            "--cleanup-tag",
-        )
+        client.delete_release(repo, tag)
     return 0
 
 
