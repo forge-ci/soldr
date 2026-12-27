@@ -332,7 +332,7 @@ def test_paused_admission_holds_a_new_test_until_pressure_clears(
     assert "ADMITTED_PAUSED_EXISTS=False" in stdout, (
         f"the test started while admission was still paused; stdout={stdout!r}, stderr={stderr!r}"
     )
-    assert "admission paused by memory pressure" in stderr
+    assert "admission paused by memory pressure for " in stderr
 
 
 @POSIX

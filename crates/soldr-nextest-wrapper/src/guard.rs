@@ -222,7 +222,12 @@ fn await_admission(config: &GuardConfig, own_pid: u32) {
             ));
             return;
         }
-        waited = true;
+        if !waited {
+            write_stderr(
+                "nextest memory: admission paused by memory pressure; waiting to resume\n",
+            );
+            waited = true;
+        }
         std::thread::sleep(GATE_POLL);
     }
     write_stderr(&format!(
