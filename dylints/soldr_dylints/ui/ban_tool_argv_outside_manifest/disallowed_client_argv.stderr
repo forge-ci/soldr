@@ -1,0 +1,28 @@
+error: `std::process::Command::new` is forbidden inside `crates/soldr-core/src/core/tools/<tool>/` outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` (soldr#5524)
+  --> $DIR/disallowed_client_argv.rs:4:19
+   |
+LL |     let mut cmd = ProcCmd::new("git");
+   |                   ^^^^^^^^^^^^
+   |
+   = note: `#[deny(ban_tool_argv_outside_manifest)]` on by default
+
+error: `std::process::Command::arg` is forbidden inside `crates/soldr-core/src/core/tools/<tool>/` outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` (soldr#5524)
+  --> $DIR/disallowed_client_argv.rs:5:5
+   |
+LL |     cmd.arg("-c");
+   |     ^^^^^^^^^^^^^
+
+error: `std::process::Command::args` is forbidden inside `crates/soldr-core/src/core/tools/<tool>/` outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` (soldr#5524)
+  --> $DIR/disallowed_client_argv.rs:6:5
+   |
+LL |     cmd.args(["status", "--porcelain"]);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `std::process::Command::arg` is forbidden inside `crates/soldr-core/src/core/tools/<tool>/` outside `manifest.rs` / `*_manifest.rs`; render argv inside `ToolManifest::render` (soldr#5524)
+  --> $DIR/disallowed_client_argv.rs:7:5
+   |
+LL |     ProcCmd::arg(&mut cmd, "--no-optional-locks");
+   |     ^^^^^^^^^^^^
+
+error: aborting due to 4 previous errors
+

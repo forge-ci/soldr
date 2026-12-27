@@ -30,6 +30,7 @@ mod ban_raw_target_triple_string_ops;
 mod ban_sqlite_open_in_loop;
 mod ban_stringly_closed_set_struct_field;
 mod ban_swallowed_child_stdio;
+mod ban_tool_argv_outside_manifest;
 mod late_pass;
 
 #[cfg(test)]
@@ -88,6 +89,7 @@ fn test_ui(lint: &str) {
         "ban_raw_target_triple_string_ops",
         "ban_raw_std_env_consts_cmp",
         "ban_stringly_closed_set_struct_field",
+        "ban_tool_argv_outside_manifest",
     ]
     .into_iter()
     .filter(|name| *name != lint)
