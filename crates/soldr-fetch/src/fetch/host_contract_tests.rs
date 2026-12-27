@@ -248,3 +248,35 @@ fn lower_miss_records_carry_the_declared_event_and_fields() {
     assert_eq!(keys, declared);
     assert_eq!(object["event"], rules.miss_record_event.as_str());
 }
+
+/// soldr#5212: the bundle stamp is a host-contract name, so production code
+/// spells it only through `BUNDLE_STAMP`.
+#[test]
+fn production_code_names_the_bundle_stamp_through_the_contract() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut pending = vec![crates.join("soldr-fetch/src"), crates.join("soldr-cli/src")];
+    let mut offenders = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).expect("source dir") {
+            let path = entry.expect("source entry").path();
+            let name = path.to_string_lossy().replace('\\', "/");
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if !name.ends_with(".rs")
+                || name.ends_with("_tests.rs")
+                || name.ends_with("/host_contract.rs")
+            {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("source file");
+            let production = source.split("#[cfg(test)]\nmod ").next().unwrap_or("");
+            if production.contains("\".complete\"") {
+                offenders.push(name);
+            }
+        }
+    }
+    offenders.sort();
+    assert!(offenders.is_empty(), "use BUNDLE_STAMP: {offenders:#?}");
+}

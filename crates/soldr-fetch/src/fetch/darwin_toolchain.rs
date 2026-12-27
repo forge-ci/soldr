@@ -1,6 +1,7 @@
 //! Linux-hosted Darwin Swift closure. Inputs and composed outputs are immutable,
 //! content-addressed, locked across processes, and published by directory rename.
 
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
 use kernal_api::hash::Sha256Hasher;
 use std::path::{Path, PathBuf};
@@ -213,7 +214,7 @@ pub async fn ensure_darwin_toolchain(
         if let Ok(entries) = std::fs::read_dir(&lower_parent) {
             for entry in entries.flatten() {
                 let root = entry.path();
-                if let Ok(stamped) = std::fs::read_to_string(root.join(".complete")) {
+                if let Ok(stamped) = std::fs::read_to_string(root.join(BUNDLE_STAMP)) {
                     let id = stamped.trim().to_string();
                     if !id.is_empty()
                         && root.file_name().and_then(|n| n.to_str()) == Some(id.as_str())
@@ -249,7 +250,7 @@ async fn ensure_from_index(
     let root = parent.join(&identity);
     let result = DarwinToolchain::at(root.clone(), identity.clone(), &units);
     if root.exists() {
-        if std::fs::read_to_string(root.join(".complete"))
+        if std::fs::read_to_string(root.join(BUNDLE_STAMP))
             .ok()
             .as_deref()
             != Some(&identity)
@@ -293,7 +294,7 @@ async fn ensure_from_index(
     }
     compose_resources(staging.path())?;
     validate_layout(staging.path(), sdk)?;
-    std::fs::write(staging.path().join(".complete"), &identity)?;
+    std::fs::write(staging.path().join(BUNDLE_STAMP), &identity)?;
     std::fs::write(staging.path().join("darwin.cmake"), cmake_file(&result))?;
     std::fs::write(
         staging.path().join("toolchain.json"),

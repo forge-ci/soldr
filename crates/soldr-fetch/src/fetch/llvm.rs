@@ -17,6 +17,7 @@
 //! are not wired through managed fetch and return `UnsupportedPlatform` from
 //! `ensure_llvm_toolchain`.
 
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
 
@@ -184,7 +185,7 @@ async fn fetch_managed_llvm(paths: &SoldrPaths) -> Result<PathBuf, SoldrError> {
     let install_dir = super::llvm_background::managed_llvm_install_dir(paths);
     paths.ensure_dirs()?;
     let bin_dir = super::llvm_background::managed_llvm_bin_dir(paths);
-    let stamp = install_dir.join(".complete");
+    let stamp = install_dir.join(BUNDLE_STAMP);
 
     // Lock-free fast path: a fully stamped install needs no repair.
     if stamp.is_file() && bin_dir.is_dir() {
@@ -248,7 +249,7 @@ async fn install_locked(
     .await?;
     let staged_bin = staged.path().join("hardlinked").join("bin");
     let libs_done = complete_host_libs(paths, &staged_bin).await?;
-    write_stamp(&staged.path().join(".complete"), libs_done)?;
+    write_stamp(&staged.path().join(BUNDLE_STAMP), libs_done)?;
     promote_llvm_tree(staged, install_dir)?;
     debug_assert!(stamp.is_file());
     eprintln!("soldr: extracted LLVM to {}", install_dir.display());
@@ -268,7 +269,7 @@ fn io_at<'a>(op: &'static str, path: &'a Path) -> impl FnOnce(std::io::Error) ->
 
 /// A stamped install whose `bin` directory exists: nothing to replace.
 fn llvm_tree_complete(install_dir: &Path) -> bool {
-    install_dir.join(".complete").is_file() && install_dir.join("hardlinked").join("bin").is_dir()
+    install_dir.join(BUNDLE_STAMP).is_file() && install_dir.join("hardlinked").join("bin").is_dir()
 }
 
 /// Extract the verified LLVM archive into a fresh sibling of `install_dir`
@@ -369,7 +370,7 @@ fn promote_llvm_tree(
 fn place_llvm_tree(archive: &Path, install_dir: &Path) -> Result<(), SoldrError> {
     let staged = llvm_stage_dir(install_dir)?;
     extract_llvm_tree(archive, staged.path())?;
-    write_stamp(&staged.path().join(".complete"), true)?;
+    write_stamp(&staged.path().join(BUNDLE_STAMP), true)?;
     promote_llvm_tree(staged, install_dir)
 }
 

@@ -9,6 +9,7 @@
 
 use crate::core::CommandEnvExt as _;
 use crate::core::SoldrError;
+use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::hash::Sha256Hasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -434,7 +435,7 @@ async fn resolve_driver_clang(
     search: Option<&std::ffi::OsStr>,
 ) -> Result<ResolvedClang, SoldrError> {
     // The one canonical install path (it carries the bundle revision, soldr#3810).
-    let managed_complete = crate::fetch::managed_llvm_install_dir(paths).join(".complete");
+    let managed_complete = crate::fetch::managed_llvm_install_dir(paths).join(BUNDLE_STAMP);
     let system_clang = search.and_then(|search| crate::exec_cmd::find_on_path("clang", search));
     let usable_system_clang = usable_system_clang(system_clang.as_ref(), need, search);
     if managed_complete.is_file()
