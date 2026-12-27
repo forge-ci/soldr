@@ -67,14 +67,6 @@ class TraversalState:
 
 
 @dataclass(frozen=True)
-class SerialGateBridge:
-    """Documented workflow job that bridges a conditional serial gate."""
-
-    workflow_name: str
-    bridge_id: str
-
-
-@dataclass(frozen=True)
 class TransitiveSkipHazard:
     """A job with implicit `success()` sitting downstream of a status-override
     bridge over a conditional (skippable) transitive ancestor."""
@@ -215,49 +207,39 @@ def find_transitive_skip_hazards(
     return tuple(hazards)
 
 
-# The single documented serial-gate bridge in `ci.yml`: `build-linux-x64`
-# bridges over `lint` via `!cancelled() && needs.lint.result ==
-# needs.ci-mode.outputs.expected_lint_result` ONLY when `lint` is skipped on
-# attested minimal PRs. Its descendants are strictly gated on `test`/`full`
-# tier outputs (`run_test_tier` / `mode == 'full'`), never unconditional jobs.
-_ALLOWED_SERIAL_GATE_BRIDGE: frozenset[SerialGateBridge] = frozenset(
-    {SerialGateBridge(workflow_name="ci.yml", bridge_id="build-linux-x64")}
-)
-
-
-def _is_documented_test_or_full_descendant(
-    hazard: TransitiveSkipHazard, nodes_by_id: dict[str, WorkflowJobNode]
-) -> bool:
-    if (
-        SerialGateBridge(workflow_name=hazard.workflow_name, bridge_id=hazard.bridge_id)
-        not in _ALLOWED_SERIAL_GATE_BRIDGE
-    ):
-        return False
-    consumer = nodes_by_id.get(hazard.consumer_id)
-    if consumer is None or consumer.raw_if is None:
-        return False
-    return (
-        "needs.ci-mode.outputs.run_test_tier == 'true'" in consumer.raw_if
-        or "needs.ci-mode.outputs.mode == 'full'" in consumer.raw_if
-    )
-
-
 @pytest.mark.parametrize("workflow_name", ALL_WORKFLOWS)
 def test_no_workflow_has_transitive_skip_bridge_hazards(workflow_name: str) -> None:
+    """soldr#5522, soldr#5560: zero transitive-skip bridge exceptions across all workflows."""
     doc: object = yaml.safe_load(
         (WORKFLOWS / workflow_name).read_text(encoding="utf-8")
     )
     nodes = build_dag_nodes(doc)
-    by_id = {node.job_id: node for node in nodes}
     hazards = find_transitive_skip_hazards(workflow_name, nodes)
-    unexpected = [
-        hazard
-        for hazard in hazards
-        if not _is_documented_test_or_full_descendant(hazard, by_id)
-    ]
-    assert not unexpected, (
-        "Transitive-skip bridge hazard(s) detected (soldr#5522):\n"
-        + "\n".join(h.format_message() for h in unexpected)
+    assert not hazards, (
+        "Transitive-skip bridge hazard(s) detected (soldr#5522, soldr#5560):\n"
+        + "\n".join(h.format_message() for h in hazards)
+    )
+
+
+def test_build_linux_x64_uses_implicit_success_without_cancelled_bridge() -> None:
+    """soldr#5560: build-linux-x64 drops its !cancelled() bridge so none of its
+    28 test/full descendants inherit GEN-043e transitive-skip hazards."""
+    doc: object = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    nodes = {node.job_id: node for node in build_dag_nodes(doc)}
+
+    serial = nodes["build-linux-x64"]
+    assert serial.needs == ("ci-mode", "lint")
+    assert serial.status_policy is StatusPolicy.IMPLICIT_SUCCESS
+    assert (
+        serial.raw_if
+        == "${{ needs.ci-mode.outputs.run_build_linux_x64_serial == 'true' }}"
+    )
+
+    direct = nodes["build-linux-x64-mq"]
+    assert direct.needs == ("ci-mode",)
+    assert direct.status_policy is StatusPolicy.IMPLICIT_SUCCESS
+    assert (
+        direct.raw_if == "${{ needs.ci-mode.outputs.run_build_linux_x64_mq == 'true' }}"
     )
 
 

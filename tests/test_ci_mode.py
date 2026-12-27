@@ -135,13 +135,19 @@ def test_preflight_collapse_and_parallel_merge_group_linux_x64() -> None:
     assert "lint" in jobs["ci-summary"]["needs"]
 
 
-def test_attested_quick_lanes_override_the_implicit_success_check() -> None:
+def test_attested_quick_lanes_use_direct_host_job_without_cancelled_bridge() -> None:
+    """soldr#5560: build-linux-x64 drops !cancelled() and uses implicit success()
+    behind lint, while attested minimal PRs and merge_group use build-linux-x64-mq."""
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     linux = jobs["build-linux-x64"]["if"]
-    assert "!cancelled()" in linux
-    assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in linux
+    assert "!cancelled()" not in linux
+    assert linux == "${{ needs.ci-mode.outputs.run_build_linux_x64_serial == 'true' }}"
+    assert (
+        jobs["build-linux-x64-mq"]["if"]
+        == "${{ needs.ci-mode.outputs.run_build_linux_x64_mq == 'true' }}"
+    )
     # Test-tier descendants depend on build-linux-x64 / e2e-cross-bootstrap-soldr
     # via GitHub's implicit success() plus the typed run_test_tier flag.
     for name, upstream in (
@@ -182,7 +188,7 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
     assert "ci-mode" in _job("lint")
     assert "needs.ci-mode.outputs.run_lint == 'true'" in _job("lint")
     assert "ci-mode" in _job("build-linux-x64")
-    assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in _job(
+    assert "needs.ci-mode.outputs.run_build_linux_x64_serial == 'true'" in _job(
         "build-linux-x64"
     )
     assert "ci-mode" in _job("build-linux-x64-mq")
@@ -516,7 +522,7 @@ def test_expensive_smokes_run_only_in_full_mode_on_candidate_sha() -> None:
 def test_full_mode_overrides_documentation_only_skip() -> None:
     assert "needs.ci-mode.outputs.run_lint_docs == 'true'" in _job("lint-docs")
     assert "needs.ci-mode.outputs.run_lint == 'true'" in _job("lint")
-    assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in _job(
+    assert "needs.ci-mode.outputs.run_build_linux_x64_serial == 'true'" in _job(
         "build-linux-x64"
     )
     assert "ci_plan.py" in _job("ci-mode")

@@ -31,6 +31,8 @@ import re
 import tomllib
 from pathlib import Path
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "_build-and-test.yml"
 CARGO_TOML = REPO_ROOT / "Cargo.toml"
@@ -695,11 +697,22 @@ def test_headless_ui_decoupling_contract() -> None:
     assert 'if [[ "${{ inputs.headless }}" == "true" ]]; then' in run_body
     assert "ci_test_extra_args+=(--no-default-features --exclude soldr-ui)" in run_body
 
-    # ci.yml plumbs ci_plan.py's typed outputs into build-linux-x64, and hosted
-    # lint unconditionally builds its driver headless (soldr#5572).
+    # ci.yml plumbs ci_plan.py's typed outputs identically into both
+    # build-linux-x64 and build-linux-x64-mq (soldr#5563), and hosted lint
+    # unconditionally builds its driver headless (soldr#5572).
     assert "ui_changed: ${{ steps.plan.outputs.ui_changed }}" in ci
     assert "headless_ci_test: ${{ steps.plan.outputs.headless_ci_test }}" in ci
-    assert "headless: ${{ needs.ci-mode.outputs.headless_ci_test == 'true' }}" in ci
+    ci_doc = yaml.safe_load(ci)
+    serial_with = ci_doc["jobs"]["build-linux-x64"]["with"]
+    mq_with = ci_doc["jobs"]["build-linux-x64-mq"]["with"]
+    assert serial_with == mq_with
+    assert (
+        serial_with["headless"]
+        == "${{ needs.ci-mode.outputs.headless_ci_test == 'true' }}"
+    )
+    assert (
+        mq_with["headless"] == "${{ needs.ci-mode.outputs.headless_ci_test == 'true' }}"
+    )
     assert (
         "soldr cargo build --locked --profile dev -p soldr-cli --bin soldr --no-default-features"
         in ci

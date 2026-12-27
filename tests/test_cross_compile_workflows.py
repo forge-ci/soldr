@@ -652,7 +652,10 @@ def test_native_linux_integration_backstop_runs_on_pull_requests() -> None:
     # The serial gate stays behind the real Lint job and CI mode. A docs-only
     # PR reports a cheap Lint context, so the host lane skips only that case.
     assert "\n    needs: [ci-mode, lint]\n" in block
-    assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in block
+    assert (
+        "\n    if: ${{ needs.ci-mode.outputs.run_build_linux_x64_serial == 'true' }}\n"
+        in block
+    )
     assert "soldr#1676" in block
     assert "canonical native exception" in block
 

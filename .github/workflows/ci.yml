@@ -681,12 +681,12 @@ jobs:
     # soldr#1676/#1703: x86_64 GNU is the canonical native exception: run the
     # complete workspace suite directly on its native runner. The other seven
     # canonical targets independently replay their complete archives.
-    # An attested non-full run skips Lint. `ci_plan.py` encodes the entire
-    # serial-gate decision in `expected_lint_result` (`'success'`, `'skipped'`,
-    # or `'never'` on docs-only/closed/merge_group runs), keeping this gate
-    # within GEN-043's 3-op budget (soldr#5442).
+    # soldr#5560: attested minimal PRs (`skip_lint == true`) and minimal
+    # `merge_group` runs route onto `build-linux-x64-mq` (`needs: [ci-mode]`),
+    # so `build-linux-x64` runs only when `lint` runs and succeeds — zero
+    # `!cancelled()` bridge and zero GEN-043e transitive-skip hazards.
     needs: [ci-mode, lint]
-    if: ${{ !cancelled() && needs.lint.result == needs.ci-mode.outputs.expected_lint_result }}
+    if: ${{ needs.ci-mode.outputs.run_build_linux_x64_serial == 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/_build-and-test.yml
@@ -704,9 +704,10 @@ jobs:
       # ever logged "Artifact not found". The host builds its driver from
       # source, which is what the fallback did anyway.
 
-  # soldr#5442: PR CI already vetted the diff before merge-queue entry, so
-  # minimal `merge_group` runs start Linux x64 immediately after `ci-mode` in
-  # parallel with `lint` (and `ci-summary` still requires both to succeed).
+  # soldr#5442, soldr#5560: minimal `merge_group` runs (parallel with Lint)
+  # and attested minimal PRs (`skip_lint == true`, where Lint is skipped)
+  # start Linux x64 directly after `ci-mode` (and `ci-summary` still requires
+  # the planned lint/lint-docs and host-validation verdict).
   build-linux-x64-mq:
     name: Linux x64 (merge queue)
     needs: [ci-mode]
@@ -721,6 +722,7 @@ jobs:
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       dylint_test_targets: ${{ needs.ci-mode.outputs.mode == 'full' }}
       skip_attested_lint: ${{ needs.ci-mode.outputs.skip_attested_lint == 'true' }}
+      headless: ${{ needs.ci-mode.outputs.headless_ci_test == 'true' }}
 
   pep517-daemon-smoke:
     needs: [ci-mode, build-linux-x64]

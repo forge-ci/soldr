@@ -1188,14 +1188,16 @@ def _setup_real_cli(
 def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """soldr#5446 / #5433: replace bare `build-linux-x64: skipped` with causal trace and links."""
+    """soldr#5446 / #5433 / #5560: verify causal skipped-ancestor diagnosis for
+    historical #5433 AND live CLI diagnosis when build-linux-x64-mq is skipped
+    on an attested minimal PR."""
     gate_url = (
         "https://github.com/forge-ci/soldr/actions/runs/52014307171/job/160824272482"
     )
     consumer_url = (
         "https://github.com/forge-ci/soldr/actions/runs/52014307171/job/160824373135"
     )
-    needs = {
+    legacy_needs = {
         "ci-mode": {
             "result": "success",
             "outputs": {
@@ -1216,7 +1218,7 @@ def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
         },
         "build-linux-x64": {"result": "skipped"},
     }
-    attempt_jobs = [
+    legacy_attempt_jobs = [
         {
             "name": "CI mode",
             "id": 160824000001,
@@ -1259,6 +1261,85 @@ def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
             "steps": [],
         },
     ]
+    run_ctx = SUMMARY.DIAG["RunContext"](
+        repository="forge-ci/soldr", run_id="52014307171", run_attempt="1"
+    )
+    candidate = SUMMARY.DIAG["CandidateIdentity"](
+        kind=SUMMARY.DIAG["CandidateKind"].PR_HEAD,
+        expected_sha=SHA,
+        selected_sha=SHA,
+        pr_number=5433,
+    )
+    legacy_diag = SUMMARY.DIAG["diagnose_required_job"](
+        job_id="build-linux-x64",
+        needs=legacy_needs,
+        attempt_jobs=legacy_attempt_jobs,
+        run_ctx=run_ctx,
+        candidate=candidate,
+        mode_label="minimal",
+        skip_lint=True,
+    )
+    assert legacy_diag is not None
+    legacy_line = legacy_diag.format_error_line()
+    for expected_fragment in (
+        "Required Linux x64 validation never started",
+        "Gate Linux x64 allowed it",
+        "Lint was intentionally skipped",
+        "No runner was assigned because the job was skipped, not queued",
+        "lost its explicit status guard",
+        "test rerun will not fix a skipped job",
+        gate_url,
+        consumer_url,
+    ):
+        assert expected_fragment in legacy_line, expected_fragment
+    assert (
+        SUMMARY.DIAG["skip_cause_wire"](legacy_diag.cause) == "skipped_ancestor_guard"
+    )
+    assert legacy_diag.runner_assigned is False
+
+    # Live #5560 path: attested minimal PR routes to build-linux-x64-mq;
+    # if build-linux-x64-mq is skipped without runner assignment, summary
+    # emits causal diagnosis and never fetches logs for the skipped job.
+    mq_url = (
+        "https://github.com/forge-ci/soldr/actions/runs/52014307171/job/160824373999"
+    )
+    needs = {
+        "ci-mode": {
+            "result": "success",
+            "outputs": {
+                "mode": "minimal",
+                "docs_only": "false",
+                "effective_docs_only": "false",
+                "skip_lint": "true",
+                "run_build_linux_x64": "true",
+                "run_build_linux_x64_serial": "false",
+                "run_build_linux_x64_mq": "false",
+                "expected_lint_result": "never",
+            },
+        },
+        "lint": {"result": "skipped"},
+        "lint-docs": {"result": "success"},
+        "python-tests": {"result": "success"},
+        "build-linux-x64": {"result": "skipped"},
+        "build-linux-x64-mq": {"result": "skipped"},
+    }
+    attempt_jobs = [
+        _job("CI mode", "success"),
+        _job("Lint", "skipped"),
+        _job("Lint (docs no-op)", "success"),
+        _job("Python tests", "success"),
+        _job("Linux x64", "skipped"),
+        {
+            "name": "Linux x64 (merge queue)",
+            "id": 160824373999,
+            "html_url": mq_url,
+            "status": "completed",
+            "conclusion": "skipped",
+            "runner_id": 0,
+            "runner_name": "",
+            "steps": [],
+        },
+    ]
     report_path, step_summary_path = _setup_real_cli(
         tmp_path,
         monkeypatch,
@@ -1285,19 +1366,14 @@ def test_5433_skipped_linux_after_attested_lint_skip_emits_causal_diagnosis(
     assert len(report["failures"]) == 1
     diag_line = report["failures"][0]
     for expected_fragment in (
-        "Required Linux x64 validation never started",
-        "Gate Linux x64 allowed it",
-        "Lint was intentionally skipped",
+        "Required Linux x64 (merge queue) (build-linux-x64-mq) never started",
         "No runner was assigned because the job was skipped, not queued",
-        "lost its explicit status guard",
-        "test rerun will not fix a skipped job",
-        gate_url,
-        consumer_url,
+        mq_url,
     ):
         assert expected_fragment in diag_line, expected_fragment
         assert expected_fragment in stdout, expected_fragment
-    assert gate_url in step_md and consumer_url in step_md
-    assert report["diagnostics"][0]["cause"] == "skipped_ancestor_guard"
+    assert mq_url in step_md
+    assert report["diagnostics"][0]["cause"] == "gate_denied"
     assert report["diagnostics"][0]["runner_assigned"] is False
 
 
@@ -1445,10 +1521,8 @@ def test_required_skip_diagnoses_all_causal_branches(
 def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event_name: str
 ) -> None:
-    """soldr#5446: attested skipped-lint PR/merge_group and legitimate docs skip stay green."""
-    host_job = (
-        "build-linux-x64-mq" if event_name == "merge_group" else "build-linux-x64"
-    )
+    """soldr#5446, soldr#5560: attested skipped-lint PR/merge_group route onto
+    build-linux-x64-mq, and legitimate docs skip stays green."""
     needs = {
         "ci-mode": {
             "result": "success",
@@ -1457,22 +1531,24 @@ def test_pr_and_merge_group_skipped_lint_and_docs_skip_pass_cleanly(
                 "docs_only": "false",
                 "skip_lint": "true",
                 "run_build_linux_x64": "true",
-                "expected_lint_result": (
-                    "never" if event_name == "merge_group" else "skipped"
-                ),
+                "run_build_linux_x64_serial": "false",
+                "run_build_linux_x64_mq": "true",
+                "expected_lint_result": "never",
             },
         },
         "lint": {"result": "skipped"},
         "lint-docs": {"result": "success"},
         "python-tests": {"result": "success"},
-        host_job: {"result": "success"},
+        "build-linux-x64": {"result": "skipped"},
+        "build-linux-x64-mq": {"result": "success"},
     }
     attempt_jobs = [
         _job("CI mode", "success"),
         _job("Lint", "skipped"),
         _job("Lint (docs no-op)", "success"),
         _job("Python tests", "success"),
-        _job("Linux x64", "success"),
+        _job("Linux x64", "skipped"),
+        _job("Linux x64 (merge queue)", "success"),
     ]
     report_path, _ = _setup_real_cli(
         tmp_path,

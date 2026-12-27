@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -1494,6 +1495,42 @@ def test_auto_release_build_jobs_use_forge_env_caching_contract() -> None:
         assert body.index("forge_env.py probe") < body.index("zackees/setup-soldr@")
         assert body.index("zackees/setup-soldr@") < body.index("forge_env.py select")
         assert body.index("forge_env.py select") < body.index("forge_env.py release")
+    dev_build = sections["dev_build"]
+    assert "matrix.shared_cache && env.FORGE_SEED_ZCCACHE == '1'" in dev_build
+    assert "forge_env.py attach --layer tier-2" in dev_build
+
+
+def test_all_workflows_free_of_retired_cache_and_route_scripts() -> None:
+    """soldr#5561: no workflow may reference deleted node_cache_domain.py,
+    fleet_route.py, or retired FORGE_NODE_CACHE_HELD/WARM variables, and every
+    non-comment .github/scripts/*.py or ci/*.py path referenced must exist."""
+    script_ref_re = re.compile(
+        r"(?<![A-Za-z0-9_/-])((?:\.github/scripts|ci)/[A-Za-z0-9_./-]+\.py)\b"
+    )
+    retired_tokens = (
+        "node_cache_domain.py",
+        "node_cache_probe.py",
+        "fleet_route.py",
+        "FORGE_NODE_CACHE_HELD",
+        "FORGE_NODE_CACHE_WARM",
+    )
+    missing: list[str] = []
+    retired_hits: list[str] = []
+    for wf in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
+        text = wf.read_text(encoding="utf-8")
+        for token in retired_tokens:
+            if token in text:
+                retired_hits.append(f"{wf.name}: contains retired token {token!r}")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            code = line.split(" #", 1)[0]
+            for match in script_ref_re.finditer(code):
+                rel_path = match.group(1)
+                if not (REPO_ROOT / rel_path).is_file():
+                    missing.append(f"{wf.name}:{lineno}: {rel_path}")
+    assert not retired_hits, "\n".join(retired_hits)
+    assert not missing, "Missing workflow-referenced script(s):\n" + "\n".join(missing)
 
 
 def _zccache_store(root: Path, versions: dict[str, int]) -> None:
