@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::fetch::extract_cache;
 
@@ -93,4 +94,33 @@ pub fn gc(root: &Path, quotas: &policy::Quotas) -> io::Result<store::GcReport> {
         total.busy |= report.busy;
     }
     Ok(total)
+}
+
+pub(super) fn maybe_spawn_sweep(
+    sweep: &mut Option<kernal_api::rt::tokio::task::JoinHandle<()>>,
+    inner: &Arc<super::Inner>,
+) {
+    if sweep
+        .as_ref()
+        .is_none_or(kernal_api::rt::tokio::task::JoinHandle::is_finished)
+    {
+        let inner = Arc::clone(inner);
+        *sweep = Some(kernal_api::rt::tokio::task::spawn_blocking(move || {
+            if let Err(error) = gc(&inner.store, &inner.routes.quotas) {
+                eprintln!("soldr proxy WARN: quota GC failed: {error}");
+            }
+        }));
+    }
+}
+
+pub(super) async fn join_sweep(
+    sweep: Option<kernal_api::rt::tokio::task::JoinHandle<()>>,
+) -> io::Result<()> {
+    let Some(handle) = sweep else {
+        return Ok(());
+    };
+    kernal_api::rt::tokio::time::timeout(soldr_platform::durability::FLUSH_BUDGET, handle)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "proxy quota GC drain timed out"))?
+        .map_err(io::Error::other)
 }

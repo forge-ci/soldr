@@ -297,9 +297,24 @@ pub async fn flush_process() -> io::Result<()> {
         .map_err(io::Error::other)?
 }
 
+/// Synchronously drain this process’s queued durability barriers right
+/// before `std::process::exit`, logging any failure to stderr.
+///
+/// Unlike [`FlushGuard::drop`], this always blocks on
+/// [`flush_process_blocking`] even when invoked from inside a Tokio runtime
+/// (`runtime.block_on(...)`), because `std::process::exit` skips destructors
+/// and immediately terminates the detached `"soldr-flush"` worker thread
+/// (soldr#5567).
+pub fn flush_before_process_exit() {
+    if let Err(error) = flush_process_blocking() {
+        eprintln!("soldr: deferred durability drain failed: {error}");
+    }
+}
+
 /// A process owner drains after its producers have stopped. The fallback
-/// covers ordinary return and unwinding. Explicit exit and exec drain at
-/// their handoff sites because they skip destructors.
+/// covers ordinary return and unwinding. Explicit exit handoff sites use
+/// [`flush_before_process_exit`] and exec handoff sites use
+/// [`flush_process_blocking`] because they skip destructors.
 #[must_use]
 pub struct FlushGuard {
     armed: bool,
@@ -393,8 +408,54 @@ mod tests {
         assert!(handle.pending.lock().paths.is_empty());
     }
 
+    static PROCESS_FLUSH_TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    #[test]
+    fn flush_before_process_exit_drains_synchronously_inside_tokio_runtime() {
+        let _guard = PROCESS_FLUSH_TEST_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock();
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let handle = PROCESS_FLUSH.get_or_init(AsyncFlushHandle::default);
+        handle.flush_blocking(FLUSH_BUDGET).unwrap();
+
+        for index in 0..32 {
+            let file = dir.path().join(format!("blob-{index}"));
+            std::fs::write(&file, b"payload").unwrap();
+            handle.record(&file);
+        }
+        assert!(
+            !handle.pending.lock().paths.is_empty(),
+            "test setup must queue pending durability paths"
+        );
+
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            assert!(
+                kernal_api::rt::tokio::runtime::Handle::try_current().is_ok(),
+                "must execute inside an active Tokio runtime"
+            );
+            flush_before_process_exit();
+            let pending = handle.pending.lock();
+            assert!(
+                pending.paths.is_empty(),
+                "flush_before_process_exit must drain all queued paths before process exit"
+            );
+            assert_eq!(
+                pending.draining, 0,
+                "flush_before_process_exit must wait until the active drain finishes"
+            );
+        });
+    }
+
     #[test]
     fn flush_guard_drop_inside_tokio_runtime_does_not_block_executor() {
+        let _guard = PROCESS_FLUSH_TEST_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock();
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let file = dir.path().join("blob");
         std::fs::write(&file, b"payload").unwrap();
