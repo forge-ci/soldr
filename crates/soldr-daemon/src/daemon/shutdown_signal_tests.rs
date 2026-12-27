@@ -114,3 +114,102 @@ fn stop_when_latches_after_the_waiter_gives_up() {
     drop(waiting);
     assert!(signal.is_requested(), "forgot that it was asked to stop");
 }
+
+/// soldr#5570: an async task already parked in `signal.wait()` must wake
+/// promptly when a daemon posts its waiting sentinel for a `stop_when` signal.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn stop_when_wakes_parked_waiter_when_daemon_announces_waiting() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = crate::core::SoldrPaths::with_root(temp.path().join("root"));
+    let signal = Arc::new(ShutdownSignal::default());
+    let watched = paths.clone();
+    signal
+        .stop_when(move || crate::daemon::lifecycle::OfflineRootGuard::daemon_is_waiting(&watched));
+
+    let waiter_signal = Arc::clone(&signal);
+    let waiter = kernal_api::rt::tokio::spawn(async move {
+        waiter_signal.wait().await;
+    });
+
+    // Let the waiter register and park on `notified.await` before announcing.
+    kernal_api::rt::tokio::time::sleep(Duration::from_millis(25)).await;
+    assert!(!waiter.is_finished(), "waiter must still be parked");
+
+    let waiting =
+        crate::daemon::lifecycle::root_offline::announce_waiting(&paths).expect("announce");
+    kernal_api::rt::tokio::time::timeout(Duration::from_secs(1), waiter)
+        .await
+        .expect("parked wait() must wake promptly once daemon_is_waiting becomes true")
+        .expect("waiter task must not panic");
+
+    drop(waiting);
+    assert!(
+        signal.is_requested(),
+        "waking from stop_when must keep shutdown latched"
+    );
+}
+
+/// soldr#5570: installing `stop_when` after a waiter is already parked must
+/// still wake the waiter once the predicate holds.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn stop_when_installed_after_wait_started_wakes_waiter() {
+    use std::sync::atomic::AtomicBool;
+
+    let signal = Arc::new(ShutdownSignal::default());
+    let flag = Arc::new(AtomicBool::new(false));
+
+    let waiter_signal = Arc::clone(&signal);
+    let waiter = kernal_api::rt::tokio::spawn(async move {
+        waiter_signal.wait().await;
+    });
+
+    kernal_api::rt::tokio::time::sleep(Duration::from_millis(25)).await;
+    assert!(!waiter.is_finished(), "waiter must still be parked");
+
+    let predicate_flag = Arc::clone(&flag);
+    signal.stop_when(move || predicate_flag.load(Ordering::Acquire));
+    kernal_api::rt::tokio::time::sleep(Duration::from_millis(25)).await;
+    assert!(
+        !waiter.is_finished(),
+        "waiter must stay parked while predicate is still false"
+    );
+
+    flag.store(true, Ordering::Release);
+    kernal_api::rt::tokio::time::timeout(Duration::from_secs(1), waiter)
+        .await
+        .expect("waiter parked before stop_when must wake once predicate flips")
+        .expect("waiter task must not panic");
+}
+
+/// soldr#5570: when `is_requested()` observes `stop_when == true`, it must
+/// wake all parked `wait()` callers via `notify_waiters()`.
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn is_requested_observing_stop_when_wakes_all_parked_waiters() {
+    use std::sync::atomic::AtomicBool;
+
+    const WAITERS: usize = 4;
+    let signal = Arc::new(ShutdownSignal::default());
+    let flag = Arc::new(AtomicBool::new(false));
+    let predicate_flag = Arc::clone(&flag);
+    signal.stop_when(move || predicate_flag.load(Ordering::Acquire));
+
+    let waiters: Vec<_> = (0..WAITERS)
+        .map(|_| {
+            let waiter_signal = Arc::clone(&signal);
+            kernal_api::rt::tokio::spawn(async move {
+                waiter_signal.wait().await;
+            })
+        })
+        .collect();
+
+    kernal_api::rt::tokio::time::sleep(Duration::from_millis(25)).await;
+    flag.store(true, Ordering::Release);
+    assert!(signal.is_requested());
+
+    for waiter in waiters {
+        kernal_api::rt::tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("every parked waiter must wake once is_requested latches stop_when")
+            .expect("waiter task must not panic");
+    }
+}

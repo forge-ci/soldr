@@ -26,8 +26,14 @@
 //! `maintenance` re-exports it, so the original path still resolves.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use kernal_api::rt::tokio::sync::Notify;
+
+/// Periodic re-evaluation cadence for [`ShutdownSignal::wait`] when a
+/// [`ShutdownSignal::stop_when`] predicate is installed (soldr#5570).
+/// Unused (zero polling overhead) when no `stop_when` predicate is set.
+const STOP_WHEN_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A latching, broadcast, one-shot shutdown signal.
 ///
@@ -79,7 +85,11 @@ impl ShutdownSignal {
     /// give way to someone else rather than to a shutdown request. It stays
     /// requested: what was skipped is not resumed. Set once.
     pub fn stop_when(&self, condition: impl Fn() -> bool + Send + Sync + 'static) {
-        let _ = self.stop_when.set(Box::new(condition));
+        if self.stop_when.set(Box::new(condition)).is_ok() {
+            // Wake any waiter already parked in `wait()` so it immediately
+            // checks the predicate and switches to bounded polling.
+            self.notify.notify_waiters();
+        }
     }
 
     /// Whether [`request`](Self::request) has been called.
@@ -89,7 +99,7 @@ impl ShutdownSignal {
         }
         let stop = self.stop_when.get().is_some_and(|condition| condition());
         if stop {
-            self.requested.store(true, Ordering::Release);
+            self.request();
         }
         stop
     }
@@ -110,16 +120,21 @@ impl ShutdownSignal {
             //   requester: store(true); notify_waiters()
             //   waiter:    notified().await   <- missed it, never re-checks
             //
-            // Enabling first means a `request()` landing anywhere after this
-            // point either sets the flag we are about to read, or wakes the
-            // future we already registered.
+            // Enabling first means a `request()` (or `stop_when()`) landing
+            // anywhere after this point either sets the state we are about to
+            // read, or wakes the future we already registered.
             let notified = self.notify.notified();
             kernal_api::rt::tokio::pin!(notified);
             notified.as_mut().enable();
             if self.is_requested() {
                 return;
             }
-            notified.await;
+            if self.stop_when.get().is_some() {
+                let _ =
+                    kernal_api::rt::tokio::time::timeout(STOP_WHEN_POLL_INTERVAL, notified).await;
+            } else {
+                notified.await;
+            }
         }
     }
 }
