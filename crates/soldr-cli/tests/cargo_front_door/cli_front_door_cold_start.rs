@@ -186,18 +186,20 @@ fn the_first_bind_failure_names_the_window_and_both_snapshots() {
 fn front_door_cold_start_spawns_exactly_one_broker() {
     let root = common::unique_temp_dir("coldstart-root");
     let home = common::unique_temp_dir("coldstart-home");
-    // First front-door invocation on a clean root: it must spawn the broker.
+    // First front-door invocation on a clean root: `session-start` is on the
+    // broker allowlist and must spawn the broker (read-only `status` skips
+    // broker bring-up per soldr#5683).
     let mut first = Command::new(common::soldr_bin());
     common::scrub_outer_soldr_env(&mut first);
     isolate_home(&mut first, &home);
     let mut first_child = first
-        .arg("status")
+        .arg("session-start")
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn first front-door soldr status");
+        .expect("spawn first front-door soldr session-start");
     let o1 = drain(first_child.stdout.take().expect("stdout"));
     let e1 = drain(first_child.stderr.take().expect("stderr"));
     let first_status = first_child.wait().expect("wait first status");
@@ -221,13 +223,13 @@ fn front_door_cold_start_spawns_exactly_one_broker() {
     common::scrub_outer_soldr_env(&mut second);
     isolate_home(&mut second, &home);
     let mut second_child = second
-        .arg("status")
+        .arg("session-start")
         .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, &root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn second front-door soldr status");
+        .expect("spawn second front-door soldr session-start");
     let _o2 = drain(second_child.stdout.take().expect("stdout"));
     let _e2 = drain(second_child.stderr.take().expect("stderr"));
     let second_status = second_child.wait().expect("wait second status");
