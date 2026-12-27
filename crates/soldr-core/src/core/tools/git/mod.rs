@@ -38,14 +38,14 @@ pub enum CrlfCheckoutSetting {
 /// the cargo front door calls it once per build, so its cost is one small Git
 /// subprocess and never scales with repository size. `core.autocrlf=input`
 /// wins over `core.eol=crlf` because input mode performs no checkout conversion.
-pub fn crlf_checkout_setting(workspace_root: &Path) -> Option<CrlfCheckoutSetting> {
+pub async fn crlf_checkout_setting(workspace_root: &Path) -> Option<CrlfCheckoutSetting> {
     let repo_root = find_git_worktree_root(workspace_root)?;
     // Git owns its config boolean grammar. Let it canonicalize accepted
     // spellings (including `1` and mixed case). `input` is not a boolean,
     // but it explicitly disables checkout conversion and takes precedence
     // over `core.eol`.
     let git = Git::new(&repo_root);
-    let raw_autocrlf = git.text(Request::AutoCrlf).ok();
+    let raw_autocrlf = git.text(Request::AutoCrlf).await.ok();
     if raw_autocrlf
         .as_deref()
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("input"))
@@ -54,13 +54,14 @@ pub fn crlf_checkout_setting(workspace_root: &Path) -> Option<CrlfCheckoutSettin
     }
     if git
         .text(Request::AutoCrlfBoolean)
+        .await
         .ok()
         .is_some_and(|value| value.trim() == "true")
     {
         return Some(CrlfCheckoutSetting::AutoCrlf);
     }
 
-    let eol = git.text(Request::EndOfLine).ok()?;
+    let eol = git.text(Request::EndOfLine).await.ok()?;
     eol.trim()
         .eq_ignore_ascii_case("crlf")
         .then_some(CrlfCheckoutSetting::CoreEol)
@@ -107,9 +108,9 @@ pub fn find_git_worktree_root(start: &Path) -> Option<PathBuf> {
 /// Return the workspace's `origin` remote URL in normalized form, or
 /// `None` when no `.git/` exists, no `origin` is configured, or `git`
 /// is not on `PATH`.
-pub fn origin_url(workspace_root: &Path) -> Option<String> {
+pub async fn origin_url(workspace_root: &Path) -> Option<String> {
     let repo_root = find_git_worktree_root(workspace_root)?;
-    let raw = Git::new(&repo_root).text(Request::OriginUrl).ok()?;
+    let raw = Git::new(&repo_root).text(Request::OriginUrl).await.ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -119,9 +120,12 @@ pub fn origin_url(workspace_root: &Path) -> Option<String> {
 
 /// Return the current checked-out branch name, or `None` for detached
 /// HEAD / no-git workspaces.
-pub fn current_branch_name(workspace_root: &Path) -> Option<String> {
+pub async fn current_branch_name(workspace_root: &Path) -> Option<String> {
     let repo_root = find_git_worktree_root(workspace_root)?;
-    let raw = Git::new(&repo_root).text(Request::CurrentBranch).ok()?;
+    let raw = Git::new(&repo_root)
+        .text(Request::CurrentBranch)
+        .await
+        .ok()?;
     let branch = raw.trim();
     if branch.is_empty() || branch == "HEAD" {
         return None;
@@ -135,9 +139,9 @@ pub fn current_branch_name(workspace_root: &Path) -> Option<String> {
 /// seed `target/` from a compatible same-repo artifact. Ranking prefers
 /// the current branch first, then common mainline branches. This
 /// captures the dominant `main -> feature` flow without network access.
-pub fn branch_lineage(workspace_root: &Path) -> Vec<String> {
+pub async fn branch_lineage(workspace_root: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(branch) = current_branch_name(workspace_root) {
+    if let Some(branch) = current_branch_name(workspace_root).await {
         push_unique(&mut out, branch);
     }
     for branch in ["main", "master", "trunk", "develop"] {
@@ -245,7 +249,7 @@ fn normalize_via_url(input: &str) -> Option<String> {
 /// True when `Cargo.lock` exists at the workspace root and is tracked
 /// by git. Returns `false` when there is no `.git/`, no
 /// `Cargo.lock`, or `git ls-files --error-unmatch` exits non-zero.
-pub fn cargo_lock_is_tracked(workspace_root: &Path) -> bool {
+pub async fn cargo_lock_is_tracked(workspace_root: &Path) -> bool {
     let lockfile = workspace_root.join("Cargo.lock");
     if !lockfile.is_file() {
         return false;
@@ -255,6 +259,7 @@ pub fn cargo_lock_is_tracked(workspace_root: &Path) -> bool {
     }
     Git::new(workspace_root)
         .text(Request::LockfileTracked)
+        .await
         .is_ok()
 }
 
@@ -264,12 +269,13 @@ pub fn cargo_lock_is_tracked(workspace_root: &Path) -> bool {
 /// tracked files as un-ignorable — so the combination
 /// `tracked + ignored` is impossible by definition). Returns `false`
 /// when git is unavailable or there is no `.git/`.
-pub fn cargo_lock_is_gitignored(workspace_root: &Path) -> bool {
+pub async fn cargo_lock_is_gitignored(workspace_root: &Path) -> bool {
     if find_git_worktree_root(workspace_root).is_none() {
         return false;
     }
     Git::new(workspace_root)
         .text(Request::LockfileIgnored)
+        .await
         .is_ok()
 }
 
@@ -283,9 +289,9 @@ pub struct HeadCommitInfo {
 
 /// Return `HEAD`'s full commit SHA, tree hash, and parent SHAs for
 /// `workspace_root`, or `None` when outside a Git repo or on an unborn branch.
-pub fn head_commit_and_tree(workspace_root: &Path) -> Option<HeadCommitInfo> {
+pub async fn head_commit_and_tree(workspace_root: &Path) -> Option<HeadCommitInfo> {
     let repo_root = find_git_worktree_root(workspace_root)?;
-    let raw = Git::new(&repo_root).text(Request::HeadInfo).ok()?;
+    let raw = Git::new(&repo_root).text(Request::HeadInfo).await.ok()?;
     let mut lines = raw.lines();
     let commit_sha = lines.next()?.trim().to_string();
     let tree_hash = lines.next()?.trim().to_string();
@@ -309,14 +315,17 @@ pub fn head_commit_and_tree(workspace_root: &Path) -> Option<HeadCommitInfo> {
 
 /// Return up to `limit` first-parent ancestor commit SHAs starting at `HEAD`
 /// (distance 0 is `HEAD` itself), or an empty list when outside a Git repo.
-pub fn first_parent_ancestors(workspace_root: &Path, limit: usize) -> Vec<String> {
+pub async fn first_parent_ancestors(workspace_root: &Path, limit: usize) -> Vec<String> {
     if limit == 0 {
         return Vec::new();
     }
     let Some(repo_root) = find_git_worktree_root(workspace_root) else {
         return Vec::new();
     };
-    let Ok(raw) = Git::new(&repo_root).text(Request::FirstParents(limit)) else {
+    let Ok(raw) = Git::new(&repo_root)
+        .text(Request::FirstParents(limit))
+        .await
+    else {
         return Vec::new();
     };
     raw.lines()
@@ -334,6 +343,14 @@ mod tests {
     use super::fixture::{Config, Fixture};
     use super::*;
 
+    fn block_on_single_thread<F: std::future::Future>(future: F) -> F::Output {
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("single-thread tokio runtime");
+        rt.block_on(future)
+    }
+
     fn init_test_repo() -> kernal_api::fs::TemporaryDirectory {
         let repo = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
         Fixture(repo.path()).init();
@@ -342,56 +359,66 @@ mod tests {
 
     #[test]
     fn crlf_checkout_setting_detects_autocrlf_true() {
-        let repo = init_test_repo();
-        Fixture(repo.path()).configure(Config::AutoCrlf, "TRUE");
-        Fixture(repo.path()).configure(Config::EndOfLine, "lf");
+        block_on_single_thread(async {
+            let repo = init_test_repo();
+            Fixture(repo.path()).configure(Config::AutoCrlf, "TRUE");
+            Fixture(repo.path()).configure(Config::EndOfLine, "lf");
 
-        assert_eq!(
-            crlf_checkout_setting(repo.path()),
-            Some(CrlfCheckoutSetting::AutoCrlf)
-        );
+            assert_eq!(
+                crlf_checkout_setting(repo.path()).await,
+                Some(CrlfCheckoutSetting::AutoCrlf)
+            );
+        });
     }
 
     #[test]
     fn crlf_checkout_setting_uses_git_boolean_grammar() {
-        let repo = init_test_repo();
-        Fixture(repo.path()).configure(Config::AutoCrlf, "1");
-        Fixture(repo.path()).configure(Config::EndOfLine, "lf");
+        block_on_single_thread(async {
+            let repo = init_test_repo();
+            Fixture(repo.path()).configure(Config::AutoCrlf, "1");
+            Fixture(repo.path()).configure(Config::EndOfLine, "lf");
 
-        assert_eq!(
-            crlf_checkout_setting(repo.path()),
-            Some(CrlfCheckoutSetting::AutoCrlf)
-        );
+            assert_eq!(
+                crlf_checkout_setting(repo.path()).await,
+                Some(CrlfCheckoutSetting::AutoCrlf)
+            );
+        });
     }
 
     #[test]
     fn crlf_checkout_setting_treats_autocrlf_input_as_lf_checkout() {
-        let repo = init_test_repo();
-        Fixture(repo.path()).configure(Config::AutoCrlf, "input");
-        Fixture(repo.path()).configure(Config::EndOfLine, "CRLF");
+        block_on_single_thread(async {
+            let repo = init_test_repo();
+            Fixture(repo.path()).configure(Config::AutoCrlf, "input");
+            Fixture(repo.path()).configure(Config::EndOfLine, "CRLF");
 
-        assert_eq!(crlf_checkout_setting(repo.path()), None);
+            assert_eq!(crlf_checkout_setting(repo.path()).await, None);
+        });
     }
 
     #[test]
     fn crlf_checkout_setting_detects_explicit_core_eol_crlf() {
-        let repo = init_test_repo();
-        Fixture(repo.path()).configure(Config::AutoCrlf, "false");
-        Fixture(repo.path()).configure(Config::EndOfLine, "crlf");
+        block_on_single_thread(async {
+            let repo = init_test_repo();
+            Fixture(repo.path()).configure(Config::AutoCrlf, "false");
+            Fixture(repo.path()).configure(Config::EndOfLine, "crlf");
 
-        assert_eq!(
-            crlf_checkout_setting(repo.path()),
-            Some(CrlfCheckoutSetting::CoreEol)
-        );
+            assert_eq!(
+                crlf_checkout_setting(repo.path()).await,
+                Some(CrlfCheckoutSetting::CoreEol)
+            );
+        });
     }
 
     #[test]
     fn crlf_checkout_setting_ignores_lf_configuration() {
-        let repo = init_test_repo();
-        Fixture(repo.path()).configure(Config::AutoCrlf, "false");
-        Fixture(repo.path()).configure(Config::EndOfLine, "lf");
+        block_on_single_thread(async {
+            let repo = init_test_repo();
+            Fixture(repo.path()).configure(Config::AutoCrlf, "false");
+            Fixture(repo.path()).configure(Config::EndOfLine, "lf");
 
-        assert_eq!(crlf_checkout_setting(repo.path()), None);
+            assert_eq!(crlf_checkout_setting(repo.path()).await, None);
+        });
     }
 
     #[test]
@@ -454,45 +481,53 @@ mod tests {
 
     #[test]
     fn branch_lineage_dedups_current_main() {
-        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        Fixture(dir.path()).init();
+        block_on_single_thread(async {
+            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            Fixture(dir.path()).init();
 
-        let lineage = branch_lineage(dir.path());
-        assert_eq!(lineage.first().map(String::as_str), Some("main"));
-        assert_eq!(lineage.iter().filter(|b| b.as_str() == "main").count(), 1);
-        assert!(lineage.iter().any(|b| b == "master"));
+            let lineage = branch_lineage(dir.path()).await;
+            assert_eq!(lineage.first().map(String::as_str), Some("main"));
+            assert_eq!(lineage.iter().filter(|b| b.as_str() == "main").count(), 1);
+            assert!(lineage.iter().any(|b| b == "master"));
+        });
     }
 
     #[test]
     fn head_commit_and_tree_and_first_parent_ancestors_walk_history() {
-        let dir = init_test_repo();
+        block_on_single_thread(async {
+            let dir = init_test_repo();
 
-        // Unborn repo returns None / empty.
-        assert!(head_commit_and_tree(dir.path()).is_none());
-        assert!(first_parent_ancestors(dir.path(), 8).is_empty());
+            // Unborn repo returns None / empty.
+            assert!(head_commit_and_tree(dir.path()).await.is_none());
+            assert!(first_parent_ancestors(dir.path(), 8).await.is_empty());
 
-        let commit = |file: &str, body: &str, msg: &str| {
-            std::fs::write(dir.path().join(file), body).expect("write");
-            Fixture(dir.path()).commit(msg);
-        };
+            let commit = |file: &str, body: &str, msg: &str| {
+                std::fs::write(dir.path().join(file), body).expect("write");
+                Fixture(dir.path()).commit(msg);
+            };
 
-        commit("a.txt", "one\n", "first");
-        let first = head_commit_and_tree(dir.path()).expect("first commit");
-        assert_eq!(first.commit_sha.len(), 40);
-        assert_eq!(first.tree_hash.len(), 40);
-        assert!(first.parent_shas.is_empty());
+            commit("a.txt", "one\n", "first");
+            let first = head_commit_and_tree(dir.path())
+                .await
+                .expect("first commit");
+            assert_eq!(first.commit_sha.len(), 40);
+            assert_eq!(first.tree_hash.len(), 40);
+            assert!(first.parent_shas.is_empty());
 
-        commit("a.txt", "two\n", "second");
-        let second = head_commit_and_tree(dir.path()).expect("second commit");
-        assert_eq!(second.parent_shas, vec![first.commit_sha.clone()]);
-        assert_ne!(second.tree_hash, first.tree_hash);
+            commit("a.txt", "two\n", "second");
+            let second = head_commit_and_tree(dir.path())
+                .await
+                .expect("second commit");
+            assert_eq!(second.parent_shas, vec![first.commit_sha.clone()]);
+            assert_ne!(second.tree_hash, first.tree_hash);
 
-        let ancestors = first_parent_ancestors(dir.path(), 8);
-        assert_eq!(ancestors, vec![second.commit_sha.clone(), first.commit_sha]);
-        assert_eq!(
-            first_parent_ancestors(dir.path(), 1),
-            vec![second.commit_sha]
-        );
-        assert!(first_parent_ancestors(dir.path(), 0).is_empty());
+            let ancestors = first_parent_ancestors(dir.path(), 8).await;
+            assert_eq!(ancestors, vec![second.commit_sha.clone(), first.commit_sha]);
+            assert_eq!(
+                first_parent_ancestors(dir.path(), 1).await,
+                vec![second.commit_sha]
+            );
+            assert!(first_parent_ancestors(dir.path(), 0).await.is_empty());
+        });
     }
 }

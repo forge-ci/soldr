@@ -27,6 +27,64 @@ pub fn terminate_tree(child: &mut Child) -> io::Result<TreeKill> {
     Ok(TreeKill::ProcessKilled)
 }
 
+/// Immediately send `SIGKILL` to `pid`'s process group without blocking.
+///
+/// Safe to invoke from synchronous `Drop` guards when an async future owning a
+/// process-group leader is dropped before completion. Out-of-range PIDs are
+/// ignored rather than converted into negative group/broadcast signals.
+pub fn kill_process_group_now(pid: u32) {
+    if let Some(pgid) = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0) {
+        let _ = signal_process_group(pgid, libc::SIGKILL);
+    }
+}
+
+/// Asynchronously terminate `child`'s owned process group and reap `child`
+/// within `cleanup_budget` without blocking the executor thread.
+pub async fn terminate_child_tree_async(
+    child: &mut kernal_api::rt::tokio::process::Child,
+    cleanup_budget: Duration,
+) -> io::Result<TreeKill> {
+    let started = std::time::Instant::now();
+    let Some(pid) = child.id() else {
+        return Ok(TreeKill::TreeKilled);
+    };
+    let Some(pgid) = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing to signal pid {pid}: not a single-process id"),
+        ));
+    };
+    let term_result = signal_process_group(pgid, libc::SIGTERM);
+    let grace = cleanup_budget.min(Duration::from_millis(100));
+    let mut reaped = false;
+    if !grace.is_zero() {
+        if let Ok(Ok(_)) = kernal_api::rt::tokio::time::timeout(grace, child.wait()).await {
+            reaped = true;
+        }
+    }
+    let kill_result = signal_process_group(pgid, libc::SIGKILL);
+    let mut kind = if term_result.is_ok() || kill_result.is_ok() {
+        TreeKill::TreeKilled
+    } else {
+        let _ = child.start_kill();
+        TreeKill::ProcessKilled
+    };
+    if !reaped {
+        let remaining = cleanup_budget.saturating_sub(started.elapsed());
+        if !remaining.is_zero() {
+            match kernal_api::rt::tokio::time::timeout(remaining, child.wait()).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) | Err(_) => {
+                    kind = TreeKill::ProcessKilled;
+                }
+            }
+        } else if child.try_wait().ok().flatten().is_none() {
+            kind = TreeKill::ProcessKilled;
+        }
+    }
+    Ok(kind)
+}
+
 /// Terminate a single PID with SIGTERM.
 pub fn terminate_pid(pid: u32) {
     let _ = signal_pid(pid, false);

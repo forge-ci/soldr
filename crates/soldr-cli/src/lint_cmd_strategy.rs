@@ -188,7 +188,7 @@ pub(super) fn build_rust_step_args(
     Ok(steps)
 }
 
-pub(super) fn resolve_builtin_rust_steps(
+pub(super) async fn resolve_builtin_rust_steps(
     start: &Path,
     ws_root: &Path,
     input: &RustStepBuildInput<'_>,
@@ -202,7 +202,7 @@ pub(super) fn resolve_builtin_rust_steps(
     let profile = crate::cargo_metadata_canonical::profile_from(start)?;
     let layout = if ws_root.join("crates/soldr-platform/Cargo.toml").is_file() {
         WorkspacePlatformLayout::SoldrPlatform {
-            kernal_api_changed: attest_plan::scope::kernal_api_changed_in_workspace(ws_root),
+            kernal_api_changed: attest_plan::scope::kernal_api_changed_in_workspace(ws_root).await,
         }
     } else {
         WorkspacePlatformLayout::Generic
@@ -233,7 +233,7 @@ pub(super) fn resolve_builtin_rust_steps(
     Ok(BuiltinRustPlan { steps, strategy })
 }
 
-pub(super) fn append_configured_steps(
+pub(super) async fn append_configured_steps(
     plan: &mut Vec<PlannedStep>,
     config: &LintConfig,
     built_ins: &[(LintStep, String, Vec<String>)],
@@ -254,7 +254,7 @@ pub(super) fn append_configured_steps(
             plan.extend(lint_python::plan(python_root, config, python_flags)?);
         }
         if *kind == LintStep::Shell && !python_only && !rust_only {
-            plan.extend(lint_shell::plan(python_root, config)?);
+            plan.extend(lint_shell::plan(python_root, config).await?);
         }
         if preserve_ranked_compile_wave && matches!(kind, LintStep::Clippy | LintStep::Dylint) {
             if !emitted_ranked_compile_wave {

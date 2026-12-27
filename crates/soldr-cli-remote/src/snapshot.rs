@@ -20,11 +20,16 @@ fn utf8(bytes: &[u8]) -> io::Result<&str> {
     std::str::from_utf8(bytes).map_err(io::Error::other)
 }
 
-pub fn verify_parent(directory: &Path, commit: &str, expected: Option<&str>) -> io::Result<()> {
+pub async fn verify_parent(
+    directory: &Path,
+    commit: &str,
+    expected: Option<&str>,
+) -> io::Result<()> {
     // Read the object itself so a shallow boundary cannot hide its parent.
     let rev = Revision::parse(commit).map_err(io::Error::other)?;
     let object = Git::for_snapshot(directory)
         .cat_file_commit(rev)
+        .await
         .map_err(io::Error::other)?;
     let parent = object
         .split(|byte| *byte == b'\n')
@@ -58,18 +63,19 @@ pub fn relative_path(path: &str) -> io::Result<&Path> {
     Ok(parsed)
 }
 
-pub fn capture(directory: &Path) -> io::Result<Snapshot> {
+pub async fn capture(directory: &Path) -> io::Result<Snapshot> {
     let git = Git::for_snapshot(directory);
     let head = Revision::parse("HEAD").map_err(io::Error::other)?;
-    let commit = git.resolve_commit(head).map_err(|_| {
+    let commit = git.resolve_commit(head).await.map_err(|_| {
         io::Error::other(
             "Remote build requires a commit. Create a commit and tidy up your repository before retrying.",
         )
     })?;
-    let root = git.toplevel().map_err(io::Error::other)?;
+    let root = git.toplevel().await.map_err(io::Error::other)?;
     let git_root = Git::for_snapshot(&root);
     if git_root
         .worktree_state_strict(true)
+        .await
         .map_err(io::Error::other)?
         != WorktreeState::Clean
     {
@@ -78,7 +84,10 @@ pub fn capture(directory: &Path) -> io::Result<Snapshot> {
         ));
     }
 
-    let entries = git_root.tree_entries(&commit).map_err(io::Error::other)?;
+    let entries = git_root
+        .tree_entries(&commit)
+        .await
+        .map_err(io::Error::other)?;
     let mut batch_cmd = git_root.cat_file_batch_command();
     let mut reader = running_process::spawn(
         &mut batch_cmd,
@@ -114,23 +123,24 @@ pub fn capture(directory: &Path) -> io::Result<Snapshot> {
     Ok(snapshot)
 }
 
-pub fn worktree_root(directory: &Path) -> io::Result<PathBuf> {
+pub async fn worktree_root(directory: &Path) -> io::Result<PathBuf> {
     Git::for_snapshot(directory)
         .toplevel()
+        .await
         .map_err(io::Error::other)
 }
 
-pub fn worktree_commit(root: &Path) -> io::Result<String> {
+pub async fn worktree_commit(root: &Path) -> io::Result<String> {
     let git = Git::for_snapshot(root);
     let head = Revision::parse("HEAD").map_err(io::Error::other)?;
-    match git.resolve_commit(head) {
+    match git.resolve_commit(head).await {
         Ok(commit) => Ok(commit.as_str().to_owned()),
         Err(error) => {
-            let Some(symbolic) = git.symbolic_ref(head).map_err(io::Error::other)? else {
+            let Some(symbolic) = git.symbolic_ref(head).await.map_err(io::Error::other)? else {
                 return Err(io::Error::other(error));
             };
             let head_ref = Revision::parse(&symbolic).map_err(io::Error::other)?;
-            if !git.ref_exists(head_ref).map_err(io::Error::other)? {
+            if !git.ref_exists(head_ref).await.map_err(io::Error::other)? {
                 Ok(String::new())
             } else {
                 Err(io::Error::other(error))
@@ -140,12 +150,12 @@ pub fn worktree_commit(root: &Path) -> io::Result<String> {
 }
 
 /// Snapshot the actual files Cargo sees without modifying the Git index.
-pub fn capture_worktree(directory: &Path) -> io::Result<Snapshot> {
-    let root = worktree_root(directory)?;
-    let commit = worktree_commit(&root)?;
+pub async fn capture_worktree(directory: &Path) -> io::Result<Snapshot> {
+    let root = worktree_root(directory).await?;
+    let commit = worktree_commit(&root).await?;
     let git = Git::for_snapshot(&root);
-    let staged = git.staged_entries().map_err(io::Error::other)?;
-    let others = git.all_untracked_paths().map_err(io::Error::other)?;
+    let staged = git.staged_entries().await.map_err(io::Error::other)?;
+    let others = git.all_untracked_paths().await.map_err(io::Error::other)?;
     let directory = ScopedDirectory::open(&root)?;
     let mut files = Vec::new();
     let mut blobs = BTreeMap::new();
@@ -321,39 +331,92 @@ mod tests {
         Ok(result.stdout)
     }
 
+    fn block_on_single_thread<F: std::future::Future>(future: F) -> F::Output {
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("single-thread tokio runtime");
+        rt.block_on(future)
+    }
+
     #[test]
     fn remote_worktree_snapshot_without_base_commit_preserves_git_ignores() {
-        let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let root = workspace.path();
-        git(root, &["init"]).unwrap();
-        std::fs::write(root.join(".gitignore"), "/private\n").unwrap();
-        std::fs::write(root.join("private"), "excluded").unwrap();
-        std::fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
+        block_on_single_thread(async {
+            let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let root = workspace.path();
+            git(root, &["init"]).unwrap();
+            std::fs::write(root.join(".gitignore"), "/private\n").unwrap();
+            std::fs::write(root.join("private"), "excluded").unwrap();
+            std::fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
 
-        let snapshot = capture_worktree(root).unwrap();
-        assert!(snapshot.commit.is_empty());
-        let paths: Vec<_> = snapshot
-            .files
-            .iter()
-            .map(|file| file.path.as_str())
-            .collect();
-        assert_eq!(paths, [".gitignore", "Cargo.toml"]);
-        assert!(capture(root).is_err());
-        assert!(git(root, &["ls-files", "--cached"]).unwrap().is_empty());
+            let snapshot = capture_worktree(root).await.unwrap();
+            assert!(snapshot.commit.is_empty());
+            let paths: Vec<_> = snapshot
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect();
+            assert_eq!(paths, [".gitignore", "Cargo.toml"]);
+            assert!(capture(root).await.is_err());
+            assert!(git(root, &["ls-files", "--cached"]).unwrap().is_empty());
+        });
     }
 
     #[test]
     fn remote_worktree_snapshot_captures_edits_and_excludes_ignored_files() {
-        let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let root = workspace.path();
-        git(root, &["init"]).unwrap();
-        std::fs::write(root.join(".gitignore"), "/ignored\n").unwrap();
-        std::fs::write(root.join("edited"), "old edit").unwrap();
-        std::fs::write(root.join("deleted"), "old deletion").unwrap();
-        git(root, &["add", "."]).unwrap();
-        git(
-            root,
-            &[
+        block_on_single_thread(async {
+            let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let root = workspace.path();
+            git(root, &["init"]).unwrap();
+            std::fs::write(root.join(".gitignore"), "/ignored\n").unwrap();
+            std::fs::write(root.join("edited"), "old edit").unwrap();
+            std::fs::write(root.join("deleted"), "old deletion").unwrap();
+            git(root, &["add", "."]).unwrap();
+            git(
+                root,
+                &[
+                    "-c",
+                    "user.name=Soldr Test",
+                    "-c",
+                    "user.email=soldr-test@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-m",
+                    "initial",
+                ],
+            )
+            .unwrap();
+            std::fs::write(root.join("edited"), "new edit").unwrap();
+            std::fs::rename(root.join("deleted"), root.join("ignored")).unwrap();
+            std::fs::write(root.join("added"), "new file").unwrap();
+            std::fs::write(root.join("ignored"), "private").unwrap();
+            let index_before = git(root, &["ls-files", "--stage"]).unwrap();
+
+            let snapshot = capture_worktree(root).await.unwrap();
+            let sources: BTreeMap<_, _> = snapshot
+                .files
+                .iter()
+                .map(|source| {
+                    (
+                        source.path.as_str(),
+                        snapshot.blobs[&source.digest].as_slice(),
+                    )
+                })
+                .collect();
+            assert_eq!(sources["edited"], b"new edit");
+            assert_eq!(sources["added"], b"new file");
+            assert!(!sources.contains_key("deleted"));
+            assert!(!sources.contains_key("ignored"));
+            assert_eq!(git(root, &["ls-files", "--stage"]).unwrap(), index_before);
+            assert!(capture(root).await.is_err());
+        });
+    }
+
+    #[test]
+    fn remote_snapshots_skip_git_submodule_gitlinks() {
+        block_on_single_thread(async {
+            let commit_args = [
                 "-c",
                 "user.name=Soldr Test",
                 "-c",
@@ -363,86 +426,51 @@ mod tests {
                 "commit",
                 "-m",
                 "initial",
-            ],
-        )
-        .unwrap();
-        std::fs::write(root.join("edited"), "new edit").unwrap();
-        std::fs::rename(root.join("deleted"), root.join("ignored")).unwrap();
-        std::fs::write(root.join("added"), "new file").unwrap();
-        std::fs::write(root.join("ignored"), "private").unwrap();
-        let index_before = git(root, &["ls-files", "--stage"]).unwrap();
+            ];
 
-        let snapshot = capture_worktree(root).unwrap();
-        let sources: BTreeMap<_, _> = snapshot
-            .files
-            .iter()
-            .map(|source| {
-                (
-                    source.path.as_str(),
-                    snapshot.blobs[&source.digest].as_slice(),
-                )
-            })
-            .collect();
-        assert_eq!(sources["edited"], b"new edit");
-        assert_eq!(sources["added"], b"new file");
-        assert!(!sources.contains_key("deleted"));
-        assert!(!sources.contains_key("ignored"));
-        assert_eq!(git(root, &["ls-files", "--stage"]).unwrap(), index_before);
-        assert!(capture(root).is_err());
-    }
+            let sub = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            git(sub.path(), &["init"]).unwrap();
+            std::fs::write(sub.path().join("fixture.txt"), "sub").unwrap();
+            git(sub.path(), &["add", "."]).unwrap();
+            git(sub.path(), &commit_args).unwrap();
 
-    #[test]
-    fn remote_snapshots_skip_git_submodule_gitlinks() {
-        let commit_args = [
-            "-c",
-            "user.name=Soldr Test",
-            "-c",
-            "user.email=soldr-test@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-m",
-            "initial",
-        ];
+            let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let root = workspace.path();
+            git(root, &["init"]).unwrap();
+            std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+            let sub_url = sub.path().to_str().expect("utf8 submodule path");
+            git(
+                root,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    sub_url,
+                    "crates/reld/tests/bins",
+                ],
+            )
+            .unwrap();
+            git(root, &["add", "."]).unwrap();
+            git(root, &commit_args).unwrap();
 
-        let sub = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        git(sub.path(), &["init"]).unwrap();
-        std::fs::write(sub.path().join("fixture.txt"), "sub").unwrap();
-        git(sub.path(), &["add", "."]).unwrap();
-        git(sub.path(), &commit_args).unwrap();
+            let stage = String::from_utf8(git(root, &["ls-files", "--stage"]).unwrap()).unwrap();
+            assert!(
+                stage.contains("160000 ") && stage.contains("crates/reld/tests/bins"),
+                "fixture must contain a mode 160000 gitlink: {stage}"
+            );
 
-        let workspace = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let root = workspace.path();
-        git(root, &["init"]).unwrap();
-        std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
-        let sub_url = sub.path().to_str().expect("utf8 submodule path");
-        git(
-            root,
-            &[
-                "-c",
-                "protocol.file.allow=always",
-                "submodule",
-                "add",
-                sub_url,
-                "crates/reld/tests/bins",
-            ],
-        )
-        .unwrap();
-        git(root, &["add", "."]).unwrap();
-        git(root, &commit_args).unwrap();
+            let worktree = capture_worktree(root)
+                .await
+                .expect("worktree snapshot must skip gitlink");
+            let worktree_paths: Vec<_> = worktree.files.iter().map(|f| f.path.as_str()).collect();
+            assert_eq!(worktree_paths, [".gitmodules", "Cargo.toml"]);
 
-        let stage = String::from_utf8(git(root, &["ls-files", "--stage"]).unwrap()).unwrap();
-        assert!(
-            stage.contains("160000 ") && stage.contains("crates/reld/tests/bins"),
-            "fixture must contain a mode 160000 gitlink: {stage}"
-        );
-
-        let worktree = capture_worktree(root).expect("worktree snapshot must skip gitlink");
-        let worktree_paths: Vec<_> = worktree.files.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(worktree_paths, [".gitmodules", "Cargo.toml"]);
-
-        let committed = capture(root).expect("committed snapshot must skip gitlink");
-        let committed_paths: Vec<_> = committed.files.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(committed_paths, [".gitmodules", "Cargo.toml"]);
+            let committed = capture(root)
+                .await
+                .expect("committed snapshot must skip gitlink");
+            let committed_paths: Vec<_> = committed.files.iter().map(|f| f.path.as_str()).collect();
+            assert_eq!(committed_paths, [".gitmodules", "Cargo.toml"]);
+        });
     }
 }

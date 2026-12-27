@@ -93,7 +93,7 @@ struct StaleTargetsReport {
 /// Daily pass: inventory reconciliation, stale-target eviction (Spec §2),
 /// idle private `SOLDR_CACHE_DIR` root eviction (Spec §4), then cross-worktree
 /// dedupe of surviving targets.
-fn run_stale_target_pass(
+async fn run_stale_target_pass(
     paths: &SoldrPaths,
     config: &crate::core::AutoGcConfig,
     log_path: &std::path::Path,
@@ -112,7 +112,7 @@ fn run_stale_target_pass(
     let _ = touch_auto_gc_marker(&marker);
 
     let now_unix = super::inventory_sync::now_unix_or_zero();
-    let _sync = super::inventory_sync::reconcile_inventory_offline(paths, now_unix);
+    let _sync = super::inventory_sync::reconcile_inventory_offline(paths, now_unix).await;
 
     let (targets, _discovered) = collect_workspace_targets(paths);
     if targets.is_empty() {

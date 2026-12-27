@@ -67,12 +67,13 @@ crate::declare_lint! {
 }
 
 crate::declare_lint! {
-    /// Rejects blocking `soldr_platform::wait::*` calls directly inside `async`
-    /// bodies of daemon/agent crates (`soldr#4769`). Use async primitives or
-    /// offload to `spawn_blocking`.
+    /// Rejects blocking `soldr_platform::wait::*`, `std::thread::sleep`, and
+    /// nested Tokio runtime construction directly inside `async` bodies of
+    /// daemon, agent, and typed tool crates (`soldr#4769`, `soldr#5548`). Use
+    /// async primitives or offload to `spawn_blocking`.
     pub BAN_BLOCKING_IN_ASYNC,
     Deny,
-    "do not call blocking soldr_platform::wait helpers directly inside async daemon/agent code"
+    "do not call blocking waits, sleeps, or nested runtimes directly inside async daemon/agent/tool code"
 }
 
 /// `(crate, type, method)` triples. The crate is the first def-path segment;
@@ -221,7 +222,7 @@ pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
     };
     let first = path.first().map(Symbol::as_str);
     let last = path.last().map(Symbol::as_str);
-    if first == Some("soldr_platform")
+    let is_blocking_wait_in_async = (first == Some("soldr_platform")
         && path.iter().any(|part| part.as_str() == "wait")
         && matches!(
             last,
@@ -236,8 +237,13 @@ pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
                     | "lock_exclusive_for"
                     | "lock_shared_for"
             )
-        )
-        && is_async_daemon_or_agent(&ctx.file)
+        ))
+        || (first == Some("std") && path_ends_with(path, &["thread", "sleep"]))
+        || (first == Some("tokio")
+            && (path_ends_with(path, &["Runtime", "new"])
+                || path_ends_with(path, &["Builder", "build"])));
+    if is_blocking_wait_in_async
+        && is_async_blocking_scoped(&ctx.file)
         && cx
             .tcx
             .coroutine_kind(cx.tcx.hir_enclosing_body_owner(expr.hir_id))
@@ -248,7 +254,7 @@ pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
                 Some(expr.span),
                 DiagDecorator(|diag| {
                     diag.primary_message(
-                        "blocking `soldr_platform::wait::*` called directly inside an async daemon/agent body; use an async primitive or `spawn_blocking` (soldr#4769)",
+                        "blocking wait, sleep, or nested Tokio runtime called directly inside an async body; use an async primitive or `spawn_blocking` (soldr#4769, soldr#5548)",
                     );
                 }),
             );
@@ -369,8 +375,10 @@ fn is_in_scope(filename: &str, is_test_crate: bool) -> bool {
     in_crate_src && !is_boundary && !is_test_only
 }
 
-fn is_async_daemon_or_agent(filename: &str) -> bool {
-    filename.contains("crates/soldr-daemon/src/") || filename.contains("crates/soldr-agent/src/")
+fn is_async_blocking_scoped(filename: &str) -> bool {
+    filename.contains("crates/soldr-daemon/src/")
+        || filename.contains("crates/soldr-agent/src/")
+        || filename.contains("crates/soldr-core/src/core/tools/")
 }
 
 fn call_def_id<'tcx>(

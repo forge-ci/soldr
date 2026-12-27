@@ -71,7 +71,7 @@ pub(crate) async fn run(
         };
     }
 
-    stop_on_failure!(run_group(&factory, plan, &["rustfmt", "lint-ci"]));
+    stop_on_failure!(run_group(&factory, plan, &["rustfmt", "lint-ci"]).await);
     // soldr#3460: resolving Dylint -- cargo-dylint, the nightly's rustc-dev /
     // rust-src / llvm-tools components (~22 s of download on a fresh runner),
     // and the prebuilt driver -- touches no stable target tree, so it runs
@@ -84,7 +84,7 @@ pub(crate) async fn run(
             message: "soldr ci-test: missing Dylint toolchain plan".into(),
         })?;
     let preparing = kernal_api::rt::tokio::spawn(prepare_dylint(dylint_plan));
-    let clippy = run_group(&factory, plan, &["clippy"]);
+    let clippy = run_group(&factory, plan, &["clippy"]).await;
     let prepared = preparing.await.map_err(|error| {
         SoldrError::Other(format!(
             "soldr ci-test: Dylint preparation task failed: {error}"
@@ -117,7 +117,7 @@ pub(crate) async fn run(
             SoldrError::Other("soldr ci-test: archive path has no parent directory".into())
         })?;
         std::fs::create_dir_all(parent)?;
-        stop_on_failure!(run_group(&factory, plan, &["nextest-archive"]));
+        stop_on_failure!(run_group(&factory, plan, &["nextest-archive"]).await);
         if !std::fs::metadata(archive_file)
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
         {
@@ -127,11 +127,14 @@ pub(crate) async fn run(
         }
         println!("soldr ci-test: archive: {archive_file}");
         policy_prefetch.join().await;
-        stop_on_failure!(run_group(
-            &factory,
-            plan,
-            &["cargo-deny-bans", "cargo-audit", "cargo-machete"]
-        ));
+        stop_on_failure!(
+            run_group(
+                &factory,
+                plan,
+                &["cargo-deny-bans", "cargo-audit", "cargo-machete"]
+            )
+            .await
+        );
         return Ok(0);
     }
     eprintln!(
@@ -153,21 +156,22 @@ pub(crate) async fn run(
         plan,
         &["cargo-deny-bans", "cargo-audit", "cargo-machete"],
     )
+    .await
 }
 
 // Filtered `soldr test` subset execution (soldr#4811): run only the stages
 // relevant to a narrowed test filter (`nextest-compile` -> `nextest`).
-pub(crate) fn run_filtered_subset(
+pub(crate) async fn run_filtered_subset(
     plan: &CiTestPlan,
     policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
     validate_executor_contract(plan)?;
     let factory = StageCommandFactory::new(plan, policy)?;
-    let compile = run_group(&factory, plan, &["nextest-compile"])?;
+    let compile = run_group(&factory, plan, &["nextest-compile"]).await?;
     if let Some(failure) = failure_code(compile) {
         return Ok(failure);
     }
-    run_group(&factory, plan, &["nextest"])
+    run_group(&factory, plan, &["nextest"]).await
 }
 
 // CI sets this mode only after verifying the static receipt for the exact
@@ -194,8 +198,8 @@ trait StageSpawner {
 
     /// soldr#4134: whether a failing `cargo-audit` stage blocks under the
     /// soldr#3785 policy. Consulted only after that stage fails.
-    fn audit_finding_blocks(&self, stage: &Stage) -> bool {
-        super::audit_policy::finding_blocks_in(std::path::Path::new(&stage.working_directory))
+    async fn audit_finding_blocks(&self, stage: &Stage) -> bool {
+        super::audit_policy::finding_blocks_in(std::path::Path::new(&stage.working_directory)).await
     }
 }
 
@@ -275,7 +279,7 @@ fn failure_code(code: i32) -> Option<i32> {
     (code != 0).then_some(code)
 }
 
-fn run_group(
+async fn run_group(
     factory: &StageCommandFactory,
     plan: &CiTestPlan,
     names: &[&str],
@@ -294,7 +298,7 @@ fn run_group(
                 })
         })
         .collect::<Result<_, _>>()?;
-    let code = run_stage_group(factory, &stages)?;
+    let code = run_stage_group(factory, &stages).await?;
     if stages.len() == 1 {
         eprintln!(
             "soldr ci-test: stage `{}` completed in {} ms",

@@ -222,6 +222,7 @@
       "binary": "guards",
       "modules": [
         "alias_error_surface_guard",
+        "async_tool_boundary_guard",
         "canonical_targets_parity",
         "cli_ci_test",
         "cli_lint",

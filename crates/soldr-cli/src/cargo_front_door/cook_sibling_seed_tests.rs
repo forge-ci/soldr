@@ -300,8 +300,8 @@ fn interrupted_mid_seed_leaves_only_complete_units_and_resumes_cleanly() {
         .is_file());
 }
 
-#[test]
-fn discover_sibling_worktrees_finds_added_git_worktree() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn discover_sibling_worktrees_finds_added_git_worktree() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let main_wt = tmp.path().join("repo-main");
     let sibling_wt = tmp.path().join("repo-wt2");
@@ -327,7 +327,9 @@ fn discover_sibling_worktrees_finds_added_git_worktree() {
         &["worktree", "add", "-b", "wt2", sibling_wt.to_str().unwrap()],
     );
 
-    let siblings = discover_sibling_worktrees(&sibling_wt).expect("discover siblings");
+    let siblings = discover_sibling_worktrees(&sibling_wt)
+        .await
+        .expect("discover siblings");
     let canon_main = fs::canonicalize(&main_wt).unwrap();
     assert!(
         siblings
@@ -625,8 +627,8 @@ fn build_dir_new_layout_interrupted_seed_commits_fingerprint_last() {
         .is_file());
 }
 
-#[test]
-fn auto_seed_for_workspace_seeds_fresh_worktree_and_skips_warm_target() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn auto_seed_for_workspace_seeds_fresh_worktree_and_skips_warm_target() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let main_wt = tmp.path().join("repo-main");
     let fresh_wt = tmp.path().join("repo-fresh");
@@ -681,19 +683,21 @@ fn auto_seed_for_workspace_seeds_fresh_worktree_and_skips_warm_target() {
         profile: "debug",
         dest_cargo_home: &cargo_home,
     };
-    let first = auto_seed_for_workspace(&seed_inputs).expect("fresh worktree should auto-seed");
+    let first = auto_seed_for_workspace(&seed_inputs)
+        .await
+        .expect("fresh worktree should auto-seed");
     assert_eq!(first.units_seeded, 1);
     assert!(fresh_lint_target
         .join("debug/build/fake/abc123/out/libfake-abc123.rmeta")
         .is_file());
 
     // Second call on now-warm target dir skips immediately (returns None)
-    let second = auto_seed_for_workspace(&seed_inputs);
+    let second = auto_seed_for_workspace(&seed_inputs).await;
     assert!(second.is_none(), "warm target dir must skip auto-seed");
 }
 
-#[test]
-fn discover_sibling_worktrees_excludes_containing_worktree_for_nested_workspace() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn discover_sibling_worktrees_excludes_containing_worktree_for_nested_workspace() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let main_wt = tmp.path().join("repo-main");
     let nested = main_wt.join("dylints/soldr_dylints");
@@ -716,7 +720,9 @@ fn discover_sibling_worktrees_excludes_containing_worktree_for_nested_workspace(
     run_git(&main_wt, &["commit", "-m", "init"]);
 
     // Single checkout: the parent repo root is the containing worktree, NOT a sibling.
-    let single = discover_sibling_worktrees(&nested).expect("discover single");
+    let single = discover_sibling_worktrees(&nested)
+        .await
+        .expect("discover single");
     assert!(
         single.is_empty(),
         "nested workspace must never treat its own containing repo root as a sibling: {single:?}"
@@ -728,7 +734,9 @@ fn discover_sibling_worktrees_excludes_containing_worktree_for_nested_workspace(
         &main_wt,
         &["worktree", "add", "-b", "wt2", sib_wt.to_str().unwrap()],
     );
-    let multi = discover_sibling_worktrees(&nested).expect("discover multi");
+    let multi = discover_sibling_worktrees(&nested)
+        .await
+        .expect("discover multi");
     assert_eq!(
         multi.len(),
         1,

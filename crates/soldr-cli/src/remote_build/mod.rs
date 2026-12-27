@@ -168,11 +168,12 @@ async fn submit_run(token_file: Option<&std::path::Path>, args: RunArgs) -> io::
     let started = std::time::Instant::now();
     let directory = std::env::current_dir()?;
     let snapshot = if working_tree {
-        snapshot::capture_worktree(&directory)?
+        snapshot::capture_worktree(&directory).await?
     } else {
-        snapshot::capture(&directory)?
+        snapshot::capture(&directory).await?
     };
-    let manifest_json = verified_manifest(&directory, &snapshot.commit, manifest.as_deref())?;
+    let manifest_json =
+        verified_manifest(&directory, &snapshot.commit, manifest.as_deref()).await?;
     let client = connect_for_run(token_file, endpoint).await?;
     if snapshot.commit.is_empty() {
         require_unborn_worktree_support(&client).await?;
@@ -297,14 +298,14 @@ pub(crate) async fn run(args: RemoteArgs) -> io::Result<i32> {
     }
 }
 
-fn verified_manifest(
+async fn verified_manifest(
     directory: &std::path::Path,
     commit: &str,
     path: Option<&std::path::Path>,
 ) -> io::Result<Option<Vec<u8>>> {
     let manifest = manifest::read(path, commit)?;
     if let Some(manifest) = &manifest {
-        snapshot::verify_parent(directory, commit, manifest.parent())?;
+        snapshot::verify_parent(directory, commit, manifest.parent()).await?;
     }
     Ok(manifest.as_ref().map(serde_json::to_vec).transpose()?)
 }

@@ -232,26 +232,36 @@ fn end_to_end_pack_then_record_then_lookup_hits() {
     assert_eq!(cook.total_bytes, packed.size_bytes);
 }
 
+fn block_on_single_thread<F: std::future::Future>(future: F) -> F::Output {
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("single-thread tokio runtime");
+    rt.block_on(future)
+}
+
 #[test]
 fn origin_url_helper_extracts_and_normalizes() {
     if skip_unless_in_container("origin_url_helper_extracts_and_normalizes") {
         return;
     }
-    let repo_dir = unique_temp_dir("origin-repo");
-    let repo = repo_dir.path().to_path_buf();
-    init_git_repo_with_origin(&repo, "https://User:PASS@GitHub.com/Owner/Repo.git");
-    let out = origin_url(&repo).expect("origin_url");
-    assert_eq!(out, "https://github.com/Owner/Repo");
+    block_on_single_thread(async {
+        let repo_dir = unique_temp_dir("origin-repo");
+        let repo = repo_dir.path().to_path_buf();
+        init_git_repo_with_origin(&repo, "https://User:PASS@GitHub.com/Owner/Repo.git");
+        let out = origin_url(&repo).await.expect("origin_url");
+        assert_eq!(out, "https://github.com/Owner/Repo");
 
-    // find_git_worktree_root walks up.
-    let nested = repo.join("a").join("b");
-    std::fs::create_dir_all(&nested).unwrap();
-    let resolved = find_git_worktree_root(&nested).expect("worktree root");
-    // Compare canonical paths on Windows where temp paths sometimes
-    // surface with a short-name prefix.
-    let resolved = std::fs::canonicalize(&resolved).unwrap_or(resolved);
-    let repo_canon = std::fs::canonicalize(&repo).unwrap_or(repo);
-    assert_eq!(resolved, repo_canon);
+        // find_git_worktree_root walks up.
+        let nested = repo.join("a").join("b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let resolved = find_git_worktree_root(&nested).expect("worktree root");
+        // Compare canonical paths on Windows where temp paths sometimes
+        // surface with a short-name prefix.
+        let resolved = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+        let repo_canon = std::fs::canonicalize(&repo).unwrap_or(repo);
+        assert_eq!(resolved, repo_canon);
+    });
 }
 
 #[test]
@@ -259,11 +269,13 @@ fn cargo_lock_tracked_returns_true_after_commit() {
     if skip_unless_in_container("cargo_lock_tracked_returns_true_after_commit") {
         return;
     }
-    let repo_dir = unique_temp_dir("tracked-repo");
-    let repo = repo_dir.path().to_path_buf();
-    init_git_repo_with_origin(&repo, "git@github.com:zackees/soldr.git");
-    assert!(cargo_lock_is_tracked(&repo));
-    assert!(!cargo_lock_is_gitignored(&repo));
+    block_on_single_thread(async {
+        let repo_dir = unique_temp_dir("tracked-repo");
+        let repo = repo_dir.path().to_path_buf();
+        init_git_repo_with_origin(&repo, "git@github.com:zackees/soldr.git");
+        assert!(cargo_lock_is_tracked(&repo).await);
+        assert!(!cargo_lock_is_gitignored(&repo).await);
+    });
 }
 
 #[test]
@@ -271,21 +283,23 @@ fn cargo_lock_tracked_returns_false_when_lock_is_untracked() {
     if skip_unless_in_container("cargo_lock_tracked_returns_false_when_lock_is_untracked") {
         return;
     }
-    let repo_dir = unique_temp_dir("untracked-repo");
-    let repo = repo_dir.path().to_path_buf();
-    std::fs::create_dir_all(&repo).unwrap();
-    run_git_in(&repo, &["init", "-q", "-b", "main"]);
-    run_git_in(&repo, &["config", "user.email", "u@example.com"]);
-    run_git_in(&repo, &["config", "user.name", "u"]);
-    write_file(
-        &repo.join("Cargo.toml"),
-        b"[package]\nname='x'\nversion='0'\n",
-    );
-    write_file(&repo.join("Cargo.lock"), b"# lock\n");
-    run_git_in(&repo, &["add", "Cargo.toml"]);
-    run_git_in(&repo, &["commit", "-q", "-m", "no lock"]);
-    // Cargo.lock exists on disk but is NOT in git.
-    assert!(!cargo_lock_is_tracked(&repo));
+    block_on_single_thread(async {
+        let repo_dir = unique_temp_dir("untracked-repo");
+        let repo = repo_dir.path().to_path_buf();
+        std::fs::create_dir_all(&repo).unwrap();
+        run_git_in(&repo, &["init", "-q", "-b", "main"]);
+        run_git_in(&repo, &["config", "user.email", "u@example.com"]);
+        run_git_in(&repo, &["config", "user.name", "u"]);
+        write_file(
+            &repo.join("Cargo.toml"),
+            b"[package]\nname='x'\nversion='0'\n",
+        );
+        write_file(&repo.join("Cargo.lock"), b"# lock\n");
+        run_git_in(&repo, &["add", "Cargo.toml"]);
+        run_git_in(&repo, &["commit", "-q", "-m", "no lock"]);
+        // Cargo.lock exists on disk but is NOT in git.
+        assert!(!cargo_lock_is_tracked(&repo).await);
+    });
 }
 
 #[test]
@@ -293,22 +307,24 @@ fn cargo_lock_gitignored_returns_true_when_pattern_matches() {
     if skip_unless_in_container("cargo_lock_gitignored_returns_true_when_pattern_matches") {
         return;
     }
-    let repo_dir = unique_temp_dir("gitignored-repo");
-    let repo = repo_dir.path().to_path_buf();
-    std::fs::create_dir_all(&repo).unwrap();
-    run_git_in(&repo, &["init", "-q", "-b", "main"]);
-    run_git_in(&repo, &["config", "user.email", "u@example.com"]);
-    run_git_in(&repo, &["config", "user.name", "u"]);
-    write_file(&repo.join(".gitignore"), b"Cargo.lock\n");
-    write_file(
-        &repo.join("Cargo.toml"),
-        b"[package]\nname='x'\nversion='0'\n",
-    );
-    write_file(&repo.join("Cargo.lock"), b"# ignored lock\n");
-    run_git_in(&repo, &["add", "Cargo.toml", ".gitignore"]);
-    run_git_in(&repo, &["commit", "-q", "-m", "gitignore"]);
-    assert!(cargo_lock_is_gitignored(&repo));
-    assert!(!cargo_lock_is_tracked(&repo));
+    block_on_single_thread(async {
+        let repo_dir = unique_temp_dir("gitignored-repo");
+        let repo = repo_dir.path().to_path_buf();
+        std::fs::create_dir_all(&repo).unwrap();
+        run_git_in(&repo, &["init", "-q", "-b", "main"]);
+        run_git_in(&repo, &["config", "user.email", "u@example.com"]);
+        run_git_in(&repo, &["config", "user.name", "u"]);
+        write_file(&repo.join(".gitignore"), b"Cargo.lock\n");
+        write_file(
+            &repo.join("Cargo.toml"),
+            b"[package]\nname='x'\nversion='0'\n",
+        );
+        write_file(&repo.join("Cargo.lock"), b"# ignored lock\n");
+        run_git_in(&repo, &["add", "Cargo.toml", ".gitignore"]);
+        run_git_in(&repo, &["commit", "-q", "-m", "gitignore"]);
+        assert!(cargo_lock_is_gitignored(&repo).await);
+        assert!(!cargo_lock_is_tracked(&repo).await);
+    });
 }
 
 #[test]
@@ -316,17 +332,19 @@ fn no_git_workspace_reports_no_origin_and_no_worktree() {
     if skip_unless_in_container("no_git_workspace_reports_no_origin_and_no_worktree") {
         return;
     }
-    let dir_dir = unique_temp_dir("no-git");
-    let dir = dir_dir.path().to_path_buf();
-    write_file(
-        &dir.join("Cargo.toml"),
-        b"[package]\nname='nogit'\nversion='0'\n",
-    );
-    write_file(&dir.join("Cargo.lock"), b"# lock\n");
-    assert!(find_git_worktree_root(&dir).is_none());
-    assert!(origin_url(&dir).is_none());
-    assert!(!cargo_lock_is_tracked(&dir));
-    assert!(!cargo_lock_is_gitignored(&dir));
+    block_on_single_thread(async {
+        let dir_dir = unique_temp_dir("no-git");
+        let dir = dir_dir.path().to_path_buf();
+        write_file(
+            &dir.join("Cargo.toml"),
+            b"[package]\nname='nogit'\nversion='0'\n",
+        );
+        write_file(&dir.join("Cargo.lock"), b"# lock\n");
+        assert!(find_git_worktree_root(&dir).is_none());
+        assert!(origin_url(&dir).await.is_none());
+        assert!(!cargo_lock_is_tracked(&dir).await);
+        assert!(!cargo_lock_is_gitignored(&dir).await);
+    });
 }
 
 // Pure unit-style coverage of normalize_origin_url that's safe to run

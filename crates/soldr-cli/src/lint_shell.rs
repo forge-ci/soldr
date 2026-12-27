@@ -21,13 +21,13 @@ const SKIPPED_DIRS: [&str; 7] = [
     "_vender",
 ];
 
-pub(crate) fn plan(root: &Path, config: &LintConfig) -> Result<Vec<PlannedStep>, SoldrError> {
+pub(crate) async fn plan(root: &Path, config: &LintConfig) -> Result<Vec<PlannedStep>, SoldrError> {
     let settings = match &config.shell {
         ShellLintSetting::Enabled(false) => return Ok(Vec::new()),
         ShellLintSetting::Enabled(true) => Default::default(),
         ShellLintSetting::Overrides(settings) => settings.clone(),
     };
-    let files = shell_files(root);
+    let files = shell_files(root).await;
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -75,8 +75,10 @@ fn exact_version(version: &str) -> bool {
 /// Shell scripts (relative to `root`): `*.sh`/`*.bash`, plus extensionless
 /// files with a sh/bash/dash/ksh shebang. Uses `git ls-files` (tracked plus
 /// untracked-unignored) and falls back to a directory walk outside git.
-pub(crate) fn shell_files(root: &Path) -> Vec<PathBuf> {
-    let mut candidates = tracked_files(root).unwrap_or_else(|| walk_files(root));
+pub(crate) async fn shell_files(root: &Path) -> Vec<PathBuf> {
+    let mut candidates = tracked_files(root)
+        .await
+        .unwrap_or_else(|| walk_files(root));
     candidates.retain(|path| {
         !path
             .components()
@@ -87,10 +89,9 @@ pub(crate) fn shell_files(root: &Path) -> Vec<PathBuf> {
     candidates
 }
 
-fn tracked_files(root: &Path) -> Option<Vec<PathBuf>> {
-    crate::core::tools::git::Git::new(root)
-        .worktree_files()
-        .ok()
+async fn tracked_files(root: &Path) -> Option<Vec<PathBuf>> {
+    let git = crate::core::tools::git::Git::new(root);
+    git.worktree_files().await.ok()
 }
 
 fn walk_files(root: &Path) -> Vec<PathBuf> {

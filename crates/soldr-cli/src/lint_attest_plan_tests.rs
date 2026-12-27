@@ -750,8 +750,8 @@ fn candidate_base_refs_honors_push_base_remote_and_remote_gate_detached_fallback
 
 // soldr#5261: `rust/all/ci-static` promises formatting, so the plan must run
 // rustfmt when Rust inputs compile and refuse to authorize without it.
-#[test]
-fn plan_requires_rustfmt_for_the_ci_static_gate() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn plan_requires_rustfmt_for_the_ci_static_gate() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write_nine_target_workspace(dir.path());
     let plan = build_plan(
@@ -759,6 +759,7 @@ fn plan_requires_rustfmt_for_the_ci_static_gate() {
         "x86_64-unknown-linux-gnu",
         &AttestPlanOptions::default(),
     )
+    .await
     .unwrap();
 
     let gate = "rust/all/ci-static".to_owned();

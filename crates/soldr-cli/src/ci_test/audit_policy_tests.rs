@@ -87,8 +87,8 @@ use crate::git_fixture::{Fixture, History};
 /// soldr#5201: the merge base needs history. A depth-1 clone fails closed; a
 /// full-history clone of the same head sees the paths, and a moved manifest
 /// counts as a dependency change.
-#[test]
-fn changed_paths_needs_history_and_sees_moved_manifests() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn changed_paths_needs_history_and_sees_moved_manifests() {
     let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let origin = temp.path().join("origin");
     std::fs::create_dir_all(origin.join("a")).expect("mkdir");
@@ -103,11 +103,13 @@ fn changed_paths_needs_history_and_sees_moved_manifests() {
     git.empty_commit("main moved on");
     let shallow = temp.path().join("shallow");
     git.clone_branch("pr", &shallow, History::Shallow);
-    assert_eq!(changed_paths(&shallow, "origin/main"), None);
+    assert_eq!(changed_paths_async(&shallow, "origin/main").await, None);
 
     let full = temp.path().join("full");
     git.clone_branch("pr", &full, History::Full);
-    let changed = changed_paths(&full, "origin/main").expect("history is present");
+    let changed = changed_paths_async(&full, "origin/main")
+        .await
+        .expect("history is present");
     assert_eq!(changed, ["a/Cargo.toml", "a/old-manifest.txt"]);
     assert!(finding_blocks(Some("pull_request"), Some(&changed)));
 }

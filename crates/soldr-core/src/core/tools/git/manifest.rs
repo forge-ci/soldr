@@ -1,7 +1,7 @@
 //! Git invocation grammar. All read-only Git argv are serialized here.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -106,7 +106,7 @@ pub(super) enum Request<'a> {
 
 pub(super) struct Manifest<'a> {
     root: &'a Path,
-    trust: Option<PathBuf>,
+    trust: RepositoryTrust,
     locks: OptionalLocks,
     deadline: ProbeDeadline,
     replace_objects: ReplaceObjects,
@@ -114,36 +114,36 @@ pub(super) struct Manifest<'a> {
 
 impl<'a> Manifest<'a> {
     pub(super) fn new(root: &'a Path) -> Self {
-        Self::untrusted(root, GitOptions::default())
+        Self::configured(root, GitOptions::default())
     }
 
     pub(super) fn untrusted(root: &'a Path, options: GitOptions) -> Self {
         Self {
             root,
-            trust: None,
+            trust: RepositoryTrust::GitDefault,
             locks: options.locks,
             deadline: options.deadline,
             replace_objects: options.replace_objects,
         }
     }
 
-    pub(super) fn configured(root: &'a Path, options: GitOptions) -> std::io::Result<Self> {
-        let trust = match options.trust {
-            RepositoryTrust::GitDefault => None,
-            RepositoryTrust::Workspace => Some(root.canonicalize()?),
-        };
-        Ok(Self {
+    /// Pure, side-effect-free constructor: workspace-trust canonicalization is
+    /// deferred to the async execution layer (`deferred_trust_root`).
+    pub(super) fn configured(root: &'a Path, options: GitOptions) -> Self {
+        Self {
             root,
-            trust,
+            trust: options.trust,
             locks: options.locks,
             deadline: options.deadline,
             replace_objects: options.replace_objects,
-        })
+        }
     }
-    fn base_command(&self) -> Command {
+
+    fn base_command(&self, resolved_trust: Option<&Path>) -> Command {
         let mut cmd = ManagedCommand::new("git", ChildEnvPolicy::Probe).into_command();
         cmd.current_dir(self.root);
-        if let Some(workspace) = &self.trust {
+        if matches!(self.trust, RepositoryTrust::Workspace) {
+            let workspace = resolved_trust.unwrap_or(self.root);
             let mut setting = OsString::from("safe.directory=");
             setting.push(workspace);
             cmd.arg("-c").arg(setting);
@@ -278,8 +278,23 @@ impl ToolManifest for Manifest<'_> {
         "Git repository probe"
     }
 
+    fn deferred_trust_root(&self) -> Option<&Path> {
+        match self.trust {
+            RepositoryTrust::Workspace => Some(self.root),
+            RepositoryTrust::GitDefault => None,
+        }
+    }
+
     fn render(&self, request: Request<'_>) -> Command {
-        let mut cmd = self.base_command();
+        self.render_with_resolved_trust(request, None)
+    }
+
+    fn render_with_resolved_trust(
+        &self,
+        request: Request<'_>,
+        resolved_trust: Option<&Path>,
+    ) -> Command {
+        let mut cmd = self.base_command(resolved_trust);
         append_request(&mut cmd, request);
         cmd
     }
@@ -300,11 +315,12 @@ mod tests {
                 trust: RepositoryTrust::Workspace,
                 ..GitOptions::default()
             },
-        )
-        .unwrap();
-        let cmd = manifest.render(Request::WorktreeState);
+        );
+        assert_eq!(manifest.deferred_trust_root(), Some(path.as_path()));
+        let canonical = path.canonicalize().unwrap();
+        let cmd = manifest.render_with_resolved_trust(Request::WorktreeState, Some(&canonical));
         let mut expected = OsString::from("safe.directory=");
-        expected.push(path.canonicalize().unwrap());
+        expected.push(&canonical);
         assert_eq!(cmd.get_program(), "git");
         assert_eq!(cmd.get_current_dir(), Some(path.as_path()));
         assert_eq!(
@@ -327,8 +343,8 @@ mod tests {
                 locks: OptionalLocks::GitDefault,
                 ..GitOptions::default()
             },
-        )
-        .unwrap();
+        );
+        assert_eq!(manifest.deferred_trust_root(), None);
         let cmd = manifest.render(Request::HeadState);
         assert!(cmd.get_args().eq(["symbolic-ref", "--quiet", "HEAD"]));
     }
@@ -341,8 +357,7 @@ mod tests {
                 locks: OptionalLocks::GitDefault,
                 ..GitOptions::default()
             },
-        )
-        .unwrap();
+        );
         let sym = manifest.render(Request::SymbolicRef(
             Revision::parse("refs/remotes/origin/HEAD").unwrap(),
         ));
@@ -369,8 +384,7 @@ mod tests {
                 deadline: ProbeDeadline::Network,
                 ..GitOptions::default()
             },
-        )
-        .unwrap();
+        );
         assert_eq!(manifest.deadline(), crate::platform::wait::NETWORK_PROBE);
         assert!(manifest
             .render(Request::WorktreeStateStrict {

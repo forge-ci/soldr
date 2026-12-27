@@ -470,8 +470,11 @@ fn local_git_merge_evidence_requires_proven_ancestry_not_branch_name() {
     run_git(&["commit", "-m", "initial"]);
 
     // Commit on main is an ancestor of main -> verified!
-    let (verified_main, sha_main) =
-        super::super::inventory_sync::verify_local_git_merge_evidence(&repo);
+    let (verified_main, sha_main) = crate::cli_runtime::drive_sync(
+        super::super::inventory_sync::verify_local_git_merge_evidence(&repo),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive");
     assert!(verified_main, "commit on main must verify as ancestor");
     assert!(sha_main.is_some());
 
@@ -481,8 +484,11 @@ fn local_git_merge_evidence_requires_proven_ancestry_not_branch_name() {
     run_git(&["add", "b.txt"]);
     run_git(&["commit", "-m", "unmerged work"]);
 
-    let (verified_unmerged, sha_unmerged) =
-        super::super::inventory_sync::verify_local_git_merge_evidence(&repo);
+    let (verified_unmerged, sha_unmerged) = crate::cli_runtime::drive_sync(
+        super::super::inventory_sync::verify_local_git_merge_evidence(&repo),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive");
     assert!(
         !verified_unmerged,
         "unmerged commit must stay merge_verified=false regardless of branch name"

@@ -528,7 +528,7 @@ pub(crate) struct AutoSeedInputs<'a> {
 
 /// Best-effort automatic sibling seeding for a fresh worktree target dir
 /// (called from `cargo_front_door::run_prepare`, soldr#5027).
-pub(crate) fn maybe_auto_seed_from_sibling(args: &[String]) {
+pub(crate) async fn maybe_auto_seed_from_sibling(args: &[String]) {
     if !sibling_seed_enabled() {
         return;
     }
@@ -564,19 +564,24 @@ pub(crate) fn maybe_auto_seed_from_sibling(args: &[String]) {
         target_triple: target_triple.as_ref(),
         profile: &profile,
         dest_cargo_home: &dest_cargo_home,
-    });
+    })
+    .await;
 }
 
 /// Testable core for automatic sibling seeding: skips when `dest_profile` is
 /// already populated or when no warm sibling worktree exists.
-pub(crate) fn auto_seed_for_workspace(inputs: &AutoSeedInputs<'_>) -> Option<SiblingSeedReport> {
+pub(crate) async fn auto_seed_for_workspace(
+    inputs: &AutoSeedInputs<'_>,
+) -> Option<SiblingSeedReport> {
     let target_str = inputs.target_triple.map(crate::core::TargetSpec::triple);
     let dst_profile =
         resolve_profile_dir(inputs.dest_target, target_str.as_deref(), inputs.profile);
     if profile_dir_has_units(&dst_profile) {
         return None;
     }
-    let siblings = discover_sibling_worktrees(inputs.workspace_root).ok()?;
+    let siblings = discover_sibling_worktrees(inputs.workspace_root)
+        .await
+        .ok()?;
     if siblings.is_empty() {
         return None;
     }

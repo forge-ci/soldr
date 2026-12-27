@@ -660,8 +660,8 @@ fn patch_only_recipe_still_requires_the_exact_supplemental_build() {
 // pwsh leg of `setup-soldr-action.yml`. That workflow now runs on Linux only,
 // and the test passed 30/30 under `--stress-count` in bosn, so it runs by
 // default again (soldr#3741).
-#[test]
-fn index_cooked_artifact_skips_archive_pack_when_daemon_unavailable() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn index_cooked_artifact_skips_archive_pack_when_daemon_unavailable() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let repo = tmp.path().join("repo");
     init_git_repo_with_tracked_lock(&repo);
@@ -685,6 +685,7 @@ fn index_cooked_artifact_skips_archive_pack_when_daemon_unavailable() {
         packer_called = true;
         panic!("packer must not run when CookLookup cannot reach the daemon")
     })
+    .await
     .unwrap();
 
     assert!(

@@ -51,7 +51,13 @@ fn the_walk_runs_without_the_root_lock() {
                 .is_some());
             seen.set(seen.get() + 1);
         },
-        || reconcile_inventory_offline(&paths, 1_000),
+        || {
+            crate::cli_runtime::drive_sync(
+                reconcile_inventory_offline(&paths, 1_000),
+                crate::platform::wait::PROBE,
+            )
+            .expect("drive")
+        },
     );
     assert!(walked.get() > 0, "nothing was walked");
 }

@@ -55,7 +55,7 @@ impl StageSpawner for ScriptSpawner<'_> {
         Ok(shell_child(script, Some(self.directory)))
     }
 
-    fn audit_finding_blocks(&self, _stage: &Stage) -> bool {
+    async fn audit_finding_blocks(&self, _stage: &Stage) -> bool {
         !self.scripts.contains_key(AUDIT_REPORT_ONLY)
     }
 }
@@ -265,8 +265,8 @@ fn cargo_restoring_runner_is_not_injected_into_nextest_compilation() {
         .any(|(key, _)| key.to_string_lossy().ends_with("_RUNNER")));
 }
 
-#[test]
-fn parallel_failure_cancels_the_sibling_process_tree() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn parallel_failure_cancels_the_sibling_process_tree() {
     if !posix_fixture_available() {
         // The fixture uses the POSIX shell. Windows process-tree
         // cancellation is covered by soldr-platform's native tests.
@@ -285,7 +285,7 @@ fn parallel_failure_cancels_the_sibling_process_tree() {
         directory: std::path::Path::new("."),
         scripts: BTreeMap::new(),
     };
-    assert_eq!(wait_parallel(&spawner, &mut children).unwrap(), 73);
+    assert_eq!(wait_parallel(&spawner, &mut children).await.unwrap(), 73);
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "the sibling process tree was not canceled promptly"
@@ -294,8 +294,8 @@ fn parallel_failure_cancels_the_sibling_process_tree() {
 
 /// RED for soldr#3024: after the Nextest + Dylint join, the independent policy
 /// tools must all enter the tail before any one can finish.
-#[test]
-fn policy_tail_really_overlaps() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn policy_tail_really_overlaps() {
     if !posix_fixture_available() {
         return;
     }
@@ -328,7 +328,7 @@ fn policy_tail_really_overlaps() {
     };
     let stage_refs = stages.iter().collect::<Vec<_>>();
 
-    assert_eq!(run_stage_group(&spawner, &stage_refs).unwrap(), 0);
+    assert_eq!(run_stage_group(&spawner, &stage_refs).await.unwrap(), 0);
     for stage in &stages {
         assert!(directory
             .path()
@@ -337,8 +337,8 @@ fn policy_tail_really_overlaps() {
     }
 }
 
-#[test]
-fn failed_policy_tail_stage_cancels_sibling_process_tree() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn failed_policy_tail_stage_cancels_sibling_process_tree() {
     if !posix_fixture_available() {
         return;
     }
@@ -361,7 +361,7 @@ fn failed_policy_tail_stage_cancels_sibling_process_tree() {
     let stage_refs = stages.iter().collect::<Vec<_>>();
     let started = Instant::now();
 
-    assert_eq!(run_stage_group(&spawner, &stage_refs).unwrap(), 73);
+    assert_eq!(run_stage_group(&spawner, &stage_refs).await.unwrap(), 73);
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!directory.path().join("peer-finished").exists());
 }
@@ -369,8 +369,8 @@ fn failed_policy_tail_stage_cancels_sibling_process_tree() {
 /// RED for soldr#4134: a `cargo-audit` finding on a PR that owns no
 /// dependency manifest is reported, not blocking (soldr#3785), and must not
 /// cancel the policy tail's peers.
-#[test]
-fn report_only_audit_finding_does_not_fail_the_policy_tail() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn report_only_audit_finding_does_not_fail_the_policy_tail() {
     if !posix_fixture_available() {
         return;
     }
@@ -395,13 +395,13 @@ fn report_only_audit_finding_does_not_fail_the_policy_tail() {
     };
     let stage_refs = stages.iter().collect::<Vec<_>>();
 
-    assert_eq!(run_stage_group(&spawner, &stage_refs).unwrap(), 0);
+    assert_eq!(run_stage_group(&spawner, &stage_refs).await.unwrap(), 0);
     assert!(directory.path().join("bans-finished").is_file());
-    assert_eq!(run_stage_group(&spawner, &[&stages[1]]).unwrap(), 0);
+    assert_eq!(run_stage_group(&spawner, &[&stages[1]]).await.unwrap(), 0);
 }
 
-#[test]
-fn blocking_audit_finding_still_fails_a_lone_stage() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn blocking_audit_finding_still_fails_a_lone_stage() {
     if !posix_fixture_available() {
         return;
     }
@@ -411,7 +411,7 @@ fn blocking_audit_finding_still_fails_a_lone_stage() {
         directory: directory.path(),
         scripts: BTreeMap::from([("cargo-audit".into(), "exit 1".into())]),
     };
-    assert_eq!(run_stage_group(&spawner, &[&stage]).unwrap(), 1);
+    assert_eq!(run_stage_group(&spawner, &[&stage]).await.unwrap(), 1);
 }
 
 /// RED for soldr#3024: compiler-bearing stable and nightly branches may run
@@ -1458,8 +1458,8 @@ fn skip_attested_lint_contract_accepts_root_nextest_compile_and_rejects_lint_sta
     assert!(err.to_string().contains("nextest-compile"), "{err}");
 }
 
-#[test]
-fn run_stage_with_hooks_brackets_nextest_and_closes_on_error() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn run_stage_with_hooks_brackets_nextest_and_closes_on_error() {
     if !posix_fixture_available() {
         return;
     }
@@ -1473,7 +1473,9 @@ fn run_stage_with_hooks_brackets_nextest_and_closes_on_error() {
     };
     let mut hooks = RecordingHooks::default();
     assert_eq!(
-        run_stage_with_hooks(&spawner, &nextest, &mut hooks).expect("ok"),
+        run_stage_with_hooks(&spawner, &nextest, &mut hooks)
+            .await
+            .expect("ok"),
         0
     );
     assert_eq!(hooks.events, ["before nextest", "after nextest"]);
@@ -1488,7 +1490,9 @@ fn run_stage_with_hooks_brackets_nextest_and_closes_on_error() {
             refuse,
             ..RecordingHooks::default()
         };
-        run_stage_with_hooks(&spawner, &nextest, &mut hooks).expect_err("stage start should fail");
+        run_stage_with_hooks(&spawner, &nextest, &mut hooks)
+            .await
+            .expect_err("stage start should fail");
         assert_eq!(hooks.events, ["before nextest", "after nextest"]);
     }
 }

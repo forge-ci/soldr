@@ -7,12 +7,12 @@ use crate::core::SoldrError;
 use std::process::Child;
 use std::time::Duration;
 
-pub(super) fn run_stage_group(
+pub(super) async fn run_stage_group(
     spawner: &impl StageSpawner,
     stages: &[&Stage],
 ) -> Result<i32, SoldrError> {
     if stages.len() == 1 {
-        return wait_one(spawner, spawner.spawn_stage(stages[0])?, stages[0]);
+        return wait_one(spawner, spawner.spawn_stage(stages[0])?, stages[0]).await;
     }
     let mut children = Vec::with_capacity(stages.len());
     for &stage in stages {
@@ -24,10 +24,10 @@ pub(super) fn run_stage_group(
             }
         }
     }
-    wait_parallel(spawner, &mut children)
+    wait_parallel(spawner, &mut children).await
 }
 
-fn wait_one(
+async fn wait_one(
     spawner: &impl StageSpawner,
     mut child: Child,
     stage: &Stage,
@@ -36,7 +36,7 @@ fn wait_one(
     let status = crate::platform::wait::wait_for(&mut child, crate::platform::wait::LONG_CHILD)?;
     report_status(stage, &child, status);
     let warnings = stderr_tap.finish();
-    let code = stage_exit_code(spawner, stage, status);
+    let code = stage_exit_code(spawner, stage, status).await;
     Ok(super::super::warning_gate::enforce_stage_warnings(
         &stage.name,
         code,
@@ -45,17 +45,18 @@ fn wait_one(
 }
 
 /// A stage's exit code after the soldr#3785 audit policy (soldr#4134).
-fn stage_exit_code(
+async fn stage_exit_code(
     spawner: &impl StageSpawner,
     stage: &Stage,
     status: std::process::ExitStatus,
 ) -> i32 {
-    super::super::audit_policy::effective_exit_code(&stage.name, exit_code(status), || {
+    super::super::audit_policy::effective_exit_code_async(&stage.name, exit_code(status), || {
         spawner.audit_finding_blocks(stage)
     })
+    .await
 }
 
-pub(super) fn wait_parallel(
+pub(super) async fn wait_parallel(
     spawner: &impl StageSpawner,
     children: &mut [(&Stage, Child)],
 ) -> Result<i32, SoldrError> {
@@ -84,19 +85,23 @@ pub(super) fn wait_parallel(
                 let (stage, child) = &mut children[index];
                 if let Some(status) = status {
                     complete += 1;
-                    let code = *codes[index].get_or_insert_with(|| {
+                    let code = if let Some(cached) = codes[index] {
+                        cached
+                    } else {
                         report_status(stage, child, status);
                         let warnings = taps[index]
                             .take()
                             .map(super::super::warning_gate::StderrTap::finish)
                             .unwrap_or_default();
-                        let base = stage_exit_code(spawner, stage, status);
-                        super::super::warning_gate::enforce_stage_warnings(
+                        let base = stage_exit_code(spawner, stage, status).await;
+                        let computed = super::super::warning_gate::enforce_stage_warnings(
                             &stage.name,
                             base,
                             &warnings,
-                        )
-                    });
+                        );
+                        codes[index] = Some(computed);
+                        computed
+                    };
                     (code != 0).then_some((child.id(), code))
                 } else {
                     None
@@ -110,7 +115,7 @@ pub(super) fn wait_parallel(
         if complete == children.len() {
             return Ok(0);
         }
-        std::thread::sleep(Duration::from_millis(20));
+        kernal_api::rt::tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 

@@ -146,9 +146,19 @@ fn dirty_tree_cannot_bind_evidence() {
             "fixture",
         ],
     );
-    assert!(clean_tree(temp.path()).unwrap().is_some());
+    assert!(
+        crate::cli_runtime::drive_sync(clean_tree(temp.path()), crate::platform::wait::PROBE)
+            .expect("drive")
+            .unwrap()
+            .is_some()
+    );
     std::fs::write(temp.path().join("untracked"), "dirty").unwrap();
-    assert!(clean_tree(temp.path()).unwrap().is_none());
+    assert!(
+        crate::cli_runtime::drive_sync(clean_tree(temp.path()), crate::platform::wait::PROBE)
+            .expect("drive")
+            .unwrap()
+            .is_none()
+    );
 }
 
 fn result(ok: bool, exit_code: Option<i32>) -> ResultRow {
@@ -299,7 +309,11 @@ fn execution_transports_verdict_keys_and_persists_each_outcome() {
             "fixture",
         ],
     );
-    let tree = clean_tree(repo.path()).unwrap().unwrap();
+    let tree =
+        crate::cli_runtime::drive_sync(clean_tree(repo.path()), crate::platform::wait::PROBE)
+            .expect("drive")
+            .unwrap()
+            .unwrap();
     let runner = state.path().join("soldr");
     for code in [0, 1, 75] {
         let script = format!("#!/bin/sh\nif [ \"$1\" != cargo ]; then exit 99; fi\nif [ -z \"$SOLDR_ATTEST_KEY_FILE\" ]; then exit 0; fi\nprintf 'existing-verdict-key' > \"$SOLDR_ATTEST_KEY_FILE\"\nexit {code}\n");
@@ -322,26 +336,30 @@ fn execution_transports_verdict_keys_and_persists_each_outcome() {
             },
         ];
         assert_eq!(
-            execute(
-                repo.path(),
-                vec![
-                    crate::lint_steps::PlannedStep::Cargo {
-                        label: "fmt".into(),
-                        args: vec!["fmt".into(), "--check".into()],
-                    },
-                    crate::lint_steps::PlannedStep::Python(crate::lint_steps::ExtraCommand {
-                        label: "python: ruff check".into(),
-                        program: runner.clone(),
-                        args: vec!["cargo".into()],
-                        cwd: repo.path().to_path_buf(),
-                    }),
-                ],
-                work,
-                tree.clone(),
-                state.path(),
-                &runner,
-                crate::front_door_policy::FrontDoorPolicy::default(),
+            crate::cli_runtime::drive_sync(
+                execute(
+                    repo.path(),
+                    vec![
+                        crate::lint_steps::PlannedStep::Cargo {
+                            label: "fmt".into(),
+                            args: vec!["fmt".into(), "--check".into()],
+                        },
+                        crate::lint_steps::PlannedStep::Python(crate::lint_steps::ExtraCommand {
+                            label: "python: ruff check".into(),
+                            program: runner.clone(),
+                            args: vec!["cargo".into()],
+                            cwd: repo.path().to_path_buf(),
+                        }),
+                    ],
+                    work,
+                    tree.clone(),
+                    state.path(),
+                    &runner,
+                    crate::front_door_policy::FrontDoorPolicy::default(),
+                ),
+                crate::platform::wait::PROBE,
             )
+            .expect("drive")
             .unwrap(),
             code
         );
@@ -453,6 +471,30 @@ fn committed_attestation_repo() -> kernal_api::fs::TemporaryDirectory {
     repo
 }
 
+fn drive_execute(
+    root: &Path,
+    normal_steps: Vec<PlannedStep>,
+    work: Vec<Work>,
+    tree: String,
+    dir: &Path,
+    soldr: &Path,
+) -> i32 {
+    crate::cli_runtime::drive_sync(
+        execute(
+            root,
+            normal_steps,
+            work,
+            tree,
+            dir,
+            soldr,
+            crate::front_door_policy::FrontDoorPolicy::default(),
+        ),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive")
+    .unwrap()
+}
+
 #[test]
 fn attestation_deduplicates_and_overlaps_disjoint_trees() {
     if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
@@ -462,7 +504,11 @@ fn attestation_deduplicates_and_overlaps_disjoint_trees() {
     let _parallelism = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrLintParallelism, "2");
     let repo = committed_attestation_repo();
     let state = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    let tree = clean_tree(repo.path()).unwrap().unwrap();
+    let tree =
+        crate::cli_runtime::drive_sync(clean_tree(repo.path()), crate::platform::wait::PROBE)
+            .expect("drive")
+            .unwrap()
+            .unwrap();
     let runner = state.path().join("soldr");
     write_overlap_runner(&runner);
     let make_work = |id: &str, args: &[&str]| Work {
@@ -483,16 +529,14 @@ fn attestation_deduplicates_and_overlaps_disjoint_trees() {
         args: work[0].args.clone(),
     }];
     assert_eq!(
-        execute(
+        drive_execute(
             repo.path(),
             normal,
             work,
             tree.clone(),
             state.path(),
-            &runner,
-            crate::front_door_policy::FrontDoorPolicy::default(),
-        )
-        .unwrap(),
+            &runner
+        ),
         0
     );
     let json: serde_json::Value =
@@ -510,16 +554,14 @@ fn attestation_deduplicates_and_overlaps_disjoint_trees() {
     std::fs::write(&runner, "#!/bin/sh\nexit 0\n").unwrap();
     let no_key = vec![make_work("no-key", &["fmt"])];
     assert_eq!(
-        execute(
+        drive_execute(
             repo.path(),
             Vec::new(),
             no_key,
             tree.clone(),
             fresh.path(),
             &runner,
-            crate::front_door_policy::FrontDoorPolicy::default(),
-        )
-        .unwrap(),
+        ),
         1
     );
     let json: serde_json::Value =
@@ -531,16 +573,14 @@ fn attestation_deduplicates_and_overlaps_disjoint_trees() {
     std::fs::write(&runner, "#!/bin/sh\nprintf 'changed' >> tracked.txt\n").unwrap();
     let work = vec![make_work("mutating", &["fmt"])];
     assert_eq!(
-        execute(
+        drive_execute(
             repo.path(),
             Vec::new(),
             work,
             tree.clone(),
             changed.path(),
             &runner,
-            crate::front_door_policy::FrontDoorPolicy::default(),
-        )
-        .unwrap(),
+        ),
         3
     );
     assert!(!changed.path().join(format!("{tree}.json")).exists());

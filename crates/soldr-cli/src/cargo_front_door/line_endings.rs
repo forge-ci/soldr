@@ -14,8 +14,8 @@ use std::sync::LazyLock;
 static REPO_RESULTS: LazyLock<Mutex<BTreeMap<PathBuf, Option<CrlfCheckoutSetting>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-pub(super) fn maybe_emit_crlf_warning(repo_root: &Path) {
-    let Some(setting) = crlf_setting_to_warn_once(repo_root) else {
+pub(super) async fn maybe_emit_crlf_warning(repo_root: &Path) {
+    let Some(setting) = crlf_setting_to_warn_once(repo_root).await else {
         return;
     };
     eprintln!(
@@ -24,15 +24,21 @@ pub(super) fn maybe_emit_crlf_warning(repo_root: &Path) {
     );
 }
 
-fn crlf_setting_to_warn_once(repo_root: &Path) -> Option<CrlfCheckoutSetting> {
+async fn crlf_setting_to_warn_once(repo_root: &Path) -> Option<CrlfCheckoutSetting> {
     let key = repo_root
         .canonicalize()
         .unwrap_or_else(|_| repo_root.to_path_buf());
+    {
+        let results = REPO_RESULTS.lock();
+        if results.contains_key(&key) {
+            return None;
+        }
+    }
+    let setting = crate::core::git::crlf_checkout_setting(repo_root).await;
     let mut results = REPO_RESULTS.lock();
     if results.contains_key(&key) {
         return None;
     }
-    let setting = crate::core::git::crlf_checkout_setting(repo_root);
     results.insert(key, setting);
     setting
 }
@@ -77,23 +83,34 @@ mod tests {
         repo
     }
 
-    #[test]
-    fn crlf_probe_runs_once_for_lexical_aliases_of_a_repo() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn crlf_probe_runs_once_for_lexical_aliases_of_a_repo() {
         let repo = init_repo_with_autocrlf("true");
         let nested = repo.path().join("nested");
         std::fs::create_dir_all(&nested).expect("nested directory");
 
         assert_eq!(
-            crlf_setting_to_warn_once(repo.path()),
+            crlf_setting_to_warn_once(repo.path()).await,
             Some(CrlfCheckoutSetting::AutoCrlf)
         );
-        assert_eq!(crlf_setting_to_warn_once(&nested.join("..")), None);
+        assert_eq!(crlf_setting_to_warn_once(&nested.join("..")).await, None);
     }
 
-    #[test]
-    fn no_warning_probe_result_is_cached_for_the_process() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn maybe_emit_crlf_warning_works_inside_active_tokio_runtime() {
+        // RED -> GREEN regression for soldr#5548: cargo_front_door runs inside
+        // soldr_main's outer Tokio runtime, so CRLF probing must await directly
+        // rather than calling cli_runtime::drive_sync (which panics on nesting).
+        let repo = init_repo_with_autocrlf("true");
+        maybe_emit_crlf_warning(repo.path()).await;
+        // Second call hits the process cache and returns immediately without panicking.
+        assert_eq!(crlf_setting_to_warn_once(repo.path()).await, None);
+    }
+
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn no_warning_probe_result_is_cached_for_the_process() {
         let repo = init_repo_with_autocrlf("input");
-        assert_eq!(crlf_setting_to_warn_once(repo.path()), None);
+        assert_eq!(crlf_setting_to_warn_once(repo.path()).await, None);
 
         let config = std::process::Command::new("git")
             .arg("-C")
@@ -102,7 +119,7 @@ mod tests {
             .status()
             .expect("git config");
         assert!(config.success());
-        assert_eq!(crlf_setting_to_warn_once(repo.path()), None);
+        assert_eq!(crlf_setting_to_warn_once(repo.path()).await, None);
     }
 
     #[test]
