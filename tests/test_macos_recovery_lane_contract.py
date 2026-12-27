@@ -202,6 +202,19 @@ def test_recovery_replay_keeps_partition_routing_and_guest_diagnostics() -> None
         "name: target-run-${{ inputs.target }}-${{ matrix.replay.label }}-recovery-diagnostics"
         in target_run
     )
+    # soldr#5450: verification runs even when the guest step fails and names the artifact.
+    verify_block = target_run.split(
+        "- name: Verify the collected Recovery guest results", 1
+    )[1].split("- name: Upload Recovery guest diagnostics", 1)[0]
+    assert (
+        "if: ${{ always() && inputs.target_execution == 'x86_64-recovery' }}"
+        in verify_block
+    )
+    assert (
+        "--diagnostic-artifact 'target-run-${{ inputs.target }}-${{ matrix.replay.label }}-recovery-diagnostics'"
+        in verify_block
+    )
+    assert "--guest-step-outcome '${{ steps.macos.outcome }}'" in verify_block
 
 
 def test_recovery_lane_records_the_executor_contract_as_diagnostics() -> None:

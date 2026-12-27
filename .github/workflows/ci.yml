@@ -774,6 +774,18 @@ jobs:
           --source .
           --timeout 900
           --require-free-threaded
+          --log-dir "${{ runner.temp }}/source-wheel-shim-soldr-logs"
+          --artifact-name "source-wheel-shim-soldr-logs-${{ matrix.name }}"
+          --target "x86_64-pc-windows-msvc"
+
+      - name: Upload source-wheel shim Soldr logs
+        if: ${{ always() && runner.os == 'Windows' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: source-wheel-shim-soldr-logs-${{ matrix.name }}
+          path: ${{ runner.temp }}/source-wheel-shim-soldr-logs
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Linux builds the macOS target archives. Explicit ci-test/ci-full and
   # exact-SHA release validation replay them on hosted native macOS runners.

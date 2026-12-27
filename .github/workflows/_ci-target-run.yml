@@ -794,13 +794,15 @@ jobs:
           run: ${{ steps.recovery_guest_script.outputs.script }}
 
       - name: Verify the collected Recovery guest results
-        if: ${{ inputs.target_execution == 'x86_64-recovery' }}
+        if: ${{ always() && inputs.target_execution == 'x86_64-recovery' }}
         shell: bash
         run: |
           set -euo pipefail
           python ci/macos_recovery_run.py verify-collected \
             --collected '${{ steps.macos.outputs.workdir }}/collected' \
             --guest-exit-code '${{ steps.macos.outputs.exit-code }}' \
+            --guest-step-outcome '${{ steps.macos.outcome }}' \
+            --diagnostic-artifact 'target-run-${{ inputs.target }}-${{ matrix.replay.label }}-recovery-diagnostics' \
             --manifest ci/target-run-ownership.json \
             --repo-root "$GITHUB_WORKSPACE" \
             --target '${{ inputs.target }}' \
