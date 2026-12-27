@@ -41,6 +41,7 @@ pub mod strip_target;
 pub mod target_inventory;
 pub mod target_lease;
 pub mod target_registry;
+pub mod tools;
 pub mod trash_gc;
 pub mod verdict_gc;
 pub mod zstd_level;

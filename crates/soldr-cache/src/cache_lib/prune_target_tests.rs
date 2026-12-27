@@ -690,21 +690,8 @@ fn never_traverses_or_deletes_symlinked_subdirectories() {
     let dylint_libs = dylint_dir.join("libraries");
     let linked_profile = target.join("linked-profile");
 
-    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        for link in [&dylint_libs, &linked_profile] {
-            let status = std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(link)
-                .arg(&external)
-                .status()
-                .unwrap();
-            assert!(status.success(), "create junction");
-        }
-    } else {
-        crate::platform::fs::links::create(&external.to_string_lossy(), &dylint_libs, true)
-            .unwrap();
-        crate::platform::fs::links::create(&external.to_string_lossy(), &linked_profile, true)
-            .unwrap();
+    for link in [&dylint_libs, &linked_profile] {
+        crate::cache_lib::tools::fs_fixture::create_test_dir_link(&external, link);
     }
 
     let report = prune_target(&PruneTargetOptions {

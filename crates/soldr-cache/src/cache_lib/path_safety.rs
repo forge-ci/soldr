@@ -130,19 +130,7 @@ mod tests {
         std::fs::create_dir_all(&boundary).unwrap();
         std::fs::create_dir_all(&external).unwrap();
         let linked = boundary.join("linked");
-        // Unix: a plain symlink. Windows: a directory junction via
-        // `cmd mklink /J` (junctions need no Developer Mode).
-        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-            let status = std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(&linked)
-                .arg(&external)
-                .status()
-                .unwrap();
-            assert!(status.success(), "create test junction");
-        } else {
-            crate::platform::fs::links::create(&external.to_string_lossy(), &linked, true).unwrap();
-        }
+        crate::cache_lib::tools::fs_fixture::create_test_dir_link(&external, &linked);
         assert!(validate_owned_directory(&boundary, &linked).is_err());
     }
 }
