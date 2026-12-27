@@ -449,6 +449,35 @@ def test_success_path_returns_zero_without_error_annotation(
     )
 
 
+def test_isolated_cache_env_isolates_zccache_and_scrubs_outer_soldr_env(
+    tmp_path: Path,
+) -> None:
+    """Hunter 3 P1: scrub outer setup-soldr wrapper/daemon keys alongside ZCCACHE_CACHE_DIR."""
+    cache_dir = tmp_path / "soldr-cache"
+    env = MODULE.isolated_cache_env(
+        cache_dir,
+        {
+            "PATH": "/tools",
+            "SOLDR_CACHE_DIR": "/opt/forge-cache/soldr",
+            "ZCCACHE_CACHE_DIR": "/opt/forge-cache/zccache",
+            "RUSTC_WRAPPER": "/setup-soldr/shims/rustc",
+            "RUSTC_WORKSPACE_WRAPPER": "/setup-soldr/shims/workspace-rustc",
+            "SOLDR_BROKER_SERVICE": "outer-broker-route",
+            "SOLDR_INTERNAL_DAEMON_EXE": "/setup-soldr/soldr-daemon",
+        },
+    )
+    assert env["PATH"] == "/tools"
+    assert env["SOLDR_CACHE_DIR"] == str(cache_dir)
+    assert env["ZCCACHE_CACHE_DIR"] == str(cache_dir / "cache" / "zccache")
+    for scrubbed in (
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "SOLDR_BROKER_SERVICE",
+        "SOLDR_INTERNAL_DAEMON_EXE",
+    ):
+        assert scrubbed not in env, scrubbed
+
+
 def test_ci_workflow_publishes_source_wheel_shim_logs_after_step() -> None:
     ci_text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     smoke_step = workflow_step(

@@ -916,11 +916,19 @@ def emit_failure_diagnostics(
             pass
 
 
+_OUTER_SOLDR_ENV_KEYS: tuple[EnvKey, ...] = (
+    EnvKey.RUSTC_WRAPPER,
+    EnvKey.RUSTC_WORKSPACE_WRAPPER,
+    EnvKey.SOLDR_BROKER_SERVICE,
+    EnvKey.SOLDR_INTERNAL_DAEMON_EXE,
+)
+
+
 def isolated_cache_env(
     cache_dir: Path,
     base: Mapping[str, str] | None = None,
 ) -> MappingProxyType[str, str]:
-    """Isolate both SOLDR_CACHE_DIR and ZCCACHE_CACHE_DIR under `cache_dir`."""
+    """Isolate SOLDR_CACHE_DIR + ZCCACHE_CACHE_DIR and scrub outer wrapper/daemon env."""
     return MappingProxyType(
         _env.child_env(
             base,
@@ -928,6 +936,7 @@ def isolated_cache_env(
                 EnvKey.SOLDR_CACHE_DIR: str(cache_dir),
                 EnvKey.ZCCACHE_CACHE_DIR: str(cache_dir / "cache" / "zccache"),
             },
+            remove=_OUTER_SOLDR_ENV_KEYS,
         )
     )
 
