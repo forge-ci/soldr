@@ -514,10 +514,20 @@ def test_owner_attestation_checks_the_exact_head(
         assert "::warning::" not in result.stdout
         assert not summary.exists()
     else:
-        assert output.read_text(encoding="utf-8") == "verified=false\n"
+        out_map = dict(
+            line.split("=", 1)
+            for line in output.read_text(encoding="utf-8").splitlines()
+            if "=" in line
+        )
+        assert out_map["verified"] == "false"
+        assert out_map.get("reason")
         warning = "UNATTESTED: running hosted soldr lint"
         assert f"::warning::{warning}" in result.stdout
         assert warning in summary.read_text(encoding="utf-8")
+        assert "./push" in result.stdout
+        assert "./push" in summary.read_text(encoding="utf-8")
+        assert "Ci-Attestation:" not in result.stdout
+        assert "Ci-Attestation:" not in summary.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -626,5 +636,41 @@ def test_owner_attestation_accepts_rust_unchanged_only_fail_closed(
         text=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    expected = "verified=true\n" if accepted else "verified=false\n"
-    assert output.read_text(encoding="utf-8") == expected
+    out_map = dict(
+        line.split("=", 1)
+        for line in output.read_text(encoding="utf-8").splitlines()
+        if "=" in line
+    )
+    assert out_map["verified"] == ("true" if accepted else "false")
+    if not accepted:
+        assert out_map.get("reason")
+
+
+def test_ci_pre_and_ci_wire_owner_attestation_reason_output() -> None:
+    """soldr#5453: verify ci-pre.yml (#5436) and ci.yml forward the sanitized
+    rejection reason into hosted lint fallback diagnostics."""
+    pre_doc = yaml.safe_load((WORKFLOWS / "ci-pre.yml").read_text(encoding="utf-8"))
+    pre_on = pre_doc.get("on", pre_doc.get(True))
+    assert (
+        pre_on["workflow_call"]["outputs"]["reason"]["value"]
+        == "${{ jobs.owner-attestation.outputs.reason }}"
+    )
+    assert (
+        pre_doc["jobs"]["owner-attestation"]["outputs"]["reason"]
+        == "${{ steps.verify.outputs.reason }}"
+    )
+    ci_doc = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    assert (
+        ci_doc["jobs"]["ci-mode"]["outputs"]["owner_attestation_reason"]
+        == "${{ steps.verify.outputs.reason }}"
+    )
+    build_step = next(
+        step
+        for step in ci_doc["jobs"]["lint"]["steps"]
+        if step.get("name") == "Build Soldr for hosted attestation"
+    )
+    assert (
+        build_step["env"]["OWNER_ATTESTATION_REASON"]
+        == "${{ needs.ci-mode.outputs.owner_attestation_reason }}"
+    )
+    assert "owner-attestation-reason.txt" in build_step["run"]

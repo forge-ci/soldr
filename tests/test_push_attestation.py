@@ -24,24 +24,174 @@ def test_obs_rust_emit_v1_schema() -> None:
 
 
 def test_incomplete_emit_refuses_required_attestation(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     push = load_script_module("ci/push_prooft.py", "push_attestation_contract")
+    sha = "a" * 40
+    bundle_json = (
+        '{"v":1,"attestations":[{"gate":"general/all/lint-policy",'
+        '"stamp":"0123456789abcdef0123456789abcdef"}]}'
+    )
 
     def emit(argv: list[str], *, cwd: Path, timeout: float) -> SimpleNamespace:
-        assert argv == ["prooft", "emit", "a" * 40]
+        assert argv == ["prooft", "emit", sha]
         assert cwd == tmp_path
         assert timeout == 30
-        return SimpleNamespace(
-            ok=True,
-            stdout='{"v":1,"attestations":[{"gate":"general/all/lint-policy"}]}',
-        )
+        return SimpleNamespace(ok=True, stdout=bundle_json, stderr="", returncode=0)
 
     monkeypatch.setitem(sys.modules, "ci_lint.proc", SimpleNamespace(run_captured=emit))
     required = {"general/all/lint-policy", "python/all/ruff-check"}
-    assert not push.check_emitted(tmp_path, "a" * 40, required, strict=False)
+    assert not push.check_emitted(tmp_path, sha, required, strict=False)
+    captured = capsys.readouterr()
+    assert "0123456789abcdef0123456789abcdef" not in captured.out
+    assert "0123456789abcdef0123456789abcdef" not in captured.err
+    assert sha[:12] in captured.err
+    assert f"prooft verify {sha}" in captured.err
     with pytest.raises(ValueError, match=r"python/all/ruff-check"):
-        push.check_emitted(tmp_path, "a" * 40, required, strict=True)
+        push.check_emitted(tmp_path, sha, required, strict=True)
+
+
+def test_emit_stdout_only_failure_preserves_cause_sha_and_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5453: stdout-only `prooft emit` failure is preserved, not discarded."""
+    push = load_script_module("ci/push_prooft.py", "push_attestation_stdout_fail")
+    sha = "b" * 40
+    monkeypatch.setitem(
+        sys.modules,
+        "ci_lint.proc",
+        SimpleNamespace(
+            run_captured=lambda *_a, **_k: SimpleNamespace(
+                ok=False,
+                stdout="error: commit trailer missing for lane rust\n",
+                stderr="",
+                returncode=2,
+            )
+        ),
+    )
+
+    result = push.read_back(tmp_path, sha, {"rust/all/unchanged"}, strict=True)
+
+    assert result is None
+    err = capsys.readouterr().err
+    assert "commit trailer missing for lane rust" in err
+    assert sha[:12] in err
+    assert f"prooft verify {sha}" in err
+    assert "nothing was pushed" in err
+
+
+def test_emit_empty_streams_reports_exit_status_and_safe_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5453: empty stdout and stderr report explicit empty-stream diagnosis."""
+    push = load_script_module("ci/push_prooft.py", "push_attestation_empty_fail")
+    sha = "c" * 40
+    monkeypatch.setitem(
+        sys.modules,
+        "ci_lint.proc",
+        SimpleNamespace(
+            run_captured=lambda *_a, **_k: SimpleNamespace(
+                ok=False,
+                stdout="",
+                stderr="   \n",
+                returncode=3,
+            )
+        ),
+    )
+
+    result = push.read_back(tmp_path, sha, {"rust/all/unchanged"}, strict=True)
+
+    assert result is None
+    err = capsys.readouterr().err
+    assert "exit 3" in err
+    assert "empty stdout and stderr" in err
+    assert sha[:12] in err
+    assert f"prooft verify {sha}" in err
+    assert "nothing was pushed" in err
+
+
+def test_emit_sensitive_and_verbose_output_is_bounded_and_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5453: sensitive tokens, PEM keys, and proof blobs are redacted and bounded."""
+    push = load_script_module("ci/push_prooft.py", "push_attestation_sensitive")
+    sha = "d" * 40
+    sensitive_stderr = (
+        "prooft failed: token=ghp_superSecretToken1234567890 "
+        "Authorization: Bearer topSecretBearerValue999 "
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0\n-----END PRIVATE KEY----- "
+        '{"v":1,"attestations":[{"gate":"rust/all/unchanged","stamp":"0123456789abcdef0123456789abcdef"}]} '
+        + ("detail " * 400)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "ci_lint.proc",
+        SimpleNamespace(
+            run_captured=lambda *_a, **_k: SimpleNamespace(
+                ok=False,
+                stdout="",
+                stderr=sensitive_stderr,
+                returncode=1,
+            )
+        ),
+    )
+
+    result = push.read_back(tmp_path, sha, {"rust/all/unchanged"}, strict=True)
+
+    assert result is None
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = captured.err
+    assert "ghp_superSecretToken1234567890" not in err
+    assert "topSecretBearerValue999" not in err
+    assert "MIIEvQIBADANBgkqhkiG9w0" not in err
+    assert "0123456789abcdef0123456789abcdef" not in err
+    assert "[redacted]" in err
+    assert "[redacted-proof-blob]" in err
+    assert sha[:12] in err
+    assert f"prooft verify {sha}" in err
+    assert "nothing was pushed" in err
+    assert len(err) < 800
+
+
+def test_emit_invalid_json_fails_without_dumping_raw_stdout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5453: invalid JSON on ok=True never dumps raw stdout or proof blobs."""
+    push = load_script_module("ci/push_prooft.py", "push_attestation_bad_json")
+    sha = "e" * 40
+    monkeypatch.setitem(
+        sys.modules,
+        "ci_lint.proc",
+        SimpleNamespace(
+            run_captured=lambda *_a, **_k: SimpleNamespace(
+                ok=True,
+                stdout='{"v":1,"signature":"RAW_SECRET_SIG_DO_NOT_LEAK"',
+                stderr="",
+                returncode=0,
+            )
+        ),
+    )
+
+    result = push.read_back(tmp_path, sha, {"rust/all/unchanged"}, strict=True)
+
+    assert result is None
+    captured = capsys.readouterr()
+    assert "RAW_SECRET_SIG_DO_NOT_LEAK" not in captured.out
+    assert "RAW_SECRET_SIG_DO_NOT_LEAK" not in captured.err
+    assert "invalid JSON" in captured.err
+    assert sha[:12] in captured.err
+    assert f"prooft verify {sha}" in captured.err
 
 
 def test_ci_signing_requires_oidc(

@@ -688,8 +688,65 @@ def run_captured(argv: list[str]) -> Captured:
 
 # The console excerpt on failure: long enough to diagnose a small check from
 # the lane log alone, bounded so one runaway child cannot flood it. The
-# complete output goes to a durable file instead (soldr#3564).
+# complete output goes to a durable file instead (soldr#3564). When saving the
+# full log fails, keep a bounded head excerpt (first actionable diagnostic)
+# plus the tail inline and never direct users to a missing log path (soldr#5453).
 LOG_TAIL_CHARS = 20000
+LOG_HEAD_CHARS = 4000
+LOG_ACTIONABLE_CHARS = 2000
+
+_ACTIONABLE_DIAGNOSTIC_RE = re.compile(
+    r"(?i)(?:^|\b)(?:error(?:\[[^\]]+\])?:|fail(?:ed)?:|traceback\b|"
+    r"assertionerror\b|exception:|fatal:|panic(?:ked)?\b|violation\b)"
+)
+_ATTESTATION_REDACTED_RE = re.compile(
+    r"(?is)"
+    r"-----BEGIN [^-]+-----.*?-----END [^-]+-----"
+    r"|Ci-(?:Remote-)?Attestation:\s*[^\r\n]*"
+    r"|\{[^}\r\n]*(?:signature|stamp|evidence|attestations|parents|tree)[^}\r\n]*\}?"
+    r"|\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,})\b"
+    r"|\bauthorization\s*[:=]\s*(?:(?:Bearer|Basic|Token)\s+)?['\"]?[^\s,'\";}]{4,}['\"]?"
+    r"|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"
+    r"|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"
+    r"|\b(?:signature|sig|stamp|evidence|token|secret|password|"
+    r"private_key|api_key|access_key|id_token)\s*[:=]\s*['\"]?[^\s,'\";}]{4,}['\"]?"
+    r"|\b[0-9a-fA-F]{32,}\b"
+)
+_HOSTED_ATTESTATION_REASON_REL = (
+    Path("soldr-hosted-lint") / "owner-attestation-reason.txt"
+)
+_HOSTED_FALLBACK_DESC = (
+    "hosted soldr lint (ci.yml:lint -> ci/local_gate.py --lane lint)"
+)
+_REGENERATE_PROOF_CMD = "./push --prove-only (or ./push)"
+
+
+class LogPersistStatus(Enum):
+    """Whether a failed check's complete output was saved to disk."""
+
+    SAVED = "saved"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True)
+class PreparedLogDir:
+    path: Path | None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class PersistedLog:
+    status: LogPersistStatus
+    path: Path | None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class HostedAttestationNotice:
+    revision: str
+    detail: str
+    fallback: str
+    regenerate_cmd: str
 
 
 def _git_dir() -> Path | None:
@@ -713,6 +770,40 @@ def _git_dir() -> Path | None:
     return path if path.is_dir() else None
 
 
+def _head_sha() -> str:
+    proc = run_captured(["git", "rev-parse", "HEAD"])
+    if proc.returncode != 0:
+        return ""
+    return next((ln.strip() for ln in proc.output.splitlines() if ln.strip()), "")
+
+
+def _prepare_log_dir_detail() -> PreparedLogDir:
+    run_id = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(3)}"
+    reason = "no git directory resolved"
+    git_dir = _git_dir()
+    if git_dir is not None:
+        try:
+            run_dir = git_dir / "local-gate" / "logs" / run_id
+            run_dir.mkdir(parents=True, exist_ok=True)
+            return PreparedLogDir(path=run_dir)
+        except OSError as exc:
+            reason = f"cannot write under {git_dir}/local-gate/logs ({exc})"
+    try:
+        fallback = Path(tempfile.mkdtemp(prefix="soldr-local-gate-logs-"))
+    except OSError as exc:
+        err = f"{reason}; no temp dir either ({exc})"
+        print(
+            f"local gate: warning: {err}; failed-check output will not be persisted",
+            file=sys.stderr,
+        )
+        return PreparedLogDir(path=None, error=err)
+    print(
+        f"local gate: warning: {reason}; failed-check logs go to {fallback}",
+        file=sys.stderr,
+    )
+    return PreparedLogDir(path=fallback)
+
+
 def prepare_log_dir() -> Path | None:
     """This run's directory for complete failed-check logs (soldr#3564).
 
@@ -725,41 +816,19 @@ def prepare_log_dir() -> Path | None:
     fixed here, so the gate reports where it cannot write one rather than
     crashing over its own diagnostics.
     """
-    run_id = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(3)}"
-    reason = "no git directory resolved"
-    git_dir = _git_dir()
-    if git_dir is not None:
-        try:
-            run_dir = git_dir / "local-gate" / "logs" / run_id
-            run_dir.mkdir(parents=True, exist_ok=True)
-            return run_dir
-        except OSError as exc:
-            reason = f"cannot write under {git_dir}/local-gate/logs ({exc})"
-    try:
-        fallback = Path(tempfile.mkdtemp(prefix="soldr-local-gate-logs-"))
-    except OSError as exc:
-        print(
-            f"local gate: warning: {reason}; no temp dir either ({exc}); "
-            "failed-check output will not be persisted",
-            file=sys.stderr,
+    return _prepare_log_dir_detail().path
+
+
+def _persist_failed_log_detail(
+    prepared: PreparedLogDir, result: Result
+) -> PersistedLog:
+    if prepared.path is None:
+        return PersistedLog(
+            status=LogPersistStatus.UNAVAILABLE,
+            path=None,
+            error=prepared.error or "no writable log directory",
         )
-        return None
-    print(
-        f"local gate: warning: {reason}; failed-check logs go to {fallback}",
-        file=sys.stderr,
-    )
-    return fallback
-
-
-def persist_failed_log(log_dir: Path, result: Result) -> Path | None:
-    """Write the check's COMPLETE output to `log_dir` and return the path.
-
-    The console prints only a bounded tail of the same text; this file is the
-    whole capture with a provenance header, so a failure diagnosable only
-    from its first pages (a lost assertion above 20 KB of test output) stays
-    diagnosable. None when the write fails -- a missing log is warned about,
-    never allowed to change the gate's exit code.
-    """
+    log_dir = prepared.path
     slug = re.sub(r"[^A-Za-z0-9._-]+", "_", result.check.name).strip("._-") or "check"
     path = log_dir / f"{slug}.log"
     counter = 2
@@ -777,32 +846,99 @@ def persist_failed_log(log_dir: Path, result: Result) -> Path | None:
         log_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(header + result.output, encoding="utf-8")
     except OSError as exc:
-        print(f"local gate: warning: cannot persist {path} ({exc})", file=sys.stderr)
-        return None
-    return path
+        err = f"cannot persist {path} ({exc})"
+        print(f"local gate: warning: {err}", file=sys.stderr)
+        return PersistedLog(status=LogPersistStatus.UNAVAILABLE, path=None, error=err)
+    return PersistedLog(status=LogPersistStatus.SAVED, path=path)
+
+
+def persist_failed_log(log_dir: Path, result: Result) -> Path | None:
+    """Write the check's COMPLETE output to `log_dir` and return the path.
+
+    The console prints only a bounded tail of the same text; this file is the
+    whole capture with a provenance header, so a failure diagnosable only
+    from its first pages (a lost assertion above 20 KB of test output) stays
+    diagnosable. None when the write fails -- a missing log is warned about,
+    never allowed to change the gate's exit code.
+    """
+    return _persist_failed_log_detail(PreparedLogDir(path=log_dir), result).path
+
+
+def _first_actionable_excerpt(
+    middle: str, *, max_chars: int = LOG_ACTIONABLE_CHARS
+) -> str | None:
+    lines = middle.splitlines()
+    for idx, line in enumerate(lines):
+        if _ACTIONABLE_DIAGNOSTIC_RE.search(line):
+            joined = "\n".join(lines[idx:]).strip()
+            if not joined:
+                return None
+            if len(joined) > max_chars:
+                return (
+                    joined[:max_chars].rstrip() + "\n... (diagnostic excerpt truncated)"
+                )
+            return joined
+    return None
+
+
+def format_failure_lines(result: Result, persisted: PersistedLog) -> tuple[str, ...]:
+    """Build bounded, truthful console lines for one failed check (soldr#5453)."""
+    command = " ".join(result.check.argv)
+    lines: list[str] = [
+        f"\n===== FAIL: {result.check.name} (exit {result.code}) =====",
+        f"$ {command}",
+    ]
+    body = result.output.rstrip()
+    if persisted.status is LogPersistStatus.SAVED and persisted.path is not None:
+        lines.append(f"full log: {persisted.path}")
+        if len(body) > LOG_TAIL_CHARS:
+            lines.append(
+                f"(console tail: last {LOG_TAIL_CHARS} of {len(body)} chars;"
+                " the complete output is in the full log above)"
+            )
+        lines.append(body[-LOG_TAIL_CHARS:])
+        return tuple(lines)
+
+    write_error = persisted.error or "log directory unavailable"
+    lines.append(f"full log: unavailable ({write_error})")
+    if len(body) <= LOG_TAIL_CHARS:
+        lines.append(body)
+        return tuple(lines)
+    if len(body) <= LOG_HEAD_CHARS + LOG_TAIL_CHARS:
+        lines.append(
+            f"(full log unavailable: {write_error}; showing all {len(body)} chars inline)"
+        )
+        lines.append(body)
+        return tuple(lines)
+
+    head = body[:LOG_HEAD_CHARS]
+    middle = body[LOG_HEAD_CHARS : len(body) - LOG_TAIL_CHARS]
+    tail = body[-LOG_TAIL_CHARS:]
+    lines.append(
+        f"(full log unavailable: {write_error}; showing first {len(head)} chars"
+        f" and last {LOG_TAIL_CHARS} of {len(body)} chars; re-run `$ {command}`"
+        " to capture complete output)"
+    )
+    lines.append(head)
+    actionable = _first_actionable_excerpt(middle)
+    if actionable is not None:
+        lines.append("... (first actionable diagnostic from omitted middle) ...")
+        lines.append(actionable)
+    lines.append(
+        f"... ({len(middle)} chars omitted; full log could not be saved: {write_error}) ..."
+    )
+    lines.append(tail)
+    return tuple(lines)
 
 
 def _print_failures(failed: list[Result]) -> None:
-    """Report every failed check: its exact durable log path, then the
-    bounded tail of its output (soldr#3564). The tail is labeled as a tail
-    rather than presented as the full output, and a log that could not be
-    written is named instead of silently omitted."""
-    log_dir = prepare_log_dir() if failed else None
+    """Report every failed check: its exact durable log path when saved, or a
+    bounded head + tail excerpt with the write error when saving fails (soldr#3564, #5453)."""
+    prepared = _prepare_log_dir_detail() if failed else PreparedLogDir(path=None)
     for result in failed:
-        log_path = persist_failed_log(log_dir, result) if log_dir is not None else None
-        print(f"\n===== FAIL: {result.check.name} (exit {result.code}) =====")
-        print(f"$ {' '.join(result.check.argv)}")
-        if log_path is not None:
-            print(f"full log: {log_path}")
-        else:
-            print("full log: unavailable (see warning on stderr)")
-        tail = result.output.rstrip()
-        if len(tail) > LOG_TAIL_CHARS:
-            print(
-                f"(console tail: last {LOG_TAIL_CHARS} of {len(tail)} chars;"
-                " the complete output is in the full log above)"
-            )
-        print(tail[-LOG_TAIL_CHARS:])
+        persisted = _persist_failed_log_detail(prepared, result)
+        for line in format_failure_lines(result, persisted):
+            print(line)
 
 
 def tool_version(tool: str) -> tuple[int, ...] | None:
@@ -913,9 +1049,12 @@ def report_results(
     failed = [r for r in results if r.code != 0 and not _not_applicable(r)]
     _print_failures(failed)
     total = time.monotonic() - start
+    failed_part = (
+        f", failed: {', '.join(r.check.name for r in failed)}" if failed else ""
+    )
     print(
         f"\nlocal gate ({lane_wire(lane)}): {len(results) - len(failed) - len(skipped)}/{len(results)} passed"
-        f"{f', {len(skipped)} not applicable here' if skipped else ''} in {total:.0f}s"
+        f"{f', {len(skipped)} not applicable here' if skipped else ''}{failed_part} in {total:.0f}s"
     )
     if failed or (hosted_attestation and skipped):
         return 1
@@ -1038,6 +1177,72 @@ def _select_lane_checks(
             assert_never(selector)
 
 
+def sanitize_hosted_attestation_detail(raw: str, *, max_chars: int = 320) -> str:
+    """Remove raw receipts, signatures, and secrets from hosted fallback details."""
+    cleaned = _ATTESTATION_REDACTED_RE.sub("[redacted]", raw)
+    collapsed = " ".join(cleaned.split())
+    if len(collapsed) > max_chars:
+        return collapsed[:max_chars].rstrip() + "..."
+    return collapsed
+
+
+def _read_hosted_attestation_reason() -> str:
+    runner_temp = _env.get(EnvKey.RUNNER_TEMP, "").strip()
+    if not runner_temp:
+        return ""
+    reason_file = Path(runner_temp) / _HOSTED_ATTESTATION_REASON_REL
+    try:
+        if reason_file.is_file():
+            return sanitize_hosted_attestation_detail(
+                reason_file.read_text(encoding="utf-8")
+            )
+    except OSError:
+        return ""
+    return ""
+
+
+def build_hosted_attestation_notice(
+    *, revision: str | None = None, detail: str | None = None
+) -> HostedAttestationNotice:
+    rev = (
+        revision.strip()
+        if revision is not None
+        else (_env.get(EnvKey.GITHUB_SHA, "").strip() or _head_sha() or "unknown")
+    )
+    raw_detail = detail if detail is not None else _read_hosted_attestation_reason()
+    sanitized = sanitize_hosted_attestation_detail(raw_detail) if raw_detail else ""
+    effective_detail = (
+        sanitized or "owner lint receipts missing or rejected for this commit"
+    )
+    return HostedAttestationNotice(
+        revision=rev,
+        detail=effective_detail,
+        fallback=_HOSTED_FALLBACK_DESC,
+        regenerate_cmd=_REGENERATE_PROOF_CMD,
+    )
+
+
+def format_hosted_attestation_warning(notice: HostedAttestationNotice) -> str:
+    short_rev = notice.revision[:12] if notice.revision else "unknown"
+    return (
+        f"UNATTESTED: running hosted soldr lint — rev {short_rev}; "
+        f"{notice.detail}; fallback: {notice.fallback}; "
+        f"regenerate: {notice.regenerate_cmd}"
+    )
+
+
+def format_hosted_attestation_summary(notice: HostedAttestationNotice) -> str:
+    short_rev = notice.revision[:12] if notice.revision else "unknown"
+    return (
+        "### UNATTESTED: running hosted soldr lint\n\n"
+        f"- **Revision:** `{notice.revision}`\n"
+        f"- **Rejected receipts / reason:** {notice.detail}\n"
+        f"- **Selected fallback:** {notice.fallback}\n"
+        f"- **How to regenerate the exact proof:** run `{notice.regenerate_cmd}`"
+        f" on `{short_rev}` to attest and stamp the required lint gates locally.\n\n"
+    )
+
+
 def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if cast(bool, args.prune):
@@ -1065,12 +1270,12 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
             print(f"[{lane_wire(check.lane)}] {check.name}: {' '.join(check.argv)}")
         return 0
     if hosted_attestation:
-        message = "UNATTESTED: running hosted soldr lint"
-        print(f"::warning::{message}", flush=True)
+        notice = build_hosted_attestation_notice()
+        print(f"::warning::{format_hosted_attestation_warning(notice)}", flush=True)
         with Path(_env.require(EnvKey.GITHUB_STEP_SUMMARY)).open(
             "a", encoding="utf-8"
         ) as summary:
-            summary.write(f"### {message}\n\n")
+            summary.write(format_hosted_attestation_summary(notice))
     if base_ref is None and any(c.needs_base for c in selected):
         _fetch_base()
 

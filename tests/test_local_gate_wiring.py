@@ -153,14 +153,83 @@ def test_owner_lint_receipt_falls_back_to_hosted_lint(
     assert verifier.main() == 0
     log = capsys.readouterr().out
     if failures:
-        assert output.read_text(encoding="utf-8") == "verified=false\n"
+        lines = dict(
+            line.split("=", 1)
+            for line in output.read_text(encoding="utf-8").splitlines()
+            if "=" in line
+        )
+        assert lines["verified"] == "false"
+        assert lines.get("reason")
         warning = "UNATTESTED: running hosted soldr lint"
         assert f"::warning::{warning}" in log
-        assert warning in summary.read_text(encoding="utf-8")
+        assert "base" in log and "head" in log
+        assert "./push" in log
+        summary_text = summary.read_text(encoding="utf-8")
+        assert warning in summary_text
+        assert "./push" in summary_text
     else:
         assert output.read_text(encoding="utf-8") == "verified=true\n"
         assert "::warning::" not in log
         assert not summary.exists()
+
+
+def test_owner_attestation_two_rejected_receipts_diagnostic_and_redaction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5453: two rejected receipts with hosted fallback expose gate names,
+    reasons, revision, fallback, and regenerate hint while redacting raw receipts
+    and signatures."""
+    script = ROOT / ".github" / "scripts" / "verify_owner_attestation.py"
+    verifier = load_script_module(script, "soldr_owner_attestation_5453")
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    base_sha = "aaaa1111bbbb2222cccc3333dddd4444eeee5555"
+    head_sha = "1111aaaa2222bbbb3333cccc4444dddd5555eeee"
+    monkeypatch.setenv("BASE_SHA", base_sha)
+    monkeypatch.setenv("HEAD_SHA", head_sha)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(
+        verifier,
+        "verify",
+        lambda *_: [
+            'rust/x86_64-unknown-linux-gnu/clippy: bad-stamp (stamp does not match: {"stamp":"0123456789abcdef0123456789abcdef","sig":"deadbeefcafebabe0123456789abcdef"})',
+            "python/all/ruff-check: missing (omitted: not run locally)",
+        ],
+    )
+
+    assert verifier.main() == 0
+
+    log = capsys.readouterr().out
+    summary_text = summary.read_text(encoding="utf-8")
+    out_lines = dict(
+        line.split("=", 1)
+        for line in output.read_text(encoding="utf-8").splitlines()
+        if "=" in line
+    )
+    assert out_lines["verified"] == "false"
+    for surface in (log, summary_text, out_lines["reason"]):
+        assert "rust/x86_64-unknown-linux-gnu/clippy" in surface
+        assert "bad-stamp" in surface
+        assert "python/all/ruff-check" in surface
+        assert "missing" in surface
+        assert head_sha[:12] in surface
+        assert base_sha[:12] in surface
+        assert "0123456789abcdef0123456789abcdef" not in surface
+        assert "deadbeefcafebabe0123456789abcdef" not in surface
+        assert '"stamp"' not in surface
+    warning_line = next(
+        line for line in log.splitlines() if line.startswith("::warning::")
+    )
+    assert warning_line.startswith("::warning::UNATTESTED: running hosted soldr lint")
+    assert "rust/x86_64-unknown-linux-gnu/clippy (bad-stamp)" in warning_line
+    assert "python/all/ruff-check (missing)" in warning_line
+    assert "hosted soldr lint" in warning_line
+    assert "./push --prove-only" in warning_line
+    assert "hosted soldr lint" in summary_text
+    assert "./push --prove-only" in summary_text
 
 
 @pytest.mark.parametrize("unattested", ["true", "false"])

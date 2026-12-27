@@ -166,6 +166,7 @@ jobs:
       # push/dispatch.
       trusted: ${{ steps.gate.outputs.trusted }}
       owner_unattested: ${{ steps.plan.outputs.owner_unattested }}
+      owner_attestation_reason: ${{ steps.verify.outputs.reason }}
       # Typed CI decision outputs computed once by `.github/scripts/ci_plan.py`
       # (soldr#5404, soldr#5442): replaces the 11-op skip_lint ternary, folds
       # path-selection into ci-mode, and parallelizes Linux x64 with Lint on
@@ -502,8 +503,13 @@ jobs:
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/soldr-hosted-lint/target
+          OWNER_ATTESTATION_REASON: ${{ needs.ci-mode.outputs.owner_attestation_reason }}
         run: |
           trap 'rm -rf "$CARGO_TARGET_DIR"' EXIT
+          if [ -n "${OWNER_ATTESTATION_REASON:-}" ]; then
+            mkdir -p "$RUNNER_TEMP/soldr-hosted-lint"
+            printf '%s\n' "$OWNER_ATTESTATION_REASON" > "$RUNNER_TEMP/soldr-hosted-lint/owner-attestation-reason.txt"
+          fi
           lint_driver_extra_args=()
           if [[ "${{ needs.ci-mode.outputs.headless_ci_test }}" == "true" ]]; then
             lint_driver_extra_args+=(--no-default-features)

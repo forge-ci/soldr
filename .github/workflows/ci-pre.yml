@@ -37,6 +37,8 @@ on:
     outputs:
       verified:
         value: ${{ jobs.owner-attestation.outputs.verified }}
+      reason:
+        value: ${{ jobs.owner-attestation.outputs.reason }}
 
 permissions:
   contents: read
@@ -59,6 +61,7 @@ jobs:
       contents: read
     outputs:
       verified: ${{ steps.verify.outputs.verified }}
+      reason: ${{ steps.verify.outputs.reason }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         if: ${{ inputs.check-pr-python }}

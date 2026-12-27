@@ -38,6 +38,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -476,6 +477,83 @@ def _python_inputs_changed(
     return False
 
 
+_LOCAL_GATE_FAIL_HEADER_RE = re.compile(
+    r"^===== FAIL: (?P<name>.+?) \(exit -?\d+\) =====$", re.MULTILINE
+)
+_LOCAL_GATE_FAIL_ROW_RE = re.compile(
+    r"^FAIL\s+\d+\.\ds\s+(?P<name>.+?)\s*$", re.MULTILINE
+)
+_LOCAL_GATE_LOG_LINE_RE = re.compile(r"^full log:\s*(?P<path>.+?)\s*$", re.MULTILINE)
+
+
+class LocalGateFailureSummary:
+    """Structured failure details parsed from `ci/local_gate.py` output."""
+
+    __slots__ = ("failed_checks", "log_paths")
+
+    def __init__(
+        self, failed_checks: tuple[str, ...], log_paths: tuple[str, ...]
+    ) -> None:
+        self.failed_checks = failed_checks
+        self.log_paths = log_paths
+
+
+class CapturedCommandRun:
+    """Return code and combined output captured without pipes."""
+
+    __slots__ = ("returncode", "output")
+
+    def __init__(self, returncode: int, output: str) -> None:
+        self.returncode = returncode
+        self.output = output
+
+
+def parse_local_gate_failures(output: str) -> LocalGateFailureSummary:
+    """Extract failing check names and saved log paths from `ci/local_gate.py` output."""
+    checks: list[str] = []
+    for match in _LOCAL_GATE_FAIL_HEADER_RE.finditer(output):
+        name = match.group("name").strip()
+        if name and name not in checks:
+            checks.append(name)
+    if not checks:
+        for match in _LOCAL_GATE_FAIL_ROW_RE.finditer(output):
+            name = match.group("name").strip()
+            if name and name not in checks:
+                checks.append(name)
+    log_paths: list[str] = []
+    for match in _LOCAL_GATE_LOG_LINE_RE.finditer(output):
+        raw_path = match.group("path").strip()
+        if (
+            raw_path
+            and not raw_path.startswith("unavailable")
+            and raw_path not in log_paths
+        ):
+            log_paths.append(raw_path)
+    return LocalGateFailureSummary(
+        failed_checks=tuple(checks),
+        log_paths=tuple(log_paths),
+    )
+
+
+def _run_capturing_output(cmd: list[str], cwd: Path) -> CapturedCommandRun:
+    """Run `cmd` capturing output via a temp file (no pipe deadlock) and echo it."""
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        out.seek(0)
+        text = out.read().decode("utf-8", errors="replace")
+    if text:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    return CapturedCommandRun(returncode=proc.returncode, output=text)
+
+
 def local_python_preflight_argv() -> list[str]:
     return [
         "uv",
@@ -509,13 +587,41 @@ def run_local_python_preflight(
         return 0
     if not _python_inputs_changed(root, base, remote, git=git):
         return 0
-    code = runner(local_python_preflight_argv())
-    if code != 0:
-        print(
-            f"push: local Python static/PY-002 preflight failed (exit {code}); "
-            "nothing was offloaded or pushed.",
-            file=sys.stderr,
+    cmd = local_python_preflight_argv()
+    if runner is _default_run:
+        captured = _run_capturing_output(cmd, root)
+        code = captured.returncode
+        summary = (
+            parse_local_gate_failures(captured.output)
+            if code != 0
+            else LocalGateFailureSummary((), ())
         )
+    else:
+        code = runner(cmd)
+        summary = LocalGateFailureSummary((), ())
+    if code != 0:
+        if summary.failed_checks:
+            checks_text = ", ".join(summary.failed_checks)
+            print(
+                f"push: local Python preflight failed (exit {code}): {checks_text}; "
+                "nothing was offloaded or pushed.",
+                file=sys.stderr,
+            )
+            if summary.log_paths:
+                print(
+                    f"push: full log(s): {', '.join(summary.log_paths)}",
+                    file=sys.stderr,
+                )
+            print(
+                f"push: fix the failing check(s) above and re-run: {' '.join(cmd)}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"push: local Python static/PY-002 preflight failed (exit {code}) "
+                f"running `{' '.join(cmd)}`; nothing was offloaded or pushed.",
+                file=sys.stderr,
+            )
     return code
 
 

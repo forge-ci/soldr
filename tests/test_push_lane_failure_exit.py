@@ -129,3 +129,52 @@ def test_complete_attestation_pushes(
     mod = _load(monkeypatch)
     assert mod.main([]) == 0
     assert ["git", "push"] in calls
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "returncode", "expected_snippet"),
+    [
+        ("error: stdout-only emit error", "", 2, "stdout-only emit error"),
+        ("", "", 3, "empty stdout and stderr"),
+        (
+            "",
+            "auth failed ghp_superSecretToken1234567890",
+            1,
+            "[redacted]",
+        ),
+    ],
+)
+def test_failed_emit_refuses_to_push_and_prints_truthful_summary(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    stdout: str,
+    stderr: str,
+    returncode: int,
+    expected_snippet: str,
+) -> None:
+    """soldr#5453: failed proof emission exits non-zero, never pushes, and prints
+    sanitized cause, SHA, and safe diagnostic command."""
+    calls = _install_fakes(monkeypatch, tmp_path, lane_code=0, emitted=set())
+    _patch_python_gate(monkeypatch)
+    monkeypatch.setitem(
+        sys.modules,
+        "ci_lint.proc",
+        SimpleNamespace(
+            run_captured=lambda argv, **kw: SimpleNamespace(
+                ok=False, stdout=stdout, stderr=stderr, returncode=returncode
+            )
+        ),
+    )
+    mod = _load(monkeypatch)
+
+    code = mod.main([])
+
+    assert code == 1
+    assert ["git", "push"] not in calls
+    err = capsys.readouterr().err
+    assert expected_snippet in err
+    assert SHA[:12] in err
+    assert f"prooft verify {SHA}" in err
+    assert "ghp_superSecretToken1234567890" not in err
+    assert "nothing was pushed" in err
