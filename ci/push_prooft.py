@@ -183,6 +183,12 @@ def _publish_steps(
 
 
 def main(argv: list[str]) -> int:
+    from attest_sla import (
+        AttestExecutionMode,
+        AttestStageTiming,
+        AttestTimingSnapshot,
+        emit_attest_sla_report,
+    )
     from push_lint import fetch_base
     from rust_attestation import (
         GENERAL_LINT_POLICY_GATE,
@@ -213,11 +219,14 @@ def main(argv: list[str]) -> int:
         return runner.run(repo, replace(opts, dry_run=True))
     if not repo.git.is_clean():
         raise runner.Refused("commit the working tree before attesting")
+    started_total = time.monotonic()
     branch = repo.git.branch()
     policy = repo.policy()
     steps = runner.plan(policy, opts, branch=branch, base=args.base)
     before = repo.commit()
+    started_fetch = time.monotonic()
     base = fetch_base(args.remote, args.base)
+    fetch_secs = time.monotonic() - started_fetch
     python_gates = (
         python.PYTHON_LINT
         if python.python_changed(repo.root, base, before.sha)
@@ -237,7 +246,9 @@ def main(argv: list[str]) -> int:
     )
     required.update(gate.path for gate in python_gates)
     ran_lanes = bool(required - emitted_gates(repo.emit(before.sha)))
+    lane_secs = 0.0
     if ran_lanes:
+        started_lanes = time.monotonic()
         code = _execute_required_lanes(
             repo,
             policy,
@@ -247,7 +258,24 @@ def main(argv: list[str]) -> int:
             base_name=args.base,
             rust_unchanged=rust_unchanged,
         )
+        lane_secs = time.monotonic() - started_lanes
         if code:
+            mode = (
+                AttestExecutionMode.REMOTE_DELL
+                if _env.flag(EnvKey.SOLDR_REMOTE_GATE)
+                else AttestExecutionMode.LOCAL_PROOFT
+            )
+            emit_attest_sla_report(
+                AttestTimingSnapshot(
+                    mode=mode,
+                    total_secs=time.monotonic() - started_total,
+                    stages=(
+                        AttestStageTiming("fetch_base", fetch_secs),
+                        AttestStageTiming("attest_lanes", lane_secs),
+                    ),
+                    exit_code=code,
+                )
+            )
             return code
     head = repo.commit()
     if (
@@ -256,9 +284,29 @@ def main(argv: list[str]) -> int:
         or not repo_api.same_content(before, head)
     ):
         raise runner.Refused("repository changed during attestation")
+    started_readback = time.monotonic()
     complete = read_back(
         repo.root, head.sha, required, strict=ran_lanes or args.prove_only
     )
+    readback_secs = time.monotonic() - started_readback
+    if ran_lanes:
+        mode = (
+            AttestExecutionMode.REMOTE_DELL
+            if _env.flag(EnvKey.SOLDR_REMOTE_GATE)
+            else AttestExecutionMode.LOCAL_PROOFT
+        )
+        emit_attest_sla_report(
+            AttestTimingSnapshot(
+                mode=mode,
+                total_secs=time.monotonic() - started_total,
+                stages=(
+                    AttestStageTiming("fetch_base", fetch_secs),
+                    AttestStageTiming("attest_lanes", lane_secs),
+                    AttestStageTiming("prooft_readback", readback_secs),
+                ),
+                exit_code=0 if complete is not None else 1,
+            )
+        )
     if complete is None:
         return 1
     if complete:

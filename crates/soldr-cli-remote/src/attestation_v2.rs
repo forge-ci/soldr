@@ -367,6 +367,21 @@ pub fn evaluate_rust_matrix(
     declared_targets: &[String],
     host_triple: &str,
 ) -> MatrixEvaluation {
+    evaluate_rust_matrix_for_mode(statement, declared_targets, host_triple, true)
+}
+
+/// Evaluate per-step evidence against the required Rust lint matrix.
+///
+/// When `require_cross_dylint` is `true`, every declared target must pass both
+/// `clippy` and `dylint`. When `false` (`#3787` proof-covered cross-Dylint
+/// skip), every declared target must pass `clippy` and `host_triple` must pass
+/// `dylint`.
+pub fn evaluate_rust_matrix_for_mode(
+    statement: &AttestationV2Statement,
+    declared_targets: &[String],
+    host_triple: &str,
+    require_cross_dylint: bool,
+) -> MatrixEvaluation {
     let mut by_gate: BTreeMap<String, &StepEvidence> = BTreeMap::new();
     for step in &statement.steps {
         let gate = step
@@ -385,6 +400,9 @@ pub fn evaluate_rust_matrix(
     let unique_targets: BTreeSet<&str> = declared_targets.iter().map(String::as_str).collect();
     for target in unique_targets {
         for tool in ["clippy", "dylint"] {
+            if tool == "dylint" && !require_cross_dylint && target != host_triple {
+                continue;
+            }
             let gate = format!("rust/{target}/{tool}");
             let Some(step) = by_gate.get(&gate) else {
                 missing.push(gate);
@@ -532,7 +550,55 @@ pub fn step_matches_push_scope(
     }
 }
 
-/// Build a `StepEvidence` row from a planned/executed Cargo lint step.
+/// Build per-target `StepEvidence` rows from a planned/executed Cargo lint step.
+///
+/// Multi-target batched steps (e.g. Linux `--target A --target B`) expand into
+/// one `StepEvidence` row per covered target so every target gate is attested.
+pub fn step_evidences_from_cargo(
+    label: &str,
+    args: &[String],
+    host_triple: &str,
+    status: StepStatus,
+    exit_code: Option<i32>,
+    duration_ms: u64,
+    reason: Option<String>,
+) -> Vec<StepEvidence> {
+    let tool = soldr_core::cargo_args::first_cargo_subcommand(args)
+        .unwrap_or("cargo")
+        .to_owned();
+    let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
+    let mut targets: Vec<String> = Vec::new();
+    for target in parsed.effective_targets() {
+        if !targets.iter().any(|existing| existing == target) {
+            targets.push(target.clone());
+        }
+    }
+    if targets.is_empty() {
+        targets.push(host_triple.to_owned());
+    }
+    targets
+        .into_iter()
+        .map(|target| {
+            let gate = match tool.as_str() {
+                "clippy" | "dylint" => Some(format!("rust/{target}/{tool}")),
+                _ => None,
+            };
+            StepEvidence {
+                gate,
+                label: label.to_owned(),
+                tool: tool.clone(),
+                target,
+                args: args.to_vec(),
+                status,
+                exit_code,
+                duration_ms,
+                reason: reason.clone(),
+            }
+        })
+        .collect()
+}
+
+/// Build a single `StepEvidence` row from a planned/executed Cargo lint step.
 pub fn step_evidence_from_cargo(
     label: &str,
     args: &[String],
@@ -542,26 +608,18 @@ pub fn step_evidence_from_cargo(
     duration_ms: u64,
     reason: Option<String>,
 ) -> StepEvidence {
-    let tool = soldr_core::cargo_args::first_cargo_subcommand(args)
-        .unwrap_or("cargo")
-        .to_owned();
-    let target =
-        soldr_core::cargo_args::target_arg_value(args).unwrap_or_else(|| host_triple.to_owned());
-    let gate = match tool.as_str() {
-        "clippy" | "dylint" => Some(format!("rust/{target}/{tool}")),
-        _ => None,
-    };
-    StepEvidence {
-        gate,
-        label: label.to_owned(),
-        tool,
-        target,
-        args: args.to_vec(),
+    step_evidences_from_cargo(
+        label,
+        args,
+        host_triple,
         status,
         exit_code,
         duration_ms,
         reason,
-    }
+    )
+    .into_iter()
+    .next()
+    .expect("step_evidences_from_cargo always emits at least one row")
 }
 
 /// Persist per-step lint evidence when `SOLDR_LINT_STEP_REPORT_PATH` is set.

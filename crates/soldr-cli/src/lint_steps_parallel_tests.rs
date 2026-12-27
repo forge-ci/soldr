@@ -47,9 +47,9 @@ fn ready_checks_run_while_another_targets_preparation_is_pending() {
             &wave,
             &ctx,
             vec![
-                (0, Some("slow".into())),
-                (1, None),
-                (2, Some("fast".into())),
+                (0, vec!["slow".into()]),
+                (1, Vec::new()),
+                (2, vec!["fast".into()]),
             ],
             &mut preparations,
             &mut mode,
@@ -311,7 +311,7 @@ fn attestation_runs_cross_target_steps_concurrently() {
     let outcome = run_ready_steps(
         &wave,
         &ctx,
-        vec![(0, None), (1, None)],
+        vec![(0, Vec::new()), (1, Vec::new())],
         &mut HashMap::new(),
         &mut mode,
         |index, step, _ctx, _mode| {
@@ -442,7 +442,7 @@ fn run_ready_steps_prunes_ephemeral_target_dirs_on_pass_and_fail() {
         let outcome = run_ready_steps(
             &wave,
             &ctx,
-            vec![(0, None)],
+            vec![(0, Vec::new())],
             &mut HashMap::new(),
             &mut mode,
             |index, step, ctx, _mode| {
@@ -567,7 +567,12 @@ fn run_ready_steps_caps_concurrent_cross_target_dirs_while_allowing_host_step() 
     let outcome = run_ready_steps(
         &wave,
         &ctx,
-        vec![(0, None), (1, None), (2, None), (3, None)],
+        vec![
+            (0, Vec::new()),
+            (1, Vec::new()),
+            (2, Vec::new()),
+            (3, Vec::new()),
+        ],
         &mut HashMap::new(),
         &mut mode,
         |index, step, ctx, _mode| {
@@ -639,4 +644,150 @@ fn issue_5132_has_explicit_target_dir_stops_at_double_dash() {
         ),
         Some(base.join("lint-targets/clippy-x86_64-pc-windows-msvc"))
     );
+}
+
+#[test]
+fn max_cross_targets_unlocks_for_forge_dell_with_ample_disk() {
+    assert_eq!(
+        compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+            concurrency: 10,
+            available_disk_bytes: Some(256 * GIB),
+            is_ci: false,
+            is_forge_dell: true,
+            explicit: None,
+        }),
+        10
+    );
+    // Tight disk still bounds even on a Forge Dell.
+    assert_eq!(
+        compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+            concurrency: 10,
+            available_disk_bytes: Some(8 * GIB),
+            is_ci: false,
+            is_forge_dell: true,
+            explicit: None,
+        }),
+        2
+    );
+}
+
+#[test]
+fn disjoint_target_dir_assigns_batch_dir_for_multi_target_linux_batch() {
+    let base = PathBuf::from("/workspace/target");
+    let batch_dir = disjoint_target_dir(
+        &base,
+        &[
+            "clippy".into(),
+            "-p".into(),
+            "soldr-platform".into(),
+            "--lib".into(),
+            "--target".into(),
+            "aarch64-unknown-linux-gnu".into(),
+            "--target".into(),
+            "x86_64-unknown-linux-musl".into(),
+            "--".into(),
+            "-D".into(),
+            "warnings".into(),
+        ],
+    );
+    assert_eq!(
+        batch_dir,
+        Some(base.join(
+            "lint-targets/clippy-batch-aarch64-unknown-linux-gnu__x86_64-unknown-linux-musl"
+        ))
+    );
+}
+
+#[test]
+fn batched_step_waits_for_all_prep_targets_before_launching() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let steps = [
+        cargo_step(
+            "linux-batch",
+            &[
+                "clippy",
+                "-p",
+                "soldr-platform",
+                "--lib",
+                "--target",
+                "aarch64-unknown-linux-gnu",
+                "--target",
+                "x86_64-unknown-linux-musl",
+            ],
+        ),
+        cargo_step("host", &["clippy", "--workspace"]),
+    ];
+    let wave: Vec<_> = steps.iter().collect();
+    let ctx = WaveLaunchContext {
+        soldr: &executable,
+        base_target_dir: dir.path(),
+        policy: crate::front_door_policy::FrontDoorPolicy::default(),
+        concurrency: 2,
+        max_cross_targets: 2,
+        max_dylint_steps: 2,
+        prune_ephemeral_targets: false,
+        verbose_progress: false,
+    };
+    let (host_launched_tx, host_launched_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let slow_second = scope.spawn(move || {
+            let _ = host_launched_rx.recv_timeout(Duration::from_secs(10));
+            Ok(())
+        });
+        let mut preparations = HashMap::from([
+            (
+                "aarch64-unknown-linux-gnu".into(),
+                Preparation::Done(Ok(())),
+            ),
+            (
+                "x86_64-unknown-linux-musl".into(),
+                Preparation::Running(slow_second),
+            ),
+        ]);
+        let mut launched = Vec::new();
+        let mut mode = WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet);
+        let outcome = run_ready_steps(
+            &wave,
+            &ctx,
+            vec![
+                (
+                    0,
+                    vec![
+                        "aarch64-unknown-linux-gnu".into(),
+                        "x86_64-unknown-linux-musl".into(),
+                    ],
+                ),
+                (1, Vec::new()),
+            ],
+            &mut preparations,
+            &mut mode,
+            |index, step, _ctx, _mode| {
+                launched.push(index);
+                if index == 1 {
+                    let _ = host_launched_tx.send(());
+                }
+                let output_file = kernal_api::fs::TemporaryFile::anonymous().unwrap();
+                let mut command = Command::new(&executable);
+                command
+                    .args(["--list", "ready_checks_run"])
+                    .stdout(output_file.try_clone().unwrap())
+                    .stderr(Stdio::null());
+                let child = spawn_guarded(&mut command).unwrap();
+                Ok(RunningStep {
+                    index,
+                    label: step.label().into(),
+                    command_line: describe_command(&command),
+                    args: Vec::new(),
+                    child,
+                    output_file,
+                    started: Instant::now(),
+                    ephemeral_target_dir: disjoint_target_dir_for_step(step, _ctx.base_target_dir),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome.failed_result_index, None);
+        assert_eq!(launched, vec![1, 0]);
+    });
 }
