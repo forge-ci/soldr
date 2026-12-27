@@ -86,7 +86,9 @@ fn native_library_events(cache_root: &Path) -> Vec<Value> {
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).expect("native compiler event"))
         .filter(|event| {
-            let args = event["args"].as_array().expect("compiler arguments");
+            let Some(args) = event["args"].as_array() else {
+                return false;
+            };
             args.windows(2)
                 .any(|pair| pair[0] == "--crate-name" && pair[1] == "save_ci_real_hits")
                 && args
