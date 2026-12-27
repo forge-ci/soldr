@@ -28,6 +28,7 @@ def _inp(
     rust_changed: bool = True,
     ui_changed: bool = True,
     pr_label: str = "",
+    is_external_pr: bool = False,
 ):
     return PLAN.CiPlanInput(
         mode=PLAN.parse_ci_mode(mode),
@@ -41,6 +42,7 @@ def _inp(
         docs_only=docs_only,
         rust_changed=rust_changed,
         ui_changed=ui_changed,
+        is_external_pr=is_external_pr,
     )
 
 
@@ -310,6 +312,7 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "run_lint": "false",
         "run_lint_docs": "true",
         "run_lint_full_steps": "false",
+        "run_pr_attest": "false",
         "run_build_linux_x64": "true",
         "run_build_linux_x64_serial": "false",
         "run_build_linux_x64_mq": "true",

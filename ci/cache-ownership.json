@@ -697,6 +697,30 @@
       "mechanism": "actions/cache",
       "tier": "attestation-evidence",
       "rationale": "Tiny poison/skip metadata wrapping an inner layer key; no compiler products. Dedicated solo-tombstone family bounds these markers independently of the inner layer family."
+    },
+    {
+      "id": "ci-pr-attest-receipt-upload",
+      "workflow": "ci.yml",
+      "step": "Upload unprivileged pr-attest receipt",
+      "mechanism": "actions/upload-artifact",
+      "tier": "attestation-evidence",
+      "rationale": "soldr#5579 Phase 3B: tiny data-only JSON receipt uploaded by sandboxed Stage 1 pr-attest (1-day retention) for Stage 2 workflow_run OIDC signing; never restored into a build."
+    },
+    {
+      "id": "sign-pr-attestation-receipt-download",
+      "workflow": "sign-pr-attestation.yml",
+      "step": "Download unprivileged pr-attest receipt",
+      "mechanism": "actions/download-artifact",
+      "tier": "attestation-evidence",
+      "rationale": "soldr#5579 Phase 3B: Stage 2 reads Stage 1's unprivileged JSON receipt strictly as untrusted data outside the workspace before verifying API truth and signing."
+    },
+    {
+      "id": "sign-pr-attestation-oidc-upload",
+      "workflow": "sign-pr-attestation.yml",
+      "step": "Upload signed OIDC Ci-Proof v3 receipt",
+      "mechanism": "actions/upload-artifact",
+      "tier": "attestation-evidence",
+      "rationale": "soldr#5579 Phase 3B: signed OIDC Sigstore DSSE Ci-Proof v3 bundle bound to API-derived head_tree and base-policy domain digests (7-day retention)."
     }
   ]
 }

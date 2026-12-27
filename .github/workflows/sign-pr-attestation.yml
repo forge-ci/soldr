@@ -1,0 +1,142 @@
+# Privileged Stage 2 OIDC signer for external-contributor PR attestations
+# (forge-ci/soldr#5579 Phase 3B, SEC-002 compliant).
+#
+# Runs reviewed default-branch (`main`) workflow code on `workflow_run` of `CI`
+# with ZERO fork checkout:
+# 1. `plan` (forge-quick, contents:read + actions:read, zero OIDC): verifies via
+#    GitHub API that the completed `pull_request` run of `.github/workflows/ci.yml`
+#    ran `pr-attest` to conclusion `success` and uploaded `pr-attest-receipt-<sha>`.
+#    For all trusted-writer PRs, pushes, and merge_group runs this skips signing
+#    immediately without minting an OIDC token.
+# 2. `sign-pr-attestation` (routed quick runner, id-token: write): checks out
+#    `main` ONLY, downloads the unprivileged receipt strictly as data outside the
+#    workspace, re-verifies `pr-attest` conclusion + derives authoritative
+#    `head_tree` via GitHub API `GET /repos/{slug}/git/commits/{head_sha}`,
+#    fetches commit objects bloblessly (never checking out fork code), recomputes
+#    live domain digests against `main`'s `ci-attestations.yml`, and signs a
+#    `Ci-Proof:` v3 OIDC Sigstore DSSE receipt via `prooft`.
+
+name: Sign PR Attestation
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sign-pr-attestation-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan PR attestation signing
+    if: ${{ github.event.workflow_run.event == 'pull_request' }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      quick-runs-on: ${{ steps.policy.outputs.quick-runs-on || '"ubuntu-24.04"' }}
+      should_sign: ${{ steps.decide.outputs.should_sign || 'false' }}
+      run_id: ${{ steps.decide.outputs.run_id }}
+      head_sha: ${{ steps.decide.outputs.head_sha }}
+      artifact_name: ${{ steps.decide.outputs.artifact_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/forge_route.py
+            .github/scripts/sign_pr_attestation.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Decide runner routing policy
+        id: policy
+        continue-on-error: true
+        env:
+          FORGE_ORG: ${{ github.repository_owner }}
+          FORGE_POOL_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+          FORGE_QUICK_LABELS: ${{ vars.FORGE_QUICK_LABELS }}
+          FORGE_POOL_MODE: ${{ vars.FORGE_POOL_MODE }}
+          FORGE_POOL_LEASE_CLASS: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+        run: python3 .github/scripts/forge_route.py
+      - name: Check whether pr-attest passed and uploaded a receipt
+        id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/sign_pr_attestation.py plan
+
+  sign-pr-attestation:
+    name: Sign PR attestation (OIDC)
+    needs: [plan]
+    if: ${{ needs.plan.outputs.should_sign == 'true' }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.quick-runs-on || '"ubuntu-24.04"') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      # Check out `main` ONLY — never check out untrusted fork code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          filter: blob:none
+          sparse-checkout: |
+            ci-attestations.yml
+            local-gate.toml
+            ci.toml
+            .github/scripts/sign_pr_attestation.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          repository: forge-ci/ci.yml
+          ref: ddb5b1e628d8ab11fc49a97c92970a5e231a859f
+          path: .ci-lint
+          filter: blob:none
+          sparse-checkout: ci_lint
+          persist-credentials: false
+      - name: Download unprivileged pr-attest receipt
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          run-id: ${{ needs.plan.outputs.run_id }}
+          github-token: ${{ github.token }}
+          name: ${{ needs.plan.outputs.artifact_name }}
+          path: ${{ runner.temp }}/pr-attest-input
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      - name: Verify API truth and sign OIDC Ci-Proof v3 receipt via prooft
+        id: sign
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .ci-lint
+        run: >-
+          uv run --no-project --python 3.13
+          --with "prooft[sign] @ git+https://github.com/forge-ci/prooft@f49ecb6cc4b727617890e00305ec1ca4ecd05d9e"
+          python .github/scripts/sign_pr_attestation.py sign
+          --repo .
+          --run-id "${{ needs.plan.outputs.run_id }}"
+          --head-sha "${{ needs.plan.outputs.head_sha }}"
+          --receipt "${{ runner.temp }}/pr-attest-input/${{ needs.plan.outputs.artifact_name }}.json"
+          --out-dir "${{ runner.temp }}/prooft-signed-pr"
+      - name: Upload signed OIDC Ci-Proof v3 receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: prooft-signed-pr-${{ steps.sign.outputs.head_tree }}
+          path: ${{ runner.temp }}/prooft-signed-pr/
+          retention-days: 7
+          if-no-files-found: error
