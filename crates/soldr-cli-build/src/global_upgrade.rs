@@ -130,39 +130,39 @@ fn executable_in_dir(directory: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-fn probe_version_command(binary: &Path) -> soldr_core::core::ManagedCommand {
-    let mut command =
-        soldr_core::core::ManagedCommand::new(binary, soldr_core::core::ChildEnvPolicy::Probe);
-    command
-        .arg("--version")
-        .env_key(soldr_core::core::EnvKey::SoldrGlobalDelegating, "1");
-    command
+#[cfg(test)]
+fn probe_version_command(binary: &Path) -> std::process::Command {
+    crate::tools::soldr::SoldrTool::new(
+        crate::tools::soldr::SoldrOptions::new(binary)
+            .with_timeout(crate::tools::TimeoutProfile::Probe),
+    )
+    .plan_command(crate::tools::soldr::SoldrRequest::VersionProbe)
 }
 
 fn probe_version(binary: &Path) -> Option<Version> {
-    let mut command = probe_version_command(binary);
-    let output = command.output_with_timeout("global soldr --version").ok()?;
-    output.status.success().then_some(())?;
-    parse_soldr_version(&String::from_utf8_lossy(&output.stdout))
+    crate::tools::soldr::SoldrTool::new(
+        crate::tools::soldr::SoldrOptions::new(binary)
+            .with_timeout(crate::tools::TimeoutProfile::Probe),
+    )
+    .probe_version()
+    .ok()
 }
 
+#[cfg(test)]
 fn parse_soldr_version(output: &str) -> Option<Version> {
-    output.lines().find_map(|line| {
-        let version = line.trim().strip_prefix("soldr ")?.trim_start_matches('v');
-        Version::parse(version).ok()
-    })
+    crate::tools::soldr::parse_soldr_version(output)
 }
 
 fn delegate(binary: &Path, args: &[String]) -> i32 {
-    let mut command = soldr_core::core::ManagedCommand::new(
-        binary,
-        soldr_core::core::ChildEnvPolicy::GlobalDelegation,
-    );
-    command.args(args);
+    let mut command =
+        crate::tools::soldr::SoldrTool::new(crate::tools::soldr::SoldrOptions::new(binary))
+            .plan_command(crate::tools::soldr::SoldrRequest::GlobalDelegate {
+                forwarded_args: args,
+            });
 
     // Unix execs (replacing this image); Windows spawns and waits. Only
     // the failure path returns here on Unix.
-    match crate::platform::process::spawn::exec_or_status(command.as_command_mut()) {
+    match crate::platform::process::spawn::exec_or_status(&mut command) {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
             eprintln!(
@@ -266,7 +266,6 @@ mod tests {
     fn probe_version_command_scrubs_porcelain_and_rustc_wrapper_mirror() {
         let cmd = probe_version_command(Path::new("/usr/local/bin/soldr"));
         let envs: std::collections::HashMap<_, _> = cmd
-            .as_command()
             .get_envs()
             .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
             .collect();

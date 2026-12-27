@@ -255,16 +255,23 @@ def test_basedpyright_with_deps_lockstep_across_pyproject_local_gate_and_attest_
         REPO_ROOT / "crates" / "soldr-cli" / "src" / "lint_attest_steps.rs"
     ).read_text(encoding="utf-8")
     match = re.search(
-        r'"python/all/basedpyright",\s*"basedpyright",\s*vec!\[(?P<body>.*?)\],',
+        r"let\s+basedpyright_pkgs\s*=\s*\[(?P<body>.*?)\];",
         attest_src,
         re.DOTALL,
     )
-    assert match is not None, (
-        "could not find python/all/basedpyright in lint_attest_steps.rs"
+    assert match is not None, "could not find basedpyright_pkgs in lint_attest_steps.rs"
+    pkg_re = re.compile(
+        r'PackageReq::MinVersion\s*\{\s*name:\s*"([^"]+)",\s*min:\s*"([^"]+)",?\s*\}'
+        r'|PackageReq::Bare\("([^"]+)"\)'
     )
-    attest_tokens = re.findall(r'"([^"]+)"\.into\(\)', match.group("body"))
-    attest_with = _extract_with_deps(attest_tokens)
+    attest_with: list[str] = []
+    for pkg_match in pkg_re.finditer(match.group("body")):
+        min_name, min_ver, bare = pkg_match.groups()
+        if min_name is not None and min_ver is not None:
+            attest_with.append(f"{min_name}>={min_ver}")
+        elif bare is not None:
+            attest_with.append(bare)
     assert pyproject_with == attest_with, (
         f"pyproject.toml [tool.soldr.lint.basedpyright].with ({pyproject_with}) "
-        f"must match lint_attest_steps.rs python/all/basedpyright --with deps ({attest_with})"
+        f"must match lint_attest_steps.rs basedpyright_pkgs ({attest_with})"
     )

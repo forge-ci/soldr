@@ -5,6 +5,8 @@ use crate::cargo_metadata_soldr::{
 };
 use crate::core::{git::find_git_worktree_root, SoldrError};
 use crate::lint_steps::{resolve_tool, ExtraCommand, PlannedStep};
+use soldr_cli_build::tools::uv::{PinnedToolOp, RuffSelectMode, UvOptions, UvRequest, UvTool};
+use soldr_cli_build::tools::ExactPin;
 use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_BASEDPYRIGHT_THREADS: usize = 8;
@@ -76,51 +78,45 @@ pub(crate) fn plan(
         return Ok(Vec::new());
     }
 
+    let uv_planner = UvTool::new(UvOptions::default());
     let mut commands = Vec::new();
     let ruff = &settings.ruff;
     let checks = ruff_checks(ruff, flags);
     if !checks.is_empty() && !duplicates(config, "ruff") {
-        let paths = paths
-            .iter()
-            .map(|path| path_arg(path))
-            .collect::<Result<Vec<_>, _>>()?;
-        for (label, options) in checks {
-            let mut args = tool_args("ruff", &ruff.version)?;
-            args.extend(options.into_iter().map(String::from));
-            args.extend_from_slice(&paths);
+        let pin = parse_exact_pin("ruff", &ruff.version)?;
+        for (label, op_kind) in checks {
+            let op = match op_kind {
+                RuffCheckKind::IsortFix => PinnedToolOp::RuffIsortFix {
+                    force_exclude: true,
+                    paths: &paths,
+                },
+                RuffCheckKind::Format { check } => PinnedToolOp::RuffFormat {
+                    check,
+                    line_length: None,
+                    force_exclude: true,
+                    paths: &paths,
+                },
+                RuffCheckKind::Check { select_mode } => PinnedToolOp::RuffCheck {
+                    select_mode,
+                    force_exclude: true,
+                    paths: &paths,
+                },
+            };
+            let args = render_uv_args(&uv_planner, &pin, &[], op)?;
             commands.push((label, args));
         }
     }
     let pyright = &settings.basedpyright;
     if pyright.mode == BasedpyrightMode::All && !duplicates(config, "basedpyright") {
-        let with_deps = basedpyright_with_deps(root, &pyright.with)?;
-        let mut args = tool_args_with("basedpyright", &pyright.version, &with_deps)?;
-        let project = pyright.project.as_ref().map_or_else(
-            || {
-                let json = root.join("pyrightconfig.json");
-                if json.is_file() {
-                    json
-                } else {
-                    root.join("pyproject.toml")
-                }
-            },
-            |path| root.join(path),
-        );
-        args.extend([
-            "--threads".into(),
-            basedpyright_threads().to_string(),
-            "--project".into(),
-            path_arg(&project)?,
-            "--baselinemode".into(),
-            "discard".into(),
-        ]);
-        // An explicit path list replaces basedpyright's configured include scope.
-        if !settings.paths.is_empty() {
-            for path in &paths {
-                args.push(path_arg(path)?);
-            }
-        }
-        commands.push(("python: basedpyright", args));
+        let explicit_paths: &[PathBuf] = if settings.paths.is_empty() {
+            &[]
+        } else {
+            &paths
+        };
+        commands.push((
+            "python: basedpyright",
+            plan_basedpyright_args(&uv_planner, root, pyright, explicit_paths)?,
+        ));
     }
     if commands.is_empty() {
         return Ok(Vec::new());
@@ -141,73 +137,93 @@ pub(crate) fn plan(
         .collect())
 }
 
+fn plan_basedpyright_args(
+    uv_planner: &UvTool,
+    root: &Path,
+    pyright: &crate::cargo_metadata_soldr::BasedpyrightLintConfig,
+    explicit_paths: &[PathBuf],
+) -> Result<Vec<String>, SoldrError> {
+    let pin = parse_exact_pin("basedpyright", &pyright.version)?;
+    let with_deps = basedpyright_with_deps(root, &pyright.with)?;
+    let project = pyright.project.as_ref().map_or_else(
+        || {
+            let json = root.join("pyrightconfig.json");
+            if json.is_file() {
+                json
+            } else {
+                root.join("pyproject.toml")
+            }
+        },
+        |path| root.join(path),
+    );
+    render_uv_args(
+        uv_planner,
+        &pin,
+        &with_deps,
+        PinnedToolOp::Basedpyright {
+            threads: basedpyright_threads(),
+            project: Some(&project),
+            baseline_discard: true,
+            paths: explicit_paths,
+        },
+    )
+}
+
+enum RuffCheckKind {
+    IsortFix,
+    Format { check: bool },
+    Check { select_mode: RuffSelectMode },
+}
+
 fn ruff_checks(
     ruff: &RuffLintConfig,
     flags: PythonLintFlags,
-) -> Vec<(&'static str, Vec<&'static str>)> {
+) -> Vec<(&'static str, RuffCheckKind)> {
     let mut checks = Vec::new();
     let isort = ruff.isort || flags.isort;
     if flags.fix && isort {
-        checks.push((
-            "python: ruff isort --fix",
-            vec![
-                "check",
-                "--select",
-                "I",
-                "--fix",
-                "--no-unsafe-fixes",
-                "--force-exclude",
-            ],
-        ));
+        checks.push(("python: ruff isort --fix", RuffCheckKind::IsortFix));
     }
     if ruff.black || flags.black {
-        let mut args = vec!["format", "--force-exclude"];
-        if !flags.fix {
-            args.push("--check");
-        }
-        checks.push(("python: ruff format", args));
+        checks.push((
+            "python: ruff format",
+            RuffCheckKind::Format { check: !flags.fix },
+        ));
     }
     if ruff.check || isort {
-        let mut args = vec!["check", "--no-fix", "--force-exclude"];
-        if isort {
-            args.extend([
-                if ruff.check {
-                    "--extend-select"
-                } else {
-                    "--select"
-                },
-                "I",
-            ]);
-        }
-        checks.push(("python: ruff check", args));
+        let select_mode = match (isort, ruff.check) {
+            (false, _) => RuffSelectMode::DefaultOnly,
+            (true, true) => RuffSelectMode::ExtendSelectImports,
+            (true, false) => RuffSelectMode::SelectOnlyImports,
+        };
+        checks.push(("python: ruff check", RuffCheckKind::Check { select_mode }));
     }
     checks
 }
 
-fn tool_args(tool: &str, version: &str) -> Result<Vec<String>, SoldrError> {
-    tool_args_with(tool, version, &[])
-}
-
-fn tool_args_with(
-    tool: &str,
-    version: &str,
-    with_deps: &[String],
-) -> Result<Vec<String>, SoldrError> {
-    version.parse::<semver::Version>().map_err(|_| {
+fn parse_exact_pin(tool: &str, version: &str) -> Result<ExactPin, SoldrError> {
+    ExactPin::parse_version(tool, version).map_err(|_| {
         SoldrError::Other(format!(
             "lint: python: {tool} requires an exact version, got {version:?}"
         ))
-    })?;
-    let mut args = ["--no-config", "tool", "run", "--isolated", "--from"]
-        .map(String::from)
-        .to_vec();
-    args.push(format!("{tool}=={version}"));
-    for dep in with_deps {
-        args.push("--with".into());
-        args.push(dep.clone());
-    }
-    args.push(tool.into());
-    Ok(args)
+    })
+}
+
+fn render_uv_args(
+    uv: &UvTool,
+    pin: &ExactPin,
+    with_deps: &[String],
+    op: PinnedToolOp<'_>,
+) -> Result<Vec<String>, SoldrError> {
+    uv.plan_argv(UvRequest::PinnedToolRun {
+        pin,
+        with_deps,
+        isolated: true,
+        no_config: true,
+        op,
+    })
+    .to_utf8_args()
+    .map_err(|err| SoldrError::Other(format!("lint: Python path is not UTF-8: {err}")))
 }
 
 /// Resolve extra `--with` requirement specs for `basedpyright` (`soldr#5629`).
@@ -345,15 +361,6 @@ fn push_unique_dep(target: &mut Vec<String>, dep: &str) {
     }
 }
 
-fn path_arg(path: &Path) -> Result<String, SoldrError> {
-    path.to_str().map(str::to_owned).ok_or_else(|| {
-        SoldrError::Other(format!(
-            "lint: Python path is not UTF-8: {}",
-            path.display()
-        ))
-    })
-}
-
 fn contains_python(path: &Path) -> bool {
     if path.is_file() {
         return is_python(path);
@@ -425,10 +432,18 @@ mod tests {
 
     #[test]
     fn tool_args_with_places_with_flags_before_executable() {
-        let args = tool_args_with(
-            "basedpyright",
-            "1.40.0",
+        let uv = UvTool::new(UvOptions::default());
+        let pin = parse_exact_pin("basedpyright", "1.40.0").expect("valid pin");
+        let args = render_uv_args(
+            &uv,
+            &pin,
             &["pytest>=8.0".into(), "types-PyYAML".into()],
+            PinnedToolOp::Basedpyright {
+                threads: 4,
+                project: None,
+                baseline_discard: true,
+                paths: &[],
+            },
         )
         .expect("valid tool args");
         assert_eq!(
@@ -445,6 +460,10 @@ mod tests {
                 "--with",
                 "types-PyYAML",
                 "basedpyright",
+                "--threads",
+                "4",
+                "--baselinemode",
+                "discard",
             ]
         );
     }

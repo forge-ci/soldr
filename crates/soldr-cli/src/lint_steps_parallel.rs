@@ -8,7 +8,7 @@
 //! store.
 
 use crate::cargo_front_door;
-use crate::cargo_front_door::porcelain_lint::{self, StepOutcome};
+use crate::cargo_front_door::porcelain_lint::StepOutcome;
 use crate::core::CommandEnvExt as _;
 use crate::core::SoldrError;
 use crate::lint_memory::LintPlan;
@@ -705,22 +705,12 @@ fn start_target_prep<'scope, 'env>(
     let spawn = std::thread::Builder::new().spawn_scoped(scope, move || {
         // Keep staging under the normal prepare locks. The Cargo child still
         // resolves its own features and target-scoped compiler environment.
-        let mut command = Command::new(soldr);
-        command.args(["prepare", "--target", &target]);
-        command.env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1");
-        porcelain_lint::scrub_child_env(&mut command);
-        let output =
-            crate::platform::wait::output_for(&mut command, crate::platform::wait::WHOLE_COMMAND);
-        match output {
-            Ok(output) if output.status.success() => Ok(()),
-            Ok(output) => Err(format!(
-                "{}\n{}{}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            )),
-            Err(error) => Err(error.to_string()),
-        }
+        let tool = soldr_cli_build::tools::soldr::SoldrTool::new(
+            soldr_cli_build::tools::soldr::SoldrOptions::new(soldr)
+                .with_timeout(soldr_cli_build::tools::TimeoutProfile::WholeCommand),
+        );
+        tool.prepare_target(&target)
+            .map_err(|error| error.to_string())
     });
     match spawn {
         Ok(worker) => Preparation::Running(worker),

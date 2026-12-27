@@ -10,3 +10,4 @@ pub mod global_upgrade;
 pub mod msvc_host;
 pub mod native_cc;
 pub mod shim_hygiene;
+pub mod tools;

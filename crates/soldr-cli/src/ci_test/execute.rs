@@ -551,16 +551,28 @@ impl StageCommandFactory {
         self.dylint_env = prepared.env;
     }
 
+    fn stage_command(&self, stage: &Stage) -> Command {
+        use soldr_cli_build::tools::soldr::{
+            CacheMode, EnvTrust, SoldrOptions, SoldrRequest, SoldrTool,
+        };
+        let stage_args = stage.command.get(1..).unwrap_or(&[]);
+        let options = SoldrOptions::new(&self.soldr)
+            .with_cwd(&stage.working_directory)
+            .with_cache(if self.policy.cache_enabled() {
+                CacheMode::Enabled
+            } else {
+                CacheMode::Disabled
+            })
+            .with_env_trust(if self.policy.trust_inherited_env() {
+                EnvTrust::TrustInherited
+            } else {
+                EnvTrust::Isolated
+            });
+        SoldrTool::new(options).plan_command(SoldrRequest::CiTestStage { stage_args })
+    }
+
     fn spawn(&self, stage: &Stage) -> Result<Child, SoldrError> {
-        let mut command = Command::new(&self.soldr);
-        if !self.policy.cache_enabled() {
-            command.arg("--no-cache");
-        }
-        if self.policy.trust_inherited_env() {
-            command.arg("--trust-inherited-soldr-env");
-        }
-        command.args(stage.command.iter().skip(1));
-        command.current_dir(&stage.working_directory);
+        let mut command = self.stage_command(stage);
         apply_stage_resource_limits(
             &mut command,
             self.cargo_build_jobs.as_deref(),
