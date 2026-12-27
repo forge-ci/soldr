@@ -11,6 +11,41 @@ ROOT = Path(__file__).parents[1]
 SUMMARY = load_script_module(ROOT / ".github/scripts/ci_summary.py", "ci_summary")
 SHA = "a" * 40
 
+# Clear ambient GitHub Actions runner env before every test so live runner vars
+# (GITHUB_RUN_ID, GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY, ...) never leak into
+# deterministic unit tests (soldr#5545).
+_AMBIENT_RUNNER_ENV_VARS: tuple[str, ...] = (
+    "AUTHOR_PERMISSION",
+    "CI_ATTEMPT_CANCELLED",
+    "CI_MODE",
+    "CI_NEEDS_JSON",
+    "CI_SKIP_LINT",
+    "CI_TRUSTED",
+    "DOCS_ONLY",
+    "EXPECTED_SHA",
+    "GITHUB_ACTIONS",
+    "GITHUB_EVENT_NAME",
+    "GITHUB_EVENT_PATH",
+    "GITHUB_JOB",
+    "GITHUB_OUTPUT",
+    "GITHUB_REF",
+    "GITHUB_REPOSITORY",
+    "GITHUB_RUN_ATTEMPT",
+    "GITHUB_RUN_ID",
+    "GITHUB_SERVER_URL",
+    "GITHUB_SHA",
+    "GITHUB_STEP_SUMMARY",
+    "GITHUB_TOKEN",
+    "GITHUB_WORKFLOW",
+    "SELECTED_SHA",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_ambient_github_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in _AMBIENT_RUNNER_ENV_VARS:
+        monkeypatch.delenv(key, raising=False)
+
 
 def adapter():
     return {
