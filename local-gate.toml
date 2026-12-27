@@ -6,7 +6,7 @@
 run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate.py"]
 # The remote Lint job runs `ci/local_gate.py --lane lint` and nothing else.
 mirrors = ["ci.yml:lint"]
-setup-steps = ["Enlarge swap (OOM headroom)", "Install ripgrep", "Build Soldr for hosted attestation", "Probe forge environment", "Select persistent lint cache domain", "Shut down hosted lint Soldr daemon", "Release forge environment"]
+setup-steps = ["Enlarge swap (OOM headroom)", "Install ripgrep", "Build Soldr for hosted attestation", "Probe forge environment", "Select persistent lint cache domain", "Resolve Dylint nightly + cargo-dylint version", "Attach restored Dylint driver and prepared-plan marker (soldr#4442)", "Attach restored Dylint trees to the node cache slot", "Shut down hosted lint Soldr daemon", "Release forge environment"]
 verify = "ci.yml:ci-mode"
 # PR Python policy and owner lint receipt verification live inside ci-mode
 # itself (soldr#5522) so ci-mode has zero `needs:` and no skipped ancestor can
