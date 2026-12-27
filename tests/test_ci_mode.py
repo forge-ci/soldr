@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 from conftest import load_script_module
 
 ROOT = Path(__file__).parents[1]
@@ -229,8 +230,10 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         )
         assert expected in job, name
     assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job("e2e-linux-x64")
-    # soldr#4395: hosted macOS never runs in the test tier.
-    assert "needs.ci-mode.outputs.mode == 'full'" in _job("reld-live-fetch-macos-arm64")
+    # soldr#4395, #5669 (F2-02): hosted macOS never runs in the test tier, and
+    # the reld live-fetch probe is folded into e2e-macos-arm64 to halve macos-15
+    # runner acquisitions.
+    assert "run_reld_live_fetch: true" in _job("e2e-macos-arm64")
     scheduled = set(
         re.findall(
             r"^  ([\w-]+):\s*$",
@@ -270,10 +273,56 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         "macos-recovery-replay",
         # soldr#3276 §6: reld dogfooding evidence jobs. Informational only
         # (not in `full-coverage`'s `needs:`), so they carry their own gate.
+        # macOS ARM64 runs folded inside `e2e-macos-arm64` (soldr#5669 F2-02).
         "reld-dogfood-proof-linux",
         "reld-live-fetch-windows-x64",
-        "reld-live-fetch-macos-arm64",
     }
+
+
+def test_ci_concurrency_coalesces_dispatch_without_cancelling_main_or_merge_group() -> (
+    None
+):
+    # soldr#5669 (F2-10): overlapping `CI full` workflow_dispatch runs on the
+    # same ref (including refs/heads/main) must coalesce/serialize under one
+    # group, while `push` on main keeps unique run_id groups and neither `push`
+    # nor `merge_group` is cancelled in progress.
+    workflow_text = WORKFLOW.read_text(encoding="utf-8")
+    doc = yaml.safe_load(workflow_text)
+    concurrency = doc["concurrency"]
+    assert (
+        "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_id || github.ref"
+        in concurrency["group"]
+    )
+    assert (
+        concurrency["cancel-in-progress"]
+        == "${{ github.event_name == 'pull_request' }}"
+    )
+
+
+def test_target_run_isolates_verify_toolchain_cache_and_runs_optional_reld_probe() -> (
+    None
+):
+    # soldr#5669 (F2-02, F2-10): isolate `Verify pinned Rust toolchain` from
+    # shared /opt/forge-cache/soldr across parallel musl shards, and wire the
+    # folded `run_reld_live_fetch` probe inside `_ci-target-run.yml`.
+    target_run = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "_ci-target-run.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    steps = target_run["jobs"]["target-run"]["steps"]
+    verify_step = next(
+        s for s in steps if s.get("name") == "Verify pinned Rust toolchain"
+    )
+    assert (
+        verify_step["env"]["SOLDR_CACHE_DIR"]
+        == "${{ runner.temp }}/soldr-verify-toolchain"
+    )
+    probe_step = next(
+        s for s in steps if s.get("name") == "Live SOLDR_LINKER=reld fetch + link probe"
+    )
+    assert "inputs.run_reld_live_fetch" in probe_step["if"]
+    assert "ci/reld_live_fetch_probe.py" in probe_step["run"]
 
 
 def test_manual_run_passes_candidate_sha_to_every_checkout_surface() -> None:

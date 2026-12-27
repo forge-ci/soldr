@@ -23,6 +23,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 from enum import Enum
@@ -126,6 +127,104 @@ def reld_linked_outputs(invocation_log: pathlib.Path) -> list[str]:
     return names
 
 
+def _decode_stream(data: bytes | str | None) -> str:
+    if data is None:
+        return ""
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data
+
+
+def run_probe_build(
+    soldr_bin: pathlib.Path,
+    project: pathlib.Path,
+    invocation_log: pathlib.Path,
+    home: pathlib.Path,
+    *,
+    timeout: float = 600,
+) -> subprocess.CompletedProcess[str]:
+    """Run the scratch `SOLDR_LINKER=reld` build with live stderr streaming.
+
+    stderr is inherited (not buffered) so Windows/macOS/Linux CI logs receive
+    real-time progress even before a timeout fires (soldr#5669 F2-09). stdout
+    is file-captured so Cargo's JSON artifact messages remain parseable.
+    """
+    cmd = [
+        str(soldr_bin),
+        "cargo",
+        "build",
+        "--message-format=json-render-diagnostics",
+    ]
+    # reld's own evidence that it performed the link: the route line on
+    # stderr and a JSONL record per successful invocation.
+    env = _env.child_env(
+        values={
+            EnvKey.SOLDR_LINKER: "reld",
+            EnvKey.RELD_LOG_ENGINE: "1",
+            EnvKey.RELD_INVOCATION_LOG: str(invocation_log),
+        },
+        remove=[EnvKey.SOLDR_RELD_BIN],
+    )
+    try:
+        return run_captured(
+            cmd,
+            cwd=project,
+            env=env,
+            capture_stdout=True,
+            capture_stderr=False,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        partial_stdout = _decode_stream(exc.output)
+        partial_stderr = _decode_stream(exc.stderr)
+        print(
+            f"reld_live_fetch_probe: build timed out after {exc.timeout}s "
+            f"(cmd={cmd!r})",
+            file=sys.stderr,
+            flush=True,
+        )
+        if partial_stdout:
+            print(
+                "reld_live_fetch_probe: partial stdout before timeout:\n"
+                + partial_stdout,
+                file=sys.stderr,
+                flush=True,
+            )
+        if partial_stderr:
+            print(
+                "reld_live_fetch_probe: partial stderr before timeout:\n"
+                + partial_stderr,
+                file=sys.stderr,
+                flush=True,
+            )
+        if invocation_log.is_file():
+            log_text = invocation_log.read_text(encoding="utf-8", errors="replace")
+            print(
+                f"reld_live_fetch_probe: partial invocation log ({invocation_log}):\n"
+                + log_text,
+                file=sys.stderr,
+                flush=True,
+            )
+        else:
+            print(
+                f"reld_live_fetch_probe: no invocation log written at {invocation_log}",
+                file=sys.stderr,
+                flush=True,
+            )
+        present = sorted(str(p) for p in find_reld_under(home))
+        print(
+            f"reld_live_fetch_probe: reld executables present under {home}: {present}",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise SystemExit(
+            "reld_live_fetch_probe: SOLDR_LINKER=reld build timed out after "
+            f"{exc.timeout}s on this host."
+        ) from exc
+
+
 def main() -> int:
     args = parse_args()
     soldr_bin = pathlib.Path(args.soldr_bin).resolve()
@@ -159,35 +258,20 @@ def main() -> int:
         )
 
         invocation_log = pathlib.Path(tmp) / "reld-invocations.jsonl"
-        # reld's own evidence that it performed the link: the route line on
-        # stderr and a JSONL record per successful invocation.
-        env = _env.child_env(
-            values={
-                EnvKey.SOLDR_LINKER: "reld",
-                EnvKey.RELD_LOG_ENGINE: "1",
-                EnvKey.RELD_INVOCATION_LOG: str(invocation_log),
-            },
-            remove=[EnvKey.SOLDR_RELD_BIN],
-        )
-        result = run_captured(
-            [
-                str(soldr_bin),
-                "cargo",
-                "build",
-                "--message-format=json-render-diagnostics",
-            ],
-            cwd=project,
-            env=env,
-            capture_output=True,
-            text=True,
+        result = run_probe_build(
+            soldr_bin,
+            project,
+            invocation_log,
+            home,
             timeout=600,
-            check=False,
         )
-        # Always surface the build's own output: a returncode of 0 with a
-        # missing binary is just as diagnosable as a nonzero returncode, and
-        # printing only on the latter hid the real cause once already.
-        print(result.stdout, file=sys.stderr)
-        print(result.stderr, file=sys.stderr)
+        # Always surface the build's captured stdout (stderr already streamed
+        # live to sys.stderr): a returncode of 0 with a missing binary is just
+        # as diagnosable as a nonzero returncode.
+        if result.stdout:
+            print(result.stdout, file=sys.stderr)
+        if result.stderr:
+            print(result.stderr, file=sys.stderr)
         if result.returncode != 0:
             raise SystemExit(
                 "reld_live_fetch_probe: SOLDR_LINKER=reld build of a scratch crate "

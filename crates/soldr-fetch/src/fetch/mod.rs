@@ -17,7 +17,8 @@ pub use resolver_order::{ResolverOrder, RESOLVER_ORDER_ENV_VAR};
 
 pub use known_tools::{
     known_cargo_subcommands, lookup_by_cargo_subcommand, lookup_by_crate, wraps_inner_cargo_build,
-    ToolSpec, CARGO_CHEF_PINNED_VERSION, CARGO_NEXTEST_PINNED_VERSION, KNOWN_TOOLS,
+    ToolSpec, CARGO_CHEF_PINNED_VERSION, CARGO_MACHETE_PINNED_VERSION,
+    CARGO_NEXTEST_PINNED_VERSION, KNOWN_TOOLS,
 };
 pub mod tailscale;
 pub mod tls_roots;

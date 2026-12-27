@@ -304,3 +304,35 @@ def test_explain_degrades_explicitly_on_403_and_timeout_without_leaking_token():
     assert "timed out" in by_job["Windows x64"].detail
     assert "Replay archive" in by_job["Windows x64"].detail
     assert "/job/502" in by_job["Windows x64"].detail
+
+
+def test_merge_group_ref_eviction_is_classified_as_infrastructure() -> None:
+    # soldr#5669 (FLAKE-06): GitHub evicts temporary merge-group refs when the
+    # queue rebuilds, producing `upload-pack: not our ref` during checkout.
+    log = (
+        f"{TS}fatal: remote error: upload-pack: not our ref "
+        "0123456789abcdef0123456789abcdef01234567\n"
+        f"{TS}##[error]The process '/usr/bin/git' failed with exit code 128\n"
+    )
+    reason = REASONS.classify(log, "Checkout")
+    assert reason.category == "merge-queue ref evicted"
+    assert reason.rerun
+    assert "re-run" in reason.render()
+
+    assert SUMMARY.is_merge_group_ref_eviction("merge_group", reason.render())
+    assert SUMMARY.is_merge_group_ref_eviction(
+        "merge_group", "fatal: remote error: upload-pack: not our ref deadbeef"
+    )
+    assert not SUMMARY.is_merge_group_ref_eviction("pull_request", reason.render())
+    assert not SUMMARY.is_merge_group_ref_eviction("merge_group", "compile error")
+
+    pairs = [
+        SUMMARY.DIAG["ReasonPair"](
+            job="Linux x64 (merge queue)", detail=reason.render()
+        ),
+        SUMMARY.DIAG["ReasonPair"](job="Lint", detail="compile error: missing ;"),
+    ]
+    assert SUMMARY.merge_group_ref_eviction_jobs("merge_group", pairs) == [
+        "Linux x64 (merge queue)"
+    ]
+    assert SUMMARY.merge_group_ref_eviction_jobs("pull_request", pairs) == []

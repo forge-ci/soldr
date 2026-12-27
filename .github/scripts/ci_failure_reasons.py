@@ -156,6 +156,12 @@ _SIGNATURES = tuple(
             True,
         ),
         (
+            "upload-pack: not our ref",
+            "merge-queue ref evicted",
+            "GitHub evicted the temporary merge-group ref before checkout (queue rebuilt / superseded entry; soldr#5669)",
+            True,
+        ),
+        (
             "daemon has made no admissions or completions",
             "soldr daemon stalled",
             "the soldr daemon stopped admitting compiles, so the build was abandoned (soldr#4603)",
@@ -184,7 +190,7 @@ _SIGNATURES = tuple(
 
 
 # The first _JOB_WIDE signatures describe the whole job, not a test body.
-_JOB_WIDE = 2
+_JOB_WIDE = 3
 
 
 def sanitize_error_text(text: str, *, secrets: tuple[str, ...] = ()) -> str:

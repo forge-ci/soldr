@@ -64,10 +64,12 @@ concurrency:
   # PRs key on their number and also trigger on `closed`: a merged or closed
   # PR starts one run whose jobs all skip, which cancels its still-queued runs.
   # A merged PR's closing run may not carry the PR ref, so cancel keys on the event.
-  # run_id fallback on non-PR events: GitHub keeps at most ONE pending run
-  # per group, so a ref-only group silently cancels queued main-push SHAs.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/main' && github.run_id || github.ref) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
+  # run_id fallback on main `push` only (soldr#5669 F2-10): GitHub keeps at
+  # most ONE pending run per group, so main pushes keep unique run_id groups
+  # while overlapping `workflow_dispatch` CI full runs on the same ref
+  # coalesce/serialize instead of running simultaneously on the same Dell host.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_id || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # gh-runner#1379: use the portable public tree until managed Rustup
@@ -1330,6 +1332,9 @@ jobs:
       artifact_name: soldr-ci-e2e-macos-arm64
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       extended_replay: true
+      # soldr#5669 (F2-02): run reld_live_fetch_probe.py on this runner instead
+      # of acquiring a second hosted macos-15 VM.
+      run_reld_live_fetch: true
 
   # ---------- Windows x64 ----------
   e2e-windows-x64-build:
@@ -1837,69 +1842,6 @@ jobs:
           uv run --no-project --python 3.13 python \
             ci/reld_live_fetch_probe.py --soldr-bin dist/package/soldr.exe
 
-  reld-live-fetch-macos-arm64:
-    name: reld live fetch (macos arm64)
-    # soldr#5011: serialize after e2e-macos-arm64 so two macos-15 jobs do not
-    # contend for the same hosted macOS runner pool simultaneously.
-    needs: [ci-mode, e2e-macos-arm64-build, e2e-macos-arm64]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.e2e-macos-arm64-build.result == 'success' }}
-    runs-on: macos-15
-    timeout-minutes: 25
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-        with:
-          ref: ${{ needs.ci-mode.outputs.checkout_sha }}
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.13"
-      - name: Install uv
-        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-        with:
-          cache-suffix: ${{ env.PR_CACHE_TAG }}
-      # soldr#4624: the producer hands this archive to the Forge artifact
-      # cache and then skips the GitHub upload, so fetch it from there first.
-      - name: Fetch cross-build artifact from Forge artifact cache
-        id: forge_artifact_fetch
-        if: vars.FORGE_ARTIFACT_CACHE_URL != ''
-        shell: bash
-        env:
-          FORGE_ARTIFACT_CACHE_URL: ${{ vars.FORGE_ARTIFACT_CACHE_URL }}
-          FORGE_ARTIFACT_DOWNLOAD_TOKEN: ${{ secrets.FORGE_ARTIFACT_DOWNLOAD_TOKEN }}
-        run: |
-          set -euo pipefail
-          key="soldr/${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}/soldr-ci-e2e-macos-arm64.tar"
-          if uv run --no-project --python 3.13 python .github/scripts/forge_artifact_transfer.py fetch \
-            --key "$key" --out dist --extract --prior-attempts --oidc; then
-            echo "fetched=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Forge artifact cache fetch failed for $key; falling back to actions/download-artifact"
-            echo "fetched=false" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.forge_artifact_fetch.outputs.fetched != 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: soldr-ci-e2e-macos-arm64
-          path: dist
-      - name: Live SOLDR_LINKER=reld fetch + link probe
-        run: |
-          set -euo pipefail
-          python .github/scripts/ci_artifact_archive.py unpack \
-            --archive dist/package.tar.zst \
-            --dest dist/package \
-            --if-exists \
-            --remove-archive
-          # soldr's own daemon spawn needs the sidecar binary executable too
-          # (soldr#3276 §6 CI iteration: a daemon spawn "Permission denied"
-          # on macOS traced back to only `soldr` itself being chmod +x'd).
-          # soldr#3539: the artifact ships soldr once; derive soldr-daemon.
-          cp dist/package/soldr dist/package/soldr-daemon
-          chmod +x dist/package/soldr dist/package/soldr-daemon
-          uv run --no-project --python 3.13 python \
-            ci/reld_live_fetch_probe.py --soldr-bin dist/package/soldr
-
   # Expensive smoke gates belong to the full candidate graph. Both are
   # required by Full coverage; routine events never allocate these runners.
   setup-soldr-action:
@@ -2035,7 +1977,7 @@ jobs:
   # This stable merge context runs even when the selector or a required cell fails.
   ci-summary:
     name: CI summary
-    needs: [ci-mode, python-tests, lint-pool, lint, signed-lint, pr-attest, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
+    needs: [ci-mode, python-tests, lint-pool, lint, signed-lint, pr-attest, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, macos-recovery-replay]
     if: ${{ always() && github.event.action != 'closed' }}
     # The single required context. Besides the tier contract, it lists every
     # job of this run attempt and fails on any that did not succeed.
@@ -2170,7 +2112,7 @@ jobs:
   # run has completed, so a run's conclusion is only ever its CI verdict.
   queue-cache-janitor:
     name: End-of-queue cache janitor
-    needs: [cancel-superseded, ci-pre, python-tests, ci-mode, lint-docs, lint, pr-attest, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
+    needs: [cancel-superseded, ci-pre, python-tests, ci-mode, lint-docs, lint, pr-attest, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: always() && github.event_name == 'push'
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
