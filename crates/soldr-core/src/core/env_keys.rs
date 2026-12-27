@@ -77,6 +77,7 @@ env_keys! {
     CiSkipLint = "CI_SKIP_LINT": String, foreign, public, "Foreign variable `CI_SKIP_LINT` read from or set for child tools.";
     CiTrusted = "CI_TRUSTED": String, foreign, public, "Foreign variable `CI_TRUSTED` read from or set for child tools.";
     ClicolorForce = "CLICOLOR_FORCE": Bool, foreign, public, "Foreign variable `CLICOLOR_FORCE` read from or set for child tools.";
+    ClippyDisableDocsLinks = "CLIPPY_DISABLE_DOCS_LINKS": String, foreign, public, "Foreign variable `CLIPPY_DISABLE_DOCS_LINKS` set during Dylint UI tests.";
     CludSessionId = "CLUD_SESSION_ID": String, foreign, public, "Foreign variable `CLUD_SESSION_ID` read from or set for child tools.";
     Cmake = "CMAKE": Path, foreign, public, "Foreign variable `CMAKE` read from or set for child tools.";
     CmakeAr = "CMAKE_AR": Path, foreign, public, "Cross-compilation setting `CMAKE_AR` exported by managed toolchain preparation.";
@@ -446,6 +447,7 @@ env_keys! {
     SoldrDylintLibraryHandoff = "SOLDR_DYLINT_LIBRARY_HANDOFF": Path, owned, internal, "Soldr internal variable `SOLDR_DYLINT_LIBRARY_HANDOFF` (tests and child plumbing).";
     SoldrDylintLibrarySkip = "SOLDR_DYLINT_LIBRARY_SKIP": List, owned, public, "Soldr configuration variable `SOLDR_DYLINT_LIBRARY_SKIP`.";
     SoldrDylintLibrarySourceRoot = "SOLDR_DYLINT_LIBRARY_SOURCE_ROOT": Path, owned, internal, "Soldr configuration variable `SOLDR_DYLINT_LIBRARY_SOURCE_ROOT`.";
+    SoldrDylintPrebuiltLib = "SOLDR_DYLINT_PREBUILT_LIB": Path, owned, internal, "Path to a prebuilt Dylint lint library cdylib reused by UI tests (soldr#5466).";
     SoldrDylintPreparedIdentity = "SOLDR_DYLINT_PREPARED_IDENTITY": String, owned, internal, "Soldr configuration variable `SOLDR_DYLINT_PREPARED_IDENTITY`.";
     SoldrDylintPrepareTtlSecs = "SOLDR_DYLINT_PREPARE_TTL_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_DYLINT_PREPARE_TTL_SECS`.";
     SoldrDylintProbeTimeoutSecs = "SOLDR_DYLINT_PROBE_TIMEOUT_SECS": DurationSecs, owned, public, "Soldr configuration variable `SOLDR_DYLINT_PROBE_TIMEOUT_SECS`.";

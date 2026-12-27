@@ -4,7 +4,137 @@
 //! front-door callers share a single canonical parser and subcommand table.
 //! The helpers are all argv-only and intentionally do no I/O.
 
-use soldr_core::cargo_args::{BuiltinCargoVerb, CargoSubcommand, ParsedCargoInvocation};
+use soldr_core::cargo_args::{
+    BuiltinCargoVerb, CargoSubcommand, ChefPhase, NextestVerb, ParsedCargoInvocation,
+};
+
+/// Typed classification of a Cargo subcommand for daemon / broker attachment
+/// (`soldr#5466`).
+///
+/// Pure non-compiling subcommands (`fmt`, `metadata`, `deny`, `audit`,
+/// `machete`, `tree`, `locate-project`, `pkgid`, `verify-project`, etc.) never
+/// invoke `rustc`, so attaching to `soldr-daemon` / registering the broker
+/// service / sending `BuildSessionStart`/`BuildSessionEnd` IPC only adds cold
+/// broker/daemon latency.
+///
+/// Compiling and unknown third-party subcommands conservatively attach to the
+/// daemon so no `rustc` call goes uncached or unobserved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CargoSubcommandKind {
+    /// Subcommand may invoke `rustc` (or is an unknown plugin): attach to
+    /// `soldr-daemon` / `zccache` broker and open a build session.
+    Compiling,
+    /// Pure non-compiling subcommand: bypass `soldr-daemon` / broker handshake
+    /// and build-session IPC completely.
+    NonCompiling,
+}
+
+impl CargoSubcommandKind {
+    pub(crate) const fn attaches_to_daemon(self) -> bool {
+        matches!(self, Self::Compiling)
+    }
+}
+
+/// Classify a Cargo argv slice into [`CargoSubcommandKind`] (`soldr#5466`).
+pub(crate) fn classify_subcommand_kind(args: &[String]) -> CargoSubcommandKind {
+    let Some(subcommand) = ParsedCargoInvocation::parse(args).subcommand else {
+        // Bare `cargo --version` / `cargo --help` / `cargo -V` has no subcommand
+        // and never compiles.
+        return CargoSubcommandKind::NonCompiling;
+    };
+    classify_parsed_subcommand(&subcommand)
+}
+
+/// Classify a parsed [`CargoSubcommand`] into [`CargoSubcommandKind`].
+pub(crate) fn classify_parsed_subcommand(subcommand: &CargoSubcommand) -> CargoSubcommandKind {
+    match subcommand {
+        CargoSubcommand::Builtin(verb) => match verb {
+            BuiltinCargoVerb::Fmt
+            | BuiltinCargoVerb::Metadata
+            | BuiltinCargoVerb::Tree
+            | BuiltinCargoVerb::LocateProject
+            | BuiltinCargoVerb::Pkgid
+            | BuiltinCargoVerb::VerifyProject
+            | BuiltinCargoVerb::Clean
+            | BuiltinCargoVerb::Fetch
+            | BuiltinCargoVerb::Update
+            | BuiltinCargoVerb::Add
+            | BuiltinCargoVerb::Remove
+            | BuiltinCargoVerb::Config
+            | BuiltinCargoVerb::GenerateLockfile
+            | BuiltinCargoVerb::Help
+            | BuiltinCargoVerb::Info
+            | BuiltinCargoVerb::Init
+            | BuiltinCargoVerb::Login
+            | BuiltinCargoVerb::Logout
+            | BuiltinCargoVerb::New
+            | BuiltinCargoVerb::Owner
+            | BuiltinCargoVerb::Report
+            | BuiltinCargoVerb::Search
+            | BuiltinCargoVerb::Uninstall
+            | BuiltinCargoVerb::Vendor
+            | BuiltinCargoVerb::Version
+            | BuiltinCargoVerb::Yank => CargoSubcommandKind::NonCompiling,
+            BuiltinCargoVerb::Build
+            | BuiltinCargoVerb::Check
+            | BuiltinCargoVerb::Test
+            | BuiltinCargoVerb::Bench
+            | BuiltinCargoVerb::Doc
+            | BuiltinCargoVerb::Run
+            | BuiltinCargoVerb::Rustc
+            | BuiltinCargoVerb::Clippy
+            | BuiltinCargoVerb::Fix
+            | BuiltinCargoVerb::Install
+            | BuiltinCargoVerb::Miri
+            | BuiltinCargoVerb::Package
+            | BuiltinCargoVerb::Publish => CargoSubcommandKind::Compiling,
+        },
+        CargoSubcommand::KnownTool(_) => {
+            if subcommand.may_compile_unmediated() {
+                CargoSubcommandKind::Compiling
+            } else {
+                // Known non-compiling tools (`deny`, `audit`, `machete`).
+                CargoSubcommandKind::NonCompiling
+            }
+        }
+        CargoSubcommand::Nextest(verb) => match verb {
+            NextestVerb::ShowConfig => CargoSubcommandKind::NonCompiling,
+            NextestVerb::Run
+            | NextestVerb::Archive
+            | NextestVerb::List
+            | NextestVerb::SelfCmd
+            | NextestVerb::Other(_)
+            | NextestVerb::None => CargoSubcommandKind::Compiling,
+        },
+        CargoSubcommand::Chef(phase) => match phase {
+            ChefPhase::Prepare | ChefPhase::Recipe => CargoSubcommandKind::NonCompiling,
+            ChefPhase::Cook | ChefPhase::Other(_) | ChefPhase::None => {
+                CargoSubcommandKind::Compiling
+            }
+        },
+        CargoSubcommand::Watch { inner } => {
+            if !inner.is_empty()
+                && inner
+                    .iter()
+                    .all(|sub| classify_parsed_subcommand(sub) == CargoSubcommandKind::NonCompiling)
+            {
+                CargoSubcommandKind::NonCompiling
+            } else {
+                CargoSubcommandKind::Compiling
+            }
+        }
+        CargoSubcommand::Dylint => CargoSubcommandKind::Compiling,
+        CargoSubcommand::Unknown(name) => {
+            if crate::fetch::lookup_by_cargo_subcommand(name).is_some()
+                && !crate::fetch::wraps_inner_cargo_build(name)
+            {
+                CargoSubcommandKind::NonCompiling
+            } else {
+                CargoSubcommandKind::Compiling
+            }
+        }
+    }
+}
 
 /// True when the cargo argv resolves to `cargo run` (or `cargo r`).
 pub(super) fn is_cargo_run_invocation(args: &[String]) -> bool {
@@ -185,5 +315,68 @@ mod target_tests {
         assert_eq!(cargo_args_target(&argvec("run -- --target=foo")), None);
         let before = argvec("run --target bar -- --target foo");
         assert_eq!(cargo_args_target(&before), Some("bar"));
+    }
+
+    #[test]
+    fn non_compiling_subcommands_bypass_daemon_attachment() {
+        for cmd in [
+            "fmt --all -- --check",
+            "metadata --no-deps --format-version=1",
+            "deny check bans",
+            "audit --deny unsound",
+            "machete --skip ./_vender/zccache",
+            "tree -d",
+            "locate-project",
+            "pkgid soldr-cli",
+            "verify-project",
+            "--manifest-path Cargo.toml fmt -- --check",
+            "--locked metadata",
+            "--version",
+            "nextest show-config test-groups",
+            "chef prepare --recipe-path recipe.json",
+            "watch -x fmt",
+        ] {
+            let kind = super::classify_subcommand_kind(&argvec(cmd));
+            assert_eq!(
+                kind,
+                super::CargoSubcommandKind::NonCompiling,
+                "expected `{cmd}` to bypass daemon attachment"
+            );
+            assert!(!kind.attaches_to_daemon());
+        }
+    }
+
+    #[test]
+    fn compiling_and_unknown_subcommands_still_attach_to_daemon() {
+        for cmd in [
+            "build -p soldr-cli",
+            "b --release",
+            "check --workspace",
+            "c",
+            "clippy --all-targets",
+            "test -p soldr-cli",
+            "t",
+            "nextest run --workspace",
+            "nextest archive --archive-file out.tar.zst",
+            "dylint --all",
+            "rustc --lib",
+            "run --bin soldr",
+            "bench",
+            "doc --no-deps",
+            "install --path .",
+            "miri test",
+            "xwin build --target x86_64-pc-windows-msvc",
+            "zigbuild --target aarch64-unknown-linux-gnu",
+            "watch -x check",
+            "third-party-custom-plugin",
+        ] {
+            let kind = super::classify_subcommand_kind(&argvec(cmd));
+            assert_eq!(
+                kind,
+                super::CargoSubcommandKind::Compiling,
+                "expected `{cmd}` to attach to daemon"
+            );
+            assert!(kind.attaches_to_daemon());
+        }
     }
 }

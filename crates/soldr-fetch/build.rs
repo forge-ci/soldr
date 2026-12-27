@@ -29,7 +29,8 @@ fn main() {
     let dst = out_dir.join("manifest.json.zst");
 
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed={}", src.display());
+    // soldr#5466: manifest-relative rerun path stays portable across dynamic slot roots.
+    println!("cargo:rerun-if-changed=embed/manifest.json");
 
     let json_bytes = std::fs::read(&src).unwrap_or_else(|e| panic!("read {}: {e}", src.display()));
 

@@ -6,7 +6,7 @@ use rustc_span::symbol::Symbol;
 
 use crate::late_pass::{normalized_filename, path_ends_with, ExprCtx};
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// ### What it does
     ///
     /// Rejects raw concurrency primitives that can wait without a bound --
@@ -29,7 +29,7 @@ dylint_linting::declare_lint! {
     "use soldr_platform::sync bounded-wait locks instead of raw concurrency primitives"
 }
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// Rejects production rendezvous `Barrier` (`std::sync::Barrier`,
     /// `tokio::sync::Barrier`, `soldr_platform::wait::Barrier`) outside tests
     /// (`soldr#4768`, `RUST-037`). Cyclic barriers deadlock when any caller
@@ -40,7 +40,7 @@ dylint_linting::declare_lint! {
     "ban production rendezvous Barrier; use monotonic thread join or channel completion"
 }
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// Rejects unstructured `rayon::ThreadPool::spawn`, `rayon::ThreadPool::spawn_fifo`,
     /// `rayon::spawn`, and `rayon::spawn_fifo` in production code (`soldr#4768`,
     /// `RUST-037`), preventing bounded-pool oversubscription deadlocks.
@@ -49,7 +49,7 @@ dylint_linting::declare_lint! {
     "ban unstructured rayon::ThreadPool::spawn and rayon::spawn in production code"
 }
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// Rejects 24-hour `wait::LONG_CHILD` / `wait::WHOLE_COMMAND` budgets on
     /// internal synchronization waits (`join_for`, `recv_for`, `send_for`,
     /// `Barrier::wait_for`, `lock_exclusive_for`, `lock_shared_for`) (`soldr#4768`).
@@ -58,7 +58,7 @@ dylint_linting::declare_lint! {
     "ban LONG_CHILD / WHOLE_COMMAND (24 h) budgets on internal sync waits"
 }
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// Rejects `let _ = soldr_platform::wait::*(...)` in production code
     /// (`soldr#4768`, `RUST-037`) so wait timeouts cannot be silently swallowed.
     pub BAN_DISCARDED_WAIT_RESULT,
@@ -66,7 +66,7 @@ dylint_linting::declare_lint! {
     "do not discard bounded wait results with `let _ =`"
 }
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// Rejects blocking `soldr_platform::wait::*` calls directly inside `async`
     /// bodies of daemon/agent crates (`soldr#4769`). Use async primitives or
     /// offload to `spawn_blocking`.

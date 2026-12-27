@@ -586,10 +586,9 @@ jobs:
           source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
           "$source_soldr" daemon start
 
-      # soldr#3042's `target/dylint/tests` dependency-layer cook is no longer a
-      # step here: `soldr ci-test` runs `dylint-cook-soldr_dylints` inside
-      # its Dylint branch (soldr#3460), off this lane's critical path and
-      # still before any test process runs.
+      # soldr#5466: `soldr_dylints` UI tests run via lightweight
+      # `compiletest_rs` against the already-built `dylint-library` cdylib, so
+      # neither a workflow-level cook nor a `dylint-cook-*` stage is needed.
 
       # soldr#3396: the workflow-level stable-tree cook (soldr#3043) is
       # retired. It was a prototype `actions/cache` block over

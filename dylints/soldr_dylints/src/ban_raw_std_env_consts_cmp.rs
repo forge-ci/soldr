@@ -5,7 +5,7 @@ use rustc_lint::{LateContext, LintContext};
 
 use crate::late_pass::{path_ends_with, ExprCtx};
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// ### What it does
     ///
     /// Rejects direct comparisons (`==`, `!=`, `match`, or string-matching

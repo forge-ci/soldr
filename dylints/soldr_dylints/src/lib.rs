@@ -1,12 +1,17 @@
 #![feature(rustc_private, default_field_values)]
 
 extern crate rustc_ast;
+#[allow(unused_extern_crates)]
+extern crate rustc_driver;
 extern crate rustc_errors;
 extern crate rustc_hir;
 extern crate rustc_lint;
+extern crate rustc_lint_defs;
 extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
+
+pub(crate) use rustc_lint_defs::declare_lint;
 
 use rustc_lint::LintStore;
 use rustc_session::Session;
@@ -27,7 +32,24 @@ mod ban_stringly_closed_set_struct_field;
 mod ban_swallowed_child_stdio;
 mod late_pass;
 
-dylint_linting::dylint_library!();
+#[cfg(test)]
+mod ui_harness;
+#[cfg(test)]
+mod ui_harness_env;
+
+// Ensure that changing the following environment variable causes Cargo to
+// rebuild the library and invoke `dylint-link` again.
+const _: Option<&str> = option_env!("DYLINT_LINK_ENABLE_COPY_LIBRARY");
+
+const DYLINT_ABI_VERSION: &str = "0.1.0";
+
+#[doc(hidden)]
+#[no_mangle]
+pub extern "C" fn dylint_version() -> *mut std::os::raw::c_char {
+    std::ffi::CString::new(DYLINT_ABI_VERSION)
+        .expect("DYLINT_ABI_VERSION contains no interior NUL")
+        .into_raw()
+}
 
 #[no_mangle]
 #[allow(clippy::no_mangle_with_rust_abi)]
@@ -46,7 +68,7 @@ pub fn register_lints(_sess: &Session, lint_store: &mut LintStore) {
 #[cfg(test)]
 fn test_ui(lint: &str) {
     // Each fixture suite originally loaded only its own lint.
-    let flags = [
+    let flags: Vec<String> = [
         "ban_direct_rustc_wrapper_env_mutation",
         "ban_direct_state_db_open_in_cli",
         "ban_raw_command_new",
@@ -69,8 +91,7 @@ fn test_ui(lint: &str) {
     ]
     .into_iter()
     .filter(|name| *name != lint)
-    .map(|name| format!("-A{name}"));
-    dylint_testing::ui::Test::src_base(env!("CARGO_PKG_NAME"), format!("ui/{lint}"))
-        .rustc_flags(flags)
-        .run();
+    .map(|name| format!("-A{name}"))
+    .collect();
+    ui_harness::run_ui_suite(lint, flags);
 }

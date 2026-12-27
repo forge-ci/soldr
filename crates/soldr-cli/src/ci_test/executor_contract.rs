@@ -78,9 +78,10 @@ pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrE
         .ok_or_else(|| SoldrError::Other("soldr ci-test: no Dylint libraries".into()))?
         .name
         .as_str();
-    // soldr#3460: the UI tests' dependency-layer cooks chain serially from
-    // the last library and must finish before workspace analysis -- which is
-    // what keeps them out of the window where tests run (soldr#3042).
+    // soldr#5466: `dylint-cook-*` stages are retired now that `soldr_dylints`
+    // UI tests run via lightweight `compiletest_rs` against the prebuilt
+    // `dylint-library` cdylib. Still allow explicit cook stages if a custom
+    // synthetic plan injects them, while requiring zero cooks by default.
     let cooks: Vec<_> = plan
         .stages
         .iter()
@@ -108,12 +109,10 @@ pub(super) fn validate_executor_contract(plan: &CiTestPlan) -> Result<(), SoldrE
             "soldr ci-test: compile-only plan must not execute Dylint UI tests".into(),
         ));
     }
-    if cooks.len() != ui_tests.len() {
-        return Err(SoldrError::Other(format!(
-            "soldr ci-test: {} Dylint UI-test cook(s) for {} UI-test stage(s); every UI-test crate needs its dependency layer cooked before analysis",
-            cooks.len(),
-            ui_tests.len()
-        )));
+    if plan.no_run && !cooks.is_empty() {
+        return Err(SoldrError::Other(
+            "soldr ci-test: compile-only plan must not cook Dylint UI tests".into(),
+        ));
     }
     for (index, stage) in ui_tests.iter().enumerate() {
         let dependency = if index == 0 {

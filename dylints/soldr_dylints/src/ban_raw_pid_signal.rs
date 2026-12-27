@@ -3,7 +3,7 @@ use rustc_lint::{LateContext, LintContext};
 
 use crate::late_pass::{path_ends_with, ExprCtx};
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// ### What it does
     ///
     /// Rejects direct calls to `soldr_platform::process::terminate::signal_pid`
@@ -104,11 +104,23 @@ fn ui() {
 
 #[test]
 fn scope_handles_windows_paths_and_allowlist() {
-    assert!(filename_is_in_scope("crates\\soldr-daemon\\src\\daemon\\server_runtime.rs"));
+    assert!(filename_is_in_scope(
+        "crates\\soldr-daemon\\src\\daemon\\server_runtime.rs"
+    ));
     assert!(filename_is_in_scope("crates/soldr-cli/src/zccache.rs"));
-    assert!(!filename_is_in_scope("crates\\soldr-daemon\\src\\daemon\\lifecycle\\mod.rs"));
-    assert!(!filename_is_in_scope("crates/soldr-cli/src/broker_purge.rs"));
-    assert!(!filename_is_in_scope("crates/soldr-platform/src/platform_linux/process/terminate.rs"));
-    assert!(!filename_is_in_scope("crates/soldr-daemon/src/daemon/foo_tests.rs"));
-    assert!(filename_is_in_scope("ui\\ban_raw_pid_signal\\disallowed_signal_pid.rs"));
+    assert!(!filename_is_in_scope(
+        "crates\\soldr-daemon\\src\\daemon\\lifecycle\\mod.rs"
+    ));
+    assert!(!filename_is_in_scope(
+        "crates/soldr-cli/src/broker_purge.rs"
+    ));
+    assert!(!filename_is_in_scope(
+        "crates/soldr-platform/src/platform_linux/process/terminate.rs"
+    ));
+    assert!(!filename_is_in_scope(
+        "crates/soldr-daemon/src/daemon/foo_tests.rs"
+    ));
+    assert!(filename_is_in_scope(
+        "ui\\ban_raw_pid_signal\\disallowed_signal_pid.rs"
+    ));
 }

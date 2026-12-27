@@ -6,7 +6,6 @@ use crate::core::{SoldrError, TargetTriple};
 use std::path::{Path, PathBuf};
 
 const DYLINT_LIBRARY_STAGE: &str = "dylint-library-soldr_dylints";
-const DYLINT_COOK_STAGE: &str = "dylint-cook-soldr_dylints";
 const DYLINT_TEST_STAGE: &str = "dylint-test-soldr_dylints";
 
 pub(crate) async fn freeze(
@@ -149,20 +148,10 @@ async fn freeze_in(
             &["clippy"],
             &lint_root,
         ));
-        // Pre-compile the UI tests' dependencies before Nextest runs (soldr#3460).
-        let workspace_dependency = if invocation.no_run {
-            DYLINT_LIBRARY_STAGE
-        } else {
-            stages.push(stage(
-                DYLINT_COOK_STAGE,
-                "dylint-ui-tests",
-                COMPILER,
-                dylint_tests_cook_command(&target_root),
-                &[DYLINT_LIBRARY_STAGE],
-                &lint_root,
-            ));
-            DYLINT_COOK_STAGE
-        };
+        // soldr#5466: `soldr_dylints` UI tests run via lightweight
+        // `compiletest_rs` consuming the already-built `dylint-library`
+        // cdylib (`SOLDR_DYLINT_PREBUILT_LIB`), so the `dylint-cook-*` stage
+        // is retired and `dylint-workspace` follows `dylint-library` directly.
         // Dylint 6.6 discovers packages in a hashed directory. Point it at
         // the exact library our separate, nightly-keyed build just produced.
         let library = dylint_libraries.join("release").join(
@@ -183,7 +172,7 @@ async fn freeze_in(
             "dylint-analysis",
             COMPILER,
             cargo_command(&dylint, &[]),
-            &[workspace_dependency],
+            &[DYLINT_LIBRARY_STAGE],
             root,
         ));
         if !invocation.no_run {
@@ -376,19 +365,12 @@ async fn freeze_in(
                 "dylint-libraries",
                 vec![DYLINT_LIBRARY_STAGE.into()],
             ),
+            group(
+                "dylint-workspace",
+                "dylint-analysis",
+                vec!["dylint-workspace".into()],
+            ),
         ]);
-        if !invocation.no_run {
-            compiler_execution_groups.push(group(
-                "dylint-ui-test-cook",
-                "dylint-ui-tests",
-                vec![DYLINT_COOK_STAGE.into()],
-            ));
-        }
-        compiler_execution_groups.push(group(
-            "dylint-workspace",
-            "dylint-analysis",
-            vec!["dylint-workspace".into()],
-        ));
         if !invocation.no_run {
             compiler_execution_groups.push(group(
                 "dylint-ui-tests",
@@ -543,25 +525,6 @@ fn group(id: &'static str, domain: &'static str, stages: Vec<String>) -> Compile
         stages,
         fresh_dirty: "Cargo-reported at execution time",
     }
-}
-
-/// `soldr dylint cook --tree tests` for one lint crate, run from that crate's
-/// directory. `--target-root` points at the repository's target root because
-/// `dylints/<lint>/target` must stay empty
-/// (`.github/scripts/verify_dylint_target_dirs.py`); the cook derives the same
-/// nightly-keyed `dylint/tests/<key>` tree the UI-test stages build into.
-fn dylint_tests_cook_command(target_root: &Path) -> Vec<String> {
-    vec![
-        "soldr".into(),
-        "dylint".into(),
-        "cook".into(),
-        "--tree".into(),
-        "tests".into(),
-        "--tests".into(),
-        "--target-root".into(),
-        target_root.display().to_string(),
-        "--json".into(),
-    ]
 }
 
 fn cargo_command(fixed: &[impl AsRef<str>], scope: &[String]) -> Vec<String> {
