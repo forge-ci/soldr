@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 pub fn console_attached(_pid: u32) -> Option<bool> {
     None
 }
-use std::time::Duration;
 
 /// A process observed running from inside a directory tree.
 ///
@@ -80,31 +79,19 @@ pub fn is_zombie(pid: u32) -> bool {
     unsafe { info.assume_init() }.pbi_status == libc::SZOMB
 }
 
-/// Read the running process's executable path via `ps`.
-// reason: liveness/identity probe; `ps -p` for an exited PID is the expected
-// "absent" answer (`None`), and callers treat absence as a mismatch by design.
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
+/// Read the running process's executable path via the typed `/bin/ps` manifest.
 pub fn executable_path(pid: u32) -> Option<PathBuf> {
-    use std::io::Read;
+    use crate::platform::ops::process::{parse_ps_comm_path, ProcessId, ProcessOpsClient};
+    use crate::platform::ops::{CommandRunner as _, SystemRunner};
 
-    let mut command = std::process::Command::new("/bin/ps");
-    command.args(["-p", &pid.to_string(), "-o", "comm="]);
-    let stdio = running_process::SpawnStdio {
-        stdin: running_process::StdioSource::Null,
-        stdout: running_process::StdioSource::Pipe,
-        stderr: running_process::StdioSource::Null,
-        drain_timeout: Some(Duration::from_secs(2)),
-        show_console: false,
-    };
-    let mut child = running_process::spawn(&mut command, stdio).ok()?;
-    let mut stdout = Vec::new();
-    child.stdout.take()?.read_to_end(&mut stdout).ok()?;
-    if child.wait().ok()? != 0 {
+    let pid = ProcessId::new(pid).ok()?;
+    let plan = ProcessOpsClient::new().plan_ps_image_path(pid);
+    let output = SystemRunner::new().execute(&plan).ok()?;
+    if !output.success() {
         return None;
     }
-    let image = String::from_utf8(stdout).ok()?;
-    let image = image.trim();
-    (!image.is_empty()).then(|| PathBuf::from(image))
+    let stdout = output.stdout_utf8(plan.context()).ok()?;
+    parse_ps_comm_path(stdout)
 }
 
 /// True when the running image's file stem matches `expected_stem`.

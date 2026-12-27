@@ -289,19 +289,14 @@ fn classify_linux_libc(
 }
 
 fn probe_ldd_reports_musl() -> bool {
-    let Ok(output) = crate::platform::wait::output_for(
-        std::process::Command::new("ldd").arg("--version"),
-        crate::platform::wait::PROBE,
-    ) else {
+    use crate::platform::ops::host::{parse_ldd_flavor, HostOpsClient, LddFlavor};
+    use crate::platform::ops::{CommandRunner as _, SystemRunner};
+
+    let plan = HostOpsClient::new().plan_ldd_version();
+    let Ok(output) = SystemRunner::new().execute(&plan) else {
         return false;
     };
-    ldd_output_mentions_musl(&output.stdout) || ldd_output_mentions_musl(&output.stderr)
-}
-
-fn ldd_output_mentions_musl(bytes: &[u8]) -> bool {
-    std::str::from_utf8(bytes)
-        .ok()
-        .is_some_and(|s| s.to_ascii_lowercase().contains("musl"))
+    parse_ldd_flavor(&output.stdout, &output.stderr) == LddFlavor::Musl
 }
 
 fn probe_musl_dynamic_linker_present() -> bool {

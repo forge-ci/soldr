@@ -12,6 +12,7 @@
 //! - [`ipc`] — endpoint, listener, connect, peer, handoff
 //! - [`executable`] — name, search, image, materialize
 //! - [`host`] — facts, resources, dirs, user
+//! - [`ops`] — typed container, shell, process, and host tool manifests
 //! - [`sync`] — bounded-wait locks, sync and async (critical-section and timeout flavors)
 //! - [`wait`] — timeout-only blocking waits
 
@@ -19,6 +20,7 @@ pub mod executable;
 pub mod fs;
 pub mod host;
 pub mod ipc;
+pub mod ops;
 pub mod process;
 pub mod sync;
 pub mod wait;

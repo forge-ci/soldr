@@ -154,39 +154,29 @@ pub fn os_version() -> Option<String> {
 }
 
 fn registry_os_version() -> Option<String> {
-    let output = crate::platform::wait::output_for(
-        std::process::Command::new("reg").args([
-            "query",
-            r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-            "/v",
-            "CurrentBuildNumber",
-        ]),
-        crate::platform::wait::PROBE,
-    )
-    .ok()?;
-    if !output.status.success() {
+    use crate::platform::ops::host::{
+        parse_windows_registry_os_version, HostOpsClient, WindowsRegistryProbe,
+    };
+    use crate::platform::ops::{CommandRunner as _, SystemRunner};
+
+    let plan = HostOpsClient::new().plan_windows_registry(WindowsRegistryProbe::CurrentBuildNumber);
+    let output = SystemRunner::new().execute(&plan).ok()?;
+    if !output.success() {
         return None;
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let build: u32 = stdout
-        .lines()
-        .find_map(|line| line.split_whitespace().last())
-        .and_then(|tok| tok.parse().ok())?;
-    Some(format!("10.0.{build}"))
+    parse_windows_registry_os_version(&stdout)
+        .ok()
+        .map(crate::platform::ops::host::WindowsOsVersion::to_dotted)
 }
 
 fn powershell_os_version() -> Option<String> {
-    let output = crate::platform::wait::output_for(
-        std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "[System.Environment]::OSVersion.Version | Select-Object -Property Major,Minor,Build | ConvertTo-Json -Compress",
-        ]),
-        crate::platform::wait::PROBE,
-    )
-        .ok()?;
-    if !output.status.success() {
+    use crate::platform::ops::host::HostOpsClient;
+    use crate::platform::ops::{CommandRunner as _, SystemRunner};
+
+    let plan = HostOpsClient::new().plan_windows_powershell_os_version();
+    let output = SystemRunner::new().execute(&plan).ok()?;
+    if !output.success() {
         return None;
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -194,21 +184,9 @@ fn powershell_os_version() -> Option<String> {
 }
 
 fn parse_powershell_version_json(stdout: &str) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Version {
-        #[serde(rename = "Major")]
-        major: u32,
-        #[serde(rename = "Minor")]
-        minor: u32,
-        #[serde(rename = "Build")]
-        build: u32,
-    }
-    let trimmed = stdout.trim();
-    let parsed: Version = serde_json::from_str(trimmed).ok()?;
-    Some(format!(
-        "{}.{}.{}",
-        parsed.major, parsed.minor, parsed.build
-    ))
+    crate::platform::ops::host::parse_windows_powershell_version_json(stdout)
+        .ok()
+        .map(crate::platform::ops::host::WindowsOsVersion::to_dotted)
 }
 
 /// The `names` that Windows cannot load from its system directory.

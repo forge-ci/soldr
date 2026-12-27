@@ -43,3 +43,19 @@ impl EnvKey {
         spec.env(self.name(), value)
     }
 }
+
+/// Clear all inherited environment variables on `command` (boundary adapter for
+/// `ops::EnvPolicy::Clean`).
+pub(crate) fn clear_command_env(command: &mut Command) {
+    command.env_clear();
+}
+
+/// Set one validated environment variable on `command` (boundary adapter for
+/// `ops::EnvPolicy`).
+pub(crate) fn set_command_env(
+    command: &mut Command,
+    key: impl AsRef<OsStr>,
+    value: impl AsRef<OsStr>,
+) {
+    command.env(key, value);
+}
