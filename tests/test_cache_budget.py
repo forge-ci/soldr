@@ -1794,3 +1794,193 @@ def test_run_gh_uses_in_process_rest_api_when_token_set(
         for req in seen_requests
     )
     assert datetime.datetime.now(datetime.timezone.utc).tzinfo is not None
+
+
+def test_github_api_request_retries_transient_http_and_respects_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """soldr#5666: retry HTTP 429/5xx with exponential backoff or Retry-After."""
+    import email.message
+    import io
+    import urllib.error
+
+    class _FakeResponse:
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self) -> _FakeResponse:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+    hdrs_429 = email.message.Message()
+    hdrs_429["Retry-After"] = "7"
+    outcomes: list[object] = [
+        urllib.error.HTTPError(
+            "https://api.github.com/x",
+            503,
+            "Service Unavailable",
+            email.message.Message(),
+            io.BytesIO(b""),
+        ),
+        urllib.error.HTTPError(
+            "https://api.github.com/x",
+            429,
+            "Too Many Requests",
+            hdrs_429,
+            io.BytesIO(b""),
+        ),
+        _FakeResponse(b'{"ok":true}'),
+    ]
+    sleeps: list[float] = []
+
+    def fake_urlopen(_req: object, timeout: int = 30) -> object:
+        del timeout
+        nxt = outcomes.pop(0)
+        if isinstance(nxt, BaseException):
+            raise nxt
+        return nxt
+
+    monkeypatch.setattr(guard.urllib.request, "urlopen", fake_urlopen)
+    body = guard._github_api_request(
+        "GET", "https://api.github.com/x", "tok", sleep_fn=sleeps.append
+    )
+    assert body == '{"ok":true}'
+    assert sleeps == [1.0, 7.0]
+
+
+def test_github_api_request_retries_timeout_and_connection_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """soldr#5666: retry TimeoutError, ConnectionResetError, and URLError up to max_attempts."""
+    import urllib.error
+
+    class _FakeResponse:
+        def read(self) -> bytes:
+            return b"recovered"
+
+        def __enter__(self) -> _FakeResponse:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+    outcomes: list[object] = [
+        TimeoutError("timed out"),
+        ConnectionResetError("peer reset"),
+        _FakeResponse(),
+    ]
+    sleeps: list[float] = []
+
+    def fake_urlopen(_req: object, timeout: int = 30) -> object:
+        del timeout
+        nxt = outcomes.pop(0)
+        if isinstance(nxt, BaseException):
+            raise nxt
+        return nxt
+
+    monkeypatch.setattr(guard.urllib.request, "urlopen", fake_urlopen)
+    assert (
+        guard._github_api_request(
+            "GET", "https://api.github.com/x", "tok", sleep_fn=sleeps.append
+        )
+        == "recovered"
+    )
+    assert sleeps == [1.0, 2.0]
+
+    # Exhausted URLError raises after bounded retries.
+    sleeps_exhausted: list[float] = []
+
+    def always_urlerror(_req: object, timeout: int = 30) -> object:
+        del timeout
+        raise urllib.error.URLError("dns glitch")
+
+    monkeypatch.setattr(guard.urllib.request, "urlopen", always_urlerror)
+    with pytest.raises(urllib.error.URLError):
+        guard._github_api_request(
+            "GET", "https://api.github.com/x", "tok", sleep_fn=sleeps_exhausted.append
+        )
+    assert sleeps_exhausted == [1.0, 2.0]
+
+
+def test_github_api_request_does_not_retry_http_404(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import email.message
+    import io
+    import urllib.error
+
+    calls = 0
+    sleeps: list[float] = []
+
+    def fake_urlopen(_req: object, timeout: int = 30) -> object:
+        nonlocal calls
+        del timeout
+        calls += 1
+        raise urllib.error.HTTPError(
+            "https://api.github.com/x",
+            404,
+            "Not Found",
+            email.message.Message(),
+            io.BytesIO(b""),
+        )
+
+    monkeypatch.setattr(guard.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        guard._github_api_request(
+            "DELETE", "https://api.github.com/x", "tok", sleep_fn=sleeps.append
+        )
+    assert exc_info.value.code == 404
+    assert calls == 1
+    assert sleeps == []
+
+
+def test_apply_prune_treats_http_404_as_idempotent_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """soldr#5666: concurrent cache eviction returning HTTP 404 is not a prune failure."""
+    import email.message
+    import io
+    import subprocess
+    import urllib.error
+
+    candidates = guard.normalize_entries(
+        [
+            {**entry("v0-rust-a", 1, ref="refs/pull/1/merge"), "id": 101},
+            {**entry("v0-rust-b", 1, ref="refs/pull/1/merge"), "id": 102},
+            {**entry("v0-rust-c", 1, ref="refs/pull/1/merge"), "id": 103},
+        ]
+    )
+
+    def fake_run_gh(args: list[str]) -> str:
+        cache_id = args[2]
+        if cache_id == "101":
+            raise urllib.error.HTTPError(
+                "https://api.github.com/repos/o/r/actions/caches/101",
+                404,
+                "Not Found",
+                email.message.Message(),
+                io.BytesIO(b""),
+            )
+        if cache_id == "102":
+            raise subprocess.CalledProcessError(
+                1,
+                ["gh", *args],
+                stderr="Could not find a cache matching id 102 (HTTP 404)",
+            )
+        raise urllib.error.HTTPError(
+            "https://api.github.com/repos/o/r/actions/caches/103",
+            500,
+            "Internal Server Error",
+            email.message.Message(),
+            io.BytesIO(b""),
+        )
+
+    monkeypatch.setattr(guard, "run_gh", fake_run_gh)
+    failures = guard.apply_prune(candidates, "forge-ci/soldr")
+    assert len(failures) == 1
+    assert "v0-rust-c (103)" in failures[0]

@@ -6,8 +6,8 @@ Replaces multi-clause YAML `if:` expressions and target-exclusion chains in
 
 1. `plan` — runs inside `prepare` and emits flat booleans, the macOS ARM64
    smoke runner override (`#5403`), Windows Authenticode signing eligibility
-   (skipping Azure OIDC signing on non-`main` dry-runs to avoid AADSTS7002131,
-   `#5396`), and an enriched `build_matrix` JSON with per-target booleans.
+   (skipping Azure OIDC signing on non-`main` refs to avoid AADSTS7002131,
+   `#5396`, `#5666`), and an enriched `build_matrix` JSON with per-target booleans.
 2. `gate --stage <stage>` — runs inside thin `forge-quick` gate jobs using
    `NEEDS_JSON` + `PLAN_JSON` and emits single-decision `allow_<job>` outputs
    so every downstream release job reads one flat boolean.
@@ -701,11 +701,10 @@ def compute_plan(inp: ReleasePlanInput) -> ReleasePlan:
     promote = inp.promote_run_id.strip()
     is_npm_recovery = bool(inp.npm_release_ref.strip())
     ref = inp.ref.strip()
-    # Azure Artifact Signing OIDC trusts refs/heads/main and refs/tags/* only.
-    # Dry runs on feature branches skip signing and pass --allow-unsigned to
-    # Windows smoke so non-main dry runs do not fail with AADSTS7002131 (#5396).
-    trusted_oidc_ref = ref == "refs/heads/main" or ref.startswith("refs/tags/")
-    should_sign_windows = (not inp.dry_run) or trusted_oidc_ref
+    # Azure Artifact Signing OIDC federated identity trusts refs/heads/main
+    # only; any non-main ref (feature-branch dispatches, PR refs, tags) fails
+    # with AADSTS7002131 regardless of dry_run (#5396, #5666).
+    should_sign_windows = ref == "refs/heads/main"
     allow_unsigned = not should_sign_windows
     runner = inp.macos_arm64_runner.strip() or DEFAULT_MACOS_ARM64_RUNNER
 

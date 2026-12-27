@@ -56,3 +56,26 @@ def test_acceptance_uses_the_per_checkout_perf_runner_identity() -> None:
     assert 'runpy.run_path(str(ROOT / "ci" / "perf_local.py"))' in source
     assert "runner_container = runner.container" in source
     assert '"soldr-perf-local"' not in source
+
+
+def test_cook_build_uses_line_tables_only_debug_info() -> None:
+    """soldr#5400, #5666: avoid ENOSPC in Docker builds by passing line-tables-only."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert "'profile.dev.debug=\"line-tables-only\"'" in source
+    assert "profile.dev.debug=2" not in source
+    assert "bt full" not in source
+
+
+def test_dylint_cook_workflow_passes_github_token_to_setup_uv() -> None:
+    """soldr#5400, #5666: authenticate setup-uv against GitHub API."""
+    import yaml
+
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["dylint-cook"]["steps"]
+    uv_steps = [
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+    ]
+    assert len(uv_steps) == 1
+    assert uv_steps[0].get("with", {}).get("github-token") == "${{ github.token }}"
