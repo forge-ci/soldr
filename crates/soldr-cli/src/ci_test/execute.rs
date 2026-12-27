@@ -589,6 +589,12 @@ impl StageCommandFactory {
             self.nextest_test_cargo_runner.as_deref(),
         )?;
         configure_nextest_admission(&mut command, stage, &self.nextest_admission);
+        if stage.name == "nextest-compile" {
+            // soldr#5574: `nextest-compile` passes `--no-run`; scrub any
+            // inherited `NEXTEST_TEST_THREADS` so cargo-nextest never warns
+            // `ignoring --test-threads because --no-run is specified`.
+            command.env_remove_key(crate::core::EnvKey::NextestTestThreads);
+        }
         if stage.name == "nextest" {
             let paths = crate::core::SoldrPaths::new()?;
             command.env_key(

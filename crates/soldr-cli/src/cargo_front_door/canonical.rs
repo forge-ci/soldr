@@ -227,11 +227,17 @@ impl Selection {
             if let Some(features) = &alternate.features {
                 candidate.features = features.clone();
             }
+            if let Some(default_features) = alternate.default_features {
+                candidate.default_features = default_features;
+            }
             if let Some(packages) = &alternate.packages {
                 candidate.packages = packages.clone();
                 if matches!(packages, CanonicalPackages::Explicit(_)) {
                     candidate.exclude.clear();
                 }
+            }
+            if let Some(exclude) = &alternate.exclude {
+                candidate.exclude = sorted(exclude.clone());
             }
             if let Some(dev_targets) = alternate.dev_targets {
                 candidate.dev_targets = dev_targets;

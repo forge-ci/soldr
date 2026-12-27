@@ -208,6 +208,231 @@ fn canonical_alternates_inherit_omitted_fields() {
         .is_empty());
 }
 
+/// forge-ci/soldr#5574: alternates may override `default-features` and
+/// `exclude` so headless Linux x64 CI (`--no-default-features --exclude
+/// soldr-ui`) and headless driver builds (`-p soldr-cli --no-default-features`)
+/// match cleanly without emitting `[soldr-warning] off-profile cargo invocation`.
+#[test]
+fn canonical_alternates_support_headless_default_features_and_exclude() {
+    let members = vec![
+        "soldr-cli".to_string(),
+        "soldr-core".to_string(),
+        "soldr-ui".to_string(),
+    ];
+    let select_ws = |verb: CompilingVerb, args: &[&str]| {
+        Selection::parse(
+            verb,
+            &args.iter().map(|s| (*s).into()).collect::<Vec<_>>(),
+            &members,
+            false,
+        )
+    };
+    let mut profile = profile();
+    profile.dev_targets = true;
+    profile.target = CanonicalTarget::ExplicitHost;
+    profile.alternates.push(AlternateProfile {
+        name: "headless".into(),
+        default_features: Some(false),
+        exclude: Some(vec!["soldr-ui".into()]),
+        ..AlternateProfile::default()
+    });
+    profile.alternates.push(AlternateProfile {
+        name: "headless-cli-binary".into(),
+        packages: Some(CanonicalPackages::Explicit(vec!["soldr-cli".into()])),
+        default_features: Some(false),
+        dev_targets: Some(false),
+        ..AlternateProfile::default()
+    });
+
+    for (verb, args) in [
+        (
+            CompilingVerb::NextestRun,
+            vec![
+                "--workspace",
+                "--all-targets",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--no-default-features",
+                "--exclude",
+                "soldr-ui",
+                "--no-run",
+            ],
+        ),
+        (
+            CompilingVerb::NextestRun,
+            vec![
+                "--workspace",
+                "--all-targets",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--no-default-features",
+                "--exclude",
+                "soldr-ui",
+                "--no-fail-fast",
+                "--test-threads",
+                "4",
+            ],
+        ),
+        (
+            CompilingVerb::Clippy,
+            vec![
+                "--workspace",
+                "--all-targets",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--no-default-features",
+                "--exclude",
+                "soldr-ui",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        ),
+        (
+            CompilingVerb::Build,
+            vec![
+                "--profile",
+                "dev",
+                "-p",
+                "soldr-cli",
+                "--bin",
+                "soldr",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--no-default-features",
+            ],
+        ),
+    ] {
+        assert!(
+            select_ws(verb, &args).drift(&profile).is_empty(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn canonical_alternates_reject_mismatched_headless_flags_and_allow_clearing_exclude() {
+    let members = vec![
+        "soldr-cli".to_string(),
+        "soldr-core".to_string(),
+        "soldr-ui".to_string(),
+    ];
+    let select_ws = |args: &[&str]| {
+        Selection::parse(
+            CompilingVerb::NextestRun,
+            &args.iter().map(|s| (*s).into()).collect::<Vec<_>>(),
+            &members,
+            false,
+        )
+    };
+    let mut profile = profile();
+    profile.dev_targets = true;
+    profile.target = CanonicalTarget::ExplicitHost;
+    profile.alternates.push(AlternateProfile {
+        name: "headless".into(),
+        default_features: Some(false),
+        exclude: Some(vec!["soldr-ui".into()]),
+        ..AlternateProfile::default()
+    });
+
+    // Wrong exclusion or missing `--no-default-features` still reports drift.
+    for args in [
+        vec![
+            "--workspace",
+            "--all-targets",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--no-default-features",
+            "--exclude",
+            "soldr-core",
+            "--no-run",
+        ],
+        vec![
+            "--workspace",
+            "--all-targets",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--exclude",
+            "soldr-ui",
+            "--no-run",
+        ],
+    ] {
+        assert!(!select_ws(&args).drift(&profile).is_empty(), "{args:?}");
+    }
+
+    // Explicitly clearing base `exclude` via `exclude: Some(vec![])` works.
+    profile.exclude = vec!["soldr-ui".into()];
+    profile.alternates = vec![AlternateProfile {
+        name: "full".into(),
+        exclude: Some(vec![]),
+        ..AlternateProfile::default()
+    }];
+    assert!(
+        select_ws(&["--workspace", "--all-targets", "--target", "host"])
+            .drift(&profile)
+            .is_empty()
+    );
+}
+
+/// forge-ci/soldr#5574: the workspace root `Cargo.toml` must declare the
+/// headless alternates so live Linux x64 headless CI commands emit zero
+/// canonical drift warnings.
+#[test]
+fn workspace_manifest_headless_alternates_match_live_ci_commands() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (profile, _) = crate::cargo_metadata_canonical::profile_from(manifest_dir)
+        .expect("root Cargo.toml canonical profile must parse")
+        .expect("root Cargo.toml must declare [workspace.metadata.soldr.cargo]");
+    let members = vec![
+        "soldr-cli".to_string(),
+        "soldr-core".to_string(),
+        "soldr-ui".to_string(),
+    ];
+    let headless_nextest_compile = Selection::parse(
+        CompilingVerb::NextestRun,
+        &[
+            "--workspace",
+            "--all-targets",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--no-default-features",
+            "--exclude",
+            "soldr-ui",
+            "--no-run",
+        ]
+        .map(str::to_owned),
+        &members,
+        false,
+    );
+    assert!(
+        headless_nextest_compile.drift(&profile).is_empty(),
+        "headless nextest-compile drifted: {:?}",
+        headless_nextest_compile.drift(&profile)
+    );
+    let headless_driver = Selection::parse(
+        CompilingVerb::Build,
+        &[
+            "--profile",
+            "dev",
+            "-p",
+            "soldr-cli",
+            "--bin",
+            "soldr",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--no-default-features",
+        ]
+        .map(str::to_owned),
+        &members,
+        false,
+    );
+    assert!(
+        headless_driver.drift(&profile).is_empty(),
+        "headless driver build drifted: {:?}",
+        headless_driver.drift(&profile)
+    );
+}
+
 #[test]
 fn canonical_only_compiling_verbs_are_checked() {
     for verb in [

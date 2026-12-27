@@ -87,6 +87,25 @@ unify = "auto"
 packages = ["soldr-cli"]
 dev-targets = false
 
+# soldr#5574: headless Linux x64 CI (`soldr ci-test --no-default-features
+# --exclude soldr-ui`) skips the desktop UI stack (soldr#5475) and shares one
+# canonical headless profile across clippy, nextest-compile, and nextest.
+# Declared under the bootstrap-compatible sibling table `cargo-alternates`
+# while CI's bootstrap `soldr` is `<= 0.9.70` (whose `AlternateProfile` had
+# `deny_unknown_fields` without `default-features` / `exclude`). Once
+# `soldr >= 0.9.71` is published and rolled out via `setup-soldr`, these two
+# entries can move inline under `[workspace.metadata.soldr.cargo.alternates.*]`.
+[workspace.metadata.soldr.cargo-alternates.headless]
+default-features = false
+exclude = ["soldr-ui"]
+
+# Headless CLI driver build (`soldr cargo build -p soldr-cli --bin soldr
+# --no-default-features`) used by headless Linux x64 CI lanes.
+[workspace.metadata.soldr.cargo-alternates.headless-cli-binary]
+packages = ["soldr-cli"]
+default-features = false
+dev-targets = false
+
 [workspace.metadata.dylint]
 libraries = [{ path = "dylints/soldr_dylints" }]
 

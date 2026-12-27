@@ -51,8 +51,9 @@ fn apply_with_inputs(
     Some(admission)
 }
 
-/// Returns `true` when `args` invoke `cargo nextest run` and do not pass an
-/// explicit `--test-threads` or `-j` argument to `nextest run`.
+/// Returns `true` when `args` invoke `cargo nextest run` for test execution
+/// (not compile-only `--no-run`) and do not pass an explicit `--test-threads`
+/// or `-j` argument to `nextest run`.
 fn is_nextest_run_without_explicit_threads(args: &[String]) -> bool {
     let Some(sub_idx) = first_cargo_subcommand_index(args) else {
         return false;
@@ -66,7 +67,18 @@ fn is_nextest_run_without_explicit_threads(args: &[String]) -> bool {
     if args.get(verb_idx).map(String::as_str) != Some("run") {
         return false;
     }
-    !has_explicit_test_threads_arg(&args[verb_idx + 1..])
+    let run_args = &args[verb_idx + 1..];
+    !has_no_run_arg(run_args) && !has_explicit_test_threads_arg(run_args)
+}
+
+/// Returns `true` when `--no-run` appears in `nextest run` arguments before
+/// `--` (compile-only invocation, where cargo-nextest warns if
+/// `NEXTEST_TEST_THREADS` or `--test-threads` is set; soldr#5574).
+fn has_no_run_arg(run_args: &[String]) -> bool {
+    run_args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--no-run")
 }
 
 /// Inspect arguments after `nextest run` (stopping at `--`) for nextest's
@@ -135,6 +147,19 @@ mod tests {
         assert!(!is_nextest_run_without_explicit_threads(&argvec(
             "nextest run --workspace -j4"
         )));
+        // soldr#5574: `--no-run` is compile-only (`nextest-compile`); injecting
+        // `NEXTEST_TEST_THREADS` causes cargo-nextest to warn
+        // `ignoring --test-threads because --no-run is specified`.
+        assert!(!is_nextest_run_without_explicit_threads(&argvec(
+            "nextest run --workspace --no-run"
+        )));
+        assert!(!is_nextest_run_without_explicit_threads(&argvec(
+            "nextest run --workspace --all-targets --target x86_64-unknown-linux-gnu --no-default-features --exclude soldr-ui --no-run"
+        )));
+        // `--no-run` after `--` belongs to the test binary, not nextest.
+        assert!(is_nextest_run_without_explicit_threads(&argvec(
+            "nextest run --workspace -- --no-run"
+        )));
     }
 
     #[test]
@@ -193,5 +218,19 @@ mod tests {
             || make_inputs(Some("6"), 4, 13)
         )
         .is_none());
+
+        // soldr#5574: compile-only `--no-run` never receives NEXTEST_TEST_THREADS.
+        let mut no_run_cmd = std::process::Command::new("cargo");
+        assert!(apply_with_inputs(
+            &argvec(
+                "nextest run --workspace --all-targets --no-default-features --exclude soldr-ui --no-run"
+            ),
+            &mut no_run_cmd,
+            || make_inputs(None, 4, 13)
+        )
+        .is_none());
+        assert!(no_run_cmd
+            .get_envs()
+            .all(|(k, _)| k != std::ffi::OsStr::new(NEXTEST_TEST_THREADS_ENV)));
     }
 }

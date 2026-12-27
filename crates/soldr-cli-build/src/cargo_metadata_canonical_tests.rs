@@ -94,6 +94,22 @@ fn canonical_profile_rejects_invalid_combinations_and_unknown_keys() {
             "default-features = false\n[alternates.e2e]\nfeatures = 'all'",
             "default-features",
         ),
+        (
+            "features = 'all'\n[alternates.headless]\ndefault-features = false",
+            "default-features",
+        ),
+        (
+            "[alternates.bad]\nfeatures = 'all'\ndefault-features = false",
+            "default-features",
+        ),
+        (
+            "[alternates.bad]\npackages = ['a']\nexclude = ['b']",
+            "exclude",
+        ),
+        (
+            "packages = ['a']\n[alternates.bad]\nexclude = ['b']",
+            "exclude",
+        ),
     ] {
         assert!(
             parse(body).unwrap_err().to_string().contains(fragment),
@@ -127,4 +143,117 @@ fn canonical_profile_reports_malformed_manifest() {
         .unwrap_err()
         .to_string()
         .contains("Cargo.toml"));
+}
+
+#[test]
+fn canonical_profile_accepts_headless_alternates_with_default_features_and_exclude() {
+    let profile = parse(
+        r#"default-features = true
+packages = "workspace"
+dev-targets = true
+
+[alternates.headless]
+default-features = false
+exclude = ["soldr-ui", "alpha", "soldr-ui"]
+
+[alternates.headless-cli-binary]
+packages = ["soldr-cli"]
+default-features = false
+dev-targets = false
+"#,
+    )
+    .expect("soldr#5574: alternates must accept default-features and exclude");
+    assert_eq!(profile.alternates.len(), 2);
+    assert_eq!(profile.alternates[0].name, "headless");
+    assert_eq!(profile.alternates[0].default_features, Some(false));
+    assert_eq!(
+        profile.alternates[0].exclude,
+        Some(vec!["alpha".into(), "soldr-ui".into()])
+    );
+    assert_eq!(profile.alternates[0].packages, None);
+    assert_eq!(profile.alternates[0].dev_targets, None);
+
+    assert_eq!(profile.alternates[1].name, "headless-cli-binary");
+    assert_eq!(
+        profile.alternates[1].packages,
+        Some(CanonicalPackages::Explicit(vec!["soldr-cli".into()]))
+    );
+    assert_eq!(profile.alternates[1].default_features, Some(false));
+    assert_eq!(profile.alternates[1].dev_targets, Some(false));
+    assert_eq!(profile.alternates[1].exclude, None);
+
+    // An alternate may re-enable default-features when enabling features = "all",
+    // or widen packages = "workspace" while setting exclude.
+    let overrides = parse(
+        r#"default-features = false
+packages = ["a"]
+
+[alternates.all-features]
+default-features = true
+features = "all"
+
+[alternates.ws-filtered]
+packages = "workspace"
+exclude = ["b"]
+"#,
+    )
+    .expect("valid alternate overrides must parse");
+    assert_eq!(overrides.alternates[0].default_features, Some(true));
+    assert_eq!(
+        overrides.alternates[0].features,
+        Some(CanonicalFeatures::All)
+    );
+    assert_eq!(
+        overrides.alternates[1].packages,
+        Some(CanonicalPackages::Workspace)
+    );
+    assert_eq!(overrides.alternates[1].exclude, Some(vec!["b".into()]));
+}
+
+#[test]
+fn canonical_profile_merges_bootstrap_compatible_cargo_alternates_table() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        r#"[workspace]
+members = []
+
+[workspace.metadata.soldr.cargo]
+packages = "workspace"
+default-features = true
+dev-targets = true
+
+[workspace.metadata.soldr.cargo.alternates.cli-binary]
+packages = ["soldr-cli"]
+dev-targets = false
+
+[workspace.metadata.soldr.cargo-alternates.headless]
+default-features = false
+exclude = ["soldr-ui"]
+"#,
+    )
+    .unwrap();
+    let (profile, _) = profile_from(dir.path()).unwrap().unwrap();
+    assert_eq!(profile.alternates.len(), 2);
+    assert_eq!(profile.alternates[0].name, "cli-binary");
+    assert_eq!(profile.alternates[1].name, "headless");
+    assert_eq!(profile.alternates[1].default_features, Some(false));
+    assert_eq!(profile.alternates[1].exclude, Some(vec!["soldr-ui".into()]));
+
+    // Duplicate alternate name across both tables is rejected loudly.
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        r#"[workspace]
+members = []
+[workspace.metadata.soldr.cargo.alternates.headless]
+dev-targets = false
+[workspace.metadata.soldr.cargo-alternates.headless]
+default-features = false
+"#,
+    )
+    .unwrap();
+    assert!(profile_from(dir.path())
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate alternate"));
 }
