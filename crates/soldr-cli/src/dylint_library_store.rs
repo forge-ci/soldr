@@ -395,23 +395,15 @@ pub(crate) fn dylint_args_skip_library_build(args: &[String]) -> bool {
 static RETIRING_VARIANT_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Prepare `--target-dir` arguments for a nested `cargo` invocation inside an
-/// active Dylint scope (soldr#5202, soldr#5243).
+/// active Dylint scope (soldr#5202, soldr#5243, soldr#5642).
 ///
 /// Upstream `cargo-dylint` 6.6+ builds each path lint library into
-/// `<libraries_dir>/<pkg>-<16-hex>/`, where the 16-hex suffix hashes the
-/// worktree's canonical absolute path. When `<libraries_dir>` points into a
-/// Soldr-managed shared closure (`~/.soldr/dylint/libraries/<closure>/`),
-/// every worktree otherwise mints a brand-new ~146 MiB build tree.
-///
-/// For nested `cargo build` invocations targeting `<closure>/<crate>-<16-hex>`,
-/// this converges every worktree onto one canonical `<closure>/<crate>/`
-/// directory (creating it, promoting an idle pre-existing real variant dir, or
-/// retiring an idle duplicate real variant dir), links
-/// `<closure>/<crate>-<16-hex>` -> `<crate>` with a relative directory link,
-/// and rewrites `--target-dir` to `<closure>/<crate>` so Cargo and zccache
-/// share one build tree across all worktrees while `cargo-dylint` still locates
-/// its built `.so` via the link. Active real variant dirs holding `.cargo-lock`
-/// and symlinked canonical targets escaping `<closure>` are left untouched.
+/// `<libraries_dir>/<pkg>-<16-hex>/`. Inside a Soldr-managed closure store,
+/// this converges worktrees onto `<closure>/<crate>/`, links
+/// `<crate>-<16-hex>` -> `<crate>`, reconciles source-content digests so older
+/// sibling worktrees never reuse stale `.so` artifacts, and rewrites
+/// `--target-dir` to `<closure>/<crate>`. Active real variant dirs holding
+/// `.cargo-lock` and escaping canonical symlinks are left untouched.
 pub(crate) fn prepare_nested_library_target_args(
     paths: &crate::core::SoldrPaths,
     args: &[String],
@@ -432,14 +424,14 @@ pub(crate) fn prepare_nested_library_target_args(
         }
         if rewritten[index] == "--target-dir" {
             if let Some(value) = rewritten.get_mut(index + 1) {
-                if let Some(aliased) = alias_variant_target_dir(paths, value) {
+                if let Some(aliased) = alias_variant_target_dir(paths, value, args) {
                     *value = aliased;
                     changed = true;
                 }
             }
             index += 2;
         } else if let Some(value) = rewritten[index].strip_prefix("--target-dir=") {
-            if let Some(aliased) = alias_variant_target_dir(paths, value) {
+            if let Some(aliased) = alias_variant_target_dir(paths, value, args) {
                 rewritten[index] = format!("--target-dir={aliased}");
                 changed = true;
             }
@@ -460,7 +452,11 @@ pub(crate) fn prepare_nested_library_target_args(
     }
 }
 
-fn alias_variant_target_dir(paths: &crate::core::SoldrPaths, raw_target: &str) -> Option<String> {
+fn alias_variant_target_dir(
+    paths: &crate::core::SoldrPaths,
+    raw_target: &str,
+    args: &[String],
+) -> Option<String> {
     let target_path = Path::new(raw_target);
     let entry_name = target_path.file_name()?.to_str()?;
     let crate_name = crate::cache_lib::dylint_libraries_gc::variant_crate_name(entry_name)?;
@@ -484,7 +480,7 @@ fn alias_variant_target_dir(paths: &crate::core::SoldrPaths, raw_target: &str) -
         return None;
     }
 
-    match std::fs::symlink_metadata(&variant_path) {
+    let aliased = match std::fs::symlink_metadata(&variant_path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             create_variant_alias(&canonical_parent, &variant_path, &canonical_dir, crate_name)
         }
@@ -504,7 +500,9 @@ fn alias_variant_target_dir(paths: &crate::core::SoldrPaths, raw_target: &str) -
             crate_name,
         ),
         Ok(_) | Err(_) => None,
-    }
+    }?;
+    freshness::reconcile_nested_build(Path::new(&aliased), args);
+    Some(aliased)
 }
 
 /// Ensure `<closure>/<crate>` is either absent or a real directory inside
@@ -743,22 +741,17 @@ fn retire_duplicate_real_variant_dir(
     resolved_canonical.map(|resolved| resolved.to_string_lossy().into_owned())
 }
 
-fn is_real_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.is_dir() && !crate::platform::fs::links::is_link_or_reparse(&meta))
-}
-
 /// Remove `run-build-script-*` fingerprint entries from a promoted build tree
 /// so Cargo re-executes build scripts against the new canonical target path
 /// instead of reusing cached absolute donor paths (mirrors
 /// `dylint_library_store_seed`). Never follows symlinks or NTFS reparse points.
 fn scrub_promoted_build_script_fingerprints(canonical_dir: &Path) {
     let release_dir = canonical_dir.join("release");
-    if !is_real_dir(&release_dir) {
+    if !freshness::is_real_dir(&release_dir) {
         return;
     }
     let fingerprint_root = release_dir.join(".fingerprint");
-    if !is_real_dir(&fingerprint_root) {
+    if !freshness::is_real_dir(&fingerprint_root) {
         return;
     }
     let Ok(packages) = std::fs::read_dir(&fingerprint_root) else {
@@ -766,7 +759,7 @@ fn scrub_promoted_build_script_fingerprints(canonical_dir: &Path) {
     };
     for pkg in packages.flatten() {
         let pkg_path = pkg.path();
-        if !is_real_dir(&pkg_path) {
+        if !freshness::is_real_dir(&pkg_path) {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&pkg_path) else {
@@ -892,6 +885,7 @@ pub(crate) fn share_library_build(
             drop(key_lock);
             gc::lock_key_shared(&store)?
         } else {
+            freshness::reconcile_store_libraries(&store, &inputs.libraries, channel, host_triple);
             key_lock
         };
         Ok(Some(LibraryStoreKeyLease {
@@ -978,6 +972,8 @@ fn invocation_targets(
     Ok(Vec::new())
 }
 
+#[path = "dylint_library_store_freshness.rs"]
+mod freshness;
 #[path = "dylint_library_store_gc.rs"]
 mod gc;
 #[path = "dylint_library_store_handoff.rs"]

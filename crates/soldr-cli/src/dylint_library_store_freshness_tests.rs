@@ -1,0 +1,446 @@
+//! RED -> GREEN regression tests for cross-worktree Dylint library store
+//! mtime cache poisoning (soldr#5642).
+
+use super::*;
+use crate::dylint_library_store::{
+    link_libraries_dir, prepare_nested_library_target_args, seed, share_library_build,
+};
+
+fn write_lint_crate(root: &Path, pkg_name: &str, lib_name: Option<&str>, body: &str, mtime: i64) {
+    let src_dir = root.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let lib_section = match lib_name {
+        Some(name) => format!("[lib]\nname = {name:?}\ncrate-type = [\"cdylib\"]\n"),
+        None => "[lib]\ncrate-type = [\"cdylib\"]\n".to_string(),
+    };
+    let manifest = format!(
+        "[package]\nname = {pkg_name:?}\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         {lib_section}\n[workspace]\n"
+    );
+    let manifest_path = root.join("Cargo.toml");
+    let lib_rs = src_dir.join("lib.rs");
+    std::fs::write(&manifest_path, manifest).unwrap();
+    std::fs::write(&lib_rs, body).unwrap();
+    let ts = kernal_api::fs::FileTime::from_unix_time(mtime, 0);
+    kernal_api::fs::set_file_mtime(&manifest_path, ts).unwrap();
+    kernal_api::fs::set_file_mtime(&lib_rs, ts).unwrap();
+}
+
+fn populate_fake_compiled_outputs(
+    target_dir: &Path,
+    pkg_name: &str,
+    lib_name: &str,
+    payload: &[u8],
+    mtime: i64,
+) {
+    let release = target_dir.join("release");
+    let build_fp = release.join(format!("build/{pkg_name}/125b420f9529384f/fingerprint"));
+    let build_out = release.join(format!("build/{pkg_name}/125b420f9529384f/out"));
+    let legacy_fp = release.join(format!(".fingerprint/{pkg_name}-125b420f9529384f"));
+    let deps_dir = release.join("deps");
+    let dep_build_fp = release.join("build/clippy_utils/abcdef0123456789/fingerprint");
+    let dep_legacy_fp = release.join(".fingerprint/clippy_utils-abcdef0123456789");
+
+    for dir in [
+        &build_fp,
+        &build_out,
+        &legacy_fp,
+        &deps_dir,
+        &dep_build_fp,
+        &dep_legacy_fp,
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let ts = kernal_api::fs::FileTime::from_unix_time(mtime, 0);
+    let crate_files = [
+        release.join(format!("lib{lib_name}.so")),
+        release.join(format!(
+            "lib{lib_name}@nightly-2026-11-13-x86_64-unknown-linux-gnu.so"
+        )),
+        release.join(format!("lib{lib_name}.d")),
+        build_fp.join("invoked.timestamp"),
+        build_fp.join(format!("lib-{lib_name}")),
+        build_fp.join(format!("lib-{lib_name}.json")),
+        build_fp.join(format!("dep-lib-{lib_name}")),
+        build_out.join(format!("lib{lib_name}.so")),
+        legacy_fp.join("invoked.timestamp"),
+        legacy_fp.join(format!("lib-{lib_name}")),
+        deps_dir.join(format!("lib{lib_name}-125b420f9529384f.so")),
+    ];
+    for file in &crate_files {
+        std::fs::write(file, payload).unwrap();
+        kernal_api::fs::set_file_mtime(file, ts).unwrap();
+    }
+
+    let dep_files = [
+        dep_build_fp.join("lib-clippy_utils"),
+        dep_legacy_fp.join("lib-clippy_utils"),
+        deps_dir.join("libclippy_utils-abcdef0123456789.rlib"),
+    ];
+    for file in &dep_files {
+        std::fs::write(file, b"warm-dep").unwrap();
+        kernal_api::fs::set_file_mtime(file, ts).unwrap();
+    }
+}
+
+fn nested_build_args(lint_dir: &Path, target_dir: &Path, variant: &str) -> Vec<String> {
+    vec![
+        "build".to_string(),
+        "--release".to_string(),
+        "--manifest-path".to_string(),
+        lint_dir.join("Cargo.toml").to_string_lossy().into_owned(),
+        "--target-dir".to_string(),
+        target_dir
+            .join("dylint/libraries")
+            .join(variant)
+            .to_string_lossy()
+            .into_owned(),
+    ]
+}
+
+/// soldr#5642: Worktree A edits lint sources and compiles later (mtime 2000);
+/// Worktree B has different lint sources with older checkout mtimes (mtime 1000).
+/// Reconciling Worktree B must invalidate A's stale crate fingerprints and `.so`
+/// outputs across both build-dir and legacy layouts while keeping dependency
+/// artifacts 100% intact.
+#[test]
+fn divergent_worktree_with_older_mtime_invalidates_stale_so_and_fingerprints_while_preserving_deps()
+{
+    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let _clear_marker = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let store = paths
+        .root
+        .join("dylint/libraries/nightly-2026-11-13-x86_64-unknown-linux-gnu-f26eb8b7088c924d");
+
+    let wt_a = tmp.path().join("wt-a");
+    let wt_b = tmp.path().join("wt-b");
+    let wt_c = tmp.path().join("wt-c");
+    let lint_a = wt_a.join("dylints/soldr_dylints");
+    let lint_b = wt_b.join("dylints/soldr_dylints");
+    let lint_c = wt_c.join("dylints/soldr_dylints");
+
+    write_lint_crate(&lint_a, "soldr_dylints", None, "// worktree A\n", 2_000);
+    write_lint_crate(&lint_b, "soldr_dylints", None, "// worktree B\n", 1_000);
+    write_lint_crate(&lint_c, "soldr_dylints", None, "// worktree A\n", 1_500);
+
+    let target_a = wt_a.join("target");
+    let target_b = wt_b.join("target");
+    let target_c = wt_c.join("target");
+    if link_libraries_dir(&target_a, &store).is_err() {
+        return; // host cannot create directory links (unprivileged Windows)
+    }
+    link_libraries_dir(&target_b, &store).unwrap();
+    link_libraries_dir(&target_c, &store).unwrap();
+    seed::record_libraries(&store, &[PathBuf::from("dylints/soldr_dylints")]).unwrap();
+
+    // Worktree A builds and records its digest + outputs.
+    let args_a = nested_build_args(&lint_a, &target_a, "soldr_dylints-1111111111111111");
+    let rewritten_a = prepare_nested_library_target_args(&paths, &args_a, true)
+        .expect("worktree A variant must alias to canonical dir");
+    let canonical_dir = PathBuf::from(&rewritten_a[5]);
+    populate_fake_compiled_outputs(
+        &canonical_dir,
+        "soldr_dylints",
+        "soldr_dylints",
+        b"wt-a",
+        2_000,
+    );
+
+    // Worktree C has byte-identical sources to A (even with an older mtime):
+    // must keep 100% cache hit without invalidating anything.
+    let args_c = nested_build_args(&lint_c, &target_c, "soldr_dylints-3333333333333333");
+    prepare_nested_library_target_args(&paths, &args_c, true)
+        .expect("worktree C variant must alias to canonical dir");
+    assert_eq!(
+        std::fs::read(canonical_dir.join("release/libsoldr_dylints.so")).unwrap(),
+        b"wt-a",
+        "identical sibling worktree must retain warm compiled library"
+    );
+    assert!(
+        canonical_dir
+            .join("release/build/soldr_dylints/125b420f9529384f/fingerprint/invoked.timestamp")
+            .is_file(),
+        "identical sibling worktree must retain Cargo build-dir fingerprint"
+    );
+
+    // Worktree B has DIFFERENT sources with an OLDER mtime: must invalidate A's
+    // stale fingerprints and `.so` outputs while leaving dependencies untouched.
+    let args_b = nested_build_args(&lint_b, &target_b, "soldr_dylints-2222222222222222");
+    prepare_nested_library_target_args(&paths, &args_b, true)
+        .expect("worktree B variant must alias to canonical dir");
+
+    let release = canonical_dir.join("release");
+    for stale in [
+        release.join("libsoldr_dylints.so"),
+        release.join("libsoldr_dylints@nightly-2026-11-13-x86_64-unknown-linux-gnu.so"),
+        release.join("libsoldr_dylints.d"),
+        release.join("build/soldr_dylints/125b420f9529384f/fingerprint/invoked.timestamp"),
+        release.join("build/soldr_dylints/125b420f9529384f/fingerprint/lib-soldr_dylints"),
+        release.join("build/soldr_dylints/125b420f9529384f/out/libsoldr_dylints.so"),
+        release.join(".fingerprint/soldr_dylints-125b420f9529384f/invoked.timestamp"),
+        release.join("deps/libsoldr_dylints-125b420f9529384f.so"),
+    ] {
+        assert!(
+            !stale.exists(),
+            "stale artifact from worktree A must be invalidated: {}",
+            stale.display()
+        );
+    }
+
+    for dep in [
+        release.join("build/clippy_utils/abcdef0123456789/fingerprint/lib-clippy_utils"),
+        release.join(".fingerprint/clippy_utils-abcdef0123456789/lib-clippy_utils"),
+        release.join("deps/libclippy_utils-abcdef0123456789.rlib"),
+    ] {
+        assert!(
+            dep.is_file(),
+            "warm dependency artifact must remain intact: {}",
+            dep.display()
+        );
+    }
+}
+
+/// soldr#5642: `share_library_build` reconciles both canonical `<crate>/` and
+/// legacy `<channel>-<triple>/` dirs (including local path dependencies) when
+/// building, and never mutates outputs on `--no-build` runs.
+#[test]
+fn share_library_build_tracks_local_path_deps_and_respects_no_build() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+
+    let setup_ws = |root: &Path, dep_body: &str, mtime: i64| {
+        std::fs::create_dir_all(root.join("dylints/my-lint/src")).unwrap();
+        std::fs::create_dir_all(root.join("lint-dep/src")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"dylints/my-lint\", \"lint-dep\"]\nresolver = \"2\"\n\
+             [workspace.metadata.dylint]\nlibraries = [{ path = \"dylints/*\" }]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("dylints/my-lint/Cargo.toml"),
+            "[package]\nname = \"my-lint\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [lib]\nname = \"custom_lint\"\ncrate-type = [\"cdylib\"]\n\
+             [dependencies]\nlint-dep = { path = \"../../lint-dep\" }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("dylints/my-lint/src/lib.rs"), "// lint\n").unwrap();
+        std::fs::write(
+            root.join("lint-dep/Cargo.toml"),
+            "[package]\nname = \"lint-dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let dep_src = root.join("lint-dep/src/lib.rs");
+        std::fs::write(&dep_src, dep_body).unwrap();
+        kernal_api::fs::set_file_mtime(
+            &dep_src,
+            kernal_api::fs::FileTime::from_unix_time(mtime, 0),
+        )
+        .unwrap();
+    };
+
+    let wt_a = tmp.path().join("wt-a");
+    let wt_b = tmp.path().join("wt-b");
+    setup_ws(&wt_a, "pub const V: u32 = 1;\n", 2_000);
+    setup_ws(&wt_b, "pub const V: u32 = 2;\n", 1_000);
+
+    let target_a = tmp.path().join("target-a");
+    let target_b = tmp.path().join("target-b");
+    let build_args = vec!["dylint".to_string(), "--all".to_string()];
+    let no_build_args = vec![
+        "dylint".to_string(),
+        "--all".to_string(),
+        "--no-build".to_string(),
+    ];
+
+    let Some(lease_a) = share_library_build(&paths, &wt_a, Some(&target_a), "nightly", &build_args)
+    else {
+        return; // host cannot create directory links
+    };
+    let store = lease_a.store().to_path_buf();
+    let canonical_dir = store.join("my-lint");
+    let legacy_dir = store.join(format!("nightly-{}", crate::pyo3_detect::host_triple()));
+    populate_fake_compiled_outputs(&canonical_dir, "my-lint", "custom_lint", b"wt-a", 2_000);
+    populate_fake_compiled_outputs(&legacy_dir, "my-lint", "custom_lint", b"wt-a", 2_000);
+    drop(lease_a);
+
+    // Re-running A records digests for the now-existing directories.
+    let lease_a2 =
+        share_library_build(&paths, &wt_a, Some(&target_a), "nightly", &build_args).unwrap();
+    drop(lease_a2);
+    // Re-populate after initial adoption of pre-digest artifacts.
+    populate_fake_compiled_outputs(&canonical_dir, "my-lint", "custom_lint", b"wt-a", 2_000);
+    populate_fake_compiled_outputs(&legacy_dir, "my-lint", "custom_lint", b"wt-a", 2_000);
+
+    // `--no-build` on B must never delete outputs.
+    let lease_b_nobuild =
+        share_library_build(&paths, &wt_b, Some(&target_b), "nightly", &no_build_args).unwrap();
+    assert!(canonical_dir.join("release/libcustom_lint.so").is_file());
+    assert!(legacy_dir.join("release/libcustom_lint.so").is_file());
+    drop(lease_b_nobuild);
+
+    // Normal build on B detects `lint-dep/src/lib.rs` content change and
+    // invalidates both canonical and legacy target dirs.
+    let lease_b =
+        share_library_build(&paths, &wt_b, Some(&target_b), "nightly", &build_args).unwrap();
+    assert!(!canonical_dir.join("release/libcustom_lint.so").exists());
+    assert!(!legacy_dir.join("release/libcustom_lint.so").exists());
+    assert!(
+        canonical_dir
+            .join("release/deps/libclippy_utils-abcdef0123456789.rlib")
+            .is_file(),
+        "unrelated deps must stay intact"
+    );
+    drop(lease_b);
+}
+
+/// Security regression: invalidation must never follow symlinks inside
+/// `<target_dir>/release/{build,.fingerprint,deps}` to delete external files.
+#[test]
+fn invalidation_never_follows_symlinks_into_external_dirs() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let external = tmp.path().join("external-keep");
+    std::fs::create_dir_all(&external).unwrap();
+    let sentinel = external.join("invoked.timestamp");
+    std::fs::write(&sentinel, b"must-survive").unwrap();
+
+    let lint_dir = tmp.path().join("dylints/safe_lint");
+    write_lint_crate(&lint_dir, "safe_lint", None, "// v2\n", 1_000);
+
+    let target_dir = tmp.path().join("store/safe_lint");
+    let build_unit = target_dir.join("release/build/safe_lint/1111111111111111");
+    let legacy_fp_root = target_dir.join("release/.fingerprint");
+    std::fs::create_dir_all(&build_unit).unwrap();
+    std::fs::create_dir_all(&legacy_fp_root).unwrap();
+    if crate::platform::fs::links::create(
+        &external.to_string_lossy(),
+        &build_unit.join("fingerprint"),
+        true,
+    )
+    .is_err()
+    {
+        return; // host cannot create directory links
+    }
+    crate::platform::fs::links::create(
+        &external.to_string_lossy(),
+        &legacy_fp_root.join("safe_lint-1111111111111111"),
+        true,
+    )
+    .unwrap();
+
+    let args = vec![
+        "build".to_string(),
+        "--manifest-path".to_string(),
+        lint_dir.join("Cargo.toml").to_string_lossy().into_owned(),
+    ];
+    let outcome = reconcile_nested_build(&target_dir, &args);
+    assert_eq!(outcome, ReconcileOutcome::Invalidated);
+    assert!(
+        sentinel.is_file(),
+        "external file behind symlinked fingerprint dir must never be deleted"
+    );
+}
+
+/// End-to-end real Cargo RED -> GREEN test (soldr#5642):
+/// Worktree A compiles a real cdylib embedding `SOLDR_WT_A_SENTINEL` at `T_now`.
+/// Worktree B has a different `src/lib.rs` embedding `SOLDR_WT_B_SENTINEL` with
+/// an mtime 1 hour OLDER than A's build. Without source-digest reconciliation,
+/// Cargo reuses A's `.so`; with reconciliation, Cargo recompiles B's `.so`.
+#[test]
+fn real_cargo_build_rebuilds_when_older_worktree_replaces_newer_sibling() {
+    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let _clear_marker = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
+
+    let Ok(cargo) = crate::binaries::resolve_toolchain_binary("cargo") else {
+        return;
+    };
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let store = paths
+        .root
+        .join("dylint/libraries/nightly-2026-11-13-x86_64-unknown-linux-gnu-aaaaaaaaaaaaaaaa");
+
+    let wt_a = tmp.path().join("wt-a");
+    let wt_b = tmp.path().join("wt-b");
+    let lint_a = wt_a.join("dylints/tiny_lint");
+    let lint_b = wt_b.join("dylints/tiny_lint");
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let body_a = "#[no_mangle]\npub static MARKER: &[u8] = b\"SOLDR_WT_A_SENTINEL_5642\";\n";
+    let body_b = "#[no_mangle]\npub static MARKER: &[u8] = b\"SOLDR_WT_B_SENTINEL_5642\";\n";
+    write_lint_crate(&lint_a, "tiny_lint", None, body_a, now_secs);
+    write_lint_crate(&lint_b, "tiny_lint", None, body_b, now_secs - 3_600);
+
+    let target_a = wt_a.join("target");
+    let target_b = wt_b.join("target");
+    if link_libraries_dir(&target_a, &store).is_err() {
+        return; // host cannot create directory links
+    }
+    link_libraries_dir(&target_b, &store).unwrap();
+    seed::record_libraries(&store, &[PathBuf::from("dylints/tiny_lint")]).unwrap();
+
+    let run_cargo = |manifest: &Path, target_dir: &str| {
+        let mut cmd = crate::core::ManagedCommand::new(&cargo, crate::core::ChildEnvPolicy::Probe)
+            .into_command();
+        cmd.args([
+            "build",
+            "--release",
+            "--manifest-path",
+            &manifest.to_string_lossy(),
+            "--target-dir",
+            target_dir,
+        ]);
+        let out = crate::core::command_output_with_timeout(&mut cmd, "tiny_lint test build")
+            .expect("cargo build must run");
+        assert!(
+            out.status.success(),
+            "cargo build failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    // 1. Worktree A builds first.
+    let args_a = nested_build_args(&lint_a, &target_a, "tiny_lint-1111111111111111");
+    let rewritten_a = prepare_nested_library_target_args(&paths, &args_a, true).unwrap();
+    run_cargo(&lint_a.join("Cargo.toml"), &rewritten_a[5]);
+
+    let cdylib_path = PathBuf::from(&rewritten_a[5]).join("release").join(format!(
+        "{}tiny_lint{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    ));
+    let bytes_a = std::fs::read(&cdylib_path).unwrap();
+    assert!(
+        bytes_a
+            .windows(b"SOLDR_WT_A_SENTINEL_5642".len())
+            .any(|w| w == b"SOLDR_WT_A_SENTINEL_5642"),
+        "worktree A build must contain A sentinel"
+    );
+
+    // 2. Worktree B (older mtime!) builds into the same aliased canonical dir.
+    let args_b = nested_build_args(&lint_b, &target_b, "tiny_lint-2222222222222222");
+    let rewritten_b = prepare_nested_library_target_args(&paths, &args_b, true).unwrap();
+    assert_eq!(rewritten_b[5], rewritten_a[5]);
+    run_cargo(&lint_b.join("Cargo.toml"), &rewritten_b[5]);
+
+    let bytes_b = std::fs::read(&cdylib_path).unwrap();
+    assert!(
+        bytes_b
+            .windows(b"SOLDR_WT_B_SENTINEL_5642".len())
+            .any(|w| w == b"SOLDR_WT_B_SENTINEL_5642"),
+        "worktree B build must contain B sentinel (must not reuse stale A cdylib)"
+    );
+    assert!(
+        !bytes_b
+            .windows(b"SOLDR_WT_A_SENTINEL_5642".len())
+            .any(|w| w == b"SOLDR_WT_A_SENTINEL_5642"),
+        "worktree B build must not retain worktree A sentinel"
+    );
+}
