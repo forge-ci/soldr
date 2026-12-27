@@ -241,7 +241,18 @@ impl DepGraph {
             })
             .or_insert_with(|| vec![instance_key]);
         let evicted = if evicted.len() > max_equivalent_contexts {
-            Some(evicted.remove(0))
+            // Prefer evicting a Cold instance before evicting a Warm/Stale
+            // sibling so a failed or abandoned slot never displaces a warm
+            // cache context (soldr#5671).
+            let victim_index = evicted
+                .iter()
+                .position(|candidate| {
+                    self.contexts
+                        .get(candidate)
+                        .is_none_or(|entry| entry.state == ContextState::Cold)
+                })
+                .unwrap_or(0);
+            Some(evicted.remove(victim_index))
         } else {
             None
         };
@@ -333,6 +344,6 @@ pub(crate) fn max_equivalent_contexts() -> usize {
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|value| *value >= 1)
-            .unwrap_or(16)
+            .unwrap_or(32)
     })
 }

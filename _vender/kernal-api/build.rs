@@ -14,6 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .join("Cargo.toml");
     // soldr#5466: emit manifest-relative rerun paths so Cargo fingerprints stay
     // portable across dynamic runner slot roots.
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");
     verify_wasm_feature_isolation(&cargo_manifest)?;
     println!("cargo:rustc-env=KERNAL_API_WASM_FEATURE_ISOLATION=verified");
@@ -25,10 +26,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=conpty-sidecar.sha256.toml");
     let rendered = render_hash_table(&read_manifest(&manifest_path));
     let out_dir = std::env::var_os("OUT_DIR").expect("cargo always sets OUT_DIR for build.rs");
-    std::fs::write(
-        Path::new(&out_dir).join("conpty_sidecar_hashes.rs"),
-        rendered,
-    )?;
+    let out_path = Path::new(&out_dir).join("conpty_sidecar_hashes.rs");
+    if std::fs::read_to_string(&out_path).ok().as_deref() != Some(rendered.as_str()) {
+        std::fs::write(&out_path, rendered)?;
+    }
     Ok(())
 }
 

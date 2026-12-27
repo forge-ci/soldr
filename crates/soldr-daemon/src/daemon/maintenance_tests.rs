@@ -1186,5 +1186,83 @@ fn retired_store_reclaimed(status: &MaintenanceStatus, volume: &Path) -> bool {
         || !crate::zccache_embedded::retired_store_tests::volume_proves_exclusive_extents(volume)
 }
 
+/// soldr#5671 (ZC-02): `one_or_more_components_failed` must name the exact
+/// failing component(s) and error message(s) rather than hiding them behind an
+/// unattributed string.
+#[test]
+fn failed_components_and_apply_local_outcomes_report_exact_component_errors() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let paths = SoldrPaths::with_root(temp.path().join("soldr-root"));
+    std::fs::create_dir_all(&paths.root).expect("root dir");
+    let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("tokio runtime");
+    runtime.block_on(async {
+        let service = Arc::new(
+            SoldrZccacheService::start(&paths)
+                .await
+                .expect("start zccache service"),
+        );
+        let context = MaintenanceContext {
+            paths: paths.clone(),
+            db_path: crate::cache_lib::builds_db(&paths),
+            compile_service: Arc::clone(&service),
+            shutdown: Arc::new(ShutdownSignal::default()),
+            activity: MaintenanceActivity::default(),
+        };
+        let now = SystemTime::now();
+        let mut status = MaintenanceStatus::new(&context, MaintenanceKind::Full, now);
+        status.zccache_error = Some("Invalid cross-device link (os error 18)".to_string());
+        let mut local = LocalOutcomes::default();
+        local.trash.error = Some("2 trash entries retained".to_string());
+
+        apply_local_outcomes(
+            &context,
+            MaintenanceKind::Full,
+            now,
+            false,
+            local,
+            &mut status,
+        );
+
+        assert_eq!(
+            status.failed_components(),
+            vec![
+                ("zccache", "Invalid cross-device link (os error 18)"),
+                ("trash", "2 trash entries retained"),
+            ]
+        );
+        assert_eq!(
+            status.format_failed_components().as_deref(),
+            Some(
+                "zccache: Invalid cross-device link (os error 18); trash: 2 trash entries retained"
+            )
+        );
+        let reason = status
+            .deferred_reason
+            .as_deref()
+            .expect("failed pass must set deferred_reason");
+        assert!(
+            reason.starts_with("one_or_more_components_failed"),
+            "reason must keep stable prefix: {reason}"
+        );
+        assert!(
+            reason.contains("zccache: Invalid cross-device link (os error 18)"),
+            "reason must name zccache error: {reason}"
+        );
+        assert!(
+            reason.contains("trash: 2 trash entries retained"),
+            "reason must name trash error: {reason}"
+        );
+        assert_eq!(status.successful_at_ms, None);
+
+        drop(context);
+        if let Ok(service) = Arc::try_unwrap(service) {
+            service
+                .shutdown(zccache::embedded::ShutdownMode::Graceful)
+                .await
+                .expect("shutdown");
+        }
+    });
+}
+
 #[path = "maintenance_shutdown_tests.rs"]
 mod shutdown_tests;
