@@ -296,23 +296,40 @@ jobs:
       # daemon to actually exit BEFORE actions/cache@v4's POST step
       # tars up SOLDR_CACHE_ROOT/cache/zccache. Without these two
       # calls the next warm run hits 0% — exactly the failure mode
-      # this workflow exists to canary.
+      # this workflow exists to canary. Write reports under the same
+      # canonical extract root that Upload cold artifacts reads, and
+      # keep evidence collection independent of the build verdict
+      # (soldr#5457).
       - name: Flush + shutdown soldr cache
-        run: |
-          soldr cache flush --json | tee flush.json || true
-          soldr cache shutdown --shutdown-timeout-seconds 60 --json | tee shutdown.json
+        id: cache-close
+        if: ${{ always() && !cancelled() && steps.extract.outputs.dir != '' }}
+        run: >-
+          python3 .github/scripts/perf_cold_warm.py flush-shutdown
+          --phase cold
+          --report-dir "${{ steps.extract.outputs.dir }}"
+          --build-outcome "${{ steps.build.outcome }}"
+
+      - name: Verify cold reports
+        id: verify-reports
+        if: ${{ always() && !cancelled() && steps.extract.outputs.dir != '' }}
+        run: >-
+          python3 .github/scripts/perf_cold_warm.py verify-reports
+          --phase cold
+          --report-dir "${{ steps.extract.outputs.dir }}"
+          --cache-root "${{ env.SOLDR_CACHE_ROOT }}"
+          --workspace-dir "${{ github.workspace }}"
 
       - name: Emit cold summary
-        run: |
-          {
-            echo "### Cold build (${{ inputs.fixture }})"
-            echo
-            echo "| Field | Value |"
-            echo "| --- | --- |"
-            echo "| elapsed_ms | \`${{ steps.build.outputs.elapsed_ms }}\` |"
-            echo "| zccache-cache restore | \`${{ steps.zccache-cache.outputs.cache-hit || 'miss' }}\` |"
-            echo "| cache key | \`${{ env.DEMO_CACHE_SUFFIX }}-zccache-${{ inputs.fixture }}-...\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
+        if: ${{ always() && !cancelled() }}
+        run: >-
+          python3 .github/scripts/perf_cold_warm.py emit-summary
+          --phase cold
+          --fixture "${{ inputs.fixture }}"
+          --build-outcome "${{ steps.build.outcome }}"
+          --elapsed-ms "${{ steps.build.outputs.elapsed_ms }}"
+          --cache-hit "${{ steps.zccache-cache.outputs.cache-hit }}"
+          --cache-prefix "${{ env.DEMO_CACHE_SUFFIX }}-zccache-${{ inputs.fixture }}"
+          --report-dir "${{ steps.extract.outputs.dir }}"
 
       - name: Upload cold artifacts
         if: always()
@@ -322,6 +339,7 @@ jobs:
           path: |
             ${{ steps.extract.outputs.dir }}/flush.json
             ${{ steps.extract.outputs.dir }}/shutdown.json
+            ${{ steps.extract.outputs.dir }}/artifact-inventory.json
             ${{ env.SOLDR_CACHE_ROOT }}/cache/zccache/logs/last-session.log
             ${{ env.SOLDR_CACHE_ROOT }}/cache/zccache/logs/last-session.jsonl
             ${{ env.SOLDR_CACHE_ROOT }}/cache/zccache/logs/last-session-stats.json
@@ -435,37 +453,42 @@ jobs:
 
       - name: Capture session stats
         id: stats
-        run: |
-          # soldr session-end --json prints the final session stats
-          # for the just-finished build. Pipe through jq so the
-          # outputs are scalars and easy to render in the summary.
-          stats_json="$(soldr session-end --json 2>/dev/null || echo '{}')"
-          echo "${stats_json}" > session-end.json
-          hits=$(echo "${stats_json}" | jq -r '.stats.hits // 0')
-          misses=$(echo "${stats_json}" | jq -r '.stats.misses // 0')
-          rate=$(echo "${stats_json}" | jq -r '.stats.hit_rate // 0')
-          echo "hits=${hits}" >> "$GITHUB_OUTPUT"
-          echo "misses=${misses}" >> "$GITHUB_OUTPUT"
-          echo "hit_rate=${rate}" >> "$GITHUB_OUTPUT"
+        if: ${{ always() && !cancelled() && steps.extract.outputs.dir != '' }}
+        run: >-
+          python3 .github/scripts/perf_cold_warm.py capture-session
+          --report-dir "${{ steps.extract.outputs.dir }}"
+          --build-outcome "${{ steps.build.outcome }}"
 
       - name: Flush + shutdown soldr cache
-        run: |
-          soldr cache flush --json | tee flush.json || true
-          soldr cache shutdown --shutdown-timeout-seconds 60 --json | tee shutdown.json
+        id: cache-close
+        if: ${{ always() && !cancelled() && steps.extract.outputs.dir != '' }}
+        run: >-
+          python3 .github/scripts/perf_cold_warm.py flush-shutdown
+          --phase warm
+          --report-dir "${{ steps.extract.outputs.dir }}"
+          --build-outcome "${{ steps.build.outcome }}"
+
+      - name: Verify warm reports
+        id: verify-reports
+        if: ${{ always() && !cancelled() && steps.extract.outputs.dir != '' }}
+        run: >-
+          python3 .github/scripts/perf_cold_warm.py verify-reports
+          --phase warm
+          --report-dir "${{ steps.extract.outputs.dir }}"
+          --cache-root "${{ env.SOLDR_CACHE_ROOT }}"
+          --workspace-dir "${{ github.workspace }}"
 
       - name: Emit warm summary
-        run: |
-          {
-            echo "### Warm build (${{ inputs.fixture }})"
-            echo
-            echo "| Field | Value |"
-            echo "| --- | --- |"
-            echo "| elapsed_ms | \`${{ steps.build.outputs.elapsed_ms }}\` |"
-            echo "| zccache-cache restore | \`${{ steps.zccache-cache.outputs.cache-hit || 'miss' }}\` |"
-            echo "| compile hits | \`${{ steps.stats.outputs.hits }}\` |"
-            echo "| compile misses | \`${{ steps.stats.outputs.misses }}\` |"
-            echo "| compile hit_rate | \`${{ steps.stats.outputs.hit_rate }}\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
+        if: ${{ always() && !cancelled() }}
+        run: >-
+          python3 .github/scripts/perf_cold_warm.py emit-summary
+          --phase warm
+          --fixture "${{ inputs.fixture }}"
+          --build-outcome "${{ steps.build.outcome }}"
+          --elapsed-ms "${{ steps.build.outputs.elapsed_ms }}"
+          --cache-hit "${{ steps.zccache-cache.outputs.cache-hit }}"
+          --cache-prefix "${{ env.DEMO_CACHE_SUFFIX }}-zccache-${{ inputs.fixture }}"
+          --report-dir "${{ steps.extract.outputs.dir }}"
 
       - name: Upload warm artifacts
         if: always()
@@ -476,6 +499,7 @@ jobs:
             ${{ steps.extract.outputs.dir }}/flush.json
             ${{ steps.extract.outputs.dir }}/shutdown.json
             ${{ steps.extract.outputs.dir }}/session-end.json
+            ${{ steps.extract.outputs.dir }}/artifact-inventory.json
             ${{ env.SOLDR_CACHE_ROOT }}/cache/zccache/logs/last-session.log
             ${{ env.SOLDR_CACHE_ROOT }}/cache/zccache/logs/last-session.jsonl
             ${{ env.SOLDR_CACHE_ROOT }}/cache/zccache/logs/last-session-stats.json

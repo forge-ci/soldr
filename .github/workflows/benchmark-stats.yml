@@ -89,10 +89,10 @@ jobs:
               exit 0
               ;;
             schedule)
-              python3 .github/scripts/perf_gate.py --mode schedule --hours 24
+              python3 .github/scripts/perf_gate.py --mode schedule --hours 24 --limit 200 --ref HEAD --checkout-depth 250
               ;;
             push)
-              python3 .github/scripts/perf_gate.py --mode push --hours 24
+              python3 .github/scripts/perf_gate.py --mode push --hours 24 --limit 200 --ref HEAD --checkout-depth 250
               ;;
             *)
               echo "Unknown event ${{ github.event_name }} — running to be safe."

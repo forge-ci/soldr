@@ -22,6 +22,11 @@ The two modes read the same signal (age of the newest non-bot commit)
 and simply invert its interpretation. Both write `should_run=<bool>` and
 `reason=<text>` to `$GITHUB_OUTPUT`.
 
+When Git history lookup fails (e.g., exit 128 `bad revision` or shallow
+checkout failure), the gate NEVER mislabels the failure as a quiet day: it
+surfaces bounded, sanitized Git stderr with ref, history limit, checkout-depth
+advice, and a reproduction command, and exits non-zero (soldr#5457).
+
 ## Bot classifiers
 
 An author email counts as bot-authored when it matches any of:
@@ -44,7 +49,7 @@ email, not co-author trailers.
     python3 .github/scripts/perf_gate.py --mode push     --hours 24
     python3 .github/scripts/perf_gate.py --mode schedule --hours 24
 
-Always exits 0.
+Exits 0 on a valid activity decision; exits 1 on a Git history lookup error.
 
 ## Bypass rules baked in the caller
 
@@ -57,15 +62,19 @@ The workflow YAML is responsible for the trivial bypasses:
 The script only handles the `push:main` and `schedule` code paths.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
 import re
+import shlex
 import sys
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Iterable
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -76,11 +85,13 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
 
 # Use regular-file capture without an installed Python dependency.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
+
+MAX_GIT_STDERR_CHARS = 400
 
 BOT_EMAIL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^github-actions\[bot\]@", re.IGNORECASE),
@@ -90,6 +101,46 @@ BOT_EMAIL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"dependabot\[bot\]", re.IGNORECASE),
     re.compile(r"soldr-release-bot", re.IGNORECASE),
 )
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_URL_CREDENTIALS_RE = re.compile(r"(https?://)([^/\s@]+)@")
+_GITHUB_TOKEN_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b"
+)
+_AUTH_HEADER_RE = re.compile(
+    r"(?i)\b(authorization:\s*(?:bearer|basic)\s+|bearer\s+)(\S+)"
+)
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+class GateMode(Enum):
+    """Supported workflow trigger modes for perf_gate."""
+
+    PUSH = "push"
+    SCHEDULE = "schedule"
+
+
+class HistoryLookupStatus(Enum):
+    """Outcome of querying recent Git history."""
+
+    OK = "ok"
+    FAILED = "failed"
+
+
+class GateVerdict(Enum):
+    """Typed outcome of evaluating the perf activity gate."""
+
+    RUN = "run"
+    SKIP = "skip"
+    HISTORY_ERROR = "history_error"
+
+
+# stringly: edge
+def parse_gate_mode(raw: str) -> GateMode:
+    for member in GateMode:
+        if member.value == raw:
+            return member
+    raise ValueError(f"unknown perf gate mode: {raw!r}")
 
 
 def is_bot(email: str) -> bool:
@@ -105,22 +156,260 @@ class Commit:
     author_email: str
 
 
-def walk_main_commits(limit: int, ref: str) -> Iterable[Commit]:
-    """Yield a `Commit` for the most recent `limit` commits on `ref`."""
-    proc = run_captured(
-        ["git", "log", f"-n{limit}", "--format=%at|%ae", ref],
-        capture_output=True,
-        text=True,
-        check=True,
+@dataclass(frozen=True)
+class HistoryLookupFailure:
+    """Structured diagnostic for a failed Git history lookup (soldr#5457)."""
+
+    ref: str
+    limit: int
+    checkout_depth: int | None
+    returncode: int | None
+    stderr_excerpt: str
+    repro_command: str
+    checkout_advice: str
+    message: str
+
+
+@dataclass(frozen=True)
+class HistoryLookupResult:
+    """Result of running `git log` for activity evaluation."""
+
+    status: HistoryLookupStatus
+    commits: tuple[Commit, ...]
+    failure: HistoryLookupFailure | None = None
+
+
+@dataclass(frozen=True)
+class GateDecision:
+    """Final gate decision emitted by `evaluate_gate`."""
+
+    verdict: GateVerdict
+    should_run: bool
+    detail: str
+    failure: HistoryLookupFailure | None = None
+
+
+def sanitize_git_stderr(
+    raw: str | None, *, max_chars: int = MAX_GIT_STDERR_CHARS
+) -> str:
+    """Redact credentials, strip control codes, and bound Git stderr length."""
+    if not raw:
+        return "<empty stderr>"
+    cleaned = _ANSI_ESCAPE_RE.sub("", raw)
+    cleaned = _URL_CREDENTIALS_RE.sub(r"\1***@", cleaned)
+    cleaned = _GITHUB_TOKEN_RE.sub("***", cleaned)
+    cleaned = _AUTH_HEADER_RE.sub(r"\1***", cleaned)
+    cleaned = _CONTROL_CHAR_RE.sub("", cleaned)
+    lines = [" ".join(line.split()) for line in cleaned.splitlines()]
+    compact = " | ".join(line for line in lines if line)
+    if not compact:
+        return "<empty stderr>"
+    if max_chars > 0 and len(compact) > max_chars:
+        omitted = len(compact) - max_chars
+        return f"{compact[:max_chars].rstrip()} ... [truncated {omitted} chars]"
+    return compact
+
+
+def build_repro_command(limit: int, ref: str) -> str:
+    """Return a copy-pasteable `git log` reproduction command."""
+    return shlex.join(["git", "log", f"-n{limit}", "--format=%at|%ae", ref])
+
+
+def build_checkout_advice(ref: str, limit: int, checkout_depth: int | None) -> str:
+    """Return actionable checkout-depth and ref advice for history failures."""
+    recommended_depth = max(limit + 50, 250)
+    if checkout_depth is not None:
+        return (
+            f"Checkout configured fetch-depth={checkout_depth} for history "
+            f"limit={limit}; verify ref '{ref}' is fetched locally or raise "
+            f"actions/checkout fetch-depth (at least {recommended_depth}, or "
+            "fetch-depth: 0 for full history)."
+        )
+    return (
+        f"Verify ref '{ref}' exists in the checkout and that actions/checkout "
+        f"fetch-depth is deep enough for history limit={limit} (recommended "
+        f"fetch-depth: {recommended_depth}, or fetch-depth: 0 for full history)."
     )
+
+
+def lookup_main_commits(
+    limit: int, ref: str, *, checkout_depth: int | None = None
+) -> HistoryLookupResult:
+    """Run `git log` and return parsed commits or a structured failure."""
+    argv = ["git", "log", f"-n{limit}", "--format=%at|%ae", ref]
+    repro = build_repro_command(limit, ref)
+    advice = build_checkout_advice(ref, limit, checkout_depth)
+    try:
+        proc = run_captured(
+            argv,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        stderr_excerpt = sanitize_git_stderr(str(exc))
+        message = (
+            "perf-gate: git history lookup failed (NOT a quiet day) — "
+            f"could not invoke git for ref={ref!r}, limit={limit}: "
+            f"{stderr_excerpt}. {advice} Reproduce with: {repro}"
+        )
+        return HistoryLookupResult(
+            status=HistoryLookupStatus.FAILED,
+            commits=(),
+            failure=HistoryLookupFailure(
+                ref=ref,
+                limit=limit,
+                checkout_depth=checkout_depth,
+                returncode=None,
+                stderr_excerpt=stderr_excerpt,
+                repro_command=repro,
+                checkout_advice=advice,
+                message=message,
+            ),
+        )
+
+    if proc.returncode != 0:
+        stderr_excerpt = sanitize_git_stderr(proc.stderr)
+        message = (
+            "perf-gate: git history lookup failed (NOT a quiet day) — "
+            f"git exited {proc.returncode} for ref={ref!r}, limit={limit}; "
+            f"stderr: {stderr_excerpt}. {advice} Reproduce with: {repro}"
+        )
+        return HistoryLookupResult(
+            status=HistoryLookupStatus.FAILED,
+            commits=(),
+            failure=HistoryLookupFailure(
+                ref=ref,
+                limit=limit,
+                checkout_depth=checkout_depth,
+                returncode=proc.returncode,
+                stderr_excerpt=stderr_excerpt,
+                repro_command=repro,
+                checkout_advice=advice,
+                message=message,
+            ),
+        )
+
+    commits: list[Commit] = []
     for line in proc.stdout.splitlines():
         ts_str, sep, email = line.partition("|")
         if not sep:
             continue
         try:
-            yield Commit(int(ts_str), email)
+            commits.append(Commit(int(ts_str), email))
         except ValueError:
             continue
+    return HistoryLookupResult(
+        status=HistoryLookupStatus.OK,
+        commits=tuple(commits),
+        failure=None,
+    )
+
+
+def walk_main_commits(limit: int, ref: str) -> Iterable[Commit]:
+    """Yield a `Commit` for the most recent `limit` commits on `ref`."""
+    result = lookup_main_commits(limit, ref)
+    if result.status is HistoryLookupStatus.FAILED and result.failure is not None:
+        raise RuntimeError(result.failure.message)
+    return result.commits
+
+
+def evaluate_gate(
+    mode: GateMode,
+    hours: int,
+    limit: int,
+    ref: str,
+    *,
+    now: int | None = None,
+    checkout_depth: int | None = None,
+) -> GateDecision:
+    """Evaluate whether a perf workflow should run for `(mode, hours, limit, ref)`."""
+    lookup = lookup_main_commits(limit, ref, checkout_depth=checkout_depth)
+    if lookup.status is HistoryLookupStatus.FAILED and lookup.failure is not None:
+        return GateDecision(
+            verdict=GateVerdict.HISTORY_ERROR,
+            should_run=False,
+            detail=lookup.failure.message,
+            failure=lookup.failure,
+        )
+
+    current_ts = int(time.time()) if now is None else now
+    cutoff_ts = current_ts - hours * 3600
+
+    latest_human_ts: int | None = None
+    latest_human_email: str | None = None
+    for commit in lookup.commits:
+        if is_bot(commit.author_email):
+            continue
+        latest_human_ts = commit.unix_ts
+        latest_human_email = commit.author_email
+        break
+
+    if latest_human_ts is None:
+        # No non-bot commit in the walk window — no signal either way.
+        # Push mode: extremely quiet, safe to run.
+        # Schedule mode: nothing new to benchmark, skip.
+        if mode is GateMode.SCHEDULE:
+            return GateDecision(
+                verdict=GateVerdict.SKIP,
+                should_run=False,
+                detail=(
+                    f"No non-bot commit in the last {limit} main commits — "
+                    "nothing new to benchmark; skipping nightly perf run."
+                ),
+            )
+        return GateDecision(
+            verdict=GateVerdict.RUN,
+            should_run=True,
+            detail=(
+                f"No non-bot commit in the last {limit} main commits — "
+                "quiet enough to proceed with perf run."
+            ),
+        )
+
+    hours_ago = (current_ts - latest_human_ts) // 3600
+    had_recent_activity = latest_human_ts >= cutoff_ts
+
+    if mode is GateMode.SCHEDULE:
+        if had_recent_activity:
+            return GateDecision(
+                verdict=GateVerdict.RUN,
+                should_run=True,
+                detail=(
+                    f"Nightly cron: last non-bot commit was {hours_ago}h ago "
+                    f"({latest_human_email}); < {hours}h. Day had activity, "
+                    "proceeding with perf run."
+                ),
+            )
+        return GateDecision(
+            verdict=GateVerdict.SKIP,
+            should_run=False,
+            detail=(
+                f"Nightly cron: last non-bot commit was {hours_ago}h ago "
+                f"({latest_human_email}); >= {hours}h. Quiet day, "
+                "nothing new to benchmark; skipping."
+            ),
+        )
+
+    if had_recent_activity:
+        return GateDecision(
+            verdict=GateVerdict.SKIP,
+            should_run=False,
+            detail=(
+                f"Push:main: last non-bot commit was {hours_ago}h ago "
+                f"({latest_human_email}); < {hours}h. Active burst — "
+                "skipping perf run; the nightly cron will capture today's trend."
+            ),
+        )
+    return GateDecision(
+        verdict=GateVerdict.RUN,
+        should_run=True,
+        detail=(
+            f"Push:main: last non-bot commit was {hours_ago}h ago "
+            f"({latest_human_email}); >= {hours}h. Post-quiet window, "
+            "proceeding with perf run."
+        ),
+    )
 
 
 def emit_output(should_run: bool, reason: str) -> None:
@@ -134,7 +423,37 @@ def emit_output(should_run: bool, reason: str) -> None:
         fh.write(f"reason={reason}\n")
 
 
-def main() -> int:
+def emit_history_failure(failure: HistoryLookupFailure) -> None:
+    """Emit structured error annotation, stderr detail, and step summary."""
+    print(f"::error::{failure.message}")
+    print(failure.message, file=sys.stderr)
+    summary_path = _env.get(EnvKey.GITHUB_STEP_SUMMARY)
+    if not summary_path:
+        return
+    depth_display = (
+        str(failure.checkout_depth)
+        if failure.checkout_depth is not None
+        else "unspecified"
+    )
+    rc_display = (
+        str(failure.returncode) if failure.returncode is not None else "spawn-error"
+    )
+    with open(summary_path, "a", encoding="utf-8") as fh:
+        fh.write(
+            "\n### Perf activity gate failed (Git history lookup error — NOT a quiet day)\n\n"
+            "| Field | Value |\n"
+            "| --- | --- |\n"
+            f"| ref | `{failure.ref}` |\n"
+            f"| history limit | `{failure.limit}` |\n"
+            f"| checkout fetch-depth | `{depth_display}` |\n"
+            f"| git exit code | `{rc_display}` |\n"
+            f"| git stderr (sanitized) | `{failure.stderr_excerpt}` |\n"
+            f"| checkout-depth advice | {failure.checkout_advice} |\n"
+            f"| reproduce | `{failure.repro_command}` |\n"
+        )
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
     ap.add_argument(
         "--mode",
@@ -161,73 +480,26 @@ def main() -> int:
         help="Git ref to walk. Defaults to HEAD (which is `main` when the "
         "workflow triggered on push:main or schedule with a checkout of main).",
     )
-    args = ap.parse_args()
+    ap.add_argument(
+        "--checkout-depth",
+        type=int,
+        default=None,
+        help="Configured actions/checkout fetch-depth for diagnostic advice.",
+    )
+    args = ap.parse_args(argv)
 
-    now = int(time.time())
-    cutoff_ts = now - args.hours * 3600
+    decision = evaluate_gate(
+        parse_gate_mode(args.mode),
+        args.hours,
+        args.limit,
+        args.ref,
+        checkout_depth=args.checkout_depth,
+    )
+    if decision.verdict is GateVerdict.HISTORY_ERROR and decision.failure is not None:
+        emit_history_failure(decision.failure)
+        return 1
 
-    latest_human_ts: int | None = None
-    latest_human_email: str | None = None
-    for commit in walk_main_commits(args.limit, args.ref):
-        if is_bot(commit.author_email):
-            continue
-        latest_human_ts = commit.unix_ts
-        latest_human_email = commit.author_email
-        break
-
-    if latest_human_ts is None:
-        # No non-bot commit in the walk window — no signal either way.
-        # Push mode: extremely quiet, safe to run.
-        # Schedule mode: nothing new to benchmark, skip.
-        if args.mode == "schedule":
-            emit_output(
-                False,
-                f"No non-bot commit in the last {args.limit} main commits — "
-                "nothing new to benchmark; skipping nightly perf run.",
-            )
-        else:
-            emit_output(
-                True,
-                f"No non-bot commit in the last {args.limit} main commits — "
-                "quiet enough to proceed with perf run.",
-            )
-        return 0
-
-    hours_ago = (now - latest_human_ts) // 3600
-    had_recent_activity = latest_human_ts >= cutoff_ts
-
-    if args.mode == "schedule":
-        if had_recent_activity:
-            emit_output(
-                True,
-                f"Nightly cron: last non-bot commit was {hours_ago}h ago "
-                f"({latest_human_email}); < {args.hours}h. Day had activity, "
-                "proceeding with perf run.",
-            )
-        else:
-            emit_output(
-                False,
-                f"Nightly cron: last non-bot commit was {hours_ago}h ago "
-                f"({latest_human_email}); >= {args.hours}h. Quiet day, "
-                "nothing new to benchmark; skipping.",
-            )
-        return 0
-
-    # mode == "push"
-    if had_recent_activity:
-        emit_output(
-            False,
-            f"Push:main: last non-bot commit was {hours_ago}h ago "
-            f"({latest_human_email}); < {args.hours}h. Active burst — "
-            "skipping perf run; the nightly cron will capture today's trend.",
-        )
-    else:
-        emit_output(
-            True,
-            f"Push:main: last non-bot commit was {hours_ago}h ago "
-            f"({latest_human_email}); >= {args.hours}h. Post-quiet window, "
-            "proceeding with perf run.",
-        )
+    emit_output(decision.should_run, decision.detail)
     return 0
 
 
