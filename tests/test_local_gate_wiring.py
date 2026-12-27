@@ -46,15 +46,24 @@ def test_one_ci_lint_ref_everywhere() -> None:
     assert ref == GATE.CI_LINT_REF
     for site in CI_LINT_PIN_SITES:
         text = (ROOT / site).read_text(encoding="utf-8")
-        pinned = set(re.findall(r"zackees/ci\.yml@([0-9a-f]{40})", text))
-        refs = re.findall(r"repository: zackees/ci\.yml\n\s+ref: ([0-9a-f]{40})", text)
+        pinned = set(re.findall(r"(?:forge-ci|zackees)/ci\.yml@([0-9a-f]{40})", text))
+        refs = re.findall(
+            r"repository: (?:forge-ci|zackees)/ci\.yml\n\s+ref: ([0-9a-f]{40})", text
+        )
         assert pinned | set(refs), f"{site}: no ci-lint pin found"
         assert pinned | set(refs) == {ref}, (
             f"{site}: pins {pinned | set(refs)} != ci.toml {ref}"
         )
-    # No other tracked workflow may check out zackees/ci.yml unlisted.
+        assert "repository: zackees/ci.yml" not in text, (
+            f"{site}: migrate checkout repository from zackees/ci.yml to forge-ci/ci.yml"
+        )
+    # No other tracked workflow may check out ci.yml unlisted.
     for wf in (ROOT / ".github" / "workflows").glob("*.y*ml"):
-        if "repository: zackees/ci.yml" in wf.read_text(encoding="utf-8"):
+        body = wf.read_text(encoding="utf-8")
+        if (
+            "repository: forge-ci/ci.yml" in body
+            or "repository: zackees/ci.yml" in body
+        ):
             assert f".github/workflows/{wf.name}" in CI_LINT_PIN_SITES, wf.name
 
 

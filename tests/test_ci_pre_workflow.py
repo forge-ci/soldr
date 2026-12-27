@@ -114,7 +114,7 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
     assert not head.persist_credentials and not tool.persist_credentials
     assert head.ref == "${{ github.event.pull_request.head.sha }}"
     assert "*.py" in head.sparse and not head.cone
-    assert tool.repository == "zackees/ci.yml"
+    assert tool.repository == "forge-ci/ci.yml"
     gate = load_script_module(REPO_ROOT / "ci/local_gate.py", "ci_pre_local_gate")
     assert tool.ref == gate.ci_lint_ref()
     policy = admission.step(contract.AdmissionStep.SCAN)

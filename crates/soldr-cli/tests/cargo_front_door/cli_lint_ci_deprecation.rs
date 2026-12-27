@@ -145,7 +145,7 @@ fn lint_gate_dry_run_resolves_the_ci_toml_pin_then_the_default() {
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(stderr.contains("compiled-in default"), "{stderr}");
     assert!(
-        stdout.contains("git+https://github.com/zackees/ci.yml@"),
+        stdout.contains("git+https://github.com/forge-ci/ci.yml@"),
         "{stdout}"
     );
 }

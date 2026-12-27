@@ -211,7 +211,7 @@ def test_push_strips_pipeline_fix_and_aborts_when_guard_blocks(
     repo_root = tmp_path / "soldr"
     repo_root.mkdir()
     (repo_root / "ci.toml").write_text(
-        'schema = 3\nlinter = "zackees/ci.yml@47c89d9af474b8e8a70ad2ebde6b423adf6f4e8a"\n',
+        'schema = 3\nlinter = "forge-ci/ci.yml@86717581ec98f0f44506b28f45e13209b19cbea8"\n',
         encoding="utf-8",
     )
 

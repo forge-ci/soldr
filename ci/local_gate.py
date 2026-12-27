@@ -83,21 +83,21 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def ci_lint_ref(ci_toml: Path = ROOT / "ci.toml") -> str:
-    """Return the zackees/ci.yml SHA named by ci.toml's `linter` (soldr#3616).
+    """Return the forge-ci/ci.yml SHA named by ci.toml's `linter` (soldr#3616).
 
     ci.toml is the ONE canonical ci-lint pin. Workflow `ref:` lines must stay
     literal YAML, so tests/test_local_gate_wiring.py keeps every copy equal.
     """
     linter = tomllib.loads(ci_toml.read_text(encoding="utf-8")).get("linter", "")
-    match = re.fullmatch(r"zackees/ci\.yml@([0-9a-f]{40})", str(linter))
+    match = re.fullmatch(r"(?:forge-ci|zackees)/ci\.yml@([0-9a-f]{40})", str(linter))
     if match is None:
         raise SystemExit(
-            f"{ci_toml}: linter must be 'zackees/ci.yml@<40-hex sha>', got {linter!r}"
+            f"{ci_toml}: linter must be 'forge-ci/ci.yml@<40-hex sha>', got {linter!r}"
         )
     return match.group(1)
 
 
-# The zackees/ci.yml commit whose ci_lint this repository uses.
+# The forge-ci/ci.yml commit whose ci_lint this repository uses.
 CI_LINT_REF = ci_lint_ref()
 
 
@@ -188,11 +188,11 @@ PYTHON_LINT_CHECKS = (
         ),
     ),
     (
-        "Python policy ratchet (PY-002 records, PY-003 no pipe capture)",
+        "Python policy ratchet (PY-002..PY-005)",
         (
             "uvx",
             "--from",
-            f"git+https://github.com/zackees/ci.yml@{CI_LINT_REF}",
+            f"git+https://github.com/forge-ci/ci.yml@{CI_LINT_REF}",
             "ci-lint",
             "py",
             "lint",
@@ -490,7 +490,7 @@ def checks(base: str | None = None) -> list[Check]:
             (
                 "uvx",
                 "--from",
-                f"git+https://github.com/zackees/ci.yml@{CI_LINT_REF}",
+                f"git+https://github.com/forge-ci/ci.yml@{CI_LINT_REF}",
                 "--with",
                 "pyyaml",
                 "ci-lint",
@@ -513,7 +513,7 @@ def checks(base: str | None = None) -> list[Check]:
                 "--with",
                 "pytest-xdist",
                 "--with",
-                f"git+https://github.com/zackees/ci.yml@{CI_LINT_REF}",
+                f"git+https://github.com/forge-ci/ci.yml@{CI_LINT_REF}",
                 "python",
                 "-m",
                 "pytest",

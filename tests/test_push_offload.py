@@ -23,7 +23,7 @@ from soldr._process import run_captured
 
 ROOT = Path(__file__).resolve().parents[1]
 PUSH_SCRIPT = ROOT / "push"
-TEST_LINTER_PIN = "zackees/ci.yml@47c89d9af474b8e8a70ad2ebde6b423adf6f4e8a"
+TEST_LINTER_PIN = "forge-ci/ci.yml@86717581ec98f0f44506b28f45e13209b19cbea8"
 
 
 @dataclass(frozen=True)

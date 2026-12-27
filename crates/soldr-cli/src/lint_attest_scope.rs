@@ -281,12 +281,14 @@ pub(crate) fn skip_disabled() -> bool {
         .is_ok_and(|value| crate::core::env_flag::flag_value(&value))
 }
 
-/// Read `linter = "zackees/ci.yml@<40-hex>"` from `<root>/ci.toml`, if present.
+/// Read `linter = "(forge-ci|zackees)/ci.yml@<40-hex>"` from `<root>/ci.toml`, if present.
 pub(crate) fn ci_lint_pin_from(root: &Path) -> Option<String> {
     let text = fs::read_to_string(root.join("ci.toml")).ok()?;
     let doc: toml::Table = toml::from_str(&text).ok()?;
     let linter = doc.get("linter")?.as_str()?;
-    let sha = linter.strip_prefix("zackees/ci.yml@")?;
+    let sha = linter
+        .strip_prefix("forge-ci/ci.yml@")
+        .or_else(|| linter.strip_prefix("zackees/ci.yml@"))?;
     (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| linter.to_owned())
 }
 
