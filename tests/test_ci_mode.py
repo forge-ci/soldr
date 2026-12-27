@@ -88,14 +88,12 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
     assert "needs" not in ci_mode
     assert ci_mode.get("if") == "${{ github.event.action != 'closed' }}"
     verify_step = next(s for s in ci_mode["steps"] if s.get("id") == "verify")
-    assert verify_step["if"] == (
-        "${{ github.event_name == 'pull_request' && "
-        "github.event.pull_request.user.login == 'zackees' }}"
-    )
+    assert verify_step["if"] == "${{ github.event_name == 'pull_request' }}"
+    assert "user.login == 'zackees'" not in WORKFLOW.read_text(encoding="utf-8")
     assert pre["if"] == "${{ inputs.check-owner-attestation }}"
-    assert pre["steps"][-1]["if"] == (
-        "${{ github.event_name == 'pull_request' && "
-        "github.event.pull_request.user.login == 'zackees' }}"
+    assert pre["steps"][-1]["if"] == "${{ github.event_name == 'pull_request' }}"
+    assert "user.login == 'zackees'" not in (WORKFLOW.parent / "ci-pre.yml").read_text(
+        encoding="utf-8"
     )
 
 
@@ -255,6 +253,8 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         "ci-pre",
         "python-tests",
         "signed-lint",
+        # soldr#5579 Phase 3B: Stage 1 sandboxed external-contributor PR attestation.
+        "pr-attest",
         # Just-in-time Lint lease selector (SEC-002 requires id-token: write on
         # a lease-only pool-select job; general runner routing is folded into
         # ci-mode per soldr#5442).

@@ -38,6 +38,9 @@ CI_LINT_PIN_SITES = (
     # cache-budget.yml checks out ci-lint for the end-of-queue sweep, which
     # moved here from ci.yml so a queue run's conclusion is only its CI verdict.
     ".github/workflows/cache-budget.yml",
+    # sign-pr-attestation.yml checks out ci-lint to recompute base-policy v3
+    # domain digests before OIDC-signing external PR receipts (soldr#5579).
+    ".github/workflows/sign-pr-attestation.yml",
 )
 
 

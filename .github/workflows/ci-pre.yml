@@ -101,10 +101,12 @@ jobs:
       - name: Verify required lint receipts on the exact PR head
         id: verify
         working-directory: .ci-head
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
+        if: ${{ github.event_name == 'pull_request' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          FORGE_PR_IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: ../.ci-lint
         run: python3 .github/scripts/verify_owner_attestation.py
 

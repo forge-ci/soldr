@@ -240,6 +240,7 @@ class CiPlanInput:
     rust_changed: bool = True
     ui_changed: bool = True
     pr_label: str = ""
+    is_external_pr: bool = False
 
 
 @dataclass(frozen=True)
@@ -253,6 +254,7 @@ class CiPlan:
     run_lint: bool
     run_lint_docs: bool
     run_lint_full_steps: bool
+    run_pr_attest: bool
     run_build_linux_x64: bool
     run_build_linux_x64_serial: bool
     run_build_linux_x64_mq: bool
@@ -275,6 +277,7 @@ class CiPlan:
             OutputEntry("run_lint", bool_wire(self.run_lint)),
             OutputEntry("run_lint_docs", bool_wire(self.run_lint_docs)),
             OutputEntry("run_lint_full_steps", bool_wire(self.run_lint_full_steps)),
+            OutputEntry("run_pr_attest", bool_wire(self.run_pr_attest)),
             OutputEntry("run_build_linux_x64", bool_wire(self.run_build_linux_x64)),
             OutputEntry(
                 "run_build_linux_x64_serial",
@@ -724,6 +727,14 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     run_build_linux_x64_serial = run_build_linux_x64 and (not run_build_linux_x64_mq)
 
     run_lint_full_steps = (inp.event is CiEventKind.PUSH) or owner_unattested
+    # soldr#5579 Phase 3B: external/fork PRs without a verified OIDC receipt run
+    # Stage 1 sandboxed `pr-attest` on ephemeral GitHub-hosted ubuntu-24.04.
+    run_pr_attest = (
+        (not is_closed)
+        and (inp.event is CiEventKind.PULL_REQUEST)
+        and inp.is_external_pr
+        and (inp.owner_verdict is not AttestationVerdict.VERIFIED)
+    )
     expected_lint_result = (
         ExpectedJobResult.NEVER
         if not run_build_linux_x64_serial
@@ -775,6 +786,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_lint=run_lint,
         run_lint_docs=run_lint_docs,
         run_lint_full_steps=run_lint_full_steps,
+        run_pr_attest=run_pr_attest,
         run_build_linux_x64=run_build_linux_x64,
         run_build_linux_x64_serial=run_build_linux_x64_serial,
         run_build_linux_x64_mq=run_build_linux_x64_mq,
@@ -1000,6 +1012,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.ui_changed.strip()
         else (detected.ui_changed if detected is not None else True)
     )
+    is_fork = _env.flag(EnvKey.FORGE_PR_IS_FORK, env)
+    author_perm = _resolve_env(env, EnvKey.AUTHOR_PERMISSION).lower()
+    is_external_pr = is_fork or (
+        bool(author_perm) and author_perm not in {"admin", "maintain", "write"}
+    )
     plan = compute_ci_plan(
         CiPlanInput(
             mode=parse_ci_mode(args.mode),
@@ -1013,6 +1030,7 @@ def main(argv: list[str] | None = None) -> int:
             docs_only=docs_only,
             rust_changed=rust_changed,
             ui_changed=ui_changed,
+            is_external_pr=is_external_pr,
         )
     )
     entries = plan.output_entries()

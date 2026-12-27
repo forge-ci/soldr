@@ -179,6 +179,7 @@ jobs:
       run_lint: ${{ steps.plan.outputs.run_lint }}
       run_lint_docs: ${{ steps.plan.outputs.run_lint_docs }}
       run_lint_full_steps: ${{ steps.plan.outputs.run_lint_full_steps }}
+      run_pr_attest: ${{ steps.plan.outputs.run_pr_attest || 'false' }}
       run_build_linux_x64: ${{ steps.plan.outputs.run_build_linux_x64 }}
       run_build_linux_x64_serial: ${{ steps.plan.outputs.run_build_linux_x64_serial || steps.plan.outputs.run_build_linux_x64 }}
       run_build_linux_x64_mq: ${{ steps.plan.outputs.run_build_linux_x64_mq || 'false' }}
@@ -270,16 +271,6 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         working-directory: .ci-lint
         run: python3 -m ci_lint py lint --root ../.ci-head --exclude '_vender/zccache/**'
-      # Verify owner lint receipts on the exact PR head using reviewed base code
-      # against the primary fetch-depth: 0 head checkout.
-      - name: Verify required lint receipts on the exact PR head
-        id: verify
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PYTHONPATH: .ci-lint
-        run: python3 .ci-selector/.github/scripts/verify_owner_attestation.py
       - name: Decide runner routing policy
         id: policy
         continue-on-error: true
@@ -316,6 +307,21 @@ jobs:
           else
             python3 .github/scripts/ci_mode.py --candidate-sha "$CANDIDATE_SHA" --checked-out-sha "$(git rev-parse HEAD)"
           fi
+      # Verify PR lint receipts under unified GATE-008 contributor-permission
+      # policy (soldr#5579 Phase 3B): same-repo writers may present local
+      # stamps; external/fork contributors strictly verify 2-stage OIDC
+      # receipts (fail-closed on forged local stamps, zero hardcoded logins).
+      - name: Verify required lint receipts on the exact PR head
+        id: verify
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AUTHOR_PERMISSION: ${{ steps.mode.outputs.author_permission }}
+          FORGE_PR_IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .ci-lint
+        run: python3 .ci-selector/.github/scripts/verify_owner_attestation.py
       - name: Local gate attestation
         id: gate
         if: ${{ github.event_name != 'pull_request' }}
@@ -333,6 +339,8 @@ jobs:
           PLAN_OWNER_VERIFIED: ${{ steps.verify.outputs.verified }}
           PLAN_GATE_SKIP_LINT: ${{ steps.gate.outputs.skip_lint || 'false' }}
           PLAN_REPO_PRIVATE: ${{ github.event.repository.private || false }}
+          AUTHOR_PERMISSION: ${{ steps.mode.outputs.author_permission }}
+          FORGE_PR_IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
             python3 .ci-selector/.github/scripts/ci_plan.py --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE"
@@ -605,6 +613,54 @@ jobs:
         with:
           name: prooft-signed-${{ github.sha }}
           path: ${{ runner.temp }}/prooft-attestations/
+          if-no-files-found: error
+
+  # Stage 1 unprivileged external-contributor PR attestation (soldr#5579 Phase 3B,
+  # SEC-002 compliant). Executes strictly on ephemeral GitHub-hosted ubuntu-24.04
+  # with contents:read, zero secrets, and read-only cache (enable-cache: false).
+  # Uploads a data-only receipt artifact; Stage 2 (sign-pr-attestation.yml on
+  # main) derives authoritative head_tree from GitHub API and OIDC-signs it.
+  pr-attest:
+    name: pr-attest
+    needs: [ci-mode]
+    if: ${{ needs.ci-mode.outputs.run_pr_attest == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: ${{ needs.ci-mode.outputs.checkout_sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          enable-cache: false
+      - name: Install ripgrep
+        run: |
+          if command -v rg >/dev/null 2>&1; then exit 0; fi
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y ripgrep
+      - name: Run sandboxed fast lint surfaces (py-static + guards)
+        run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint
+      - name: Emit unprivileged pr-attest receipt (clean-worktree verified)
+        env:
+          HEAD_SHA: ${{ needs.ci-mode.outputs.checkout_sha }}
+        run: >-
+          uv run --no-project --python 3.13 python .github/scripts/pr_attest_receipt.py
+          --head-sha "$HEAD_SHA"
+          --surface soldr-lint-python
+          --surface soldr-lint-guards
+          --out "$RUNNER_TEMP/pr-attest/pr-attest-receipt-${HEAD_SHA}.json"
+      - name: Upload unprivileged pr-attest receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: pr-attest-receipt-${{ needs.ci-mode.outputs.checkout_sha }}
+          path: ${{ runner.temp }}/pr-attest/pr-attest-receipt-${{ needs.ci-mode.outputs.checkout_sha }}.json
+          retention-days: 1
           if-no-files-found: error
 
   python-tests:
@@ -1925,7 +1981,7 @@ jobs:
   # This stable merge context runs even when the selector or a required cell fails.
   ci-summary:
     name: CI summary
-    needs: [ci-mode, python-tests, lint-pool, lint, signed-lint, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
+    needs: [ci-mode, python-tests, lint-pool, lint, signed-lint, pr-attest, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
     if: ${{ always() && github.event.action != 'closed' }}
     # The single required context. Besides the tier contract, it lists every
     # job of this run attempt and fails on any that did not succeed.
@@ -2060,7 +2116,7 @@ jobs:
   # run has completed, so a run's conclusion is only ever its CI verdict.
   queue-cache-janitor:
     name: End-of-queue cache janitor
-    needs: [cancel-superseded, ci-pre, python-tests, ci-mode, lint-docs, lint, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
+    needs: [cancel-superseded, ci-pre, python-tests, ci-mode, lint-docs, lint, pr-attest, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: always() && github.event_name == 'push'
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5

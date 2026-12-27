@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import json
 import re
 import sys
 import tempfile
 import tomllib
+import urllib.error
+import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -737,32 +740,227 @@ def verify(
     return out
 
 
-def main() -> int:
-    if sys.version_info < STDLIB_PYTHON_FLOOR:
-        raise SystemExit("owner attestation verification requires Python 3.11+")
-    base_sha = _env.require(EnvKey.BASE_SHA)
-    head_sha = _env.require(EnvKey.HEAD_SHA)
+class ContributorTrust(Enum):
+    """GATE-008 contributor trust class for PR receipt verification (soldr#5579)."""
+
+    WRITER = "writer"
+    EXTERNAL = "external"
+
+
+_WRITER_PERMISSIONS: frozenset[str] = frozenset({"admin", "maintain", "write"})
+_API_FETCH_TIMEOUT_SECS = 20.0
+_EXTERNAL_PR_SURFACES: tuple[str, ...] = (
+    "soldr-local-gate",
+    "soldr-lint-guards",
+    "soldr-lint-python",
+)
+
+
+# stringly: edge
+def classify_contributor_trust(
+    author_permission: str, *, is_fork: bool = False
+) -> ContributorTrust:
+    """Classify a PR contributor for GATE-008 attestation verification.
+
+    Same-repo writers (`admin`, `maintain`, `write`) may present local `stamp`
+    trailers (`allow_stamp=True`). Fork PRs and non-writer contributors
+    (`read`, `none`, `unknown`) strictly require verified 2-stage external OIDC
+    receipts (`allow_stamp=False`, fail-closed on forged local stamps).
+    """
+    if is_fork:
+        return ContributorTrust.EXTERNAL
+    cleaned = author_permission.strip().lower()
+    if not cleaned:
+        return ContributorTrust.WRITER
+    if cleaned in _WRITER_PERMISSIONS:
+        return ContributorTrust.WRITER
+    return ContributorTrust.EXTERNAL
+
+
+def github_api_fetch(
+    url: str, token: str, *, timeout: float = _API_FETCH_TIMEOUT_SECS
+) -> object:
+    """Stdlib GitHub REST GET helper matching `ci_lint.github_api.FetchStatusFn`."""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Cache-Control": "no-cache",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     try:
-        failures = verify(Path.cwd(), base_sha, head_sha)
-    except (KeyError, ValueError) as exc:
-        failures = [sanitize_receipt_detail(str(exc))]
-    reason_out = ""
-    if failures:
-        report = build_report(head_sha, base_sha, failures)
-        reason_out = format_short_reason(report)
-        for item in report.rejected:
-            reason_text = rejection_reason_wire(item.category)
-            detail_part = f" ({item.detail})" if item.detail else ""
-            print(f"  {item.gate}: {reason_text}{detail_part}")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return (int(resp.status), json.load(resp))
+    except urllib.error.HTTPError as exc:
+        try:
+            body: object = json.loads(exc.read().decode("utf-8", errors="replace"))
+        except ValueError:
+            body = {}
+        return (int(exc.code), body)
+    except (urllib.error.URLError, OSError, ValueError):
+        return (0, _ClaimWireMap())
+
+
+@dataclass(frozen=True)
+class ContributorVerificationOutcome:
+    """Typed outcome of unified GATE-008 writer / external PR verification."""
+
+    trust: ContributorTrust
+    verified: bool
+    failures: tuple[str, ...]
+
+
+def verify_contributor_pr(
+    repo: Path,
+    base: str,
+    head: str,
+    *,
+    author_permission: str = "",
+    is_fork: bool = False,
+    repo_slug: str = "",
+    token: str = "",
+    fetch: object | None = None,
+    oidc_verifier: object | None = None,
+    now: float | None = None,
+) -> ContributorVerificationOutcome:
+    """Verify a PR head under unified GATE-008 writer or external-PR OIDC policy.
+
+    - Same-repo writers (`ContributorTrust.WRITER`): `allow_stamp=True`.
+    - External / fork contributors (`ContributorTrust.EXTERNAL`): `allow_stamp=False`,
+      rejecting forged local stamps fail-closed and accepting only verified
+      2-stage `pr-attest` + `workflow_run` OIDC receipts bound to GitHub API
+      `head_tree`.
+    """
+    trust = classify_contributor_trust(author_permission, is_fork=is_fork)
+    if trust is ContributorTrust.WRITER:
+        failures = verify(
+            repo,
+            base,
+            head,
+            allow_stamp=True,
+            expected_scope=repo_slug or None,
+            now=now,
+        )
+        return ContributorVerificationOutcome(
+            trust=trust, verified=not failures, failures=tuple(failures)
+        )
+    api_fetch: object = github_api_fetch if fetch is None else fetch
+    if repo_slug and token:
+        last_failures: list[str] = []
+        for surface_name in _EXTERNAL_PR_SURFACES:
+            attempt = verify_external_pr(
+                repo,
+                repo_slug,
+                base,
+                head,
+                surface_name=surface_name,
+                fetch=api_fetch,
+                token=token,
+                oidc_verifier=oidc_verifier,
+                now=now,
+            )
+            if not attempt:
+                return ContributorVerificationOutcome(
+                    trust=trust, verified=True, failures=()
+                )
+            last_failures = attempt
+        return ContributorVerificationOutcome(
+            trust=trust, verified=False, failures=tuple(last_failures)
+        )
+    failures = verify(
+        repo,
+        base,
+        head,
+        allow_stamp=False,
+        expected_scope=repo_slug or None,
+        now=now,
+    )
+    return ContributorVerificationOutcome(
+        trust=trust, verified=not failures, failures=tuple(failures)
+    )
+
+
+def _emit_failure_diagnostics(
+    head_sha: str,
+    base_sha: str,
+    failures: Sequence[str],
+    trust: ContributorTrust,
+) -> str:
+    report = build_report(head_sha, base_sha, failures)
+    reason_out = format_short_reason(report)
+    for item in report.rejected:
+        reason_text = rejection_reason_wire(item.category)
+        detail_part = f" ({item.detail})" if item.detail else ""
+        print(f"  {item.gate}: {reason_text}{detail_part}")
+    if trust is ContributorTrust.WRITER:
         print(f"::warning::{format_warning(report)}")
         with Path(_env.require(EnvKey.GITHUB_STEP_SUMMARY)).open(
             "a", encoding="utf-8"
         ) as summary:
             summary.write(format_step_summary(report))
-    with Path(_env.require(EnvKey.GITHUB_OUTPUT)).open("a", encoding="utf-8") as output:
-        output.write(f"verified={'false' if failures else 'true'}\n")
+    else:
+        print(
+            f"external-pr attestation pending/rejected ({reason_out}); "
+            "sandboxed pr-attest will attest this PR head on ubuntu-24.04"
+        )
+    return reason_out
+
+
+def _write_verification_outputs(
+    output_path: Path,
+    *,
+    verified: bool,
+    trust: ContributorTrust,
+    reason_out: str,
+) -> None:
+    with output_path.open("a", encoding="utf-8") as output:
+        if verified:
+            output.write("verified=true\n")
+            return
+        if trust is ContributorTrust.WRITER:
+            output.write("verified=false\n")
         if reason_out:
             output.write(f"reason={reason_out}\n")
+
+
+def main() -> int:
+    if sys.version_info < STDLIB_PYTHON_FLOOR:
+        raise SystemExit("owner attestation verification requires Python 3.11+")
+    base_sha = _env.require(EnvKey.BASE_SHA)
+    head_sha = _env.require(EnvKey.HEAD_SHA)
+    author_permission = _env.get(EnvKey.AUTHOR_PERMISSION, "")
+    is_fork = _env.flag(EnvKey.FORGE_PR_IS_FORK)
+    repo_slug = _env.get(EnvKey.GITHUB_REPOSITORY, "")
+    token = _env.get(EnvKey.GITHUB_TOKEN, "")
+    trust = classify_contributor_trust(author_permission, is_fork=is_fork)
+    try:
+        if trust is ContributorTrust.WRITER:
+            failures = verify(Path.cwd(), base_sha, head_sha)
+        else:
+            outcome = verify_contributor_pr(
+                Path.cwd(),
+                base_sha,
+                head_sha,
+                author_permission=author_permission,
+                is_fork=is_fork,
+                repo_slug=repo_slug,
+                token=token,
+            )
+            failures = list(outcome.failures)
+    except (KeyError, ValueError) as exc:
+        failures = [sanitize_receipt_detail(str(exc))]
+    reason_out = (
+        _emit_failure_diagnostics(head_sha, base_sha, failures, trust)
+        if failures
+        else ""
+    )
+    _write_verification_outputs(
+        Path(_env.require(EnvKey.GITHUB_OUTPUT)),
+        verified=not failures,
+        trust=trust,
+        reason_out=reason_out,
+    )
     return 0
 
 

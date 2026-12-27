@@ -133,6 +133,10 @@ EXPECTED = {
         "cache-janitor": QUICK,
         "cache-budget": QUICK,
     },
+    "sign-pr-attestation.yml": {
+        "plan": QUICK,
+        "sign-pr-attestation": PLAN_ROUTED_QUICK,
+    },
 }
 
 
@@ -144,6 +148,10 @@ HOSTED_LINUX_EXCEPTIONS = {
         "auto-release.yml",
         "publish-npm",
     ): "REL-013: npm provenance requires a github-hosted runner (forge-ci/ci.yml#665)",
+    (
+        "ci.yml",
+        "pr-attest",
+    ): "SEC-002 (soldr#5579): external/fork PR attestation must execute strictly on ephemeral GitHub-hosted ubuntu-24.04, never self-hosted runners",
 }
 
 
