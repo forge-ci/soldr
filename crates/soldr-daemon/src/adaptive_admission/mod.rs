@@ -304,7 +304,7 @@ pub(super) fn codegen_cost(args: &[String], cores: usize) -> usize {
 
 /// soldr#4740: at `limit <= 2` slots a normal 16-CGU compile costs 2 slots
 /// and would monopolise the whole budget, so cap the CPU-weight part at one
-/// slot and let two compiles run. Memory weight still applies via `compile_cost`.
+/// slot and let two compiles run. Memory weight still applies via `Demand`.
 pub(super) fn cap_codegen_at_low_limit(
     codegen: usize,
     limit: usize,
@@ -317,14 +317,14 @@ pub(super) fn cap_codegen_at_low_limit(
     }
 }
 
-pub(super) fn compile_cost(
-    memory_weight: u32,
-    metadata: bool,
-    adaptive: bool,
-    codegen: usize,
-) -> usize {
-    let cpu = if adaptive && !metadata { codegen } else { 1 };
-    (memory_weight as usize).max(cpu)
+/// CPU units of one compile. Its memory share is separate
+/// ([`capacity::Demand`]).
+pub(super) fn compile_cost(metadata: bool, adaptive: bool, codegen: usize) -> usize {
+    if adaptive && !metadata {
+        codegen
+    } else {
+        1
+    }
 }
 
 pub(super) fn metadata_only(args: &[String]) -> bool {
