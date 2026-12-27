@@ -88,21 +88,36 @@ def _load_push_lint(
     return cast(_PushLintModule, load_script_module("ci/push_lint.py", module_name))
 
 
+_FakeModule = _FakeProoft | _FakeRunner | _FakePythonRule
+
+
+@dataclass(frozen=True)
+class _FakeModules:
+    prooft: _FakeProoft
+    runner: _FakeRunner
+    python_rule: _FakePythonRule
+
+    def lookup(self, name: str) -> _FakeModule:
+        modules: dict[str, _FakeModule] = {
+            "prooft": self.prooft,
+            "prooft.runner": self.runner,
+            "ci_lint.python_attestation": self.python_rule,
+        }
+        return modules[name]
+
+
 def _install_fake_imports(
     monkeypatch: pytest.MonkeyPatch,
     push_lint: _PushLintModule,
     repo: _FakeRepo,
 ) -> None:
-    fakes: dict[str, object] = {
-        "prooft": _FakeProoft(repo),
-        "prooft.runner": _FakeRunner(),
-        "ci_lint.python_attestation": _FakePythonRule(),
-    }
+    fakes = _FakeModules(
+        prooft=_FakeProoft(repo),
+        runner=_FakeRunner(),
+        python_rule=_FakePythonRule(),
+    )
 
-    def fake_import(name: str) -> object:
-        return fakes[name]
-
-    monkeypatch.setattr(push_lint.importlib, "import_module", fake_import)
+    monkeypatch.setattr(push_lint.importlib, "import_module", fakes.lookup)
 
 
 @pytest.mark.parametrize("fmt_status", [0, 1])
