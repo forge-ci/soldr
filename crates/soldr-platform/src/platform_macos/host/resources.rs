@@ -19,15 +19,16 @@ pub fn physical_cores() -> Option<usize> {
 /// which is what we want; `hw.physicalcpu_max` would ignore a
 /// restricted CPU affinity.
 fn detect_cores() -> Option<usize> {
-    let output = crate::platform::wait::output_for(
-        std::process::Command::new("/usr/sbin/sysctl").args(["-n", "hw.physicalcpu"]),
-        crate::platform::wait::PROBE,
-    )
-    .ok()?;
-    if !output.status.success() {
+    use crate::platform::ops::host::{parse_sysctl_positive_usize, HostOpsClient, SysctlKey};
+    use crate::platform::ops::{CommandRunner as _, SystemRunner};
+
+    let plan = HostOpsClient::new().plan_macos_sysctl(SysctlKey::HwPhysicalCpu);
+    let output = SystemRunner::new().execute(&plan).ok()?;
+    if !output.success() {
         return None;
     }
-    String::from_utf8(output.stdout).ok()?.trim().parse().ok()
+    let stdout = output.stdout_utf8(plan.context()).ok()?;
+    parse_sysctl_positive_usize(stdout).ok()
 }
 
 /// The ToolHelp process walk is Windows-only; macOS callers get `None`
@@ -186,20 +187,17 @@ fn phys_footprint_bytes(pid: u32) -> Option<u64> {
 /// `ps` reports `rss` in kB. `None` if the process has exited or the
 /// subprocess could not be run.
 pub fn process_rss_bytes(pid: u32) -> Option<u64> {
-    let output = crate::platform::wait::output_for(
-        std::process::Command::new("/bin/ps").args(["-o", "rss=", "-p", &pid.to_string()]),
-        crate::platform::wait::PROBE,
-    )
-    .ok()?;
-    if !output.status.success() {
+    use crate::platform::ops::process::{parse_ps_rss_bytes, ProcessId, ProcessOpsClient};
+    use crate::platform::ops::{CommandRunner as _, SystemRunner};
+
+    let pid = ProcessId::new(pid).ok()?;
+    let plan = ProcessOpsClient::new().plan_ps_rss(pid);
+    let output = SystemRunner::new().execute(&plan).ok()?;
+    if !output.success() {
         return None;
     }
-    String::from_utf8(output.stdout)
-        .ok()?
-        .trim()
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(1024)
+    let stdout = output.stdout_utf8(plan.context()).ok()?;
+    parse_ps_rss_bytes(stdout).ok().flatten()
 }
 
 #[cfg(test)]

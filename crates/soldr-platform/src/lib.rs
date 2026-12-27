@@ -26,7 +26,7 @@ use std::cfg_select;
 )]
 mod bootstrap_env;
 mod platform;
-pub use platform::{executable, fs, host, ipc, process, sync, wait};
+pub use platform::{executable, fs, host, ipc, ops, process, sync, wait};
 
 cfg_select! {
     target_os = "windows" => {
