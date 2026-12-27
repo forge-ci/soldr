@@ -164,8 +164,106 @@ def test_an_unwritable_log_location_does_not_crash_the_gate(
     assert code == 1  # the failure still fails, with or without a log
     assert "FAIL: fake failing check" in captured.out
     assert "full log: unavailable" in captured.out
+    assert "simulated unwritable temp directory" in captured.out
+    assert MARKER in captured.out  # first-line sentinel survives when log save fails
     assert "x" * TAIL_CHARS in captured.out  # the bounded tail still prints
+    assert "the complete output is in the full log above" not in captured.out
+    assert "failed: fake failing check" in captured.out
+    assert len(captured.out) < HEAD_CHARS  # console output remains bounded
     assert "warning" in captured.err
+
+
+def test_unwritable_log_preserves_middle_actionable_diagnostic_and_write_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """soldr#5453: when saving fails on verbose output whose first actionable error
+    is buried after a noisy preamble, keep head, first actionable diagnostic, tail,
+    command, and write error without pointing to a missing log path."""
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    monkeypatch.setattr(GATE, "_git_dir", lambda: git_dir)
+
+    sentinel = "FIRST_LINE_SENTINEL: build started"
+    buried_err = "error[E0308]: mismatched types in crates/soldr-cli/src/main.rs:42"
+    verbose_child = (
+        "import sys\n"
+        f"sys.stdout.write({sentinel!r} + '\\n')\n"
+        "sys.stdout.write(('preamble line\\n') * 500)\n"
+        f"sys.stdout.write({buried_err!r} + '\\n')\n"
+        f"sys.stdout.write('z' * {HEAD_CHARS} + '\\n')\n"
+        "sys.exit(2)\n"
+    )
+    check = GATE.Check(
+        "verbose failing check",
+        (sys.executable, "-c", verbose_child),
+        GATE.Lane.GUARDS,
+    )
+    monkeypatch.setattr(GATE, "checks", lambda: [check])
+
+    def _fail_write_text(self: Path, *_args: object, **_kwargs: object) -> NoReturn:
+        raise OSError("disk full (ENOSPC)")
+
+    monkeypatch.setattr(Path, "write_text", _fail_write_text)
+
+    code = GATE.main([])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "full log: unavailable" in captured.out
+    assert "disk full (ENOSPC)" in captured.out
+    assert sentinel in captured.out
+    assert buried_err in captured.out
+    assert "z" * TAIL_CHARS in captured.out
+    assert "the complete output is in the full log above" not in captured.out
+    assert "verbose failing check" in captured.out
+    assert "disk full (ENOSPC)" in captured.err
+
+
+def test_hosted_attestation_notice_surfaces_rejected_receipts_and_redacts_secrets(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """soldr#5453: hosted lint fallback warning & summary include revision,
+    rejected gate details, fallback, and regenerate command, with no raw receipts."""
+    summary_file = tmp_path / "summary.md"
+    runner_temp = tmp_path / "runner-temp"
+    reason_file = runner_temp / "soldr-hosted-lint" / "owner-attestation-reason.txt"
+    reason_file.parent.mkdir(parents=True)
+    head_sha = "1234567890abcdef1234567890abcdef12345678"
+    reason_file.write_text(
+        "rejected 2 receipt(s) on 1234567890ab (base fedcba098765): "
+        "rust/x86_64-unknown-linux-gnu/clippy (bad-stamp), "
+        "python/all/ruff-check (missing); "
+        'Ci-Attestation: {"stamp":"0123456789abcdef0123456789abcdef","sig":"secret"} '
+        "ghp_superSecretToken123456\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SOLDR_HOSTED_LINT_ATTESTATION", "true")
+    monkeypatch.setenv("GITHUB_SHA", head_sha)
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+    passing = GATE.Check(
+        "passing py-static check",
+        (sys.executable, "-c", _PASSING_CHILD),
+        GATE.Lane.PY_STATIC,
+    )
+    monkeypatch.setattr(GATE, "checks", lambda: [passing])
+
+    code = GATE.main(["--lane", "lint"])
+
+    out = capsys.readouterr().out
+    summary = summary_file.read_text(encoding="utf-8")
+    assert code == 0
+    for text in (out, summary):
+        assert "UNATTESTED: running hosted soldr lint" in text
+        assert "1234567890ab" in text
+        assert "rust/x86_64-unknown-linux-gnu/clippy (bad-stamp)" in text
+        assert "python/all/ruff-check (missing)" in text
+        assert "hosted soldr lint" in text
+        assert "./push" in text
+        assert "0123456789abcdef0123456789abcdef" not in text
+        assert "ghp_superSecretToken123456" not in text
+        assert '"stamp"' not in text
+    assert "::warning::UNATTESTED: running hosted soldr lint" in out
 
 
 def test_a_nonce_proof_failure_persists_its_provenance(

@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import re
 import subprocess
 import sys
 import time
 from collections.abc import Iterable
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -94,16 +96,130 @@ def sign_ci(output: Path) -> int:
     return 0
 
 
+MAX_EMIT_ERROR_CHARS = 400
+
+_PROOF_BLOB_RE = re.compile(
+    r"(?is)"
+    r"-----BEGIN [^-]+-----.*?-----END [^-]+-----"
+    r"|Ci-(?:Remote-)?Attestation:\s*[^\r\n]*"
+    r"|\{[^}\r\n]*(?:\"attestations\"|\"signature\"|\"stamp\"|\"evidence\"|\"parents\"|\"tree\")[^\r\n]*\}?"
+)
+_SENSITIVE_VALUE_RE = re.compile(
+    r"(?i)"
+    r"\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,})\b"
+    r"|\bauthorization\s*[:=]\s*(?:(?:Bearer|Basic|Token)\s+)?['\"]?[^\s,'\";}]{4,}['\"]?"
+    r"|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"
+    r"|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"
+    r"|\b(?:signature|sig|stamp|evidence|token|secret|password|"
+    r"cookie|private_key|api_key|access_key|id_token)\s*[:=]\s*['\"]?[^\s,'\";}]{4,}['\"]?"
+)
+
+
+class EmitFailureSource(Enum):
+    """Where a `prooft emit` diagnostic came from."""
+
+    STDERR = "stderr"
+    STDOUT = "stdout"
+    EMPTY = "empty"
+    INVALID_JSON = "invalid-json"
+
+
+@dataclass(frozen=True)
+class EmitFailureDiagnostic:
+    """Bounded, sanitized diagnostic for a failed `prooft emit` invocation."""
+
+    sha: str
+    source: EmitFailureSource
+    returncode: int | None
+    cause: str
+    command: str
+
+    def format_message(self) -> str:
+        return (
+            f"prooft emit failed for {self.sha[:12]} ({self.cause}); "
+            f"inspect with: {self.command}"
+        )
+
+
+def sanitize_emit_output(raw: str, *, max_chars: int = MAX_EMIT_ERROR_CHARS) -> str:
+    """Redact proof blobs, signatures, and secrets; collapse and bound text."""
+    without_blobs = _PROOF_BLOB_RE.sub("[redacted-proof-blob]", raw)
+    cleaned = _SENSITIVE_VALUE_RE.sub("[redacted]", without_blobs)
+    collapsed = " ".join(cleaned.split())
+    if len(collapsed) > max_chars:
+        return collapsed[:max_chars].rstrip() + "... (truncated)"
+    return collapsed
+
+
+def _safe_diagnostic_command(sha: str) -> str:
+    return f"prooft verify {sha}"
+
+
+def diagnose_emit_failure(sha: str, emitted: Any) -> EmitFailureDiagnostic:
+    """Preserve bounded sanitized stderr/stdout or empty-stream details (soldr#5453)."""
+    raw_stderr = str(getattr(emitted, "stderr", "") or "").strip()
+    raw_stdout = str(getattr(emitted, "stdout", "") or "").strip()
+    raw_rc = getattr(emitted, "returncode", None)
+    returncode = (
+        raw_rc if isinstance(raw_rc, int) and not isinstance(raw_rc, bool) else None
+    )
+    command = _safe_diagnostic_command(sha)
+    if raw_stderr:
+        cause = sanitize_emit_output(raw_stderr)
+        return EmitFailureDiagnostic(
+            sha=sha,
+            source=EmitFailureSource.STDERR,
+            returncode=returncode,
+            cause=cause,
+            command=command,
+        )
+    if raw_stdout:
+        cause = sanitize_emit_output(raw_stdout)
+        return EmitFailureDiagnostic(
+            sha=sha,
+            source=EmitFailureSource.STDOUT,
+            returncode=returncode,
+            cause=f"stdout: {cause}",
+            command=command,
+        )
+    exit_part = f"exit {returncode}, " if returncode is not None else ""
+    return EmitFailureDiagnostic(
+        sha=sha,
+        source=EmitFailureSource.EMPTY,
+        returncode=returncode,
+        cause=f"{exit_part}empty stdout and stderr",
+        command=command,
+    )
+
+
 def check_emitted(root: Path, sha: str, required: set[str], *, strict: bool) -> bool:
     proc = importlib.import_module("ci_lint.proc")
     emitted = proc.run_captured(["prooft", "emit", sha], cwd=root, timeout=30)
     if not emitted.ok:
-        raise ValueError(emitted.stderr.strip() or "prooft emit failed")
-    print(emitted.stdout, end="", flush=True)
-    missing = required - emitted_gates(json.loads(emitted.stdout))
+        raise ValueError(diagnose_emit_failure(sha, emitted).format_message())
+    try:
+        bundle: object = json.loads(emitted.stdout)
+    except json.JSONDecodeError as exc:
+        diag = EmitFailureDiagnostic(
+            sha=sha,
+            source=EmitFailureSource.INVALID_JSON,
+            returncode=0,
+            cause=f"invalid JSON output ({sanitize_emit_output(exc.msg)})",
+            command=_safe_diagnostic_command(sha),
+        )
+        raise ValueError(diag.format_message()) from exc
+    missing = required - emitted_gates(bundle)
     if not missing:
+        print(
+            f"prooft: verified {len(required)} required gate(s) on {sha[:12]}",
+            flush=True,
+        )
         return True
-    message = "incomplete Prooft attestation: " + ", ".join(sorted(missing))
+    message = (
+        f"incomplete Prooft attestation for {sha[:12]}: "
+        f"{', '.join(sorted(missing))}; "
+        f"inspect with: {_safe_diagnostic_command(sha)}"
+    )
     if strict:
         raise ValueError(message)
     print(message, file=sys.stderr)

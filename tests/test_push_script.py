@@ -8,6 +8,7 @@ import threading
 import tomllib
 from pathlib import Path
 
+import pytest
 import yaml
 from conftest import load_script_module
 
@@ -557,6 +558,71 @@ def test_push_local_python_preflight_blocks_before_remote_or_push(
     assert code == 1
     assert remote_called == []
     assert prooft_called == []
+
+
+def test_push_local_python_preflight_surfaces_failing_check_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5453: `./push` python preflight surfaces the failing check name(s)
+    and real saved log path (never a missing log), not merely the exit code."""
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader(
+        "soldr_push_preflight_diag_test", str(ROOT / "push")
+    )
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None and spec.loader is not None
+    push_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(push_mod)
+
+    (tmp_path / "ci").mkdir()
+    (tmp_path / "ci" / "local_gate.py").write_text("# stub\n", encoding="utf-8")
+
+    # 1. Saved log case: surfaces check names + saved log path
+    saved_output = (
+        "FAIL    1.2s  Python types (basedpyright)\n"
+        "FAIL    0.4s  Python policy ratchet (PY-002..PY-005)\n"
+        "\n===== FAIL: Python types (basedpyright) (exit 1) =====\n"
+        "$ basedpyright\n"
+        "full log: /tmp/saved/basedpyright.log\n"
+        "error: Type mismatch\n"
+        "\n===== FAIL: Python policy ratchet (PY-002..PY-005) (exit 1) =====\n"
+        "$ ci-lint py lint\n"
+        "full log: unavailable (disk full)\n"
+        "PY-002 violation\n"
+    )
+    parsed = push_mod.parse_local_gate_failures(saved_output)
+    assert parsed.failed_checks == (
+        "Python types (basedpyright)",
+        "Python policy ratchet (PY-002..PY-005)",
+    )
+    assert parsed.log_paths == ("/tmp/saved/basedpyright.log",)
+
+    monkeypatch.setattr(
+        push_mod,
+        "_run_capturing_output",
+        lambda _cmd, _cwd: push_mod.CapturedCommandRun(
+            returncode=1, output=saved_output
+        ),
+    )
+    rc = push_mod.run_local_python_preflight(
+        [],
+        tmp_path,
+        "main",
+        "origin",
+        {},
+        git=lambda _r, *args: "ci/local_gate.py\n" if args[0] == "diff" else "",
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "Python types (basedpyright)" in err
+    assert "Python policy ratchet (PY-002..PY-005)" in err
+    assert "/tmp/saved/basedpyright.log" in err
+    assert "unavailable" not in err
+    assert "nothing was offloaded or pushed" in err
 
 
 def test_push_fast_guards_preflight_and_path_scoped_ownership(
