@@ -274,6 +274,10 @@ impl Drop for CurrentDirGuard {
 #[test]
 fn ui() {
     let _guard = CurrentDirGuard::set(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
+    // soldr#5505: prevent compiletest_rs 0.11.2 ColorOutOfRange silent false-pass under TERM=dumb.
+    if std::env::var("TERM").ok().as_deref() == Some("dumb") {
+        std::env::set_var("RUST_TEST_NOCAPTURE", "1");
+    }
     prepare_dylint_library();
     dylint_testing::ui_test(env!("CARGO_PKG_NAME"), "ui");
 }

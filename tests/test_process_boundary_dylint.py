@@ -96,3 +96,64 @@ def test_dylint_runtime_environment_uses_one_platform_facade() -> None:
     for host in ("HostOs::Windows", "HostOs::Linux", "HostOs::MacOs"):
         assert host in source
     assert "match crate::platform::host::facts::os()" in source
+
+
+def _strip_line_comments(source: str) -> str:
+    return "\n".join(line.split("//", 1)[0] for line in source.splitlines())
+
+
+def test_soldr_dylints_retires_dylint_testing_and_guards_term_dumb() -> None:
+    # soldr#5466 / soldr#5505: `dylints/soldr_dylints` must never re-introduce
+    # `dylint_testing`, `dylint_linting`, `git2`, or `libgit2-sys`, and must
+    # never call `compiletest_rs::run_tests` (which silently aborts with exit 0
+    # on `ColorOutOfRange` under `TERM=dumb`).
+    banned_crates = ("dylint_testing", "dylint_linting", "libgit2-sys", '"git2"')
+    for crate_dir in sorted((ROOT / "dylints").iterdir()):
+        if not crate_dir.is_dir():
+            continue
+        for filename in ("Cargo.toml", "Cargo.lock"):
+            path = crate_dir / filename
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+            for banned in banned_crates:
+                assert banned not in text, (
+                    f"{path.relative_to(ROOT)} must not reference {banned}"
+                )
+        for rs_path in sorted((crate_dir / "src").rglob("*.rs")):
+            code = _strip_line_comments(rs_path.read_text(encoding="utf-8"))
+            assert "compiletest_rs::run_tests" not in code, (
+                f"{rs_path.relative_to(ROOT)} must not call compiletest_rs::run_tests"
+            )
+            assert "dylint_testing" not in code, (
+                f"{rs_path.relative_to(ROOT)} must not use dylint_testing"
+            )
+            assert "dylint_linting" not in code, (
+                f"{rs_path.relative_to(ROOT)} must not use dylint_linting"
+            )
+
+    harness = (ROOT / "dylints" / "soldr_dylints" / "src" / "ui_harness.rs").read_text(
+        encoding="utf-8"
+    )
+    harness_code = _strip_line_comments(harness)
+    assert "tester::ColorConfig::NeverColor" in harness_code
+    assert "compiletest_rs::make_tests" in harness_code
+    assert "tester::run_tests_console" in harness_code
+
+    # Sibling sweep: every vendored zccache dylint crate that still invokes
+    # `dylint_testing` must guard `TERM=dumb` via `ui_test_support::run` or an
+    # explicit `RUST_TEST_NOCAPTURE` override.
+    zccache_dylints = ROOT / "_vender" / "zccache" / "dylints"
+    if zccache_dylints.is_dir():
+        support = (zccache_dylints / "ui_test_support.rs").read_text(encoding="utf-8")
+        assert "guard_dumb_term_color" in support
+        assert "RUST_TEST_NOCAPTURE" in support
+        for lib_rs in sorted(zccache_dylints.glob("*/src/lib.rs")):
+            text = lib_rs.read_text(encoding="utf-8")
+            if "dylint_testing" in text:
+                assert (
+                    "ui_test_support::run(" in text or "RUST_TEST_NOCAPTURE" in text
+                ), (
+                    f"{lib_rs.relative_to(ROOT)} invokes dylint_testing without "
+                    "TERM=dumb RUST_TEST_NOCAPTURE guard (soldr#5505)"
+                )
