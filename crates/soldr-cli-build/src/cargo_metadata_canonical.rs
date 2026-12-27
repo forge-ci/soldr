@@ -102,7 +102,9 @@ pub struct AlternateProfile {
     #[serde(skip)]
     pub name: String,
     pub features: Option<CanonicalFeatures>,
+    pub default_features: Option<bool>,
     pub packages: Option<CanonicalPackages>,
+    pub exclude: Option<Vec<String>>,
     pub dev_targets: Option<bool>,
     pub clippy_args: Option<Vec<String>>,
 }
@@ -150,18 +152,25 @@ impl CanonicalProfile {
         let table: ProfileTable = value
             .try_into()
             .map_err(|error| SoldrError::Other(format!("canonical cargo profile: {error}")))?;
-        if !table.default_features
-            && (table.features == CanonicalFeatures::All
-                || table
-                    .alternates
-                    .values()
-                    .any(|alt| alt.features == Some(CanonicalFeatures::All)))
-        {
+        let base_conflicts_all_features =
+            !table.default_features && table.features == CanonicalFeatures::All;
+        let alternate_conflicts_all_features = table.alternates.values().any(|alt| {
+            let default_features = alt.default_features.unwrap_or(table.default_features);
+            let features = alt.features.as_ref().unwrap_or(&table.features);
+            !default_features && *features == CanonicalFeatures::All
+        });
+        if base_conflicts_all_features || alternate_conflicts_all_features {
             return Err(SoldrError::Other(
                 "cargo: features = \"all\" conflicts with default-features = false".into(),
             ));
         }
-        if table.exclude.is_some() && table.packages != CanonicalPackages::Workspace {
+        let base_exclude_without_workspace =
+            table.exclude.is_some() && table.packages != CanonicalPackages::Workspace;
+        let alternate_exclude_without_workspace = table.alternates.values().any(|alt| {
+            let packages = alt.packages.as_ref().unwrap_or(&table.packages);
+            alt.exclude.is_some() && *packages != CanonicalPackages::Workspace
+        });
+        if base_exclude_without_workspace || alternate_exclude_without_workspace {
             return Err(SoldrError::Other(
                 "cargo: exclude requires packages = \"workspace\"".into(),
             ));
@@ -181,6 +190,7 @@ impl CanonicalProfile {
                 .into_iter()
                 .map(|(name, mut alternate)| {
                     alternate.name = name;
+                    alternate.exclude = alternate.exclude.map(sorted);
                     alternate
                 })
                 .collect(),
@@ -235,13 +245,53 @@ fn read_profile(
     manifest: &toml::Value,
 ) -> Result<Option<(CanonicalProfile, PathBuf)>, SoldrError> {
     let metadata = |section: &str| manifest.get(section)?.get("metadata")?.get("soldr");
-    let table = metadata("workspace")
-        .or_else(|| metadata("package"))
-        .and_then(|m| m.get("cargo"));
-    table
-        .cloned()
-        .map(|value| CanonicalProfile::parse(value).map(|profile| (profile, path.to_path_buf())))
-        .transpose()
+    let soldr = metadata("workspace").or_else(|| metadata("package"));
+    let Some(mut cargo) = soldr.and_then(|m| m.get("cargo")).cloned() else {
+        return Ok(None);
+    };
+    // soldr#5574: bootstrap compatibility bridge for self-hosting repos built
+    // by `soldr <= 0.9.70`, whose `AlternateProfile` had `deny_unknown_fields`
+    // without `default-features` / `exclude`. Entries under the sibling table
+    // `[workspace.metadata.soldr.cargo-alternates.<name>]` are merged into
+    // `cargo.alternates` before validation, so older bootstrap binaries ignore
+    // them while newer binaries enforce the exact same typed schema.
+    if let Some(extra_alternates) = soldr.and_then(|m| m.get("cargo-alternates")) {
+        merge_extra_alternates(&mut cargo, extra_alternates)?;
+    }
+    CanonicalProfile::parse(cargo).map(|profile| Some((profile, path.to_path_buf())))
+}
+
+fn merge_extra_alternates(cargo: &mut toml::Value, extra: &toml::Value) -> Result<(), SoldrError> {
+    let extra_table = extra
+        .as_table()
+        .ok_or_else(|| SoldrError::InvalidConfiguration {
+            message: "cargo-alternates: expected a table of named alternates".into(),
+        })?;
+    let cargo_table = cargo
+        .as_table_mut()
+        .ok_or_else(|| SoldrError::InvalidConfiguration {
+            message: "canonical cargo profile: expected a table".into(),
+        })?;
+    let alternates_entry = cargo_table
+        .entry("alternates")
+        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+    let alternates_table =
+        alternates_entry
+            .as_table_mut()
+            .ok_or_else(|| SoldrError::InvalidConfiguration {
+                message: "canonical cargo profile: alternates must be a table".into(),
+            })?;
+    for (name, value) in extra_table {
+        if alternates_table.contains_key(name) {
+            return Err(SoldrError::InvalidConfiguration {
+                message: format!(
+                    "canonical cargo profile: duplicate alternate {name:?} in cargo.alternates and cargo-alternates"
+                ),
+            });
+        }
+        alternates_table.insert(name.clone(), value.clone());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
