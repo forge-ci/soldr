@@ -148,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: forge-ci/ci.yml
-          ref: f0ce263010953b58f9d8b9929e8fe25a025d2085
+          ref: 26a13d3d45af44d1db6ee1db0946776a57ab7017
           path: .ci-lint
           filter: blob:none
           persist-credentials: false

@@ -140,6 +140,33 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     assert "uv run" not in steps_text
 
 
+def test_ci_mode_reclaims_ci_head_and_prefetches_rust_blobs_with_low_mem_git() -> None:
+    """soldr#5609: prevent forge-quick 256 MiB OOM & 300s timeout during proof_v3."""
+    steps = _job("ci.yml", "ci-mode")["steps"]
+    py_idx = next(i for i, s in enumerate(steps) if s.get("id") == "python-policy")
+    prep_idx = next(
+        i
+        for i, s in enumerate(steps)
+        if s.get("name")
+        == "Reclaim tmpfs and prefetch Rust blobs for proof verification"
+    )
+    verify_idx = next(i for i, s in enumerate(steps) if s.get("id") == "verify")
+    assert py_idx < prep_idx < verify_idx
+
+    prep = steps[prep_idx]
+    assert prep.get("if") == "${{ github.event_name == 'pull_request' }}"
+    env = prep.get("env") or {}
+    assert env.get("BASE_SHA") == "${{ github.event.pull_request.base.sha }}"
+    assert env.get("HEAD_SHA") == "${{ github.event.pull_request.head.sha }}"
+    body = str(prep.get("run") or "")
+    assert "rm -rf .ci-head" in body
+    assert "core.packedGitLimit 4m" in body
+    assert "maintenance.auto false" in body
+    assert "gc.auto 0" in body
+    assert "--no-lazy-fetch cat-file --batch-check" in body
+    assert "--filter=blob:none --stdin" in body
+
+
 def test_path_selection_script_runs_from_declared_sparse_checkout(
     tmp_path: Path,
 ) -> None:

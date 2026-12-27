@@ -233,6 +233,10 @@ def test_sign_pr_attestation_workflow_obeys_sec002_and_never_checks_out_fork() -
     assert "secrets." not in raw
 
     plan_job = doc["jobs"]["plan"]
+    assert plan_job["if"] == (
+        "${{ github.event.workflow_run.event == 'pull_request'"
+        " && github.event.workflow_run.head_repository.full_name != github.repository }}"
+    )
     assert plan_job["permissions"] == {"contents": "read", "actions": "read"}
     assert "id-token" not in yaml.safe_dump(plan_job)
 
