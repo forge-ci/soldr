@@ -37,16 +37,24 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_ROOT / "src", _ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    run_captured,
+from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this import
+    DiffFilter,
+    DiffHead,
+    DiffStatusKind,
+    GitClient,
+    GitError,
+    RepoRelPath,
+    Revision,
 )
 
 DEFAULT_CEILING = 1500
@@ -80,8 +88,8 @@ class NoMergeBase(Exception):
     """The base commit is unreachable — usually a shallow CI checkout."""
 
 
-def _run(args: list[str]) -> str:
-    return run_captured(args, check=True, capture_output=True, text=True).stdout
+def _git() -> GitClient:
+    return GitClient(Path.cwd())
 
 
 def resolve_base(base_ref: str, base_sha: str | None) -> str:
@@ -110,8 +118,8 @@ def _merge_base(base_ref: str) -> str:
     for would be deleting the check.
     """
     try:
-        return _run(["git", "merge-base", base_ref, "HEAD"]).strip()
-    except subprocess.CalledProcessError as exc:
+        return _git().merge_base(Revision(base_ref), Revision("HEAD")).value
+    except (GitError, ValueError) as exc:
         raise NoMergeBase(base_ref) from exc
 
 
@@ -129,19 +137,18 @@ def changed_files(base: str, roots: tuple[str, ...]) -> list[ChangedFile]:
     encourage. Renames are included and baselined against their pre-rename
     path, so a move cannot reset the ratchet (soldr#3652).
     """
-    raw = _run(
-        ["git", "diff", "--name-status", "-M", "--diff-filter=AMR", base, "HEAD"]
+    entries = _git().diff_name_status(
+        Revision(base),
+        DiffHead(),
+        detect_renames=True,
+        diff_filter=DiffFilter.ADDED_MODIFIED_RENAMED,
     )
     out: list[ChangedFile] = []
-    for line in raw.splitlines():
-        fields = line.rstrip("\n").split("\t")
-        if len(fields) < 2 or not fields[0]:
-            continue
-        status = fields[0][0]
-        if status == "R" and len(fields) >= 3:
-            baseline_path, path = fields[1], fields[2]
-        elif status in ("A", "M"):
-            path = baseline_path = fields[1]
+    for entry in entries:
+        if entry.status is DiffStatusKind.RENAMED and entry.baseline_path is not None:
+            baseline_path, path = entry.baseline_path, entry.path
+        elif entry.status in (DiffStatusKind.ADDED, DiffStatusKind.MODIFIED):
+            path = baseline_path = entry.path
         else:
             continue
         if not path.endswith(SUFFIX):
@@ -157,12 +164,10 @@ def changed_files(base: str, roots: tuple[str, ...]) -> list[ChangedFile]:
 def line_count_at(ref: str, path: str) -> int | None:
     """Line count of `path` at `ref`, or None when it did not exist there."""
     try:
-        blob = run_captured(
-            ["git", "show", f"{ref}:{path}"],
-            check=True,
-            capture_output=True,
-        ).stdout
-    except subprocess.CalledProcessError:
+        blob = _git().show_bytes(Revision(ref), RepoRelPath(path))
+    except (GitError, ValueError):
+        return None
+    if blob is None:
         return None
     if not blob:
         return 0

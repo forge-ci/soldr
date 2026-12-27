@@ -47,12 +47,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitError,
+    LsFilesScope,
+    RepoRelPath,
+    Revision,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE_REL = "ci/python-stringly-baseline.json"
@@ -384,15 +392,11 @@ def is_in_scope(rel_path: str) -> bool:
 
 
 def tracked_python(root: Path = ROOT) -> list[str]:
-    proc = run_captured(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-        cwd=root,
-        capture_stdout=True,
-        text=True,
-        check=True,
+    entries = GitClient(root).ls_files(
+        LsFilesScope.TRACKED_AND_UNTRACKED, nul_terminated=True
     )
     files: list[str] = []
-    for path in sorted(set(proc.stdout.split("\0"))):
+    for path in sorted(set(entries)):
         if not is_in_scope(path):
             continue
         full = root / path
@@ -557,25 +561,18 @@ def updated_baseline(current: CountsTable, old: CountsTable | None) -> CountsTab
     return CountsTable(files=new)
 
 
-def _git(*args: str, root: Path = ROOT) -> str | None:
-    proc = run_captured(
-        ["git", *args],
-        cwd=root,
-        capture_stdout=True,
-        capture_stderr=True,
-        text=True,
-        check=False,
-    )
-    return proc.stdout if proc.returncode == 0 else None
-
-
 def base_baseline(
     root: Path = ROOT, base_ref: str = DEFAULT_BASE_REF
 ) -> BaseBaselineResult:
-    base = _git("merge-base", "HEAD", base_ref, root=root)
-    if not base or not base.strip():
+    git = GitClient(root)
+    try:
+        base = git.merge_base(Revision("HEAD"), Revision(base_ref))
+    except (GitError, ValueError):
         return BaseBaselineResult(resolved=False, baseline=None)
-    text = _git("show", f"{base.strip()}:{BASELINE_REL}", root=root)
+    try:
+        text = git.show_text(Revision(base.value), RepoRelPath(BASELINE_REL))
+    except (GitError, ValueError):
+        text = None
     return BaseBaselineResult(
         resolved=True,
         baseline=load_baseline(text) if text is not None else None,

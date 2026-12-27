@@ -8,7 +8,6 @@ import json
 import re
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
@@ -16,7 +15,16 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_ROOT / "src", _ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitError,
+    Revision,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import (  # noqa: E402  # pylint: disable=wrong-import-position
     EnvKey,
@@ -349,17 +357,11 @@ def _resolve_base_sha(
     """Resolve `base_ref` to a commit SHA, skipping network fetch when already a local commit (soldr#5559)."""
     candidate = base_ref.strip()
     if _COMMIT_SHA_RE.fullmatch(candidate):
-        with tempfile.TemporaryFile() as out:
-            probe = subprocess.run(
-                ["git", "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"],
-                cwd=root,
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                check=False,
-            )
-        if probe.returncode == 0:
-            return candidate.lower()
+        try:
+            if GitClient(root).verify_commit_exists(Revision(candidate)):
+                return candidate.lower()
+        except (GitError, ValueError):
+            pass
     return fetch_fn(remote, base_ref)
 
 

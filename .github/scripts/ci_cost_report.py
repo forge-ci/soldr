@@ -39,8 +39,10 @@ from enum import Enum
 from pathlib import Path
 
 # Dependency-free capture also works when this script is invoked by absolute path.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (Path(__file__).resolve().parent, _REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position,wrong-import-order
 from _ci_domain import (  # noqa: E402 -- source-relative bootstrap precedes this import
     GitHubEvent,
@@ -50,10 +52,21 @@ from _ci_domain import (  # noqa: E402 -- source-relative bootstrap precedes thi
     parse_job_conclusion,
     parse_job_status,
 )
-
-# pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
-    checked_output,
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GhOptions,
+    GitHubError,
+    GitHubErrorKind,
+    GitHubManifest,
+    RepoSlug,
+    RunAttempt,
+    RunId,
+    WorkflowEventFilter,
+    default_transport,
+)
+from _tools.github_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+    ApiGetRunRequest,
+    ApiListRepoRunsRequest,
+    ApiListRunAttemptJobsRequest,
 )
 
 
@@ -75,12 +88,65 @@ EVENT_WINDOW_SECONDS = 120
 EVENTS = ("push", "pull_request", "workflow_dispatch", "merge_group")
 
 
+_RUNS_ENDPOINT_RE = re.compile(r"^repos/([^/]+/[^/]+)/actions/runs$")
+_SINGLE_RUN_ENDPOINT_RE = re.compile(
+    r"^repos/([^/]+/[^/]+)/actions/runs/([1-9][0-9]*)$"
+)
+_ATTEMPT_JOBS_ENDPOINT_RE = re.compile(
+    r"^repos/([^/]+/[^/]+)/actions/runs/([1-9][0-9]*)/attempts/([1-9][0-9]*)/jobs$"
+)
+
+
+# stringly: edge
+def _parse_event_filter(raw: str | None) -> WorkflowEventFilter | None:
+    if not raw:
+        return None
+    for member in WorkflowEventFilter:
+        if member.value == raw:
+            return member
+    raise ValueError(f"unsupported workflow event filter: {raw!r}")
+
+
 class GhAPI:
     def get(self, endpoint, params=None):
-        cmd = ["gh", "api", "--method", "GET", endpoint]
-        for key, value in (params or {}).items():
-            cmd += ["-f", f"{key}={value}"]
-        return json.loads(checked_output(cmd, text=True))
+        query = params or {}
+        if match := _RUNS_ENDPOINT_RE.fullmatch(endpoint):
+            manifest = GitHubManifest(GhOptions(repo=RepoSlug.parse(match.group(1))))
+            plan = manifest.render_read(
+                ApiListRepoRunsRequest(
+                    head_sha=query.get("head_sha"),
+                    event=_parse_event_filter(query.get("event")),
+                    created=query.get("created"),
+                    per_page=int(query.get("per_page", PAGE_SIZE)),
+                    page=int(query.get("page", 1)),
+                )
+            )
+        elif match := _SINGLE_RUN_ENDPOINT_RE.fullmatch(endpoint):
+            manifest = GitHubManifest(GhOptions(repo=RepoSlug.parse(match.group(1))))
+            plan = manifest.render_read(
+                ApiGetRunRequest(run_id=RunId(int(match.group(2))))
+            )
+        elif match := _ATTEMPT_JOBS_ENDPOINT_RE.fullmatch(endpoint):
+            manifest = GitHubManifest(GhOptions(repo=RepoSlug.parse(match.group(1))))
+            plan = manifest.render_read(
+                ApiListRunAttemptJobsRequest(
+                    run_id=RunId(int(match.group(2))),
+                    attempt=RunAttempt(int(match.group(3))),
+                    per_page=int(query.get("per_page", PAGE_SIZE)),
+                    page=int(query.get("page", 1)),
+                )
+            )
+        else:
+            raise ValueError(f"unsupported GitHub API endpoint: {endpoint!r}")
+        out = default_transport(plan)
+        if out.returncode != 0:
+            raise GitHubError(
+                GitHubErrorKind.EXIT_ERROR,
+                plan.operation,
+                (out.stderr or out.stdout).strip() or f"exit {out.returncode}",
+                returncode=out.returncode,
+            )
+        return json.loads(out.stdout)
 
 
 def parse_parent_receipt(title, run_id):

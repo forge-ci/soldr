@@ -31,8 +31,20 @@ import python_test_attestation
 import rust_attestation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    CommandTransport,
+    CommitId,
+    GitClient,
+    GitError,
+    GitMutationClient,
+    GitOptions,
+    OptionalLocks,
+    PathGlob,
+    ProbeDeadline,
+    RepoRelPath,
+    RepositoryTrust,
+    Revision,
+    default_transport,
 )
 
 PROOF_TRAILER_KEY = "Ci-Proof"
@@ -415,20 +427,31 @@ def host_label() -> str:
     return f"{platform.system().lower()}-{platform.machine().lower()}"
 
 
-def _git_stdout(repo: Path, *args: str) -> str | None:
-    try:
-        proc = run_captured(
-            ["git", "-c", "safe.directory=*", "--no-optional-locks", *args],
-            cwd=repo,
-            capture_stdout=True,
-            capture_stderr=True,
-            text=True,
-            check=False,
-            timeout=30,
-        )
-    except OSError:
-        return None
-    return proc.stdout if proc.returncode == 0 else None
+_git_transport: CommandTransport = default_transport
+
+
+def _attest_git(repo: Path, *, batch: bool = False) -> GitClient:
+    return GitClient(
+        repo,
+        GitOptions(
+            trust=RepositoryTrust.WORKSPACE,
+            locks=OptionalLocks.DISABLED,
+            deadline=ProbeDeadline.BATCH if batch else ProbeDeadline.REMOTE,
+        ),
+        transport=_git_transport,
+    )
+
+
+def _attest_git_mut(repo: Path) -> GitMutationClient:
+    return GitMutationClient(
+        repo,
+        GitOptions(
+            trust=RepositoryTrust.WORKSPACE,
+            locks=OptionalLocks.DISABLED,
+            deadline=ProbeDeadline.REMOTE,
+        ),
+        transport=_git_transport,
+    )
 
 
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -481,44 +504,18 @@ def _extract_embedded_paths(source_file: str, source_text: str) -> tuple[str, ..
 
 
 def _ls_tree(repo: Path, rev: str) -> tuple[_TreeBlob, ...]:
-    raw = _git_stdout(repo, "ls-tree", "-r", rev)
-    if raw is None:
-        return ()
-    entries: list[_TreeBlob] = []
-    for line in raw.splitlines():
-        if "\t" not in line:
-            continue
-        meta, path = line.split("\t", 1)
-        parts = meta.split()
-        if len(parts) < 3:
-            continue
-        entries.append(_TreeBlob(filemode=parts[0], blob_sha=parts[2], path=path))
-    return tuple(sorted(entries, key=lambda item: item.path))
-
-
-@dataclass(frozen=True)
-class _GitBytesResult:
-    returncode: int
-    stdout: bytes
-
-
-def _git_bytes(
-    repo: Path, *args: str, stdin_bytes: bytes | None = None, timeout: float = 60.0
-) -> _GitBytesResult | None:
     try:
-        proc = run_captured(
-            ["git", "-c", "safe.directory=*", "--no-optional-locks", *args],
-            cwd=repo,
-            input=stdin_bytes,
-            capture_stdout=True,
-            capture_stderr=True,
-            text=False,
-            check=False,
-            timeout=timeout,
+        entries = _attest_git(repo).ls_tree_recursive(Revision(rev))
+    except (GitError, ValueError):
+        return ()
+    return tuple(
+        _TreeBlob(
+            filemode=entry.filemode,
+            blob_sha=entry.blob_sha.value,
+            path=entry.path,
         )
-    except OSError:
-        return None
-    return _GitBytesResult(returncode=proc.returncode, stdout=proc.stdout)
+        for entry in entries
+    )
 
 
 def _grep_rust_include_entries(
@@ -529,26 +526,17 @@ def _grep_rust_include_entries(
     }
     if not rust_by_path:
         return ()
-    grep_res = _git_bytes(
-        repo,
-        "grep",
-        "-l",
-        "-z",
-        "-E",
-        "include_str!|include_bytes!",
-        rev,
-        "--",
-        "*.rs",
-    )
-    if grep_res is None or grep_res.returncode != 0 or not grep_res.stdout:
+    try:
+        matched_paths = _attest_git(repo, batch=True).grep_matching_paths(
+            "include_str!|include_bytes!",
+            Revision(rev),
+            PathGlob("*.rs"),
+        )
+    except (GitError, ValueError):
         return ()
-    prefix = f"{rev}:".encode()
     matched: list[_TreeBlob] = []
-    for raw_item in grep_res.stdout.split(b"\x00"):
-        if not raw_item:
-            continue
-        rel_bytes = raw_item[len(prefix) :] if raw_item.startswith(prefix) else raw_item
-        entry = rust_by_path.get(rel_bytes.decode("utf-8", errors="replace"))
+    for rel in matched_paths:
+        entry = rust_by_path.get(rel)
         if entry is not None:
             matched.append(entry)
     return tuple(matched)
@@ -583,12 +571,14 @@ def _embedded_rust_paths(
     matched = _grep_rust_include_entries(repo, rev, entries)
     if not matched:
         return frozenset()
-    batch_in = "".join(f"{item.blob_sha}\n" for item in matched).encode("ascii")
-    batch_res = _git_bytes(repo, "cat-file", "--batch", stdin_bytes=batch_in)
-    if batch_res is None or batch_res.returncode != 0:
+    try:
+        raw_out = _attest_git(repo, batch=True).cat_file_batch(
+            tuple(CommitId(item.blob_sha) for item in matched)
+        )
+    except (GitError, ValueError):
         return frozenset()
     tracked = frozenset(entry.path for entry in entries)
-    return _extract_embedded_from_batch(batch_res.stdout, matched, tracked)
+    return _extract_embedded_from_batch(raw_out, matched, tracked)
 
 
 def _matches_rust_workspace(path: str, embedded: frozenset[str]) -> bool:
@@ -680,7 +670,12 @@ def policy_has_v3_surfaces(repo: Path, *, rev: str | None = None) -> bool:
             return False
         text = path.read_text(encoding="utf-8")
     else:
-        shown = _git_stdout(repo, "show", f"{rev}:ci-attestations.yml")
+        try:
+            shown = _attest_git(repo).show_text(
+                Revision(rev), RepoRelPath("ci-attestations.yml")
+            )
+        except (GitError, ValueError):
+            shown = None
         if shown is None:
             return False
         text = shown
@@ -723,10 +718,13 @@ def build_compact_proof(
 ) -> CompactProof:
     """Build a canonical stamped `Ci-Proof:` v3 record for `surface` at `rev`."""
     spec = SURFACE_SPECS[surface]
-    tree = (_git_stdout(repo, "rev-parse", f"{rev}^{{tree}}") or "").strip()
-    if len(tree) != 40:
-        raise ValueError(f"cannot resolve commit tree for {rev!r}")
-    parents = tuple((_git_stdout(repo, "log", "-1", "--format=%P", rev) or "").split())
+    git = _attest_git(repo)
+    try:
+        meta = git.commit_metadata(Revision(rev))
+    except (GitError, ValueError) as exc:
+        raise ValueError(f"cannot resolve commit tree for {rev!r}") from exc
+    tree = meta.tree.value
+    parents = tuple(p.value for p in meta.parents)
     digests = tuple(
         DomainDigestRecord(
             domain=domain_id_wire(dom),
@@ -764,13 +762,7 @@ def has_proof_trailers(message: str) -> bool:
     return _PROOF_LINE_RE.search(message) is not None
 
 
-def append_proof_trailers_to_head(repo: Path, trailers: Sequence[str]) -> str:
-    """Amend HEAD's commit message with compact `Ci-Proof:` v3 trailer(s) (tree untouched)."""
-    if not trailers:
-        head = (_git_stdout(repo, "rev-parse", "HEAD") or "").strip()
-        if not head:
-            raise ValueError("cannot resolve HEAD")
-        return head
+def _validate_proof_trailers(trailers: Sequence[str]) -> None:
     for line in trailers:
         if "\n" in line or not line.startswith(f"{PROOF_TRAILER_KEY}: "):
             raise ValueError("Ci-Proof trailer must be a single canonical line")
@@ -779,39 +771,39 @@ def append_proof_trailers_to_head(repo: Path, trailers: Sequence[str]) -> str:
             raise ValueError(
                 f"Ci-Proof trailer exceeds {MAX_COMPACT_TRAILER_BYTES} B ({encoded_len} B)"
             )
-    before_tree = (_git_stdout(repo, "rev-parse", "HEAD^{tree}") or "").strip()
-    message = _git_stdout(repo, "log", "-1", "--format=%B", "HEAD")
-    if message is None or len(before_tree) != 40:
+
+
+def append_proof_trailers_to_head(repo: Path, trailers: Sequence[str]) -> str:
+    """Amend HEAD's commit message with compact `Ci-Proof:` v3 trailer(s) (tree untouched)."""
+    git = _attest_git(repo)
+    if not trailers:
+        try:
+            return git.rev_parse(Revision("HEAD"))
+        except GitError as exc:
+            raise ValueError("cannot resolve HEAD") from exc
+    _validate_proof_trailers(trailers)
+    try:
+        before_tree = git.rev_parse(Revision("HEAD^{tree}"))
+        message = git.commit_message(Revision("HEAD"))
+    except GitError as exc:
+        raise ValueError("cannot read HEAD commit message") from exc
+    if len(before_tree) != 40:
         raise ValueError("cannot read HEAD commit message")
     base_message = strip_proof_trailers(message).rstrip()
     separator = "\n" if _has_trailing_trailer_block(base_message) else "\n\n"
     updated = base_message + separator + "\n".join(trailers) + "\n"
-    proc = run_captured(
-        [
-            "git",
-            "-c",
-            "safe.directory=*",
-            "--no-optional-locks",
-            "commit",
-            "--amend",
-            "--quiet",
-            "-F",
-            "-",
-        ],
-        cwd=repo,
-        input=updated,
-        capture_stdout=True,
-        capture_stderr=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    if proc.returncode != 0:
-        raise ValueError(f"git commit --amend failed: {proc.stderr.strip()}")
-    after_tree = (_git_stdout(repo, "rev-parse", "HEAD^{tree}") or "").strip()
+    try:
+        _attest_git_mut(repo).amend_commit_message(updated)
+    except GitError as exc:
+        raise ValueError(f"git commit --amend failed: {exc.detail}") from exc
+    try:
+        after_tree = git.rev_parse(Revision("HEAD^{tree}"))
+        head_sha = git.rev_parse(Revision("HEAD"))
+    except GitError as exc:
+        raise ValueError("cannot read amended HEAD") from exc
     if after_tree != before_tree:
         raise ValueError("amending Ci-Proof trailer unexpectedly altered HEAD tree")
-    return (_git_stdout(repo, "rev-parse", "HEAD") or "").strip()
+    return head_sha
 
 
 def _has_trailing_trailer_block(message: str) -> bool:
@@ -834,11 +826,10 @@ def emit_commit_proofs(
     policy_rev: str | None = None,
 ) -> DualEmitResult:
     """Emit compact single-line `Ci-Proof:` v3 trailer(s) (<= 512 B each)."""
-    resolved_head = (
-        _git_stdout(repo, "rev-parse", "--verify", f"{head}^{{commit}}") or ""
-    ).strip()
-    if len(resolved_head) != 40:
-        raise ValueError(f"cannot resolve commit {head!r}")
+    try:
+        resolved_head = _attest_git(repo).resolve_commit(Revision(head)).value
+    except (GitError, ValueError) as exc:
+        raise ValueError(f"cannot resolve commit {head!r}") from exc
     trailers: list[str] = []
     max_bytes = 0
     for surface in surfaces:
@@ -896,8 +887,11 @@ def resolve_base_anchor(
     proof_v3 = _try_import_proof_v3()
     if proof_v3 is None:
         return None
-    merge_base = (_git_stdout(repo, "merge-base", base_sha, head_sha) or "").strip()
-    if len(merge_base) != 40:
+    try:
+        merge_base = (
+            _attest_git(repo).merge_base(Revision(base_sha), Revision(head_sha)).value
+        )
+    except (GitError, ValueError):
         return None
     if oidc_anchor is not None or (
         api_slug is not None and api_token is not None and fetch is not None
@@ -947,7 +941,10 @@ def resolve_base_anchor(
 def _read_targets(repo: Path, rev: str) -> tuple[str, ...]:
     import tomllib
 
-    shown = _git_stdout(repo, "show", f"{rev}:Cargo.toml")
+    try:
+        shown = _attest_git(repo).show_text(Revision(rev), RepoRelPath("Cargo.toml"))
+    except (GitError, ValueError):
+        return ()
     if not shown:
         return ()
     try:

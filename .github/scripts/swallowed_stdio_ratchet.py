@@ -95,7 +95,6 @@ from __future__ import annotations
 import argparse
 import ast
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from enum import Enum
@@ -118,10 +117,19 @@ from platform_cfg_boundary_ratchet import (  # noqa: E402  # pylint: disable=wro
 )
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position
-from soldr._process import (  # noqa: E402  # noqa: E402 -- source-relative bootstrap precedes this import
-    run_captured,
+from _tools import (  # noqa: E402 -- source-relative bootstrap precedes this import
+    DiffFilter,
+    DiffHead,
+    GitClient,
+    GitError,
+    LsFilesScope,
+    RepoRelPath,
+    Revision,
 )
 
 EXCLUDED_DIR_NAMES = {"_vender", "target", ".venv"}
@@ -510,18 +518,24 @@ def source_violations(path: str, source: str | None) -> list[Violation]:
 # --------------------------------------------------------------------------
 
 
-def _run(args: list[str]) -> str:
-    return run_captured(args, check=True, capture_output=True, text=True).stdout
+def _git() -> GitClient:
+    return GitClient(Path.cwd())
 
 
 def changed_files(base: str) -> list[str]:
-    raw = _run(["git", "diff", "--name-only", "--diff-filter=AM", base, "HEAD"])
-    return sorted(p for p in raw.splitlines() if p.strip() and not is_excluded(p))
+    paths = _git().diff_paths(
+        Revision(base),
+        DiffHead(),
+        nul_terminated=True,
+        no_renames=False,
+        diff_filter=DiffFilter.ADDED_MODIFIED,
+    )
+    return sorted(p for p in paths if p.strip() and not is_excluded(p))
 
 
 def tracked_files_worktree() -> list[str]:
-    raw = _run(["git", "ls-files"])
-    return sorted(p for p in raw.splitlines() if p.strip() and not is_excluded(p))
+    paths = _git().ls_files(LsFilesScope.TRACKED, nul_terminated=True)
+    return sorted(p for p in paths if p.strip() and not is_excluded(p))
 
 
 def read_worktree(path: str) -> str | None:
@@ -535,10 +549,10 @@ def read_worktree(path: str) -> str | None:
 
 def read_at_ref(ref: str, path: str) -> str | None:
     try:
-        blob = run_captured(
-            ["git", "show", f"{ref}:{path}"], check=True, capture_output=True
-        ).stdout
-    except subprocess.CalledProcessError:
+        blob = _git().show_bytes(Revision(ref), RepoRelPath(path))
+    except (GitError, ValueError):
+        return None
+    if blob is None:
         return None
     return blob.decode("utf-8", errors="replace")
 

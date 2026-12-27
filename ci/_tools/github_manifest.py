@@ -1,0 +1,643 @@
+"""GitHub CLI invocation manifest: the sole Python renderer of ``gh`` argv (#5513, #5524).
+
+All ``gh`` subcommands, flags, REST endpoints, and JSON field lists live here.
+Read-only Actions/issue/release requests and deliberate mutations are modeled as
+distinct immutable request records and rendered exhaustively.
+"""
+
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import assert_never
+
+from ._transport import InvocationPlan, ToolId
+from .git_manifest import CommitId, TagName
+
+_OWNER_OR_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9._-]+\.ya?ml$")
+_CONTROL_WS_RE = re.compile(r"[\x00-\x1f\x7f\s]")
+_INPUT_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+
+
+class WorkflowEventFilter(Enum):
+    """GitHub Actions workflow event names."""
+
+    PUSH = "push"
+    PULL_REQUEST = "pull_request"
+    WORKFLOW_DISPATCH = "workflow_dispatch"
+    MERGE_GROUP = "merge_group"
+    WORKFLOW_RUN = "workflow_run"
+    SCHEDULE = "schedule"
+
+
+class IssueStateFilter(Enum):
+    """GitHub issue state filter for ``gh issue list``."""
+
+    OPEN = "open"
+    CLOSED = "closed"
+    ALL = "all"
+
+
+class ReleaseJsonField(Enum):
+    """Supported ``gh release view --json`` field names."""
+
+    ASSETS = "assets"
+    IS_DRAFT = "isDraft"
+    TAG_NAME = "tagName"
+    URL = "url"
+
+
+@dataclass(frozen=True)
+class RepoSlug:
+    """Validated ``owner/name`` GitHub repository slug."""
+
+    owner: str
+    name: str
+
+    def __post_init__(self) -> None:
+        if not _OWNER_OR_REPO_RE.fullmatch(self.owner):
+            raise ValueError(f"invalid GitHub owner: {self.owner!r}")
+        if not _OWNER_OR_REPO_RE.fullmatch(self.name):
+            raise ValueError(f"invalid GitHub repository name: {self.name!r}")
+
+    @classmethod
+    def parse(cls, raw: str) -> RepoSlug:
+        parts = raw.strip().split("/")
+        if len(parts) != 2:
+            raise ValueError(f"expected OWNER/REPO slug, got {raw!r}")
+        return cls(owner=parts[0], name=parts[1])
+
+    def full_name(self) -> str:
+        return f"{self.owner}/{self.name}"
+
+
+@dataclass(frozen=True)
+class WorkflowFile:
+    """Validated GitHub Actions workflow filename (e.g. ``ci.yml``)."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if not _WORKFLOW_FILE_RE.fullmatch(self.value):
+            raise ValueError(f"invalid workflow filename: {self.value!r}")
+
+
+@dataclass(frozen=True)
+class RunId:
+    """Validated positive GitHub Actions workflow run ID."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        if isinstance(self.value, bool) or self.value <= 0:
+            raise ValueError(f"run ID must be a positive integer, got {self.value!r}")
+
+
+@dataclass(frozen=True)
+class RunAttempt:
+    """Validated positive GitHub Actions workflow run attempt number."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        if isinstance(self.value, bool) or self.value <= 0:
+            raise ValueError(
+                f"run attempt must be a positive integer, got {self.value!r}"
+            )
+
+
+@dataclass(frozen=True)
+class IssueNumber:
+    """Validated positive GitHub issue or PR number."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        if isinstance(self.value, bool) or self.value <= 0:
+            raise ValueError(
+                f"issue number must be a positive integer, got {self.value!r}"
+            )
+
+
+@dataclass(frozen=True)
+class GitRef:
+    """Validated branch or ref name passed to GitHub workflow dispatch."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if (
+            not self.value
+            or self.value.startswith("-")
+            or _CONTROL_WS_RE.search(self.value)
+        ):
+            raise ValueError(f"invalid GitHub ref: {self.value!r}")
+
+
+@dataclass(frozen=True)
+class WorkflowInput:
+    """Validated ``key=value`` input passed to ``gh workflow run``."""
+
+    key: str
+    value: str
+
+    def __post_init__(self) -> None:
+        if not _INPUT_KEY_RE.fullmatch(self.key):
+            raise ValueError(f"invalid workflow input key: {self.key!r}")
+
+
+@dataclass(frozen=True)
+class GhOptions:
+    """Immutable repository-bound options for GitHub CLI clients."""
+
+    repo: RepoSlug
+    timeout: float = 30.0
+
+    def __post_init__(self) -> None:
+        if self.timeout <= 0:
+            raise ValueError(f"timeout must be positive, got {self.timeout!r}")
+
+
+# --- Read-only requests ---
+
+
+@dataclass(frozen=True)
+class ListWorkflowRunsRequest:
+    """List workflow runs via ``gh run list``."""
+
+    workflow: WorkflowFile
+    event: WorkflowEventFilter | None = None
+    limit: int = 50
+
+
+@dataclass(frozen=True)
+class ViewRunJobsRequest:
+    """Inspect jobs for one workflow run via ``gh run view --json jobs``."""
+
+    run_id: RunId
+
+
+@dataclass(frozen=True)
+class ApiGetRunRequest:
+    """GET ``repos/<repo>/actions/runs/<run_id>``."""
+
+    run_id: RunId
+
+
+@dataclass(frozen=True)
+class ApiListRepoRunsRequest:
+    """GET ``repos/<repo>/actions/runs`` with typed pagination and filters."""
+
+    head_sha: str | None = None
+    event: WorkflowEventFilter | None = None
+    created: str | None = None
+    per_page: int = 100
+    page: int = 1
+
+
+@dataclass(frozen=True)
+class ApiListRunAttemptJobsRequest:
+    """GET ``repos/<repo>/actions/runs/<run_id>/attempts/<attempt>/jobs``."""
+
+    run_id: RunId
+    attempt: RunAttempt
+    per_page: int = 100
+    page: int = 1
+
+
+@dataclass(frozen=True)
+class ListIssuesRequest:
+    """List issues via ``gh issue list``."""
+
+    state: IssueStateFilter = IssueStateFilter.OPEN
+    limit: int | None = 100
+    search: str | None = None
+
+
+@dataclass(frozen=True)
+class ApiGetTagRefRequest:
+    """GET ``repos/<repo>/git/refs/tags/<tag>``."""
+
+    tag: TagName
+
+
+@dataclass(frozen=True)
+class ViewReleaseRequest:
+    """Inspect a GitHub Release via ``gh release view``."""
+
+    tag: TagName
+    json_fields: tuple[ReleaseJsonField, ...] = ()
+
+
+# --- Deliberate mutation requests ---
+
+
+@dataclass(frozen=True)
+class DispatchWorkflowRequest:
+    """Dispatch a GitHub Actions workflow via ``gh workflow run``."""
+
+    workflow: WorkflowFile
+    ref: GitRef
+    inputs: tuple[WorkflowInput, ...] = ()
+
+
+@dataclass(frozen=True)
+class CreateIssueRequest:
+    """Open a new issue via ``gh issue create``."""
+
+    title: str
+    body: str
+
+
+@dataclass(frozen=True)
+class CommentIssueRequest:
+    """Append a comment to an issue via ``gh issue comment``."""
+
+    issue: IssueNumber
+    body: str
+
+
+@dataclass(frozen=True)
+class CloseIssueRequest:
+    """Close an issue via ``gh issue close``."""
+
+    issue: IssueNumber
+    comment: str | None = None
+
+
+@dataclass(frozen=True)
+class CreateTagRefRequest:
+    """POST ``repos/<repo>/git/refs`` to mint a tag ref at ``sha``."""
+
+    tag: TagName
+    sha: CommitId | GitRef
+
+
+@dataclass(frozen=True)
+class CreateReleaseRequest:
+    """Create a GitHub Release via ``gh release create``."""
+
+    tag: TagName
+    title: str
+    target_sha: CommitId | GitRef
+    assets: tuple[Path, ...]
+    draft: bool = True
+    generate_notes: bool = True
+
+
+@dataclass(frozen=True)
+class UploadReleaseAssetsRequest:
+    """Upload assets to an existing GitHub Release via ``gh release upload``."""
+
+    tag: TagName
+    assets: tuple[Path, ...]
+    clobber: bool = True
+
+
+@dataclass(frozen=True)
+class PublishReleaseRequest:
+    """Publish a draft GitHub Release via ``gh release edit --draft=false``."""
+
+    tag: TagName
+
+
+GhReadRequest = (
+    ListWorkflowRunsRequest
+    | ViewRunJobsRequest
+    | ApiGetRunRequest
+    | ApiListRepoRunsRequest
+    | ApiListRunAttemptJobsRequest
+    | ListIssuesRequest
+    | ApiGetTagRefRequest
+    | ViewReleaseRequest
+)
+
+GhMutationRequest = (
+    DispatchWorkflowRequest
+    | CreateIssueRequest
+    | CommentIssueRequest
+    | CloseIssueRequest
+    | CreateTagRefRequest
+    | CreateReleaseRequest
+    | UploadReleaseAssetsRequest
+    | PublishReleaseRequest
+)
+
+GhRequest = GhReadRequest | GhMutationRequest
+
+
+# stringly: edge
+def _event_wire(event: WorkflowEventFilter) -> str:
+    return event.value
+
+
+# stringly: edge
+def _issue_state_wire(state: IssueStateFilter) -> str:
+    return state.value
+
+
+# stringly: edge
+def _release_field_wire(field: ReleaseJsonField) -> str:
+    return field.value
+
+
+def _render_list_runs(repo: str, req: ListWorkflowRunsRequest) -> tuple[str, ...]:
+    args = [
+        "gh",
+        "run",
+        "list",
+        "--repo",
+        repo,
+        "--workflow",
+        req.workflow.value,
+    ]
+    if req.event is not None:
+        args.extend(("--event", _event_wire(req.event)))
+    args.extend(
+        (
+            "--limit",
+            str(req.limit),
+            "--json",
+            "databaseId,displayTitle,status,conclusion,createdAt",
+        )
+    )
+    return tuple(args)
+
+
+def _render_api_repo_runs(repo: str, req: ApiListRepoRunsRequest) -> tuple[str, ...]:
+    args = ["gh", "api", "--method", "GET", f"repos/{repo}/actions/runs"]
+    if req.head_sha is not None:
+        args.extend(("-f", f"head_sha={req.head_sha}"))
+    if req.event is not None:
+        args.extend(("-f", f"event={_event_wire(req.event)}"))
+    if req.created is not None:
+        args.extend(("-f", f"created={req.created}"))
+    args.extend(("-f", f"per_page={req.per_page}", "-f", f"page={req.page}"))
+    return tuple(args)
+
+
+def _render_list_issues(repo: str, req: ListIssuesRequest) -> tuple[str, ...]:
+    args = [
+        "gh",
+        "issue",
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        _issue_state_wire(req.state),
+    ]
+    if req.limit is not None:
+        args.extend(("--limit", str(req.limit)))
+    if req.search is not None:
+        args.extend(("--search", req.search))
+    args.extend(("--json", "number,title"))
+    return tuple(args)
+
+
+def _render_create_release(repo: str, req: CreateReleaseRequest) -> tuple[str, ...]:
+    args = [
+        "gh",
+        "release",
+        "create",
+        req.tag.value,
+        *(str(asset) for asset in req.assets),
+        "--repo",
+        repo,
+    ]
+    if req.draft:
+        args.append("--draft")
+    if req.generate_notes:
+        args.append("--generate-notes")
+    args.extend(("--target", req.target_sha.value, "--title", req.title))
+    return tuple(args)
+
+
+@dataclass(frozen=True)
+class _RenderedGhOp:
+    """Internal rendered GitHub CLI operation."""
+
+    operation: str
+    argv: tuple[str, ...]
+
+
+def _render_read(repo: str, request: GhReadRequest) -> _RenderedGhOp:
+    match request:
+        case ListWorkflowRunsRequest():
+            return _RenderedGhOp("list_workflow_runs", _render_list_runs(repo, request))
+        case ViewRunJobsRequest(run_id=run_id):
+            return _RenderedGhOp(
+                "view_run_jobs",
+                (
+                    "gh",
+                    "run",
+                    "view",
+                    str(run_id.value),
+                    "--repo",
+                    repo,
+                    "--json",
+                    "jobs",
+                ),
+            )
+        case ApiGetRunRequest(run_id=run_id):
+            return _RenderedGhOp(
+                "api_get_run",
+                (
+                    "gh",
+                    "api",
+                    "--method",
+                    "GET",
+                    f"repos/{repo}/actions/runs/{run_id.value}",
+                ),
+            )
+        case ApiListRepoRunsRequest():
+            return _RenderedGhOp(
+                "api_list_repo_runs", _render_api_repo_runs(repo, request)
+            )
+        case ApiListRunAttemptJobsRequest(
+            run_id=run_id, attempt=attempt, per_page=per_page, page=page
+        ):
+            return _RenderedGhOp(
+                "api_list_run_attempt_jobs",
+                (
+                    "gh",
+                    "api",
+                    "--method",
+                    "GET",
+                    f"repos/{repo}/actions/runs/{run_id.value}/attempts/{attempt.value}/jobs",
+                    "-f",
+                    f"per_page={per_page}",
+                    "-f",
+                    f"page={page}",
+                ),
+            )
+        case ListIssuesRequest():
+            return _RenderedGhOp("list_issues", _render_list_issues(repo, request))
+        case ApiGetTagRefRequest(tag=tag):
+            return _RenderedGhOp(
+                "api_get_tag_ref",
+                ("gh", "api", f"repos/{repo}/git/refs/tags/{tag.value}"),
+            )
+        case ViewReleaseRequest(tag=tag, json_fields=fields):
+            args = ["gh", "release", "view", tag.value, "--repo", repo]
+            if fields:
+                joined = ",".join(_release_field_wire(field) for field in fields)
+                args.extend(("--json", joined))
+            return _RenderedGhOp("view_release", tuple(args))
+        case _:
+            assert_never(request)
+
+
+_WorkflowOrIssueMutation = (
+    DispatchWorkflowRequest
+    | CreateIssueRequest
+    | CommentIssueRequest
+    | CloseIssueRequest
+)
+
+_ReleaseMutation = (
+    CreateTagRefRequest
+    | CreateReleaseRequest
+    | UploadReleaseAssetsRequest
+    | PublishReleaseRequest
+)
+
+
+def _render_workflow_or_issue_mutation(
+    repo: str, request: _WorkflowOrIssueMutation
+) -> _RenderedGhOp:
+    match request:
+        case DispatchWorkflowRequest(workflow=workflow, ref=ref, inputs=inputs):
+            args = [
+                "gh",
+                "workflow",
+                "run",
+                workflow.value,
+                "--repo",
+                repo,
+                "--ref",
+                ref.value,
+            ]
+            for item in inputs:
+                args.extend(("-f", f"{item.key}={item.value}"))
+            return _RenderedGhOp("dispatch_workflow", tuple(args))
+        case CreateIssueRequest(title=title, body=body):
+            return _RenderedGhOp(
+                "create_issue",
+                (
+                    "gh",
+                    "issue",
+                    "create",
+                    "--repo",
+                    repo,
+                    "--title",
+                    title,
+                    "--body",
+                    body,
+                ),
+            )
+        case CommentIssueRequest(issue=issue, body=body):
+            return _RenderedGhOp(
+                "comment_issue",
+                (
+                    "gh",
+                    "issue",
+                    "comment",
+                    str(issue.value),
+                    "--repo",
+                    repo,
+                    "--body",
+                    body,
+                ),
+            )
+        case CloseIssueRequest(issue=issue, comment=comment):
+            args = ["gh", "issue", "close", str(issue.value), "--repo", repo]
+            if comment is not None:
+                args.extend(("--comment", comment))
+            return _RenderedGhOp("close_issue", tuple(args))
+        case _:
+            assert_never(request)
+
+
+def _render_release_mutation(repo: str, request: _ReleaseMutation) -> _RenderedGhOp:
+    match request:
+        case CreateTagRefRequest(tag=tag, sha=sha):
+            return _RenderedGhOp(
+                "create_tag_ref",
+                (
+                    "gh",
+                    "api",
+                    f"repos/{repo}/git/refs",
+                    "-X",
+                    "POST",
+                    "-f",
+                    f"ref=refs/tags/{tag.value}",
+                    "-f",
+                    f"sha={sha.value}",
+                ),
+            )
+        case CreateReleaseRequest():
+            return _RenderedGhOp(
+                "create_release", _render_create_release(repo, request)
+            )
+        case UploadReleaseAssetsRequest(tag=tag, assets=assets, clobber=clobber):
+            args = [
+                "gh",
+                "release",
+                "upload",
+                tag.value,
+                *(str(asset) for asset in assets),
+                "--repo",
+                repo,
+            ]
+            if clobber:
+                args.append("--clobber")
+            return _RenderedGhOp("upload_release_assets", tuple(args))
+        case PublishReleaseRequest(tag=tag):
+            return _RenderedGhOp(
+                "publish_release",
+                ("gh", "release", "edit", tag.value, "--repo", repo, "--draft=false"),
+            )
+        case _:
+            assert_never(request)
+
+
+def _render_mutation(repo: str, request: GhMutationRequest) -> _RenderedGhOp:
+    if isinstance(request, _WorkflowOrIssueMutation):
+        return _render_workflow_or_issue_mutation(repo, request)
+    return _render_release_mutation(repo, request)
+
+
+class GitHubManifest:
+    """Compiled, exhaustive GitHub CLI invocation manifest bound to one repository."""
+
+    def __init__(self, options: GhOptions) -> None:
+        self._options = options
+
+    @property
+    def options(self) -> GhOptions:
+        return self._options
+
+    def render_read(self, request: GhReadRequest) -> InvocationPlan:
+        """Pure mapping from a typed read-only request to an ``InvocationPlan``."""
+        rendered = _render_read(self._options.repo.full_name(), request)
+        return InvocationPlan(
+            tool=ToolId.GH,
+            operation=rendered.operation,
+            argv=rendered.argv,
+            timeout=self._options.timeout,
+        )
+
+    def render_mutation(self, request: GhMutationRequest) -> InvocationPlan:
+        """Pure mapping from a typed mutation request to an ``InvocationPlan``."""
+        rendered = _render_mutation(self._options.repo.full_name(), request)
+        return InvocationPlan(
+            tool=ToolId.GH,
+            operation=rendered.operation,
+            argv=rendered.argv,
+            timeout=self._options.timeout,
+        )

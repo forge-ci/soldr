@@ -24,7 +24,17 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_ROOT / "src", _ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    DiffHead,
+    GitClient,
+    GitError,
+    Revision,
+)
+
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
@@ -53,35 +63,39 @@ class PreflightOutcome:
     output: str
 
 
-def _default_git(root: Path, *args: str) -> str | None:
-    try:
-        proc = run_captured(
-            ["git", "-C", str(root), *args],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
-
-
 def changed_paths(
     root: Path,
     base: str,
     remote: str,
-    git: Callable[..., str | None] = _default_git,
+    git: Callable[..., str | None] | None = None,
 ) -> tuple[str, ...] | None:
     """Return changed repo-relative paths vs `<remote>/<base>...HEAD` + working tree."""
-    diff = git(root, "diff", "--name-only", f"{remote}/{base}...HEAD")
-    if diff is None:
+    if git is not None:
+        diff = git(root, "diff", "--name-only", f"{remote}/{base}...HEAD")
+        if diff is None:
+            return None
+        status = git(root, "status", "--porcelain") or ""
+        paths: list[str] = [line.strip() for line in diff.splitlines() if line.strip()]
+        for line in status.splitlines():
+            if len(line) > 3:
+                paths.append(line[3:].strip())
+        return tuple(sorted(set(paths)))
+    client = GitClient(root)
+    try:
+        diff_items = client.diff_paths(
+            Revision(f"{remote}/{base}"),
+            DiffHead(),
+            triple_dot=True,
+            nul_terminated=True,
+            no_renames=False,
+        )
+    except (GitError, ValueError):
         return None
-    status = git(root, "status", "--porcelain") or ""
-    paths: list[str] = [line.strip() for line in diff.splitlines() if line.strip()]
-    for line in status.splitlines():
-        if len(line) > 3:
-            paths.append(line[3:].strip())
-    return tuple(sorted(set(paths)))
+    try:
+        status_items = client.status_porcelain_paths()
+    except GitError:
+        status_items = ()
+    return tuple(sorted(set(diff_items) | set(status_items)))
 
 
 # stringly: edge
@@ -198,7 +212,7 @@ def run_fast_guard_preflight(
     environ: Mapping[str, str],
     *,
     runner: Callable[[list[str]], int] | None = None,
-    git: Callable[..., str | None] = _default_git,
+    git: Callable[..., str | None] | None = None,
 ) -> int:
     """Execute `<2.5s` fast static guards in parallel before remote offload."""
     if _is_remote_gate_recursion(environ):

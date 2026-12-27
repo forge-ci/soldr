@@ -33,16 +33,21 @@ import argparse
 import ast
 import re
 import shlex
-import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitError,
+    RepoRelPath,
+    Revision,
 )
 
 REPO_SCRIPT_PREFIXES = (".github/scripts/", "ci/", "scripts/", "tools/")
@@ -855,47 +860,22 @@ def extract_cli_spec(source: str) -> ScriptCliSpec:
 
 
 def _resolve_merge_base(repo_root: Path, base_ref: str) -> str | None:
+    git = GitClient(repo_root)
     try:
-        proc = run_captured(
-            ["git", "-C", str(repo_root), "merge-base", base_ref, "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if proc.returncode == 0 and proc.stdout.strip():
-        return proc.stdout.strip()
+        return git.merge_base(Revision(base_ref), Revision("HEAD")).value
+    except (GitError, ValueError):
+        pass
     try:
-        rev = run_captured(
-            [
-                "git",
-                "-C",
-                str(repo_root),
-                "rev-parse",
-                "--verify",
-                f"{base_ref}^{{commit}}",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
+        return git.resolve_commit(Revision(base_ref)).value
+    except (GitError, ValueError):
         return None
-    return rev.stdout.strip() if rev.returncode == 0 and rev.stdout.strip() else None
 
 
 def _git_show(repo_root: Path, rev: str, rel: str) -> str | None:
     try:
-        proc = run_captured(
-            ["git", "-C", str(repo_root), "show", f"{rev}:{rel}"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+        return GitClient(repo_root).show_text(Revision(rev), RepoRelPath(rel))
+    except (GitError, ValueError):
         return None
-    return proc.stdout if proc.returncode == 0 else None
 
 
 def _check_against_spec(
