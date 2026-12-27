@@ -29,10 +29,12 @@ import json
 import re
 import sys
 import tomllib
+import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Callable, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
@@ -82,6 +84,92 @@ class _ExecutionStatus(Enum):
 class _ArtifactKind(Enum):
     ARCHIVE = "archive"
     WHEEL = "wheel"
+
+
+class DistributionSurface(Enum):
+    """Public distribution surfaces checked by the release completeness gate."""
+
+    GITHUB_RELEASE = "github-release"
+    PYPI = "pypi"
+    NPM = "npm"
+    CRATES_IO = "crates.io"
+
+
+class SurfaceStatus(Enum):
+    """Independent completeness status for one distribution surface."""
+
+    COMPLETE = "complete"
+    INCOMPLETE = "incomplete"
+    UNVERIFIABLE = "unverifiable"
+    SKIPPED = "skipped"
+
+
+class RegistryErrorKind(Enum):
+    """Structured failure class for one registry API lookup."""
+
+    NOT_FOUND = "not_found"
+    HTTP_ERROR = "http_error"
+    TIMEOUT = "timeout"
+    CONNECTION_ERROR = "connection_error"
+    INVALID_JSON = "invalid_json"
+    INVALID_PAYLOAD = "invalid_payload"
+    UNEXPECTED_ERROR = "unexpected_error"
+
+
+class MalformedRegistryPayloadError(ValueError):
+    """Raised when a registry returned valid JSON with an unexpected schema."""
+
+
+@dataclass(frozen=True)
+class FetchError:
+    """One registry probe failure preserved independently of observed gaps."""
+
+    kind: RegistryErrorKind
+    detail: str
+    http_status: int | None = None
+    subject: str = ""
+
+
+@dataclass(frozen=True)
+class SurfaceOutcome:
+    """Independent verification outcome for one public distribution surface."""
+
+    surface: DistributionSurface
+    status: SurfaceStatus
+    summary: str
+    gaps: tuple[str, ...] = ()
+    errors: tuple[FetchError, ...] = ()
+    guidance: str = ""
+
+
+@dataclass(frozen=True)
+class ReleaseCompletenessReport:
+    """Aggregated terminal release completeness report across all surfaces."""
+
+    tag: str
+    version: str
+    outcomes: tuple[SurfaceOutcome, ...]
+
+    @property
+    def is_complete(self) -> bool:
+        return all(
+            outcome.status in (SurfaceStatus.COMPLETE, SurfaceStatus.SKIPPED)
+            for outcome in self.outcomes
+        )
+
+
+def _assert_never(value: NoReturn) -> NoReturn:
+    raise AssertionError(f"unexpected value: {value!r}")
+
+
+# stringly: edge
+def _surface_label(surface: DistributionSurface) -> str:
+    return surface.value
+
+
+# stringly: edge
+def _status_label(status: SurfaceStatus) -> str:
+    return status.value.upper()
 
 
 def parse_release_status(raw: object) -> _ReleaseStatus:
@@ -471,17 +559,35 @@ def crates_io_failures(version: str, published: dict[str, list[str]]) -> list[st
 
 
 def fetch_crate_versions(crate: str) -> list[str]:
+    url = f"https://crates.io/api/v1/crates/{crate}"
     data = fetch_json(
-        f"https://crates.io/api/v1/crates/{crate}",
+        url,
         {"User-Agent": f"{GITHUB_REPO} release-completeness"},
     )
-    return [entry["num"] for entry in data.get("versions", [])]
+    versions = data.get("versions")
+    if not isinstance(versions, list):
+        raise MalformedRegistryPayloadError(
+            f"crates.io payload from {url} is missing a list 'versions' field"
+        )
+    result: list[str] = []
+    for index, entry in enumerate(versions):
+        if not isinstance(entry, dict) or not isinstance(entry.get("num"), str):
+            raise MalformedRegistryPayloadError(
+                f"crates.io payload from {url} has malformed versions[{index}] entry"
+            )
+        result.append(entry["num"])
+    return result
 
 
 def fetch_json(url: str, headers: dict[str, str] | None = None) -> dict:
     request = urllib.request.Request(url, headers=headers or {})
     with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read().decode("utf-8"))
+        decoded = json.loads(response.read().decode("utf-8"))
+    if not isinstance(decoded, dict):
+        raise MalformedRegistryPayloadError(
+            f"registry response from {url} is not a JSON object"
+        )
+    return decoded
 
 
 def fetch_github_assets(tag: str) -> list[str]:
@@ -489,22 +595,440 @@ def fetch_github_assets(tag: str) -> list[str]:
     token = _env.get(EnvKey.GH_TOKEN) or _env.get(EnvKey.GITHUB_TOKEN)
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    data = fetch_json(
-        f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{tag}",
-        headers,
-    )
-    return [asset["name"] for asset in data.get("assets", [])]
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{tag}"
+    data = fetch_json(url, headers)
+    assets = data.get("assets")
+    if not isinstance(assets, list):
+        raise MalformedRegistryPayloadError(
+            f"GitHub Release payload from {url} is missing a list 'assets' field"
+        )
+    result: list[str] = []
+    for index, asset in enumerate(assets):
+        if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
+            raise MalformedRegistryPayloadError(
+                f"GitHub Release payload from {url} has malformed assets[{index}] entry"
+            )
+        result.append(asset["name"])
+    return result
 
 
 def fetch_pypi_files(version: str) -> list[str]:
-    data = fetch_json(f"https://pypi.org/pypi/{PYPI_PROJECT}/{version}/json")
-    return [entry["filename"] for entry in data.get("urls", [])]
+    url = f"https://pypi.org/pypi/{PYPI_PROJECT}/{version}/json"
+    data = fetch_json(url)
+    urls = data.get("urls")
+    if not isinstance(urls, list):
+        raise MalformedRegistryPayloadError(
+            f"PyPI payload from {url} is missing a list 'urls' field"
+        )
+    result: list[str] = []
+    for index, entry in enumerate(urls):
+        if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str):
+            raise MalformedRegistryPayloadError(
+                f"PyPI payload from {url} has malformed urls[{index}] entry"
+            )
+        result.append(entry["filename"])
+    return result
 
 
 def fetch_npm_versions() -> list[str]:
     quoted = NPM_PACKAGE.replace("/", "%2F")
-    data = fetch_json(f"https://registry.npmjs.org/{quoted}")
-    return list(data.get("versions", {}).keys())
+    url = f"https://registry.npmjs.org/{quoted}"
+    data = fetch_json(url)
+    versions = data.get("versions")
+    if not isinstance(versions, dict):
+        raise MalformedRegistryPayloadError(
+            f"npm payload from {url} is missing an object 'versions' field"
+        )
+    return [str(key) for key in versions]
+
+
+def _classify_fetch_error(exc: Exception, subject: str = "") -> FetchError:
+    if isinstance(exc, urllib.error.HTTPError):
+        code = exc.code
+        reason = str(exc.reason)
+        exc.close()
+        kind = (
+            RegistryErrorKind.NOT_FOUND if code == 404 else RegistryErrorKind.HTTP_ERROR
+        )
+        return FetchError(
+            kind=kind,
+            detail=f"HTTP {code} {reason}",
+            http_status=code,
+            subject=subject,
+        )
+    if isinstance(exc, TimeoutError):
+        return FetchError(
+            kind=RegistryErrorKind.TIMEOUT,
+            detail=f"timeout: {exc}",
+            subject=subject,
+        )
+    if isinstance(exc, urllib.error.URLError):
+        if isinstance(exc.reason, TimeoutError):
+            return FetchError(
+                kind=RegistryErrorKind.TIMEOUT,
+                detail=f"timeout: {exc.reason}",
+                subject=subject,
+            )
+        return FetchError(
+            kind=RegistryErrorKind.CONNECTION_ERROR,
+            detail=f"connection error: {exc.reason}",
+            subject=subject,
+        )
+    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+        return FetchError(
+            kind=RegistryErrorKind.INVALID_JSON,
+            detail=f"invalid JSON: {exc}",
+            subject=subject,
+        )
+    if isinstance(exc, MalformedRegistryPayloadError):
+        return FetchError(
+            kind=RegistryErrorKind.INVALID_PAYLOAD,
+            detail=str(exc),
+            subject=subject,
+        )
+    if isinstance(exc, OSError):
+        return FetchError(
+            kind=RegistryErrorKind.CONNECTION_ERROR,
+            detail=f"I/O error: {exc}",
+            subject=subject,
+        )
+    return FetchError(
+        kind=RegistryErrorKind.UNEXPECTED_ERROR,
+        detail=f"{type(exc).__name__}: {exc}",
+        subject=subject,
+    )
+
+
+def _error_kind_label(error: FetchError) -> str:
+    match error.kind:
+        case RegistryErrorKind.NOT_FOUND:
+            return "HTTP 404 not found"
+        case RegistryErrorKind.HTTP_ERROR:
+            return (
+                f"HTTP {error.http_status}"
+                if error.http_status is not None
+                else "HTTP error"
+            )
+        case RegistryErrorKind.TIMEOUT:
+            return "timeout"
+        case RegistryErrorKind.CONNECTION_ERROR:
+            return "connection error"
+        case RegistryErrorKind.INVALID_JSON:
+            return "invalid JSON"
+        case RegistryErrorKind.INVALID_PAYLOAD:
+            return "malformed JSON payload"
+        case RegistryErrorKind.UNEXPECTED_ERROR:
+            return "unexpected error"
+        case _ as unreachable:
+            _assert_never(unreachable)
+
+
+def _guidance_for_surface_error(
+    surface: DistributionSurface, tag: str, version: str, error: FetchError
+) -> str:
+    match surface:
+        case DistributionSurface.GITHUB_RELEASE:
+            if error.kind is RegistryErrorKind.NOT_FOUND:
+                return (
+                    f"Confirm GitHub Release {tag} was published (not left as a draft) "
+                    "and check GH_TOKEN permissions, then re-run completeness "
+                    "verification. Do not republish until release state is confirmed."
+                )
+            return (
+                f"Check GitHub API availability/connectivity and re-run "
+                f"`release_completeness.py --version {tag}`. Do not republish or "
+                "recreate the GitHub Release based on an unavailable probe."
+            )
+        case DistributionSurface.PYPI:
+            if error.kind is RegistryErrorKind.NOT_FOUND:
+                return (
+                    f"Wait for PyPI indexing for soldr=={version} and inspect "
+                    "publish-pypi job logs before retrying verification. Do not "
+                    "republish until publication status is confirmed."
+                )
+            return (
+                f"Check PyPI availability (status.python.org) and re-run "
+                f"verification for soldr=={version}. Do not republish based on "
+                "an unavailable probe."
+            )
+        case DistributionSurface.NPM:
+            return (
+                f"Check npm registry availability (registry.npmjs.org) and re-run "
+                f"verification for {NPM_PACKAGE}@{version}. Do not republish based "
+                "on an unavailable probe."
+            )
+        case DistributionSurface.CRATES_IO:
+            return (
+                "Check crates.io availability (status.crates.io) and re-run "
+                f"verification for version {version}. Do not republish to crates.io "
+                "based on an unavailable probe."
+            )
+        case _ as unreachable:
+            _assert_never(unreachable)
+
+
+def evaluate_github_surface(
+    tag: str,
+    triples: list[str],
+    *,
+    fetch: Callable[[str], list[str]] | None = None,
+) -> SurfaceOutcome:
+    """Independently probe and evaluate the GitHub Release distribution surface."""
+    fetcher = fetch_github_assets if fetch is None else fetch
+    expected = expected_github_assets(tag, triples)
+    try:
+        present = fetcher(tag)
+    except Exception as exc:
+        err = _classify_fetch_error(exc, subject=tag)
+        return SurfaceOutcome(
+            surface=DistributionSurface.GITHUB_RELEASE,
+            status=SurfaceStatus.UNVERIFIABLE,
+            summary=f"unverifiable ({_error_kind_label(err)})",
+            errors=(err,),
+            guidance=_guidance_for_surface_error(
+                DistributionSurface.GITHUB_RELEASE, tag, tag.lstrip("v"), err
+            ),
+        )
+    present_set = set(present)
+    gaps = tuple(
+        f"github-release missing asset: {asset}"
+        for asset in expected
+        if asset not in present_set
+    )
+    if gaps:
+        return SurfaceOutcome(
+            surface=DistributionSurface.GITHUB_RELEASE,
+            status=SurfaceStatus.INCOMPLETE,
+            summary=(
+                f"{len(expected) - len(gaps)}/{len(expected)} expected assets present "
+                f"({len(gaps)} missing)"
+            ),
+            gaps=gaps,
+            guidance=(
+                f"Inspect the `build` and `publish` jobs for {tag} to see why the "
+                "missing archive/wheel/checksum/info.json assets were not uploaded "
+                "(immutable GitHub Releases cannot be edited in place; follow the "
+                "release recovery runbook if already published)."
+            ),
+        )
+    return SurfaceOutcome(
+        surface=DistributionSurface.GITHUB_RELEASE,
+        status=SurfaceStatus.COMPLETE,
+        summary=f"{len(expected)}/{len(expected)} expected assets verified",
+    )
+
+
+def evaluate_pypi_surface(
+    tag: str,
+    triples: list[str],
+    *,
+    fetch: Callable[[str], list[str]] | None = None,
+) -> SurfaceOutcome:
+    """Independently probe and evaluate the PyPI distribution surface."""
+    fetcher = fetch_pypi_files if fetch is None else fetch
+    version = tag.lstrip("v")
+    expected = expected_pypi_files(tag, triples)
+    try:
+        present = fetcher(version)
+    except Exception as exc:
+        err = _classify_fetch_error(exc, subject=f"{PYPI_PROJECT}=={version}")
+        return SurfaceOutcome(
+            surface=DistributionSurface.PYPI,
+            status=SurfaceStatus.UNVERIFIABLE,
+            summary=f"unverifiable ({_error_kind_label(err)})",
+            errors=(err,),
+            guidance=_guidance_for_surface_error(
+                DistributionSurface.PYPI, tag, version, err
+            ),
+        )
+    present_set = set(present)
+    gaps = tuple(
+        f"pypi missing file: {filename}"
+        for filename in expected
+        if filename not in present_set
+    )
+    if gaps:
+        return SurfaceOutcome(
+            surface=DistributionSurface.PYPI,
+            status=SurfaceStatus.INCOMPLETE,
+            summary=(
+                f"{len(expected) - len(gaps)}/{len(expected)} expected files present "
+                f"({len(gaps)} missing)"
+            ),
+            gaps=gaps,
+            guidance=(
+                f"Inspect `publish-pypi` job logs and dist/ artifacts for "
+                f"{PYPI_PROJECT}=={version} (or wait for PyPI indexing if uploads "
+                "just finished) to resolve the missing wheel/sdist file(s)."
+            ),
+        )
+    return SurfaceOutcome(
+        surface=DistributionSurface.PYPI,
+        status=SurfaceStatus.COMPLETE,
+        summary=f"{len(expected)}/{len(expected)} expected files verified",
+    )
+
+
+def evaluate_npm_surface(
+    version: str,
+    *,
+    tag: str | None = None,
+    fetch: Callable[[], list[str]] | None = None,
+) -> SurfaceOutcome:
+    """Independently probe and evaluate the npm distribution surface."""
+    fetcher = fetch_npm_versions if fetch is None else fetch
+    resolved_tag = tag if tag is not None else f"v{version.lstrip('v')}"
+    normalized = version.lstrip("v")
+    try:
+        versions = fetcher()
+    except Exception as exc:
+        err = _classify_fetch_error(exc, subject=f"{NPM_PACKAGE}@{normalized}")
+        return SurfaceOutcome(
+            surface=DistributionSurface.NPM,
+            status=SurfaceStatus.UNVERIFIABLE,
+            summary=f"unverifiable ({_error_kind_label(err)})",
+            errors=(err,),
+            guidance=_guidance_for_surface_error(
+                DistributionSurface.NPM, resolved_tag, normalized, err
+            ),
+        )
+    if normalized not in versions:
+        return SurfaceOutcome(
+            surface=DistributionSurface.NPM,
+            status=SurfaceStatus.INCOMPLETE,
+            summary=f"{NPM_PACKAGE}@{normalized} missing",
+            gaps=(f"npm {NPM_PACKAGE} missing version: {normalized}",),
+            guidance=(
+                f"Inspect `publish-npm` job logs for {NPM_PACKAGE}@{normalized}; "
+                f"if GitHub Release and PyPI are complete, run the immutable npm "
+                f"recovery dispatch with npm_release_ref={resolved_tag}."
+            ),
+        )
+    return SurfaceOutcome(
+        surface=DistributionSurface.NPM,
+        status=SurfaceStatus.COMPLETE,
+        summary=f"{NPM_PACKAGE}@{normalized} verified",
+    )
+
+
+def evaluate_crates_io_surface(
+    version: str,
+    crates: list[str],
+    *,
+    tag: str | None = None,
+    fetch: Callable[[str], list[str]] | None = None,
+) -> SurfaceOutcome:
+    """Independently probe and evaluate every publishable crate on crates.io."""
+    if not crates:
+        return SurfaceOutcome(
+            surface=DistributionSurface.CRATES_IO,
+            status=SurfaceStatus.SKIPPED,
+            summary=crates_io_plan(crates),
+        )
+    fetcher = fetch_crate_versions if fetch is None else fetch
+    resolved_tag = tag if tag is not None else f"v{version.lstrip('v')}"
+    normalized = version.lstrip("v")
+    gaps: list[str] = []
+    errors: list[FetchError] = []
+    for crate in sorted(crates):
+        try:
+            versions = fetcher(crate)
+        except Exception as exc:
+            errors.append(_classify_fetch_error(exc, subject=crate))
+            continue
+        if normalized not in versions:
+            gaps.append(f"crates.io {crate} missing version: {normalized}")
+
+    if gaps or errors:
+        status = (
+            SurfaceStatus.INCOMPLETE
+            if gaps and not errors
+            else SurfaceStatus.UNVERIFIABLE
+        )
+        parts: list[str] = []
+        if gaps:
+            parts.append(f"{len(gaps)} missing")
+        if errors:
+            parts.append(f"{len(errors)} lookup failed")
+        guidance_parts: list[str] = []
+        if errors:
+            guidance_parts.append(
+                _guidance_for_surface_error(
+                    DistributionSurface.CRATES_IO, resolved_tag, normalized, errors[0]
+                )
+            )
+        if gaps:
+            guidance_parts.append(
+                f"Inspect crates.io publish logs and Cargo.toml publish metadata "
+                f"for the missing crate version(s) ({normalized})."
+            )
+        return SurfaceOutcome(
+            surface=DistributionSurface.CRATES_IO,
+            status=status,
+            summary=f"{len(crates)} gated crate(s): {', '.join(parts)}",
+            gaps=tuple(gaps),
+            errors=tuple(errors),
+            guidance=" ".join(guidance_parts),
+        )
+    return SurfaceOutcome(
+        surface=DistributionSurface.CRATES_IO,
+        status=SurfaceStatus.COMPLETE,
+        summary=f"{len(crates)} gated crate(s) verified ({', '.join(sorted(crates))})",
+    )
+
+
+def collect_release_completeness(
+    tag: str,
+    triples: list[str],
+    crates: list[str],
+) -> ReleaseCompletenessReport:
+    """Probe every distribution surface independently and return one full report."""
+    version = tag.lstrip("v")
+    outcomes = (
+        evaluate_github_surface(tag, triples),
+        evaluate_pypi_surface(tag, triples),
+        evaluate_npm_surface(version, tag=tag),
+        evaluate_crates_io_surface(version, crates, tag=tag),
+    )
+    return ReleaseCompletenessReport(tag=tag, version=version, outcomes=outcomes)
+
+
+def format_completeness_report(report: ReleaseCompletenessReport) -> str:
+    """Render every distribution surface's gaps, probe errors, and guidance."""
+    incomplete = sum(
+        1 for item in report.outcomes if item.status is SurfaceStatus.INCOMPLETE
+    )
+    unverifiable = sum(
+        1 for item in report.outcomes if item.status is SurfaceStatus.UNVERIFIABLE
+    )
+    total_gaps = sum(len(item.gaps) for item in report.outcomes)
+    total_errors = sum(len(item.errors) for item in report.outcomes)
+    lines = [
+        (
+            f"release {report.tag} failed completeness verification "
+            f"({incomplete} incomplete surface(s), {unverifiable} unverifiable "
+            f"surface(s), {total_gaps} gap(s), {total_errors} probe error(s)):"
+        )
+    ]
+    for item in report.outcomes:
+        label = _surface_label(item.surface)
+        status = _status_label(item.status)
+        lines.append(f"  [{status}] {label}: {item.summary}")
+        for gap in item.gaps:
+            lines.append(f"    - {gap}")
+        for err in item.errors:
+            prefix = f"{label} {err.subject}" if err.subject else label
+            lines.append(
+                f"    - {prefix} lookup failed ({_error_kind_label(err)}): {err.detail}"
+            )
+        if item.guidance:
+            lines.append(f"    guidance ({label}): {item.guidance}")
+    lines.append(
+        "A green run must mean a complete public release surface "
+        "(soldr#2469 step 1.1). Recovery-only dispatches must be named "
+        "and reported as recovery, never as a normal release result."
+    )
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -554,33 +1078,16 @@ def main(argv: list[str] | None = None) -> int:
         for asset in expected_github_assets(tag, triples):
             print(asset)
         return 0
-    failures = verify_surfaces(
-        tag,
-        triples,
-        fetch_github_assets(tag),
-        fetch_pypi_files(tag.lstrip("v")),
-        fetch_npm_versions(),
-    )
     crates = publishable_crates()
     print(crates_io_plan(crates))
-    failures += crates_io_failures(
-        tag.lstrip("v"), {crate: fetch_crate_versions(crate) for crate in crates}
-    )
-    if failures:
-        print(f"release {tag} is INCOMPLETE ({len(failures)} gaps):", file=sys.stderr)
-        for failure in failures:
-            print(f"  - {failure}", file=sys.stderr)
-        print(
-            "A green run must mean a complete public release surface "
-            "(soldr#2469 step 1.1). Recovery-only dispatches must be named "
-            "and reported as recovery, never as a normal release result.",
-            file=sys.stderr,
-        )
+    report = collect_release_completeness(tag, triples, crates)
+    if not report.is_complete:
+        print(format_completeness_report(report), file=sys.stderr)
         return 1
     total = len(expected_github_assets(tag, triples))
     print(
         f"release {tag} complete: {total} GitHub assets, "
-        f"{len(expected_pypi_files(tag, triples))} PyPI wheels, npm published"
+        f"{len(expected_pypi_files(tag, triples))} PyPI files, npm published"
     )
     return 0
 

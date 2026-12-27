@@ -25,7 +25,11 @@ SCRIPTS = Path(__file__).resolve().parents[1] / ".github" / "scripts"
 
 @pytest.mark.parametrize(
     "script",
-    ["verify_github_release_assets.py", "validate_npm_release_recovery.py"],
+    [
+        "verify_github_release_assets.py",
+        "verify_pypi_wheels.py",
+        "validate_npm_release_recovery.py",
+    ],
 )
 def test_script_imports_release_completeness_when_run_directly(script: str) -> None:
     # Temporary files, not pipes (PY-003).

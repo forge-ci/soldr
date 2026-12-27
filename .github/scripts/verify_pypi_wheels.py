@@ -23,6 +23,13 @@ npm selector, and the tests together, and nothing noticed five targets
 vanishing because every consumer agreed with the smaller number. Comparing
 names against the contract is what makes the gate independent of the thing it
 is checking.
+
+**Registry outages stay distinct from missing files (soldr#5458).** HTTP
+failures, timeouts, connection errors, and malformed JSON responses never
+collapse into an empty inventory `[]`. The poller preserves the last
+successful inventory separately from the last probe error so operators get
+accurate availability, indexing, or publication guidance and are never told
+to republish based on an unavailable probe.
 """
 
 from __future__ import annotations
@@ -34,10 +41,86 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import Any, Callable, NoReturn, cast
 
 PYPI_JSON = "https://pypi.org/pypi/soldr/{version}/json"
+
+
+def _assert_never(value: NoReturn) -> NoReturn:
+    raise AssertionError(f"unexpected value: {value!r}")
+
+
+class ProbeStatus(Enum):
+    """Whether a single PyPI JSON index probe yielded an inventory or an error."""
+
+    OBSERVED = "observed"
+    ERROR = "error"
+
+
+class ProbeErrorKind(Enum):
+    """Structured failure class for one PyPI JSON index probe."""
+
+    NOT_FOUND = "not_found"
+    HTTP_ERROR = "http_error"
+    TIMEOUT = "timeout"
+    CONNECTION_ERROR = "connection_error"
+    INVALID_JSON = "invalid_json"
+    INVALID_PAYLOAD = "invalid_payload"
+
+
+class WaitOutcomeKind(Enum):
+    """Terminal classification of a PyPI wheel-visibility polling run."""
+
+    COMPLETE = "complete"
+    EMPTY_INVENTORY = "empty_inventory"
+    PARTIAL_INVENTORY = "partial_inventory"
+    NOT_FOUND = "not_found"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True)
+class ProbeError:
+    """One failed PyPI probe observation."""
+
+    attempt: int
+    kind: ProbeErrorKind
+    http_status: int | None
+    detail: str
+
+
+@dataclass(frozen=True)
+class ObservedInventory:
+    """One successful HTTP 200 PyPI inventory observation."""
+
+    attempt: int
+    published: tuple[str, ...]
+    missing: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PypiProbeResult:
+    """Typed outcome of a single PyPI JSON index fetch."""
+
+    status: ProbeStatus
+    filenames: tuple[str, ...] = ()
+    error: ProbeError | None = None
+
+
+@dataclass(frozen=True)
+class WaitOutcome:
+    """Full diagnostic outcome of polling PyPI for a release version."""
+
+    version: str
+    expected: tuple[str, ...]
+    attempts: int
+    max_attempts: int
+    outcome: WaitOutcomeKind
+    last_inventory: ObservedInventory | None
+    last_error: ProbeError | None
+    reached_deadline: bool
 
 
 def load_release_completeness() -> Any:
@@ -89,19 +172,235 @@ def published_filenames(payload: object) -> list[str]:
     ]
 
 
-def fetch_published(version: str) -> list[str]:
-    """Read the version's file list; an unreachable index reads as empty.
+def parse_pypi_payload(payload: object, url: str) -> PypiProbeResult:
+    """Validate a decoded PyPI JSON payload without hiding schema errors."""
+    if not isinstance(payload, dict):
+        return PypiProbeResult(
+            status=ProbeStatus.ERROR,
+            error=ProbeError(
+                attempt=0,
+                kind=ProbeErrorKind.INVALID_PAYLOAD,
+                http_status=None,
+                detail=f"PyPI payload from {url} is not a JSON object",
+            ),
+        )
+    urls = payload.get("urls")
+    if not isinstance(urls, list):
+        return PypiProbeResult(
+            status=ProbeStatus.ERROR,
+            error=ProbeError(
+                attempt=0,
+                kind=ProbeErrorKind.INVALID_PAYLOAD,
+                http_status=None,
+                detail=f"PyPI payload from {url} is missing a list 'urls' field",
+            ),
+        )
+    names: list[str] = []
+    for index, entry in enumerate(urls):
+        if not isinstance(entry, dict) or not isinstance(entry.get("filename"), str):
+            return PypiProbeResult(
+                status=ProbeStatus.ERROR,
+                error=ProbeError(
+                    attempt=0,
+                    kind=ProbeErrorKind.INVALID_PAYLOAD,
+                    http_status=None,
+                    detail=(
+                        f"PyPI payload from {url} has malformed urls[{index}] entry "
+                        "without a string 'filename'"
+                    ),
+                ),
+            )
+        names.append(entry["filename"])
+    return PypiProbeResult(status=ProbeStatus.OBSERVED, filenames=tuple(names))
 
-    A 404 is the ordinary state while PyPI's cache catches up, so it must be
-    a retry rather than a failure -- the caller's deadline decides when to
-    give up.
+
+def _probe_error_from_exception(exc: Exception, url: str) -> ProbeError:
+    if isinstance(exc, urllib.error.HTTPError):
+        code = exc.code
+        reason = str(exc.reason)
+        exc.close()
+        if code == 404:
+            return ProbeError(
+                attempt=0,
+                kind=ProbeErrorKind.NOT_FOUND,
+                http_status=code,
+                detail=f"HTTP 404 {reason} for {url}",
+            )
+        return ProbeError(
+            attempt=0,
+            kind=ProbeErrorKind.HTTP_ERROR,
+            http_status=code,
+            detail=f"HTTP {code} {reason} for {url}",
+        )
+    if isinstance(exc, TimeoutError):
+        return ProbeError(
+            attempt=0,
+            kind=ProbeErrorKind.TIMEOUT,
+            http_status=None,
+            detail=f"request timeout contacting {url}: {exc}",
+        )
+    if isinstance(exc, urllib.error.URLError):
+        if isinstance(exc.reason, TimeoutError):
+            return ProbeError(
+                attempt=0,
+                kind=ProbeErrorKind.TIMEOUT,
+                http_status=None,
+                detail=f"request timeout contacting {url}: {exc.reason}",
+            )
+        return ProbeError(
+            attempt=0,
+            kind=ProbeErrorKind.CONNECTION_ERROR,
+            http_status=None,
+            detail=f"connection error contacting {url}: {exc.reason}",
+        )
+    if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+        return ProbeError(
+            attempt=0,
+            kind=ProbeErrorKind.INVALID_JSON,
+            http_status=None,
+            detail=f"invalid JSON from {url}: {exc}",
+        )
+    return ProbeError(
+        attempt=0,
+        kind=ProbeErrorKind.CONNECTION_ERROR,
+        http_status=None,
+        detail=f"I/O error contacting {url}: {exc}",
+    )
+
+
+def fetch_published(version: str) -> PypiProbeResult:
+    """Probe the version's PyPI JSON endpoint and preserve errors explicitly.
+
+    A 404 is common while PyPI's read-through cache catches up, and transient
+    HTTP 5xx/timeouts can occur mid-poll. Both remain retries inside the
+    poller without collapsing into an observed empty inventory `[]`.
     """
     url = PYPI_JSON.format(version=version)
     try:
         with urllib.request.urlopen(url, timeout=30) as response:
-            return published_filenames(json.load(response))
-    except (urllib.error.URLError, json.JSONDecodeError, TimeoutError, OSError):
-        return []
+            raw_body = response.read()
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (
+        urllib.error.HTTPError,
+        urllib.error.URLError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        TimeoutError,
+        OSError,
+    ) as exc:
+        return PypiProbeResult(
+            status=ProbeStatus.ERROR,
+            error=_probe_error_from_exception(exc, url),
+        )
+    return parse_pypi_payload(payload, url)
+
+
+def _classify_terminal_outcome(
+    last_inventory: ObservedInventory | None,
+    last_error: ProbeError | None,
+    expected_count: int,
+) -> WaitOutcomeKind:
+    latest_probe_failed = last_error is not None and (
+        last_inventory is None or last_error.attempt > last_inventory.attempt
+    )
+    if latest_probe_failed and last_error is not None:
+        if last_error.kind is ProbeErrorKind.NOT_FOUND and last_inventory is None:
+            return WaitOutcomeKind.NOT_FOUND
+        return WaitOutcomeKind.UNAVAILABLE
+    if last_inventory is None:
+        return WaitOutcomeKind.UNAVAILABLE
+    if not last_inventory.missing:
+        return WaitOutcomeKind.COMPLETE
+    if len(last_inventory.missing) == expected_count and not last_inventory.published:
+        return WaitOutcomeKind.EMPTY_INVENTORY
+    return WaitOutcomeKind.PARTIAL_INVENTORY
+
+
+def _record_probe_error(attempt: int, result: PypiProbeResult) -> ProbeError:
+    if result.error is not None:
+        return ProbeError(
+            attempt=attempt,
+            kind=result.error.kind,
+            http_status=result.error.http_status,
+            detail=result.error.detail,
+        )
+    return ProbeError(
+        attempt=attempt,
+        kind=ProbeErrorKind.CONNECTION_ERROR,
+        http_status=None,
+        detail="PyPI probe returned an unspecified error",
+    )
+
+
+def poll_pypi_wheels(
+    version: str,
+    *,
+    max_attempts: int,
+    deadline_seconds: float,
+    poll_seconds: float,
+    probe: Callable[[str], PypiProbeResult] = fetch_published,
+    sleep: Callable[[float], None] = time.sleep,
+    now: Callable[[], float] = time.monotonic,
+    log: Callable[[str], None] = print,
+) -> WaitOutcome:
+    """Poll until every contract wheel is visible; preserve inventory & error."""
+    normalized = version.lstrip("v")
+    expected = tuple(expected_wheels(version))
+    last_inventory: ObservedInventory | None = None
+    last_error: ProbeError | None = None
+    attempts_made = 0
+    reached_deadline = False
+
+    for attempt in range(1, max_attempts + 1):
+        attempts_made = attempt
+        result = probe(normalized)
+        if result.status is ProbeStatus.OBSERVED:
+            missing = tuple(missing_wheels(version, list(result.filenames)))
+            last_inventory = ObservedInventory(
+                attempt=attempt,
+                published=result.filenames,
+                missing=missing,
+            )
+            log(
+                f"PyPI reports {len(expected) - len(missing)}/{len(expected)} expected "
+                f"files for soldr=={normalized} (attempt {attempt}/{max_attempts})"
+            )
+            if not missing:
+                return WaitOutcome(
+                    version=normalized,
+                    expected=expected,
+                    attempts=attempts_made,
+                    max_attempts=max_attempts,
+                    outcome=WaitOutcomeKind.COMPLETE,
+                    last_inventory=last_inventory,
+                    last_error=last_error,
+                    reached_deadline=False,
+                )
+        else:
+            last_error = _record_probe_error(attempt, result)
+            log(
+                f"PyPI probe failed for soldr=={normalized} "
+                f"(attempt {attempt}/{max_attempts}): {last_error.detail}"
+            )
+
+        if attempt >= max_attempts:
+            break
+        if now() >= deadline_seconds:
+            reached_deadline = True
+            break
+        sleep(poll_seconds)
+
+    terminal = _classify_terminal_outcome(last_inventory, last_error, len(expected))
+    return WaitOutcome(
+        version=normalized,
+        expected=expected,
+        attempts=attempts_made,
+        max_attempts=max_attempts,
+        outcome=terminal,
+        last_inventory=last_inventory,
+        last_error=last_error,
+        reached_deadline=reached_deadline,
+    )
 
 
 def wait_for_wheels(
@@ -110,33 +409,162 @@ def wait_for_wheels(
     max_attempts: int,
     deadline_seconds: float,
     poll_seconds: float,
-    fetch: Callable[[str], list[str]] = fetch_published,
+    fetch: Callable[[str], PypiProbeResult | list[str]] = fetch_published,
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], float] = time.monotonic,
     log: Callable[[str], None] = print,
 ) -> list[str]:
-    """Poll until every contract wheel is visible; return what is still missing.
+    """Compatibility wrapper returning missing filenames (empty when complete)."""
 
-    An empty list means complete. Both bounds are kept from the inline block:
-    an attempt cap and a wall-clock deadline, so neither a fast-failing index
-    nor a slow-but-responsive one can spin past the job's own timeout.
-    """
-    normalized = version.lstrip("v")
-    expected = len(expected_wheels(version))
-    missing = expected_wheels(version)
-    for attempt in range(1, max_attempts + 1):
-        published = fetch(normalized)
-        missing = missing_wheels(version, published)
-        log(
-            f"PyPI reports {expected - len(missing)}/{expected} expected files "
-            f"for soldr=={normalized} (attempt {attempt}/{max_attempts})"
+    def _adapter(normalized: str) -> PypiProbeResult:
+        raw = fetch(normalized)
+        if isinstance(raw, PypiProbeResult):
+            return raw
+        return PypiProbeResult(status=ProbeStatus.OBSERVED, filenames=tuple(raw))
+
+    outcome = poll_pypi_wheels(
+        version,
+        max_attempts=max_attempts,
+        deadline_seconds=deadline_seconds,
+        poll_seconds=poll_seconds,
+        probe=_adapter,
+        sleep=sleep,
+        now=now,
+        log=log,
+    )
+    if outcome.outcome is WaitOutcomeKind.COMPLETE:
+        return []
+    if outcome.last_inventory is not None:
+        return list(outcome.last_inventory.missing)
+    return list(outcome.expected)
+
+
+def _error_kind_label(kind: ProbeErrorKind, http_status: int | None) -> str:
+    match kind:
+        case ProbeErrorKind.NOT_FOUND:
+            return "HTTP 404 not found"
+        case ProbeErrorKind.HTTP_ERROR:
+            return f"HTTP {http_status}" if http_status is not None else "HTTP error"
+        case ProbeErrorKind.TIMEOUT:
+            return "timeout"
+        case ProbeErrorKind.CONNECTION_ERROR:
+            return "connection error"
+        case ProbeErrorKind.INVALID_JSON:
+            return "invalid JSON"
+        case ProbeErrorKind.INVALID_PAYLOAD:
+            return "malformed JSON payload"
+        case _ as unreachable:
+            _assert_never(unreachable)
+
+
+def _guidance_for_outcome(outcome: WaitOutcomeKind) -> str:
+    match outcome:
+        case WaitOutcomeKind.COMPLETE:
+            return ""
+        case WaitOutcomeKind.UNAVAILABLE:
+            return (
+                "Next step: check PyPI availability and network connectivity, "
+                "then re-run verification. Do not republish based on an "
+                "unavailable probe."
+            )
+        case WaitOutcomeKind.NOT_FOUND:
+            return (
+                "Next step: wait for PyPI indexing to propagate and inspect "
+                "publish-pypi job logs before retrying verification. Do not "
+                "republish until publication status is confirmed."
+            )
+        case WaitOutcomeKind.EMPTY_INVENTORY:
+            return (
+                "Next step: wait for PyPI indexing if uploads just finished, "
+                "or investigate publication (inspect publish-pypi job logs and "
+                "uploaded dist/ artifacts) — PyPI returned an empty file "
+                "inventory for this version."
+            )
+        case WaitOutcomeKind.PARTIAL_INVENTORY:
+            return (
+                "Next step: wait for PyPI indexing for the remaining file(s), "
+                "or investigate publication (inspect publish-pypi job logs and "
+                "uploaded dist/ artifacts) for the missing file(s)."
+            )
+        case _ as unreachable:
+            _assert_never(unreachable)
+
+
+def _format_failure_headline(outcome: WaitOutcome) -> str:
+    stop_reason = (
+        "wall-clock deadline reached"
+        if outcome.reached_deadline
+        else "attempts exhausted"
+    )
+    attempt_summary = (
+        f"after {outcome.attempts}/{outcome.max_attempts} attempts ({stop_reason})"
+    )
+    match outcome.outcome:
+        case WaitOutcomeKind.COMPLETE:
+            return (
+                f"All {len(outcome.expected)} expected files visible on PyPI for "
+                f"soldr=={outcome.version}; verification complete."
+            )
+        case WaitOutcomeKind.UNAVAILABLE:
+            return (
+                f"PyPI verification unavailable for soldr=={outcome.version} "
+                f"{attempt_summary}: could not confirm release inventory."
+            )
+        case WaitOutcomeKind.NOT_FOUND:
+            return (
+                f"PyPI has not indexed soldr=={outcome.version} yet "
+                f"{attempt_summary}: index returned HTTP 404 Not Found."
+            )
+        case WaitOutcomeKind.EMPTY_INVENTORY:
+            return (
+                f"PyPI returned an empty file inventory (0/{len(outcome.expected)} "
+                f"expected files) for soldr=={outcome.version} {attempt_summary}:"
+            )
+        case WaitOutcomeKind.PARTIAL_INVENTORY:
+            observed = (
+                len(outcome.expected) - len(outcome.last_inventory.missing)
+                if outcome.last_inventory is not None
+                else 0
+            )
+            return (
+                f"PyPI reported partial inventory ({observed}/{len(outcome.expected)} "
+                f"expected files) for soldr=={outcome.version} {attempt_summary}:"
+            )
+        case _ as unreachable:
+            _assert_never(unreachable)
+
+
+def format_wait_report(outcome: WaitOutcome) -> str:
+    """Render an actionable, accurate report distinguishing outages from gaps."""
+    lines = [_format_failure_headline(outcome)]
+    if outcome.outcome is WaitOutcomeKind.COMPLETE:
+        return lines[0]
+
+    if outcome.last_error is not None:
+        label = _error_kind_label(
+            outcome.last_error.kind, outcome.last_error.http_status
         )
-        if not missing:
-            return []
-        if attempt >= max_attempts or now() >= deadline_seconds:
-            return missing
-        sleep(poll_seconds)
-    return missing
+        lines.append(
+            f"  last probe error (attempt {outcome.last_error.attempt}): "
+            f"{label} — {outcome.last_error.detail}"
+        )
+
+    if outcome.last_inventory is None:
+        lines.append(
+            "  last successful inventory: none (no valid HTTP 200 PyPI inventory "
+            "was observed; wheels are NOT confirmed missing)"
+        )
+    else:
+        observed = len(outcome.expected) - len(outcome.last_inventory.missing)
+        lines.append(
+            f"  last successful inventory (attempt {outcome.last_inventory.attempt}): "
+            f"{observed}/{len(outcome.expected)} expected files observed"
+        )
+        for name in outcome.last_inventory.missing:
+            lines.append(f"  missing: {name}")
+
+    lines.append(_guidance_for_outcome(outcome.outcome))
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -147,25 +575,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--poll-seconds", type=float, default=15.0)
     args = parser.parse_args(argv)
 
-    missing = wait_for_wheels(
+    outcome = poll_pypi_wheels(
         args.version,
         max_attempts=args.max_attempts,
         deadline_seconds=time.monotonic() + args.timeout_seconds,
         poll_seconds=args.poll_seconds,
     )
-    if missing:
-        print(
-            f"timed out waiting for {len(missing)} wheel(s) for "
-            f"soldr=={args.version.lstrip('v')}:",
-            file=sys.stderr,
-        )
-        for name in missing:
-            print(f"  missing: {name}", file=sys.stderr)
+    report = format_wait_report(outcome)
+    if outcome.outcome is not WaitOutcomeKind.COMPLETE:
+        print(report, file=sys.stderr)
         return 1
-    print(
-        f"All {len(expected_wheels(args.version))} expected wheels visible on "
-        f"PyPI for soldr=={args.version.lstrip('v')}; verification complete."
-    )
+    print(report)
     return 0
 
 
