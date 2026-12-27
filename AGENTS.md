@@ -1,8 +1,8 @@
 # AGENTS.md
 
-Canonical agent instructions for `forge-ci/soldr` (`CLAUDE.md` symlinks here, `GEN-044`). Deep architecture lives in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), quality standards in [docs/QUALITY_POLICIES.md](docs/QUALITY_POLICIES.md), and durable trap post-mortems in [docs/knowledge/index.md](docs/knowledge/index.md).
+Canonical agent instructions for `forge-ci/soldr` (`CLAUDE.md` symlinks here, `GEN-044`). Deep architecture lives in [ARCHITECTURE.md](docs/ARCHITECTURE.md), quality standards in [QUALITY_POLICIES.md](docs/QUALITY_POLICIES.md), and durable trap post-mortems in [knowledge/index.md](docs/knowledge/index.md).
 
-Governance, consent tiers (`POL-CONSENT-BOUNDARY`), bad-rule pruning (`BR-1..BR-8`), and time-boxed policies live in [docs/CONSTITUTION.md](docs/CONSTITUTION.md) (Council skill: [.claude/skills/soldr-council/SKILL.md](.claude/skills/soldr-council/SKILL.md)).
+Governance, consent tiers (`POL-CONSENT-BOUNDARY`), bad-rule pruning (`BR-1..BR-8`), and time-boxed policies live in [CONSTITUTION.md](docs/CONSTITUTION.md) (Council skill: [soldr-council](.claude/skills/soldr-council/SKILL.md)).
 
 > [!CAUTION]
 > **Stop-the-Line / Pipeline-First Rule (#5392, #5412, `GEN-041`/`GEN-042`):**
@@ -20,11 +20,11 @@ Governance, consent tiers (`POL-CONSENT-BOUNDARY`), bad-rule pruning (`BR-1..BR-
 
 | Skill | Use when | Path |
 |---|---|---|
-| `pr-stack-land` | Pushing PRs or stacked rollups into the merge queue (never admin-merge) | [.claude/skills/pr-stack-land/SKILL.md](.claude/skills/pr-stack-land/SKILL.md) |
-| `pr-wait-fast` | Waiting on PR checks and failing fast on first red lane | [.claude/skills/pr-wait-fast/SKILL.md](.claude/skills/pr-wait-fast/SKILL.md) |
-| `soldr-release` | Cutting, verifying, or recovering a `soldr` release end to end | [.claude/skills/soldr-release/SKILL.md](.claude/skills/soldr-release/SKILL.md) |
-| `verify` | Verifying Soldr CLI target lifecycle changes via public CLI | [.claude/skills/verify/SKILL.md](.claude/skills/verify/SKILL.md) |
-| `cargo-cache-internals` | Auditing Cargo `.global-cache` / `.fingerprint/` / `.d` / Soldr cache parity | [docs/skills/cargo-cache-internals/SKILL.md](docs/skills/cargo-cache-internals/SKILL.md) |
+| `pr-stack-land` | Pushing PRs or stacked rollups into the merge queue (never admin-merge) | [SKILL.md](.claude/skills/pr-stack-land/SKILL.md) |
+| `pr-wait-fast` | Waiting on PR checks and failing fast on first red lane | [SKILL.md](.claude/skills/pr-wait-fast/SKILL.md) |
+| `soldr-release` | Cutting, verifying, or recovering a `soldr` release end to end | [SKILL.md](.claude/skills/soldr-release/SKILL.md) |
+| `verify` | Verifying Soldr CLI target lifecycle changes via public CLI | [SKILL.md](.claude/skills/verify/SKILL.md) |
+| `cargo-cache-internals` | Auditing Cargo `.global-cache` / `.fingerprint/` / `.d` / Soldr cache parity | [SKILL.md](docs/skills/cargo-cache-internals/SKILL.md) |
 
 > [!IMPORTANT]
 > **CI modes ([docs/CI_MODES.md](docs/CI_MODES.md)):** `main` is protected by ruleset `25877035` (merge queue + required `CI summary`). Ordinary PRs and `merge_group` run `Lint` + Linux x64 `soldr ci-test`; add `ci-full` for platform/target/toolchain/release changes. **Performance work -> read [PERF.md](PERF.md) FIRST** (branch naming `perf/<plat>-<fix>-<scen>` controls matrix scope).
@@ -33,26 +33,32 @@ Governance, consent tiers (`POL-CONSENT-BOUNDARY`), bad-rule pruning (`BR-1..BR-
 
 | Working on | Read first |
 |---|---|
-| Quality gates, zero-stringly, Dylint, `GEN-043` / `GEN-044` | [docs/QUALITY_POLICIES.md](docs/QUALITY_POLICIES.md) |
-| Durable traps, post-mortems, and *"why this check exists"* | [docs/knowledge/index.md](docs/knowledge/index.md) |
-| Crates, blessed vs legacy `build`, multicall, daemon/broker, concurrency ladder, dev/worktrees, code-smell rule | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
-| CI modes, merge queue, typed planners, scheduled workflows | [docs/CI_MODES.md](docs/CI_MODES.md) · [.github/workflows/README.md](.github/workflows/README.md) |
-| Cutting or verifying a release (`ci/release.py`) | [RELEASE.md](RELEASE.md) · [docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md) |
+| Quality gates, zero-stringly, self-improving Dylint loop, `GEN-043` / `GEN-044` | [QUALITY_POLICIES.md](docs/QUALITY_POLICIES.md) |
+| Durable traps, post-mortems, and *"why this check exists"* | [knowledge/index.md](docs/knowledge/index.md) |
+| Crates, blessed vs legacy `build`, multicall, daemon/broker, concurrency ladder, dev/worktrees, code-smell rule | [ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| CI modes, merge queue, typed planners, scheduled workflows | [CI_MODES.md](docs/CI_MODES.md) · [workflows/README.md](.github/workflows/README.md) |
+| Cutting or verifying a release (`ci/release.py`) | [RELEASE.md](RELEASE.md) · [RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md) |
 | Performance benchmarking & `perf-matrix.yml` | [PERF.md](PERF.md) |
-| Public CLI contract & `abi3-py310` wheel policy | [docs/API.md](docs/API.md) · [DESIGN.md](DESIGN.md) |
-| Cross-compilation, remote builds, daemon stalls, trust, sidecars, tests | [docs/CROSS_COMPILE.md](docs/CROSS_COMPILE.md) · [docs/REMOTE_BUILD.md](docs/REMOTE_BUILD.md) · [docs/DAEMON_TIMEOUTS.md](docs/DAEMON_TIMEOUTS.md) · [docs/TRUST_BOUNDARIES.md](docs/TRUST_BOUNDARIES.md) · [docs/DEBUG_SIDECARS.md](docs/DEBUG_SIDECARS.md) · [docs/CONTRIBUTING_TESTS.md](docs/CONTRIBUTING_TESTS.md) |
+| Public CLI contract & `abi3-py310` wheel policy | [API.md](docs/API.md) · [DESIGN.md](DESIGN.md) |
+| Cross-compilation, remote builds, daemon stalls, trust, sidecars, tests | [CROSS_COMPILE.md](docs/CROSS_COMPILE.md) · [REMOTE_BUILD.md](docs/REMOTE_BUILD.md) · [DAEMON_TIMEOUTS.md](docs/DAEMON_TIMEOUTS.md) · [TRUST_BOUNDARIES.md](docs/TRUST_BOUNDARIES.md) · [DEBUG_SIDECARS.md](docs/DEBUG_SIDECARS.md) · [CONTRIBUTING_TESTS.md](docs/CONTRIBUTING_TESTS.md) |
+
+## Self-Improving Dylint & Fast-Lint Feedback Loop
+
+- **Escape-to-rule (#5455, #5511):** Before closing any bug that escaped local lint/attestation into CI, review, or prod, run a **Lint & Attestation Escape Post-Mortem** ([docs/QUALITY_POLICIES.md](docs/QUALITY_POLICIES.md)).
+- **Polyglot scaling ladder:** (1) Types/enums first (Rust enums/typed tool objects; Python `@dataclass` + `# pyright: strict`) -> (2) Fast Dylint (`dylints/soldr_dylints/`, `~12s` warm) or Python AST lint -> (3) Bidirectional ratchet (zero slack) -> (4) `Ci-Proof:` v3 `domains:` / `GATE-022` closure -> (5) `BR-1..BR-8` pruning & `<= 6h` `forge-ci/ci.yml` promotion.
+- **Consent ([docs/CONSTITUTION.md](docs/CONSTITUTION.md)):** Tier-1 autonomous for ratchets, lints closing an escaped bug class, and attestation gaps; Tier-2 for new repo-wide bans or workflow policy changes.
 
 ## Build, Lint & Test Commands
 
 ```bash
-./install                                      # Dev setup (installs uv if needed)
-soldr cargo build -p soldr-cli                 # Build CLI binary (always route cargo via soldr)
-soldr test                                     # Prescribed host-validation DAG (Clippy + Nextest + Dylint + doctests)
-soldr test -p soldr-cli -- guards              # Scoped Rust guard tests
-soldr lint && soldr lint gate run              # Full Rust + Python lint & static guards (host-only, never bosn)
-./lint                                         # Python ruff + basedpyright lint
-uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_x.py -k name  # Named Python test file
-./push                                         # Lint, prooft-attest, push --force-with-lease, open/reuse PR
+./install  # Dev setup (installs uv if needed)
+soldr cargo build -p soldr-cli  # Build CLI binary (always route cargo via soldr)
+soldr test  # Prescribed host-validation DAG (Clippy + Nextest + Dylint + doctests)
+soldr test -p soldr-cli -- guards  # Scoped Rust guard tests
+soldr lint && soldr lint gate run  # Full Rust + Python lint & static guards (host-only, never bosn)
+./lint  # Python ruff + basedpyright lint
+uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_x.py -k name  # Named Python test
+./push  # Lint, prooft-attest, push --force-with-lease, open/reuse PR
 ```
 
 ## Hard Universal Invariants

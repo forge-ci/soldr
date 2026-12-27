@@ -22,12 +22,15 @@ REPO_ROOT = Path(__file__).parents[1]
 AGENTS_MD = REPO_ROOT / "AGENTS.md"
 CLAUDE_MD = REPO_ROOT / "CLAUDE.md"
 ARCHITECTURE_MD = REPO_ROOT / "docs" / "ARCHITECTURE.md"
+CONSTITUTION_MD = REPO_ROOT / "docs" / "CONSTITUTION.md"
 QUALITY_POLICIES_MD = REPO_ROOT / "docs" / "QUALITY_POLICIES.md"
 DOCS_README = REPO_ROOT / "docs" / "README.md"
 KNOWLEDGE_DIR = REPO_ROOT / "docs" / "knowledge"
 KNOWLEDGE_INDEX = KNOWLEDGE_DIR / "index.md"
 
 ROOT_MAX_BYTES = 16_384
+CONSTITUTIONAL_MAX_BYTES = 12_288
+CONSTITUTIONAL_MAX_LINES = 160
 ROOT_MAX_LINES = 300
 EXPECTED_CONCEPTS = (
     "decentralized-agent-docs.md",
@@ -45,8 +48,14 @@ def test_root_agent_docs_are_single_source_and_within_gen_044_budget() -> None:
     text = AGENTS_MD.read_text(encoding="utf-8")
     byte_count = len(text.encode("utf-8"))
     line_count = len(text.splitlines())
+    assert byte_count < CONSTITUTIONAL_MAX_BYTES, (
+        f"AGENTS.md is {byte_count} bytes (>= {CONSTITUTIONAL_MAX_BYTES} B 12 KiB limit)"
+    )
     assert byte_count <= ROOT_MAX_BYTES, (
         f"AGENTS.md is {byte_count} bytes (> {ROOT_MAX_BYTES} B GEN-044a limit)"
+    )
+    assert line_count <= CONSTITUTIONAL_MAX_LINES, (
+        f"AGENTS.md is {line_count} lines (> {CONSTITUTIONAL_MAX_LINES} lines limit)"
     )
     assert line_count <= ROOT_MAX_LINES, (
         f"AGENTS.md is {line_count} lines (> {ROOT_MAX_LINES} lines GEN-044a limit)"
@@ -142,4 +151,62 @@ def test_okf_knowledge_bundle_structure_and_concept_notes() -> None:
             assert heading in text, f"{name} missing required OKF section {heading!r}"
         assert f"({name})" in index_text, (
             f"{name} not listed in docs/knowledge/index.md"
+        )
+
+
+def test_self_improving_dylint_loop_documented_and_cross_linked() -> None:
+    assert CONSTITUTION_MD.is_file()
+    agents_text = AGENTS_MD.read_text(encoding="utf-8")
+    quality_text = QUALITY_POLICIES_MD.read_text(encoding="utf-8")
+    constitution_text = CONSTITUTION_MD.read_text(encoding="utf-8")
+
+    for needle in (
+        "## Self-Improving Dylint & Fast-Lint Feedback Loop",
+        "Escape Post-Mortem",
+        "Polyglot scaling ladder",
+        "dylints/soldr_dylints/",
+        "Ci-Proof:",
+        "GATE-022",
+        "docs/QUALITY_POLICIES.md",
+        "docs/CONSTITUTION.md",
+    ):
+        assert needle in agents_text, (
+            f"AGENTS.md missing self-improving Dylint loop marker: {needle!r}"
+        )
+
+    for needle in (
+        "## 4. Self-Improving Dylint & Polyglot Fast-Lint Feedback Loop",
+        "Escape-to-Rule Trigger",
+        "Lint & Attestation Escape Post-Mortem",
+        "Polyglot Compiler Scaling Ladder",
+        "Level 1",
+        "Level 2",
+        "Level 3",
+        "Level 4",
+        "Level 5",
+        "OrthogonalBatched",
+        "compiletest_rs",
+        "Bidirectional ratchet",
+        "Ci-Proof:",
+        "GATE-022",
+        "BR-1..BR-8",
+        "<= 6h",
+        "docs/CONSTITUTION.md",
+    ):
+        assert needle in quality_text, (
+            f"docs/QUALITY_POLICIES.md missing self-improving Dylint marker: {needle!r}"
+        )
+
+    for needle in (
+        "POL-CONSENT-BOUNDARY",
+        "Tier 1 — Auto-Enforce",
+        "Tier 2 — Developer Consent Required",
+        "Tightening existing ratchets",
+        "live escaped bug class",
+        "Ci-Proof:",
+        "new repo-wide bans",
+        "<= 6h",
+    ):
+        assert needle in constitution_text, (
+            f"docs/CONSTITUTION.md missing consent alignment marker: {needle!r}"
         )

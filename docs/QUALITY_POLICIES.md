@@ -79,14 +79,48 @@ Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`
 | `EnvKey` (`GEN-035`) | Every `SOLDR_*`, `ZCCACHE_*`, and foreign env key is an `EnvKey` variant (`crates/soldr-core/src/core/env_keys.rs`), synced to `docs/env.json` | `crates/soldr-cli/tests/guards/env_registry_guard.rs` |
 | `env_flag` (#2740) | Canonical boolean env parsing lives only in `crates/soldr-core/src/core/env_flag.rs` | `.github/scripts/env_flag_boundary.py` |
 | `SoldrError::Other` ratchet (#5136, #5549) | Use structured `SoldrError` variants; bidirectional per-crate ratchet fails on both growth and stale ceilings (`soldr-core`, `soldr-cli-build`, `soldr-daemon`, `soldr-cache`, `soldr-platform`, `soldr-agent`, `soldr-cli-diagnostics`, `soldr-cli-remote`, `soldr-nextest-wrapper`, `soldr-ui` are pinned at `0`) | `crates/soldr-cli/tests/guards/soldr_error_other_ratchet.rs` |
-| Dylint architectural bans | `ban_raw_command_new`, `ban_raw_process_creation`, `ban_raw_pid_signal`, `ban_raw_ipc_transport`, `ban_raw_local_socket_name`, `ban_raw_network_access`, `ban_raw_sync_primitive`, `ban_sqlite_open_in_loop`, `ban_swallowed_child_stdio`, `ban_direct_rustc_wrapper_env_mutation`, `ban_direct_state_db_open_in_cli` | `dylints/soldr_dylints/src/` via `soldr test` / `soldr lint` |
+| Dylint architectural bans | `ban_raw_command_new`, `ban_raw_process_creation`, `ban_raw_pid_signal`, `ban_raw_ipc_transport`, `ban_raw_local_socket_name`, `ban_raw_network_access`, `ban_raw_sync_primitive`, `ban_raw_std_env_consts_cmp`, `ban_raw_target_triple_string_ops`, `ban_stringly_closed_set_struct_field`, `ban_sqlite_open_in_loop`, `ban_swallowed_child_stdio`, `ban_direct_rustc_wrapper_env_mutation`, `ban_direct_state_db_open_in_cli` | `dylints/soldr_dylints/src/` via `soldr test` / `soldr lint` |
 | Platform cfg boundary | Host `cfg(target_os)` selection stays inside `crates/soldr-platform/src/platform_{win,linux,macos}/`; raw IPC stays inside `.../ipc/` | `.github/scripts/platform_cfg_boundary_ratchet.py` + `ban_raw_ipc_transport` |
 | Protobuf schema parity (#2753) | Binary transports and persisted metadata use `prost` matching `.proto` files; `bincode` is denied by Clippy | `.github/scripts/check_proto_drift.py` + `clippy.toml` |
 | Per-file LOC & complexity (`RUST-018`) | 1,500-line shrink-only file ratchet; clippy `too_many_lines` (100) and `cognitive_complexity` (25) | `.github/scripts/loc_ratchet.py` + Clippy |
 
 ---
 
-## 4. Decentralized Agent Docs & OKF Knowledge Bundle (`GEN-044`)
+## 4. Self-Improving Dylint & Polyglot Fast-Lint Feedback Loop (#5455, #5511)
+
+`soldr` scales in complexity as a polyglot compiler and build orchestrator across Rust (`crates/`), Python (`src/`, `ci/`, `.github/scripts/`), and GitHub Actions YAML. With precompiled nightlies, `OrthogonalBatched` execution (`#5587`), embedded `zccache` adoption (`#5583`), and the zero-dependency Dylint ABI (`ui_harness.rs`, `#5494`), running the full Dylint + static-lint loop is fast (`~12s` warm, `< 120s` hard ceiling). Every bug that slips past local verification is a signal to permanently strengthen our static proofs rather than merely patching one call site.
+
+### 4.1 Escape-to-Rule Trigger (Mandatory Lint & Attestation Escape Post-Mortem)
+
+Whenever **any** bug escapes local attestation or lint into CI, code review, or production — including during structural refactors (such as `#5511` typed tool objects) or cross-language Rust + Python changes — the agent MUST run a **Lint & Attestation Escape Post-Mortem** before closing the fix:
+
+1. **Fast Dylint (`dylints/soldr_dylints/`):** Could a Rust HIR/AST lint (compiled fast via precompiled nightly + `OrthogonalBatched` + `zccache`, proved via `ui_harness.rs`'s `compiletest_rs` `NeverColor` RED -> GREEN UI tests) have rejected this bug class at `soldr lint` / `./push` time?
+2. **Python AST / strict typing:** Could a Python AST/policy rule (`lint_stringly.py`, `env_access_ratchet.py`, `env_flag_boundary.py`), `# pyright: strict` (`basedpyright` / `pyrighter`), or `ci-lint py lint` have caught it locally?
+3. **Compile-time type/enum boundary:** Could parsing once at the edge into an exhaustive Rust enum/newtype/typed command object (`#5511`) or Python frozen `@dataclass` + plain `Enum` have made the invalid state unrepresentable?
+4. **Attestation domain-input closure:** Did an unverified file, transitive include, or stale base-SHA shortcut slip past `Ci-Proof:` v3 `domains:` / `GATE-022` / `rust/all/unchanged` (`#5584`)? If so, close the domain digester gap before closing the issue.
+
+### 4.2 Polyglot Compiler Scaling Ladder (Earliest, Fastest Proof First)
+
+Always enforce invariants at the **lowest level** that proves them cleanly at compile or lint time:
+
+| Level | Mechanism | When to use & proof requirement |
+|---|---|---|
+| **Level 1** | **Type system first** | Default choice. Encode closed sets and tool/command contracts in the type checker: Rust enums, newtypes, and typed tool/command objects (`#5511`, `TargetTriple`, `EnvKey`, structured `SoldrError` variants); Python frozen `@dataclass` + plain `Enum` + `# pyright: strict` (`reportMatchNotExhaustive=error`). |
+| **Level 2** | **Fast Dylint / Python AST lint rule** | Architectural or cross-module invariants that types alone cannot express. Add a lint in `dylints/soldr_dylints/` backed by deterministic `compiletest_rs` RED -> GREEN UI fixtures (routed through `dylints/soldr_dylints/src/ui_harness.rs` with `NeverColor`, never `dylint_testing`, per `OKF-009`), or a structured Python AST rule in `.github/scripts/` wired into `ci/local_gate.py`. |
+| **Level 3** | **Bidirectional ratchet (zero slack)** | Incremental burn-down of pre-existing debt. Ratchets must fail on **both** regressions and stale high ceilings (like `crates/soldr-cli/tests/guards/soldr_error_other_ratchet.rs`). Tighten ceilings on every burn-down; once a baseline hits `0`, delete the baseline JSON and flip to strict zero-tolerance mode (`BR-6`). |
+| **Level 4** | **Attestation scope / domain closure** | Whenever a changed file, script, manifest, or transitive include escapes `Ci-Proof:` v3 `domains:` / `GATE-022` / `rust/all/unchanged`, add it to the domain digester and add a deterministic unit test proving edits invalidate the proof. |
+| **Level 5** | **Bad-rule pruning (`BR-1..BR-8`) & `ci.yml` promotion** | Keep full lint latency `< 120s` (target `~12s` warm). Prune noisy (`> 2%` FP), slow, brittle-regex, or dead rules under `BR-1..BR-8`. Promote statically proved, fleet-applicable rules to `forge-ci/ci.yml` with a **`<= 6h` soak cap** (never 14-day runtime soaks) and delete the `soldr`-local duplicate upon graduation (`BR-3`). |
+
+### 4.3 Governance & Consent Alignment
+
+Classify every self-improvement under [`docs/CONSTITUTION.md`](CONSTITUTION.md) §1 (`POL-CONSENT-BOUNDARY`):
+
+- **Tier 1 (autonomous, zero consent prompt):** tightening existing ratchets, adding UI-tested Dylint or Python AST rules that close a live escaped bug class or enforce an already-documented policy, and closing `Ci-Proof:` v3 domain-input gaps.
+- **Tier 2 (developer consent required):** introducing genuinely new repo-wide bans not implied by existing policy, modifying workflow/trust/ruleset boundaries, or changing shipped defaults.
+
+---
+
+## 5. Decentralized Agent Docs & OKF Knowledge Bundle (`GEN-044`)
 
 Oversized root instruction files silently truncate in agent harnesses (~22 KiB–40 KiB), hiding rules placed past the fold. `forge-ci/ci.yml` `GEN-044` enforces:
 
@@ -100,12 +134,16 @@ See [`docs/knowledge/decentralized-agent-docs.md`](knowledge/decentralized-agent
 
 ---
 
-## 5. Local Verification Commands
+## 6. Local Verification Commands
 
 ```bash
 # Full local lint gate (Rust Clippy/Dylint, Python ruff/basedpyright, all static guards)
 soldr lint
 soldr lint gate run
+
+# Fast Python static & guard lanes (mirrors CI Lint)
+uv run --no-project --python 3.13 python ci/local_gate.py --lane py-static
+uv run --no-project --python 3.13 python ci/local_gate.py --lane guards
 
 # Individual zero-stringly & boundary guards
 uv run --no-project python .github/scripts/lint_stringly.py
