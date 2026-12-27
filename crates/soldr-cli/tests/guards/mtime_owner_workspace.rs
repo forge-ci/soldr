@@ -5,8 +5,8 @@
 //! `zccache::core::mtime::{stamp_mtime, stamp_recorded_mtime}`, not from a
 //! private `filetime` call, or the policy forks and cargo fingerprints drift
 //! between restore paths. This scans every `crates/*/src/**/*.rs` (production
-//! code only: `*tests.rs` files, `tests/` dirs and everything from the first
-//! `#[cfg(test)]` line on are skipped) for file-time setters, and fails on any
+//! code only: `*tests.rs` files, `tests/` dirs and `#[cfg(test)]`-annotated
+//! items are skipped) for file-time setters, and fails on any
 //! file that is not in [`ALLOWLIST`].
 //!
 //! The allowlist is for writers that touch something other than a compile
@@ -88,14 +88,13 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Production lines of a file: everything before the first `#[cfg(test)]`.
+/// Production lines of a file with `#[cfg(test)]` items stripped while
+/// preserving 1-based line numbers.
 fn setter_lines(body: &str) -> Vec<(usize, String)> {
+    let production = crate::cfg_test_strip::strip_cfg_test_items(body);
     let mut hits = Vec::new();
-    for (index, line) in body.lines().enumerate() {
+    for (index, line) in production.lines().enumerate() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("#[cfg(test)]") {
-            break;
-        }
         if trimmed.starts_with("//") {
             continue;
         }
@@ -104,6 +103,33 @@ fn setter_lines(body: &str) -> Vec<(usize, String)> {
         }
     }
     hits
+}
+
+#[test]
+fn setter_lines_scans_production_after_early_cfg_test_and_skips_test_mod() {
+    let body = "\
+#[cfg(test)]
+use filetime::set_file_mtime;
+
+#[cfg(test)]
+fn helper(p: &Path) {
+    let _ = set_file_mtime(p, mtime);
+}
+
+fn prod(p: &Path) {
+    let _ = set_file_mtime(p, mtime);
+}
+
+#[cfg(test)]
+mod tests {
+    fn t(p: &Path) {
+        let _ = set_file_mtime(p, mtime);
+    }
+}
+";
+    let hits = setter_lines(body);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].0, 10);
 }
 
 #[test]

@@ -13,16 +13,23 @@ use std::path::{Path, PathBuf};
 /// Per-crate ceilings for non-test `SoldrError::Other(` (and `Self::Other(` in
 /// `soldr-core`). Lower these numbers whenever sites are migrated; never raise
 /// them.
+///
+/// soldr#5500: replacing naive `body.find("#[cfg(test)]")` truncation with
+/// item-aware `strip_cfg_test_items` unmasked pre-existing production sites in
+/// files carrying early `#[cfg(test)]` items (`soldr-cli`: 678 -> 803,
+/// `soldr-fetch`: 131 -> 146). No new `SoldrError::Other` calls were added;
+/// these ceilings reflect the true zero-slack baseline and remain strictly
+/// shrink-only.
 const MAX_OTHER_PER_CRATE: &[(&str, usize)] = &[
     ("soldr-agent", 0),
     ("soldr-cache", 0),
-    ("soldr-cli", 678),
+    ("soldr-cli", 803),
     ("soldr-cli-build", 10),
     ("soldr-cli-diagnostics", 0),
     ("soldr-cli-remote", 0),
     ("soldr-core", 0),
     ("soldr-daemon", 0),
-    ("soldr-fetch", 131),
+    ("soldr-fetch", 146),
     ("soldr-nextest-wrapper", 0),
     ("soldr-platform", 0),
     ("soldr-ui", 0),
@@ -56,10 +63,7 @@ fn collect_production_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn count_other_occurrences(body: &str, count_self_other: bool) -> usize {
-    let prod = match body.find("#[cfg(test)]") {
-        Some(idx) => &body[..idx],
-        None => body,
-    };
+    let prod = crate::cfg_test_strip::strip_cfg_test_items(body);
     let mut total = 0usize;
     for line in prod.lines() {
         let trimmed = line.trim();
@@ -133,6 +137,14 @@ fn soldr_error_other_count_never_grows_and_soldr_core_stays_zero() {
 #[test]
 fn counter_ignores_comments_and_cfg_test_sections() {
     let snippet = r#"
+        #[cfg(test)]
+        use crate::test_helpers::{a, b};
+
+        #[cfg(test)]
+        fn helper() -> SoldrError {
+            SoldrError::Other("ignored helper".into())
+        }
+
         // SoldrError::Other("ignored comment")
         fn prod() -> SoldrError {
             SoldrError::Other("counted".into())

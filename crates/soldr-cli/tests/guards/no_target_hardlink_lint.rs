@@ -67,30 +67,11 @@ fn walk_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Lines before the trailing `#[cfg(test)] mod` that call `hard_link(`.
-/// The in-file test module convention is a trailing `#[cfg(test)]` module,
-/// so everything after it is test code. A `#[cfg(test)]` on any other item
-/// (a helper fn, a thread_local) does not end the production code.
+/// Non-test lines that call `hard_link(`, preserving 1-based line numbers.
 fn production_hard_link_lines(text: &str) -> Vec<usize> {
-    let lines: Vec<&str> = text.lines().collect();
-    let test_module_start = lines
-        .iter()
-        .enumerate()
-        .find(|(index, line)| {
-            line.trim() == "#[cfg(test)]"
-                && lines[index + 1..]
-                    .iter()
-                    .map(|next| next.trim())
-                    .find(|next| !next.is_empty() && !next.starts_with("#["))
-                    .is_some_and(|item| {
-                        item.starts_with("mod ")
-                            || item.starts_with("pub mod ")
-                            || item.starts_with("pub(crate) mod ")
-                    })
-        })
-        .map_or(lines.len(), |(index, _)| index);
-    lines[..test_module_start]
-        .iter()
+    let production = crate::cfg_test_strip::strip_cfg_test_items(text);
+    production
+        .lines()
         .enumerate()
         .filter(|(_, line)| {
             let line = line.trim_start();
@@ -101,14 +82,30 @@ fn production_hard_link_lines(text: &str) -> Vec<usize> {
         .collect()
 }
 
-/// A `#[cfg(test)]` on a single item (a test-only helper or thread_local)
-/// is not the trailing test module: production code after it must still be
-/// scanned. #5196 added such items to toolchain_store.rs, which hid its
-/// hard links and made the allowlist entry look stale.
+/// A `#[cfg(test)]` on a single item (a test-only helper, thread_local, or
+/// external `mod tests;`) strips only that item: production code after it must
+/// still be scanned, while calls inside `#[cfg(test)]` items/modules are skipped.
 #[test]
 fn a_cfg_test_item_does_not_hide_later_production_hard_links() {
-    let text = "#[cfg(test)]\nfn helper() {}\n\nfn store() {\n    fs::hard_link(a, b)?;\n}\n\n#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod tests;\nfn after() { fs::hard_link(c, d); }\n";
-    assert_eq!(production_hard_link_lines(text), vec![5]);
+    let text = "\
+#[cfg(test)]
+fn helper() { fs::hard_link(x, y); }
+
+fn store() {
+    fs::hard_link(a, b)?;
+}
+
+#[cfg(test)]
+#[path = \"x_tests.rs\"]
+mod tests;
+fn after() { fs::hard_link(c, d); }
+
+#[cfg(test)]
+mod inline_tests {
+    fn t() { fs::hard_link(e, f); }
+}
+";
+    assert_eq!(production_hard_link_lines(text), vec![5, 11]);
 }
 
 #[test]

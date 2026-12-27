@@ -76,12 +76,6 @@ const CLI_CRATES: &[&str] = &[
     "soldr-cli-remote",
 ];
 
-#[derive(Debug)]
-struct FunctionRange {
-    start: usize,
-    end: usize,
-}
-
 fn collect_rs_files(dir: &Path, files: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -93,112 +87,9 @@ fn collect_rs_files(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-fn matching_brace(source: &str, open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (offset, byte) in source[open..].bytes().enumerate() {
-        match byte {
-            b'{' => depth += 1,
-            b'}' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(open + offset);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn function_ranges(source: &str) -> Vec<FunctionRange> {
-    let mut ranges = Vec::new();
-    let mut search_from = 0;
-    while let Some(found) = source[search_from..].find("fn ") {
-        let start = search_from + found;
-        let after_fn = start + 3;
-        let Some(_name) = source[after_fn..]
-            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
-            .next()
-            .filter(|name| !name.is_empty())
-        else {
-            search_from = after_fn;
-            continue;
-        };
-        let Some(open_relative) = source[after_fn..].find('{') else {
-            break;
-        };
-        let open = after_fn + open_relative;
-        let Some(end) = matching_brace(source, open) else {
-            break;
-        };
-        ranges.push(FunctionRange {
-            start,
-            end: end + 1,
-        });
-        search_from = end + 1;
-    }
-    ranges
-}
-
-fn is_cfg_test_function(
-    source: &str,
-    functions: &[FunctionRange],
-    function: &FunctionRange,
-) -> bool {
-    let prior_end = functions
-        .iter()
-        .filter(|prior| prior.end <= function.start)
-        .map(|prior| prior.end)
-        .max()
-        .unwrap_or(0);
-    let item_prefix = &source[prior_end..function.start];
-    let Some((before_attribute, after_attribute)) = item_prefix.rsplit_once("#[cfg(test)]") else {
-        return false;
-    };
-    if !before_attribute
-        .rsplit_once('\n')
-        .map_or(before_attribute, |(_, line)| line)
-        .trim()
-        .is_empty()
-    {
-        return false;
-    }
-    let visibility = after_attribute.trim();
-    visibility.is_empty()
-        || visibility == "pub"
-        || (visibility.starts_with("pub(") && visibility.ends_with(')'))
-}
-
-fn cfg_test_module_ranges(source: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut search_from = 0;
-    while let Some(attribute) = source[search_from..].find("#[cfg(test)]") {
-        let attribute = search_from + attribute;
-        let Some(module) = source[attribute..].find("mod ") else {
-            break;
-        };
-        let module = attribute + module;
-        let Some(open_relative) = source[module..].find('{') else {
-            break;
-        };
-        let open = module + open_relative;
-        let Some(end) = matching_brace(source, open) else {
-            break;
-        };
-        ranges.push((open, end + 1));
-        search_from = end + 1;
-    }
-    ranges
-}
-
 fn validate_source(path: &str, source: &str) -> Result<(), Vec<String>> {
-    let functions = function_ranges(source);
-    let test_modules = cfg_test_module_ranges(source);
     let mut offenders = Vec::new();
-    let mut line_offset = 0usize;
-    for (line_number, raw_line) in source.split_inclusive('\n').enumerate() {
-        let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
-        let line = line.strip_suffix('\r').unwrap_or(line);
+    for (line_number, line) in source.lines().enumerate() {
         if line.contains(RETIRED_COMMENT_MARKER) {
             offenders.push(format!(
                 "{path}:{}: retired comment marker `{RETIRED_COMMENT_MARKER}` is forbidden; \
@@ -206,30 +97,22 @@ fn validate_source(path: &str, source: &str) -> Result<(), Vec<String>> {
                 line_number + 1
             ));
         }
-        let code = line.split_once("//").map_or(line, |(code, _)| code);
-        for opener in FORBIDDEN_OPENERS {
-            let Some(column) = code.find(opener) else {
-                continue;
-            };
-            if column > 0 {
-                let prev = code.as_bytes()[column - 1];
-                if prev.is_ascii_alphanumeric() || prev == b'_' {
+    }
+    let is_test_leaf = path.ends_with("/tests.rs") || path.ends_with("_tests.rs");
+    if !is_test_leaf {
+        let production = crate::cfg_test_strip::strip_cfg_test_items(source);
+        for (line_number, line) in production.lines().enumerate() {
+            let code = line.split_once("//").map_or(line, |(code, _)| code);
+            for opener in FORBIDDEN_OPENERS {
+                let Some(column) = code.find(opener) else {
                     continue;
+                };
+                if column > 0 {
+                    let prev = code.as_bytes()[column - 1];
+                    if prev.is_ascii_alphanumeric() || prev == b'_' {
+                        continue;
+                    }
                 }
-            }
-            let offset = line_offset + column;
-            let function = functions
-                .iter()
-                .find(|function| function.start <= offset && offset < function.end);
-            let in_test_source = path.ends_with("/tests.rs")
-                || path.ends_with("_tests.rs")
-                || test_modules
-                    .iter()
-                    .any(|(start, end)| *start <= offset && offset < *end);
-            let allowed = in_test_source
-                || function
-                    .is_some_and(|function| is_cfg_test_function(source, &functions, function));
-            if !allowed {
                 offenders.push(format!(
                     "{path}:{}: {opener} must use daemon IPC or `daemon::offline_state_db::*` \
                      with `RootOwnershipGuard::state_db_proof()`",
@@ -237,7 +120,6 @@ fn validate_source(path: &str, source: &str) -> Result<(), Vec<String>> {
                 ));
             }
         }
-        line_offset += raw_line.len();
     }
     if offenders.is_empty() {
         Ok(())
@@ -300,6 +182,8 @@ fn guard_rejects_split_openers_and_retired_comment_markers() {
          crate::daemon::db::get_build(&db_path, 1).unwrap(); }",
         "#[cfg(test)]\nconst TEST_ONLY: () = ();\nfn production() { \
          crate::daemon::db::get_build(&db_path, 1).unwrap(); }",
+        "#[cfg(test)]\nuse crate::foo::Bar;\nmod prod_submod { fn f() { \
+         crate::daemon::db::get_build(&db_path, 1).unwrap(); } }",
         "// #[cfg(test)]\nfn production() { \
          crate::daemon::db::get_build(&db_path, 1).unwrap(); }",
     ] {

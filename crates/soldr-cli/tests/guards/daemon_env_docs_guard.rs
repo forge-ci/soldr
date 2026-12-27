@@ -47,11 +47,9 @@ fn env_literal(line: &str) -> Option<&str> {
 }
 
 fn scan(text: &str, names: &mut BTreeSet<String>) {
+    let production = crate::cfg_test_strip::strip_cfg_test_items(text);
     let mut pending_decl = false;
-    for line in text.lines() {
-        if line.trim().starts_with("#[cfg(test)]") {
-            break;
-        }
+    for line in production.lines() {
         let is_decl = line.contains("const ") && line.contains("&str");
         if is_decl || pending_decl {
             if let Some(name) = env_literal(line) {
@@ -99,4 +97,25 @@ fn every_daemon_soldr_env_const_is_documented() {
         "undocumented soldr-daemon env vars: {missing:?}\n\
          document it in docs/API.md Environment Variables (and docs/DAEMON_TIMEOUTS.md if it is a timeout) -- soldr#3648"
     );
+}
+
+#[test]
+fn scan_finds_consts_after_early_cfg_test_and_skips_test_mod() {
+    let text = r#"
+#[cfg(test)]
+use crate::test_only::X;
+
+#[cfg(test)]
+const IGNORED_HELPER: &str = "SOLDR_ONLY_IN_TEST_ITEM";
+
+const PROD_VAR: &str = "SOLDR_REAL_DAEMON_VAR";
+
+#[cfg(test)]
+mod tests {
+    const IGNORED_MOD: &str = "SOLDR_ONLY_IN_TEST_MOD";
+}
+"#;
+    let mut names = BTreeSet::new();
+    scan(text, &mut names);
+    assert_eq!(names, BTreeSet::from(["SOLDR_REAL_DAEMON_VAR".to_string()]));
 }
