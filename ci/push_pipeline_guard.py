@@ -30,12 +30,15 @@ for _path in (_ROOT / "src", _CI_DIR):
 
 import fleet_patch_lease  # noqa: E402  # pylint: disable=wrong-import-position
 import pipeline_health  # noqa: E402  # pylint: disable=wrong-import-position
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitError,
+    GitOptions,
+    ProbeDeadline,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 GUARD_TIMEOUT_SECS = 5.0
 EXIT_ALLOW = 0
@@ -109,16 +112,11 @@ def is_pipeline_fix_branch(branch: str) -> bool:
 def current_branch(repo_root: Path) -> str:
     """Return the active git branch name, or empty string if unavailable."""
     try:
-        proc = run_captured(
-            ["git", "-C", str(repo_root), "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            check=False,
-        )
-    except (OSError, Exception):
+        return GitClient(
+            repo_root, GitOptions(deadline=ProbeDeadline.FAST)
+        ).current_branch()
+    except GitError:
         return ""
-    return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
 def should_skip_guard(

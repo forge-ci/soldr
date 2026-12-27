@@ -39,7 +39,6 @@ import argparse
 import ast
 import hashlib
 import re
-import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -57,9 +56,19 @@ from platform_cfg_boundary_ratchet import (  # noqa: E402  # pylint: disable=wro
     mask_comments_and_strings,
 )
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    DiffFilter,
+    DiffHead,
+    DiffStatusKind,
+    GitClient,
+    GitError,
+    LsFilesScope,
+    RepoRelPath,
+    Revision,
 )
 
 ADAPTERS = frozenset(
@@ -334,25 +343,26 @@ class InventoryRow:
     count: int
 
 
-def _run(args: list[str]) -> str:
-    return run_captured(args, check=True, capture_output=True, text=True).stdout
+def _git() -> GitClient:
+    return GitClient(Path.cwd())
 
 
 def changed_files(base: str) -> list[ChangedFile]:
     """Every added/modified/renamed file, with its base path when it has one."""
-    raw = _run(
-        ["git", "diff", "--name-status", "-M", "--diff-filter=AMR", base, "HEAD"]
+    entries = _git().diff_name_status(
+        Revision(base),
+        DiffHead(),
+        detect_renames=True,
+        diff_filter=DiffFilter.ADDED_MODIFIED_RENAMED,
     )
     pairs: list[ChangedFile] = []
-    for line in raw.splitlines():
-        fields = line.split("\t")
-        status = fields[0]
-        if status.startswith("R") and len(fields) == 3:
-            pairs.append(ChangedFile(fields[2], fields[1]))
-        elif status == "A" and len(fields) == 2:
-            pairs.append(ChangedFile(fields[1], None))
-        elif status == "M" and len(fields) == 2:
-            pairs.append(ChangedFile(fields[1], fields[1]))
+    for entry in entries:
+        if entry.status is DiffStatusKind.RENAMED and entry.baseline_path is not None:
+            pairs.append(ChangedFile(entry.path, entry.baseline_path))
+        elif entry.status is DiffStatusKind.ADDED:
+            pairs.append(ChangedFile(entry.path, None))
+        elif entry.status is DiffStatusKind.MODIFIED:
+            pairs.append(ChangedFile(entry.path, entry.path))
     return sorted(
         (pair for pair in pairs if is_scanned(pair.path)),
         key=lambda pair: (pair.path, pair.base_path or ""),
@@ -368,10 +378,10 @@ def read_worktree(path: str) -> str | None:
 
 def read_at_ref(ref: str, path: str) -> str | None:
     try:
-        blob = run_captured(
-            ["git", "show", f"{ref}:{path}"], check=True, capture_output=True
-        ).stdout
-    except subprocess.CalledProcessError:
+        blob = _git().show_bytes(Revision(ref), RepoRelPath(path))
+    except (GitError, ValueError):
+        return None
+    if blob is None:
         return None
     return blob.decode("utf-8", errors="replace")
 
@@ -392,7 +402,7 @@ def evaluate(base_ref: str, base_sha: str | None = None) -> Evaluation:
 
 
 def inventory() -> list[InventoryRow]:
-    tracked = _run(["git", "ls-files"]).splitlines()
+    tracked = _git().ls_files(LsFilesScope.TRACKED, nul_terminated=True)
     rows: list[InventoryRow] = []
     for path in tracked:
         if not is_scanned(path):

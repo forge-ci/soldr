@@ -37,7 +37,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_completeness  # noqa: E402 -- script-relative import
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GhOptions,
+    GitHubMutationClient,
+    GitHubReadClient,
+    GitRef,
+    MutationOutcome,
+    RepoSlug,
+    TagName,
+    from_completed_process_runner,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -60,7 +74,9 @@ def default_runner(args: Sequence[str]) -> subprocess.CompletedProcess:
 EXCERPT_CHARS = 500
 
 
-def gh_output_excerpt(completed: subprocess.CompletedProcess) -> str:
+def gh_output_excerpt(
+    completed: subprocess.CompletedProcess | MutationOutcome,
+) -> str:
     """One-line excerpt of a gh call's stderr (else stdout) for `::error::`.
 
     soldr#3385: the canned annotation used to drop gh's real reason
@@ -72,7 +88,7 @@ def gh_output_excerpt(completed: subprocess.CompletedProcess) -> str:
     return flat[:EXCERPT_CHARS] if flat else "<no output>"
 
 
-def gh_output_block(completed: subprocess.CompletedProcess) -> str:
+def gh_output_block(completed: subprocess.CompletedProcess | MutationOutcome) -> str:
     """Markdown block with gh's full captured output for the step summary."""
     return "\n".join(
         [
@@ -214,26 +230,30 @@ def write_output(name: str, value: str) -> None:
         handle.write(f"{name}={value}\n")
 
 
+@dataclass(frozen=True)
+class _GhClients:
+    read: GitHubReadClient
+    mutate: GitHubMutationClient
+
+
+def _gh_clients(repo: str, run: Runner) -> _GhClients:
+    options = GhOptions(repo=RepoSlug.parse(repo))
+    transport = from_completed_process_runner(retrying(logged(run)))
+    return _GhClients(
+        read=GitHubReadClient(options, transport=transport),
+        mutate=GitHubMutationClient(options, transport=transport),
+    )
+
+
 def ensure_tag(repo: str, tag: str, sha: str, run: Runner) -> int:
     """Create `tag` at `sha` unless it already exists."""
-    run = retrying(logged(run))
-    if run(["gh", "api", f"repos/{repo}/git/refs/tags/{tag}"]).returncode == 0:
+    clients = _gh_clients(repo, run)
+    typed_tag = TagName(tag)
+    if clients.read.tag_ref_exists(typed_tag):
         print(f"tag {tag} already exists - skipping create")
         return 0
-    created = run(
-        [
-            "gh",
-            "api",
-            f"repos/{repo}/git/refs",
-            "-X",
-            "POST",
-            "-f",
-            f"ref=refs/tags/{tag}",
-            "-f",
-            f"sha={sha}",
-        ]
-    )
-    if created.returncode == 0:
+    created = clients.mutate.create_tag_ref(typed_tag, GitRef(sha))
+    if created.ok:
         return 0
     print(
         f"::error::GITHUB_TOKEN could not create tag {tag} via /git/refs. "
@@ -247,14 +267,15 @@ def create_draft_release(
     repo: str, tag: str, sha: str, *, run_id: str, dist: Path, run: Runner
 ) -> int:
     """Create the draft release, or re-upload assets if it already exists."""
-    assets = release_assets(dist)
-    run = retrying(logged(run))
-    if run(["gh", "release", "view", tag, "--repo", repo]).returncode == 0:
+    asset_paths = tuple(Path(item) for item in release_assets(dist))
+    clients = _gh_clients(repo, run)
+    typed_tag = TagName(tag)
+    if clients.read.release_exists(typed_tag):
         print(f"release {tag} already exists; uploading/replacing assets")
-        uploaded = run(
-            ["gh", "release", "upload", tag, *assets, "--repo", repo, "--clobber"]
+        uploaded = clients.mutate.upload_release_assets(
+            typed_tag, asset_paths, clobber=True
         )
-        if uploaded.returncode != 0:
+        if not uploaded.ok:
             # The inline version failed here too -- `set -e` aborted the step
             # on a non-zero `gh release upload`, so `created=true` was never
             # written. What it did not do was say anything: the step died with
@@ -273,24 +294,15 @@ def create_draft_release(
         write_output("created", "true")
         return 0
 
-    created = run(
-        [
-            "gh",
-            "release",
-            "create",
-            tag,
-            *assets,
-            "--repo",
-            repo,
-            "--draft",
-            "--generate-notes",
-            "--target",
-            sha,
-            "--title",
-            tag,
-        ]
+    created = clients.mutate.create_release(
+        typed_tag,
+        title=tag,
+        target_sha=GitRef(sha),
+        assets=asset_paths,
+        draft=True,
+        generate_notes=True,
     )
-    if created.returncode == 0:
+    if created.ok:
         write_output("created", "true")
         return 0
     write_output("created", "false")
@@ -334,10 +346,9 @@ def publish_release(
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
-    published = retrying(logged(run))(
-        ["gh", "release", "edit", tag, "--repo", repo, "--draft=false"]
-    )
-    if published.returncode == 0:
+    clients = _gh_clients(repo, run)
+    published = clients.mutate.publish_release(TagName(tag))
+    if published.ok:
         return 0
     print(
         f"::error::could not publish the draft GitHub release {tag}. "

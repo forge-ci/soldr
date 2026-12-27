@@ -685,14 +685,14 @@ def test_embedded_rust_paths_uses_bounded_batch_git_calls(
     entries = pilot._ls_tree(repo, head)
 
     git_calls: list[list[str]] = []
-    real_run_captured = pilot.run_captured
+    real_transport = pilot._git_transport
 
-    def spy_run_captured(args: object, *a: object, **kw: object) -> object:
-        if isinstance(args, list):
-            git_calls.append([str(part) for part in args])
-        return real_run_captured(args, *a, **kw)
+    def spy_transport(plan: object) -> object:
+        argv = getattr(plan, "argv", ())
+        git_calls.append([str(part) for part in argv])
+        return real_transport(plan)
 
-    monkeypatch.setattr(pilot, "run_captured", spy_run_captured)
+    monkeypatch.setattr(pilot, "_git_transport", spy_transport)
     embedded = pilot._embedded_rust_paths(repo, head, entries)
 
     assert embedded == frozenset(

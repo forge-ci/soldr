@@ -76,7 +76,19 @@ from enum import Enum
 from pathlib import Path
 from typing import assert_never, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_ROOT / "src", _ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitError,
+    GitRemoteClient,
+    RefSpec,
+    RemoteName,
+    Revision,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
@@ -807,24 +819,14 @@ def _git_dir() -> Path | None:
     the right place to keep gate state. None when git cannot answer or names
     no existing directory -- not a repository, or git is absent.
     """
-    proc = run_captured(["git", "rev-parse", "--git-dir"])
-    if proc.returncode != 0:
-        return None
-    first = next((ln.strip() for ln in proc.output.splitlines() if ln.strip()), "")
-    if not first:
-        return None
-    path = Path(first)
-    if not path.is_absolute():
-        path = ROOT / path
-    path = path.resolve()
-    return path if path.is_dir() else None
+    return GitClient(ROOT).git_dir()
 
 
 def _head_sha() -> str:
-    proc = run_captured(["git", "rev-parse", "HEAD"])
-    if proc.returncode != 0:
+    try:
+        return GitClient(ROOT).rev_parse(Revision("HEAD"))
+    except GitError:
         return ""
-    return next((ln.strip() for ln in proc.output.splitlines() if ln.strip()), "")
 
 
 def _prepare_log_dir_detail() -> PreparedLogDir:
@@ -1083,13 +1085,19 @@ def _fetch_base() -> None:
     output is captured to a file and forwarded only on failure, not
     swallowed (soldr#3389) and not piped (zackees/ci.yml PY-003)."""
     ref = _base_ref().removeprefix("origin/")
-    proc = run_captured(["git", "fetch", "--no-tags", "--quiet", "origin", ref])
+    try:
+        proc = GitRemoteClient(ROOT).fetch_ref(RemoteName("origin"), RefSpec(ref))
+    except (GitError, ValueError) as exc:
+        print(f"note: git fetch origin {ref} failed: {exc}", file=sys.stderr)
+        return
     if proc.returncode != 0:
         print(
             f"note: git fetch origin {ref} failed (exit {proc.returncode}):",
             file=sys.stderr,
         )
-        print(proc.output.rstrip(), file=sys.stderr)
+        detail = (proc.stderr or proc.stdout).rstrip()
+        if detail:
+            print(detail, file=sys.stderr)
 
 
 def report_results(
@@ -1152,10 +1160,10 @@ def lint_base(
     event: GitHubEvent = GitHubEvent.NONE,
 ) -> str | None:
     if signed_main:
-        parent = run_captured(["git", "rev-parse", "HEAD^"])
-        if parent.returncode:
-            raise ValueError(parent.output.strip())
-        return parent.output.strip()
+        try:
+            return GitClient(ROOT).rev_parse(Revision("HEAD^"))
+        except GitError as exc:
+            raise ValueError(exc.detail) from exc
     if base_ref is not None:
         return base_ref
     if event is GitHubEvent.MERGE_GROUP:
@@ -1163,10 +1171,10 @@ def lint_base(
         # the merge-queue base SHA (or HEAD^ fallback) before landing on main.
         if merge_base := _merge_group_base_sha():
             return merge_base
-        parent = run_captured(["git", "rev-parse", "HEAD^"])
-        if parent.returncode == 0 and parent.output.strip():
-            return parent.output.strip()
-        return "HEAD~1"
+        try:
+            return GitClient(ROOT).rev_parse(Revision("HEAD^"))
+        except GitError:
+            return "HEAD~1"
     return None
 
 

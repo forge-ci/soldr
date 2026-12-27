@@ -31,9 +31,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT / "src", _REPO_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    LsFilesScope,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -230,15 +234,11 @@ def python_in_scope(rel_path: str) -> bool:
 
 def tracked_python_sources(root: Path = REPO_ROOT) -> list[str]:
     """Tracked and untracked-non-ignored Python files under PYTHON_SCOPE."""
-    proc = run_captured(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-        cwd=root,
-        capture_stdout=True,
-        text=True,
-        check=True,
+    entries = GitClient(root).ls_files(
+        LsFilesScope.TRACKED_AND_UNTRACKED, nul_terminated=True
     )
     out: list[str] = []
-    for rel in sorted(set(proc.stdout.split("\0"))):
+    for rel in sorted(set(entries)):
         if not python_in_scope(rel):
             continue
         full = root / rel

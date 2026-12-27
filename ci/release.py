@@ -46,8 +46,37 @@ from enum import Enum
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
+for _p in (ROOT / "src", ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 # pylint: disable-next=wrong-import-position
+from _tools import (  # noqa: E402 -- source-relative bootstrap
+    CommitId,
+    GhOptions,
+    GitClient,
+    GitError,
+    GitHubError,
+    GitHubMutationClient,
+    GitHubReadClient,
+    GitOptions,
+    GitRef,
+    GitRemoteClient,
+    IssueNumber,
+    IssueStateFilter,
+    JobRecord,
+    OptionalLocks,
+    RemoteName,
+    RepoRelPath,
+    RepoSlug,
+    Revision,
+    RunId,
+    TagName,
+    WorkflowEventFilter,
+    WorkflowFile,
+    WorkflowInput,
+    from_completed_process_runner,
+)
+
 from soldr._process import run_captured  # noqa: E402 -- source-relative bootstrap
 
 _GATE_SPEC = importlib.util.spec_from_file_location(
@@ -140,24 +169,70 @@ def default_runner(argv: Sequence[str]) -> subprocess.CompletedProcess:
     return run_captured(list(argv), capture_output=True, text=True, check=False)
 
 
-def _ok(run: Runner, argv: Sequence[str]) -> str:
-    completed = run(argv)
-    if completed.returncode != 0:
-        raise ReleaseError(
-            f"`{' '.join(argv[:4])}` failed: {(completed.stderr or completed.stdout).strip()}"
-        )
-    return completed.stdout
+def _git_client(run: Runner) -> GitClient:
+    return GitClient(
+        ROOT,
+        GitOptions(locks=OptionalLocks.GIT_DEFAULT),
+        transport=from_completed_process_runner(run),
+    )
+
+
+def _git_remote_client(run: Runner) -> GitRemoteClient:
+    return GitRemoteClient(
+        ROOT,
+        GitOptions(locks=OptionalLocks.GIT_DEFAULT),
+        transport=from_completed_process_runner(run),
+    )
+
+
+def _gh_read_client(run: Runner) -> GitHubReadClient:
+    return GitHubReadClient(
+        GhOptions(repo=RepoSlug.parse(REPO)),
+        transport=from_completed_process_runner(run),
+    )
+
+
+def _gh_mutation_client(run: Runner) -> GitHubMutationClient:
+    return GitHubMutationClient(
+        GhOptions(repo=RepoSlug.parse(REPO)),
+        transport=from_completed_process_runner(run),
+    )
+
+
+class _GateJobWire(dict[str, str]):
+    """Wire-boundary job dict passed to ``release_full_ci_gate.jobs_prove_full_ci``."""
+
+
+# stringly: edge
+def _job_to_gate_wire(job: JobRecord) -> _GateJobWire:
+    return _GateJobWire(
+        {
+            "name": job.name,
+            "status": job.status.value,
+            "conclusion": job.conclusion.value,
+        }
+    )
 
 
 def validate_sha(sha: str, run: Runner) -> None:
     if not SHA.fullmatch(sha):
         raise ReleaseError("candidate SHA must be a full 40-character lowercase commit")
-    if run(["git", "merge-base", "--is-ancestor", sha, "origin/main"]).returncode != 0:
+    try:
+        is_anc = _git_client(run).is_ancestor(Revision(sha), Revision("origin/main"))
+    except GitError as exc:
+        raise ReleaseError(str(exc)) from exc
+    if not is_anc:
         raise ReleaseError(f"{sha} is not reachable from origin/main (fetch first?)")
 
 
 def version_at(sha: str, run: Runner) -> str:
-    manifest = tomllib.loads(_ok(run, ["git", "show", f"{sha}:Cargo.toml"]))
+    try:
+        raw = _git_client(run).show_text(Revision(sha), RepoRelPath("Cargo.toml"))
+    except GitError as exc:
+        raise ReleaseError(str(exc)) from exc
+    if raw is None:
+        raise ReleaseError(f"failed to read Cargo.toml at {sha}")
+    manifest = tomllib.loads(raw)
     version = manifest.get("workspace", {}).get("package", {}).get("version")
     if not isinstance(version, str):
         raise ReleaseError(
@@ -168,53 +243,42 @@ def version_at(sha: str, run: Runner) -> str:
 
 def tagged_sha(tag: str, run: Runner) -> str | None:
     """The commit `tag` points at on origin, or None when it does not exist."""
-    out = _ok(
-        run,
-        [
-            "git",
-            "ls-remote",
-            "--tags",
-            "origin",
-            f"refs/tags/{tag}^{{}}",
-            f"refs/tags/{tag}",
-        ],
-    )
-    lines = [line.split() for line in out.splitlines() if line.strip()]
-    peeled = [sha for sha, ref in lines if ref.endswith("^{}")]
-    direct = [sha for sha, ref in lines if not ref.endswith("^{}")]
-    found = peeled or direct
-    return found[0] if found else None
+    try:
+        oid = _git_remote_client(run).ls_remote_tag(RemoteName("origin"), TagName(tag))
+    except (GitError, ValueError) as exc:
+        raise ReleaseError(str(exc)) from exc
+    return oid.value if oid is not None else None
+
+
+# stringly: edge
+def _map_run_status(status: object) -> RunStatus:
+    return parse_run_status(getattr(status, "value", ""))
+
+
+# stringly: edge
+def _map_run_conclusion(conclusion: object) -> RunConclusion:
+    return parse_run_conclusion(getattr(conclusion, "value", ""))
 
 
 def ci_full_runs(sha: str, run: Runner) -> list[CiRun]:
     """`CI full <sha>` workflow_dispatch runs of ci.yml, newest first."""
-    out = _ok(
-        run,
-        [
-            "gh",
-            "run",
-            "list",
-            "--repo",
-            REPO,
-            "--workflow",
-            CI_WORKFLOW,
-            "--event",
-            "workflow_dispatch",
-            "--limit",
-            "50",
-            "--json",
-            "databaseId,displayTitle,status,conclusion,createdAt",
-        ],
-    )
+    try:
+        summaries = _gh_read_client(run).list_workflow_runs(
+            WorkflowFile(CI_WORKFLOW),
+            event=WorkflowEventFilter.WORKFLOW_DISPATCH,
+            limit=50,
+        )
+    except GitHubError as exc:
+        raise ReleaseError(str(exc)) from exc
     return [
         CiRun(
-            int(item["databaseId"]),
-            parse_run_status(item["status"]),
-            parse_run_conclusion(item.get("conclusion") or ""),
-            item.get("createdAt") or "",
+            item.run_id,
+            _map_run_status(item.status),
+            _map_run_conclusion(item.conclusion),
+            item.created_at,
         )
-        for item in json.loads(out)
-        if item.get("displayTitle") == f"CI full {sha}"
+        for item in summaries
+        if item.display_title == f"CI full {sha}"
     ]
 
 
@@ -225,24 +289,19 @@ def ci_run_proves(ci: CiRun, run: Runner) -> bool:
         return True
     if ci.conclusion not in (RunConclusion.EMPTY, RunConclusion.CANCELLED):
         return False
-    out = _ok(
-        run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"]
-    )
-    return GATE.jobs_prove_full_ci(json.loads(out).get("jobs", []))
+    try:
+        jobs = _gh_read_client(run).view_run_jobs(RunId(ci.run_id))
+    except GitHubError as exc:
+        raise ReleaseError(str(exc)) from exc
+    return GATE.jobs_prove_full_ci([_job_to_gate_wire(job) for job in jobs])
 
 
 def _job_conclusions(ci: CiRun, run: Runner) -> list[RunConclusion]:
-    out = _ok(
-        run, ["gh", "run", "view", str(ci.run_id), "--repo", REPO, "--json", "jobs"]
-    )
-    jobs: object = json.loads(out).get("jobs", [])
-    if not isinstance(jobs, list):
-        return []
-    return [
-        parse_run_conclusion(str(job.get("conclusion") or ""))
-        for job in jobs
-        if isinstance(job, dict)
-    ]
+    try:
+        jobs = _gh_read_client(run).view_run_jobs(RunId(ci.run_id))
+    except GitHubError as exc:
+        raise ReleaseError(str(exc)) from exc
+    return [_map_run_conclusion(job.conclusion) for job in jobs]
 
 
 def _run_age_secs(ci: CiRun, now: datetime) -> float | None:
@@ -300,45 +359,30 @@ def plan_start(sha: str, run: Runner, now: datetime | None = None) -> Plan:
 
 
 def execute(plan: Plan, sha: str, run: Runner) -> str:
-    if plan.action is PlanAction.DISPATCH_RELEASE:
-        _ok(
-            run,
-            [
-                "gh",
-                "workflow",
-                "run",
-                RELEASE_WORKFLOW,
-                "--repo",
-                REPO,
-                "--ref",
-                "main",
-                "-f",
-                f"candidate_sha={sha}",
-                "-f",
-                f"full_ci_run_id={plan.detail}",
-            ],
+    gh_mut = _gh_mutation_client(run)
+    try:
+        if plan.action is PlanAction.DISPATCH_RELEASE:
+            gh_mut.dispatch_workflow(
+                WorkflowFile(RELEASE_WORKFLOW),
+                GitRef("main"),
+                inputs=(
+                    WorkflowInput("candidate_sha", CommitId(sha).value),
+                    WorkflowInput("full_ci_run_id", plan.detail),
+                ),
+            )
+            return f"dispatched {RELEASE_WORKFLOW} for v{plan.version} with full CI run {plan.detail}"
+        if plan.action is PlanAction.WAIT_FOR_CI:
+            return (
+                f"full CI run {plan.detail} for {sha} is still running; "
+                "run `start` again once it succeeds"
+            )
+        gh_mut.dispatch_workflow(
+            WorkflowFile(CI_WORKFLOW),
+            GitRef("main"),
+            inputs=(WorkflowInput("candidate_sha", CommitId(sha).value),),
         )
-        return f"dispatched {RELEASE_WORKFLOW} for v{plan.version} with full CI run {plan.detail}"
-    if plan.action is PlanAction.WAIT_FOR_CI:
-        return (
-            f"full CI run {plan.detail} for {sha} is still running; "
-            "run `start` again once it succeeds"
-        )
-    _ok(
-        run,
-        [
-            "gh",
-            "workflow",
-            "run",
-            CI_WORKFLOW,
-            "--repo",
-            REPO,
-            "--ref",
-            "main",
-            "-f",
-            f"candidate_sha={sha}",
-        ],
-    )
+    except (GitHubError, ValueError) as exc:
+        raise ReleaseError(str(exc)) from exc
     return f"dispatched full CI for v{plan.version} at {sha}; run `start` again once it succeeds"
 
 
@@ -373,56 +417,26 @@ def attempt_directive(version: str, sha: str, targets: list[str]) -> str:
 def find_or_open_attempt(version: str, sha: str, run: Runner) -> int:
     """The open attempt issue for (version, SHA), opened when there is none."""
     title = attempt_title(version, sha)
+    gh_read = _gh_read_client(run)
     # soldr#5397: query recent open issues directly before falling back to
     # GitHub Search (`--search`), whose indexing lag can miss a freshly opened
     # attempt and otherwise create duplicates.
-    for query in (
-        [
-            "gh",
-            "issue",
-            "list",
-            "--repo",
-            REPO,
-            "--state",
-            "open",
-            "--limit",
-            "100",
-            "--json",
-            "number,title",
-        ],
-        [
-            "gh",
-            "issue",
-            "list",
-            "--repo",
-            REPO,
-            "--state",
-            "open",
-            "--search",
-            f'"{title}" in:title',
-            "--json",
-            "number,title",
-        ],
-    ):
-        out = _ok(run, query)
-        for item in json.loads(out):
-            if item.get("title") == title:
-                return int(item["number"])
-    url = _ok(
-        run,
-        [
-            "gh",
-            "issue",
-            "create",
-            "--repo",
-            REPO,
-            "--title",
-            title,
-            "--body",
-            attempt_directive(version, sha, release_targets()),
-        ],
-    ).strip()
-    return int(url.rsplit("/", 1)[-1])
+    try:
+        for item in gh_read.list_issues(state=IssueStateFilter.OPEN, limit=100):
+            if item.title == title:
+                return item.number
+        for item in gh_read.list_issues(
+            state=IssueStateFilter.OPEN, limit=None, search=f'"{title}" in:title'
+        ):
+            if item.title == title:
+                return item.number
+        created = _gh_mutation_client(run).create_issue(
+            title=title,
+            body=attempt_directive(version, sha, release_targets()),
+        )
+    except GitHubError as exc:
+        raise ReleaseError(str(exc)) from exc
+    return created.value
 
 
 class ReleaseTargetStatus(Enum):
@@ -454,19 +468,12 @@ def release_targets() -> list[str]:
 
 def record_transition(issue: int, message: str, run: Runner) -> None:
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    _ok(
-        run,
-        [
-            "gh",
-            "issue",
-            "comment",
-            str(issue),
-            "--repo",
-            REPO,
-            "--body",
-            f"`{stamp}` {message}",
-        ],
-    )
+    try:
+        _gh_mutation_client(run).comment_issue(
+            IssueNumber(issue), f"`{stamp}` {message}"
+        )
+    except (GitHubError, ValueError) as exc:
+        raise ReleaseError(str(exc)) from exc
 
 
 # stringly: edge

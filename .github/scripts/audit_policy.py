@@ -35,12 +35,19 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 # File-backed capture (PY-003): no capture-then-wait through a pipe.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_ROOT / "src", _ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    DiffHead,
+    GitClient,
+    GitError,
+    Revision,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 AUDIT_COMMAND = ("soldr", "cargo", "audit")
 
@@ -52,24 +59,19 @@ def is_dependency_manifest(path: str) -> bool:
 
 def changed_paths(base_ref: str) -> list[str] | None:
     """Paths changed since the merge base with `base_ref`, or None on error."""
-
+    git = GitClient(Path.cwd())
     try:
-        merge_base = run_captured(
-            ["git", "merge-base", base_ref, "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        diff = run_captured(
-            ["git", "diff", "--no-renames", "--name-only", merge_base, "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-    except (OSError, subprocess.CalledProcessError) as exc:
+        merge_base = git.merge_base(Revision(base_ref), Revision("HEAD"))
+        paths = git.diff_paths(
+            Revision(merge_base.value),
+            DiffHead(),
+            nul_terminated=True,
+            no_renames=True,
+        )
+    except (GitError, ValueError) as exc:
         print(f"audit policy: cannot diff against {base_ref}: {exc}", file=sys.stderr)
         return None
-    return [line for line in diff.splitlines() if line.strip()]
+    return list(paths)
 
 
 def finding_blocks(event: str | None, changed: Sequence[str] | None) -> bool:
