@@ -16,6 +16,7 @@ pub mod dylint;
 pub mod git;
 pub mod rustc;
 pub mod rustup;
+pub mod tailscale;
 
 /// How a toolchain-family child resolves `RUSTUP_HOME` and `CARGO_HOME`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

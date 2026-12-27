@@ -2,9 +2,7 @@
 //! from `main.rs` as part of issue #339.
 
 use crate::cache::print_json;
-use crate::core::{
-    command_output_with_timeout, suppress_windows_console_window, SoldrError, SoldrPaths,
-};
+use crate::core::{command_output_with_timeout, SoldrError, SoldrPaths};
 use crate::defender_probe::{self, DefenderProbeState, DefenderVerdict, SCANNED_THRESHOLD_MS};
 #[cfg(test)]
 use crate::doctor_cook::fmt_bytes;
@@ -133,7 +131,7 @@ struct DoctorSoldrDebugInfo {
 /// Implementation of `soldr doctor`. Read-only — never invokes
 /// `rustup component add` / `target add` / `toolchain install`.
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
-pub(crate) fn run_doctor(
+pub(crate) async fn run_doctor(
     json: bool,
     refresh_defender_probe: bool,
     remove_shadowing_shim: bool,
@@ -159,7 +157,7 @@ pub(crate) fn run_doctor(
     // suspects — the Defender probe shells out to PowerShell on Windows, and
     // the cook stats dial the daemon (the very endpoint the flaky test is
     // named for) — so each reports its own completion under the trace.
-    let bundle = collect_zccache_bundle()?;
+    let bundle = collect_zccache_bundle().await?;
     crate::startup_trace::phase(crate::startup_trace::phase::DOCTOR_ZCCACHE_BUNDLE);
     let soldr_debug_info = collect_soldr_debug_info();
     crate::startup_trace::phase(crate::startup_trace::phase::DOCTOR_DEBUG_INFO);
@@ -523,13 +521,13 @@ fn format_age(probed_at_unix: u64) -> String {
 /// compile caching runs through the soldr-daemon embedded service — so
 /// this reports the compiled-in backend + version plus an advisory scan
 /// for standalone-zccache leftovers that should not exist on a soldr box.
-fn collect_zccache_bundle() -> Result<DoctorZccache, SoldrError> {
+async fn collect_zccache_bundle() -> Result<DoctorZccache, SoldrError> {
     let paths = SoldrPaths::new()?;
     Ok(DoctorZccache {
         backend: "embedded",
         version: zccache::core::VERSION,
         stale_runtime_binaries: scan_stale_runtime_binaries(),
-        standalone_daemon_processes: scan_standalone_daemon_processes(),
+        standalone_daemon_processes: scan_standalone_daemon_processes().await,
         maintenance: crate::daemon::maintenance::read_status(&paths),
     })
 }
@@ -587,16 +585,16 @@ fn scan_stale_runtime_binaries_in(root: &Path) -> Vec<String> {
 /// Best-effort scan for running `zccache-daemon*` processes
 /// (soldr#1467). Honors [`SOLDR_TEST_PROCESS_LIST_FILE_ENV`]; real-scan
 /// failures are silent (empty vec) — the probe is advisory.
-fn scan_standalone_daemon_processes() -> Vec<String> {
+async fn scan_standalone_daemon_processes() -> Vec<String> {
     if let Some(file) = crate::core::EnvKey::SoldrTestProcessListFile.get_os() {
         return std::fs::read_to_string(file)
             .map(|text| parse_pid_name_lines(&text))
             .unwrap_or_default();
     }
-    real_process_scan().unwrap_or_default()
+    real_process_scan().await.unwrap_or_default()
 }
 
-fn real_process_scan() -> Option<Vec<String>> {
+async fn real_process_scan() -> Option<Vec<String>> {
     // Prefer the in-process OS snapshot over shelling out to `tasklist`/`ps`:
     // on Windows ARM64 runners, `tasklist /FO CSV /NH` regularly takes 18-57 s
     // and times out `soldr doctor --json`.
@@ -607,27 +605,24 @@ fn real_process_scan() -> Option<Vec<String>> {
                 .collect(),
         );
     }
-    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
-        let mut command = std::process::Command::new("tasklist");
-        command.args(["/FO", "CSV", "/NH"]);
-        suppress_windows_console_window(&mut command);
-        let output = command_output_with_timeout(&mut command, "tasklist /FO CSV /NH").ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        Some(parse_tasklist_csv(&String::from_utf8_lossy(&output.stdout)))
-    } else {
-        let mut command = std::process::Command::new("ps");
-        command.args(["-eo", "pid=,comm="]);
-        suppress_windows_console_window(&mut command);
-        let output = command_output_with_timeout(&mut command, "ps -eo pid=,comm=").ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        Some(parse_pid_name_lines(&String::from_utf8_lossy(
-            &output.stdout,
-        )))
-    }
+    let client = crate::platform::ops::process::ProcessOpsClient::new();
+    fallback_process_scan_with(crate::platform::host::facts::os(), &client).await
+}
+
+async fn fallback_process_scan_with<R: crate::platform::ops::CommandRunner + 'static>(
+    os: crate::platform::host::facts::HostOs,
+    client: &crate::platform::ops::process::ProcessOpsClient<R>,
+) -> Option<Vec<String>> {
+    let rows = match os {
+        crate::platform::host::facts::HostOs::Windows => client.windows_tasklist().await.ok()?,
+        crate::platform::host::facts::HostOs::Linux
+        | crate::platform::host::facts::HostOs::MacOs => client.unix_process_table().await.ok()?,
+    };
+    Some(
+        rows.into_iter()
+            .filter_map(|entry| daemon_process_entry(&entry.pid.get().to_string(), &entry.name))
+            .collect(),
+    )
 }
 
 /// Format one matching process row; `None` when the image name is not
@@ -651,16 +646,13 @@ fn parse_pid_name_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parse `tasklist /FO CSV /NH` output (Windows): quoted CSV rows with
-/// the image name first and the PID second.
+/// Parse `tasklist /FO CSV /NH` output (Windows): delegates CSV decoding to
+/// `soldr-platform` and filters to standalone zccache daemons.
+#[cfg(test)]
 fn parse_tasklist_csv(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|line| {
-            let mut fields = line.trim().trim_matches('"').split("\",\"");
-            let name = fields.next()?;
-            let pid = fields.next()?;
-            daemon_process_entry(pid, name)
-        })
+    crate::platform::ops::process::parse_windows_tasklist_csv(text)
+        .into_iter()
+        .filter_map(|entry| daemon_process_entry(&entry.pid.get().to_string(), &entry.name))
         .collect()
 }
 

@@ -66,6 +66,14 @@ fn stale_runtime_binaries_env_seam_overrides_root() {
     );
 }
 
+fn block_on_single_thread<F: std::future::Future>(future: F) -> F::Output {
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("single-thread tokio runtime");
+    rt.block_on(future)
+}
+
 // soldr#1467: the `SOLDR_TEST_PROCESS_LIST_FILE` seam replaces the
 // real process scan; only `zccache-daemon*` image names match.
 #[test]
@@ -84,7 +92,7 @@ fn process_list_seam_reports_daemon_rows() {
         list.as_os_str(),
     );
     assert_eq!(
-        scan_standalone_daemon_processes(),
+        block_on_single_thread(scan_standalone_daemon_processes()),
         vec![
             "zccache-daemon.99 (pid 4242)".to_string(),
             "zccache-daemon.5.exe (pid 12)".to_string(),
@@ -110,7 +118,54 @@ fn standalone_zccache_probe_clean_baseline_is_empty() {
         list.as_os_str(),
     );
     assert!(scan_stale_runtime_binaries().is_empty());
-    assert!(scan_standalone_daemon_processes().is_empty());
+    assert!(block_on_single_thread(scan_standalone_daemon_processes()).is_empty());
+}
+
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn fallback_process_scan_routes_through_process_ops_client() {
+    use std::sync::Arc;
+
+    use crate::platform::host::facts::HostOs;
+    use crate::platform::ops::process::ProcessOpsClient;
+    use crate::platform::ops::{CommandError, CommandOutput, CommandRunner, InvocationPlan};
+
+    struct StubRunner {
+        plans: Mutex<Vec<InvocationPlan>>,
+        stdout: Vec<u8>,
+    }
+
+    impl CommandRunner for StubRunner {
+        fn execute(&self, plan: &InvocationPlan) -> Result<CommandOutput, CommandError> {
+            self.plans.lock().unwrap().push(plan.clone());
+            Ok(CommandOutput {
+                exit_code: Some(0),
+                stdout: self.stdout.clone(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    let win_runner = Arc::new(StubRunner {
+        plans: Mutex::new(Vec::new()),
+        stdout: b"\"zccache-daemon.1.exe\",\"4567\",\"Console\",\"1\",\"10 K\"\r\n\"cargo.exe\",\"99\",\"Console\",\"1\",\"5 K\"\r\n".to_vec(),
+    });
+    let win_client = ProcessOpsClient::with_runner(Arc::clone(&win_runner));
+    let win_rows = fallback_process_scan_with(HostOs::Windows, &win_client)
+        .await
+        .unwrap();
+    assert_eq!(win_rows, vec!["zccache-daemon.1.exe (pid 4567)"]);
+    assert_eq!(win_runner.plans.lock().unwrap()[0].program(), "tasklist");
+
+    let unix_runner = Arc::new(StubRunner {
+        plans: Mutex::new(Vec::new()),
+        stdout: b"  4242 zccache-daemon.99\n   10 cargo\n".to_vec(),
+    });
+    let unix_client = ProcessOpsClient::with_runner(Arc::clone(&unix_runner));
+    let unix_rows = fallback_process_scan_with(HostOs::Linux, &unix_client)
+        .await
+        .unwrap();
+    assert_eq!(unix_rows, vec!["zccache-daemon.99 (pid 4242)"]);
+    assert_eq!(unix_runner.plans.lock().unwrap()[0].program(), "ps");
 }
 
 // soldr#1467: Windows `tasklist /FO CSV /NH` rows — image name

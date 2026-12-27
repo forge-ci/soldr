@@ -1,5 +1,5 @@
 //! Linux host-helper EROFS + OverlayFS transcoder contract over #4707's PAX
-//! `.tar.zst` snapshot wire format (soldr#4708).
+//! `.tar.zst` snapshot wire format (soldr#4708, soldr#5658).
 //!
 //! Unprivileged and non-Linux hosts automatically fall back to #4707's
 //! parallel copy-on-write reflink backend (`reflink_tree.rs`). Privileged
@@ -7,26 +7,19 @@
 //! `.tar.zst` stream directly into a zstd-compressed read-only EROFS image
 //! (`mkfs.erofs --tar=f -zzstd,level=<L>`) and attach per-slot writable
 //! OverlayFS mounts sharing one page cache across 20+ concurrent slots.
+//!
+//! All `mkfs.erofs` execution and OverlayFS mount rendering delegate to the
+//! typed owner [`soldr_cache::cache_lib::tools::erofs::ErofsTool`].
 
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
 
-use kernal_api::archive::streaming;
-use soldr_platform::host::facts::{os, HostOs};
-
-const EROFS_TRANSCODE_TIMEOUT: Duration = Duration::from_secs(300);
+use soldr_cache::cache_lib::tools::erofs::{
+    self, ErofsDeadline, ErofsError, ErofsOptions, ErofsTool, ErofsZstdLevel,
+};
 
 /// Host capability result returned by [`probe_erofs_support`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ErofsCapability {
-    /// Linux host with `mkfs.erofs` available on `PATH`.
-    Available { version: String },
-    /// Host cannot build EROFS images; callers fall back to #4707 reflinks.
-    Unavailable { reason: String },
-}
+pub use soldr_cache::cache_lib::tools::erofs::ErofsCapability;
 
 /// Receipt emitted by [`transcode_pax_tar_zst_to_erofs`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,33 +43,7 @@ pub struct OverlayMountSpec {
 /// images (`Linux` + `mkfs.erofs --version`).
 #[must_use]
 pub fn probe_erofs_support() -> ErofsCapability {
-    if os() != HostOs::Linux {
-        return ErofsCapability::Unavailable {
-            reason: "EROFS + OverlayFS is only supported on Linux hosts".into(),
-        };
-    }
-    let mut cmd = Command::new("mkfs.erofs");
-    cmd.arg("--version");
-    match soldr_platform::wait::output_for(&mut cmd, soldr_platform::wait::PROBE) {
-        Ok(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let fallback = String::from_utf8_lossy(&out.stderr);
-            let version = text
-                .lines()
-                .chain(fallback.lines())
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("mkfs.erofs")
-                .trim()
-                .to_string();
-            ErofsCapability::Available { version }
-        }
-        Ok(out) => ErofsCapability::Unavailable {
-            reason: format!("mkfs.erofs --version exited with {}", out.status),
-        },
-        Err(err) => ErofsCapability::Unavailable {
-            reason: format!("mkfs.erofs not available: {err}"),
-        },
-    }
+    ErofsTool::new(ErofsOptions::default()).probe_support()
 }
 
 /// Build the exact `mount -t overlay` argv for a privileged Linux host-helper
@@ -84,6 +51,14 @@ pub fn probe_erofs_support() -> ErofsCapability {
 /// writable OverlayFS `target/`.
 #[must_use]
 pub fn overlayfs_mount_argv(spec: &OverlayMountSpec) -> Vec<String> {
+    if let Ok(typed) = erofs::OverlayMountSpec::new(
+        &spec.lower_erofs_dir,
+        &spec.upper_dir,
+        &spec.work_dir,
+        &spec.merged_target_dir,
+    ) {
+        return typed.render_mount_argv();
+    }
     vec![
         "mount".into(),
         "-t".into(),
@@ -101,59 +76,113 @@ pub fn overlayfs_mount_argv(spec: &OverlayMountSpec) -> Vec<String> {
 }
 
 /// Stream a PAX `.tar.zst` snapshot archive directly through pure-Rust zstd
-/// decoding into `mkfs.erofs --tar=f -zzstd,level=<level> <erofs_out> -`,
+/// decoding into `mkfs.erofs --tar=f -zzstd,level=<level> <erofs_out>`,
 /// preserving PAX nanosecond mtimes and file modes without unpacking to disk.
 pub fn transcode_pax_tar_zst_to_erofs(
     archive_path: &Path,
     erofs_out: &Path,
     zstd_level: i32,
 ) -> io::Result<ErofsImageReceipt> {
-    if let ErofsCapability::Unavailable { reason } = probe_erofs_support() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, reason));
-    }
-    let out_parent = erofs_out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(out_parent)?;
-    let level = zstd_level.clamp(1, 22);
-
-    // Decode the PAX `.tar.zst` into a bounded temporary `.tar` spool and feed
-    // it to `mkfs.erofs --tar=f` via `platform::wait::output_for` so the child
-    // runs inside an isolated process group with a strict timeout deadline.
-    let mut tar_spool = kernal_api::fs::TemporaryFileBuilder::new()
-        .prefix(".erofs-pax-")
-        .suffix(".tar")
-        .in_directory(out_parent)?;
-    let archive_file =
-        soldr_platform::fs::page_cache::PageCacheFile::new(File::open(archive_path)?);
-    let mut decoder = streaming::ZstdDecoder::new(archive_file)?;
-    io::copy(&mut decoder, &mut tar_spool)?;
-    let tar_reader = tar_spool.reopen()?;
-
-    let mut cmd = Command::new("mkfs.erofs");
-    // Real erofs-utils >= 1.7 reads the tar stream from stdin when `--tar=f`
-    // is given without a trailing `-` operand (verified on erofs-utils 1.9.1).
-    cmd.arg("--tar=f")
-        .arg(format!("-zzstd,level={level}"))
-        .arg(erofs_out)
-        .stdin(Stdio::from(tar_reader));
-
-    let output = soldr_platform::wait::output_for(&mut cmd, EROFS_TRANSCODE_TIMEOUT)?;
-    drop(tar_spool);
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(io::Error::other(format!(
-            "mkfs.erofs failed ({}): {}",
-            output.status,
-            stderr.trim()
-        )));
-    }
-    let image_bytes = std::fs::metadata(erofs_out)?.len();
+    let tool = ErofsTool::new(ErofsOptions {
+        zstd_level: ErofsZstdLevel::clamped(zstd_level),
+        deadline: ErofsDeadline::Transcode,
+    });
+    let receipt = tool
+        .transcode_pax_tar_zst(archive_path, erofs_out)
+        .map_err(map_erofs_error)?;
     Ok(ErofsImageReceipt {
-        image_path: erofs_out.to_path_buf(),
-        image_bytes,
-        zstd_level: level,
+        image_path: receipt.image_path,
+        image_bytes: receipt.image_bytes,
+        zstd_level: receipt.zstd_level.as_i32(),
     })
+}
+
+fn map_erofs_error(error: ErofsError) -> io::Error {
+    match error {
+        ErofsError::UnsupportedHost { reason } => {
+            io::Error::new(io::ErrorKind::Unsupported, reason)
+        }
+        ErofsError::InvalidInput { reason } => io::Error::new(io::ErrorKind::InvalidInput, reason),
+        ErofsError::MissingTool => io::Error::new(io::ErrorKind::NotFound, error.to_string()),
+        ErofsError::TimedOut { .. } => io::Error::new(io::ErrorKind::TimedOut, error.to_string()),
+        ErofsError::CorruptArchive { source } | ErofsError::Io { source } => source,
+        ErofsError::Exit { .. } => io::Error::other(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn overlayfs_mount_argv_delegates_to_typed_erofs_mount_spec() {
+        let spec = OverlayMountSpec {
+            lower_erofs_dir: PathBuf::from("/mnt/erofs/snap 1/deps"),
+            upper_dir: PathBuf::from("/slots/s1/upper"),
+            work_dir: PathBuf::from("/slots/s1/work"),
+            merged_target_dir: PathBuf::from("/slots/s1/target"),
+        };
+        assert_eq!(
+            overlayfs_mount_argv(&spec),
+            vec![
+                "mount",
+                "-t",
+                "overlay",
+                "overlay",
+                "-o",
+                "lowerdir=/mnt/erofs/snap 1/deps,upperdir=/slots/s1/upper,workdir=/slots/s1/work",
+                "/slots/s1/target",
+            ]
+        );
+    }
+
+    #[test]
+    fn map_erofs_error_preserves_io_error_kinds() {
+        assert_eq!(
+            map_erofs_error(ErofsError::UnsupportedHost {
+                reason: "non-linux".into(),
+            })
+            .kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            map_erofs_error(ErofsError::InvalidInput {
+                reason: "leading dash".into(),
+            })
+            .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            map_erofs_error(ErofsError::MissingTool).kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            map_erofs_error(ErofsError::TimedOut {
+                timeout: Duration::from_secs(30),
+            })
+            .kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn transcode_routes_through_erofs_tool_for_invalid_or_unavailable_host() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let archive = dir.path().join("bad.tar.zst");
+        std::fs::write(&archive, b"not-zstd").unwrap();
+        match probe_erofs_support() {
+            ErofsCapability::Available { .. } => {
+                let err = transcode_pax_tar_zst_to_erofs(&archive, Path::new("-bad.erofs"), 99)
+                    .unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            }
+            ErofsCapability::Unavailable { .. } => {
+                let err =
+                    transcode_pax_tar_zst_to_erofs(&archive, &dir.path().join("out.erofs"), 3)
+                        .unwrap_err();
+                assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+            }
+        }
+    }
 }
