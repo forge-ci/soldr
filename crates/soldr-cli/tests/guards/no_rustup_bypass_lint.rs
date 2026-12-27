@@ -41,6 +41,10 @@ const MUTATING_ARGV: Ban = Ban {
     ],
     allowed: &[
         (
+            "crates/soldr-cli/src/blessed_build.rs",
+            "llvm-tools-preview component add for Darwin dsymutil, run under the home lock (soldr#4836)",
+        ),
+        (
             "crates/soldr-cli/src/cargo_front_door/component_install.rs",
             "component add, run under the home lock",
         ),
@@ -149,12 +153,10 @@ fn walk_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Production text (everything before the first `#[cfg(test)]`, the in-file
-/// test module convention) with comment lines and whitespace removed.
+/// Production text (with `#[cfg(test)]` items stripped via `cfg_test_strip`)
+/// with comment lines and whitespace removed.
 fn squeezed_production(text: &str) -> String {
-    text.split("#[cfg(test)]")
-        .next()
-        .unwrap_or(text)
+    crate::cfg_test_strip::strip_cfg_test_items(text)
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .flat_map(str::chars)
@@ -236,6 +238,18 @@ fn the_scan_catches_each_shape_and_ignores_comments_and_tests() {
     assert!(!violates(
         &BARE_SPAWN,
         "fn f() {}\n#[cfg(test)]\nmod tests { fn g() { Command::new(\"rustup\"); } }\n"
+    ));
+    assert!(!violates(
+        &BARE_SPAWN,
+        "#[cfg(test)]\nfn helper() { Command::new(\"rustup\"); }\nfn prod() {}\n"
+    ));
+    assert!(violates(
+        &BARE_SPAWN,
+        "#[cfg(test)]\nuse std::path::PathBuf;\nfn prod() { Command::new(\"rustup\"); }\n"
+    ));
+    assert!(violates(
+        &MUTATING_ARGV,
+        "#[cfg(test)]\nfn helper() {}\nfn prod(c: &mut Command) { c.args([\"target\", \"add\"]); }\n"
     ));
     assert!(!violates(
         &MUTATING_ARGV,

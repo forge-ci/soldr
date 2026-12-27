@@ -110,6 +110,47 @@ fn every_public_owned_env_key_is_documented_and_dead_doc_keys_stay_gone() {
     }
 }
 
+fn scan_daemon_env_consts(text: &str, names: &mut BTreeSet<String>) {
+    let production = crate::cfg_test_strip::strip_cfg_test_items(text);
+    let mut pending_decl = false;
+    for line in production.lines() {
+        let is_decl = line.contains("const ") && line.contains("&str");
+        if is_decl || pending_decl {
+            if let Some(name) = env_literal(line) {
+                if !name.starts_with("SOLDR_TEST_") && !name.ends_with('_') {
+                    names.insert(name.to_string());
+                }
+                pending_decl = false;
+                continue;
+            }
+        }
+        pending_decl = is_decl && line.contains("&str =") && !line.contains('"');
+    }
+}
+
+#[test]
+fn daemon_env_scanner_preserves_consts_after_early_cfg_test() {
+    let text = r#"
+#[cfg(test)]
+fn helper() {
+    const IGNORED: &str = "SOLDR_HELPER_ONLY";
+}
+
+const PROD: &str = "SOLDR_PROD_AFTER_HELPER";
+
+#[cfg(test)]
+mod tests {
+    const IGNORED_MOD: &str = "SOLDR_MOD_ONLY";
+}
+"#;
+    let mut names = BTreeSet::new();
+    scan_daemon_env_consts(text, &mut names);
+    assert_eq!(
+        names,
+        BTreeSet::from(["SOLDR_PROD_AFTER_HELPER".to_string()])
+    );
+}
+
 #[test]
 fn every_daemon_soldr_env_const_is_registered_in_env_key() {
     let root = common::workspace_root();
@@ -119,24 +160,7 @@ fn every_daemon_soldr_env_const_is_registered_in_env_key() {
     for path in sources.iter().filter(|p| !is_test_file(p)) {
         let text = std::fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-        let mut pending_decl = false;
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("#[cfg(test)]") && !trimmed.contains("use ") {
-                break;
-            }
-            let is_decl = line.contains("const ") && line.contains("&str");
-            if is_decl || pending_decl {
-                if let Some(name) = env_literal(line) {
-                    if !name.starts_with("SOLDR_TEST_") && !name.ends_with('_') {
-                        names.insert(name.to_string());
-                    }
-                    pending_decl = false;
-                    continue;
-                }
-            }
-            pending_decl = is_decl && line.contains("&str =") && !line.contains('"');
-        }
+        scan_daemon_env_consts(&text, &mut names);
     }
     let unregistered: Vec<&String> = names
         .iter()

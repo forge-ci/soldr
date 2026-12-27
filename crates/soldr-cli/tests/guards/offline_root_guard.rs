@@ -18,6 +18,17 @@ fn the_guard_sees_aliases() {
     ));
     assert!(takes_a_bare_root("RootOwnershipGuard::try_acquire(paths)"));
     assert!(!takes_a_bare_root("OfflineRootGuard::try_acquire(paths)"));
+
+    let after_early_cfg_test = crate::cfg_test_strip::strip_cfg_test_items(
+        "#[cfg(test)]\nmod tests;\nfn prod() { RootOwnershipGuard::try_acquire(paths); }\n",
+    );
+    assert!(takes_a_bare_root(&after_early_cfg_test));
+
+    let only_in_tests = crate::cfg_test_strip::strip_cfg_test_items(
+        "#[cfg(test)]\nfn helper() { RootOwnershipGuard::try_acquire(paths); }\n\
+         #[cfg(test)]\nmod tests { fn t() { RootOwnershipGuard::try_acquire(paths); } }\n",
+    );
+    assert!(!takes_a_bare_root(&only_in_tests));
 }
 
 fn offenders(dir: &Path, found: &mut Vec<String>) {
@@ -36,8 +47,8 @@ fn offenders(dir: &Path, found: &mut Vec<String>) {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("read source");
-        let production = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
-        if takes_a_bare_root(production) {
+        let production = crate::cfg_test_strip::strip_cfg_test_items(&text);
+        if takes_a_bare_root(&production) {
             found.push(path.display().to_string());
         }
     }
