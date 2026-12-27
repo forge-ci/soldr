@@ -1,0 +1,303 @@
+//! Python-aware view of helper scripts (soldr#5159): a bare string statement
+//! (a docstring) is prose, and the string or argv handed to a process call is
+//! a command.
+
+/// Calls whose first argument is a command.
+const PROCESS_CALLS: &[&str] = &[
+    "run",
+    "Popen",
+    "call",
+    "check_call",
+    "check_output",
+    "system",
+    "popen",
+    "getoutput",
+    "getstatusoutput",
+    "create_subprocess_shell",
+    "create_subprocess_exec",
+];
+
+/// Heads that make an argv list a command even when it is not passed to a
+/// call directly (`cmd = ["cargo", ...]`).
+const ARGV_HEADS: &[&str] = &[
+    "soldr",
+    "cargo",
+    "cargo-xwin",
+    "cargo-zigbuild",
+    "zig",
+    "clang",
+    "clang++",
+    "clang-cl",
+    "gcc",
+    "g++",
+    "cc",
+    "c++",
+];
+
+/// Heads whose whitespace-carrying arguments are themselves shell text.
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "cmd", "pwsh", "powershell"];
+
+/// Stands in for an argument that is not a literal word.
+const OPAQUE: &str = "$ARG";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Kind {
+    Str(String),
+    Name(String),
+    Punct(char),
+    /// End of a logical line (never emitted inside brackets).
+    Newline,
+}
+
+#[derive(Debug)]
+struct Token {
+    kind: Kind,
+    line: u32,
+    start: usize,
+    end: usize,
+}
+
+pub(super) fn is_python(rel_path: &str, text: &str) -> bool {
+    rel_path.ends_with(".py")
+        || text.lines().next().is_some_and(|first| {
+            first.starts_with("#!") && (first.contains("python") || first.contains("uv run"))
+        })
+}
+
+fn lex(chars: &[char]) -> Vec<Token> {
+    let mut tokens: Vec<Token> = Vec::new();
+    let (mut at, mut line, mut depth) = (0, 1u32, 0u32);
+    while at < chars.len() {
+        let (start, start_line, c) = (at, line, chars[at]);
+        let kind = if c == '#' {
+            while at < chars.len() && chars[at] != '\n' {
+                at += 1;
+            }
+            continue;
+        } else if c == '\n' {
+            at += 1;
+            line += 1;
+            if depth > 0 {
+                continue;
+            }
+            Kind::Newline
+        } else if c == '\\' && chars.get(at + 1) == Some(&'\n') {
+            at += 2;
+            line += 1;
+            continue;
+        } else if c.is_whitespace() {
+            at += 1;
+            continue;
+        } else if c == '"' || c == '\'' {
+            Kind::Str(lex_string(chars, &mut at, &mut line))
+        } else if c.is_alphanumeric() || c == '_' {
+            while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+                at += 1;
+            }
+            let word: String = chars[start..at].iter().collect();
+            let prefix = word.len() <= 2 && word.chars().all(|c| "rRbBuUfF".contains(c));
+            if prefix && matches!(chars.get(at), Some('"' | '\'')) {
+                let value = lex_string(chars, &mut at, &mut line);
+                Kind::Str(value)
+            } else {
+                Kind::Name(word)
+            }
+        } else {
+            at += 1;
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            Kind::Punct(c)
+        };
+        tokens.push(Token {
+            kind,
+            line: start_line,
+            start,
+            end: at,
+        });
+    }
+    tokens
+}
+
+/// Consume the literal whose opening quote is at `*at`. Escapes other than
+/// `\n`, the quote and the backslash are kept as written.
+fn lex_string(chars: &[char], at: &mut usize, line: &mut u32) -> String {
+    let quote = chars[*at];
+    let triple = chars.get(*at + 1) == Some(&quote) && chars.get(*at + 2) == Some(&quote);
+    let width = if triple { 3 } else { 1 };
+    *at += width;
+    let mut value = String::new();
+    while *at < chars.len() {
+        let c = chars[*at];
+        if c == quote
+            && (!triple
+                || (chars.get(*at + 1) == Some(&quote) && chars.get(*at + 2) == Some(&quote)))
+        {
+            *at += width;
+            return value;
+        }
+        if c == '\\' {
+            if let Some(&next) = chars.get(*at + 1) {
+                *at += 2;
+                if next == '\n' {
+                    *line += 1;
+                } else if next == 'n' {
+                    value.push('\n');
+                } else {
+                    if next != quote && next != '\\' {
+                        value.push('\\');
+                    }
+                    value.push(next);
+                }
+                continue;
+            }
+        }
+        if c == '\n' {
+            if !triple {
+                return value;
+            }
+            *line += 1;
+        }
+        value.push(c);
+        *at += 1;
+    }
+    value
+}
+
+/// `text` with every bare string statement blanked; line numbers are kept.
+pub(super) fn blank_docstrings(text: &str) -> String {
+    let mut chars: Vec<char> = text.chars().collect();
+    let tokens = lex(&chars);
+    let mut index = 0;
+    let mut statement_start = true;
+    while index < tokens.len() {
+        if statement_start {
+            let mut end = index;
+            while matches!(tokens.get(end), Some(t) if matches!(t.kind, Kind::Str(_))) {
+                end += 1;
+            }
+            if end > index && matches!(tokens.get(end).map(|t| &t.kind), None | Some(Kind::Newline))
+            {
+                for token in &tokens[index..end] {
+                    for c in &mut chars[token.start..token.end] {
+                        if *c != '\n' {
+                            *c = ' ';
+                        }
+                    }
+                }
+                index = end;
+            }
+        }
+        statement_start = tokens.get(index).is_some_and(|t| t.kind == Kind::Newline);
+        index += 1;
+    }
+    chars.into_iter().collect()
+}
+
+/// Commands handed to process calls and literal argv lists, as
+/// `(1-based line, shell text)`.
+pub(super) fn commands(text: &str) -> Vec<(u32, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut tokens = lex(&chars);
+    tokens.retain(|t| t.kind != Kind::Newline);
+    let punct =
+        |index: usize, c: char| matches!(tokens.get(index), Some(t) if t.kind == Kind::Punct(c));
+    let mut out = Vec::new();
+    let mut taken = std::collections::BTreeSet::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let Kind::Name(name) = &token.kind else {
+            continue;
+        };
+        if !PROCESS_CALLS.contains(&name.as_str()) || !punct(index + 1, '(') {
+            continue;
+        }
+        let mut first = index + 2;
+        if matches!(tokens.get(first), Some(t) if matches!(t.kind, Kind::Name(_)))
+            && punct(first + 1, '=')
+        {
+            first += 2;
+        }
+        match tokens.get(first) {
+            Some(t) if name == "create_subprocess_exec" => {
+                let argv = elements(&tokens, index + 2);
+                push_argv(&mut out, t.line, &argv);
+            }
+            Some(Token {
+                kind: Kind::Str(value),
+                line,
+                ..
+            }) => push_shell(&mut out, *line, value),
+            Some(t) if punct(first, '[') || punct(first, '(') => {
+                taken.insert(first);
+                push_argv(&mut out, t.line, &elements(&tokens, first + 1));
+            }
+            _ => {}
+        }
+    }
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind != Kind::Punct('[') || taken.contains(&index) {
+            continue;
+        }
+        let argv = elements(&tokens, index + 1);
+        let Some(Some(head)) = argv.first() else {
+            continue;
+        };
+        let strong = matches!(head.as_str(), "soldr" | "cargo" | "zig")
+            || argv.iter().flatten().any(|arg| arg.starts_with('-'));
+        if ARGV_HEADS.contains(&head.as_str()) && strong {
+            push_argv(&mut out, token.line, &argv);
+        }
+    }
+    out
+}
+
+/// The comma-separated elements starting at `from`, up to the closing bracket.
+/// `None` marks an element that is not a plain literal.
+fn elements(tokens: &[Token], from: usize) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    let mut current: Option<Option<String>> = None;
+    let mut depth = 0u32;
+    for token in tokens.iter().skip(from) {
+        match &token.kind {
+            Kind::Punct(')' | ']' | '}') if depth == 0 => break,
+            Kind::Punct(',') if depth == 0 => {
+                out.extend(current.take());
+                continue;
+            }
+            Kind::Punct('(' | '[' | '{') => depth += 1,
+            Kind::Punct(')' | ']' | '}') => depth -= 1,
+            Kind::Punct(_) | Kind::Name(_) | Kind::Str(_) | Kind::Newline => {}
+        }
+        current = Some(match (&current, &token.kind) {
+            (None, Kind::Str(value)) => Some(value.clone()),
+            _ => None,
+        });
+    }
+    out.extend(current);
+    out
+}
+
+fn push_argv(out: &mut Vec<(u32, String)>, line: u32, argv: &[Option<String>]) {
+    let shell = argv
+        .first()
+        .and_then(Option::as_deref)
+        .is_some_and(|head| SHELLS.contains(&head.rsplit(['/', '\\']).next().unwrap_or(head)));
+    let words: Vec<&str> = argv
+        .iter()
+        .map(|arg| match arg.as_deref() {
+            Some(arg) if shell || !arg.contains(char::is_whitespace) => arg,
+            _ => OPAQUE,
+        })
+        .collect();
+    push_shell(out, line, &words.join(" "));
+}
+
+fn push_shell(out: &mut Vec<(u32, String)>, line: u32, text: &str) {
+    for (offset, command) in (0u32..).zip(text.lines()) {
+        if !command.trim().is_empty() {
+            out.push((line + offset, command.to_string()));
+        }
+    }
+}

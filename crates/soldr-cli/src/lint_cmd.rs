@@ -531,10 +531,71 @@ pub(crate) fn attestation_plan(root: &std::path::Path) -> Result<Vec<PlannedStep
     plan.rust_plan_from(root, false, &resolve_target_triples(&targets)?)
 }
 
+/// soldr#5159: `lint <suite> --help` must not reach the policy scan.
+fn help_requested(args: &[String]) -> bool {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--help" || arg == "-h")
+}
+
+/// The `soldr lint --help` text, for `--help` after a suite name.
+fn print_lint_help() -> Result<(), SoldrError> {
+    let mut command = <crate::cli_args::Cli as clap::CommandFactory>::command();
+    command.build();
+    match command.find_subcommand_mut("lint") {
+        Some(lint) => Ok(lint.print_long_help()?),
+        None => Err(SoldrError::InvalidConfiguration {
+            message: "lint: help text is unavailable".into(),
+        }),
+    }
+}
+
+async fn run_remote_only_lint_mode(
+    cwd: &std::path::Path,
+    args: &[String],
+    plan: &LintPlan,
+    cross_targets: &[String],
+    policy: crate::front_door_policy::FrontDoorPolicy,
+) -> Result<i32, SoldrError> {
+    let host = crate::pyo3_detect::host_triple().to_owned();
+    let mut all_targets = vec![host];
+    all_targets.extend(cross_targets.iter().cloned());
+    let effective_cross_dylint = if plan.cross_dylint {
+        let env_cfg = attest_plan::scope::AttestPlanEnvConfig::from_env();
+        match attest_plan::scope::decide_rust_plan(cwd, None, &all_targets, env_cfg) {
+            attest_plan::scope::RustPlanDecision::Compile {
+                cross_dylint_skip_reason: Some(reason),
+                ..
+            } => {
+                eprintln!("soldr lint --remote-only: {reason}");
+                false
+            }
+            attest_plan::scope::RustPlanDecision::Compile {
+                cross_dylint_skip_reason: None,
+                ..
+            }
+            | attest_plan::scope::RustPlanDecision::UnchangedFastPath { .. } => true,
+        }
+    } else {
+        false
+    };
+    crate::remote_build::auto::remote_only::run_remote_only_lint(
+        args,
+        policy.cache_enabled(),
+        &all_targets,
+        effective_cross_dylint,
+    )
+    .await
+}
+
 pub(crate) async fn run_lint(
     args: &[String],
     policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Result<i32, SoldrError> {
+    if help_requested(args) {
+        print_lint_help()?;
+        return Ok(0);
+    }
     if args.first().is_some_and(|arg| arg == "attest-plan") {
         return attest_plan::run(&args[1..], policy).await;
     }
@@ -565,35 +626,7 @@ pub(crate) async fn run_lint(
             // soldr#3378: resolved (and validated) before any compile starts.
             let cross_targets = plan.resolve_cross_targets()?;
             if crate::remote_build::auto::remote_only::remote_only_requested(plan.remote_only) {
-                let host = crate::pyo3_detect::host_triple().to_owned();
-                let mut all_targets = vec![host];
-                all_targets.extend(cross_targets.iter().cloned());
-                let effective_cross_dylint = if plan.cross_dylint {
-                    let env_cfg = attest_plan::scope::AttestPlanEnvConfig::from_env();
-                    match attest_plan::scope::decide_rust_plan(&cwd, None, &all_targets, env_cfg) {
-                        attest_plan::scope::RustPlanDecision::Compile {
-                            cross_dylint_skip_reason: Some(reason),
-                            ..
-                        } => {
-                            eprintln!("soldr lint --remote-only: {reason}");
-                            false
-                        }
-                        attest_plan::scope::RustPlanDecision::Compile {
-                            cross_dylint_skip_reason: None,
-                            ..
-                        }
-                        | attest_plan::scope::RustPlanDecision::UnchangedFastPath { .. } => true,
-                    }
-                } else {
-                    false
-                };
-                return crate::remote_build::auto::remote_only::run_remote_only_lint(
-                    args,
-                    policy.cache_enabled(),
-                    &all_targets,
-                    effective_cross_dylint,
-                )
-                .await;
+                return run_remote_only_lint_mode(&cwd, args, &plan, &cross_targets, policy).await;
             }
             let mut steps = plan.rust_plan(false, &cross_targets)?;
             if cargo_front_door::porcelain_lint::requested() {
