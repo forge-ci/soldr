@@ -15,7 +15,7 @@ def test_pushes_always_run_windows_e2e() -> None:
         changed_paths=["docs/diagram.png"],
     )
     assert decision.run is True
-    assert "push" in decision.reason
+    assert "push" in decision.explanation
 
 
 def test_unlabelled_docs_only_pull_request_skips_without_fast_build() -> None:
@@ -27,8 +27,8 @@ def test_unlabelled_docs_only_pull_request_skips_without_fast_build() -> None:
         changed_paths=["docs/diagram.png"],
     )
     assert decision.run is False
-    assert "documentation" in decision.reason
-    assert "fast-build" not in decision.reason
+    assert "documentation" in decision.explanation
+    assert "fast-build" not in decision.explanation
 
 
 def test_unlabelled_code_pull_request_runs_windows_e2e() -> None:
@@ -38,7 +38,7 @@ def test_unlabelled_code_pull_request_runs_windows_e2e() -> None:
         changed_paths=["crates/soldr-cli/src/blessed_build.rs"],
     )
     assert decision.run is True
-    assert "fast-build" in decision.reason
+    assert "fast-build" in decision.explanation
 
 
 def test_docs_and_repository_metadata_only_skips() -> None:
@@ -52,7 +52,7 @@ def test_docs_and_repository_metadata_only_skips() -> None:
         ],
     )
     assert decision.run is False
-    assert "documentation" in decision.reason
+    assert "documentation" in decision.explanation
 
 
 def test_fast_build_cannot_skip_windows_sensitive_code() -> None:
@@ -71,7 +71,7 @@ def test_fast_build_cannot_skip_windows_sensitive_code() -> None:
             changed_paths=["docs/context.md", changed_path],
         )
         assert decision.run is True, changed_path
-        assert changed_path in decision.reason
+        assert changed_path in decision.explanation
 
 
 def test_empty_or_unclassifiable_diff_fails_safe() -> None:
@@ -81,4 +81,4 @@ def test_empty_or_unclassifiable_diff_fails_safe() -> None:
         changed_paths=[],
     )
     assert decision.run is True
-    assert "empty" in decision.reason
+    assert "empty" in decision.explanation

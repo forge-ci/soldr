@@ -37,7 +37,7 @@ class PeDetectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = _write(tmp, "ok.exe", _make_pe(0x8664))
             check = script.is_pe_amd64(path)
-            ok, reason = check.ok, check.reason
+            ok, reason = check.ok, check.detail
             self.assertTrue(ok, reason)
 
     def test_non_amd64_machine_rejected(self) -> None:
@@ -45,7 +45,7 @@ class PeDetectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = _write(tmp, "arm.exe", _make_pe(0x01C0))
             check = script.is_pe_amd64(path)
-            ok, reason = check.ok, check.reason
+            ok, reason = check.ok, check.detail
             self.assertFalse(ok)
             self.assertIn("AMD64", reason)
 
@@ -53,7 +53,7 @@ class PeDetectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = _write(tmp, "elf", b"\x7fELF" + b"\x00" * 0x80)
             check = script.is_pe_amd64(path)
-            ok, reason = check.ok, check.reason
+            ok, reason = check.ok, check.detail
             self.assertFalse(ok)
             self.assertIn("MZ", reason)
 
@@ -61,7 +61,7 @@ class PeDetectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = _write(tmp, "bad.exe", _make_pe(0x8664, pe_sig=b"XX\x00\x00"))
             check = script.is_pe_amd64(path)
-            ok, reason = check.ok, check.reason
+            ok, reason = check.ok, check.detail
             self.assertFalse(ok)
             self.assertIn("PE", reason)
 
@@ -73,7 +73,7 @@ class PeDetectionTests(unittest.TestCase):
 
     def test_missing_file_rejected(self) -> None:
         check = script.is_pe_amd64("/nonexistent/never.exe")
-        ok, reason = check.ok, check.reason
+        ok, reason = check.ok, check.detail
         self.assertFalse(ok)
         self.assertIn("cannot read", reason)
 

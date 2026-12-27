@@ -28,7 +28,7 @@ class TargetRunSummaryTests(unittest.TestCase):
 
     def test_setup_summary_exists_before_nextest_runs(self) -> None:
         summary = target_run_summary.build_summary("aarch64-apple-darwin")
-        self.assertEqual(summary.phase, "setup")
+        self.assertEqual(summary.phase, target_run_summary.RunPhase.SETUP)
         self.assertIsNone(summary.discovered)
         self.assertIsNone(summary.executed)
 
@@ -70,7 +70,7 @@ class TargetRunSummaryTests(unittest.TestCase):
                 "schema_version": 1,
                 "target": "x86_64-unknown-linux-musl",
                 "partition": None,
-                "phase": "completed",
+                "phase": target_run_summary.RunPhase.COMPLETED,
                 "discovered": 4,
                 "ignored": 1,
                 "executed": 3,
@@ -227,7 +227,7 @@ class TargetRunSummaryTests(unittest.TestCase):
             summary = target_run_summary.build_summary(
                 "x86_64-pc-windows-msvc", test_list, junit
             )
-        self.assertEqual(summary.phase, "completed")
+        self.assertEqual(summary.phase, target_run_summary.RunPhase.COMPLETED)
         self.assertEqual(summary.discovered, 8)
         self.assertEqual(summary.executed, 4)
         self.assertEqual(summary.failed, 2)
