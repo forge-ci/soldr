@@ -246,8 +246,32 @@ def _tests_reason(tests: list[str]) -> Reason:
     )
 
 
+def _warning_gate_reason(lines: list[str], index: int) -> Reason | None:
+    warning = re.match(
+        r"^soldr ci-test: stage `([^`]+)` emitted ([1-9]\d*) forbidden warning\(s\)",
+        lines[index],
+    )
+    if not warning:
+        return None
+    stage, count = warning.groups()
+    samples: list[str] = []
+    for item in lines[index + 1 : index + 4]:
+        if not re.match(r"^\s+\[[-\w]+\] ", item):
+            break
+        samples.append(sanitize_error_text(item.strip())[:120])
+    detail = f"{sanitize_error_text(stage)[:80]}: fix {count} warning(s) before retrying"
+    if samples:
+        detail += ": " + "; ".join(samples)
+    return Reason("forbidden warnings", detail, False)
+
+
 def _fallback(lines: list[str], failed_step: str) -> Reason:
-    for line in lines:
+    for index, line in enumerate(lines):
+        if warning := _warning_gate_reason(lines, index):
+            return warning
+        # Cache statistics such as `error: 54` are not compiler diagnostics.
+        if re.fullmatch(r"\s*error:\s*\d+\s*", line):
+            continue
         if re.match(r"\s*error(\[E\d+\])?: ", line) and "could not compile" not in line:
             return Reason("compile error", line.strip()[:240], False)
     for line in lines:

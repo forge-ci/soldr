@@ -75,6 +75,30 @@ def test_compile_error_reports_the_rustc_error_line():
     assert "E0425" in reason.detail
 
 
+def test_forbidden_warnings_outrank_later_numeric_cache_stats():
+    # #5547: compilation succeeded. A later cache report said `error: 54`.
+    log = f"""{TS}soldr ci-test: stage `nextest-compile` (pid 9838) exited with exit status: 0
+{TS}soldr ci-test: stage `nextest-compile` emitted 2 forbidden warning(s) (soldr#5437):
+{TS}  [soldr-warning] soldr: warning: off-profile cargo invocation (soldr#4195)
+{TS}  [nextest-ignoring-test-threads] warning: ignoring --test-threads because --no-run is specified
+{TS}##[error]Process completed with exit code 1.
+{TS}  error: 54
+"""
+    reason = REASONS.classify(log)
+    assert reason.category == "forbidden warnings"
+    assert "nextest-compile" in reason.detail
+    assert "off-profile" in reason.detail
+    assert "--test-threads" in reason.detail
+    assert "error: 54" not in reason.detail
+    assert not reason.rerun
+
+
+def test_numeric_stat_alone_is_not_a_compile_diagnostic():
+    reason = REASONS.classify(f"{TS}  error: 54\n", "Host validation")
+    assert reason.category == "failed"
+    assert "Host validation" in reason.detail
+
+
 def test_unknown_failure_falls_back_to_the_failed_step():
     reason = REASONS.classify(
         f"{TS}##[error]Process completed with exit code 1.\n",
