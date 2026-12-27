@@ -268,7 +268,9 @@ def permission_from_response(
     )
 
 
-def lookup_author_permission(event: dict, repository: str, token: str) -> str | None:
+def lookup_author_permission(
+    event: dict, repository: str, token: str, *, timeout: float = 20.0
+) -> str | None:
     """Read effective base-repo permission anew on every run, including reruns."""
     pr = event.get("pull_request")
     if not isinstance(pr, dict):
@@ -297,7 +299,7 @@ def lookup_author_permission(event: dict, repository: str, token: str) -> str | 
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             data = json.load(response)
             if not isinstance(data, dict):
                 return None
@@ -312,7 +314,7 @@ def lookup_author_permission(event: dict, repository: str, token: str) -> str | 
 
 
 def lookup_current_pull_request(
-    event: dict, repository: str, token: str
+    event: dict, repository: str, token: str, *, timeout: float = 20.0
 ) -> dict | None:
     """Fetch current labels and head, scoped to the original base and PR number."""
     pr = event.get("pull_request")
@@ -339,7 +341,7 @@ def lookup_current_pull_request(
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             data = json.load(response)
             age = (
                 time.time()

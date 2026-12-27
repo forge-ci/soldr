@@ -46,9 +46,6 @@
     ".github/scripts/ci_candidate.py": {
       "STR001": 1
     },
-    ".github/scripts/ci_failure_reasons.py": {
-      "STR001": 2
-    },
     ".github/scripts/dylint_cache_acceptance.py": {
       "STR001": 3
     },

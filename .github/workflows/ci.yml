@@ -1937,6 +1937,9 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             .github/scripts/ci_summary.py
+            .github/scripts/ci_summary_diagnostics.py
+            .github/scripts/ci_plan.py
+            .github/scripts/ci_path_policy.py
             .github/scripts/ci_failure_reasons.py
             .github/scripts/ci_full_coverage.py
             .github/scripts/forge_artifact_transfer.py
