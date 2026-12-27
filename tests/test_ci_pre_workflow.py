@@ -307,13 +307,14 @@ def test_cache_budget_yml_is_a_thin_caller_with_one_janitor() -> None:
         "${{ github.event_name != 'pull_request'"
         " && github.event.workflow_run.conclusion != 'cancelled' }}"
     )
+    assert plan.outputs == ("plan", "quick-runs-on")
     assert "run_closed_pr_cleanup" not in plan.outputs
     assert "cache_budget_plan.py" in plan.commands
     assert "forge_route.py" in plan.commands
     pre = budget.job(contract.PRE)
     assert pre.uses == contract.PRE_WORKFLOW
     assert pre.needs == {contract.PLAN}
-    assert pre.condition == "${{ needs.plan.outputs.run_ci_pre == 'true' }}"
+    assert pre.condition == "${{ fromJSON(needs.plan.outputs.plan).run_ci_pre }}"
     assert pre.inputs == PreInputs(
         run_janitor=Gate.RUN_JANITOR, run_budget=Gate.RUN_BUDGET
     )
@@ -408,7 +409,7 @@ def test_a_merge_group_run_holds_no_job_in_the_cache_janitor_group() -> None:
 def test_queue_traffic_is_still_swept_after_the_run_completes() -> None:
     job = load_workflow(WorkflowFile.BUDGET).job(contract.SWEEP)
     assert job.needs == {contract.PLAN}
-    assert job.condition == "${{ needs.plan.outputs.run_queue_sweep == 'true' }}"
+    assert job.condition == "${{ fromJSON(needs.plan.outputs.plan).run_queue_sweep }}"
     assert job.concurrency == JANITOR_LOCK
     assert job.permissions.actions is Access.WRITE
     step = next(step for step in job.steps if step.run)

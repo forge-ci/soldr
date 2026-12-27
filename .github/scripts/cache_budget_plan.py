@@ -22,13 +22,17 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import NoReturn, TypeAlias, cast
+
+JsonScalar: TypeAlias = None | bool | int | float | str
+JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -149,31 +153,83 @@ class OutputEntry:
     value: str
 
 
+def _is_frozen_dataclass_instance(obj: object) -> bool:
+    if not dataclasses.is_dataclass(obj) or isinstance(obj, type):
+        return False
+    params = getattr(type(obj), "__dataclass_params__", None)
+    return bool(getattr(params, "frozen", False))
+
+
+def to_plan_json_value(value: object) -> JsonValue:
+    """Recursively convert a frozen `@dataclass` plan into a JSON-safe value.
+
+    Matches `ci_lint.workflow_dsl.to_plan_json_value` byte-for-byte while
+    staying stdlib-only for zero-install `forge-quick` containers.
+    """
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Enum):
+        return to_plan_json_value(value.value)
+    if isinstance(value, (list, tuple)):
+        seq = cast(Sequence[object], value)
+        return [to_plan_json_value(item) for item in seq]
+    if _is_frozen_dataclass_instance(value):
+        assert dataclasses.is_dataclass(value) and not isinstance(value, type)
+        out: dict[str, JsonValue] = {}
+        for field in dataclasses.fields(value):
+            out[field.name] = to_plan_json_value(getattr(value, field.name))
+        return out
+    raise TypeError(
+        f"unsupported typed-plan value of type {type(value).__name__!r}; "
+        "use frozen @dataclass, Enum, bool, int, float, str, None, list, or tuple"
+    )
+
+
+def serialize_typed_plan(plan: object) -> str:
+    """Serialize a frozen `@dataclass` plan into compact single-line JSON."""
+    if not _is_frozen_dataclass_instance(plan):
+        raise TypeError(
+            f"typed plan must be a @dataclass(frozen=True) instance, "
+            f"got {type(plan).__name__!r}"
+        )
+    payload = to_plan_json_value(plan)
+    encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=True)
+    if "\n" in encoded or "\r" in encoded:  # pragma: no cover
+        raise ValueError("serialized typed plan must be single-line JSON")
+    return encoded
+
+
+def write_typed_plan(
+    plan: object, output_path: Path | str | None, *, key: str = "plan"
+) -> str:
+    """Serialize a frozen `@dataclass` plan and append `<key>=<json>` to `GITHUB_OUTPUT`."""
+    encoded = serialize_typed_plan(plan)
+    if output_path is not None:
+        path = Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{key}={encoded}\n")
+    return encoded
+
+
 @dataclass(frozen=True)
 class CacheBudgetPlan:
     """Typed job decisions for `.github/workflows/cache-budget.yml`."""
 
     run_ci_pre: bool
     run_janitor: bool
+    run_budget: bool
     run_queue_sweep: bool
-    run_closed_pr_cleanup: bool
     summary: str
-    run_budget: bool = False
 
     def janitor_holders(self) -> int:
         return int(self.run_ci_pre and self.run_janitor) + int(self.run_queue_sweep)
 
+    def to_plan_json(self) -> str:
+        return serialize_typed_plan(self)
+
     def output_entries(self) -> tuple[OutputEntry, ...]:
-        return (
-            OutputEntry("run_ci_pre", _bool_wire(self.run_ci_pre)),
-            OutputEntry("run_janitor", _bool_wire(self.run_janitor)),
-            OutputEntry("run_budget", _bool_wire(self.run_budget)),
-            OutputEntry("run_queue_sweep", _bool_wire(self.run_queue_sweep)),
-            OutputEntry(
-                "run_closed_pr_cleanup", _bool_wire(self.run_closed_pr_cleanup)
-            ),
-            OutputEntry("reason", self.summary),
-        )
+        return (OutputEntry("plan", self.to_plan_json()),)
 
 
 @dataclass(frozen=True)
@@ -209,7 +265,6 @@ def _decide_workflow_run(ctx: EventContext) -> CacheBudgetPlan:
             run_janitor=False,
             run_budget=False,
             run_queue_sweep=False,
-            run_closed_pr_cleanup=False,
             summary="workflow-run-cancelled",
         )
     if ctx.workflow_run_event is EventKind.MERGE_GROUP:
@@ -218,7 +273,6 @@ def _decide_workflow_run(ctx: EventContext) -> CacheBudgetPlan:
             run_janitor=False,
             run_budget=False,
             run_queue_sweep=True,
-            run_closed_pr_cleanup=False,
             summary="workflow-run-merge-group",
         )
     return CacheBudgetPlan(
@@ -226,7 +280,6 @@ def _decide_workflow_run(ctx: EventContext) -> CacheBudgetPlan:
         run_janitor=True,
         run_budget=False,
         run_queue_sweep=False,
-        run_closed_pr_cleanup=False,
         summary="workflow-run-post-ci",
     )
 
@@ -235,28 +288,24 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
     """Decide which `cache-budget.yml` jobs run with at most one janitor holder."""
     match ctx.event_kind:
         case EventKind.PULL_REQUEST:
-            if ctx.pr_action is PullRequestAction.CLOSED:
-                return CacheBudgetPlan(
-                    run_ci_pre=False,
-                    run_janitor=False,
-                    run_queue_sweep=False,
-                    run_closed_pr_cleanup=True,
-                    summary="pull-request-closed",
-                )
+            # soldr#5601: closed-pr-cleanup runs directly as a 1-hop root job on
+            # `pull_request` (`closed`); `plan` never schedules downstream jobs.
             return CacheBudgetPlan(
                 run_ci_pre=False,
                 run_janitor=False,
+                run_budget=False,
                 run_queue_sweep=False,
-                run_closed_pr_cleanup=False,
-                summary="pull-request-non-closed",
+                summary="pull-request-closed"
+                if ctx.pr_action is PullRequestAction.CLOSED
+                else "pull-request-non-closed",
             )
         case EventKind.PUSH:
             if _is_ignored_push_ref(ctx.ref):
                 return CacheBudgetPlan(
                     run_ci_pre=False,
                     run_janitor=False,
+                    run_budget=False,
                     run_queue_sweep=False,
-                    run_closed_pr_cleanup=False,
                     summary="push-ignored-branch",
                 )
             return CacheBudgetPlan(
@@ -264,7 +313,6 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
                 run_janitor=True,
                 run_budget=True,
                 run_queue_sweep=False,
-                run_closed_pr_cleanup=False,
                 summary="push-feature-branch",
             )
         case EventKind.WORKFLOW_RUN:
@@ -275,7 +323,6 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
                 run_janitor=True,
                 run_budget=True,
                 run_queue_sweep=False,
-                run_closed_pr_cleanup=False,
                 summary="schedule",
             )
         case EventKind.WORKFLOW_DISPATCH:
@@ -286,15 +333,14 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
                 run_janitor=False,
                 run_budget=True,
                 run_queue_sweep=True,
-                run_closed_pr_cleanup=False,
                 summary="workflow-dispatch",
             )
         case EventKind.MERGE_GROUP | EventKind.PULL_REQUEST_TARGET | EventKind.OTHER:
             return CacheBudgetPlan(
                 run_ci_pre=False,
                 run_janitor=False,
+                run_budget=False,
                 run_queue_sweep=False,
-                run_closed_pr_cleanup=False,
                 summary="unsupported-event",
             )
         case _:
@@ -434,26 +480,27 @@ def main(argv: list[str] | None = None) -> int:
 
     env = _env.snapshot()
     ctx = event_context_from_env(env)
+    output_path = (
+        args.github_output.strip() or env.get(EnvKey.GITHUB_OUTPUT.value, "").strip()
+    )
     surface = parse_surface(args.surface)
     match surface:
         case Surface.CACHE_BUDGET:
-            entries = decide_cache_budget(ctx).output_entries()
+            plan = decide_cache_budget(ctx)
+            encoded = write_typed_plan(plan, Path(output_path) if output_path else None)
+            print(f"cache_budget_plan ({args.surface}): plan={encoded}")
         case Surface.CI_PRE:
             entries = decide_ci_pre(
                 ctx,
                 check_owner_attestation=_parse_bool(args.check_owner_attestation),
                 run_janitor_input=_parse_bool(args.run_janitor, default=True),
             ).output_entries()
+            if output_path:
+                _write_outputs(Path(output_path), entries)
+            summary = ", ".join(f"{e.key}={e.value}" for e in entries)
+            print(f"cache_budget_plan ({args.surface}): {summary}")
         case _:
             _assert_never(surface)
-
-    output_path = (
-        args.github_output.strip() or env.get(EnvKey.GITHUB_OUTPUT.value, "").strip()
-    )
-    if output_path:
-        _write_outputs(Path(output_path), entries)
-    summary = ", ".join(f"{e.key}={e.value}" for e in entries)
-    print(f"cache_budget_plan ({args.surface}): {summary}")
     return 0
 
 

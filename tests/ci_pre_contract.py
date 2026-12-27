@@ -56,8 +56,8 @@ class AdmissionStep(Enum):
 class Gate(Enum):
     EVERY_PR = "${{ github.event.pull_request.number != null }}"
     CHECK_PYTHON = "${{ inputs.check-pr-python }}"
-    RUN_JANITOR = "${{ needs.plan.outputs.run_janitor == 'true' }}"
-    RUN_BUDGET = "${{ needs.plan.outputs.run_budget == 'true' }}"
+    RUN_JANITOR = "${{ fromJSON(needs.plan.outputs.plan).run_janitor }}"
+    RUN_BUDGET = "${{ fromJSON(needs.plan.outputs.plan).run_budget }}"
 
 
 class Access(Enum):

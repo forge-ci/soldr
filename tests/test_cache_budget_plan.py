@@ -20,8 +20,8 @@ PLAN = load_script_module(SCRIPT, "cache_budget_plan")
 class CacheBudgetExpected:
     run_ci_pre: bool
     run_janitor: bool
+    run_budget: bool
     run_queue_sweep: bool
-    run_closed_pr_cleanup: bool
 
 
 @dataclass(frozen=True)
@@ -89,7 +89,7 @@ def _ctx(
             "closed",
             "",
             False,
-            CacheBudgetExpected(False, False, False, True),
+            CacheBudgetExpected(False, False, False, False),
         ),
         (
             "pr-fork-closed",
@@ -98,7 +98,7 @@ def _ctx(
             "closed",
             "",
             True,
-            CacheBudgetExpected(False, False, False, True),
+            CacheBudgetExpected(False, False, False, False),
         ),
         (
             "push-main",
@@ -116,7 +116,7 @@ def _ctx(
             "",
             "",
             False,
-            CacheBudgetExpected(True, True, False, False),
+            CacheBudgetExpected(True, True, True, False),
         ),
         (
             "push-merge-queue-temp-branch",
@@ -152,7 +152,7 @@ def _ctx(
             "completed",
             "merge_group",
             False,
-            CacheBudgetExpected(False, False, True, False),
+            CacheBudgetExpected(False, False, False, True),
         ),
         (
             "schedule",
@@ -161,7 +161,7 @@ def _ctx(
             "",
             "",
             False,
-            CacheBudgetExpected(True, True, False, False),
+            CacheBudgetExpected(True, True, True, False),
         ),
         (
             "workflow-dispatch",
@@ -170,7 +170,7 @@ def _ctx(
             "",
             "",
             False,
-            CacheBudgetExpected(True, False, True, False),
+            CacheBudgetExpected(True, False, True, True),
         ),
     ],
 )
@@ -195,8 +195,8 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
     actual = CacheBudgetExpected(
         run_ci_pre=decision.run_ci_pre,
         run_janitor=decision.run_janitor,
+        run_budget=decision.run_budget,
         run_queue_sweep=decision.run_queue_sweep,
-        run_closed_pr_cleanup=decision.run_closed_pr_cleanup,
     )
     assert actual == expected, label
     assert decision.janitor_holders() <= 1, (label, decision)
@@ -226,7 +226,6 @@ def test_cache_budget_skips_cancelled_workflow_run(
     assert decision.run_janitor is False, label
     assert decision.run_budget is False, label
     assert decision.run_queue_sweep is False, label
-    assert decision.run_closed_pr_cleanup is False, label
     assert decision.summary == "workflow-run-cancelled", label
     assert decision.janitor_holders() == 0, label
 
@@ -368,10 +367,15 @@ def test_cli_writes_expected_outputs_for_workflow_dispatch_and_closed_pr(
     lines = dict(
         line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines()
     )
-    assert lines["run_ci_pre"] == "true"
-    assert lines["run_janitor"] == "false"
-    assert lines["run_queue_sweep"] == "true"
-    assert lines["run_closed_pr_cleanup"] == "false"
+    assert set(lines) == {"plan"}
+    payload = json.loads(lines["plan"])
+    assert payload == {
+        "run_ci_pre": True,
+        "run_janitor": False,
+        "run_budget": True,
+        "run_queue_sweep": True,
+        "summary": "workflow-dispatch",
+    }
 
     event_file = tmp_path / "closed-pr.json"
     event_file.write_text(
@@ -395,9 +399,15 @@ def test_cli_writes_expected_outputs_for_workflow_dispatch_and_closed_pr(
     lines2 = dict(
         line.split("=", 1) for line in out2.read_text(encoding="utf-8").splitlines()
     )
-    assert lines2["run_closed_pr_cleanup"] == "true"
-    assert lines2["run_ci_pre"] == "false"
-    assert lines2["run_queue_sweep"] == "false"
+    assert set(lines2) == {"plan"}
+    payload2 = json.loads(lines2["plan"])
+    assert payload2 == {
+        "run_ci_pre": False,
+        "run_janitor": False,
+        "run_budget": False,
+        "run_queue_sweep": False,
+        "summary": "pull-request-closed",
+    }
 
     cancelled_file = tmp_path / "cancelled-wf-run.json"
     cancelled_file.write_text(
@@ -420,11 +430,15 @@ def test_cli_writes_expected_outputs_for_workflow_dispatch_and_closed_pr(
     lines3 = dict(
         line.split("=", 1) for line in out3.read_text(encoding="utf-8").splitlines()
     )
-    assert lines3["run_ci_pre"] == "false"
-    assert lines3["run_janitor"] == "false"
-    assert lines3["run_budget"] == "false"
-    assert lines3["run_queue_sweep"] == "false"
-    assert lines3["reason"] == "workflow-run-cancelled"
+    assert set(lines3) == {"plan"}
+    payload3 = json.loads(lines3["plan"])
+    assert payload3 == {
+        "run_ci_pre": False,
+        "run_janitor": False,
+        "run_budget": False,
+        "run_queue_sweep": False,
+        "summary": "workflow-run-cancelled",
+    }
 
 
 def test_cache_budget_plan_script_is_stdlib_only() -> None:
