@@ -536,11 +536,10 @@ fn host_tool(name: &str) -> Result<PathBuf, SoldrError> {
 /// rustup's bundled `rust-lld` for the active toolchain.
 fn rust_lld() -> Result<PathBuf, SoldrError> {
     let rustc = crate::binaries::resolve_toolchain_binary("rustc")?;
-    let sysroot = crate::platform::wait::output_for(
-        Command::new(&rustc).args(["--print", "sysroot"]),
-        crate::platform::wait::PROBE,
-    )
-    .map_err(|error| SoldrError::Other(format!("--fuse=rust-lld: {error}")))?;
+    let mut command = crate::core::tools::rustc::Rustc::new(&rustc)
+        .render_request(crate::core::tools::rustc::Request::PrintSysroot);
+    let sysroot = crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE)
+        .map_err(|error| SoldrError::Other(format!("--fuse=rust-lld: {error}")))?;
     let sysroot = PathBuf::from(String::from_utf8_lossy(&sysroot.stdout).trim());
     let host = crate::fetch::cmake_tools::current_host_triple();
     let path = sysroot

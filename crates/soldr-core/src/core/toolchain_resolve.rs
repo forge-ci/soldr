@@ -404,25 +404,26 @@ pub(super) fn detect_runtime_rustc_triple(start_dir: Option<&Path>) -> Option<St
         }
     }
 
-    let mut command = std::process::Command::new(&rustc);
-    apply_implicit_toolchain_homes(&mut command, start_dir);
-    suppress_windows_console_window(&mut command);
-    if let Some(start_dir) = start_dir {
-        command.current_dir(start_dir);
-    }
     // soldr#4931: `--print host-tuple` (stable since Rust 1.84) replaces the
     // non-existent `--print target-triple` request that every real rustc
     // rejected while wasting ~40 ms per call.
-    let result = crate::core::command_output_with_timeout(
-        command.args(["--print", "host-tuple"]),
-        "rustc --print host-tuple",
-    )
-    .ok()
-    .filter(|output| output.status.success())
-    .and_then(|output| {
-        let triple = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        (!triple.is_empty()).then_some(triple)
-    });
+    let mut command =
+        crate::core::tools::rustc::Rustc::with_options(crate::core::tools::rustc::RustcOptions {
+            executable: crate::core::tools::rustc::RustcExecutable::Path(&rustc),
+            working_dir: start_dir,
+            homes: crate::core::tools::ToolchainHomePolicy::Implicit { start_dir },
+            deadline: crate::core::tools::rustc::RustcDeadline::Custom(
+                super::command_output_timeout(),
+            ),
+        })
+        .render_request(crate::core::tools::rustc::Request::PrintHostTuple);
+    let result = crate::core::command_output_with_timeout(&mut command, "rustc --print host-tuple")
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            let triple = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            (!triple.is_empty()).then_some(triple)
+        });
 
     if let Some(key) = cache_key {
         let mut guard = runtime_host_tuple_cache().lock();
@@ -443,23 +444,27 @@ fn resolve_runtime_rustc(start_dir: Option<&Path>) -> Option<PathBuf> {
         return Some(rustc);
     }
 
-    let mut rustup = std::process::Command::new("rustup");
-    apply_implicit_toolchain_homes(&mut rustup, start_dir);
-    suppress_windows_console_window(&mut rustup);
-    if let Some(start_dir) = start_dir {
-        rustup.current_dir(start_dir);
-    }
-    let rustup_output = crate::core::command_output_with_timeout(
-        rustup.args(["which", "rustc"]),
-        "rustup which rustc",
+    let mut rustup = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Ambient,
+            homes: crate::core::tools::ToolchainHomePolicy::Implicit { start_dir },
+            working_dir: start_dir,
+            deadline: crate::core::tools::rustup::RustupDeadline::Custom(
+                super::command_output_timeout(),
+            ),
+        },
     )
-    .ok()?;
-    if rustup_output.status.success() {
-        let path = String::from_utf8_lossy(&rustup_output.stdout)
-            .trim()
-            .to_string();
-        if !path.is_empty() {
-            return Some(PathBuf::from(path));
+    .render_request(crate::core::tools::rustup::Request::Which {
+        tool: crate::core::tools::rustup::ToolchainTool::RUSTC,
+        toolchain: None,
+    });
+    if let Ok(output) = crate::core::command_output_with_timeout(&mut rustup, "rustup which rustc")
+    {
+        if output.status.success() {
+            let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !path.is_empty() {
+                return Some(PathBuf::from(path));
+            }
         }
     }
 

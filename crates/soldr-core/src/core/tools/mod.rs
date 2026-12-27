@@ -7,11 +7,50 @@ use std::time::{Duration, Instant};
 
 use kernal_api::rt::tokio;
 
-use crate::core::SoldrError;
+use crate::core::{apply_implicit_toolchain_homes, CommandEnvExt as _, EnvKey, SoldrError};
 
 pub mod async_transport;
+pub mod cargo;
 pub mod cargo_stream;
+pub mod dylint;
 pub mod git;
+pub mod rustc;
+pub mod rustup;
+
+/// How a toolchain-family child resolves `RUSTUP_HOME` and `CARGO_HOME`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolchainHomePolicy<'a> {
+    /// Inherit the ambient process environment without setting implicit homes.
+    #[default]
+    Inherit,
+    /// Apply repo-local implicit `CARGO_HOME` / `RUSTUP_HOME` discovery rooted at `start_dir`.
+    Implicit { start_dir: Option<&'a Path> },
+    /// Explicitly pin `RUSTUP_HOME` and/or `CARGO_HOME`.
+    Explicit {
+        rustup_home: Option<&'a Path>,
+        cargo_home: Option<&'a Path>,
+    },
+}
+
+impl ToolchainHomePolicy<'_> {
+    pub(crate) fn apply(self, cmd: &mut Command) {
+        match self {
+            Self::Inherit => {}
+            Self::Implicit { start_dir } => apply_implicit_toolchain_homes(cmd, start_dir),
+            Self::Explicit {
+                rustup_home,
+                cargo_home,
+            } => {
+                if let Some(home) = rustup_home {
+                    cmd.env_key(EnvKey::RustupHome, home);
+                }
+                if let Some(home) = cargo_home {
+                    cmd.env_key(EnvKey::CargoHome, home);
+                }
+            }
+        }
+    }
+}
 
 use async_transport::{
     canonicalize_under_policy, execute_command_until, AsyncCommandOutcome, AsyncCommandPolicy,
@@ -104,4 +143,13 @@ fn spawn_streaming<M: ToolManifest>(
             },
         }
     })
+}
+
+#[cfg(test)]
+pub(crate) fn block_on_single_thread<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build single-thread test runtime")
+        .block_on(future)
 }

@@ -39,67 +39,16 @@ const MUTATING_ARGV: Ban = Ban {
         r#""target","add""#,
         r#""target","remove""#,
     ],
-    allowed: &[
-        (
-            "crates/soldr-cli/src/blessed_build.rs",
-            "llvm-tools-preview component add for Darwin dsymutil, run under the home lock (soldr#4836)",
-        ),
-        (
-            "crates/soldr-cli/src/cargo_front_door/component_install.rs",
-            "component add, run under the home lock",
-        ),
-        (
-            "crates/soldr-cli/src/gc/rustup_toolchain.rs",
-            "GC uninstall, under the non-waiting home lock",
-        ),
-        (
-            "crates/soldr-cli/src/toolchain.rs",
-            "pinned toolchain install, run under the home lock",
-        ),
-        (
-            "crates/soldr-cli/src/toolchain_lower.rs",
-            "lower-backed target and component adds, run under the home lock",
-        ),
-        (
-            "crates/soldr-cli/src/toolchain_lower_cache.rs",
-            "lower-cache image install, run under the home lock (soldr#4836)",
-        ),
-        (
-            "crates/soldr-cli/src/toolchain_provision.rs",
-            "managed rust-std reinstall escalation, run inside the held home lock (soldr#4841)",
-        ),
-        (
-            "crates/soldr-cli/src/toolchain_readiness.rs",
-            "pinned install, repair uninstall and reinstall, all inside the home lock",
-        ),
-        (
-            "crates/soldr-cli/src/toolchain_std_libs.rs",
-            "target add and std repair, run under the home lock",
-        ),
-    ],
+    allowed: &[(
+        "crates/soldr-core/src/core/tools/rustup/manifest.rs",
+        "sole typed rustup invocation manifest renderer; mutating callers require &RustupHomeGuard (soldr#5517)",
+    )],
 };
 
 const BARE_SPAWN: Ban = Ban {
     what: r#"Command::new("rustup")"#,
     needles: &[r#"Command::new("rustup")"#],
-    allowed: &[
-        (
-            "crates/soldr-cli/src/gc/auto_reclaim.rs",
-            "read-only `toolchain list` probe; the bare name avoids bootstrapping rustup from GC",
-        ),
-        (
-            "crates/soldr-cli/src/gc/cargo_native.rs",
-            "read-only `toolchain list` probe and `rustup run`; never installs",
-        ),
-        (
-            "crates/soldr-cli/src/toolchain.rs",
-            "placeholder command used only to read the homes applied to it; never spawned (soldr#3567)",
-        ),
-        (
-            "crates/soldr-core/src/core/toolchain_resolve.rs",
-            "read-only `rustup which`; soldr-core cannot call the CLI's rustup_binary()",
-        ),
-    ],
+    allowed: &[],
 };
 
 const DIST_HOST: Ban = Ban {

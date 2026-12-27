@@ -115,17 +115,24 @@ pub(crate) async fn configure(
         eprintln!("soldr: info: preserving explicit rustc codegen backend");
         return Ok(());
     }
-    let output = crate::core::command_output_with_timeout_duration(
-        Command::new(rustc).arg("-vV"),
-        "Forge compiler identity",
-        Duration::from_secs(10),
-    )?;
-    let version = String::from_utf8_lossy(&output.stdout);
-    let field = |key: &str| version.lines().find_map(|line| line.strip_prefix(key));
-    if !output.status.success() || field("host: ") != Some(&host) {
+    let info = match crate::core::tools::rustc::Rustc::with_options(
+        crate::core::tools::rustc::RustcOptions {
+            executable: crate::core::tools::rustc::RustcExecutable::Path(rustc),
+            deadline: crate::core::tools::rustc::RustcDeadline::Custom(Duration::from_secs(10)),
+            ..crate::core::tools::rustc::RustcOptions::default()
+        },
+    )
+    .verbose_version()
+    .await
+    {
+        Ok(info) => info,
+        Err(crate::core::tools::rustc::RustcError::Run(err)) => return Err(err),
+        Err(_) => return fallback(backend, "incompatible compiler host").map(drop),
+    };
+    if info.host.as_deref() != Some(host.as_str()) {
         return fallback(backend, "incompatible compiler host").map(drop);
     }
-    let commit = field("commit-hash: ").unwrap_or("unknown");
+    let commit = info.commit_hash.as_deref().unwrap_or("unknown");
     let Some((path, digest)) = crate::fetch::forge::resolve(paths, &host, commit).await? else {
         return fallback(
             backend,
@@ -133,7 +140,7 @@ pub(crate) async fn configure(
         )
         .map(drop);
     };
-    let stable = !version.contains("nightly");
+    let stable = !info.is_nightly();
     if stable && EnvKey::RustcBootstrap.get_os().is_some() {
         return fallback(backend, "respecting existing RUSTC_BOOTSTRAP").map(drop);
     }

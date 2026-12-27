@@ -26,6 +26,7 @@ const MIN_RUSTC: (u32, u32) = (1, 90);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `(major, minor)` from `rustc 1.98.1 (hash date)` or a bare `1.98.1`.
+#[cfg(test)]
 pub(crate) fn parse_rustc_version(text: &str) -> Option<(u32, u32)> {
     let token = text
         .split_whitespace()
@@ -184,9 +185,8 @@ fn active_rustc_version() -> Option<(u32, u32)> {
 }
 
 fn probe_rustc_version(rustc: &Path) -> Option<(u32, u32)> {
-    let mut command = Command::new(rustc);
-    command.arg("-V");
-    crate::core::suppress_windows_console_window(&mut command);
+    let mut command = crate::core::tools::rustc::Rustc::new(rustc)
+        .render_request(crate::core::tools::rustc::Request::VersionLine);
     let output = crate::core::command_output_with_timeout_duration(
         &mut command,
         "rustc -V (linker driver resolution)",
@@ -196,7 +196,10 @@ fn probe_rustc_version(rustc: &Path) -> Option<(u32, u32)> {
     if !output.status.success() {
         return None;
     }
-    parse_rustc_version(&String::from_utf8_lossy(&output.stdout))
+    let version =
+        crate::core::tools::rustc::RustcMajorMinor::parse(&String::from_utf8_lossy(&output.stdout))
+            .ok()?;
+    Some((version.major, version.minor))
 }
 
 const RUSTFLAGS_KEYS: [crate::core::EnvKey; 3] = [

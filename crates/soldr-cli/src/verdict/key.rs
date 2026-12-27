@@ -381,8 +381,12 @@ fn toolchain_identity(
     let rustc = crate::binaries::resolve_toolchain_binary("rustc")
         .map_err(|err| format!("cannot resolve rustc for a floating toolchain: {err}"))?;
     let mut command =
-        crate::core::ManagedCommand::new(&rustc, crate::core::ChildEnvPolicy::Probe).into_command();
-    command.arg("-vV").current_dir(cwd);
+        crate::core::tools::rustc::Rustc::with_options(crate::core::tools::rustc::RustcOptions {
+            executable: crate::core::tools::rustc::RustcExecutable::Path(&rustc),
+            working_dir: Some(cwd),
+            ..crate::core::tools::rustc::RustcOptions::default()
+        })
+        .render_request(crate::core::tools::rustc::Request::VerboseVersion);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &rustc);
     let output = probe(&mut command, "verdict rustc -vV")?;
     if !output.status.success() {

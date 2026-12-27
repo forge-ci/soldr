@@ -21,7 +21,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::core::{command_output_with_timeout, suppress_windows_console_window, SoldrError};
+use crate::core::{command_output_with_timeout, SoldrError};
 
 const SCHEMA_VERSION: u32 = 1;
 
@@ -391,10 +391,9 @@ pub(crate) fn probe_rustlib_integrity() -> ProbeResult {
 /// the active toolchain root and treating it as one makes every installed
 /// target look corrupt.
 fn query_rustc_sysroot(rustc: &Path) -> Result<PathBuf, String> {
-    let mut command = std::process::Command::new(rustc);
-    command.args(["--print", "sysroot"]);
+    let mut command = crate::core::tools::rustc::Rustc::new(rustc)
+        .render_request(crate::core::tools::rustc::Request::PrintSysroot);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, rustc);
-    suppress_windows_console_window(&mut command);
     let output =
         command_output_with_timeout(&mut command, "rustc --print sysroot").map_err(|err| {
             format!(
@@ -475,10 +474,10 @@ fn classify_rustlib_lib_dir(lib_dir: &Path) -> RustlibLibDirStatus {
 /// against — the two calls agree by construction because we let rustup
 /// decide the toolchain in both cases.
 fn rustup_installed_targets_active() -> Result<Vec<String>, SoldrError> {
-    let mut command = std::process::Command::new(crate::binaries::rustup_binary());
-    command.args(["target", "list", "--installed"]);
+    let rustup = crate::binaries::rustup_binary();
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup)
+        .render_request(crate::core::tools::rustup::Request::InstalledTargets { toolchain: None });
     crate::binaries::apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
     let output = command_output_with_timeout(&mut command, "rustup target list --installed")?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -487,11 +486,9 @@ fn rustup_installed_targets_active() -> Result<Vec<String>, SoldrError> {
             output.status.code().unwrap_or(-1)
         )));
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|line| line.trim().to_string())
-        .filter(|line| !line.is_empty())
-        .collect())
+    Ok(crate::core::tools::rustup::parse_installed_list(
+        &String::from_utf8_lossy(&output.stdout),
+    ))
 }
 
 fn find_on_path(cmd: &str) -> Option<PathBuf> {

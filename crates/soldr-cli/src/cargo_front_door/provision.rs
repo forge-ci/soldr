@@ -135,7 +135,13 @@ impl BuildToolsSummary {
 
 /// The exact arguments both front-door gates are evaluated with.
 pub(crate) fn provisioning_args() -> Vec<String> {
-    vec!["build".to_string(), "--release".to_string()]
+    crate::core::tools::cargo::Cargo::ambient()
+        .rendered_args(crate::core::tools::cargo::CargoRequest::Build(
+            crate::core::tools::cargo::BuildRequest::release(),
+        ))
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Run the front door's native-host build-tool provisioning without cargo.
@@ -149,7 +155,11 @@ pub(crate) async fn provision_native_build_tools(
     // Same env preparation order as `run_prepare.rs`: the channel pin and the
     // installed-toolchain dir name first, then the (Windows-only) default
     // target, then the linker override.
-    let mut command = std::process::Command::new("cargo");
+    let mut command = crate::core::tools::cargo::Cargo::ambient().render_request(
+        crate::core::tools::cargo::CargoRequest::Build(
+            crate::core::tools::cargo::BuildRequest::release(),
+        ),
+    );
     if crate::core::toolchain_homes::ToolchainEnv::from_process()
         .rustup_toolchain
         .is_none()

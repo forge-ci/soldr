@@ -218,18 +218,56 @@ fn build_canonical_metadata_command(
     channel: Option<&str>,
     globals: &[String],
 ) -> std::process::Command {
+    let mut offline = false;
+    let mut locked = false;
+    let mut frozen = false;
+    let mut config_overrides = Vec::new();
+    let mut iter = globals.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--offline" => offline = true,
+            "--locked" => locked = true,
+            "--frozen" => frozen = true,
+            "--config" => {
+                if let Some(value) = iter.next() {
+                    config_overrides.push(value.clone());
+                }
+            }
+            _ => {
+                if let Some(value) = arg.strip_prefix("--config=") {
+                    config_overrides.push(value.to_owned());
+                }
+            }
+        }
+    }
+    let offline_policy = if frozen {
+        crate::core::tools::cargo::OfflinePolicy::Frozen
+    } else if offline && locked {
+        crate::core::tools::cargo::OfflinePolicy::OfflineLocked
+    } else if offline {
+        crate::core::tools::cargo::OfflinePolicy::Offline
+    } else if locked {
+        crate::core::tools::cargo::OfflinePolicy::Locked
+    } else {
+        crate::core::tools::cargo::OfflinePolicy::Online
+    };
     let mut command =
-        crate::core::ManagedCommand::new(cargo, crate::core::ChildEnvPolicy::Probe).into_command();
-    command
-        .args([
-            "metadata",
-            "--no-deps",
-            "--format-version",
-            "1",
-            "--manifest-path",
-        ])
-        .arg(manifest)
-        .args(globals);
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::Probe {
+                scrub_rustflags: true,
+            },
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
+            crate::core::tools::cargo::MetadataRequest {
+                no_deps: true,
+                offline: offline_policy,
+                manifest_path: Some(manifest),
+                config_overrides,
+                ..crate::core::tools::cargo::MetadataRequest::default()
+            },
+        ));
     crate::binaries::apply_resolved_toolchain_homes(&mut command, cargo);
     crate::toolchain_dir_name::carry_toolchain_into_probe(
         &mut command,
@@ -238,10 +276,6 @@ fn build_canonical_metadata_command(
     if let Some(channel) = channel {
         command.env_key(crate::core::EnvKey::RustupToolchain, channel);
     }
-    // Metadata is observational: never inherit cross-target rustflags into the probe (soldr#4597).
-    command
-        .env_remove_key(crate::core::EnvKey::CargoEncodedRustflags)
-        .env_remove_key(crate::core::EnvKey::Rustflags);
     command
 }
 

@@ -72,13 +72,14 @@ impl DepPrefetch {
 #[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
 pub(crate) fn spawn_for_blessed_build(build_args: &[String], target: &str) -> Option<DepPrefetch> {
     let cwd = std::env::current_dir().ok()?;
-    let fetch_args = plan_prefetch(
+    let plan = plan_prefetch_spec(
         build_args,
         target,
         &cwd,
         crate::core::EnvKey::SoldrFetchOverlap.var().ok().as_deref(),
         crate::core::EnvKey::CargoNetOffline.var().ok().as_deref(),
     )?;
+    let fetch_args = plan.rendered_args();
 
     let cargo = match crate::binaries::resolve_toolchain_binary("cargo") {
         Ok(cargo) => cargo,
@@ -95,9 +96,13 @@ pub(crate) fn spawn_for_blessed_build(build_args: &[String], target: &str) -> Op
 
     // `cargo fetch` never invokes rustc for compilation, so use `Probe` to
     // scrub the wrapper + mirror and porcelain env cleanly.
-    let mut command =
-        crate::core::ManagedCommand::new(&cargo, crate::core::ChildEnvPolicy::Probe).into_command();
-    command.args(&fetch_args);
+    let mut command = crate::core::tools::cargo::Cargo::new(&cargo).render_request(
+        crate::core::tools::cargo::CargoRequest::Fetch(crate::core::tools::cargo::FetchRequest {
+            locked: false,
+            target: Some(&plan.target),
+            manifest_path: plan.manifest_path.as_deref(),
+        }),
+    );
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
     // Quiet child: progress output would interleave with blessed-prep
     // logging, and every error it could print is reproduced by the
@@ -141,13 +146,34 @@ pub(crate) fn spawn_for_blessed_build(build_args: &[String], target: &str) -> Op
 /// directory, and the relevant env values, return the argv (minus the
 /// cargo binary itself) for the overlap prefetch — or `None` when the
 /// overlap must be skipped.
-pub(crate) fn plan_prefetch(
+struct PrefetchPlan {
+    target: String,
+    manifest_path: Option<std::path::PathBuf>,
+}
+
+impl PrefetchPlan {
+    fn rendered_args(&self) -> Vec<String> {
+        crate::core::tools::cargo::Cargo::ambient()
+            .rendered_args(crate::core::tools::cargo::CargoRequest::Fetch(
+                crate::core::tools::cargo::FetchRequest {
+                    locked: false,
+                    target: Some(&self.target),
+                    manifest_path: self.manifest_path.as_deref(),
+                },
+            ))
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+}
+
+fn plan_prefetch_spec(
     build_args: &[String],
     target: &str,
     _cwd: &Path,
     overlap_env: Option<&str>,
     cargo_net_offline_env: Option<&str>,
-) -> Option<Vec<String>> {
+) -> Option<PrefetchPlan> {
     if !overlap_enabled(overlap_env) || cargo_net_offline(cargo_net_offline_env) {
         return None;
     }
@@ -165,16 +191,22 @@ pub(crate) fn plan_prefetch(
     // it needs the bare triple in its own right. rustc does not know the
     // `.<glibc>` spelling.
     let target = crate::target_alias::split_glibc_floor(target).map_or(target, |(base, _)| base);
-    let mut args = vec![
-        "fetch".to_string(),
-        "--target".to_string(),
-        target.to_string(),
-    ];
-    if let Some(manifest_path) = flags.manifest_path {
-        args.push("--manifest-path".to_string());
-        args.push(manifest_path);
-    }
-    Some(args)
+    Some(PrefetchPlan {
+        target: target.to_string(),
+        manifest_path: flags.manifest_path.map(std::path::PathBuf::from),
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn plan_prefetch(
+    build_args: &[String],
+    target: &str,
+    cwd: &Path,
+    overlap_env: Option<&str>,
+    cargo_net_offline_env: Option<&str>,
+) -> Option<Vec<String>> {
+    plan_prefetch_spec(build_args, target, cwd, overlap_env, cargo_net_offline_env)
+        .map(|plan| plan.rendered_args())
 }
 
 fn overlap_enabled(env_value: Option<&str>) -> bool {

@@ -556,14 +556,17 @@ fn pep517_fallback_key(target: &str, injection: &LinkerInjection) -> Option<Stri
     let rustc = crate::core::EnvKey::Rustc
         .get_os()
         .unwrap_or_else(|| OsStr::new("rustc").to_os_string());
-    let rustc_identity = crate::platform::wait::output_for(
-        Command::new(&rustc).arg("-vV"),
-        crate::platform::wait::PROBE,
-    )
-    .ok()?;
-    if !rustc_identity.status.success() {
+    let mut command = crate::core::tools::rustc::Rustc::from_os_str(&rustc)
+        .render_request(crate::core::tools::rustc::Request::VerboseVersion);
+    let rustc_output =
+        crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE).ok()?;
+    if !rustc_output.status.success() {
         return None;
     }
+    let rustc_identity = crate::core::tools::rustc::RustcVerboseVersion::parse(
+        &String::from_utf8_lossy(&rustc_output.stdout),
+    )
+    .ok()?;
 
     let mut hasher = Sha256Hasher::new();
     hash_field(&mut hasher, b"schema", b"pep517-linker-fallback-v1");
@@ -578,7 +581,7 @@ fn pep517_fallback_key(target: &str, injection: &LinkerInjection) -> Option<Stri
         b"linker-identity",
         &linker_candidate_identity(injection),
     );
-    hash_field(&mut hasher, b"rustc", &rustc_identity.stdout);
+    hash_field(&mut hasher, b"rustc", rustc_identity.raw.as_bytes());
     use crate::core::EnvKey;
     for key in [
         EnvKey::CargoBuildTarget,

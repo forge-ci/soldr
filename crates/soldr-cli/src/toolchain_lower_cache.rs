@@ -5,7 +5,6 @@ use crate::core::{scope, RustToolchainManifest, SoldrError, SoldrPaths};
 use crate::fetch::extract_cache::{self, rustup::RustupImage};
 use crate::toolchain::{effective_rustup_home, run_toolchain_command};
 use std::path::Path;
-use std::process::Command;
 
 const PUBLIC_DIST: &str = "https://static.rust-lang.org";
 
@@ -116,24 +115,30 @@ fn install_image(
     components: &[String],
     targets: &[String],
 ) -> Result<i32, SoldrError> {
-    let mut command = Command::new(crate::rustup_binary());
-    command.args([
-        "toolchain",
-        "install",
-        channel,
-        "--profile",
-        profile,
-        "--no-self-update",
-    ]);
-    for component in components {
-        command.arg("--component").arg(component);
-    }
-    for target in targets {
-        command.arg("--target").arg(target);
-    }
+    let rustup = crate::rustup_binary();
+    let selector = crate::core::tools::rustup::ToolchainSelector::parse(channel).map_err(|e| {
+        SoldrError::InvalidConfiguration {
+            message: format!("invalid toolchain channel `{channel}`: {e}"),
+        }
+    })?;
+    let rustup_profile =
+        crate::core::tools::rustup::RustupProfile::parse(Some(profile)).map_err(|e| {
+            SoldrError::InvalidConfiguration {
+                message: format!("invalid rustup profile `{profile}`: {e}"),
+            }
+        })?;
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_isolated_install(
+        home,
+        crate::core::tools::rustup::MutationRequest::ToolchainInstall {
+            channel: selector,
+            profile: rustup_profile,
+            components,
+            targets,
+            no_self_update: true,
+        },
+    );
     crate::apply_implicit_toolchain_homes(&mut command);
     command.env_key(crate::core::EnvKey::RustupHome, home);
-    crate::core::suppress_windows_console_window(&mut command);
     let status =
         run_toolchain_command(&mut command, &format!("rustup toolchain install {channel}"))?;
     Ok(status.code().unwrap_or(1))

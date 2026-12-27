@@ -19,6 +19,7 @@ pub(crate) fn is_exact_version_channel(channel: &str) -> bool {
 }
 
 /// `(release, host)` from `rustc -vV` output.
+#[cfg(test)]
 pub(crate) fn parse_rustc_vv(stdout: &str) -> Option<(String, String)> {
     let field = |name: &str| {
         stdout
@@ -40,14 +41,18 @@ fn path_rustc_with_cargo() -> Option<(PathBuf, PathBuf)> {
 }
 
 fn rustc_version_and_host(rustc: &Path) -> Option<(String, String)> {
-    let mut command = std::process::Command::new(rustc);
-    command.arg("-vV");
-    crate::core::suppress_windows_console_window(&mut command);
+    let mut command = crate::core::tools::rustc::Rustc::new(rustc)
+        .render_request(crate::core::tools::rustc::Request::VerboseVersion);
     let output = crate::core::command_output_with_timeout(&mut command, "rustc -vV").ok()?;
     if !output.status.success() {
         return None;
     }
-    parse_rustc_vv(&String::from_utf8_lossy(&output.stdout))
+    let info = crate::core::tools::rustc::RustcVerboseVersion::parse(&String::from_utf8_lossy(
+        &output.stdout,
+    ))
+    .ok()?;
+    let (release, host) = info.release_and_host().ok()?;
+    Some((release.to_owned(), host.to_owned()))
 }
 
 /// The host triple of the toolchain cargo will actually run (`rustc -vV`'s

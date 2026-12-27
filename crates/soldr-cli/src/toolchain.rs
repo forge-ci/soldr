@@ -510,7 +510,8 @@ fn canonical_requirement_list(values: Option<&[String]>) -> Vec<String> {
 /// (and possibly bootstrapping) the real rustup: the toolchain-binary cache
 /// keys on this value on every lookup (soldr#3567).
 pub(crate) fn effective_rustup_home() -> Option<PathBuf> {
-    let mut command = std::process::Command::new("rustup");
+    let mut command = crate::core::tools::rustup::Rustup::ambient()
+        .render_request(crate::core::tools::rustup::Request::ToolchainList);
     apply_implicit_toolchain_homes(&mut command);
     command
         .get_envs()
@@ -852,16 +853,6 @@ pub(crate) fn cargo_install_plugin(
 ) -> Result<i32, SoldrError> {
     crate::build_from_source_cmd::forbid_source_build_tripwire("toolchain plugin cargo install")?;
     let cargo = resolve_toolchain_binary("cargo")?;
-    let mut command = crate::core::ManagedCommand::new(
-        &cargo,
-        crate::core::ChildEnvPolicy::ChildCargo {
-            wrapper: crate::core::WrapperEnvAction::RemoveOwned,
-            scrub_cache_lifecycle: true,
-        },
-    )
-    .into_command();
-    command.arg("install").arg(name);
-
     let (version, locked, features, no_default_features) = match spec {
         crate::core::PluginSpec::Version(value) => (Some(value.as_str()), None, None, None),
         crate::core::PluginSpec::Detailed {
@@ -876,25 +867,30 @@ pub(crate) fn cargo_install_plugin(
             *no_default_features,
         ),
     };
-
-    if let Some(version) = version {
-        let trimmed = version.trim();
-        if !trimmed.is_empty() && trimmed != "*" {
-            command.arg("--version").arg(trimmed);
-        }
-    }
-    if locked == Some(true) {
-        command.arg("--locked");
-    }
-    if no_default_features == Some(true) {
-        command.arg("--no-default-features");
-    }
-    if let Some(features) = features {
-        let joined = features.join(",");
-        if !joined.is_empty() {
-            command.arg("--features").arg(joined);
-        }
-    }
+    let joined_features = features
+        .map(|items| items.join(","))
+        .filter(|s| !s.is_empty());
+    let mut command =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
+                wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+                scrub_cache_lifecycle: true,
+            },
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Install(
+            crate::core::tools::cargo::InstallRequest {
+                crate_spec: crate::core::tools::cargo::InstallCrateSpec::Name(name),
+                version,
+                target: None,
+                locked: locked == Some(true),
+                no_default_features: no_default_features == Some(true),
+                features: joined_features,
+                root: None,
+                force: false,
+            },
+        ));
 
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
     crate::binaries::apply_managed_cargo_home_if_available(&mut command);
@@ -928,18 +924,31 @@ pub(crate) fn rustup_toolchain_install_with_profile(
         return Ok(0);
     }
     crate::core::forbid_toolchain_install_tripwire(&format!("rustup toolchain install {channel}"))?;
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args([
-        "toolchain",
-        "install",
-        channel,
-        "--profile",
-        profile.unwrap_or("minimal"),
-        "--no-self-update",
-    ]);
+    let rustup = rustup_binary();
+    let selector = crate::core::tools::rustup::ToolchainSelector::parse(channel).map_err(|e| {
+        SoldrError::InvalidConfiguration {
+            message: format!("invalid toolchain channel `{channel}`: {e}"),
+        }
+    })?;
+    let rustup_profile =
+        crate::core::tools::rustup::RustupProfile::parse(profile).map_err(|e| {
+            SoldrError::InvalidConfiguration {
+                message: format!("invalid rustup profile: {e}"),
+            }
+        })?;
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
+        guard,
+        None,
+        crate::core::tools::rustup::MutationRequest::ToolchainInstall {
+            channel: selector,
+            profile: rustup_profile,
+            components: &[],
+            targets: &[],
+            no_self_update: true,
+        },
+    );
     apply_implicit_toolchain_homes(&mut command);
     crate::rustup_origin::route(&mut command);
-    suppress_windows_console_window(&mut command);
     let status = crate::toolchain_funnel::run_mutation_locked(
         guard,
         &mut command,

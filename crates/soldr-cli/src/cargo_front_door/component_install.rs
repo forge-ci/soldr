@@ -58,7 +58,6 @@ use crate::core::{apply_implicit_toolchain_homes, read_rust_toolchain_manifest, 
 use crate::platform::sync::Mutex;
 use std::collections::HashSet;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 /// Env var that disables the auto-install. Accepts `1`/`true`/`yes`/`on`.
@@ -190,21 +189,33 @@ fn is_nightly_channel(channel: Option<&str>) -> bool {
     matches!(channel, Some(c) if c.starts_with("nightly"))
 }
 
-// reason: `rustup which` is an existence probe; a miss prints "not found" on
-// stderr, which is the expected `false` answer that triggers the install below.
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
 fn probe_component_installed(probe_binary: &str, channel: Option<&str>) -> bool {
-    // Invocation shape: `rustup +<channel> which <probe_binary>` when a
-    // channel is resolved, else `rustup which <probe_binary>` so rustup
-    // picks the active toolchain itself.
-    let mut cmd = Command::new(rustup_binary());
-    if let Some(ch) = channel {
-        cmd.arg(format!("+{ch}"));
-    }
-    cmd.args(["which", probe_binary]);
-    apply_implicit_toolchain_homes(&mut cmd, None);
-    cmd.stdout(Stdio::null()).stderr(Stdio::null());
-    matches!(crate::platform::wait::status_for(&mut cmd, crate::platform::wait::PROBE), Ok(s) if s.success())
+    let Ok(tool) = crate::core::tools::rustup::ToolchainTool::parse(probe_binary) else {
+        return false;
+    };
+    let selector = match channel {
+        Some(ch) => match crate::core::tools::rustup::ToolchainSelector::parse(ch) {
+            Ok(sel) => Some(sel),
+            Err(_) => return false,
+        },
+        None => None,
+    };
+    let rustup = rustup_binary();
+    let mut cmd = crate::core::tools::rustup::Rustup::with_options(
+        crate::core::tools::rustup::RustupOptions {
+            executable: crate::core::tools::rustup::RustupExecutable::Path(&rustup),
+            homes: crate::core::tools::ToolchainHomePolicy::Implicit { start_dir: None },
+            ..crate::core::tools::rustup::RustupOptions::default()
+        },
+    )
+    .render_request(crate::core::tools::rustup::Request::Which {
+        tool,
+        toolchain: selector,
+    });
+    matches!(
+        crate::platform::wait::output_for(&mut cmd, crate::platform::wait::PROBE),
+        Ok(out) if out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+    )
 }
 
 fn run_component_add(component: &str, channel: Option<&str>) -> bool {
@@ -214,23 +225,36 @@ fn run_component_add(component: &str, channel: Option<&str>) -> bool {
         eprintln!("soldr: {error}");
         return false;
     }
-    let mut cmd = Command::new(rustup_binary());
-    cmd.args(["component", "add"]);
-    if let Some(ch) = channel {
-        cmd.args(["--toolchain", ch]);
-    }
-    cmd.arg(component);
-    apply_implicit_toolchain_homes(&mut cmd, None);
-    crate::rustup_origin::route(&mut cmd);
+    let Ok(component_arg) = crate::core::tools::rustup::RustupComponent::parse(component) else {
+        return false;
+    };
+    let selector = match channel {
+        Some(ch) => match crate::core::tools::rustup::ToolchainSelector::parse(ch) {
+            Ok(sel) => Some(sel),
+            Err(_) => return false,
+        },
+        None => None,
+    };
+    let rustup = rustup_binary();
     // Let rustup print its install progress so users see what is
     // happening. The notice we emitted on stderr above is the
     // soldr-side framing.
     // soldr#4836: under the lock of the home this child mutates.
     let what = format!("rustup component add {component}");
-    let home = crate::toolchain_funnel::command_home(&cmd);
+    let home = crate::toolchain::effective_rustup_home();
     let status = crate::toolchain_funnel::with_command_home_lock(home, &what, |guard| {
         use crate::core::CommandEnvExt as _;
+        let mut cmd = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
+            guard,
+            None,
+            crate::core::tools::rustup::MutationRequest::ComponentAdd {
+                toolchain: selector,
+                component: component_arg,
+            },
+        );
+        apply_implicit_toolchain_homes(&mut cmd, None);
         cmd.env_key(crate::core::EnvKey::RustupHome, guard.home());
+        crate::rustup_origin::route(&mut cmd);
         Ok(crate::platform::wait::status_for(
             &mut cmd,
             crate::platform::wait::LONG_CHILD,

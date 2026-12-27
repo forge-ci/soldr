@@ -887,7 +887,7 @@ async fn workspace_identity(workspace: &Path) -> WorkspaceIdentity {
     let target_triple = TargetTriple::detect_in_dir(workspace)
         .map(crate::core::TargetSpec::from)
         .unwrap_or_else(|_| crate::core::TargetSpec::from_stored("unknown"));
-    let toolchain_hash = compute_toolchain_hash(workspace);
+    let toolchain_hash = compute_toolchain_hash(workspace).await;
     let lockfile_hash = compute_lockfile_hash(workspace);
     let zccache_compat = backend::compatibility();
     let compat_key = compute_compat_key(
@@ -916,7 +916,7 @@ fn resolve_workspace(workspace: Option<PathBuf>) -> Result<PathBuf, SoldrError> 
     }
 }
 
-fn compute_toolchain_hash(workspace: &Path) -> String {
+async fn compute_toolchain_hash(workspace: &Path) -> String {
     let mut hasher = Sha256Hasher::new();
     hasher.update(b"soldr-snapshot-toolchain-v1\n");
     if let Ok(manifest) = read_rust_toolchain_manifest(workspace) {
@@ -928,13 +928,12 @@ fn compute_toolchain_hash(workspace: &Path) -> String {
     }
     let rustc =
         probe_toolchain_binary("rustc", Some(workspace)).unwrap_or_else(|| PathBuf::from("rustc"));
-    if let Ok(out) = soldr_platform::wait::output_for(
-        std::process::Command::new(rustc).arg("-V"),
-        soldr_platform::wait::PROBE,
-    ) {
-        if out.status.success() {
-            hasher.update(&out.stdout);
-        }
+    if let Ok(version) = crate::core::tools::rustc::Rustc::new(&rustc)
+        .version_line()
+        .await
+    {
+        hasher.update(version.as_str().as_bytes());
+        hasher.update(b"\n");
     }
     hex_lower(hasher.finalize().as_bytes())
 }

@@ -5,9 +5,8 @@
 //! from process inspection so every soldr entry point can consume the same
 //! plan and the complete decision table stays unit-testable.
 
-use crate::core::CommandEnvExt as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -574,10 +573,6 @@ fn detect_workspace_pyo3(
             crate::binaries::resolve_toolchain_binary("cargo").map_err(|error| error.to_string())?
         }
     };
-    let mut command =
-        crate::core::ManagedCommand::new(&cargo, crate::core::ChildEnvPolicy::Probe).into_command();
-    command.args(["metadata", "--format-version", "1"]);
-    command.current_dir(workspace_root);
     // A direct (non-rustup-proxy) toolchain cargo resolves `rustc` from
     // PATH, and a soldr-managed environment often has no bare rustc there —
     // the probe then dies with `could not execute process \`rustc -vV\``
@@ -585,28 +580,36 @@ fn detect_workspace_pyo3(
     // Pin RUSTC to the resolved cargo's sibling, exactly as the maturin
     // dispatch does for the same failure class; an explicit caller RUSTC
     // always wins.
-    if crate::core::EnvKey::Rustc.get_os().is_none() {
-        if let Some(sibling) = cargo
+    let rustc_sibling = if crate::core::EnvKey::Rustc.get_os().is_none() {
+        cargo
             .parent()
             .map(|dir| dir.join(crate::platform::executable::name::native("rustc")))
             .filter(|path| path.is_file())
-        {
-            command.env_key(crate::core::EnvKey::Rustc, sibling);
-        }
-    }
+    } else {
+        None
+    };
+    let manifest_path = manifest_path_arg(args).map(PathBuf::from);
+    let mut command =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
+            working_dir: Some(workspace_root),
+            rustc_override: rustc_sibling.as_deref(),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
+            crate::core::tools::cargo::MetadataRequest {
+                manifest_path: manifest_path.as_deref(),
+                filter_platform: (!target.is_empty()).then_some(target),
+                features: crate::core::tools::cargo::FeatureSelection::from_cargo_args(args),
+                ..crate::core::tools::cargo::MetadataRequest::default()
+            },
+        ));
     // Cargo metadata may invoke rustc through a rustup proxy. In managed CI
     // the pinned toolchain lives in a private rustup home and is not the
     // user's default, so carry the explicit channel into this probe just as
     // the eventual cargo child does. Without it rustup reports that no
     // default toolchain is configured and PyO3 detection becomes lossy.
     crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, workspace_root);
-    if !target.is_empty() {
-        command.args(["--filter-platform", target]);
-    }
-    append_metadata_feature_args(&mut command, args);
-    if let Some(path) = manifest_path_arg(args) {
-        command.args(["--manifest-path", &path]);
-    }
     // Metadata is advisory for PyO3 planning and must never wedge a target
     // build. Capture both pipes while the child runs so a large workspace
     // cannot fill an OS pipe and deadlock the bounded probe.
@@ -616,24 +619,6 @@ fn detect_workspace_pyo3(
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     detect_from_metadata_json(&output.stdout, args)
-}
-
-fn append_metadata_feature_args(command: &mut Command, args: &[String]) {
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if matches!(arg.as_str(), "--all-features" | "--no-default-features") {
-            command.arg(arg);
-        } else if arg == "--features" {
-            if let Some(value) = args.get(index + 1) {
-                command.args([arg, value]);
-                index += 1;
-            }
-        } else if arg.starts_with("--features=") {
-            command.arg(arg);
-        }
-        index += 1;
-    }
 }
 
 fn manifest_path_arg(args: &[String]) -> Option<String> {

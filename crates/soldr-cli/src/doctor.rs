@@ -841,10 +841,10 @@ fn print_doctor_human(
 }
 
 fn rustup_toolchain_is_installed(channel: &str) -> Result<bool, SoldrError> {
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args(["toolchain", "list"]);
+    let rustup = rustup_binary();
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup)
+        .render_request(crate::core::tools::rustup::Request::ToolchainList);
     apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
     let output = command_output_with_timeout(&mut command, "rustup toolchain list")?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -854,19 +854,24 @@ fn rustup_toolchain_is_installed(channel: &str) -> Result<bool, SoldrError> {
         )));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(stdout.lines().any(|line| {
-        let trimmed = line.trim();
-        trimmed == channel
-            || trimmed.starts_with(&format!("{channel} "))
-            || trimmed.starts_with(&format!("{channel}-"))
-    }))
+    Ok(crate::core::tools::rustup::parse_toolchain_list(&stdout)
+        .iter()
+        .any(|tc| tc.matches_channel(channel)))
 }
 
 fn rustup_installed_components(channel: &str) -> Result<Vec<String>, SoldrError> {
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args(["component", "list", "--installed", "--toolchain", channel]);
+    let rustup = rustup_binary();
+    let selector = crate::core::tools::rustup::ToolchainSelector::parse(channel).map_err(|e| {
+        SoldrError::InvalidConfiguration {
+            message: format!("invalid toolchain channel `{channel}`: {e}"),
+        }
+    })?;
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_request(
+        crate::core::tools::rustup::Request::InstalledComponents {
+            toolchain: Some(selector),
+        },
+    );
     apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
     let output = command_output_with_timeout(&mut command, "rustup component list --installed")?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -879,10 +884,18 @@ fn rustup_installed_components(channel: &str) -> Result<Vec<String>, SoldrError>
 }
 
 fn rustup_installed_targets(channel: &str) -> Result<Vec<String>, SoldrError> {
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args(["target", "list", "--installed", "--toolchain", channel]);
+    let rustup = rustup_binary();
+    let selector = crate::core::tools::rustup::ToolchainSelector::parse(channel).map_err(|e| {
+        SoldrError::InvalidConfiguration {
+            message: format!("invalid toolchain channel `{channel}`: {e}"),
+        }
+    })?;
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_request(
+        crate::core::tools::rustup::Request::InstalledTargets {
+            toolchain: Some(selector),
+        },
+    );
     apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
     let output = command_output_with_timeout(&mut command, "rustup target list --installed")?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -895,11 +908,7 @@ fn rustup_installed_targets(channel: &str) -> Result<Vec<String>, SoldrError> {
 }
 
 fn parse_rustup_list_output(bytes: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(bytes)
-        .lines()
-        .map(|line| line.trim().to_string())
-        .filter(|line| !line.is_empty())
-        .collect()
+    crate::core::tools::rustup::parse_installed_list(&String::from_utf8_lossy(bytes))
 }
 
 fn print_doctor_broker_skew(skew: Option<&crate::broker_skew::BrokerSkew>) {
