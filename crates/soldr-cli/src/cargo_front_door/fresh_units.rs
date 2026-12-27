@@ -172,6 +172,16 @@ impl Tally {
     }
 }
 
+fn flush_retrying_interrupted(writer: &mut impl Write) -> std::io::Result<()> {
+    loop {
+        match writer.flush() {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 /// Copy cargo's stdout to `writer`, counting fresh units on the way.
 ///
 /// Lines are read whole only until `build-finished`; anything a caller's
@@ -196,7 +206,7 @@ pub(crate) fn relay(
         let is_cargo_message = tally.observe(&line);
         if !(strip && is_cargo_message) {
             writer.write_all(&line)?;
-            writer.flush()?;
+            flush_retrying_interrupted(&mut writer)?;
         }
         if let Some(count) = tally.finished {
             if let Some(report) = on_count.take() {
@@ -205,13 +215,19 @@ pub(crate) fn relay(
         }
     }
     loop {
-        let chunk = reader.fill_buf()?;
-        if chunk.is_empty() {
-            return Ok(());
-        }
-        writer.write_all(chunk)?;
-        writer.flush()?;
-        let consumed = chunk.len();
+        let consumed = {
+            let chunk = match reader.fill_buf() {
+                Ok(chunk) => chunk,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
+            if chunk.is_empty() {
+                return Ok(());
+            }
+            writer.write_all(chunk)?;
+            flush_retrying_interrupted(&mut writer)?;
+            chunk.len()
+        };
         reader.consume(consumed);
     }
 }
@@ -369,5 +385,100 @@ mod tests {
         let units = FreshUnits::default();
         units.record_captured(cut_off.as_bytes());
         assert_eq!(units.count(), None);
+    }
+
+    enum ReadStep {
+        Data(Vec<u8>),
+        Error(std::io::ErrorKind, &'static str),
+    }
+
+    struct ScriptedReader {
+        steps: std::collections::VecDeque<ReadStep>,
+    }
+
+    impl ScriptedReader {
+        fn new(steps: Vec<ReadStep>) -> Self {
+            Self {
+                steps: std::collections::VecDeque::from(steps),
+            }
+        }
+    }
+
+    impl std::io::Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.steps.pop_front() {
+                None => Ok(0),
+                Some(ReadStep::Data(bytes)) => {
+                    let len = bytes.len().min(buf.len());
+                    buf[..len].copy_from_slice(&bytes[..len]);
+                    if len < bytes.len() {
+                        self.steps.push_front(ReadStep::Data(bytes[len..].to_vec()));
+                    }
+                    Ok(len)
+                }
+                Some(ReadStep::Error(kind, msg)) => Err(std::io::Error::new(kind, msg)),
+            }
+        }
+    }
+
+    /// soldr#5569: `EINTR` during or after `build-finished` must be retried so
+    /// trailing output is preserved and cargo's stdout pipe is not closed early.
+    #[test]
+    fn relay_retries_eintr_before_and_after_build_finished() {
+        let make_reader = || {
+            std::io::BufReader::new(ScriptedReader::new(vec![
+                ReadStep::Error(std::io::ErrorKind::Interrupted, "EINTR before start"),
+                ReadStep::Data(b"{\"reason\":\"compiler-artifact\",\"fresh\":true}\n".to_vec()),
+                ReadStep::Error(std::io::ErrorKind::Interrupted, "EINTR before finished"),
+                ReadStep::Data(b"{\"reason\":\"build-finished\",\"success\":true}\n".to_vec()),
+                ReadStep::Error(
+                    std::io::ErrorKind::Interrupted,
+                    "EINTR right after finished",
+                ),
+                ReadStep::Data(b"trailing-1\n".to_vec()),
+                ReadStep::Error(std::io::ErrorKind::Interrupted, "EINTR between tail chunks"),
+                ReadStep::Data(b"trailing-2".to_vec()),
+                ReadStep::Error(std::io::ErrorKind::Interrupted, "EINTR before EOF"),
+            ]))
+        };
+
+        let mut stripped_out = Vec::new();
+        let mut stripped_count = None;
+        relay(make_reader(), &mut stripped_out, true, |n| {
+            stripped_count = Some(n);
+        })
+        .expect("strip relay must retry EINTR");
+        assert_eq!(stripped_count, Some(1));
+        assert_eq!(
+            String::from_utf8(stripped_out).expect("utf-8"),
+            "trailing-1\ntrailing-2"
+        );
+
+        let mut tee_out = Vec::new();
+        let mut tee_count = None;
+        relay(make_reader(), &mut tee_out, false, |n| tee_count = Some(n))
+            .expect("tee relay must retry EINTR");
+        assert_eq!(tee_count, Some(1));
+        assert_eq!(
+            String::from_utf8(tee_out).expect("utf-8"),
+            concat!(
+                "{\"reason\":\"compiler-artifact\",\"fresh\":true}\n",
+                "{\"reason\":\"build-finished\",\"success\":true}\n",
+                "trailing-1\n",
+                "trailing-2"
+            )
+        );
+    }
+
+    #[test]
+    fn relay_propagates_non_eintr_error_after_build_finished() {
+        let reader = std::io::BufReader::new(ScriptedReader::new(vec![
+            ReadStep::Data(b"{\"reason\":\"build-finished\",\"success\":true}\n".to_vec()),
+            ReadStep::Error(std::io::ErrorKind::BrokenPipe, "broken pipe"),
+        ]));
+        let mut out = Vec::new();
+        let err =
+            relay(reader, &mut out, true, |_| {}).expect_err("non-EINTR error must propagate");
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
     }
 }

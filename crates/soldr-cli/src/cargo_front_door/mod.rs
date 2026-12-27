@@ -692,6 +692,8 @@ mod dylint_rustup_home_child_tests;
 #[cfg(test)]
 mod linker_project_config_tests;
 #[cfg(test)]
+mod output_capture_tests;
+#[cfg(test)]
 mod porcelain_tests;
 #[cfg(test)]
 mod run_prepare_tests;

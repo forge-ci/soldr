@@ -261,6 +261,7 @@ where
                     let _ = terminal.flush();
                     let _ = tx.send(CapturePipeMessage::Chunk(bytes));
                 }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
         }
@@ -539,6 +540,7 @@ where
                 Ok(n) => {
                     let _ = tx.send(CapturePipeMessage::Chunk(chunk[..n].to_vec()));
                 }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
         }
@@ -584,6 +586,7 @@ where
                     let _ = terminal.flush();
                     let _ = tx.send(CapturePipeMessage::Chunk(bytes));
                 }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
         }
