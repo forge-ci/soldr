@@ -18,6 +18,7 @@ at all degrades to a warning instead of a crash.
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
@@ -49,6 +50,28 @@ _PASSING_CHILD = (
 )
 
 
+def _stub_checks(*items: object) -> Callable[[str | None], list[object]]:
+    def _checks(_base_ref: str | None = None) -> list[object]:
+        return list(items)
+
+    return _checks
+
+
+@pytest.fixture(autouse=True)
+def _scrub_ambient_ci_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep local_gate unit tests isolated from ambient GitHub Actions env
+    (e.g. `GITHUB_EVENT_NAME=merge_group` in merge-queue runs)."""
+    for key in (
+        "GITHUB_EVENT_NAME",
+        "GITHUB_EVENT_PATH",
+        "GITHUB_BASE_REF",
+        "BASE_SHA",
+        "SOLDR_SIGNED_MAIN_LINT",
+        "SOLDR_HOSTED_LINT_ATTESTATION",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
 def _failing_check(name: str = "fake failing check", *, nonce: bool = False) -> object:
     return GATE.Check(
         name,
@@ -68,7 +91,7 @@ def test_failed_check_persists_complete_output_and_prints_a_bounded_tail(
     git_dir = tmp_path / ".git"
     git_dir.mkdir()
     monkeypatch.setattr(GATE, "_git_dir", lambda: git_dir)
-    monkeypatch.setattr(GATE, "checks", lambda: [_failing_check()])
+    monkeypatch.setattr(GATE, "checks", _stub_checks(_failing_check()))
 
     code = GATE.main([])
 
@@ -156,7 +179,7 @@ def test_an_unwritable_log_location_does_not_crash_the_gate(
 ) -> None:
     monkeypatch.setattr(GATE, "_git_dir", lambda: None)
     monkeypatch.setattr(GATE.tempfile, "mkdtemp", _raise_oserror)
-    monkeypatch.setattr(GATE, "checks", lambda: [_failing_check()])
+    monkeypatch.setattr(GATE, "checks", _stub_checks(_failing_check()))
 
     code = GATE.main([])
 
@@ -198,7 +221,7 @@ def test_unwritable_log_preserves_middle_actionable_diagnostic_and_write_error(
         (sys.executable, "-c", verbose_child),
         GATE.Lane.GUARDS,
     )
-    monkeypatch.setattr(GATE, "checks", lambda: [check])
+    monkeypatch.setattr(GATE, "checks", _stub_checks(check))
 
     def _fail_write_text(self: Path, *_args: object, **_kwargs: object) -> NoReturn:
         raise OSError("disk full (ENOSPC)")
@@ -246,7 +269,7 @@ def test_hosted_attestation_notice_surfaces_rejected_receipts_and_redacts_secret
         (sys.executable, "-c", _PASSING_CHILD),
         GATE.Lane.PY_STATIC,
     )
-    monkeypatch.setattr(GATE, "checks", lambda: [passing])
+    monkeypatch.setattr(GATE, "checks", _stub_checks(passing))
 
     code = GATE.main(["--lane", "lint"])
 
@@ -287,7 +310,7 @@ def test_a_nonce_proof_failure_persists_its_provenance(
         GATE.Lane.TESTS,
         tree_nonce=True,
     )
-    monkeypatch.setattr(GATE, "checks", lambda: [check])
+    monkeypatch.setattr(GATE, "checks", _stub_checks(check))
 
     code = GATE.main([])
 
@@ -326,7 +349,7 @@ def test_a_different_nonce_keeps_the_other_worktree_blame(
         GATE.Lane.TESTS,
         tree_nonce=True,
     )
-    monkeypatch.setattr(GATE, "checks", lambda: [check])
+    monkeypatch.setattr(GATE, "checks", _stub_checks(check))
 
     assert GATE.main([]) == 1
     body = sorted((git_dir / "local-gate" / "logs").rglob("*.log"))[0].read_text(
@@ -355,7 +378,7 @@ def test_a_failed_runner_reports_its_exit_code_and_suggests_a_rerun(
         GATE.Lane.TESTS,
         tree_nonce=True,
     )
-    monkeypatch.setattr(GATE, "checks", lambda: [check])
+    monkeypatch.setattr(GATE, "checks", _stub_checks(check))
 
     assert GATE.main([]) == 1
     capsys.readouterr()
@@ -382,7 +405,7 @@ def test_successful_checks_write_no_logs_and_stay_concise(
         (sys.executable, "-c", _PASSING_CHILD),
         GATE.Lane.GUARDS,
     )
-    monkeypatch.setattr(GATE, "checks", lambda: [check])
+    monkeypatch.setattr(GATE, "checks", _stub_checks(check))
 
     code = GATE.main([])
 
@@ -501,3 +524,38 @@ def test_basedpyright_uses_bounded_threads_and_uvx_ci_lint_is_unified() -> None:
         == (gate_mirror[: gate_mirror.index("ci-lint")])
     )
     assert "--with" in py_policy and "pyyaml" in py_policy
+
+
+def test_merge_group_passes_resolved_base_ref_into_checks_and_runs_cleanly(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under `GITHUB_EVENT_NAME=merge_group` with `GITHUB_BASE_REF` and
+    `BASE_SHA` unset, `lint_base` still resolves a base ref and calls
+    `checks(base_ref)` with one positional argument."""
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    monkeypatch.setattr(GATE, "_git_dir", lambda: git_dir)
+
+    seen_base_refs: list[str | None] = []
+    passing = GATE.Check(
+        "merge-group passing check",
+        (sys.executable, "-c", _PASSING_CHILD),
+        GATE.Lane.GUARDS,
+    )
+
+    def _recording_checks(base_ref: str | None = None) -> list[object]:
+        seen_base_refs.append(base_ref)
+        return [passing]
+
+    monkeypatch.setattr(GATE, "checks", _recording_checks)
+
+    code = GATE.main([])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert len(seen_base_refs) == 1
+    assert seen_base_refs[0] is not None and seen_base_refs[0] != ""
+    assert "merge-group passing check" in out
