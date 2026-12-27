@@ -104,9 +104,6 @@
     ".github/scripts/rustup_home_from_toolchain_binary.py": {
       "STR001": 2
     },
-    ".github/scripts/settings_audit.py": {
-      "STR001": 1
-    },
     ".github/scripts/smoke_musl_binary.py": {
       "STR001": 2
     },

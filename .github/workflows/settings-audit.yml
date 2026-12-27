@@ -1,13 +1,32 @@
 name: Settings audit
 
-# soldr#2469 6.2 (owner-approved 2026-10-13): report drift between the live
-# repository settings and the reviewed baseline in ci/repo-settings.json.
-# Weekly plus on demand; it never runs on PRs or pushes, so it adds nothing to
-# the PR loop.
+# soldr#2469 6.2 & soldr#5460: report drift and verification coverage between
+# live repository settings and ci/repo-settings.json.
+# Weekly plus on demand; never runs on PRs or pushes, so it adds nothing to the
+# PR loop.
+#
+# Coverage policy contract:
+# - Schedule runs in explicitly advisory mode (`--coverage-policy advisory`) so
+#   partial coverage under the default `GITHUB_TOKEN` publishes warnings,
+#   verified/required counts, and read-only `SOLDR_SETTINGS_AUDIT_TOKEN`
+#   recovery steps without hiding zero-coverage outages or confirmed drift
+#   (both of which always fail closed with exit 1).
+# - Required mode (`--coverage-policy required`, selectable on manual dispatch
+#   or once `SOLDR_SETTINGS_AUDIT_TOKEN` with Metadata: Read-only and
+#   Administration: Read-only is provisioned) fails closed on any unverified
+#   required control.
 on:
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
+    inputs:
+      coverage_policy:
+        description: "Coverage policy: advisory (warn on partial coverage, fail on drift or zero coverage) or required (fail on any unverified required control)"
+        type: choice
+        default: advisory
+        options:
+          - advisory
+          - required
 
 permissions:
   contents: read
@@ -38,4 +57,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOLDR_SETTINGS_AUDIT_TOKEN: ${{ secrets.SOLDR_SETTINGS_AUDIT_TOKEN }}
-        run: python3 .github/scripts/settings_audit.py
+          COVERAGE_POLICY: ${{ inputs.coverage_policy || 'advisory' }}
+        run: python3 .github/scripts/settings_audit.py --coverage-policy "$COVERAGE_POLICY"
