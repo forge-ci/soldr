@@ -102,40 +102,125 @@ fn caller_soldr_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// Is `path` inside one of `roots`? Judged both as written and canonicalized
-/// on each side, so a symlinked (or, on Windows, `\\?\`-prefixed) spelling
-/// of either is judged by what it resolves to.
-fn inside_any(path: &Path, roots: &[PathBuf]) -> bool {
-    let canonical_roots: Vec<PathBuf> = roots
-        .iter()
-        .filter_map(|root| std::fs::canonicalize(root).ok())
-        .collect();
-    let under = |candidate: &Path| {
-        roots
-            .iter()
-            .chain(&canonical_roots)
-            .any(|root| candidate.starts_with(root))
-    };
-    under(path) || std::fs::canonicalize(path).is_ok_and(|resolved| under(&resolved))
+/// Pre-canonicalized caller soldr state roots computed once per wrapper
+/// invocation (soldr#5689).
+struct CallerRoots {
+    all: Vec<PathBuf>,
 }
 
-/// `path` without the entries that lie inside any of `roots`.
+impl CallerRoots {
+    fn from_raw(roots: Vec<PathBuf>) -> Self {
+        let mut all = Vec::with_capacity(roots.len() * 2);
+        for root in roots {
+            if !all.contains(&root) {
+                all.push(root.clone());
+            }
+            if let Ok(canonical) = std::fs::canonicalize(&root) {
+                if !all.contains(&canonical) {
+                    all.push(canonical);
+                }
+            }
+        }
+        Self { all }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    fn contains_raw(&self, candidate: &Path) -> bool {
+        self.all.iter().any(|root| candidate.starts_with(root))
+    }
+
+    /// Is `path` inside one of the caller's roots? Judged both as written and
+    /// canonicalized on each side, so a symlinked (or, on Windows,
+    /// `\\?\`-prefixed) spelling of either is judged by what it resolves to.
+    fn contains(&self, path: &Path) -> bool {
+        self.contains_raw(path)
+            || std::fs::canonicalize(path).is_ok_and(|resolved| self.contains_raw(&resolved))
+    }
+}
+
+/// `path_dirs` without the entries that lie inside any of `roots`.
+fn strip_entries_under_roots(
+    path_dirs: &[PathBuf],
+    roots: &CallerRoots,
+) -> Result<OsString, std::env::JoinPathsError> {
+    std::env::join_paths(
+        path_dirs
+            .iter()
+            .filter(|entry| entry.as_os_str().is_empty() || !roots.contains(entry)),
+    )
+}
+
+#[cfg(test)]
 fn strip_entries_under(
     path: &OsStr,
     roots: &[PathBuf],
 ) -> Result<OsString, std::env::JoinPathsError> {
-    std::env::join_paths(
-        std::env::split_paths(path)
-            .filter(|entry| entry.as_os_str().is_empty() || !inside_any(entry, roots)),
-    )
+    let caller_roots = CallerRoots::from_raw(roots.to_vec());
+    let path_dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+    strip_entries_under_roots(&path_dirs, &caller_roots)
+}
+
+fn is_tool_override_key(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CC" | "CXX"
+            | "AR"
+            | "LD"
+            | "LINKER"
+            | "RANLIB"
+            | "NM"
+            | "STRIP"
+            | "OBJCOPY"
+            | "DLLTOOL"
+            | "WINDRES"
+            | "RUSTC"
+            | "CARGO"
+    ) || upper.starts_with("CC_")
+        || upper.starts_with("CXX_")
+        || upper.starts_with("AR_")
+        || upper.starts_with("HOST_CC")
+        || upper.starts_with("HOST_CXX")
+        || upper.starts_with("HOST_AR")
+        || upper.starts_with("TARGET_CC")
+        || upper.starts_with("TARGET_CXX")
+        || upper.starts_with("TARGET_AR")
+        || upper.starts_with("RUSTC_")
+        || upper.ends_with("_LINKER")
+        || upper.ends_with("_CC")
+        || upper.ends_with("_CXX")
+        || upper.ends_with("_AR")
+}
+
+fn value_has_path_separator(value: &OsStr) -> bool {
+    value
+        .as_encoded_bytes()
+        .iter()
+        .any(|&byte| byte == b'/' || byte == b'\\')
+}
+
+/// Only inspect env vars whose value carries a path separator or whose key
+/// names a tool/linker override; skip plain metadata like `GITHUB_*` and
+/// `CARGO_PKG_*` (soldr#5689).
+fn should_inspect_env(name: &OsStr, value: &OsStr) -> bool {
+    if EnvKey::Path.matches(name) {
+        return false;
+    }
+    if value_has_path_separator(value) {
+        return true;
+    }
+    name.to_str().is_some_and(is_tool_override_key)
 }
 
 /// Does the variable value `value` name a program inside `roots`? Its first
 /// whitespace-separated word is the program (`CC` may read
 /// `<shim> <real compiler>`): an absolute path is judged directly, a bare
-/// name by where `path` resolves it -- `clang-<digest>` is a linker shim the
-/// outer front door put on PATH.
-fn names_program_under(value: &OsStr, path: &OsStr, roots: &[PathBuf]) -> bool {
+/// name by where `path_dirs` resolves it -- `clang-<digest>` is a linker
+/// shim the outer front door put on PATH.
+fn names_program_under_roots(value: &OsStr, path_dirs: &[PathBuf], roots: &CallerRoots) -> bool {
     let Some(program) = value
         .to_str()
         .and_then(|text| text.split_whitespace().next())
@@ -144,15 +229,23 @@ fn names_program_under(value: &OsStr, path: &OsStr, roots: &[PathBuf]) -> bool {
     };
     let program = Path::new(program);
     if program.is_absolute() {
-        return inside_any(program, roots);
+        return roots.contains(program);
     }
     if program.components().count() != 1 {
         return false;
     }
-    std::env::split_paths(path)
+    path_dirs
+        .iter()
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
-        .is_some_and(|found| inside_any(&found, roots))
+        .is_some_and(|found| roots.contains(&found))
+}
+
+#[cfg(test)]
+fn names_program_under(value: &OsStr, path: &OsStr, roots: &[PathBuf]) -> bool {
+    let caller_roots = CallerRoots::from_raw(roots.to_vec());
+    let path_dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
+    names_program_under_roots(value, &path_dirs, &caller_roots)
 }
 
 /// The variables a test's soldr state is resolved from, and where each one
@@ -215,14 +308,19 @@ pub(crate) fn apply(command: &mut Command, root: &Path) -> std::io::Result<()> {
     // `CARGO_TARGET_<triple>_LINKER` (a `clang-<digest>` linker shim found
     // through PATH) -- would run the caller's soldr. Drop the variable; a
     // user's own setting, which names nothing in a soldr root, is kept.
-    let roots = caller_soldr_roots();
+    let roots = CallerRoots::from_raw(caller_soldr_roots());
     let path = EnvKey::Path.get_os().unwrap_or_default();
-    soldr_core::core::env::remove_inherited_where(command, |name, value| {
-        !EnvKey::Path.matches(name) && names_program_under(value, &path, &roots)
-    });
-    let stripped = strip_entries_under(&path, &roots)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-    command.env_key(EnvKey::Path, stripped);
+    if !roots.is_empty() {
+        let path_dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        soldr_core::core::env::remove_inherited_where(command, |name, value| {
+            should_inspect_env(name, value) && names_program_under_roots(value, &path_dirs, &roots)
+        });
+        let stripped = strip_entries_under_roots(&path_dirs, &roots)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+        command.env_key(EnvKey::Path, stripped);
+    } else {
+        command.env_key(EnvKey::Path, path);
+    }
     // The broker's runtime directory must be owner-only, like a real one.
     test_child::create_private_dir(&root.join("r"))?;
     for (name, path) in identity(root) {

@@ -4,7 +4,7 @@ use crate::platform::process::test_child::TestSignal;
 use std::ffi::CString;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -179,9 +179,18 @@ pub fn pids_with_env(name: &str, value: &std::ffi::OsStr) -> Vec<u32> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
+    // SAFETY: plain syscall returning the effective UID of this process.
+    let own_uid = unsafe { libc::geteuid() };
     entries
         .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            // Filter `/proc/<pid>` by `st_uid == own_uid` before opening
+            // `/proc/<pid>/environ` so kernel threads and other users'
+            // processes are skipped with a single cheap lstat (soldr#5689).
+            let meta = entry.metadata().ok()?;
+            (meta.uid() == own_uid).then_some(pid)
+        })
         .filter(|pid| {
             std::fs::read(format!("/proc/{pid}/environ"))
                 .is_ok_and(|environ| environ.split(|byte| *byte == 0).any(|var| var == needle))
@@ -193,4 +202,35 @@ pub fn pids_with_env(name: &str, value: &std::ffi::OsStr) -> Vec<u32> {
 /// reaching the caller's toolchain homes, soldr#3516).
 pub fn link_dir(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn pids_with_env_matches_owned_process_and_skips_unrelated_values() {
+        let environ = std::fs::read("/proc/self/environ").expect("read /proc/self/environ");
+        let (name, value) = environ
+            .split(|byte| *byte == 0)
+            .find_map(|entry| {
+                let eq = entry.iter().position(|byte| *byte == b'=')?;
+                let key = std::str::from_utf8(&entry[..eq]).ok()?;
+                (!key.is_empty()).then_some((key, OsStr::from_bytes(&entry[eq + 1..])))
+            })
+            .expect("at least one env var in /proc/self/environ");
+
+        let matched = pids_with_env(name, value);
+        assert!(
+            matched.contains(&std::process::id()),
+            "expected own pid in {matched:?} for {name}"
+        );
+
+        let unmatched = pids_with_env(
+            "SOLDR_PLATFORM_TEST_CHILD_ABSENT_KEY",
+            OsStr::new("definitely-not-present-5689"),
+        );
+        assert!(unmatched.is_empty());
+    }
 }
