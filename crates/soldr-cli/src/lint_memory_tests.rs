@@ -29,19 +29,55 @@ fn assert_plan(plan: &LintPlan, lanes: usize, dylint: usize, parts: &[&str]) {
 }
 
 #[test]
-fn unset_plans_sixteen_gib_without_a_visible_limit() {
-    let disk = planned(None, 128 * GIB, None, false);
+fn unset_plans_sixteen_gib_floor_without_a_visible_limit() {
+    // On moderate hosts (<= 32 GiB free), the 16 GiB floor applies.
+    let disk = planned(None, 24 * GIB, None, false);
     assert_plan(
         &disk,
         4,
         2,
         &["16384 MiB", "default", "4 of 12", "2 Dylint"],
     );
-    let memory = planned(None, 128 * GIB, None, true);
+    let memory = planned(None, 24 * GIB, None, true);
     assert_plan(&memory, 2, 1, &["16384 MiB", "may be in memory"]);
     // Less free memory than the default still wins.
     let low = planned(None, 8 * GIB, None, false);
     assert_plan(&low, 2, 1, &["8192 MiB", "MemAvailable"]);
+}
+
+/// forge-ci/soldr#5558: high-RAM uncapped hosts scale their default lint
+/// memory budget safely with `MemAvailable` (50% share) instead of hard-capping
+/// at 16 GiB.
+#[test]
+fn issue_5558_high_ram_unbounded_host_scales_budget_safely_with_mem_available() {
+    let host_64g_disk = planned(None, 64 * GIB, None, false);
+    assert_plan(
+        &host_64g_disk,
+        8,
+        5,
+        &["32768 MiB", "scaled default", "8 of 12", "5 Dylint"],
+    );
+    let host_64g_mem = planned(None, 64 * GIB, None, true);
+    assert_plan(
+        &host_64g_mem,
+        4,
+        3,
+        &["32768 MiB", "may be in memory", "4 of 12", "3 Dylint"],
+    );
+    let host_128g_disk = planned(None, 128 * GIB, None, false);
+    assert_plan(
+        &host_128g_disk,
+        12,
+        11,
+        &["65536 MiB", "scaled default", "12 of 12", "11 Dylint"],
+    );
+    let host_128g_mem = planned(None, 128 * GIB, None, true);
+    assert_plan(
+        &host_128g_mem,
+        9,
+        7,
+        &["65536 MiB", "may be in memory", "9 of 12", "7 Dylint"],
+    );
 }
 
 #[test]

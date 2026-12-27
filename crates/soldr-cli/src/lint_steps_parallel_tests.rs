@@ -651,6 +651,7 @@ fn max_cross_targets_unlocks_for_forge_dell_with_ample_disk() {
     assert_eq!(
         compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
             concurrency: 10,
+            cpu_count: 64,
             available_disk_bytes: Some(256 * GIB),
             is_ci: false,
             is_forge_dell: true,
@@ -662,12 +663,95 @@ fn max_cross_targets_unlocks_for_forge_dell_with_ample_disk() {
     assert_eq!(
         compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
             concurrency: 10,
+            cpu_count: 64,
             available_disk_bytes: Some(8 * GIB),
             is_ci: false,
             is_forge_dell: true,
             explicit: None,
         }),
         2
+    );
+}
+
+/// forge-ci/soldr#5558: Dell `@soldr-gates` enforces a 96 GiB `DISK_LIMIT` so
+/// free space can never reach 128 GiB; `disk_cap = (free - 2 GiB) / 3 GiB` and
+/// `concurrency` must govern Forge Dells and high-vCPU (`>= 16`) hosts directly.
+#[test]
+fn issue_5558_dell_96gib_volume_and_high_vcpu_use_disk_cap_directly() {
+    for is_ci in [false, true] {
+        for free_gib in [35, 64, 90] {
+            assert_eq!(
+                compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+                    concurrency: 10,
+                    cpu_count: 64,
+                    available_disk_bytes: Some(free_gib * GIB),
+                    is_ci,
+                    is_forge_dell: true,
+                    explicit: None,
+                }),
+                10,
+                "96 GiB Dell with {free_gib} GiB free (is_ci={is_ci}) must not throttle"
+            );
+        }
+    }
+    // 20 GiB free on Dell -> (20 - 2) / 3 = 6.
+    assert_eq!(
+        compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+            concurrency: 10,
+            cpu_count: 64,
+            available_disk_bytes: Some(20 * GIB),
+            is_ci: true,
+            is_forge_dell: true,
+            explicit: None,
+        }),
+        6
+    );
+    // 16-vCPU workstation with 40 GiB free -> full concurrency (not throttled to 3).
+    assert_eq!(
+        compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+            concurrency: 8,
+            cpu_count: 16,
+            available_disk_bytes: Some(40 * GIB),
+            is_ci: false,
+            is_forge_dell: false,
+            explicit: None,
+        }),
+        8
+    );
+    // 16-vCPU workstation with 14 GiB free -> (14 - 2) / 3 = 4.
+    assert_eq!(
+        compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+            concurrency: 8,
+            cpu_count: 16,
+            available_disk_bytes: Some(14 * GIB),
+            is_ci: false,
+            is_forge_dell: false,
+            explicit: None,
+        }),
+        4
+    );
+    // Unknown free disk stays fail-closed even on Dell / high-vCPU.
+    assert_eq!(
+        compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+            concurrency: 10,
+            cpu_count: 64,
+            available_disk_bytes: None,
+            is_ci: true,
+            is_forge_dell: true,
+            explicit: None,
+        }),
+        2
+    );
+    assert_eq!(
+        compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+            concurrency: 10,
+            cpu_count: 64,
+            available_disk_bytes: None,
+            is_ci: false,
+            is_forge_dell: true,
+            explicit: None,
+        }),
+        3
     );
 }
 

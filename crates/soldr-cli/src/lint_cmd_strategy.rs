@@ -16,12 +16,20 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LintMatrixStrategy {
-    /// Standard per-target `--workspace --all-targets` steps (ordinary local `soldr lint`).
+    /// Standard per-target `--workspace --all-targets` steps (explicit scope,
+    /// `--full`, non-default canonical profile, or non-soldr-platform workspace).
     Standard,
     /// Orthogonal Clippy (#4779), declarative `dylint_targets` (#4776), Linux
-    /// target batching, and longest-first scheduling (remote Forge worker lint,
-    /// soldr#5479).
+    /// target batching, and longest-first scheduling for both local `soldr lint`
+    /// and remote Forge worker lint (soldr#5479, soldr#5558).
     OrthogonalBatched { kernal_api_changed: bool },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LintSweepMode {
+    #[default]
+    Orthogonal,
+    Full,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +41,7 @@ pub(crate) enum LintExecutionOrigin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspacePlatformLayout {
     Generic,
-    SoldrPlatform { has_kernal_api: bool },
+    SoldrPlatform { kernal_api_changed: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,18 +60,31 @@ pub(crate) struct LintMatrixStrategyInput {
 pub(crate) fn select_lint_matrix_strategy(input: LintMatrixStrategyInput) -> LintMatrixStrategy {
     match (input.origin, input.layout, input.sweep) {
         (
-            LintExecutionOrigin::ForgeWorker,
-            WorkspacePlatformLayout::SoldrPlatform { has_kernal_api },
+            LintExecutionOrigin::Local | LintExecutionOrigin::ForgeWorker,
+            WorkspacePlatformLayout::SoldrPlatform { kernal_api_changed },
             LintSweepKind::DefaultUnscoped,
-        ) => LintMatrixStrategy::OrthogonalBatched {
-            kernal_api_changed: has_kernal_api,
-        },
+        ) => LintMatrixStrategy::OrthogonalBatched { kernal_api_changed },
         (
             LintExecutionOrigin::Local | LintExecutionOrigin::ForgeWorker,
             WorkspacePlatformLayout::Generic | WorkspacePlatformLayout::SoldrPlatform { .. },
             LintSweepKind::DefaultUnscoped | LintSweepKind::ExplicitOrFull,
         ) => LintMatrixStrategy::Standard,
     }
+}
+
+/// True when `[workspace.metadata.soldr.cargo]` leaves package, feature,
+/// dev-target, and Clippy flag selection at the standard workspace defaults
+/// compatible with `OrthogonalBatched` (soldr#5558).
+pub(crate) fn is_default_canonical_profile(
+    profile: &crate::cargo_metadata_canonical::CanonicalProfile,
+) -> bool {
+    use crate::cargo_metadata_canonical::{CanonicalFeatures, CanonicalPackages};
+    profile.packages == CanonicalPackages::Workspace
+        && profile.exclude.is_empty()
+        && profile.features == CanonicalFeatures::Explicit(Vec::new())
+        && profile.default_features
+        && profile.dev_targets
+        && (profile.clippy_args.is_empty() || profile.clippy_args == ["-D", "warnings"])
 }
 
 pub(super) struct BuiltinRustPlan {
@@ -92,6 +113,7 @@ pub(super) struct RustStepBuildInput<'a> {
     pub(super) fmt_fix: bool,
     pub(super) cross_dylint: bool,
     pub(super) all_features: bool,
+    pub(super) sweep_mode: LintSweepMode,
     pub(super) cross_targets: &'a [String],
     pub(super) dylint_targets: Option<&'a [DylintTarget]>,
 }
@@ -180,13 +202,17 @@ pub(super) fn resolve_builtin_rust_steps(
     let profile = crate::cargo_metadata_canonical::profile_from(start)?;
     let layout = if ws_root.join("crates/soldr-platform/Cargo.toml").is_file() {
         WorkspacePlatformLayout::SoldrPlatform {
-            has_kernal_api: ws_root.join("_vender/kernal-api/Cargo.toml").is_file(),
+            kernal_api_changed: attest_plan::scope::kernal_api_changed_in_workspace(ws_root),
         }
     } else {
         WorkspacePlatformLayout::Generic
     };
+    let profile_compatible = profile
+        .as_ref()
+        .is_none_or(|(p, _)| is_default_canonical_profile(p));
     let sweep = if input.scope.is_empty()
-        && profile.is_none()
+        && profile_compatible
+        && input.sweep_mode == LintSweepMode::Orthogonal
         && !attest_plan::scope::full_sweep_requested()
         && !input.all_features
     {

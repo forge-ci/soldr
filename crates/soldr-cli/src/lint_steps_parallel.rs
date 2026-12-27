@@ -26,11 +26,35 @@ const GIB: u64 = 1024 * 1024 * 1024;
 pub(crate) const ESTIMATED_CROSS_TARGET_DIR_BYTES: u64 = 3 * GIB;
 const WORKSPACE_DISK_HEADROOM_BYTES: u64 = 2 * GIB;
 const CI_MAX_CROSS_TARGETS: usize = 2;
-/// Free space from which `CI_MAX_CROSS_TARGETS` no longer applies. Hosted
-/// runners stay below it.
+/// Free space from which `CI_MAX_CROSS_TARGETS` no longer applies on small
+/// hosted runners. Forge Dell and high-vCPU hosts use `disk_cap` directly
+/// instead of this threshold (soldr#5558).
 const AMPLE_CI_DISK_BYTES: u64 = 128 * GIB;
+const HIGH_VCPU_THRESHOLD: usize = 16;
 const DEFAULT_MAX_CROSS_TARGETS: usize = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Typed cross-target concurrency policy thresholds (soldr#5122, soldr#5338,
+/// soldr#5479, soldr#5558).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CrossTargetConcurrencyPolicy {
+    pub(crate) estimated_dir_bytes: u64,
+    pub(crate) disk_headroom_bytes: u64,
+    pub(crate) ample_ci_disk_bytes: u64,
+    pub(crate) high_vcpu_threshold: usize,
+    pub(crate) ci_max_cross_targets: usize,
+    pub(crate) default_max_cross_targets: usize,
+}
+
+pub(crate) const DEFAULT_CROSS_TARGET_POLICY: CrossTargetConcurrencyPolicy =
+    CrossTargetConcurrencyPolicy {
+        estimated_dir_bytes: ESTIMATED_CROSS_TARGET_DIR_BYTES,
+        disk_headroom_bytes: WORKSPACE_DISK_HEADROOM_BYTES,
+        ample_ci_disk_bytes: AMPLE_CI_DISK_BYTES,
+        high_vcpu_threshold: HIGH_VCPU_THRESHOLD,
+        ci_max_cross_targets: CI_MAX_CROSS_TARGETS,
+        default_max_cross_targets: DEFAULT_MAX_CROSS_TARGETS,
+    };
 
 /// A completed step from a parallel wave, preserving its original index in the
 /// wave so callers can record and report steps in deterministic planned order.
@@ -127,10 +151,11 @@ fn prune_lint_targets_enabled() -> bool {
 }
 
 /// Eagerly parsed hardware & environment snapshot for cross-target concurrency
-/// (soldr#5479).
+/// (soldr#5479, soldr#5558).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CrossTargetConcurrencyInput {
     pub(crate) concurrency: usize,
+    pub(crate) cpu_count: usize,
     pub(crate) available_disk_bytes: Option<u64>,
     pub(crate) is_ci: bool,
     pub(crate) is_forge_dell: bool,
@@ -138,31 +163,43 @@ pub(crate) struct CrossTargetConcurrencyInput {
 }
 
 /// Bound simultaneous disjoint `target/lint-targets/*` directories (soldr#5122,
-/// soldr#5338, soldr#5479) from workspace free space, CI/Dell policy, and
-/// explicit override.
+/// soldr#5338, soldr#5479, soldr#5558) from workspace free space, CI/Dell/vCPU
+/// policy, and explicit override.
 ///
-/// On a CI runner or Forge Dell host with ample free disk (`>= 128 GiB`) only
-/// the disk and `concurrency` (which is limited by memory) apply; the daemon
-/// admits the compiles.
+/// On a Forge Dell (whose `@soldr-gates` volume carries a 96 GiB `DISK_LIMIT`)
+/// or high-vCPU (`>= 16`) host with known free space, `disk_cap` and
+/// `concurrency` govern directly instead of gating on the `128 GiB` cliff;
+/// small hosted CI runners still require `>= 128 GiB` free to lift
+/// `CI_MAX_CROSS_TARGETS`.
 pub(crate) fn compute_max_cross_targets_from_input(input: CrossTargetConcurrencyInput) -> usize {
+    compute_max_cross_targets_with_policy(input, DEFAULT_CROSS_TARGET_POLICY)
+}
+
+pub(crate) fn compute_max_cross_targets_with_policy(
+    input: CrossTargetConcurrencyInput,
+    policy: CrossTargetConcurrencyPolicy,
+) -> usize {
     let concurrency = input.concurrency.max(1);
     if let Some(cap) = input.explicit.filter(|&value| value > 0) {
         return cap.min(concurrency).max(1);
     }
-    let ample_disk = input
+    let has_disk_probe = input.available_disk_bytes.is_some();
+    let ample_ci_disk = input
         .available_disk_bytes
-        .is_some_and(|bytes| bytes >= AMPLE_CI_DISK_BYTES);
-    let policy_cap = if (input.is_ci || input.is_forge_dell) && ample_disk {
-        concurrency
-    } else if input.is_ci {
-        CI_MAX_CROSS_TARGETS
-    } else {
-        DEFAULT_MAX_CROSS_TARGETS
-    };
+        .is_some_and(|bytes| bytes >= policy.ample_ci_disk_bytes);
+    let high_vcpu = input.cpu_count >= policy.high_vcpu_threshold;
+    let policy_cap =
+        if has_disk_probe && (input.is_forge_dell || high_vcpu || (input.is_ci && ample_ci_disk)) {
+            concurrency
+        } else if input.is_ci {
+            policy.ci_max_cross_targets
+        } else {
+            policy.default_max_cross_targets
+        };
     let disk_cap = match input.available_disk_bytes {
         Some(bytes) => {
-            let usable = bytes.saturating_sub(WORKSPACE_DISK_HEADROOM_BYTES);
-            usize::try_from((usable / ESTIMATED_CROSS_TARGET_DIR_BYTES).max(1))
+            let usable = bytes.saturating_sub(policy.disk_headroom_bytes);
+            usize::try_from((usable / policy.estimated_dir_bytes.max(1)).max(1))
                 .unwrap_or(usize::MAX)
         }
         None => policy_cap,
@@ -184,6 +221,7 @@ pub(crate) fn compute_max_cross_targets(
 ) -> usize {
     compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
         concurrency,
+        cpu_count: 4,
         available_disk_bytes,
         is_ci,
         is_forge_dell: false,
@@ -212,10 +250,14 @@ fn resolve_max_cross_targets(concurrency: usize, base_target_dir: &Path) -> usiz
             .ok()
             .is_some_and(|value| crate::core::env_flag::flag_value(&value))
     });
+    let cpu_count = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4);
     let probe = cargo_front_door::existing_filesystem_probe_path(base_target_dir);
     let available_disk_bytes = cargo_front_door::available_space(&probe).ok();
     compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
         concurrency,
+        cpu_count,
         available_disk_bytes,
         is_ci,
         is_forge_dell,
