@@ -617,6 +617,112 @@ pub fn terminate_pid(pid: u32) {
     let _ = signal_pid(pid, true);
 }
 
+/// Immediately terminate `pid` and any currently reachable descendants without
+/// blocking the caller on verification loops. Safe to call from `Drop`.
+pub fn kill_process_group_now(pid: u32) {
+    let root_created = process_creation_token(pid);
+    if let Some(descendants) = descendants_with_tokens(pid, |candidate| {
+        if candidate == pid {
+            root_created
+        } else {
+            process_creation_token(candidate)
+        }
+    }) {
+        best_effort_terminate(&descendants);
+    }
+    let _ = kill_pid(pid);
+}
+
+/// Asynchronously terminate `child` and its verified Windows descendant tree
+/// within `cleanup_budget`, offloading Win32 ToolHelp snapshots to a blocking
+/// worker so the Tokio executor thread never stalls.
+pub async fn terminate_child_tree_async(
+    child: &mut kernal_api::rt::tokio::process::Child,
+    cleanup_budget: std::time::Duration,
+) -> io::Result<TreeKill> {
+    let started = std::time::Instant::now();
+    let Some(root) = child.id() else {
+        return Ok(TreeKill::TreeKilled);
+    };
+    let worker_budget = cleanup_budget.min(VERIFY_BUDGET);
+    let kill_result = kernal_api::rt::tokio::time::timeout(
+        cleanup_budget,
+        kernal_api::rt::tokio::task::spawn_blocking(move || {
+            terminate_tree_by_pid_bounded(root, worker_budget)
+        }),
+    )
+    .await;
+    let _ = child.start_kill();
+    let mut kind = match kill_result {
+        Ok(Ok(kind)) => kind,
+        Ok(Err(_)) | Err(_) => TreeKill::ProcessKilled,
+    };
+    let remaining = cleanup_budget.saturating_sub(started.elapsed());
+    if !remaining.is_zero() {
+        match kernal_api::rt::tokio::time::timeout(remaining, child.wait()).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) | Err(_) => {
+                kind = TreeKill::ProcessKilled;
+            }
+        }
+    } else if child.try_wait().ok().flatten().is_none() {
+        kind = TreeKill::ProcessKilled;
+    }
+    Ok(kind)
+}
+
+fn terminate_tree_by_pid_bounded(root: u32, budget: std::time::Duration) -> TreeKill {
+    let root_created = process_creation_token(root);
+    let enumerated = descendants_with_tokens(root, |pid| {
+        if pid == root {
+            root_created
+        } else {
+            process_creation_token(pid)
+        }
+    });
+    let mut known = Vec::new();
+    let mut verified = enumerated.is_some();
+    if let Some(descendants) = &enumerated {
+        let untracked = retain_snapshot(descendants, &mut known);
+        verified &= untracked.is_empty();
+        best_effort_terminate(&untracked);
+    }
+    let _ = kill_pid(root);
+    request_tracked_after_root(&mut verified, || request_termination(&mut known));
+    if !verified {
+        return unverified_tree(root, "async tree termination unverified", &known);
+    }
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        let Some(descendants) = descendants_with_tokens(root, |pid| {
+            retained_creation_token(
+                pid,
+                root_created
+                    .map(|created| (root, created))
+                    .into_iter()
+                    .chain(known.iter().map(|tracked| (tracked.pid, tracked.created))),
+                process_creation_token,
+            )
+        }) else {
+            return unverified_tree(root, "async verification snapshot failed", &known);
+        };
+        let untracked = retain_snapshot(&descendants, &mut known);
+        verified &= untracked.is_empty();
+        best_effort_terminate(&untracked);
+        verified &= request_termination(&mut known);
+        if !verified {
+            return unverified_tree(root, "async fresh descendant unverified", &known);
+        }
+        if all_exited(&known) {
+            return TreeKill::TreeKilled;
+        }
+        if std::time::Instant::now() >= deadline {
+            return unverified_tree(root, "async descendant exit budget expired", &known);
+        }
+        std::thread::sleep(VERIFY_POLL);
+    }
+}
+
 /// Signal a single PID.
 ///
 /// `force = false` is the Windows equivalent of SIGTERM (soldr#3096): it

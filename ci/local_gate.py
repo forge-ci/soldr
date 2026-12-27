@@ -421,6 +421,13 @@ def checks(base: str | None = None) -> list[Check]:
             script("indirect_launch_ratchet.py"),
             Lane.GUARDS,
         ),
+        # soldr#5548 — enforce Python async typed-command boundary on migrated
+        # async tool families (no sync public twins, no blocking waits/resolve).
+        Check(
+            "Async tool boundary guard",
+            script("async_tool_boundary_guard.py"),
+            Lane.GUARDS,
+        ),
         # soldr#4847 -- a toolchain install outside soldr in a workflow,
         # Dockerfile or shell script fails here by name until it goes through
         # soldr or is allowlisted with the reason it cannot.

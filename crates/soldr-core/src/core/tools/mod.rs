@@ -1,28 +1,107 @@
-//! Typed external tools. Callers see operations and decoded results, never argv.
+//! Typed external tools. Callers see awaitable operations and decoded results,
+//! never argv (`soldr#5511`, `soldr#5524`, `soldr#5548`).
 
+use std::path::Path;
 use std::process::{Command, Output};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use kernal_api::rt::tokio;
 
 use crate::core::SoldrError;
 
+pub mod async_transport;
+pub mod cargo_stream;
 pub mod git;
+
+use async_transport::{
+    canonicalize_under_policy, execute_command_until, AsyncCommandOutcome, AsyncCommandPolicy,
+    AsyncCommandStream, CleanupState, PartialOutputStatus, PipeDrainState,
+};
 
 /// Implement per tool, not per caller. The request type belongs to the
 /// manifest, so one tool cannot accidentally receive another tool's flags.
+///
+/// `render` MUST remain pure and side-effect-free: no filesystem canonicalization,
+/// no network I/O, and no process spawning.
 trait ToolManifest {
     type Request<'a>;
     fn render(&self, request: Self::Request<'_>) -> Command;
     fn deadline(&self) -> Duration;
     fn context(&self) -> &'static str;
+
+    /// Optional workspace path that needs async canonicalization before
+    /// rendering (e.g. `git -c safe.directory=<canonical>`).
+    fn deferred_trust_root(&self) -> Option<&Path> {
+        None
+    }
+
+    /// Render `request` using an already-resolved canonical trust path supplied
+    /// by the async execution layer. Defaults to [`ToolManifest::render`].
+    fn render_with_resolved_trust(
+        &self,
+        request: Self::Request<'_>,
+        _resolved_trust: Option<&Path>,
+    ) -> Command {
+        self.render(request)
+    }
 }
 
-fn execute<M: ToolManifest>(manifest: &M, request: M::Request<'_>) -> Result<Output, SoldrError> {
-    // One deadline covers both pipes and exit. Keep the group leader unreaped
-    // until the drains finish so a descendant holding a pipe can be stopped.
-    crate::platform::wait::output_for(&mut manifest.render(request), manifest.deadline()).map_err(
-        |source| SoldrError::CommandWait {
-            context: manifest.context().to_owned(),
-            source,
-        },
-    )
+/// Execute a registered `ToolManifest` request asynchronously under `policy`.
+///
+/// Any blocking path canonicalization declared by [`ToolManifest::deferred_trust_root`]
+/// runs inside this async execution layer under the same monotonic deadline.
+async fn execute_async<M: ToolManifest>(
+    manifest: &M,
+    request: M::Request<'_>,
+    policy: &AsyncCommandPolicy,
+) -> Result<Output, SoldrError> {
+    let started = Instant::now();
+    let deadline_at = tokio::time::Instant::now() + policy.deadline;
+    let resolved_trust = match manifest.deferred_trust_root() {
+        Some(root) => {
+            match canonicalize_under_policy(root, deadline_at, policy.cancellation.as_ref()).await {
+                Ok(path) => Some(path),
+                Err(reason) => {
+                    let outcome = AsyncCommandOutcome {
+                        reason,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        partial: PartialOutputStatus {
+                            stdout: PipeDrainState::Partial,
+                            stderr: PipeDrainState::Partial,
+                            cleanup: CleanupState::NotNeeded,
+                        },
+                        elapsed: started.elapsed(),
+                    };
+                    return outcome.into_output(manifest.context(), "canonicalize");
+                }
+            }
+        }
+        None => None,
+    };
+    let command = manifest.render_with_resolved_trust(request, resolved_trust.as_deref());
+    let program = command.get_program().to_string_lossy().into_owned();
+    let outcome = execute_command_until(command, policy, started, deadline_at).await;
+    outcome.into_output(manifest.context(), &program)
+}
+
+/// Spawn a streaming `ToolManifest` request asynchronously under `policy`.
+fn spawn_streaming<M: ToolManifest>(
+    manifest: &M,
+    request: M::Request<'_>,
+    policy: AsyncCommandPolicy,
+) -> Result<AsyncCommandStream, SoldrError> {
+    let command = manifest.render(request);
+    let program = command.get_program().to_string_lossy().into_owned();
+    AsyncCommandStream::spawn(command, policy).map_err(|outcome| {
+        match outcome.into_output(manifest.context(), &program) {
+            Err(err) => err,
+            Ok(_) => SoldrError::CommandFailed {
+                message: format!(
+                    "{}: unexpected empty stream startup failure",
+                    manifest.context()
+                ),
+            },
+        }
+    })
 }

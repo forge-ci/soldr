@@ -358,6 +358,24 @@ pub fn spawn_owned(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
 
+/// Start invocation-owned async work with caller-configured stdio under a
+/// dedicated process group and parent-death guard (`soldr#5548`).
+///
+/// The returned `tokio::process::Child` has `kill_on_drop(true)` armed; callers
+/// should additionally pair it with a drop guard that calls
+/// `process::terminate::kill_process_group_now` so descendants cannot survive
+/// future drop.
+pub fn spawn_owned_async(
+    mut command: Command,
+) -> io::Result<kernal_api::rt::tokio::process::Child> {
+    super::process::command::configure_process_group(&mut command);
+    super::process::command::configure_parent_death(&mut command);
+    let mut async_command = kernal_api::rt::tokio::process::Command::from(command);
+    async_command.kill_on_drop(true);
+    let _spawn = super::process::spawn_exclusion::spawn_shared();
+    async_command.spawn()
+}
+
 fn finish_owned_output<T>(
     child: &mut Child,
     started: Instant,

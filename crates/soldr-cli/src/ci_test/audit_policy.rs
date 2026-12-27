@@ -78,12 +78,16 @@ fn non_empty(value: Option<String>) -> Option<String> {
 }
 
 /// Paths changed since the merge base with `base_ref`, or `None` on error.
-fn changed_paths(workspace_root: &Path, base_ref: &str) -> Option<Vec<String>> {
+async fn changed_paths_async(workspace_root: &Path, base_ref: &str) -> Option<Vec<String>> {
     use crate::core::tools::git::{DiffTarget, Git, Revision};
     let git = Git::new(workspace_root);
-    let paths = Revision::parse(base_ref)
-        .and_then(|rev| git.merge_base_with_head(rev))
-        .and_then(|base| git.changed_paths(&base, DiffTarget::Head));
+    let paths = match Revision::parse(base_ref) {
+        Ok(rev) => match git.merge_base_with_head(rev).await {
+            Ok(base) => git.changed_paths(&base, DiffTarget::Head).await,
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    };
     match paths {
         Ok(paths) => Some(paths),
         Err(error) => {
@@ -91,6 +95,15 @@ fn changed_paths(workspace_root: &Path, base_ref: &str) -> Option<Vec<String>> {
             None
         }
     }
+}
+
+fn changed_paths(workspace_root: &Path, base_ref: &str) -> Option<Vec<String>> {
+    crate::cli_runtime::drive_sync(
+        changed_paths_async(workspace_root, base_ref),
+        crate::platform::wait::PROBE,
+    )
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]

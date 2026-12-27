@@ -9,6 +9,7 @@
 mod common;
 
 mod alias_error_surface_guard;
+mod async_tool_boundary_guard;
 mod build_session_order_lint;
 mod canonical_profile_plan;
 mod canonical_targets_parity;

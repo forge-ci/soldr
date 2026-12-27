@@ -19,10 +19,15 @@ pub(crate) fn resolve_remote_sha(clone_url: &str, git_ref: &Ref) -> Result<Strin
             vec![format!("refs/tags/{t}^{{}}"), format!("refs/tags/{t}")],
         ),
     };
-    let rows = crate::core::tools::git::ls_remote(clone_url, &pattern).map_err(|err| {
-        SoldrError::CommandFailed {
-            message: format!("install: git ls-remote {clone_url} {pattern} failed: {err}"),
-        }
+    let rows = crate::cli_runtime::drive_sync(
+        crate::core::tools::git::ls_remote(clone_url, &pattern),
+        crate::platform::wait::NETWORK_PROBE,
+    )
+    .map_err(|err| SoldrError::CommandFailed {
+        message: format!("install: git ls-remote {clone_url} {pattern} timed out: {err}"),
+    })?
+    .map_err(|err| SoldrError::CommandFailed {
+        message: format!("install: git ls-remote {clone_url} {pattern} failed: {err}"),
     })?;
     wanted
         .iter()

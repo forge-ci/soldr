@@ -219,9 +219,13 @@ fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Option<()> 
         .and_then(|m| m.channel)
         .unwrap_or_default();
     let rustc_version = rustc_version_for_hydrate(rustc)?;
-    let origin = origin_url(&manifest_dir);
-
-    let lineage = branch_lineage(&manifest_dir);
+    let (origin, lineage) = crate::cli_runtime::drive_sync(
+        async {
+            kernal_api::rt::tokio::join!(origin_url(&manifest_dir), branch_lineage(&manifest_dir))
+        },
+        crate::platform::wait::PROBE,
+    )
+    .ok()?;
     let outcome = client::cook_lookup_with_branch_lineage(
         &sock,
         recipe_hash,

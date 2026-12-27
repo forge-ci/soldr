@@ -88,8 +88,9 @@ pub(crate) fn shell_files(root: &Path) -> Vec<PathBuf> {
 }
 
 fn tracked_files(root: &Path) -> Option<Vec<PathBuf>> {
-    crate::core::tools::git::Git::new(root)
-        .worktree_files()
+    let git = crate::core::tools::git::Git::new(root);
+    crate::cli_runtime::drive_sync(git.worktree_files(), crate::platform::wait::PROBE)
+        .ok()?
         .ok()
 }
 

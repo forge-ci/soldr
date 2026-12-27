@@ -78,14 +78,17 @@ struct UnitCandidate {
 
 /// Discover sibling git worktrees for `workspace_root` via `git worktree list --porcelain`.
 pub fn discover_sibling_worktrees(workspace_root: &Path) -> Result<Vec<PathBuf>, SoldrError> {
-    let listed = crate::core::tools::git::Git::with_deadline(
+    let git = crate::core::tools::git::Git::with_deadline(
         workspace_root,
         crate::core::tools::git::ProbeDeadline::Attestation,
-    )
-    .worktree_roots()
-    .map_err(|err| SoldrError::CommandFailed {
-        message: format!("git worktree list failed: {err}"),
-    })?;
+    );
+    let listed = crate::cli_runtime::drive_sync(git.worktree_roots(), crate::platform::wait::PROBE)
+        .map_err(|err| SoldrError::CommandFailed {
+            message: format!("git worktree list timed out: {err}"),
+        })?
+        .map_err(|err| SoldrError::CommandFailed {
+            message: format!("git worktree list failed: {err}"),
+        })?;
     let self_canon = normalize_path(workspace_root);
     let worktrees: Vec<(PathBuf, PathBuf)> = listed
         .into_iter()

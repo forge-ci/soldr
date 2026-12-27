@@ -28,11 +28,22 @@ fn crlf_setting_to_warn_once(repo_root: &Path) -> Option<CrlfCheckoutSetting> {
     let key = repo_root
         .canonicalize()
         .unwrap_or_else(|_| repo_root.to_path_buf());
+    {
+        let results = REPO_RESULTS.lock();
+        if results.contains_key(&key) {
+            return None;
+        }
+    }
+    let setting = crate::cli_runtime::drive_sync(
+        crate::core::git::crlf_checkout_setting(repo_root),
+        crate::platform::wait::PROBE,
+    )
+    .ok()
+    .flatten();
     let mut results = REPO_RESULTS.lock();
     if results.contains_key(&key) {
         return None;
     }
-    let setting = crate::core::git::crlf_checkout_setting(repo_root);
     results.insert(key, setting);
     setting
 }

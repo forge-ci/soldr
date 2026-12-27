@@ -188,7 +188,8 @@ pub(crate) async fn run_remote_only_lint_with_evidence(
         })?;
 
     if code == 0 {
-        validate_remote_only_result(&v2_path, &root, expected_targets, require_cross_dylint)?;
+        validate_remote_only_result(&v2_path, &root, expected_targets, require_cross_dylint)
+            .await?;
     }
 
     crate::exit_guard::mark_spoke();
@@ -221,7 +222,7 @@ async fn download_v2_attestation(
 
 /// Fail closed when a remote-only run returns exit 0 with an incomplete or
 /// tree-mismatched signed v2 attestation.
-pub(crate) fn validate_remote_only_result(
+pub(crate) async fn validate_remote_only_result(
     v2_path: &Path,
     root: &Path,
     expected_targets: &[String],
@@ -251,7 +252,9 @@ pub(crate) fn validate_remote_only_result(
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| envelope.statement.signer.public_key_hex.clone());
-    let local_tree = local_head_tree(root).unwrap_or_else(|| envelope.statement.tree_id.clone());
+    let local_tree = local_head_tree(root)
+        .await
+        .unwrap_or_else(|| envelope.statement.tree_id.clone());
     let policy = attestation_v2::VerificationPolicy {
         pinned_public_key_hex: expected_key,
         expected_tree_id: local_tree,
@@ -281,9 +284,10 @@ pub(crate) fn validate_remote_only_result(
     Ok(())
 }
 
-fn local_head_tree(root: &Path) -> Option<String> {
+async fn local_head_tree(root: &Path) -> Option<String> {
     crate::core::tools::git::Git::new(root)
         .clean_head_tree()
+        .await
         .ok()
         .flatten()
         .map(|id| id.as_str().to_owned())
@@ -371,14 +375,31 @@ mod tests {
         let signed = signer.sign_statement(full_stmt.clone()).unwrap();
         let v2_file = tmp.path().join("attestation-v2.json");
         fs::write(&v2_file, serde_json::to_vec(&signed).unwrap()).unwrap();
-        assert!(validate_remote_only_result(&v2_file, tmp.path(), &targets, true).is_ok());
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(rt
+            .block_on(validate_remote_only_result(
+                &v2_file,
+                tmp.path(),
+                &targets,
+                true
+            ))
+            .is_ok());
 
         // Drop one cross-dylint step -> must fail closed when cross-dylint is required.
         let mut incomplete = full_stmt;
         incomplete.steps.pop();
         let signed_bad = signer.sign_statement(incomplete).unwrap();
         fs::write(&v2_file, serde_json::to_vec(&signed_bad).unwrap()).unwrap();
-        let err = validate_remote_only_result(&v2_file, tmp.path(), &targets, true)
+        let err = rt
+            .block_on(validate_remote_only_result(
+                &v2_file,
+                tmp.path(),
+                &targets,
+                true,
+            ))
             .expect_err("incomplete matrix must fail");
         assert!(err.to_string().contains("incomplete"));
     }
@@ -512,9 +533,27 @@ mod tests {
 
         // With #3787 cross-dylint skipped: passes if host matches linux-x64.
         if crate::pyo3_detect::host_triple() == host {
-            assert!(validate_remote_only_result(&v2_file, tmp.path(), &targets, false).is_ok());
+            let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            assert!(rt
+                .block_on(validate_remote_only_result(
+                    &v2_file,
+                    tmp.path(),
+                    &targets,
+                    false
+                ))
+                .is_ok());
             // Without cross-dylint skip, missing cross-dylint fails closed.
-            assert!(validate_remote_only_result(&v2_file, tmp.path(), &targets, true).is_err());
+            assert!(rt
+                .block_on(validate_remote_only_result(
+                    &v2_file,
+                    tmp.path(),
+                    &targets,
+                    true
+                ))
+                .is_err());
 
             // Missing one cross clippy target fails closed even when cross-dylint is skipped.
             let mut missing_clippy = stmt;
@@ -523,7 +562,14 @@ mod tests {
                 .retain(|s| s.target != "aarch64-apple-darwin");
             let signed_missing = signer.sign_statement(missing_clippy).unwrap();
             fs::write(&v2_file, serde_json::to_vec(&signed_missing).unwrap()).unwrap();
-            assert!(validate_remote_only_result(&v2_file, tmp.path(), &targets, false).is_err());
+            assert!(rt
+                .block_on(validate_remote_only_result(
+                    &v2_file,
+                    tmp.path(),
+                    &targets,
+                    false
+                ))
+                .is_err());
         }
     }
 

@@ -184,7 +184,7 @@ fn apply(
 /// Zero network access. Uncertain evidence (missing git, detached/unborn HEAD,
 /// non-ancestor commit, command error or timeout) ALWAYS returns `false` —
 /// branch names are never trusted (soldr#4227).
-pub(super) fn verify_local_git_merge_evidence(workspace_root: &Path) -> (bool, Option<String>) {
+async fn verify_local_git_merge_evidence_async(workspace_root: &Path) -> (bool, Option<String>) {
     let git_marker = workspace_root.join(".git");
     if !git_marker.exists() {
         return (false, None);
@@ -193,7 +193,7 @@ pub(super) fn verify_local_git_merge_evidence(workspace_root: &Path) -> (bool, O
     let Ok(head_rev) = crate::core::tools::git::Revision::parse("HEAD") else {
         return (false, None);
     };
-    let Ok(head_sha) = git.resolve_commit(head_rev) else {
+    let Ok(head_sha) = git.resolve_commit(head_rev).await else {
         return (false, None);
     };
     const BASE_REFS: &[&str] = &[
@@ -206,13 +206,21 @@ pub(super) fn verify_local_git_merge_evidence(workspace_root: &Path) -> (bool, O
         let Ok(base_rev) = crate::core::tools::git::Revision::parse(base_ref) else {
             continue;
         };
-        let Ok(base_sha) = git.resolve_commit(base_rev) else {
+        let Ok(base_sha) = git.resolve_commit(base_rev).await else {
             continue;
         };
-        let verified = matches!(git.is_ancestor(&head_sha, &base_sha), Ok(true));
+        let verified = matches!(git.is_ancestor(&head_sha, &base_sha).await, Ok(true));
         return (verified, Some(head_sha.as_str().to_owned()));
     }
     (false, Some(head_sha.as_str().to_owned()))
+}
+
+pub(super) fn verify_local_git_merge_evidence(workspace_root: &Path) -> (bool, Option<String>) {
+    crate::cli_runtime::drive_sync(
+        verify_local_git_merge_evidence_async(workspace_root),
+        crate::platform::wait::PROBE,
+    )
+    .unwrap_or((false, None))
 }
 
 pub(super) fn now_unix_or_zero() -> i64 {

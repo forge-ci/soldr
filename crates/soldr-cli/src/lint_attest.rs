@@ -328,10 +328,11 @@ fn attest_git(root: &Path) -> crate::core::tools::git::Git<'_> {
 }
 
 fn clean_tree(root: &Path) -> Result<Option<String>, SoldrError> {
-    Ok(attest_git(root)
-        .clean_head_tree()
+    let git = attest_git(root);
+    crate::cli_runtime::drive_sync(git.clean_head_tree(), crate::platform::wait::PROBE)
         .map_err(error)?
-        .map(|id| id.as_str().to_owned()))
+        .map_err(error)
+        .map(|opt| opt.map(|id| id.as_str().to_owned()))
 }
 
 // Resolve nonexistent tails through their nearest existing ancestor before any
@@ -360,11 +361,12 @@ fn evidence_dir(root: &Path) -> Result<PathBuf, SoldrError> {
         std::env::current_dir().map_err(error)?.join(home)
     };
     let dir = resolve_destination(&home.join("attest"))?;
-    let repo = attest_git(root)
-        .toplevel()
-        .map_err(error)?
-        .canonicalize()
-        .map_err(error)?;
+    let repo =
+        crate::cli_runtime::drive_sync(attest_git(root).toplevel(), crate::platform::wait::PROBE)
+            .map_err(error)?
+            .map_err(error)?
+            .canonicalize()
+            .map_err(error)?;
     if dir.starts_with(repo) {
         return Err(error("SOLDR_HOME/attest must be outside the repository"));
     }
@@ -373,7 +375,12 @@ fn evidence_dir(root: &Path) -> Result<PathBuf, SoldrError> {
         .ancestors()
         .find(|path| path.exists())
         .ok_or_else(|| error("invalid evidence path"))?;
-    if attest_git(existing).absolute_git_dir().is_ok() {
+    if crate::cli_runtime::drive_sync(
+        attest_git(existing).absolute_git_dir(),
+        crate::platform::wait::PROBE,
+    )
+    .is_ok_and(|res| res.is_ok())
+    {
         return Err(error("SOLDR_HOME/attest must be outside every repository"));
     }
     std::fs::create_dir_all(&dir).map_err(error)?;

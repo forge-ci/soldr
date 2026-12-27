@@ -699,8 +699,16 @@ where
         return Ok(());
     }
     let has_git = find_git_worktree_root(&ctx.manifest_dir).is_some();
-    let lock_tracked = cargo_lock_is_tracked(&ctx.manifest_dir);
-    let lock_gitignored = cargo_lock_is_gitignored(&ctx.manifest_dir);
+    let (lock_tracked, lock_gitignored) = crate::cli_runtime::drive_sync(
+        async {
+            kernal_api::rt::tokio::join!(
+                cargo_lock_is_tracked(&ctx.manifest_dir),
+                cargo_lock_is_gitignored(&ctx.manifest_dir),
+            )
+        },
+        crate::platform::wait::PROBE,
+    )
+    .unwrap_or((false, false));
 
     if !lock_tracked {
         // Includes both "no .git/" and "git but file untracked".
@@ -754,8 +762,16 @@ where
                 "soldr cook: could not compute recipe hash proxy (Cargo.lock unreadable?)".into(),
             )
         })?;
-    let origin = origin_url(&ctx.manifest_dir);
-    let branch_name = current_branch_name(&ctx.manifest_dir);
+    let (origin, branch_name) = crate::cli_runtime::drive_sync(
+        async {
+            kernal_api::rt::tokio::join!(
+                origin_url(&ctx.manifest_dir),
+                current_branch_name(&ctx.manifest_dir),
+            )
+        },
+        crate::platform::wait::PROBE,
+    )
+    .unwrap_or((None, None));
     let profile =
         crate::cargo_front_door::cook_hydrate::cook_index_profile_name(resolve_profile_name(args))
             .to_string();

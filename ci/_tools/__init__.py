@@ -1,4 +1,4 @@
-"""Typed Python tool adapters with sealed invocation manifests (#5511, #5513, #5524)."""
+"""Typed Python tool adapters with sealed invocation manifests (#5511, #5513, #5524, #5548)."""
 
 # pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
 
@@ -6,6 +6,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ._async_transport import (
+    AsyncCommandOutcome,
+    AsyncCommandPolicy,
+    AsyncCommandStream,
+    AsyncCommandTransport,
+    AsyncInvocationPlan,
+    AsyncStreamTransport,
+    AsyncToolId,
+    CancellationToken,
+    CleanupState,
+    OutputLimits,
+    OutputStream,
+    PartialOutputStatus,
+    PipeDrainState,
+    StreamChunk,
+    TerminationReason,
+    default_async_stream_transport,
+    default_async_transport,
+)
 from ._transport import (
     CommandTransport,
     InvocationPlan,
@@ -15,6 +34,32 @@ from ._transport import (
     from_completed_process_runner,
     from_timed_runner,
     redact_sensitive,
+)
+from .async_cargo import (
+    AsyncCargoClient,
+    AsyncCargoError,
+    AsyncCargoErrorKind,
+    AsyncCargoLineStream,
+    CargoMetadataSummary,
+    CargoStreamSummary,
+    CargoVersion,
+)
+from .async_cargo_manifest import (
+    AsyncCargoManifest,
+    AsyncCargoOptions,
+    CargoColor,
+    CargoResolutionMode,
+)
+from .async_git import (
+    AsyncGitClient,
+    AsyncGitError,
+    AsyncGitErrorKind,
+)
+from .async_git_manifest import (
+    AsyncDiffTarget,
+    AsyncGitManifest,
+    AsyncGitOptions,
+    DiffCommit,
 )
 from .git import (
     ChangedFileStatus,
@@ -102,10 +147,37 @@ TOOL_REGISTRY: tuple[RegisteredTool, ...] = (
 __all__ = [
     "TOOL_REGISTRY",
     "ActionRunRecord",
+    "AsyncCargoClient",
+    "AsyncCargoError",
+    "AsyncCargoErrorKind",
+    "AsyncCargoLineStream",
+    "AsyncCargoManifest",
+    "AsyncCargoOptions",
+    "AsyncCommandOutcome",
+    "AsyncCommandPolicy",
+    "AsyncCommandStream",
+    "AsyncCommandTransport",
+    "AsyncDiffTarget",
+    "AsyncGitClient",
+    "AsyncGitError",
+    "AsyncGitErrorKind",
+    "AsyncGitManifest",
+    "AsyncGitOptions",
+    "AsyncInvocationPlan",
+    "AsyncStreamTransport",
+    "AsyncToolId",
+    "CancellationToken",
+    "CargoColor",
+    "CargoMetadataSummary",
+    "CargoResolutionMode",
+    "CargoStreamSummary",
+    "CargoVersion",
     "ChangedFileStatus",
+    "CleanupState",
     "CommandTransport",
     "CommitId",
     "CommitMetadata",
+    "DiffCommit",
     "DiffFilter",
     "DiffHead",
     "DiffRevision",
@@ -135,7 +207,11 @@ __all__ = [
     "LsFilesScope",
     "MutationOutcome",
     "OptionalLocks",
+    "OutputLimits",
+    "OutputStream",
+    "PartialOutputStatus",
     "PathGlob",
+    "PipeDrainState",
     "ProbeDeadline",
     "ProcessOutput",
     "RefSpec",
@@ -150,7 +226,9 @@ __all__ = [
     "RunConclusion",
     "RunId",
     "RunStatus",
+    "StreamChunk",
     "TagName",
+    "TerminationReason",
     "ToolId",
     "TreeEntry",
     "WorkflowEventFilter",
@@ -158,6 +236,8 @@ __all__ = [
     "WorkflowInput",
     "WorkflowRunSummary",
     "WorktreeState",
+    "default_async_stream_transport",
+    "default_async_transport",
     "default_transport",
     "from_completed_process_runner",
     "from_timed_runner",
