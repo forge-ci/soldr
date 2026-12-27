@@ -17,17 +17,17 @@
     {
       "id": "rust-zccache-entry",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test cargo_front_door -E 'test(/^zccache_trampoline_gate::/)'"
+      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^zccache_trampoline_gate::/)'"
     },
     {
       "id": "rust-wrapper-env",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test cargo_front_door -E 'test(/^cli_cargo_wrappers::/)'"
+      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cargo_wrappers::/)'"
     },
     {
       "id": "rust-cache-cli",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test cache_gc -E 'test(/^cli_cache::/)'"
+      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cache::/)'"
     },
     {
       "id": "rust-cache-session",
@@ -42,12 +42,12 @@
     {
       "id": "rust-native-cache-integration",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test cargo_front_door -E 'test(/^cli_cargo_native_cc::/)'"
+      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_cargo_native_cc::/)'"
     },
     {
       "id": "rust-wrapper-perf",
       "gate": "hard",
-      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test cargo_front_door -E 'test(/^cli_wrapper_perf::/)'"
+      "command": "soldr --no-cache cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_wrapper_perf::/)'"
     },
     {
       "id": "rust-watchdog-lint",

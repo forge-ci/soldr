@@ -107,11 +107,11 @@ cmd = "cd /repo && CARGO_TARGET_DIR=/target CARGO_BUILD_JOBS=1 SOLDR_JOBS=1 /opt
 
 [task.hydrate-alias-test]
 stack = "cook"
-cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-cli --test toolchain_env cli_save::hydrate_primary_and_load_alias_restore_the_same_archive"
+cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-cli --test integration cli_save::hydrate_primary_and_load_alias_restore_the_same_archive"
 
 [task.test-rematerialization]
 stack = "cook"
-cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-cache --lib && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-cli --lib cook::tests:: && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-cli --test toolchain_env cli_save::"
+cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-cache --lib && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-cli --lib cook::tests:: && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-cli --test integration cli_save::"
 
 [task.build-rematerialization-tool]
 stack = "cook"
@@ -135,7 +135,7 @@ cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo
 
 [task.daemon-generations-e2e]
 stack = "cook"
-cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-cli --test daemon -- cli_daemon_lifecycle:: daemon_fast_sigterm:: daemon_restart_warmth::"
+cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-cli --test integration -- cli_daemon_lifecycle:: daemon_fast_sigterm:: daemon_restart_warmth::"
 
 [task.cook-watchdog-test]
 stack = "cook"
@@ -167,14 +167,14 @@ cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo
 # A project's `.cargo/config.toml` dir is never exported as CARGO_HOME.
 [task.cargo-home-config-dir]
 stack = "cook"
-cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-core --lib toolchain_resolve; a=$?; CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo nextest run -p soldr-cli --test toolchain_env -E 'test(/^cli_toolchain_home_boundary::/)'; b=$?; exit $((a | b))"
+cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo test -p soldr-core --lib toolchain_resolve; a=$?; CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^cli_toolchain_home_boundary::/)'; b=$?; exit $((a | b))"
 
 # soldr#3604: existing real-compiler save/load fixture with relocated roots.
 [task.cache-snapshot-acceptance]
 stack = "cook"
-cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo nextest run -p soldr-cli --test toolchain_env --run-ignored only --success-output final -E 'test(=cli_save::save_ci_load_preserves_real_warm_rustc_hits)'"
+cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo nextest run -p soldr-cli --test integration --run-ignored only --success-output final -E 'test(=cli_save::save_ci_load_preserves_real_warm_rustc_hits)'"
 
 # soldr#3851: source timestamp precision and Cargo build-script freshness.
 [task.source-mtime-fidelity]
 stack = "cook"
-cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo nextest run -p soldr-cache --lib -E 'test(/^cache_lib::save::/)' && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo nextest run -p soldr-cli --test toolchain_env -E 'test(/^source_mtime_freshness::/)'"
+cmd = "cd /repo && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo nextest run -p soldr-cache --lib -E 'test(/^cache_lib::save::/)' && CARGO_TARGET_DIR=/target /opt/soldr-bootstrap/bin/soldr cargo nextest run -p soldr-cli --test integration -E 'test(/^source_mtime_freshness::/)'"

@@ -132,3 +132,62 @@ fn the_soldr_shim_binary_builds_no_test_harness() {
         "[[bin]] soldr must set `test = false` (soldr#4775)"
     );
 }
+
+#[test]
+fn soldr_cli_keeps_at_most_two_integration_test_binaries() {
+    // soldr#5473: every `crates/soldr-cli/tests/<dir>/main.rs` or top-level
+    // `crates/soldr-cli/tests/<file>.rs` statically links the entire `soldr_cli`
+    // + `zccache` graph (~100-130 MiB each) and serializes on exclusive linker
+    // slots. Keep all runtime integration modules mounted inside `integration`
+    // and fast policy checks inside `guards`.
+    let tests_dir = repo_root().join("crates/soldr-cli/tests");
+    let mut targets = Vec::new();
+    for entry in fs::read_dir(&tests_dir).expect("read crates/soldr-cli/tests") {
+        let entry = entry.expect("test entry");
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() && path.join("main.rs").is_file() {
+            targets.push(name);
+        } else if path.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+            targets.push(
+                path.file_stem()
+                    .expect("file stem")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    targets.sort();
+    assert_eq!(
+        targets,
+        ["guards", "integration"],
+        "soldr#5473: do not add extra integration-test link targets under \
+         crates/soldr-cli/tests/; mount new modules in tests/integration/main.rs \
+         (or tests/guards/main.rs for fast policy guards)"
+    );
+}
+
+#[test]
+fn soldr_cli_library_remains_static_rlib_only() {
+    // soldr#5473: shipped and dev `soldr` binaries must remain self-contained
+    // (zero non-system shared library dependencies, verified by
+    // ci/check_linked_libs.py, static_liblzma, and musl cross-targets).
+    let manifest = parse(&read(&repo_root().join("crates/soldr-cli/Cargo.toml")));
+    let crate_types = manifest
+        .get("lib")
+        .and_then(|lib| lib.get("crate-type"))
+        .and_then(toml::Value::as_array);
+    if let Some(types) = crate_types {
+        for kind in types.iter().filter_map(toml::Value::as_str) {
+            assert_ne!(
+                kind, "dylib",
+                "soldr-cli [lib] must not declare dylib crate-type (breaks musl, \
+                 ci/check_linked_libs.py, and relocated shims)"
+            );
+            assert_ne!(
+                kind, "cdylib",
+                "soldr-cli [lib] must not declare cdylib crate-type"
+            );
+        }
+    }
+}

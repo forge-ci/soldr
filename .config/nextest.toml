@@ -14,10 +14,9 @@ slow-timeout = { period = "60s", terminate-after = 2, grace-period = "30s" }
 platform = { target = "cfg(unix)" }
 slow-timeout = { period = "60s" }
 
-# Filter naming rule (soldr#2934): `crates/soldr-cli/tests/` builds into 8
-# category binaries (`broker`, `daemon`, `cargo_front_door`, `cache_gc`,
-# `cook_dylint`, `fetch_tools`, `toolchain_env`, `guards`), so module filters
-# use `binary(<cat>) & test(/^<mod>::/)` and single tests use
+# Filter naming rule (soldr#2934, soldr#5473): `crates/soldr-cli/tests/` builds
+# into 2 integration binaries (`integration` and `guards`), so module filters
+# use `binary(integration) & test(/^<mod>::/)` and single tests use
 # `test(=<mod>::<name>)`. Nextest silently ignores unmatched filters, so
 # verify edits with `cargo nextest list -E '<filter>'`.
 # `crates/soldr-daemon/tests/` and `crates/soldr-cache/tests/` keep per-file
@@ -41,12 +40,12 @@ max-threads = 1
 max-threads = 3
 
 [[profile.default.overrides]]
-filter = '(binary(cache_gc) & test(/^(agent_worktree_share|cli_cache|cli_cache_snapshot|cli_cache_snapshot_scale|c_out_dir_cross_target|out_dir_cross_worktree)::/)) + (binary(daemon) & test(/^(cli_daemon_builds|cli_daemon_flush_caches|cli_daemon_lifecycle|cli_daemon_single_instance|cli_daemon_target_touch|daemon_cache_maintenance|daemon_fast_sigterm|daemon_restart_warmth|daemon_rss_ceiling)::/)) + (binary(cook_dylint) & test(/^daemon_cook_index::/)) + (binary(toolchain_env) & test(/^(cli_toolchain_doctor|rustup_tree_reuse)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_signal_diagnostics::/)) + (binary(fetch_tools) & test(/^forge_staticlib_lto::/))'
+filter = '(binary(integration) & test(/^(agent_worktree_share|cli_cache|cli_cache_snapshot|cli_cache_snapshot_scale|c_out_dir_cross_target|out_dir_cross_worktree)::/)) + (binary(integration) & test(/^(cli_daemon_builds|cli_daemon_flush_caches|cli_daemon_lifecycle|cli_daemon_single_instance|cli_daemon_target_touch|daemon_cache_maintenance|daemon_fast_sigterm|daemon_restart_warmth|daemon_rss_ceiling)::/)) + (binary(integration) & test(/^daemon_cook_index::/)) + (binary(integration) & test(/^(cli_toolchain_doctor|rustup_tree_reuse)::/)) + (binary(integration) & test(/^cli_cargo_signal_diagnostics::/)) + (binary(integration) & test(/^forge_staticlib_lto::/))'
 platform = { target = 'cfg(target_os = "linux")' }
 test-group = 'soldr-cold-start-linux'
 
 [[profile.default.overrides]]
-filter = '(binary(cache_gc) & test(/^(agent_worktree_share|cli_cache|cli_cache_snapshot|cli_cache_snapshot_scale|c_out_dir_cross_target|out_dir_cross_worktree)::/)) + (binary(daemon) & test(/^(cli_daemon_builds|cli_daemon_flush_caches|cli_daemon_lifecycle|cli_daemon_single_instance|cli_daemon_target_touch|daemon_cache_maintenance|daemon_fast_sigterm|daemon_restart_warmth|daemon_rss_ceiling)::/)) + (binary(cook_dylint) & test(/^daemon_cook_index::/)) + (binary(toolchain_env) & test(/^(cli_toolchain_doctor|rustup_tree_reuse)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_signal_diagnostics::/)) + (binary(fetch_tools) & test(/^forge_staticlib_lto::/))'
+filter = '(binary(integration) & test(/^(agent_worktree_share|cli_cache|cli_cache_snapshot|cli_cache_snapshot_scale|c_out_dir_cross_target|out_dir_cross_worktree)::/)) + (binary(integration) & test(/^(cli_daemon_builds|cli_daemon_flush_caches|cli_daemon_lifecycle|cli_daemon_single_instance|cli_daemon_target_touch|daemon_cache_maintenance|daemon_fast_sigterm|daemon_restart_warmth|daemon_rss_ceiling)::/)) + (binary(integration) & test(/^daemon_cook_index::/)) + (binary(integration) & test(/^(cli_toolchain_doctor|rustup_tree_reuse)::/)) + (binary(integration) & test(/^cli_cargo_signal_diagnostics::/)) + (binary(integration) & test(/^forge_staticlib_lto::/))'
 test-group = 'soldr-runtime'
 
 # soldr#3038: `daemon_rss_ceiling` spawns its own broker-owned daemon and
@@ -93,12 +92,12 @@ slow-timeout = { period = "60s", terminate-after = 5, grace-period = "30s" }
 # `isolated_daemon_shared_copy`. They were never in this group, so the module
 # lists stay explicit rather than collapsing to a bare `binary(daemon)`.
 [[profile.default.overrides]]
-filter = '(binary(broker) & test(/^(cli_broker_purge|cli_broker_resurrection|cli_broker_routes|cli_broker_single_instance|cli_broker_status|cli_broker_stop|cli_build_alias_parity|cli_build_fetch_overlap|cli_jobs_routing|cli_kill_matrix)::/)) + test(=cli_gc::gc_list_json_reports_built_project_target_dir) + (binary(fetch_tools) & test(/^forge_shared_host_units::/))'
+filter = '(binary(integration) & test(/^(cli_broker_purge|cli_broker_resurrection|cli_broker_routes|cli_broker_single_instance|cli_broker_status|cli_broker_stop|cli_build_alias_parity|cli_build_fetch_overlap|cli_jobs_routing|cli_kill_matrix)::/)) + test(=cli_gc::gc_list_json_reports_built_project_target_dir) + (binary(integration) & test(/^forge_shared_host_units::/))'
 platform = { target = 'cfg(target_os = "linux")' }
 test-group = 'soldr-cold-start-linux'
 
 [[profile.default.overrides]]
-filter = '(binary(broker) & test(/^(cli_broker_purge|cli_broker_resurrection|cli_broker_routes|cli_broker_single_instance|cli_broker_status|cli_broker_stop|cli_build_alias_parity|cli_build_fetch_overlap|cli_jobs_routing|cli_kill_matrix)::/)) + test(=cli_gc::gc_list_json_reports_built_project_target_dir) + (binary(fetch_tools) & test(/^forge_shared_host_units::/))'
+filter = '(binary(integration) & test(/^(cli_broker_purge|cli_broker_resurrection|cli_broker_routes|cli_broker_single_instance|cli_broker_status|cli_broker_stop|cli_build_alias_parity|cli_build_fetch_overlap|cli_jobs_routing|cli_kill_matrix)::/)) + test(=cli_gc::gc_list_json_reports_built_project_target_dir) + (binary(integration) & test(/^forge_shared_host_units::/))'
 test-group = 'soldr-runtime'
 
 # soldr#2336: these three drive `isolated_soldr_command`, which scrubs every
@@ -129,29 +128,29 @@ test-group = 'soldr-runtime'
 max-threads = 1
 
 [[profile.default.overrides]]
-filter = '(binary(cargo_front_door) & test(/^(cli_cargo_basic|cli_cargo_linker|cli_cargo_run_trampoline|cli_cargo_wrappers|cli_cargo_canonical|cli_dylint_wrapper)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_doc_routes::(cargo_doc_keeps_rustc_wrapped_but_rustdoc_direct|bare_doc_keeps_rustc_wrapped_but_rustdoc_direct|cargo_doc_route_deadline_kills_wrapper_hold_tree|bare_doc_route_deadline_kills_rustdoc_hold_tree|cargo_doc_tests_keep_rustc_wrapped_but_rustdoc_direct|rustdoc_path_shim_reenters_direct_passthrough_without_zccache)$/)) + test(=cli_wrapper::cargo_front_door_forces_msvc_target_even_with_polluted_path) + test(=cli_exec::exec_cargo_build_routes_through_child_shims)'
+filter = '(binary(integration) & test(/^(cli_cargo_basic|cli_cargo_linker|cli_cargo_run_trampoline|cli_cargo_wrappers|cli_cargo_canonical|cli_dylint_wrapper)::/)) + (binary(integration) & test(/^cli_cargo_doc_routes::(cargo_doc_keeps_rustc_wrapped_but_rustdoc_direct|bare_doc_keeps_rustc_wrapped_but_rustdoc_direct|cargo_doc_route_deadline_kills_wrapper_hold_tree|bare_doc_route_deadline_kills_rustdoc_hold_tree|cargo_doc_tests_keep_rustc_wrapped_but_rustdoc_direct|rustdoc_path_shim_reenters_direct_passthrough_without_zccache)$/)) + test(=cli_wrapper::cargo_front_door_forces_msvc_target_even_with_polluted_path) + test(=cli_exec::exec_cargo_build_routes_through_child_shims)'
 platform = { target = 'cfg(target_os = "windows")' }
 threads-required = "num-cpus"
 
 [[profile.default.overrides]]
-filter = '(binary(cargo_front_door) & test(/^(cli_cargo_basic|cli_cargo_linker|cli_cargo_run_trampoline|cli_cargo_wrappers|cli_cargo_canonical|cli_dylint_wrapper)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_doc_routes::(cargo_doc_keeps_rustc_wrapped_but_rustdoc_direct|bare_doc_keeps_rustc_wrapped_but_rustdoc_direct|cargo_doc_route_deadline_kills_wrapper_hold_tree|bare_doc_route_deadline_kills_rustdoc_hold_tree|cargo_doc_tests_keep_rustc_wrapped_but_rustdoc_direct|rustdoc_path_shim_reenters_direct_passthrough_without_zccache)$/)) + test(=cli_wrapper::cargo_front_door_forces_msvc_target_even_with_polluted_path) + test(=cli_exec::exec_cargo_build_routes_through_child_shims)'
+filter = '(binary(integration) & test(/^(cli_cargo_basic|cli_cargo_linker|cli_cargo_run_trampoline|cli_cargo_wrappers|cli_cargo_canonical|cli_dylint_wrapper)::/)) + (binary(integration) & test(/^cli_cargo_doc_routes::(cargo_doc_keeps_rustc_wrapped_but_rustdoc_direct|bare_doc_keeps_rustc_wrapped_but_rustdoc_direct|cargo_doc_route_deadline_kills_wrapper_hold_tree|bare_doc_route_deadline_kills_rustdoc_hold_tree|cargo_doc_tests_keep_rustc_wrapped_but_rustdoc_direct|rustdoc_path_shim_reenters_direct_passthrough_without_zccache)$/)) + test(=cli_wrapper::cargo_front_door_forces_msvc_target_even_with_polluted_path) + test(=cli_exec::exec_cargo_build_routes_through_child_shims)'
 platform = { target = 'cfg(target_os = "linux")' }
 test-group = 'soldr-cold-start-linux'
 
 [[profile.default.overrides]]
-filter = '(binary(cargo_front_door) & test(/^(cli_cargo_basic|cli_cargo_linker|cli_cargo_run_trampoline|cli_cargo_wrappers|cli_cargo_canonical|cli_dylint_wrapper)::/)) + (binary(cargo_front_door) & test(/^cli_cargo_doc_routes::(cargo_doc_keeps_rustc_wrapped_but_rustdoc_direct|bare_doc_keeps_rustc_wrapped_but_rustdoc_direct|cargo_doc_route_deadline_kills_wrapper_hold_tree|bare_doc_route_deadline_kills_rustdoc_hold_tree|cargo_doc_tests_keep_rustc_wrapped_but_rustdoc_direct|rustdoc_path_shim_reenters_direct_passthrough_without_zccache)$/)) + test(=cli_wrapper::cargo_front_door_forces_msvc_target_even_with_polluted_path) + test(=cli_exec::exec_cargo_build_routes_through_child_shims)'
+filter = '(binary(integration) & test(/^(cli_cargo_basic|cli_cargo_linker|cli_cargo_run_trampoline|cli_cargo_wrappers|cli_cargo_canonical|cli_dylint_wrapper)::/)) + (binary(integration) & test(/^cli_cargo_doc_routes::(cargo_doc_keeps_rustc_wrapped_but_rustdoc_direct|bare_doc_keeps_rustc_wrapped_but_rustdoc_direct|cargo_doc_route_deadline_kills_wrapper_hold_tree|bare_doc_route_deadline_kills_rustdoc_hold_tree|cargo_doc_tests_keep_rustc_wrapped_but_rustdoc_direct|rustdoc_path_shim_reenters_direct_passthrough_without_zccache)$/)) + test(=cli_wrapper::cargo_front_door_forces_msvc_target_even_with_polluted_path) + test(=cli_exec::exec_cargo_build_routes_through_child_shims)'
 test-group = 'soldr-cargo-cold-builds'
 
 # Remaining cold-start front-door modules (soldr#3625; membership enforced by
 # `tests/test_nextest_cold_start_group.py`). Kept separate from the cold-build
 # filter above so they do not inherit its Windows `num-cpus` reservation.
 [[profile.default.overrides]]
-filter = '(binary(cargo_front_door) & test(/^(cli_cargo_clippy_fixture|cli_cargo_dylint_link|cli_cargo_native_cc|cli_cargo_zccache_mode|cold_first_compile|contributor_mode)::/)) + (binary(daemon) & test(/^cli_debug_trace_observer::/)) + (binary(fetch_tools) & test(/^(cli_maturin|cli_rust_analyzer|cli_wheel)::/)) + (binary(toolchain_env) & test(/^cli_save::/)) + (binary(cargo_front_door) & test(/^cli_wrapper::(cached_bare_|cold_native_|native_compilers_survive_actual_)/))'
+filter = '(binary(integration) & test(/^(cli_cargo_clippy_fixture|cli_cargo_dylint_link|cli_cargo_native_cc|cli_cargo_zccache_mode|cold_first_compile|contributor_mode)::/)) + (binary(integration) & test(/^cli_debug_trace_observer::/)) + (binary(integration) & test(/^(cli_maturin|cli_rust_analyzer|cli_wheel)::/)) + (binary(integration) & test(/^cli_save::/)) + (binary(integration) & test(/^cli_wrapper::(cached_bare_|cold_native_|native_compilers_survive_actual_)/))'
 platform = { target = 'cfg(target_os = "linux")' }
 test-group = 'soldr-cold-start-linux'
 
 [[profile.default.overrides]]
-filter = '(binary(cargo_front_door) & test(/^(cli_cargo_clippy_fixture|cli_cargo_dylint_link|cli_cargo_native_cc|cli_cargo_zccache_mode|cold_first_compile|contributor_mode)::/)) + (binary(daemon) & test(/^cli_debug_trace_observer::/)) + (binary(fetch_tools) & test(/^(cli_maturin|cli_rust_analyzer|cli_wheel)::/)) + (binary(toolchain_env) & test(/^cli_save::/)) + (binary(cargo_front_door) & test(/^cli_wrapper::(cached_bare_|cold_native_|native_compilers_survive_actual_)/))'
+filter = '(binary(integration) & test(/^(cli_cargo_clippy_fixture|cli_cargo_dylint_link|cli_cargo_native_cc|cli_cargo_zccache_mode|cold_first_compile|contributor_mode)::/)) + (binary(integration) & test(/^cli_debug_trace_observer::/)) + (binary(integration) & test(/^(cli_maturin|cli_rust_analyzer|cli_wheel)::/)) + (binary(integration) & test(/^cli_save::/)) + (binary(integration) & test(/^cli_wrapper::(cached_bare_|cold_native_|native_compilers_survive_actual_)/))'
 test-group = 'soldr-cargo-cold-builds'
 
 # The run-wrapper is the native `soldr-nextest-wrapper`
@@ -218,7 +217,7 @@ slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }
 # crossed the default boundary at 123s. Keep the usual 60s diagnostics while
 # allowing the same four-period budget as the other multi-front-door fixtures.
 [[profile.default.overrides]]
-filter = 'binary(cargo_front_door) & test(/^cli_dylint_wrapper::/)'
+filter = 'binary(integration) & test(/^cli_dylint_wrapper::/)'
 slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }
 
 # 240s: isolated-HOME cold broker+daemon starts for `toolchain link` and
@@ -232,7 +231,7 @@ slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }
 # 4.10.9; these cases retain only Soldr CLI/route/image behavior after real
 # SIGKILLs (plus a source-only ownership inventory guard).
 [[profile.default.overrides]]
-filter = 'binary(broker) & test(/^cli_kill_matrix::/)'
+filter = 'binary(integration) & test(/^cli_kill_matrix::/)'
 slow-timeout = { period = "60s", terminate-after = 4, grace-period = "30s" }
 
 # Inherits the default wrapper and the non-Unix wall-clock deadlines.
@@ -280,9 +279,9 @@ path = "junit.xml"
 report-name = "soldr-target-run"
 store-failure-output = true
 
-# Explicit-only performance proof tests (`perf` category, soldr#4703).
+# Explicit-only performance proof tests (`perf` modules, soldr#4703, soldr#5473).
 # Every test in `crates/soldr-cli/tests/perf/` is `#[ignore]`d so default
 # `cargo test`, `cargo nextest run`, and `soldr ci-test` never execute them.
-# Run explicitly with `soldr cargo nextest run --profile perf --test perf --run-ignored ignored-only`.
+# Run explicitly with `soldr cargo nextest run --profile perf --test integration --run-ignored ignored-only -E 'test(/_perf::/)'`.
 [profile.perf]
 fail-fast = false

@@ -19,7 +19,7 @@
     {
       "id": "broker-linux-once",
       "package": "soldr-cli",
-      "binary": "broker",
+      "binary": "integration",
       "modules": [
         "cli_broker_routes",
         "cli_broker_status",
@@ -33,7 +33,7 @@
     {
       "id": "broker-target-replay",
       "package": "soldr-cli",
-      "binary": "broker",
+      "binary": "integration",
       "modules": [
         "broker_identity_pipe",
         "broker_identity_unix",
@@ -50,7 +50,7 @@
     {
       "id": "cache-gc-linux-once",
       "package": "soldr-cli",
-      "binary": "cache_gc",
+      "binary": "integration",
       "modules": [
         "c_out_dir_cross_target",
         "cli_cache",
@@ -78,7 +78,7 @@
     {
       "id": "cache-gc-target-replay",
       "package": "soldr-cli",
-      "binary": "cache_gc",
+      "binary": "integration",
       "modules": [
         "agent_worktree_share",
         "windows_delete_semantics"
@@ -89,7 +89,7 @@
     {
       "id": "cargo-front-linux-once",
       "package": "soldr-cli",
-      "binary": "cargo_front_door",
+      "binary": "integration",
       "modules": [
         "cli_cargo_dylint_link",
         "cli_cargo_porcelain",
@@ -114,7 +114,7 @@
     {
       "id": "cargo-front-target-replay",
       "package": "soldr-cli",
-      "binary": "cargo_front_door",
+      "binary": "integration",
       "modules": [
         "cli_cargo_basic",
         "cli_cargo_clippy_fixture",
@@ -140,7 +140,7 @@
     {
       "id": "cook-dylint-linux-once",
       "package": "soldr-cli",
-      "binary": "cook_dylint",
+      "binary": "integration",
       "modules": [
         "cli_cook",
         "cli_dylint_cook",
@@ -155,7 +155,7 @@
     {
       "id": "daemon-linux-once",
       "package": "soldr-cli",
-      "binary": "daemon",
+      "binary": "integration",
       "modules": [
         "cli_daemon_builds"
       ],
@@ -165,7 +165,7 @@
     {
       "id": "daemon-target-replay",
       "package": "soldr-cli",
-      "binary": "daemon",
+      "binary": "integration",
       "modules": [
         "cli_daemon_flush_caches",
         "cli_daemon_lifecycle",
@@ -187,7 +187,7 @@
     {
       "id": "fetch-tools-linux-once",
       "package": "soldr-cli",
-      "binary": "fetch_tools",
+      "binary": "integration",
       "modules": [
         "cli_build_from_source",
         "cli_ld_link",
@@ -206,7 +206,7 @@
     {
       "id": "fetch-tools-target-replay",
       "package": "soldr-cli",
-      "binary": "fetch_tools",
+      "binary": "integration",
       "modules": [
         "cli_cc",
         "cli_cc_cross",
@@ -228,6 +228,7 @@
         "daemon_console_policy_guard",
         "daemon_env_docs_guard",
         "env_registry_guard",
+        "headless_ui_decoupling",
         "isolated_daemon_readiness_diagnostics",
         "msrv_doc_matches_manifest",
         "multicall_bin_layout",
@@ -257,7 +258,7 @@
     {
       "id": "perf-linux-once",
       "package": "soldr-cli",
-      "binary": "perf",
+      "binary": "integration",
       "modules": [
         "daemon_exclusive_db_perf",
         "fjall_kv_perf",
@@ -285,7 +286,7 @@
     {
       "id": "toolchain-linux-once",
       "package": "soldr-cli",
-      "binary": "toolchain_env",
+      "binary": "integration",
       "modules": [
         "cargo_target_dir_parity",
         "cli_save",
@@ -306,7 +307,7 @@
     {
       "id": "toolchain-target-replay",
       "package": "soldr-cli",
-      "binary": "toolchain_env",
+      "binary": "integration",
       "modules": [
         "cli_doctor",
         "cli_optimize",
@@ -397,7 +398,7 @@
     {
       "id": "canonical-front-door",
       "package": "soldr-cli",
-      "binary": "cargo_front_door",
+      "binary": "integration",
       "modules": [
         "cli_cargo_canonical"
       ],

@@ -47,7 +47,11 @@ _COMPILE_VERBS = frozenset(
 )
 # Soldr verbs that run a nested cargo through the same route.
 _NESTED_CARGO_VERBS = frozenset({"maturin", "wheel", "rust-analyzer"})
-_MOD_DECL = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;", re.MULTILINE)
+_MOD_DECL = re.compile(
+    r'(?:^\s*#\[\s*path\s*=\s*"(?P<path>[^"]+)"\s*\]\s*\n)?'
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?P<name>\w+)\s*;",
+    re.MULTILINE,
+)
 # The module a nextest filter term selects: `test(/^(a|b)::/)`,
 # `test(/^a::(x|y)$/)` or `test(=a::x)`.
 _FILTER_MODULES = re.compile(r"test\((?:=|/\^\(?)([A-Za-z0-9_|]+?)\)?::")
@@ -100,17 +104,22 @@ class GroupOverride:
 
 
 def declared_modules() -> list[ModuleRef]:
-    """Every soldr-cli test module declared by a category binary's main.rs."""
+    """Every soldr-cli test module declared by an integration binary's main.rs."""
 
     modules: list[ModuleRef] = []
     for main in sorted(CLI_TESTS.glob("*/main.rs")):
         category = main.parent.name
-        for name in _MOD_DECL.findall(main.read_text(encoding="utf-8")):
+        for match in _MOD_DECL.finditer(main.read_text(encoding="utf-8")):
+            name = match.group("name")
             if name == "common":
                 continue
-            path = main.parent / f"{name}.rs"
-            if not path.is_file():
-                path = main.parent / name / "mod.rs"
+            explicit_path = match.group("path")
+            if explicit_path is not None:
+                path = (main.parent / explicit_path).resolve()
+            else:
+                path = main.parent / f"{name}.rs"
+                if not path.is_file():
+                    path = main.parent / name / "mod.rs"
             assert path.is_file(), (
                 f"{category}/main.rs declares `mod {name};` with no source"
             )
