@@ -127,26 +127,6 @@ fn is_runtime_coordination_entry(name: &std::ffi::OsStr, is_dir: bool) -> bool {
         || name.ends_with(".pid")
 }
 
-struct StagingCleanupGuard(Option<std::path::PathBuf>);
-
-impl StagingCleanupGuard {
-    fn new(path: std::path::PathBuf) -> Self {
-        Self(Some(path))
-    }
-
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for StagingCleanupGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = std::fs::remove_dir_all(path);
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StagingAdoptOutcome {
     Adopted,
@@ -187,16 +167,11 @@ fn adopt_via_staging_copy(
     sibling: &std::path::Path,
     stable_root: &std::path::Path,
 ) -> std::io::Result<StagingAdoptOutcome> {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let staging = parent.join(format!(".adopt-{}-{nonce}.tmp", std::process::id()));
-    let mut guard = StagingCleanupGuard::new(staging.clone());
-    copy_store_tree(sibling, &staging)?;
-    match std::fs::rename(&staging, stable_root) {
+    let staging = kernal_api::fs::TemporaryDirectory::in_directory(parent, ".adopt-")?;
+    copy_store_tree(sibling, staging.path())?;
+    match std::fs::rename(staging.path(), stable_root) {
         Ok(()) => {
-            guard.disarm();
+            let _ = staging.persist();
             Ok(StagingAdoptOutcome::Adopted)
         }
         Err(_) if stable_root.exists() => Ok(StagingAdoptOutcome::AlreadyExists),
@@ -217,17 +192,47 @@ fn try_cross_device_adopt(
         stable_root.display()
     );
     let outcome = adopt_via_staging_copy(parent, sibling, stable_root);
-    drop(lock);
     match outcome {
         Ok(StagingAdoptOutcome::Adopted) => {
             // Reclaim/whiteout the old sibling so overlayfs snapshots do not
-            // double-count both the legacy and schema-keyed stores.
-            if let Err(remove_error) = std::fs::remove_dir_all(sibling) {
-                eprintln!(
-                    "soldr-daemon: adopted {} as {} via staging copy, but could not remove old sibling: {remove_error}",
-                    sibling.display(),
-                    stable_root.display()
+            // double-count both the legacy and schema-keyed stores. Route the
+            // removal through the host-wide artifact lease while keeping the
+            // writer lock held on Unix (Windows refuses to rename a directory
+            // containing an open handle, so release the handle under the
+            // exclusive host lease immediately before rename).
+            let delete_outcome =
+                crate::cache_lib::artifact_lease::delete_artifact_allowing_exdev_in_place(
+                    sibling,
+                    |_resolved| {
+                        if crate::platform::host::facts::os()
+                            == crate::platform::host::facts::HostOs::Windows
+                        {
+                            lock.release();
+                        }
+                        Ok(crate::cache_lib::artifact_lease::Recheck::Delete(lock))
+                    },
                 );
+            match delete_outcome {
+                crate::cache_lib::artifact_lease::DeleteOutcome::Deleted
+                | crate::cache_lib::artifact_lease::DeleteOutcome::Missing => {}
+                crate::cache_lib::artifact_lease::DeleteOutcome::DeletedWithLeftover {
+                    leftover,
+                    error,
+                } => {
+                    eprintln!(
+                        "soldr-daemon: adopted {} as {} via staging copy, but leftover {} could not be removed: {error}",
+                        sibling.display(),
+                        stable_root.display(),
+                        leftover.display()
+                    );
+                }
+                crate::cache_lib::artifact_lease::DeleteOutcome::Kept(reason) => {
+                    eprintln!(
+                        "soldr-daemon: adopted {} as {} via staging copy, but kept old sibling: {reason}",
+                        sibling.display(),
+                        stable_root.display()
+                    );
+                }
             }
             eprintln!(
                 "soldr-daemon: adopted sibling store {} as {} (cross-device copy fallback)",
@@ -242,6 +247,7 @@ fn try_cross_device_adopt(
             true
         }
         Ok(StagingAdoptOutcome::AlreadyExists) => {
+            drop(lock);
             eprintln!(
                 "soldr-daemon: store adoption raced cleanly: {} already exists",
                 stable_root.display()
@@ -249,6 +255,7 @@ fn try_cross_device_adopt(
             true
         }
         Err(copy_error) => {
+            drop(lock);
             eprintln!(
                 "soldr-daemon: could not adopt sibling store {} as {} via cross-device fallback: {copy_error}",
                 sibling.display(),

@@ -45,6 +45,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "restores a route-claim file in the daemon state dir",
     ),
     (
+        "crates/soldr-daemon/src/zccache_embedded_adopt.rs",
+        "copies an idle sibling zccache store into a staging dir under daemon-state during EXDEV adoption",
+    ),
+    (
         "crates/soldr-cli/src/shim_materialize.rs",
         "multicall shim names next to the soldr binary",
     ),
