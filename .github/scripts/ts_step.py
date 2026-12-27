@@ -24,6 +24,8 @@ unaffected by NTP slews or daylight-saving transitions that could
 happen mid-step.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import sys

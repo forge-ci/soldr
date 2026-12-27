@@ -30,6 +30,8 @@ so a floor pinned to reserve plus archive expansion lets small archives run on
 smaller workspace volumes while still rejecting oversized archives.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

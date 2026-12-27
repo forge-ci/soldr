@@ -19,6 +19,8 @@ Usage:
     python .github/scripts/rustup_home_from_toolchain_binary.py <cargo-or-rustc path>
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

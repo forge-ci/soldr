@@ -8,6 +8,8 @@ the test run.  The llvm-tools component supplies the runtime library; invoking
 the exact tool ahead of replay proves it is loadable in this environment.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

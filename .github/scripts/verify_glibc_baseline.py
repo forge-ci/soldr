@@ -27,6 +27,8 @@ Exit codes:
   1 - a binary requires a newer glibc, or could not be inspected
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

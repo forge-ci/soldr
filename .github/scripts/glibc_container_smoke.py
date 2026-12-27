@@ -26,6 +26,8 @@ Exits non-zero if docker is unavailable, the container cannot be started, or
 any binary fails to run inside it.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

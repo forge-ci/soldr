@@ -32,6 +32,8 @@ Usage:
     loc_ratchet.py --base-ref origin/main [--ceiling 1500] [--paths crates]
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Create a Cargo shim that keeps Dylint's nested driver build on its nightly."""
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

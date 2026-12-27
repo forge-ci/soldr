@@ -23,6 +23,8 @@ path is reported and skipped; the exit code is always 0. A disk report
 that can turn a green run red is worse than no disk report.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

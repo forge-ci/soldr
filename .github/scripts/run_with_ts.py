@@ -33,6 +33,8 @@ Exit code: the wrapped command's exit code, or 127 if the command
 couldn't be started.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import subprocess

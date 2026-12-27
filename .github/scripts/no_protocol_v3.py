@@ -18,6 +18,8 @@ Usage:
     no_protocol_v3.py [--roots crates]
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

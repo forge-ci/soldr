@@ -18,6 +18,8 @@ lost what made it safe.
 Stdlib only: ``forge_env.py`` runs on the runner's system Python.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import re

@@ -24,6 +24,8 @@ Exit codes:
   1 - at least one does
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

@@ -8,6 +8,8 @@ direct reference to `platform_imp` / `platform_win` / `platform_linux` /
 `platform_macos`.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import re

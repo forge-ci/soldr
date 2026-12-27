@@ -19,6 +19,8 @@ there unseen. Two rules close that gap:
 Usage: platform_api_parity.py [--root DIR]
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

@@ -20,6 +20,8 @@ This scan replaced the `ban_raw_env_flag` Dylint pre-expansion pass
 examples and benches stay covered now that Dylint checks only `--lib --bins`.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

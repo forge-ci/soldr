@@ -11,6 +11,8 @@ missing is that the reusable workflow *files themselves* contain jobs with
 regression class impossible rather than fixed-once.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import re

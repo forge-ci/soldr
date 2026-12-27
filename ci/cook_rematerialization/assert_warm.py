@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# pyright: strict
+
 from __future__ import annotations
 
 import json

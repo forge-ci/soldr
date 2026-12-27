@@ -31,6 +31,8 @@ Exit codes:
   1 - a filter matches nothing, or no filters were found at all
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

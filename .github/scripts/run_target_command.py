@@ -1,5 +1,7 @@
 """Run a packaged target command under the target execution architecture."""
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

@@ -28,6 +28,8 @@ Usage:
     wheel_filename_lints.py musllinux [--dist DIR]
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

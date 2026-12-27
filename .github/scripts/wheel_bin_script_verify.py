@@ -19,6 +19,8 @@ rewrites), so it is intentionally byte-different. The follow-up wheel smoke
 (`<binary> --version`) is the functional check; this one is structural.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

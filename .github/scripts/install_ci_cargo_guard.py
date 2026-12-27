@@ -12,6 +12,8 @@ plain-text path records for the platform-specific allowed Cargo and test
 runner names; it deliberately does not write ``GITHUB_ENV`` or ``GITHUB_PATH``.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

@@ -10,6 +10,8 @@ Usage (CI):
         --target x86_64-unknown-linux-musl --binary soldr --expected-version v0.9.2
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

@@ -7,7 +7,11 @@ which overrides `include` and even explicit CLI paths under `.github/` and
 
 from __future__ import annotations
 
+import io
+import json
+import re
 import shutil
+import tokenize
 import tomllib
 from pathlib import Path
 
@@ -18,6 +22,58 @@ DOT_DIR_TARGETS = (
     ".github/scripts/forge_env.py",
     ".github/actions/setup-soldr/resolve_setup.py",
 )
+# Production modules promoted to `# pyright: strict` in forge-ci/soldr#5552.
+PROMOTED_STRICT_MODULES = (
+    "ci/cook_rematerialization/assert_warm.py",
+    "ci/make_universal2.py",
+    "ci/run_cargo_orchestration_telemetry_matrix.py",
+    "ci/smoke_local.py",
+    "ci/smoke_release_artifacts.py",
+    ".github/scripts/_script_loader.py",
+    ".github/scripts/assert_free_space.py",
+    ".github/scripts/assert_native_gnu_prepare.py",
+    ".github/scripts/check_glibc_ceilings.py",
+    ".github/scripts/check_nextest_bare_cargo.py",
+    ".github/scripts/check_run_block_comments.py",
+    ".github/scripts/check_warm_rebuild.py",
+    ".github/scripts/ci_artifact_archive.py",
+    ".github/scripts/configure_dylint_cargo_shim.py",
+    ".github/scripts/cook_dylint_tests_tree.py",
+    ".github/scripts/env_access_ratchet.py",
+    ".github/scripts/env_flag_boundary.py",
+    ".github/scripts/forge_mounts.py",
+    ".github/scripts/glibc_container_smoke.py",
+    ".github/scripts/index_build_logs.py",
+    ".github/scripts/install_ci_cargo_guard.py",
+    ".github/scripts/loc_ceiling.py",
+    ".github/scripts/loc_ratchet.py",
+    ".github/scripts/no_protocol_v3.py",
+    ".github/scripts/package_release_archive.py",
+    ".github/scripts/platform_api_parity.py",
+    ".github/scripts/platform_cfg_boundary_ratchet.py",
+    ".github/scripts/prepare_release_target.py",
+    ".github/scripts/provision_macos_objcopy.py",
+    ".github/scripts/report_free_space.py",
+    ".github/scripts/run_target_command.py",
+    ".github/scripts/run_with_ts.py",
+    ".github/scripts/rustup_home_from_toolchain_binary.py",
+    ".github/scripts/select_extract_volume.py",
+    ".github/scripts/smoke_musl_binary.py",
+    ".github/scripts/smoke_musllinux_wheel.py",
+    ".github/scripts/smoke_release_wheel.py",
+    ".github/scripts/target_run_add_target.py",
+    ".github/scripts/ts_step.py",
+    ".github/scripts/verify_ci_job_timeouts.py",
+    ".github/scripts/verify_glibc_baseline.py",
+    ".github/scripts/verify_macos_min_version.py",
+    ".github/scripts/verify_release_bundle.py",
+    ".github/scripts/verify_static_link.py",
+    ".github/scripts/verify_wheel_glibc.py",
+    ".github/scripts/verify_workflow_paths.py",
+    ".github/scripts/wheel_bin_script_verify.py",
+    ".github/scripts/wheel_filename_lints.py",
+)
+_PYRIGHT_STRICT_COMMENT_RE = re.compile(r"^#\s*pyright:\s*strict(?:\b|,)")
 
 
 def _basedpyright_cmd(*extra: str) -> list[str]:
@@ -92,3 +148,55 @@ def test_soldr_env_import_succeeds_in_ci_pre_sparse_checkout(tmp_path: Path) -> 
         check=False,
     )
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+
+
+def _has_pyright_strict_directive(source: str) -> bool:
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        if tok.type == tokenize.COMMENT and tok.start[1] == 0:
+            if _PYRIGHT_STRICT_COMMENT_RE.match(tok.string):
+                return True
+    return False
+
+
+def test_promoted_strict_modules_carry_pyright_strict_directive() -> None:
+    """Every module promoted in #5552 must carry `# pyright: strict`."""
+    missing_files = [
+        rel for rel in PROMOTED_STRICT_MODULES if not (REPO_ROOT / rel).is_file()
+    ]
+    assert not missing_files, f"missing promoted modules: {missing_files}"
+
+    missing_directive = [
+        rel
+        for rel in PROMOTED_STRICT_MODULES
+        if not _has_pyright_strict_directive(
+            (REPO_ROOT / rel).read_text(encoding="utf-8")
+        )
+    ]
+    assert not missing_directive, (
+        "promoted modules missing `# pyright: strict` directive (soldr#5552): "
+        f"{missing_directive}"
+    )
+
+
+def test_promoted_strict_modules_pass_basedpyright_zero_errors_and_warnings() -> None:
+    """Promoted strict modules must pass basedpyright --threads 8 with 0 errors/warnings."""
+    result = run_captured(
+        _basedpyright_cmd(
+            "--baselinemode",
+            "discard",
+            "--threads",
+            "8",
+            "--outputjson",
+            *PROMOTED_STRICT_MODULES,
+        ),
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    payload = json.loads(result.stdout or "")
+    summary = payload["summary"]
+    assert summary["filesAnalyzed"] == len(PROMOTED_STRICT_MODULES), payload
+    assert summary["errorCount"] == 0, payload
+    assert summary["warningCount"] == 0, payload

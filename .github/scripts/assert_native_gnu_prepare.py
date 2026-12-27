@@ -17,6 +17,8 @@ Usage:
         --soldr /path/to/soldr --target aarch64-unknown-linux-gnu
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

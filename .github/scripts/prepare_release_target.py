@@ -7,6 +7,8 @@ after installation.  This helper reuses that exact binary, isolates each
 attempt's GitHub environment records, and publishes only a successful set.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

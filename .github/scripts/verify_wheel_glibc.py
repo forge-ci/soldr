@@ -22,6 +22,8 @@ Exit codes:
   1 - a binary exceeds it, or no embedded binary was found to check
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

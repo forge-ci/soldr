@@ -7,6 +7,8 @@
 lockfile. This module can compare closures when given several library roots; `tests/test_cook_dylint_tests_tree.py` enforces it.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import tomllib

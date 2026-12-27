@@ -10,6 +10,8 @@ setup/execute/upload sequence rather than embedding resource orchestration in
 YAML.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
