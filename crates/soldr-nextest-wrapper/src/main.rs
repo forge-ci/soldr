@@ -25,19 +25,19 @@ mod dump;
 mod guard;
 mod isolate;
 mod memory;
+mod pump;
 mod reap;
 mod tail;
 
 use guard::{ProcessGuard, CONTROL_ENVS};
 use soldr_platform::process::test_child::{self, TestSignal};
 use soldr_platform::sync::Mutex;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tail::OutputTail;
 
 const CHILD_EXIT_GRACE_SECS: f64 = 8.0;
 /// Truthy keeps a test's private TMPDIR for inspection.
@@ -136,31 +136,12 @@ fn set_default(command: &mut Command, name: EnvKey, value: impl AsRef<std::ffi::
     }
 }
 
-fn pump(
-    mut source: impl Read,
-    mut sink: impl Write,
-    tail: OutputTail,
-    done: mpsc::Sender<()>,
-    last_output: Arc<Mutex<Instant>>,
-) {
-    let mut buffer = vec![0; 64 * 1024];
-    while let Ok(read) = source.read(&mut buffer) {
-        if read == 0 {
-            break;
-        }
-        *last_output.lock() = Instant::now();
-        let _ = sink.write_all(&buffer[..read]);
-        let _ = sink.flush();
-        tail.feed(&buffer[..read]);
-    }
-    let _ = done.send(());
-}
-
 /// The first SIGTERM/SIGINT: dump threads (SIGTERM only), then forward the
 /// signal to the test's process group.
 struct Termination {
     started: Option<Instant>,
     idle: bool,
+    thread_dumped: bool,
 }
 
 impl Termination {
@@ -185,6 +166,7 @@ impl Termination {
         };
         if signal == TestSignal::Terminate {
             dump::dump_threads(pid);
+            self.thread_dumped = true;
         }
         self.started = Some(Instant::now());
         test_child::signal_group(pid, signal);
@@ -269,17 +251,38 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
 
     let last_output = Arc::new(Mutex::new(Instant::now()));
     let (done_tx, done_rx) = mpsc::channel();
-    let mut pumps = 0;
+    let mut drain = pump::DrainSummary::default();
+    let mut pumps = 0usize;
     if let Some(stdout) = child.stdout.take() {
         let (tail, done) = (guard.stdout_tail.clone(), done_tx.clone());
         let activity = Arc::clone(&last_output);
-        std::thread::spawn(move || pump(stdout, std::io::stdout(), tail, done, activity));
+        drain.expect(pump::StreamKind::Stdout);
+        std::thread::spawn(move || {
+            pump::pump_to_channel(
+                pump::StreamKind::Stdout,
+                stdout,
+                std::io::stdout(),
+                tail,
+                done,
+                activity,
+            );
+        });
         pumps += 1;
     }
     if let Some(stderr) = child.stderr.take() {
         let (tail, done) = (guard.stderr_tail.clone(), done_tx.clone());
         let activity = Arc::clone(&last_output);
-        std::thread::spawn(move || pump(stderr, std::io::stderr(), tail, done, activity));
+        drain.expect(pump::StreamKind::Stderr);
+        std::thread::spawn(move || {
+            pump::pump_to_channel(
+                pump::StreamKind::Stderr,
+                stderr,
+                std::io::stderr(),
+                tail,
+                done,
+                activity,
+            );
+        });
         pumps += 1;
     }
     drop(done_tx);
@@ -293,6 +296,7 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
     let mut termination = Termination {
         started: None,
         idle: false,
+        thread_dumped: false,
     };
     let mut forced = false;
     let mut returncode = None;
@@ -337,24 +341,22 @@ fn run(argv: &[std::ffi::OsString]) -> i32 {
             None => DRAIN_SLICE,
         };
         match done_rx.recv_timeout(slice) {
-            Ok(()) => pumps -= 1,
+            Ok(report) => {
+                drain.record(report);
+                pumps -= 1;
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     if termination.started.is_some() {
         let deadline = Instant::now() + Duration::from_secs(2);
-        while pumps > 0 {
-            match done_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(()) => pumps -= 1,
-                Err(_) => break,
-            }
-        }
-        write_stderr(if pumps > 0 {
-            "=== nextest timeout: output drain incomplete after SIGKILL ===\n"
-        } else {
-            "=== nextest timeout: stdout/stderr drained ===\n"
-        });
+        pump::collect_until_deadline(&done_rx, &mut drain, &mut pumps, deadline);
+    }
+    if let Some(diagnostic) =
+        drain.format_diagnostic(termination.started.is_some(), termination.thread_dumped)
+    {
+        write_stderr(&diagnostic);
     }
     remove_private_dir(&private);
     let returncode = if termination.idle {
