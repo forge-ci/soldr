@@ -54,6 +54,7 @@ pub use stream_download::{pypi_has_version, ForgePairingClient, ForgeSignalClien
 
 pub mod apple_sdk;
 pub mod archive;
+pub mod cross_tools;
 pub mod darwin_toolchain;
 pub mod dylint_driver_version;
 pub mod extract_cache;

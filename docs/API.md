@@ -533,6 +533,13 @@ arguments:
   sysroot for Linux; an error for targets without one)
 - `--print-rc` (the managed `llvm-rc` resource compiler; `win-*` MSVC only,
   soldr#3810)
+- `--print-widl` (Wine's IDL compiler, which stands in for `midl.exe`; `win-*`
+  targets, x86_64 glibc Linux hosts, soldr#5299). It finds its own
+  `unknwn.idl`; pass `--win32` or `--win64` yourself
+- `--print-dmg-tools` (the directory with `mkfs.hfsplus`, `hfsplus` and `dmg`,
+  which make a macOS disk image without `hdiutil`; `mac-*` targets, x86_64 glibc
+  Linux hosts, soldr#5299). Check their output: `hfsplus` and `dmg` can fail and
+  still exit with 0
 
 The query output is only the prepared executable (or directory) path. For the
 Apple and MSVC targets the printed compiler and linker driver is a
