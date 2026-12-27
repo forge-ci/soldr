@@ -93,13 +93,6 @@ fn walk_for_deps_dirs(
 // cook saved one plan and the consumer build computes a different inputs
 // hash but reuses the same target/.
 
-/// Env var to override the prepopulated-target restore guard. When set to a
-/// truthy value (anything other than "", "0", "false", "no", "off") the
-/// guard is bypassed and `rust-plan restore` runs even when the target tree
-/// already contains cargo fingerprints. Provided as an escape hatch for users
-/// who specifically want the old behavior.
-pub(crate) const SOLDR_FORCE_RESTORE_ENV_VAR: &str = "SOLDR_RUST_PLAN_FORCE_RESTORE";
-
 /// Hold the profile directory's cargo build lock (`<profile>/.cargo-lock`,
 /// the parent of `deps/`) for the length of a prune, or `None` when another
 /// cargo holds it (soldr#3442). A concurrent build's `.rmeta` has no `.rlib`

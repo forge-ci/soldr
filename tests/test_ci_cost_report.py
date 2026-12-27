@@ -10,6 +10,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / ".github/scripts/ci_cost_report.p
 
 def load_report():
     spec = importlib.util.spec_from_file_location("ci_cost_report", SCRIPT)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

@@ -1,5 +1,3 @@
-#![allow(unused_imports)]
-
 use crate::common::*;
 use soldr_cli::core::CommandEnvExt as _;
 use std::{

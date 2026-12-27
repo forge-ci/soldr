@@ -347,7 +347,10 @@ fn embedded_compile_journal_path(paths: &SoldrPaths) -> PathBuf {
 /// `cache_plan.zccache_session()` being `Some`, so every managed build
 /// (cache enabled or disabled, success or failure) gets a log entry.
 /// Best-effort: a write failure is a warning, never a build failure.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "always-on build log writer records independent command, timing, and cache fields"
+)]
 fn write_always_on_build_log(
     paths: &SoldrPaths,
     session_id: u64,

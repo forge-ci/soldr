@@ -119,6 +119,63 @@ pub(super) fn is_c_compiler_error(trimmed: &str) -> bool {
         .all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Cargo `--message-format=json` message reason (soldr#5467).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum CargoMessageReason {
+    CompilerMessage,
+    #[serde(other)]
+    Other,
+}
+
+/// Cargo `--message-format=json` diagnostic level (soldr#5467).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum CargoDiagnosticLevel {
+    Error,
+    Warning,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub(super) struct CargoDiagnosticCode {
+    #[serde(default)]
+    pub(super) code: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub(super) struct CargoDiagnosticSpan {
+    #[serde(default)]
+    pub(super) file_name: Option<String>,
+    #[serde(default)]
+    pub(super) line_start: Option<u64>,
+    #[serde(default)]
+    pub(super) column_start: Option<u64>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub(super) struct CargoDiagnosticMessage {
+    #[serde(default)]
+    pub(super) level: Option<CargoDiagnosticLevel>,
+    #[serde(default)]
+    pub(super) message: Option<String>,
+    #[serde(default)]
+    pub(super) rendered: Option<String>,
+    #[serde(default)]
+    pub(super) code: Option<CargoDiagnosticCode>,
+    #[serde(default)]
+    pub(super) spans: Vec<CargoDiagnosticSpan>,
+}
+
+/// Typed Cargo JSONL record for hot compiler-message parsing (soldr#5467).
+#[derive(Debug, serde::Deserialize)]
+pub(super) struct CargoJsonMessage {
+    pub(super) reason: CargoMessageReason,
+    #[serde(default)]
+    pub(super) message: Option<CargoDiagnosticMessage>,
+}
+
 /// Errors from cargo's `--message-format=json` stream, when this stream is
 /// one. `None` means "not a JSON stream" so the plain scan takes over.
 ///
@@ -131,26 +188,22 @@ pub(super) fn extract_cargo_json_errors(output: &str) -> Option<(usize, Vec<Stri
     let mut errors: Vec<String> = Vec::new();
     let mut total = 0usize;
     for line in output.lines() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        let Some(reason) = value.get("reason").and_then(serde_json::Value::as_str) else {
+        let Ok(record) = serde_json::from_str::<CargoJsonMessage>(line) else {
             continue;
         };
         saw_message = true;
-        if reason != "compiler-message" {
+        if record.reason != CargoMessageReason::CompilerMessage {
             continue;
         }
-        if value
-            .pointer("/message/level")
-            .and_then(serde_json::Value::as_str)
-            != Some("error")
-        {
+        let Some(message) = record.message.as_ref() else {
+            continue;
+        };
+        if message.level != Some(CargoDiagnosticLevel::Error) {
             continue;
         }
         total += 1;
         if errors.len() < MAX_ERROR_IDENTITIES {
-            errors.push(json_error_identity(&value));
+            errors.push(json_error_identity(message));
         }
     }
     saw_message.then_some((total, errors))
@@ -158,13 +211,11 @@ pub(super) fn extract_cargo_json_errors(output: &str) -> Option<(usize, Vec<Stri
 
 /// Short identity for one cargo JSON `compiler-message` error: its rustc
 /// error code when present (`E0308`), else the first line of the message.
-pub(super) fn json_error_identity(value: &serde_json::Value) -> String {
-    let code = value
-        .pointer("/message/code/code")
-        .and_then(serde_json::Value::as_str);
-    let message = value
-        .pointer("/message/message")
-        .and_then(serde_json::Value::as_str)
+pub(super) fn json_error_identity(diagnostic: &CargoDiagnosticMessage) -> String {
+    let code = diagnostic.code.as_ref().and_then(|c| c.code.as_deref());
+    let message = diagnostic
+        .message
+        .as_deref()
         .map(first_line)
         .unwrap_or_else(|| "error".to_string());
     match code {

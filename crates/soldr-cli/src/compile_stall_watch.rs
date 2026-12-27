@@ -10,7 +10,6 @@
 use std::future::Future;
 use std::time::Duration;
 
-pub(crate) const STALL_DUMP_ENV: &str = "SOLDR_COMPILE_STALL_DUMP_SECS";
 const DEFAULT_STALL_DUMP: Duration = Duration::from_secs(300);
 
 /// Dump interval from the env value; `None` disables (`0`). An unparsable
@@ -57,7 +56,10 @@ where
 
 /// Await a compile reply with admission-aware daemon liveness checks.
 #[cfg(test)]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "test helper convenience wrapper for await_compile_reply_inner"
+)]
 pub(crate) async fn await_compile_reply<F: Future>(work: F) -> std::io::Result<F::Output> {
     await_compile_reply_inner(None, None, work).await
 }

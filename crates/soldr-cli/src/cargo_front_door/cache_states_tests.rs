@@ -2,7 +2,6 @@
 //! 1000-line production-file ceiling).
 
 use super::*;
-use crate::cargo_front_door::cache_annotations::DeferredCacheDrain;
 
 fn summary(hits: u64, misses: u64) -> BuildCacheSummary {
     BuildCacheSummary {

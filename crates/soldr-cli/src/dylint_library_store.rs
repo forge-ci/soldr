@@ -184,6 +184,7 @@ const KEY_FILES: &[&str] = &["Cargo.toml", "rust-toolchain", "rust-toolchain.tom
 
 /// The store directory for `workspace_root`'s declared libraries under
 /// `channel`, or `None` when the workspace declares no path libraries.
+#[cfg(test)]
 pub(crate) fn store_dir(
     store_root: &Path,
     workspace_root: &Path,
@@ -197,6 +198,7 @@ pub(crate) fn store_dir(
     )
 }
 
+#[cfg(test)]
 fn store_dir_for_target(
     store_root: &Path,
     workspace_root: &Path,
@@ -217,6 +219,7 @@ struct StoreInputs {
 }
 
 impl StoreInputs {
+    #[cfg(test)]
     fn resolve(workspace_root: &Path) -> Option<Self> {
         let libraries = crate::dylint_libraries::library_directories(workspace_root).ok()?;
         if libraries.is_empty() {
@@ -365,6 +368,10 @@ pub(crate) struct LibraryStoreKeyLease {
     _lock: gc::LockFile,
     /// How many lint libraries this store entry is published for.
     libraries: usize,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "retained for LibraryStoreKeyLease::store tests")
+    )]
     store: PathBuf,
 }
 

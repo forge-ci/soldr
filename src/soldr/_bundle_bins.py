@@ -30,6 +30,8 @@ the native verb embeds this file and, after maturin writes the wheel, runs
 wheel verb and the PEP 517 backend cannot drift apart.
 """
 
+# pyright: strict
+
 import argparse
 import base64
 import csv
@@ -51,7 +53,7 @@ from typing import Any, Callable, Optional, Protocol, Sequence, cast
 
 # The native wheel verb extracts the capture helper and typed environment package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 
 
 # stringly: edge
@@ -173,11 +175,13 @@ def _raw_entries(text: str) -> "list[object]":
     if parsed is None:
         # maturin reports the authoritative TOML error during the build.
         return []
-    value: object = parsed
-    for component in (*_SECTION.split("."), BUNDLE_BINS_KEY):
-        if not isinstance(value, dict):
+    table = parsed
+    for component in _SECTION.split("."):
+        nested = table.get(component)
+        if not isinstance(nested, dict):
             return []
-        value = cast("dict[str, object]", value).get(component)
+        table = cast("dict[str, object]", nested)
+    value = table.get(BUNDLE_BINS_KEY)
     if value is None:
         return []
     if not isinstance(value, list):
@@ -437,6 +441,30 @@ def assert_static_elf(entry: BundleBin, executable: Path) -> None:
 
 
 # stringly: edge
+def _artifact_executable(line: str, bin_name: str) -> Optional[Path]:
+    """Extract the executable path if ``line`` is a matching Cargo artifact."""
+    try:
+        raw_message: object = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(raw_message, dict):
+        return None
+    message = cast("dict[str, object]", raw_message)
+    if message.get("reason") != "compiler-artifact":
+        return None
+    raw_target = message.get("target")
+    if not isinstance(raw_target, dict):
+        return None
+    target = cast("dict[str, object]", raw_target)
+    raw_kind = target.get("kind")
+    if target.get("name") != bin_name or not isinstance(raw_kind, list):
+        return None
+    if "bin" not in cast("list[object]", raw_kind):
+        return None
+    executable = message.get("executable")
+    return Path(executable) if isinstance(executable, str) and executable else None
+
+
 def executable_from_messages(stdout: str, bin_name: str) -> Path:
     """Find the bin's executable in Cargo's JSON message stream."""
     found: Optional[Path] = None
@@ -444,23 +472,9 @@ def executable_from_messages(stdout: str, bin_name: str) -> Path:
         line = line.strip()
         if not line.startswith("{"):
             continue
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        if (
-            not isinstance(message, dict)
-            or message.get("reason") != "compiler-artifact"
-        ):
-            continue
-        target = message.get("target")
-        if not isinstance(target, dict) or target.get("name") != bin_name:
-            continue
-        if "bin" not in (target.get("kind") or []):
-            continue
-        executable = message.get("executable")
-        if isinstance(executable, str) and executable:
-            found = Path(executable)
+        candidate = _artifact_executable(line, bin_name)
+        if candidate is not None:
+            found = candidate
     if found is None:
         raise BundleBinsError(
             f"cargo reported no executable for bundled bin `{bin_name}`"
@@ -709,7 +723,7 @@ def patch_sdist_workspace_members(  # noqa: C901
             return []
         workspace_map = cast("dict[str, object]", workspace)
         raw_members = workspace_map.get("members")
-        existing_members = (
+        existing_members: "set[object]" = (
             set(cast("list[object]", raw_members))
             if isinstance(raw_members, list)
             else set()

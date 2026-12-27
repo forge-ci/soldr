@@ -13,7 +13,10 @@
 //! - the JSON source changes
 //! - this build script itself changes
 
-#[allow(dead_code)] // Shared registry, only build inputs are used here.
+#[expect(
+    dead_code,
+    reason = "shared bootstrap env registry; build scripts read only a subset of keys"
+)]
 #[path = "../soldr-platform/src/bootstrap_env.rs"]
 mod bootstrap_env;
 use bootstrap_env::EnvKey;

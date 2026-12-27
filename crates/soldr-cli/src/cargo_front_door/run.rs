@@ -1,4 +1,3 @@
-use crate::core::CommandEnvExt as _;
 pub(crate) async fn run_cargo_front_door(
     args: &[String],
     policy: crate::front_door_policy::FrontDoorPolicy,

@@ -16,8 +16,7 @@ use running_process::broker::protocol::{
 };
 use running_process::broker::server::{
     AdminSnapshot, BackendRegistry, BrokerInstanceKey, CombinedServiceDefinitionLoader,
-    FdPressureGuard, HelloResponder, HelloRouter, PeerCredentialPolicy, ServeHandoffContext,
-    SpawnCoordinator,
+    FdPressureGuard, HelloRouter, PeerCredentialPolicy, ServeHandoffContext, SpawnCoordinator,
 };
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,8 +25,6 @@ use std::time::{Duration, Instant};
 
 use crate::broker_deadlines::BrokerDeadlines;
 use crate::broker_debug::broker_debug_enabled;
-
-pub(crate) const BROKER_INSTANCE_ID_ENV: &str = "SOLDR_INTERNAL_BROKER_INSTANCE_ID";
 
 pub(crate) fn broker_image_instance_id() -> io::Result<String> {
     let executable = std::env::current_exe()?;

@@ -240,7 +240,10 @@ fn clear_readonly(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[allow(clippy::permissions_set_readonly_false)] // Called only on Windows.
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "called only on Windows where set_readonly(false) clears FILE_ATTRIBUTE_READONLY"
+)]
 pub(super) fn clear_readonly_file(path: &Path, mut mode: fs::Permissions) -> io::Result<()> {
     mode.set_readonly(false);
     fs::set_permissions(path, mode)

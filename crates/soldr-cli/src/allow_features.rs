@@ -22,9 +22,6 @@
 
 use std::path::{Path, PathBuf};
 
-const PRIMARY_PACKAGE_ENV: &str = "CARGO_PRIMARY_PACKAGE";
-const MANIFEST_DIR_ENV: &str = "CARGO_MANIFEST_DIR";
-
 /// The `-Zallow-features=` argument for a unit, if one applies.
 pub(crate) fn flag_for_unit(primary_package: bool, manifest_dir: Option<&Path>) -> Option<String> {
     if !primary_package {

@@ -1,8 +1,6 @@
 //! Docker/Linux acceptance coverage for the cache-incident ownership contract
 //! (#1762–#1764). The same fixture is portable to the platform CI lanes.
 
-#![allow(clippy::print_stdout)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 

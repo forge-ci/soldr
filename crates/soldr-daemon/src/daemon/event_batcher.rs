@@ -858,6 +858,9 @@ fn write_batch_on(handle: &StateDbHandle<EventsDomain>, buf: &[Event]) -> std::i
 }
 
 #[cfg(test)]
-#[allow(unused_must_use)]
+#[expect(
+    unused_must_use,
+    reason = "unit tests ignore non-asserted helper Results"
+)]
 #[path = "event_batcher_tests.rs"]
 mod tests;

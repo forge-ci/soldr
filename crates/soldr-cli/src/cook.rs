@@ -22,9 +22,7 @@ use crate::core::git::{
     cargo_lock_is_gitignored, cargo_lock_is_tracked, current_branch_name, find_git_worktree_root,
     origin_url,
 };
-use crate::core::{
-    probe_toolchain_binary, read_rust_toolchain_manifest, SoldrError, SoldrPaths, TargetTriple,
-};
+use crate::core::{read_rust_toolchain_manifest, SoldrError, SoldrPaths, TargetTriple};
 use crate::daemon::client::{self, CookLookupOutcome};
 use std::path::{Path, PathBuf};
 
@@ -32,6 +30,7 @@ use std::path::{Path, PathBuf};
 // their own module to keep this file under the 1,000-line production ceiling.
 // Re-exported so `crate::cook::…` paths (dylint_cook.rs, cook_tests.rs) are
 // unchanged.
+#[cfg(test)]
 pub(crate) use crate::cook_source_snapshot::{
     restore_project_source, snapshot_project_source, ProjectSourceSnapshot,
 };
@@ -83,7 +82,6 @@ pub(crate) struct CookContext {
     /// Resolved workspace root (cwd or the nearest ancestor with a
     /// `Cargo.toml`). Surfaced for tests and for future flags that need
     /// to anchor paths relative to the manifest.
-    #[allow(dead_code)]
     pub manifest_dir: PathBuf,
     pub recipe_path: PathBuf,
     /// True when the recipe lives inside a `kernal_api::fs::TemporaryDirectory` that we own

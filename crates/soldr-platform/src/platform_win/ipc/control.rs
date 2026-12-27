@@ -1,4 +1,7 @@
-#![allow(missing_docs)]
+#![expect(
+    missing_docs,
+    reason = "internal Windows IPC control backend re-exported through platform::ipc"
+)]
 
 use std::io::{self, Read, Write};
 use std::sync::mpsc;

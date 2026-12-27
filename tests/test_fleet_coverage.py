@@ -205,8 +205,10 @@ def test_default_contract_report_requires_candidate_identity(tmp_path, monkeypat
 @pytest.mark.parametrize("status", ["cancelled", "abandoned"])
 @pytest.mark.parametrize("runner", ["", "GitHub Actions runner"])
 def test_capacity_cancellation_never_authorizes_release(status, runner):
-    needs = states()
-    needs["board-run"] = {"result": status, "runner_name": runner, "steps": []}
+    needs = {
+        **states(),
+        "board-run": {"result": status, "runner_name": runner, "steps": []},
+    }
     failures = COVERAGE.coverage_failures(
         COVERAGE.JsonDocument(contract()),
         COVERAGE.JsonDocument(needs),

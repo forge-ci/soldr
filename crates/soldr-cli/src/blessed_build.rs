@@ -407,8 +407,6 @@ fn darwin_should_use_lld(managed_llvm_available: bool) -> bool {
         || crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Linux
 }
 
-const SOLDR_DSYMUTIL_ENV_VAR: &str = "SOLDR_DSYMUTIL";
-
 fn dsymutil_override_dir() -> Option<PathBuf> {
     crate::core::EnvKey::SoldrDsymutil
         .get_os()

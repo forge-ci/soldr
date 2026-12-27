@@ -2,7 +2,13 @@ use crate::core::CommandEnvExt as _;
 #[derive(Debug, Clone)]
 enum DriftSignal {
     Drifted([u8; 32]),
-    AlreadyIndexed(#[allow(dead_code)] [u8; 32]),
+    AlreadyIndexed(
+        #[expect(
+            dead_code,
+            reason = "digest retained for diagnostics and Drifted variant symmetry"
+        )]
+        [u8; 32],
+    ),
 }
 
 /// The on-disk archive a `CookLookup` hit already names, when it can stand in

@@ -219,7 +219,10 @@ pub fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "assembles attestation snapshot key from independent CLI flags"
+)]
 fn build_key(
     repo: String,
     tree_hash: String,

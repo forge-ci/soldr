@@ -1,4 +1,3 @@
-use crate::core::CommandEnvExt as _;
 pub(crate) const NO_GC_TARGET_FLAG: &str = "--no-gc-target";
 pub(crate) const NO_GC_TARGET_BEFORE_FLAG: &str = "--no-gc-target-before";
 pub(crate) const NO_GC_TARGET_AFTER_FLAG: &str = "--no-gc-target-after";

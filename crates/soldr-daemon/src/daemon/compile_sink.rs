@@ -15,7 +15,6 @@
 /// about the absent `Send` bound for *public* traits; this trait never leaves
 /// the crate and its only callers `.await` the futures inline on the daemon's
 /// own task, so the auto-trait leakage the lint guards against cannot occur.
-#[allow(async_fn_in_trait)]
 pub(crate) trait CompileOutputSink {
     /// Emit one stdout chunk (already sized to at most `CHUNK_BYTES`).
     async fn emit_stdout_chunk(&mut self, chunk: &[u8]) -> std::io::Result<()>;

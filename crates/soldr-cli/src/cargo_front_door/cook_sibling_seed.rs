@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 
 use crate::core::SoldrError;
 
-pub(crate) use super::cook_sibling_seed_build_dir::{
-    auto_seed_for_workspace, maybe_auto_seed_from_sibling, sibling_seed_enabled,
-};
+#[cfg(test)]
+pub(crate) use super::cook_sibling_seed_build_dir::auto_seed_for_workspace;
+pub(crate) use super::cook_sibling_seed_build_dir::maybe_auto_seed_from_sibling;
 
 use super::cook_sibling_seed_build_dir::{has_build_dir_new_layout, seed_build_dir_new_layout};
 
@@ -615,7 +615,10 @@ pub(super) fn contains_non_target_workspace_bytes(
     false
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "sibling seed staging threads candidate, paths, lock, and commit callback"
+)]
 fn stage_and_commit_unit<F>(
     candidate: &UnitCandidate,
     src_profile: &Path,

@@ -408,3 +408,9 @@ fn_params_excessive_bools = "warn"
 struct_excessive_bools = "warn"
 wildcard_enum_match_arm = "warn"
 manual_strip = "warn"
+# Surgical lint-suppression hygiene (soldr#5467): every suppression uses
+# `#[expect(..., reason = "...")]` (or justified `#[allow(..., reason = "...")]`
+# only where cross-cfg targets cannot fulfill an expectation) and never omits
+# a reason.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

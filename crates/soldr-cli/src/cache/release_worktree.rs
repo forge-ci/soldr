@@ -32,7 +32,7 @@ use crate::core::{SoldrError, SoldrPaths};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-pub use crate::cache_lib::trash_gc::{sweep_trash, SweepReport};
+pub use crate::cache_lib::trash_gc::sweep_trash;
 
 /// Outcome of one `release-worktree` invocation, both for direct human
 /// output and the `--json` form consumed by the `clud-pr` skill.

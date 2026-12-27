@@ -3,7 +3,7 @@
 
 use crate::core::CommandEnvExt as _;
 use crate::core::{SoldrError, SoldrPaths};
-use crate::{non_empty_env_path, RUSTC_WRAPPER_OVERRIDE_ENV_VAR};
+use crate::non_empty_env_path;
 use std::ffi::OsStr;
 
 pub(crate) use crate::build_cache_session::BuildCacheSession;
@@ -11,16 +11,6 @@ pub(crate) use crate::build_cache_session::BuildCacheSession;
 pub(crate) const SOLDR_CACHE_LIFECYCLE_ENV_VAR: &str = "SOLDR_CACHE_LIFECYCLE";
 pub(crate) const SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS_ENV_VAR: &str =
     "SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS";
-pub(crate) const SOLDR_ZCCACHE_SESSION_DIR_ENV_VAR: &str = "SOLDR_ZCCACHE_SESSION_DIR";
-
-/// Opt-in: when set to a truthy value (`1`, `true`, `yes`, `on`), route
-/// per-command session artifacts, rust-plan/native-cache state, and the
-/// default `soldr save`/`soldr load --cache-dir` to `<cwd>/.zccache`.
-///
-/// Rust compiler artifacts still live in soldr-daemon's isolated embedded
-/// cache root; this compatibility flag does not relocate the daemon's live
-/// artifact index. Issue #802.
-pub(crate) const SOLDR_ZCCACHE_PRIVATE_ENV_VAR: &str = "SOLDR_ZCCACHE_PRIVATE";
 
 /// Directory name used under the cwd when `SOLDR_ZCCACHE_PRIVATE` is on.
 pub(crate) const PRIVATE_SESSION_CACHE_DIR_NAME: &str = ".zccache";
@@ -267,6 +257,7 @@ pub(crate) fn resolve_frontend_jobs_env(
 pub(crate) const MAX_SEEDED_FRONTEND_JOBS: usize = 8;
 
 /// Child-cargo variable carrying the parallel frontend width (soldr#4778).
+#[cfg(test)]
 pub(crate) const ZCCACHE_FRONTEND_JOBS_ENV_VAR: &str = "ZCCACHE_FRONTEND_JOBS";
 
 /// The target dir the delivery probe measures (soldr#4382): the canonical
@@ -389,6 +380,14 @@ pub(crate) struct ManagedZccacheWrapperPlan {
     /// Canonically named daemon image inherited by compiler shims. A wrapper's
     /// own executable is named `rustc`/`clang`; launching that image directly
     /// would make the PID safety gate correctly reject the daemon.
+    #[expect(
+        clippy::allow_attributes,
+        reason = "read in Debug formatting and cfg(test) route assertions"
+    )]
+    #[allow(
+        dead_code,
+        reason = "canonically named daemon image retained on plan for diagnostics and tests"
+    )]
     pub(crate) daemon_path: std::path::PathBuf,
     /// Route registered by the front door for the broker. Compiler shims carry
     /// only this opaque identity; they never place or spawn the daemon.
@@ -530,6 +529,13 @@ pub(crate) fn is_sccache_wrapper(wrapper: &std::ffi::OsStr) -> bool {
 
 /// Which kind of wrapper plan a front door is finalising, for the pre-warm gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "models every wrapper plan kind for pure should_prewarm unit tests"
+    )
+)]
 pub(crate) enum PrewarmPlanKind {
     /// Managed embedded zccache (including a custom wrapper that is this soldr).
     Managed,
@@ -540,9 +546,6 @@ pub(crate) enum PrewarmPlanKind {
     /// `--no-cache`: the build must not touch the daemon.
     NoCache,
 }
-
-/// Opt-out env var for the daemon-route pre-warm (soldr#3800). Default on.
-pub(crate) const BROKER_PREWARM_ENV_VAR: &str = "SOLDR_BROKER_PREWARM";
 
 /// Pure gate for the pre-warm: only managed-zccache plans, and only when
 /// `SOLDR_BROKER_PREWARM` is not explicitly off. Uses the canonical

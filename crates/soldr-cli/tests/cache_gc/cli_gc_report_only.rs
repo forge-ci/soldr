@@ -1,7 +1,5 @@
 //! Integration tests for report-only primary GC kinds (#323).
 
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 

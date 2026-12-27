@@ -15,7 +15,6 @@
 //! the proxy's contract. It is a plain exec, not a re-entry into soldr, so it
 //! adds no caching or nesting behavior of its own.
 
-use crate::core::CommandEnvExt as _;
 use crate::core::{SoldrError, SoldrPaths};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -95,6 +94,7 @@ fn render(real_cargo: &Path, toolchain: &str) -> Result<String, SoldrError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::CommandEnvExt as _;
 
     fn windows() -> bool {
         crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows

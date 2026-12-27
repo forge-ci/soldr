@@ -321,6 +321,7 @@ pub(super) fn env_component_with_roots(
     super::policy::select_env(profile, all, roots)
 }
 
+#[cfg(test)]
 pub(super) fn env_component(
     profile: &Profile,
     recorded: Option<&BTreeMap<String, String>>,

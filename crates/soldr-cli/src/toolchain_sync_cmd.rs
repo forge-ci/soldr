@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::Path;
 
 use serde::Serialize;
-use toml_edit::{value, DocumentMut, Item, TableLike};
+use toml_edit::{value, DocumentMut, Item};
 
 use crate::core::{ResolutionSource, ResolvedToolchain, SoldrError};
 

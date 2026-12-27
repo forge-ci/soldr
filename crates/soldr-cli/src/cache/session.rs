@@ -2,6 +2,7 @@
 //! lifecycle commands for soldr-daemon's embedded zccache service and its
 //! per-session journal.
 
+use super::report::{PhaseProfileStats, SessionStatsRecord};
 use crate::core::{SoldrError, SoldrPaths};
 use crate::daemon::protocol::{CacheFlushInfo, CompileStatsInfo};
 use crate::zccache::{managed_zccache_cache_dir, session_cache_dir};
@@ -31,7 +32,7 @@ struct SessionEndOutput {
     /// Embedded compile-counter delta since session start. `null` when the
     /// session was already gone (a second session-end is a no-op per the
     /// soldr#379 idempotency contract).
-    stats: Option<serde_json::Value>,
+    stats: Option<SessionStatsRecord>,
     /// True when this call was a no-op because the named session had
     /// already been finalized.
     already_ended: bool,
@@ -252,19 +253,6 @@ fn read_session_baseline(
     serde_json::from_str(&raw).ok()
 }
 
-/// Daemon-wide compilation delta for the rust-plan save decision (soldr#1538).
-/// Only an observed zero permits skipping a save. Concurrent builds can force
-/// an extra save. Finalization consumes the baseline after this check.
-pub(crate) fn compilations_since_baseline(
-    zccache_dir: &std::path::Path,
-    session_id: &str,
-) -> Option<u64> {
-    let paths = SoldrPaths::new().ok()?;
-    let current = embedded_compile_stats(&paths)?;
-    let baseline = read_session_baseline(zccache_dir, session_id)?;
-    compilation_delta(&baseline, &current)
-}
-
 /// Return a trustworthy cumulative-counter delta. A counter that moved
 /// backwards means the daemon restarted (or its state was reset) between
 /// snapshots, so zero is not a valid conclusion and callers must fall back to
@@ -296,14 +284,14 @@ fn scoped_session_stats(
     scoped: &CompileStatsInfo,
     baseline: &CompileStatsInfo,
     current: Option<&CompileStatsInfo>,
-) -> Option<serde_json::Value> {
+) -> Option<SessionStatsRecord> {
     let mut stats = compute_session_stats(Some(&CompileStatsInfo::default()), Some(scoped))?;
     if let Some(current) = current {
         if compilation_delta(baseline, current) == Some(scoped.total_compilations) {
             let delta = compute_session_stats(Some(baseline), Some(current))?;
-            stats["time_saved_ms"] = delta["time_saved_ms"].clone();
-            if let Some(profile) = delta.get("phase_profile") {
-                stats["phase_profile"] = profile.clone();
+            stats.time_saved_ms = delta.time_saved_ms;
+            if delta.phase_profile.is_some() {
+                stats.phase_profile = delta.phase_profile;
             }
         }
     }
@@ -412,8 +400,8 @@ fn finalize_build_session_stats_with(
 
 /// Stamp the shared report so readers can detect a stale or concurrent
 /// writer if this build could not finalize its own statistics (soldr#3540).
-fn key_session_stats(mut stats: serde_json::Value, session_id: &str) -> serde_json::Value {
-    stats["session_id"] = serde_json::json!(session_id);
+fn key_session_stats(mut stats: SessionStatsRecord, session_id: &str) -> SessionStatsRecord {
+    stats.session_id = Some(session_id.to_owned());
     stats
 }
 
@@ -423,7 +411,7 @@ fn key_session_stats(mut stats: serde_json::Value, session_id: &str) -> serde_js
 fn compute_session_stats(
     baseline: Option<&CompileStatsInfo>,
     current: Option<&CompileStatsInfo>,
-) -> Option<serde_json::Value> {
+) -> Option<SessionStatsRecord> {
     let (base, cur) = (baseline?, current?);
     let hits = cur.cache_hits.saturating_sub(base.cache_hits);
     let misses = cur.cache_misses.saturating_sub(base.cache_misses);
@@ -439,22 +427,26 @@ fn compute_session_stats(
     } else {
         0.0
     };
-    let mut stats = serde_json::json!({
-        "status": "ok",
-        "hits": hits,
-        "misses": misses,
-        "non_cacheable": non_cacheable,
-        "errors": errors,
-        "compilations": compilations,
-        "time_saved_ms": time_saved_ms,
-        "hit_rate": hit_rate,
-    });
-    if let Some(staged) =
-        staged_profile_delta(base.staged_profile.as_ref(), cur.staged_profile.as_ref())
-    {
-        stats["phase_profile"] = serde_json::json!({"staged": staged});
-    }
-    Some(stats)
+    let phase_profile =
+        staged_profile_delta(base.staged_profile.as_ref(), cur.staged_profile.as_ref()).map(
+            |staged| PhaseProfileStats {
+                staged: Some(staged),
+                ..PhaseProfileStats::default()
+            },
+        );
+    Some(SessionStatsRecord {
+        status: Some("ok".to_owned()),
+        session_id: None,
+        hits: Some(hits),
+        misses: Some(misses),
+        non_cacheable: Some(non_cacheable),
+        errors: Some(errors),
+        compilations: Some(compilations),
+        time_saved_ms: Some(time_saved_ms),
+        hit_rate: Some(hit_rate),
+        phase_profile,
+        extra: Default::default(),
+    })
 }
 
 fn staged_profile_delta(
@@ -570,11 +562,11 @@ pub(crate) fn run_session_end_command(
         if output.already_ended {
             println!("  status: already-ended (no-op)");
         } else if let Some(stats) = &output.stats {
-            if let Some(hits) = stats.get("hits").and_then(|v| v.as_u64()) {
-                let misses = stats.get("misses").and_then(|v| v.as_u64()).unwrap_or(0);
+            if let Some(hits) = stats.hits {
+                let misses = stats.misses.unwrap_or(0);
                 println!("  hits/misses: {hits}/{misses}");
             }
-            if let Some(rate) = stats.get("hit_rate").and_then(|v| v.as_f64()) {
+            if let Some(rate) = stats.hit_rate {
                 println!("  hit rate: {:.1}%", rate * 100.0);
             }
         }
@@ -623,31 +615,21 @@ pub(super) fn resolve_shutdown_session_and_persist_stats(
     use std::io::Write as _;
 
     let stats_path = crate::cache_lib::session_stats_path(zccache_dir);
-    let existing_json = std::fs::read_to_string(&stats_path)
+    let existing = std::fs::read_to_string(&stats_path)
         .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.trim()).ok());
-    let existing_session_id = existing_json
+        .and_then(|raw| serde_json::from_str::<SessionStatsRecord>(raw.trim()).ok());
+    let existing_session_id = existing
         .as_ref()
-        .and_then(|val| val.get("session_id"))
-        .and_then(|val| val.as_str())
+        .and_then(|record| record.session_id.as_deref())
         .map(str::trim)
         .filter(|id| !id.is_empty() && *id != "no-session" && validate_session_id(id).is_ok())
         .map(str::to_owned);
-    let existing_compilations = existing_json
+    let existing_compilations = existing
         .as_ref()
-        .map(|val| {
-            let comps = val
-                .get("compilations")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            let hits = val
-                .get("hits")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            let misses = val
-                .get("misses")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
+        .map(|record| {
+            let comps = record.compilations.unwrap_or(0);
+            let hits = record.hits.unwrap_or(0);
+            let misses = record.misses.unwrap_or(0);
             comps.max(hits.saturating_add(misses))
         })
         .unwrap_or(0);
@@ -658,10 +640,7 @@ pub(super) fn resolve_shutdown_session_and_persist_stats(
     if let Some(current) = live_stats {
         let base_ref = baseline.as_ref().cloned().unwrap_or_default();
         if let Some(stats) = compute_session_stats(Some(&base_ref), Some(current)) {
-            let delta_compilations = stats
-                .get("compilations")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
+            let delta_compilations = stats.compilations.unwrap_or(0);
             if delta_compilations > 0 && (baseline.is_some() || existing_compilations == 0) {
                 let stats_session_id = effective_session_id.clone().unwrap_or_else(mint_session_id);
                 let json = serde_json::to_string(&key_session_stats(stats, &stats_session_id))

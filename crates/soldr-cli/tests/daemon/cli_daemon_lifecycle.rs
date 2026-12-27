@@ -4,8 +4,6 @@
 //! deliberately leave stale endpoint claims for the next root owner
 //! to reclaim.
 
-#![allow(clippy::print_stdout)]
-
 use soldr_cli::core::CommandEnvExt as _;
 use std::ffi::OsString;
 use std::fs;

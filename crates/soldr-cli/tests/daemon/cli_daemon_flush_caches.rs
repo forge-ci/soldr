@@ -7,8 +7,6 @@
 //! daemon exit, so `soldr save` archives taken from a live daemon restored
 //! with zero rustc hits (the cold-tar-untar-warm 1.00x-speedup bug).
 
-#![allow(clippy::print_stdout)]
-
 use soldr_cli::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

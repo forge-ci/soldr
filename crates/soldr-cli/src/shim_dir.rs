@@ -25,11 +25,8 @@ use std::path::{Path, PathBuf};
 /// Sentinel that signals "you were invoked under a soldr shim dir;
 /// do NOT install another shim layer for your own children." Read by
 /// `should_install_shims` and set by `apply_to_command`.
+#[cfg(test)]
 pub(crate) const SOLDR_CHILD_SHIMS_ACTIVE_ENV_VAR: &str = "SOLDR_CHILD_SHIMS_ACTIVE";
-
-/// Opt-out toggle. When set to a truthy value, `should_install_shims`
-/// returns false and the external tool runs without a shim layer.
-pub(crate) const SOLDR_DISABLE_CHILD_SHIMS_ENV_VAR: &str = "SOLDR_DISABLE_CHILD_SHIMS";
 
 /// Names installed into the shim dir. These are the child toolchain
 /// processes Soldr can safely proxy back through its front doors when

@@ -1,4 +1,7 @@
-#![allow(missing_docs)]
+#![expect(
+    missing_docs,
+    reason = "internal Linux IPC broker backend re-exported through platform::ipc"
+)]
 
 use std::io;
 use std::os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _};

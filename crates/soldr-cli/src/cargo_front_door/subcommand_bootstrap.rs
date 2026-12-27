@@ -1,4 +1,3 @@
-use crate::core::CommandEnvExt as _;
 fn suggest_cargo_subcommand_typo(sub: &str) -> Option<String> {
     if crate::cli_args::is_cargo_builtin_verb(sub) {
         return None;
@@ -7,11 +6,6 @@ fn suggest_cargo_subcommand_typo(sub: &str) -> Option<String> {
     crate::fuzzy_match::suggest_close_match(sub, &known).map(|s| s.to_string())
 }
 
-/// Env var name for the PATH-first override (issue #816). Reads as truthy
-/// when set to a recognised on-spelling (`1`/`true`/`yes`/`on`). An
-/// unrecognised value does not force (soldr#2740).
-pub(crate) const FORCE_MANAGED_CARGO_SUBCOMMANDS_ENV_VAR: &str =
-    "SOLDR_FORCE_MANAGED_CARGO_SUBCOMMANDS";
 
 fn force_managed_cargo_subcommands() -> bool {
     match crate::core::EnvKey::SoldrForceManagedCargoSubcommands.var() {

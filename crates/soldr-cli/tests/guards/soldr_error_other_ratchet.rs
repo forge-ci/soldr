@@ -16,15 +16,16 @@ use std::path::{Path, PathBuf};
 const MAX_OTHER_PER_CRATE: &[(&str, usize)] = &[
     ("soldr-agent", 0),
     ("soldr-cache", 0),
-    ("soldr-cli", 680),
+    ("soldr-cli", 678),
     ("soldr-cli-build", 10),
     ("soldr-cli-diagnostics", 0),
     ("soldr-cli-remote", 0),
     ("soldr-core", 0),
     ("soldr-daemon", 0),
-    ("soldr-fetch", 142),
+    ("soldr-fetch", 131),
     ("soldr-nextest-wrapper", 0),
     ("soldr-platform", 0),
+    ("soldr-ui", 0),
 ];
 
 fn collect_production_sources(dir: &Path, out: &mut Vec<PathBuf>) {

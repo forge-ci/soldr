@@ -46,10 +46,6 @@ use std::time::Instant;
 const LF: u8 = 0x0a;
 const CR: u8 = 0x0d;
 
-/// `SOLDR_TIMESTAMP_LINES` — `1`/`true`/`on` forces stamping on, and
-/// `0`/`false`/`off` forces it off, overriding the TTY default.
-pub(crate) const TIMESTAMP_LINES_ENV_VAR: &str = "SOLDR_TIMESTAMP_LINES";
-
 /// Emitted once so absolute wall-clock times are derivable from the
 /// elapsed offsets that follow.
 /// Whether to print the `# t0=` anchor at all.

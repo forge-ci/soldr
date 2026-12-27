@@ -29,17 +29,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// Test seam: a JSON array of [`ProcessRecord`]s to use instead of the live
-/// process table. Never set outside tests.
-pub(crate) const PROCESS_LIST_FILE_ENV: &str = "SOLDR_TEST_BROKER_PROCESS_LIST_FILE";
-
 /// `0` disables the leak toast; `always` emits it even when stderr is not a
 /// terminal (tests). Unset means "interactive stderr only".
 pub(crate) const TOAST_ENV: &str = "SOLDR_BROKER_LEAK_TOAST";
 
-/// Minimum spacing between two toasts for one `HOME`, in seconds. The stamp
-/// lives in the broker install directory of the invoking `HOME`.
-pub(crate) const TOAST_INTERVAL_ENV: &str = "SOLDR_BROKER_LEAK_TOAST_INTERVAL_SECS";
 const DEFAULT_TOAST_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const TOAST_STAMP_FILE: &str = "leak-toast.stamp";
 

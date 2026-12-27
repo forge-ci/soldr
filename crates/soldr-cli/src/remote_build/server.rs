@@ -25,7 +25,9 @@ mod output;
 mod runtime;
 pub(super) use runtime::run_test_program;
 mod test_outputs;
-pub(super) use http::{serve, serve_with_attestation_key};
+#[cfg(test)]
+pub(super) use http::serve;
+pub(super) use http::serve_with_attestation_key;
 use output::{fetch, finished_output, publish_session_failure};
 
 pub(super) fn key(value: &str, len: usize) -> io::Result<&str> {
@@ -266,7 +268,11 @@ fn record_worker_fault(root: &Path, session: &Path, id: &str, live: &LiveTracker
     );
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "remote build server entry point threads CLI options and request dispatch"
+)]
 fn run(
     root: &Path,
     session: &Path,
@@ -461,7 +467,10 @@ pub(super) fn infer_repo_slug(source: &Path) -> Option<String> {
     .then_some(slug)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "records remote build completion metadata fields atomically"
+)]
 fn record_completion(
     root: &Path,
     worker: Option<String>,

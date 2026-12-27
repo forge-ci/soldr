@@ -2,7 +2,6 @@
 //! production-source ceiling.
 
 use super::*;
-use crate::core::CommandEnvExt as _;
 use crate::{EnvVarGuard, TEST_PROCESS_ENV_LOCK};
 
 #[test]

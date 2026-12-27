@@ -8,7 +8,6 @@ use crate::apply_implicit_toolchain_homes;
 use crate::core::rustup_home_lock::RustupHomeGuard;
 use crate::core::{suppress_windows_console_window, ReadOnlyLowerDir, SoldrError};
 use crate::rustup_binary;
-use crate::toolchain::run_toolchain_command;
 
 /// soldr#4308: the stamped `channel` toolchain in `SOLDR_TOOLCHAIN_LOWER`.
 pub(crate) fn lower_toolchain_dir(channel: &str) -> Option<ReadOnlyLowerDir> {

@@ -8,7 +8,6 @@ use std::borrow::Cow;
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 const TOOLCHAIN_TOOLS: &[&str] = &[
     "cargo",
@@ -28,7 +27,6 @@ const SOLDR_DYLINT: &str = "soldr-dylint";
 pub(crate) enum MulticallDispatch {
     SoldrArgs(Vec<String>),
     Exit(i32),
-    ExitCode(ExitCode),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

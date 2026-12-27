@@ -385,7 +385,10 @@ impl Head {
 async fn read_head(socket: &mut (impl AsyncReadExt + Unpin)) -> io::Result<Head> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
-    while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+    let split = loop {
+        if let Some(pos) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            break pos;
+        }
         let read = socket.read(&mut chunk).await?;
         if read == 0 || buffer.len() + read > MAX_HEAD_BYTES {
             return Err(io::Error::new(
@@ -394,11 +397,7 @@ async fn read_head(socket: &mut (impl AsyncReadExt + Unpin)) -> io::Result<Head>
             ));
         }
         buffer.extend_from_slice(&chunk[..read]);
-    }
-    let split = buffer
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .unwrap();
+    };
     let headers = String::from_utf8_lossy(&buffer[..split]);
     let mut lines = headers.split("\r\n");
     let mut request_line = lines.next().unwrap_or_default().split(' ');

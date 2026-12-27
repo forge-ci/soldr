@@ -131,12 +131,14 @@ impl RouteOwners {
     /// Identified-requester count, for diagnostics and tests. Does not
     /// reflect an unidentified requester, which is never added to the set --
     /// see [`RouteOwners::has_unidentified_requester`].
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.requesters.len()
     }
 
     /// Whether this route has ever recorded a requester whose identity could
     /// not be resolved. For diagnostics and tests.
+    #[cfg(test)]
     pub(crate) fn has_unidentified_requester(&self) -> bool {
         self.has_unidentified_requester
     }
@@ -267,6 +269,7 @@ impl RouteOwnership {
     }
 
     /// Requester table for one route, for diagnostics and tests.
+    #[cfg(test)]
     pub(crate) fn owners_of(&self, service_name: &str) -> Option<&RouteOwners> {
         self.routes.get(service_name)
     }

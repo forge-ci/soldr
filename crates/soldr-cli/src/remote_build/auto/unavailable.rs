@@ -54,12 +54,6 @@ pub(crate) fn clear_in(root: &Path) {
     let _ = std::fs::remove_file(path_in(root));
 }
 
-/// Skip discovery because a recent probe found no usable worker?
-pub(crate) fn skip_discovery() -> bool {
-    !crate::core::flag(REPROBE_ENV)
-        && default_path().is_some_and(|path| is_fresh(&path, SystemTime::now(), TTL))
-}
-
 /// Remember that no usable worker is available. Best effort.
 pub(crate) fn mark() {
     if let Some(path) = default_path() {

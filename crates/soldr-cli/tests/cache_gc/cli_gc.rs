@@ -1,5 +1,3 @@
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 
@@ -10,7 +8,7 @@ use std::process::Command;
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 /// Wall-clock bound for the registry-touch convergence poll.

@@ -203,7 +203,6 @@ async fn provisioned_maturin_fetch_result(
     })
 }
 
-const MATURIN_USE_XWIN_ENV_VAR: &str = "MATURIN_USE_XWIN";
 
 fn maturin_xwin_policy(target: &str, explicit_maturin: Option<&str>) -> Option<&'static str> {
     let lower = target.to_ascii_lowercase();

@@ -18,8 +18,6 @@
 //! releases when `nextest` exits. The compile-only archive path never uses
 //! [`ResidentLeaseController`].
 
-use crate::core::SoldrError;
-
 /// Permits reserved from the daemon's compiler-admission semaphore for the
 /// duration of Nextest EXECUTION.
 ///

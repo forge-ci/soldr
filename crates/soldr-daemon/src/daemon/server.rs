@@ -308,11 +308,8 @@ fn owner_has_exited(owner: Option<u32>) -> bool {
 #[derive(Debug)]
 pub enum ServerError {
     AlreadyRunning(u32),
-    #[allow(dead_code)] // surfaced via {:?} on the Err arm in `run`
     Io(std::io::Error),
-    #[allow(dead_code)]
     Registry(crate::cache_lib::target_registry::RegistryError),
-    #[allow(dead_code)]
     Paths(crate::core::SoldrError),
 }
 
@@ -448,7 +445,6 @@ fn current_unix_ms() -> u64 {
 }
 
 #[cfg(test)]
-#[allow(unused_must_use)]
 mod build_session_start_tests {
     use super::merge_build_session_start;
     use crate::daemon::protocol::{BuildCacheSummary, BuildLogPaths, BuildMissReason, BuildRecord};

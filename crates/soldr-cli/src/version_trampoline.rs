@@ -13,10 +13,6 @@ use crate::core::CommandEnvExt as _;
 use crate::core::{suppress_windows_console_window, SoldrError};
 use crate::fetch::VersionSpec;
 
-/// Sentinel that the currently-running soldr was itself invoked by another
-/// soldr through `--as`. Prevents infinite hand-offs.
-pub(crate) const SOLDR_TRAMPOLINING_ENV_VAR: &str = "SOLDR_TRAMPOLINING";
-
 pub(crate) async fn run(version: &str, args: &[String]) -> Result<i32, SoldrError> {
     if let Ok(prior) = crate::core::EnvKey::SoldrTrampolining.var() {
         return Err(SoldrError::Other(format!(

@@ -254,7 +254,10 @@ pub async fn publish_snapshot_archive(
 }
 
 /// Publish with explicit authentication and retry settings.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remote snapshot publish threads URL, auth, archive, and retry policy"
+)]
 pub async fn publish_snapshot_archive_with_options(
     remote_url: &str,
     archive_path: &Path,
@@ -381,7 +384,6 @@ pub async fn fetch_latest_snapshot_if_missing(
 
 /// Full-featured fetch with optional local warm-base short-circuit, bearer
 /// authentication, and bounded retry/backoff policy.
-#[allow(clippy::too_many_arguments)]
 pub async fn fetch_latest_snapshot_with_options(
     remote_url: &str,
     repo: &str,

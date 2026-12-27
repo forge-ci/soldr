@@ -433,7 +433,10 @@ fn parallel_wave_end(steps: &[PlannedStep], start: usize) -> usize {
     end
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "parallel porcelain wave runner threads log, targets, and execution flags"
+)]
 fn run_porcelain_parallel_wave(
     log: &mut LintLog,
     wave_steps: &[PlannedStep],
@@ -479,7 +482,6 @@ fn run_porcelain_parallel_wave(
     Ok(failed_mark)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_planned_parallel_wave(
     wave_steps: &[PlannedStep],
     soldr: &Path,

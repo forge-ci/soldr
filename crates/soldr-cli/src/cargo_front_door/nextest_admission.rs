@@ -14,9 +14,9 @@
 
 use super::subcommand::first_cargo_subcommand_index;
 use super::{debug_trace, first_nextest_verb_index};
-use crate::ci_test::test_admission::{
-    self, AdmissionInputs, TestAdmission, NEXTEST_TEST_THREADS_ENV,
-};
+#[cfg(test)]
+use crate::ci_test::test_admission::NEXTEST_TEST_THREADS_ENV;
+use crate::ci_test::test_admission::{self, AdmissionInputs, TestAdmission};
 use crate::core::CommandEnvExt as _;
 
 /// Apply automatic `NEXTEST_TEST_THREADS` admission to a child `cargo nextest run`

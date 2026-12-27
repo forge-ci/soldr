@@ -13,8 +13,6 @@
 //! - The `tracked_child` self-tests verify bounded tree-reaping and output
 //!   capture so deadline failures surface diagnostics instead of silent hangs.
 
-#![allow(clippy::print_stdout)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 use soldr_cli::core::SoldrPaths;

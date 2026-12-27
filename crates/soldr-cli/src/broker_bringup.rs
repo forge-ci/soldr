@@ -40,6 +40,7 @@ pub(crate) struct BringupRecorder {
 impl BringupRecorder {
     /// Start recording. `log_dir` is the broker's own directory — the same one
     /// that holds `broker-spawn.log` — so all bringup evidence sits together.
+    #[cfg(test)]
     pub(crate) fn new(log_dir: Option<&std::path::Path>) -> Self {
         Self::resuming(Instant::now(), log_dir)
     }

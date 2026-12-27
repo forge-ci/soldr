@@ -3,8 +3,6 @@
 //! when the daemon is absent, the client does not create or open the
 //! state database directly.
 
-#![allow(clippy::print_stdout)]
-
 use soldr_cli::core::CommandEnvExt as _;
 use soldr_core::test_util::ScopedEnv;
 use std::path::{Path, PathBuf};

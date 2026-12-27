@@ -12,6 +12,7 @@
 
 use std::process::Output;
 
+#[cfg(test)]
 pub(crate) const ANALYZE_NOTE_LIMIT: usize = 1000;
 
 /// Correlation handle for one front-door build.
@@ -23,7 +24,23 @@ pub(crate) const ANALYZE_NOTE_LIMIT: usize = 1000;
 pub(crate) struct BuildCacheSession {
     pub(crate) cache_dir: std::path::PathBuf,
     pub(crate) session_id: String,
+    #[expect(
+        clippy::allow_attributes,
+        reason = "read in Debug formatting and cfg(test) assertions"
+    )]
+    #[allow(
+        dead_code,
+        reason = "retained on BuildCacheSession for Debug diagnostics and tests"
+    )]
     pub(crate) session_log_path: std::path::PathBuf,
+    #[expect(
+        clippy::allow_attributes,
+        reason = "read in Debug formatting and cfg(test) assertions"
+    )]
+    #[allow(
+        dead_code,
+        reason = "retained on BuildCacheSession for Debug diagnostics and tests"
+    )]
     pub(crate) journal_path: std::path::PathBuf,
     pub(crate) final_stats: std::sync::OnceLock<String>,
     pub(crate) session_stats_path: std::path::PathBuf,
@@ -42,6 +59,7 @@ pub(crate) fn command_stderr(output: &Output) -> String {
 
 /// Collapse captured process output into a single-line note, truncated to
 /// [`ANALYZE_NOTE_LIMIT`] characters with a trailing ellipsis.
+#[cfg(test)]
 pub(crate) fn output_snippet(output: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(output);
     let trimmed = text.trim();

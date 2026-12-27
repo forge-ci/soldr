@@ -251,7 +251,10 @@ fn io_error_kind_name(err: &std::io::Error) -> &'static str {
     }
 }
 #[cfg(test)]
-#[allow(unused_must_use)]
+#[expect(
+    unused_must_use,
+    reason = "unit tests ignore non-asserted channel sends and helper Results"
+)]
 mod cancel_on_disconnect_tests {
     //! TDD regression guard for: "when the soldr CLI is terminated, the
     //! soldr daemon should cancel its outstanding build, and do so

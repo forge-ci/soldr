@@ -1,4 +1,3 @@
-use crate::core::CommandEnvExt as _;
 use crate::dylint_library_cache::DylintCacheScope;
 // The pre-spawn phases of `run_cargo_front_door` (run.rs): toolchain and
 // Dylint resolution, the child cargo command and its environment, the cache

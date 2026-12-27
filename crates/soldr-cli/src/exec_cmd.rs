@@ -215,7 +215,6 @@ fn shell_quote(args: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn path_with_prepend_inserts_dir_first() {

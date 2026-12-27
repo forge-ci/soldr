@@ -18,13 +18,12 @@
 
 use crate::core::CommandEnvExt as _;
 use kernal_api::rt::tokio;
-use running_process::{DaemonStdio, DaemonStdioSource, EnvironmentPolicy};
+use running_process::{DaemonStdio, EnvironmentPolicy};
 use std::time::{Duration, Instant};
 
 #[path = "broker_spawn_staging.rs"]
 mod staging;
-#[allow(unused_imports)]
-use staging::{replace_staged_image, same_file_contents, stage_broker_image, stage_nonce};
+use staging::stage_broker_image;
 
 /// How long the front door actively waits for a freshly-spawned broker's
 /// control listener. Bounded so a wedged or slow-starting broker can never
@@ -33,12 +32,6 @@ const SPAWN_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const RESURRECTION_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
 const EXISTING_BROKER_RETRY_TIMEOUT: Duration = Duration::from_secs(1);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Environment switch that stops the front door from auto-spawning a broker
-/// (soldr#3193). Set to `0` by callers that only need soldr's read-only
-/// surfaces -- a test suite running `soldr shims --json` under a throwaway
-/// `HOME` per test does not want one broker per test left on the host.
-pub(crate) const BROKER_AUTOSPAWN_ENV: &str = "SOLDR_BROKER_AUTOSPAWN";
 
 /// Whether the front door may spawn a broker. The broker-fronted daemon is
 /// the only supported topology (soldr#2388): there is no legacy "direct
@@ -661,11 +654,11 @@ fn stable_broker_is_ready(runtime: &tokio::runtime::Runtime, endpoint: &str) -> 
 }
 
 use crate::broker_skew::warn_on_broker_image_mismatch;
-pub(crate) use crate::broker_skew::{
-    broker_image_mismatch_warning, observed_broker_skew, short_broker_identity, BrokerSkew,
-};
 #[cfg(test)]
-use crate::broker_skew::{skew_already_warned, skew_marker_content, BROKER_SKEW_MARKER};
+use crate::broker_skew::{
+    broker_image_mismatch_warning, skew_already_warned, skew_marker_content, BROKER_SKEW_MARKER,
+};
+pub(crate) use crate::broker_skew::{observed_broker_skew, short_broker_identity, BrokerSkew};
 
 /// The operator-facing recovery command for a broker image/version mismatch.
 /// Named in the front door's warning and asserted by tests so the two cannot

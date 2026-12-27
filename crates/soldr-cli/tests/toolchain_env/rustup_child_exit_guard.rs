@@ -1,5 +1,3 @@
-#![allow(unused_imports)]
-
 //! End-to-end proof that a rustup child explaining its own failure is not
 //! re-attributed to soldr by the silent-exit guard (soldr#2946, soldr#2024).
 //!
@@ -13,11 +11,10 @@
 //! short-circuits rustup discovery to a fake script, and passing `--toolchain`
 //! explicitly skips `rust-toolchain.toml` lookup.
 
-use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Rust's panic exit code, and the exact status the misreported rustup
 /// failure carried. Asserted as an equality rather than "non-zero" because

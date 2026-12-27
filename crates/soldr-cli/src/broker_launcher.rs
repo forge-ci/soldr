@@ -7,8 +7,6 @@
 
 use crate::core::CommandEnvExt as _;
 mod image_source;
-#[cfg(test)]
-use image_source::placed_route_image;
 pub(crate) use image_source::routes_root;
 use image_source::{
     file_fingerprint, image_hash_memo_dir, memoized_image_digest, resolve_image_source,
@@ -860,9 +858,6 @@ fn routed_paths(
         })?;
     Ok(crate::core::SoldrPaths::with_root(PathBuf::from(root)))
 }
-
-/// Opt-out for placing the daemon in its own systemd user scope (soldr#4012).
-const DAEMON_OWN_SCOPE_ENV: &str = "SOLDR_DAEMON_OWN_SCOPE";
 
 fn configure_backend_command(
     command: &mut std::process::Command,

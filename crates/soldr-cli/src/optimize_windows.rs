@@ -9,11 +9,6 @@
 //! host tree (`platform::host::user::{relaunch_elevated, …}`); this
 //! module keeps the soldr-side constants and the re-export surface.
 
-pub(crate) use crate::defender::{
-    apply_exclusions, current_exclusion_list, is_admin, SOLDR_TEST_ASSUME_ADMIN_ENV,
-    SOLDR_TEST_DEFENDER_EXISTING_ENV, SOLDR_TEST_DEFENDER_LOG_ENV,
-};
-
 /// Environment variable injected by the parent soldr process when it
 /// re-launches itself elevated. The helper subprocess writes its JSON
 /// status to this path so the parent can read and report it.

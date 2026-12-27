@@ -13,15 +13,12 @@
 //!     the fast path even when the sidecar is fresh,
 //!   - args passed via `--` reach the binary on both paths.
 
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};

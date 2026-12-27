@@ -3,8 +3,6 @@
 //! Sandbox `$CARGO_HOME` to a tempdir so the walker never touches the
 //! developer's real `~/.cargo`.
 
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 

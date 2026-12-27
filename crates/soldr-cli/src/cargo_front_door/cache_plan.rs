@@ -1,5 +1,4 @@
 use crate::build_cache_session::BuildCacheSession;
-use crate::cargo_front_door::profile_debug::CargoProfileDebugDefault;
 use crate::core::CommandEnvExt as _;
 use crate::core::{SoldrError, SoldrPaths};
 use crate::native_cc;
@@ -115,26 +114,6 @@ impl CargoCachePlan {
         })
     }
 
-    /// Test-only constructor that bypasses the background prefetch.
-    /// Production callers should go through
-    /// [`CargoCachePlanPrefetch::start`] +
-    /// [`CargoCachePlan::finalize`].
-    #[cfg(test)]
-    pub(crate) async fn prepare(
-        cache_enabled_for_cargo: bool,
-        paths: &SoldrPaths,
-    ) -> Result<Self, SoldrError> {
-        let rustc_wrapper = if cache_enabled_for_cargo {
-            Some(prepare_rustc_wrapper_plan(paths, &[]).await?)
-        } else {
-            None
-        };
-        Ok(Self {
-            cache_enabled_for_cargo,
-            rustc_wrapper,
-        })
-    }
-
     /// Caching disabled, no wrapper. The aborted-run cleanup path resolves
     /// its target directory from the cargo args, so this is all it needs.
     #[cfg(test)]
@@ -241,7 +220,6 @@ impl CargoCachePlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::sync::Mutex;
     use crate::zccache::{ManagedZccacheWrapperPlan, ZccacheChildEnv};
     use std::ffi::{OsStr, OsString};
 

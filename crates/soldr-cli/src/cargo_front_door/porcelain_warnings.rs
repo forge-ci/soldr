@@ -117,30 +117,28 @@ fn bounded_identity(identity: &str) -> String {
 /// Warnings from cargo's `--message-format=json` stream, when this stream is
 /// one. `None` means "not a JSON stream" so the plain scan takes over.
 fn extract_cargo_json_warnings(output: &str) -> Option<(usize, Vec<String>)> {
+    use super::porcelain_errors::{CargoDiagnosticLevel, CargoJsonMessage, CargoMessageReason};
+
     let mut saw_message = false;
     let mut warnings: Vec<String> = Vec::new();
     let mut total = 0usize;
     for line in output.lines() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        let Some(reason) = value.get("reason").and_then(serde_json::Value::as_str) else {
+        let Ok(record) = serde_json::from_str::<CargoJsonMessage>(line) else {
             continue;
         };
         saw_message = true;
-        if reason != "compiler-message" {
+        if record.reason != CargoMessageReason::CompilerMessage {
             continue;
         }
-        if value
-            .pointer("/message/level")
-            .and_then(serde_json::Value::as_str)
-            != Some("warning")
-        {
+        let Some(message) = record.message.as_ref() else {
+            continue;
+        };
+        if message.level != Some(CargoDiagnosticLevel::Warning) {
             continue;
         }
         total += 1;
         if warnings.len() < MAX_WARNING_IDENTITIES {
-            warnings.push(bounded_identity(&json_warning_identity(&value)));
+            warnings.push(bounded_identity(&json_warning_identity(message)));
         }
     }
     saw_message.then_some((total, warnings))
@@ -148,28 +146,19 @@ fn extract_cargo_json_warnings(output: &str) -> Option<(usize, Vec<String>)> {
 
 /// Identity for one cargo JSON `compiler-message` warning: the message's first
 /// line, with the primary span appended when cargo reports one.
-fn json_warning_identity(value: &serde_json::Value) -> String {
-    let message = value
-        .pointer("/message/message")
-        .and_then(serde_json::Value::as_str)
+fn json_warning_identity(diagnostic: &super::porcelain_errors::CargoDiagnosticMessage) -> String {
+    let message = diagnostic
+        .message
+        .as_deref()
         .map(first_line)
         .filter(|message| !message.is_empty())
         .unwrap_or_else(|| "warning".to_string());
-    let span = value.pointer("/message/spans/0");
-    let location = span
-        .and_then(|span| span.get("file_name"))
-        .and_then(serde_json::Value::as_str)
-        .map(|file| {
-            let line = span
-                .and_then(|span| span.get("line_start"))
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or_default();
-            let column = span
-                .and_then(|span| span.get("column_start"))
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or_default();
-            format!("{file}:{line}:{column}")
-        });
+    let location = diagnostic.spans.first().and_then(|span| {
+        let file = span.file_name.as_deref()?;
+        let line = span.line_start.unwrap_or_default();
+        let column = span.column_start.unwrap_or_default();
+        Some(format!("{file}:{line}:{column}"))
+    });
     match location {
         Some(location) => format!("warning: {message} [{location}]"),
         None => format!("warning: {message}"),

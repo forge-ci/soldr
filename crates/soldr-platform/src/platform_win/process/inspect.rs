@@ -46,9 +46,9 @@ pub struct ProcessHolder {
 /// real exit code.
 pub fn is_alive(pid: u32) -> bool {
     use std::os::windows::raw::HANDLE;
-    #[allow(clippy::upper_case_acronyms)]
+    #[expect(clippy::upper_case_acronyms, reason = "Win32 FFI type spelling")]
     type DWORD = u32;
-    #[allow(clippy::upper_case_acronyms)]
+    #[expect(clippy::upper_case_acronyms, reason = "Win32 FFI type spelling")]
     type BOOL = i32;
     // PROCESS_QUERY_LIMITED_INFORMATION (not SYNCHRONIZE): restricted
     // tokens (job-object sandboxes) strip SYNCHRONIZE from process DACLs,
@@ -88,9 +88,9 @@ pub fn is_alive(pid: u32) -> bool {
 /// that made the caller avoid `SYNCHRONIZE` in the first place.
 fn exited_with_the_sentinel_code(pid: u32) -> bool {
     use std::os::windows::raw::HANDLE;
-    #[allow(clippy::upper_case_acronyms)]
+    #[expect(clippy::upper_case_acronyms, reason = "Win32 FFI type spelling")]
     type DWORD = u32;
-    #[allow(clippy::upper_case_acronyms)]
+    #[expect(clippy::upper_case_acronyms, reason = "Win32 FFI type spelling")]
     type BOOL = i32;
     const SYNCHRONIZE: DWORD = 0x0010_0000;
     const WAIT_OBJECT_0: DWORD = 0;

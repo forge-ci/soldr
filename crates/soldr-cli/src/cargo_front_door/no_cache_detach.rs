@@ -17,7 +17,7 @@ use crate::core::{command_output_with_timeout, suppress_windows_console_window, 
 use kernal_api::fs::{ContextPathKind, ScopedDirectory, ScopedOpenOptions};
 use serde::Deserialize;
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

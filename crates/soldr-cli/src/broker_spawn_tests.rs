@@ -10,7 +10,6 @@ static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn replacement_ready_marker_is_emitted_only_after_wait_success() {
-    const MARKER_ENV: &str = "SOLDR_TEST_KNOWN_BAD_REPLACEMENT_READY_FILE";
     let _lock = ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let marker = root.path().join("replacement-ready");

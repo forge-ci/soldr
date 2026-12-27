@@ -1,4 +1,5 @@
 use super::*;
+use std::fs::OpenOptions;
 
 fn mark_readonly(path: &Path) {
     let mut permissions = std::fs::metadata(path).unwrap().permissions();

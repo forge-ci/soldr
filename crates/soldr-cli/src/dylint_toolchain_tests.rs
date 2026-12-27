@@ -7,7 +7,7 @@
 //! have bought nothing but a second copy to keep in sync.
 
 use super::*;
-use crate::core::{CommandEnvExt as _, EnvKey};
+use crate::core::EnvKey;
 
 use crate::dylint_driver::{
     driver_source_build_warning, dylint_driver_version, unavailable_driver_error,
@@ -115,7 +115,7 @@ fn qualifies_nightly_names_with_the_compiler_host() {
 // Warm-run prepared-plan marker (issue: dylint warm-run fast path).
 // -----------------------------------------------------------------
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::sync::Mutex;
 
 /// Guards mutation of process-global env vars so these tests never

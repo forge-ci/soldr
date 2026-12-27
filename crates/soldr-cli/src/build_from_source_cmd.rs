@@ -18,7 +18,6 @@
 
 use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use crate::binaries::resolve_toolchain_binary;
 use crate::core::{
@@ -213,6 +212,7 @@ pub struct BuildReport {
 /// reuses it. `execute_plan` writes the sidecar only after the binary copy is
 /// complete, so a missing or mismatched sidecar also detects interrupted
 /// publication.
+#[cfg(test)]
 pub(crate) fn cached_build_is_valid(plan: &BuildPlan) -> Result<bool, SoldrError> {
     if !plan.final_binary.is_file() {
         return Ok(false);
@@ -452,8 +452,7 @@ mod tests {
     use super::*;
     use crate::fetch::known_tools::{lookup_by_crate, CARGO_CHEF_PINNED_VERSION};
     use crate::fetch::MANAGED_CRGX_VERSION;
-    use crate::platform::sync::Mutex;
-    use std::ffi::{OsStr, OsString};
+    use std::time::Duration;
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

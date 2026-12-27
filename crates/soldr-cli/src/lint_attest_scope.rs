@@ -20,6 +20,10 @@ pub(crate) const RUST_UNCHANGED_GATE: &str = "rust/all/unchanged";
 
 /// Every Python module embedded into `soldr-cli` via `include_str!` in
 /// `crates/soldr-cli/src/wheel_bundle.rs`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "referenced by lint_attest_plan_tests")
+)]
 pub(crate) const WHEEL_BUNDLE_EMBEDDED_PY: [&str; 4] = [
     "src/soldr/_bundle_bins.py",
     "src/soldr/_process.py",

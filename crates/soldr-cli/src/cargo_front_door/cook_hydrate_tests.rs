@@ -2,7 +2,6 @@
 //! stays under the 1000-line production ceiling.
 
 use super::*;
-use crate::platform::sync::Mutex;
 use kernal_api::fs::TemporaryDirectory as TempDir;
 
 // Env-mutating tests are serialized — `auto_hydrate_enabled`

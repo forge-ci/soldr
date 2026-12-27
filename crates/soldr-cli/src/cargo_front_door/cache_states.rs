@@ -21,7 +21,6 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::CargoCachePlan;
-use soldr_platform::sync::Mutex;
 
 use super::cache_annotations::{emit, CacheLineSink, CacheStateTailStart};
 use crate::color_choice::{paint, DIM, GREEN, YELLOW};
@@ -530,6 +529,7 @@ impl CacheStateTail {
 
     /// Signal the tail to drain any final records and stop, then join it,
     /// without a session count: waits the full grace.
+    #[cfg(test)]
     pub(crate) fn stop_and_join(self) {
         self.finish(None);
     }

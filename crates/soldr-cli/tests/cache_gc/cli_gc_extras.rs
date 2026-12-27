@@ -1,17 +1,9 @@
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 
 use crate::common::*;
 use serde_json::Value;
-use std::io::Write;
 use std::process::Command;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
 
 // ---------------------------------------------------------------------------
 // Issue #323 — soldr gc cargo / gc locations / gc sweep coverage.

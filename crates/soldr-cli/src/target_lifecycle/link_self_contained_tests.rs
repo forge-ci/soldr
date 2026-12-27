@@ -7,8 +7,6 @@
 //! soldr#2493 itself introduced. The two test modules are the natural seam,
 //! and the layout matches the sibling `cargo_front_door/tests.rs`.
 
-use super::*;
-
 use super::supports_link_self_contained;
 
 // A native aarch64 release build failed with

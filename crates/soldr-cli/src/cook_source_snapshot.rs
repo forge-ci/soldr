@@ -17,7 +17,6 @@ pub(crate) struct ProjectSourceSnapshot {
 
 impl ProjectSourceSnapshot {
     /// File count captured (exposed for tests/diagnostics).
-    #[allow(clippy::len_without_is_empty)]
     pub(crate) fn len(&self) -> usize {
         self.files.len()
     }

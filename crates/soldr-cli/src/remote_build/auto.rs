@@ -18,12 +18,6 @@ pub(crate) mod unavailable;
 
 pub(crate) const WORKER_BUILD_ENV: &str = "SOLDR_FORGE_WORKER_BUILD";
 
-/// Opt-in switch for automatic Forge CI delegation (soldr#4311). Pairing a
-/// host no longer routes its builds away: delegation happens only when this
-/// is set to an "on" value, so a missing or broken worker can never make an
-/// ordinary local build fail or wait.
-pub(crate) const DELEGATE_ENV: &str = "SOLDR_REMOTE_BUILD";
-
 pub(crate) fn delegation_enabled() -> bool {
     delegation_enabled_from(crate::core::EnvKey::SoldrRemoteBuild.var().ok().as_deref())
 }

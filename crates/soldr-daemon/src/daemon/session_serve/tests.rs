@@ -341,7 +341,10 @@ fn session_compile_panic_emits_infra_stderr_and_exit_instead_of_silent_close() {
 
             let panic_fut = Box::pin(async {
                 panic!("simulated internal compile task panic for soldr#4763");
-                #[allow(unreachable_code)]
+                #[expect(
+                    unreachable_code,
+                    reason = "type-inference anchor after intentional panic in regression test"
+                )]
                 Ok(crate::zccache_embedded::CompileDone {
                     exit_code: 0,
                     cached: false,

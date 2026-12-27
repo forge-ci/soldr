@@ -17,7 +17,6 @@
 //! * **Skipped when:** `--offline`/`--frozen` or truthy `CARGO_NET_OFFLINE`,
 //!   no `Cargo.lock` exists, or [`FETCH_OVERLAP_ENV_VAR`] is falsy.
 
-use crate::core::CommandEnvExt as _;
 use kernal_api::log::tracing;
 use std::path::Path;
 use std::process::Stdio;

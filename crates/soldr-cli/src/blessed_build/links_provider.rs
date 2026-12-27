@@ -142,7 +142,10 @@ pub(crate) fn prime_metadata_with_features_for_test(
 /// `links` name -> set of package names claiming it.
 type LinksMap = HashMap<String, BTreeSet<String>>;
 
-#[allow(clippy::type_complexity)]
+#[expect(
+    clippy::type_complexity,
+    reason = "process-wide OnceLock cache keyed by (manifest, target, features)"
+)]
 static LINKS_CACHE: OnceLock<
     Mutex<HashMap<(PathBuf, String, Vec<String>), Result<LinksMap, String>>>,
 > = OnceLock::new();

@@ -19,22 +19,13 @@ pub(crate) use cargo_home::build_cargo_home;
 #[path = "binaries_shims.rs"]
 mod shims;
 pub(crate) use shims::{
-    current_soldr_binary, dylint_wrapper_shim_binary, ensure_daemon_executable_handoff,
-    rustc_wrapper_shim_binary, soldr_agent_binary, soldr_daemon_binary, tool_shim_binary,
-    zccache_soldr_shim_binary,
+    current_soldr_binary, dylint_wrapper_shim_binary, rustc_wrapper_shim_binary,
+    soldr_agent_binary, soldr_daemon_binary, tool_shim_binary, zccache_soldr_shim_binary,
 };
-#[allow(unused_imports)]
-use shims::{
-    materialize_runtime_alias, runtime_alias_targets, sibling_binary, zccache_soldr_shim_binary_at,
-    zccache_soldr_shim_target,
-};
+#[cfg(test)]
+use shims::{runtime_alias_targets, zccache_soldr_shim_binary_at, zccache_soldr_shim_target};
 #[cfg(feature = "ui")]
 pub(crate) use shims::{ui_cli_binary, ui_shim_binary};
-
-/// Escape hatch: `SOLDR_TOOLCHAIN_BIN_CACHE=off` disables both the
-/// in-process memo and the on-disk cache for channel-scoped
-/// `rustup which` resolution (see [`resolve_toolchain_binary_for_channel`]).
-pub(crate) const TOOLCHAIN_BIN_CACHE_ENV_VAR: &str = "SOLDR_TOOLCHAIN_BIN_CACHE";
 
 pub(crate) fn resolve_toolchain_binary(tool: &str) -> Result<std::path::PathBuf, SoldrError> {
     if let Some(dir) = crate::toolchain_dir_name::absolute_toolchain_path(None) {

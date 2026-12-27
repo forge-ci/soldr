@@ -4,73 +4,44 @@ use clap::Parser;
 use std::io::Write;
 
 use crate::{
-    archive_cmd, binaries, blessed_build, bootstrap, build_from_source_cmd, cache, cache_lib,
-    cargo_diagnostics, cargo_front_door, cargo_metadata_soldr, cargo_path_check, cli_args,
-    cli_dispatch, compile_dispatch, cook, core, daemon, defender, defender_probe, doctor,
-    dylint_cook, env_cmd, exec_cmd, exit_guard, fetch, fuzzy_match, gc, install_shims, linker,
-    lint_cmd, logs_cmd, msvc_host, multicall, native_cc, optimize, optimize_detect,
-    optimize_windows, prepare_cmd, pyo3_detect, release_sidecar, save_load, self_relocate,
-    shim_dir, shim_materialize, startup_profile, startup_trace, target_alias, test_util, toolchain,
-    toolchain_doctor, toolchain_ensure, toolchain_link, trampoline, version_trampoline, wrapper,
-    wrapper_target, zccache, zccache_embedded,
+    archive_cmd, bootstrap, build_from_source_cmd, cache, cargo_front_door, cook, core, doctor,
+    dylint_cook, env_cmd, exec_cmd, exit_guard, fuzzy_match, gc, install_shims, lint_cmd, logs_cmd,
+    multicall, optimize, prepare_cmd, save_load, self_relocate, shim_dir, startup_profile,
+    startup_trace, target_alias, toolchain, toolchain_doctor, toolchain_ensure, toolchain_link,
+    version_trampoline, wrapper,
 };
 
+#[cfg(test)]
+pub(crate) use crate::cli_args::ZccacheSourceArg;
 pub(crate) use crate::cli_args::{
     is_cargo_builtin_verb, CacheSubcommand, Cli, Commands, DaemonBuildsSubcommand,
     DaemonSubcommand, DefenderExclusionsSubcommand, GcCargoArgs, GcListKind, GcSubcommand,
-    GcSweepArgs, LogsSubcommand, ToolchainSubcommand, TrimProfileArg, ZccacheSourceArg,
-    CARGO_BUILTIN_VERBS, SOLDR_BUILTIN_VERBS,
+    GcSweepArgs, LogsSubcommand, ToolchainSubcommand, TrimProfileArg, CARGO_BUILTIN_VERBS,
+    SOLDR_BUILTIN_VERBS,
 };
 
 use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths};
 use crate::exit_guard::guarded_exit;
 use crate::fetch::VersionSpec;
 
-#[allow(unused_imports)]
 pub(crate) use crate::binaries::{
     apply_implicit_toolchain_homes, current_soldr_binary, non_empty_env_path, parse_tool_spec,
     resolve_toolchain_binary, resolve_toolchain_binary_for_channel, rustup_binary,
-    rustup_resolution_failure,
 };
 
 // soldr#1368 — argv/cross-compile dispatch helpers extracted from this
 // file to stay under the LOC guard. Re-exported at the crate root so
 // existing bare-name call sites (and `main_tests.rs` via `use super::*`)
 // keep resolving.
-#[allow(unused_imports)]
 pub(crate) use crate::cli_dispatch::*;
 
 pub(crate) const TEST_CARGO_BIN_ENV_VAR: &str = "SOLDR_TEST_CARGO_BIN";
 pub(crate) const TEST_FREE_DISK_BYTES_ENV_VAR: &str = "SOLDR_TEST_FREE_DISK_BYTES";
-/// Overrides the default `nightly` toolchain used by `soldr gc cargo`
-/// to invoke cargo's unstable `-Zgc clean gc`. The `--toolchain` flag
-/// on `gc cargo` / `gc sweep` always takes precedence.
-pub(crate) const SOLDR_GC_CARGO_TOOLCHAIN_ENV_VAR: &str = "SOLDR_GC_CARGO_TOOLCHAIN";
 pub(crate) const JSON_SCHEMA_VERSION: u32 = 1;
 pub(crate) const LOW_DISK_WARNING_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub(crate) const RUSTC_WRAPPER_OVERRIDE_ENV_VAR: &str = "SOLDR_RUSTC_WRAPPER";
-/// Picks the linker injected for `soldr cargo ...` builds. See `linker` module
-/// and `docs/API.md` for the supported values (`default | ld | mold | rust-lld
-/// | fast`).
-pub(crate) const LINKER_ENV_VAR: &str = "SOLDR_LINKER";
-/// Opt in to embedding packed Darwin DWARF into linked artifacts (soldr#1775).
-///
-/// Turning this on makes `soldr cargo` request cargo's JSON message stream so
-/// it can build an exact artifact closure, then copy each artifact's dSYM
-/// sections into a `__DWARF` segment. That capture changes the command line
-/// for every build-like invocation, so it stays off unless asked for.
-///
-/// soldr#2997: the embed used to ride on whether a target cache plan existed,
-/// which meant it never ran on a default build and vanished entirely when the
-/// target cache was removed. This is its own gate.
-pub(crate) const EMBED_PACKED_DWARF_ENV_VAR: &str = "SOLDR_EMBED_PACKED_DWARF";
 /// Opt-in escape hatch for advanced workflows that intentionally inject
 /// soldr/zccache workspace-pinned state into `soldr cargo ...`.
 pub(crate) const TRUST_INHERITED_SOLDR_ENV_VAR: &str = "SOLDR_TRUST_INHERITED_ENV";
-
-/// Pin a specific soldr version to handle this invocation. Explicit
-/// `--as <version>` flag takes precedence over this env var.
-const SOLDR_AS_ENV_VAR: &str = "SOLDR_AS";
 
 /// Collect argv as UTF-8, reporting a non-UTF-8 argument instead of panicking.
 ///
@@ -161,7 +132,6 @@ pub fn run() -> std::process::ExitCode {
     if !multicall::toolchain_shim_should_defer_to_rustc_wrapper(&raw_args) {
         match multicall::maybe_dispatch(&raw_args) {
             Some(multicall::MulticallDispatch::Exit(code)) => guarded_exit(code),
-            Some(multicall::MulticallDispatch::ExitCode(code)) => return code,
             Some(multicall::MulticallDispatch::SoldrArgs(args)) => {
                 // soldr#3855: a shim-dispatched command (e.g. the `rustfmt`
                 // shim cargo fmt launches) talks to the daemon too. Without

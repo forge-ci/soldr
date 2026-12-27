@@ -17,10 +17,16 @@ pub use crate::platform_imp::ipc::handoff::{
 /// holder (the daemon handoff orchestration) can pass it through
 /// without naming `OwnedFd`. Constructed and consumed only inside the
 /// platform crate.
-#[allow(dead_code)] // Unix-only at runtime: the Windows handoff tree never wraps a descriptor.
 pub struct ReceivedFd(pub(crate) u64);
 
-#[allow(dead_code)] // See the struct-level note.
+#[expect(
+    clippy::allow_attributes,
+    reason = "dead_code triggers only on Windows; expect(dead_code) is unfulfilled on Unix"
+)]
+#[allow(
+    dead_code,
+    reason = "Unix-only at runtime: the Windows handoff tree never wraps a descriptor"
+)]
 impl ReceivedFd {
     pub(crate) fn from_raw(raw: u64) -> Self {
         Self(raw)

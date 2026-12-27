@@ -10,7 +10,7 @@ use super::{dispatch, finished_output, key, publish_session_failure, run_session
 use crate::attestation_stats::{live::LiveTracker, outbox};
 use crate::http_server::{method_not_allowed, query_fields, response, status, text};
 use crate::remote_build::access::SessionAccess;
-use crate::remote_build::attestation_v2::{AttestationSigner, ATTESTATION_KEY_ENV};
+use crate::remote_build::attestation_v2::AttestationSigner;
 use crate::remote_build::auth::RunnerAuth;
 use crate::remote_build::wire::{self, Fetch};
 use crate::remote_build::{artifacts, control, retention, slots};
@@ -26,6 +26,7 @@ struct RunnerState {
     signer: Arc<AttestationSigner>,
 }
 
+#[cfg(test)]
 pub(in crate::remote_build) async fn serve(
     listener: kernal_api::rt::tokio::net::TcpListener,
     root: PathBuf,

@@ -9,7 +9,6 @@
 use crate::core::{LinkMode, SoldrError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 pub(crate) const LINK_MODE_HARDLINK: LinkMode = LinkMode::Hardlink;
 pub(crate) const LINK_MODE_COPY: LinkMode = LinkMode::Copy;

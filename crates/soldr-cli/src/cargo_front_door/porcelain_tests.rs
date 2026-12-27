@@ -623,6 +623,7 @@ fn failure_excerpt_carries_the_compiler_location_for_a_build_error() {
     );
 }
 
+#[test]
 fn summarize_counts_a_repeated_warning_once() {
     let output = concat!(
         "warning: unused variable: `spare`\n",
@@ -676,6 +677,7 @@ fn summarize_does_not_count_a_warning_tally_with_a_fix_suggestion() {
     assert!(summary.warnings.is_empty());
 }
 
+#[test]
 fn failure_excerpt_carries_a_build_scripts_c_compiler_error() {
     // cc-rs relays the C compiler's diagnostics as `cargo:warning=` lines in
     // the build script's stdout; its own `error occurred in cc-rs` line is a

@@ -4,10 +4,7 @@
 //! `#[path]` so `main.rs` stays comfortably under the 1000-LOC ceiling.
 
 use super::*;
-use crate::core::CommandEnvExt as _;
 use clap::{CommandFactory, Parser};
-use std::ffi::{OsStr, OsString};
-use std::sync::Mutex;
 
 /// Serialises tests that mutate process-wide environment variables so
 /// they do not race with each other under parallel `cargo test`. The

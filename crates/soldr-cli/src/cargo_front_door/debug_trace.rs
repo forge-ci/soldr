@@ -22,8 +22,6 @@ use crate::platform::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-pub(crate) const DEBUG_TRACE_ENV_VAR: &str = "SOLDR_DEBUG_TRACE";
-
 pub(crate) fn enabled() -> bool {
     match crate::core::EnvKey::SoldrDebugTrace.var() {
         Ok(value) => crate::core::flag_value(&value),

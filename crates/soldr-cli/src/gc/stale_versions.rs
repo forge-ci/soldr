@@ -36,7 +36,6 @@ use std::time::{Duration, SystemTime};
 use crate::core::SoldrPaths;
 
 pub(super) const DEFAULT_MAX_UNUSED_DAYS: u64 = 14;
-const MAX_UNUSED_DAYS_ENV: &str = "SOLDR_VERSION_GC_DAYS";
 const KEEP_TOOL_REVISIONS: usize = 2;
 
 #[derive(Debug, Default)]

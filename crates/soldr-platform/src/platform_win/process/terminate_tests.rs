@@ -115,7 +115,10 @@ fn a_cycle_back_to_the_root_does_not_loop() {
 /// and both callers reap (one via `child.kill()` + `wait()`, the other via
 /// `terminate_tree` + `wait()`). The timeout path reaps here before it
 /// panics, so no path leaves the pair running.
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "caller owns and reaps the returned Child via terminate_tree + wait"
+)]
 fn spawn_cmd_with_ping_grandchild() -> (std::process::Child, Vec<u32>) {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -149,7 +152,10 @@ fn spawn_cmd_with_ping_grandchild() -> (std::process::Child, Vec<u32>) {
 /// an open stderr pipe.  A root-only kill leaves the reader blocked until the
 /// ping's natural timeout, so EOF is a concrete proof that the descendant was
 /// actually terminated rather than merely becoming unreachable in a snapshot.
-#[allow(clippy::zombie_processes)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "caller owns and reaps the returned Child via terminate_tree + wait"
+)]
 fn spawn_cmd_with_ping_grandchild_and_stderr_pipe() -> (
     std::process::Child,
     Vec<u32>,

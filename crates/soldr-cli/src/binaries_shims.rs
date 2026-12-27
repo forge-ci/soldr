@@ -87,35 +87,6 @@ pub(crate) fn soldr_agent_binary() -> Result<std::path::PathBuf, SoldrError> {
 
 /// Ensure compiler-side daemon recovery has a canonically named executable.
 ///
-/// The managed Cargo front door normally injects this handoff once for every
-/// compiler child. Direct `RUSTC_WRAPPER` / `zccache-soldr` invocations do not
-/// have that parent, so recover it lazily after the first failed daemon probe.
-/// Reuse an existing sibling without hashing; only first use materializes the
-/// multicall alias.
-pub(crate) fn ensure_daemon_executable_handoff() -> Result<std::path::PathBuf, SoldrError> {
-    let env_var = crate::core::EnvKey::SoldrInternalDaemonExe;
-    if let Some(configured) = non_empty_env_path(env_var).filter(|path| {
-        path.is_file()
-            && path
-                .file_stem()
-                .and_then(std::ffi::OsStr::to_str)
-                .is_some_and(|stem| stem.eq_ignore_ascii_case("soldr-daemon"))
-    }) {
-        return Ok(configured);
-    }
-
-    let current = std::env::current_exe().map_err(SoldrError::from)?;
-    let sibling = current
-        .parent()
-        .map(|parent| crate::platform::executable::name::sibling(parent, "soldr-daemon"));
-    let daemon = sibling
-        .filter(|path| path.is_file())
-        .map(Ok)
-        .unwrap_or_else(soldr_daemon_binary)?;
-    crate::core::EnvKey::SoldrInternalDaemonExe.set_var(&daemon);
-    Ok(daemon)
-}
-
 pub(super) fn materialize_runtime_alias(stem: &str) -> Result<std::path::PathBuf, SoldrError> {
     let source = crate::shim_materialize::soldr_binary_source()?;
     let current = std::env::current_exe().map_err(SoldrError::from)?;
@@ -191,20 +162,4 @@ pub(super) fn zccache_soldr_shim_target(
     );
     let digest = crate::daemon::image_hash::cached_blake3_hex(&cache, source)?;
     Ok(paths.versioned_shims_dir().join("images").join(digest))
-}
-
-/// Resolve `<stem>` as a sibling of the running executable (adding
-/// `.exe` on Windows), falling back to the bare stem when the sibling
-/// is absent so a PATH lookup can still find it.
-pub(super) fn sibling_binary(stem: &str) -> std::path::PathBuf {
-    let file = crate::platform::executable::name::native(stem);
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join(&file);
-            if sibling.is_file() {
-                return sibling;
-            }
-        }
-    }
-    std::path::PathBuf::from(stem)
 }

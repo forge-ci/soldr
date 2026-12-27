@@ -3,8 +3,6 @@
 //! Exercises the cross-repo workspace walker, JSON output shape, and
 //! `--purge --yes` deletion path through the real soldr binary.
 
-#![allow(unused_imports)]
-
 use crate::common;
 
 use serde_json::Value;

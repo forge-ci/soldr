@@ -1,8 +1,7 @@
-// Build scripts are allowed to panic on setup failure: cargo surfaces
-// the panic message and fails the build cleanly.
-#![allow(clippy::expect_used)]
-
-#[allow(dead_code)] // Shared registry, only build inputs are used here.
+#[expect(
+    dead_code,
+    reason = "shared bootstrap env registry; build scripts read only a subset of keys"
+)]
 #[path = "../soldr-platform/src/bootstrap_env.rs"]
 mod bootstrap_env;
 use bootstrap_env::EnvKey;

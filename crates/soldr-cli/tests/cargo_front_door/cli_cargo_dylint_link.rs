@@ -19,8 +19,6 @@
 //! `check_cache` wants a `.exe` the smoke probe can actually exec — a
 //! runtime `soldr-platform` fact check, never `#[cfg(unix)]` (soldr#3284).
 
-#![allow(unused_imports)]
-
 use crate::common;
 use crate::common::*;
 use soldr_cli::core::CommandEnvExt as _;

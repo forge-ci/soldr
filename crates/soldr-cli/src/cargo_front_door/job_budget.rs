@@ -214,6 +214,7 @@ fn explicit_jobs_argument(args: &[String]) -> Option<Option<usize>> {
     None
 }
 
+#[cfg(test)]
 pub(super) fn precompiler_exhaustion_diagnostic(
     stderr: &str,
     budget: &CargoJobBudget,

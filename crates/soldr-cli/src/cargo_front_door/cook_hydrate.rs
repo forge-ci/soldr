@@ -27,32 +27,8 @@ use crate::core::{
 use crate::daemon::client::{self, CookLookupOutcome};
 use kernal_api::log::tracing;
 use soldr_core::cargo_args::{CargoProfile, ParsedCargoInvocation};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
-/// Env var that overrides both file-level settings. `0`/`false`/`no`/
-/// `off` disables; anything else (including unset → fall through to
-/// the config files) leaves the choice to the next layer.
-pub const SOLDR_COOK_AUTO_HYDRATE_ENV: &str = "SOLDR_COOK_AUTO_HYDRATE";
-
-/// Soldr-private channel by which `soldr cook` publishes the target triple
-/// its own cook is scoped to, for the front-door invocations it makes
-/// in-process (soldr#3043).
-///
-/// Needed because Phase 1 of `soldr cook` is `cargo chef prepare`, whose argv
-/// carries **no** `--target` (cargo-chef's `prepare` does not accept one — see
-/// `build_chef_prepare_args` in `cook_indexing.rs`). That invocation is still
-/// "build-like" to the front door, so the pre-flight below runs for it, and
-/// with only the argv to go on it would extract a `--target`-scoped archive
-/// into the bare `target/` root: a full duplicate extraction into a directory
-/// Cargo never reads for a `--target` build, which also drops the warm-cook
-/// marker outside `resolve_cook_target_dir` so soldr#621's Phase-2
-/// short-circuit could never fire.
-///
-/// Never set by a user; `soldr cook` sets it for itself and an explicit
-/// `--target` in argv still wins.
-pub const SOLDR_COOK_HYDRATE_TARGET_ENV: &str = "SOLDR_COOK_HYDRATE_TARGET";
 
 /// Conservative decision for a cooked-artifact restore. Unknown historical
 /// values always skip instead of gambling CI wall time on a nominal hit.

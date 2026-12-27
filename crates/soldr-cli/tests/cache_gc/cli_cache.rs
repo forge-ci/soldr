@@ -1,5 +1,3 @@
-#![allow(unused_imports)]
-
 use crate::common;
 use soldr_cli::core::CommandEnvExt as _;
 
@@ -38,12 +36,9 @@ fn isolated_commands_scrub_every_route_selector() {
 
 use crate::common::*;
 use serde_json::Value;
-use std::io::Write;
-use std::process::Command;
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[test]

@@ -596,7 +596,6 @@ pub fn remove_target_registry(sock_path: &Path, paths: Vec<String>) -> Result<u3
 /// Returns the session's event rows plus its build record, if any. Callers
 /// treat an unavailable daemon as incomplete history; they must not open the
 /// daemon-owned state database themselves.
-#[allow(clippy::type_complexity)]
 #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
 pub fn build_log_inputs(
     sock_path: &Path,

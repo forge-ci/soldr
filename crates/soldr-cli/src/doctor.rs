@@ -534,17 +534,6 @@ fn collect_zccache_bundle() -> Result<DoctorZccache, SoldrError> {
     })
 }
 
-/// Test seam (soldr#1467): overrides the directory scanned for stale
-/// `*/runtime-binaries/zccache-daemon*` copies. Production default is
-/// the parent of `zccache::core::config::default_cache_dir()` (the
-/// top-level `~/.zccache/` above the per-version subdir).
-pub(crate) const SOLDR_TEST_ZCCACHE_SCAN_ROOT_ENV: &str = "SOLDR_TEST_ZCCACHE_SCAN_ROOT";
-
-/// Test seam (soldr#1467): when set, points at a file with one
-/// `pid name` pair per line that is used INSTEAD of the real process
-/// scan (`tasklist` / `ps`).
-pub(crate) const SOLDR_TEST_PROCESS_LIST_FILE_ENV: &str = "SOLDR_TEST_PROCESS_LIST_FILE";
-
 /// Image-name prefix that identifies a standalone zccache daemon, both
 /// as a process name and as a per-launch runtime-binaries copy.
 const STANDALONE_DAEMON_PREFIX: &str = "zccache-daemon";
@@ -735,7 +724,10 @@ fn target_is_installed(declared: &str, installed: &[String]) -> bool {
     installed.iter().any(|entry| entry == declared)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "human doctor report renderer prints independent diagnostic sections"
+)]
 fn print_doctor_human(
     manifest_path: &std::path::Path,
     channel: &str,
