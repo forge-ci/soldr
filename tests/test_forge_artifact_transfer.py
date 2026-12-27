@@ -2409,3 +2409,125 @@ def test_native_fetch_missing_sha256_never_emits_sha256_ok_true(
     assert "sha256_status=unavailable_metadata" in captured.out
     assert "checksum_status=unavailable_metadata" in captured.err
     assert "fo1.native_secret_tok" not in captured.out + captured.err
+
+
+def test_stream_download_resets_file_and_sha256_on_http_200_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RED -> GREEN (#5565): HTTP 200 retry after partial read must truncate and reset SHA-256."""
+    full_payload = b"HEADER-BYTES-" + (b"0123456789abcdef" * 2048) + b"-END"
+    partial_prefix = full_payload[:8192]
+    dest_file = tmp_path / "downloaded.tar"
+
+    class _DroppingResponse:
+        status = 200
+
+        def __init__(self) -> None:
+            self._sent = False
+
+        def read(self, _size: int = -1) -> bytes:
+            if not self._sent:
+                self._sent = True
+                return partial_prefix
+            raise ConnectionResetError("mid-stream disconnect")
+
+        def close(self) -> None:
+            pass
+
+    class _Full200Response:
+        status = 200
+
+        def __init__(self) -> None:
+            self._buf = io.BytesIO(full_payload)
+
+        def read(self, size: int = -1) -> bytes:
+            return self._buf.read(size)
+
+        def close(self) -> None:
+            self._buf.close()
+
+    seen_offsets: list[int] = []
+    responses = iter([_DroppingResponse(), _Full200Response()])
+
+    def fake_open_stream_once(
+        _opener: object, _url: str, _token: str | None, offset: int
+    ) -> object:
+        seen_offsets.append(offset)
+        return MOD.StreamAttempt(redirect_url=None, response=next(responses))
+
+    monkeypatch.setattr(MOD, "_open_stream_once", fake_open_stream_once)
+    monkeypatch.setattr(MOD.time, "sleep", lambda _s: None)
+
+    result = MOD._stream_download(
+        "https://artifacts.forge-ci.com/v1/stream/test.tar",
+        dest_file,
+        token="fo1.test",
+        max_retries=2,
+    )
+    assert seen_offsets == [0, len(partial_prefix)]
+    assert dest_file.read_bytes() == full_payload
+    assert result.size_bytes == len(full_payload)
+    assert result.sha256 == hashlib.sha256(full_payload).hexdigest()
+
+
+def test_fallback_and_purge_stderr_logs_redact_secrets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """RED -> GREEN (#5565): OIDC, daemon handoff, and purge-prefix errors must be redacted."""
+    secret_tok = "fo1.super_secret_token_value_5565"
+    bearer_tok = "eyJhbGciOiJIUzI1NiJ9.secretpayload5565"
+    signed_url = "https://r2.example.test/bucket/obj?X-Amz-Signature=SIGSECRET5565"
+    leaky_msg = f"failed for {signed_url} Bearer {bearer_tok} {secret_tok}"
+
+    # 1. _resolve_auth_token OIDC fallback
+    monkeypatch.setattr(MOD, "_oidc_env_available", lambda: True)
+    monkeypatch.setattr(MOD, "_default_use_oidc", lambda: True)
+    monkeypatch.setattr(
+        MOD,
+        "exchange_github_oidc_token",
+        lambda _url: (_ for _ in ()).throw(RuntimeError(leaky_msg)),
+    )
+    auth_args = argparse.Namespace(
+        token="fo1.static_fallback_tok",
+        oidc=True,
+        cache_url="https://artifacts.forge-ci.com",
+    )
+    assert MOD._resolve_auth_token(auth_args) == "fo1.static_fallback_tok"
+
+    # 2. _try_daemon_handoff fallback
+    tar_path = tmp_path / "sample.tar"
+    tar_path.write_bytes(b"payload")
+    digest = MOD.sha256_file(tar_path)
+    monkeypatch.setattr(
+        MOD,
+        "_stream_put_file",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError(leaky_msg)),
+    )
+    assert (
+        MOD._try_daemon_handoff(
+            "http://127.0.0.1:7891", "soldr/test.tar", tar_path, 60, digest
+        )
+        is None
+    )
+
+    # 3. cmd_purge_prefix --best-effort fallback
+    monkeypatch.setattr(MOD, "_resolve_auth_token", lambda _a: "fo1.purge_tok")
+    monkeypatch.setattr(
+        MOD,
+        "purge_prefix",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError(leaky_msg)),
+    )
+    purge_args = argparse.Namespace(
+        cache_url="https://artifacts.forge-ci.com",
+        prefix="soldr/5565/",
+        best_effort=True,
+    )
+    assert MOD.cmd_purge_prefix(purge_args) == 0
+
+    err = capsys.readouterr().err
+    for secret in (secret_tok, bearer_tok, "SIGSECRET5565"):
+        assert secret not in err
+    assert "[redacted-url:https://r2.example.test]" in err
+    assert "<token-redacted>" in err

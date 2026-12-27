@@ -151,6 +151,16 @@ def parse_bool(raw: str) -> bool:
 
 
 # stringly: edge
+def parse_strict_bool(raw: str) -> bool | None:
+    cleaned = raw.strip().lower()
+    if cleaned == "true":
+        return True
+    if cleaned == "false":
+        return False
+    return None
+
+
+# stringly: edge
 def bool_wire(value: bool) -> str:
     return "true" if value else "false"
 
@@ -273,9 +283,18 @@ def decide_perf_cold_warm(
     )
 
 
+@dataclass(frozen=True)
+class PerfColdWarmGateInput:
+    needs: ParsedNeeds
+    run_cold: bool | None
+    cancelled: bool = False
+
+
 def decide_perf_cold_warm_gate(
-    *, needs: ParsedNeeds, run_cold: bool, cancelled: bool = False
+    *, needs: ParsedNeeds, run_cold: bool | None, cancelled: bool = False
 ) -> tuple[OutputEntry, ...]:
+    if run_cold is None:
+        return (OutputEntry("allow_warm_build", bool_wire(False)),)
     cold_res = needs.result("cold-build")
     cold_ok = (
         cold_res is JobResult.SUCCESS
@@ -285,6 +304,7 @@ def decide_perf_cold_warm_gate(
     allow_warm = (
         not cancelled
         and not needs.any_cancelled()
+        and needs.result("plan") is JobResult.SUCCESS
         and needs.result("build-soldr") is JobResult.SUCCESS
         and cold_ok
     )
@@ -433,10 +453,15 @@ def main(argv: list[str] | None = None) -> int:
                 fixture=parse_perf_fixture(args.fixture),
             )
         case CommandKind.PERF_COLD_WARM_GATE:
-            entries = decide_perf_cold_warm_gate(
+            gate_input = PerfColdWarmGateInput(
                 needs=parse_needs_json(env.get("NEEDS_JSON", "{}")),
-                run_cold=parse_bool(args.run_cold),
+                run_cold=parse_strict_bool(args.run_cold),
                 cancelled=parse_bool(env.get("WORKFLOW_CANCELLED", "false")),
+            )
+            entries = decide_perf_cold_warm_gate(
+                needs=gate_input.needs,
+                run_cold=gate_input.run_cold,
+                cancelled=gate_input.cancelled,
             )
         case CommandKind.TARGET_RUN:
             entries = decide_target_run(

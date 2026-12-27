@@ -322,6 +322,11 @@ def parse_args(argv: Sequence[str] | None = None) -> SmokeConfig:
         artifact = (
             log_dir.name if log_dir is not None else "source-wheel-shim-soldr-logs"
         )
+    github_summary = cast(Path | None, parsed.github_summary)
+    if github_summary is None:
+        env_summary = _env.get(EnvKey.GITHUB_STEP_SUMMARY, "").strip()
+        if env_summary:
+            github_summary = Path(env_summary)
     return SmokeConfig(
         wheels=tuple(raw_wheels),
         source=cast(Path, parsed.source),
@@ -332,7 +337,7 @@ def parse_args(argv: Sequence[str] | None = None) -> SmokeConfig:
         target=str(parsed.target),
         max_file_bytes=max(256, int(parsed.max_file_bytes)),
         max_total_bytes=max(1024, int(parsed.max_total_bytes)),
-        github_summary=cast(Path | None, parsed.github_summary),
+        github_summary=github_summary,
     )
 
 
@@ -945,35 +950,37 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         soldr = venv_bin(venv) / "soldr.exe"
         env = _env.child_env(values={EnvKey.SOLDR_CACHE_DIR: str(cache_dir)})
-        path_entry = shims_path(soldr, env)
-        cargo_shim = path_entry / "cargo.exe"
-        if not cargo_shim.is_file():
-            raise SystemExit(f"soldr shims did not materialize {cargo_shim}")
-
-        env["PATH"] = os.pathsep.join(
-            [str(path_entry), str(venv_bin(venv)), env.get("PATH", "")]
-        )
-        env.pop("CARGO", None)
-        # soldr#3123: the wheel under test was just built with
-        # `maturin build --profile ci-release` into <source>/target. The
-        # backend otherwise pins a fresh per-project target dir keyed on
-        # SOLDR_CACHE_DIR (which is a temp dir here) and defaults to the dev
-        # profile, so this smoke re-compiled the whole graph (~5.5 min) to
-        # test a PATH/shim contract that does not depend on the profile.
-        # A caller-provided CARGO_TARGET_DIR always wins in src/soldr/__init__.py.
-        env["CARGO_TARGET_DIR"] = str(source.resolve() / "target")
-        env["SOLDR_PEP517_PROFILE"] = "ci-release"
-        resolved_cargo = shutil.which("cargo", path=env["PATH"])
-        if resolved_cargo is None or not same_path(Path(resolved_cargo), cargo_shim):
-            raise SystemExit(
-                f"cargo did not resolve to the installed soldr shim: "
-                f"expected {cargo_shim}, got {resolved_cargo}"
-            )
-        print(f"cargo resolves to: {resolved_cargo}", flush=True)
-        print("CARGO is unset", flush=True)
-
         rescued = False
         try:
+            path_entry = shims_path(soldr, env)
+            cargo_shim = path_entry / "cargo.exe"
+            if not cargo_shim.is_file():
+                raise SystemExit(f"soldr shims did not materialize {cargo_shim}")
+
+            env["PATH"] = os.pathsep.join(
+                [str(path_entry), str(venv_bin(venv)), env.get("PATH", "")]
+            )
+            env.pop("CARGO", None)
+            # soldr#3123: the wheel under test was just built with
+            # `maturin build --profile ci-release` into <source>/target. The
+            # backend otherwise pins a fresh per-project target dir keyed on
+            # SOLDR_CACHE_DIR (which is a temp dir here) and defaults to the dev
+            # profile, so this smoke re-compiled the whole graph (~5.5 min) to
+            # test a PATH/shim contract that does not depend on the profile.
+            # A caller-provided CARGO_TARGET_DIR always wins in src/soldr/__init__.py.
+            env["CARGO_TARGET_DIR"] = str(source.resolve() / "target")
+            env["SOLDR_PEP517_PROFILE"] = "ci-release"
+            resolved_cargo = shutil.which("cargo", path=env["PATH"])
+            if resolved_cargo is None or not same_path(
+                Path(resolved_cargo), cargo_shim
+            ):
+                raise SystemExit(
+                    f"cargo did not resolve to the installed soldr shim: "
+                    f"expected {cargo_shim}, got {resolved_cargo}"
+                )
+            print(f"cargo resolves to: {resolved_cargo}", flush=True)
+            print("CARGO is unset", flush=True)
+
             run(
                 [
                     str(python),
@@ -1004,6 +1011,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (
             subprocess.CalledProcessError,
             subprocess.TimeoutExpired,
+            OSError,
             SystemExit,
         ) as exc:
             stop_soldr_daemon(soldr, env)

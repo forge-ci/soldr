@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import cast
@@ -368,16 +368,45 @@ _JOB_DISPLAY_NAMES: dict[str, str] = {
     "lint": "Lint",
     "lint-pool": "Select Lint runner",
     "lint-docs": "Lint (docs no-op)",
+    "signed-lint": "Signed lint attestations",
     "python-tests": "Python tests",
     "gate-build-linux-x64": "Gate Linux x64",
     "build-linux-x64": "Linux x64",
     "build-linux-x64-mq": "Linux x64 (merge queue)",
+    "pep517-daemon-smoke": "pep517-daemon-smoke",
     "e2e-linux-x64": "build",
     "e2e-cross-bootstrap-soldr": "bootstrap soldr for darwin/msvc cross-builds",
+    "e2e-linux-x64-gnu-build": "native-build x86_64-unknown-linux-gnu (glibc floor)",
+    "e2e-linux-arm64-build": "cross-build aarch64-unknown-linux-gnu (linux host)",
+    "e2e-linux-arm64": "target-run aarch64-unknown-linux-gnu",
+    "e2e-linux-x64-musl-build": "cross-build x86_64-unknown-linux-musl (linux host)",
+    "e2e-linux-x64-musl": "target-run x86_64-unknown-linux-musl",
+    "e2e-linux-arm64-musl-build": "cross-build aarch64-unknown-linux-musl (linux host)",
+    "e2e-linux-arm64-musl": "target-run aarch64-unknown-linux-musl",
+    "e2e-macos-x64-build": "cross-build x86_64-apple-darwin (linux host)",
+    "e2e-macos-x64": "run x86_64-apple-darwin archive (macOS Intel)",
+    "e2e-macos-arm64-build": "cross-build aarch64-apple-darwin (linux host)",
+    "e2e-macos-arm64": "run aarch64-apple-darwin archive (macOS ARM)",
+    "e2e-windows-x64-build": "cross-build x86_64-pc-windows-msvc (linux host)",
+    "e2e-windows-x64": "target-run x86_64-pc-windows-msvc",
+    "e2e-windows-x64-gnu-build": "cross-build x86_64-pc-windows-gnu (linux host)",
+    "e2e-windows-x64-gnu": "target-run x86_64-pc-windows-gnu",
+    "e2e-windows-arm64-build": "cross-build aarch64-pc-windows-msvc (linux host)",
+    "e2e-windows-arm64": "target-run aarch64-pc-windows-msvc",
     "windows-e2e-policy": "Windows E2E policy",
     "wheel-cross-policy": "wheel lane policy",
+    "wheel-cross-verify": "soldr wheel --target ${{ matrix.target }} (tag vs bytes)",
+    "reld-dogfood-proof-linux": "reld dogfood proof (linux x64)",
+    "reld-live-fetch-windows-x64": "reld live fetch (windows x64)",
+    "reld-live-fetch-macos-arm64": "reld live fetch (macos arm64)",
+    "setup-soldr-action": "Setup soldr action smoke",
+    "cook-size-gate": "Cook size gate",
+    "macos-recovery-replay": "macOS Recovery replay",
     "full-coverage": "Full coverage",
 }
+
+_MATRIX_SUFFIX_JOBS: frozenset[str] = frozenset({"pep517-daemon-smoke"})
+_EXPR_PLACEHOLDER_RE = re.compile(r"\$\{\{[^}]+\}\}")
 
 _JOB_PREREQUISITES: dict[str, tuple[str, ...]] = {
     "build-linux-x64": (
@@ -390,10 +419,41 @@ _JOB_PREREQUISITES: dict[str, tuple[str, ...]] = {
     ),
     "build-linux-x64-mq": ("ci-mode", "route", "path-selection"),
     "lint": ("ci-mode", "route", "lint-pool"),
+    "lint-pool": ("ci-mode",),
+    "signed-lint": ("ci-mode", "lint"),
     "lint-docs": ("ci-mode",),
     "python-tests": ("ci-mode",),
+    "pep517-daemon-smoke": ("ci-mode", "build-linux-x64"),
     "e2e-linux-x64": ("ci-mode", "build-linux-x64"),
+    "windows-e2e-policy": ("ci-mode", "build-linux-x64"),
     "e2e-cross-bootstrap-soldr": ("ci-mode", "build-linux-x64"),
+    "e2e-linux-x64-gnu-build": ("ci-mode", "e2e-cross-bootstrap-soldr"),
+    "e2e-linux-arm64-build": (
+        "ci-mode",
+        "e2e-cross-bootstrap-soldr",
+        "windows-e2e-policy",
+    ),
+    "e2e-linux-arm64": ("ci-mode", "e2e-linux-arm64-build", "windows-e2e-policy"),
+    "e2e-linux-x64-musl-build": (
+        "ci-mode",
+        "e2e-cross-bootstrap-soldr",
+        "windows-e2e-policy",
+    ),
+    "e2e-linux-x64-musl": (
+        "ci-mode",
+        "e2e-linux-x64-musl-build",
+        "windows-e2e-policy",
+    ),
+    "e2e-linux-arm64-musl-build": (
+        "ci-mode",
+        "e2e-cross-bootstrap-soldr",
+        "windows-e2e-policy",
+    ),
+    "e2e-linux-arm64-musl": (
+        "ci-mode",
+        "e2e-linux-arm64-musl-build",
+        "windows-e2e-policy",
+    ),
     "e2e-macos-arm64-build": ("ci-mode", "e2e-cross-bootstrap-soldr"),
     "e2e-macos-arm64": ("ci-mode", "e2e-macos-arm64-build"),
     "e2e-macos-x64-build": (
@@ -402,13 +462,40 @@ _JOB_PREREQUISITES: dict[str, tuple[str, ...]] = {
         "windows-e2e-policy",
     ),
     "e2e-macos-x64": ("ci-mode", "e2e-macos-x64-build"),
-    "pep517-daemon-smoke": ("ci-mode", "build-linux-x64"),
+    "e2e-windows-x64-build": (
+        "ci-mode",
+        "e2e-cross-bootstrap-soldr",
+        "windows-e2e-policy",
+    ),
+    "e2e-windows-x64": ("ci-mode", "e2e-windows-x64-build"),
+    "e2e-windows-x64-gnu-build": (
+        "ci-mode",
+        "e2e-cross-bootstrap-soldr",
+        "windows-e2e-policy",
+    ),
+    "e2e-windows-x64-gnu": ("ci-mode", "e2e-windows-x64-gnu-build"),
+    "e2e-windows-arm64-build": (
+        "ci-mode",
+        "e2e-cross-bootstrap-soldr",
+        "windows-e2e-policy",
+    ),
+    "e2e-windows-arm64": ("ci-mode", "e2e-windows-arm64-build"),
     "wheel-cross-policy": ("ci-mode", "build-linux-x64"),
     "wheel-cross-verify": (
         "ci-mode",
         "wheel-cross-policy",
         "e2e-cross-bootstrap-soldr",
     ),
+    "reld-dogfood-proof-linux": ("ci-mode", "build-linux-x64"),
+    "reld-live-fetch-windows-x64": ("ci-mode", "e2e-windows-x64-build"),
+    "reld-live-fetch-macos-arm64": (
+        "ci-mode",
+        "e2e-macos-arm64-build",
+        "e2e-macos-arm64",
+    ),
+    "setup-soldr-action": ("ci-mode", "build-linux-x64"),
+    "cook-size-gate": ("ci-mode", "build-linux-x64"),
+    "macos-recovery-replay": ("ci-mode",),
     "full-coverage": ("ci-mode", "lint", "build-linux-x64", "python-tests"),
 }
 
@@ -427,22 +514,43 @@ def display_name_for_job(job_id: str) -> str:
     return _JOB_DISPLAY_NAMES.get(job_id, job_id)
 
 
+def _first_matching_job(
+    attempt_jobs: Sequence[object], matcher: Callable[[str], bool]
+) -> object | None:
+    for raw_job in attempt_jobs:
+        if not isinstance(raw_job, Mapping):
+            continue
+        name = str(cast(Mapping[str, object], raw_job).get("name", ""))
+        if matcher(name):
+            return cast(object, raw_job)
+    return None
+
+
 def _find_attempt_job(job_id: str, attempt_jobs: Sequence[object]) -> object | None:
     display = display_name_for_job(job_id)
     candidates = (display, job_id)
-    for raw_job in attempt_jobs:
-        if not isinstance(raw_job, Mapping):
-            continue
-        name = str(cast(Mapping[str, object], raw_job).get("name", ""))
-        if name in candidates:
-            return cast(object, raw_job)
+    found = _first_matching_job(attempt_jobs, lambda name: name in candidates)
+    if found is not None:
+        return found
     prefix = f"{display} /"
-    for raw_job in attempt_jobs:
-        if not isinstance(raw_job, Mapping):
-            continue
-        name = str(cast(Mapping[str, object], raw_job).get("name", ""))
-        if name.startswith(prefix):
-            return cast(object, raw_job)
+    found = _first_matching_job(attempt_jobs, lambda name: name.startswith(prefix))
+    if found is not None:
+        return found
+    if "${{" in display:
+        parts = _EXPR_PLACEHOLDER_RE.split(display)
+        pattern = re.compile(
+            ".+".join(re.escape(part) for part in parts) + r"(?: / .+)?"
+        )
+        found = _first_matching_job(
+            attempt_jobs, lambda name: pattern.fullmatch(name) is not None
+        )
+        if found is not None:
+            return found
+    if job_id in _MATRIX_SUFFIX_JOBS:
+        matrix_prefix = f"{display} ("
+        return _first_matching_job(
+            attempt_jobs, lambda name: name.startswith(matrix_prefix)
+        )
     return None
 
 
