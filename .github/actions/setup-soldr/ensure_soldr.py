@@ -12,6 +12,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
@@ -67,27 +68,84 @@ class Release:
     assets: tuple[ReleaseAsset, ...]
 
 
+class _HostArch(Enum):
+    X86_64 = "x86_64"
+    AARCH64 = "aarch64"
+
+
+class _HostOs(Enum):
+    LINUX = "linux"
+    DARWIN = "darwin"
+    WINDOWS = "windows"
+
+
+@dataclass(frozen=True)
+class _PlatformKey:
+    os: _HostOs
+    arch: _HostArch
+
+
+_HOST_TARGETS: dict[_PlatformKey, HostTarget] = {
+    # Linux gnu variant runs everywhere this action runs (the
+    # GitHub-hosted Linux runners are glibc). musl variant exists
+    # too but isn't needed here.
+    _PlatformKey(_HostOs.LINUX, _HostArch.X86_64): HostTarget(
+        "x86_64-unknown-linux-gnu", "soldr"
+    ),
+    _PlatformKey(_HostOs.LINUX, _HostArch.AARCH64): HostTarget(
+        "aarch64-unknown-linux-gnu", "soldr"
+    ),
+    _PlatformKey(_HostOs.DARWIN, _HostArch.X86_64): HostTarget(
+        "x86_64-apple-darwin", "soldr"
+    ),
+    _PlatformKey(_HostOs.DARWIN, _HostArch.AARCH64): HostTarget(
+        "aarch64-apple-darwin", "soldr"
+    ),
+    _PlatformKey(_HostOs.WINDOWS, _HostArch.X86_64): HostTarget(
+        "x86_64-pc-windows-msvc", "soldr.exe"
+    ),
+    _PlatformKey(_HostOs.WINDOWS, _HostArch.AARCH64): HostTarget(
+        "aarch64-pc-windows-msvc", "soldr.exe"
+    ),
+}
+
+
+# stringly: edge
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def parse_host_arch(raw: str) -> _HostArch | None:
+    lowered = raw.lower()
+    if lowered in {"x86_64", "amd64"}:
+        return _HostArch.X86_64
+    if lowered in {"arm64", "aarch64"}:
+        return _HostArch.AARCH64
+    return None
+
+
+def parse_host_os(raw: str) -> _HostOs | None:
+    if raw == "Linux":
+        return _HostOs.LINUX
+    if raw == "Darwin":
+        return _HostOs.DARWIN
+    if raw == "Windows":
+        return _HostOs.WINDOWS
+    return None
+
+
 def _detect_target() -> HostTarget:
     machine = platform.machine().lower()
-    if machine in {"x86_64", "amd64"}:
-        arch = "x86_64"
-    elif machine in {"arm64", "aarch64"}:
-        arch = "aarch64"
-    else:
+    arch = parse_host_arch(machine)
+    if arch is None:
         raise RuntimeError(f"unsupported architecture: {machine}")
 
     system = platform.system()
-    if system == "Linux":
-        # Linux gnu variant runs everywhere this action runs (the
-        # GitHub-hosted Linux runners are glibc). musl variant exists
-        # too but isn't needed here.
-        return HostTarget(f"{arch}-unknown-linux-gnu", "soldr")
-    if system == "Darwin":
-        return HostTarget(f"{arch}-apple-darwin", "soldr")
-    if system == "Windows":
-        return HostTarget(f"{arch}-pc-windows-msvc", "soldr.exe")
+    host_os = parse_host_os(system)
+    if host_os is None:
+        raise RuntimeError(f"unsupported operating system: {system}")
 
-    raise RuntimeError(f"unsupported operating system: {system}")
+    return _HOST_TARGETS[_PlatformKey(host_os, arch)]
 
 
 def _release_url(repo: str, version: str) -> str:
@@ -236,7 +294,7 @@ def _locate_binary(out_dir: Path, binary_name: str) -> Path:
 
 
 def _bundled_files_present(install_dir: Path, bases: tuple[str, ...]) -> bool:
-    binary_ext = ".exe" if os.name == "nt" else ""
+    binary_ext = ".exe" if _is_windows() else ""
     return all((install_dir / f"{base}{binary_ext}").is_file() for base in bases)
 
 

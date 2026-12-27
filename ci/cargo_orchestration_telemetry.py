@@ -309,6 +309,23 @@ def _command_name(proc_dir: Path) -> str | None:
     return Path(os.fsdecode(command)).name if command else None
 
 
+class ProcessRole(Enum):
+    CARGO = "cargo"
+    COMPILER = "compiler"
+    SOLDR = "soldr"
+    OTHER = "other"
+
+
+def parse_process_role(name: str) -> ProcessRole:
+    if name == "cargo":
+        return ProcessRole.CARGO
+    if name in TOOLCHAIN_EXECUTABLES:
+        return ProcessRole.COMPILER
+    if name.startswith("soldr"):
+        return ProcessRole.SOLDR
+    return ProcessRole.OTHER
+
+
 def process_counts(proc_root: Path = Path("/proc")) -> ProcessCounts:
     """Count the active Cargo/compiler/Soldr processes visible in ``/proc``."""
     cargo = compiler = soldr = 0
@@ -320,11 +337,12 @@ def process_counts(proc_root: Path = Path("/proc")) -> ProcessCounts:
             name = _command_name(entry)
             if name is None:
                 continue
-            if name == "cargo":
+            role = parse_process_role(name)
+            if role is ProcessRole.CARGO:
                 cargo += 1
-            elif name in TOOLCHAIN_EXECUTABLES:
+            elif role is ProcessRole.COMPILER:
                 compiler += 1
-            elif name.startswith("soldr"):
+            elif role is ProcessRole.SOLDR:
                 soldr += 1
     except OSError:
         pass
@@ -442,7 +460,21 @@ def log_reports_enomem(path: Path) -> bool:
     return any(marker in raw for marker in ENOMEM_MARKERS)
 
 
-def run_case(  # noqa: C901
+class JobsMode(Enum):
+    AUTO = "auto"
+
+
+def parse_jobs_spec(jobs: int | str) -> int | JobsMode:
+    if isinstance(jobs, str):
+        if jobs == "auto":
+            return JobsMode.AUTO
+        raise ValueError("string jobs value must be 'auto'")
+    if jobs < 1:
+        raise ValueError("jobs must be positive")
+    return jobs
+
+
+def run_case(
     jobs: int | str,
     command: list[str],
     *,
@@ -456,11 +488,7 @@ def run_case(  # noqa: C901
     clock: Callable[[], float] = time.monotonic,
 ) -> CaseResult:
     """Run one explicit fan-out value and collect samples through process exit."""
-    if isinstance(jobs, str):
-        if jobs != "auto":
-            raise ValueError("string jobs value must be 'auto'")
-    elif jobs < 1:
-        raise ValueError("jobs must be positive")
+    parsed_jobs = parse_jobs_spec(jobs)
     cgroup_root = cgroup_root or controlling_cgroup_v2_dir()
     if cgroup_root is None:
         raise RuntimeError(
@@ -476,12 +504,12 @@ def run_case(  # noqa: C901
     target_dir.mkdir(parents=True)
     cache_dir.mkdir()
     environment = _env.snapshot()
-    if jobs == "auto":
+    if parsed_jobs is JobsMode.AUTO:
         environment.pop("CARGO_BUILD_JOBS", None)
         environment.pop("SOLDR_JOBS", None)
     else:
-        environment["CARGO_BUILD_JOBS"] = str(jobs)
-        environment["SOLDR_JOBS"] = str(jobs)
+        environment["CARGO_BUILD_JOBS"] = str(parsed_jobs)
+        environment["SOLDR_JOBS"] = str(parsed_jobs)
     environment["SOLDR_CI_ORCHESTRATION_TELEMETRY_JOBS"] = str(jobs)
     # The Cargo registry remains shared, but every measured graph must start
     # from no target artifacts, no Soldr compiler-cache entries, and no

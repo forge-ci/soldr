@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass
+from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -85,6 +86,31 @@ def parse_report(html: str, log: str, managed: bool) -> Report:
     )
 
 
+class _CargoMessageReason(Enum):
+    COMPILER_ARTIFACT = "compiler-artifact"
+    OTHER = "other"
+
+
+class _JournalOutcome(Enum):
+    HIT = "hit"
+    MISS = "miss"
+    OTHER = "other"
+
+
+def parse_cargo_message_reason(raw: object) -> _CargoMessageReason:
+    if raw == "compiler-artifact":
+        return _CargoMessageReason.COMPILER_ARTIFACT
+    return _CargoMessageReason.OTHER
+
+
+def parse_journal_outcome(raw: object) -> _JournalOutcome:
+    if raw == "hit":
+        return _JournalOutcome.HIT
+    if raw == "miss":
+        return _JournalOutcome.MISS
+    return _JournalOutcome.OTHER
+
+
 def verify_rebuild(log: str, target: Path) -> int:
     """A new Cargo target must produce every output, even on a Soldr hit."""
     count = 0
@@ -92,7 +118,10 @@ def verify_rebuild(log: str, target: Path) -> int:
         if not line.startswith("{"):
             continue
         message = json.loads(line)
-        if message.get("reason") != "compiler-artifact":
+        if (
+            parse_cargo_message_reason(message.get("reason"))
+            is not _CargoMessageReason.COMPILER_ARTIFACT
+        ):
             continue
         if message["fresh"]:
             raise ValueError(
@@ -120,11 +149,12 @@ def verify_cold_journal(history: Path, hits: int | None, misses: int | None) -> 
         for line in stream:
             event = json.loads(line)
             key = event.get("context_key")
-            if event["outcome"] == "miss":
+            outcome = parse_journal_outcome(event["outcome"])
+            if outcome is _JournalOutcome.MISS:
                 miss_count += 1
                 if key:
                     seen.add(key)
-            elif event["outcome"] == "hit":
+            elif outcome is _JournalOutcome.HIT:
                 if key not in seen:
                     raise ValueError("unexplained cache hit without a preceding miss")
                 hit_count += 1

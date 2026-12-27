@@ -175,6 +175,11 @@ def isolated_environment(root: Path) -> MappingProxyType[str, str]:
     return MappingProxyType(environment)
 
 
+# stringly: edge
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
 def run(
     command: list[str],
     *,
@@ -198,7 +203,7 @@ def run(
     started = time.monotonic()
     print(f"[smoke] start: {label} (timeout {timeout}s)", flush=True)
     creationflags = 0
-    if sys.platform == "win32":
+    if _is_windows():
         # A cold Dylint build saturates every core of the 4-vCPU hosted
         # Windows runner; below-normal priority keeps the runner agent able to
         # heartbeat instead of being starved into a lost-communication failure.

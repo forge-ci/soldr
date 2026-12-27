@@ -425,6 +425,20 @@ def find_or_open_attempt(version: str, sha: str, run: Runner) -> int:
     return int(url.rsplit("/", 1)[-1])
 
 
+class ReleaseTargetStatus(Enum):
+    INCLUDED = "included"
+    DOCUMENTED_EXCLUSION = "documented-exclusion"
+    OTHER = "other"
+
+
+def parse_release_target_status(raw: object) -> ReleaseTargetStatus:
+    if isinstance(raw, str):
+        for member in ReleaseTargetStatus:
+            if member is not ReleaseTargetStatus.OTHER and member.value == raw:
+                return member
+    return ReleaseTargetStatus.OTHER
+
+
 def release_targets() -> list[str]:
     """The canonical release targets (ci/canonical-targets.json)."""
     contract = json.loads(
@@ -433,7 +447,8 @@ def release_targets() -> list[str]:
     return [
         entry["triple"]
         for entry in contract["targets"]
-        if entry["release"]["status"] == "included"
+        if parse_release_target_status(entry["release"]["status"])
+        is ReleaseTargetStatus.INCLUDED
     ]
 
 

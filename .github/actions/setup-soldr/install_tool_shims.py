@@ -102,13 +102,18 @@ def sh_quote(value: str) -> str:
     return "'" + value.replace("'", "'\"'\"'") + "'"
 
 
+# stringly: edge
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def install_shims(shim_dir: Path, soldr_path: str, tools: list[str]) -> None:
     shim_dir.mkdir(parents=True, exist_ok=True)
     for tool in tools:
         real_tool = resolve_tool(tool)
         _write_env(tool_env_name(tool), real_tool)
 
-        if os.name == "nt":
+        if _is_windows():
             write_windows_shim(shim_dir / f"{tool}.cmd", soldr_path, tool)
         else:
             write_unix_shim(shim_dir / tool, soldr_path, tool)

@@ -1,21 +1,6 @@
 {
   "_comment": "Python stringly-typed closed-set ratchet (soldr#5131, ported from gh-runner#1128). Counts may only go down; new files start at 0. Regenerate with `.github/scripts/lint_stringly.py --update-baseline`.",
   "files": {
-    ".github/actions/setup-soldr/ensure_soldr.py": {
-      "STR001": 3
-    },
-    ".github/actions/setup-soldr/install_tool_shims.py": {
-      "STR001": 1
-    },
-    ".github/actions/setup-soldr/resolve_setup.py": {
-      "STR001": 1
-    },
-    ".github/actions/setup-soldr/s3_cache.py": {
-      "STR001": 2
-    },
-    ".github/actions/setup-soldr/zccache_contract.py": {
-      "STR001": 1
-    },
     ".github/scripts/audit_policy.py": {
       "STR001": 1
     },
@@ -140,53 +125,11 @@
     ".github/scripts/windows_e2e_policy.py": {
       "STR001": 1
     },
-    "ci/assert_nextest_archive_cacheability.py": {
-      "STR001": 1
-    },
-    "ci/build_target_group.py": {
-      "STR001": 3
-    },
-    "ci/cargo_orchestration_telemetry.py": {
-      "STR001": 3
-    },
-    "ci/cli_partition.py": {
-      "STR001": 3
-    },
-    "ci/crate_graph.py": {
-      "STR001": 1
-    },
-    "ci/cross_dylint.py": {
-      "STR001": 1
-    },
-    "ci/perf_local.py": {
-      "STR001": 3
-    },
     "ci/push_lint.py": {
       "OK": 1
     },
-    "ci/push_prooft.py": {
-      "STR001": 1
-    },
     "ci/push_rust_lint.py": {
       "OK": 1
-    },
-    "ci/reclaim_runner_disk.py": {
-      "STR001": 1
-    },
-    "ci/reld_live_fetch_probe.py": {
-      "STR001": 3
-    },
-    "ci/release.py": {
-      "STR001": 1
-    },
-    "ci/repair_rustlib.py": {
-      "STR001": 1
-    },
-    "ci/smoke_published_dylint.py": {
-      "STR001": 1
-    },
-    "ci/wine_lane.py": {
-      "STR001": 2
     }
   }
 }

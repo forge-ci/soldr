@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -92,11 +93,33 @@ def build_command(alias: str, passthrough: list[str]) -> list[str]:
     return ["soldr", "build", "--release", "--target", alias, *passthrough]
 
 
+class _TargetOs(Enum):
+    WINDOWS = "windows"
+    LINUX = "linux"
+    MACOS = "macos"
+    OTHER = "other"
+
+
+def parse_triple_os(triple: str) -> _TargetOs:
+    if "windows" in triple:
+        return _TargetOs.WINDOWS
+    if "linux" in triple:
+        return _TargetOs.LINUX
+    if "apple-darwin" in triple:
+        return _TargetOs.MACOS
+    return _TargetOs.OTHER
+
+
+# stringly: edge
+def _is_windows_host() -> bool:
+    return sys.platform == "win32"
+
+
 def artifact_moves(
     group: str, alias: str, triple: str, out_dir: Path
 ) -> list[ArtifactMove]:
     """Source/destination moves for a target's built executables."""
-    suffix = ".exe" if "windows" in triple else ""
+    suffix = ".exe" if parse_triple_os(triple) is _TargetOs.WINDOWS else ""
     release_dir = Path("target") / triple / "release"
     dest_dir = out_dir / group / alias
     return [
@@ -106,9 +129,13 @@ def artifact_moves(
 
 
 def windows_host_warning(plan: tuple[CanonicalTarget, ...]) -> str | None:
-    if sys.platform != "win32":
+    if not _is_windows_host():
         return None
-    blocked = [target.alias for target in plan if "linux" in target.triple]
+    blocked = [
+        target.alias
+        for target in plan
+        if parse_triple_os(target.triple) is _TargetOs.LINUX
+    ]
     if not blocked:
         return None
     return (

@@ -621,17 +621,32 @@ def _human_bytes(value: int) -> str:
     return f"{size:.1f} TiB"
 
 
+@dataclass(frozen=True)
+class _CgroupLimit:
+    unlimited: bool
+    bytes_value: int | None
+
+
+def parse_cgroup_limit(raw: str) -> _CgroupLimit | None:
+    if raw == "max":
+        return _CgroupLimit(unlimited=True, bytes_value=None)
+    try:
+        return _CgroupLimit(unlimited=False, bytes_value=int(raw))
+    except ValueError:
+        return None
+
+
 def _bytes_line(label: str, raw: str | None) -> str:
     if raw is None:
         return f"  {label}: (unreadable)"
-    if raw == "max":
+    parsed = parse_cgroup_limit(raw)
+    if parsed is None:
+        return f"  {label}: {raw}"
+    if parsed.unlimited:
         # cgroup v2 spells "no limit" as the literal string, not a number.
         return f"  {label}: max (no cgroup limit)"
-    try:
-        value = int(raw)
-    except ValueError:
-        return f"  {label}: {raw}"
-    return f"  {label}: {_human_bytes(value)} ({value})"
+    assert parsed.bytes_value is not None
+    return f"  {label}: {_human_bytes(parsed.bytes_value)} ({parsed.bytes_value})"
 
 
 @dataclass(frozen=True)

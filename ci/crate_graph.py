@@ -14,6 +14,7 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -21,6 +22,25 @@ from typing import cast
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
+
+def parse_path_dep_name(name: str, spec: object) -> str | None:
+    """Return the package name if a Cargo dependency spec is local/workspace."""
+    if not isinstance(spec, dict):
+        return None
+    spec_dict = cast(dict[object, object], spec)
+    if "path" in spec_dict or spec_dict.get("workspace"):
+        pkg = spec_dict.get("package")
+        return pkg if isinstance(pkg, str) else name
+    return None
+
+
+def parse_crate_path_member(path: str, crates: AbstractSet[str]) -> str | None:
+    """Return the workspace crate name if ``path`` lives under ``crates/<crate>/...``."""
+    parts = path.split("/")
+    if len(parts) < 3 or parts[0] != "crates" or parts[1] not in crates:
+        return None
+    return parts[1]
 
 
 def _dep_names_from_table(table: object) -> set[str]:
@@ -32,12 +52,11 @@ def _dep_names_from_table(table: object) -> set[str]:
         if not isinstance(raw_deps, dict):
             continue
         for name, spec in cast(dict[object, object], raw_deps).items():
-            if not isinstance(name, str) or not isinstance(spec, dict):
+            if not isinstance(name, str):
                 continue
-            spec_dict = cast(dict[object, object], spec)
-            if "path" in spec_dict or spec_dict.get("workspace"):
-                pkg = spec_dict.get("package")
-                names.add(pkg if isinstance(pkg, str) else name)
+            dep_name = parse_path_dep_name(name, spec)
+            if dep_name is not None:
+                names.add(dep_name)
     return names
 
 

@@ -23,6 +23,7 @@ import tempfile
 import time
 import tomllib
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from crate_graph import (  # noqa: E402 -- script-relative import precedes this
     changed_paths,
     dependency_closure,
+    parse_crate_path_member,
     workspace_crates,
 )
 
@@ -58,12 +60,12 @@ def skip_reason(root: Path, changed: list[str] | None) -> str | None:
         return None
     touched: set[str] = set()
     for path in changed:
-        parts = path.split("/")
-        if len(parts) < 3 or parts[0] != "crates" or parts[1] not in crates:
+        crate_name = parse_crate_path_member(path, crates)
+        if crate_name is None:
             return None
-        if parts[1] in closure:
+        if crate_name in closure:
             return None
-        touched.add(parts[1])
+        touched.add(crate_name)
     return (
         f"wine lane: SKIPPED (soldr#3704) -- changes touch only {sorted(touched)}, "
         f"outside the dependency closure {sorted(closure)} of the tested crates"
@@ -98,6 +100,17 @@ def _run_to_file(argv: list[str], log: Path, err: Path | None = None) -> int:
             ).returncode
 
 
+class _CargoMessageReason(Enum):
+    COMPILER_ARTIFACT = "compiler-artifact"
+    OTHER = "other"
+
+
+def parse_cargo_message_reason(raw: object) -> _CargoMessageReason:
+    if raw == "compiler-artifact":
+        return _CargoMessageReason.COMPILER_ARTIFACT
+    return _CargoMessageReason.OTHER
+
+
 def build(out_dir: Path) -> list[TestExe]:
     messages = out_dir / "build.jsonl"
     # --lib --bins: soldr-nextest-wrapper's unit tests live in its binary.
@@ -128,7 +141,9 @@ def build(out_dir: Path) -> list[TestExe]:
             msg = json.loads(line)
         except ValueError:
             continue  # a non-message line; artifacts are checked for below
-        if msg.get("reason") != "compiler-artifact" or not msg.get("executable"):
+        if parse_cargo_message_reason(
+            msg.get("reason")
+        ) is not _CargoMessageReason.COMPILER_ARTIFACT or not msg.get("executable"):
             continue
         if not (msg.get("profile") or {}).get("test"):
             continue

@@ -290,10 +290,27 @@ class S3Client:
                         last_modified=_parse_time(vals["LastModified"]),
                     )
                 )
-            truncated = _find_text(root, "IsTruncated").lower() == "true"
+            truncated = parse_xml_bool(_find_text(root, "IsTruncated"))
             token = _find_text(root, "NextContinuationToken")
             if not truncated or not token:
                 return out
+
+
+def parse_xml_bool(text: str) -> bool:
+    return text.strip().lower() == "true"
+
+
+class CacheFamily(Enum):
+    SETUP = "setup"
+    COOK = "cook"
+    BUILD = "build"
+
+
+def parse_cache_family(raw: str) -> CacheFamily | None:
+    for member in CacheFamily:
+        if member.value == raw:
+            return member
+    return None
 
 
 def _local(tag: str) -> str:
@@ -762,7 +779,10 @@ def cmd_restore(env: dict) -> int:
             "exact": state.exact,
         }
         if state.exact:
-            outputs["cache_hit" if name == "setup" else "build_cache_hit"] = "true"
+            family = parse_cache_family(name)
+            outputs[
+                "cache_hit" if family is CacheFamily.SETUP else "build_cache_hit"
+            ] = "true"
         if state.wipe_detected:
             print(
                 f"s3-cache: {name} family is empty remotely (wipe detected); save will seed L2"
