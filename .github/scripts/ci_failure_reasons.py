@@ -259,16 +259,16 @@ def _warning_gate_reason(lines: list[str], index: int) -> Reason | None:
         if not re.match(r"^\s+\[[-\w]+\] ", item):
             break
         samples.append(sanitize_error_text(item.strip())[:120])
-    detail = f"{sanitize_error_text(stage)[:80]}: fix {count} warning(s) before retrying"
+    detail = (
+        f"{sanitize_error_text(stage)[:80]}: fix {count} warning(s) before retrying"
+    )
     if samples:
         detail += ": " + "; ".join(samples)
     return Reason("forbidden warnings", detail, False)
 
 
 def _fallback(lines: list[str], failed_step: str) -> Reason:
-    for index, line in enumerate(lines):
-        if warning := _warning_gate_reason(lines, index):
-            return warning
+    for line in lines:
         # Cache statistics such as `error: 54` are not compiler diagnostics.
         if re.fullmatch(r"\s*error:\s*\d+\s*", line):
             continue
@@ -287,6 +287,11 @@ def _fallback(lines: list[str], failed_step: str) -> Reason:
         return Reason(
             "error", generic[0].removeprefix("##[error]").strip()[:240], False
         )
+    for index, line in enumerate(lines):
+        if "forbidden warning(s)" in line and (
+            warning := _warning_gate_reason(lines, index)
+        ):
+            return warning
     where = f"step {failed_step!r}" if failed_step else "an unnamed step"
     code = (
         errors[-1].removeprefix("##[error]").strip()
@@ -617,7 +622,13 @@ def explain(
             )
             continue
 
-        classified = classify(fetched.text, step)
+        # Strip the known token before any classifier truncates a diagnostic.
+        text = (
+            fetched.text.replace(token, "[REDACTED]")
+            if len(token) >= 4
+            else fetched.text
+        )
+        classified = classify(text, step)
         rendered = sanitize_error_text(classified.render(), secrets=(token,))
         if fetched.status is LogFetchStatus.TRUNCATED:
             rendered = f"{rendered} ({fetched.note})"
