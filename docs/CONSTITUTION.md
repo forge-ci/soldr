@@ -17,9 +17,11 @@ Any change that directly enforces, tightens, speeds up, or documents an **alread
 
 Tier 1 includes:
 
-- Adding a lint, guard, Dylint rule, or hook that mechanically enforces an existing documented invariant or closes a verified bug class.
-- Static type tightening (`# pyright: strict`, exhaustive Rust/Python enums, `PY-002` frozen dataclasses, `STR001..005` / `ENV-002` burn-downs).
-- Guard speedups and `./push` <-> remote CI parity fixes (`GATE-001/002`) with `< 5.0s` preflight latency and zero semantic loosening.
+- Adding a lint, guard, Dylint rule (in `dylints/soldr_dylints/` with `compiletest_rs` RED -> GREEN UI tests via `ui_harness.rs`), Python AST rule, or hook that mechanically enforces an existing documented invariant or closes a live escaped bug class (`#5455`, `#5511`).
+- Tightening existing ratchets (burning down baselines or lowering bidirectional ceilings like `soldr_error_other_ratchet.rs` with zero slack).
+- Closing attestation domain-input gaps (`Ci-Proof:` v3 `domains:` / `GATE-022` / `rust/all/unchanged`) where an unverified file or transitive include slipped past pre-push verification without relaxing trust or signing boundaries.
+- Static type tightening (`# pyright: strict`, exhaustive Rust/Python enums, typed command/tool objects `#5511`, `PY-002` frozen dataclasses, `STR001..005` / `ENV-002` burn-downs).
+- Guard speedups (`< 120s` full-lint ceiling, `~12s` warm target) and `./push` <-> remote CI parity fixes (`GATE-001/002`) with `< 5.0s` preflight latency and zero semantic loosening.
 - Deleting zero-debt baselines (`== 0` remaining entries) and flipping their checks to strict mode (`BR-6`).
 - Removing stale `deny.toml` skips or dead rules (`BR-7`) once verified unused.
 - Adding OKF scar notes in `docs/knowledge/`, regenerating `docs/knowledge/index.md`, and pruning now-mechanically-enforced prose from `AGENTS.md` (`BR-8`).
@@ -30,7 +32,7 @@ Tier 1 includes:
 Reserved **strictly** for genuinely new policy directions not implied by existing policy:
 
 1. Changing public CLI contracts, shipped defaults, or prescribed toolchain defaults.
-2. Modifying trust, security, attestation, signing, or repository ruleset boundaries (e.g., ruleset `25877035`, `local-gate.toml` `[gate.trust]`).
+2. Introducing genuinely new repo-wide bans (not grounded in an existing documented policy or a live escaped bug class) or workflow policy changes, including modifying trust, security, attestation, signing, or repository ruleset boundaries (e.g., ruleset `25877035`, `local-gate.toml` `[gate.trust]`).
 3. Introducing breaking migrations or opt-out behavior changes across downstream fleet repositories.
 4. Weakening, relaxing, or deleting an active safety protection (outside `BR-1..BR-8` pruning of dead, duplicated, or zero-debt checks).
 5. Introducing a new time-boxed operational policy (must carry machine-parseable `policy_id`, `effective`, and `expires` fields) or amending this `docs/CONSTITUTION.md`.
@@ -112,7 +114,7 @@ Every new proposal and periodic audit (`ci/rule_health_audit.py --audit --json`)
 | Rule | Bad-Rule Smell | Required Action |
 |---|---|---|
 | `BR-1` | False-positive rate `> 2%` of PRs or `>= 2` legitimate suppressions in 30d | **REJECT / DEMOTE / DELETE** |
-| `BR-2` | Latency `> 5.0s` in `./push` preflight, `> 15.0s` in `Lane.GUARDS`, or `annual_dev_min > 2x incident_min_saved` | **REJECT** or optimize / move off PR critical path |
+| `BR-2` | Latency `> 5.0s` in `./push` preflight, `> 15.0s` in `Lane.GUARDS`, `> 120s` full lint (target `~12s` warm), or `annual_dev_min > 2x incident_min_saved` | **REJECT** or optimize / move off PR critical path |
 | `BR-3` | Duplicates an upstream tool (`rustc`, Clippy, Ruff, `basedpyright`, `cargo-deny`, `cargo-machete`, or `ci-lint`) | **REJECT / DELETE** custom script |
 | `BR-4` | Brittle regex over structured source/YAML/TOML where AST, YAML/TOML parser, or Dylint is required | **REJECT**; rewrite with structured parser |
 | `BR-5` | Missing an actionable 1-line fix diagnostic naming file, rule, and remediation | **REJECT** until diagnostic is clear |
