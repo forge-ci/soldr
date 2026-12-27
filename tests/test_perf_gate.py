@@ -215,3 +215,93 @@ def test_emit_output_is_a_noop_without_github_output(gate, capsys):
     _env.unset(EnvKey.GITHUB_OUTPUT)
     gate.emit_output(True, "some reason")
     assert "some reason" in capsys.readouterr().out
+
+
+# --- Git history lookup failure diagnostics (soldr#5457) ------------------
+
+
+def test_git_128_bad_revision_fails_with_sanitized_diagnostic_and_not_quiet_day(
+    gate, repo: Path, tmp_path: Path, capsys
+) -> None:
+    """Git 128 bad revision must surface bounded stderr, ref, limit, depth advice,
+    and repro command — never labeling a failed lookup a quiet day."""
+    import os
+
+    out = tmp_path / "gh-output-bad-ref.txt"
+    summary = tmp_path / "gh-summary-bad-ref.md"
+    out.write_text("", encoding="utf-8")
+    summary.write_text("", encoding="utf-8")
+    argv = sys.argv[:]
+    cwd = Path.cwd()
+    _env.set_value(EnvKey.GITHUB_OUTPUT, str(out))
+    _env.set_value(EnvKey.GITHUB_STEP_SUMMARY, str(summary))
+    sys.argv = [
+        "perf_gate.py",
+        "--mode",
+        "schedule",
+        "--hours",
+        "24",
+        "--limit",
+        "200",
+        "--ref",
+        "refs/heads/nonexistent-5457",
+        "--checkout-depth",
+        "250",
+    ]
+    os.chdir(repo)
+    try:
+        rc = gate.main()
+    finally:
+        os.chdir(cwd)
+        sys.argv = argv
+        _env.unset(EnvKey.GITHUB_OUTPUT)
+        _env.unset(EnvKey.GITHUB_STEP_SUMMARY)
+
+    captured = capsys.readouterr()
+    combined = captured.out + "\n" + captured.err
+    summary_text = summary.read_text(encoding="utf-8")
+    output_text = out.read_text(encoding="utf-8")
+
+    assert rc == 1
+    assert "should_run=false" not in output_text
+    assert "quiet day" not in output_text.lower()
+    assert "::error::" in captured.out
+    assert "not a quiet day" in combined.lower()
+    assert "refs/heads/nonexistent-5457" in combined
+    assert "200" in combined
+    assert "fetch-depth" in combined.lower()
+    assert "250" in combined
+    assert "git log -n200" in combined
+    assert (
+        "bad revision" in combined.lower()
+        or "unknown revision" in combined.lower()
+        or "ambiguous argument" in combined.lower()
+    )
+    assert "refs/heads/nonexistent-5457" in summary_text
+    assert "fetch-depth" in summary_text.lower()
+    assert "git log -n200" in summary_text
+
+
+def test_git_stderr_sanitization_redacts_secrets_and_bounds_length(gate) -> None:
+    raw = (
+        "\x1b[31mfatal: unable to access "
+        "'https://x-access-token:ghs_SuperSecretToken98765@github.com/org/repo.git/': "
+        "bad revision ghp_AnotherSecretToken12345\x1b[0m\n" + ("detail-line " * 120)
+    )
+    sanitized = gate.sanitize_git_stderr(raw, max_chars=240)
+    assert "ghs_SuperSecretToken98765" not in sanitized
+    assert "ghp_AnotherSecretToken12345" not in sanitized
+    assert "\x1b" not in sanitized
+    assert "***" in sanitized
+    assert "truncated" in sanitized
+    assert len(sanitized) <= 280
+
+
+def test_perf_workflows_pass_matching_checkout_depth_to_perf_gate() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    for name in ("benchmark-stats.yml", "perf-matrix.yml"):
+        text = (repo_root / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        assert "fetch-depth: 250" in text, name
+        assert "--checkout-depth 250" in text, name
+        assert "--limit 200" in text, name
+        assert "--ref HEAD" in text, name
