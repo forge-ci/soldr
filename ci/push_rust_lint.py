@@ -541,6 +541,21 @@ _DEFAULT_MAX_CROSS_TARGETS = 3
 
 
 @dataclass(frozen=True)
+class CrossTargetConcurrencyPolicy:
+    """Typed thresholds for cross-target directory concurrency (soldr#5558)."""
+
+    estimated_dir_bytes: int = _ESTIMATED_CROSS_TARGET_DIR_BYTES
+    disk_headroom_bytes: int = _WORKSPACE_DISK_HEADROOM_BYTES
+    ample_ci_disk_bytes: int = _AMPLE_DISK_BYTES
+    high_vcpu_threshold: int = _HIGH_VCPU_THRESHOLD
+    ci_max_cross_targets: int = _CI_MAX_CROSS_TARGETS
+    default_max_cross_targets: int = _DEFAULT_MAX_CROSS_TARGETS
+
+
+DEFAULT_CROSS_TARGET_POLICY = CrossTargetConcurrencyPolicy()
+
+
+@dataclass(frozen=True)
 class CrossTargetConcurrencyInput:
     """Eagerly parsed hardware & env snapshot for cross-target concurrency (soldr#5479)."""
 
@@ -618,33 +633,39 @@ def _available_disk_bytes(path: Path) -> int | None:
 
 def compute_cross_target_concurrency_from_input(
     inp: CrossTargetConcurrencyInput,
+    policy: CrossTargetConcurrencyPolicy = DEFAULT_CROSS_TARGET_POLICY,
 ) -> int:
     """Pure concurrency bound for simultaneous disjoint `target/lint-targets/*`
-    directories (soldr#5122, soldr#5338, soldr#5479).
+    directories (soldr#5122, soldr#5338, soldr#5479, soldr#5558).
 
-    High-vCPU (>=16) / Forge Dell hosts or CI runners with >=128 GiB free disk
-    lift the conservative 2/3 policy cap so all Linux and cross targets run in
-    parallel; only `workers` and free disk bound concurrency.
+    Forge Dell hosts (whose `@soldr-gates` volume enforces a 96 GiB
+    `DISK_LIMIT`) and high-vCPU (>=16) workstations let
+    `disk_cap = (available - 2 GiB) // 3 GiB` and `workers` govern directly
+    whenever free space is known instead of gating on a 128 GiB cliff. Small
+    hosted CI runners still require >=128 GiB free to lift the 2-target cap.
     """
     workers = max(1, inp.workers)
     if inp.explicit is not None and inp.explicit > 0:
         return max(1, min(inp.explicit, workers))
-    ample_disk = (
+    has_disk_probe = inp.available_disk_bytes is not None
+    ample_ci_disk = (
         inp.available_disk_bytes is not None
-        and inp.available_disk_bytes >= _AMPLE_DISK_BYTES
+        and inp.available_disk_bytes >= policy.ample_ci_disk_bytes
     )
-    high_vcpu = inp.cpu_count >= _HIGH_VCPU_THRESHOLD
-    if ample_disk and (inp.is_forge_dell or high_vcpu or inp.is_ci):
+    high_vcpu = inp.cpu_count >= policy.high_vcpu_threshold
+    if has_disk_probe and (
+        inp.is_forge_dell or high_vcpu or (inp.is_ci and ample_ci_disk)
+    ):
         policy_cap = workers
     elif inp.is_ci:
-        policy_cap = _CI_MAX_CROSS_TARGETS
+        policy_cap = policy.ci_max_cross_targets
     else:
-        policy_cap = _DEFAULT_MAX_CROSS_TARGETS
+        policy_cap = policy.default_max_cross_targets
     if inp.available_disk_bytes is None:
         disk_cap = policy_cap
     else:
-        usable = max(0, inp.available_disk_bytes - _WORKSPACE_DISK_HEADROOM_BYTES)
-        disk_cap = max(1, usable // _ESTIMATED_CROSS_TARGET_DIR_BYTES)
+        usable = max(0, inp.available_disk_bytes - policy.disk_headroom_bytes)
+        disk_cap = max(1, usable // max(1, policy.estimated_dir_bytes))
     return max(1, min(workers, policy_cap, disk_cap))
 
 

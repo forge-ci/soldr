@@ -1,10 +1,12 @@
 //! How many `soldr lint` checks may run at once for the memory there is
-//! (soldr#5373).
+//! (soldr#5373, soldr#5558).
 //!
-//! One lint plans with 16 GiB unless a visible limit allows more, because other
-//! jobs on the host cannot see its plan. `SOLDR_LINT_MEMORY_BUDGET_MIB`
-//! replaces that default for lint checks only; test threads, compile slots and
-//! the daemon do not read it. No setting plans above what is really free.
+//! Without a visible cgroup limit, one lint plans with a 16 GiB floor on
+//! moderate hosts and scales safely to 50% of `MemAvailable` on high-RAM
+//! hosts so sibling jobs keep the remaining headroom.
+//! `SOLDR_LINT_MEMORY_BUDGET_MIB` replaces that default for lint checks only;
+//! test threads, compile slots and the daemon do not read it. No setting plans
+//! above what is really free.
 
 use crate::ci_test::test_admission::{has_memory_boundary, read_memory, MemorySource};
 use crate::core::{EnvKey, SoldrError};
@@ -18,6 +20,31 @@ const STEP_MEMORY_BYTES: u64 = 4 * GIB;
 /// checks of a large workspace: about 6 GiB plus 4 to 5 GiB each.
 const DYLINT_BASE_MEMORY_BYTES: u64 = 6 * GIB;
 const DYLINT_STEP_MEMORY_BYTES: u64 = 5 * GIB;
+
+/// Unbounded-host default memory budget policy (soldr#5373, soldr#5558).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UnboundedMemoryPolicy {
+    pub(crate) floor_bytes: u64,
+    pub(crate) free_share_numerator: u64,
+    pub(crate) free_share_denominator: u64,
+}
+
+pub(crate) const DEFAULT_UNBOUNDED_MEMORY_POLICY: UnboundedMemoryPolicy = UnboundedMemoryPolicy {
+    floor_bytes: DEFAULT_LINT_MEMORY_BYTES,
+    free_share_numerator: 1,
+    free_share_denominator: 2,
+};
+
+impl UnboundedMemoryPolicy {
+    pub(crate) const fn default_budget_for_free(self, free: u64) -> (u64, &'static str) {
+        let scaled = (free / self.free_share_denominator).saturating_mul(self.free_share_numerator);
+        if scaled > self.floor_bytes {
+            (scaled, "scaled default without a visible memory limit")
+        } else {
+            (self.floor_bytes, "default without a visible memory limit")
+        }
+    }
+}
 
 /// Lanes of one parallel lint wave.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,10 +94,7 @@ pub(crate) fn lint_budget(
     let wanted = match configured {
         Some(bytes) => Some((bytes, EnvKey::SoldrLintMemoryBudgetMib.name())),
         None if bounded => None,
-        None => Some((
-            DEFAULT_LINT_MEMORY_BYTES,
-            "default without a visible memory limit",
-        )),
+        None => available.map(|free| DEFAULT_UNBOUNDED_MEMORY_POLICY.default_budget_for_free(free)),
     };
     match (wanted, available) {
         (Some((bytes, source)), Some(free)) if bytes <= free => LintBudget {

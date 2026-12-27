@@ -890,6 +890,71 @@ pub(crate) fn decide_rust_plan_from_inputs(
     }
 }
 
+fn resolve_merge_base(
+    root: &Path,
+    base_ref: Option<&str>,
+    env_cfg: &AttestPlanEnvConfig,
+) -> Option<String> {
+    let detached_head = git_stdout(root, &["symbolic-ref", "--quiet", "HEAD"]).is_none();
+    candidate_base_refs(base_ref, env_cfg, detached_head)
+        .into_iter()
+        .find_map(|candidate| {
+            git_stdout(root, &["merge-base", &candidate, "HEAD"])
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+/// Diff-based `_vender/kernal-api/` change detection for `soldr lint`
+/// (soldr#5558).
+///
+/// Covers committed branch changes, staged/unstaged edits, and untracked
+/// non-ignored files under `_vender/kernal-api/`. Returns `false` when
+/// `_vender/kernal-api/Cargo.toml` does not exist; fails closed to `true`
+/// whenever git diff / base resolution is unavailable.
+pub(crate) fn kernal_api_changed_in_workspace(root: &Path) -> bool {
+    if !root.join(KERNAL_API_PREFIX).join("Cargo.toml").is_file() {
+        return false;
+    }
+    let env_cfg = AttestPlanEnvConfig::from_env();
+    let Some(merge_base) = resolve_merge_base(root, None, &env_cfg) else {
+        return true;
+    };
+    let Some(tracked_diff) = git_stdout(
+        root,
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            &merge_base,
+            "--",
+        ],
+    ) else {
+        return true;
+    };
+    if tracked_diff
+        .split('\0')
+        .any(|path| path.starts_with(KERNAL_API_PREFIX))
+    {
+        return true;
+    }
+    let Some(untracked) = git_stdout(
+        root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            "_vender/kernal-api",
+        ],
+    ) else {
+        return true;
+    };
+    untracked.split('\0').any(|path| !path.is_empty())
+}
+
 pub(crate) fn decide_rust_plan(
     root: &Path,
     base_ref: Option<&str>,
@@ -903,15 +968,7 @@ pub(crate) fn decide_rust_plan(
     if !worktree_is_clean(root) {
         return fallback;
     }
-    let detached_head = git_stdout(root, &["symbolic-ref", "--quiet", "HEAD"]).is_none();
-    let merge_base = candidate_base_refs(base_ref, &env_cfg, detached_head)
-        .into_iter()
-        .find_map(|candidate| {
-            git_stdout(root, &["merge-base", &candidate, "HEAD"])
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        });
-    let Some(merge_base) = merge_base else {
+    let Some(merge_base) = resolve_merge_base(root, base_ref, &env_cfg) else {
         return fallback;
     };
     let Some(changed) = direct_diff_paths(root, &merge_base, "HEAD") else {

@@ -272,6 +272,106 @@ def test_cross_target_concurrency_uncaps_high_vcpu_and_high_disk_dells(
     assert runner.compute_cross_target_concurrency_from_input(explicit) == 4
 
 
+def test_issue_5558_dell_96gib_volume_and_high_vcpu_governed_by_disk_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """forge-ci/soldr#5558: Dell `@soldr-gates` has a 96 GiB DISK_LIMIT, so
+    free space can never reach 128 GiB; disk_cap = (free - 2 GiB) / 3 GiB
+    and workers must govern Dell and high-vCPU hosts directly."""
+    runner = _load_ci(monkeypatch, "ci/push_rust_lint.py", "soldr_push_conc_5558")
+    gib = 1024**3
+
+    for is_ci in (False, True):
+        for free_gib in (35, 64, 90):
+            dell_96g = runner.CrossTargetConcurrencyInput(
+                workers=10,
+                cpu_count=64,
+                available_disk_bytes=free_gib * gib,
+                is_ci=is_ci,
+                is_forge_dell=True,
+                explicit=None,
+            )
+            assert runner.compute_cross_target_concurrency_from_input(dell_96g) == 10
+
+    # 20 GiB free on Dell -> (20 - 2) // 3 = 6 (governed by disk_cap, not 2-3).
+    dell_20g = runner.CrossTargetConcurrencyInput(
+        workers=10,
+        cpu_count=64,
+        available_disk_bytes=20 * gib,
+        is_ci=True,
+        is_forge_dell=True,
+        explicit=None,
+    )
+    assert runner.compute_cross_target_concurrency_from_input(dell_20g) == 6
+
+    # 16-vCPU workstation with 40 GiB free -> full concurrency (not throttled to 3).
+    workstation_40g = runner.CrossTargetConcurrencyInput(
+        workers=8,
+        cpu_count=16,
+        available_disk_bytes=40 * gib,
+        is_ci=False,
+        is_forge_dell=False,
+        explicit=None,
+    )
+    assert runner.compute_cross_target_concurrency_from_input(workstation_40g) == 8
+
+    # 16-vCPU workstation with 14 GiB free -> (14 - 2) // 3 = 4.
+    workstation_14g = runner.CrossTargetConcurrencyInput(
+        workers=8,
+        cpu_count=16,
+        available_disk_bytes=14 * gib,
+        is_ci=False,
+        is_forge_dell=False,
+        explicit=None,
+    )
+    assert runner.compute_cross_target_concurrency_from_input(workstation_14g) == 4
+
+    # Unknown disk free space stays fail-closed even on Dell / high-vCPU.
+    assert (
+        runner.compute_cross_target_concurrency_from_input(
+            runner.CrossTargetConcurrencyInput(
+                workers=10,
+                cpu_count=64,
+                available_disk_bytes=None,
+                is_ci=True,
+                is_forge_dell=True,
+                explicit=None,
+            )
+        )
+        == 2
+    )
+    assert (
+        runner.compute_cross_target_concurrency_from_input(
+            runner.CrossTargetConcurrencyInput(
+                workers=10,
+                cpu_count=64,
+                available_disk_bytes=None,
+                is_ci=False,
+                is_forge_dell=True,
+                explicit=None,
+            )
+        )
+        == 3
+    )
+
+    # Custom frozen policy dataclass is respected.
+    custom_policy = runner.CrossTargetConcurrencyPolicy(high_vcpu_threshold=8)
+    assert (
+        runner.compute_cross_target_concurrency_from_input(
+            runner.CrossTargetConcurrencyInput(
+                workers=8,
+                cpu_count=8,
+                available_disk_bytes=40 * gib,
+                is_ci=False,
+                is_forge_dell=False,
+                explicit=None,
+            ),
+            policy=custom_policy,
+        )
+        == 8
+    )
+
+
 def test_attest_sla_evaluator_pure_within_and_breached_snapshots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

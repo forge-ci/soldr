@@ -28,7 +28,7 @@ pub(crate) mod attest_plan;
 mod lint_cmd_strategy;
 use lint_cmd_strategy::{
     add_all_features, append_configured_steps, resolve_builtin_rust_steps, BuiltinRustPlan,
-    LintMatrixStrategy, LintMode, RustStepBuildInput,
+    LintMatrixStrategy, LintMode, LintSweepMode, RustStepBuildInput,
 };
 #[cfg(test)]
 use lint_cmd_strategy::{build_rust_step_args, has_target_selector, lint_clippy_args};
@@ -57,6 +57,9 @@ struct LintPlan {
     /// `--remote-only`: require remote worker execution and signed v2
     /// attestation, failing closed without local Rust compilation (soldr#4490).
     remote_only: bool,
+    /// `--full`: force full `--all-targets` sweep across every target instead
+    /// of `OrthogonalBatched` (soldr#5558).
+    sweep_mode: LintSweepMode,
     python: PythonLintFlags,
     check_filter: crate::lint_checks::CheckFilter,
 }
@@ -105,6 +108,12 @@ impl LintPlan {
         scope.retain(|arg| arg != "--check");
         let remote_only_flag = scope.iter().any(|arg| arg == "--remote-only");
         scope.retain(|arg| arg != "--remote-only");
+        let sweep_mode = if scope.iter().any(|arg| arg == "--full") {
+            LintSweepMode::Full
+        } else {
+            LintSweepMode::Orthogonal
+        };
+        scope.retain(|arg| arg != "--full");
         let python = PythonLintFlags {
             black: scope.iter().any(|arg| arg == "--black"),
             isort: scope.iter().any(|arg| arg == "--isort"),
@@ -125,10 +134,14 @@ impl LintPlan {
         let check_filter = crate::lint_checks::extract_check_flags(&mut scope)?;
         let (explicit_targets, host_only) = extract_target_flags(&mut scope)?;
         if !matches!(mode, LintMode::Default | LintMode::Rust | LintMode::All)
-            && (host_only || cross_dylint || remote_only_flag || !explicit_targets.is_empty())
+            && (host_only
+                || cross_dylint
+                || remote_only_flag
+                || sweep_mode == LintSweepMode::Full
+                || !explicit_targets.is_empty())
         {
             return Err(SoldrError::Other(
-                "lint: --target, --host-only, --cross-dylint, and --remote-only are only valid for the rust or all suites".into(),
+                "lint: --target, --host-only, --cross-dylint, --remote-only, and --full are only valid for the rust or all suites".into(),
             ));
         }
         if mode == LintMode::Python {
@@ -154,6 +167,7 @@ impl LintPlan {
             fmt_fix: false,
             check_only,
             remote_only: remote_only_flag,
+            sweep_mode,
             python,
             check_filter,
         })
@@ -212,6 +226,7 @@ impl LintPlan {
             fmt_fix: false,
             check_only: false,
             remote_only: false,
+            sweep_mode: LintSweepMode::Orthogonal,
             python: PythonLintFlags::default(),
             check_filter: crate::lint_checks::CheckFilter::default(),
         })
@@ -267,6 +282,7 @@ impl LintPlan {
             fmt_fix: self.fmt_fix,
             cross_dylint: self.cross_dylint,
             all_features,
+            sweep_mode: self.sweep_mode,
             cross_targets,
             dylint_targets,
         };
@@ -366,6 +382,7 @@ impl LintPlan {
                 fmt_fix: self.fmt_fix,
                 cross_dylint: self.cross_dylint,
                 all_features,
+                sweep_mode: self.sweep_mode,
                 cross_targets,
                 dylint_targets: config.dylint_targets.as_deref(),
             };
