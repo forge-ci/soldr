@@ -19,13 +19,22 @@ from enum import Enum
 from pathlib import Path
 from typing import Protocol, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitError,
+    GitOptions,
+    OptionalLocks,
+    RepoRelPath,
+    Revision,
+)
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 WARNING = "UNATTESTED: running hosted soldr lint"
@@ -307,28 +316,15 @@ def load_rust_attestation(
                 module=loaded,
             )
     try:
-        blob = run_captured(
-            [
-                "git",
-                "-c",
-                "safe.directory=*",
-                "--no-optional-locks",
-                "show",
-                f"{base}:ci/rust_attestation.py",
-            ],
-            cwd=repo,
-            capture_stdout=True,
-            capture_stderr=True,
-            text=True,
-            check=False,
-            timeout=30,
+        blob_text = GitClient.for_attestation(repo).show_text(
+            Revision(base), RepoRelPath("ci/rust_attestation.py")
         )
-    except OSError:
+    except (GitError, ValueError, OSError):
         return LoadedRustAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
-    if blob.returncode == 0 and blob.stdout:
+    if blob_text:
         with tempfile.TemporaryDirectory(prefix="soldr-owner-attest-") as tmpdir:
             blob_path = Path(tmpdir) / "rust_attestation.py"
-            blob_path.write_text(blob.stdout, encoding="utf-8")
+            blob_path.write_text(blob_text, encoding="utf-8")
             loaded = _exec_rust_attestation_file(
                 "_soldr_base_rust_attestation", blob_path
             )
@@ -404,28 +400,15 @@ def load_python_test_attestation(
                 module=loaded,
             )
     try:
-        blob = run_captured(
-            [
-                "git",
-                "-c",
-                "safe.directory=*",
-                "--no-optional-locks",
-                "show",
-                f"{base}:ci/python_test_attestation.py",
-            ],
-            cwd=repo,
-            capture_stdout=True,
-            capture_stderr=True,
-            text=True,
-            check=False,
-            timeout=30,
+        blob_text = GitClient.for_attestation(repo).show_text(
+            Revision(base), RepoRelPath("ci/python_test_attestation.py")
         )
-    except OSError:
+    except (GitError, ValueError, OSError):
         return LoadedPythonTestAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
-    if blob.returncode == 0 and blob.stdout:
+    if blob_text:
         with tempfile.TemporaryDirectory(prefix="soldr-owner-pytest-") as tmpdir:
             blob_path = Path(tmpdir) / "python_test_attestation.py"
-            blob_path.write_text(blob.stdout, encoding="utf-8")
+            blob_path.write_text(blob_text, encoding="utf-8")
             loaded = _exec_python_test_attestation_file(
                 "_soldr_base_python_test_attestation", blob_path
             )
@@ -449,26 +432,14 @@ def _resolve_local_base_anchor(
 ) -> object | None:
     if rust_attest is None or not hasattr(rust_attest, "verify_base_trust"):
         return None
-    merge_base_proc = run_captured(
-        [
-            "git",
-            "-c",
-            "safe.directory=*",
-            "--no-optional-locks",
-            "merge-base",
-            base,
-            head,
-        ],
-        cwd=repo,
-        capture_stdout=True,
-        capture_stderr=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    merge_base = (
-        merge_base_proc.stdout.strip() if merge_base_proc.returncode == 0 else ""
-    )
+    try:
+        merge_base = (
+            GitClient.for_attestation(repo)
+            .merge_base(Revision(base), Revision(head))
+            .value
+        )
+    except (GitError, ValueError, OSError):
+        merge_base = ""
     if len(merge_base) != 40:
         return None
     rules = rust_attest.load_rust_lane_rules(repo, rev=base)
@@ -731,13 +702,16 @@ def verify_external_pr(
 
 
 def _declared_rust_targets(repo: Path, base: str, head: str) -> tuple[str, ...]:
-    proc = importlib.import_module("ci_lint.proc")
+    git = GitClient(repo, GitOptions(locks=OptionalLocks.GIT_DEFAULT))
     targets: set[str] = set()
     for rev in (base, head):
-        manifest = proc.run_captured(["git", "show", f"{rev}:Cargo.toml"], cwd=repo)
-        if not manifest.ok:
+        try:
+            manifest_text = git.show_text(Revision(rev), RepoRelPath("Cargo.toml"))
+        except (GitError, ValueError) as exc:
+            raise ValueError(f"cannot read the Rust lint targets at {rev}") from exc
+        if manifest_text is None:
             raise ValueError(f"cannot read the Rust lint targets at {rev}")
-        declared = tomllib.loads(manifest.stdout)["workspace"]["metadata"]["soldr"][
+        declared = tomllib.loads(manifest_text)["workspace"]["metadata"]["soldr"][
             "targets"
         ]
         if not declared:

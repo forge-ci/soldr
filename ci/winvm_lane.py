@@ -58,6 +58,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable-next=wrong-import-position
+from _tools import (  # noqa: E402 -- script-relative import
+    GitClient,
+    GitError,
+    GitOptions,
+    OptionalLocks,
+    ProbeDeadline,
+    Revision,
+)
+
+# pylint: disable-next=wrong-import-position
 from crate_graph import changed_paths  # noqa: E402 -- script-relative import
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -326,12 +336,14 @@ def stage(vm: Vm, archive: Path, tools: Path) -> Path:
     shutil.copy2(GUEST_SCRIPT, staging / GUEST_SCRIPT.name)
     # --workspace-remap needs the archived commit's tree (the probe's choice):
     # HEAD, with no target/ or local leftovers. local-gate runs on a clean tree.
-    with open(staging / "workspace.tar", "wb") as fh:
-        code = subprocess.run(
-            ["git", "archive", "--format=tar", "HEAD"], cwd=ROOT, stdout=fh, check=False
-        ).returncode
-    if code != 0:
-        raise LaneError("git archive HEAD failed")
+    try:
+        archive_bytes = GitClient(
+            ROOT,
+            GitOptions(locks=OptionalLocks.GIT_DEFAULT, deadline=ProbeDeadline.BATCH),
+        ).archive_tar_bytes(Revision("HEAD"))
+    except GitError as exc:
+        raise LaneError(f"git archive HEAD failed: {exc.detail}") from exc
+    (staging / "workspace.tar").write_bytes(archive_bytes)
     return staging
 
 

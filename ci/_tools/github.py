@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -1092,6 +1093,88 @@ class GitHubMutationClient:
         )
 
 
+_CACHE_USAGE_ENDPOINT_RE = re.compile(r"^repos/([^/]+/[^/]+)/actions/cache/usage$")
+_CACHE_CONTENTS_ENDPOINT_RE = re.compile(
+    r"^repos/([^/]+/[^/]+)/contents/([^?]+)\?ref=([^&\s]+)$"
+)
+_CACHE_PULL_ENDPOINT_RE = re.compile(r"^repos/([^/]+/[^/]+)/pulls/([1-9][0-9]*)$")
+
+
+def _parse_repo_flag(args: Sequence[str], flag: str = "--repo") -> RepoSlug:
+    for idx, token in enumerate(args):
+        if token == flag and idx + 1 < len(args):
+            return RepoSlug.parse(args[idx + 1])
+    raise ValueError(f"missing {flag} in typed gh cache command: {list(args)!r}")
+
+
+# stringly: edge
+def _run_typed_cache_api_args(
+    tokens: list[str], *, transport: CommandTransport
+) -> str | None:
+    if len(tokens) < 2 or tokens[0] != "api":
+        return None
+    endpoint = tokens[1].lstrip("/")
+    if m_usage := _CACHE_USAGE_ENDPOINT_RE.fullmatch(endpoint):
+        return GitHubReadClient(
+            GhOptions(repo=RepoSlug.parse(m_usage.group(1))), transport=transport
+        ).get_cache_usage_raw()
+    if m_contents := _CACHE_CONTENTS_ENDPOINT_RE.fullmatch(endpoint):
+        return GitHubReadClient(
+            GhOptions(repo=RepoSlug.parse(m_contents.group(1))), transport=transport
+        ).get_file_contents_raw(
+            RepoRelPath(m_contents.group(2)), GitRef(m_contents.group(3))
+        )
+    if (
+        len(tokens) == 4
+        and tokens[2] == "--jq"
+        and tokens[3] == ".state"
+        and (m_pull := _CACHE_PULL_ENDPOINT_RE.fullmatch(endpoint))
+    ):
+        return GitHubReadClient(
+            GhOptions(repo=RepoSlug.parse(m_pull.group(1))), transport=transport
+        ).get_pull_state(IssueNumber(int(m_pull.group(2))))
+    return None
+
+
+# stringly: edge
+def run_typed_cache_gh_args(
+    args: Sequence[str], *, transport: CommandTransport = default_transport
+) -> str:
+    """Execute one of the 5 typed cache-budget ``gh`` operations via ``GitHub*Client``."""
+    tokens = list(args)
+    try:
+        if len(tokens) >= 2 and tokens[0] == "cache" and tokens[1] == "list":
+            repo = _parse_repo_flag(tokens)
+            limit = 1000
+            for idx, tok in enumerate(tokens):
+                if tok == "--limit" and idx + 1 < len(tokens):
+                    limit = int(tokens[idx + 1])
+            return GitHubReadClient(
+                GhOptions(repo=repo), transport=transport
+            ).list_caches_raw(limit=limit)
+        if len(tokens) >= 3 and tokens[0] == "cache" and tokens[1] == "delete":
+            repo = _parse_repo_flag(tokens)
+            outcome = GitHubMutationClient(
+                GhOptions(repo=repo), transport=transport
+            ).delete_cache(CacheId(tokens[2]))
+            if not outcome.ok:
+                raise subprocess.CalledProcessError(
+                    outcome.returncode,
+                    tokens,
+                    output=outcome.stdout,
+                    stderr=outcome.stderr,
+                )
+            return outcome.stdout
+        api_out = _run_typed_cache_api_args(tokens, transport=transport)
+        if api_out is not None:
+            return api_out
+    except GitHubError as exc:
+        raise subprocess.CalledProcessError(
+            exc.returncode or 1, tokens, stderr=exc.detail
+        ) from exc
+    raise ValueError(f"unsupported typed gh cache command: {tokens!r}")
+
+
 __all__ = [
     "ActionRunRecord",
     "AssetPattern",
@@ -1141,5 +1224,6 @@ __all__ = [
     "parse_run_jobs",
     "parse_run_status",
     "parse_workflow_run_summaries",
+    "run_typed_cache_gh_args",
     "validate_page_count",
 ]

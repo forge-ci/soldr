@@ -128,13 +128,13 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# Use typed ci/_tools client without an installed Python dependency.
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(_BOOT_ROOT / "src"), str(_BOOT_ROOT / "ci")]
+from _tools import run_typed_cache_gh_args  # noqa: E402
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 # ci-pre.yml runs this with the runner image's own `python3` (no setup-python,
 # no uv), so it must stay standard-library only and say so if the image's
@@ -651,8 +651,7 @@ def run_gh(args: list[str]) -> str:
         direct = _try_direct_github_api(args, token)
         if direct is not None:
             return direct
-    result = run_captured(["gh", *args], capture_output=True, text=True, check=True)
-    return result.stdout
+    return run_typed_cache_gh_args(args)
 
 
 def fetch_live_entries(repo: str) -> list[object]:

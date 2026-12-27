@@ -15,13 +15,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias, cast
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# Use typed Git client without an installed Python dependency.
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitError,
+    GitOptions,
+    OptionalLocks,
+    Revision,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 _completeness_path = Path(__file__).resolve().with_name("release_completeness.py")
 _completeness_spec = importlib.util.spec_from_file_location(
@@ -77,18 +85,24 @@ def fetch_json(url: str, token: str | None = None) -> JsonObject:
     return payload
 
 
+# stringly: edge
 def git_output(source_dir: Path, arguments: Sequence[str]) -> str:
-    result = run_captured(
-        ["git", *arguments],
-        cwd=source_dir,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        detail = result.stderr.strip() or result.stdout.strip()
-        raise ValidationError(f"git {' '.join(arguments)} failed: {detail}")
-    return result.stdout.strip()
+    tokens = list(arguments)
+    if len(tokens) == 2 and tokens[0] == "rev-parse":
+        try:
+            return GitClient(
+                source_dir, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+            ).rev_parse(Revision(tokens[1]))
+        except (GitError, ValueError) as exc:
+            raise ValidationError(f"git {' '.join(tokens)} failed: {exc}") from exc
+    if len(tokens) == 3 and tokens[0] == "rev-parse" and tokens[1] == "--verify":
+        try:
+            return GitClient(
+                source_dir, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+            ).rev_parse_verify(Revision(tokens[2]))
+        except (GitError, ValueError) as exc:
+            raise ValidationError(f"git {' '.join(tokens)} failed: {exc}") from exc
+    raise ValidationError(f"unsupported git query: {' '.join(tokens)}")
 
 
 @dataclass(frozen=True)

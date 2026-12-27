@@ -11,6 +11,7 @@ and ``ci/async_command_inventory.py`` using deterministic synchronization
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import time
@@ -26,6 +27,7 @@ for _p in (ROOT / "src", ROOT / "ci", ROOT / ".github" / "scripts"):
 import async_command_inventory  # noqa: E402  # pylint: disable=wrong-import-position
 import async_tool_boundary_guard  # noqa: E402  # pylint: disable=wrong-import-position
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    AssetPattern,
     AsyncCargoClient,
     AsyncCargoError,
     AsyncCargoErrorKind,
@@ -34,27 +36,50 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     AsyncCommandOutcome,
     AsyncCommandPolicy,
     AsyncCommandStream,
+    AsyncGhOptions,
     AsyncGitClient,
     AsyncGitError,
     AsyncGitErrorKind,
+    AsyncGitHubError,
+    AsyncGitHubErrorKind,
+    AsyncGitHubManifest,
+    AsyncGitHubMutationClient,
+    AsyncGitHubReadClient,
     AsyncGitManifest,
     AsyncGitOptions,
     AsyncInvocationPlan,
+    AsyncToolId,
+    CacheId,
     CancellationToken,
     CargoResolutionMode,
     CleanupState,
     CommitId,
+    DiffFilter,
+    DiffHead,
     DiffWorktree,
+    GitRef,
     HeadState,
+    IssueNumber,
+    IssueStateFilter,
     OptionalLocks,
     OutputLimits,
     OutputStream,
     PartialOutputStatus,
     PipeDrainState,
     ProbeDeadline,
+    ReleaseJsonField,
+    RepoRelPath,
     RepositoryTrust,
+    RepoSlug,
     Revision,
+    RunConclusion,
+    RunId,
+    RunStatus,
+    TagName,
     TerminationReason,
+    WorkflowEventFilter,
+    WorkflowFile,
+    WorkflowInput,
     WorktreeState,
 )
 from _tools.async_cargo_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -63,7 +88,30 @@ from _tools.async_cargo_manifest import (  # noqa: E402  # pylint: disable=wrong
     CargoVersionRequest,
 )
 from _tools.async_git_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+    ArchiveTarRequest,
+    CatFileCommitExistsRequest,
+    ChangedPathsRequest,
+    LogTimestampsAuthorsRequest,
+    RevParseAbsoluteGitDirRequest,
+    RevParseGitCommonDirRequest,
     WorktreeStateRequest,
+)
+from _tools.async_github_manifest import (  # noqa: E402  # pylint: disable=wrong-import-position
+    ApiGetCacheUsageRequest,
+    ApiGetFileContentsRequest,
+    ApiGetPullStateRequest,
+    ApiGetTagRefRequest,
+    ApiListIssuesRequest,
+    ApiListReleasesNdjsonRequest,
+    ApiListWorkflowRunsRequest,
+    CreateReleaseRequest,
+    DeleteCacheRequest,
+    DeleteReleaseRequest,
+    DispatchWorkflowRequest,
+    DownloadReleaseAssetRequest,
+    ListCachesRequest,
+    PublishReleaseRequest,
+    ViewReleaseRequest,
 )
 
 from soldr._async_process import (  # noqa: E402  # pylint: disable=wrong-import-position
@@ -696,3 +744,386 @@ def test_sync_command_inventory_is_measurement_only_and_deterministic() -> None:
     assert report.total_sites > 0
     assert report.by_category
     assert report.by_primitive
+
+
+def test_async_github_manifest_golden_argv_and_client_red_to_green(
+    tmp_path: Path,
+) -> None:
+    slug = RepoSlug.parse("forge-ci/soldr")
+    sha = "a" * 40
+    manifest = AsyncGitHubManifest(
+        AsyncGhOptions(repo=slug, deadline_secs=45.0, program="gh")
+    )
+
+    # Golden argv snapshots for read and mutation requests.
+    assert manifest.render_read(
+        ApiListWorkflowRunsRequest(WorkflowFile("auto-release.yml"), per_page=10)
+    ).argv == (
+        "gh",
+        "api",
+        "repos/forge-ci/soldr/actions/workflows/auto-release.yml/runs?per_page=10",
+    )
+    assert manifest.render_read(
+        ApiListIssuesRequest(state=IssueStateFilter.OPEN, per_page=100)
+    ).argv == ("gh", "api", "repos/forge-ci/soldr/issues?state=open&per_page=100")
+    assert manifest.render_read(ApiGetTagRefRequest(TagName("dev-" + sha))).argv == (
+        "gh",
+        "api",
+        f"repos/forge-ci/soldr/git/ref/tags/dev-{sha}",
+    )
+    assert manifest.render_read(
+        ViewReleaseRequest(
+            TagName("v1.0.0"),
+            json_fields=(ReleaseJsonField.ASSETS, ReleaseJsonField.IS_DRAFT),
+        )
+    ).argv == (
+        "gh",
+        "release",
+        "view",
+        "v1.0.0",
+        "--repo",
+        "forge-ci/soldr",
+        "--json",
+        "assets,isDraft",
+    )
+    assert manifest.render_read(
+        DownloadReleaseAssetRequest(
+            TagName("v1.0.0"), AssetPattern("*.sha256"), Path("/tmp/dl")
+        )
+    ).argv == (
+        "gh",
+        "release",
+        "download",
+        "v1.0.0",
+        "--repo",
+        "forge-ci/soldr",
+        "--pattern",
+        "*.sha256",
+        "--dir",
+        "/tmp/dl",
+        "--clobber",
+    )
+    assert manifest.render_read(ApiListReleasesNdjsonRequest(per_page=100)).argv == (
+        "gh",
+        "api",
+        "--paginate",
+        "repos/forge-ci/soldr/releases?per_page=100",
+        "--jq",
+        ".[] | {tag_name, prerelease, created_at}",
+    )
+    assert manifest.render_read(ListCachesRequest(limit=1000)).argv == (
+        "gh",
+        "cache",
+        "list",
+        "--repo",
+        "forge-ci/soldr",
+        "--limit",
+        "1000",
+        "--json",
+        "id,key,ref,sizeInBytes,createdAt,lastAccessedAt",
+    )
+    assert manifest.render_read(ApiGetCacheUsageRequest()).argv == (
+        "gh",
+        "api",
+        "repos/forge-ci/soldr/actions/cache/usage",
+    )
+    assert manifest.render_read(
+        ApiGetFileContentsRequest(RepoRelPath("Cargo.lock"), GitRef("main"))
+    ).argv == ("gh", "api", "repos/forge-ci/soldr/contents/Cargo.lock?ref=main")
+    assert manifest.render_read(ApiGetPullStateRequest(IssueNumber(42))).argv == (
+        "gh",
+        "api",
+        "repos/forge-ci/soldr/pulls/42",
+        "--jq",
+        ".state",
+    )
+
+    create_plan = manifest.render_mutation(
+        CreateReleaseRequest(
+            TagName("dev-" + sha),
+            title="dev build",
+            target_sha=CommitId(sha),
+            assets=(Path("dist/a.tar.zst"),),
+            draft=True,
+            generate_notes=False,
+            prerelease=True,
+            latest=False,
+            notes="dev notes",
+        )
+    )
+    assert create_plan.tool is AsyncToolId.GH
+    assert create_plan.argv == (
+        "gh",
+        "release",
+        "create",
+        f"dev-{sha}",
+        "dist/a.tar.zst",
+        "--repo",
+        "forge-ci/soldr",
+        "--draft",
+        "--target",
+        sha,
+        "--prerelease",
+        "--latest=false",
+        "--title",
+        "dev build",
+        "--notes",
+        "dev notes",
+    )
+    assert manifest.render_mutation(
+        PublishReleaseRequest(TagName("dev-" + sha), prerelease=True, latest=False)
+    ).argv == (
+        "gh",
+        "release",
+        "edit",
+        f"dev-{sha}",
+        "--repo",
+        "forge-ci/soldr",
+        "--draft=false",
+        "--prerelease",
+        "--latest=false",
+    )
+    assert manifest.render_mutation(
+        DeleteReleaseRequest(TagName("dev-" + sha))
+    ).argv == (
+        "gh",
+        "release",
+        "delete",
+        f"dev-{sha}",
+        "--repo",
+        "forge-ci/soldr",
+        "--yes",
+        "--cleanup-tag",
+    )
+    assert manifest.render_mutation(DeleteCacheRequest(CacheId("99"))).argv == (
+        "gh",
+        "cache",
+        "delete",
+        "99",
+        "--repo",
+        "forge-ci/soldr",
+    )
+    assert manifest.render_mutation(
+        DispatchWorkflowRequest(
+            WorkflowFile("ci.yml"),
+            GitRef("main"),
+            inputs=(WorkflowInput("mode", "full"),),
+        )
+    ).argv == (
+        "gh",
+        "workflow",
+        "run",
+        "ci.yml",
+        "--repo",
+        "forge-ci/soldr",
+        "--ref",
+        "main",
+        "-f",
+        "mode=full",
+    )
+
+    def _ok(
+        stdout: str, *, returncode: int = 0, stderr: str = ""
+    ) -> AsyncCommandOutcome:
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=returncode,
+            stdout=stdout.encode("utf-8"),
+            stderr=stderr.encode("utf-8"),
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.001,
+        )
+
+    async def _run() -> None:
+        opts = AsyncGhOptions(repo=slug)
+
+        # View release + cache usage + pull state + NDJSON + tag probe.
+        async def _read_transport(plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+            if plan.operation == "view_release":
+                return _ok(
+                    json.dumps(
+                        {"isDraft": False, "assets": [{"name": "a.whl", "size": 42}]}
+                    )
+                )
+            if plan.operation == "api_get_cache_usage":
+                return _ok(json.dumps({"active_caches_size_in_bytes": 12345}))
+            if plan.operation == "api_list_releases_ndjson":
+                return _ok(
+                    '{"tag_name":"dev-'
+                    + sha
+                    + '","prerelease":true,"created_at":"2026-12-27T00:00:00Z"}\n'
+                )
+            if plan.operation == "api_get_tag_ref":
+                return _ok("", returncode=1, stderr="gh: Not Found (HTTP 404)")
+            if plan.operation == "api_list_repo_runs":
+                return _ok(
+                    json.dumps(
+                        {
+                            "total_count": 1,
+                            "workflow_runs": [
+                                {
+                                    "id": 77,
+                                    "status": "completed",
+                                    "conclusion": "success",
+                                }
+                            ],
+                        }
+                    )
+                )
+            return _ok("{}")
+
+        reader = AsyncGitHubReadClient(opts, transport=_read_transport)
+        view = await reader.view_release(TagName("v1.0.0"))
+        assert view.is_draft is False
+        assert len(view.assets) == 1 and view.assets[0].size == 42
+        assert await reader.get_cache_usage_bytes() == 12345
+        ndjson = await reader.list_releases_ndjson()
+        assert len(ndjson) == 1 and ndjson[0].prerelease is True
+        probe = await reader.probe_tag_ref(TagName("v1.0.0"))
+        assert probe.exists is False and probe.not_found is True
+        runs = await reader.paginate_repo_runs(
+            event=WorkflowEventFilter.WORKFLOW_DISPATCH
+        )
+        assert len(runs) == 1
+        assert runs[0].status is RunStatus.COMPLETED
+        assert runs[0].conclusion is RunConclusion.SUCCESS
+
+        # Secret redaction on 403 ACCESS_DENIED and MutationOutcome.
+        secret = "ghp_AsyncSecretToken9876543210"
+
+        async def _denied(_plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+            return _ok(
+                "",
+                returncode=1,
+                stderr=f"HTTP 403 Forbidden Authorization: Bearer {secret}",
+            )
+
+        with pytest.raises(AsyncGitHubError) as denied_exc:
+            await AsyncGitHubReadClient(opts, transport=_denied).view_run_jobs(
+                RunId(101)
+            )
+        assert denied_exc.value.kind is AsyncGitHubErrorKind.ACCESS_DENIED
+        assert secret not in str(denied_exc.value)
+        assert "[REDACTED]" in denied_exc.value.detail
+
+        mut_outcome = await AsyncGitHubMutationClient(
+            opts, transport=_denied
+        ).delete_cache(CacheId("99"))
+        assert mut_outcome.ok is False
+        assert secret not in mut_outcome.stderr
+        assert "[REDACTED]" in mut_outcome.stderr
+
+        # Missing binary -> UNAVAILABLE.
+        missing = AsyncGitHubReadClient(
+            AsyncGhOptions(repo=slug, program="soldr-definitely-missing-gh-5659")
+        )
+        with pytest.raises(AsyncGitHubError) as missing_exc:
+            await missing.list_issues()
+        assert missing_exc.value.kind is AsyncGitHubErrorKind.UNAVAILABLE
+
+    asyncio.run(_run())
+
+    # Extended AsyncGitManifest golden argv checks.
+    git_manifest = AsyncGitManifest(
+        tmp_path,
+        AsyncGitOptions(
+            trust=RepositoryTrust.GIT_DEFAULT, locks=OptionalLocks.GIT_DEFAULT
+        ),
+    )
+    assert git_manifest.render(RevParseGitCommonDirRequest(absolute=True)).argv == (
+        "git",
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+    )
+    assert git_manifest.render(RevParseAbsoluteGitDirRequest()).argv == (
+        "git",
+        "rev-parse",
+        "--absolute-git-dir",
+    )
+    assert git_manifest.render(CatFileCommitExistsRequest(Revision(sha))).argv == (
+        "git",
+        "cat-file",
+        "-e",
+        f"{sha}^{{commit}}",
+    )
+    assert git_manifest.render(ArchiveTarRequest(Revision("HEAD"))).argv == (
+        "git",
+        "archive",
+        "--format=tar",
+        "HEAD",
+    )
+    assert git_manifest.render(
+        LogTimestampsAuthorsRequest(Revision("origin/main"), limit=50)
+    ).argv == ("git", "log", "-n50", "--format=%at|%ae", "origin/main")
+    assert git_manifest.render(
+        ChangedPathsRequest(
+            Revision(sha),
+            DiffHead(),
+            triple_dot=True,
+            diff_filter=DiffFilter.ALL_CHANGES,
+        )
+    ).argv == (
+        "git",
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--diff-filter=ACDMRTUXB",
+        f"{sha}...HEAD",
+        "--",
+    )
+
+
+def test_async_github_tag_ref_exists_requires_exact_match() -> None:
+    """P0 regression (#5672): prefix-matching array must not match exact tag."""
+    opts = AsyncGhOptions(repo=RepoSlug.parse("forge-ci/soldr"))
+
+    def _reply(stdout: str, *, returncode: int = 0) -> AsyncCommandOutcome:
+        return AsyncCommandOutcome(
+            reason=TerminationReason.COMPLETED,
+            returncode=returncode,
+            stdout=stdout.encode("utf-8"),
+            stderr=b"",
+            partial=PartialOutputStatus(
+                stdout=PipeDrainState.COMPLETE,
+                stderr=PipeDrainState.COMPLETE,
+                cleanup=CleanupState.NOT_NEEDED,
+            ),
+            elapsed_secs=0.001,
+        )
+
+    async def _run() -> None:
+        async def _exact(_plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+            return _reply('{"ref": "refs/tags/v0.9.70"}')
+
+        async def _prefix_array(_plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+            return _reply('[{"ref": "refs/tags/v0.9.70+patch.abc"}]')
+
+        async def _missing(_plan: AsyncInvocationPlan) -> AsyncCommandOutcome:
+            return _reply("Not Found", returncode=1)
+
+        assert (
+            await AsyncGitHubReadClient(opts, transport=_exact).tag_ref_exists(
+                TagName("v0.9.70")
+            )
+            is True
+        )
+        assert (
+            await AsyncGitHubReadClient(opts, transport=_prefix_array).tag_ref_exists(
+                TagName("v0.9.70")
+            )
+            is False
+        )
+        assert (
+            await AsyncGitHubReadClient(opts, transport=_missing).tag_ref_exists(
+                TagName("v0.9.70")
+            )
+            is False
+        )
+
+    asyncio.run(_run())

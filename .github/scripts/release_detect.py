@@ -51,13 +51,19 @@ from release_completeness import (
     included_triples,
 )
 
-# Dependency-free capture also works when this script is invoked by absolute path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# Dependency-free typed Git client also works when invoked by absolute path.
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitRemoteClient,
+    RefSpec,
+    RemoteName,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -261,13 +267,9 @@ def _render(value: object) -> str:
 
 
 def tag_exists(version: str) -> bool:
-    result = run_captured(
-        ["git", "ls-remote", "--exit-code", "--tags", "origin", version],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        check=False,
+    return GitRemoteClient(REPO_ROOT).ls_remote_ref_exists(
+        RemoteName("origin"), RefSpec(version), tags_only=True
     )
-    return result.returncode == 0
 
 
 def fetch_release_json(version: str) -> dict | None:

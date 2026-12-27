@@ -132,6 +132,7 @@ from .github import (
     WorkflowFile,
     WorkflowInput,
     WorkflowRunSummary,
+    run_typed_cache_gh_args,
 )
 
 
@@ -272,4 +273,5 @@ __all__ = [
     "from_completed_process_runner",
     "from_timed_runner",
     "redact_sensitive",
+    "run_typed_cache_gh_args",
 ]

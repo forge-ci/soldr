@@ -16,13 +16,22 @@ import sys
 from pathlib import Path
 from typing import Any, cast
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+# Use typed ci/_tools client without an installed Python dependency.
+_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_ROOT / "src", _ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GhOptions,
+    GitHubError,
+    GitHubReadClient,
+    ReleaseJsonField,
+    RepoSlug,
+    TagName,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -80,14 +89,16 @@ def verify_release_assets(tag: str, release: dict, *, draft: bool = False) -> li
 
 
 def fetch_release(tag: str, repo: str) -> dict:
-    """Read release metadata through the runner's authenticated gh CLI."""
-    result = run_captured(
-        ["gh", "release", "view", tag, "--repo", repo, "--json", "assets,isDraft"],
-        check=True,
-        capture_output=True,
-        text=True,
+    """Read release metadata through the typed GitHub CLI client."""
+    client = GitHubReadClient(GhOptions(repo=RepoSlug.parse(repo)))
+    view = client.view_release(
+        TagName(tag),
+        json_fields=(ReleaseJsonField.ASSETS, ReleaseJsonField.IS_DRAFT),
     )
-    return json.loads(result.stdout)
+    return {
+        "isDraft": view.is_draft,
+        "assets": [{"name": item.name, "size": item.size} for item in view.assets],
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -109,7 +120,12 @@ def main(argv: list[str] | None = None) -> int:
         failures = verify_release_assets(
             tag, fetch_release(tag, args.repo), draft=args.draft
         )
-    except (subprocess.CalledProcessError, json.JSONDecodeError) as error:
+    except (
+        subprocess.CalledProcessError,
+        json.JSONDecodeError,
+        GitHubError,
+        ValueError,
+    ) as error:
         print(f"could not inspect GitHub release {tag}: {error}", file=sys.stderr)
         return 1
     if failures:

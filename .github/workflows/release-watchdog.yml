@@ -46,10 +46,12 @@ jobs:
             ci/fleet-patch-lease.toml
             .github/scripts/release_plan.py
             .github/scripts/release_completeness.py
+            ci/_tools
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -82,10 +84,12 @@ jobs:
             .github/workflows/_ci-target-run.yml
             ci/canonical-targets.json
             Cargo.toml
+            ci/_tools
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
+            src/soldr/_async_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 

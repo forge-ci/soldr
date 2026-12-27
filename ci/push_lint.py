@@ -22,6 +22,14 @@ import local_gate
 import proof_v3_pilot
 import python_test_attestation
 import rust_attestation
+from _tools import (
+    GitClient,
+    GitError,
+    GitRemoteClient,
+    RefSpec,
+    RemoteName,
+    Revision,
+)
 from push_rust_lint import LintTool, run_rust_lint
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -149,17 +157,19 @@ def run_python_tests() -> int:
 
 
 def fetch_base(remote: str, branch: str) -> str:
-    result = local_gate.run_captured(
-        ["git", "fetch", "--no-tags", "--", remote, f"refs/heads/{branch}"]
-    )
-    if result.returncode:
-        raise ValueError(result.output.strip())
-    head = local_gate.run_captured(
-        ["git", "rev-parse", "--verify", "FETCH_HEAD^{commit}"]
-    )
-    if head.returncode:
-        raise ValueError(head.output.strip())
-    return head.output.strip()
+    try:
+        fetch_out = GitRemoteClient(local_gate.ROOT).fetch_ref(
+            RemoteName(remote),
+            RefSpec(f"refs/heads/{branch}"),
+            no_tags=True,
+            quiet=False,
+            end_of_options=True,
+        )
+        if fetch_out.returncode:
+            raise ValueError((fetch_out.stderr or fetch_out.stdout).strip())
+        return GitClient(local_gate.ROOT).resolve_commit(Revision("FETCH_HEAD")).value
+    except GitError as exc:
+        raise ValueError(exc.detail) from exc
 
 
 def declared_targets(root: Path) -> list[str]:
@@ -671,16 +681,11 @@ def maybe_emit_v3_proof(
     """
     if not proof_v3_pilot.policy_has_v3_surfaces(repo_root):
         return None
-    head_probe = run_captured(
-        ["git", "-c", "safe.directory=*", "--no-optional-locks", "rev-parse", "HEAD"],
-        cwd=repo_root,
-        capture_stdout=True,
-        capture_stderr=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    if head_probe.returncode != 0 or head_probe.stdout.strip() != head_sha:
+    try:
+        actual_head = GitClient.for_attestation(repo_root).rev_parse(Revision("HEAD"))
+    except (GitError, OSError):
+        return None
+    if actual_head != head_sha:
         return None
     surfaces = proof_v3_pilot.select_surfaces_for_push(
         rust_unchanged=rust_unchanged,

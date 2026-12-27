@@ -6,6 +6,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -222,13 +223,31 @@ def test_merge_group_uses_base_head_range_and_falls_back_to_head_parent(
 ) -> None:
     calls: list[list[str]] = []
 
-    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        calls.append(cmd)
+    def fake_run(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
         return subprocess.CompletedProcess(
-            cmd, 0, stdout=".claude/skills/foo/SKILL.md\ntests/test_foo.py\n", stderr=""
+            list(cmd),
+            0,
+            stdout=".claude/skills/foo/SKILL.md\ntests/test_foo.py\n",
+            stderr="",
         )
 
-    monkeypatch.setattr(MODULE, "run_captured", fake_run)
+    from _tools import (
+        GitClient,
+        GitOptions,
+        OptionalLocks,
+        from_completed_process_runner,
+    )
+
+    monkeypatch.setattr(
+        MODULE,
+        "_git_client",
+        lambda: GitClient(
+            Path.cwd(),
+            GitOptions(locks=OptionalLocks.GIT_DEFAULT),
+            transport=from_completed_process_runner(fake_run),
+        ),
+    )
 
     payload_with_base = json.dumps(
         {"merge_group": {"base_sha": BASE_SHA, "head_sha": HEAD_SHA}}
@@ -247,10 +266,25 @@ def test_merge_group_uses_base_head_range_and_falls_back_to_head_parent(
 def test_git_diff_failure_fails_closed_to_none_and_rust_changed_true(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def fail_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        raise subprocess.CalledProcessError(128, cmd)
+    def fail_run(cmd: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        raise subprocess.CalledProcessError(128, list(cmd))
 
-    monkeypatch.setattr(MODULE, "run_captured", fail_run)
+    from _tools import (
+        GitClient,
+        GitOptions,
+        OptionalLocks,
+        from_completed_process_runner,
+    )
+
+    monkeypatch.setattr(
+        MODULE,
+        "_git_client",
+        lambda: GitClient(
+            Path.cwd(),
+            GitOptions(locks=OptionalLocks.GIT_DEFAULT),
+            transport=from_completed_process_runner(fail_run),
+        ),
+    )
 
     payload = json.dumps({"merge_group": {"base_sha": BASE_SHA, "head_sha": HEAD_SHA}})
     paths = MODULE.changed_paths_for_event("merge_group", payload)

@@ -11,12 +11,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
+    GitClient,
+    GitOptions,
+    OptionalLocks,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
-    run_captured,
-)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -184,15 +190,12 @@ class CookRow:
 
 
 def _acceptance() -> int:  # noqa: C901
-    common_result = run_captured(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    common = GitClient(
+        ROOT, GitOptions(locks=OptionalLocks.GIT_DEFAULT)
+    ).git_common_dir(absolute=True)
+    source_root = (
+        common.parent if common is not None and common.name == ".git" else ROOT
     )
-    common = Path(common_result.stdout.strip()).resolve()
-    source_root = common.parent if common.name == ".git" else ROOT
     perf_local = runpy.run_path(str(ROOT / "ci" / "perf_local.py"))
     runner = perf_local["runner_for"](source_root)
     runner_container = runner.container
