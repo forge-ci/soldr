@@ -131,7 +131,10 @@ def test_http_exception_fails_safe_to_hosted() -> None:
     assert decision.lease_eligible is False
     assert json.loads(decision.runs_on) == "ubuntu-24.04"
     assert json.loads(decision.quick_runs_on) == ["self-hosted", "forge-quick"]
-    assert decision.detail == "pool-status-unknown"
+    assert decision.detail == "signal-transport-error"
+    assert decision.outcome is fr.RouteOutcome.SIGNAL_TRANSPORT_ERROR
+    assert decision.signal_probe is not None
+    assert decision.signal_probe.category is fr.SignalProbeCategory.TRANSPORT_ERROR
 
 
 def test_main_unexpected_exception_falls_back_to_hosted(
@@ -298,7 +301,7 @@ def test_main_writes_normalized_github_outputs(
     expected_reason = (
         "pool-unavailable"
         if unavailable is True
-        else ("pool-eligible" if unavailable is False else "pool-status-unknown")
+        else ("pool-eligible" if unavailable is False else "signal-timeout")
     )
     assert _read_outputs(out) == [
         f"eligible={expected_eligible}",
@@ -309,3 +312,208 @@ def test_main_writes_normalized_github_outputs(
         f"lease-fallback={expected_runs_on}",
         f"reason={expected_reason}",
     ]
+
+
+# ---------------------------------------------------------------------------
+# Sanitized Signal outage / HTTP / bad JSON / healthy diagnostics (soldr#5454)
+# ---------------------------------------------------------------------------
+
+
+def test_signal_timeout_surfaces_distinct_category_route_and_owner(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5454: timeout produces distinct typed result and actionable summary."""
+    import urllib.error
+
+    summary = tmp_path / "summary.md"
+    env = {
+        "GITHUB_EVENT_NAME": "push",
+        "FORGE_ORG": ORG,
+        "FORGE_POOL_LABELS": json.dumps(LABELS),
+        "FORGE_QUICK_LABELS": json.dumps(["self-hosted", "forge-quick"]),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+
+    def wrapped_timeout(_org: str) -> object:
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    decision = fr.decide_route(env, fetch_status=wrapped_timeout)
+    out = capsys.readouterr().out
+
+    assert decision.eligible is False
+    assert decision.pool_unavailable is True
+    assert decision.outcome is fr.RouteOutcome.SIGNAL_TIMEOUT
+    assert decision.detail == "signal-timeout"
+    assert decision.selected_route == "hosted (ubuntu-24.04)"
+    assert decision.signal_probe is not None
+    assert decision.signal_probe.category is fr.SignalProbeCategory.TIMEOUT
+    assert decision.signal_probe.http_status is None
+    assert decision.signal_probe.owner == fr.SIGNAL_OPERATORS
+
+    assert "::warning title=route::" in out
+    assert "category=signal-timeout" in out
+    assert "status=n/a" in out
+    assert "selected route=hosted (ubuntu-24.04)" in out
+    assert fr.SIGNAL_OPERATORS in out
+    assert "Signal status unknown" not in out
+
+    md = summary.read_text(encoding="utf-8")
+    assert "Runner Routing Fallback" in md
+    assert "`signal-timeout`" in md
+    assert "hosted (ubuntu-24.04)" in md
+    assert fr.SIGNAL_OPERATORS in md
+
+
+@pytest.mark.parametrize(
+    ("code", "expected_owner"),
+    [
+        (403, fr.SIGNAL_AND_REPO_ADMINS),
+        (429, fr.SIGNAL_OPERATORS),
+        (503, fr.SIGNAL_OPERATORS),
+    ],
+)
+def test_signal_http_rejection_reports_status_owner_and_redacts_credentials(
+    code: int,
+    expected_owner: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5454: HTTP errors include sanitized status/owner and never leak secrets."""
+    import email.message
+    import urllib.error
+
+    secret_token = "ghp_secretRoutingToken987654321"
+    summary = tmp_path / "summary.md"
+    env = {
+        "GITHUB_EVENT_NAME": "push",
+        "FORGE_ORG": ORG,
+        "FORGE_POOL_LABELS": json.dumps(LABELS),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+
+    def reject(_org: str) -> object:
+        headers = email.message.Message()
+        headers["Authorization"] = f"Bearer {secret_token}"
+        raise urllib.error.HTTPError(
+            f"https://signal.forge-ci.com/v1/pool?token={secret_token}",
+            code,
+            f"Denied Bearer {secret_token}",
+            headers,
+            None,
+        )
+
+    decision = fr.decide_route(env, fetch_status=reject)
+    out = capsys.readouterr().out
+    md = summary.read_text(encoding="utf-8")
+
+    assert decision.eligible is False
+    assert decision.pool_unavailable is True
+    assert decision.outcome is fr.RouteOutcome.SIGNAL_HTTP_ERROR
+    assert decision.detail == f"signal-http-{code}"
+    assert decision.signal_probe is not None
+    assert decision.signal_probe.category is fr.SignalProbeCategory.HTTP_ERROR
+    assert decision.signal_probe.http_status == code
+    assert decision.signal_probe.owner == expected_owner
+
+    assert f"category=signal-http-error, status=HTTP {code}" in out
+    assert "selected route=hosted (ubuntu-24.04)" in out
+    assert expected_owner in out
+    assert secret_token not in out
+    assert secret_token not in md
+    assert secret_token not in decision.detail
+
+
+def test_signal_bad_json_and_malformed_payload_are_distinct(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5454: bad JSON vs malformed Signal schema produce distinct typed results."""
+    summary = tmp_path / "summary.md"
+    env = {
+        "GITHUB_EVENT_NAME": "push",
+        "FORGE_ORG": ORG,
+        "FORGE_POOL_LABELS": json.dumps(LABELS),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+
+    # Bad JSON via urlopen returning HTML gateway page.
+    monkeypatch.setattr(
+        fr,
+        "urlopen",
+        lambda *_args, **_kwargs: io.BytesIO(b"<html>502 Bad Gateway</html>"),
+    )
+    bad_json = fr.decide_route(env)
+    out_json = capsys.readouterr().out
+    assert bad_json.outcome is fr.RouteOutcome.SIGNAL_INVALID_JSON
+    assert bad_json.detail == "signal-invalid-json"
+    assert bad_json.signal_probe is not None
+    assert bad_json.signal_probe.category is fr.SignalProbeCategory.INVALID_JSON
+    assert "category=signal-invalid-json" in out_json
+
+    # Valid JSON but malformed Signal schema.
+    malformed = fr.decide_route(
+        env, fetch_status=lambda _org: {"schema": "wrong-schema", "version": 99}
+    )
+    out_malformed = capsys.readouterr().out
+    assert malformed.outcome is fr.RouteOutcome.SIGNAL_MALFORMED_RESPONSE
+    assert malformed.detail == "signal-malformed-response"
+    assert malformed.signal_probe is not None
+    assert malformed.signal_probe.category is fr.SignalProbeCategory.MALFORMED_RESPONSE
+    assert malformed.signal_probe.http_status == 200
+    assert "category=signal-malformed-response, status=HTTP 200" in out_malformed
+
+
+def test_healthy_routing_emits_no_warning_and_typed_healthy_probe(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5454: healthy Signal probe stays quiet and reports pool route."""
+    summary = tmp_path / "summary.md"
+    env = {
+        "GITHUB_EVENT_NAME": "push",
+        "FORGE_ORG": ORG,
+        "FORGE_POOL_LABELS": json.dumps(LABELS),
+        "FORGE_POOL_LEASE_CLASS": "linux-x64-large",
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    decision = fr.decide_route(env, fetch_status=lambda _org: _healthy_status())
+    out = capsys.readouterr().out
+
+    assert decision.eligible is True
+    assert decision.pool_unavailable is False
+    assert decision.outcome is fr.RouteOutcome.POOL_ELIGIBLE
+    assert decision.detail == "pool-eligible"
+    assert decision.signal_probe is not None
+    assert decision.signal_probe.category is fr.SignalProbeCategory.HEALTHY
+    assert decision.selected_route == f"pool ({json.dumps(LABELS)})"
+    assert "::warning" not in out
+    assert not summary.exists()
+
+
+def test_main_route_error_redacts_embedded_credentials(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out_file = tmp_path / "out"
+    summary_file = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+    monkeypatch.setattr(
+        fr,
+        "decide_route",
+        lambda _env: (_ for _ in ()).throw(
+            RuntimeError(
+                "auth failed with Bearer super_secret_token and "
+                "https://user:pass@signal.forge-ci.com/v1/pool?token=abc123"
+            )
+        ),
+    )
+    assert fr.main() == 0
+    stdout = capsys.readouterr().out
+    summary = summary_file.read_text(encoding="utf-8")
+    for text in (stdout, summary):
+        assert "super_secret_token" not in text
+        assert "user:pass" not in text
+        assert "abc123" not in text
+        assert "<redacted>" in text

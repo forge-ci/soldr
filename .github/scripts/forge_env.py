@@ -42,6 +42,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import http.client
 import json
@@ -185,6 +186,60 @@ class ForgeAction(Enum):
     RELEASE = "release"
 
 
+class LeaseOperation(Enum):
+    STALE_LEASE_CLEANUP = "stale-lease-cleanup"
+    LEASE_ACQUIRE = "lease-acquire"
+    RELEASE_LEASE_CLEANUP = "release-lease-cleanup"
+
+
+class LeaseCleanupStatus(Enum):
+    REMOVED = "removed"
+    ALREADY_ABSENT = "already-absent"
+    FAILED = "failed"
+
+
+class LeaseAttemptStatus(Enum):
+    ACQUIRED = "acquired"
+    BUSY = "busy"
+    CLEANUP_FAILED = "cleanup-failed"
+
+
+class SlotAcquisitionOutcome(Enum):
+    ACQUIRED = "acquired"
+    DISABLED = "disabled"
+    NO_NODE_CACHE = "no-node-cache"
+    TEMP_CACHE_ROOT = "temp-cache-root"
+    SLOTS_BUSY = "slots-busy"
+    SLOTS_CLEANUP_FAILED = "slots-cleanup-failed"
+    SLOTS_MIXED_CONTENTION_AND_CLEANUP_FAILED = "slots-busy-and-lease-cleanup-failed"
+
+
+class ReleaseStatus(Enum):
+    NO_ACTIVE_SLOT = "no-active-slot"
+    FINISHED = "finished"
+    CLEANUP_FAILED = "cleanup-failed"
+
+
+class JobStatus(Enum):
+    SUCCESS = "success"
+    OTHER = "other"
+
+
+# stringly: edge
+def parse_job_status(raw: str) -> JobStatus:
+    return JobStatus.SUCCESS if raw.strip().lower() == "success" else JobStatus.OTHER
+
+
+# stringly: edge
+def _lease_op_wire(operation: LeaseOperation) -> str:
+    return operation.value
+
+
+# stringly: edge
+def _lease_cleanup_wire(status: LeaseCleanupStatus) -> str:
+    return status.value
+
+
 # stringly: edge
 def _trust_wire(trust: Trust) -> str:
     return trust.value
@@ -317,10 +372,52 @@ class ForgeContract:
 
 
 @dataclass(frozen=True)
+class LeaseCleanupResult:
+    """Typed outcome of attempting to remove a slot ``.lease`` directory."""
+
+    status: LeaseCleanupStatus
+    operation: LeaseOperation
+    slot: NodeSlotDir
+    lease_path: Path
+    error_type: str | None = None
+    errno_code: int | None = None
+    error_message: str | None = None
+    remediation: str | None = None
+
+
+@dataclass(frozen=True)
+class LeaseAttempt:
+    """Typed result of attempting to acquire one persistent node cache slot."""
+
+    status: LeaseAttemptStatus
+    slot: NodeSlotDir
+    operation: LeaseOperation
+    owner: str | None = None
+    age_seconds: float | None = None
+    cleanup: LeaseCleanupResult | None = None
+    error_type: str | None = None
+    errno_code: int | None = None
+    error_message: str | None = None
+    remediation: str | None = None
+
+
+@dataclass(frozen=True)
 class SlotAcquisition:
     slot: NodeSlotDir | None
     reason: str  # stringly-ok: structured diagnostic reason slug
     warm: bool = False
+    outcome: SlotAcquisitionOutcome = SlotAcquisitionOutcome.ACQUIRED
+    attempts: tuple[LeaseAttempt, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReleaseResult:
+    """Typed outcome of ``forge_env.py release``."""
+
+    status: ReleaseStatus
+    slot: NodeSlotDir | None
+    cache_root: str | None
+    lease_cleanup: LeaseCleanupResult | None
 
 
 @dataclass(frozen=True)
@@ -516,25 +613,303 @@ def zccache_mount_only(env: Mapping[str, str], trust: Trust) -> bool:
     return path.is_dir() and os.access(path, os.W_OK | os.X_OK)
 
 
-def _try_lease(slot: NodeSlotDir, owner: str, now: float) -> bool:
+_CREDENTIAL_REDACT_RE = re.compile(
+    r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]+"
+    r"|\b(?:ghp|ghs|gho|ghu|github_pat)_[A-Za-z0-9_]+"
+    r"|(https?://)[^/\s@]+@"
+)
+
+
+def _sanitize_error_text(raw: str) -> str:
+    cleaned = " ".join(raw.replace("\r", " ").replace("\n", " ").split())
+    return _CREDENTIAL_REDACT_RE.sub(
+        lambda m: f"{m.group(2)}<redacted>@" if m.group(2) else "<redacted>",
+        cleaned,
+    )
+
+
+def _format_os_error(
+    error_type: str | None,
+    errno_code: int | None,
+    error_message: str | None,
+) -> str:
+    label = error_type or "OSError"
+    if errno_code is not None:
+        sym = errno.errorcode.get(errno_code)
+        code_str = f"errno={errno_code}/{sym}" if sym else f"errno={errno_code}"
+        label = f"{label} ({code_str})"
+    if error_message:
+        return f"{label}: {error_message}"
+    return label
+
+
+def _read_lease_owner(lease: Path) -> str | None:
+    try:
+        owner = (lease / "owner").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return _sanitize_error_text(owner) if owner else None
+
+
+def _lease_restore_remediation(
+    slot: NodeSlotDir,
+    lease: Path,
+    exc: OSError,
+    *,
+    owner: str | None = None,
+) -> str:
+    owner_hint = f" (recorded owner: {owner})" if owner else ""
+    fs_hint = (
+        "Remount the runner cache volume read-write or drain this host, "
+        if exc.errno == errno.EROFS
+        else "Fix ownership/permissions on the slot directory on the runner host, "
+    )
+    return (
+        f"Verify no active job owns slot {slot.name}{owner_hint} "
+        f"(check '{lease / 'owner'}'). {fs_hint}"
+        f"then remove '{lease}' safely before returning {slot} to service."
+    )
+
+
+def _remove_lease_dir(
+    slot: NodeSlotDir,
+    *,
+    operation: LeaseOperation,
+) -> LeaseCleanupResult:
+    """Remove ``slot / .lease`` cleanly, distinguishing absent from OS error."""
     lease = slot / LEASE
-    slot.mkdir(parents=True, exist_ok=True)
+    try:
+        if lease.is_symlink() or lease.is_file():
+            lease.unlink()
+        else:
+            shutil.rmtree(lease)
+    except FileNotFoundError:
+        return LeaseCleanupResult(
+            status=LeaseCleanupStatus.ALREADY_ABSENT,
+            operation=operation,
+            slot=slot,
+            lease_path=lease,
+        )
+    except OSError as exc:
+        owner = _read_lease_owner(lease)
+        return LeaseCleanupResult(
+            status=LeaseCleanupStatus.FAILED,
+            operation=operation,
+            slot=slot,
+            lease_path=lease,
+            error_type=type(exc).__name__,
+            errno_code=exc.errno,
+            error_message=_sanitize_error_text(str(exc)),
+            remediation=_lease_restore_remediation(slot, lease, exc, owner=owner),
+        )
+    return LeaseCleanupResult(
+        status=LeaseCleanupStatus.REMOVED,
+        operation=operation,
+        slot=slot,
+        lease_path=lease,
+    )
+
+
+def _lease_acquire_failure(
+    slot: NodeSlotDir,
+    lease: Path,
+    exc: OSError,
+) -> LeaseAttempt:
+    owner = _read_lease_owner(lease)
+    return LeaseAttempt(
+        status=LeaseAttemptStatus.CLEANUP_FAILED,
+        slot=slot,
+        operation=LeaseOperation.LEASE_ACQUIRE,
+        owner=owner,
+        error_type=type(exc).__name__,
+        errno_code=exc.errno,
+        error_message=_sanitize_error_text(str(exc)),
+        remediation=_lease_restore_remediation(slot, lease, exc, owner=owner),
+    )
+
+
+def _retry_absent_lease(slot: NodeSlotDir, lease: Path) -> LeaseAttempt | None:
+    """Retry acquiring ``lease`` once after it vanished concurrently."""
     try:
         lease.mkdir()
     except FileExistsError:
-        try:
-            age = now - lease.stat().st_mtime
-        except FileNotFoundError:
-            return False
-        if age < STALE_SECS:
-            return False
-        shutil.rmtree(lease, ignore_errors=True)
-        try:
-            lease.mkdir()
-        except FileExistsError:
-            return False
-    (lease / "owner").write_text(owner + "\n", encoding="utf-8")
-    return True
+        return LeaseAttempt(
+            status=LeaseAttemptStatus.BUSY,
+            slot=slot,
+            operation=LeaseOperation.LEASE_ACQUIRE,
+            owner=_read_lease_owner(lease),
+        )
+    except OSError as exc:
+        return _lease_acquire_failure(slot, lease, exc)
+    return None
+
+
+def _handle_existing_lease(
+    slot: NodeSlotDir, lease: Path, now: float
+) -> LeaseAttempt | None:
+    """Resolve an existing ``.lease``; return ``None`` iff the slot was claimed."""
+    try:
+        age = now - lease.stat().st_mtime
+    except FileNotFoundError:
+        return _retry_absent_lease(slot, lease)
+    except OSError as exc:
+        return _lease_acquire_failure(slot, lease, exc)
+    if age < STALE_SECS:
+        return LeaseAttempt(
+            status=LeaseAttemptStatus.BUSY,
+            slot=slot,
+            operation=LeaseOperation.LEASE_ACQUIRE,
+            owner=_read_lease_owner(lease),
+            age_seconds=age,
+        )
+    cleanup = _remove_lease_dir(
+        slot,
+        operation=LeaseOperation.STALE_LEASE_CLEANUP,
+    )
+    if cleanup.status is LeaseCleanupStatus.FAILED:
+        return LeaseAttempt(
+            status=LeaseAttemptStatus.CLEANUP_FAILED,
+            slot=slot,
+            operation=LeaseOperation.STALE_LEASE_CLEANUP,
+            owner=_read_lease_owner(lease),
+            age_seconds=age,
+            cleanup=cleanup,
+            error_type=cleanup.error_type,
+            errno_code=cleanup.errno_code,
+            error_message=cleanup.error_message,
+            remediation=cleanup.remediation,
+        )
+    try:
+        lease.mkdir()
+    except FileExistsError:
+        return LeaseAttempt(
+            status=LeaseAttemptStatus.BUSY,
+            slot=slot,
+            operation=LeaseOperation.LEASE_ACQUIRE,
+            owner=_read_lease_owner(lease),
+            cleanup=cleanup,
+        )
+    except OSError as exc:
+        return _lease_acquire_failure(slot, lease, exc)
+    return None
+
+
+def _try_lease(slot: NodeSlotDir, owner: str, now: float) -> LeaseAttempt:
+    lease = slot / LEASE
+    try:
+        slot.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return _lease_acquire_failure(slot, lease, exc)
+    try:
+        lease.mkdir()
+    except FileExistsError:
+        blocked = _handle_existing_lease(slot, lease, now)
+        if blocked is not None:
+            return blocked
+    except OSError as exc:
+        return _lease_acquire_failure(slot, lease, exc)
+    try:
+        (lease / "owner").write_text(owner + "\n", encoding="utf-8")
+    except OSError as exc:
+        return _lease_acquire_failure(slot, lease, exc)
+    return LeaseAttempt(
+        status=LeaseAttemptStatus.ACQUIRED,
+        slot=slot,
+        operation=LeaseOperation.LEASE_ACQUIRE,
+        owner=owner,
+    )
+
+
+def _append_step_summary(env: Mapping[str, str] | None, lines: Sequence[str]) -> None:
+    if not env:
+        return
+    summary_raw = _env_key(env, EnvKey.GITHUB_STEP_SUMMARY).strip()
+    if not summary_raw:
+        return
+    summary_path = Path(summary_raw)
+    try:
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        with summary_path.open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except OSError as exc:
+        print(
+            f"::warning title=forge-env::could not write GITHUB_STEP_SUMMARY: "
+            f"{_sanitize_error_text(str(exc))}"
+        )
+
+
+def _emit_lease_attempt_failure(attempt: LeaseAttempt) -> None:
+    op = _lease_op_wire(attempt.operation)
+    err = _format_os_error(
+        attempt.error_type, attempt.errno_code, attempt.error_message
+    )
+    remediation = attempt.remediation or ""
+    print(
+        f"::warning title=forge-env::{op} failed for slot {attempt.slot} "
+        f"({attempt.slot / LEASE}): {err}. Remediation: {remediation}"
+    )
+
+
+def _emit_slot_acquisition_summary(
+    root: Path,
+    outcome: SlotAcquisitionOutcome,
+    busy_attempts: Sequence[LeaseAttempt],
+    failed_attempts: Sequence[LeaseAttempt],
+    env: Mapping[str, str],
+) -> None:
+    if not failed_attempts:
+        return
+    lines = [
+        "### Forge Node Cache Slot Diagnostics",
+        "",
+        f"- **Cache root**: `{root}`",
+        f"- **Outcome**: `{outcome.value}`",
+        f"- **Active busy slots**: {len(busy_attempts)}",
+        f"- **Stranded / cleanup-failed slots**: {len(failed_attempts)}",
+        "",
+        "| Slot | Operation | Error | Safe Restoration |",
+        "| --- | --- | --- | --- |",
+    ]
+    for item in failed_attempts:
+        op = _lease_op_wire(item.operation)
+        err = _format_os_error(item.error_type, item.errno_code, item.error_message)
+        rem = item.remediation or ""
+        lines.append(f"| `{item.slot}` | `{op}` | {err} | {rem} |")
+    lines.append("")
+    _append_step_summary(env, lines)
+
+
+def _emit_release_cleanup_failure(
+    cleanup: LeaseCleanupResult,
+    environment: Mapping[str, str] | None,
+    *,
+    cache_root: str,
+) -> None:
+    op = _lease_op_wire(cleanup.operation)
+    err = _format_os_error(
+        cleanup.error_type, cleanup.errno_code, cleanup.error_message
+    )
+    remediation = cleanup.remediation or ""
+    print(
+        f"::warning title=forge-env::{op} failed for slot {cleanup.slot} "
+        f"(root={cache_root}, lease={cleanup.lease_path}): {err}. "
+        f"Slot lease remains stranded and unusable. Remediation: {remediation}"
+    )
+    _append_step_summary(
+        environment,
+        [
+            "### Forge Node Cache Lease Cleanup Failed",
+            "",
+            f"- **Operation**: `{op}`",
+            f"- **Slot**: `{cleanup.slot}`",
+            f"- **Lease path**: `{cleanup.lease_path}`",
+            f"- **Cache root**: `{cache_root}`",
+            f"- **Status**: `{_lease_cleanup_wire(cleanup.status)}` (not finished)",
+            f"- **Error**: {err}",
+            f"- **Safe restoration**: {remediation}",
+            "",
+        ],
+    )
 
 
 def _link(link: Path, dest: Path) -> None:
@@ -769,6 +1144,88 @@ def _reuse_dylint(
     return False
 
 
+def _acquire_leased_slot(root: Path, env: Mapping[str, str]) -> SlotAcquisition:
+    """Acquire one of ``SLOTS`` leased cache directories under ``root``."""
+    owner = (
+        f"{_env_key(env, EnvKey.GITHUB_RUN_ID, '?')}/"
+        f"{_env_key(env, ForgeEnvKey.GITHUB_JOB, '?')}"
+    )
+    now = time.time()
+    recorded: list[LeaseAttempt] = []
+    slot: NodeSlotDir | None = None
+    for i in range(SLOTS):
+        candidate = NodeSlotDir(root / f"slot-{i}")
+        attempt = _try_lease(candidate, owner, now)
+        recorded.append(attempt)
+        if attempt.status is LeaseAttemptStatus.ACQUIRED:
+            slot = candidate
+            break
+    attempts = tuple(recorded)
+    failed_attempts = tuple(
+        item for item in attempts if item.status is LeaseAttemptStatus.CLEANUP_FAILED
+    )
+    busy_attempts = tuple(
+        item for item in attempts if item.status is LeaseAttemptStatus.BUSY
+    )
+    for failed in failed_attempts:
+        _emit_lease_attempt_failure(failed)
+    if slot is not None:
+        if failed_attempts:
+            _emit_slot_acquisition_summary(
+                root,
+                SlotAcquisitionOutcome.ACQUIRED,
+                busy_attempts,
+                failed_attempts,
+                env,
+            )
+        print(f"forge_env: leased {slot}")
+        return SlotAcquisition(
+            slot=slot,
+            reason="node-leased-slot",
+            outcome=SlotAcquisitionOutcome.ACQUIRED,
+            attempts=attempts,
+        )
+    if failed_attempts and busy_attempts:
+        outcome = SlotAcquisitionOutcome.SLOTS_MIXED_CONTENTION_AND_CLEANUP_FAILED
+        print(
+            f"::warning title=forge-env::no slot acquired under {root}: "
+            f"{len(busy_attempts)} actively busy, {len(failed_attempts)} "
+            f"stranded by lease cleanup failure -- falling back to actions/cache"
+        )
+        _emit_slot_acquisition_summary(
+            root, outcome, busy_attempts, failed_attempts, env
+        )
+        return SlotAcquisition(
+            None,
+            "slots-busy-and-lease-cleanup-failed",
+            outcome=outcome,
+            attempts=attempts,
+        )
+    if failed_attempts:
+        outcome = SlotAcquisitionOutcome.SLOTS_CLEANUP_FAILED
+        print(
+            f"::warning title=forge-env::no slot acquired under {root}: "
+            f"all {len(failed_attempts)} slot(s) stranded by lease cleanup "
+            f"failure (not active contention) -- falling back to actions/cache"
+        )
+        _emit_slot_acquisition_summary(
+            root, outcome, busy_attempts, failed_attempts, env
+        )
+        return SlotAcquisition(
+            None,
+            "slots-lease-cleanup-failed",
+            outcome=outcome,
+            attempts=attempts,
+        )
+    print(f"forge_env: all {SLOTS} slots under {root} busy -- using actions/cache")
+    return SlotAcquisition(
+        None,
+        "slots-busy",
+        outcome=SlotAcquisitionOutcome.SLOTS_BUSY,
+        attempts=attempts,
+    )
+
+
 def _acquire_node_slot(
     env: Mapping[str, str],
     target: str,
@@ -785,7 +1242,11 @@ def _acquire_node_slot(
     pr_clone_slot = (not full_runner_slot) and zccache_mount_only(env, trust)
     runner_slot = full_runner_slot or pr_clone_slot
     if not (cache_enabled or runner_slot):
-        return SlotAcquisition(None, "no-node-cache")
+        return SlotAcquisition(
+            None,
+            "no-node-cache",
+            outcome=SlotAcquisitionOutcome.NO_NODE_CACHE,
+        )
     mount_raw = _env_key(
         env, EnvKey.ZCCACHE_CACHE_DIR if runner_slot else EnvKey.SOLDR_CACHE_DIR
     )
@@ -794,8 +1255,12 @@ def _acquire_node_slot(
     root = shared.base
     if root.is_relative_to(runner_temp.resolve()):
         print(f"forge_env: ignoring temporary cache root {root}")
-        return SlotAcquisition(None, "temp-cache-root")
-    slot: NodeSlotDir | None
+        return SlotAcquisition(
+            None,
+            "temp-cache-root",
+            outcome=SlotAcquisitionOutcome.TEMP_CACHE_ROOT,
+        )
+    attempts: tuple[LeaseAttempt, ...] = ()
     if runner_slot:
         # soldr#5145: slots that share one writable directory share one
         # root-owner.lock that another slot's broker cannot adopt, so such a
@@ -811,31 +1276,23 @@ def _acquire_node_slot(
         reason = "node-pr-zccache-clone" if pr_clone_slot else "node-runner-slot"
         print(f"forge_env: using runner slot {slot}")
     else:
-        owner = (
-            f"{_env_key(env, EnvKey.GITHUB_RUN_ID, '?')}/"
-            f"{_env_key(env, ForgeEnvKey.GITHUB_JOB, '?')}"
-        )
-        now = time.time()
-        slot = next(
-            (
-                NodeSlotDir(root / f"slot-{i}")
-                for i in range(SLOTS)
-                if _try_lease(NodeSlotDir(root / f"slot-{i}"), owner, now)
-            ),
-            None,
-        )
-        if slot is None:
-            print(
-                f"forge_env: all {SLOTS} slots under {root} busy -- using actions/cache"
-            )
-            return SlotAcquisition(None, "slots-busy")
-        reason = "node-leased-slot"
-        print(f"forge_env: leased {slot}")
+        leased = _acquire_leased_slot(root, env)
+        if leased.slot is None:
+            return leased
+        slot = leased.slot
+        reason = leased.reason
+        attempts = leased.attempts
     runner_temp.mkdir(parents=True, exist_ok=True)
     (runner_temp / DYLINT_ATTACHED).unlink(missing_ok=True)
     (runner_temp / STATE_FILE).write_text(str(slot), encoding="utf-8")
     warm = _reuse_dylint(slot, runner_temp, workspace)
-    return SlotAcquisition(slot=slot, reason=reason, warm=warm)
+    return SlotAcquisition(
+        slot=slot,
+        reason=reason,
+        warm=warm,
+        outcome=SlotAcquisitionOutcome.ACQUIRED,
+        attempts=attempts,
+    )
 
 
 def _fallback_candidates(env: Mapping[str, str], trust: Trust) -> list[Path]:
@@ -1005,7 +1462,11 @@ def _probe_impl(
     cache_disabled = (
         env.get("FORGE_CACHE_DISABLE", "").strip() == "1"
     )  # stringly-ok: numeric flag
-    slot_acq = SlotAcquisition(None, "disabled")
+    slot_acq = SlotAcquisition(
+        None,
+        "disabled",
+        outcome=SlotAcquisitionOutcome.DISABLED,
+    )
     if not cache_disabled and forge_ci and trust is not Trust.FORK:
         slot_acq = _acquire_node_slot(
             env,
@@ -1575,12 +2036,39 @@ def check_freshness(env: Mapping[str, str]) -> list[FreshnessRecord]:
     return records
 
 
+def _update_dylint_warm_seal(
+    slot: NodeSlotDir, attached: Path, *, success: bool
+) -> None:
+    if success and attached.is_file():
+        if not _dylint_pair_populated(slot / "dylint-trees"):
+            print(
+                "::warning::forge_env: skipping .warm seal because Dylint "
+                "libraries/target pair is incomplete (soldr#4661)"
+            )
+            return
+        try:
+            inventory = _dylint_inventory(slot)
+        except OSError as exc:
+            print(f"::warning::forge_env: could not seal Dylint trees: {exc}")
+            return
+        pending = slot / f".warm-{uuid4().hex}.incoming"
+        try:
+            pending.write_text(inventory, encoding="utf-8")
+            pending.replace(slot / WARM)
+        finally:
+            pending.unlink(missing_ok=True)
+    elif not success and (slot / WARM).is_file() and not _dylint_cache_hit(slot):
+        # Preserve .warm when Dylint trees remained intact across a
+        # cancelled/timed-out job, but drop it if the run mutated/cleared them.
+        (slot / WARM).unlink(missing_ok=True)
+
+
 def release(
     runner_temp: Path,
     *,
     success: bool = False,
     env: Mapping[str, str] | None = None,
-) -> None:
+) -> ReleaseResult:
     rt = RunnerTempDir(runner_temp)
     fallback = rt / FALLBACK_STATE_FILE
     if fallback.is_file():
@@ -1591,38 +2079,40 @@ def release(
             fallback.unlink()
     state = rt / STATE_FILE
     if not state.is_file():
-        return
+        return ReleaseResult(
+            status=ReleaseStatus.NO_ACTIVE_SLOT,
+            slot=None,
+            cache_root=None,
+            lease_cleanup=None,
+        )
     slot = NodeSlotDir(Path(state.read_text(encoding="utf-8").strip()))
     attached = rt / DYLINT_ATTACHED
+    lease_cleanup: LeaseCleanupResult | None = None
     try:
-        if success and attached.is_file():
-            if not _dylint_pair_populated(slot / "dylint-trees"):
-                print(
-                    "::warning::forge_env: skipping .warm seal because Dylint "
-                    "libraries/target pair is incomplete (soldr#4661)"
-                )
-            else:
-                try:
-                    inventory = _dylint_inventory(slot)
-                except OSError as exc:
-                    print(f"::warning::forge_env: could not seal Dylint trees: {exc}")
-                else:
-                    pending = slot / f".warm-{uuid4().hex}.incoming"
-                    try:
-                        pending.write_text(inventory, encoding="utf-8")
-                        pending.replace(slot / WARM)
-                    finally:
-                        pending.unlink(missing_ok=True)
-        elif not success and (slot / WARM).is_file() and not _dylint_cache_hit(slot):
-            # Preserve .warm when Dylint trees remained intact across a
-            # cancelled/timed-out job, but drop it if the run mutated/cleared them.
-            (slot / WARM).unlink(missing_ok=True)
+        _update_dylint_warm_seal(slot, attached, success=success)
     finally:
-        shutil.rmtree(slot / LEASE, ignore_errors=True)
+        lease_cleanup = _remove_lease_dir(
+            slot,
+            operation=LeaseOperation.RELEASE_LEASE_CLEANUP,
+        )
         attached.unlink(missing_ok=True)
-        state.unlink()
+        state.unlink(missing_ok=True)
     cache_root = (env or {}).get("FORGE_CACHE_ROOT", str(slot / "host-ci"))
+    if lease_cleanup.status is LeaseCleanupStatus.FAILED:
+        _emit_release_cleanup_failure(lease_cleanup, env, cache_root=cache_root)
+        return ReleaseResult(
+            status=ReleaseStatus.CLEANUP_FAILED,
+            slot=slot,
+            cache_root=cache_root,
+            lease_cleanup=lease_cleanup,
+        )
     print(f"forge_env: finished {slot} (root={cache_root})")
+    return ReleaseResult(
+        status=ReleaseStatus.FINISHED,
+        slot=slot,
+        cache_root=cache_root,
+        lease_cleanup=lease_cleanup,
+    )
 
 
 _JIT_SUFFIX_RE = re.compile(r"-jit-[0-9a-f]+$", re.IGNORECASE)
@@ -1806,6 +2296,18 @@ def parse_cli_args(parser: argparse.ArgumentParser, argv: list[str]) -> _CliArgs
     )
 
 
+def _run_release(args: _CliArgs, env: Mapping[str, str]) -> int:
+    job_status = parse_job_status(
+        env.get("FORGE_JOB_STATUS") or env.get("FORGE_NODE_CACHE_JOB_STATUS", "")
+    )
+    release_result = release(
+        _resolve_runner_temp(args.runner_temp, env),
+        success=(job_status is JobStatus.SUCCESS),
+        env=_env.child_env(env),
+    )
+    return 1 if release_result.status is ReleaseStatus.CLEANUP_FAILED else 0
+
+
 def main(argv: list[str]) -> int:
     parser = _build_parser()
     args = parse_cli_args(parser, argv)
@@ -1831,14 +2333,7 @@ def main(argv: list[str]) -> int:
         case ForgeAction.SCOPE_VERSION:
             scope_version(env, workspace)
         case ForgeAction.RELEASE:
-            job_status = env.get("FORGE_JOB_STATUS") or env.get(
-                "FORGE_NODE_CACHE_JOB_STATUS", ""
-            )
-            release(
-                _resolve_runner_temp(args.runner_temp, env),
-                success=(job_status == "success"),
-                env=_env.child_env(env),
-            )
+            return _run_release(args, env)
         case ForgeAction.CLEANUP_STAGE:
             cleanup_stage(workspace)
         case ForgeAction.ATTACH:
