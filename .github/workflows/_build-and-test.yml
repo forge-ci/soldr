@@ -127,6 +127,16 @@ jobs:
         if: runner.os == 'Windows'
         uses: ./.github/actions/windows-long-paths
 
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          enable-cache: false
+
       # Make room before toolchain/cache hydration and archive extraction.
       - name: Reclaim unused hosted Linux SDKs
         # Hosted-image housekeeping; a forge-pool container has neither the
@@ -529,20 +539,23 @@ jobs:
           install -D "${GITHUB_WORKSPACE}/target/${{ inputs.target }}/debug/soldr" \
             "${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
 
-      # soldr#5474: verify bootstrap soldr and source forge-pins.json resolve
-      # the same Forge codegen plugin SHA-256 before ci-test starts; a split
-      # (e.g. 34a56b01 vs 845ee723) rewrites SOLDR_CODEGEN_IDENTITY and busts
-      # every Cargo dep-info and zccache rustc key.
+      # soldr#5474 / soldr#5575: verify bootstrap soldr and source forge-pins.json
+      # resolve the same Forge codegen plugin SHA-256 before ci-test starts; a
+      # split (e.g. 34a56b01 vs 845ee723) rewrites SOLDR_CODEGEN_IDENTITY and
+      # busts every Cargo dep-info and zccache rustc key. Remains non-strict
+      # until soldr 0.9.70 is published and Dell bootstrap binaries align on
+      # Forge v0.2.3 (soldr#5575).
       - name: Check Forge codegen plugin alignment (soldr#5474)
         if: steps.shared_source_driver.outcome != 'success'
         shell: bash
         run: |
           soldr rustc -vV > "${{ runner.temp }}/bootstrap-rustc-vV.txt"
-          python3 .github/scripts/check_codegen_plugin_alignment.py \
+          uv run --no-project --python 3.13 python .github/scripts/check_codegen_plugin_alignment.py \
             --bootstrap-log "$SOLDR_CACHE_DIR/logs/bootstrap-driver-build.log" \
             --forge-pins crates/soldr-fetch/src/fetch/forge-pins.json \
             --target "${{ inputs.target }}" \
-            --rustc-version-file "${{ runner.temp }}/bootstrap-rustc-vV.txt"
+            --rustc-version-file "${{ runner.temp }}/bootstrap-rustc-vV.txt" \
+            --json-out "$SOLDR_CACHE_DIR/logs/codegen-plugin-alignment.json"
 
       # soldr#2901: the manifests and the RESOLVED feature tree must both
       # agree that zccache's `cli` (and everything it expands to) is off. A
@@ -917,14 +930,16 @@ jobs:
             --json-out "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json" \
             --verbose
 
-      # soldr#5476: warm compile-budget (<60s) and third-party zccache hit-rate
-      # (>=95%) diagnostic gate. Runs in report-only mode until #5472-#5475 land,
-      # with `--enforce` ready for strict gating once warm compile hits budget.
+      # soldr#5476 / soldr#5575: warm compile-budget (<60s) and third-party
+      # zccache hit-rate (>=95%) diagnostic gate. Runs in report-only mode until
+      # soldr 0.9.70 ships, Dell bootstrap binaries align on Forge v0.2.3, and a
+      # warm main run confirms budget compliance, with `--mode enforce` ready
+      # for strict gating (soldr#5575).
       - name: Check warm compile budget and zccache hit rate (soldr#5476, report-only)
         if: always()
         shell: bash
         run: |
-          python3 .github/scripts/check_compile_cache_budget.py \
+          uv run --no-project --python 3.13 python .github/scripts/check_compile_cache_budget.py \
             --summary-json "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json" \
             --build-log "$SOLDR_CACHE_DIR/logs/driver-build.log" \
             --ci-test-log "$SOLDR_CACHE_DIR/logs/ci-test.log" \

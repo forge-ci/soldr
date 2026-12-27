@@ -329,36 +329,37 @@ jobs:
     assert guard.unpinned_jobs(tmp_path) == {guard.JobRef("two.yml", "unpinned")}
 
 
-# ---------------------------- the baseline is honest ---------------------------
+# ---------------------------- zero unpinned baseline ---------------------------
 
 
-def test_baseline_matches_the_repository_exactly(guard):
-    """Both directions, or the list rots.
-
-    An unlisted unpinned job is the release bug walking back in. A listed job
-    that has since been pinned makes the baseline a record of solved problems,
-    and the next reader cannot tell which entries still mean anything.
-    """
-    found = guard.unpinned_jobs(guard.WORKFLOW_DIR)
-    assert found - guard.BASELINE == set(), "unpinned job missing from BASELINE"
-    assert guard.BASELINE - found == set(), "BASELINE entry is no longer unpinned"
+def test_repository_has_zero_unpinned_jobs(guard):
+    """soldr#5550: every workflow job running repo Python pins its interpreter."""
+    assert guard.unpinned_jobs(guard.WORKFLOW_DIR) == set()
 
 
-def test_baseline_entries_name_workflows_that_exist(guard):
-    """A renamed or deleted workflow must not leave a silent entry behind."""
-    for workflow in {entry.workflow for entry in guard.BASELINE}:
-        assert (guard.WORKFLOW_DIR / workflow).is_file(), (
-            f"BASELINE names {workflow}, which does not exist"
-        )
+def test_baseline_is_retired(guard):
+    """soldr#5550 (BR-6): once burned to 0, BASELINE must be retired."""
+    assert not hasattr(guard, "BASELINE")
+
+
+def test_cross_build_does_not_rely_on_ambient_uv(guard):
+    """soldr#5550: _ci-cross-build-linux.yml must not invoke uv without setup-uv."""
+    import yaml
+
+    doc = yaml.safe_load(
+        (guard.WORKFLOW_DIR / "_ci-cross-build-linux.yml").read_text(encoding="utf-8")
+    )
+    assert guard.uv_is_installed_before_use(doc["jobs"]["cross-build"])
 
 
 # --------------------------------- exit codes ----------------------------------
 
 
-def test_main_passes_when_only_baselined_jobs_are_unpinned(guard, monkeypatch):
+def test_main_passes_when_repository_has_zero_unpinned_jobs(guard, monkeypatch, capsys):
     # main() parses the real sys.argv, which under pytest is pytest's own.
     monkeypatch.setattr("sys.argv", ["check"])
     assert guard.main() == 0
+    assert "0 unpinned jobs" in capsys.readouterr().out
 
 
 def test_main_fails_on_a_new_unpinned_job(guard, tmp_path, monkeypatch, capsys):
@@ -448,6 +449,32 @@ def test_a_wrapped_command_is_still_pinned(guard):
     assert wrapped.endswith("py")
     assert backslash + "\n" in wrapped, "fixture lost its line continuation"
     assert guard.unrouted_script_invocations(wrapped) == []
+
+
+def test_continuation_with_trailing_space_folds_routed_invocation(guard):
+    """soldr#5550: CONTINUATION_PATTERN must fold backslash + whitespace + newline."""
+    backslash = chr(92)
+    wrapped = "\n".join(
+        [
+            "uv run --no-project --python 3.13 python " + backslash + "   ",
+            "  ci/foo.py",
+        ]
+    )
+    assert guard.unrouted_script_invocations(wrapped) == []
+    assert (
+        guard.uv_script_invocations_missing_option(wrapped, guard.UV_PYTHON_313_PATTERN)
+        == []
+    )
+
+
+def test_literal_backslash_s_is_not_mistaken_for_line_continuation(guard):
+    """soldr#5550: r'\\\\s*\\n\\s*' used to fold literal '\\sss\\n' into one line."""
+    backslash = chr(92)
+    script = (
+        f"uv run --no-project --python 3.13 echo foo{backslash}sss\npython3 ci/bar.py\n"
+    )
+    unrouted = guard.unrouted_script_invocations(script)
+    assert unrouted == ["python3 ci/bar.py"]
 
 
 def test_an_unrelated_routed_call_does_not_cover_a_bare_one(guard, tmp_path):
