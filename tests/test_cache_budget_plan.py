@@ -38,6 +38,7 @@ def _ctx(
     ref: str = "refs/heads/main",
     action: str = "",
     workflow_run_event: str = "",
+    workflow_run_conclusion: str = "",
     is_fork_pr: bool = False,
 ) -> object:
     return PLAN.EventContext(
@@ -46,6 +47,9 @@ def _ctx(
         pr_action=PLAN.parse_pr_action(action),
         workflow_run_event=PLAN.parse_event_kind(workflow_run_event),
         is_fork_pr=is_fork_pr,
+        workflow_run_conclusion=PLAN.parse_workflow_run_conclusion(
+            workflow_run_conclusion
+        ),
     )
 
 
@@ -198,6 +202,33 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
     assert decision.janitor_holders() <= 1, (label, decision)
     expected_run_budget = decision.run_ci_pre and event != "workflow_run"
     assert decision.run_budget is expected_run_budget, (label, decision)
+
+
+@pytest.mark.parametrize(
+    ("label", "workflow_run_event"),
+    [
+        ("workflow-run-main-cancelled", "push"),
+        ("workflow-run-merge-group-cancelled", "merge_group"),
+    ],
+)
+def test_cache_budget_skips_cancelled_workflow_run(
+    label: str, workflow_run_event: str
+) -> None:
+    decision = PLAN.decide_cache_budget(
+        _ctx(
+            "workflow_run",
+            action="completed",
+            workflow_run_event=workflow_run_event,
+            workflow_run_conclusion="cancelled",
+        )
+    )
+    assert decision.run_ci_pre is False, label
+    assert decision.run_janitor is False, label
+    assert decision.run_budget is False, label
+    assert decision.run_queue_sweep is False, label
+    assert decision.run_closed_pr_cleanup is False, label
+    assert decision.summary == "workflow-run-cancelled", label
+    assert decision.janitor_holders() == 0, label
 
 
 @pytest.mark.parametrize(
@@ -367,6 +398,33 @@ def test_cli_writes_expected_outputs_for_workflow_dispatch_and_closed_pr(
     assert lines2["run_closed_pr_cleanup"] == "true"
     assert lines2["run_ci_pre"] == "false"
     assert lines2["run_queue_sweep"] == "false"
+
+    cancelled_file = tmp_path / "cancelled-wf-run.json"
+    cancelled_file.write_text(
+        json.dumps(
+            {
+                "action": "completed",
+                "workflow_run": {
+                    "event": "push",
+                    "head_branch": "main",
+                    "conclusion": "cancelled",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    out3 = tmp_path / "github_output_3"
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_run")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(cancelled_file))
+    assert PLAN.main(["--surface", "cache-budget", "--github-output", str(out3)]) == 0
+    lines3 = dict(
+        line.split("=", 1) for line in out3.read_text(encoding="utf-8").splitlines()
+    )
+    assert lines3["run_ci_pre"] == "false"
+    assert lines3["run_janitor"] == "false"
+    assert lines3["run_budget"] == "false"
+    assert lines3["run_queue_sweep"] == "false"
+    assert lines3["reason"] == "workflow-run-cancelled"
 
 
 def test_cache_budget_plan_script_is_stdlib_only() -> None:

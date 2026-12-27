@@ -43,6 +43,16 @@ on:
     - cron: '17 1,7,13,19 * * *'
   workflow_dispatch:
 
+# soldr#5601: collapse overlapping `workflow_run` sweeps on `main`, rapid
+# feature-branch pushes, and overlapping schedules before `plan` queues on
+# `forge-quick`. Distinct merge-queue runs (`head_branch`), closed PRs
+# (`pr-<N>`), and manual dispatches keep independent, non-cancelling groups so
+# closing PR A never cancels PR B's cache deletion and distinct MQ sweeps never
+# cancel each other.
+concurrency:
+  group: cache-budget-${{ github.event_name }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch) || (github.event_name == 'workflow_dispatch' && github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main') }}
+
 permissions:
   contents: read
   actions: write
@@ -52,10 +62,12 @@ jobs:
   # mutually-exclusive janitor plan in stdlib Python AND resolve 3-tier
   # quick-runs-on (DO forge-quick -> Dell forge-pool -> GitHub hosted last
   # resort) in one container. Skipped on pull_request (closed) so
-  # closed-pr-cleanup runs immediately in 1 single hop without a double queue wait.
+  # closed-pr-cleanup runs immediately in 1 single hop without a double queue
+  # wait, and skipped on cancelled workflow_run completions (which never saved
+  # a new Tier-2 cache generation, soldr#3342).
   plan:
     name: Plan cache maintenance
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request' && github.event.workflow_run.conclusion != 'cancelled' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -65,7 +77,6 @@ jobs:
       run_janitor: ${{ steps.decide.outputs.run_janitor }}
       run_budget: ${{ steps.decide.outputs.run_budget }}
       run_queue_sweep: ${{ steps.decide.outputs.run_queue_sweep }}
-      run_closed_pr_cleanup: ${{ steps.decide.outputs.run_closed_pr_cleanup }}
       quick-runs-on: ${{ steps.route.outputs.quick-runs-on || '"ubuntu-24.04"' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
@@ -102,7 +113,7 @@ jobs:
     uses: ./.github/workflows/ci-pre.yml
     with:
       run-janitor: ${{ needs.plan.outputs.run_janitor == 'true' }}
-      run-budget: ${{ needs.plan.outputs.run_budget != 'false' }}
+      run-budget: ${{ needs.plan.outputs.run_budget == 'true' }}
     permissions:
       contents: read
       actions: write
