@@ -842,3 +842,125 @@ def test_rust_unchanged_fast_path_fail_closed_and_embedded_py_invalidation(
         assert not rust_attest.can_use_rust_unchanged(
             tmp_path, verified_base, "HEAD", check_clean=True
         ), f"RED: editing {embedded} must invalidate rust/all/unchanged"
+
+
+def test_squash_merged_origin_main_restores_rust_unchanged_and_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """soldr#5557: 1-parent squash-merged `origin/main` commits (with zero
+    trailers or invalidated pre-squash trailers) satisfy base verification for
+    `rust/all/unchanged`, while arbitrary unverified topic bases, dirty trees,
+    and Rust/embedded-Python edits still fail closed."""
+    import shutil
+
+    from soldr._process import run_captured
+
+    rust_attest = load_script_module(
+        ROOT / "ci" / "rust_attestation.py", "soldr_rust_attest_5557"
+    )
+    target = "x86_64-unknown-linux-gnu"
+
+    def git(*args: str) -> str:
+        proc = run_captured(
+            ["git", *args],
+            cwd=tmp_path,
+            capture_stdout=True,
+            capture_stderr=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.com")
+    git("config", "commit.gpgsign", "false")
+    (tmp_path / "Cargo.toml").write_text(
+        f'[workspace]\nmembers = []\n[workspace.metadata.soldr]\ntargets = ["{target}"]\n',
+        encoding="utf-8",
+    )
+    shutil.copy2(ROOT / "local-gate.toml", tmp_path / "local-gate.toml")
+    (tmp_path / "src" / "soldr").mkdir(parents=True)
+    for py in rust_attest.WHEEL_BUNDLE_EMBEDDED_PY:
+        (tmp_path / py).write_text("# base\n", encoding="utf-8")
+    (tmp_path / "src" / "soldr" / "__init__.py").write_text(
+        "# init\n", encoding="utf-8"
+    )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("base\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "initial squash (#1)")
+    ancestor_sha = git("rev-parse", "HEAD")
+
+    # Second 1-parent squash commit carrying invalidated pre-squash trailer.
+    (tmp_path / "docs" / "a.md").write_text("squash v2\n", encoding="utf-8")
+    git("add", ".")
+    stale_trailer = (
+        'Ci-Attestation: {"at":1798000000,"gate":"rust/x86_64-unknown-linux-gnu/clippy",'
+        '"host":"linux-x86_64","key":"","lane":"rust",'
+        f'"parents":["{"b" * 40}"],"secs":5,'
+        f'"stamp":"{"0" * 32}","tree":"{"a" * 40}","v":1,"via":"run"}}'
+    )
+    git("commit", "-qm", f"chore: squash (#2)\n\n{stale_trailer}")
+    squash_head = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", squash_head)
+
+    rules = rust_attest.load_rust_lane_rules(tmp_path)
+    assert rules is not None
+
+    # Protected default-branch verification succeeds for squash HEAD and ancestor.
+    v_head = rust_attest.verify_base_trust(tmp_path, squash_head, [target], rules=rules)
+    assert v_head.trust is rust_attest.BaseTrustKind.PROTECTED_DEFAULT_BRANCH
+    assert v_head.ref_name == "refs/remotes/origin/main"
+    assert rust_attest.base_has_valid_rust_attestation(
+        tmp_path, squash_head, [target], rules=rules
+    )
+    v_anc = rust_attest.verify_base_trust(tmp_path, ancestor_sha, [target], rules=rules)
+    assert v_anc.trust is rust_attest.BaseTrustKind.PROTECTED_DEFAULT_BRANCH
+
+    # GREEN: docs + non-embedded Python PR based on squash-merged origin/main.
+    git("checkout", "-qb", "pr-docs")
+    (tmp_path / "docs" / "a.md").write_text("pr docs\n", encoding="utf-8")
+    (tmp_path / "src" / "soldr" / "__init__.py").write_text("# pr\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "docs update")
+    assert rust_attest.can_use_rust_unchanged(
+        tmp_path, "origin/main", "HEAD", check_clean=True
+    )
+
+    # RED: dirty worktree fails closed.
+    (tmp_path / "docs" / "a.md").write_text("dirty\n", encoding="utf-8")
+    assert not rust_attest.can_use_rust_unchanged(
+        tmp_path, "origin/main", "HEAD", check_clean=True
+    )
+    git("checkout", "--", "docs/a.md")
+
+    # RED: arbitrary unverified topic branch base fails closed even with origin/main present.
+    git("checkout", "-qb", "unverified-topic", squash_head)
+    (tmp_path / "Cargo.toml").write_text(
+        f'[workspace]\nmembers = []\n# unverified\n[workspace.metadata.soldr]\ntargets = ["{target}"]\n',
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("commit", "-qm", "unverified rust commit")
+    topic_base = git("rev-parse", "HEAD")
+    git("checkout", "-qb", "stacked-on-topic")
+    (tmp_path / "docs" / "a.md").write_text("stacked\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "stacked docs")
+    v_topic = rust_attest.verify_base_trust(tmp_path, topic_base, [target], rules=rules)
+    assert v_topic.trust is rust_attest.BaseTrustKind.UNVERIFIED
+    assert not rust_attest.can_use_rust_unchanged(
+        tmp_path, topic_base, "HEAD", check_clean=True
+    )
+
+    # RED: editing ANY embedded wheel_bundle.rs Python file on squash-merged origin/main fails closed.
+    for idx, embedded in enumerate(rust_attest.WHEEL_BUNDLE_EMBEDDED_PY):
+        git("checkout", "-q", squash_head)
+        git("checkout", "-qb", f"squash-edit-embedded-{idx}")
+        (tmp_path / embedded).write_text("# edited\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-qm", f"edit {embedded}")
+        assert not rust_attest.can_use_rust_unchanged(
+            tmp_path, "origin/main", "HEAD", check_clean=True
+        ), f"RED: editing {embedded} on squash-merged origin/main must fail closed"

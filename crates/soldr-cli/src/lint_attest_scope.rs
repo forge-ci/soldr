@@ -433,6 +433,20 @@ fn git_stdout(root: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+fn git_succeeds(root: &Path, args: &[&str]) -> bool {
+    let mut cmd =
+        crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe).into_command();
+    cmd.current_dir(root)
+        .args(["-c", "safe.directory=*", "--no-optional-locks"])
+        .args(args);
+    crate::core::command_output_with_timeout_duration(
+        &mut cmd,
+        "attest-plan git",
+        Duration::from_secs(10),
+    )
+    .is_ok_and(|out| out.status.success())
+}
+
 fn worktree_is_clean(root: &Path) -> bool {
     git_stdout(root, &["status", "--porcelain"]).is_some_and(|s| s.trim().is_empty())
 }
@@ -593,27 +607,120 @@ fn verify_base_recursive(
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BaseTrust {
+    /// Base commit (or its verified merge/unchanged lineage) carries valid
+    /// tamper-evident `Ci-Attestation:` trailers for every declared target.
+    CryptographicTrailers,
+    /// Base commit is an ancestor of a fetched protected default branch ref
+    /// (e.g. `refs/remotes/origin/main`), which repository rulesets enforce
+    /// even when squash-merges rewrite tree and parents (soldr#5557).
+    ProtectedDefaultBranch { ref_name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedBase {
+    pub(crate) base_sha: String,
+    pub(crate) trust: BaseTrust,
+}
+
+fn valid_remote_name(raw: Option<&str>) -> Option<&str> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(trimmed)
+}
+
+/// Return candidate fetched remote default-branch refs (never local branches).
+pub(crate) fn protected_default_branch_refs(root: &Path, remote: Option<&str>) -> Vec<String> {
+    let mut remotes = Vec::new();
+    for name in [valid_remote_name(remote), Some("origin")]
+        .into_iter()
+        .flatten()
+    {
+        if !remotes.contains(&name) {
+            remotes.push(name);
+        }
+    }
+    let mut refs = Vec::new();
+    for remote_name in remotes {
+        let prefix = format!("refs/remotes/{remote_name}/");
+        if let Some(sym) = git_stdout(root, &["symbolic-ref", "--quiet", &format!("{prefix}HEAD")])
+        {
+            let resolved = sym.trim();
+            if resolved.starts_with(&prefix) && !refs.iter().any(|r| r == resolved) {
+                refs.push(resolved.to_owned());
+            }
+        }
+        let main_ref = format!("{prefix}main");
+        if !refs.contains(&main_ref) {
+            refs.push(main_ref);
+        }
+    }
+    refs
+}
+
+fn protected_default_branch_match(root: &Path, sha: &str, remote: Option<&str>) -> Option<String> {
+    for ref_name in protected_default_branch_refs(root, remote) {
+        let commit_ref = format!("{ref_name}^{{commit}}");
+        if git_succeeds(root, &["rev-parse", "--verify", "--quiet", &commit_ref])
+            && git_succeeds(root, &["merge-base", "--is-ancestor", sha, &ref_name])
+        {
+            return Some(ref_name);
+        }
+    }
+    None
+}
+
+pub(crate) fn verify_base_trust(
+    root: &Path,
+    base_rev: &str,
+    targets: &[String],
+    rules: &RustLaneRules,
+    remote: Option<&str>,
+) -> Option<VerifiedBase> {
+    if targets.is_empty() {
+        return None;
+    }
+    let sha = git_stdout(
+        root,
+        &["rev-parse", "--verify", &format!("{base_rev}^{{commit}}")],
+    )?
+    .trim()
+    .to_owned();
+    let required: BTreeSet<String> = targets
+        .iter()
+        .flat_map(|t| [format!("rust/{t}/clippy"), format!("rust/{t}/dylint")])
+        .collect();
+    if let Some(verified_sha) = verify_base_recursive(
+        root,
+        &sha,
+        &required,
+        rules,
+        MAX_ANCESTOR_DEPTH,
+        &mut BTreeSet::new(),
+    ) {
+        return Some(VerifiedBase {
+            base_sha: verified_sha,
+            trust: BaseTrust::CryptographicTrailers,
+        });
+    }
+    let ref_name = protected_default_branch_match(root, &sha, remote)?;
+    Some(VerifiedBase {
+        base_sha: sha,
+        trust: BaseTrust::ProtectedDefaultBranch { ref_name },
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn base_has_valid_rust_attestation(
     root: &Path,
     base_sha: &str,
     targets: &[String],
     rules: &RustLaneRules,
 ) -> Option<String> {
-    if targets.is_empty() {
-        return None;
-    }
-    let required: BTreeSet<String> = targets
-        .iter()
-        .flat_map(|t| [format!("rust/{t}/clippy"), format!("rust/{t}/dylint")])
-        .collect();
-    verify_base_recursive(
-        root,
-        base_sha,
-        &required,
-        rules,
-        MAX_ANCESTOR_DEPTH,
-        &mut BTreeSet::new(),
-    )
+    verify_base_trust(root, base_sha, targets, rules, None).map(|v| v.base_sha)
 }
 
 fn workspace_crate_names(root: &Path) -> Option<BTreeSet<String>> {
@@ -744,6 +851,7 @@ pub(crate) fn candidate_base_refs(
 pub(crate) enum RustPlanDecision {
     UnchangedFastPath {
         base_sha: String,
+        trust: BaseTrust,
     },
     Compile {
         cross_dylint_skip_reason: Option<String>,
@@ -756,15 +864,18 @@ pub(crate) fn decide_rust_plan_from_inputs(
     root: &Path,
     changed: &[String],
     rules: Option<&RustLaneRules>,
-    verified_base_sha: Option<String>,
+    verified_base: Option<VerifiedBase>,
     env_cfg: &AttestPlanEnvConfig,
 ) -> RustPlanDecision {
     let kernal_api_changed = changed.iter().any(|p| p.starts_with(KERNAL_API_PREFIX));
     if !env_cfg.full_sweep && !env_cfg.no_skip {
         let zero_rust_inputs = changed.iter().all(|path| !is_rust_input(path, rules));
         if zero_rust_inputs {
-            if let Some(base_sha) = verified_base_sha {
-                return RustPlanDecision::UnchangedFastPath { base_sha };
+            if let Some(verified) = verified_base {
+                return RustPlanDecision::UnchangedFastPath {
+                    base_sha: verified.base_sha,
+                    trust: verified.trust,
+                };
             }
         }
     }
@@ -813,9 +924,15 @@ pub(crate) fn decide_rust_plan(
             .iter()
             .all(|path| !is_rust_input(path, rules.as_ref()))
     {
-        rules
-            .as_ref()
-            .and_then(|r| base_has_valid_rust_attestation(root, &merge_base, targets, r))
+        rules.as_ref().and_then(|r| {
+            verify_base_trust(
+                root,
+                &merge_base,
+                targets,
+                r,
+                env_cfg.push_remote.as_deref(),
+            )
+        })
     } else {
         None
     };

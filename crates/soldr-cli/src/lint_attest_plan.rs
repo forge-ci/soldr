@@ -267,10 +267,16 @@ pub(crate) fn build_plan_with_decision(
     let mut proof_covered_gates = Vec::new();
 
     match decision {
-        scope::RustPlanDecision::UnchangedFastPath { base_sha } => {
+        scope::RustPlanDecision::UnchangedFastPath { base_sha, trust } => {
             required_gates.push(scope::RUST_UNCHANGED_GATE.to_owned());
+            let base_desc = match trust {
+                scope::BaseTrust::CryptographicTrailers => format!("verified base {base_sha}"),
+                scope::BaseTrust::ProtectedDefaultBranch { ref_name } => {
+                    format!("protected base {base_sha} ({ref_name})")
+                }
+            };
             rust_unchanged_reason = Some(format!(
-                "0 Rust/build/include_str! inputs changed vs verified base {base_sha}"
+                "0 Rust/build/include_str! inputs changed vs {base_desc}"
             ));
         }
         scope::RustPlanDecision::Compile {

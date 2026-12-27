@@ -556,7 +556,8 @@ fn green_docs_workflow_and_non_embedded_python_diff_against_verified_base_hits_r
     assert_eq!(
         decision,
         scope::RustPlanDecision::UnchangedFastPath {
-            base_sha: base.clone()
+            base_sha: base.clone(),
+            trust: scope::BaseTrust::CryptographicTrailers,
         }
     );
     let plan = build_plan_with_decision(
@@ -795,4 +796,171 @@ fn plan_requires_rustfmt_for_the_ci_static_gate() {
     );
     let report = evaluate_plan_report(&plan, Vec::new());
     assert!(report.missing_gates.contains(&gate));
+}
+
+fn seed_squash_merged_origin_main(dir: &Path) -> (String, String) {
+    let base1 = seed_git_repo(dir, false);
+    run_git(dir, &["checkout", "-q", "main"]);
+    fs::write(dir.join("docs/notes.md"), "squash commit\n").unwrap();
+    run_git(dir, &["add", "."]);
+    let stale_trailer = make_trailer(
+        "rust/x86_64-unknown-linux-gnu/clippy",
+        &"a".repeat(40),
+        &["b".repeat(40)],
+        "rust",
+    );
+    let squash_msg = format!("feat: squash merged (#999)\n\n{stale_trailer}");
+    run_git(dir, &["commit", "-qm", &squash_msg]);
+    let squash_head = run_git(dir, &["rev-parse", "HEAD"]);
+    run_git(
+        dir,
+        &["update-ref", "refs/remotes/origin/main", &squash_head],
+    );
+    (base1, squash_head)
+}
+
+#[test]
+fn squash_merged_origin_main_triggers_rust_unchanged_fast_path() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let host = "x86_64-unknown-linux-gnu";
+    let (base1, squash_head) = seed_squash_merged_origin_main(dir.path());
+
+    run_git(dir.path(), &["checkout", "-qb", "pr-docs-on-squash-main"]);
+    fs::write(dir.path().join("docs/notes.md"), "pr docs\n").unwrap();
+    fs::write(dir.path().join("src/soldr/__init__.py"), "# pr py\n").unwrap();
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-qm", "docs on squash main"]);
+
+    let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
+    let decision = scope::decide_rust_plan(
+        dir.path(),
+        Some("origin/main"),
+        &ordered,
+        scope::AttestPlanEnvConfig::default(),
+    );
+    assert_eq!(
+        decision,
+        scope::RustPlanDecision::UnchangedFastPath {
+            base_sha: squash_head.clone(),
+            trust: scope::BaseTrust::ProtectedDefaultBranch {
+                ref_name: "refs/remotes/origin/main".into(),
+            },
+        }
+    );
+    let plan = build_plan_with_decision(
+        dir.path(),
+        host,
+        &AttestPlanOptions {
+            base_ref: Some("origin/main".into()),
+            ..Default::default()
+        },
+        ordered.clone(),
+        false,
+        decision,
+    )
+    .unwrap();
+    assert!(plan
+        .rust_unchanged_reason
+        .as_deref()
+        .is_some_and(|r| r.contains("refs/remotes/origin/main")));
+    assert_eq!(plan.required_gates, vec!["rust/all/unchanged"]);
+    assert!(plan
+        .steps
+        .iter()
+        .all(|s| !matches!(s.kind, PlanStepKind::RustCompile | PlanStepKind::Format)));
+
+    let rules = scope::RustLaneRules::load(dir.path()).unwrap();
+    assert_eq!(
+        scope::base_has_valid_rust_attestation(dir.path(), &squash_head, &ordered, &rules),
+        Some(squash_head)
+    );
+    assert_eq!(
+        scope::verify_base_trust(dir.path(), &base1, &ordered, &rules, None),
+        Some(scope::VerifiedBase {
+            base_sha: base1,
+            trust: scope::BaseTrust::ProtectedDefaultBranch {
+                ref_name: "refs/remotes/origin/main".into(),
+            },
+        })
+    );
+}
+
+#[test]
+fn squash_merged_origin_main_fails_closed_on_dirty_topic_and_rust_edits() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let host = "x86_64-unknown-linux-gnu";
+    let (_base1, squash_head) = seed_squash_merged_origin_main(dir.path());
+    let ordered = resolve_ordered_targets(dir.path(), host).unwrap();
+
+    // RED 1: dirty worktree fails closed.
+    run_git(dir.path(), &["checkout", "-qb", "dirty-docs", &squash_head]);
+    fs::write(dir.path().join("docs/notes.md"), "dirty\n").unwrap();
+    assert!(matches!(
+        scope::decide_rust_plan(
+            dir.path(),
+            Some("origin/main"),
+            &ordered,
+            scope::AttestPlanEnvConfig::default(),
+        ),
+        scope::RustPlanDecision::Compile { .. }
+    ));
+    run_git(dir.path(), &["checkout", "--", "docs/notes.md"]);
+
+    // RED 2: arbitrary unverified topic branch base fails closed even when origin/main exists.
+    run_git(
+        dir.path(),
+        &["checkout", "-qb", "unverified-topic-base", &squash_head],
+    );
+    fs::write(
+        dir.path().join("crates/soldr-cli/src/lib.rs"),
+        "pub fn unverified() {}\n",
+    )
+    .unwrap();
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-qm", "unverified rust topic"]);
+    let topic_base = run_git(dir.path(), &["rev-parse", "HEAD"]);
+    run_git(dir.path(), &["checkout", "-qb", "stacked-docs"]);
+    fs::write(dir.path().join("docs/notes.md"), "stacked docs\n").unwrap();
+    run_git(dir.path(), &["add", "."]);
+    run_git(dir.path(), &["commit", "-qm", "stacked docs"]);
+    assert!(matches!(
+        scope::decide_rust_plan(
+            dir.path(),
+            Some(&topic_base),
+            &ordered,
+            scope::AttestPlanEnvConfig::default(),
+        ),
+        scope::RustPlanDecision::Compile { .. }
+    ));
+
+    // RED 3: editing any Rust or embedded Python input on squash-merged origin/main fails closed.
+    for sensitive in [
+        "crates/soldr-cli/src/lib.rs",
+        "src/soldr/_bundle_bins.py",
+        "src/soldr/_process.py",
+        "src/soldr/_env.py",
+        "src/soldr/_env_keys.py",
+    ] {
+        run_git(dir.path(), &["checkout", "-q", &squash_head]);
+        let branch = format!("edit-{}", sensitive.replace(['/', '.'], "-"));
+        run_git(dir.path(), &["checkout", "-qb", &branch]);
+        let full = dir.path().join(sensitive);
+        let mut content = fs::read_to_string(&full).unwrap();
+        content.push_str("\n// modified\n");
+        fs::write(&full, content).unwrap();
+        run_git(dir.path(), &["add", "."]);
+        run_git(dir.path(), &["commit", "-qm", &format!("edit {sensitive}")]);
+        assert!(
+            matches!(
+                scope::decide_rust_plan(
+                    dir.path(),
+                    Some("origin/main"),
+                    &ordered,
+                    scope::AttestPlanEnvConfig::default(),
+                ),
+                scope::RustPlanDecision::Compile { .. }
+            ),
+            "RED: editing {sensitive} on squash-merged origin/main must fail closed"
+        );
+    }
 }

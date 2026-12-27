@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -25,6 +25,9 @@ from push_rust_lint import LintTool, run_rust_lint
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
+    run_captured,
+)
 
 
 class StepStatus(Enum):
@@ -70,6 +73,7 @@ def _lint_tool_wire(tool: LintTool) -> str:
 
 
 GENERAL_LINT_POLICY_GATE = GateId("general", "all", "lint-policy")
+RUST_CI_STATIC_GATE = GateId("rust", "all", "ci-static")
 RUST_UNCHANGED_GATE = GateId("rust", "all", "unchanged")
 PYTHON_RUFF_FORMAT_GATE = GateId("python", "all", "ruff-format")
 PYTHON_RUFF_CHECK_GATE = GateId("python", "all", "ruff-check")
@@ -316,37 +320,80 @@ def _parse_probed_plan(plan_raw: object) -> _ProbedPlan | None:
     )
 
 
-def soldr_supports_attest_plan(_root: Path) -> bool:
-    """Return True when the installed `soldr` binary supports `soldr lint attest-plan`
-    and every command in the generated plan is executable on PATH."""
-    probe = local_gate.run_captured(
-        [
-            "soldr",
-            "lint",
-            "attest-plan",
-            "--python-changed",
-            "--explain-plan",
-            "--format",
-            "json",
-        ]
-    )
-    if probe.returncode != 0:
-        return False
+class AttestPlanProbeOutcome(Enum):
+    """Typed capability-probe result for `soldr lint attest-plan` (soldr#5556)."""
+
+    SUPPORTED = "supported"
+    EXECUTION_FAILED = "execution-failed"
+    INVALID_JSON = "invalid-json"
+    INVALID_SCHEMA = "invalid-schema"
+    MISSING_REQUIRED_GATES = "missing-required-gates"
+    MISSING_PROGRAM = "missing-program"
+
+
+def evaluate_attest_plan_probe(
+    returncode: int,
+    stdout: str,
+    *,
+    which: Callable[[str], str | None] = shutil.which,
+) -> AttestPlanProbeOutcome:
+    """Pure fail-closed evaluation of `soldr lint attest-plan --explain-plan --format json`."""
+    if returncode != 0:
+        return AttestPlanProbeOutcome.EXECUTION_FAILED
     try:
-        plan_raw: object = json.loads(probe.output)
+        plan_raw: object = json.loads(stdout)
     except json.JSONDecodeError:
-        return True
+        return AttestPlanProbeOutcome.INVALID_JSON
     parsed = _parse_probed_plan(plan_raw)
-    if parsed is None:
-        return True
-    if parsed.required_gates is not None:
-        expected_policy_gates = {
-            PYTHON_PY_POLICY_GATE.wire(),
-            PYTHON_LINT_STRINGLY_GATE.wire(),
-        }
-        if not expected_policy_gates <= parsed.required_gates:
-            return False
-    return all(shutil.which(prog) is not None for prog in parsed.step_programs)
+    if parsed is None or parsed.required_gates is None:
+        return AttestPlanProbeOutcome.INVALID_SCHEMA
+    expected_policy_gates = {
+        PYTHON_PY_POLICY_GATE.wire(),
+        PYTHON_LINT_STRINGLY_GATE.wire(),
+    }
+    expected_rust_marker = {
+        RUST_CI_STATIC_GATE.wire(),
+        RUST_UNCHANGED_GATE.wire(),
+    }
+    if not (expected_policy_gates <= parsed.required_gates) or not (
+        expected_rust_marker & parsed.required_gates
+    ):
+        return AttestPlanProbeOutcome.MISSING_REQUIRED_GATES
+    if not all(which(prog) is not None for prog in parsed.step_programs):
+        return AttestPlanProbeOutcome.MISSING_PROGRAM
+    return AttestPlanProbeOutcome.SUPPORTED
+
+
+def soldr_supports_attest_plan(root: Path) -> bool:
+    """Return True when the installed `soldr` binary supports `soldr lint attest-plan`
+    with current policy/Rust gates and every planned command is on PATH (soldr#5556).
+
+    Captures stdout and stderr separately via temp files (PY-003) so stderr notices
+    (such as global-binary delegation banners) never corrupt JSON parsing, and
+    fails closed on any non-zero exit, JSON error, or missing capability gate.
+    """
+    try:
+        probe = run_captured(
+            [
+                "soldr",
+                "lint",
+                "attest-plan",
+                "--python-changed",
+                "--explain-plan",
+                "--format",
+                "json",
+            ],
+            cwd=root,
+            capture_stdout=True,
+            capture_stderr=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    outcome = evaluate_attest_plan_probe(probe.returncode, probe.stdout)
+    return outcome is AttestPlanProbeOutcome.SUPPORTED
 
 
 def _run_legacy_fanout(

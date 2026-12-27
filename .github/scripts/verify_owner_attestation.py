@@ -5,20 +5,24 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import re
 import sys
+import tempfile
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Protocol, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ci"))
-import rust_attestation  # noqa: E402  # pylint: disable=wrong-import-position
 
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
+    run_captured,
+)
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 WARNING = "UNATTESTED: running hosted soldr lint"
@@ -191,6 +195,118 @@ def format_step_summary(report: VerificationReport) -> str:
     return "\n".join(lines) + "\n\n"
 
 
+class RustAttestationLoadSource(Enum):
+    """Where `ci/rust_attestation.py` was loaded from during verification (soldr#5556)."""
+
+    STAGED_CHECKOUT = "staged-checkout"
+    TRUSTED_BASE_BLOB = "trusted-base-blob"
+    UNAVAILABLE = "unavailable"
+
+
+class _RustAttestationModule(Protocol):
+    RUST_UNCHANGED_GATE: str
+
+    def can_use_rust_unchanged(
+        self,
+        repo: Path,
+        base: str,
+        head: str,
+        *,
+        rules_rev: str | None = None,
+        targets: Sequence[str] | None = None,
+        check_clean: bool = False,
+    ) -> bool: ...
+
+
+@dataclass(frozen=True)
+class LoadedRustAttestation:
+    """Typed outcome of loading trusted `ci/rust_attestation.py`."""
+
+    source: RustAttestationLoadSource
+    module: _RustAttestationModule | None = None
+
+
+def _exec_rust_attestation_file(
+    module_name: str, file_path: Path
+) -> _RustAttestationModule | None:
+    spec = importlib.util.spec_from_file_location(module_name, file_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    prev_bytecode = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    prev_module = sys.modules.get(module_name)
+    sys.modules[module_name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except (OSError, ImportError, SyntaxError, ValueError):
+        if prev_module is None:
+            sys.modules.pop(module_name, None)
+        else:
+            sys.modules[module_name] = prev_module
+        return None
+    finally:
+        sys.dont_write_bytecode = prev_bytecode
+    return cast(_RustAttestationModule, mod)
+
+
+def load_rust_attestation(
+    repo: Path, base: str, *, script_root: Path | None = None
+) -> LoadedRustAttestation:
+    """Load `ci/rust_attestation.py` strictly from trusted staged/base sources.
+
+    Under `gh-runner/scripts/remote_gate_verify.py` isolated staging, older
+    snapshots may stage only `.github/scripts/verify_owner_attestation.py` and
+    `src/soldr/{__init__,_env,_env_keys,_process}.py`. Rather than crashing
+    with `ModuleNotFoundError`, fall back to the immutable Git blob at
+    `<base>:ci/rust_attestation.py`, and degrade fail-closed to full Rust
+    gates if unavailable (soldr#5556). Never reads the untrusted PR worktree.
+    """
+    root = (
+        script_root if script_root is not None else Path(__file__).resolve().parents[2]
+    )
+    staged = root / "ci" / "rust_attestation.py"
+    if staged.is_file():
+        loaded = _exec_rust_attestation_file("_soldr_staged_rust_attestation", staged)
+        if loaded is not None:
+            return LoadedRustAttestation(
+                source=RustAttestationLoadSource.STAGED_CHECKOUT,
+                module=loaded,
+            )
+    try:
+        blob = run_captured(
+            [
+                "git",
+                "-c",
+                "safe.directory=*",
+                "--no-optional-locks",
+                "show",
+                f"{base}:ci/rust_attestation.py",
+            ],
+            cwd=repo,
+            capture_stdout=True,
+            capture_stderr=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except OSError:
+        return LoadedRustAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
+    if blob.returncode == 0 and blob.stdout:
+        with tempfile.TemporaryDirectory(prefix="soldr-owner-attest-") as tmpdir:
+            blob_path = Path(tmpdir) / "rust_attestation.py"
+            blob_path.write_text(blob.stdout, encoding="utf-8")
+            loaded = _exec_rust_attestation_file(
+                "_soldr_base_rust_attestation", blob_path
+            )
+        if loaded is not None:
+            return LoadedRustAttestation(
+                source=RustAttestationLoadSource.TRUSTED_BASE_BLOB,
+                module=loaded,
+            )
+    return LoadedRustAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
+
+
 def verify(repo: Path, base: str, head: str) -> list[str]:
     attest = importlib.import_module("ci_lint.attestations")
     proc = importlib.import_module("ci_lint.proc")
@@ -218,20 +334,22 @@ def verify(repo: Path, base: str, head: str) -> list[str]:
         for check in ("clippy", "dylint")
     )
     rust_gates = full_rust_gates
-    if rust_attestation.can_use_rust_unchanged(
+    loaded_rust = load_rust_attestation(repo, base)
+    rust_attest = loaded_rust.module
+    if rust_attest is not None and rust_attest.can_use_rust_unchanged(
         repo,
         base,
         head,
         rules_rev=base,
         targets=sorted_targets,
     ):
-        unchanged_gate = attest.GateDef(rust_attestation.RUST_UNCHANGED_GATE, "rust")
+        unchanged_gate = attest.GateDef(rust_attest.RUST_UNCHANGED_GATE, "rust")
         probe_def = attest.Definition(
             attest.VERSION, (unchanged_gate,), (), "soldr owner lint"
         )
         probe = attest.verify_commit(repo, head, probe_def, max_age_hours={})
         if not probe.malformed and any(
-            status.gate == rust_attestation.RUST_UNCHANGED_GATE
+            status.gate == rust_attest.RUST_UNCHANGED_GATE
             and status.state == attest.VALID
             for status in probe.statuses
         ):
