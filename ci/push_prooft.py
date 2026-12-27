@@ -38,6 +38,60 @@ def emitted_gates(bundle: object) -> set[str]:
     }
 
 
+def emitted_v3_surfaces(bundle: object) -> set[str]:
+    """Extract proven command-surface IDs from a v3 `prooft emit` bundle (soldr#5579)."""
+    if not isinstance(bundle, dict) or bundle.get("v") != 3:
+        return set()
+    records = bundle.get("proofs")
+    if not isinstance(records, list):
+        return set()
+    return {
+        record["surface"]
+        for record in records
+        if isinstance(record, dict) and isinstance(record.get("surface"), str)
+    }
+
+
+def has_valid_v3_proof(root: Path, base: str, head_sha: str) -> bool:
+    """Return True when `head_sha` is validly attested under `Ci-Proof:` v3 dual mode."""
+    import proof_v3_pilot
+
+    if not proof_v3_pilot.policy_has_v3_surfaces(root, rev=base):
+        return False
+    verdict = proof_v3_pilot.verify_commit_dual(root, base, head_sha)
+    return verdict.outcome in (
+        proof_v3_pilot.ProofVerificationOutcome.VERIFIED_V3,
+        proof_v3_pilot.ProofVerificationOutcome.VERIFIED_EXTERNAL_OIDC,
+    )
+
+
+def emit_v3_proof_after_lanes(
+    root: Path,
+    head_sha: str,
+    *,
+    rust_unchanged: bool,
+    python_changed: bool,
+    secs: int,
+) -> bool:
+    """Attach compact `Ci-Proof:` v3 trailer(s) to HEAD after passing lint lanes."""
+    import proof_v3_pilot
+
+    if not proof_v3_pilot.policy_has_v3_surfaces(root):
+        return False
+    surfaces = proof_v3_pilot.select_surfaces_for_push(
+        rust_unchanged=rust_unchanged,
+        python_changed=python_changed,
+    )
+    proof_v3_pilot.emit_commit_proofs(
+        root,
+        surfaces=surfaces,
+        secs=secs,
+        head=head_sha,
+        amend=True,
+    )
+    return True
+
+
 def sign_ci(output: Path) -> int:
     """Sign and verify the lint job's exact, already-tested CI commit."""
     if not _env.get(EnvKey.ACTIONS_ID_TOKEN_REQUEST_URL) or not _env.get(
@@ -230,18 +284,37 @@ def check_emitted(root: Path, sha: str, required: set[str], *, strict: bool) -> 
     return False
 
 
-def read_back(root: Path, sha: str, required: set[str], *, strict: bool) -> bool | None:
-    """Check emitted gates; `None` means a required attestation is missing.
+def read_back(
+    root: Path,
+    sha: str,
+    required: set[str],
+    *,
+    strict: bool,
+    base: str | None = None,
+) -> bool | None:
+    """Check emitted gates (dual v1/v2 `Ci-Attestation:` + v3 `Ci-Proof:`);
+    `None` means a required attestation is missing.
 
     Lanes this run executed must leave a complete attestation: a lane that
     exits 0 yet stamps nothing is a failure, not a warning.
     """
     strict = strict or _env.flag(EnvKey.PUSH_REQUIRE_ATTESTATION)
     try:
-        return check_emitted(root, sha, required, strict=strict)
+        if check_emitted(root, sha, required, strict=strict):
+            return True
     except ValueError as exc:
+        if base is not None and has_valid_v3_proof(root, base, sha):
+            print(
+                f"prooft: verified compact Ci-Proof v3 on {sha[:12]}",
+                flush=True,
+            )
+            return True
         print(f"prooft: {exc}; nothing was pushed", file=sys.stderr)
         return None
+    if base is not None and has_valid_v3_proof(root, base, sha):
+        print(f"prooft: verified compact Ci-Proof v3 on {sha[:12]}", flush=True)
+        return True
+    return False
 
 
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -381,11 +454,8 @@ def main(argv: list[str]) -> int:
     started_fetch = time.monotonic()
     base = _resolve_base_sha(repo.root, args.remote, args.base, fetch_base)
     fetch_secs = time.monotonic() - started_fetch
-    python_gates = (
-        python.PYTHON_LINT
-        if python.python_changed(repo.root, base, before.sha)
-        else (python.PYTHON_UNCHANGED,)
-    )
+    python_changed = bool(python.python_changed(repo.root, base, before.sha))
+    python_gates = python.PYTHON_LINT if python_changed else (python.PYTHON_UNCHANGED,)
     rust_unchanged = can_use_rust_unchanged(
         repo.root, base, before.sha, check_clean=True
     )
@@ -399,7 +469,9 @@ def main(argv: list[str]) -> int:
         }
     )
     required.update(gate.path for gate in python_gates)
-    ran_lanes = bool(required - emitted_gates(repo.emit(before.sha)))
+    ran_lanes = bool(
+        required - emitted_gates(repo.emit(before.sha))
+    ) and not has_valid_v3_proof(repo.root, base, before.sha)
     lane_secs = 0.0
     if ran_lanes:
         started_lanes = time.monotonic()
@@ -432,6 +504,14 @@ def main(argv: list[str]) -> int:
                 )
             )
             return code
+    if ran_lanes:
+        emit_v3_proof_after_lanes(
+            repo.root,
+            repo.commit().sha,
+            rust_unchanged=rust_unchanged,
+            python_changed=python_changed,
+            secs=int(lane_secs),
+        )
     head = repo.commit()
     if (
         not repo.git.is_clean()
@@ -441,7 +521,11 @@ def main(argv: list[str]) -> int:
         raise runner.Refused("repository changed during attestation")
     started_readback = time.monotonic()
     complete = read_back(
-        repo.root, head.sha, required, strict=ran_lanes or args.prove_only
+        repo.root,
+        head.sha,
+        required,
+        strict=ran_lanes or args.prove_only,
+        base=base,
     )
     readback_secs = time.monotonic() - started_readback
     if ran_lanes:

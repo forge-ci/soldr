@@ -1,0 +1,615 @@
+"""RED -> GREEN tests for Phase 3A of forge-ci/soldr#5579 (`Ci-Proof:` v3 pilot).
+
+Verifies byte-for-byte parity with `ci_lint.proof_v3@ddb5b1e6`:
+- `ci-attestations.yml` dual v1/v2 + v3 `domains:` / `surfaces:` schema parsing
+- Compact 1-line `Ci-Proof:` trailer <= 512 B (vs 21-65 lines / ~6.3 KB legacy)
+- Dual verification of v3, legacy v1/v2, stacked-commit Git-DAG inheritance,
+  and squash-merged `origin/main` protected base anchors (#5557)
+- Fail-closed rejection of tampered/malformed trailers, dirty Rust/`Cargo.toml`/
+  `include_str!` edits, `GATE-019` local test-surface stamps, forged fork stamps,
+  and tampered external-PR artifact payloads
+- Safe 2-stage external-contributor OIDC receipt verification
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from conftest import load_script_module
+
+from soldr._process import run_captured
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+TARGET = "x86_64-unknown-linux-gnu"
+BUNDLE_SHA = "ab" * 32
+API_ROOT = "https://api.github.com/repos/forge-ci/soldr"
+
+
+def _git(repo: Path, *args: str) -> str:
+    res = run_captured(["git", *args], cwd=repo, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    return res.stdout.strip()
+
+
+@dataclass(frozen=True)
+class PilotRepo:
+    root: Path
+    base: str
+
+
+@dataclass(frozen=True)
+class ApiReply:
+    status: int
+    body: object
+
+
+class _ApiReplyMap(dict[str, ApiReply]):
+    """URL -> API reply map for external PR tests (PY-002)."""
+
+
+def _init_pilot_repo(tmp_path: Path) -> PilotRepo:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.name", "Pilot Test")
+    _git(repo, "config", "user.email", "pilot@example.test")
+    _git(repo, "config", "commit.gpgsign", "false")
+    shutil.copy2(REPO_ROOT / "ci-attestations.yml", repo / "ci-attestations.yml")
+    shutil.copy2(REPO_ROOT / "local-gate.toml", repo / "local-gate.toml")
+    (repo / "ci").mkdir()
+    shutil.copy2(
+        REPO_ROOT / "ci" / "rust_attestation.py",
+        repo / "ci" / "rust_attestation.py",
+    )
+    (repo / "Cargo.toml").write_text(
+        f'[workspace]\nmembers = ["crates/app"]\n[workspace.metadata.soldr]\ntargets = ["{TARGET}"]\n',
+        encoding="utf-8",
+    )
+    (repo / "crates" / "app" / "src").mkdir(parents=True)
+    (repo / "crates" / "app" / "src" / "lib.rs").write_text(
+        'pub const ENV_PY: &str = include_str!("../../../src/soldr/_env.py");\n'
+        "pub fn version() -> u32 { 1 }\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "soldr").mkdir(parents=True)
+    (repo / "src" / "soldr" / "_env.py").write_text("ENV = 1\n", encoding="utf-8")
+    (repo / "src" / "soldr" / "cli.py").write_text(
+        "def run() -> int:\n    return 0\n", encoding="utf-8"
+    )
+    (repo / "docs").mkdir()
+    (repo / "docs" / "guide.md").write_text("# Guide v1\n", encoding="utf-8")
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yml").write_text(
+        "name: CI\n", encoding="utf-8"
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "base")
+    base = _git(repo, "rev-parse", "HEAD")
+    return PilotRepo(root=repo, base=base)
+
+
+def _commit_files(repo: Path, message: str, files: dict[str, str]) -> str:
+    for rel, content in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _load_pilot(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "ci"))
+    return load_script_module("ci/proof_v3_pilot.py", "soldr_proof_v3_pilot")
+
+
+def _load_verifier():
+    return load_script_module(
+        ".github/scripts/verify_owner_attestation.py",
+        "soldr_verify_owner_attestation_v3",
+    )
+
+
+def test_ci_attestations_yml_parses_cleanly_for_both_v1_and_v3() -> None:
+    attest = pytest.importorskip("ci_lint.attestations")
+    gate_push = pytest.importorskip("ci_lint.gate_push_prooft")
+    text = (REPO_ROOT / "ci-attestations.yml").read_text(encoding="utf-8")
+    loaded = attest.parse_definition(text)
+    assert loaded.findings == [], loaded.findings
+    assert loaded.definition is not None
+    defn = loaded.definition
+    # Legacy v1 gates and jobs stay intact.
+    assert defn.version == 1
+    assert defn.gate("rust/all/ci-static") is not None
+    assert defn.gate("rust/all/unchanged") is not None
+    assert defn.gate("python/all/basedpyright") is not None
+    assert defn.job("ci.yml:lint") is not None
+    # Additive v3 domains and surfaces parse cleanly.
+    policy = defn.proof_policy
+    assert policy is not None
+    assert {dom.name for dom in policy.domains} == {
+        "rust_workspace",
+        "python_static",
+        "workflows",
+        "docs",
+        "repo_all",
+    }
+    assert {surf.name for surf in policy.surfaces} == {
+        "soldr-lint-rust",
+        "soldr-lint-python",
+        "soldr-lint-guards",
+        "soldr-local-gate",
+        "soldr-ci-test",
+    }
+    assert policy.jobs() == ("ci.yml:lint",)
+    assert policy.required_domains_for_job("ci.yml:lint") == (
+        "rust_workspace",
+        "python_static",
+        "repo_all",
+    )
+    assert defn.all_skip_jobs() == ("ci.yml:lint",)
+    # GATE-019: local lanes/gates stay lint-only; soldr-ci-test has no proves-jobs.
+    ci_test_surface = policy.surface("soldr-ci-test")
+    assert ci_test_surface is not None
+    assert ci_test_surface.stage == "test"
+    assert ci_test_surface.proves_jobs == ()
+    assert gate_push.check_gate_019(REPO_ROOT) == []
+
+
+def test_compact_trailer_is_single_line_under_512_bytes_and_matches_ci_lint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proof_v3 = pytest.importorskip("ci_lint.proof_v3")
+    attest = pytest.importorskip("ci_lint.attestations")
+    pilot = _load_pilot(monkeypatch)
+    pilot_repo = _init_pilot_repo(tmp_path)
+    repo, base = pilot_repo.root, pilot_repo.base
+    head = _commit_files(
+        repo,
+        "feat: update rust lib",
+        {"crates/app/src/lib.rs": "pub fn version() -> u32 { 2 }\n"},
+    )
+    loaded = attest.load_definition(repo, rev=base)
+    assert loaded is not None and loaded.definition is not None
+    policy = loaded.definition.proof_policy
+    assert policy is not None
+
+    # Byte-for-byte domain digest parity between offline stdlib helper and ci_lint.proof_v3.
+    for dom_id in pilot.DomainId:
+        dom_def = policy.domain(pilot.domain_id_wire(dom_id))
+        assert dom_def is not None
+        expected = proof_v3.compute_domain_digest(repo, head, dom_def)
+        offline = pilot._compute_domain_digest_offline(repo, head, dom_id)
+        assert offline == expected, dom_id
+
+    now = int(time.time())
+    for surface in (
+        pilot.SurfaceId.SOLDR_LINT_RUST,
+        pilot.SurfaceId.SOLDR_LINT_PYTHON,
+        pilot.SurfaceId.SOLDR_LINT_GUARDS,
+        pilot.SurfaceId.SOLDR_LOCAL_GATE,
+    ):
+        built = pilot.build_compact_proof(
+            repo,
+            head,
+            surface,
+            secs=12,
+            host="linux-x86_64",
+            at=now,
+            policy_rev=base,
+        )
+        trailer = built.trailer_line()
+        assert len(trailer.splitlines()) == 1
+        assert built.byte_length() <= 512, (surface, built.byte_length(), trailer)
+        # Exact byte-for-byte match against ci_lint.proof_v3.make_proof:
+        surf_def = policy.surface(pilot.surface_id_wire(surface))
+        assert surf_def is not None
+        ref = proof_v3.make_proof(
+            surf_def.name,
+            cmd=surf_def.canonical_cmd,
+            domains=tuple(
+                proof_v3.DomainDigest(d.domain, d.digest) for d in built.domains
+            ),
+            tree=built.tree,
+            parents=built.parents,
+            scope=built.scope,
+            secs=built.secs,
+            host=built.host,
+            at=built.at,
+        )
+        assert trailer == ref.trailer()
+        assert attest.parse_trailers(f"msg\n\n{trailer}\n") == []
+        assert attest.unreadable_records(f"msg\n\n{trailer}\n") == ()
+
+
+def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attest = pytest.importorskip("ci_lint.attestations")
+    pilot = _load_pilot(monkeypatch)
+    verifier = _load_verifier()
+    pilot_repo = _init_pilot_repo(tmp_path)
+    repo, base = pilot_repo.root, pilot_repo.base
+    # Mark base as squash-merged origin/main (no trailers on M0, #5557).
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    now = int(time.time())
+
+    # 1. Single-commit v3 proof (soldr-local-gate, 1 line <= 512 B) passes dual verifier.
+    c1 = _commit_files(
+        repo,
+        "c1: rust + python edit",
+        {
+            "crates/app/src/lib.rs": (
+                'pub const ENV_PY: &str = include_str!("../../../src/soldr/_env.py");\n'
+                "pub fn version() -> u32 { 3 }\n"
+            ),
+            "src/soldr/cli.py": "def run() -> int:\n    return 1\n",
+        },
+    )
+    emitted = pilot.emit_commit_proofs(
+        repo,
+        surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
+        secs=11,
+        head=c1,
+        at=now,
+        amend=True,
+        policy_rev=base,
+    )
+    assert len(emitted.trailers) == 1
+    assert emitted.max_trailer_bytes <= 512
+    c1_stamped = emitted.head_sha
+    res_c1 = pilot.verify_commit_dual(repo, base, c1_stamped, now=now)
+    assert res_c1.outcome is pilot.ProofVerificationOutcome.VERIFIED_V3
+    assert verifier.verify(repo, base, c1_stamped, now=now) == []
+
+    # 2. Stacked commit C2 touching ONLY non-embedded Python + docs inherits rust_workspace!
+    c2 = _commit_files(
+        repo,
+        "c2: non-embedded py + docs",
+        {
+            "src/soldr/cli.py": "def run() -> int:\n    return 2\n",
+            "docs/guide.md": "# Guide v2\n",
+        },
+    )
+    emitted_c2 = pilot.emit_commit_proofs(
+        repo,
+        surfaces=pilot.select_surfaces_for_push(
+            rust_unchanged=True, python_changed=True
+        ),
+        secs=4,
+        head=c2,
+        at=now,
+        amend=True,
+        policy_rev=base,
+    )
+    c2_stamped = emitted_c2.head_sha
+    res_c2 = pilot.verify_commit_dual(repo, base, c2_stamped, now=now)
+    assert res_c2.outcome is pilot.ProofVerificationOutcome.VERIFIED_V3
+    assert "rust_workspace" in res_c2.satisfied_domains
+    assert verifier.verify(repo, base, c2_stamped, now=now) == []
+
+    # 3. Squash-merged origin/main base anchor (#5557): docs-only branch off M0
+    # proves only `soldr-lint-guards` (1 line <= 512 B) and inherits rust + python from M0!
+    _git(repo, "checkout", "-q", "-b", "docs-off-squash-main", base)
+    d1 = _commit_files(repo, "docs: clarify guide", {"docs/guide.md": "# Guide v3\n"})
+    emitted_d1 = pilot.emit_commit_proofs(
+        repo,
+        surfaces=pilot.select_surfaces_for_push(
+            rust_unchanged=True, python_changed=False
+        ),
+        secs=2,
+        head=d1,
+        at=now,
+        amend=True,
+        policy_rev=base,
+    )
+    assert len(emitted_d1.trailers) == 1
+    assert emitted_d1.max_trailer_bytes <= 512
+    res_d1 = pilot.verify_commit_dual(repo, base, emitted_d1.head_sha, now=now)
+    assert res_d1.outcome is pilot.ProofVerificationOutcome.VERIFIED_V3
+    assert res_d1.anchor_kind is pilot.AnchorSourceKind.LOCAL_ORIGIN_BASE
+    assert verifier.verify(repo, base, emitted_d1.head_sha, now=now) == []
+
+    # 4. Legacy v1 Ci-Attestation branch off base remains 100% accepted!
+    _git(repo, "checkout", "-q", "-b", "legacy-v1-branch", base)
+    leg = _commit_files(
+        repo,
+        "legacy: update rust",
+        {"crates/app/src/lib.rs": "pub fn version() -> u32 { 9 }\n"},
+    )
+    leg_tree = _git(repo, "rev-parse", f"{leg}^{{tree}}")
+    leg_trailers = [
+        attest.make(
+            gate,
+            tree=leg_tree,
+            parents=(base,),
+            lane=lane,
+            key="",
+            via="run",
+            secs=5,
+            at=now,
+        ).trailer()
+        for gate, lane in (
+            (f"rust/{TARGET}/clippy", "rust"),
+            (f"rust/{TARGET}/dylint", "rust"),
+            ("general/all/lint-policy", "rust"),
+            ("python/all/unchanged", "py-static"),
+        )
+    ]
+    _git(
+        repo,
+        "commit",
+        "--amend",
+        "-qm",
+        "legacy: update rust\n\n" + "\n".join(leg_trailers),
+    )
+    leg_stamped = _git(repo, "rev-parse", "HEAD")
+    assert verifier.verify(repo, base, leg_stamped, now=now) == []
+
+
+@pytest.mark.parametrize(
+    ("dirty_path", "dirty_content"),
+    [
+        ("crates/app/src/lib.rs", "pub fn version() -> u32 { 999 }\n"),
+        (
+            "Cargo.toml",
+            f'[workspace]\nmembers = ["crates/app"]\n# dirty\n[workspace.metadata.soldr]\ntargets = ["{TARGET}"]\n',
+        ),
+        ("src/soldr/_env.py", "ENV = 999  # embedded via include_str!\n"),
+    ],
+)
+def test_dirty_rust_or_include_str_edit_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dirty_path: str,
+    dirty_content: str,
+) -> None:
+    pytest.importorskip("ci_lint.proof_v3")
+    pilot = _load_pilot(monkeypatch)
+    verifier = _load_verifier()
+    pilot_repo = _init_pilot_repo(tmp_path)
+    repo, base = pilot_repo.root, pilot_repo.base
+    now = int(time.time())
+
+    c1 = _commit_files(
+        repo,
+        "c1: clean attested",
+        {"docs/guide.md": "# Guide c1\n"},
+    )
+    pilot.emit_commit_proofs(
+        repo,
+        surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
+        secs=10,
+        head=c1,
+        at=now,
+        amend=True,
+        policy_rev=base,
+    )
+
+    # C2 mutates a Rust / Cargo.toml / include_str! file but stamps only py+guards!
+    c2 = _commit_files(repo, f"c2: dirty {dirty_path}", {dirty_path: dirty_content})
+    emitted_c2 = pilot.emit_commit_proofs(
+        repo,
+        surfaces=(pilot.SurfaceId.SOLDR_LINT_PYTHON, pilot.SurfaceId.SOLDR_LINT_GUARDS),
+        secs=3,
+        head=c2,
+        at=now,
+        amend=True,
+        policy_rev=base,
+    )
+    res = pilot.verify_commit_dual(repo, base, emitted_c2.head_sha, now=now)
+    assert res.outcome is not pilot.ProofVerificationOutcome.VERIFIED_V3
+    assert "rust_workspace" not in res.satisfied_domains
+    failures = verifier.verify(repo, base, emitted_c2.head_sha, now=now)
+    assert failures, f"expected fail-closed rejection for dirty {dirty_path}"
+
+
+def test_tampered_and_malformed_trailers_and_test_stage_stamp_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("ci_lint.proof_v3")
+    pilot = _load_pilot(monkeypatch)
+    verifier = _load_verifier()
+    pilot_repo = _init_pilot_repo(tmp_path)
+    repo, base = pilot_repo.root, pilot_repo.base
+    now = int(time.time())
+
+    # 1. Tampered Ci-Proof stamp fails closed.
+    c1 = _commit_files(repo, "tampered", {"docs/guide.md": "# tampered\n"})
+    proof = pilot.build_compact_proof(
+        repo, c1, pilot.SurfaceId.SOLDR_LOCAL_GATE, secs=10, at=now, policy_rev=base
+    )
+    obj = json.loads(proof.compact_json())
+    obj["secs"] = 999
+    tampered_line = "Ci-Proof: " + json.dumps(
+        obj, sort_keys=True, separators=(",", ":")
+    )
+    _git(repo, "commit", "--amend", "-qm", f"tampered\n\n{tampered_line}")
+    tampered_sha = _git(repo, "rev-parse", "HEAD")
+    res_tampered = pilot.verify_commit_dual(repo, base, tampered_sha, now=now)
+    assert res_tampered.outcome is pilot.ProofVerificationOutcome.REJECTED
+    assert verifier.verify(repo, base, tampered_sha, now=now)
+
+    # 2. Truncated/malformed Ci-Proof fails closed.
+    _git(repo, "checkout", "-q", "-b", "malformed", base)
+    _commit_files(repo, "malformed", {"docs/guide.md": "# broken\n"})
+    _git(repo, "commit", "--amend", "-qm", 'malformed\n\nCi-Proof: {"v":3')
+    bad_sha = _git(repo, "rev-parse", "HEAD")
+    res_bad = pilot.verify_commit_dual(repo, base, bad_sha, now=now)
+    assert res_bad.outcome is pilot.ProofVerificationOutcome.REJECTED
+    assert verifier.verify(repo, base, bad_sha, now=now)
+
+    # 3. GATE-019: local stamp on stage=test surface (`soldr-ci-test`) fails closed.
+    _git(repo, "checkout", "-q", "-b", "test-stage", base)
+    c_test = _commit_files(repo, "test surf", {"docs/guide.md": "# test\n"})
+    emitted_test = pilot.emit_commit_proofs(
+        repo,
+        surfaces=(pilot.SurfaceId.SOLDR_CI_TEST,),
+        secs=10,
+        head=c_test,
+        at=now,
+        amend=True,
+        policy_rev=base,
+    )
+    res_test = pilot.verify_commit_dual(repo, base, emitted_test.head_sha, now=now)
+    assert res_test.outcome is pilot.ProofVerificationOutcome.REJECTED
+    assert verifier.verify(repo, base, emitted_test.head_sha, now=now)
+
+
+def test_external_pr_forged_stamp_rejected_and_oidc_receipt_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proof_v3 = pytest.importorskip("ci_lint.proof_v3")
+    pilot = _load_pilot(monkeypatch)
+    verifier = _load_verifier()
+    pilot_repo = _init_pilot_repo(tmp_path)
+    repo, base = pilot_repo.root, pilot_repo.base
+    now = int(time.time())
+
+    head = _commit_files(
+        repo,
+        "external pr",
+        {"crates/app/src/lib.rs": "pub fn version() -> u32 { 42 }\n"},
+    )
+    emitted = pilot.emit_commit_proofs(
+        repo,
+        surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
+        secs=8,
+        head=head,
+        at=now,
+        amend=True,
+        policy_rev=base,
+    )
+    head_sha = emitted.head_sha
+    head_tree = _git(repo, "rev-parse", f"{head_sha}^{{tree}}")
+
+    # RED: Forged local stamp on external/fork PR (allow_stamp=False) MUST fail closed!
+    fork_res = pilot.verify_commit_dual(
+        repo, base, head_sha, allow_stamp=False, now=now
+    )
+    assert fork_res.outcome is pilot.ProofVerificationOutcome.REJECTED
+    assert verifier.verify(repo, base, head_sha, allow_stamp=False, now=now)
+
+    # Mock GitHub API responses for 2-stage pr-attest + workflow_run OIDC receipt.
+    responses = _ApiReplyMap(
+        {
+            f"{API_ROOT}/actions/runs?head_sha={head_sha}&per_page=100": ApiReply(
+                200,
+                {
+                    "workflow_runs": [
+                        {
+                            "id": 777,
+                            "path": ".github/workflows/ci.yml",
+                            "head_sha": head_sha,
+                            "event": "pull_request",
+                            "status": "completed",
+                            "created_at": "2026-12-27T01:00:00Z",
+                        }
+                    ]
+                },
+            ),
+            f"{API_ROOT}/actions/runs/777/jobs?per_page=100": ApiReply(
+                200,
+                {
+                    "jobs": [
+                        {
+                            "name": "pr-attest",
+                            "status": "completed",
+                            "conclusion": "success",
+                        }
+                    ]
+                },
+            ),
+            f"{API_ROOT}/git/commits/{head_sha}": ApiReply(
+                200,
+                {"sha": head_sha, "tree": {"sha": head_tree}},
+            ),
+        }
+    )
+
+    def fake_fetch(url: str, _token: str) -> object:
+        reply = responses.get(url, ApiReply(404, {"message": "Not Found"}))
+        return (reply.status, reply.body)
+
+    def fake_oidc(
+        bundle: str, slug: str, tree: str, surface: str, _domains: object
+    ) -> object:
+        ok = (
+            bundle == BUNDLE_SHA
+            and slug == "forge-ci/soldr"
+            and tree == head_tree
+            and surface == "soldr-local-gate"
+        )
+        return proof_v3.OidcBundleCheck(ok, now, "ok" if ok else "mismatch")
+
+    # RED: Tampered fork artifact claiming wrong head_tree MUST fail closed!
+    tampered_failures = verifier.verify_external_pr(
+        repo,
+        "forge-ci/soldr",
+        base,
+        head_sha,
+        surface_name="soldr-local-gate",
+        fetch=fake_fetch,
+        token="tok",
+        bundle_sha256=BUNDLE_SHA,
+        claimed=verifier.ExternalReceiptClaim(head_tree="0" * 40),
+        oidc_verifier=fake_oidc,
+        now=now,
+    )
+    assert tampered_failures
+
+    # GREEN: Valid 2-stage OIDC receipt bound to API-derived head_tree verifies!
+    ok_failures = verifier.verify_external_pr(
+        repo,
+        "forge-ci/soldr",
+        base,
+        head_sha,
+        surface_name="soldr-local-gate",
+        fetch=fake_fetch,
+        token="tok",
+        bundle_sha256=BUNDLE_SHA,
+        oidc_verifier=fake_oidc,
+        now=now,
+    )
+    assert ok_failures == []
+
+    # Pilot wrapper also verifies the exact same external OIDC receipt cleanly.
+    pilot_check = pilot.verify_external_pr_receipt(
+        repo,
+        "forge-ci/soldr",
+        head_sha,
+        base_sha=base,
+        surface=pilot.SurfaceId.SOLDR_LOCAL_GATE,
+        fetch=fake_fetch,
+        token="tok",
+        bundle_sha256=BUNDLE_SHA,
+        oidc_verifier=fake_oidc,
+        now=now,
+    )
+    assert pilot_check.ok and pilot_check.receipt is not None
+    dual_ext = pilot.verify_commit_dual(
+        repo,
+        base,
+        head_sha,
+        allow_stamp=False,
+        external_receipts=(pilot_check.receipt,),
+        now=now,
+    )
+    assert dual_ext.outcome is pilot.ProofVerificationOutcome.VERIFIED_EXTERNAL_OIDC
+
+
+def test_verifier_redacts_ci_proof_trailers_in_diagnostics() -> None:
+    verifier = _load_verifier()
+    raw = (
+        'bad-stamp: Ci-Proof: {"at":1,"auth":{"kind":"stamp",'
+        '"val":"0123456789abcdef0123456789abcdef"},"v":3}'
+    )
+    sanitized = verifier.sanitize_receipt_detail(raw)
+    assert "Ci-Proof:" not in sanitized
+    assert "0123456789abcdef0123456789abcdef" not in sanitized
+    assert "[redacted]" in sanitized

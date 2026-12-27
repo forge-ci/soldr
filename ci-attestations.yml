@@ -49,3 +49,57 @@ gates:
   rust/aarch64-unknown-linux-musl/dylint: {lane: rust}
 jobs:
   ci.yml:lint: [python/all/static, python/all/guards]
+
+# Evolved Attestation v3 (forge-ci/soldr#5579): additive compact command-surface
+# `Ci-Proof:` declarations alongside version 1 legacy `lanes`/`gates`/`jobs`.
+domains:
+  rust_workspace:
+    include-mandatory: rust-workspace
+    inputs:
+      - crates/**
+      - tests/fixtures/**
+      - contracts/soldr-host-contract.v1.json
+      - contracts/cache-runtime-paths.v1.json
+      - src/soldr/_bundle_bins.py
+      - src/soldr/_process.py
+      - src/soldr/_env.py
+      - src/soldr/_env_keys.py
+      - ci/audit-policy-cases.json
+      - ci/local_gate.py
+      - ci/push_rust_lint.py
+      - ci/rust_attestation.py
+  python_static:
+    include-mandatory: python-static
+  workflows:
+    include-mandatory: workflows
+  docs:
+    include-mandatory: docs
+  repo_all:
+    include-mandatory: repo-all
+
+surfaces:
+  soldr-lint-rust:
+    cmd: [soldr, lint]
+    stage: lint
+    proves-domains: [rust_workspace]
+    proves-gates: [rust/all/ci-static]
+  soldr-lint-python:
+    cmd: [soldr, lint, --only, python]
+    stage: lint
+    proves-domains: [python_static]
+    proves-gates: [python/all/basedpyright, python/all/ruff-check, python/all/ruff-format]
+  soldr-lint-guards:
+    cmd: [soldr, lint, --only, guards]
+    stage: lint
+    proves-domains: [repo_all]
+    proves-gates: [general/all/lint-policy]
+  soldr-local-gate:
+    cmd: [soldr, lint, gate, run]
+    stage: lint
+    proves-domains: [rust_workspace, python_static, repo_all]
+    proves-jobs: [ci.yml:lint]
+    proves-gates: [general/all/lint-policy, rust/all/ci-static, python/all/basedpyright, python/all/ruff-check, python/all/ruff-format]
+  soldr-ci-test:
+    cmd: [soldr, ci-test]
+    stage: test
+    proves-domains: [rust_workspace]
