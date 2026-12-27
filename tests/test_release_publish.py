@@ -42,6 +42,7 @@ class Reply:
 
     code: int
     stderr: str = ""
+    stdout: str = ""
 
 
 @dataclass
@@ -54,7 +55,9 @@ class FakeGh:
     def __call__(self, args: Sequence[str]) -> subprocess.CompletedProcess:
         self.calls.append(list(args))
         reply = self.replies.pop(0) if self.replies else Reply(0)
-        return subprocess.CompletedProcess(list(args), reply.code, "", reply.stderr)
+        return subprocess.CompletedProcess(
+            list(args), reply.code, reply.stdout, reply.stderr
+        )
 
 
 def fake_runner(codes: list[int]) -> FakeGh:
@@ -110,7 +113,7 @@ def test_directories_inside_dist_are_not_uploaded(tmp_path: Path) -> None:
 
 
 def test_an_existing_tag_is_a_skip_not_a_failure() -> None:
-    run = fake_runner([0])  # `gh api refs/tags/<tag>` succeeds
+    run = FakeGh([Reply(0, stdout=f'{{"ref": "refs/tags/{TAG}"}}')])
     calls = run.calls
     assert MODULE.ensure_tag(REPO, TAG, SHA, run) == 0
     assert len(calls) == 1, "an existing tag must not attempt a create"
@@ -291,10 +294,12 @@ def test_gh_stderr_forwarded_on_success(capsys):
     """soldr#3389 contract: gh stderr is forwarded even when gh succeeds."""
 
     def run(args: Sequence[str]) -> subprocess.CompletedProcess:
-        return subprocess.CompletedProcess(list(args), 0, "", "MARKER_OK_3389\n")
+        return subprocess.CompletedProcess(
+            list(args), 0, f'{{"ref": "refs/tags/{TAG}"}}', "MARKER_OK_3389\n"
+        )
 
     assert MODULE.ensure_tag(REPO, TAG, SHA, run) == 0
-    assert "gh api repos/zackees/soldr/git/refs/tags/v1.2.3: MARKER_OK_3389" in (
+    assert "gh api repos/zackees/soldr/git/ref/tags/v1.2.3: MARKER_OK_3389" in (
         capsys.readouterr().err
     )
 

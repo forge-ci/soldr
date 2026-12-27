@@ -28,10 +28,11 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 from typing import TextIO, cast
 
 # Use regular-file capture without an installed Python dependency.
@@ -915,6 +916,31 @@ def emit_failure_diagnostics(
             pass
 
 
+_OUTER_SOLDR_ENV_KEYS: tuple[EnvKey, ...] = (
+    EnvKey.RUSTC_WRAPPER,
+    EnvKey.RUSTC_WORKSPACE_WRAPPER,
+    EnvKey.SOLDR_BROKER_SERVICE,
+    EnvKey.SOLDR_INTERNAL_DAEMON_EXE,
+)
+
+
+def isolated_cache_env(
+    cache_dir: Path,
+    base: Mapping[str, str] | None = None,
+) -> MappingProxyType[str, str]:
+    """Isolate SOLDR_CACHE_DIR + ZCCACHE_CACHE_DIR and scrub outer wrapper/daemon env."""
+    return MappingProxyType(
+        _env.child_env(
+            base,
+            values={
+                EnvKey.SOLDR_CACHE_DIR: str(cache_dir),
+                EnvKey.ZCCACHE_CACHE_DIR: str(cache_dir / "cache" / "zccache"),
+            },
+            remove=_OUTER_SOLDR_ENV_KEYS,
+        )
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     config = parse_args(argv)
     if not _is_windows_host():
@@ -949,7 +975,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         run([str(python), "-m", "pip", "install", "--no-deps", str(wheel)])
 
         soldr = venv_bin(venv) / "soldr.exe"
-        env = _env.child_env(values={EnvKey.SOLDR_CACHE_DIR: str(cache_dir)})
+        env = dict(isolated_cache_env(cache_dir))
         rescued = False
         try:
             path_entry = shims_path(soldr, env)

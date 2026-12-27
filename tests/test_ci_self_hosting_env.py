@@ -63,6 +63,69 @@ def test_gnu_proof_ignores_the_runners_toolchain_lower() -> None:
     assert dict(module.fresh_checkout_env(source)) == {"PATH": "/tools"}
 
 
+def test_gnu_proof_restored_env_isolates_zccache_cache_dir(tmp_path: Path) -> None:
+    """Restored root must not inherit an ambient ZCCACHE_CACHE_DIR held by the live source daemon."""
+    module = load_script_module(
+        SCRIPTS / "gnu_linux_toolchain_e2e.py", "gnu_linux_toolchain_e2e_zccache"
+    )
+    restored_root = tmp_path / "restored-soldr"
+    source = {
+        "PATH": "/tools",
+        "SOLDR_CACHE_DIR": "/opt/forge-cache/soldr",
+        "ZCCACHE_CACHE_DIR": "/opt/forge-cache/zccache",
+        "RUSTC_WRAPPER": "/setup-soldr/shims/rustc",
+    }
+    env = module.isolated_restored_env(restored_root, source)
+    assert env["SOLDR_CACHE_DIR"] == str(restored_root)
+    assert env["ZCCACHE_CACHE_DIR"] == str(restored_root / "cache" / "zccache")
+    assert env["SOLDR_TEST_NO_NETWORK"] == "1"
+    assert "RUSTC_WRAPPER" not in env
+
+
+def test_pep517_smoke_env_isolates_zccache_cache_dir(tmp_path: Path) -> None:
+    """PEP 517 daemon smoke scrubs ambient ZCCACHE_CACHE_DIR and binds it under cache_dir."""
+    module = load_script_module(
+        SCRIPTS / "pep517_daemon_smoke.py", "pep517_daemon_smoke_zccache"
+    )
+    cache_dir = tmp_path / "soldr-cache"
+    target_dir = tmp_path / "target"
+    venv = tmp_path / "venv"
+    source = {
+        "PATH": "/tools",
+        "SOLDR_CACHE_DIR": "/opt/forge-cache/soldr",
+        "ZCCACHE_CACHE_DIR": "/opt/forge-cache/zccache",
+        "SOLDR_BROKER_SERVICE": "old-route",
+    }
+    scrubbed = dict(source)
+    module.scrub_outer_soldr_env(scrubbed)
+    assert "ZCCACHE_CACHE_DIR" not in scrubbed
+
+    env = module.build_smoke_env(
+        source, venv=venv, cache_dir=cache_dir, target_dir=target_dir
+    )
+    assert env["SOLDR_CACHE_DIR"] == str(cache_dir)
+    assert env["ZCCACHE_CACHE_DIR"] == str(cache_dir / "cache" / "zccache")
+    assert "SOLDR_BROKER_SERVICE" not in env
+
+
+def test_source_wheel_shim_smoke_isolates_zccache_cache_dir(tmp_path: Path) -> None:
+    """Source-wheel shim smoke isolates both SOLDR_CACHE_DIR and ZCCACHE_CACHE_DIR."""
+    module = load_script_module(
+        SCRIPTS / "source_wheel_shim_smoke.py", "source_wheel_shim_smoke_zccache"
+    )
+    cache_dir = tmp_path / "soldr-cache"
+    env = module.isolated_cache_env(
+        cache_dir,
+        {
+            "PATH": "/tools",
+            "SOLDR_CACHE_DIR": "/opt/forge-cache/soldr",
+            "ZCCACHE_CACHE_DIR": "/opt/forge-cache/zccache",
+        },
+    )
+    assert env["SOLDR_CACHE_DIR"] == str(cache_dir)
+    assert env["ZCCACHE_CACHE_DIR"] == str(cache_dir / "cache" / "zccache")
+
+
 def test_pep517_smoke_uses_wheel_owned_wrapper_and_daemon() -> None:
     module = load_script_module(
         SCRIPTS / "pep517_daemon_smoke.py", "pep517_daemon_smoke_env"

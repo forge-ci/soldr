@@ -118,7 +118,9 @@ def test_timeout_rescues_bounded_redacted_daemon_logs_and_preserves_exit_classif
             raise subprocess.TimeoutExpired(cmd=args, timeout=timeout or 900)
 
     def fake_shims_path(soldr: Path, env: dict[str, str]) -> Path:
-        del env
+        assert Path(env["ZCCACHE_CACHE_DIR"]) == (
+            Path(env["SOLDR_CACHE_DIR"]) / "cache" / "zccache"
+        )
         shim_dir = soldr.parent.parent / "shims"
         shim_dir.mkdir(parents=True, exist_ok=True)
         (shim_dir / "cargo.exe").write_bytes(b"")
@@ -247,7 +249,9 @@ def test_cleanup_and_rescue_errors_never_replace_primary_failure(
             raise primary
 
     def fake_shims_path(soldr: Path, env: dict[str, str]) -> Path:
-        del env
+        assert Path(env["ZCCACHE_CACHE_DIR"]) == (
+            Path(env["SOLDR_CACHE_DIR"]) / "cache" / "zccache"
+        )
         shim_dir = soldr.parent.parent / "shims"
         shim_dir.mkdir(parents=True, exist_ok=True)
         (shim_dir / "cargo.exe").write_bytes(b"")
@@ -322,7 +326,9 @@ def test_missing_artifact_and_missing_logs_handled_cleanly_on_failure(
             raise subprocess.CalledProcessError(1, args)
 
     def fake_shims_path(soldr: Path, env: dict[str, str]) -> Path:
-        del env
+        assert Path(env["ZCCACHE_CACHE_DIR"]) == (
+            Path(env["SOLDR_CACHE_DIR"]) / "cache" / "zccache"
+        )
         shim_dir = soldr.parent.parent / "shims"
         shim_dir.mkdir(parents=True, exist_ok=True)
         (shim_dir / "cargo.exe").write_bytes(b"")
@@ -393,7 +399,9 @@ def test_success_path_returns_zero_without_error_annotation(
             (wheel_dir / "soldr-0.9.99-py3-none-win_amd64.whl").write_bytes(b"ok")
 
     def fake_shims_path(soldr: Path, env: dict[str, str]) -> Path:
-        del env
+        assert Path(env["ZCCACHE_CACHE_DIR"]) == (
+            Path(env["SOLDR_CACHE_DIR"]) / "cache" / "zccache"
+        )
         shim_dir = soldr.parent.parent / "shims"
         shim_dir.mkdir(parents=True, exist_ok=True)
         (shim_dir / "cargo.exe").write_bytes(b"")
@@ -441,6 +449,35 @@ def test_success_path_returns_zero_without_error_annotation(
     )
 
 
+def test_isolated_cache_env_isolates_zccache_and_scrubs_outer_soldr_env(
+    tmp_path: Path,
+) -> None:
+    """Hunter 3 P1: scrub outer setup-soldr wrapper/daemon keys alongside ZCCACHE_CACHE_DIR."""
+    cache_dir = tmp_path / "soldr-cache"
+    env = MODULE.isolated_cache_env(
+        cache_dir,
+        {
+            "PATH": "/tools",
+            "SOLDR_CACHE_DIR": "/opt/forge-cache/soldr",
+            "ZCCACHE_CACHE_DIR": "/opt/forge-cache/zccache",
+            "RUSTC_WRAPPER": "/setup-soldr/shims/rustc",
+            "RUSTC_WORKSPACE_WRAPPER": "/setup-soldr/shims/workspace-rustc",
+            "SOLDR_BROKER_SERVICE": "outer-broker-route",
+            "SOLDR_INTERNAL_DAEMON_EXE": "/setup-soldr/soldr-daemon",
+        },
+    )
+    assert env["PATH"] == "/tools"
+    assert env["SOLDR_CACHE_DIR"] == str(cache_dir)
+    assert env["ZCCACHE_CACHE_DIR"] == str(cache_dir / "cache" / "zccache")
+    for scrubbed in (
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "SOLDR_BROKER_SERVICE",
+        "SOLDR_INTERNAL_DAEMON_EXE",
+    ):
+        assert scrubbed not in env, scrubbed
+
+
 def test_ci_workflow_publishes_source_wheel_shim_logs_after_step() -> None:
     ci_text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     smoke_step = workflow_step(
@@ -485,7 +522,9 @@ def test_unconfigured_log_dir_and_total_cap_bounds(
             raise subprocess.TimeoutExpired(cmd=args, timeout=timeout or 900)
 
     def fake_shims_path(soldr: Path, env: dict[str, str]) -> Path:
-        del env
+        assert Path(env["ZCCACHE_CACHE_DIR"]) == (
+            Path(env["SOLDR_CACHE_DIR"]) / "cache" / "zccache"
+        )
         shim_dir = soldr.parent.parent / "shims"
         shim_dir.mkdir(parents=True, exist_ok=True)
         (shim_dir / "cargo.exe").write_bytes(b"")

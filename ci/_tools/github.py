@@ -474,7 +474,16 @@ class GitHubReadClient:
     def tag_ref_exists(self, tag: TagName) -> bool:
         out = self._execute(ApiGetTagRefRequest(tag=tag))
         _check_transport_health("api_get_tag_ref", out)
-        return out.returncode == 0
+        if out.returncode != 0:
+            return False
+        try:
+            doc: object = json.loads(out.stdout)
+        except json.JSONDecodeError:
+            return False
+        return (
+            isinstance(doc, dict)
+            and cast(dict[str, object], doc).get("ref") == f"refs/tags/{tag.value}"
+        )
 
     def release_exists(self, tag: TagName) -> bool:
         out = self._execute(ViewReleaseRequest(tag=tag))

@@ -18,7 +18,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import TextIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -31,6 +33,7 @@ OUTER_SOLDR_ENV = (
     "RUSTC_WORKSPACE_WRAPPER",
     "SOLDR_BROKER_SERVICE",
     "SOLDR_INTERNAL_DAEMON_EXE",
+    "ZCCACHE_CACHE_DIR",
 )
 
 if isinstance(sys.stdout, io.TextIOWrapper):
@@ -79,10 +82,31 @@ def venv_bin(venv: Path) -> Path:
 def scrub_outer_soldr_env(env: dict[str, str]) -> None:
     """Drop, in place, the outer setup-soldr variables from a smoke environment.
 
-    Keeps the installed wheel under test independent of setup-soldr.
+    Keeps the installed wheel under test independent of setup-soldr and any
+    ambient runner `ZCCACHE_CACHE_DIR`.
     """
     for name in OUTER_SOLDR_ENV:
         env.pop(name, None)
+
+
+def build_smoke_env(
+    base_env: Mapping[str, str],
+    *,
+    venv: Path,
+    cache_dir: Path,
+    target_dir: Path,
+) -> MappingProxyType[str, str]:
+    """Build an isolated smoke env with private SOLDR_CACHE_DIR and ZCCACHE_CACHE_DIR."""
+    env = dict(base_env)
+    scrub_outer_soldr_env(env)
+    env["PATH"] = str(venv_bin(venv)) + os.pathsep + env.get("PATH", "")
+    env["SOLDR_DAEMON_REQUIRED"] = "1"
+    env.setdefault("SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS", "5000")
+    env["SOLDR_CACHE_DIR"] = str(cache_dir)
+    env["ZCCACHE_CACHE_DIR"] = str(cache_dir / "cache" / "zccache")
+    env["CARGO_TARGET_DIR"] = str(target_dir)
+    env["SOLDR_PEP517_STABLE_TARGET_DIR"] = "0"
+    return MappingProxyType(env)
 
 
 def run(
@@ -334,14 +358,14 @@ def main() -> int:
 
         write_project(project)
         wheelhouse.mkdir()
-        env = _env.snapshot()
-        scrub_outer_soldr_env(env)
-        env["PATH"] = str(venv_bin(venv)) + os.pathsep + env.get("PATH", "")
-        env["SOLDR_DAEMON_REQUIRED"] = "1"
-        env.setdefault("SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS", "5000")
-        env["SOLDR_CACHE_DIR"] = str(cache_dir)
-        env["CARGO_TARGET_DIR"] = str(target_dir)
-        env["SOLDR_PEP517_STABLE_TARGET_DIR"] = "0"
+        env = dict(
+            build_smoke_env(
+                _env.snapshot(),
+                venv=venv,
+                cache_dir=cache_dir,
+                target_dir=target_dir,
+            )
+        )
 
         try:
             run(

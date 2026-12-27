@@ -430,7 +430,7 @@ def test_github_manifest_renders_exact_read_and_mutation_argv() -> None:
     assert manifest.render_read(ApiGetTagRefRequest(TagName("v1.0.0"))).argv == (
         "gh",
         "api",
-        "repos/forge-ci/soldr/git/refs/tags/v1.0.0",
+        "repos/forge-ci/soldr/git/ref/tags/v1.0.0",
     )
     assert manifest.render_read(
         ViewReleaseRequest(
@@ -899,3 +899,40 @@ def test_tool_registry_and_sealed_manifest_boundary() -> None:
         )
         assert "subprocess.PIPE" not in text
         assert "capture_output=True" not in text
+
+
+def test_tag_ref_exists_requires_exact_ref_match_not_prefix_array() -> None:
+    """P0 regression: prefix-matching array for v0.9.70+patch.* must not match v0.9.70."""
+    opts = GhOptions(repo=RepoSlug.parse("forge-ci/soldr"))
+
+    def _transport(stdout: str, returncode: int = 0):
+        def _run(plan: object) -> ProcessOutput:
+            del plan
+            return ProcessOutput(returncode=returncode, stdout=stdout, stderr="")
+
+        return _run
+
+    exact_client = GitHubReadClient(
+        opts, transport=_transport('{"ref": "refs/tags/v0.9.70"}')
+    )
+    assert exact_client.tag_ref_exists(TagName("v0.9.70")) is True
+
+    prefix_array_client = GitHubReadClient(
+        opts,
+        transport=_transport('[{"ref": "refs/tags/v0.9.70+patch.5db2398b2225"}]'),
+    )
+    assert prefix_array_client.tag_ref_exists(TagName("v0.9.70")) is False
+
+    wrong_ref_client = GitHubReadClient(
+        opts,
+        transport=_transport('{"ref": "refs/tags/v0.9.70+patch.5db2398b2225"}'),
+    )
+    assert wrong_ref_client.tag_ref_exists(TagName("v0.9.70")) is False
+
+    missing_client = GitHubReadClient(
+        opts, transport=_transport("Not Found", returncode=1)
+    )
+    assert missing_client.tag_ref_exists(TagName("v0.9.70")) is False
+
+    malformed_client = GitHubReadClient(opts, transport=_transport(""))
+    assert malformed_client.tag_ref_exists(TagName("v0.9.70")) is False
