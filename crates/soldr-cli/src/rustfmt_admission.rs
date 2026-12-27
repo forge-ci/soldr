@@ -7,9 +7,14 @@
 //! bounding formatter fan-out alongside `rustc` without a protocol change or modifying
 //! `CARGO_BUILD_JOBS` / `SOLDR_JOBS`.
 //!
-//! When no daemon is running, the controller starts the broker-owned daemon and retries;
-//! if admission still fails, it logs recovery steps and [`RustfmtLeaseController::acquire`]
-//! returns `None` so formatting still proceeds.
+//! When no daemon is running, the controller intentionally starts the broker-owned
+//! daemon and retries once (`soldr#3855`, `soldr#5506`) so concurrent `rustfmt`
+//! children stay serialized under the shared compile-capacity semaphore (meanwhile
+//! `cargo_front_door` `soldr#5466` bypasses front-door session IPC for `fmt`, and
+//! `toolchain::run_rustfmt` skips this controller for `--no-cache`, metadata probe
+//! flags, and nested runs sharing an outer resident lease). If admission still fails,
+//! it logs recovery steps and [`RustfmtLeaseController::acquire`] returns `None` so
+//! formatting still proceeds.
 //!
 //! [`SourceSnapshot`] captures every `.rs` file passed as an explicit CLI argument before
 //! formatting and [`SourceSnapshot::restore_if_damaged`] atomically restores (temp file +
@@ -74,7 +79,7 @@ impl RustfmtLeaseController for DaemonRustfmtLeaseController {
         );
         match acquired {
             Ok(lease) => {
-                if crate::core::flag("SOLDR_RUSTFMT_ADMISSION_TRACE") {
+                if crate::core::EnvKey::SoldrRustfmtAdmissionTrace.flag() {
                     eprintln!(
                         "soldr rustfmt: admitted with {} resident-capacity permit(s) (source: \
                          daemon compile capacity)",
@@ -83,8 +88,8 @@ impl RustfmtLeaseController for DaemonRustfmtLeaseController {
                 }
                 Some(lease)
             }
-            Err(reason) => {
-                report_lease_unavailable(&reason);
+            Err(error) => {
+                report_lease_unavailable(&error.to_string());
                 None
             }
         }
@@ -103,6 +108,40 @@ impl RustfmtLeaseController for DaemonRustfmtLeaseController {
     }
 }
 
+/// Typed failure modes returned by [`acquire_starting_daemon`] (`soldr#3855`,
+/// `soldr#5506`).
+#[derive(Debug)]
+pub(crate) enum LeaseAcquireError {
+    /// No daemon was running and starting the broker-owned daemon failed.
+    DaemonStartFailed(String),
+    /// Started the broker-owned daemon, but the follow-up lease request still failed.
+    RetryAfterStartFailed(crate::daemon::client::ClientError),
+    /// A running or faulted daemon refused/errored on the lease request.
+    DaemonRefused(crate::daemon::client::ClientError),
+}
+
+impl std::fmt::Display for LeaseAcquireError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DaemonStartFailed(error) => {
+                write!(
+                    f,
+                    "no soldr-daemon was running and starting one failed: {error}"
+                )
+            }
+            Self::RetryAfterStartFailed(error) => {
+                write!(
+                    f,
+                    "started soldr-daemon but the lease request still failed: {error:?}"
+                )
+            }
+            Self::DaemonRefused(error) => {
+                write!(f, "the daemon refused the lease request: {error:?}")
+            }
+        }
+    }
+}
+
 /// Reserve the lease, starting the broker-owned daemon first when none is
 /// running (soldr#3855). The broker reaps an idle daemon once every
 /// requester exits, so between builds `NotRunning` is the normal state, and
@@ -112,18 +151,14 @@ impl RustfmtLeaseController for DaemonRustfmtLeaseController {
 pub(crate) fn acquire_starting_daemon<L>(
     mut try_acquire: impl FnMut() -> Result<L, crate::daemon::client::ClientError>,
     start_daemon: impl FnOnce() -> Result<(), String>,
-) -> Result<L, String> {
+) -> Result<L, LeaseAcquireError> {
     match try_acquire() {
         Ok(lease) => Ok(lease),
         Err(crate::daemon::client::ClientError::NotRunning) => {
-            start_daemon().map_err(|error| {
-                format!("no soldr-daemon was running and starting one failed: {error}")
-            })?;
-            try_acquire().map_err(|error| {
-                format!("started soldr-daemon but the lease request still failed: {error:?}")
-            })
+            start_daemon().map_err(LeaseAcquireError::DaemonStartFailed)?;
+            try_acquire().map_err(LeaseAcquireError::RetryAfterStartFailed)
         }
-        Err(error) => Err(format!("the daemon refused the lease request: {error:?}")),
+        Err(error) => Err(LeaseAcquireError::DaemonRefused(error)),
     }
 }
 

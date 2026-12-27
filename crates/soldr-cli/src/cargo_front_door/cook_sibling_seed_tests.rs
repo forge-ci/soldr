@@ -652,9 +652,9 @@ fn auto_seed_for_workspace_seeds_fresh_worktree_and_skips_warm_target() {
         &["worktree", "add", "-b", "fresh", fresh_wt.to_str().unwrap()],
     );
 
-    let active_cargo_home = resolve_active_cargo_home().unwrap();
-    let reg_src =
-        active_cargo_home.join("registry/src/index.crates.io-test5027/fake-0.1.0/src/lib.rs");
+    let cargo_home = tmp.path().join("cargo-home");
+    let reg_src = cargo_home.join("registry/src/index.crates.io-test5027/fake-0.1.0/src/lib.rs");
+    write_with_mtime(&reg_src, b"pub fn fake() {}\n", 1_700_000_199, 0);
     let sib_target = main_wt.join("target");
     let rmeta = sib_target.join("debug/build/fake/abc123/out/libfake-abc123.rmeta");
     let d_file = sib_target.join("debug/build/fake/abc123/out/fake-abc123.d");
@@ -674,15 +674,21 @@ fn auto_seed_for_workspace_seeds_fresh_worktree_and_skips_warm_target() {
 
     // Fresh worktree lint target dir (fallback to sibling's `target/`): seeds 1 unit
     let fresh_lint_target = fresh_wt.join("target/lint-targets/clippy-host");
-    let first = auto_seed_for_workspace(&fresh_wt, &fresh_lint_target, None, "debug")
-        .expect("fresh worktree should auto-seed");
+    let seed_inputs = AutoSeedInputs {
+        workspace_root: &fresh_wt,
+        dest_target: &fresh_lint_target,
+        target_triple: None,
+        profile: "debug",
+        dest_cargo_home: &cargo_home,
+    };
+    let first = auto_seed_for_workspace(&seed_inputs).expect("fresh worktree should auto-seed");
     assert_eq!(first.units_seeded, 1);
     assert!(fresh_lint_target
         .join("debug/build/fake/abc123/out/libfake-abc123.rmeta")
         .is_file());
 
     // Second call on now-warm target dir skips immediately (returns None)
-    let second = auto_seed_for_workspace(&fresh_wt, &fresh_lint_target, None, "debug");
+    let second = auto_seed_for_workspace(&seed_inputs);
     assert!(second.is_none(), "warm target dir must skip auto-seed");
 }
 
@@ -740,26 +746,38 @@ fn resolve_dest_target_root_honors_cli_target_dir_over_manifest_default() {
     let manifest_dir = tmp.path().join("dylints/soldr_dylints");
     let custom_target = tmp.path().join("target/dylint/tests/nightly");
     fs::create_dir_all(&manifest_dir).unwrap();
-    let split_args = vec![
-        "build".to_string(),
-        "--target-dir".to_string(),
-        custom_target.display().to_string(),
-    ];
+    let split_inputs = crate::core::cargo_target_dir::CargoTargetDirInputs {
+        cwd: manifest_dir.clone(),
+        args: vec![
+            "build".to_string(),
+            "--target-dir".to_string(),
+            custom_target.display().to_string(),
+        ],
+        cargo_target_dir: Some(tmp.path().join("env-target").into_os_string()),
+        cargo_build_target_dir: None,
+        cargo_home: None,
+    };
     assert_eq!(
-        super::super::cook_sibling_seed_build_dir::resolve_dest_target_root(
+        super::super::cook_sibling_seed_build_dir::resolve_dest_target_root_with_inputs(
             &manifest_dir,
-            &split_args
+            &split_inputs,
         ),
         custom_target
     );
-    let eq_args = vec![
-        "build".to_string(),
-        format!("--target-dir={}", custom_target.display()),
-    ];
+    let eq_inputs = crate::core::cargo_target_dir::CargoTargetDirInputs {
+        cwd: manifest_dir.clone(),
+        args: vec![
+            "build".to_string(),
+            format!("--target-dir={}", custom_target.display()),
+        ],
+        cargo_target_dir: Some(tmp.path().join("env-target").into_os_string()),
+        cargo_build_target_dir: None,
+        cargo_home: None,
+    };
     assert_eq!(
-        super::super::cook_sibling_seed_build_dir::resolve_dest_target_root(
+        super::super::cook_sibling_seed_build_dir::resolve_dest_target_root_with_inputs(
             &manifest_dir,
-            &eq_args
+            &eq_inputs,
         ),
         custom_target
     );
