@@ -79,43 +79,18 @@ fn non_empty(value: Option<String>) -> Option<String> {
 
 /// Paths changed since the merge base with `base_ref`, or `None` on error.
 fn changed_paths(workspace_root: &Path, base_ref: &str) -> Option<Vec<String>> {
-    let merge_base = git_stdout(workspace_root, &["merge-base", base_ref, "HEAD"])?;
-    let merge_base = merge_base.trim();
-    // `--no-renames` lists both sides of a moved manifest, and needs no blobs
-    // in CI's partial clone.
-    let diff = git_stdout(
-        workspace_root,
-        &["diff", "--no-renames", "--name-only", merge_base, "HEAD"],
-    )?;
-    Some(
-        diff.lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(str::to_string)
-            .collect(),
-    )
-}
-
-fn git_stdout(workspace_root: &Path, args: &[&str]) -> Option<String> {
-    let mut command =
-        crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe).into_command();
-    command.arg("-C").arg(workspace_root).args(args);
-    let output = match crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE)
-    {
-        Ok(output) => output,
+    use crate::core::tools::git::{DiffTarget, Git, Revision};
+    let git = Git::new(workspace_root);
+    let paths = Revision::parse(base_ref)
+        .and_then(|rev| git.merge_base_with_head(rev))
+        .and_then(|base| git.changed_paths(&base, DiffTarget::Head));
+    match paths {
+        Ok(paths) => Some(paths),
         Err(error) => {
-            eprintln!("soldr ci-test: audit policy: cannot run git {args:?}: {error}");
-            return None;
+            eprintln!("soldr ci-test: audit policy: cannot compare dependencies against the merge base: {error}; check Git history and base ref; a finding blocks");
+            None
         }
-    };
-    if !output.status.success() {
-        eprintln!(
-            "soldr ci-test: audit policy: git {args:?} failed ({}): {}; a finding blocks",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-        return None;
     }
-    String::from_utf8(output.stdout).ok()
 }
 
 #[cfg(test)]

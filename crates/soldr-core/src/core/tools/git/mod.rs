@@ -8,8 +8,15 @@
 //! command's exit code. Callers branch on `None` / `false` and either
 //! emit a sharing-disabled warning or quietly skip the indexing step.
 
+mod manifest;
+use manifest::Request;
+pub use manifest::{GitOptions, OptionalLocks, ProbeDeadline, RepositoryTrust};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+mod repository;
+pub use repository::{
+    CommitId, CommitMetadata, DiffTarget, Git, GitError, HeadState, Revision, WorktreeState,
+};
 
 /// Explicit Git configuration that can write CRLF into a working tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,23 +39,23 @@ pub fn crlf_checkout_setting(workspace_root: &Path) -> Option<CrlfCheckoutSettin
     // spellings (including `1` and mixed case). `input` is not a boolean,
     // but it explicitly disables checkout conversion and takes precedence
     // over `core.eol`.
-    let raw_autocrlf = run_git(&repo_root, ["config", "--get", "core.autocrlf"]);
+    let git = Git::new(&repo_root);
+    let raw_autocrlf = git.text(Request::AutoCrlf).ok();
     if raw_autocrlf
         .as_deref()
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("input"))
     {
         return None;
     }
-    if run_git(
-        &repo_root,
-        ["config", "--type=bool", "--get", "core.autocrlf"],
-    )
-    .is_some_and(|value| value.trim() == "true")
+    if git
+        .text(Request::AutoCrlfBoolean)
+        .ok()
+        .is_some_and(|value| value.trim() == "true")
     {
         return Some(CrlfCheckoutSetting::AutoCrlf);
     }
 
-    let eol = run_git(&repo_root, ["config", "--get", "core.eol"])?;
+    let eol = git.text(Request::EndOfLine).ok()?;
     eol.trim()
         .eq_ignore_ascii_case("crlf")
         .then_some(CrlfCheckoutSetting::CoreEol)
@@ -97,7 +104,7 @@ pub fn find_git_worktree_root(start: &Path) -> Option<PathBuf> {
 /// is not on `PATH`.
 pub fn origin_url(workspace_root: &Path) -> Option<String> {
     let repo_root = find_git_worktree_root(workspace_root)?;
-    let raw = run_git(&repo_root, ["config", "--get", "remote.origin.url"])?;
+    let raw = Git::new(&repo_root).text(Request::OriginUrl).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -109,7 +116,7 @@ pub fn origin_url(workspace_root: &Path) -> Option<String> {
 /// HEAD / no-git workspaces.
 pub fn current_branch_name(workspace_root: &Path) -> Option<String> {
     let repo_root = find_git_worktree_root(workspace_root)?;
-    let raw = run_git(&repo_root, ["branch", "--show-current"])?;
+    let raw = Git::new(&repo_root).text(Request::CurrentBranch).ok()?;
     let branch = raw.trim();
     if branch.is_empty() || branch == "HEAD" {
         return None;
@@ -233,10 +240,6 @@ fn normalize_via_url(input: &str) -> Option<String> {
 /// True when `Cargo.lock` exists at the workspace root and is tracked
 /// by git. Returns `false` when there is no `.git/`, no
 /// `Cargo.lock`, or `git ls-files --error-unmatch` exits non-zero.
-// reason: exit status is the whole answer; `--error-unmatch` prints
-// "did not match" on stderr for every untracked lockfile, which is the
-// expected `false` case, not a diagnostic (soldr#3389 excluded).
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
 pub fn cargo_lock_is_tracked(workspace_root: &Path) -> bool {
     let lockfile = workspace_root.join("Cargo.lock");
     if !lockfile.is_file() {
@@ -245,16 +248,9 @@ pub fn cargo_lock_is_tracked(workspace_root: &Path) -> bool {
     if find_git_worktree_root(workspace_root).is_none() {
         return false;
     }
-    let status = crate::platform::wait::status_for(
-        Command::new("git")
-            .arg("-C")
-            .arg(workspace_root)
-            .args(["ls-files", "--error-unmatch", "Cargo.lock"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()),
-        crate::platform::wait::PROBE,
-    );
-    matches!(status, Ok(s) if s.success())
+    Git::new(workspace_root)
+        .text(Request::LockfileTracked)
+        .is_ok()
 }
 
 /// True when `Cargo.lock` would be ignored by git per the workspace's
@@ -263,23 +259,13 @@ pub fn cargo_lock_is_tracked(workspace_root: &Path) -> bool {
 /// tracked files as un-ignorable — so the combination
 /// `tracked + ignored` is impossible by definition). Returns `false`
 /// when git is unavailable or there is no `.git/`.
-// reason: `check-ignore -q` communicates only through its exit status;
-// a missing git degrades to `false` by design (soldr#3389 excluded).
-#[cfg_attr(dylint_lib = "soldr_dylints", allow(ban_swallowed_child_stdio))]
 pub fn cargo_lock_is_gitignored(workspace_root: &Path) -> bool {
     if find_git_worktree_root(workspace_root).is_none() {
         return false;
     }
-    let status = crate::platform::wait::status_for(
-        Command::new("git")
-            .arg("-C")
-            .arg(workspace_root)
-            .args(["check-ignore", "-q", "Cargo.lock"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()),
-        crate::platform::wait::PROBE,
-    );
-    matches!(status, Ok(s) if s.success())
+    Git::new(workspace_root)
+        .text(Request::LockfileIgnored)
+        .is_ok()
 }
 
 /// Commit, tree, and parent SHAs for `HEAD` in a Git worktree (soldr#4707).
@@ -294,7 +280,7 @@ pub struct HeadCommitInfo {
 /// `workspace_root`, or `None` when outside a Git repo or on an unborn branch.
 pub fn head_commit_and_tree(workspace_root: &Path) -> Option<HeadCommitInfo> {
     let repo_root = find_git_worktree_root(workspace_root)?;
-    let raw = run_git(&repo_root, ["show", "-s", "--format=%H%n%T%n%P", "HEAD"])?;
+    let raw = Git::new(&repo_root).text(Request::HeadInfo).ok()?;
     let mut lines = raw.lines();
     let commit_sha = lines.next()?.trim().to_string();
     let tree_hash = lines.next()?.trim().to_string();
@@ -325,11 +311,7 @@ pub fn first_parent_ancestors(workspace_root: &Path, limit: usize) -> Vec<String
     let Some(repo_root) = find_git_worktree_root(workspace_root) else {
         return Vec::new();
     };
-    let limit_arg = limit.to_string();
-    let Some(raw) = run_git(
-        &repo_root,
-        ["rev-list", "--first-parent", "-n", &limit_arg, "HEAD"],
-    ) else {
+    let Ok(raw) = Git::new(&repo_root).text(Request::FirstParents(limit)) else {
         return Vec::new();
     };
     raw.lines()
@@ -339,53 +321,25 @@ pub fn first_parent_ancestors(workspace_root: &Path, limit: usize) -> Vec<String
         .collect()
 }
 
-fn run_git<I, S>(repo_root: &Path, args: I) -> Option<String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<std::ffi::OsStr>,
-{
-    let out = crate::platform::wait::output_for(
-        Command::new("git").arg("-C").arg(repo_root).args(args),
-        crate::platform::wait::PROBE,
-    )
-    .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8(out.stdout).ok()
-}
+#[cfg(test)]
+pub mod fixture;
 
 #[cfg(test)]
 mod tests {
+    use super::fixture::{Config, Fixture};
     use super::*;
-
-    fn set_local_git_config(repo: &Path, key: &str, value: &str) {
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["config", "--local", key, value])
-            .status()
-            .expect("git config");
-        assert!(status.success());
-    }
 
     fn init_test_repo() -> kernal_api::fs::TemporaryDirectory {
         let repo = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(repo.path())
-            .args(["init", "-q"])
-            .status()
-            .expect("git init");
-        assert!(status.success());
+        Fixture(repo.path()).init();
         repo
     }
 
     #[test]
     fn crlf_checkout_setting_detects_autocrlf_true() {
         let repo = init_test_repo();
-        set_local_git_config(repo.path(), "core.autocrlf", "TRUE");
-        set_local_git_config(repo.path(), "core.eol", "lf");
+        Fixture(repo.path()).configure(Config::AutoCrlf, "TRUE");
+        Fixture(repo.path()).configure(Config::EndOfLine, "lf");
 
         assert_eq!(
             crlf_checkout_setting(repo.path()),
@@ -396,8 +350,8 @@ mod tests {
     #[test]
     fn crlf_checkout_setting_uses_git_boolean_grammar() {
         let repo = init_test_repo();
-        set_local_git_config(repo.path(), "core.autocrlf", "1");
-        set_local_git_config(repo.path(), "core.eol", "lf");
+        Fixture(repo.path()).configure(Config::AutoCrlf, "1");
+        Fixture(repo.path()).configure(Config::EndOfLine, "lf");
 
         assert_eq!(
             crlf_checkout_setting(repo.path()),
@@ -408,8 +362,8 @@ mod tests {
     #[test]
     fn crlf_checkout_setting_treats_autocrlf_input_as_lf_checkout() {
         let repo = init_test_repo();
-        set_local_git_config(repo.path(), "core.autocrlf", "input");
-        set_local_git_config(repo.path(), "core.eol", "CRLF");
+        Fixture(repo.path()).configure(Config::AutoCrlf, "input");
+        Fixture(repo.path()).configure(Config::EndOfLine, "CRLF");
 
         assert_eq!(crlf_checkout_setting(repo.path()), None);
     }
@@ -417,8 +371,8 @@ mod tests {
     #[test]
     fn crlf_checkout_setting_detects_explicit_core_eol_crlf() {
         let repo = init_test_repo();
-        set_local_git_config(repo.path(), "core.autocrlf", "false");
-        set_local_git_config(repo.path(), "core.eol", "crlf");
+        Fixture(repo.path()).configure(Config::AutoCrlf, "false");
+        Fixture(repo.path()).configure(Config::EndOfLine, "crlf");
 
         assert_eq!(
             crlf_checkout_setting(repo.path()),
@@ -429,8 +383,8 @@ mod tests {
     #[test]
     fn crlf_checkout_setting_ignores_lf_configuration() {
         let repo = init_test_repo();
-        set_local_git_config(repo.path(), "core.autocrlf", "false");
-        set_local_git_config(repo.path(), "core.eol", "lf");
+        Fixture(repo.path()).configure(Config::AutoCrlf, "false");
+        Fixture(repo.path()).configure(Config::EndOfLine, "lf");
 
         assert_eq!(crlf_checkout_setting(repo.path()), None);
     }
@@ -496,13 +450,7 @@ mod tests {
     #[test]
     fn branch_lineage_dedups_current_main() {
         let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir.path())
-            .args(["init", "-q", "-b", "main"])
-            .status()
-            .expect("git init");
-        assert!(status.success());
+        Fixture(dir.path()).init();
 
         let lineage = branch_lineage(dir.path());
         assert_eq!(lineage.first().map(String::as_str), Some("main"));
@@ -513,8 +461,6 @@ mod tests {
     #[test]
     fn head_commit_and_tree_and_first_parent_ancestors_walk_history() {
         let dir = init_test_repo();
-        set_local_git_config(dir.path(), "user.name", "Soldr Test");
-        set_local_git_config(dir.path(), "user.email", "test@soldr.invalid");
 
         // Unborn repo returns None / empty.
         assert!(head_commit_and_tree(dir.path()).is_none());
@@ -522,20 +468,7 @@ mod tests {
 
         let commit = |file: &str, body: &str, msg: &str| {
             std::fs::write(dir.path().join(file), body).expect("write");
-            let add = std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir.path())
-                .args(["add", file])
-                .status()
-                .expect("git add");
-            assert!(add.success());
-            let ci = std::process::Command::new("git")
-                .arg("-C")
-                .arg(dir.path())
-                .args(["commit", "-q", "-m", msg])
-                .status()
-                .expect("git commit");
-            assert!(ci.success());
+            Fixture(dir.path()).commit(msg);
         };
 
         commit("a.txt", "one\n", "first");

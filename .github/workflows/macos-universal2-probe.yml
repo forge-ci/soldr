@@ -296,17 +296,17 @@ jobs:
             # Bounded on purpose: this probe asks "do mac unit tests run in this
             # guest at all", not "does the whole suite pass".
             #
-            # core::git::tests are deselected because they shell out to `git`
+            # core::tools::git::tests are deselected because they shell out to `git`
             # and read a repository, and the guest has neither: Recovery ships
             # no git, and the workspace tarball excludes .git (it is most of the
             # bulk). Measured: with them in, 204 run / 198 passed / 6 failed,
-            # and all 6 are core::git. That is an environment gap, not an
+            # and all 6 are core::tools::git. That is an environment gap, not an
             # architecture or universal2 one.
             ./cargo-nextest nextest run \
               --archive-file tests.tar.zst \
               --workspace-remap /tmp/w/src \
               --no-fail-fast \
-              -E 'package(soldr-core) - test(/^core::git::/)' \
+              -E 'package(soldr-core) - test(/^core::tools::git::/)' \
               > /tmp/w/out/nextest.log 2>&1
             echo "nextest-rc=$?" | tee /tmp/w/out/nextest.rc
             tail -60 /tmp/w/out/nextest.log
