@@ -6,7 +6,6 @@
 //! 3. The crate's `[package.metadata.binstall]` pkg-url ([`binstall`], soldr#3726)
 //! 4. [`quickinstall`] (exact versions, unverified unless pinned, soldr#3700)
 
-use soldr_core::core::CommandEnvExt as _;
 pub mod binstall;
 pub(crate) mod binstall_signing;
 pub(crate) mod binstall_template;
@@ -22,6 +21,7 @@ pub use known_tools::{
 };
 pub mod tailscale;
 pub mod tls_roots;
+pub mod tools;
 pub mod trust;
 pub use trust::{
     sha256_of, verify_download, PinnedChecksumStore, TrustMode, VerifyOutcome,
@@ -722,54 +722,25 @@ async fn fetch_via_release_api(
 /// Public so the cargo front door's PATH-pair validator uses this exact
 /// identity instead of re-spelling the literal (soldr#3274).
 pub fn smoke_rustup_toolchain(cache_name: &str, target: &TargetTriple) -> Option<String> {
-    // `dylint-link` is a transparent linker wrapper. It requires this
-    // variable before it will forward even `--version` / `--help` to the
-    // underlying linker. The smoke probe does not compile anything, so a
-    // target-qualified synthetic nightly identity is sufficient and avoids
-    // rejecting the healthy official release binary.
-    (cache_name == "dylint-link").then(|| format!("nightly-{}", target.triple()))
+    tools::binary_probe::ProbeProtocol::from_cache_name(cache_name).rustup_toolchain(target)
 }
 
-// Machete chooses Cargo's argv protocol when it inherits CARGO from CI.
-fn smoke_command(
-    binary_path: &std::path::Path,
-    cache_name: &str,
-    target: &TargetTriple,
-    arg: &str,
-) -> std::process::Command {
-    let mut command = std::process::Command::new(binary_path);
-    match cache_name {
-        "cargo-llvm-cov" => command.args(["llvm-cov", arg]),
-        "cargo-machete" => command
-            .env_remove_key(soldr_core::core::EnvKey::Cargo)
-            .arg(arg),
-        _ => command.arg(arg),
-    };
-    if let Some(toolchain) = smoke_rustup_toolchain(cache_name, target) {
-        command.env_key(soldr_core::core::EnvKey::RustupToolchain, toolchain);
-    }
-    command
-}
-
-/// A `--version`/`--help` probe that cannot finish in this long is broken
-/// (a hang, or a binary waiting on stdin); it is evicted like any failure.
-const SMOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Run one smoke probe with stdin closed under a wall-clock deadline; a raw
-/// `.output()` here could hang the fetch forever (soldr#3836 audit).
+/// Run one smoke probe through the typed [`tools::binary_probe::BinaryProbe`]
+/// manifest with stdin closed under a wall-clock deadline (soldr#3836,
+/// soldr#5519).
 fn smoke_output(
     binary_path: &std::path::Path,
     cache_name: &str,
     target: &TargetTriple,
-    arg: &str,
+    request: tools::binary_probe::ProbeRequest,
 ) -> Result<std::process::Output, SoldrError> {
-    let mut command = smoke_command(binary_path, cache_name, target, arg);
-    command.stdin(std::process::Stdio::null());
-    crate::core::command_output_with_timeout_duration(
-        &mut command,
-        &format!("smoke test {cache_name} {arg}"),
-        SMOKE_TIMEOUT,
-    )
+    let protocol = tools::binary_probe::ProbeProtocol::from_cache_name(cache_name);
+    let probe = tools::binary_probe::BinaryProbe::new(binary_path, protocol, *target);
+    probe
+        .probe(request)
+        .map_err(|err| SoldrError::CommandFailed {
+            message: format!("smoke test {cache_name} {}: {err}", request.flag_str()),
+        })
 }
 
 /// Validate an installed tool binary and evict it when it cannot execute.
@@ -795,7 +766,12 @@ pub fn smoke_test_or_evict(
         )));
     }
 
-    let output = smoke_output(binary_path, cache_name, target, "--version");
+    let output = smoke_output(
+        binary_path,
+        cache_name,
+        target,
+        tools::binary_probe::ProbeRequest::Version,
+    );
     let evict = |reason: &str| {
         eprintln!(
             "soldr: smoke test FAILED for {cache_name} at {}: {reason} — evicting from cache",
@@ -808,10 +784,11 @@ pub fn smoke_test_or_evict(
         Ok(out) if out.status.success() => Ok(()),
         Ok(out) => {
             // Some tools (e.g. unusual subcommand stubs) don't support
-            // --version cleanly. Fall through to --help as the
-            // second-chance probe before evicting.
-            let help_argument = smoke_help_argument(cache_name);
-            let help_ok = smoke_output(binary_path, cache_name, target, help_argument)
+            // --version cleanly. Fall through to the protocol's help probe as
+            // the second-chance check before evicting.
+            let help_request =
+                tools::binary_probe::ProbeProtocol::from_cache_name(cache_name).help_request();
+            let help_ok = smoke_output(binary_path, cache_name, target, help_request)
                 .map(|help| {
                     help.status.success()
                         || (cache_name == "dylint-link"
@@ -861,11 +838,9 @@ pub fn smoke_test_or_evict(
 /// argument this smoke test does — soldr#3274 was caused by a second
 /// validator picking `--help`, which a correct `dylint-link` cannot pass.
 pub fn smoke_help_argument(cache_name: &str) -> &'static str {
-    if cache_name == "dylint-link" {
-        "/?"
-    } else {
-        "--help"
-    }
+    tools::binary_probe::ProbeProtocol::from_cache_name(cache_name)
+        .help_request()
+        .flag_str()
 }
 
 /// Whether a `dylint-link` help probe's result is the healthy MSVC response.

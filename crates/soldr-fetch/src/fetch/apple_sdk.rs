@@ -11,7 +11,6 @@
 use crate::fetch::host_contract::BUNDLE_STAMP;
 use kernal_api::archive::streaming;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::core::{SoldrError, SoldrPaths};
@@ -267,24 +266,9 @@ fn sdk_from_env_var() -> Option<PathBuf> {
 /// the SDK path Apple's tooling expects. Use it when present so we do
 /// not redundantly fetch our own copy on developer macs.
 fn sdk_from_xcrun() -> Option<PathBuf> {
-    if crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::MacOs {
-        return None;
-    }
-    let out = crate::platform::wait::output_for(
-        Command::new("xcrun").args(["--show-sdk-path"]),
-        crate::platform::wait::PROBE,
-    )
-    .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let path_str = String::from_utf8(out.stdout).ok()?;
-    let p = PathBuf::from(path_str.trim());
-    if p.is_dir() {
-        Some(p)
-    } else {
-        None
-    }
+    super::tools::xcrun::XcrunTool::new(super::tools::xcrun::XcrunOptions::default())
+        .show_sdk_path(super::tools::xcrun::AppleSdkPlatform::Default)
+        .ok()
 }
 
 fn lower_sdk_dir(

@@ -98,9 +98,6 @@ const UNMIGRATED_RAW_COMMAND_NEW_ALLOWLIST: &[&str] = &[
     "crates/soldr-cli/src/wheel_bundle.rs",
     "crates/soldr-cli/src/wrapper.rs",
     "crates/soldr-cli-build/src/msvc_host.rs",
-    "crates/soldr-fetch/src/fetch/apple_sdk.rs",
-    "crates/soldr-fetch/src/fetch/mod.rs",
-    "crates/soldr-fetch/src/fetch/rustup_init.rs",
 ];
 
 pub(crate) fn check_expr(ctx: &ExprCtx<'_, '_>) {
@@ -189,6 +186,9 @@ fn allowlist_has_no_stale_entries_and_excludes_migrated_modules() {
         "crates/soldr-cli/src/lint_attest.rs",
         "crates/soldr-cli/src/lint_shell.rs",
         "crates/soldr-cli/src/remote_build/auto/remote_only.rs",
+        "crates/soldr-fetch/src/fetch/apple_sdk.rs",
+        "crates/soldr-fetch/src/fetch/mod.rs",
+        "crates/soldr-fetch/src/fetch/rustup_init.rs",
     ] {
         assert!(
             !UNMIGRATED_RAW_COMMAND_NEW_ALLOWLIST.contains(&migrated),

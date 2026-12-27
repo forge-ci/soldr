@@ -20,12 +20,15 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kernal_api::hash::Sha256Hasher;
 use kernal_api::http::{Client, Limits, Request, Response};
+use soldr_fetch::fetch::tools::aria2::{
+    Aria2Connections, Aria2Options, Aria2Tool, IpFamilyPolicy, OverwritePolicy, SplitSizeMiB,
+};
+use soldr_fetch::fetch::tools::HttpUrl;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, BoxError>;
@@ -147,13 +150,7 @@ fn parse_args() -> Args {
 }
 
 fn aria2c_available() -> bool {
-    Command::new("aria2c")
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    Aria2Tool::new(Aria2Options::default()).is_available()
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -412,55 +409,24 @@ async fn run_segmented(client: &Client, url: &str, out: &Path, n: u32) -> Result
 }
 
 fn run_aria2c(url: &str, out: &Path, n: u32) -> Result<RunOutcome> {
-    let dir = out.parent().ok_or("out path has no parent dir")?;
-    let filename = out
-        .file_name()
-        .ok_or("out path has no file name")?
-        .to_string_lossy()
-        .to_string();
-
+    let parsed_url = HttpUrl::parse(url)?;
+    let tool = Aria2Tool::new(Aria2Options {
+        connections: Aria2Connections::new(n)?,
+        split_size_mib: SplitSizeMiB::default(),
+        // This runner's IPv6 route to GitHub's CDN edges is flaky even though
+        // IPv4 works every time; force IPv4 so aria2c is a fair reference point.
+        ip_policy: IpFamilyPolicy::Ipv4Only,
+        overwrite: OverwritePolicy::AllowOverwrite,
+        deadline: Duration::from_secs(6 * 60 * 60),
+    });
     let started = Instant::now();
-    let status = Command::new("aria2c")
-        .arg(format!("-x{n}"))
-        .arg(format!("-s{n}"))
-        .arg("-k")
-        .arg("1M")
-        .arg("--min-split-size=1M")
-        .arg("--allow-overwrite=true")
-        .arg("--auto-file-renaming=false")
-        // This runner's IPv6 route to GitHub's CDN edges is flaky
-        // (`AbstractCommand.cc:312 ... unreachable network`) even though
-        // IPv4 works every time; force IPv4 so aria2c is a fair
-        // reference point instead of an unrelated network-stack failure.
-        .arg("--disable-ipv6=true")
-        .arg("--summary-interval=0")
-        .arg("--console-log-level=warn")
-        .arg("-d")
-        .arg(dir)
-        .arg("-o")
-        .arg(&filename)
-        .arg(url)
-        .stdout(std::process::Stdio::null())
-        .status()?;
-    if !status.success() {
-        return Err(format!("aria2c exited with {status}").into());
-    }
-    // aria2c writes the file itself; there is no separate fsync hook we
-    // control, but the process has already exited by the time .status()
-    // returns, which on every supported OS means its writes are visible
-    // to us (the OS does not report process exit before close()/fclose()
-    // complete). We do an explicit read-open + sync of our own handle
-    // for symmetry with the other two methods before stopping the clock.
-    let f = std::fs::File::open(out)?;
-    f.sync_all().ok(); // best-effort; read-only handles may not need this
+    let receipt = tool.download(&parsed_url, out)?;
     let elapsed = started.elapsed();
 
-    let bytes = std::fs::metadata(out)?.len();
-    let sha256 = sha256_file(out)?;
     Ok(RunOutcome {
         elapsed,
-        bytes,
-        sha256,
+        bytes: receipt.bytes,
+        sha256: receipt.sha256.as_str().to_owned(),
     })
 }
 

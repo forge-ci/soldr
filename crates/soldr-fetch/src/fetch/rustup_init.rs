@@ -32,7 +32,6 @@ use super::stream_download::{
 };
 use super::trust::{verify_download, PinnedChecksumStore, TrustMode, VerifyOutcome};
 use crate::core::{run_installer_command, InstallerWatchdogConfig, SoldrError, SoldrPaths};
-use soldr_core::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 /// Opt-out env var. When set to a truthy value (`1`, `true`, `yes`, `on`,
@@ -220,17 +219,17 @@ async fn bootstrap_rustup_at(
     std::fs::create_dir_all(&cargo_home)?;
     std::fs::create_dir_all(&rustup_home)?;
 
-    let mut command = std::process::Command::new(&installer);
-    command.args([
-        "-y",
-        "--no-modify-path",
-        "--default-toolchain",
-        "none",
-        "--profile",
-        "minimal",
-    ]);
-    command.env_key(soldr_core::core::EnvKey::CargoHome, &cargo_home);
-    command.env_key(soldr_core::core::EnvKey::RustupHome, &rustup_home);
+    let tool = super::tools::rustup_init::RustupInitTool::new(
+        &installer,
+        super::tools::rustup_init::RustupInitOptions {
+            cargo_home: cargo_home.clone(),
+            rustup_home: rustup_home.clone(),
+            profile: super::tools::rustup_init::RustupInstallProfile::Minimal,
+            default_toolchain: super::tools::rustup_init::DefaultToolchainPolicy::None,
+            modify_path: super::tools::rustup_init::PathModification::Disabled,
+        },
+    );
+    let mut command = tool.install_command();
     let status = run_rustup_init(&mut command, &installer)?;
     if !status.success() {
         return Err(SoldrError::Other(format!(

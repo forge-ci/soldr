@@ -175,32 +175,22 @@ pub async fn provision_pypi_tool_via_uv(
          ({UV_ENV_PYTHON} isolated env)..."
     );
 
-    run_uv(
-        &uv,
-        paths,
-        &[
-            "venv".as_ref(),
-            "--python".as_ref(),
-            UV_ENV_PYTHON.as_ref(),
-            env_dir.as_os_str(),
-        ],
-        "uv venv",
-    )?;
+    let uv_tool = super::tools::uv_env::UvEnvTool::new(&uv, paths);
+    let python = super::tools::uv_env::PythonVersion::parse(UV_ENV_PYTHON).map_err(|reason| {
+        SoldrError::CommandFailed {
+            message: format!("uv venv: {reason}"),
+        }
+    })?;
+    map_uv_env_error(uv_tool.create_venv_async(&python, &env_dir).await)?;
 
     let env_python = python_exe_in_env(&env_dir);
-    let spec = format!("{package}=={version}");
-    run_uv(
-        &uv,
-        paths,
-        &[
-            "pip".as_ref(),
-            "install".as_ref(),
-            "--python".as_ref(),
-            env_python.as_os_str(),
-            spec.as_str().as_ref(),
-        ],
-        "uv pip install",
-    )?;
+    let requirement =
+        super::tools::uv_env::PyPiRequirement::new(package, version).map_err(|reason| {
+            SoldrError::CommandFailed {
+                message: format!("uv pip install: {reason}"),
+            }
+        })?;
+    map_uv_env_error(uv_tool.pip_install_async(&env_python, &requirement).await)?;
 
     if !tool.is_file() {
         return Err(SoldrError::Other(format!(
@@ -240,51 +230,22 @@ fn remove_stale_env_entry(env_dir: &Path) -> Result<(), SoldrError> {
     Ok(())
 }
 
-/// Run one uv command with soldr-scoped uv state dirs. Inherits
-/// stdout/stderr so download progress is visible to the user.
-fn uv_command(uv: &Path, paths: &SoldrPaths) -> std::process::Command {
-    // Provisioning may source-build the PyPI package. Never inherit a wrapper
-    // tied to the caller's already-finished Cargo session: its broker route is
-    // no longer valid by the time uv invokes rustc. An explicit CARGO command
-    // still controls the source build and can enter Soldr through a fresh
-    // front door of its own.
-    let mut command = soldr_core::core::ManagedCommand::new(
-        uv,
-        soldr_core::core::ChildEnvPolicy::ChildCargo {
-            wrapper: soldr_core::core::WrapperEnvAction::RemoveOwned,
-            scrub_cache_lifecycle: false,
-        },
-    );
-    command.env_key(
-        soldr_core::core::EnvKey::UvCacheDir,
-        paths.root.join("uv-cache"),
-    );
-    command.env_key(
-        soldr_core::core::EnvKey::UvPythonInstallDir,
-        paths.root.join("uv-python"),
-    );
-    command.into_command()
-}
-
-fn run_uv(
-    uv: &Path,
-    paths: &SoldrPaths,
-    args: &[&std::ffi::OsStr],
-    label: &str,
+fn map_uv_env_error(
+    result: Result<(), super::tools::uv_env::UvEnvError>,
 ) -> Result<(), SoldrError> {
-    let mut command = uv_command(uv, paths);
-    command.args(args);
-    let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
-        .map_err(|e| {
-            SoldrError::Other(format!("{label}: failed to spawn {}: {e}", uv.display()))
-        })?;
-    if !status.success() {
-        return Err(SoldrError::Other(format!(
-            "{label} exited with {status} (uv: {})",
-            uv.display()
-        )));
-    }
-    Ok(())
+    result.map_err(|err| match err {
+        super::tools::uv_env::UvEnvError::Spawn { label, uv, source } => {
+            SoldrError::Other(format!("{label}: failed to spawn {uv}: {source}"))
+        }
+        super::tools::uv_env::UvEnvError::Exit { label, status, uv } => {
+            SoldrError::Other(format!("{label} exited with {status} (uv: {uv})"))
+        }
+        super::tools::uv_env::UvEnvError::InvalidInput { label, reason } => {
+            SoldrError::CommandFailed {
+                message: format!("{label}: {reason}"),
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -390,7 +351,9 @@ mod tests {
     fn uv_source_build_does_not_inherit_a_stale_rustc_wrapper() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
         let paths = SoldrPaths::with_root(tmp.path().to_path_buf());
-        let command = uv_command(Path::new("uv"), &paths);
+        let tool = crate::fetch::tools::uv_env::UvEnvTool::new(Path::new("uv"), &paths);
+        let python = crate::fetch::tools::uv_env::PythonVersion::parse(UV_ENV_PYTHON).unwrap();
+        let command = tool.render_venv_for_test(&python, &paths.bin.join("test-env"));
 
         let env = command
             .get_envs()

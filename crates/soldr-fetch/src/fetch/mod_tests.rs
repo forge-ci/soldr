@@ -326,34 +326,32 @@ fn darwin_x64_catalogue_mappings_cover_blessed_mac_x86() {
 #[test]
 fn cargo_llvm_cov_smoke_uses_cargo_subcommand_protocol() {
     let target = TargetTriple::host().unwrap();
-    let command = smoke_command(
+    let probe = tools::binary_probe::BinaryProbe::new(
         std::path::Path::new("cargo-llvm-cov"),
-        "cargo-llvm-cov",
-        &target,
-        "--version",
+        tools::binary_probe::ProbeProtocol::from_cache_name("cargo-llvm-cov"),
+        target,
     );
+    let command = probe.render_for_test(tools::binary_probe::ProbeRequest::Version);
     let args: Vec<_> = command.get_args().collect();
     assert_eq!(args, ["llvm-cov", "--version"]);
-    let help = smoke_command(
-        std::path::Path::new("cargo-llvm-cov"),
-        "cargo-llvm-cov",
-        &target,
-        "--help",
-    );
+    let help = probe.render_for_test(tools::binary_probe::ProbeRequest::Help);
     assert_eq!(help.get_args().collect::<Vec<_>>(), ["llvm-cov", "--help"]);
 }
 
 #[test]
 fn cargo_machete_smoke_uses_standalone_protocol_with_inherited_cargo() {
     let target = TargetTriple::host().unwrap();
-    for arg in ["--version", "--help"] {
-        let command = smoke_command(
-            std::path::Path::new("cargo-machete"),
-            "cargo-machete",
-            &target,
-            arg,
-        );
-        assert_eq!(command.get_args().collect::<Vec<_>>(), [arg]);
+    let probe = tools::binary_probe::BinaryProbe::new(
+        std::path::Path::new("cargo-machete"),
+        tools::binary_probe::ProbeProtocol::from_cache_name("cargo-machete"),
+        target,
+    );
+    for request in [
+        tools::binary_probe::ProbeRequest::Version,
+        tools::binary_probe::ProbeRequest::Help,
+    ] {
+        let command = probe.render_for_test(request);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [request.flag_str()]);
         // Machete selects Cargo argv parsing when CARGO is set and
         // CARGO_PKG_NAME is absent. Probes always use standalone argv.
         assert!(command
