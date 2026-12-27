@@ -1,8 +1,11 @@
 //! Typed queries and response decoding; only the manifest knows Git argv.
 
-use super::manifest::{GitOptions, Manifest, ProbeDeadline, RepositoryTrust, Request};
+use super::manifest::{
+    GitOptions, Manifest, ProbeDeadline, ReplaceObjects, RepositoryTrust, Request,
+};
+use crate::core::tools::ToolManifest;
 use crate::core::SoldrError;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeadState {
@@ -30,6 +33,11 @@ impl CommitId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    #[cfg(test)]
+    pub(super) fn parse_for_test(raw: &str) -> Self {
+        Self::parse(raw).expect("valid test CommitId")
     }
 }
 
@@ -80,6 +88,69 @@ impl CommitMetadata {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteRef {
+    pub oid: CommitId,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedEntry {
+    pub mode: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeEntry {
+    pub mode: String,
+    pub kind: String,
+    pub object: String,
+    pub path: String,
+}
+
+/// List remote refs matching `pattern` on `remote_url` via `git ls-remote`.
+///
+/// Runs in `std::env::temp_dir()` because `git ls-remote` needs no repository,
+/// yet Git still discovers one from cwd and dies (exit 128) on a dangling
+/// `.git` gitfile (e.g. a worktree mounted into a container without its parent
+/// repo).
+pub fn ls_remote(remote_url: &str, pattern: &str) -> Result<Vec<RemoteRef>, GitError> {
+    if remote_url.is_empty()
+        || remote_url.starts_with('-')
+        || remote_url.contains('\0')
+        || pattern.is_empty()
+        || pattern.starts_with('-')
+        || pattern.contains('\0')
+    {
+        return Err(GitError::InvalidRevision);
+    }
+    let neutral_cwd = std::env::temp_dir();
+    let git = Git {
+        manifest: Manifest::untrusted(
+            &neutral_cwd,
+            GitOptions {
+                deadline: ProbeDeadline::Network,
+                ..GitOptions::default()
+            },
+        ),
+    };
+    let stdout = git.text(Request::LsRemote {
+        remote_url,
+        pattern,
+    })?;
+    let mut refs = Vec::new();
+    for line in stdout.lines() {
+        let Some((sha, name)) = line.split_once('\t') else {
+            continue;
+        };
+        refs.push(RemoteRef {
+            oid: CommitId::parse(sha.trim())?,
+            name: name.to_owned(),
+        });
+    }
+    Ok(refs)
+}
+
 #[derive(Debug)]
 pub enum GitError {
     InvalidRevision,
@@ -118,6 +189,30 @@ impl<'a> Git<'a> {
         })
     }
 
+    pub fn with_deadline(root: &'a Path, deadline: ProbeDeadline) -> Self {
+        Self {
+            manifest: Manifest::untrusted(
+                root,
+                GitOptions {
+                    deadline,
+                    ..GitOptions::default()
+                },
+            ),
+        }
+    }
+
+    pub fn for_snapshot(root: &'a Path) -> Self {
+        Self {
+            manifest: Manifest::untrusted(
+                root,
+                GitOptions {
+                    replace_objects: ReplaceObjects::Disabled,
+                    ..GitOptions::default()
+                },
+            ),
+        }
+    }
+
     pub fn for_attestation(root: &'a Path) -> std::io::Result<Self> {
         Self::with_options(
             root,
@@ -147,6 +242,154 @@ impl<'a> Git<'a> {
         } else {
             WorktreeState::Dirty
         })
+    }
+
+    pub fn worktree_state_strict(
+        &self,
+        include_submodules: bool,
+    ) -> Result<WorktreeState, GitError> {
+        Ok(
+            if self
+                .text(Request::WorktreeStateStrict { include_submodules })?
+                .is_empty()
+            {
+                WorktreeState::Clean
+            } else {
+                WorktreeState::Dirty
+            },
+        )
+    }
+
+    /// Return `HEAD^{tree}` when the worktree is clean (`status --porcelain=v1
+    /// --untracked-files=all` is empty), or `Ok(None)` when dirty.
+    pub fn clean_head_tree(&self) -> Result<Option<CommitId>, GitError> {
+        if self.worktree_state_strict(false)? != WorktreeState::Clean {
+            return Ok(None);
+        }
+        CommitId::parse(self.text(Request::HeadTree)?.trim()).map(Some)
+    }
+
+    pub fn toplevel(&self) -> Result<PathBuf, GitError> {
+        let raw = self.text(Request::ShowToplevel)?;
+        let trimmed = raw.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            return Err(GitError::InvalidOutput);
+        }
+        Ok(PathBuf::from(trimmed))
+    }
+
+    pub fn absolute_git_dir(&self) -> Result<PathBuf, GitError> {
+        let raw = self.text(Request::AbsoluteGitDir)?;
+        let trimmed = raw.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            return Err(GitError::InvalidOutput);
+        }
+        Ok(PathBuf::from(trimmed))
+    }
+
+    /// Worktree root paths listed by `git worktree list --porcelain`.
+    pub fn worktree_roots(&self) -> Result<Vec<PathBuf>, GitError> {
+        let stdout = self.text(Request::WorktreeList)?;
+        Ok(stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .map(|rest| PathBuf::from(rest.trim()))
+            .collect())
+    }
+
+    /// Tracked and non-ignored untracked file paths relative to the repository root.
+    pub fn worktree_files(&self) -> Result<Vec<PathBuf>, GitError> {
+        let out = self.run(Request::WorktreeFiles)?;
+        if !out.status.success() {
+            return Err(GitError::Exit(out.status));
+        }
+        Ok(out
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .filter_map(|name| std::str::from_utf8(name).ok())
+            .map(PathBuf::from)
+            .collect())
+    }
+
+    /// Staged index entries (`git ls-files -z --stage`).
+    pub fn staged_entries(&self) -> Result<Vec<StagedEntry>, GitError> {
+        let raw = self.text(Request::StagedFiles)?;
+        if !raw.is_empty() && !raw.ends_with('\0') {
+            return Err(GitError::InvalidOutput);
+        }
+        let mut entries = Vec::new();
+        for record in raw.split_terminator('\0') {
+            if record.is_empty() {
+                continue;
+            }
+            let (metadata, path) = record.split_once('\t').ok_or(GitError::InvalidOutput)?;
+            let mode = metadata
+                .split_whitespace()
+                .next()
+                .ok_or(GitError::InvalidOutput)?;
+            entries.push(StagedEntry {
+                mode: mode.to_owned(),
+                path: path.to_owned(),
+            });
+        }
+        Ok(entries)
+    }
+
+    /// All non-ignored untracked file paths across the repository.
+    pub fn all_untracked_paths(&self) -> Result<Vec<String>, GitError> {
+        decode_nul_paths(&self.text(Request::AllUntrackedPaths)?)
+    }
+
+    /// Check whether `rev` exists via `git show-ref --verify --quiet`.
+    pub fn ref_exists(&self, rev: Revision<'_>) -> Result<bool, GitError> {
+        let out = self.run(Request::RefExists(rev))?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(GitError::Exit(out.status)),
+        }
+    }
+
+    /// Raw commit object bytes via `git cat-file commit <rev>`.
+    pub fn cat_file_commit(&self, rev: Revision<'_>) -> Result<Vec<u8>, GitError> {
+        let out = self.run(Request::CatFileCommit(rev))?;
+        if !out.status.success() {
+            return Err(GitError::Exit(out.status));
+        }
+        Ok(out.stdout)
+    }
+
+    /// Recursive tree entries (`git ls-tree -r -z --full-tree <commit>`).
+    pub fn tree_entries(&self, commit: &CommitId) -> Result<Vec<TreeEntry>, GitError> {
+        let raw = self.text(Request::LsTreeRecursive(commit))?;
+        if !raw.is_empty() && !raw.ends_with('\0') {
+            return Err(GitError::InvalidOutput);
+        }
+        let mut entries = Vec::new();
+        for record in raw.split_terminator('\0') {
+            if record.is_empty() {
+                continue;
+            }
+            let (metadata, path) = record.split_once('\t').ok_or(GitError::InvalidOutput)?;
+            let mut fields = metadata.split_whitespace();
+            let mode = fields.next().ok_or(GitError::InvalidOutput)?;
+            let kind = fields.next().ok_or(GitError::InvalidOutput)?;
+            let object = fields.next().ok_or(GitError::InvalidOutput)?;
+            entries.push(TreeEntry {
+                mode: mode.to_owned(),
+                kind: kind.to_owned(),
+                object: object.to_owned(),
+                path: path.to_owned(),
+            });
+        }
+        Ok(entries)
+    }
+
+    /// Render a `git cat-file --batch` command for callers that stream blobs
+    /// over bidirectional pipes.
+    pub fn cat_file_batch_command(&self) -> std::process::Command {
+        self.manifest.render(Request::CatFileBatch)
     }
 
     pub fn head_state(&self) -> Result<HeadState, GitError> {
@@ -297,5 +540,81 @@ mod tests {
             vec!["sub/tracked.txt"]
         );
         assert_eq!(git.untracked_paths("sub").unwrap(), vec!["sub/new.txt"]);
+    }
+
+    #[test]
+    fn clean_head_tree_toplevel_worktree_files_and_snapshot_queries_decode_live_repo() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let fixture = super::super::fixture::Fixture(dir.path());
+        fixture.init();
+        std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
+        fixture.commit("initial");
+
+        let git = Git::for_snapshot(dir.path());
+        let expected_tree = fixture.tree();
+        assert_eq!(
+            git.clean_head_tree()
+                .unwrap()
+                .map(|id| id.as_str().to_owned()),
+            Some(expected_tree)
+        );
+        assert_eq!(
+            git.toplevel().unwrap().canonicalize().unwrap(),
+            dir.path().canonicalize().unwrap()
+        );
+        assert!(git.absolute_git_dir().unwrap().is_dir());
+        assert_eq!(git.worktree_roots().unwrap().len(), 1);
+        assert!(git
+            .ref_exists(Revision::parse("refs/heads/main").unwrap())
+            .unwrap());
+        assert!(!git
+            .ref_exists(Revision::parse("refs/heads/nonexistent").unwrap())
+            .unwrap());
+
+        let head = git
+            .resolve_commit(Revision::parse("HEAD").unwrap())
+            .unwrap();
+        let commit_obj = git
+            .cat_file_commit(Revision::parse(head.as_str()).unwrap())
+            .unwrap();
+        assert!(String::from_utf8_lossy(&commit_obj).contains("initial"));
+        let tree = git.tree_entries(&head).unwrap();
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].path, "a.txt");
+        assert_eq!(tree[0].kind, "blob");
+        assert_eq!(tree[0].mode, "100644");
+
+        let staged = git.staged_entries().unwrap();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].path, "a.txt");
+
+        std::fs::write(dir.path().join("untracked.txt"), "new\n").unwrap();
+        assert_eq!(git.clean_head_tree().unwrap(), None);
+        assert_eq!(git.all_untracked_paths().unwrap(), vec!["untracked.txt"]);
+        let mut files = git.worktree_files().unwrap();
+        files.sort();
+        assert_eq!(
+            files,
+            vec![PathBuf::from("a.txt"), PathBuf::from("untracked.txt")]
+        );
+    }
+
+    #[test]
+    fn ls_remote_rejects_flag_injection_and_resolves_local_file_remote() {
+        assert!(ls_remote("--upload-pack=evil", "HEAD").is_err());
+        assert!(ls_remote("file:///tmp/x", "--refs").is_err());
+
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let fixture = super::super::fixture::Fixture(dir.path());
+        fixture.init();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        fixture.commit("first");
+        let head = fixture.head();
+
+        let url = format!("file://{}", dir.path().display());
+        let refs = ls_remote(&url, "HEAD").unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].oid.as_str(), head);
+        assert_eq!(refs[0].name, "HEAD");
     }
 }

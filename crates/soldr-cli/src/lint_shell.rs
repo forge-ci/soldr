@@ -9,7 +9,6 @@ use crate::core::SoldrError;
 use crate::lint_steps::{resolve_tool, ExtraCommand, PlannedStep};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Directories never searched for shell scripts (vendored or generated).
 const SKIPPED_DIRS: [&str; 7] = [
@@ -89,23 +88,9 @@ pub(crate) fn shell_files(root: &Path) -> Vec<PathBuf> {
 }
 
 fn tracked_files(root: &Path) -> Option<Vec<PathBuf>> {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(root).args([
-        "ls-files",
-        "-z",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-    ]);
-    let out = crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE).ok()?;
-    out.status.success().then(|| {
-        out.stdout
-            .split(|byte| *byte == 0)
-            .filter(|name| !name.is_empty())
-            .filter_map(|name| std::str::from_utf8(name).ok())
-            .map(PathBuf::from)
-            .collect()
-    })
+    crate::core::tools::git::Git::new(root)
+        .worktree_files()
+        .ok()
 }
 
 fn walk_files(root: &Path) -> Vec<PathBuf> {

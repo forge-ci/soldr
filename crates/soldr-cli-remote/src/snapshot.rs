@@ -1,8 +1,7 @@
-use soldr_core::core::CommandEnvExt as _;
+use soldr_core::core::tools::git::{Git, Revision, TreeEntry, WorktreeState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 use kernal_api::fs::{ContextPathKind, ScopedDirectory, ScopedOpenOptions};
 use kernal_api::hash::Sha256Hasher;
@@ -17,33 +16,16 @@ pub struct Snapshot {
     pub blobs: BTreeMap<String, Vec<u8>>,
 }
 
-fn git(directory: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
-    let result = wait::output_for(git_command(directory).args(args), wait::PROBE)?;
-    if !result.status.success() {
-        return Err(io::Error::other(format!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&result.stderr).trim()
-        )));
-    }
-    Ok(result.stdout)
-}
-
-fn git_command(directory: &Path) -> Command {
-    let mut command = Command::new("git");
-    command
-        .current_dir(directory)
-        .env_key(soldr_core::core::EnvKey::GitNoReplaceObjects, "1");
-    command
-}
-
 fn utf8(bytes: &[u8]) -> io::Result<&str> {
     std::str::from_utf8(bytes).map_err(io::Error::other)
 }
 
 pub fn verify_parent(directory: &Path, commit: &str, expected: Option<&str>) -> io::Result<()> {
     // Read the object itself so a shallow boundary cannot hide its parent.
-    let object = git(directory, &["cat-file", "commit", commit])?;
+    let rev = Revision::parse(commit).map_err(io::Error::other)?;
+    let object = Git::for_snapshot(directory)
+        .cat_file_commit(rev)
+        .map_err(io::Error::other)?;
     let parent = object
         .split(|byte| *byte == b'\n')
         .take_while(|line| !line.is_empty())
@@ -77,29 +59,29 @@ pub fn relative_path(path: &str) -> io::Result<&Path> {
 }
 
 pub fn capture(directory: &Path) -> io::Result<Snapshot> {
-    let commit = git(directory, &["rev-parse", "--verify", "HEAD^{commit}"])
-        .map_err(|_| io::Error::other("Remote build requires a commit. Create a commit and tidy up your repository before retrying."))?;
-    let commit = utf8(&commit)?.trim().to_owned();
-    let root = git(directory, &["rev-parse", "--show-toplevel"])?;
-    let root = PathBuf::from(utf8(&root)?.trim_end_matches(['\r', '\n']));
-    let status = git(
-        &root,
-        &[
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-            "--ignore-submodules=none",
-        ],
-    )?;
-    if !status.is_empty() {
+    let git = Git::for_snapshot(directory);
+    let head = Revision::parse("HEAD").map_err(io::Error::other)?;
+    let commit = git.resolve_commit(head).map_err(|_| {
+        io::Error::other(
+            "Remote build requires a commit. Create a commit and tidy up your repository before retrying.",
+        )
+    })?;
+    let root = git.toplevel().map_err(io::Error::other)?;
+    let git_root = Git::for_snapshot(&root);
+    if git_root
+        .worktree_state_strict(true)
+        .map_err(io::Error::other)?
+        != WorktreeState::Clean
+    {
         return Err(io::Error::other(
             "Remote build requires a clean repository. Create a commit and tidy up your repository before retrying.",
         ));
     }
 
-    let tree = git(&root, &["ls-tree", "-r", "-z", "--full-tree", &commit])?;
+    let entries = git_root.tree_entries(&commit).map_err(io::Error::other)?;
+    let mut batch_cmd = git_root.cat_file_batch_command();
     let mut reader = running_process::spawn(
-        git_command(&root).args(["cat-file", "--batch"]),
+        &mut batch_cmd,
         running_process::SpawnStdio {
             stdin: running_process::StdioSource::Pipe,
             stdout: running_process::StdioSource::Pipe,
@@ -116,7 +98,12 @@ pub fn capture(directory: &Path) -> io::Result<Snapshot> {
         .stdout
         .take()
         .ok_or_else(|| io::Error::other("missing Git output"))?;
-    let snapshot = read_tree(commit, &tree, input, BufReader::new(output));
+    let snapshot = read_tree(
+        commit.as_str().to_owned(),
+        &entries,
+        input,
+        BufReader::new(output),
+    );
     let status = reader.wait()?;
     let snapshot = snapshot?;
     if status != 0 {
@@ -128,24 +115,25 @@ pub fn capture(directory: &Path) -> io::Result<Snapshot> {
 }
 
 pub fn worktree_root(directory: &Path) -> io::Result<PathBuf> {
-    let root = git(directory, &["rev-parse", "--show-toplevel"])?;
-    Ok(PathBuf::from(utf8(&root)?.trim_end_matches(['\r', '\n'])))
+    Git::for_snapshot(directory)
+        .toplevel()
+        .map_err(io::Error::other)
 }
 
 pub fn worktree_commit(root: &Path) -> io::Result<String> {
-    match git(root, &["rev-parse", "--verify", "HEAD^{commit}"]) {
-        Ok(commit) => Ok(utf8(&commit)?.trim().to_owned()),
+    let git = Git::for_snapshot(root);
+    let head = Revision::parse("HEAD").map_err(io::Error::other)?;
+    match git.resolve_commit(head) {
+        Ok(commit) => Ok(commit.as_str().to_owned()),
         Err(error) => {
-            let head = git(root, &["symbolic-ref", "--quiet", "HEAD"])?;
-            let head = utf8(&head)?.trim();
-            let result = wait::output_for(
-                git_command(root).args(["show-ref", "--verify", "--quiet", head]),
-                wait::PROBE,
-            )?;
-            if result.status.code() == Some(1) {
+            let Some(symbolic) = git.symbolic_ref(head).map_err(io::Error::other)? else {
+                return Err(io::Error::other(error));
+            };
+            let head_ref = Revision::parse(&symbolic).map_err(io::Error::other)?;
+            if !git.ref_exists(head_ref).map_err(io::Error::other)? {
                 Ok(String::new())
             } else {
-                Err(error)
+                Err(io::Error::other(error))
             }
         }
     }
@@ -155,36 +143,27 @@ pub fn worktree_commit(root: &Path) -> io::Result<String> {
 pub fn capture_worktree(directory: &Path) -> io::Result<Snapshot> {
     let root = worktree_root(directory)?;
     let commit = worktree_commit(&root)?;
-    let staged = git(&root, &["ls-files", "-z", "--stage"])?;
-    let others = git(&root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+    let git = Git::for_snapshot(&root);
+    let staged = git.staged_entries().map_err(io::Error::other)?;
+    let others = git.all_untracked_paths().map_err(io::Error::other)?;
     let directory = ScopedDirectory::open(&root)?;
     let mut files = Vec::new();
     let mut blobs = BTreeMap::new();
     let mut remaining = 1024 * 1024 * 1024;
     let mut gitlinks = BTreeSet::new();
     let mut paths = BTreeSet::new();
-    for record in staged
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-    {
-        let (metadata, path) = utf8(record)?
-            .split_once('\t')
-            .ok_or_else(|| io::Error::other("invalid git index record"))?;
+    for entry in &staged {
         // soldr#4537: git submodule gitlinks (mode 160000) appear on disk as
         // directories; skip them rather than aborting with unsupported file.
-        if metadata.split_whitespace().next() == Some("160000") {
-            gitlinks.insert(path);
+        if entry.mode == "160000" {
+            gitlinks.insert(entry.path.as_str());
             continue;
         }
-        paths.insert(path);
+        paths.insert(entry.path.as_str());
     }
-    for entry in others
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-    {
-        let path = utf8(entry)?;
-        if !gitlinks.contains(path) {
-            paths.insert(path);
+    for path in &others {
+        if !gitlinks.contains(path.as_str()) {
+            paths.insert(path.as_str());
         }
     }
     for name in paths {
@@ -250,49 +229,38 @@ fn read_worktree_file(
 
 fn read_tree(
     commit: String,
-    tree: &[u8],
+    entries: &[TreeEntry],
     mut input: impl Write,
     mut output: impl BufRead,
 ) -> io::Result<Snapshot> {
     let mut files = Vec::new();
     let mut blobs = BTreeMap::new();
     let mut objects = BTreeMap::<String, String>::new();
-    for entry in tree
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-    {
-        let (metadata, path) = utf8(entry)?
-            .split_once('\t')
-            .ok_or_else(|| io::Error::other("invalid git tree record"))?;
-        relative_path(path)?;
-        let mut fields = metadata.split_whitespace();
-        let mode = fields.next();
-        let kind = fields.next();
-        if mode == Some("160000") && kind == Some("commit") {
+    for entry in entries {
+        relative_path(&entry.path)?;
+        if entry.mode == "160000" && entry.kind == "commit" {
             continue;
         }
-        if !matches!(mode, Some("100644" | "100755" | "120000")) || kind != Some("blob") {
+        if !matches!(entry.mode.as_str(), "100644" | "100755" | "120000") || entry.kind != "blob" {
             return Err(io::Error::other(format!(
-                "unsupported Git file mode for {path}"
+                "unsupported Git file mode for {}",
+                entry.path
             )));
         }
-        let object = fields
-            .next()
-            .ok_or_else(|| io::Error::other("missing Git object ID"))?;
-        let hash = if let Some(hash) = objects.get(object) {
+        let hash = if let Some(hash) = objects.get(&entry.object) {
             hash.clone()
         } else {
-            let data = read_blob(object, &mut input, &mut output)?;
+            let data = read_blob(&entry.object, &mut input, &mut output)?;
             let hash = digest(&data);
-            objects.insert(object.to_owned(), hash.clone());
+            objects.insert(entry.object.clone(), hash.clone());
             blobs.insert(hash.clone(), data);
             hash
         };
         files.push(Source {
-            path: path.to_owned(),
+            path: entry.path.clone(),
             digest: hash,
-            executable: mode == Some("100755"),
-            symlink: mode == Some("120000"),
+            executable: entry.mode == "100755",
+            symlink: entry.mode == "120000",
         });
     }
     Ok(Snapshot {
@@ -334,6 +302,24 @@ fn read_blob(object: &str, mut input: impl Write, mut output: impl BufRead) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+    use soldr_core::core::{ChildEnvPolicy, CommandEnvExt as _, ManagedCommand};
+
+    fn git(directory: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+        let mut command = ManagedCommand::new("git", ChildEnvPolicy::Probe).into_command();
+        command
+            .current_dir(directory)
+            .env_key(soldr_core::core::EnvKey::GitNoReplaceObjects, "1")
+            .args(args);
+        let result = wait::output_for(&mut command, wait::PROBE)?;
+        if !result.status.success() {
+            return Err(io::Error::other(format!(
+                "git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&result.stderr).trim()
+            )));
+        }
+        Ok(result.stdout)
+    }
 
     #[test]
     fn remote_worktree_snapshot_without_base_commit_preserves_git_ignores() {
