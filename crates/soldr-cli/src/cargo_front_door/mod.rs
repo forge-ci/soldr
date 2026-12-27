@@ -82,6 +82,7 @@ pub(crate) mod porcelain_lint;
 mod porcelain_warnings;
 mod profile_debug;
 pub(crate) mod provision;
+mod run_prepare_checks;
 mod strip_diagnostics;
 mod subcommand;
 mod target;
