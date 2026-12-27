@@ -285,6 +285,28 @@ fn config_path_value_is_not_captured_as_a_source_file() {
     assert!(snapshot.files.is_empty());
 }
 
+#[test]
+fn check_only_detection_recognizes_check_and_ignores_mutating_or_flag_values() {
+    let vecs = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert!(is_check_only_args(&vecs(&["--check", "src/lib.rs"])));
+    assert!(is_check_only_args(&vecs(&[
+        "--edition",
+        "2021",
+        "--check",
+        "src/lib.rs"
+    ])));
+    // `-l` without `--check` still formats in place!
+    assert!(!is_check_only_args(&vecs(&["-l", "src/lib.rs"])));
+    assert!(!is_check_only_args(&vecs(&["src/lib.rs"])));
+    // Value following a value-taking flag is not a `--check` switch.
+    assert!(!is_check_only_args(&vecs(&[
+        "--config",
+        "--check",
+        "src/lib.rs"
+    ])));
+    assert!(SourceSnapshot::empty().files.is_empty());
+}
+
 mod daemon_start {
     use super::super::{acquire_starting_daemon, lease_unavailable_message, LeaseAcquireError};
     use crate::daemon::client::ClientError;

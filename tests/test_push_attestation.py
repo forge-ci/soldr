@@ -202,3 +202,24 @@ def test_ci_signing_requires_oidc(
     monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", raising=False)
     with pytest.raises(RuntimeError, match="requires GitHub OIDC"):
         push.sign_ci(tmp_path)
+
+
+def test_resolve_base_sha_skips_fetch_for_local_commit_sha(repo: Path) -> None:
+    """soldr#5559: avoid redundant network fetch when base_ref is already a local commit SHA."""
+    from conftest import git
+
+    push = load_script_module("ci/push_prooft.py", "push_attestation_resolve_base")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+    sha = git(repo, "rev-parse", "HEAD").strip()
+
+    fetch_calls: list[str] = []
+
+    def fake_fetch(remote: str, branch: str) -> str:
+        fetch_calls.append(f"{remote}:{branch}")
+        return "f" * 40
+
+    assert push._resolve_base_sha(repo, "origin", sha, fake_fetch) == sha
+    assert fetch_calls == []
+
+    assert push._resolve_base_sha(repo, "origin", "main", fake_fetch) == "f" * 40
+    assert fetch_calls == ["origin:main"]

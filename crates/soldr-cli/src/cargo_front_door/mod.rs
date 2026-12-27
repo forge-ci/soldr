@@ -55,6 +55,7 @@ pub(crate) mod debug_trace;
 mod disk;
 mod dylint_execution;
 use dylint_execution::DylintExecution;
+mod fast_fmt;
 mod fingerprint_noise;
 mod fresh_units; // soldr#5211
 mod host_tooling;

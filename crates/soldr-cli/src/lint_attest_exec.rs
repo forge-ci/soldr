@@ -1,0 +1,113 @@
+//! Concurrent execution of non-compiling local steps in `soldr lint attest-plan`
+//! (`soldr#5559`).
+//!
+//! Runs `Format`, `Guard`, all `PythonLint` steps, and optional `PythonTest`
+//! concurrently with each other and with the Rust compile wave, returning step
+//! evidence in deterministic planned order.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+use super::AttestPlanStep;
+use crate::core::SoldrError;
+use crate::remote_build::attestation_v2::{StepEvidence, StepStatus};
+
+pub(crate) async fn execute_with_local_steps(
+    cwd: PathBuf,
+    local_steps: Vec<AttestPlanStep>,
+    rust: impl std::future::Future<Output = Result<Vec<StepEvidence>, SoldrError>>,
+) -> Result<Vec<StepEvidence>, SoldrError> {
+    if local_steps.is_empty() {
+        return rust.await;
+    }
+    let local_handle = kernal_api::rt::tokio::task::spawn_blocking(move || {
+        run_local_steps_parallel(&cwd, &local_steps)
+    });
+    let (rust_result, local_result) = kernal_api::rt::tokio::join!(rust, local_handle);
+    let mut combined = rust_result?;
+    let local_evidence = local_result.map_err(|err| SoldrError::CommandFailed {
+        message: format!("lint attest-plan: local worker failed: {err}"),
+    })??;
+    combined.extend(local_evidence);
+    Ok(combined)
+}
+
+pub(crate) fn run_local_steps_parallel(
+    cwd: &Path,
+    steps: &[AttestPlanStep],
+) -> Result<Vec<StepEvidence>, SoldrError> {
+    if steps.is_empty() {
+        return Ok(Vec::new());
+    }
+    if steps.len() == 1 {
+        return Ok(run_single_local_step(cwd, &steps[0])?.into_iter().collect());
+    }
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = steps
+            .iter()
+            .map(|step| scope.spawn(move || run_single_local_step(cwd, step)))
+            .collect();
+        let mut evidence = Vec::with_capacity(steps.len());
+        let mut first_err: Option<SoldrError> = None;
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(Some(item))) => evidence.push(item),
+                Ok(Ok(None)) => {}
+                Ok(Err(err)) => {
+                    first_err.get_or_insert(err);
+                }
+                Err(_) => {
+                    first_err.get_or_insert_with(|| SoldrError::CommandFailed {
+                        message: "lint attest-plan: local step thread panicked".into(),
+                    });
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+        Ok(evidence)
+    })
+}
+
+fn run_single_local_step(
+    cwd: &Path,
+    step: &AttestPlanStep,
+) -> Result<Option<StepEvidence>, SoldrError> {
+    let Some((program, rest)) = step.argv.split_first() else {
+        return Ok(None);
+    };
+    let mut cmd = Command::new(program);
+    cmd.args(rest).current_dir(cwd);
+    let started = Instant::now();
+    let output = crate::platform::wait::output_for(&mut cmd, crate::platform::wait::WHOLE_COMMAND)
+        .map_err(|source| SoldrError::CommandSpawn {
+            context: format!("lint attest-plan step `{}`", step.label),
+            source,
+        })?;
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let code = output.status.code().unwrap_or(1);
+    if code != 0 {
+        let mut stderr = std::io::stderr().lock();
+        let _ = stderr.write_all(&output.stdout);
+        let _ = stderr.write_all(&output.stderr);
+        let _ = stderr.flush();
+    }
+    Ok(Some(StepEvidence {
+        gate: Some(step.gate.clone()),
+        label: step.label.clone(),
+        tool: step.tool.clone(),
+        target: step.target.clone(),
+        args: step.argv.clone(),
+        status: if code == 0 {
+            StepStatus::Passed
+        } else {
+            StepStatus::Failed
+        },
+        exit_code: Some(code),
+        duration_ms,
+        reason: None,
+    }))
+}

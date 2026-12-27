@@ -96,9 +96,177 @@ where
         .join(&context_hash);
     let _ = std::fs::create_dir_all(&cache_dir);
 
+    let results = probe_cache_entries(&parsed.source_files, cwd, &cache_dir);
+    let miss_files: Vec<NormalizedPath> = results
+        .iter()
+        .filter(|(_, is_hit, _)| !*is_hit)
+        .map(|(absolute, _, _)| absolute.clone())
+        .collect();
+    if miss_files.is_empty() {
+        return Ok(0);
+    }
+
+    let mut command = std::process::Command::new(rustfmt_path);
+    command.args(&parsed.flags);
+    for file in &miss_files {
+        command.arg(file);
+    }
+    release_cwd_for_command(&mut command, cwd);
+    let exit_code = runner(&mut command)?;
+
+    if exit_code == 0 {
+        record_cache_markers(&cache_dir, parsed.check_mode, results);
+    }
+    Ok(exit_code)
+}
+
+/// Parallel variant of [`run_rustfmt_cached_with_runner`] for in-process hosts
+/// checking large sets of non-recursive (`skip_children=true`) files (`soldr#5573`).
+///
+/// Shares the exact same `zccache-fmt-v2-nonrecursive` BLAKE3 cache directory,
+/// never mutates process-wide `cwd`, and splits cache misses across up to
+/// `max_workers` concurrent `rustfmt` processes so warm runs finish in `< 0.2s`
+/// and cold workspace checks scale across CPU cores.
+pub fn run_rustfmt_cached_parallel_with_runner<F>(
+    rustfmt_path: &Path,
+    args: &[String],
+    cwd: &Path,
+    cache_root: Option<&Path>,
+    max_workers: usize,
+    runner: F,
+) -> std::io::Result<i32>
+where
+    F: Fn(&mut std::process::Command) -> std::io::Result<i32> + Sync,
+{
+    use crate::compiler::parse_rustfmt::{find_rustfmt_config, parse_rustfmt_invocation};
+
+    let parsed = match parse_rustfmt_invocation(args) {
+        Some(parsed) => parsed,
+        None => {
+            let mut command = std::process::Command::new(rustfmt_path);
+            command.args(args);
+            command.current_dir(cwd);
+            return runner(&mut command);
+        }
+    };
+
+    if !explicitly_skips_children(&parsed.flags) {
+        let mut command = std::process::Command::new(rustfmt_path);
+        command.args(args);
+        command.current_dir(cwd);
+        return runner(&mut command);
+    }
+
+    let context_hash = compute_context_hash(rustfmt_path, &parsed, cwd, find_rustfmt_config);
+    let cache_dir = cache_root
+        .map(NormalizedPath::new)
+        .unwrap_or_else(crate::core::config::default_cache_dir)
+        .join("fmt")
+        .join(&context_hash);
+    let _ = std::fs::create_dir_all(&cache_dir);
+
+    let results = probe_cache_entries(&parsed.source_files, cwd, &cache_dir);
+    let misses: Vec<(NormalizedPath, Option<crate::hash::ContentHash>)> = results
+        .into_iter()
+        .filter(|(_, is_hit, _)| !*is_hit)
+        .map(|(absolute, _, hash)| (absolute, hash))
+        .collect();
+    if misses.is_empty() {
+        return Ok(0);
+    }
+
+    const MIN_FILES_PER_WORKER: usize = 16;
+    let worker_count = max_workers
+        .max(1)
+        .min(misses.len().div_ceil(MIN_FILES_PER_WORKER).max(1));
+    let chunk_size = misses.len().div_ceil(worker_count);
+    let flags = &parsed.flags;
+    let check_mode = parsed.check_mode;
+    let runner_ref = &runner;
+    let cache_dir_ref = &cache_dir;
+
+    let chunk_outcomes: Vec<std::io::Result<i32>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = misses
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || -> std::io::Result<i32> {
+                    let mut command = std::process::Command::new(rustfmt_path);
+                    command.args(flags);
+                    for (file, _) in chunk {
+                        command.arg(file);
+                    }
+                    command.current_dir(cwd);
+                    let exit_code = runner_ref(&mut command)?;
+                    if exit_code == 0 {
+                        for (absolute, cached_hash) in chunk {
+                            let new_hash = if check_mode {
+                                *cached_hash
+                            } else {
+                                crate::hash::hash_file(absolute).ok()
+                            };
+                            if let Some(hash) = new_hash {
+                                let marker = cache_dir_ref.join(hash.to_hex());
+                                let _ = std::fs::write(marker, b"");
+                            }
+                        }
+                    }
+                    Ok(exit_code)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle.join().unwrap_or_else(|_| {
+                    Err(std::io::Error::other("rustfmt worker thread panicked"))
+                })
+            })
+            .collect()
+    });
+
+    let mut first_non_zero: Option<i32> = None;
+    for outcome in chunk_outcomes {
+        let code = outcome?;
+        if code != 0 && first_non_zero.is_none() {
+            first_non_zero = Some(code);
+        }
+    }
+    Ok(first_non_zero.unwrap_or(0))
+}
+
+fn compute_context_hash(
+    rustfmt_path: &Path,
+    parsed: &crate::compiler::parse_rustfmt::ParsedRustfmt,
+    cwd: &Path,
+    find_config: fn(&Path) -> Option<NormalizedPath>,
+) -> String {
+    let mut hasher = crate::hash::StreamHasher::new();
+    hasher.update(b"zccache-fmt-v2-nonrecursive");
+    if let Ok(bin_hash) = crate::hash::hash_file(rustfmt_path) {
+        hasher.update(bin_hash.as_bytes());
+    } else {
+        hasher.update(b"unknown-binary");
+    }
+    let config_path = parsed.config_path.clone().or_else(|| find_config(cwd));
+    if let Some(config_path) = config_path {
+        if let Ok(config_hash) = crate::hash::hash_file(&config_path) {
+            hasher.update(config_hash.as_bytes());
+        }
+    }
+    for flag in &parsed.flags {
+        hasher.update(flag.as_bytes());
+        hasher.update(b"\0");
+    }
+    hasher.finalize().to_hex()
+}
+
+fn probe_cache_entries(
+    source_files: &[NormalizedPath],
+    cwd: &Path,
+    cache_dir: &NormalizedPath,
+) -> Vec<(NormalizedPath, bool, Option<crate::hash::ContentHash>)> {
     use rayon::prelude::*;
-    let results: Vec<(NormalizedPath, bool, Option<crate::hash::ContentHash>)> = parsed
-        .source_files
+    source_files
         .par_iter()
         .map(|source| {
             let absolute = if source.is_absolute() {
@@ -115,43 +283,28 @@ where
             };
             (absolute, is_hit, hash)
         })
-        .collect();
+        .collect()
+}
 
-    let mut miss_files = Vec::new();
-    for (absolute, is_hit, _) in &results {
-        if !is_hit {
-            miss_files.push(absolute.clone());
+fn record_cache_markers(
+    cache_dir: &NormalizedPath,
+    check_mode: bool,
+    results: Vec<(NormalizedPath, bool, Option<crate::hash::ContentHash>)>,
+) {
+    for (absolute, was_hit, cached_hash) in results {
+        if was_hit {
+            continue;
+        }
+        let new_hash = if check_mode {
+            cached_hash
+        } else {
+            crate::hash::hash_file(&absolute).ok()
+        };
+        if let Some(hash) = new_hash {
+            let marker = cache_dir.join(hash.to_hex());
+            let _ = std::fs::write(marker, b"");
         }
     }
-    if miss_files.is_empty() {
-        return Ok(0);
-    }
-
-    let mut command = std::process::Command::new(rustfmt_path);
-    command.args(&parsed.flags);
-    for file in &miss_files {
-        command.arg(file);
-    }
-    release_cwd_for_command(&mut command, cwd);
-    let exit_code = runner(&mut command)?;
-
-    if exit_code == 0 {
-        for (absolute, was_hit, cached_hash) in results {
-            if was_hit {
-                continue;
-            }
-            let new_hash = if parsed.check_mode {
-                cached_hash
-            } else {
-                crate::hash::hash_file(&absolute).ok()
-            };
-            if let Some(hash) = new_hash {
-                let marker = cache_dir.join(hash.to_hex());
-                let _ = std::fs::write(marker, b"");
-            }
-        }
-    }
-    Ok(exit_code)
 }
 
 fn run_direct<F>(
@@ -451,5 +604,98 @@ mod tests {
         assert!(!explicitly_skips_children(&[
             "--config=skip_children=true,skip_children=false".to_owned(),
         ]));
+    }
+
+    #[test]
+    fn parallel_cached_runner_hits_cache_preserves_errors_and_keeps_cwd() {
+        let _lock = CWD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let original_cwd = std::env::current_dir().unwrap();
+        let _cwd_restore = CwdRestore(Some(original_cwd.clone()));
+        let root = tempfile::tempdir().unwrap();
+        let rustfmt = root.path().join("rustfmt-test-bin");
+        let ok_file = root.path().join("ok.rs");
+        let bad_file = root.path().join("bad.rs");
+        let cache_root = root.path().join("cache");
+        std::fs::write(&rustfmt, b"fake formatter identity").unwrap();
+        std::fs::write(&ok_file, b"fn ok() {}\n").unwrap();
+        std::fs::write(&bad_file, b"fn   bad( ) {}\n").unwrap();
+
+        let ok_args = vec![
+            "--config".to_owned(),
+            "skip_children=true".to_owned(),
+            "--check".to_owned(),
+            ok_file.display().to_string(),
+        ];
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let code = run_rustfmt_cached_parallel_with_runner(
+            &rustfmt,
+            &ok_args,
+            root.path(),
+            Some(&cache_root),
+            4,
+            |_| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(0)
+            },
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            std::env::current_dir().unwrap(),
+            original_cwd,
+            "parallel runner must never mutate process cwd"
+        );
+
+        // Second warm call must hit BLAKE3 cache with zero runner invocations.
+        let warm_code = run_rustfmt_cached_parallel_with_runner(
+            &rustfmt,
+            &ok_args,
+            root.path(),
+            Some(&cache_root),
+            4,
+            |_| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(0)
+            },
+        )
+        .unwrap();
+        assert_eq!(warm_code, 0);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Failing check must return non-zero and must NOT cache the failing file.
+        let bad_args = vec![
+            "--config".to_owned(),
+            "skip_children=true".to_owned(),
+            "--check".to_owned(),
+            bad_file.display().to_string(),
+        ];
+        let fail_code = run_rustfmt_cached_parallel_with_runner(
+            &rustfmt,
+            &bad_args,
+            root.path(),
+            Some(&cache_root),
+            4,
+            |_| Ok(1),
+        )
+        .unwrap();
+        assert_eq!(fail_code, 1);
+        let retry_called = std::sync::atomic::AtomicBool::new(false);
+        let retry_code = run_rustfmt_cached_parallel_with_runner(
+            &rustfmt,
+            &bad_args,
+            root.path(),
+            Some(&cache_root),
+            4,
+            |_| {
+                retry_called.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(1)
+            },
+        )
+        .unwrap();
+        assert_eq!(retry_code, 1);
+        assert!(retry_called.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

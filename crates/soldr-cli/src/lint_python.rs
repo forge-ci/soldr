@@ -7,6 +7,21 @@ use crate::core::{git::find_git_worktree_root, SoldrError};
 use crate::lint_steps::{resolve_tool, ExtraCommand, PlannedStep};
 use std::path::{Path, PathBuf};
 
+pub(crate) const MAX_BASEDPYRIGHT_THREADS: usize = 8;
+
+/// Bounded worker thread count for `basedpyright --threads` (`soldr#5559`):
+/// `min(cpu_count, 8)`, clamped to at least 1.
+pub(crate) fn basedpyright_threads_for_cpus(cpus: usize) -> usize {
+    cpus.clamp(1, MAX_BASEDPYRIGHT_THREADS)
+}
+
+pub(crate) fn basedpyright_threads() -> usize {
+    let cpus = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(2);
+    basedpyright_threads_for_cpus(cpus)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PythonLintFlags {
     pub black: bool,
@@ -91,6 +106,8 @@ pub(crate) fn plan(
             |path| root.join(path),
         );
         args.extend([
+            "--threads".into(),
+            basedpyright_threads().to_string(),
             "--project".into(),
             path_arg(&project)?,
             "--baselinemode".into(),
@@ -242,4 +259,18 @@ pub(crate) fn invokes(command: &[String], tool: &str) -> bool {
 fn basename(program: &str) -> &str {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
     name.strip_suffix(".exe").unwrap_or(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn basedpyright_threads_clamps_between_one_and_eight() {
+        assert_eq!(basedpyright_threads_for_cpus(0), 1);
+        assert_eq!(basedpyright_threads_for_cpus(1), 1);
+        assert_eq!(basedpyright_threads_for_cpus(4), 4);
+        assert_eq!(basedpyright_threads_for_cpus(8), 8);
+        assert_eq!(basedpyright_threads_for_cpus(32), 8);
+    }
 }

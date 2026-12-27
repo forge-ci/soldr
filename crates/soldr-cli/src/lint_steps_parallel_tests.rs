@@ -875,3 +875,103 @@ fn batched_step_waits_for_all_prep_targets_before_launching() {
         assert_eq!(launched, vec![1, 0]);
     });
 }
+
+#[test]
+fn run_parallel_wave_replays_verdict_in_process_without_spawning_prepare_or_cargo() {
+    let _lock = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let repo = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let verdict_dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(repo.path())
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    run_git(&["init", "-q", "-b", "main"]);
+    run_git(&["config", "user.name", "Test"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "commit.gpgsign", "false"]);
+    std::fs::write(
+        repo.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.100.1\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.path().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.path().join("src")).unwrap();
+    std::fs::write(repo.path().join("src/lib.rs"), "pub fn ok() {}\n").unwrap();
+    run_git(&["add", "."]);
+    run_git(&["commit", "-qm", "init"]);
+
+    let _vdir = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrVerdictDir, verdict_dir.path());
+    let _vmode = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrVerdicts, "on");
+    let _nested = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrVerdictNested);
+
+    let step_args: Vec<String> = [
+        "clippy",
+        "--workspace",
+        "--target",
+        "aarch64-apple-darwin",
+        "--",
+        "-D",
+        "warnings",
+    ]
+    .map(str::to_owned)
+    .into();
+    let ctx = crate::verdict::context::Context::discover(repo.path()).unwrap();
+    let derivation = ctx.derive(&step_args, repo.path()).unwrap();
+    let store = crate::verdict::store::Store::default_location().unwrap();
+    store
+        .put(&crate::verdict::record::Record {
+            v: crate::verdict::record::SCHEMA,
+            key: derivation.key.clone(),
+            tool: derivation.tool.clone(),
+            argv: derivation.normalized_args,
+            cwd: derivation.cwd,
+            toolchain: derivation.toolchain,
+            soldr: env!("CARGO_PKG_VERSION").to_string(),
+            exit: 0,
+            created: 1,
+            output: None,
+            output_captured: true,
+            components: derivation.components,
+        })
+        .unwrap();
+
+    // Point `soldr` at a non-existent path: any attempt to spawn `soldr prepare`
+    // or `soldr cargo` would fail immediately.
+    let bogus_soldr = repo.path().join("no-such-soldr-binary");
+    let step = PlannedStep::Cargo {
+        label: "clippy --target aarch64-apple-darwin".into(),
+        args: step_args,
+    };
+    let wave = vec![&step];
+    let plan = LintPlan {
+        lanes: 2,
+        dylint: 1,
+        note: "test".into(),
+    };
+    let outcome = run_parallel_wave(
+        &wave,
+        &bogus_soldr,
+        repo.path(),
+        crate::front_door_policy::FrontDoorPolicy::default(),
+        &plan,
+        WaveMode::Standard(crate::front_door_policy::ProgressVerbosity::Quiet),
+    )
+    .expect("in-process verdict replay must bypass prepare and child spawns");
+    assert_eq!(outcome.failed_result_index, None);
+    assert_eq!(outcome.results.len(), 1);
+    assert_eq!(outcome.results[0].outcome.exit_code, 0);
+    assert_eq!(outcome.results[0].evidence_key, derivation.key);
+    assert!(
+        String::from_utf8_lossy(&outcome.results[0].output).contains("inputs match a passing run")
+    );
+}

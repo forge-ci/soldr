@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 const MAX_OTHER_PER_CRATE: &[(&str, usize)] = &[
     ("soldr-agent", 0),
     ("soldr-cache", 0),
-    ("soldr-cli", 803),
+    ("soldr-cli", 801),
     ("soldr-cli-build", 0),
     ("soldr-cli-diagnostics", 0),
     ("soldr-cli-remote", 0),

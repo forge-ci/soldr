@@ -10,6 +10,18 @@ use std::sync::Arc;
 
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
 
+/// Whether an external lint step must acquire a Rust `soldr-daemon`
+/// resident-capacity lease before running (`soldr#5559`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExternalAdmission {
+    /// Acquire a resident-capacity permit from `soldr-daemon` (for external
+    /// tools that may invoke Rust compilers).
+    DaemonCapacity,
+    /// Pure non-Rust linter (e.g. `PlannedStep::Python`): never start or
+    /// contact `soldr-daemon`.
+    None,
+}
+
 #[derive(Default)]
 struct OutputState {
     saw_output: bool,
@@ -59,10 +71,14 @@ pub(crate) fn run(
     extra: &ExtraCommand,
     mut command: Command,
     log: Option<File>,
+    admission: ExternalAdmission,
 ) -> Result<i32, SoldrError> {
-    let _capacity = crate::lint_steps::acquire_external_lint_capacity(crate::core::flag(
-        crate::core::lint_priority::ENV,
-    ))?;
+    let _capacity = match admission {
+        ExternalAdmission::DaemonCapacity => crate::lint_steps::acquire_external_lint_capacity(
+            crate::core::flag(crate::core::lint_priority::ENV),
+        )?,
+        ExternalAdmission::None => None,
+    };
     crate::lint_steps::mark_resident_child(&mut command, _capacity.as_ref());
     let log = log.map(|file| Arc::new(crate::platform::sync::Mutex::new(file)));
     let write_diagnostic = |line: &str| -> io::Result<()> {
@@ -119,4 +135,31 @@ pub(crate) fn run(
         crate::exit_guard::mark_spoke();
     }
     Ok(status.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_rust_python_admission_runs_without_contacting_soldr_daemon() {
+        let _lock = crate::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let _home = crate::EnvVarGuard::set(EnvKey::SoldrHome, dir.path());
+        let _priority = crate::EnvVarGuard::set(EnvKey::SoldrCacheEnabled, "1");
+        let exe = std::env::current_exe().unwrap();
+        let extra = ExtraCommand {
+            label: "python: probe".into(),
+            program: exe.clone(),
+            args: vec!["--list".into(), "non_rust_python_admission".into()],
+            cwd: dir.path().to_path_buf(),
+        };
+        let mut cmd = Command::new(&exe);
+        cmd.args(&extra.args).current_dir(&extra.cwd);
+        let code = run(&extra, cmd, None, ExternalAdmission::None)
+            .expect("Python lint step must not require soldr-daemon");
+        assert_eq!(code, 0);
+    }
 }

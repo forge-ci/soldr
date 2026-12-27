@@ -101,6 +101,79 @@ pub(crate) enum Gate {
     Armed(Box<Armed>),
 }
 
+/// Outcome of an in-process verdict replay before target preparation or child
+/// `soldr cargo` spawning (`soldr#5559`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplayedVerdict {
+    pub(crate) key: String,
+    pub(crate) output: Vec<u8>,
+}
+
+/// Shared in-process verdict prober for a lint wave (`soldr#5559`).
+///
+/// Discovers the git snapshot and workspace configuration once per wave, then
+/// probes each Cargo step against the verdict store before any target
+/// provisioning (`provision_before_fanout`, `soldr prepare --target`) or child
+/// `soldr cargo` spawn.
+pub(crate) struct WaveVerdictProber {
+    cwd: PathBuf,
+    store: Store,
+    context: Context,
+}
+
+impl WaveVerdictProber {
+    pub(crate) fn open(cwd: &Path) -> Option<Self> {
+        let mode = Mode::from_env();
+        if mode == Mode::Off || crate::core::EnvKey::SoldrVerdictNested.get_os().is_some() {
+            return None;
+        }
+        let store = Store::default_location()?;
+        let context = Context::discover(cwd).ok()?;
+        Some(Self {
+            cwd: cwd.to_path_buf(),
+            store,
+            context,
+        })
+    }
+
+    pub(crate) fn probe_replay(
+        &self,
+        args: &[String],
+        cache_enabled: bool,
+    ) -> Option<ReplayedVerdict> {
+        let effective_args = crate::cargo_front_door::canonical_runtime::verdict_args_for(
+            args,
+            &self.cwd,
+            cache_enabled,
+        )?;
+        let derivation = self.context.derive(&effective_args, &self.cwd).ok()?;
+        let record = self.store.lookup(&derivation.key)?;
+        if record.tool == "dylint"
+            && crate::dylint_libraries::hollow_pass_reason(&self.cwd, record.output.as_deref())
+                .is_some()
+        {
+            eprintln!(
+                "soldr: ignoring poisoned hollow dylint verdict {} (soldr#4175)",
+                record.key
+            );
+            return None;
+        }
+        let seen_hit = Seen {
+            tool: derivation.tool,
+            args: effective_args,
+            cwd: derivation.cwd,
+            key: derivation.key.clone(),
+            hit: true,
+            env: Some(derivation.env),
+        };
+        let _ = self.store.note_seen(&seen_hit);
+        Some(ReplayedVerdict {
+            key: derivation.key,
+            output: format_replay_output(&record).into_bytes(),
+        })
+    }
+}
+
 pub(crate) struct Armed {
     store: Store,
     derivation: Derivation,
@@ -308,20 +381,26 @@ fn has_user_rows() -> bool {
         .is_some_and(|config| !config.tools.is_empty())
 }
 
-fn replay(record: &Record) {
+fn format_replay_output(record: &Record) -> String {
+    let mut rendered = String::new();
     if let Some(output) = &record.output {
         // Also sanitize existing records written before telemetry was filtered.
-        eprint!("{}", strip_cargo_status(output));
+        rendered.push_str(&strip_cargo_status(output));
     }
     let note = if record.output_captured {
         ""
     } else {
         " (no output was recorded for it: the run wrote to a terminal, or was assembled from per-member verdicts)"
     };
-    eprintln!(
-        "soldr: {} skipped: inputs match a passing run (verdict {}){note}; SOLDR_VERDICTS=off forces a run",
+    rendered.push_str(&format!(
+        "soldr: {} skipped: inputs match a passing run (verdict {}){note}; SOLDR_VERDICTS=off forces a run\n",
         record.tool, record.key
-    );
+    ));
+    rendered
+}
+
+fn replay(record: &Record) {
+    eprint!("{}", format_replay_output(record));
 }
 
 /// Path of the per-stage replay marker written when a `soldr ci-test` stage

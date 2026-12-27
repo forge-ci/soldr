@@ -1,5 +1,6 @@
 use super::*;
 use std::process::Command;
+use std::time::Instant;
 
 #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 async fn local_lanes_start_during_rust_request_and_join_on_remote_failure() {
@@ -963,4 +964,105 @@ fn squash_merged_origin_main_fails_closed_on_dirty_topic_and_rust_edits() {
             "RED: editing {sensitive} on squash-merged origin/main must fail closed"
         );
     }
+}
+
+#[test]
+fn python_lint_steps_enable_basedpyright_threads_and_unified_uvx_ci_lint() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    fs::write(
+        dir.path().join("ci.toml"),
+        "linter = \"forge-ci/ci.yml@3819e0d5ec81ffb5cf77dae5749afc4433f49f77\"\n",
+    )
+    .unwrap();
+    let steps = python_lint_steps(dir.path());
+
+    let (_, _, bp_argv) = steps
+        .iter()
+        .find(|(gate, _, _)| *gate == "python/all/basedpyright")
+        .expect("basedpyright step");
+    let threads_pos = bp_argv
+        .iter()
+        .position(|a| a == "--threads")
+        .expect("basedpyright must pass --threads (soldr#5559)");
+    let threads: usize = bp_argv[threads_pos + 1]
+        .parse()
+        .expect("--threads value must be integer");
+    assert!((1..=8).contains(&threads));
+
+    let (_, _, policy_argv) = steps
+        .iter()
+        .find(|(gate, _, _)| *gate == "python/all/py-policy")
+        .expect("py-policy step");
+    assert!(
+        policy_argv
+            .windows(2)
+            .any(|pair| pair == ["--with", "pyyaml"]),
+        "py-policy must share the --with pyyaml uvx environment (soldr#5573): {policy_argv:?}"
+    );
+    assert!(
+        !policy_argv.iter().any(|a| a == "--baseline"),
+        "py-policy must not reference deleted ci/py-lint-baseline.json: {policy_argv:?}"
+    );
+}
+
+#[test]
+fn local_steps_run_python_format_and_guard_concurrently_preserving_order() {
+    if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+        return;
+    }
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    // Three steps (Format, Guard, PythonLint) that each touch a marker and wait
+    // for all three markers to appear before exiting. If executed serially this
+    // would time out/fail; in parallel all three finish in milliseconds.
+    let script = |name: &str| {
+        format!(
+            ": > {name}; i=0; while [ ! -f fmt -o ! -f guard -o ! -f py ]; do \
+             sleep 0.02; i=$((i+1)); [ $i -lt 200 ] || exit 1; done"
+        )
+    };
+    let steps = vec![
+        AttestPlanStep {
+            gate: "rust/all/ci-static".into(),
+            kind: PlanStepKind::Format,
+            label: "rustfmt".into(),
+            tool: "fmt".into(),
+            target: "all".into(),
+            argv: vec!["/bin/sh".into(), "-c".into(), script("fmt")],
+            covered_gates: Vec::new(),
+        },
+        AttestPlanStep {
+            gate: "general/all/lint-policy".into(),
+            kind: PlanStepKind::Guard,
+            label: "guards".into(),
+            tool: "local_gate".into(),
+            target: "all".into(),
+            argv: vec!["/bin/sh".into(), "-c".into(), script("guard")],
+            covered_gates: Vec::new(),
+        },
+        AttestPlanStep {
+            gate: "python/all/basedpyright".into(),
+            kind: PlanStepKind::PythonLint,
+            label: "basedpyright".into(),
+            tool: "basedpyright".into(),
+            target: "all".into(),
+            argv: vec!["/bin/sh".into(), "-c".into(), script("py")],
+            covered_gates: Vec::new(),
+        },
+    ];
+    let evidence = run_local_steps_parallel(dir.path(), &steps).unwrap();
+    let gates: Vec<&str> = evidence
+        .iter()
+        .map(|e| e.gate.as_deref().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        gates,
+        vec![
+            "rust/all/ci-static",
+            "general/all/lint-policy",
+            "python/all/basedpyright"
+        ]
+    );
+    assert!(evidence
+        .iter()
+        .all(|e| e.status == StepStatus::Passed && e.exit_code == Some(0)));
 }

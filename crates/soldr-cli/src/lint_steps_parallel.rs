@@ -519,6 +519,48 @@ fn spawn_wave_step(
     })
 }
 
+fn probe_wave_verdicts(
+    wave: &[&PlannedStep],
+    soldr: &Path,
+    cwd: &Path,
+    policy: crate::front_door_policy::FrontDoorPolicy,
+    verbose_progress: bool,
+) -> (Vec<ParallelStepResult>, Vec<usize>) {
+    let mut replayed_results: Vec<ParallelStepResult> = Vec::new();
+    let mut uncached_indices: Vec<usize> = Vec::with_capacity(wave.len());
+    let prober = crate::verdict::gate::WaveVerdictProber::open(cwd);
+    for (index, step) in wave.iter().enumerate() {
+        if let (Some(prober), PlannedStep::Cargo { label, args }) = (prober.as_ref(), step) {
+            let started = Instant::now();
+            if let Some(replayed) = prober.probe_replay(args, policy.cache_enabled()) {
+                let elapsed = started.elapsed();
+                if verbose_progress {
+                    eprintln!(
+                        "soldr lint: `{label}` replayed from verdict ledger in {:.2}s",
+                        elapsed.as_secs_f64()
+                    );
+                }
+                replayed_results.push(ParallelStepResult {
+                    index,
+                    label: label.clone(),
+                    command_line: describe_command(&cargo_step_command(soldr, args, policy)),
+                    args: args.clone(),
+                    outcome: StepOutcome {
+                        name: label.clone(),
+                        exit_code: 0,
+                        duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                    },
+                    output: replayed.output,
+                    evidence_key: replayed.key,
+                });
+                continue;
+            }
+        }
+        uncached_indices.push(index);
+    }
+    (replayed_results, uncached_indices)
+}
+
 /// Execute a wave of independent `clippy`/`dylint` steps concurrently with
 /// bounded parallelism and file-backed output. SDK preparation runs outside
 /// the check slots, and its result is shared by both lints for the target.
@@ -550,27 +592,38 @@ pub(crate) fn run_parallel_wave(
         verbose_progress,
     };
 
-    // soldr#4838: one provisioning pass for the whole wave, so the per-target
-    // `soldr prepare` children below only find the toolchain and targets
-    // already present. The attestation callers run the same pass themselves.
-    if !attesting {
+    // soldr#5559: probe the verdict ledger in-process before provisioning
+    // targets or spawning `soldr prepare --target` / child `soldr cargo`.
+    let (replayed_results, uncached_indices) = if !attesting {
+        let pair = probe_wave_verdicts(wave, soldr, cwd, policy, verbose_progress);
+        if pair.1.is_empty() {
+            let mut results = pair.0;
+            results.sort_by_key(|item| item.index);
+            return Ok(ParallelWaveOutcome {
+                results,
+                failed_result_index: None,
+            });
+        }
         crate::lint_steps::provision_before_fanout(
-            wave.iter()
-                .filter_map(|step| crate::lint_steps::cargo_step_args(step)),
+            pair.1
+                .iter()
+                .filter_map(|&index| crate::lint_steps::cargo_step_args(wave[index])),
         )?;
-    }
+        pair
+    } else {
+        (Vec::new(), (0..wave.len()).collect())
+    };
 
-    std::thread::scope(|scope| {
+    let mut outcome = std::thread::scope(|scope| {
         let mut preparations = HashMap::new();
         let host = crate::pyo3_detect::host_triple();
         let prep_enabled = !attesting && !crate::core::flag("CARGO_NET_OFFLINE");
-        let mut pending: Vec<_> = wave
+        let mut pending: Vec<_> = uncached_indices
             .iter()
-            .enumerate()
-            .map(|(index, step)| {
+            .map(|&index| {
                 let mut targets: Vec<String> = Vec::new();
                 if prep_enabled {
-                    if let PlannedStep::Cargo { args, .. } = step {
+                    if let PlannedStep::Cargo { args, .. } = wave[index] {
                         let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
                         for target in parsed.effective_targets() {
                             if target != host && !targets.iter().any(|seen| seen == target) {
@@ -602,7 +655,22 @@ pub(crate) fn run_parallel_wave(
                 spawn_wave_step(index, step, ctx, child)
             },
         )
-    })
+    })?;
+
+    if !replayed_results.is_empty() {
+        let failed_step_index = outcome
+            .failed_result_index
+            .map(|pos| outcome.results[pos].index);
+        outcome.results.extend(replayed_results);
+        outcome.results.sort_by_key(|item| item.index);
+        outcome.failed_result_index = failed_step_index.and_then(|failed_idx| {
+            outcome
+                .results
+                .iter()
+                .position(|item| item.index == failed_idx)
+        });
+    }
+    Ok(outcome)
 }
 
 enum Preparation<'scope> {
