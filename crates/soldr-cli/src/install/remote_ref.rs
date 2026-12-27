@@ -133,8 +133,12 @@ mod tests {
 
         let install = |git_ref: Ref| {
             let sha = resolve_remote_sha(&url, &git_ref).expect("resolve");
-            let checkout = acquire_shallow_clone(&paths, &resolved(git_ref, sha.clone()), &url)
-                .expect("clone");
+            let checkout = crate::cli_runtime::drive_sync(
+                acquire_shallow_clone(&paths, &resolved(git_ref, sha.clone()), &url),
+                crate::platform::wait::NETWORK_PROBE,
+            )
+            .expect("drive")
+            .expect("clone");
             (sha, git(&checkout, &["rev-parse", "HEAD"]))
         };
 

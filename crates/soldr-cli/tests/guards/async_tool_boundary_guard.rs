@@ -162,6 +162,7 @@ fn core_tools_enforces_async_boundary_and_pure_manifests() {
         violations.extend(audit_production_tools_source(&rel, &text));
 
         if rel == "crates/soldr-core/src/core/tools/git/repository.rs"
+            || rel == "crates/soldr-core/src/core/tools/git/checkout.rs"
             || rel == "crates/soldr-core/src/core/tools/cargo_stream/mod.rs"
         {
             violations.extend(audit_async_client_public_methods(&rel, &text));

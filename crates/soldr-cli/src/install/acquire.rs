@@ -107,7 +107,7 @@ pub(crate) async fn acquire_source(
             acquire_codeload_zip(paths, resolved, url).await
         }
         AcquisitionPlan::ShallowClone { clone_url } => {
-            acquire_shallow_clone(paths, resolved, clone_url)
+            acquire_shallow_clone(paths, resolved, clone_url).await
         }
         AcquisitionPlan::ReleaseAsset {
             url,
@@ -186,7 +186,7 @@ async fn acquire_codeload_zip(
 }
 
 #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
-pub(super) fn acquire_shallow_clone(
+pub(super) async fn acquire_shallow_clone(
     paths: &SoldrPaths,
     resolved: &ResolvedInstall,
     clone_url: &str,
@@ -218,6 +218,7 @@ pub(super) fn acquire_shallow_clone(
         })?;
     crate::core::tools::git::ShallowCheckout::new(&checkout)
         .fetch_and_detach(remote_url, rev)
+        .await
         .map_err(|e| {
             // Dropping `slot` removes the unpublished staging dir.
             SoldrError::Other(format!(
@@ -493,7 +494,13 @@ mod tests {
         r.git_ref = Ref::Rev(first.clone());
         r.sha = first.clone();
 
-        let checkout = acquire_shallow_clone(&paths, &r, &url).expect("rev clone");
+        let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let checkout = rt
+            .block_on(acquire_shallow_clone(&paths, &r, &url))
+            .expect("rev clone");
         assert_eq!(git(&checkout, &["rev-parse", "HEAD"]), first);
         assert!(checkout.join("Cargo.toml").is_file());
         assert!(!checkout.join("second.txt").exists());
