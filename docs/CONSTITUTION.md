@@ -18,7 +18,7 @@ Any change that directly enforces, tightens, speeds up, or documents an **alread
 Tier 1 includes:
 
 - Adding a lint, guard, Dylint rule (in `dylints/soldr_dylints/` with `compiletest_rs` RED -> GREEN UI tests via `ui_harness.rs`), Python AST rule, or hook that mechanically enforces an existing documented invariant or closes a live escaped bug class (`#5455`, `#5511`).
-- Tightening existing ratchets (burning down baselines or lowering bidirectional ceilings like `soldr_error_other_ratchet.rs` with zero slack).
+- Tightening existing ratchets (burning down baselines or lowering bidirectional ceilings like `soldr_error_other_ratchet.rs` with zero slack), introducing a version-gated policy ratchet (freeze at `N`, typed `SemVer` `version_caps` burn-down at `N+1` / `N+2`) to enforce an already-documented policy or close a live escaped bug class without breaking an in-flight release, retiring a completed `max_total: 0` milestone into a permanent hard ban, and promoting/garbage-collecting an expired `promote_at` feature gate (deleting the flag, legacy fallback, and manifest entry, `BR-6`).
 - Closing attestation domain-input gaps (`Ci-Proof:` v3 `domains:` / `GATE-022` / `rust/all/unchanged`) where an unverified file or transitive include slipped past pre-push verification without relaxing trust or signing boundaries.
 - Static type tightening (`# pyright: strict`, exhaustive Rust/Python enums, typed command/tool objects `#5511`, `PY-002` frozen dataclasses, `STR001..005` / `ENV-002` burn-downs).
 - Guard speedups (`< 120s` full-lint ceiling, `~12s` warm target) and `./push` <-> remote CI parity fixes (`GATE-001/002`) with `< 5.0s` preflight latency and zero semantic loosening.
@@ -34,7 +34,7 @@ Reserved **strictly** for genuinely new policy directions not implied by existin
 1. Changing public CLI contracts, shipped defaults, or prescribed toolchain defaults.
 2. Introducing genuinely new repo-wide bans (not grounded in an existing documented policy or a live escaped bug class) or workflow policy changes, including modifying trust, security, attestation, signing, or repository ruleset boundaries (e.g., ruleset `25877035`, `local-gate.toml` `[gate.trust]`).
 3. Introducing breaking migrations or opt-out behavior changes across downstream fleet repositories.
-4. Weakening, relaxing, or deleting an active safety protection (outside `BR-1..BR-8` pruning of dead, duplicated, or zero-debt checks).
+4. Weakening, relaxing, or deleting an active safety protection (outside `BR-1..BR-8` pruning of dead, duplicated, or zero-debt checks) — including deferring/bumping a version-gated ratchet's `at_version` or feature gate's `promote_at` milestone forward, or raising `max_total` (anti-evergreen-flag rule).
 5. Introducing a new time-boxed operational policy (must carry machine-parseable `policy_id`, `effective`, and `expires` fields) or amending this `docs/CONSTITUTION.md`.
 
 Every Tier 2 proposal MUST present the exact **Developer Consent Prompt Template** below before implementation:
@@ -60,7 +60,7 @@ The following actions are unconditionally banned:
 
 | ID | Hard Ban |
 |---|---|
-| `B-1` | Disabling tests, weakening ceilings (`loc_ceiling`, `AGENTS.md` budget), or raising shrink-only baselines. |
+| `B-1` | Disabling tests, weakening ceilings (`loc_ceiling`, `AGENTS.md` budget), raising shrink-only baselines, or silently bumping a `version_caps` `at_version` / `feature_gates` `promote_at` milestone forward or raising `max_total` without Tier-2 consent (anti-evergreen-flag rule). |
 | `B-2` | Blanket suppressions (`#[allow(...)]`, `# noqa`, `# type: ignore`, `# stringly-ok`) without an explicit inline reason and narrow scope. |
 | `B-3` | Bypassing `./push`, `soldr`, `uv`, or prooft/local-gate attestations (or invoking bare `cargo`, `rustc`, `python`, `pip` in agent shells). |
 | `B-4` | Admin-merging (`gh pr merge --admin`) feature PRs or bypassing ruleset `25877035` / merge queue. |
@@ -105,6 +105,15 @@ tier: tier-2-time-boxed
 
 Through the end of March 2027 (`expires: 2027-03-31`), `forge-ci/soldr` strictly bans ad-hoc auto-caching strategies and any silent deviation from prescribed pre-compiled toolchains (`forge-ci/soldr#5469`, `RUST-036`). Every build and CI lane must use the declared pre-compiled catalogue toolchain without silent fallback or opportunistic local auto-caching. This 3-month window creates protected space to design, prove, and review a principled auto-caching architecture before `2027-03-31`.
 
+### Version-Gated Lifecycle Policies vs. Calendar Time-Boxed Policies (`soldr` Pilot -> `forge-ci/ci.yml`)
+
+Calendar time-boxed policies above (`effective` / `expires`) govern temporary operational holds checked against wall-clock dates by `ci/rule_health_audit.py`. By contrast, **Version-Gated Lifecycle Policies** ([`docs/QUALITY_POLICIES.md`](QUALITY_POLICIES.md) §4.3; [`.claude/skills/version-gated-ratchet/SKILL.md`](../.claude/skills/version-gated-ratchet/SKILL.md)) — piloted in `soldr`, encouraged org-wide in `forge-ci/ci.yml`, and targeted for fleet-wide enforcement under §5 — bind **both** incremental policy ratchets (`version_caps`) and risky-feature rollout gates (`feature_gates`) to `[workspace.package].version` in `Cargo.toml` (parsed as typed `SemVer`, never strings):
+
+- **Policy ratchets (`at_version` / `max_total`):** Freeze debt immediately on release `N` (zero slack, bidirectional) and automatically tighten `max_total` down to `0` at `N+1` / `N+2`.
+- **Risky-feature rollout gates & automatic GC (`introduced_at` -> `promote_at`):** Ship a risky feature behind a version-gated flag/fallback at `N`, validate across `N .. promote_at - 1`, and automatically fail CI/lint once `current_version >= promote_at` until the feature is promoted to always-on un-gated behavior (deleting the flag + legacy fallback) or removed if failed, and the manifest entry is garbage-collected.
+- **Anti-evergreen-flag rule:** Silently pushing `at_version` or `promote_at` forward (or raising `max_total`) to silence a red version bump is a `B-1` violation; deferring any milestone requires explicit written justification, a tracking issue update, and **Tier-2 Developer Consent**.
+- **Mandatory garbage collection (`BR-6` / `BR-7`):** Once a `max_total: 0` baseline or `promote_at` feature gate completes, delete the baseline JSON / gate entry and dead fallback code immediately so old version checks never accumulate in history.
+
 ---
 
 ## 4. Bad-Rule Detection & Pruning Rubric (`BR-1..BR-8`)
@@ -118,7 +127,7 @@ Every new proposal and periodic audit (`ci/rule_health_audit.py --audit --json`)
 | `BR-3` | Duplicates an upstream tool (`rustc`, Clippy, Ruff, `basedpyright`, `cargo-deny`, `cargo-machete`, or `ci-lint`) | **REJECT / DELETE** custom script |
 | `BR-4` | Brittle regex over structured source/YAML/TOML where AST, YAML/TOML parser, or Dylint is required | **REJECT**; rewrite with structured parser |
 | `BR-5` | Missing an actionable 1-line fix diagnostic naming file, rule, and remediation | **REJECT** until diagnostic is clear |
-| `BR-6` | Zero-debt baseline JSON (`total == 0`) still checked in, or non-zero baseline untouched `> 90d` | **Tier-1 DELETE & flip strict** when `== 0`; audit review when `> 90d` |
+| `BR-6` | Zero-debt baseline JSON (`total == 0`), completed `max_total: 0` ratchet, or expired `promote_at` feature gate still checked in; non-zero baseline untouched `> 90d`; or `at_version` / `promote_at` deferred repeatedly | **Tier-1 DELETE / promote & GC** when `== 0` or expired; audit / Tier-2 escalation when stale `> 90d` or deferred |
 | `BR-7` | Dead or obsolete rule (`0` hits for `>= 180d` and superseded surface) | **DELETE / RETIRE** |
 | `BR-8` | Prose-only rule creep (`> 3` lines added to `AGENTS.md` for something mechanically checkable) | **REJECT**; add mechanical check + OKF scar note instead |
 

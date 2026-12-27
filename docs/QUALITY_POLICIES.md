@@ -107,16 +107,53 @@ Always enforce invariants at the **lowest level** that proves them cleanly at co
 |---|---|---|
 | **Level 1** | **Type system first** | Default choice. Encode closed sets and tool/command contracts in the type checker: Rust enums, newtypes, and typed tool/command objects (`#5511`, `TargetTriple`, `EnvKey`, structured `SoldrError` variants); Python frozen `@dataclass` + plain `Enum` + `# pyright: strict` (`reportMatchNotExhaustive=error`). |
 | **Level 2** | **Fast Dylint / Python AST lint rule** | Architectural or cross-module invariants that types alone cannot express. Add a lint in `dylints/soldr_dylints/` backed by deterministic `compiletest_rs` RED -> GREEN UI fixtures (routed through `dylints/soldr_dylints/src/ui_harness.rs` with `NeverColor`, never `dylint_testing`, per `OKF-009`), or a structured Python AST rule in `.github/scripts/` wired into `ci/local_gate.py`. |
-| **Level 3** | **Bidirectional ratchet (zero slack)** | Incremental burn-down of pre-existing debt. Ratchets must fail on **both** regressions and stale high ceilings (like `crates/soldr-cli/tests/guards/soldr_error_other_ratchet.rs`). Tighten ceilings on every burn-down; once a baseline hits `0`, delete the baseline JSON and flip to strict zero-tolerance mode (`BR-6`). |
+| **Level 3** | **Bidirectional ratchet (zero slack) & version-gated lifecycle** | Incremental burn-down of pre-existing debt and bounded risky-feature rollouts (`soldr` pilot for org-wide `forge-ci/ci.yml` adoption, §4.3). Ratchets fail on **both** regressions and stale high ceilings (`soldr_error_other_ratchet.rs`); version-gated `version_caps` freeze debt at `N` and burn down to `0` at `N+1` / `N+2`; risky-feature `feature_gates` declare `introduced_at` and `promote_at` so CI auto-fails at `promote_at` until promoted/GC'd. Delete zero-debt baselines and expired gates immediately (`BR-6`). |
 | **Level 4** | **Attestation scope / domain closure** | Whenever a changed file, script, manifest, or transitive include escapes `Ci-Proof:` v3 `domains:` / `GATE-022` / `rust/all/unchanged`, add it to the domain digester and add a deterministic unit test proving edits invalidate the proof. |
 | **Level 5** | **Bad-rule pruning (`BR-1..BR-8`) & `ci.yml` promotion** | Keep full lint latency `< 120s` (target `~12s` warm). Prune noisy (`> 2%` FP), slow, brittle-regex, or dead rules under `BR-1..BR-8`. Promote statically proved, fleet-applicable rules to `forge-ci/ci.yml` with a **`<= 6h` soak cap** (never 14-day runtime soaks) and delete the `soldr`-local duplicate upon graduation (`BR-3`). |
 
-### 4.3 Governance & Consent Alignment
+### 4.3 Version-Gated Lifecycle Policies: Policy Ratchets & Feature-Flag GC (`soldr` Pilot -> Org-Wide `forge-ci/ci.yml`)
+
+`forge-ci/soldr` is the **pilot repository** for **Version-Gated Lifecycle Policies**, designed to be encouraged org-wide via `forge-ci/ci.yml` and eventually enforced across `forge-ci` repositories. The mechanism covers **two** release-coupled lifecycles using `[workspace.package].version` in `Cargo.toml` (synced with `package.json` and `Cargo.lock` by `version_lockstep.rs`), parsed into typed `SemVer(major, minor, patch)` — **never** compared lexicographically as strings (`"0.9.100" < "0.9.72"`):
+
+#### A. Policy Ratchets (Freeze at `N`, Burn Down at `N+1` / `N+2`)
+
+When enforcing a new quality policy would otherwise stall an in-flight release `N`:
+
+1. **Freeze at `N` (zero slack, bidirectional):** Record exact per-file/total debt at version `N`. Zero new violations are permitted; stale high ceilings (`actual < baseline`) also fail immediately so slack never accumulates.
+2. **Tighten at `N+1` / `N+2`:** Declare `version_caps` in `ci/<name>-baseline.json` (ordered by strictly increasing `SemVer` `at_version`, monotonically non-increasing `max_total`, terminating at `0`, with a tracking `issue` on every entry), evaluated by `.github/scripts/_version_ratchet.py` (`SemVer`, `VersionCap`, `read_workspace_version`, `evaluate_version_caps`) or an equivalent typed Rust guard:
+   ```json
+   {
+     "_comment": "Bidirectional version-gated ratchet (issue #XXXX).",
+     "total": 12,
+     "files": { "path/to/file.py": 12 },
+     "version_caps": [
+       { "at_version": "0.9.71", "max_total": 6, "issue": "forge-ci/soldr#XXXX" },
+       { "at_version": "0.9.72", "max_total": 0, "issue": "forge-ci/soldr#XXXX" }
+     ]
+   }
+   ```
+3. **Retire at `max_total: 0` (`BR-6`):** Once debt hits `0` (early or on the `max_total: 0` bump), delete `ci/<name>-baseline.json` (`BR-6` / `RHA-009`) and flip the guard to a permanent hard ban.
+
+#### B. Risky-Feature Rollout Gates & Automatic Flag GC (`introduced_at` -> `promote_at`)
+
+When shipping a risky feature that needs validation across releases without leaving evergreen feature flags or dead fallback paths in the codebase:
+
+1. **Manifest declaration:** Every version-gated feature flag or temporary fallback MUST declare `introduced_at` (version `N`), `promote_at` (graduation/GC version, e.g., `N+1` or `N+2`), and `issue` in a tracked manifest evaluated by `.github/scripts/_version_ratchet.py` (`FeatureGate`, `evaluate_expired_gates`).
+2. **3-phase lifecycle:**
+   - **`introduced_at` (`N`):** Risky feature ships behind a version-gated flag or temporary legacy fallback.
+   - **Validation window (`N .. promote_at - 1`):** Validated across CI, releases, and real workloads.
+   - **Graduation / Automatic GC (`current_version >= promote_at`):** CI/lint **automatically fails** until the gate is either **promoted to always-on un-gated behavior** (deleting the flag, version check, and legacy fallback path) or **removed cleanly** if the experiment failed — AND the completed manifest entry / zero-debt baseline is garbage-collected so dead version checks never accumulate in history.
+3. **Anti-evergreen-flag rule (no silent slippage):**
+   - Never silently bump `at_version` or `promote_at` forward (or raise `max_total`) just to silence a red version-bump PR. Postponing any milestone requires explicit written justification and **Tier-2 Developer Consent** under [`docs/CONSTITUTION.md`](CONSTITUTION.md) (otherwise a `B-1` Constitutional Hard Ban violation).
+
+Step-by-step Python & Rust implementation recipes and the mandatory RED -> GREEN test checklist live in [`.claude/skills/version-gated-ratchet/SKILL.md`](../.claude/skills/version-gated-ratchet/SKILL.md).
+
+### 4.4 Governance & Consent Alignment
 
 Classify every self-improvement under [`docs/CONSTITUTION.md`](CONSTITUTION.md) §1 (`POL-CONSENT-BOUNDARY`):
 
-- **Tier 1 (autonomous, zero consent prompt):** tightening existing ratchets, adding UI-tested Dylint or Python AST rules that close a live escaped bug class or enforce an already-documented policy, and closing `Ci-Proof:` v3 domain-input gaps.
-- **Tier 2 (developer consent required):** introducing genuinely new repo-wide bans not implied by existing policy, modifying workflow/trust/ruleset boundaries, or changing shipped defaults.
+- **Tier 1 (autonomous, zero consent prompt):** tightening existing ratchets, adding UI-tested Dylint or Python AST rules (including freeze-at-`N` / burn-down-at-`N+1` version-gated ratchets) that close a live escaped bug class or enforce an already-documented policy, retiring completed `max_total: 0` baselines or promoting/GC-ing expired `promote_at` feature gates (`BR-6`), and closing `Ci-Proof:` v3 domain-input gaps.
+- **Tier 2 (developer consent required):** introducing genuinely new repo-wide bans not implied by existing policy, deferring a scheduled `version_caps` `at_version` or `feature_gates` `promote_at` milestone (or raising `max_total`), modifying workflow/trust/ruleset boundaries, or changing shipped defaults.
 
 ---
 

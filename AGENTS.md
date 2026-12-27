@@ -25,6 +25,7 @@ Governance, consent tiers (`POL-CONSENT-BOUNDARY`), bad-rule pruning (`BR-1..BR-
 | `soldr-release` | Cutting, verifying, or recovering a `soldr` release end to end | [SKILL.md](.claude/skills/soldr-release/SKILL.md) |
 | `verify` | Verifying Soldr CLI target lifecycle changes via public CLI | [SKILL.md](.claude/skills/verify/SKILL.md) |
 | `cargo-cache-internals` | Auditing Cargo `.global-cache` / `.fingerprint/` / `.d` / Soldr cache parity | [SKILL.md](docs/skills/cargo-cache-internals/SKILL.md) |
+| `version-gated-ratchet` | Version-gated policy ratchets (`at_version`) & risky-feature flag GC (`promote_at`); `soldr` pilot for `forge-ci/ci.yml` | [SKILL.md](.claude/skills/version-gated-ratchet/SKILL.md) |
 
 > [!IMPORTANT]
 > **CI modes ([docs/CI_MODES.md](docs/CI_MODES.md)):** `main` is protected by ruleset `25877035` (merge queue + required `CI summary`). Ordinary PRs and `merge_group` run `Lint` + Linux x64 `soldr ci-test`; add `ci-full` for platform/target/toolchain/release changes. **Performance work -> read [PERF.md](PERF.md) FIRST** (branch naming `perf/<plat>-<fix>-<scen>` controls matrix scope).
@@ -45,8 +46,8 @@ Governance, consent tiers (`POL-CONSENT-BOUNDARY`), bad-rule pruning (`BR-1..BR-
 ## Self-Improving Dylint & Fast-Lint Feedback Loop
 
 - **Escape-to-rule (#5455, #5511):** Before closing any bug that escaped local lint/attestation into CI, review, or prod, run a **Lint & Attestation Escape Post-Mortem** ([docs/QUALITY_POLICIES.md](docs/QUALITY_POLICIES.md)).
-- **Polyglot scaling ladder:** (1) Types/enums first (Rust enums/typed tool objects; Python `@dataclass` + `# pyright: strict`) -> (2) Fast Dylint (`dylints/soldr_dylints/`, `~12s` warm) or Python AST lint -> (3) Bidirectional ratchet (zero slack) -> (4) `Ci-Proof:` v3 `domains:` / `GATE-022` closure -> (5) `BR-1..BR-8` pruning & `<= 6h` `forge-ci/ci.yml` promotion.
-- **Consent ([docs/CONSTITUTION.md](docs/CONSTITUTION.md)):** Tier-1 autonomous for ratchets, lints closing an escaped bug class, and attestation gaps; Tier-2 for new repo-wide bans or workflow policy changes.
+- **Polyglot scaling ladder:** (1) Types/enums first (Rust enums/typed tool objects; Python `@dataclass` + `# pyright: strict`) -> (2) Fast Dylint (`dylints/soldr_dylints/`, `~12s` warm) or Python AST lint -> (3) Bidirectional zero-slack & version-gated lifecycle (`version_caps` freeze at `N`/burn-down at `N+1` + `promote_at` feature-flag GC; `soldr` pilot for `forge-ci/ci.yml`, [SKILL.md](.claude/skills/version-gated-ratchet/SKILL.md)) -> (4) `Ci-Proof:` v3 `domains:` / `GATE-022` closure -> (5) `BR-1..BR-8` pruning & `<= 6h` `forge-ci/ci.yml` promotion.
+- **Consent ([docs/CONSTITUTION.md](docs/CONSTITUTION.md)):** Tier-1 autonomous for ratchets (freeze-at-`N`, `max_total: 0` retirement, expired `promote_at` flag GC), lints closing an escaped bug class, and attestation gaps; Tier-2 for new repo-wide bans, deferring `at_version`/`promote_at` milestones, or workflow policy changes.
 
 ## Build, Lint & Test Commands
 
