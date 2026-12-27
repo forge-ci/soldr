@@ -123,6 +123,34 @@ class SignalLevel(Enum):
     RED = "RED"
 
 
+class WorkflowProbeState(Enum):
+    """Classified evidence state for a single workflow probe."""
+
+    PASSED = "passed"
+    FAILED = "failed"
+    PENDING = "pending"
+    NO_APPLICABLE_RUN = "no_applicable_run"
+    UNAVAILABLE = "unavailable"
+
+
+class PayloadParseStatus(Enum):
+    """Wire-boundary outcome of parsing a GitHub API JSON response."""
+
+    OK = "ok"
+    MALFORMED = "malformed"
+
+
+class NextAction(Enum):
+    """Typed remediation directive for callers of pipeline health probes."""
+
+    NONE = "none"
+    TRIAGE_RED_PIPELINE = "triage_red_pipeline"
+    VERIFY_UNAVAILABLE_EVIDENCE = "verify_unavailable_evidence"
+    WAIT_OR_VERIFY_PENDING = "wait_or_verify_pending"
+    VERIFY_MISSING_APPLICABLE_RUN = "verify_missing_applicable_run"
+    INSPECT_DEGRADED_SIGNAL = "inspect_degraded_signal"
+
+
 class AnnotationLevel(Enum):
     """GitHub check-run annotation level."""
 
@@ -132,6 +160,14 @@ class AnnotationLevel(Enum):
     UNKNOWN = "unknown"
 
 
+ACTIVE_RUN_STATUSES: frozenset[RunStatus] = frozenset(
+    {
+        RunStatus.IN_PROGRESS,
+        RunStatus.QUEUED,
+        RunStatus.WAITING,
+        RunStatus.PENDING,
+    }
+)
 FAILING_CONCLUSIONS: frozenset[RunConclusion] = frozenset(
     {
         RunConclusion.FAILURE,
@@ -265,6 +301,63 @@ class CheckAnnotation:
 
 
 @dataclass(frozen=True)
+class WorkflowRunsParseResult:
+    """Typed result of parsing workflow runs from a GitHub API JSON payload."""
+
+    status: PayloadParseStatus
+    runs: tuple[WorkflowRun, ...] = ()
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class ReleaseIssuesParseResult:
+    """Typed result of parsing open release-attempt issues from GitHub API JSON."""
+
+    status: PayloadParseStatus
+    issues: tuple[ReleaseAttemptIssue, ...] = ()
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class RunJobsParseResult:
+    """Typed result of parsing workflow run jobs from GitHub API JSON."""
+
+    status: PayloadParseStatus
+    jobs: tuple[RunJob, ...] = ()
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class CheckAnnotationsParseResult:
+    """Typed result of parsing check-run annotations from GitHub API JSON."""
+
+    status: PayloadParseStatus
+    annotations: tuple[CheckAnnotation, ...] = ()
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class _GraphqlNodesResult:
+    """Wire-boundary parse result for GraphQL repository.pullRequests.nodes."""
+
+    status: PayloadParseStatus
+    nodes: tuple[object, ...] = ()
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class WorkflowProbeEvidence:
+    """Typed evidence for a single workflow probe (e.g. main CI or Auto Release)."""
+
+    label: str
+    workflow_file: str
+    state: WorkflowProbeState
+    run: WorkflowRun | None = None
+    detail: str = ""
+    error: str | None = None
+
+
+@dataclass(frozen=True)
 class SignalReport:
     """Evaluated status of one circuit-breaker signal."""
 
@@ -273,6 +366,7 @@ class SignalReport:
     level: SignalLevel
     summary: str
     urls: tuple[str, ...] = ()
+    evidence_state: WorkflowProbeState | None = None
 
 
 @dataclass(frozen=True)
@@ -300,6 +394,9 @@ class PipelineSnapshot:
     probe_errors: tuple[str, ...] = ()
     fleet_patch_lease: _lease.LeaseEvaluationInput | None = None
     cargo_version_unpublished_since: datetime | None = None
+    main_ci_error: str | None = None
+    auto_release_error: str | None = None
+    release_issues_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -320,6 +417,8 @@ class PipelineHealthReport:
     scheduled: tuple[ScheduledSuiteReport, ...]
     checked_at: str
     probe_errors: tuple[str, ...] = ()
+    next_action: NextAction = NextAction.NONE
+    remediation: str = ""
 
 
 @dataclass(frozen=True)
@@ -333,6 +432,11 @@ class FastHealthReport:
     failing_urls: tuple[str, ...]
     summary: str
     probe_error: str | None = None
+    main_evidence: WorkflowProbeEvidence | None = None
+    auto_release_evidence: WorkflowProbeEvidence | None = None
+    probe_errors: tuple[str, ...] = ()
+    next_action: NextAction = NextAction.NONE
+    remediation: str = ""
 
 
 @dataclass(frozen=True)
@@ -453,47 +557,104 @@ def _json_items(obj: object, key: str) -> tuple[object, ...]:
     return tuple(cast(list[object], value))
 
 
+@dataclass(frozen=True)
+class _RawRunsExtractResult:
+    """Internal wire-boundary result extracting raw workflow_runs entries."""
+
+    status: PayloadParseStatus
+    items: tuple[object, ...] = ()
+    error: str | None = None
+
+
 # stringly: edge
-def _json_root_list(text: str) -> tuple[object, ...]:
+def _status_wire(status: RunStatus) -> str:
+    return status.value
+
+
+# stringly: edge
+def _conclusion_wire(conclusion: RunConclusion) -> str:
+    return conclusion.value
+
+
+# stringly: edge
+def _extract_raw_workflow_runs(payload: str) -> _RawRunsExtractResult:
+    if not payload.strip():
+        return _RawRunsExtractResult(
+            status=PayloadParseStatus.MALFORMED,
+            error="empty workflow runs response",
+        )
     try:
-        parsed: object = json.loads(text)
-    except json.JSONDecodeError:
-        return ()
-    if not isinstance(parsed, list):
-        return ()
-    return tuple(cast(list[object], parsed))
-
-
-# stringly: edge
-def _json_root_object(text: str) -> object:
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return None
-
-
-# stringly: edge
-def parse_workflow_runs(payload: str, workflow_file: str) -> tuple[WorkflowRun, ...]:
-    root = _json_root_object(payload)
-    raw_runs = (
-        _json_items(cast(dict[str, object], root), "workflow_runs")
-        if isinstance(root, dict)
-        else (tuple(cast(list[object], root)) if isinstance(root, list) else ())
+        root: object = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        return _RawRunsExtractResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"malformed workflow runs JSON ({exc.msg})",
+        )
+    if isinstance(root, list):
+        return _RawRunsExtractResult(
+            status=PayloadParseStatus.OK,
+            items=tuple(cast(list[object], root)),
+        )
+    if not isinstance(root, dict):
+        return _RawRunsExtractResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"unexpected workflow runs JSON root ({type(root).__name__})",
+        )
+    root_map = cast(dict[str, object], root)
+    if "workflow_runs" not in root_map:
+        api_msg = _json_str(root_map, "message")
+        suffix = f" (message: {api_msg})" if api_msg else ""
+        return _RawRunsExtractResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"workflow runs JSON missing 'workflow_runs' list{suffix}",
+        )
+    runs_obj = root_map.get("workflow_runs")
+    if not isinstance(runs_obj, list):
+        return _RawRunsExtractResult(
+            status=PayloadParseStatus.MALFORMED,
+            error="workflow runs JSON 'workflow_runs' field is not a list",
+        )
+    return _RawRunsExtractResult(
+        status=PayloadParseStatus.OK,
+        items=tuple(cast(list[object], runs_obj)),
     )
+
+
+# stringly: edge
+def parse_workflow_runs_strict(
+    payload: str, workflow_file: str
+) -> WorkflowRunsParseResult:
+    """Strictly parse GitHub Actions workflow runs, surfacing malformed JSON."""
+    extracted = _extract_raw_workflow_runs(payload)
+    if extracted.status is PayloadParseStatus.MALFORMED:
+        return WorkflowRunsParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=extracted.error or "malformed workflow runs JSON",
+        )
     runs: list[WorkflowRun] = []
-    for item in raw_runs:
+    for item in extracted.items:
         if not isinstance(item, dict):
-            continue
+            return WorkflowRunsParseResult(
+                status=PayloadParseStatus.MALFORMED,
+                error="workflow runs JSON contains non-object entry",
+            )
         m = cast(dict[str, object], item)
+        run_id = _json_int(m, "id") or _json_int(m, "databaseId")
+        run_status = parse_run_status(m.get("status"))
+        if run_id <= 0 or run_status is RunStatus.UNKNOWN:
+            return WorkflowRunsParseResult(
+                status=PayloadParseStatus.MALFORMED,
+                error="workflow runs JSON entry missing valid id or status",
+            )
         runs.append(
             WorkflowRun(
-                run_id=_json_int(m, "id") or _json_int(m, "databaseId"),
+                run_id=run_id,
                 name=_json_str(m, "name"),
                 workflow_file=workflow_file,
                 event=_json_str(m, "event"),
                 head_branch=_json_str(m, "head_branch") or _json_str(m, "headBranch"),
                 head_sha=_json_str(m, "head_sha") or _json_str(m, "headSha"),
-                status=parse_run_status(m.get("status")),
+                status=run_status,
                 conclusion=parse_run_conclusion(m.get("conclusion")),
                 html_url=_json_str(m, "html_url") or _json_str(m, "url"),
                 created_at=_json_str(m, "created_at") or _json_str(m, "createdAt"),
@@ -501,15 +662,40 @@ def parse_workflow_runs(payload: str, workflow_file: str) -> tuple[WorkflowRun, 
                 or _json_str(m, "displayTitle"),
             )
         )
-    return tuple(runs)
+    return WorkflowRunsParseResult(status=PayloadParseStatus.OK, runs=tuple(runs))
 
 
 # stringly: edge
-def parse_release_attempt_issues(payload: str) -> tuple[ReleaseAttemptIssue, ...]:
+def parse_workflow_runs(payload: str, workflow_file: str) -> tuple[WorkflowRun, ...]:
+    return parse_workflow_runs_strict(payload, workflow_file).runs
+
+
+# stringly: edge
+def parse_release_attempt_issues_strict(payload: str) -> ReleaseIssuesParseResult:
+    if not payload.strip():
+        return ReleaseIssuesParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error="empty issues response",
+        )
+    try:
+        parsed: object = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        return ReleaseIssuesParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"malformed issues JSON ({exc.msg})",
+        )
+    if not isinstance(parsed, list):
+        return ReleaseIssuesParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"expected issues JSON list, got {type(parsed).__name__}",
+        )
     issues: list[ReleaseAttemptIssue] = []
-    for item in _json_root_list(payload):
+    for item in cast(list[object], parsed):
         if not isinstance(item, dict):
-            continue
+            return ReleaseIssuesParseResult(
+                status=PayloadParseStatus.MALFORMED,
+                error="issues JSON contains non-object entry",
+            )
         mapping = cast(dict[str, object], item)
         if "pull_request" in mapping:
             continue
@@ -523,18 +709,41 @@ def parse_release_attempt_issues(payload: str) -> tuple[ReleaseAttemptIssue, ...
                     or _json_str(mapping, "url"),
                 )
             )
-    return tuple(issues)
+    return ReleaseIssuesParseResult(status=PayloadParseStatus.OK, issues=tuple(issues))
 
 
 # stringly: edge
-def parse_merge_queue_ejections(
-    payload: str,
-) -> tuple[MergeQueueEjection, ...]:
-    """Parse GraphQL timeline items for RemovedFromMergeQueueEvent entries."""
-    root = _json_root_object(payload)
+def parse_release_attempt_issues(payload: str) -> tuple[ReleaseAttemptIssue, ...]:
+    return parse_release_attempt_issues_strict(payload).issues
+
+
+# stringly: edge
+def _parse_graphql_pr_nodes(payload: str, label: str) -> _GraphqlNodesResult:
+    if not payload.strip():
+        return _GraphqlNodesResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"{label}: empty GraphQL response",
+        )
+    try:
+        root: object = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        return _GraphqlNodesResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"{label}: malformed GraphQL JSON ({exc.msg})",
+        )
     if not isinstance(root, dict):
-        return ()
-    data = cast(dict[str, object], root).get("data")
+        return _GraphqlNodesResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"{label}: unexpected GraphQL JSON root ({type(root).__name__})",
+        )
+    root_map = cast(dict[str, object], root)
+    raw_errors = root_map.get("errors")
+    if isinstance(raw_errors, list) and raw_errors:
+        return _GraphqlNodesResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"{label}: GraphQL returned {len(cast(list[object], raw_errors))} error(s)",
+        )
+    data = root_map.get("data")
     repo_obj = (
         cast(dict[str, object], data).get("repository")
         if isinstance(data, dict)
@@ -545,8 +754,25 @@ def parse_merge_queue_ejections(
         if isinstance(repo_obj, dict)
         else None
     )
+    if not isinstance(prs_obj, dict) or not isinstance(
+        cast(dict[str, object], prs_obj).get("nodes"), list
+    ):
+        return _GraphqlNodesResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"{label}: GraphQL response missing repository.pullRequests.nodes",
+        )
+    return _GraphqlNodesResult(
+        status=PayloadParseStatus.OK,
+        nodes=_json_items(cast(dict[str, object], prs_obj), "nodes"),
+    )
+
+
+# stringly: edge
+def _ejections_from_pr_nodes(
+    pr_nodes: Sequence[object],
+) -> tuple[MergeQueueEjection, ...]:
     ejections: list[MergeQueueEjection] = []
-    for pr in _json_items(prs_obj, "nodes"):
+    for pr in pr_nodes:
         pr_number = _json_int(pr, "number")
         timeline = (
             cast(dict[str, object], pr).get("timelineItems")
@@ -569,24 +795,22 @@ def parse_merge_queue_ejections(
 
 
 # stringly: edge
-def parse_cancelled_pr_checks(payload: str) -> tuple[CancelledPrCheck, ...]:
-    """Parse GraphQL open-PR check-run query for CANCELLED check runs."""
-    root = _json_root_object(payload)
-    if not isinstance(root, dict):
+def parse_merge_queue_ejections(
+    payload: str,
+) -> tuple[MergeQueueEjection, ...]:
+    """Parse GraphQL timeline items for RemovedFromMergeQueueEvent entries."""
+    parsed = _parse_graphql_pr_nodes(payload, "merge-queue-events")
+    if parsed.status is PayloadParseStatus.MALFORMED:
         return ()
-    data = cast(dict[str, object], root).get("data")
-    repo_obj = (
-        cast(dict[str, object], data).get("repository")
-        if isinstance(data, dict)
-        else None
-    )
-    prs_obj = (
-        cast(dict[str, object], repo_obj).get("pullRequests")
-        if isinstance(repo_obj, dict)
-        else None
-    )
+    return _ejections_from_pr_nodes(parsed.nodes)
+
+
+# stringly: edge
+def _cancelled_from_pr_nodes(
+    pr_nodes: Sequence[object],
+) -> tuple[CancelledPrCheck, ...]:
     cancelled: list[CancelledPrCheck] = []
-    for pr in _json_items(prs_obj, "nodes"):
+    for pr in pr_nodes:
         pr_number = _json_int(pr, "number")
         pr_title = _json_str(pr, "title")
         commits = (
@@ -628,12 +852,42 @@ def parse_cancelled_pr_checks(payload: str) -> tuple[CancelledPrCheck, ...]:
 
 
 # stringly: edge
-def parse_run_jobs(payload: str) -> tuple[RunJob, ...]:
-    root = _json_root_object(payload)
+def parse_cancelled_pr_checks(payload: str) -> tuple[CancelledPrCheck, ...]:
+    """Parse GraphQL open-PR check-run query for CANCELLED check runs."""
+    parsed = _parse_graphql_pr_nodes(payload, "open-pr-cancelled-checks")
+    if parsed.status is PayloadParseStatus.MALFORMED:
+        return ()
+    return _cancelled_from_pr_nodes(parsed.nodes)
+
+
+# stringly: edge
+def parse_run_jobs_strict(payload: str) -> RunJobsParseResult:
+    if not payload.strip():
+        return RunJobsParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error="empty jobs response",
+        )
+    try:
+        root: object = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        return RunJobsParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"malformed jobs JSON ({exc.msg})",
+        )
+    if not isinstance(root, dict) or not isinstance(
+        cast(dict[str, object], root).get("jobs"), list
+    ):
+        return RunJobsParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error="jobs JSON missing 'jobs' list",
+        )
     jobs: list[RunJob] = []
-    for item in _json_items(root, "jobs"):
+    for item in _json_items(cast(dict[str, object], root), "jobs"):
         if not isinstance(item, dict):
-            continue
+            return RunJobsParseResult(
+                status=PayloadParseStatus.MALFORMED,
+                error="jobs JSON contains non-object entry",
+            )
         mapping = cast(dict[str, object], item)
         jobs.append(
             RunJob(
@@ -644,15 +898,42 @@ def parse_run_jobs(payload: str) -> tuple[RunJob, ...]:
                 html_url=_json_str(mapping, "html_url"),
             )
         )
-    return tuple(jobs)
+    return RunJobsParseResult(status=PayloadParseStatus.OK, jobs=tuple(jobs))
 
 
 # stringly: edge
-def parse_check_annotations(payload: str, job: RunJob) -> tuple[CheckAnnotation, ...]:
+def parse_run_jobs(payload: str) -> tuple[RunJob, ...]:
+    return parse_run_jobs_strict(payload).jobs
+
+
+# stringly: edge
+def parse_check_annotations_strict(
+    payload: str, job: RunJob
+) -> CheckAnnotationsParseResult:
+    if not payload.strip():
+        return CheckAnnotationsParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error="empty annotations response",
+        )
+    try:
+        parsed: object = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        return CheckAnnotationsParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"malformed annotations JSON ({exc.msg})",
+        )
+    if not isinstance(parsed, list):
+        return CheckAnnotationsParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=f"expected annotations JSON list, got {type(parsed).__name__}",
+        )
     annotations: list[CheckAnnotation] = []
-    for item in _json_root_list(payload):
+    for item in cast(list[object], parsed):
         if not isinstance(item, dict):
-            continue
+            return CheckAnnotationsParseResult(
+                status=PayloadParseStatus.MALFORMED,
+                error="annotations JSON contains non-object entry",
+            )
         mapping = cast(dict[str, object], item)
         annotations.append(
             CheckAnnotation(
@@ -666,7 +947,14 @@ def parse_check_annotations(payload: str, job: RunJob) -> tuple[CheckAnnotation,
                 start_line=_json_int(mapping, "start_line"),
             )
         )
-    return tuple(annotations)
+    return CheckAnnotationsParseResult(
+        status=PayloadParseStatus.OK, annotations=tuple(annotations)
+    )
+
+
+# stringly: edge
+def parse_check_annotations(payload: str, job: RunJob) -> tuple[CheckAnnotation, ...]:
+    return parse_check_annotations_strict(payload, job).annotations
 
 
 def is_dry_run_release(run: WorkflowRun) -> bool:
@@ -708,31 +996,204 @@ def _cadence_threshold(cadence: Cadence) -> int:
             return WEEKLY_DEGRADED_STREAK
 
 
-def evaluate_cb1_main_ci(runs: Sequence[WorkflowRun]) -> SignalReport:
-    """Evaluate CB-1: latest completed `ci.yml` push on `main`."""
-    latest = latest_completed(runs)
-    if latest is None:
-        return SignalReport(
-            code=SignalCode.CB1_MAIN_CI,
-            title="main CI",
-            level=SignalLevel.OK,
-            summary="no completed main push runs found",
-        )
+def _classify_completed_run(
+    label: str, workflow_file: str, latest: WorkflowRun
+) -> WorkflowProbeEvidence:
     if latest.conclusion in ALARM_CONCLUSIONS:
-        return SignalReport(
-            code=SignalCode.CB1_MAIN_CI,
-            title="main CI",
-            level=SignalLevel.RED,
-            summary=f"latest main CI run #{latest.run_id} failed ({latest.head_sha[:12]})",
-            urls=(latest.html_url,) if latest.html_url else (),
+        return WorkflowProbeEvidence(
+            label=label,
+            workflow_file=workflow_file,
+            state=WorkflowProbeState.FAILED,
+            run=latest,
+            detail=(
+                f"run #{latest.run_id} failed ({_conclusion_wire(latest.conclusion)})"
+            ),
         )
-    return SignalReport(
-        code=SignalCode.CB1_MAIN_CI,
-        title="main CI",
-        level=SignalLevel.OK,
-        summary=f"latest main CI run #{latest.run_id} passed ({latest.head_sha[:12]})",
-        urls=(latest.html_url,) if latest.html_url else (),
+    if latest.conclusion is RunConclusion.SUCCESS:
+        return WorkflowProbeEvidence(
+            label=label,
+            workflow_file=workflow_file,
+            state=WorkflowProbeState.PASSED,
+            run=latest,
+            detail="passing",
+        )
+    if latest.conclusion in (RunConclusion.NONE, RunConclusion.UNKNOWN):
+        err = (
+            f"{label}: completed run #{latest.run_id} has unrecognized "
+            f"conclusion ({_conclusion_wire(latest.conclusion) or 'empty'})"
+        )
+        return WorkflowProbeEvidence(
+            label=label,
+            workflow_file=workflow_file,
+            state=WorkflowProbeState.UNAVAILABLE,
+            run=latest,
+            detail=f"unavailable ({err})",
+            error=err,
+        )
+    return WorkflowProbeEvidence(
+        label=label,
+        workflow_file=workflow_file,
+        state=WorkflowProbeState.NO_APPLICABLE_RUN,
+        run=latest,
+        detail=(
+            f"no passing run (latest completed run #{latest.run_id} "
+            f"concluded {_conclusion_wire(latest.conclusion)})"
+        ),
     )
+
+
+def classify_workflow_evidence(
+    label: str,
+    workflow_file: str,
+    runs: Sequence[WorkflowRun],
+    *,
+    skip_dry_run: bool = False,
+    probe_error: str | None = None,
+) -> WorkflowProbeEvidence:
+    """Classify workflow evidence into passed, failed, pending, no applicable run, or unavailable."""
+    if probe_error is not None:
+        return WorkflowProbeEvidence(
+            label=label,
+            workflow_file=workflow_file,
+            state=WorkflowProbeState.UNAVAILABLE,
+            run=None,
+            detail=f"unavailable ({probe_error})",
+            error=probe_error,
+        )
+
+    eligible = (
+        tuple(run for run in runs if not is_dry_run_release(run))
+        if skip_dry_run
+        else tuple(runs)
+    )
+    dry_run_count = len(runs) - len(eligible)
+
+    latest = latest_completed(eligible)
+    if latest is not None:
+        return _classify_completed_run(label, workflow_file, latest)
+
+    active = next(
+        (run for run in eligible if run.status in ACTIVE_RUN_STATUSES),
+        None,
+    )
+    if active is not None:
+        return WorkflowProbeEvidence(
+            label=label,
+            workflow_file=workflow_file,
+            state=WorkflowProbeState.PENDING,
+            run=active,
+            detail=(
+                f"pending (run #{active.run_id} is {_status_wire(active.status)}; "
+                "no completed run yet)"
+            ),
+        )
+
+    if skip_dry_run and dry_run_count > 0:
+        return WorkflowProbeEvidence(
+            label=label,
+            workflow_file=workflow_file,
+            state=WorkflowProbeState.NO_APPLICABLE_RUN,
+            run=None,
+            detail=(
+                f"no applicable non-dry-run release "
+                f"({dry_run_count} dry-run release(s) only)"
+            ),
+        )
+
+    return WorkflowProbeEvidence(
+        label=label,
+        workflow_file=workflow_file,
+        state=WorkflowProbeState.NO_APPLICABLE_RUN,
+        run=None,
+        detail="no applicable completed runs found",
+    )
+
+
+def _probe_workflow_evidence(
+    out: CommandOutput,
+    *,
+    label: str,
+    workflow_file: str,
+    skip_dry_run: bool = False,
+) -> WorkflowProbeEvidence:
+    """Convert raw `gh api` CommandOutput into typed WorkflowProbeEvidence."""
+    if out.returncode != 0:
+        raw_err = (
+            out.stderr or out.stdout
+        ).strip() or f"gh api exited {out.returncode}"
+        return classify_workflow_evidence(
+            label,
+            workflow_file,
+            (),
+            skip_dry_run=skip_dry_run,
+            probe_error=f"{label}: {raw_err}",
+        )
+    parsed = parse_workflow_runs_strict(out.stdout, workflow_file)
+    if parsed.status is PayloadParseStatus.MALFORMED:
+        err = parsed.error or "malformed workflow runs JSON"
+        return classify_workflow_evidence(
+            label,
+            workflow_file,
+            (),
+            skip_dry_run=skip_dry_run,
+            probe_error=f"{label}: {err}",
+        )
+    return classify_workflow_evidence(
+        label,
+        workflow_file,
+        parsed.runs,
+        skip_dry_run=skip_dry_run,
+    )
+
+
+def evaluate_cb1_main_ci(
+    runs: Sequence[WorkflowRun],
+    *,
+    probe_error: str | None = None,
+) -> SignalReport:
+    """Evaluate CB-1: latest completed `ci.yml` push on `main`."""
+    evidence = classify_workflow_evidence(
+        "main CI",
+        "ci.yml",
+        runs,
+        probe_error=probe_error,
+    )
+    run = evidence.run
+    urls = (run.html_url,) if run is not None and run.html_url else ()
+    match evidence.state:
+        case WorkflowProbeState.PASSED:
+            assert run is not None
+            return SignalReport(
+                code=SignalCode.CB1_MAIN_CI,
+                title="main CI",
+                level=SignalLevel.OK,
+                summary=f"latest main CI run #{run.run_id} passed ({run.head_sha[:12]})",
+                urls=urls,
+                evidence_state=evidence.state,
+            )
+        case WorkflowProbeState.FAILED:
+            assert run is not None
+            return SignalReport(
+                code=SignalCode.CB1_MAIN_CI,
+                title="main CI",
+                level=SignalLevel.RED,
+                summary=f"latest main CI run #{run.run_id} failed ({run.head_sha[:12]})",
+                urls=urls,
+                evidence_state=evidence.state,
+            )
+        case (
+            WorkflowProbeState.PENDING
+            | WorkflowProbeState.NO_APPLICABLE_RUN
+            | WorkflowProbeState.UNAVAILABLE
+        ):
+            return SignalReport(
+                code=SignalCode.CB1_MAIN_CI,
+                title="main CI",
+                level=SignalLevel.DEGRADED,
+                summary=f"main CI {evidence.detail}",
+                urls=urls,
+                evidence_state=evidence.state,
+            )
 
 
 def _recent_ejections(
@@ -793,15 +1254,24 @@ def evaluate_cb2_merge_queue(
 def evaluate_cb3_auto_release(
     runs: Sequence[WorkflowRun],
     attempt_issues: Sequence[ReleaseAttemptIssue],
+    *,
+    probe_error: str | None = None,
+    issues_probe_error: str | None = None,
 ) -> SignalReport:
     """Evaluate CB-3: non-dry-run Auto Release runs + open release attempt issues."""
-    latest = latest_completed(runs, skip_dry_run=True)
+    evidence = classify_workflow_evidence(
+        "Auto Release",
+        "auto-release.yml",
+        runs,
+        skip_dry_run=True,
+        probe_error=probe_error,
+    )
     red_parts: list[str] = []
     urls: list[str] = []
-    if latest is not None and latest.conclusion in ALARM_CONCLUSIONS:
-        red_parts.append(f"Auto Release run #{latest.run_id} failed")
-        if latest.html_url:
-            urls.append(latest.html_url)
+    if evidence.state is WorkflowProbeState.FAILED and evidence.run is not None:
+        red_parts.append(f"Auto Release run #{evidence.run.run_id} failed")
+        if evidence.run.html_url:
+            urls.append(evidence.run.html_url)
     if len(attempt_issues) >= 2:
         nums = ", ".join(f"#{issue.number}" for issue in attempt_issues)
         red_parts.append(
@@ -809,24 +1279,52 @@ def evaluate_cb3_auto_release(
         )
         urls.extend(issue.html_url for issue in attempt_issues if issue.html_url)
     if red_parts:
+        if probe_error is not None:
+            red_parts.append(f"Auto Release probe unavailable ({probe_error})")
+        if issues_probe_error is not None:
+            red_parts.append(f"issues probe unavailable ({issues_probe_error})")
         return SignalReport(
             code=SignalCode.CB3_AUTO_RELEASE,
             title="Auto Release",
             level=SignalLevel.RED,
             summary="; ".join(red_parts),
             urls=tuple(urls),
+            evidence_state=evidence.state,
         )
+
+    issues_note = (
+        f"issues unavailable ({issues_probe_error})"
+        if issues_probe_error is not None
+        else f"{len(attempt_issues)} open release attempt issue(s)"
+    )
+    run_urls = (
+        (evidence.run.html_url,)
+        if evidence.run is not None and evidence.run.html_url
+        else ()
+    )
+    if evidence.state is WorkflowProbeState.PASSED and issues_probe_error is None:
+        assert evidence.run is not None
+        return SignalReport(
+            code=SignalCode.CB3_AUTO_RELEASE,
+            title="Auto Release",
+            level=SignalLevel.OK,
+            summary=f"latest Auto Release #{evidence.run.run_id} passed; {issues_note}",
+            urls=run_urls,
+            evidence_state=evidence.state,
+        )
+
     release_note = (
-        f"latest Auto Release #{latest.run_id} passed"
-        if latest is not None
-        else "no completed non-dry-run Auto Release runs"
+        f"latest Auto Release #{evidence.run.run_id} passed"
+        if evidence.state is WorkflowProbeState.PASSED and evidence.run is not None
+        else f"Auto Release {evidence.detail}"
     )
     return SignalReport(
         code=SignalCode.CB3_AUTO_RELEASE,
         title="Auto Release",
-        level=SignalLevel.OK,
-        summary=f"{release_note}; {len(attempt_issues)} open release attempt issue(s)",
-        urls=(latest.html_url,) if latest is not None and latest.html_url else (),
+        level=SignalLevel.DEGRADED,
+        summary=f"{release_note}; {issues_note}",
+        urls=run_urls,
+        evidence_state=evidence.state,
     )
 
 
@@ -905,11 +1403,15 @@ def evaluate_cb5_scheduled_suites(
     )
 
 
-def compute_verdict(signals: Sequence[SignalReport]) -> PipelineVerdict:
-    """Combine per-signal levels into a single PipelineVerdict."""
+def compute_verdict(
+    signals: Sequence[SignalReport],
+    *,
+    probe_errors: Sequence[str] = (),
+) -> PipelineVerdict:
+    """Combine per-signal levels and probe errors into a single PipelineVerdict."""
     if any(signal.level is SignalLevel.RED for signal in signals):
         return PipelineVerdict.RED_STOP_THE_LINE
-    if any(signal.level is SignalLevel.DEGRADED for signal in signals):
+    if probe_errors or any(signal.level is SignalLevel.DEGRADED for signal in signals):
         return PipelineVerdict.DEGRADED
     return PipelineVerdict.GREEN
 
@@ -1022,6 +1524,91 @@ def evaluate_cb6_release_blackout(inp: ReleaseBlackoutInput) -> SignalReport:
     )
 
 
+@dataclass(frozen=True)
+class _Guidance:
+    """Paired typed next-action enum and concrete human remediation text."""
+
+    action: NextAction
+    remediation: str
+
+
+def _build_health_guidance(
+    verdict: PipelineVerdict,
+    signals: Sequence[SignalReport],
+    probe_errors: Sequence[str],
+) -> _Guidance:
+    match verdict:
+        case PipelineVerdict.GREEN:
+            return _Guidance(action=NextAction.NONE, remediation="")
+        case PipelineVerdict.RED_STOP_THE_LINE:
+            first_url = next(
+                (
+                    url
+                    for signal in signals
+                    if signal.level is SignalLevel.RED
+                    for url in signal.urls
+                ),
+                "",
+            )
+            if first_url:
+                return _Guidance(
+                    action=NextAction.TRIAGE_RED_PIPELINE,
+                    remediation=(
+                        f"Stop the line: inspect {first_url} (use `uv run --no-project "
+                        "python ci/pipeline_health.py --annotations <run-id>` for "
+                        "0-line/cancelled failures) and fix the red pipeline before "
+                        "feature PRs."
+                    ),
+                )
+            return _Guidance(
+                action=NextAction.TRIAGE_RED_PIPELINE,
+                remediation=(
+                    "Stop the line: fix the red circuit-breaker signal(s) above "
+                    "before opening or enqueuing feature PRs."
+                ),
+            )
+        case PipelineVerdict.DEGRADED:
+            if probe_errors:
+                return _Guidance(
+                    action=NextAction.VERIFY_UNAVAILABLE_EVIDENCE,
+                    remediation=(
+                        "Pipeline evidence is incomplete (DEGRADED, not green): "
+                        "check gh auth/network and re-run "
+                        "`uv run --no-project python ci/pipeline_health.py`."
+                    ),
+                )
+            states = tuple(
+                signal.evidence_state
+                for signal in signals
+                if signal.evidence_state is not None
+            )
+            if WorkflowProbeState.PENDING in states:
+                return _Guidance(
+                    action=NextAction.WAIT_OR_VERIFY_PENDING,
+                    remediation=(
+                        "Wait for active workflow runs to finish or run "
+                        "`uv run --no-project python ci/pipeline_health.py` to "
+                        "verify completed status."
+                    ),
+                )
+            if WorkflowProbeState.NO_APPLICABLE_RUN in states:
+                return _Guidance(
+                    action=NextAction.VERIFY_MISSING_APPLICABLE_RUN,
+                    remediation=(
+                        "Run `uv run --no-project python ci/pipeline_health.py` "
+                        "to inspect workflow history and verify completed runs."
+                    ),
+                )
+            return _Guidance(
+                action=NextAction.INSPECT_DEGRADED_SIGNAL,
+                remediation=(
+                    "Inspect the degraded signal(s) above (and run "
+                    "`--annotations <run-id>` on cancelled checks) before adding "
+                    "merge-queue risk."
+                ),
+            )
+
+
 def evaluate_snapshot(
     snapshot: PipelineSnapshot,
     *,
@@ -1038,12 +1625,15 @@ def evaluate_snapshot(
         )
     )
     signals = (
-        evaluate_cb1_main_ci(snapshot.main_ci_runs),
+        evaluate_cb1_main_ci(snapshot.main_ci_runs, probe_error=snapshot.main_ci_error),
         evaluate_cb2_merge_queue(
             snapshot.merge_group_runs, snapshot.merge_queue_ejections, current
         ),
         evaluate_cb3_auto_release(
-            snapshot.auto_release_runs, snapshot.release_attempt_issues
+            snapshot.auto_release_runs,
+            snapshot.release_attempt_issues,
+            probe_error=snapshot.auto_release_error,
+            issues_probe_error=snapshot.release_issues_error,
         ),
         evaluate_cb4_cancelled_checks(snapshot.cancelled_pr_checks),
         evaluate_cb5_scheduled_suites(scheduled_reports),
@@ -1056,13 +1646,17 @@ def evaluate_snapshot(
             )
         ),
     )
+    verdict = compute_verdict(signals, probe_errors=snapshot.probe_errors)
+    guidance = _build_health_guidance(verdict, signals, snapshot.probe_errors)
     return PipelineHealthReport(
         repo=snapshot.repo,
-        verdict=compute_verdict(signals),
+        verdict=verdict,
         signals=signals,
         scheduled=scheduled_reports,
         checked_at=current.strftime("%Y-%m-%dT%H:%M:%SZ"),
         probe_errors=snapshot.probe_errors,
+        next_action=guidance.action,
+        remediation=guidance.remediation,
     )
 
 
@@ -1140,6 +1734,14 @@ query($owner: String!, $name: String!) {
 """.strip()
 
 
+@dataclass(frozen=True)
+class _WorkflowFetchResult:
+    """Typed outcome of fetching and strictly parsing workflow runs."""
+
+    runs: tuple[WorkflowRun, ...] = ()
+    error: str | None = None
+
+
 def _fetch_workflow_runs(
     runner: CommandRunner,
     repo: str,
@@ -1149,15 +1751,22 @@ def _fetch_workflow_runs(
     errors: list[str],
     *,
     gh_bin: str = "gh",
-) -> tuple[WorkflowRun, ...]:
+) -> _WorkflowFetchResult:
     endpoint = f"repos/{repo}/actions/workflows/{workflow_file}/runs?{query}"
     out = _gh_api(runner, endpoint, timeout, gh_bin=gh_bin)
     if out.returncode != 0:
-        errors.append(
-            f"{workflow_file} ({query}): {(out.stderr or out.stdout).strip() or 'gh api error'}"
+        err = (
+            f"{workflow_file} ({query}): "
+            f"{(out.stderr or out.stdout).strip() or 'gh api error'}"
         )
-        return ()
-    return parse_workflow_runs(out.stdout, workflow_file)
+        errors.append(err)
+        return _WorkflowFetchResult(error=err)
+    parsed = parse_workflow_runs_strict(out.stdout, workflow_file)
+    if parsed.status is PayloadParseStatus.MALFORMED:
+        err = f"{workflow_file} ({query}): {parsed.error or 'malformed JSON'}"
+        errors.append(err)
+        return _WorkflowFetchResult(error=err)
+    return _WorkflowFetchResult(runs=parsed.runs)
 
 
 def _fetch_graphql(
@@ -1194,6 +1803,49 @@ def _fetch_graphql(
     return out.stdout
 
 
+def _fetch_release_issues(
+    runner: CommandRunner,
+    repo: str,
+    timeout: float,
+    errors: list[str],
+    *,
+    gh_bin: str = "gh",
+) -> ReleaseIssuesParseResult:
+    issues_out = _gh_api(
+        runner, f"repos/{repo}/issues?state=open&per_page=100", timeout, gh_bin=gh_bin
+    )
+    if issues_out.returncode != 0:
+        err = f"issues: {(issues_out.stderr or issues_out.stdout).strip() or 'gh api error'}"
+        errors.append(err)
+        return ReleaseIssuesParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=err,
+        )
+    parsed = parse_release_attempt_issues_strict(issues_out.stdout)
+    if parsed.status is PayloadParseStatus.MALFORMED:
+        err = f"issues: {parsed.error or 'malformed JSON'}"
+        errors.append(err)
+        return ReleaseIssuesParseResult(
+            status=PayloadParseStatus.MALFORMED,
+            error=err,
+        )
+    return parsed
+
+
+def _parse_graphql_with_errors(
+    raw: str | None,
+    label: str,
+    errors: list[str],
+) -> tuple[object, ...]:
+    if raw is None:
+        return ()
+    parsed = _parse_graphql_pr_nodes(raw, label)
+    if parsed.status is PayloadParseStatus.MALFORMED:
+        errors.append(parsed.error or f"{label}: malformed GraphQL JSON")
+        return ()
+    return parsed.nodes
+
+
 def collect_snapshot(
     *,
     repo: str = DEFAULT_REPO,
@@ -1206,7 +1858,7 @@ def collect_snapshot(
 ) -> PipelineSnapshot:
     """Query GitHub APIs via `gh api` and return a typed PipelineSnapshot."""
     errors: list[str] = []
-    main_ci = _fetch_workflow_runs(
+    main_fetch = _fetch_workflow_runs(
         runner,
         repo,
         "ci.yml",
@@ -1215,7 +1867,7 @@ def collect_snapshot(
         errors,
         gh_bin=gh_bin,
     )
-    merge_group = _fetch_workflow_runs(
+    merge_group_fetch = _fetch_workflow_runs(
         runner,
         repo,
         "ci.yml",
@@ -1224,7 +1876,7 @@ def collect_snapshot(
         errors,
         gh_bin=gh_bin,
     )
-    auto_release = _fetch_workflow_runs(
+    auto_release_fetch = _fetch_workflow_runs(
         runner,
         repo,
         "auto-release.yml",
@@ -1233,17 +1885,7 @@ def collect_snapshot(
         errors,
         gh_bin=gh_bin,
     )
-
-    issues_out = _gh_api(
-        runner, f"repos/{repo}/issues?state=open&per_page=100", timeout, gh_bin=gh_bin
-    )
-    if issues_out.returncode == 0:
-        attempt_issues = parse_release_attempt_issues(issues_out.stdout)
-    else:
-        errors.append(
-            f"issues: {(issues_out.stderr or issues_out.stdout).strip() or 'gh api error'}"
-        )
-        attempt_issues = ()
+    issues_fetch = _fetch_release_issues(runner, repo, timeout, errors, gh_bin=gh_bin)
 
     mq_raw = _fetch_graphql(
         runner,
@@ -1254,7 +1896,8 @@ def collect_snapshot(
         errors,
         gh_bin=gh_bin,
     )
-    ejections = parse_merge_queue_ejections(mq_raw) if mq_raw is not None else ()
+    mq_nodes = _parse_graphql_with_errors(mq_raw, "merge-queue-events", errors)
+    ejections = _ejections_from_pr_nodes(mq_nodes) if mq_nodes else ()
 
     cancelled_raw = _fetch_graphql(
         runner,
@@ -1265,13 +1908,14 @@ def collect_snapshot(
         errors,
         gh_bin=gh_bin,
     )
-    cancelled = (
-        parse_cancelled_pr_checks(cancelled_raw) if cancelled_raw is not None else ()
+    cancelled_nodes = _parse_graphql_with_errors(
+        cancelled_raw, "open-pr-cancelled-checks", errors
     )
+    cancelled = _cancelled_from_pr_nodes(cancelled_nodes) if cancelled_nodes else ()
 
     scheduled_histories: list[ScheduledSuiteHistory] = []
     for spec in scheduled_workflows:
-        runs = _fetch_workflow_runs(
+        sched_fetch = _fetch_workflow_runs(
             runner,
             repo,
             spec.workflow_file,
@@ -1280,19 +1924,24 @@ def collect_snapshot(
             errors,
             gh_bin=gh_bin,
         )
-        scheduled_histories.append(ScheduledSuiteHistory(spec=spec, runs=runs))
+        scheduled_histories.append(
+            ScheduledSuiteHistory(spec=spec, runs=sched_fetch.runs)
+        )
 
     return PipelineSnapshot(
         repo=repo,
-        main_ci_runs=main_ci,
-        merge_group_runs=merge_group,
+        main_ci_runs=main_fetch.runs,
+        merge_group_runs=merge_group_fetch.runs,
         merge_queue_ejections=ejections,
-        auto_release_runs=auto_release,
-        release_attempt_issues=attempt_issues,
+        auto_release_runs=auto_release_fetch.runs,
+        release_attempt_issues=issues_fetch.issues,
         cancelled_pr_checks=cancelled,
         scheduled_runs=tuple(scheduled_histories),
         probe_errors=tuple(errors),
         fleet_patch_lease=_lease.load_lease_input(lease_path, now=now),
+        main_ci_error=main_fetch.error,
+        auto_release_error=auto_release_fetch.error,
+        release_issues_error=issues_fetch.error,
     )
 
 
@@ -1320,6 +1969,156 @@ def probe_pipeline_health(
     return evaluate_snapshot(snapshot, now=current)
 
 
+def _degraded_guidance(
+    main_evidence: WorkflowProbeEvidence,
+    auto_release_evidence: WorkflowProbeEvidence,
+) -> _Guidance:
+    states = (main_evidence.state, auto_release_evidence.state)
+    if WorkflowProbeState.UNAVAILABLE in states:
+        return _Guidance(
+            action=NextAction.VERIFY_UNAVAILABLE_EVIDENCE,
+            remediation=(
+                "Verify gh auth/network and run `uv run --no-project python "
+                "ci/pipeline_health.py` to confirm main CI and Auto Release health."
+            ),
+        )
+    if WorkflowProbeState.PENDING in states:
+        return _Guidance(
+            action=NextAction.WAIT_OR_VERIFY_PENDING,
+            remediation=(
+                "Wait for active workflow runs to finish or run `uv run --no-project "
+                "python ci/pipeline_health.py` to verify completed status."
+            ),
+        )
+    return _Guidance(
+        action=NextAction.VERIFY_MISSING_APPLICABLE_RUN,
+        remediation=(
+            "Run `uv run --no-project python ci/pipeline_health.py` to inspect "
+            "workflow history and verify completed main CI and non-dry-run Auto Release runs."
+        ),
+    )
+
+
+def _completed_run_or_none(evidence: WorkflowProbeEvidence) -> WorkflowRun | None:
+    if evidence.state in (WorkflowProbeState.PASSED, WorkflowProbeState.FAILED):
+        return evidence.run
+    return None
+
+
+def _red_guidance(failing_urls: Sequence[str]) -> _Guidance:
+    if failing_urls:
+        return _Guidance(
+            action=NextAction.TRIAGE_RED_PIPELINE,
+            remediation=(
+                f"Stop the line: inspect {failing_urls[0]} and run `uv run --no-project "
+                "python ci/pipeline_health.py` before pushing feature work."
+            ),
+        )
+    return _Guidance(
+        action=NextAction.TRIAGE_RED_PIPELINE,
+        remediation=(
+            "Stop the line: run `uv run --no-project python ci/pipeline_health.py` "
+            "to triage the red pipeline before pushing feature work."
+        ),
+    )
+
+
+def evaluate_fast_health(
+    *,
+    repo: str,
+    main_evidence: WorkflowProbeEvidence,
+    auto_release_evidence: WorkflowProbeEvidence,
+    lease_eval: _lease.LeaseEvaluation | None = None,
+) -> FastHealthReport:
+    """Pure evaluation combining main CI, Auto Release, and CB-6 lease evidence."""
+    completed_main = _completed_run_or_none(main_evidence)
+    completed_release = _completed_run_or_none(auto_release_evidence)
+    probe_errors = tuple(
+        ev.error
+        for ev in (main_evidence, auto_release_evidence)
+        if ev.error is not None
+    )
+    probe_error = "; ".join(probe_errors) if probe_errors else None
+
+    red_reasons: list[str] = []
+    failing_urls: list[str] = []
+    if lease_eval is not None and lease_eval.is_violation:
+        red_reasons.append(f"CB-6: {lease_eval.summary}")
+    for ev in (main_evidence, auto_release_evidence):
+        if ev.state is WorkflowProbeState.FAILED:
+            if ev.run is not None:
+                red_reasons.append(f"{ev.label} run #{ev.run.run_id} is red")
+                if ev.run.html_url:
+                    failing_urls.append(ev.run.html_url)
+            else:
+                red_reasons.append(f"{ev.label} is red ({ev.detail})")
+
+    if red_reasons:
+        incomplete_notes = [
+            f"{ev.label}: {ev.detail}"
+            for ev in (main_evidence, auto_release_evidence)
+            if ev.state
+            in (
+                WorkflowProbeState.UNAVAILABLE,
+                WorkflowProbeState.PENDING,
+                WorkflowProbeState.NO_APPLICABLE_RUN,
+            )
+        ]
+        guidance = _red_guidance(failing_urls)
+        return FastHealthReport(
+            repo=repo,
+            verdict=PipelineVerdict.RED_STOP_THE_LINE,
+            main_ci=completed_main,
+            auto_release=completed_release,
+            failing_urls=tuple(failing_urls),
+            summary="; ".join([*red_reasons, *incomplete_notes]),
+            probe_error=probe_error,
+            main_evidence=main_evidence,
+            auto_release_evidence=auto_release_evidence,
+            probe_errors=probe_errors,
+            next_action=guidance.action,
+            remediation=guidance.remediation,
+        )
+
+    if (
+        main_evidence.state is WorkflowProbeState.PASSED
+        and auto_release_evidence.state is WorkflowProbeState.PASSED
+    ):
+        return FastHealthReport(
+            repo=repo,
+            verdict=PipelineVerdict.GREEN,
+            main_ci=completed_main,
+            auto_release=completed_release,
+            failing_urls=(),
+            summary="main CI: passing | Auto Release: passing",
+            probe_error=None,
+            main_evidence=main_evidence,
+            auto_release_evidence=auto_release_evidence,
+            probe_errors=(),
+            next_action=NextAction.NONE,
+            remediation="",
+        )
+
+    guidance = _degraded_guidance(main_evidence, auto_release_evidence)
+    return FastHealthReport(
+        repo=repo,
+        verdict=PipelineVerdict.DEGRADED,
+        main_ci=completed_main,
+        auto_release=completed_release,
+        failing_urls=(),
+        summary=(
+            f"main CI: {main_evidence.detail} | "
+            f"Auto Release: {auto_release_evidence.detail}"
+        ),
+        probe_error=probe_error,
+        main_evidence=main_evidence,
+        auto_release_evidence=auto_release_evidence,
+        probe_errors=probe_errors,
+        next_action=guidance.action,
+        remediation=guidance.remediation,
+    )
+
+
 def probe_stop_the_line_fast(
     *,
     repo: str = DEFAULT_REPO,
@@ -1334,6 +2133,7 @@ def probe_stop_the_line_fast(
         _lease.load_lease_input(lease_path, now=clock())
     )
     if lease_eval.is_violation:
+        guidance = _red_guidance(())
         return FastHealthReport(
             repo=repo,
             verdict=PipelineVerdict.RED_STOP_THE_LINE,
@@ -1341,6 +2141,8 @@ def probe_stop_the_line_fast(
             auto_release=None,
             failing_urls=(),
             summary=f"CB-6: {lease_eval.summary}",
+            next_action=guidance.action,
+            remediation=guidance.remediation,
         )
 
     main_out = _gh_api(
@@ -1349,69 +2151,29 @@ def probe_stop_the_line_fast(
         timeout,
         gh_bin=gh_bin,
     )
-    if main_out.returncode != 0:
-        err = (main_out.stderr or main_out.stdout).strip() or "gh api failed"
-        return FastHealthReport(
-            repo=repo,
-            verdict=PipelineVerdict.GREEN,
-            main_ci=None,
-            auto_release=None,
-            failing_urls=(),
-            summary="unable to query main CI (fail-open)",
-            probe_error=err,
-        )
-
     release_out = _gh_api(
         runner,
         f"repos/{repo}/actions/workflows/auto-release.yml/runs?per_page=10",
         timeout,
         gh_bin=gh_bin,
     )
-    if release_out.returncode != 0:
-        err = (release_out.stderr or release_out.stdout).strip() or "gh api failed"
-        return FastHealthReport(
-            repo=repo,
-            verdict=PipelineVerdict.GREEN,
-            main_ci=latest_completed(parse_workflow_runs(main_out.stdout, "ci.yml")),
-            auto_release=None,
-            failing_urls=(),
-            summary="unable to query Auto Release (fail-open)",
-            probe_error=err,
-        )
-
-    main_latest = latest_completed(parse_workflow_runs(main_out.stdout, "ci.yml"))
-    rel_latest = latest_completed(
-        parse_workflow_runs(release_out.stdout, "auto-release.yml"),
+    main_evidence = _probe_workflow_evidence(
+        main_out,
+        label="main CI",
+        workflow_file="ci.yml",
+        skip_dry_run=False,
+    )
+    auto_release_evidence = _probe_workflow_evidence(
+        release_out,
+        label="Auto Release",
+        workflow_file="auto-release.yml",
         skip_dry_run=True,
     )
-
-    reasons: list[str] = []
-    urls: list[str] = []
-    if main_latest is not None and main_latest.conclusion in ALARM_CONCLUSIONS:
-        reasons.append(f"main CI run #{main_latest.run_id} is red")
-        if main_latest.html_url:
-            urls.append(main_latest.html_url)
-    if rel_latest is not None and rel_latest.conclusion in ALARM_CONCLUSIONS:
-        reasons.append(f"Auto Release run #{rel_latest.run_id} is red")
-        if rel_latest.html_url:
-            urls.append(rel_latest.html_url)
-
-    if reasons:
-        return FastHealthReport(
-            repo=repo,
-            verdict=PipelineVerdict.RED_STOP_THE_LINE,
-            main_ci=main_latest,
-            auto_release=rel_latest,
-            failing_urls=tuple(urls),
-            summary="; ".join(reasons),
-        )
-    return FastHealthReport(
+    return evaluate_fast_health(
         repo=repo,
-        verdict=PipelineVerdict.GREEN,
-        main_ci=main_latest,
-        auto_release=rel_latest,
-        failing_urls=(),
-        summary="main CI: passing | Auto Release: passing",
+        main_evidence=main_evidence,
+        auto_release_evidence=auto_release_evidence,
+        lease_eval=lease_eval,
     )
 
 
@@ -1435,8 +2197,14 @@ def fetch_run_annotations(
             f"failed to fetch jobs for run {run_id}: "
             f"{(jobs_out.stderr or jobs_out.stdout).strip()}"
         )
+    jobs_parsed = parse_run_jobs_strict(jobs_out.stdout)
+    if jobs_parsed.status is PayloadParseStatus.MALFORMED:
+        raise RuntimeError(
+            f"failed to parse jobs for run {run_id}: "
+            f"{jobs_parsed.error or 'malformed JSON'}"
+        )
     results: list[CheckAnnotation] = []
-    for job in parse_run_jobs(jobs_out.stdout):
+    for job in jobs_parsed.jobs:
         if job.conclusion not in ALARM_CONCLUSIONS:
             continue
         ann_out = _gh_api(
@@ -1459,9 +2227,22 @@ def fetch_run_annotations(
                 )
             )
             continue
-        parsed = parse_check_annotations(ann_out.stdout, job)
-        if parsed:
-            results.extend(parsed)
+        parsed = parse_check_annotations_strict(ann_out.stdout, job)
+        if parsed.status is PayloadParseStatus.MALFORMED:
+            results.append(
+                CheckAnnotation(
+                    job_id=job.job_id,
+                    job_name=job.name,
+                    job_conclusion=job.conclusion,
+                    level=AnnotationLevel.WARNING,
+                    title="annotations-parse-failed",
+                    message=parsed.error or "malformed annotations JSON",
+                    path="",
+                    start_line=0,
+                )
+            )
+        elif parsed.annotations:
+            results.extend(parsed.annotations)
         else:
             results.append(
                 CheckAnnotation(
@@ -1508,6 +2289,9 @@ def format_health_table(report: PipelineHealthReport) -> str:
         lines.append("Probe warnings:")
         for err in report.probe_errors:
             lines.append(f"  - {err}")
+    if report.remediation:
+        lines.append("")
+        lines.append(f"Next action: {report.remediation}")
     return "\n".join(lines)
 
 
@@ -1525,6 +2309,11 @@ def format_health_json(report: PipelineHealthReport) -> str:
                 "level": signal.level.value,
                 "summary": signal.summary,
                 "urls": list(signal.urls),
+                "evidence_state": (
+                    signal.evidence_state.value
+                    if signal.evidence_state is not None
+                    else None
+                ),
             }
             for signal in report.signals
         ],
@@ -1541,6 +2330,8 @@ def format_health_json(report: PipelineHealthReport) -> str:
             for suite in report.scheduled
         ],
         "probe_errors": list(report.probe_errors),
+        "next_action": report.next_action.value,
+        "remediation": report.remediation,
     }
     return json.dumps(payload, indent=2)
 

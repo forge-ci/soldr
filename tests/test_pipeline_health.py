@@ -570,6 +570,429 @@ def test_fast_probe_fails_open_on_timeout() -> None:
         return ph.CommandOutput(124, "", "command timed out after 5.0s")
 
     report = ph.probe_stop_the_line_fast(runner=_timeout, timeout=5.0)
-    assert report.verdict is ph.PipelineVerdict.GREEN
+    assert report.verdict is ph.PipelineVerdict.DEGRADED
+    assert report.main_evidence is not None
+    assert report.main_evidence.state is ph.WorkflowProbeState.UNAVAILABLE
+    assert report.auto_release_evidence is not None
+    assert report.auto_release_evidence.state is ph.WorkflowProbeState.UNAVAILABLE
     assert report.probe_error is not None
     assert "timed out" in report.probe_error
+    assert "passing" not in report.summary
+    assert report.next_action is ph.NextAction.VERIFY_UNAVAILABLE_EVIDENCE
+    assert "ci/pipeline_health.py" in report.remediation
+
+
+def test_fast_probe_red_main_plus_release_timeout_preserves_failure() -> None:
+    routes = [
+        _Route(
+            "ci.yml/runs?branch=main",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8101,
+                            "completed",
+                            "failure",
+                            "CI",
+                            "https://github.com/forge-ci/soldr/actions/runs/8101",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "auto-release.yml/runs",
+            ph.CommandOutput(124, "", "command timed out after 5.0s"),
+        ),
+    ]
+    report = ph.probe_stop_the_line_fast(runner=_make_runner(routes), timeout=5.0)
+    assert report.verdict is ph.PipelineVerdict.RED_STOP_THE_LINE
+    assert report.main_evidence is not None
+    assert report.main_evidence.state is ph.WorkflowProbeState.FAILED
+    assert report.auto_release_evidence is not None
+    assert report.auto_release_evidence.state is ph.WorkflowProbeState.UNAVAILABLE
+    assert report.failing_urls == (
+        "https://github.com/forge-ci/soldr/actions/runs/8101",
+    )
+    assert report.probe_error is not None
+    assert "timed out" in report.probe_error
+    assert "main CI run #8101 is red" in report.summary
+    assert "Auto Release" in report.summary
+    assert report.next_action is ph.NextAction.TRIAGE_RED_PIPELINE
+    assert "https://github.com/forge-ci/soldr/actions/runs/8101" in report.remediation
+    assert "ci/pipeline_health.py" in report.remediation
+
+
+def test_fast_probe_red_release_plus_main_timeout_preserves_failure() -> None:
+    routes = [
+        _Route(
+            "ci.yml/runs?branch=main",
+            ph.CommandOutput(124, "", "command timed out after 5.0s"),
+        ),
+        _Route(
+            "auto-release.yml/runs",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8202,
+                            "completed",
+                            "failure",
+                            "Release deadbeef",
+                            "https://github.com/forge-ci/soldr/actions/runs/8202",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+    ]
+    report = ph.probe_stop_the_line_fast(runner=_make_runner(routes), timeout=5.0)
+    assert report.verdict is ph.PipelineVerdict.RED_STOP_THE_LINE
+    assert report.main_evidence is not None
+    assert report.main_evidence.state is ph.WorkflowProbeState.UNAVAILABLE
+    assert report.auto_release_evidence is not None
+    assert report.auto_release_evidence.state is ph.WorkflowProbeState.FAILED
+    assert report.failing_urls == (
+        "https://github.com/forge-ci/soldr/actions/runs/8202",
+    )
+    assert report.probe_error is not None
+    assert report.next_action is ph.NextAction.TRIAGE_RED_PIPELINE
+    assert "https://github.com/forge-ci/soldr/actions/runs/8202" in report.remediation
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        "{not valid json",
+        "",
+        '{"message": "API rate limit exceeded"}',
+        '{"workflow_runs": "not-a-list"}',
+        '{"workflow_runs": ["not-an-object"]}',
+        '{"workflow_runs": [{"id": 0, "status": "completed"}]}',
+    ],
+)
+def test_fast_probe_malformed_json_is_degraded_unavailable_never_green(
+    bad_payload: str,
+) -> None:
+    routes = [
+        _Route(
+            "ci.yml/runs?branch=main",
+            ph.CommandOutput(0, bad_payload, ""),
+        ),
+        _Route(
+            "auto-release.yml/runs",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8302,
+                            "completed",
+                            "success",
+                            "Release abcdef",
+                            "https://github.com/forge-ci/soldr/actions/runs/8302",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+    ]
+    report = ph.probe_stop_the_line_fast(runner=_make_runner(routes), timeout=5.0)
+    assert report.verdict is ph.PipelineVerdict.DEGRADED
+    assert report.main_evidence is not None
+    assert report.main_evidence.state is ph.WorkflowProbeState.UNAVAILABLE
+    assert report.auto_release_evidence is not None
+    assert report.auto_release_evidence.state is ph.WorkflowProbeState.PASSED
+    assert report.probe_error is not None
+    assert "main CI: passing" not in report.summary
+    assert "unavailable" in report.summary
+    assert report.next_action is ph.NextAction.VERIFY_UNAVAILABLE_EVIDENCE
+    assert "ci/pipeline_health.py" in report.remediation
+
+
+def test_fast_probe_only_active_main_runs_is_degraded_pending() -> None:
+    routes = [
+        _Route(
+            "ci.yml/runs?branch=main",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8401,
+                            "in_progress",
+                            "",
+                            "CI",
+                            "https://github.com/forge-ci/soldr/actions/runs/8401",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "auto-release.yml/runs",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8402,
+                            "completed",
+                            "success",
+                            "Release abcdef",
+                            "https://github.com/forge-ci/soldr/actions/runs/8402",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+    ]
+    report = ph.probe_stop_the_line_fast(runner=_make_runner(routes), timeout=5.0)
+    assert report.verdict is ph.PipelineVerdict.DEGRADED
+    assert report.probe_error is None
+    assert report.main_ci is None
+    assert report.main_evidence is not None
+    assert report.main_evidence.state is ph.WorkflowProbeState.PENDING
+    assert report.main_evidence.run is not None
+    assert report.main_evidence.run.run_id == 8401
+    assert report.auto_release_evidence is not None
+    assert report.auto_release_evidence.state is ph.WorkflowProbeState.PASSED
+    assert "main CI: passing" not in report.summary
+    assert "pending" in report.summary
+    assert "in_progress" in report.summary
+    assert report.next_action is ph.NextAction.WAIT_OR_VERIFY_PENDING
+    assert "ci/pipeline_health.py" in report.remediation
+
+
+def test_fast_probe_only_dry_run_releases_is_degraded_no_applicable_run() -> None:
+    routes = [
+        _Route(
+            "ci.yml/runs?branch=main",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8501,
+                            "completed",
+                            "success",
+                            "CI",
+                            "https://github.com/forge-ci/soldr/actions/runs/8501",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "auto-release.yml/runs",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8502,
+                            "completed",
+                            "success",
+                            "Release dry run abcdef",
+                            "https://github.com/forge-ci/soldr/actions/runs/8502",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+    ]
+    report = ph.probe_stop_the_line_fast(runner=_make_runner(routes), timeout=5.0)
+    assert report.verdict is ph.PipelineVerdict.DEGRADED
+    assert report.probe_error is None
+    assert report.main_evidence is not None
+    assert report.main_evidence.state is ph.WorkflowProbeState.PASSED
+    assert report.auto_release is None
+    assert report.auto_release_evidence is not None
+    assert report.auto_release_evidence.state is ph.WorkflowProbeState.NO_APPLICABLE_RUN
+    assert "Auto Release: passing" not in report.summary
+    assert "dry-run" in report.summary
+    assert report.next_action is ph.NextAction.VERIFY_MISSING_APPLICABLE_RUN
+    assert "ci/pipeline_health.py" in report.remediation
+
+
+def test_fast_probe_actually_green_pair_is_green() -> None:
+    routes = [
+        _Route(
+            "ci.yml/runs?branch=main",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8601,
+                            "completed",
+                            "success",
+                            "CI",
+                            "https://github.com/forge-ci/soldr/actions/runs/8601",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "auto-release.yml/runs",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8602,
+                            "completed",
+                            "success",
+                            "Release abcdef",
+                            "https://github.com/forge-ci/soldr/actions/runs/8602",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+    ]
+    report = ph.probe_stop_the_line_fast(runner=_make_runner(routes), timeout=5.0)
+    assert report.verdict is ph.PipelineVerdict.GREEN
+    assert report.probe_error is None
+    assert report.failing_urls == ()
+    assert report.main_evidence is not None
+    assert report.main_evidence.state is ph.WorkflowProbeState.PASSED
+    assert report.auto_release_evidence is not None
+    assert report.auto_release_evidence.state is ph.WorkflowProbeState.PASSED
+    assert report.summary == "main CI: passing | Auto Release: passing"
+    assert report.next_action is ph.NextAction.NONE
+    assert report.remediation == ""
+
+
+def test_full_probe_preserves_red_main_when_release_times_out(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    routes = [
+        _Route(
+            "ci.yml/runs?branch=main",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8701,
+                            "completed",
+                            "failure",
+                            "CI",
+                            "https://github.com/forge-ci/soldr/actions/runs/8701",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        _Route(
+            "auto-release.yml/runs",
+            ph.CommandOutput(124, "", "command timed out after 15.0s"),
+        ),
+        *_green_routes(),
+    ]
+    code = ph.main([], runner=_make_runner(routes), clock=_fixed_clock)
+    assert code == 2
+    out = capsys.readouterr().out
+    assert "VERDICT: RED_STOP_THE_LINE" in out
+    assert "https://github.com/forge-ci/soldr/actions/runs/8701" in out
+    assert "Probe warnings:" in out
+    assert "Next action:" in out
+
+
+def test_full_probe_malformed_or_incomplete_sources_are_degraded_never_green(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 1. Malformed JSON on main CI -> DEGRADED (exit 1), CB-1 UNAVAILABLE.
+    bad_json_routes = [
+        _Route("ci.yml/runs?branch=main", ph.CommandOutput(0, "{broken", "")),
+        *_green_routes(),
+    ]
+    code = ph.main(["--json"], runner=_make_runner(bad_json_routes), clock=_fixed_clock)
+    assert code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"] == "DEGRADED"
+    cb1 = next(sig for sig in payload["signals"] if sig["code"] == "CB-1")
+    assert cb1["level"] == "DEGRADED"
+    assert cb1["evidence_state"] == "unavailable"
+    assert payload["probe_errors"]
+    assert payload["next_action"] == "verify_unavailable_evidence"
+    assert "ci/pipeline_health.py" in payload["remediation"]
+
+    # 2. Only active main runs -> DEGRADED (exit 1), CB-1 PENDING.
+    active_routes = [
+        _Route(
+            "ci.yml/runs?branch=main",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8801,
+                            "queued",
+                            "",
+                            "CI",
+                            "https://github.com/forge-ci/soldr/actions/runs/8801",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        *_green_routes(),
+    ]
+    active_report = ph.probe_pipeline_health(
+        runner=_make_runner(active_routes), clock=_fixed_clock
+    )
+    assert active_report.verdict is ph.PipelineVerdict.DEGRADED
+    cb1_sig = next(
+        s for s in active_report.signals if s.code is ph.SignalCode.CB1_MAIN_CI
+    )
+    assert cb1_sig.level is ph.SignalLevel.DEGRADED
+    assert cb1_sig.evidence_state is ph.WorkflowProbeState.PENDING
+
+    # 3. Only dry-run Auto Release runs -> DEGRADED (exit 1), CB-3 NO_APPLICABLE_RUN.
+    dry_run_routes = [
+        _Route(
+            "auto-release.yml/runs",
+            ph.CommandOutput(
+                0,
+                _runs_json(
+                    [
+                        _RunSpec(
+                            8901,
+                            "completed",
+                            "success",
+                            "Release dry run abcdef",
+                            "https://github.com/forge-ci/soldr/actions/runs/8901",
+                        )
+                    ]
+                ),
+                "",
+            ),
+        ),
+        *_green_routes(),
+    ]
+    dry_report = ph.probe_pipeline_health(
+        runner=_make_runner(dry_run_routes), clock=_fixed_clock
+    )
+    assert dry_report.verdict is ph.PipelineVerdict.DEGRADED
+    cb3_sig = next(
+        s for s in dry_report.signals if s.code is ph.SignalCode.CB3_AUTO_RELEASE
+    )
+    assert cb3_sig.level is ph.SignalLevel.DEGRADED
+    assert cb3_sig.evidence_state is ph.WorkflowProbeState.NO_APPLICABLE_RUN
+    assert "dry-run" in cb3_sig.summary

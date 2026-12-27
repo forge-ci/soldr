@@ -198,6 +198,26 @@ def test_pipeline_banner_renders_red_stop_the_line(
     assert "soldr-pipeline-triage" in out
 
 
+def test_pipeline_banner_preserves_red_main_when_release_times_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    banner = _banner()
+
+    def _runner(args: Sequence[str], _timeout: float) -> ph.CommandOutput:
+        joined = " ".join(args)
+        if "ci.yml/runs" in joined:
+            return ph.CommandOutput(0, _runs_json(177, "failure", "CI"), "")
+        return ph.CommandOutput(124, "", "command timed out after 3.0s")
+
+    cache = tmp_path / "status.json"
+    rc = banner.main([], runner=_runner, epoch_clock=lambda: 3500.0, cache_path=cache)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "PIPELINE ALERT [STOP-THE-LINE]" in out
+    assert "https://github.com/forge-ci/soldr/actions/runs/177" in out
+    assert cache.exists()
+
+
 def test_pipeline_banner_fails_open_silently_on_timeout(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

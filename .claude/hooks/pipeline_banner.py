@@ -172,7 +172,10 @@ def fetch_or_load_status(
         runner=runner,
         timeout=timeout,
     )
-    if report.probe_error is not None:
+    if (
+        report.verdict is not pipeline_health.PipelineVerdict.RED_STOP_THE_LINE
+        and report.probe_error is not None
+    ):
         return None
 
     record = BannerCacheRecord(
