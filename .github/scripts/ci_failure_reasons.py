@@ -248,7 +248,7 @@ def _tests_reason(tests: list[str]) -> Reason:
 
 def _warning_gate_reason(lines: list[str], index: int) -> Reason | None:
     warning = re.match(
-        r"^soldr ci-test: stage `([^`]+)` emitted ([1-9]\d*) forbidden warning\(s\)",
+        r"^soldr ci-test: stage `([^`]+)` emitted ([1-9][0-9]{0,19}) forbidden warning\(s\)",
         lines[index],
     )
     if not warning:

@@ -119,6 +119,19 @@ def test_warning_sample_redacts_the_complete_token_before_truncation():
     assert "[REDACTED]" in reasons[0].detail
 
 
+def test_oversized_warning_count_does_not_expand_the_summary():
+    log = (
+        f"{TS}soldr ci-test: stage `nextest-compile` emitted "
+        + "9" * 4096
+        + " forbidden warning(s) (soldr#5437):\n"
+        + f"{TS}##[error]Process completed with exit code 1.\n"
+    )
+    reason = REASONS.classify(log, "Run prescribed host validation")
+    assert reason.category == "failed"
+    assert "Run prescribed host validation" in reason.detail
+    assert len(reason.render()) < 512
+
+
 def test_numeric_stat_alone_is_not_a_compile_diagnostic():
     reason = REASONS.classify(f"{TS}  error: 54\n", "Host validation")
     assert reason.category == "failed"
