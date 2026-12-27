@@ -7,10 +7,15 @@ verifier must fail loudly, naming every missing asset.
 
 from __future__ import annotations
 
+import email.message
+import io
 import json
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
 from conftest import load_script_module
 
 REPO_ROOT = Path(__file__).parents[1]
@@ -159,3 +164,250 @@ def test_a_crate_without_publish_false_joins_the_gate(tmp_path: Path) -> None:
         "crates.io b missing version: 1.0.0"
     ]
     assert release_completeness.crates_io_failures("1.0.0", {"b": ["1.0.0"]}) == []
+
+
+class _FakeHttpResponse:
+    """Minimal context-manager HTTP response for mocking urllib.request.urlopen."""
+
+    def __init__(self, body: bytes) -> None:
+        self._stream = io.BytesIO(body)
+
+    def read(self, size: int = -1) -> bytes:
+        return self._stream.read(size)
+
+    def __enter__(self) -> _FakeHttpResponse:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stream.close()
+
+
+def _http_error(url: str, code: int, reason: str) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        url=url,
+        code=code,
+        msg=reason,
+        hdrs=email.message.Message(),
+        fp=io.BytesIO(b""),
+    )
+
+
+def test_mixed_four_surface_failure_reports_all_four_in_one_red_report(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5458: GitHub timeout + missing PyPI sdist + missing npm + crates.io outage."""
+    tag = "v0.9.99"
+    version = "0.9.99"
+    triples = contract_triples()
+    expected_sdist = release_completeness.expected_pypi_sdist(tag)
+    pypi_without_sdist = release_completeness.expected_pypi_wheels(tag, triples)
+
+    def fail_if_live_network(_request: object, timeout: float = 30) -> object:
+        raise AssertionError("live registry contacted during unit test")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail_if_live_network)
+    monkeypatch.setattr(
+        release_completeness,
+        "fetch_github_assets",
+        lambda _tag: (_ for _ in ()).throw(TimeoutError("GitHub API timed out")),
+    )
+    monkeypatch.setattr(
+        release_completeness,
+        "fetch_pypi_files",
+        lambda _ver: pypi_without_sdist,
+    )
+    monkeypatch.setattr(
+        release_completeness,
+        "fetch_npm_versions",
+        lambda: ["0.9.98"],
+    )
+    monkeypatch.setattr(
+        release_completeness,
+        "publishable_crates",
+        lambda: ["soldr-core"],
+    )
+    monkeypatch.setattr(
+        release_completeness,
+        "fetch_crate_versions",
+        lambda crate: (_ for _ in ()).throw(
+            _http_error(
+                f"https://crates.io/api/v1/crates/{crate}",
+                503,
+                "Service Unavailable",
+            )
+        ),
+    )
+
+    rc = release_completeness.main(["--version", tag])
+    assert rc == 1
+    stderr = capsys.readouterr().err
+    # All four surfaces must appear in one single red report.
+    assert "github-release" in stderr
+    assert "timeout" in stderr.lower()
+    assert "pypi" in stderr
+    assert f"pypi missing file: {expected_sdist}" in stderr
+    assert "npm" in stderr
+    assert (
+        f"npm {release_completeness.NPM_PACKAGE} missing version: {version}" in stderr
+    )
+    assert "crates.io" in stderr
+    assert "soldr-core" in stderr
+    assert "503" in stderr
+    # Surface-specific guidance must be present and unavailable probes must not recommend republishing.
+    assert "do not republish" in stderr.lower()
+    assert "publish-pypi" in stderr
+    assert "publish-npm" in stderr
+
+
+def test_crates_io_exception_does_not_suppress_earlier_surface_gaps(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tag = "v0.9.99"
+    surface = full_surface(tag)
+    monkeypatch.setattr(
+        release_completeness,
+        "fetch_github_assets",
+        lambda _tag: surface.github[1:],
+    )
+    monkeypatch.setattr(
+        release_completeness,
+        "fetch_pypi_files",
+        lambda _ver: surface.pypi,
+    )
+    monkeypatch.setattr(
+        release_completeness,
+        "fetch_npm_versions",
+        lambda: [],
+    )
+    monkeypatch.setattr(
+        release_completeness,
+        "publishable_crates",
+        lambda: ["soldr-core"],
+    )
+    monkeypatch.setattr(
+        release_completeness,
+        "fetch_crate_versions",
+        lambda _crate: (_ for _ in ()).throw(
+            urllib.error.URLError("DNS lookup failed")
+        ),
+    )
+
+    rc = release_completeness.main(["--version", tag])
+    assert rc == 1
+    stderr = capsys.readouterr().err
+    assert f"github-release missing asset: {surface.github[0]}" in stderr
+    assert "npm @zackees/soldr missing version: 0.9.99" in stderr
+    assert "crates.io" in stderr
+    assert "DNS lookup failed" in stderr
+
+
+def test_registry_outages_and_malformed_json_are_unverifiable_not_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tag = "v0.9.99"
+    triples = contract_triples()
+
+    # 1. Timeout
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda _req, timeout=30: (_ for _ in ()).throw(
+            TimeoutError("connect timed out")
+        ),
+    )
+    gh_timeout = release_completeness.evaluate_github_surface(tag, triples)
+    assert gh_timeout.status is release_completeness.SurfaceStatus.UNVERIFIABLE
+    assert gh_timeout.gaps == ()
+    assert gh_timeout.errors[0].kind is release_completeness.RegistryErrorKind.TIMEOUT
+
+    # 2. HTTP 503
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda _req, timeout=30: (_ for _ in ()).throw(
+            _http_error(
+                "https://pypi.org/pypi/soldr/0.9.99/json", 503, "Service Unavailable"
+            )
+        ),
+    )
+    pypi_503 = release_completeness.evaluate_pypi_surface(tag, triples)
+    assert pypi_503.status is release_completeness.SurfaceStatus.UNVERIFIABLE
+    assert pypi_503.gaps == ()
+    assert pypi_503.errors[0].kind is release_completeness.RegistryErrorKind.HTTP_ERROR
+    assert pypi_503.errors[0].http_status == 503
+
+    # 3. Invalid JSON
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda _req, timeout=30: _FakeHttpResponse(b"not-valid-json"),
+    )
+    npm_bad_json = release_completeness.evaluate_npm_surface("0.9.99")
+    assert npm_bad_json.status is release_completeness.SurfaceStatus.UNVERIFIABLE
+    assert npm_bad_json.gaps == ()
+    assert (
+        npm_bad_json.errors[0].kind
+        is release_completeness.RegistryErrorKind.INVALID_JSON
+    )
+
+    # 4. Malformed JSON schema (urls is not a list)
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda _req, timeout=30: _FakeHttpResponse(b'{"urls": "broken"}'),
+    )
+    pypi_malformed = release_completeness.evaluate_pypi_surface(tag, triples)
+    assert pypi_malformed.status is release_completeness.SurfaceStatus.UNVERIFIABLE
+    assert pypi_malformed.gaps == ()
+    assert (
+        pypi_malformed.errors[0].kind
+        is release_completeness.RegistryErrorKind.INVALID_PAYLOAD
+    )
+
+    # 5. Successful empty inventory -> INCOMPLETE with every expected file named.
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda _req, timeout=30: _FakeHttpResponse(b'{"urls": []}'),
+    )
+    pypi_empty = release_completeness.evaluate_pypi_surface(tag, triples)
+    assert pypi_empty.status is release_completeness.SurfaceStatus.INCOMPLETE
+    assert len(pypi_empty.gaps) == len(
+        release_completeness.expected_pypi_files(tag, triples)
+    )
+
+    # 6. Partial availability -> INCOMPLETE naming only the absent file.
+    expected_pypi = release_completeness.expected_pypi_files(tag, triples)
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda _req, timeout=30: _FakeHttpResponse(
+            json.dumps({"urls": [{"filename": f} for f in expected_pypi[1:]]}).encode(
+                "utf-8"
+            )
+        ),
+    )
+    pypi_partial = release_completeness.evaluate_pypi_surface(tag, triples)
+    assert pypi_partial.status is release_completeness.SurfaceStatus.INCOMPLETE
+    assert pypi_partial.gaps == (f"pypi missing file: {expected_pypi[0]}",)
+
+
+def test_complete_all_surfaces_returns_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tag = "v0.9.99"
+    surface = full_surface(tag)
+    monkeypatch.setattr(
+        release_completeness, "fetch_github_assets", lambda _tag: surface.github
+    )
+    monkeypatch.setattr(
+        release_completeness, "fetch_pypi_files", lambda _ver: surface.pypi
+    )
+    monkeypatch.setattr(release_completeness, "fetch_npm_versions", lambda: surface.npm)
+    monkeypatch.setattr(release_completeness, "publishable_crates", lambda: [])
+
+    rc = release_completeness.main(["--version", tag])
+    assert rc == 0
+    stdout = capsys.readouterr().out
+    assert f"release {tag} complete" in stdout
+    assert "crates.io: skipped" in stdout
