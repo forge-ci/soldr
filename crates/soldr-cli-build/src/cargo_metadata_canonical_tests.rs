@@ -111,10 +111,12 @@ fn canonical_profile_rejects_invalid_combinations_and_unknown_keys() {
             "exclude",
         ),
     ] {
+        let err = parse(body).unwrap_err();
         assert!(
-            parse(body).unwrap_err().to_string().contains(fragment),
-            "{body}"
+            matches!(err, SoldrError::InvalidConfiguration { .. }),
+            "expected InvalidConfiguration for {body:?}, got {err:?}"
         );
+        assert!(err.to_string().contains(fragment), "{body}");
     }
 }
 
@@ -127,7 +129,12 @@ fn canonical_profile_enum_errors_name_the_key_and_allowed_values() {
         ("target", vec!["explicit-host", "implicit"]),
         ("unify", vec!["auto", "workspace", "off"]),
     ] {
-        let error = parse(&format!("{key} = 'typo'")).unwrap_err().to_string();
+        let err = parse(&format!("{key} = 'typo'")).unwrap_err();
+        assert!(
+            matches!(err, SoldrError::InvalidConfiguration { .. }),
+            "expected InvalidConfiguration for {key}, got {err:?}"
+        );
+        let error = err.to_string();
         assert!(error.contains(key), "{error}");
         for value in allowed {
             assert!(error.contains(value), "{error}");
@@ -136,13 +143,43 @@ fn canonical_profile_enum_errors_name_the_key_and_allowed_values() {
 }
 
 #[test]
-fn canonical_profile_reports_malformed_manifest() {
+fn canonical_profile_reports_malformed_and_missing_manifest_with_typed_errors() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
-    std::fs::write(dir.path().join("Cargo.toml"), "[broken").unwrap();
-    assert!(profile_from(dir.path())
-        .unwrap_err()
-        .to_string()
-        .contains("Cargo.toml"));
+    let manifest = dir.path().join("Cargo.toml");
+    std::fs::write(&manifest, "[broken").unwrap();
+    let parse_err = profile_from(dir.path()).unwrap_err();
+    assert!(
+        matches!(
+            &parse_err,
+            SoldrError::ManifestParse {
+                kind: "Cargo.toml",
+                path,
+                ..
+            } if path == &manifest
+        ),
+        "expected ManifestParse for malformed manifest, got {parse_err:?}"
+    );
+    assert!(parse_err.to_string().contains("Cargo.toml"));
+
+    let missing_workspace = dir.path().join("member");
+    std::fs::create_dir_all(&missing_workspace).unwrap();
+    std::fs::write(
+        missing_workspace.join("Cargo.toml"),
+        "[package]\nname = 'member'\nworkspace = '../nonexistent'\n",
+    )
+    .unwrap();
+    let read_err = profile_from(&missing_workspace).unwrap_err();
+    assert!(
+        matches!(
+            &read_err,
+            SoldrError::ManifestRead {
+                kind: "Cargo.toml",
+                path,
+                ..
+            } if path.ends_with(Path::new("nonexistent").join("Cargo.toml"))
+        ),
+        "expected ManifestRead for missing pointed workspace manifest, got {read_err:?}"
+    );
 }
 
 #[test]

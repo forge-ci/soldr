@@ -170,13 +170,38 @@ fn reads_prefer_newer_global() {
 }
 
 #[test]
-fn malformed_toml_errors_with_path() {
+fn malformed_and_missing_manifest_return_typed_errors() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tmpdir");
     let p = write_fixture(tmp.path(), "this is = = not valid toml");
     let err = read_soldr_metadata(&p).expect_err("malformed");
+    assert!(
+        matches!(
+            &err,
+            SoldrError::ManifestParse {
+                kind: "Cargo.toml",
+                path,
+                ..
+            } if path == &p
+        ),
+        "expected ManifestParse, got {err:?}"
+    );
     let msg = err.to_string();
     assert!(msg.contains("parse"), "msg: {msg}");
     assert!(msg.contains("Cargo.toml"), "msg: {msg}");
+
+    let missing = tmp.path().join("does-not-exist").join("Cargo.toml");
+    let read_err = read_soldr_metadata(&missing).expect_err("missing manifest");
+    assert!(
+        matches!(
+            &read_err,
+            SoldrError::ManifestRead {
+                kind: "Cargo.toml",
+                path,
+                ..
+            } if path == &missing
+        ),
+        "expected ManifestRead, got {read_err:?}"
+    );
 }
 
 #[test]
@@ -319,7 +344,12 @@ fn lint_unknown_step_is_a_typed_error() {
         tmp.path(),
         "[workspace]\n[workspace.metadata.soldr.lint]\nsteps = [\"fmt\", \"ruff\"]\n",
     );
-    let error = lint_config_from(&p).expect_err("unknown step").to_string();
+    let err = lint_config_from(&p).expect_err("unknown step");
+    assert!(
+        matches!(&err, SoldrError::InvalidConfiguration { message } if message.contains("\"ruff\"")),
+        "expected InvalidConfiguration from LintConfigError, got {err:?}"
+    );
+    let error = err.to_string();
     assert!(error.contains("\"ruff\""), "{error}");
 }
 
