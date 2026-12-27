@@ -6,7 +6,13 @@
 //! bare `python3` spawns.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use soldr_cli_build::tools::soldr::{SoldrOptions, SoldrRequest, SoldrTool};
+use soldr_cli_build::tools::uv::{
+    PackageReq, PinnedToolOp, RuffSelectMode, UvOptions, UvRequest, UvTool,
+};
+use soldr_cli_build::tools::{ExactPin, GitHubPin, PythonVersion};
 
 use super::{scope, AttestPlanOptions, AttestPlanStep, PlanStepKind, PY_DIRS};
 use crate::core::TargetTriple;
@@ -293,122 +299,104 @@ pub(crate) fn push_rust_compile_steps(
 pub(crate) fn push_format_step(steps: &mut Vec<AttestPlanStep>, required_gates: &mut Vec<String>) {
     let gate = "rust/all/ci-static".to_owned();
     required_gates.push(gate.clone());
+    let argv = SoldrTool::new(SoldrOptions::new("soldr"))
+        .plan_argv(SoldrRequest::CargoFmtCheck)
+        .to_utf8_argv()
+        .expect("static UTF-8 soldr cargo fmt argv");
     steps.push(AttestPlanStep {
         gate,
         kind: PlanStepKind::Format,
         label: "rustfmt".into(),
         tool: "fmt".into(),
         target: "all".into(),
-        argv: ["soldr", "cargo", "fmt", "--all", "--", "--check"]
-            .map(str::to_owned)
-            .into(),
+        argv,
         covered_gates: Vec::new(),
     });
 }
 
-fn uv_python_prefix() -> Vec<String> {
-    vec![
-        "uv".into(),
-        "run".into(),
-        "--no-project".into(),
-        "--python".into(),
-        "3.13".into(),
-        "python".into(),
-    ]
+fn uv_python_script_argv(script: &str, script_args: &[String]) -> Vec<String> {
+    UvTool::new(UvOptions::default())
+        .plan_argv(UvRequest::RunPythonScript {
+            python: PythonVersion::Py313,
+            with_packages: &[],
+            script: Path::new(script),
+            script_args,
+        })
+        .to_utf8_argv()
+        .expect("static UTF-8 uv python script argv")
 }
 
 pub(crate) fn python_lint_steps(root: &Path) -> Vec<(&'static str, &'static str, Vec<String>)> {
-    let with_dirs = |mut argv: Vec<String>| {
-        argv.extend(PY_DIRS.iter().map(|d| (*d).to_owned()));
-        argv
-    };
-    let to_vec =
-        |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
-    let ci_lint_from = scope::ci_lint_pin_from(root)
-        .map(|pin| format!("git+https://github.com/{pin}"))
-        .unwrap_or_else(|| "git+https://github.com/forge-ci/ci.yml".to_owned());
-    let mut stringly_argv = uv_python_prefix();
-    stringly_argv.push(".github/scripts/lint_stringly.py".into());
+    let uv = UvTool::new(UvOptions::default());
+    let py_dirs: Vec<PathBuf> = PY_DIRS.iter().map(PathBuf::from).collect();
+    let ruff_pin = ExactPin::parse_version("ruff", "0.12.12").expect("static ruff pin");
+    let basedpyright_pin =
+        ExactPin::parse_version("basedpyright", "1.40.0").expect("static basedpyright pin");
+    let ruff_pkg = [PackageReq::Pinned(&ruff_pin)];
+    let basedpyright_pkgs = [
+        PackageReq::Pinned(&basedpyright_pin),
+        PackageReq::MinVersion {
+            name: "pytest",
+            min: "8.0",
+        },
+        PackageReq::Bare("PyYAML"),
+        PackageReq::Bare("types-PyYAML"),
+    ];
+    let ci_lint_pin = scope::ci_lint_pin_from(root).and_then(|pin| GitHubPin::parse(&pin).ok());
+
+    let ruff_format_argv = uv
+        .plan_argv(UvRequest::RunPinnedWithPython {
+            python: PythonVersion::Py313,
+            with_packages: &ruff_pkg,
+            op: PinnedToolOp::RuffFormat {
+                check: true,
+                line_length: Some(88),
+                force_exclude: false,
+                paths: &py_dirs,
+            },
+        })
+        .to_utf8_argv()
+        .expect("static ruff format argv");
+    let ruff_check_argv = uv
+        .plan_argv(UvRequest::RunPinnedWithPython {
+            python: PythonVersion::Py313,
+            with_packages: &ruff_pkg,
+            op: PinnedToolOp::RuffCheck {
+                select_mode: RuffSelectMode::ExtendSelectImports,
+                force_exclude: false,
+                paths: &py_dirs,
+            },
+        })
+        .to_utf8_argv()
+        .expect("static ruff check argv");
+    let basedpyright_argv = uv
+        .plan_argv(UvRequest::RunPinnedWithPython {
+            python: PythonVersion::Py313,
+            with_packages: &basedpyright_pkgs,
+            op: PinnedToolOp::Basedpyright {
+                threads: crate::lint_python::basedpyright_threads(),
+                project: None,
+                baseline_discard: true,
+                paths: &[],
+            },
+        })
+        .to_utf8_argv()
+        .expect("static basedpyright argv");
+    let py_policy_argv = uv
+        .plan_argv(UvRequest::UvxCiLintPyLint {
+            pin: ci_lint_pin.as_ref(),
+            root: Path::new("."),
+            excludes: &["_vender/zccache/**"],
+        })
+        .to_utf8_argv()
+        .expect("static ci-lint py lint argv");
+    let stringly_argv = uv_python_script_argv(".github/scripts/lint_stringly.py", &[]);
 
     vec![
-        (
-            "python/all/ruff-format",
-            "ruff-format",
-            with_dirs(to_vec(&[
-                "uv",
-                "run",
-                "--no-project",
-                "--python",
-                "3.13",
-                "--with",
-                "ruff==0.12.12",
-                "ruff",
-                "format",
-                "--check",
-                "--line-length",
-                "88",
-            ])),
-        ),
-        (
-            "python/all/ruff-check",
-            "ruff-check",
-            with_dirs(to_vec(&[
-                "uv",
-                "run",
-                "--no-project",
-                "--python",
-                "3.13",
-                "--with",
-                "ruff==0.12.12",
-                "ruff",
-                "check",
-                "--no-fix",
-                "--extend-select",
-                "I",
-            ])),
-        ),
-        (
-            "python/all/basedpyright",
-            "basedpyright",
-            vec![
-                "uv".into(),
-                "run".into(),
-                "--no-project".into(),
-                "--python".into(),
-                "3.13".into(),
-                "--with".into(),
-                "basedpyright==1.40.0".into(),
-                "--with".into(),
-                "pytest>=8.0".into(),
-                "--with".into(),
-                "PyYAML".into(),
-                "--with".into(),
-                "types-PyYAML".into(),
-                "basedpyright".into(),
-                "--threads".into(),
-                crate::lint_python::basedpyright_threads().to_string(),
-                "--baselinemode".into(),
-                "discard".into(),
-            ],
-        ),
-        (
-            "python/all/py-policy",
-            "ci-lint",
-            vec![
-                "uvx".into(),
-                "--from".into(),
-                ci_lint_from,
-                "--with".into(),
-                "pyyaml".into(),
-                "ci-lint".into(),
-                "py".into(),
-                "lint".into(),
-                "--root".into(),
-                ".".into(),
-                "--exclude".into(),
-                "_vender/zccache/**".into(),
-            ],
-        ),
+        ("python/all/ruff-format", "ruff-format", ruff_format_argv),
+        ("python/all/ruff-check", "ruff-check", ruff_check_argv),
+        ("python/all/basedpyright", "basedpyright", basedpyright_argv),
+        ("python/all/py-policy", "ci-lint", py_policy_argv),
         ("python/all/lint-stringly", "lint-stringly", stringly_argv),
     ]
 }
@@ -420,11 +408,12 @@ pub(crate) fn push_local_gate_steps(
     required_gates: &mut Vec<String>,
 ) {
     if opts.with_guards {
-        let mut argv = uv_python_prefix();
-        argv.extend(["ci/local_gate.py".into(), "--lane".into(), "guards".into()]);
+        let mut script_args = vec!["--lane".to_owned(), "guards".to_owned()];
         if let Some(base) = &opts.base_ref {
-            argv.extend(["--base-ref".into(), base.clone()]);
+            script_args.push("--base-ref".to_owned());
+            script_args.push(base.clone());
         }
+        let argv = uv_python_script_argv("ci/local_gate.py", &script_args);
         let gate = "general/all/lint-policy".to_owned();
         required_gates.push(gate.clone());
         steps.push(AttestPlanStep {
@@ -454,12 +443,8 @@ pub(crate) fn push_local_gate_steps(
     if opts.with_python_tests {
         let gate = "python/all/tests".to_owned();
         required_gates.push(gate.clone());
-        let mut argv = uv_python_prefix();
-        argv.extend([
-            "ci/local_gate.py".into(),
-            "--lane".into(),
-            "python-tests".into(),
-        ]);
+        let script_args = vec!["--lane".to_owned(), "python-tests".to_owned()];
+        let argv = uv_python_script_argv("ci/local_gate.py", &script_args);
         steps.push(AttestPlanStep {
             gate,
             kind: PlanStepKind::PythonTest,

@@ -9,8 +9,9 @@
 //! (consumed by soldr) prints the resolved command instead of running it.
 
 use crate::core::SoldrError;
+use soldr_cli_build::tools::uv::{UvOptions, UvRequest, UvTool};
+use soldr_cli_build::tools::{GitHubPin, TimeoutProfile};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The ci.yml ref used when `ci.toml` declares no `linter` pin. Kept equal to
 /// soldr's own `ci.toml` pin when it is bumped.
@@ -40,7 +41,7 @@ pub fn resolve_pin(start: &Path) -> Result<(String, PinSource), SoldrError> {
     })?;
     match doc.get("linter") {
         None => Ok((DEFAULT_CI_YML_PIN.to_string(), PinSource::Default)),
-        Some(toml::Value::String(pin)) if parse_pin(pin).is_some() => {
+        Some(toml::Value::String(pin)) if GitHubPin::parse(pin).is_ok() => {
             Ok((pin.clone(), PinSource::CiToml(path)))
         }
         Some(other) => Err(SoldrError::Other(format!(
@@ -50,36 +51,24 @@ pub fn resolve_pin(start: &Path) -> Result<(String, PinSource), SoldrError> {
     }
 }
 
-/// Split `owner/repo@ref` into `("owner/repo", "ref")`.
-fn parse_pin(pin: &str) -> Option<(&str, &str)> {
-    let (repo, reference) = pin.split_once('@')?;
-    (repo.contains('/') && !reference.is_empty()).then_some((repo, reference))
+fn parsed_pin_or_default(pin: &str) -> GitHubPin {
+    GitHubPin::parse(pin)
+        .or_else(|_| GitHubPin::parse(&format!("forge-ci/ci.yml@{pin}")))
+        .unwrap_or_else(|_| {
+            GitHubPin::parse(DEFAULT_CI_YML_PIN).expect("DEFAULT_CI_YML_PIN is valid")
+        })
 }
 
 /// The full argv the gate runs.
 pub fn gate_argv(pin: &str, args: &[String]) -> Vec<String> {
-    let (repo, reference) = parse_pin(pin).unwrap_or(("forge-ci/ci.yml", pin));
-    let mut argv: Vec<String> = [
-        "uvx",
-        "--with",
-        "pyyaml",
-        "--from",
-        &format!("git+https://github.com/{repo}@{reference}"),
-        "ci-lint",
-        "local-gate",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    let args = match args.split_first() {
-        Some((prefix, rest)) if prefix == "local-gate" => rest,
-        _ => args,
-    };
-    if args.first().is_none_or(|arg| arg.starts_with('-')) {
-        argv.push("run".to_string());
-    }
-    argv.extend_from_slice(args);
-    argv
+    let parsed = parsed_pin_or_default(pin);
+    let uv = UvTool::new(UvOptions::default());
+    uv.plan_argv(UvRequest::UvxCiLintLocalGate {
+        pin: &parsed,
+        forwarded_args: args,
+    })
+    .to_utf8_argv()
+    .unwrap_or_default()
 }
 
 pub(crate) fn run(args: &[String]) -> Result<i32, SoldrError> {
@@ -98,14 +87,19 @@ pub(crate) fn run(args: &[String]) -> Result<i32, SoldrError> {
         ),
     }
     crate::exit_guard::mark_spoke();
-    let argv = gate_argv(&pin, &args);
+    let parsed = parsed_pin_or_default(&pin);
+    let uv = UvTool::new(UvOptions::default().with_timeout(TimeoutProfile::LongChild));
+    let request = UvRequest::UvxCiLintLocalGate {
+        pin: &parsed,
+        forwarded_args: &args,
+    };
     if dry_run {
+        let argv = uv.plan_argv(request).to_utf8_argv().unwrap_or_default();
         println!("{}", argv.join(" "));
         return Ok(0);
     }
-    let mut command = Command::new(&argv[0]);
-    command.args(&argv[1..]);
-    let status = crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
+    let status = uv
+        .run_status(request)
         .map_err(|e| SoldrError::Other(format!("lint gate: failed to start `uvx`: {e}")))?;
     Ok(status.code().unwrap_or(1))
 }

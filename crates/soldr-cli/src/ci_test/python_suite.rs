@@ -1,7 +1,9 @@
 //! Optional `[soldr.test] python = "..."` suite execution (soldr#4811).
 
-use crate::core::SoldrError;
+use crate::core::{ChildEnvPolicy, ManagedCommand, SoldrError};
 use crate::lint_steps;
+use soldr_cli_build::tools::python::{PythonModule, PythonOptions, PythonRequest, PythonTool};
+use soldr_cli_build::tools::uv::{UvOptions, UvRequest, UvTool};
 use std::path::Path;
 use std::process::Command;
 
@@ -40,6 +42,53 @@ pub(crate) fn split_command(spec: &str) -> Result<(String, Vec<String>), SoldrEr
     Ok((program.clone(), rest.to_vec()))
 }
 
+fn build_python_suite_command(resolved: &Path, args: &[String], workspace_root: &Path) -> Command {
+    let stem = resolved
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if stem == "uv" {
+        if let Some((first, rest)) = args.split_first() {
+            if first == "run" {
+                let (no_project, rest) = match rest.split_first() {
+                    Some((flag, tail)) if flag == "--no-project" => (true, tail),
+                    _ => (false, rest),
+                };
+                if let Some((runner, tail)) = rest.split_first() {
+                    if runner == "pytest" {
+                        return UvTool::new(UvOptions::new(resolved).with_cwd(workspace_root))
+                            .plan_command(UvRequest::RunPytest {
+                                python: None,
+                                no_project,
+                                forwarded_args: tail,
+                            });
+                    }
+                }
+            }
+        }
+    }
+    if matches!(stem, "python" | "python3") {
+        if let Some((flag, rest)) = args.split_first() {
+            if flag == "-m" {
+                if let Some((module, tail)) = rest.split_first() {
+                    if module == "pytest" {
+                        return PythonTool::new(
+                            PythonOptions::new(resolved.as_os_str()).with_cwd(workspace_root),
+                        )
+                        .plan_command(PythonRequest::RunModule {
+                            module: PythonModule::Pytest,
+                            args: tail,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let mut command = ManagedCommand::new(resolved, ChildEnvPolicy::Probe);
+    command.args(args).current_dir(workspace_root);
+    command.into_command()
+}
+
 /// Run the declared `[soldr.test] python` command in `workspace_root`.
 pub(crate) fn run(workspace_root: &Path, spec: &str) -> Result<i32, SoldrError> {
     let (program, args) = split_command(spec)?;
@@ -48,8 +97,7 @@ pub(crate) fn run(workspace_root: &Path, spec: &str) -> Result<i32, SoldrError> 
             "soldr test: [soldr.test].python tool `{program}` not found on PATH"
         ))
     })?;
-    let mut command = Command::new(&resolved);
-    command.args(&args).current_dir(workspace_root);
+    let mut command = build_python_suite_command(&resolved, &args, workspace_root);
     crate::exit_guard::mark_spoke();
     let mut child = lint_steps::spawn_guarded(&mut command).map_err(|err| {
         SoldrError::Other(format!(
@@ -81,5 +129,25 @@ mod tests {
     fn rejects_empty_or_unterminated_command() {
         assert!(split_command("   ").is_err());
         assert!(split_command("uv run 'unterminated").is_err());
+    }
+
+    #[test]
+    fn uv_pytest_and_python_m_pytest_route_through_typed_manifests() {
+        let uv_args: Vec<String> = ["run", "--no-project", "pytest", "-q"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let uv_cmd = build_python_suite_command(Path::new("/usr/bin/uv"), &uv_args, Path::new("."));
+        assert!(uv_cmd
+            .get_args()
+            .eq(["run", "--no-project", "pytest", "-q"]));
+
+        let py_args: Vec<String> = ["-m", "pytest", "-k", "smoke"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let py_cmd =
+            build_python_suite_command(Path::new("/usr/bin/python3"), &py_args, Path::new("."));
+        assert!(py_cmd.get_args().eq(["-m", "pytest", "-k", "smoke"]));
     }
 }

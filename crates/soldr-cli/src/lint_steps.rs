@@ -115,11 +115,10 @@ pub(crate) fn spawn_guarded(command: &mut Command) -> std::io::Result<Child> {
 }
 
 pub(crate) fn extra_command(extra: &ExtraCommand) -> Command {
-    let mut command = Command::new(&extra.program);
+    let mut command =
+        crate::core::ManagedCommand::new(&extra.program, crate::core::ChildEnvPolicy::Probe)
+            .into_command();
     command.args(&extra.args).current_dir(&extra.cwd);
-    // Repository lint extras may delegate their Cargo work through Soldr;
-    // scrub porcelain mode so child `soldr cargo` runs emit plain output (soldr#5114).
-    porcelain_lint::scrub_child_env(&mut command);
     command.env_key(crate::core::EnvKey::SoldrInternalLintExtra, "1");
     command
 }
@@ -321,24 +320,31 @@ pub(crate) fn cargo_step_command(
     args: &[String],
     policy: crate::front_door_policy::FrontDoorPolicy,
 ) -> Command {
-    let mut command = Command::new(soldr);
-    if !policy.cache_enabled() {
-        command.arg("--no-cache");
-    }
-    if policy.trust_inherited_env() {
-        command.arg("--trust-inherited-soldr-env");
-    }
-    command.arg("cargo").args(args);
-    cargo_front_door::configure_cargo_child_for_timeout(&mut command);
-    command.env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
-    porcelain_lint::scrub_child_env(&mut command);
+    use soldr_cli_build::tools::soldr::{
+        CacheMode, EnvTrust, SoldrOptions, SoldrRequest, SoldrTool, WrapperPolicy,
+    };
     // soldr#4537: never let an ambient/inherited Dylint scope hijack non-Dylint
     // lint steps (`fmt`, `clippy`) onto nightly.
-    if cargo_front_door::first_cargo_subcommand(args) != Some("dylint") {
-        command.env_remove_key(crate::core::EnvKey::SoldrDylintToolchain);
-        command.env_remove_key(crate::core::EnvKey::SoldrDylintPreparedIdentity);
-        command.env_remove_key(crate::core::EnvKey::SoldrDylintCacheIdentity);
-    }
+    let preserve_dylint_scope = cargo_front_door::first_cargo_subcommand(args) == Some("dylint");
+    let options = SoldrOptions::new(soldr)
+        .with_cache(if policy.cache_enabled() {
+            CacheMode::Enabled
+        } else {
+            CacheMode::Disabled
+        })
+        .with_env_trust(if policy.trust_inherited_env() {
+            EnvTrust::TrustInherited
+        } else {
+            EnvTrust::Isolated
+        });
+    let mut command = SoldrTool::new(options).plan_command(SoldrRequest::CargoStep {
+        args,
+        preserve_dylint_scope,
+        inherit_process_group: false,
+        wrapper: WrapperPolicy::Inherit,
+    });
+    cargo_front_door::configure_cargo_child_for_timeout(&mut command);
+    command.env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
     command
 }
 

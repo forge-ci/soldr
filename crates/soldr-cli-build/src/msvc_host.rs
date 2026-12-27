@@ -673,33 +673,25 @@ pub fn vswhere_path() -> PathBuf {
 }
 
 fn run_vswhere_install_path(vswhere: &Path) -> Result<PathBuf, MsvcDetectionError> {
-    let out = crate::platform::wait::output_for(
-        std::process::Command::new(vswhere).args([
-            "-latest",
-            "-products",
-            "*",
-            "-requires",
-            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-            "-property",
-            "installationPath",
-            "-format",
-            "value",
-            "-utf8",
-        ]),
-        crate::platform::wait::PROBE,
-    )?;
-    if !out.status.success() {
-        return Err(MsvcDetectionError::VswhereFailed(format!(
-            "status={:?} stderr={}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-        )));
+    let tool = crate::tools::release::VswhereTool::new(crate::tools::release::VswhereOptions::new(
+        vswhere,
+    ));
+    match tool.latest_vc_tools_install_path() {
+        Ok(Some(path)) => Ok(path),
+        Ok(None) => Err(MsvcDetectionError::NoVsInstall),
+        Err(crate::tools::ToolError::UnexpectedExit { status, stderr, .. }) => Err(
+            MsvcDetectionError::VswhereFailed(format!("status={status:?} stderr={stderr}")),
+        ),
+        Err(crate::tools::ToolError::Io { source, .. }) => Err(MsvcDetectionError::Io(source)),
+        Err(crate::tools::ToolError::NotFound { program, .. }) => {
+            Err(MsvcDetectionError::VswhereNotFound(program))
+        }
+        Err(
+            err @ (crate::tools::ToolError::Timeout { .. }
+            | crate::tools::ToolError::MalformedOutput { .. }
+            | crate::tools::ToolError::InvalidInput { .. }),
+        ) => Err(MsvcDetectionError::VswhereFailed(err.to_string())),
     }
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if path.is_empty() {
-        return Err(MsvcDetectionError::NoVsInstall);
-    }
-    Ok(PathBuf::from(path))
 }
 
 fn read_vc_tools_version(install: &Path) -> Result<String, MsvcDetectionError> {

@@ -764,17 +764,22 @@ pub(crate) fn dependency_step_command(
     args: &[String],
     trust_inherited_soldr_env: bool,
 ) -> Command {
-    let policy = crate::core::ChildEnvPolicy::NestedSoldr {
+    use soldr_cli_build::tools::soldr::{
+        CacheMode, EnvTrust, SoldrOptions, SoldrRequest, SoldrTool, WrapperPolicy,
+    };
+    let options = SoldrOptions::new(soldr)
+        .with_cache(CacheMode::Disabled)
+        .with_env_trust(if trust_inherited_soldr_env {
+            EnvTrust::TrustInherited
+        } else {
+            EnvTrust::Isolated
+        });
+    let mut command = SoldrTool::new(options).plan_command(SoldrRequest::CargoStep {
+        args,
         preserve_dylint_scope: false,
         inherit_process_group: false,
-        wrapper: crate::core::WrapperEnvAction::RemoveOwned,
-    };
-    let mut command = crate::core::ManagedCommand::new(soldr, policy).into_command();
-    command.arg("--no-cache");
-    if trust_inherited_soldr_env {
-        command.arg("--trust-inherited-soldr-env");
-    }
-    command.arg("cargo").args(args);
+        wrapper: WrapperPolicy::RemoveOwned,
+    });
     cargo_front_door::configure_cargo_child_for_timeout(&mut command);
     command.env_key(crate::core::EnvKey::SoldrInternalInheritProcessGroup, "1");
     command

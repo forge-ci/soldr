@@ -1,4 +1,3 @@
-use crate::core::CommandEnvExt as _;
 #[derive(Debug, Clone)]
 enum DriftSignal {
     Drifted([u8; 32]),
@@ -748,17 +747,14 @@ fn real_workspace_needs_exact_cook(manifest_dir: &Path) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    let mut probe = std::process::Command::new(exe);
-    probe
-        .current_dir(manifest_dir)
-        .env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1")
-        .env_remove_key(crate::core::EnvKey::SoldrPorcelain)
-        .args(["--no-cache", "cargo"]);
-    probe.args(["metadata", "--format-version", "1", "--no-deps"]);
-    crate::core::command_output_with_timeout(&mut probe, "cook workspace metadata")
+    let tool = soldr_cli_build::tools::soldr::SoldrTool::new(
+        soldr_cli_build::tools::soldr::SoldrOptions::new(exe)
+            .with_cwd(manifest_dir)
+            .with_timeout(soldr_cli_build::tools::TimeoutProfile::Probe),
+    );
+    tool.cargo_metadata_no_deps_json()
         .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| serde_json::from_slice(&output.stdout).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .and_then(|metadata| metadata_needs_exact_cook(&metadata))
         .unwrap_or(false)
 }

@@ -8,26 +8,10 @@
 //! PATH by blessed Darwin preparation.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+use soldr_cli_build::tools::release::{DwarfSection, ObjcopyOptions, ObjcopyTool};
 
 use crate::core::SoldrError;
-
-const DWARF_SECTIONS: &[&str] = &[
-    "__debug_abbrev",
-    "__debug_addr",
-    "__debug_aranges",
-    "__debug_frame",
-    "__debug_info",
-    "__debug_line",
-    "__debug_line_str",
-    "__debug_loc",
-    "__debug_loclists",
-    "__debug_names",
-    "__debug_rnglists",
-    "__debug_str",
-    "__debug_str_offsets",
-    "__debug_sup",
-];
 
 /// Embed dSYM sections for any compiler artifacts in `relative_paths` that
 /// have a sibling dSYM bundle.  Artifacts without a dSYM are untouched.
@@ -100,14 +84,18 @@ fn embed_one(artifact: &Path, bundle: &Path) -> Result<(), SoldrError> {
     let temp = kernal_api::fs::TemporaryDirectory::new().map_err(|error| {
         SoldrError::Other(format!("unable to create dSYM embedding temp dir: {error}"))
     })?;
+    let objcopy = ObjcopyTool::new(ObjcopyOptions::default());
     let probe = temp.path().join("probe");
-    if dump_section(Path::new("llvm-objcopy"), artifact, "__debug_info", &probe).is_ok() {
+    if objcopy
+        .dump_dwarf_section(artifact, DwarfSection::DebugInfo, &probe)
+        .is_ok()
+    {
         // Cache restores and repeated builds can revisit an already embedded
         // artifact.  Treat the existing section as an idempotent success.
         return Ok(());
     }
 
-    let sections = collect_dwarf_sections(Path::new("llvm-objcopy"), &dwarf_file, temp.path())?;
+    let sections = collect_dwarf_sections(&objcopy, &dwarf_file, temp.path())?;
 
     let staged = temp.path().join("artifact");
     std::fs::copy(artifact, &staged).map_err(|error| {
@@ -117,13 +105,12 @@ fn embed_one(artifact: &Path, bundle: &Path) -> Result<(), SoldrError> {
         ))
     })?;
     for (section, payload) in &sections {
-        let spec = format!("__DWARF,{section}={}", payload.display());
-        let mut command = Command::new("llvm-objcopy");
-        command.args(["--add-section", &spec]).arg(&staged);
-        crate::core::tool_output::run_small_tool(&mut command, "llvm-objcopy --add-section")
+        objcopy
+            .add_dwarf_section(&staged, *section, payload)
             .map_err(|error| {
                 SoldrError::Other(format!(
-                    "llvm-objcopy failed embedding {section} into {}: {error}",
+                    "llvm-objcopy failed embedding {} into {}: {error}",
+                    section.macho_name(),
                     artifact.display()
                 ))
             })?;
@@ -151,18 +138,21 @@ fn embed_one(artifact: &Path, bundle: &Path) -> Result<(), SoldrError> {
 /// can be dumped, the error lists each section's own llvm-objcopy failure
 /// instead of a bare "no supported sections" (soldr#3384).
 fn collect_dwarf_sections(
-    objcopy: &Path,
+    objcopy: &ObjcopyTool,
     dwarf_file: &Path,
     dir: &Path,
-) -> Result<Vec<(&'static str, PathBuf)>, SoldrError> {
+) -> Result<Vec<(DwarfSection, PathBuf)>, SoldrError> {
     let mut sections = Vec::new();
     let mut failures = Vec::new();
-    for section in DWARF_SECTIONS {
-        let output = dir.join(section.trim_start_matches('_'));
-        match dump_section(objcopy, dwarf_file, section, &output) {
-            Ok(()) if output.is_file() => sections.push((*section, output)),
-            Ok(()) => failures.push(format!("{section}: llvm-objcopy wrote no output file")),
-            Err(error) => failures.push(format!("{section}: {error}")),
+    for &section in DwarfSection::ALL {
+        let output = dir.join(section.temp_filename());
+        match objcopy.dump_dwarf_section(dwarf_file, section, &output) {
+            Ok(()) if output.is_file() => sections.push((section, output)),
+            Ok(()) => failures.push(format!(
+                "{}: llvm-objcopy wrote no output file",
+                section.macho_name()
+            )),
+            Err(error) => failures.push(format!("{}: {error}", section.macho_name())),
         }
     }
     if sections.is_empty() {
@@ -175,19 +165,6 @@ fn collect_dwarf_sections(
     Ok(sections)
 }
 
-fn dump_section(
-    objcopy: &Path,
-    input: &Path,
-    section: &str,
-    output: &Path,
-) -> Result<(), SoldrError> {
-    let spec = format!("__DWARF,{section}={}", output.display());
-    let mut command = Command::new(objcopy);
-    command.args(["--dump-section", &spec]).arg(input);
-    crate::core::tool_output::run_small_tool(&mut command, "llvm-objcopy --dump-section")
-        .map(|_| ())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,27 +174,29 @@ mod tests {
     #[test]
     fn all_section_dumps_failing_lists_each_stderr() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temp");
-        let objcopy = crate::core::tool_output::write_fake_tool(
+        let objcopy_bin = crate::core::tool_output::write_fake_tool(
             tmp.path(),
             "llvm-objcopy",
             "",
             "MARKER_OBJCOPY_3384",
             1,
         );
+        let objcopy = ObjcopyTool::new(ObjcopyOptions::new(objcopy_bin));
         let dwarf = tmp.path().join("payload");
         std::fs::write(&dwarf, b"x").expect("payload");
         let err = collect_dwarf_sections(&objcopy, &dwarf, tmp.path())
             .unwrap_err()
             .to_string();
         assert!(err.contains("no supported DWARF sections"), "{err}");
-        for section in DWARF_SECTIONS {
+        for section in DwarfSection::ALL {
             assert!(
-                err.contains(&format!("{section}: ")),
-                "{section} missing: {err}"
+                err.contains(&format!("{}: ", section.macho_name())),
+                "{} missing: {err}",
+                section.macho_name()
             );
         }
         assert!(
-            err.matches("MARKER_OBJCOPY_3384").count() >= DWARF_SECTIONS.len(),
+            err.matches("MARKER_OBJCOPY_3384").count() >= DwarfSection::ALL.len(),
             "{err}"
         );
     }

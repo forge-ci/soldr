@@ -15,7 +15,6 @@
 
 use crate::cache_lib::build_active::MaintenanceLease;
 use crate::cargo_front_door::{available_space, existing_filesystem_probe_path};
-use crate::core::CommandEnvExt as _;
 use crate::{core::SoldrPaths, GcCargoArgs};
 use kernal_api::log::tracing;
 
@@ -105,11 +104,10 @@ pub(crate) fn maybe_spawn_auto_gc_sweeper(paths: &SoldrPaths) {
 /// whole host validation. The argv0 override pins the identity to `soldr`;
 /// the edge marker is what every first-party self-spawn carries (soldr#2739).
 fn sweeper_command(exe: std::path::PathBuf) -> std::process::Command {
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(["gc", "auto-sweep"]);
-    cmd.env_key(crate::core::EnvKey::SoldrArgv0Shim, "soldr");
-    cmd.env_key(crate::core::EnvKey::SoldrInternalSelfSpawnEdge, "1");
-    cmd
+    soldr_cli_build::tools::soldr::SoldrTool::new(soldr_cli_build::tools::soldr::SoldrOptions::new(
+        exe,
+    ))
+    .plan_command(soldr_cli_build::tools::soldr::SoldrRequest::GcAutoSweep)
 }
 
 /// Issue #1286 (F5): synchronous entry point behind the hidden
