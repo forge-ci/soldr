@@ -9,8 +9,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use tokio::sync::mpsc::Sender;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
-use zbus::{Connection, Proxy};
+use zbus::{Connection, DynamicType, ObjectPath, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
 const DEST: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -74,9 +73,9 @@ async fn request<B>(
     method: &str,
     handle_token: &str,
     body: &B,
-) -> Result<HashMap<String, OwnedValue>, HotkeyError>
+) -> Result<HashMap<String, OwnedVariant>, HotkeyError>
 where
-    B: serde::Serialize + zbus::zvariant::DynamicType,
+    B: serde::Serialize + DynamicType,
 {
     let sender = conn
         .unique_name()
@@ -96,7 +95,7 @@ where
         .await
         .map_err(|_| HotkeyError::Unavailable)?;
     let msg = responses.next().await.ok_or(HotkeyError::Unavailable)?;
-    let (code, results): (u32, HashMap<String, OwnedValue>) = msg
+    let (code, results): (u32, HashMap<String, OwnedVariant>) = msg
         .body()
         .deserialize()
         .map_err(|_| HotkeyError::Unavailable)?;
@@ -127,14 +126,14 @@ pub(crate) async fn register(
         "CreateSession",
         &create_token,
         &(HashMap::from([
-            ("handle_token", Value::from(create_token.as_str())),
-            ("session_handle_token", Value::from(session_token.as_str())),
+            ("handle_token", Variant::from(create_token.as_str())),
+            ("session_handle_token", Variant::from(session_token.as_str())),
         ]),),
     )
     .await?;
     let session = match created.get("session_handle").map(|v| &**v) {
-        Some(Value::Str(s)) => s.to_string(),
-        Some(Value::ObjectPath(p)) => p.to_string(),
+        Some(Variant::Str(s)) => s.to_string(),
+        Some(Variant::ObjectPath(p)) => p.to_string(),
         _ => return Err(HotkeyError::Unavailable),
     };
     let session_path = ObjectPath::try_from(session.as_str()).map_err(|_| HotkeyError::Unavailable)?;
@@ -142,8 +141,8 @@ pub(crate) async fn register(
     let trigger = trigger(&options.chord);
     let bind_token = token();
     let shortcut = HashMap::from([
-        ("description", Value::from(options.description.as_str())),
-        ("preferred_trigger", Value::from(trigger.as_str())),
+        ("description", Variant::from(options.description.as_str())),
+        ("preferred_trigger", Variant::from(trigger.as_str())),
     ]);
     let bound = request(
         &conn,
@@ -154,11 +153,11 @@ pub(crate) async fn register(
             &session_path,
             vec![(options.id.as_str(), shortcut)],
             "",
-            HashMap::from([("handle_token", Value::from(bind_token.as_str()))]),
+            HashMap::from([("handle_token", Variant::from(bind_token.as_str()))]),
         ),
     )
     .await?;
-    if let Some(Value::Array(granted)) = bound.get("shortcuts").map(|v| &**v) {
+    if let Some(Variant::Array(granted)) = bound.get("shortcuts").map(|v| &**v) {
         if granted.is_empty() {
             return Err(HotkeyError::Conflict);
         }
@@ -185,7 +184,7 @@ pub(crate) async fn register(
             };
             let ours = msg
                 .body()
-                .deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedValue>)>()
+                .deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedVariant>)>()
                 .is_ok_and(|(s, shortcut, _, _)| s.as_str() == session && shortcut == id);
             if ours {
                 let _ = events.try_send(event);

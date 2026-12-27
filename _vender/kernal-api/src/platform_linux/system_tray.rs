@@ -41,38 +41,38 @@ impl ksni::Tray for Item {
             ..Default::default()
         }
     }
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         self.action(TrayEvent::Activate);
     }
-    fn secondary_activate(&mut self, _x: i32, _y: i32) {
+    fn secondary_activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         self.action(TrayEvent::OpenDashboard);
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         vec![
             ksni::menu::StandardItem {
                 label: self.options.labels.activate.clone(),
-                activate: Box::new(|item: &mut Self| item.action(TrayEvent::Activate)),
+                activate: Box::new(|item: &mut Self, _| item.action(TrayEvent::Activate)),
                 ..Default::default()
             }
             .into(),
             ksni::menu::StandardItem {
                 label: self.options.labels.open_dashboard.clone(),
-                activate: Box::new(|item: &mut Self| item.action(TrayEvent::OpenDashboard)),
+                activate: Box::new(|item: &mut Self, _| item.action(TrayEvent::OpenDashboard)),
                 ..Default::default()
             }
             .into(),
             ksni::menu::StandardItem {
                 label: self.options.labels.quit.clone(),
-                activate: Box::new(|item: &mut Self| item.action(TrayEvent::Quit)),
+                activate: Box::new(|item: &mut Self, _| item.action(TrayEvent::Quit)),
                 ..Default::default()
             }
             .into(),
         ]
     }
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         self.online.store(true, Ordering::Release);
     }
-    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: ksni::Error) -> bool {
         self.online.store(false, Ordering::Release);
         true // Keep the registration alive so a restarted shell can reclaim it.
     }
@@ -103,7 +103,7 @@ pub(crate) async fn register(options: TrayOptions) -> Result<Handle, TrayError> 
 }
 impl Handle {
     pub(crate) fn is_online(&self) -> bool {
-        self.online.load(Ordering::Acquire) && !self.inner.is_closed()
+        self.online.load(Ordering::Acquire) && !self.inner.is_stopped()
     }
     pub(crate) fn try_event(&self) -> Option<TrayEvent> {
         self.actions.lock().ok()?.try_recv().ok()
@@ -161,12 +161,12 @@ mod tests {
             actions,
             online: online.clone(),
         };
-        item.activate(0, 0);
-        item.activate(0, 0); // Full action queue never blocks a desktop callback.
+        item.activate(0, 0, None);
+        item.activate(0, 0, None); // Full action queue never blocks a desktop callback.
         assert_eq!(receiver.try_recv().unwrap(), TrayEvent::Activate);
-        assert!(item.watcher_offline(ksni::OfflineReason::No));
+        assert!(item.tray_unavailable(ksni::Error::NoWatcher));
         assert!(!online.load(Ordering::Acquire));
-        item.watcher_online();
+        item.tray_available();
         assert!(online.load(Ordering::Acquire));
     }
 }

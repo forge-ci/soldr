@@ -488,7 +488,7 @@ wasmparser = { version = "=0.248.0", default-features = false, optional = true }
 zstd = { version = "=0.14.3", default-features = false, features = ["zstdmt"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "=0.2.190"
+libc = "=0.2.192"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wit-bindgen = { version = "=0.58.0", default-features = false, features = ["macros", "realloc", "std"], optional = true }
@@ -547,8 +547,8 @@ smithay-client-toolkit = { version = "=0.19.2", default-features = false, featur
 # Dock panels' text input: the compositor's keymap, loaded at run time. Pinned
 # to the version winit already resolves.
 xkbcommon-dl = { version = "=0.4.2", optional = true }
-ksni = { version = "=0.3.6", optional = true }
-zbus = { version = "=5.19.0", default-features = false, features = ["tokio"], optional = true }
+ksni = { version = "=0.4.0", optional = true }
+zbus = { version = "=6.9.0", default-features = false, features = ["tokio", "proxy"], optional = true }
 gio = { version = "=0.18.4", optional = true }
 cairo-rs = { version = "=0.18.5", features = ["png"], optional = true }
 addr2line = { version = "=0.26.1", default-features = false, features = ["std", "loader"], optional = true }
@@ -577,7 +577,7 @@ mach2 = "=0.4.3"
 webview2-com = { version = "=0.39.1", optional = true }
 windows = { version = "=0.62.2", optional = true, features = ["Win32_System_Com", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-core = { version = "=0.62.2", optional = true }
-libc = "=0.2.190"
+libc = "=0.2.192"
 object = { version = "=0.39.1", default-features = false, features = ["read", "std"], optional = true }
 pdb-addr2line = { version = "=0.12.1", optional = true }
 widestring = "=1.2.1"
