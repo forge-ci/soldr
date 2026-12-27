@@ -128,7 +128,7 @@ jobs:
       - name: Cancel
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/cancel_superseded.py
+        run: python3 .github/scripts/cancel_superseded.py --policy best-effort
 
   # soldr#4653, soldr#5404, soldr#5442, soldr#5522: unified root Stage-1
   # planner on forge-quick (ZERO `needs:`). Owns PR Python policy

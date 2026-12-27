@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+import soldr._env as _env
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "_build-and-test.yml"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -2058,3 +2060,317 @@ def test_host_budget_emits_linux_budgets_and_main_save_flags(tmp_path: Path) -> 
     assert pr_kv["SOLDR_CACHE_LIFECYCLE"] == "job"
     assert pr_kv["SAVE_ACTIONS_MAIN"] == "0"
     assert pr_kv["CAPTURE_SNAPSHOT_MAIN"] == "1"
+
+
+# ---------------------------------------------------------------------------
+# Lease cleanup, stranded slot vs active contention diagnostics (soldr#5454)
+# ---------------------------------------------------------------------------
+
+
+def test_release_denied_deletion_reports_cleanup_failure_not_finished(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5454: denied lease removal never reports 'finished'."""
+    import errno
+
+    mod = _load_script()
+    shared_node = tmp_path / "node"
+    shared_node.mkdir()
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    summary_file = tmp_path / "step-summary.md"
+    github_env = tmp_path / "github-env"
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(shared_node),
+        "GITHUB_RUN_ID": "9001",
+        "GITHUB_JOB": "build-linux-x64",
+        "GITHUB_ENV": str(github_env),
+        "GITHUB_STEP_SUMMARY": str(summary_file),
+    }
+    contract = mod.probe(env, "x86_64-unknown-linux-gnu", rt, ws)
+    assert contract.cache_mode is mod.CacheMode.NODE
+    slot = Path(contract.cache_root).parent
+    lease = slot / mod.LEASE
+    assert lease.is_dir()
+    capsys.readouterr()
+
+    real_rmtree = mod.shutil.rmtree
+
+    def deny_lease(path: Path, *args: object, **kwargs: object) -> None:
+        if Path(path) == lease:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(mod.shutil, "rmtree", deny_lease)
+    result = mod.release(rt, success=True, env=_env.child_env(env))
+    out = capsys.readouterr().out
+
+    assert result.status is mod.ReleaseStatus.CLEANUP_FAILED
+    assert result.lease_cleanup is not None
+    assert result.lease_cleanup.status is mod.LeaseCleanupStatus.FAILED
+    assert result.lease_cleanup.operation is mod.LeaseOperation.RELEASE_LEASE_CLEANUP
+    assert result.lease_cleanup.slot == slot
+    assert result.lease_cleanup.lease_path == lease
+    assert result.lease_cleanup.error_type == "PermissionError"
+    assert result.lease_cleanup.errno_code == errno.EACCES
+    assert result.lease_cleanup.remediation is not None
+    assert str(lease) in result.lease_cleanup.remediation
+
+    assert f"forge_env: finished {slot}" not in out
+    assert "::warning title=forge-env::release-lease-cleanup failed" in out
+    assert str(slot) in out
+    assert "PermissionError" in out
+    assert "EACCES" in out
+    assert "Remediation:" in out
+
+    summary_text = summary_file.read_text(encoding="utf-8")
+    assert "Forge Node Cache Lease Cleanup Failed" in summary_text
+    assert "release-lease-cleanup" in summary_text
+    assert str(slot) in summary_text
+    assert "PermissionError" in summary_text
+
+    # CLI release exits 1 when lease cleanup fails so continue-on-error steps
+    # surface a warning instead of a clean green checkmark.
+    (rt / mod.STATE_FILE).write_text(str(slot), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+    assert mod.main(["release", "--runner-temp", str(rt)]) == 1
+
+
+def test_release_ignores_already_absent_lease_path_cleanly(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5454: an already-absent lease path finishes cleanly with no warning."""
+    mod = _load_script()
+    shared_node = tmp_path / "node"
+    shared_node.mkdir()
+    rt, ws = tmp_path / "rt", tmp_path / "ws"
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(shared_node),
+        "GITHUB_ENV": str(tmp_path / "github-env"),
+    }
+    contract = mod.probe(env, "x86_64-unknown-linux-gnu", rt, ws)
+    slot = Path(contract.cache_root).parent
+    mod.shutil.rmtree(slot / mod.LEASE)
+    capsys.readouterr()
+
+    result = mod.release(rt, success=True, env=_env.child_env(env))
+    out = capsys.readouterr().out
+
+    assert result.status is mod.ReleaseStatus.FINISHED
+    assert result.lease_cleanup is not None
+    assert result.lease_cleanup.status is mod.LeaseCleanupStatus.ALREADY_ABSENT
+    assert result.lease_cleanup.operation is mod.LeaseOperation.RELEASE_LEASE_CLEANUP
+    assert f"forge_env: finished {slot}" in out
+    assert "::warning" not in out
+
+
+def test_stale_lease_already_absent_during_acquire_succeeds_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5454: FileNotFoundError during stale-lease cleanup is benign."""
+    import os
+
+    mod = _load_script()
+    shared_node = tmp_path / "node"
+    slot0 = (
+        shared_node.resolve() / "soldr-host-ci" / "x86_64-unknown-linux-gnu" / "slot-0"
+    )
+    lease0 = slot0 / mod.LEASE
+    lease0.mkdir(parents=True)
+    stale_ts = mod.time.time() - (mod.STALE_SECS + 120)
+    os.utime(lease0, (stale_ts, stale_ts))
+
+    real_rmtree = mod.shutil.rmtree
+
+    def vanish_mid_cleanup(path: Path, *args: object, **kwargs: object) -> None:
+        if Path(path) == lease0:
+            real_rmtree(path)
+            raise FileNotFoundError(str(path))
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(mod.shutil, "rmtree", vanish_mid_cleanup)
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(shared_node),
+        "GITHUB_ENV": str(tmp_path / "github-env"),
+    }
+    contract = mod.probe(
+        env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws"
+    )
+    out = capsys.readouterr().out
+
+    assert contract.cache_mode is mod.CacheMode.NODE
+    assert Path(contract.cache_root).parent == slot0
+    assert "stale-lease-cleanup failed" not in out
+
+
+def test_stranded_stale_leases_distinguished_from_active_slot_contention(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5454: distinguish denied stale-lease cleanup from busy slots."""
+    import errno
+    import os
+
+    mod = _load_script()
+    shared_node = tmp_path / "node"
+    base = shared_node.resolve() / "soldr-host-ci" / "x86_64-unknown-linux-gnu"
+    stale_ts = mod.time.time() - (mod.STALE_SECS + 600)
+
+    # Case 1: all 4 slots stranded by denied stale-lease deletion (NOT busy).
+    for i in range(mod.SLOTS):
+        lease = base / f"slot-{i}" / mod.LEASE
+        lease.mkdir(parents=True)
+        (lease / "owner").write_text(f"old-run-{i}/job\n", encoding="utf-8")
+        os.utime(lease, (stale_ts, stale_ts))
+
+    real_rmtree = mod.shutil.rmtree
+
+    def deny_all_leases(path: Path, *args: object, **kwargs: object) -> None:
+        if Path(path).name == mod.LEASE:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(mod.shutil, "rmtree", deny_all_leases)
+    summary_all = tmp_path / "summary-all.md"
+    env_all = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(shared_node),
+        "RUNNER_WORKSPACE": str(tmp_path / "rws"),
+        "GITHUB_ENV": str(tmp_path / "env-all"),
+        "GITHUB_STEP_SUMMARY": str(summary_all),
+    }
+    acq_all = mod._acquire_node_slot(
+        env_all,
+        "x86_64-unknown-linux-gnu",
+        mod.RunnerTempDir(tmp_path / "rt-all"),
+        mod.WorkspaceDir(tmp_path / "ws-all"),
+        trust=mod.Trust.TRUSTED,
+    )
+    out_all = capsys.readouterr().out
+    assert acq_all.slot is None
+    assert acq_all.outcome is mod.SlotAcquisitionOutcome.SLOTS_CLEANUP_FAILED
+    assert acq_all.reason == "slots-lease-cleanup-failed"
+    assert len(acq_all.attempts) == mod.SLOTS
+    assert all(
+        a.status is mod.LeaseAttemptStatus.CLEANUP_FAILED for a in acq_all.attempts
+    )
+    assert all(
+        a.operation is mod.LeaseOperation.STALE_LEASE_CLEANUP for a in acq_all.attempts
+    )
+    assert "stale-lease-cleanup failed" in out_all
+    assert "not active contention" in out_all
+    assert "EACCES" in out_all
+    assert "slots-cleanup-failed" in summary_all.read_text(encoding="utf-8")
+
+    # Probe falls back to actions/cache without failing the job, preserving
+    # distinct FORGE_REASON instead of falsely saying slots-busy.
+    contract_all = mod.probe(
+        env_all, "x86_64-unknown-linux-gnu", tmp_path / "rt-p1", tmp_path / "ws-p1"
+    )
+    assert contract_all.cache_mode is mod.CacheMode.ACTIONS
+    assert "slots-lease-cleanup-failed" in contract_all.reason
+    assert "slots-busy" not in contract_all.reason
+    capsys.readouterr()
+
+    # Case 2: mixed — slot-0 and slot-1 legitimately busy (fresh leases),
+    # slot-2 and slot-3 stranded by denied stale-lease cleanup.
+    fresh_ts = mod.time.time()
+    for i in (0, 1):
+        lease = base / f"slot-{i}" / mod.LEASE
+        os.utime(lease, (fresh_ts, fresh_ts))
+
+    summary_mixed = tmp_path / "summary-mixed.md"
+    env_mixed = {**env_all, "GITHUB_STEP_SUMMARY": str(summary_mixed)}
+    acq_mixed = mod._acquire_node_slot(
+        env_mixed,
+        "x86_64-unknown-linux-gnu",
+        mod.RunnerTempDir(tmp_path / "rt-mixed"),
+        mod.WorkspaceDir(tmp_path / "ws-mixed"),
+        trust=mod.Trust.TRUSTED,
+    )
+    out_mixed = capsys.readouterr().out
+    assert acq_mixed.slot is None
+    assert (
+        acq_mixed.outcome
+        is mod.SlotAcquisitionOutcome.SLOTS_MIXED_CONTENTION_AND_CLEANUP_FAILED
+    )
+    assert acq_mixed.reason == "slots-busy-and-lease-cleanup-failed"
+    busy = [a for a in acq_mixed.attempts if a.status is mod.LeaseAttemptStatus.BUSY]
+    failed = [
+        a
+        for a in acq_mixed.attempts
+        if a.status is mod.LeaseAttemptStatus.CLEANUP_FAILED
+    ]
+    assert len(busy) == 2
+    assert len(failed) == 2
+    assert "2 actively busy, 2 stranded by lease cleanup failure" in out_mixed
+    mixed_md = summary_mixed.read_text(encoding="utf-8")
+    assert "Active busy slots**: 2" in mixed_md
+    assert "Stranded / cleanup-failed slots**: 2" in mixed_md
+
+    # Case 3: all 4 slots legitimately busy -> SLOTS_BUSY with zero cleanup warnings.
+    for i in (2, 3):
+        lease = base / f"slot-{i}" / mod.LEASE
+        os.utime(lease, (fresh_ts, fresh_ts))
+    acq_busy = mod._acquire_node_slot(
+        env_all,
+        "x86_64-unknown-linux-gnu",
+        mod.RunnerTempDir(tmp_path / "rt-busy"),
+        mod.WorkspaceDir(tmp_path / "ws-busy"),
+        trust=mod.Trust.TRUSTED,
+    )
+    out_busy = capsys.readouterr().out
+    assert acq_busy.slot is None
+    assert acq_busy.outcome is mod.SlotAcquisitionOutcome.SLOTS_BUSY
+    assert acq_busy.reason == "slots-busy"
+    assert all(a.status is mod.LeaseAttemptStatus.BUSY for a in acq_busy.attempts)
+    assert "::warning" not in out_busy
+
+
+def test_stranded_slot_warns_while_acquiring_later_healthy_slot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5454: if slot-0 is stranded, emit warning for slot-0 and acquire slot-1."""
+    import errno
+    import os
+
+    mod = _load_script()
+    shared_node = tmp_path / "node"
+    base = shared_node.resolve() / "soldr-host-ci" / "x86_64-unknown-linux-gnu"
+    lease0 = base / "slot-0" / mod.LEASE
+    lease0.mkdir(parents=True)
+    stale_ts = mod.time.time() - (mod.STALE_SECS + 60)
+    os.utime(lease0, (stale_ts, stale_ts))
+
+    real_rmtree = mod.shutil.rmtree
+
+    def deny_slot0(path: Path, *args: object, **kwargs: object) -> None:
+        if Path(path) == lease0:
+            raise OSError(errno.EROFS, "Read-only file system", str(path))
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(mod.shutil, "rmtree", deny_slot0)
+    env = {
+        "FORGE_NODE_CACHE": "1",
+        "SOLDR_CACHE_DIR": str(shared_node),
+        "GITHUB_ENV": str(tmp_path / "gh-env"),
+    }
+    contract = mod.probe(
+        env, "x86_64-unknown-linux-gnu", tmp_path / "rt", tmp_path / "ws"
+    )
+    out = capsys.readouterr().out
+    assert contract.cache_mode is mod.CacheMode.NODE
+    assert Path(contract.cache_root).parent.name == "slot-1"
+    assert "::warning title=forge-env::stale-lease-cleanup failed" in out
+    assert "EROFS" in out
+    assert "Remount the runner cache volume read-write" in out
