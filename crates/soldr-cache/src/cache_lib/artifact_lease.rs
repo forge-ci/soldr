@@ -110,9 +110,14 @@ fn resolve_hops(path: &Path, hops: usize) -> io::Result<PathBuf> {
     Ok(resolved)
 }
 
+/// Whether the current host's usual filesystem ignores path case.
+pub(crate) fn host_folds_case() -> bool {
+    matches!(os(), HostOs::Windows | HostOs::MacOs)
+}
+
 /// The bytes that are hashed for an already-resolved path. `fold_case` is set
 /// on Windows and macOS, whose usual volumes ignore case.
-fn hash_input(resolved: &Path, fold_case: bool) -> Vec<u8> {
+pub(crate) fn hash_input(resolved: &Path, fold_case: bool) -> Vec<u8> {
     let Some(text) = resolved.to_str() else {
         return resolved.as_os_str().as_encoded_bytes().to_vec();
     };
@@ -331,8 +336,9 @@ impl LeaseDirectory {
     /// The lock file that stands for `artifact`.
     pub fn lock_path(&self, artifact: &Path) -> io::Result<PathBuf> {
         let resolved = resolve_artifact_path(artifact)?;
-        let fold_case = matches!(os(), HostOs::Windows | HostOs::MacOs);
-        Ok(self.dir.join(lock_file_name_for(&resolved, fold_case)))
+        Ok(self
+            .dir
+            .join(lock_file_name_for(&resolved, host_folds_case())))
     }
 
     /// Open a lock file for locking. Read access is all a lock needs, so a
