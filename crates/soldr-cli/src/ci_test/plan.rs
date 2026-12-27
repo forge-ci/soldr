@@ -8,6 +8,16 @@ use std::path::{Path, PathBuf};
 const DYLINT_LIBRARY_STAGE: &str = "dylint-library-soldr_dylints";
 const DYLINT_TEST_STAGE: &str = "dylint-test-soldr_dylints";
 
+/// Non-compiling static preflight stages that run before policy checks on full
+/// (non-`--skip-attested-lint`) plans.
+pub(super) const PREFLIGHT_STAGES: [&str; 2] = ["rustfmt", "lint-ci"];
+
+/// Fast manifest/advisory policy stages (`cargo-deny-bans`, `cargo-audit`,
+/// `cargo-machete`). They run as preflight before any compiler stage (`clippy`
+/// or `nextest-compile`) so advisory or ban failures short-circuit in seconds
+/// instead of burning 20-30+ minutes of compiles and tests.
+pub(super) const POLICY_STAGES: [&str; 3] = ["cargo-deny-bans", "cargo-audit", "cargo-machete"];
+
 pub(crate) async fn freeze(
     invocation: &Invocation,
     cache_enabled: bool,
@@ -92,7 +102,7 @@ async fn freeze_in(
     let test_target_warn_threshold = super::test_targets::warn_threshold();
     let scope_args = invocation.scope.cargo_args();
     let mut stages = Vec::new();
-    if let Some((ref dylint_key, ref dylint_libraries, _, ref dylint_tests)) = dylint_trees {
+    if dylint_trees.is_some() {
         let mut fmt = vec!["fmt".into()];
         if invocation.scope.packages.is_empty() {
             fmt.push("--all".into());
@@ -118,6 +128,30 @@ async fn freeze_in(
             &[],
             root,
         ));
+    }
+    let policy_dependencies = policy_preflight_dependencies(invocation.skip_attested_lint);
+    for (name, args) in [
+        (
+            "cargo-deny-bans",
+            vec!["deny", "check", "-D", "warnings", "bans"],
+        ),
+        ("cargo-audit", vec!["audit", "--deny", "unsound"]),
+        // The vendored zccache workspace runs its own dependency checks upstream.
+        (
+            "cargo-machete",
+            vec!["machete", "--skip", "./_vender/zccache"],
+        ),
+    ] {
+        stages.push(stage(
+            name,
+            "policy",
+            POLICY,
+            cargo_command(&args, &[]),
+            policy_dependencies,
+            root,
+        ));
+    }
+    if let Some((ref dylint_key, ref dylint_libraries, _, ref dylint_tests)) = dylint_trees {
         let mut clippy = vec!["clippy".into()];
         clippy.extend(workspace_selection(&invocation.scope));
         clippy.extend(["--all-targets".into(), "--target".into(), target.clone()]);
@@ -128,7 +162,7 @@ async fn freeze_in(
             "stable",
             COMPILER,
             cargo_command(&clippy, &[]),
-            &["rustfmt", "lint-ci"],
+            &POLICY_STAGES,
             root,
         ));
         let lint_root = root.join("dylints/soldr_dylints");
@@ -212,7 +246,7 @@ async fn freeze_in(
     let mut nextest_compile = vec!["nextest".into(), "run".into(), "--no-run".into()];
     nextest_compile.extend(nextest_args.clone());
     let nextest_compile_deps: &[&str] = if invocation.skip_attested_lint {
-        &[]
+        &POLICY_STAGES
     } else {
         &["clippy"]
     };
@@ -244,7 +278,6 @@ async fn freeze_in(
             root,
         ));
     }
-    let tail_dependencies = tail_join_dependencies(DYLINT_TEST_STAGE);
     if invocation.no_run {
         let mut archive = vec!["nextest".into(), "archive".into()];
         archive.extend(workspace_selection(&invocation.scope));
@@ -268,34 +301,6 @@ async fn freeze_in(
             COMPILER,
             cargo_command(&archive, &[]),
             archive_deps,
-            root,
-        ));
-    }
-    for (name, args) in [
-        (
-            "cargo-deny-bans",
-            vec!["deny", "check", "-D", "warnings", "bans"],
-        ),
-        ("cargo-audit", vec!["audit", "--deny", "unsound"]),
-        // The vendored zccache workspace runs its own dependency checks upstream.
-        (
-            "cargo-machete",
-            vec!["machete", "--skip", "./_vender/zccache"],
-        ),
-    ] {
-        let dependencies: &[&str] = if invocation.no_run {
-            &["nextest-archive"]
-        } else if invocation.skip_attested_lint {
-            &["nextest"]
-        } else {
-            &tail_dependencies
-        };
-        stages.push(stage(
-            name,
-            "policy",
-            POLICY,
-            cargo_command(&args, &[]),
-            dependencies,
             root,
         ));
     }
@@ -461,11 +466,16 @@ async fn freeze_in(
     })
 }
 
-/// The post-validation tail has one join and four independent consumers.
-/// Keeping this edge list shared with the executor prevents the frozen graph
-/// and its optimized schedule from silently drifting apart.
-pub(super) fn tail_join_dependencies(last_dylint_ui_test: &str) -> [&str; 2] {
-    ["nextest", last_dylint_ui_test]
+/// The policy preflight stages share one upstream barrier (`rustfmt` +
+/// `lint-ci` on full plans; root `[]` on `--skip-attested-lint` plans).
+/// Keeping this edge list shared with the executor contract prevents the
+/// frozen graph and its schedule from silently drifting apart.
+pub(super) fn policy_preflight_dependencies(skip_attested_lint: bool) -> &'static [&'static str] {
+    if skip_attested_lint {
+        &[]
+    } else {
+        &PREFLIGHT_STAGES
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -765,11 +775,9 @@ mod tests {
     }
 
     #[test]
-    fn post_validation_tail_has_one_shared_join() {
-        assert_eq!(
-            tail_join_dependencies("dylint-test-final"),
-            ["nextest", "dylint-test-final"]
-        );
+    fn policy_preflight_dependencies_follow_skip_attested_lint_mode() {
+        assert_eq!(policy_preflight_dependencies(false), ["rustfmt", "lint-ci"]);
+        assert!(policy_preflight_dependencies(true).is_empty());
     }
 
     /// soldr#4776: the ci-test Dylint stage checks the targets the manifest
@@ -812,7 +820,7 @@ mod tests {
     }
 
     #[test]
-    fn skip_attested_lint_plan_promotes_nextest_compile_to_root_and_preserves_policy_tail() {
+    fn skip_attested_lint_plan_runs_policy_preflight_before_nextest_compile() {
         let dir = kernal_api::fs::TemporaryDirectory::new().expect("temp workspace");
         std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers = []\n")
             .expect("write Cargo.toml");
@@ -841,18 +849,21 @@ mod tests {
         assert_eq!(
             names,
             [
-                "nextest-compile",
-                "nextest",
                 "cargo-deny-bans",
                 "cargo-audit",
                 "cargo-machete",
+                "nextest-compile",
+                "nextest",
             ]
         );
-        assert!(plan.stages[0].depends_on.is_empty());
-        assert_eq!(plan.stages[1].depends_on, ["nextest-compile"]);
-        for policy in &plan.stages[2..] {
-            assert_eq!(policy.depends_on, ["nextest"]);
+        for policy in &plan.stages[..3] {
+            assert!(policy.depends_on.is_empty());
         }
+        assert_eq!(
+            plan.stages[3].depends_on,
+            ["cargo-deny-bans", "cargo-audit", "cargo-machete"]
+        );
+        assert_eq!(plan.stages[4].depends_on, ["nextest-compile"]);
         assert_eq!(
             plan.domains.iter().map(|d| d.id).collect::<Vec<_>>(),
             ["stable"]
@@ -871,17 +882,20 @@ mod tests {
         assert_eq!(
             names,
             [
-                "nextest-compile",
-                "nextest-archive",
                 "cargo-deny-bans",
                 "cargo-audit",
                 "cargo-machete",
+                "nextest-compile",
+                "nextest-archive",
             ]
         );
-        assert!(no_run_plan.stages[0].depends_on.is_empty());
-        assert_eq!(no_run_plan.stages[1].depends_on, ["nextest-compile"]);
-        for policy in &no_run_plan.stages[2..] {
-            assert_eq!(policy.depends_on, ["nextest-archive"]);
+        for policy in &no_run_plan.stages[..3] {
+            assert!(policy.depends_on.is_empty());
         }
+        assert_eq!(
+            no_run_plan.stages[3].depends_on,
+            ["cargo-deny-bans", "cargo-audit", "cargo-machete"]
+        );
+        assert_eq!(no_run_plan.stages[4].depends_on, ["nextest-compile"]);
     }
 }

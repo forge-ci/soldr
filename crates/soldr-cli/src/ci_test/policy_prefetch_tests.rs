@@ -1,4 +1,4 @@
-//! soldr#3143: which tools the policy-tail prefetch warms.
+//! soldr#3143: which tools the policy-preflight prefetch warms.
 
 use super::*;
 
@@ -46,8 +46,9 @@ fn planned_policy_stages_resolve_to_their_managed_crates() {
     );
 }
 
-/// Only the policy tail is prefetched. `nextest` is a known managed tool too,
-/// but its stage is not in the tail and is not this change's concern.
+/// Only the policy preflight is prefetched. `nextest` is a known managed tool
+/// too, but its stage is not in the policy domain and is not this change's
+/// concern.
 #[test]
 fn stages_outside_the_policy_domain_are_ignored() {
     let stages = [

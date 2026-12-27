@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-fn test_stage(name: &str) -> Stage {
+pub(super) fn test_stage(name: &str) -> Stage {
     Stage {
         name: name.into(),
         domain: "policy",
@@ -32,13 +32,13 @@ fn shell_child(script: &str, fixture_dir: Option<&std::path::Path>) -> Child {
         .expect("spawn process fixture")
 }
 
-fn posix_fixture_available() -> bool {
+pub(super) fn posix_fixture_available() -> bool {
     crate::platform::host::facts::os() != crate::platform::host::facts::HostOs::Windows
 }
 
-struct ScriptSpawner<'a> {
-    directory: &'a std::path::Path,
-    scripts: BTreeMap<String, String>,
+pub(super) struct ScriptSpawner<'a> {
+    pub(super) directory: &'a std::path::Path,
+    pub(super) scripts: BTreeMap<String, String>,
 }
 
 impl StageSpawner for ScriptSpawner<'_> {
@@ -61,7 +61,7 @@ impl StageSpawner for ScriptSpawner<'_> {
 }
 
 /// Fixture key marking the soldr#3785 report-only audit decision.
-const AUDIT_REPORT_ONLY: &str = "__audit_report_only__";
+pub(super) const AUDIT_REPORT_ONLY: &str = "__audit_report_only__";
 
 struct NoopVerifier;
 
@@ -92,27 +92,6 @@ fn fixture_compile_branch<'a>(libraries: &'a [Stage], workspace: &'a Stage) -> D
 fn nonzero_stage_code_stops_the_dag() {
     assert_eq!(failure_code(0), None);
     assert_eq!(failure_code(73), Some(73));
-}
-
-#[test]
-fn tail_dependency_validation_pins_every_stage_to_the_shared_join() {
-    let last_ui = "dylint-test-final";
-    let dependencies = ["nextest", last_ui];
-    let mut stages = [
-        test_stage("cargo-deny-bans"),
-        test_stage("cargo-audit"),
-        test_stage("cargo-machete"),
-    ];
-    for stage in &mut stages {
-        stage.depends_on = dependencies.iter().map(|value| (*value).into()).collect();
-    }
-
-    validate_tail_dependencies(&stages, last_ui).expect("shared join is valid");
-
-    stages[1].depends_on = vec!["cargo-deny-bans".into()];
-    let error = validate_tail_dependencies(&stages, last_ui)
-        .expect_err("the historical serial policy edge must be rejected");
-    assert!(error.to_string().contains("cargo-audit"), "{error}");
 }
 
 #[test]
@@ -733,9 +712,9 @@ fn dylint_branch_cooks_between_the_libraries_and_the_analysis() {
 
 /// Records the peer chain's hook calls in order, and can refuse a stage.
 #[derive(Default)]
-struct RecordingHooks {
-    events: Vec<String>,
-    refuse: Option<&'static str>,
+pub(super) struct RecordingHooks {
+    pub(super) events: Vec<String>,
+    pub(super) refuse: Option<&'static str>,
 }
 
 impl PeerStageHooks for RecordingHooks {
@@ -1174,7 +1153,7 @@ fn tree_populated_sees_either_cargo_layout() {
     assert!(!super::tree_populated(&debug.join("deps")));
 }
 
-fn fixture_plan_with_dylint_trees(
+pub(super) fn fixture_plan_with_dylint_trees(
     workspace_root: &std::path::Path,
     libraries: &std::path::Path,
     analysis: &std::path::Path,
@@ -1387,75 +1366,11 @@ fn non_replayed_dylint_workspace_with_empty_analysis_tree_still_fails_closed() {
     }
 }
 
-fn stage_with_deps(name: &str, deps: &[&str], executes_compiler: bool) -> Stage {
+pub(super) fn stage_with_deps(name: &str, deps: &[&str], executes_compiler: bool) -> Stage {
     let mut stage = test_stage(name);
     stage.depends_on = deps.iter().map(|value| (*value).into()).collect();
     stage.executes_compiler = executes_compiler;
     stage
-}
-
-#[test]
-fn skip_attested_lint_contract_accepts_root_nextest_compile_and_rejects_lint_stages() {
-    let directory = kernal_api::fs::TemporaryDirectory::new().expect("fixture dir");
-    let mut plan = fixture_plan_with_dylint_trees(
-        directory.path(),
-        directory.path(),
-        directory.path(),
-        directory.path(),
-    );
-    plan.skip_attested_lint = true;
-    plan.stages = vec![
-        stage_with_deps("nextest-compile", &[], true),
-        stage_with_deps("nextest", &["nextest-compile"], false),
-        stage_with_deps("cargo-deny-bans", &["nextest"], false),
-        stage_with_deps("cargo-audit", &["nextest"], false),
-        stage_with_deps("cargo-machete", &["nextest"], false),
-    ];
-    validate_executor_contract(&plan).expect("valid --skip-attested-lint DAG");
-
-    // Compile-only (--no-run) wires nextest-archive directly after root nextest-compile.
-    let mut no_run_plan = fixture_plan_with_dylint_trees(
-        directory.path(),
-        directory.path(),
-        directory.path(),
-        directory.path(),
-    );
-    no_run_plan.skip_attested_lint = true;
-    no_run_plan.no_run = true;
-    no_run_plan.stages = vec![
-        stage_with_deps("nextest-compile", &[], true),
-        stage_with_deps("nextest-archive", &["nextest-compile"], true),
-        stage_with_deps("cargo-deny-bans", &["nextest-archive"], false),
-        stage_with_deps("cargo-audit", &["nextest-archive"], false),
-        stage_with_deps("cargo-machete", &["nextest-archive"], false),
-    ];
-    validate_executor_contract(&no_run_plan).expect("valid --no-run --skip-attested-lint DAG");
-
-    // Reject a lingering lint stage when skip_attested_lint is true.
-    let mut with_clippy = fixture_plan_with_dylint_trees(
-        directory.path(),
-        directory.path(),
-        directory.path(),
-        directory.path(),
-    );
-    with_clippy.skip_attested_lint = true;
-    with_clippy.stages = vec![
-        stage_with_deps("clippy", &[], true),
-        stage_with_deps("nextest-compile", &["clippy"], true),
-        stage_with_deps("nextest", &["nextest-compile"], false),
-        stage_with_deps("cargo-deny-bans", &["nextest"], false),
-        stage_with_deps("cargo-audit", &["nextest"], false),
-        stage_with_deps("cargo-machete", &["nextest"], false),
-    ];
-    let err = validate_executor_contract(&with_clippy)
-        .expect_err("lingering clippy stage must be rejected");
-    assert!(err.to_string().contains("inventory drift"), "{err}");
-
-    // Reject non-root nextest-compile when skip_attested_lint is true.
-    plan.stages[0].depends_on = vec!["clippy".into()];
-    let err =
-        validate_executor_contract(&plan).expect_err("non-root nextest-compile must be rejected");
-    assert!(err.to_string().contains("nextest-compile"), "{err}");
 }
 
 #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
