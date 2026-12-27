@@ -142,14 +142,17 @@ impl DwarfSection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjcopyOptions {
     pub binary: PathBuf,
-    pub timeout: TimeoutProfile,
+    /// Optional hard wall-clock bound. `None` (default) uses Soldr's
+    /// configurable inactivity timeout (`SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS`,
+    /// default 60s) via `tool_output::capture_small_tool` (soldr#3389).
+    pub timeout: Option<Duration>,
 }
 
 impl Default for ObjcopyOptions {
     fn default() -> Self {
         Self {
             binary: PathBuf::from("llvm-objcopy"),
-            timeout: TimeoutProfile::Probe,
+            timeout: None,
         }
     }
 }
@@ -158,8 +161,13 @@ impl ObjcopyOptions {
     pub fn new(binary: impl Into<PathBuf>) -> Self {
         Self {
             binary: binary.into(),
-            timeout: TimeoutProfile::Probe,
+            timeout: None,
         }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
     }
 }
 
@@ -185,13 +193,19 @@ impl ObjcopyManifest {
     pub(super) fn new(options: ObjcopyOptions) -> Self {
         Self { options }
     }
+
+    pub(super) fn timeout_override(&self) -> Option<Duration> {
+        self.options.timeout
+    }
 }
 
 impl ToolManifest for ObjcopyManifest {
     type Request<'a> = ObjcopyRequest<'a>;
 
     fn deadline(&self) -> Duration {
-        self.options.timeout.duration()
+        self.options
+            .timeout
+            .unwrap_or_else(soldr_core::core::command_output_timeout)
     }
 
     fn context(&self) -> &'static str {
@@ -469,6 +483,12 @@ mod tests {
     #[test]
     fn objcopy_preserves_os_native_paths_with_spaces() {
         let manifest = ObjcopyManifest::new(ObjcopyOptions::default());
+        assert_eq!(manifest.timeout_override(), None);
+        assert_eq!(
+            manifest.deadline(),
+            soldr_core::core::command_output_timeout(),
+            "default ObjcopyOptions must honor SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS rather than hardcoded 30s Probe"
+        );
         let cmd = manifest.render(ObjcopyRequest::DumpDwarfSection {
             input: Path::new("/tmp/my build/app"),
             section: DwarfSection::DebugInfo,
@@ -480,6 +500,11 @@ mod tests {
             "__DWARF,__debug_info=/tmp/out dir/debug_info",
             "/tmp/my build/app",
         ]));
+
+        let custom =
+            ObjcopyManifest::new(ObjcopyOptions::default().with_timeout(Duration::from_secs(90)));
+        assert_eq!(custom.timeout_override(), Some(Duration::from_secs(90)));
+        assert_eq!(custom.deadline(), Duration::from_secs(90));
     }
 
     #[test]

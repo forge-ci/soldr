@@ -5,6 +5,10 @@ mod manifest;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+
+use soldr_core::core::tool_output::{capture_small_tool_with_sinks, ToolSinks};
+use soldr_core::core::SoldrError;
 
 use crate::tools::{execute, RenderedArgv, ToolError, ToolManifest as _};
 
@@ -50,6 +54,11 @@ impl VswhereTool {
 }
 
 /// Typed client for `llvm-objcopy` DWARF section dump/add operations.
+///
+/// Routes execution through `soldr_core::core::tool_output` so non-empty
+/// stderr is forwarded with a tool prefix, every invocation is recorded to
+/// `<soldr root>/logs/small-tools.jsonl` (soldr#3389), and the default timeout
+/// follows `SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS` (60s inactivity).
 pub struct ObjcopyTool {
     manifest: manifest::ObjcopyManifest,
 }
@@ -71,23 +80,27 @@ impl ObjcopyTool {
         section: DwarfSection,
         output: &Path,
     ) -> Result<(), ToolError> {
-        let result = execute(
-            &self.manifest,
+        let mut stderr = std::io::stderr();
+        self.dump_dwarf_section_with_sinks(input, section, output, ToolSinks::process(&mut stderr))
+    }
+
+    /// Execute `--dump-section` with explicit diagnostic sinks (soldr#3389).
+    pub fn dump_dwarf_section_with_sinks(
+        &self,
+        input: &Path,
+        section: DwarfSection,
+        output: &Path,
+        sinks: ToolSinks<'_>,
+    ) -> Result<(), ToolError> {
+        self.run_small_tool_request(
             ObjcopyRequest::DumpDwarfSection {
                 input,
                 section,
                 output,
             },
-        )?;
-        if !result.status.success() {
-            return Err(ToolError::UnexpectedExit {
-                context: "llvm-objcopy --dump-section",
-                status: result.status,
-                stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
-            });
-        }
-        Ok(())
+            "llvm-objcopy --dump-section",
+            sinks,
+        )
     }
 
     pub fn add_dwarf_section(
@@ -96,23 +109,76 @@ impl ObjcopyTool {
         section: DwarfSection,
         payload: &Path,
     ) -> Result<(), ToolError> {
-        let result = execute(
-            &self.manifest,
+        let mut stderr = std::io::stderr();
+        self.add_dwarf_section_with_sinks(target, section, payload, ToolSinks::process(&mut stderr))
+    }
+
+    /// Execute `--add-section` with explicit diagnostic sinks (soldr#3389).
+    pub fn add_dwarf_section_with_sinks(
+        &self,
+        target: &Path,
+        section: DwarfSection,
+        payload: &Path,
+        sinks: ToolSinks<'_>,
+    ) -> Result<(), ToolError> {
+        self.run_small_tool_request(
             ObjcopyRequest::AddDwarfSection {
                 target,
                 section,
                 payload,
             },
-        )?;
+            "llvm-objcopy --add-section",
+            sinks,
+        )
+    }
+
+    fn run_small_tool_request(
+        &self,
+        request: ObjcopyRequest<'_>,
+        context: &'static str,
+        sinks: ToolSinks<'_>,
+    ) -> Result<(), ToolError> {
+        let mut cmd = self.manifest.render(request);
+        let program = PathBuf::from(cmd.get_program());
+        let timeout = self.manifest.timeout_override();
+        let result = capture_small_tool_with_sinks(&mut cmd, context, timeout, sinks)
+            .map_err(|err| map_small_tool_error(context, program, timeout, err))?;
         if !result.status.success() {
             return Err(ToolError::UnexpectedExit {
-                context: "llvm-objcopy --add-section",
+                context,
                 status: result.status,
                 stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
             });
         }
         Ok(())
+    }
+}
+
+fn map_small_tool_error(
+    context: &'static str,
+    program: PathBuf,
+    timeout_override: Option<Duration>,
+    err: SoldrError,
+) -> ToolError {
+    if let SoldrError::CommandSpawn { source, .. } = err {
+        if source.kind() == std::io::ErrorKind::NotFound {
+            ToolError::NotFound { context, program }
+        } else {
+            ToolError::Io { context, source }
+        }
+    } else if let SoldrError::CommandWait { source, .. } = err {
+        ToolError::Io { context, source }
+    } else if let SoldrError::CommandTimedOut { .. } = err {
+        ToolError::Timeout {
+            context,
+            deadline: timeout_override.unwrap_or_else(soldr_core::core::command_output_timeout),
+        }
+    } else {
+        ToolError::Io {
+            context,
+            source: std::io::Error::other(err.to_string()),
+        }
     }
 }
 
@@ -493,5 +559,143 @@ mod tests {
         assert!(outcome.dry_run);
         assert_eq!(outcome.artifact_count, 1);
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn objcopy_forwards_stderr_and_logs_small_tools_jsonl_on_success_and_failure() {
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temp");
+        let log_path = tmp.path().join("logs").join("small-tools.jsonl");
+        let input = tmp.path().join("payload");
+        let output = tmp.path().join("section");
+        std::fs::write(&input, b"x").expect("payload");
+
+        let ok_bin = soldr_core::core::tool_output::write_fake_tool(
+            tmp.path(),
+            "llvm-objcopy-ok",
+            "ok-out",
+            "WARN_OBJCOPY_OK_3389",
+            0,
+        );
+        let ok_tool = ObjcopyTool::new(ObjcopyOptions::new(ok_bin));
+        let mut ok_stderr = Vec::new();
+        ok_tool
+            .dump_dwarf_section_with_sinks(
+                &input,
+                DwarfSection::DebugInfo,
+                &output,
+                ToolSinks {
+                    stderr: &mut ok_stderr,
+                    log_path: Some(log_path.clone()),
+                },
+            )
+            .expect("fake objcopy succeeds");
+        let ok_forwarded = String::from_utf8_lossy(&ok_stderr);
+        assert!(
+            ok_forwarded.contains("llvm-objcopy --dump-section: WARN_OBJCOPY_OK_3389"),
+            "expected prefixed stderr forwarding, got: {ok_forwarded}"
+        );
+
+        let fail_bin = soldr_core::core::tool_output::write_fake_tool(
+            tmp.path(),
+            "llvm-objcopy-fail",
+            "",
+            "ERR_OBJCOPY_FAIL_3389",
+            1,
+        );
+        let fail_tool = ObjcopyTool::new(ObjcopyOptions::new(fail_bin));
+        let mut fail_stderr = Vec::new();
+        let err = fail_tool
+            .add_dwarf_section_with_sinks(
+                &input,
+                DwarfSection::DebugLine,
+                &output,
+                ToolSinks {
+                    stderr: &mut fail_stderr,
+                    log_path: Some(log_path.clone()),
+                },
+            )
+            .expect_err("non-zero objcopy must return UnexpectedExit");
+        assert!(matches!(
+            err,
+            ToolError::UnexpectedExit {
+                context: "llvm-objcopy --add-section",
+                ..
+            }
+        ));
+        assert!(err.to_string().contains("ERR_OBJCOPY_FAIL_3389"), "{err}");
+        let fail_forwarded = String::from_utf8_lossy(&fail_stderr);
+        assert!(
+            fail_forwarded.contains("llvm-objcopy --add-section: ERR_OBJCOPY_FAIL_3389"),
+            "expected prefixed stderr forwarding on failure, got: {fail_forwarded}"
+        );
+
+        let log_text = std::fs::read_to_string(&log_path).expect("small-tools.jsonl written");
+        let lines: Vec<&str> = log_text.lines().collect();
+        assert_eq!(lines.len(), 2, "expected 2 JSONL records:\n{log_text}");
+        assert!(
+            lines[0].contains("llvm-objcopy --dump-section"),
+            "{log_text}"
+        );
+        assert!(lines[0].contains("WARN_OBJCOPY_OK_3389"), "{log_text}");
+        assert!(
+            lines[1].contains("llvm-objcopy --add-section"),
+            "{log_text}"
+        );
+        assert!(lines[1].contains("ERR_OBJCOPY_FAIL_3389"), "{log_text}");
+    }
+
+    #[test]
+    fn objcopy_timeout_override_bounds_hanging_child_and_logs_timeout() {
+        if crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows {
+            return;
+        }
+        let tmp = kernal_api::fs::TemporaryDirectory::new().expect("temp");
+        let hang_bin = tmp.path().join("llvm-objcopy-hang");
+        std::fs::write(&hang_bin, "#!/bin/sh\nsleep 30\n").expect("write hang script");
+        let mut chmod =
+            soldr_core::core::ManagedCommand::new("chmod", soldr_core::core::ChildEnvPolicy::Probe);
+        chmod.arg("755").arg(&hang_bin);
+        let status = soldr_core::core::tool_output::run_small_tool(
+            &mut chmod.into_command(),
+            "chmod 755 hang script",
+        )
+        .expect("chmod");
+        assert!(status.status.success());
+
+        let log_path = tmp.path().join("logs").join("small-tools.jsonl");
+        let input = tmp.path().join("payload");
+        let output = tmp.path().join("section");
+        std::fs::write(&input, b"x").expect("payload");
+
+        let tool =
+            ObjcopyTool::new(ObjcopyOptions::new(&hang_bin).with_timeout(Duration::from_secs(1)));
+        let mut stderr = Vec::new();
+        let err = tool
+            .dump_dwarf_section_with_sinks(
+                &input,
+                DwarfSection::DebugInfo,
+                &output,
+                ToolSinks {
+                    stderr: &mut stderr,
+                    log_path: Some(log_path.clone()),
+                },
+            )
+            .expect_err("hanging objcopy must time out");
+        assert!(
+            matches!(
+                err,
+                ToolError::Timeout {
+                    context: "llvm-objcopy --dump-section",
+                    deadline,
+                } if deadline == Duration::from_secs(1)
+            ),
+            "unexpected error: {err}"
+        );
+        let log_text = std::fs::read_to_string(&log_path).expect("small-tools.jsonl written");
+        assert!(
+            log_text.contains("llvm-objcopy --dump-section"),
+            "{log_text}"
+        );
+        assert!(log_text.contains("timed out"), "{log_text}");
     }
 }

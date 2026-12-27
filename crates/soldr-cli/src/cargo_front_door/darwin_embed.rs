@@ -225,4 +225,16 @@ mod tests {
             Some(tmp.path().join("app.dSYM"))
         );
     }
+
+    /// Regression guard for PR #5621: `darwin_embed` must construct
+    /// `ObjcopyOptions::default()` with `timeout: None` so `llvm-objcopy`
+    /// inherits `SOLDR_COMMAND_OUTPUT_TIMEOUT_SECS` (60s inactivity default)
+    /// rather than a hardcoded 30s probe deadline, and routes through
+    /// `tool_output` (`small-tools.jsonl` + prefixed stderr forwarding).
+    #[test]
+    fn default_objcopy_options_defer_to_configurable_inactivity_timeout() {
+        let options = ObjcopyOptions::default();
+        assert_eq!(options.binary, PathBuf::from("llvm-objcopy"));
+        assert_eq!(options.timeout, None);
+    }
 }
