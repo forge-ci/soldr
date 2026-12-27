@@ -11,11 +11,13 @@ caller passes `--pipeline-fix`, sets `SOLDR_PUSH_ALLOW_RED_MAIN=1`, or is on a
 pipeline-fix branch (`fix/ci-*`, `fix/release-*`, `fix/pipeline-*`).
 """
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -52,6 +54,7 @@ class GuardOutcome(Enum):
 
     SKIPPED = "skipped"
     ALLOW_GREEN = "allow_green"
+    ALLOW_DEGRADED = "allow_degraded"
     ALLOW_OVERRIDE = "allow_override"
     ALLOW_FAIL_OPEN = "allow_fail_open"
     BLOCK_RED_PIPELINE = "block_red_pipeline"
@@ -67,6 +70,14 @@ class OverrideKind(Enum):
 
 
 @dataclass(frozen=True)
+class GuardEnvConfig:
+    """Typed environment inputs parsed once at the CLI boundary."""
+
+    allow_red_main: bool
+    remote_gate_active: bool
+
+
+@dataclass(frozen=True)
 class GuardDecision:
     """Typed result of evaluating the pre-push pipeline health guard."""
 
@@ -75,6 +86,18 @@ class GuardDecision:
     override: OverrideKind
     message: str
     failing_urls: tuple[str, ...] = ()
+    verdict: pipeline_health.PipelineVerdict | None = None
+    next_action: pipeline_health.NextAction = pipeline_health.NextAction.NONE
+    remediation: str = ""
+
+
+def load_guard_env(env: Mapping[str, str] | None = None) -> GuardEnvConfig:
+    """Parse process environment into a frozen GuardEnvConfig once at the boundary."""
+    snap = _env.snapshot() if env is None else env
+    return GuardEnvConfig(
+        allow_red_main=_env.flag_value(snap.get(ALLOW_RED_MAIN_ENV_NAME, "")),
+        remote_gate_active=_env.flag(EnvKey.SOLDR_REMOTE_GATE, snap),
+    )
 
 
 def is_pipeline_fix_branch(branch: str) -> bool:
@@ -131,6 +154,10 @@ def _format_red_banner(report: pipeline_health.FastHealthReport) -> str:
     ]
     for url in report.failing_urls:
         lines.append(f"  Failing run: {url}")
+    if report.probe_error is not None:
+        lines.append(f"  Incomplete probe warning: {report.probe_error}")
+    if report.remediation:
+        lines.append(f"  Next: {report.remediation}")
     lines.extend(
         [
             "  Triage first: uv run --no-project python ci/pipeline_health.py",
@@ -140,6 +167,67 @@ def _format_red_banner(report: pipeline_health.FastHealthReport) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+def _format_degraded_warning(report: pipeline_health.FastHealthReport) -> str:
+    next_step = (
+        report.remediation
+        or "Run `uv run --no-project python ci/pipeline_health.py` to verify pipeline health."
+    )
+    if report.probe_error is not None:
+        return (
+            "push-pipeline-guard: warning: unable to verify pipeline health "
+            f"(DEGRADED, not green): {report.summary}; proceeding fail-open. "
+            f"Next: {next_step}"
+        )
+    return (
+        "push-pipeline-guard: warning: pipeline health incomplete "
+        f"(DEGRADED, not green): {report.summary}; proceeding in degraded mode. "
+        f"Next: {next_step}"
+    )
+
+
+def decide_from_report(report: pipeline_health.FastHealthReport) -> GuardDecision:
+    """Purely map a FastHealthReport into a GuardDecision without losing failures."""
+    match report.verdict:
+        case pipeline_health.PipelineVerdict.RED_STOP_THE_LINE:
+            return GuardDecision(
+                outcome=GuardOutcome.BLOCK_RED_PIPELINE,
+                exit_code=EXIT_BLOCK_RED,
+                override=OverrideKind.NONE,
+                message=_format_red_banner(report),
+                failing_urls=report.failing_urls,
+                verdict=report.verdict,
+                next_action=report.next_action,
+                remediation=report.remediation,
+            )
+        case pipeline_health.PipelineVerdict.DEGRADED:
+            outcome = (
+                GuardOutcome.ALLOW_FAIL_OPEN
+                if report.probe_error is not None
+                else GuardOutcome.ALLOW_DEGRADED
+            )
+            return GuardDecision(
+                outcome=outcome,
+                exit_code=EXIT_ALLOW,
+                override=OverrideKind.NONE,
+                message=_format_degraded_warning(report),
+                failing_urls=report.failing_urls,
+                verdict=report.verdict,
+                next_action=report.next_action,
+                remediation=report.remediation,
+            )
+        case pipeline_health.PipelineVerdict.GREEN:
+            return GuardDecision(
+                outcome=GuardOutcome.ALLOW_GREEN,
+                exit_code=EXIT_ALLOW,
+                override=OverrideKind.NONE,
+                message="",
+                failing_urls=(),
+                verdict=report.verdict,
+                next_action=pipeline_health.NextAction.NONE,
+                remediation="",
+            )
 
 
 def evaluate_push_guard(
@@ -184,43 +272,14 @@ def evaluate_push_guard(
         lease_path=lease_path,
         clock=clock,
     )
-    if report.probe_error is not None:
-        return GuardDecision(
-            outcome=GuardOutcome.ALLOW_FAIL_OPEN,
-            exit_code=EXIT_ALLOW,
-            override=OverrideKind.NONE,
-            message=(
-                f"push-pipeline-guard: warning: unable to verify pipeline health "
-                f"({report.probe_error}); proceeding fail-open"
-            ),
-        )
-
-    if report.verdict is pipeline_health.PipelineVerdict.RED_STOP_THE_LINE:
-        return GuardDecision(
-            outcome=GuardOutcome.BLOCK_RED_PIPELINE,
-            exit_code=EXIT_BLOCK_RED,
-            override=OverrideKind.NONE,
-            message=_format_red_banner(report),
-            failing_urls=report.failing_urls,
-        )
-
-    return GuardDecision(
-        outcome=GuardOutcome.ALLOW_GREEN,
-        exit_code=EXIT_ALLOW,
-        override=OverrideKind.NONE,
-        message="",
-    )
-
-
-def _env_allows_red_main() -> bool:
-    raw = _env.snapshot().get(ALLOW_RED_MAIN_ENV_NAME, "")
-    return _env.flag_value(raw)
+    return decide_from_report(report)
 
 
 def main(
     argv: Sequence[str] | None = None,
     *,
     runner: pipeline_health.CommandRunner = pipeline_health.default_runner,
+    env: Mapping[str, str] | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--repo", default=pipeline_health.DEFAULT_REPO)
@@ -238,12 +297,13 @@ def main(
     if args.prove_only:
         forwarded_flags.append("--prove-only")
 
+    env_cfg = load_guard_env(env)
     branch = args.branch or current_branch(args.repo_root)
     decision = evaluate_push_guard(
         argv=forwarded_flags,
         pipeline_fix=args.pipeline_fix,
-        allow_red_env=_env_allows_red_main(),
-        remote_gate_active=_env.flag(EnvKey.SOLDR_REMOTE_GATE),
+        allow_red_env=env_cfg.allow_red_main,
+        remote_gate_active=env_cfg.remote_gate_active,
         branch=branch,
         repo=args.repo,
         runner=runner,
