@@ -530,15 +530,7 @@ pub(super) fn cargo_invocation_repo_path(args: &[String]) -> std::path::PathBuf 
 }
 
 fn find_git_root(start_dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mut current = start_dir.to_path_buf();
-    loop {
-        if current.join(".git").exists() {
-            return Some(current);
-        }
-        if !current.pop() {
-            return None;
-        }
-    }
+    crate::core::git::find_git_worktree_root(start_dir)
 }
 
 fn cargo_debug_default_warning_decision(

@@ -54,6 +54,24 @@ pub fn crlf_checkout_setting(workspace_root: &Path) -> Option<CrlfCheckoutSettin
         .then_some(CrlfCheckoutSetting::CoreEol)
 }
 
+/// Returns true if `path` is a filesystem root or the OS temp directory itself
+/// (`std::env::temp_dir()` or `/tmp`). A stray `.git` directly inside a shared
+/// temp root must never be treated as an enclosing repository for isolated
+/// subdirectories created inside it (soldr#5484).
+pub fn is_ambient_temp_or_fs_root(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return true;
+    }
+    let temp = std::env::temp_dir();
+    if path == temp || path == Path::new("/tmp") {
+        return true;
+    }
+    std::fs::canonicalize(path)
+        .ok()
+        .zip(std::fs::canonicalize(&temp).ok())
+        .is_some_and(|(canon_path, canon_temp)| canon_path == canon_temp)
+}
+
 /// Walk up from `start` looking for a `.git` directory **or** file.
 /// Git worktrees use a `.git` file that points at the real gitdir, so
 /// both shapes count.  Mirrors `zccache::find_git_worktree_root`
@@ -62,9 +80,11 @@ pub fn crlf_checkout_setting(workspace_root: &Path) -> Option<CrlfCheckoutSettin
 pub fn find_git_worktree_root(start: &Path) -> Option<PathBuf> {
     let mut current: PathBuf = start.to_path_buf();
     loop {
-        let dot_git = current.join(".git");
-        if dot_git.is_dir() || dot_git.is_file() {
-            return Some(current);
+        if !is_ambient_temp_or_fs_root(&current) {
+            let dot_git = current.join(".git");
+            if dot_git.is_dir() || dot_git.is_file() {
+                return Some(current);
+            }
         }
         if !current.pop() {
             return None;

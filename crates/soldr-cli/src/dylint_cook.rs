@@ -833,7 +833,9 @@ fn workspace_source_lock_path(root: &Path) -> PathBuf {
                 } else {
                     root.join(git_dir)
                 };
-                return git_dir.join("soldr-dylint-cook.lock");
+                if git_dir.is_dir() {
+                    return git_dir.join("soldr-dylint-cook.lock");
+                }
             }
         }
     }

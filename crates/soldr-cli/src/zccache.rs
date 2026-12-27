@@ -196,13 +196,7 @@ pub(crate) fn resolve_worktree_root_env(
 }
 
 pub(crate) fn find_git_worktree_root(cwd: &std::path::Path) -> Option<std::path::PathBuf> {
-    for candidate in cwd.ancestors() {
-        let dot_git = candidate.join(".git");
-        if dot_git.is_dir() || dot_git.is_file() {
-            return Some(candidate.to_path_buf());
-        }
-    }
-    None
+    crate::core::git::find_git_worktree_root(cwd)
 }
 
 /// [`soldr_platform::platform::fs::delivery_probe::DeliveryCapability`] ->

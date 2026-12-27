@@ -40,7 +40,7 @@ fn fixed_files_keeps_only_rust_paths() {
 #[test]
 fn default_suite_has_one_clippy_scope_without_check() {
     let plan = LintPlan::parse(&[]).unwrap();
-    assert_eq!(plan.mode, LintMode::Rust);
+    assert_eq!(plan.mode, LintMode::Default);
     assert_eq!(
         plan.rust_steps(false, &[]).unwrap(),
         vec![
@@ -432,10 +432,11 @@ fn canonical_lint_keeps_argument_boundaries_and_cross_target_selection() {
 #[test]
 fn ci_format_is_a_soldr_flag_not_cargo_scope() {
     let plan = LintPlan::parse(&strings(&["--ci-format", "json", "-p", "x"])).unwrap();
-    assert_eq!(plan.mode, LintMode::Rust);
+    assert_eq!(plan.mode, LintMode::Default);
     assert_eq!(plan.ci_format, OutputFormat::Json);
     assert_eq!(plan.scope, strings(&["-p", "x"]));
     let plan = LintPlan::parse(&strings(&["rust", "--ci-format=human"])).unwrap();
+    assert_eq!(plan.mode, LintMode::Rust);
     assert_eq!(plan.ci_format, OutputFormat::Human);
     assert!(plan.scope.is_empty());
     assert!(LintPlan::parse(&strings(&["--ci-format", "xml"])).is_err());
@@ -695,5 +696,54 @@ fn dependency_step_command_scrubs_porcelain_and_rustc_wrapper_mirror() {
     assert_eq!(
         envs.get(std::ffi::OsStr::new("SOLDR_INTERNAL_INHERIT_PROCESS_GROUP")),
         Some(&Some(std::ffi::OsString::from("1")))
+    );
+}
+
+/// forge-ci/soldr#5484: `soldr lint rust` must stay strictly inside the Rust
+/// workspace and never plan `shellcheck` or Python steps even when the parent
+/// directory has `.git` + ambient `.sh` scripts or the workspace itself has
+/// `.sh` / `pyproject.toml` files.
+#[test]
+fn issue_5484_lint_rust_never_plans_shellcheck_or_walks_parent_git_root() {
+    let parent = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    std::fs::create_dir_all(parent.path().join(".git")).unwrap();
+    std::fs::write(
+        parent.path().join("ambient.sh"),
+        "#!/bin/sh\necho $UNQUOTED\n",
+    )
+    .unwrap();
+    let workspace = parent.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    std::fs::write(workspace.join("local.sh"), "#!/bin/sh\necho $LOCAL\n").unwrap();
+    std::fs::write(workspace.join("pyproject.toml"), "").unwrap();
+    std::fs::write(workspace.join("mod.py"), "x = 1\n").unwrap();
+
+    let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
+    assert_eq!(plan.mode, LintMode::Rust);
+    let steps = plan.rust_plan_from(&workspace, false, &[]).unwrap();
+    assert_eq!(
+        steps,
+        vec![
+            PlannedStep::Cargo {
+                label: "fmt".into(),
+                args: strings(&["fmt", "--all", "--", "--check"]),
+            },
+            PlannedStep::Cargo {
+                label: "clippy".into(),
+                args: strings(&[
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ]),
+            },
+            PlannedStep::Cargo {
+                label: "dylint".into(),
+                args: strings(&["dylint", "--all", "--", "--workspace", "--all-targets"]),
+            },
+        ]
     );
 }
