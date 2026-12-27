@@ -154,6 +154,16 @@ def test_rust_validation_command_targets_exist() -> None:
                 "a positional `<module>::`) so the guardrail stays targeted"
             )
             module_rs = CLI_TESTS_DIR / target / f"{module}.rs"
+            if not module_rs.is_file():
+                # soldr#5473: `integration/main.rs` mounts category module files
+                # via `#[path = "../<category>/<module>.rs"] mod <module>;`.
+                main_text = main_rs.read_text(encoding="utf-8")
+                path_match = re.search(
+                    rf'#\[\s*path\s*=\s*"([^"]+)"\s*\]\s*\n\s*(?:pub\s+)?mod\s+{re.escape(module)}\s*;',
+                    main_text,
+                )
+                if path_match is not None:
+                    module_rs = (main_rs.parent / path_match.group(1)).resolve()
             assert module_rs.is_file(), (
                 f"{validation['id']} filters on missing test module: {module} "
                 f"({module_rs.relative_to(REPO_ROOT)})"

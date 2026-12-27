@@ -148,7 +148,7 @@ Global caps (`CARGO_BUILD_JOBS`, `SOLDR_JOBS`, `[jobs] max_parallel_compiles`) a
 
 See [`CONTRIBUTING_TESTS.md`](CONTRIBUTING_TESTS.md) for portable vs native platform test boundaries.
 
-- **Test harnesses are cached (#2931):** `TestHarnessAdmission::All` caches `--test` compiles. Prefer adding modules under the eight consolidated `crates/soldr-cli/tests/` category targets (`broker`, `daemon`, `cargo_front_door`, `cache_gc`, `cook_dylint`, `fetch_tools`, `toolchain_env`, `guards`) rather than new top-level files (#2934). Filter with `--test <category> -E 'test(/^<module>::/)'`.
+- **Test harnesses are cached (#2931, #5473):** `TestHarnessAdmission::All` caches `--test` compiles. Add new CLI integration modules under an existing `crates/soldr-cli/tests/<category>/` folder and mount them in `crates/soldr-cli/tests/integration/main.rs` (or `tests/guards/main.rs` for fast policy guards) — never create a new top-level `tests/*.rs` or extra `tests/<dir>/main.rs` link target (guarded by `target_hygiene.rs`). Filter with `--test integration -E 'test(/^<module>::/)'` or `--test guards -E 'test(/^<module>::/)'`.
 - **Plain `#[test]`; timeouts belong to nextest (#2493):** `.config/nextest.toml` sets `slow-timeout = { period = 60s, terminate-after = 2 }` with named overrides. `timed_test!` is banned (`no_timed_test_guard.rs`) because `abort()` hid output and killed sibling tests.
 - **Triaging a red lane with a timeout (Stop-the-Line — never normalize red `main`):**
   1. Read the named `TIMEOUT [> Ns] <crate>::<binary> <test_name>` line and inspect `/check-runs/<id>/annotations` if logs are empty or the job was cancelled.

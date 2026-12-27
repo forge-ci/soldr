@@ -310,11 +310,9 @@ def test_nextest_config_wraps_unix_tests_with_a_bounded_grace_period() -> None: 
     ]
     assert len(runtime_overrides) == 3
     runtime_members = _filter_expressions("".join(runtime_overrides))
-    # soldr#2934: `binary(cli_broker_resurrection) + binary(cli_broker_routes)`
-    # is now one alternation inside the `broker` binary, and the two
-    # `cli_build_*` binaries that used to be asserted separately are members of
-    # the same alternation. Same claim as before: these all share ONE group.
-    broker_modules = _module_alternation(runtime_members, "broker")
+    # soldr#2934 / soldr#5473: these modules live in the consolidated
+    # `integration` binary; all share ONE group.
+    broker_modules = _module_alternation(runtime_members, "integration")
     for broker_module in (
         "cli_broker_resurrection",
         "cli_broker_routes",
@@ -414,10 +412,10 @@ def test_nextest_config_wraps_unix_tests_with_a_bounded_grace_period() -> None: 
     # What the reservation cares about is which members are in it, which the
     # loop below states and the exclusions further down still pin.
     #
-    # soldr#2934 made these a module alternation inside the
-    # `cargo_front_door` binary. Keep every cold module explicit so a future
+    # soldr#2934 / soldr#5473: these are a module alternation inside the
+    # `integration` binary. Keep every cold module explicit so a future
     # module move cannot silently escape the exclusive reservation.
-    cold_modules = _module_alternation(cold_filter, "cargo_front_door")
+    cold_modules = _module_alternation(cold_filter, "integration")
     for cold_module in (
         "cli_cargo_basic",
         "cli_cargo_linker",
@@ -433,7 +431,7 @@ def test_nextest_config_wraps_unix_tests_with_a_bounded_grace_period() -> None: 
     # deliberately excluded tests so a future route move cannot silently
     # escape, nor can unrelated units accidentally enter the costly group.
     doc_route_tests = _exact_module_tests(
-        cold_filter, "cargo_front_door", "cli_cargo_doc_routes"
+        cold_filter, "integration", "cli_cargo_doc_routes"
     )
     assert doc_route_tests == {
         "cargo_doc_keeps_rustc_wrapped_but_rustdoc_direct",
@@ -497,9 +495,9 @@ def test_nextest_config_wraps_unix_tests_with_a_bounded_grace_period() -> None: 
         if line.startswith("filter = '")
     )
     assert windows_filter_line == cold_filter_line
-    # The daemon-lifecycle and worktree units are likewise modules now, so the
-    # claim "this unit is still named by some filter" is spelled per binary.
-    daemon_modules = _module_alternation(filters, "daemon")
+    # The daemon-lifecycle and worktree units are likewise modules inside the
+    # consolidated `integration` binary.
+    integration_modules = _module_alternation(filters, "integration")
     for module in (
         "cli_daemon_builds",
         "cli_daemon_flush_caches",
@@ -508,8 +506,8 @@ def test_nextest_config_wraps_unix_tests_with_a_bounded_grace_period() -> None: 
         "cli_daemon_target_touch",
         "daemon_cache_maintenance",
     ):
-        assert module in daemon_modules, filters
-    assert "agent_worktree_share" in _module_alternation(filters, "cache_gc"), filters
+        assert module in integration_modules, filters
+    assert "agent_worktree_share" in integration_modules, filters
     # nextest hard-validates binary names in filter expressions, so a filter
     # naming a deleted test binary fails EVERY `nextest run` at config-parse
     # time (exit 96) -- this is how the whole CI matrix went red when

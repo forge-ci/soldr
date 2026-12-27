@@ -38,6 +38,7 @@ TEST_DECLARATION = re.compile(
 )
 TEST_ATTRIBUTE = re.compile(r"(?m)^\s*#\[(?:[A-Za-z0-9_]+::)?test(?:\([^]]*\))?\]")
 ATTRIBUTE_LINE = re.compile(r"(?m)^\s*#\[(?P<body>[^]]+)\]\s*$")
+PATH_ATTRIBUTE = re.compile(r'#\[\s*path\s*=\s*"([^"]+)"\s*\]')
 HOST_CFG = re.compile(
     r"cfg(?:_attr)?\s*\([^]]*(?:windows|unix|target_os|target_arch|target_env)"
 )
@@ -843,7 +844,12 @@ def validate_source_ownership(manifest: OwnershipManifest, repo_root: Path) -> N
                     module = declaration.group("name")
                     if _is_shared_test_support_module(module):
                         continue
-                    module_path = main_path.parent / f"{module}.rs"
+                    attrs = declaration.group("attrs")
+                    path_match = PATH_ATTRIBUTE.search(attrs)
+                    if path_match is not None:
+                        module_path = (main_path.parent / path_match.group(1)).resolve()
+                    else:
+                        module_path = main_path.parent / f"{module}.rs"
                     source_key = SourceKey(package, binary, module)
                     observed_sources.add(source_key)
                     if not module_path.is_file():
@@ -859,7 +865,7 @@ def validate_source_ownership(manifest: OwnershipManifest, repo_root: Path) -> N
                         for gated in _platform_gated_tests(
                             module_source,
                             module,
-                            module_attributes=declaration.group("attrs"),
+                            module_attributes=attrs,
                         )
                     )
 
