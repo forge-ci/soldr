@@ -149,9 +149,12 @@ pub fn sorted(mut values: Vec<String>) -> Vec<String> {
 
 impl CanonicalProfile {
     fn parse(value: toml::Value) -> Result<Self, SoldrError> {
-        let table: ProfileTable = value
-            .try_into()
-            .map_err(|error| SoldrError::Other(format!("canonical cargo profile: {error}")))?;
+        let table: ProfileTable =
+            value
+                .try_into()
+                .map_err(|error| SoldrError::InvalidConfiguration {
+                    message: format!("canonical cargo profile: {error}"),
+                })?;
         let base_conflicts_all_features =
             !table.default_features && table.features == CanonicalFeatures::All;
         let alternate_conflicts_all_features = table.alternates.values().any(|alt| {
@@ -160,9 +163,9 @@ impl CanonicalProfile {
             !default_features && *features == CanonicalFeatures::All
         });
         if base_conflicts_all_features || alternate_conflicts_all_features {
-            return Err(SoldrError::Other(
-                "cargo: features = \"all\" conflicts with default-features = false".into(),
-            ));
+            return Err(SoldrError::InvalidConfiguration {
+                message: "cargo: features = \"all\" conflicts with default-features = false".into(),
+            });
         }
         let base_exclude_without_workspace =
             table.exclude.is_some() && table.packages != CanonicalPackages::Workspace;
@@ -171,9 +174,9 @@ impl CanonicalProfile {
             alt.exclude.is_some() && *packages != CanonicalPackages::Workspace
         });
         if base_exclude_without_workspace || alternate_exclude_without_workspace {
-            return Err(SoldrError::Other(
-                "cargo: exclude requires packages = \"workspace\"".into(),
-            ));
+            return Err(SoldrError::InvalidConfiguration {
+                message: "cargo: exclude requires packages = \"workspace\"".into(),
+            });
         }
         Ok(Self {
             enforce: table.enforce,
@@ -235,9 +238,16 @@ pub fn profile_from(start: &Path) -> Result<Option<(CanonicalProfile, PathBuf)>,
 }
 
 fn read_manifest(path: &Path) -> Result<toml::Value, SoldrError> {
-    let body = std::fs::read_to_string(path)
-        .map_err(|error| SoldrError::Other(format!("{}: {error}", path.display())))?;
-    toml::from_str(&body).map_err(|error| SoldrError::Other(format!("{}: {error}", path.display())))
+    let body = std::fs::read_to_string(path).map_err(|source| SoldrError::ManifestRead {
+        kind: "Cargo.toml",
+        path: path.to_path_buf(),
+        source,
+    })?;
+    toml::from_str(&body).map_err(|error| SoldrError::ManifestParse {
+        kind: "Cargo.toml",
+        path: path.to_path_buf(),
+        detail: error.to_string(),
+    })
 }
 
 fn read_profile(

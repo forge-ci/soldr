@@ -434,7 +434,9 @@ impl std::error::Error for LintConfigError {}
 
 impl From<LintConfigError> for SoldrError {
     fn from(error: LintConfigError) -> Self {
-        SoldrError::Other(error.to_string())
+        SoldrError::InvalidConfiguration {
+            message: error.to_string(),
+        }
     }
 }
 
@@ -572,8 +574,11 @@ pub fn lint_config_from(
             None => return Ok((LintConfig::default(), None)),
         }
     };
-    let manifest = std::path::absolute(manifest)
-        .map_err(|err| SoldrError::Other(format!("lint: manifest path: {err}")))?;
+    let manifest = std::path::absolute(&manifest).map_err(|source| SoldrError::ManifestRead {
+        kind: "Cargo.toml",
+        path: manifest.clone(),
+        source,
+    })?;
     let root = soldr_core::core::WorkspaceRoot::from_manifest_path(&manifest).ok();
     let config = match read_soldr_metadata(&manifest)?.lint {
         Some(table) => table.resolve()?,
@@ -596,11 +601,16 @@ pub fn read_soldr_metadata(cargo_toml_path: &Path) -> Result<SoldrMetadata, Sold
     // soldr#3378: this reader is now shared by `soldr prepare --target all`
     // and `soldr lint`'s declared-target resolution, so the error text no
     // longer names one specific caller.
-    let body = std::fs::read_to_string(cargo_toml_path).map_err(|e| {
-        SoldrError::Other(format!("soldr: read {}: {e}", cargo_toml_path.display()))
-    })?;
-    let parsed: CargoToml = toml::from_str(&body).map_err(|e| {
-        SoldrError::Other(format!("soldr: parse {}: {e}", cargo_toml_path.display()))
+    let body =
+        std::fs::read_to_string(cargo_toml_path).map_err(|source| SoldrError::ManifestRead {
+            kind: "Cargo.toml",
+            path: cargo_toml_path.to_path_buf(),
+            source,
+        })?;
+    let parsed: CargoToml = toml::from_str(&body).map_err(|error| SoldrError::ManifestParse {
+        kind: "Cargo.toml",
+        path: cargo_toml_path.to_path_buf(),
+        detail: error.to_string(),
     })?;
     // Workspace takes precedence; package-scoped metadata is fallback
     // for single-crate repos that don't declare a workspace table.
@@ -736,8 +746,7 @@ pub fn prefer_newer_global_from_cwd() -> bool {
 /// soldr source isn't mounted — no need for the explicit
 /// comma-separated 8-triple form the Dockerfile used to ship.
 pub fn resolve_all_targets() -> Result<Vec<String>, SoldrError> {
-    let cwd = std::env::current_dir()
-        .map_err(|e| SoldrError::Other(format!("soldr prepare: cwd: {e}")))?;
+    let cwd = std::env::current_dir()?;
 
     if let Some(manifest) = find_workspace_or_nearest_cargo_toml(&cwd) {
         let meta = read_soldr_metadata(&manifest)?;

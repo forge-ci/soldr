@@ -1,18 +1,21 @@
-//! Shrink-only ratchet for `SoldrError::Other(...)` across workspace crates
-//! (soldr#5136).
+//! Bidirectional shrink-only ratchet for `SoldrError::Other(...)` across
+//! workspace crates (soldr#5136, soldr#5549).
 //!
-//! `soldr-core` has migrated all 29 of its legacy `SoldrError::Other` sites to
-//! structured `SoldrError` variants and is pinned at `0`. Other crates carry
-//! exact per-crate ceilings that may only shrink as additional sites are
-//! migrated to structured variants.
+//! Ten of the twelve workspace crates (`soldr-agent`, `soldr-cache`,
+//! `soldr-cli-build`, `soldr-cli-diagnostics`, `soldr-cli-remote`,
+//! `soldr-core`, `soldr-daemon`, `soldr-nextest-wrapper`, `soldr-platform`,
+//! `soldr-ui`) are pinned at `0`. Remaining crates carry exact per-crate
+//! ceilings: the guard fails both when a crate exceeds its ceiling AND when a
+//! crate drops below its ceiling without lowering `MAX_OTHER_PER_CRATE`.
 
 use crate::common;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Per-crate ceilings for non-test `SoldrError::Other(` (and `Self::Other(` in
-/// `soldr-core`). Lower these numbers whenever sites are migrated; never raise
-/// them.
+/// Exact per-crate ceilings for non-test `SoldrError::Other(` (and
+/// `Self::Other(` in `soldr-core`). Lower these numbers whenever sites are
+/// migrated; never raise them. Stale ceilings (`actual < max_allowed`) fail
+/// the guard so slack cannot accumulate (soldr#5549).
 ///
 /// soldr#5500: replacing naive `body.find("#[cfg(test)]")` truncation with
 /// item-aware `strip_cfg_test_items` unmasked pre-existing production sites in
@@ -24,7 +27,7 @@ const MAX_OTHER_PER_CRATE: &[(&str, usize)] = &[
     ("soldr-agent", 0),
     ("soldr-cache", 0),
     ("soldr-cli", 803),
-    ("soldr-cli-build", 10),
+    ("soldr-cli-build", 0),
     ("soldr-cli-diagnostics", 0),
     ("soldr-cli-remote", 0),
     ("soldr-core", 0),
@@ -34,6 +37,39 @@ const MAX_OTHER_PER_CRATE: &[(&str, usize)] = &[
     ("soldr-platform", 0),
     ("soldr-ui", 0),
 ];
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct RatchetOutcome {
+    exceeded: Vec<String>,
+    stale: Vec<String>,
+}
+
+fn evaluate_ratchet(
+    actual_per_crate: &BTreeMap<String, usize>,
+    ceilings: &BTreeMap<&str, usize>,
+) -> RatchetOutcome {
+    let mut outcome = RatchetOutcome::default();
+    for (crate_name, &actual) in actual_per_crate {
+        let max_allowed = ceilings.get(crate_name.as_str()).copied().unwrap_or(0);
+        if actual > max_allowed {
+            outcome.exceeded.push(format!(
+                "  {crate_name}: found {actual} `SoldrError::Other(...)` sites (ceiling: {max_allowed})"
+            ));
+        } else if actual < max_allowed {
+            outcome.stale.push(format!(
+                "  {crate_name}: found {actual} `SoldrError::Other(...)` sites, below ceiling {max_allowed} — lower `(\"{crate_name}\", {max_allowed})` to `(\"{crate_name}\", {actual})` in MAX_OTHER_PER_CRATE"
+            ));
+        }
+    }
+    for (&crate_name, &max_allowed) in ceilings {
+        if !actual_per_crate.contains_key(crate_name) {
+            outcome.stale.push(format!(
+                "  {crate_name}: listed in MAX_OTHER_PER_CRATE (ceiling: {max_allowed}) but crate was not found under crates/ — remove the stale entry"
+            ));
+        }
+    }
+    outcome
+}
 
 fn collect_production_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -86,8 +122,7 @@ fn soldr_error_other_count_never_grows_and_soldr_core_stays_zero() {
         return;
     };
     let ceilings: BTreeMap<&str, usize> = MAX_OTHER_PER_CRATE.iter().copied().collect();
-    let mut seen_crates = 0usize;
-    let mut violations = Vec::new();
+    let mut actual_per_crate = BTreeMap::new();
 
     for entry in entries.flatten() {
         let crate_dir = entry.path();
@@ -101,7 +136,6 @@ fn soldr_error_other_count_never_grows_and_soldr_core_stays_zero() {
         let Some(crate_name) = crate_dir.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        seen_crates += 1;
         let mut files = Vec::new();
         collect_production_sources(&src_dir, &mut files);
         let actual: usize = files
@@ -114,23 +148,27 @@ fn soldr_error_other_count_never_grows_and_soldr_core_stays_zero() {
                     .map(|body| count_other_occurrences(&body, count_self))
             })
             .sum();
-        let max_allowed = ceilings.get(crate_name).copied().unwrap_or(0);
-        if actual > max_allowed {
-            violations.push(format!(
-                "  {crate_name}: found {actual} `SoldrError::Other(...)` sites (ceiling: {max_allowed})"
-            ));
-        }
+        actual_per_crate.insert(crate_name.to_owned(), actual);
     }
 
     assert!(
-        seen_crates >= 10,
-        "walker found only {seen_crates} crates; it is not reaching the workspace"
+        actual_per_crate.len() >= 10,
+        "walker found only {} crates; it is not reaching the workspace",
+        actual_per_crate.len()
     );
+    let outcome = evaluate_ratchet(&actual_per_crate, &ceilings);
     assert!(
-        violations.is_empty(),
+        outcome.exceeded.is_empty(),
         "`SoldrError::Other` shrink-only ratchet exceeded (soldr#5136):\n{}\n\n\
          Introduce or reuse a structured `SoldrError` variant instead of adding `SoldrError::Other`.",
-        violations.join("\n")
+        outcome.exceeded.join("\n")
+    );
+    assert!(
+        outcome.stale.is_empty(),
+        "`SoldrError::Other` bidirectional ratchet has stale ceilings (soldr#5549):\n{}\n\n\
+         Lower `MAX_OTHER_PER_CRATE` in `crates/soldr-cli/tests/guards/soldr_error_other_ratchet.rs` \
+         to the actual count so slack cannot accumulate.",
+        outcome.stale.join("\n")
     );
 }
 
@@ -155,4 +193,65 @@ fn counter_ignores_comments_and_cfg_test_sections() {
         }
     "#;
     assert_eq!(count_other_occurrences(snippet, true), 1);
+}
+
+#[test]
+fn evaluate_ratchet_enforces_both_exceeded_and_stale_ceilings() {
+    let ceilings: BTreeMap<&str, usize> = [
+        ("soldr-core", 0),
+        ("soldr-cli-build", 10),
+        ("soldr-fetch", 146),
+    ]
+    .into_iter()
+    .collect();
+
+    // Exact match passes both directions.
+    let exact: BTreeMap<String, usize> = [
+        ("soldr-core".into(), 0),
+        ("soldr-cli-build".into(), 10),
+        ("soldr-fetch".into(), 146),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        evaluate_ratchet(&exact, &ceilings),
+        RatchetOutcome::default()
+    );
+
+    // Exceeded ceiling (including unlisted crate with non-zero count) fails `exceeded`.
+    let grown: BTreeMap<String, usize> = [
+        ("soldr-core".into(), 1),
+        ("soldr-cli-build".into(), 10),
+        ("soldr-fetch".into(), 146),
+        ("soldr-new".into(), 2),
+    ]
+    .into_iter()
+    .collect();
+    let grown_outcome = evaluate_ratchet(&grown, &ceilings);
+    assert_eq!(grown_outcome.exceeded.len(), 2);
+    assert!(grown_outcome.stale.is_empty());
+    assert!(grown_outcome
+        .exceeded
+        .iter()
+        .any(|line| line.contains("soldr-core: found 1") && line.contains("ceiling: 0")));
+    assert!(grown_outcome
+        .exceeded
+        .iter()
+        .any(|line| line.contains("soldr-new: found 2") && line.contains("ceiling: 0")));
+
+    // Stale ceiling (`actual < max_allowed`) and missing crate fail `stale` with actionable hint.
+    let shrunk: BTreeMap<String, usize> = [("soldr-core".into(), 0), ("soldr-cli-build".into(), 0)]
+        .into_iter()
+        .collect();
+    let shrunk_outcome = evaluate_ratchet(&shrunk, &ceilings);
+    assert!(shrunk_outcome.exceeded.is_empty());
+    assert_eq!(shrunk_outcome.stale.len(), 2);
+    assert!(shrunk_outcome.stale.iter().any(|line| {
+        line.contains("soldr-cli-build")
+            && line.contains("lower `(\"soldr-cli-build\", 10)` to `(\"soldr-cli-build\", 0)`")
+    }));
+    assert!(shrunk_outcome
+        .stale
+        .iter()
+        .any(|line| { line.contains("soldr-fetch") && line.contains("remove the stale entry") }));
 }
