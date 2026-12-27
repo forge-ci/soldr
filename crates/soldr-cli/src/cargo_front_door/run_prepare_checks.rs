@@ -78,10 +78,7 @@ pub(super) fn run_pre_spawn_checks(
     // a cache setting.
     let capture_cargo_artifacts = build_like_cargo
         && !cargo_args_have_message_format(args)
-        && crate::core::EnvKey::SoldrEmbedPackedDwarf
-            .get_os()
-            .map(|value| crate::core::flag_value(&value.to_string_lossy()))
-            .unwrap_or(false);
+        && fresh_units::embeds_packed_dwarf();
     if capture_cargo_artifacts {
         // Cargo's JSON stream is line-oriented and preserves rendered
         // diagnostics in the message payload. It lets us build an exact

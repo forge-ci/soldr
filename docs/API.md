@@ -77,6 +77,25 @@ Current cache behavior:
   saved time and omits the staged profile. Archived raw compiler journals
   span the build interval and can include concurrent work. Use the archived
   session stats or `soldr logs show <id> --json` for scoped counts.
+- **`fresh_units`** (soldr#5211, for setup-soldr and other consumers of
+  `<soldr-root>/cache/zccache/logs/last-session-stats.json`): the number of
+  `compiler-artifact` units cargo reported up to date in that invocation. A
+  warm build over an existing target tree calls no rustc, so it shows
+  `hits: 0`, `misses: 0` and `fresh_units > 0`; treat that as warm, not as a
+  cache bypass. The compile journal carries the same number in a record
+  `{"event":"session_fresh_units","session_id":...,"fresh_units":N}`; records
+  with an `event` are not compiles.
+  - The field is **optional**. Its absence means unknown, never zero. It is
+    recorded for a successful `build`, `check`, `clippy` or `rustc` (and their
+    `b` / `c` aliases) with no `--message-format` or a `json` one, when caching
+    is on. It is absent for `test`, `run`, `bench`, `nextest`, `doc`,
+    `clippy --fix`, a human `--message-format`, `--porcelain`, `--debug`,
+    `SOLDR_EMBED_PACKED_DWARF`, and failed builds.
+  - Like the other fields in that file, it describes the last invocation that
+    finished, identified by `session_id`.
+  - To read it soldr adds `--message-format=json-render-diagnostics` to that
+    cargo run when the caller chose no format. Cargo still renders
+    diagnostics on stderr, and soldr keeps the JSON lines off stdout.
 - session logs and archived reports live under
   `<soldr-root>/cache/zccache/history/`; the embedded service's versioned
   state and compile journal live under

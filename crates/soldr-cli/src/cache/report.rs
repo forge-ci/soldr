@@ -44,6 +44,9 @@ pub(super) struct SessionStatsRecord {
     pub(super) time_saved_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) hit_rate: Option<f64>,
+    /// soldr#5211: units cargo reported up to date; absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) fresh_units: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) phase_profile: Option<PhaseProfileStats>,
     /// Verbatim pass-through for newer zccache `SessionStats` fields so

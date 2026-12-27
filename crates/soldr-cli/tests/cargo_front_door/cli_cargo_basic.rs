@@ -1038,11 +1038,8 @@ fn cargo_timeout_during_no_cache_retry_does_not_recurse() {
         "the no-cache retry must not recursively retry: {stderr}"
     );
     let log = fs::read_to_string(&log_path).expect("fake cargo log");
-    let build_invocations = log.lines().filter(|line| *line == "cargo build").count();
-    assert_eq!(
-        build_invocations, 2,
-        "expected the cached attempt and exactly one no-cache retry: {log}"
-    );
+    // The cached attempt, then exactly one no-cache retry.
+    assert_build_lines(&log, &[COUNTED_BUILD, "cargo build"]);
     let abort_log = fs::read_to_string(cache_root.join("logs/cargo-aborts.jsonl"))
         .expect("both timeout attempts should be logged");
     let records: Vec<Value> = abort_log
@@ -1106,11 +1103,8 @@ fn cargo_explicit_timeout_retry_can_be_disabled() {
         "retry opt-out must be honored: {stderr}"
     );
     let log = fs::read_to_string(&log_path).expect("fake cargo log");
-    assert_eq!(
-        log.lines().filter(|line| *line == "cargo build").count(),
-        1,
-        "retry opt-out must leave exactly one build attempt: {log}"
-    );
+    // The retry opt-out leaves exactly one build attempt.
+    assert_build_lines(&log, &[COUNTED_BUILD]);
     assert_startup_phases_in_order(
         &stderr,
         &[
@@ -1490,4 +1484,15 @@ fn cargo_front_door_respects_dev_debug_in_cargo_config_toml() {
         !stderr.contains("Cargo profile.dev.debug is unspecified"),
         "explicit .cargo/config.toml profile.dev.debug should suppress warning: {stderr}"
     );
+}
+
+/// The argv a cache-enabled `soldr cargo build` hands cargo (soldr#5211).
+const COUNTED_BUILD: &str = "cargo build --message-format=json-render-diagnostics";
+
+fn assert_build_lines(log: &str, expected: &[&str]) {
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|line| line.starts_with("cargo build"))
+        .collect();
+    assert_eq!(lines, expected, "{log}");
 }
