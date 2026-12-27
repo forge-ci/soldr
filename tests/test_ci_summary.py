@@ -7,6 +7,8 @@ import pytest
 import yaml
 from conftest import load_script_module
 
+from soldr._env import EnvKey
+
 ROOT = Path(__file__).parents[1]
 SUMMARY = load_script_module(ROOT / ".github/scripts/ci_summary.py", "ci_summary")
 SHA = "a" * 40
@@ -714,6 +716,31 @@ def test_cli_retries_stale_job_snapshot(tmp_path, monkeypatch, capsys, outcome):
         assert report["failures"] == [f"job 'Lint' concluded {outcome}"]
     else:
         assert report["success"]
+
+
+def test_failed_snapshot_without_job_id_links_the_current_attempt(
+    tmp_path, monkeypatch
+):
+    report_path = cli_environment(tmp_path, monkeypatch)
+    monkeypatch.setenv(EnvKey.GITHUB_EVENT_NAME.value, "merge_group")
+    monkeypatch.setenv(EnvKey.SELECTED_SHA.value, SHA)
+    monkeypatch.setenv(EnvKey.GITHUB_REPOSITORY.value, "example/fixture")
+    monkeypatch.setenv(EnvKey.GITHUB_RUN_ID.value, "123456")
+    monkeypatch.setenv(EnvKey.GITHUB_RUN_ATTEMPT.value, "2")
+    monkeypatch.setattr(
+        SUMMARY, "list_run_attempt_jobs", lambda *_: [_job("Lint", "failure")]
+    )
+    assert SUMMARY.main() == 1
+    match json.loads(report_path.read_text(encoding="utf-8")):
+        case {"failures": [str() as failure]}:
+            assert "job 'Lint' concluded failure" in failure
+            assert "job id unavailable" in failure
+            assert (
+                "https://github.com/example/fixture/actions/runs/123456/attempts/2"
+                in failure
+            )
+        case _:
+            pytest.fail("expected one actionable failure in the summary report")
 
 
 @pytest.mark.parametrize("conclusion", ["success", "failure", "cancelled"])
