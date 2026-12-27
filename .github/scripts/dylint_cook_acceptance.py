@@ -205,6 +205,8 @@ def _acceptance() -> int:  # noqa: C901
             "car" + "go",
             "--config",
             'build.rustflags=["--cfg","tokio_unstable"]',
+            "--config",
+            'profile.dev.debug="line-tables-only"',
             "build",
             "-p",
             "soldr-cli",

@@ -953,3 +953,37 @@ def test_push_skips_dell_offload_on_rust_unchanged_and_offloads_on_embedded_py(
     assert len(ran2) == 1, (
         "editing embedded src/soldr/_env.py must NOT skip Dell offload"
     )
+
+
+def test_evict_old_snapshots_skips_when_advisory_lock_is_busy(
+    tmp_path: Path,
+) -> None:
+    """soldr#5336, #5666: concurrent ./push must not rmtree snapshots while lock is held."""
+    push = _load_push()
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    dirs = []
+    for idx in range(4):
+        d = cache / f"sha-{idx:04d}"
+        d.mkdir()
+        os.utime(d, (1000 + idx, 1000 + idx))
+        dirs.append(d)
+    keep = cache / "sha-keep"
+    keep.mkdir()
+
+    lock_path = cache / ".evict.lock"
+    with lock_path.open("a+b") as holder:
+        assert push._try_acquire_nonblocking_lock(holder.fileno()) is True
+        try:
+            assert push._evict_old_snapshots(cache, keep) is False
+            for d in dirs:
+                assert d.is_dir(), f"{d.name} must not be deleted while lock is held"
+        finally:
+            push._release_advisory_lock(holder.fileno())
+
+    assert push._evict_old_snapshots(cache, keep) is True
+    assert keep.is_dir()
+    assert not dirs[0].exists()
+    assert not dirs[1].exists()
+    assert dirs[2].is_dir()
+    assert dirs[3].is_dir()

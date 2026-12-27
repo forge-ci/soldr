@@ -200,14 +200,16 @@ class TestReleasePlan:
         ("dry_run", "ref", "expected_sign", "expected_allow_unsigned"),
         [
             (False, "refs/heads/main", True, False),
-            (False, "refs/heads/feat/test", True, False),
             (True, "refs/heads/main", True, False),
-            (True, "refs/tags/v0.9.70", True, False),
+            (False, "refs/heads/feat/test", False, True),
+            (False, "refs/tags/v0.9.70", False, True),
+            (True, "refs/tags/v0.9.70", False, True),
             (True, "refs/heads/feat/dry-run", False, True),
             (True, "refs/pull/5396/merge", False, True),
+            (False, "refs/pull/5396/merge", False, True),
         ],
     )
-    def test_windows_signing_skips_only_non_main_dry_runs(
+    def test_windows_signing_skips_all_non_main_refs(
         self,
         dry_run: bool,
         ref: str,

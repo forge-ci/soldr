@@ -165,6 +165,81 @@ def _snapshot_cache(env: Mapping[str, str]) -> Path:
     return Path(base) / "soldr-push" / "gh-runner"
 
 
+def _try_acquire_nonblocking_lock(fd: int) -> bool:
+    """Acquire a non-blocking exclusive advisory file lock, or return False if busy."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _release_advisory_lock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        try:
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        return
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def _evict_old_snapshots(cache: Path, keep_snapshot: Path) -> bool:
+    """Evict old gh-runner snapshots under a non-blocking advisory lock (soldr#5336, #5666).
+
+    If another concurrent `./push` holds the eviction lock, skip eviction rather
+    than risking deleting a live sibling's snapshot. Returns True when eviction
+    ran and False when skipped because the lock was busy or unavailable.
+    """
+    lock_path = cache / ".evict.lock"
+    try:
+        lock_handle = lock_path.open("a+b")
+    except OSError:
+        return False
+    try:
+        fd = lock_handle.fileno()
+        if not _try_acquire_nonblocking_lock(fd):
+            return False
+        try:
+            candidates: list[tuple[float, Path]] = []
+            for entry in cache.iterdir():
+                if (
+                    entry.is_dir()
+                    and not entry.name.startswith(".")
+                    and entry != keep_snapshot
+                ):
+                    try:
+                        mtime = entry.stat().st_mtime
+                    except OSError:
+                        continue
+                    candidates.append((mtime, entry))
+            candidates.sort(key=lambda item: item[0])
+            for _, old in candidates[:-2]:
+                shutil.rmtree(old, ignore_errors=True)
+            return True
+        finally:
+            _release_advisory_lock(fd)
+    finally:
+        lock_handle.close()
+
+
 def fresh_remote_gate(
     worktree_gate: Path,
     env: Mapping[str, str],
@@ -202,6 +277,10 @@ def fresh_remote_gate(
     snapshot = cache / sha
     gate = snapshot / "scripts" / "remote-gate.py"
     if gate.is_file():
+        try:
+            os.utime(snapshot, None)
+        except OSError:
+            pass
         return gate
     cache.mkdir(parents=True, exist_ok=True)
     staging = cache / f".{sha}.{os.getpid()}"
@@ -229,15 +308,7 @@ def fresh_remote_gate(
                 file=sys.stderr,
             )
             return worktree_gate
-    for old in sorted(
-        (
-            p
-            for p in cache.iterdir()
-            if p.is_dir() and not p.name.startswith(".") and p != snapshot
-        ),
-        key=lambda p: p.stat().st_mtime,
-    )[:-2]:
-        shutil.rmtree(old, ignore_errors=True)
+    _evict_old_snapshots(cache, snapshot)
     return gate
 
 
