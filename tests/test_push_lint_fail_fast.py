@@ -14,8 +14,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _load_push_lint(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    # soldr#5555: isolate ambient push/remote env vars so unit tests cannot
+    # bypass the attest-plan mock and spawn a real `soldr lint` subprocess.
+    for key in (
+        "SOLDR_REMOTE_ONLY",
+        "SOLDR_PUSH_REQUIRE_ATTEST_PLAN",
+        "SOLDR_PUSH_LEGACY_FANOUT",
+        "SOLDR_PUSH_PYTHON_TESTS",
+    ):
+        monkeypatch.delenv(key, raising=False)
     mod = load_script_module(ROOT / "ci" / "push_lint.py", "soldr_push_lint_test")
     monkeypatch.setattr(mod, "soldr_supports_attest_plan", lambda _root: False)
+    monkeypatch.setattr(
+        mod.rust_attestation,
+        "can_use_rust_unchanged",
+        lambda *_args, **_kwargs: False,
+    )
+
+    def _forbid_subprocess(*args: object, **kwargs: object) -> Any:
+        raise AssertionError(
+            f"unexpected real subprocess.run in push_lint unit test: {args!r} {kwargs!r}"
+        )
+
+    monkeypatch.setattr(mod.subprocess, "run", _forbid_subprocess)
     return mod
 
 
@@ -86,6 +107,31 @@ def test_push_lint_runs_rust_after_fast_checks_pass(
     assert mod.run_lint("abc123", python_changed=True) == 0
     assert order[-1] == "rust"
     assert set(order[:2]) == {"guards", "python"}
+
+
+def test_push_lint_fail_fast_isolated_from_ambient_remote_and_attest_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """soldr#5555: ambient SOLDR_REMOTE_ONLY=1 / SOLDR_PUSH_REQUIRE_ATTEST_PLAN=1
+    must never bypass the mock and spawn a real host `soldr` subprocess."""
+    monkeypatch.setenv("SOLDR_REMOTE_ONLY", "1")
+    monkeypatch.setenv("SOLDR_PUSH_REQUIRE_ATTEST_PLAN", "1")
+    monkeypatch.setenv("SOLDR_PUSH_LEGACY_FANOUT", "0")
+    monkeypatch.setenv("SOLDR_PUSH_PYTHON_TESTS", "1")
+
+    mod = _load_push_lint(monkeypatch)
+    rust_calls: list[str] = []
+
+    monkeypatch.setattr(mod.local_gate, "main", lambda *_a, **_kw: 0)
+    monkeypatch.setattr(mod, "run_python_lint", lambda: 2)
+    monkeypatch.setattr(mod, "run_rust_lint", lambda: (rust_calls.append("rust"), 0)[1])
+
+    assert mod.run_lint("abc123", python_changed=True) == 2
+    assert rust_calls == []
+
+    monkeypatch.setattr(mod, "run_python_lint", lambda: 0)
+    assert mod.run_lint("abc123", python_changed=True) == 0
+    assert rust_calls == ["rust"]
 
 
 def test_local_gate_skips_exclusive_checks_after_parallel_failure(

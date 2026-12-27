@@ -60,6 +60,7 @@ fails -- as a bounded tail, with the complete output persisted under
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import secrets
@@ -120,6 +121,26 @@ class LaneSelector(Enum):
 
     ALL = "all"
     LINT = "lint"
+
+
+class GitHubEvent(Enum):
+    """Relevant GitHub Actions event categories for diff-ratchet selection."""
+
+    NONE = ""
+    PULL_REQUEST = "pull_request"
+    MERGE_GROUP = "merge_group"
+    OTHER = "other"
+
+
+def parse_github_event(raw: str) -> GitHubEvent:
+    stripped = raw.strip()
+    if not stripped:
+        return GitHubEvent.NONE
+    if stripped == "pull_request":
+        return GitHubEvent.PULL_REQUEST
+    if stripped == "merge_group":
+        return GitHubEvent.MERGE_GROUP
+    return GitHubEvent.OTHER
 
 
 # stringly: edge
@@ -288,12 +309,12 @@ def checks(base: str | None = None) -> list[Check]:
         Check("Raw env-access ratchet", script("env_access_ratchet.py"), Lane.GUARDS),
         # soldr#2493 — the 1000-line absolute ceiling for production sources.
         # Unlike the 1500-line ratchet above, this is a hard threshold: every
-        # production file under crates/*/src must be at or under 1000 lines.
+        # production file under crates/*/src must be at or under 1000 lines
+        # (whole-tree check; needs no base ref, soldr#5554).
         Check(
             "1000-line production ceiling",
             script("loc_ceiling.py"),
             Lane.GUARDS,
-            needs_base=True,
         ),
         # soldr#2753 — the `.proto` files are the documented source of truth for
         # the wire format, but soldr runs no prost-build, so nothing read them
@@ -1066,13 +1087,55 @@ def report_results(
     return NOT_APPLICABLE if results and len(skipped) == len(results) else 0
 
 
-def lint_base(base_ref: str | None, *, signed_main: bool) -> str | None:
-    if not signed_main:
+def _merge_group_base_sha() -> str | None:
+    """Resolve the merge-queue base SHA from BASE_SHA or GITHUB_EVENT_PATH (soldr#5554)."""
+    env_base = _env.get(EnvKey.BASE_SHA, "").strip()
+    if env_base:
+        return env_base
+    event_path = _env.get(EnvKey.GITHUB_EVENT_PATH, "").strip()
+    if not event_path:
+        return None
+    path = Path(event_path)
+    if not path.is_file():
+        return None
+    try:
+        payload: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    merge_group = cast(dict[str, object], payload).get("merge_group")
+    if not isinstance(merge_group, dict):
+        return None
+    base_sha = cast(dict[str, object], merge_group).get("base_sha")
+    if isinstance(base_sha, str) and base_sha.strip():
+        return base_sha.strip()
+    return None
+
+
+def lint_base(
+    base_ref: str | None,
+    *,
+    signed_main: bool,
+    event: GitHubEvent = GitHubEvent.NONE,
+) -> str | None:
+    if signed_main:
+        parent = run_captured(["git", "rev-parse", "HEAD^"])
+        if parent.returncode:
+            raise ValueError(parent.output.strip())
+        return parent.output.strip()
+    if base_ref is not None:
         return base_ref
-    parent = run_captured(["git", "rev-parse", "HEAD^"])
-    if parent.returncode:
-        raise ValueError(parent.output.strip())
-    return parent.output.strip()
+    if event is GitHubEvent.MERGE_GROUP:
+        # soldr#5554: never drop diff ratchets on merge_group; compare against
+        # the merge-queue base SHA (or HEAD^ fallback) before landing on main.
+        if merge_base := _merge_group_base_sha():
+            return merge_base
+        parent = run_captured(["git", "rev-parse", "HEAD^"])
+        if parent.returncode == 0 and parent.output.strip():
+            return parent.output.strip()
+        return "HEAD~1"
+    return None
 
 
 def _run_exclusive_checks(exclusive: list[Check], results: list[Result]) -> None:
@@ -1249,7 +1312,7 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
         return _prune_sandboxes()
 
     lane_selector = parse_lane_selector(cast(str, args.lane))
-    event = _env.get(EnvKey.GITHUB_EVENT_NAME, "")
+    event = parse_github_event(_env.get(EnvKey.GITHUB_EVENT_NAME, ""))
     hosted_attestation = lane_selector is LaneSelector.LINT and _env.flag(
         EnvKey.SOLDR_HOSTED_LINT_ATTESTATION
     )
@@ -1258,12 +1321,16 @@ def main(argv: list[str] | None = None, *, base_ref: str | None = None) -> int:
     )
     arg_base_ref = cast(str | None, args.base_ref)
     effective_base_ref = base_ref if base_ref is not None else arg_base_ref
-    base_ref = lint_base(effective_base_ref, signed_main=signed_main)
+    base_ref = lint_base(effective_base_ref, signed_main=signed_main, event=event)
     available = checks(base_ref) if base_ref else checks()
     selected = _select_lane_checks(
         available, lane_selector, include_rust=(hosted_attestation or signed_main)
     )
-    if base_ref is None and event and event != "pull_request":
+    if base_ref is None and event not in (
+        GitHubEvent.NONE,
+        GitHubEvent.PULL_REQUEST,
+        GitHubEvent.MERGE_GROUP,
+    ):
         selected = [c for c in selected if not c.needs_base]
     if cast(bool, args.list):
         for check in selected:

@@ -86,11 +86,17 @@ def test_ci_lint_ref_rejects_malformed_linter(tmp_path: Path) -> None:
 def test_lint_job_uses_the_standalone_lint_entrypoint() -> None:
     gate = tomllib.loads((ROOT / "local-gate.toml").read_text(encoding="utf-8"))["gate"]
     assert gate["mirrors"] == ["ci.yml:lint"]
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    workflow_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+        encoding="utf-8"
+    )
     assert (
         "run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint"
-        in workflow
+        in workflow_text
     )
+    workflow = yaml.safe_load(workflow_text)
+    steps = {step.get("name"): step for step in workflow["jobs"]["lint"]["steps"]}
+    local_gate_env = steps["Local gate (lint lane)"].get("env") or {}
+    assert local_gate_env.get("BASE_SHA") == "${{ github.event.merge_group.base_sha }}"
 
 
 def test_hosted_attestation_lints_with_source_built_soldr() -> None:
