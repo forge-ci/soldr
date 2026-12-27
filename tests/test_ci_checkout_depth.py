@@ -110,9 +110,24 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
         ".github/scripts/ci_mode.py",
         ".github/scripts/ci_path_policy.py",
         ".github/scripts/ci_plan.py",
+        ".github/scripts/verify_owner_attestation.py",
+        "ci/rust_attestation.py",
         *ENV_ADAPTER_FILES,
     }
     assert selector.get("sparse-checkout-cone-mode") is False
+
+    # soldr#5522: PR-only `.ci-head` checkout carries `*.py` strictly as data
+    # for the pinned PY-002/PY-003 scanner inside ci-mode.
+    head_step = next(
+        s for s in ci_mode_checkouts if s["with"].get("path") == ".ci-head"
+    )
+    assert head_step.get("if") == "${{ github.event_name == 'pull_request' }}"
+    head = head_step["with"]
+    assert head.get("ref") == "${{ github.event.pull_request.head.sha }}"
+    assert head.get("filter") == "blob:none"
+    assert head.get("persist-credentials") is False
+    assert head.get("sparse-checkout-cone-mode") is False
+    assert set(head["sparse-checkout"].splitlines()) == {"*.py", "!/_vender/zccache/"}
 
     # soldr#5442: path-selection is reduced to a zero-checkout PR-only compat
     # stub; ci-mode owns ci_path_policy.py via ci_plan.py without setup-uv.

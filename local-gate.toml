@@ -8,13 +8,14 @@ run = ["uv", "run", "--no-project", "--python", "3.13", "python", "ci/local_gate
 mirrors = ["ci.yml:lint"]
 setup-steps = ["Enlarge swap (OOM headroom)", "Install ripgrep", "Build Soldr for hosted attestation", "Probe forge environment", "Select persistent lint cache domain", "Shut down hosted lint Soldr daemon", "Release forge environment"]
 verify = "ci.yml:ci-mode"
-# Owner lint admission must run before ci-mode on owner PRs.
-# ci-pre must not wait on anything (zackees/ci.yml#23); path-selection is a
-# PR-only compat stub while base.sha's ci_summary.py still expects it (soldr#5442).
-# cancel-superseded (GEN-022, ci.yml#409) runs only on merge_group and must
-# run first. Runner routing (forge_route.py + merge-queue pool-select) lives
-# inside ci-mode itself (soldr#5442).
-verify-exempt = ["ci-pre", "owner-attestation", "path-selection", "cancel-superseded"]
+# PR Python policy and owner lint receipt verification live inside ci-mode
+# itself (soldr#5522) so ci-mode has zero `needs:` and no skipped ancestor can
+# transitively poison downstream CI lanes. ci-pre must not wait on anything
+# (zackees/ci.yml#23); path-selection is a PR-only compat stub while base.sha's
+# ci_summary.py still expects it (soldr#5442). cancel-superseded (GEN-022,
+# ci.yml#409) runs only on merge_group and must run first. Runner routing
+# (forge_route.py + merge-queue pool-select) lives inside ci-mode (soldr#5442).
+verify-exempt = ["ci-pre", "path-selection", "cancel-superseded"]
 mode = "enforce"
 
 # zackees/ci.yml#168 (GATE-005), soldr#3516: soldr's tests start soldr

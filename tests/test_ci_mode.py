@@ -39,8 +39,9 @@ def _job(name: str) -> str:
 
 def test_owner_attestation_controls_lint_and_is_required() -> None:
     job = _job("ci-mode")
-    assert "needs: owner-attestation" in job
-    assert "needs.owner-attestation.outputs.verified" in job
+    assert "needs:" not in job
+    assert "steps.verify.outputs.verified" in job
+    assert "verify_owner_attestation.py" in job
     assert "needs.ci-mode.outputs.run_lint == 'true'" in _job("lint")
     assert "ci_plan.py" in job
     assert "--gate-skip-lint" in job
@@ -76,19 +77,21 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
             [dependencies] if isinstance(dependencies, str) else dependencies
         )
 
-    assert {"lint", "build-linux-x64", "owner-attestation"} <= ancestors
+    assert {"lint", "build-linux-x64", "ci-mode"} <= ancestors
     assert not ancestors & {"lint-docs", "cancel-superseded"}
-    # soldr#5442: owner-attestation (owner receipts + PR PY-002/PY-003 scan)
-    # runs only on non-closed pull_request events (skipped on merge_group,
-    # push, schedule, and workflow_dispatch), while ci-mode allows a skipped
-    # owner-attestation without letting a failed PR admission pass through.
-    assert jobs["owner-attestation"].get("if") == (
-        "${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}"
+    # soldr#5522: PR Python policy (PY-002/PY-003) and owner lint receipt
+    # verification live inside root job `ci-mode` as conditional steps (zero
+    # `needs:` on `ci-mode`), eliminating transitive-skip poisoning on
+    # push/merge_group/schedule/workflow_dispatch.
+    assert "owner-attestation" not in jobs
+    ci_mode = jobs["ci-mode"]
+    assert "needs" not in ci_mode
+    assert ci_mode.get("if") == "${{ github.event.action != 'closed' }}"
+    verify_step = next(s for s in ci_mode["steps"] if s.get("id") == "verify")
+    assert verify_step["if"] == (
+        "${{ github.event_name == 'pull_request' && "
+        "github.event.pull_request.user.login == 'zackees' }}"
     )
-    assert jobs["ci-mode"].get("if") == (
-        "${{ !cancelled() && needs.owner-attestation.result != 'failure' }}"
-    )
-    assert jobs["owner-attestation"]["with"]["check-owner-attestation"] is True
     assert pre["if"] == "${{ inputs.check-owner-attestation }}"
     assert pre["steps"][-1]["if"] == (
         "${{ github.event_name == 'pull_request' && "
@@ -97,16 +100,15 @@ def test_full_required_lanes_have_no_attestation_only_ancestor() -> None:
 
 
 def test_preflight_collapse_and_parallel_merge_group_linux_x64() -> None:
-    """soldr#5442: merge_group skips owner-attestation & path-selection, folds
-    route into ci-mode, and starts Linux x64 in parallel with Lint."""
+    """soldr#5442, #5522: owner-attestation & route are folded into root job
+    ci-mode (no skipped ancestor), path-selection is skipped on merge_group,
+    and Linux x64 starts in parallel with Lint on merge_group."""
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    # owner-attestation is skipped on merge_group (requires pull_request).
-    assert (
-        jobs["owner-attestation"]["if"]
-        == "${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}"
-    )
+    # owner-attestation is folded into ci-mode (root job with zero needs).
+    assert "owner-attestation" not in jobs
+    assert "needs" not in jobs["ci-mode"]
     # path-selection is skipped on merge_group and never blocks downstream jobs.
     assert "github.event_name == 'pull_request'" in jobs["path-selection"]["if"]
     for downstream in ("lint-docs", "lint-pool", "lint", "build-linux-x64"):
@@ -246,7 +248,6 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         "lint-docs",
         # zackees/ci.yml#6: the cache janitor + budget verdict (ci-pre.yml).
         "ci-pre",
-        "owner-attestation",
         "python-tests",
         "signed-lint",
         # Just-in-time Lint lease selector (SEC-002 requires id-token: write on
@@ -830,9 +831,7 @@ def test_attestation_admission_reads_commit_trailers_not_cache_side_entries() ->
     assert "actions" not in job["permissions"]
     assert job["outputs"]["skip_lint"] == "${{ steps.plan.outputs.skip_lint }}"
     plan = next(step for step in job["steps"] if step.get("id") == "plan")
-    assert (
-        "needs.owner-attestation.outputs.verified" in plan["env"]["PLAN_OWNER_VERIFIED"]
-    )
+    assert "steps.verify.outputs.verified" in plan["env"]["PLAN_OWNER_VERIFIED"]
     gate = next(step for step in job["steps"] if step.get("id") == "gate")
     assert "ci_lint local-gate verify --repo . --trust --github-output" in gate["run"]
     checkout = job["steps"][0]

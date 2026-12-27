@@ -183,7 +183,6 @@ def test_merge_group_parallel_linux_x64_mq_requires_both_lint_and_mq_build():
         "build-linux-x64": {"result": "skipped"},
         "build-linux-x64-mq": {"result": "success"},
         "path-selection": {"result": "skipped"},
-        "owner-attestation": {"result": "skipped"},
     }
     assert check_real(green) == []
     assert "lint: failure" in check_real({**green, "lint": {"result": "failure"}})
