@@ -8,6 +8,7 @@
 //! compilation than for the CLI binary build and recompiles the whole
 //! dependency chain from scratch.
 
+use soldr_cli::core::{CommandEnvExt as _, EnvKey};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -37,6 +38,8 @@ impl BuildScope {
         match self {
             Self::CliBinary => &[
                 "tree",
+                "--color",
+                "never",
                 "--locked",
                 "--offline",
                 "-p",
@@ -50,6 +53,8 @@ impl BuildScope {
             ],
             Self::WorkspaceTests => &[
                 "tree",
+                "--color",
+                "never",
                 "--locked",
                 "--offline",
                 "--workspace",
@@ -226,6 +231,7 @@ fn resolve_graph(root: &Path, scope: BuildScope) -> ResolvedFeatureGraph {
     common::scrub_outer_soldr_env(&mut command);
     let output = command
         .current_dir(root)
+        .env_key(EnvKey::CargoTermColor, "never")
         .args(scope.cargo_tree_args())
         .output()
         .expect("run cargo tree");

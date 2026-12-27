@@ -8,6 +8,7 @@
 //! `smithay-client-toolkit`) stay completely outside the headless compile graph.
 
 use crate::common;
+use soldr_cli::core::{CommandEnvExt as _, EnvKey};
 use std::process::Command;
 
 const FORBIDDEN_HEADLESS_CRATES: &[&str] = &[
@@ -170,6 +171,8 @@ fn headless_cargo_tree_excludes_gui_vulkan_x11_wayland_crates() {
             "soldr-cli --no-default-features",
             vec![
                 "tree",
+                "--color",
+                "never",
                 "--locked",
                 "--offline",
                 "-p",
@@ -185,6 +188,8 @@ fn headless_cargo_tree_excludes_gui_vulkan_x11_wayland_crates() {
             "workspace --exclude soldr-ui --no-default-features",
             vec![
                 "tree",
+                "--color",
+                "never",
                 "--locked",
                 "--offline",
                 "--workspace",
@@ -206,6 +211,7 @@ fn headless_cargo_tree_excludes_gui_vulkan_x11_wayland_crates() {
         common::scrub_outer_soldr_env(&mut command);
         let output = command
             .current_dir(&root)
+            .env_key(EnvKey::CargoTermColor, "never")
             .args(&args)
             .output()
             .unwrap_or_else(|e| panic!("run cargo tree ({label}): {e}"));
