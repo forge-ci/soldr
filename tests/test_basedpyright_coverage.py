@@ -200,3 +200,71 @@ def test_promoted_strict_modules_pass_basedpyright_zero_errors_and_warnings() ->
     assert summary["filesAnalyzed"] == len(PROMOTED_STRICT_MODULES), payload
     assert summary["errorCount"] == 0, payload
     assert summary["warningCount"] == 0, payload
+
+
+def _extract_with_deps(argv: list[str] | tuple[str, ...]) -> list[str]:
+    deps: list[str] = []
+    idx = 0
+    while idx < len(argv):
+        if argv[idx] == "--with" and idx + 1 < len(argv):
+            dep = argv[idx + 1]
+            if not dep.startswith("basedpyright=="):
+                deps.append(dep)
+            idx += 2
+        else:
+            idx += 1
+    return deps
+
+
+def test_basedpyright_with_deps_lockstep_across_pyproject_local_gate_and_attest_steps() -> (
+    None
+):
+    """Prevent drift between `soldr lint python`, `ci/local_gate.py`, and `lint_attest_steps.rs` (soldr#5629)."""
+    pyproject = tomllib.loads(
+        (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    pyproject_with = (
+        pyproject.get("tool", {})
+        .get("soldr", {})
+        .get("lint", {})
+        .get("basedpyright", {})
+        .get("with")
+    )
+    assert isinstance(pyproject_with, list) and pyproject_with, (
+        "[tool.soldr.lint.basedpyright].with must declare basedpyright --with deps"
+    )
+
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT / "ci"))
+    import local_gate
+
+    bp_entries = [
+        argv
+        for name, argv in local_gate.PYTHON_LINT_CHECKS
+        if name == "Python types (basedpyright)"
+    ]
+    assert len(bp_entries) == 1
+    local_gate_with = _extract_with_deps(bp_entries[0])
+    assert pyproject_with == local_gate_with, (
+        f"pyproject.toml [tool.soldr.lint.basedpyright].with ({pyproject_with}) "
+        f"must match ci/local_gate.py basedpyright --with deps ({local_gate_with})"
+    )
+
+    attest_src = (
+        REPO_ROOT / "crates" / "soldr-cli" / "src" / "lint_attest_steps.rs"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        r'"python/all/basedpyright",\s*"basedpyright",\s*vec!\[(?P<body>.*?)\],',
+        attest_src,
+        re.DOTALL,
+    )
+    assert match is not None, (
+        "could not find python/all/basedpyright in lint_attest_steps.rs"
+    )
+    attest_tokens = re.findall(r'"([^"]+)"\.into\(\)', match.group("body"))
+    attest_with = _extract_with_deps(attest_tokens)
+    assert pyproject_with == attest_with, (
+        f"pyproject.toml [tool.soldr.lint.basedpyright].with ({pyproject_with}) "
+        f"must match lint_attest_steps.rs python/all/basedpyright --with deps ({attest_with})"
+    )
