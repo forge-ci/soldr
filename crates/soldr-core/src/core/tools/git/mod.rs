@@ -8,6 +8,10 @@
 //! command's exit code. Callers branch on `None` / `false` and either
 //! emit a sharing-disabled warning or quietly skip the indexing step.
 
+mod checkout;
+mod checkout_manifest;
+pub use checkout::{RemoteUrl, ShallowCheckout};
+
 mod manifest;
 use manifest::Request;
 pub use manifest::{GitOptions, OptionalLocks, ProbeDeadline, ReplaceObjects, RepositoryTrust};

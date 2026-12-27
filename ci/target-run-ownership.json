@@ -231,6 +231,7 @@
         "env_registry_guard",
         "feature_unification_guard",
         "headless_ui_decoupling",
+        "indirect_launch_guard",
         "isolated_daemon_readiness_diagnostics",
         "msrv_doc_matches_manifest",
         "multicall_bin_layout",
@@ -243,7 +244,8 @@
         "runtime_alias_identity",
         "soldr_error_other_ratchet",
         "static_liblzma",
-        "target_hygiene"
+        "target_hygiene",
+        "tool_manifest_guard"
       ],
       "disposition": "native-linux-once",
       "reason": "Repository guards read source files or launch fixture commands to enforce platform-independent policy and should run once in canonical validation."

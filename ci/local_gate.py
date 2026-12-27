@@ -401,6 +401,14 @@ def checks(base: str | None = None) -> list[Check]:
         # is routed through a sanctioned module or allowlisted with a
         # justification. Complements the soldr-daemon dylint boundary.
         Check("Spawn-path guard", script("spawn_path_guard.py"), Lane.GUARDS),
+        # soldr#5521/#5524 — inventory & bidirectional zero-slack ratchet for
+        # indirect process launches (Rust + Python), residual raw `git` sites
+        # (#5512), and the ToolManifest boundary under core/tools/.
+        Check(
+            "Indirect-launch & ToolManifest guard",
+            script("indirect_launch_ratchet.py"),
+            Lane.GUARDS,
+        ),
         # soldr#4847 -- a toolchain install outside soldr in a workflow,
         # Dockerfile or shell script fails here by name until it goes through
         # soldr or is allowlisted with the reason it cannot.

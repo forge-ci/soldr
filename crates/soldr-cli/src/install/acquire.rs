@@ -209,41 +209,21 @@ pub(super) fn acquire_shallow_clone(
         Ref::Rev(rev) => rev.as_str(),
         _ => "HEAD",
     };
-    let steps: Vec<Vec<std::ffi::OsString>> = vec![
-        vec!["init".into(), "-q".into(), checkout.clone().into()],
-        vec![
-            "-C".into(),
-            checkout.clone().into(),
-            "fetch".into(),
-            "--depth".into(),
-            "1".into(),
-            clone_url.into(),
-            sha.into(),
-        ],
-        vec![
-            "-C".into(),
-            checkout.clone().into(),
-            "checkout".into(),
-            "-q".into(),
-            "--detach".into(),
-            "FETCH_HEAD".into(),
-        ],
-    ];
-    for args in steps {
-        let mut command =
-            crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe)
-                .into_command();
-        command.args(&args);
-        let status =
-            crate::platform::wait::status_for(&mut command, crate::platform::wait::LONG_CHILD)
-                .map_err(|e| SoldrError::Other(format!("install: failed to spawn git: {e}")))?;
-        if !status.success() {
+    let (remote_url, rev) = crate::core::tools::git::RemoteUrl::parse(clone_url)
+        .and_then(|url| Ok((url, crate::core::tools::git::Revision::parse(sha)?)))
+        .map_err(|e| {
+            SoldrError::Other(format!(
+                "install: invalid git source {clone_url}@{sha}: {e}"
+            ))
+        })?;
+    crate::core::tools::git::ShallowCheckout::new(&checkout)
+        .fetch_and_detach(remote_url, rev)
+        .map_err(|e| {
             // Dropping `slot` removes the unpublished staging dir.
-            return Err(SoldrError::Other(format!(
-                "install: git {args:?} for {clone_url} failed with status {status}"
-            )));
-        }
-    }
+            SoldrError::Other(format!(
+                "install: shallow git checkout of {clone_url}@{sha} failed: {e}"
+            ))
+        })?;
 
     Ok(slot.publish()?.join("checkout"))
 }

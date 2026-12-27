@@ -18,6 +18,7 @@ use crate::{
     ban_raw_process_creation, ban_raw_std_env_consts_cmp, ban_raw_sync_primitive,
     ban_raw_target_triple_string_ops, ban_sqlite_open_in_loop,
     ban_stringly_closed_set_struct_field, ban_swallowed_child_stdio,
+    ban_tool_argv_outside_manifest,
 };
 
 /// Every lint the merged pass emits. `register_lints` registers exactly this
@@ -43,6 +44,7 @@ pub(crate) fn late_lints() -> LintVec {
         ban_swallowed_child_stdio::BAN_SWALLOWED_CHILD_STDIO,
         ban_sqlite_open_in_loop::BAN_SQLITE_OPEN_IN_LOOP,
         ban_stringly_closed_set_struct_field::BAN_STRINGLY_CLOSED_SET_STRUCT_FIELD,
+        ban_tool_argv_outside_manifest::BAN_TOOL_ARGV_OUTSIDE_MANIFEST,
     ]
 }
 
@@ -138,6 +140,7 @@ impl<'tcx> LateLintPass<'tcx> for SoldrLatePass {
         ban_raw_target_triple_string_ops::check_expr(&ctx);
         ban_swallowed_child_stdio::check_expr(&ctx);
         ban_sqlite_open_in_loop::check_expr(&ctx);
+        ban_tool_argv_outside_manifest::check_expr(&ctx);
     }
 
     fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
@@ -196,6 +199,7 @@ const LATE_LINT_MODULES: &[&str] = &[
     "ban_sqlite_open_in_loop",
     "ban_stringly_closed_set_struct_field",
     "ban_swallowed_child_stdio",
+    "ban_tool_argv_outside_manifest",
 ];
 
 /// A lint left out of the merged pass is registered nowhere, so its UI tests
