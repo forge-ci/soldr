@@ -4,18 +4,20 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
 use kernal_api::hash::Sha256Hasher;
 use kernal_api::rt::tokio::runtime::Handle;
+use kernal_api::rt::tokio::task::AbortHandle;
 
 use crate::core::SoldrError;
 use crate::fetch::extract_cache;
 use crate::fetch::manifest_lookup::{
     copy_and_hash, get_or_fetch, AssetTransport, ManifestEntry, ManifestIndex,
 };
-use crate::platform::wait::{block_on_handle_for, LONG_CHILD};
+use crate::platform::sync::Mutex;
+use crate::platform::wait::LONG_CHILD;
 
 use super::super::DIRECT_ONLY;
 use super::stats::StatsPersister;
@@ -23,9 +25,18 @@ use super::{quota, store, ProxyStats};
 
 const QUEUE_DEPTH: usize = 64;
 
+#[derive(Debug)]
+enum CatalogueFetch {
+    Ready(ArchiveIndex),
+    TimedOut,
+    Shutdown,
+}
+
 pub(super) struct TreeWorker {
-    sender: mpsc::SyncSender<(PathBuf, String)>,
+    sender: Option<mpsc::SyncSender<(PathBuf, String)>>,
     stats: Arc<ProxyStats>,
+    shutdown: Arc<AtomicBool>,
+    inflight_fetch: Arc<Mutex<Option<AbortHandle>>>,
 }
 
 impl TreeWorker {
@@ -37,24 +48,33 @@ impl TreeWorker {
         let (sender, jobs) = mpsc::sync_channel::<(PathBuf, String)>(QUEUE_DEPTH);
         let runtime = Handle::current();
         let counters = Arc::clone(&stats);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let inflight_fetch = Arc::new(Mutex::new(None));
+        let worker_shutdown = Arc::clone(&shutdown);
+        let worker_fetch = Arc::clone(&inflight_fetch);
         std::thread::Builder::new()
             .name("soldr-tree-extract".into())
             .spawn(move || {
                 crate::platform::process::lower_current_thread_priority();
-                let mut catalogue = None;
+                let mut catalogue: Option<ArchiveIndex> = None;
                 let mut attempted = HashSet::new();
                 for (cache, digest) in jobs {
-                    let archives = catalogue.get_or_insert_with(|| {
-                        block_on_handle_for(
-                            &runtime,
-                            DIRECT_ONLY.scope((), get_or_fetch()),
-                            LONG_CHILD,
-                        )
-                        .map(|index| index_archives(&index))
-                        .unwrap_or_default()
-                    });
+                    if worker_shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let archives = match catalogue.as_ref() {
+                        Some(archives) => archives,
+                        None => match fetch_archives(&runtime, &worker_shutdown, &worker_fetch) {
+                            CatalogueFetch::Ready(archives) => catalogue.insert(archives),
+                            CatalogueFetch::TimedOut => catalogue.insert(ArchiveIndex::new()),
+                            CatalogueFetch::Shutdown => break,
+                        },
+                    };
                     if let Some(entries) = archives.get(&digest) {
                         for entry in entries {
+                            if worker_shutdown.load(Ordering::Acquire) {
+                                return;
+                            }
                             populate(
                                 &root,
                                 &cache,
@@ -67,19 +87,101 @@ impl TreeWorker {
                     }
                 }
             })?;
-        Ok(Self { sender, stats })
+        Ok(Self {
+            sender: Some(sender),
+            stats,
+            shutdown,
+            inflight_fetch,
+        })
     }
 
     pub(super) fn enqueue(&self, cache: &Path, digest: &str) {
-        if self
-            .sender
-            .try_send((cache.to_path_buf(), digest.to_owned()))
-            .is_err()
-        {
+        let sent = self.sender.as_ref().is_some_and(|sender| {
+            sender
+                .try_send((cache.to_path_buf(), digest.to_owned()))
+                .is_ok()
+        });
+        if !sent {
             self.stats
                 .tree_extract_dropped
                 .fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+impl Drop for TreeWorker {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(abort) = self.inflight_fetch.lock().take() {
+            abort.abort();
+        }
+        drop(self.sender.take());
+    }
+}
+
+fn fetch_archives(
+    runtime: &Handle,
+    shutdown: &AtomicBool,
+    inflight_fetch: &Mutex<Option<AbortHandle>>,
+) -> CatalogueFetch {
+    fetch_archives_with(runtime, shutdown, inflight_fetch, || {
+        DIRECT_ONLY.scope((), get_or_fetch())
+    })
+}
+
+fn fetch_archives_with<F>(
+    runtime: &Handle,
+    shutdown: &AtomicBool,
+    inflight_fetch: &Mutex<Option<AbortHandle>>,
+    load: impl FnOnce() -> F,
+) -> CatalogueFetch
+where
+    F: std::future::Future<Output = Arc<ManifestIndex>> + Send + 'static,
+{
+    if shutdown.load(Ordering::Acquire) {
+        return CatalogueFetch::Shutdown;
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    // Run the catalogue lookup as a runtime-owned task rather than calling
+    // `Handle::block_on` from this background OS thread (soldr#5501). Tokio
+    // cancels spawned tasks before tearing down its time/IO drivers, avoiding
+    // "A Tokio 1.x context was found, but it is being shutdown." panics on
+    // teardown while allowing `TreeWorker::drop` to abort an in-flight lookup
+    // immediately without blocking the dropping runtime thread.
+    let task = runtime.spawn({
+        let future = load();
+        async move {
+            let index = future.await;
+            let _ = tx.send(index);
+        }
+    });
+    let abort = task.abort_handle();
+    {
+        let mut slot = inflight_fetch.lock();
+        if shutdown.load(Ordering::Acquire) {
+            abort.abort();
+            return CatalogueFetch::Shutdown;
+        }
+        *slot = Some(abort.clone());
+    }
+    struct ClearFetch<'a> {
+        slot: &'a Mutex<Option<AbortHandle>>,
+        abort: AbortHandle,
+    }
+    impl Drop for ClearFetch<'_> {
+        fn drop(&mut self) {
+            *self.slot.lock() = None;
+            self.abort.abort();
+        }
+    }
+    let _clear = ClearFetch {
+        slot: inflight_fetch,
+        abort,
+    };
+    match rx.recv_timeout(LONG_CHILD) {
+        Ok(index) => CatalogueFetch::Ready(index_archives(&index)),
+        Err(mpsc::RecvTimeoutError::Timeout) => CatalogueFetch::TimedOut,
+        Err(mpsc::RecvTimeoutError::Disconnected) => CatalogueFetch::Shutdown,
     }
 }
 
@@ -227,5 +329,46 @@ mod tests {
         assert!(!report.busy);
         assert_eq!(report.evicted, [entry.sha256]);
         assert!(!blob.exists());
+    }
+
+    #[test]
+    fn runtime_teardown_cancels_inflight_catalogue_fetch_without_panic() {
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let handle = runtime.handle().clone();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let inflight_fetch = Arc::new(Mutex::new(None));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+
+        let worker_shutdown = Arc::clone(&shutdown);
+        let worker_fetch = Arc::clone(&inflight_fetch);
+        let worker = std::thread::spawn(move || {
+            fetch_archives_with(
+                &handle,
+                &worker_shutdown,
+                &worker_fetch,
+                move || async move {
+                    let _ = started_tx.send(());
+                    kernal_api::rt::tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    Arc::new(ManifestIndex::empty())
+                },
+            )
+        });
+
+        // Drive the current_thread runtime just long enough for the spawned
+        // catalogue task to register its timer, then drop the runtime directly.
+        runtime.block_on(async {
+            while started_rx.try_recv().is_err() {
+                kernal_api::rt::tokio::task::yield_now().await;
+            }
+        });
+        drop(runtime);
+
+        let outcome = worker
+            .join()
+            .expect("tree worker must not panic on Tokio shutdown");
+        assert!(matches!(outcome, CatalogueFetch::Shutdown));
     }
 }

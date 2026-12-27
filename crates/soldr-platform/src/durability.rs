@@ -118,6 +118,25 @@ impl AsyncFlushHandle {
         }
     }
 
+    /// Trigger an asynchronous background drain without blocking the caller.
+    pub fn schedule_background(&self) {
+        let should_request = {
+            let mut pending = self.pending.lock();
+            if pending.paths.is_empty() || pending.background_requested {
+                false
+            } else {
+                pending.background_requested = true;
+                true
+            }
+        };
+        if should_request {
+            if let Err(error) = self.request_flush(FlushRequest::Background) {
+                self.pending.lock().background_requested = false;
+                eprintln!("soldr: could not schedule a deferred durability drain: {error}");
+            }
+        }
+    }
+
     /// Wait for writes recorded before this barrier.
     pub fn flush_blocking(&self, timeout: Duration) -> io::Result<()> {
         let (ack, reply) = mpsc::sync_channel(1);
@@ -306,6 +325,18 @@ impl Drop for FlushGuard {
         if !self.armed {
             return;
         }
+        if kernal_api::rt::tokio::runtime::Handle::try_current().is_ok() {
+            // Never block a Tokio runtime thread (especially a `current_thread`
+            // executor) on synchronous `fsync()` barriers when a guarded async
+            // owner is aborted or dropped without calling `shutdown().await`
+            // (soldr#5501). Queue a non-blocking background drain instead;
+            // process-level sync `FlushGuard`s outside the runtime still drain
+            // synchronously.
+            if let Some(handle) = PROCESS_FLUSH.get() {
+                handle.schedule_background();
+            }
+            return;
+        }
         if let Err(error) = flush_process_blocking() {
             eprintln!("soldr: deferred durability drain failed: {error}");
         }
@@ -360,5 +391,27 @@ mod tests {
         assert!(handle.worker.lock().is_some());
         handle.flush_blocking(FLUSH_BUDGET).unwrap();
         assert!(handle.pending.lock().paths.is_empty());
+    }
+
+    #[test]
+    fn flush_guard_drop_inside_tokio_runtime_does_not_block_executor() {
+        let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let file = dir.path().join("blob");
+        std::fs::write(&file, b"payload").unwrap();
+        let handle = AsyncFlushHandle::default();
+        handle.record(&file);
+        handle.schedule_background();
+        assert!(handle.worker.lock().is_some());
+        handle.flush_blocking(FLUSH_BUDGET).unwrap();
+        assert!(handle.pending.lock().paths.is_empty());
+
+        let runtime = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let guard = FlushGuard::default();
+            drop(guard);
+        });
     }
 }
