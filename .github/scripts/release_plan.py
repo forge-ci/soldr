@@ -1441,6 +1441,7 @@ def _eval_pre_smoke(inp: GateInputs, run_url: str) -> GateEvaluation:
         and inp.result("prepare") is JobResult.SUCCESS
         and inp.result("full_ci_gate") is JobResult.SUCCESS
         and _build_artifact_ready(inp.result("build"), plan.promote_run_id)
+        and _build_artifact_ready(inp.result("build_sdist"), plan.promote_run_id)
     )
     diag = (
         _allowed_flag_diag(

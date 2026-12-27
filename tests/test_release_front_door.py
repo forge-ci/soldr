@@ -26,9 +26,20 @@ class Job:
     name: str
     status: str = "completed"
     conclusion: str = "success"
+    started_at: str | None = None
+    completed_at: str | None = None
 
     def to_json(self) -> dict:
-        return {"name": self.name, "status": self.status, "conclusion": self.conclusion}
+        payload = {
+            "name": self.name,
+            "status": self.status,
+            "conclusion": self.conclusion,
+        }
+        if self.started_at is not None:
+            payload["started_at"] = self.started_at
+        if self.completed_at is not None:
+            payload["completed_at"] = self.completed_at
+        return payload
 
 
 @dataclass(frozen=True)
@@ -52,6 +63,15 @@ class GhRun:
         }
 
 
+@dataclass(frozen=True)
+class FakeIssue:
+    number: int
+    title: str
+
+    def to_json(self) -> dict:
+        return {"number": self.number, "title": self.title}
+
+
 @dataclass
 class FakeGit:
     """Answers git/gh calls from a scripted repository state."""
@@ -59,10 +79,14 @@ class FakeGit:
     ancestor: bool = True
     tag_sha: str | None = None
     ci_runs: list[GhRun] = field(default_factory=list)
+    main_push_runs: list[GhRun] = field(
+        default_factory=lambda: [GhRun(101, "main push", "completed", "success")]
+    )
     open_attempt: int | None = None
+    competing_attempts: list[FakeIssue] = field(default_factory=list)
     calls: list[list[str]] = field(default_factory=list)
 
-    def __call__(self, argv: Sequence[str]) -> subprocess.CompletedProcess:
+    def __call__(self, argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
         args = list(argv)
         self.calls.append(args)
         out, code = "", 0
@@ -73,20 +97,51 @@ class FakeGit:
         elif args[:2] == ["git", "ls-remote"]:
             out = f"{self.tag_sha}\trefs/tags/v1.2.3\n" if self.tag_sha else ""
         elif args[:3] == ["gh", "run", "list"]:
-            out = json.dumps([row.to_json() for row in self.ci_runs])
+            if "--event" in args and args[args.index("--event") + 1] == "push":
+                out = json.dumps([row.to_json() for row in self.main_push_runs])
+            else:
+                out = json.dumps([row.to_json() for row in self.ci_runs])
         elif args[:3] == ["gh", "run", "view"]:
             row = next(r for r in self.ci_runs if r.run_id == int(args[3]))
             out = json.dumps({"jobs": [job.to_json() for job in row.jobs]})
         elif args[:3] == ["gh", "issue", "list"]:
-            title = f"release attempt v1.2.3 @ {SHA[:12]}"
-            rows = [{"number": self.open_attempt, "title": title}]
-            out = json.dumps(rows if self.open_attempt else [])
+            issues = list(self.competing_attempts)
+            if self.open_attempt:
+                issues.append(
+                    FakeIssue(
+                        self.open_attempt,
+                        f"release attempt v1.2.3 @ {SHA[:12]}",
+                    )
+                )
+            out = json.dumps([item.to_json() for item in issues])
         elif args[:3] == ["gh", "issue", "create"]:
             out = "https://github.com/forge-ci/soldr/issues/4242\n"
         return subprocess.CompletedProcess(args, code, out, "")
 
     def dispatched(self) -> list[list[str]]:
         return [c for c in self.calls if c[:3] == ["gh", "workflow", "run"]]
+
+
+def _healthy_probes(
+    *,
+    pypi_bytes: int = 1_000_000_000,
+    pypi_versions: tuple[str, ...] = ("1.2.2",),
+    npm_versions: frozenset[str] = frozenset({"1.2.2"}),
+):
+    releases = {
+        ver: [{"filename": f"soldr-{ver}.whl", "size": pypi_bytes}]
+        for ver in pypi_versions
+    }
+    return REL.PreflightProbes(
+        fetch_pypi_project=lambda _project: {"releases": releases},
+        fetch_npm_versions=lambda _pkg: npm_versions,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _mock_registry_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep unit tests deterministic and offline by default."""
+    monkeypatch.setattr(REL, "DEFAULT_PROBES", _healthy_probes())
 
 
 def ci_run(
@@ -322,3 +377,153 @@ def test_release_scripts_default_github_repo_to_forge_ci_soldr() -> None:
         assert '"forge-ci/soldr"' in text, (
             f"missing forge-ci/soldr default in {path.name}"
         )
+
+
+def test_preflight_refuses_low_pypi_headroom_and_skip_preflight_bypasses(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    git = FakeGit()
+    tight_probes = _healthy_probes(pypi_bytes=9_850_000_000)
+    assert REL.main(["start", "--sha", SHA], run=git, probes=tight_probes) == 1
+    assert not git.dispatched()
+    assert "pypi-prune/SKILL.md" in capsys.readouterr().err
+
+    git_skip = FakeGit()
+    assert (
+        REL.main(
+            ["start", "--sha", SHA, "--skip-preflight"],
+            run=git_skip,
+            probes=tight_probes,
+        )
+        == 0
+    )
+    assert git_skip.dispatched()[0][3] == "ci.yml"
+
+
+def test_preflight_refuses_pypi_or_npm_version_collision_when_tag_absent(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    git_pypi = FakeGit(tag_sha=None)
+    assert (
+        REL.main(
+            ["start", "--sha", SHA],
+            run=git_pypi,
+            probes=_healthy_probes(pypi_versions=("1.2.3",)),
+        )
+        == 1
+    )
+    assert not git_pypi.dispatched()
+    assert "already published on PyPI" in capsys.readouterr().err
+
+    git_npm = FakeGit(tag_sha=None)
+    assert (
+        REL.main(
+            ["start", "--sha", SHA],
+            run=git_npm,
+            probes=_healthy_probes(npm_versions=frozenset({"1.2.3"})),
+        )
+        == 1
+    )
+    assert not git_npm.dispatched()
+    assert "already published on npm" in capsys.readouterr().err
+
+    # When tag exists at the exact same SHA (resuming partial release),
+    # existing PyPI/npm versions must NOT block resume.
+    git_resume = FakeGit(
+        tag_sha=SHA,
+        ci_runs=[ci_run(8, "completed", "success")],
+    )
+    assert (
+        REL.main(
+            ["start", "--sha", SHA],
+            run=git_resume,
+            probes=_healthy_probes(
+                pypi_versions=("1.2.3",), npm_versions=frozenset({"1.2.3"})
+            ),
+        )
+        == 0
+    )
+    assert git_resume.dispatched()[0][3] == "auto-release.yml"
+
+
+def test_preflight_refuses_red_main_unless_allow_red_main(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    red_main = [GhRun(505, "push main", "completed", "failure")]
+    git = FakeGit(main_push_runs=red_main)
+    assert REL.main(["start", "--sha", SHA], run=git) == 1
+    assert not git.dispatched()
+    assert "505" in capsys.readouterr().err
+
+    git_override = FakeGit(main_push_runs=red_main)
+    assert REL.main(["start", "--sha", SHA, "--allow-red-main"], run=git_override) == 0
+    assert git_override.dispatched()[0][3] == "ci.yml"
+
+
+def test_competing_open_attempt_refuses_unless_supersede_closes_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    competing = [FakeIssue(9001, f"release attempt v1.2.3 @ {OTHER[:12]}")]
+    git = FakeGit(competing_attempts=competing)
+    assert REL.main(["start", "--sha", SHA], run=git) == 1
+    assert not git.dispatched()
+    assert "#9001" in capsys.readouterr().err
+
+    git_sup = FakeGit(competing_attempts=competing)
+    assert REL.main(["start", "--sha", SHA, "--supersede"], run=git_sup) == 0
+    closes = [c for c in git_sup.calls if c[:3] == ["gh", "issue", "close"]]
+    assert len(closes) == 1 and closes[0][3] == "9001"
+    assert git_sup.dispatched()[0][3] == "ci.yml"
+
+
+def test_ci_run_past_6h_with_active_in_progress_job_is_not_dead() -> None:
+    old = (NOW - timedelta(hours=7)).isoformat()
+    recent_start = (NOW - timedelta(minutes=20)).isoformat()
+    jobs = (
+        Job("CI mode", "completed", "success", completed_at=recent_start),
+        Job("E2E macOS arm64", "in_progress", "", started_at=recent_start),
+    )
+    git = FakeGit(ci_runs=[ci_run(77, "in_progress", jobs=jobs, created_at=old)])
+    plan = REL.plan_start(SHA, git, now=NOW)
+    assert (plan.action, plan.detail) == (REL.PlanAction.WAIT_FOR_CI, "77")
+
+    # Even if no job is in_progress yet, recent completion activity keeps it alive.
+    queued_recent = (
+        Job("CI mode", "completed", "success", completed_at=recent_start),
+        Job("E2E macOS arm64", "queued", ""),
+    )
+    git_recent = FakeGit(
+        ci_runs=[ci_run(78, "in_progress", jobs=queued_recent, created_at=old)]
+    )
+    assert REL.plan_start(SHA, git_recent, now=NOW).action is REL.PlanAction.WAIT_FOR_CI
+
+    # If the single in_progress job itself started > 6h ago, treat it as hung/dead.
+    hung_start = (NOW - timedelta(hours=6, minutes=15)).isoformat()
+    hung_jobs = (Job("E2E macOS arm64", "in_progress", "", started_at=hung_start),)
+    git_hung = FakeGit(
+        ci_runs=[ci_run(79, "in_progress", jobs=hung_jobs, created_at=old)]
+    )
+    assert REL.plan_start(SHA, git_hung, now=NOW).action is REL.PlanAction.DISPATCH_CI
+
+
+def test_start_forwards_macos_arm64_runner_and_promote_run_id() -> None:
+    git = FakeGit(ci_runs=[ci_run(8, "completed", "success")])
+    assert (
+        REL.main(
+            [
+                "start",
+                "--sha",
+                SHA,
+                "--macos-arm64-runner",
+                "macos-15-large",
+                "--promote-run-id",
+                "555555",
+            ],
+            run=git,
+        )
+        == 0
+    )
+    (call,) = git.dispatched()
+    assert call[3] == "auto-release.yml"
+    assert "macos_arm64_runner=macos-15-large" in call
+    assert "promote_run_id=555555" in call

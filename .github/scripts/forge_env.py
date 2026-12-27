@@ -225,6 +225,25 @@ class JobStatus(Enum):
     OTHER = "other"
 
 
+class GitHubEvent(Enum):
+    PUSH = "push"
+    PULL_REQUEST = "pull_request"
+    PULL_REQUEST_TARGET = "pull_request_target"
+    WORKFLOW_DISPATCH = "workflow_dispatch"
+    MERGE_GROUP = "merge_group"
+    SCHEDULE = "schedule"
+    OTHER = "other"
+
+
+# stringly: edge
+def parse_github_event(raw: str) -> GitHubEvent:
+    cleaned = raw.strip().lower()
+    for member in GitHubEvent:
+        if member is not GitHubEvent.OTHER and member.value == cleaned:
+            return member
+    return GitHubEvent.OTHER
+
+
 # stringly: edge
 def parse_job_status(raw: str) -> JobStatus:
     return JobStatus.SUCCESS if raw.strip().lower() == "success" else JobStatus.OTHER
@@ -1555,11 +1574,21 @@ def _probe_impl(
     cook = CookMode.ON if cache_mode is CacheMode.NODE else CookMode.OFF
     seed = _resolve_seed_flags(cache_mode, domain, dylint_warm=cache_warm)
     seed_from_actions = seed.zccache or seed.dylint
-    is_pr = (
-        _env_key(env, EnvKey.GITHUB_EVENT_NAME).strip() == "pull_request"
-    )  # stringly-ok: GitHub webhook event name
+    event = parse_github_event(_env_key(env, EnvKey.GITHUB_EVENT_NAME))
+    # Skip Actions cache save on pull_request, merge_group, and workflow_dispatch
+    # (CI full <sha> must not upload duplicate Tier-2 / Dylint archives over WAN).
     save_to_actions = (
-        (cache_mode is CacheMode.ACTIONS) and (trust is not Trust.FORK) and (not is_pr)
+        (cache_mode is CacheMode.ACTIONS)
+        and (trust is not Trust.FORK)
+        and (
+            event
+            not in (
+                GitHubEvent.PULL_REQUEST,
+                GitHubEvent.PULL_REQUEST_TARGET,
+                GitHubEvent.MERGE_GROUP,
+                GitHubEvent.WORKFLOW_DISPATCH,
+            )
+        )
     )
 
     return ForgeContract(
@@ -1696,6 +1725,9 @@ def emit_host_budget(env: Mapping[str, str], target: str) -> tuple[EnvEntry, ...
     cache_mode = parse_cache_mode(env.get("FORGE_CACHE_MODE", ""))
     is_node = cache_mode is CacheMode.NODE
     is_main_ref = _env_key(env, EnvKey.GITHUB_REF).strip() == "refs/heads/main"
+    is_push_event = (
+        parse_github_event(_env_key(env, EnvKey.GITHUB_EVENT_NAME)) is GitHubEvent.PUSH
+    )
     save_actions = _env.flag_value(env.get("FORGE_SAVE_TO_ACTIONS", ""))
     snapshot_remote = bool(env.get("FORGE_SNAPSHOT_REMOTE", "").strip())
     entries = (
@@ -1714,7 +1746,10 @@ def emit_host_budget(env: Mapping[str, str], target: str) -> tuple[EnvEntry, ...
         # soldr#5398: align workflow shutdown timeout with daemon
         # SHUTDOWN_COMPILE_DRAIN = 60s.
         EnvEntry("SOLDR_CACHE_SHUTDOWN_TIMEOUT_SECS", "60"),
-        EnvEntry("SAVE_ACTIONS_MAIN", "1" if (save_actions and is_main_ref) else "0"),
+        EnvEntry(
+            "SAVE_ACTIONS_MAIN",
+            "1" if (save_actions and is_main_ref and is_push_event) else "0",
+        ),
         EnvEntry(
             "CAPTURE_SNAPSHOT_MAIN",
             "1" if (is_node and snapshot_remote and is_main_ref) else "0",

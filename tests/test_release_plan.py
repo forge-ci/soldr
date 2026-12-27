@@ -376,7 +376,12 @@ class TestReleaseGates:
         assert _eval(
             "pre-smoke",
             plan,
-            {"prepare": "success", "full_ci_gate": "success", "build": "success"},
+            {
+                "prepare": "success",
+                "full_ci_gate": "success",
+                "build": "success",
+                "build_sdist": "success",
+            },
         ) == {"allow_smoke": "true"}
 
         pre = _eval("pre-publish", plan, _green_pre_publish_needs())
@@ -445,7 +450,12 @@ class TestReleaseGates:
         assert _eval(
             "pre-smoke",
             plan,
-            {"prepare": "success", "full_ci_gate": "success", "build": "skipped"},
+            {
+                "prepare": "success",
+                "full_ci_gate": "success",
+                "build": "skipped",
+                "build_sdist": "skipped",
+            },
         ) == {"allow_smoke": "true"}
 
         pre_needs = (
@@ -456,6 +466,28 @@ class TestReleaseGates:
         pre = _eval("pre-publish", plan, pre_needs)
         assert pre["pre_publish_ok"] == "true"
         assert pre["allow_publish_github"] == "true"
+
+    def test_pre_smoke_gate_short_circuits_when_build_sdist_fails(self) -> None:
+        """P0-3: if build_sdist fails, block all hosted macOS/Windows smokes."""
+        plan = _plan()
+        inp = PLAN.GateInputs(
+            plan=plan,
+            needs=PLAN.ParsedNeeds(
+                entries=(
+                    PLAN.NeedEntry("prepare", PLAN.JobResult.SUCCESS),
+                    PLAN.NeedEntry("full_ci_gate", PLAN.JobResult.SUCCESS),
+                    PLAN.NeedEntry("build", PLAN.JobResult.SUCCESS),
+                    PLAN.NeedEntry("build_sdist", PLAN.JobResult.FAILURE),
+                )
+            ),
+            event=PLAN.DispatchEvent.WORKFLOW_DISPATCH,
+            force_pypi_publish=False,
+            cancelled=False,
+        )
+        evaluation = PLAN.evaluate_gate_with_diagnostics(PLAN.GateStage.PRE_SMOKE, inp)
+        assert evaluation.plan == PLAN.PreSmokeGatePlan(allow_smoke=False)
+        assert evaluation.diagnostics[0].blocking_job is PLAN.ReleaseJob.BUILD_SDIST
+        assert evaluation.diagnostics[0].actual_status is PLAN.JobResult.FAILURE
 
     def test_dry_run_never_publishes_or_runs_post_publish_verifiers(self) -> None:
         plan = _plan(

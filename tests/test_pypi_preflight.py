@@ -95,3 +95,88 @@ def test_the_publish_job_preflights_before_uploading() -> None:
     )
     job = workflow[workflow.index("  publish-pypi:") :]
     assert job.index("pypi_preflight.py") < job.index("gh-action-pypi-publish")
+
+
+def test_headroom_check_passes_and_fails_with_prune_hint() -> None:
+    healthy = PRE.check_headroom(
+        [PRE.PublishedFile("old.whl", 9_500 * MB)],
+        project_limit=10_000 * MB,
+        min_headroom_bytes=300 * MB,
+    )
+    assert not healthy.failures
+    assert healthy.remaining_bytes == 500 * MB
+    assert healthy.warnings  # > 90% warning
+
+    tight = PRE.check_headroom(
+        [PRE.PublishedFile("old.whl", 9_800 * MB)],
+        project_limit=10_000 * MB,
+        min_headroom_bytes=300 * MB,
+    )
+    assert tight.remaining_bytes == 200 * MB
+    assert len(tight.failures) == 1
+    assert "pypi-prune/SKILL.md" in tight.failures[0]
+
+
+def test_cli_min_headroom_bytes_mode_works_without_local_dist(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    missing_dist = tmp_path / "does-not-exist"
+    monkeypatch.setattr(
+        PRE,
+        "fetch_project",
+        lambda _project: {
+            "releases": {"0.9.69": [{"filename": "old.whl", "size": 9_400 * MB}]}
+        },
+    )
+    rc_ok = PRE.main(
+        [
+            "--dist",
+            str(missing_dist),
+            "--project",
+            "soldr",
+            "--min-headroom-bytes",
+            str(300 * MB),
+        ]
+    )
+    assert rc_ok == 0
+    assert "PyPI headroom ok" in capsys.readouterr().out
+
+    monkeypatch.setattr(
+        PRE,
+        "fetch_project",
+        lambda _project: {
+            "releases": {"0.9.69": [{"filename": "old.whl", "size": 9_850 * MB}]}
+        },
+    )
+    rc_fail = PRE.main(
+        [
+            "--dist",
+            str(missing_dist),
+            "--project",
+            "soldr",
+            "--min-headroom-bytes",
+            str(300 * MB),
+        ]
+    )
+    assert rc_fail == 1
+    err = capsys.readouterr().err
+    assert "pypi-prune/SKILL.md" in err
+
+
+def test_published_versions_ignores_empty_release_entries() -> None:
+    doc = {
+        "releases": {
+            "0.9.68": [{"filename": "a.whl", "size": 10}],
+            "0.9.69": [],
+        }
+    }
+    assert PRE.published_versions(doc) == frozenset({"0.9.68"})
+
+
+def test_prepare_job_runs_early_headroom_preflight_before_publish() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(
+        encoding="utf-8"
+    )
+    prepare = workflow[workflow.index("  prepare:") : workflow.index("  full_ci_gate:")]
+    assert "--min-headroom-bytes 300000000" in prepare
+    assert PRE.STDLIB_PYTHON_FLOOR == (3, 11)

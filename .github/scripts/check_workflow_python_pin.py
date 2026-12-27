@@ -92,6 +92,7 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/forge_route.py",
         ".github/scripts/perf_cold_warm.py",
         ".github/scripts/perf_gate.py",
+        ".github/scripts/pypi_preflight.py",
         ".github/scripts/release_completeness.py",
         ".github/scripts/release_detect.py",
         ".github/scripts/release_full_ci_gate.py",

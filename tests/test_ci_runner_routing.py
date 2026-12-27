@@ -278,12 +278,21 @@ def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
     assert lint_pool["continue-on-error"] is True
     assert lint_pool["permissions"]["id-token"] == "write"
     assert _needs(lint_pool) == ["ci-mode"]
+    light_step = next(step for step in lint_pool["steps"] if step.get("id") == "light")
+    assert (
+        light_step["if"]
+        == "${{ !fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}"
+    )
+    assert 'runs-on="ubuntu-24.04"' in light_step["run"]
     lint_step = next(step for step in lint_pool["steps"] if step.get("id") == "lint")
     assert (
         lint_step["uses"]
         == "forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8"
     )
-    assert lint_step["if"] == "${{ fromJSON(needs.ci-mode.outputs.lease-eligible) }}"
+    assert (
+        lint_step["if"]
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps && fromJSON(needs.ci-mode.outputs.lease-eligible) }}"
+    )
     assert "lint-pool" in _needs(jobs["lint"])
 
 

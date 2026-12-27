@@ -48,7 +48,7 @@
     },
     ".github/scripts/forge_env.py": {
       "OK": 3,
-      "STR001": 4
+      "STR001": 3
     },
     ".github/scripts/gnu_linux_toolchain_e2e.py": {
       "STR001": 2
