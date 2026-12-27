@@ -603,3 +603,24 @@ jobs:
 """,
     )
     assert guard.unpinned_jobs(tmp_path) == set()
+
+
+def test_forge_quick_job_rejects_uv_python_313_even_for_stdlib_scripts(guard, tmp_path):
+    """soldr#5640: forge-quick sets UV_PYTHON_DOWNLOADS=never and ships no Python 3.13."""
+    write_workflow(
+        tmp_path,
+        "auto-release.yml",
+        """
+jobs:
+  dev_gate:
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    steps:
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.7"
+      - run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py gate
+""",
+    )
+    assert guard.unpinned_jobs(tmp_path) == {
+        guard.JobRef("auto-release.yml", "dev_gate")
+    }

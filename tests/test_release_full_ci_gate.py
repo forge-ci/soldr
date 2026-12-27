@@ -93,25 +93,33 @@ def test_workflow_requires_gate_before_build_and_preserves_npm_recovery() -> Non
     assert "validate_npm_release_recovery.py" in str(jobs["publish-npm"]["steps"])
 
 
-def test_release_gate_scripts_use_pinned_uv_after_setup() -> None:
+def test_release_gate_scripts_use_stdlib_python_and_checkout_ci_domain() -> None:
+    """forge-quick release gate jobs use stdlib python3 (no uv --python 3.13) and check out _ci_domain.py (#5640)."""
     workflow = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "auto-release.yml").read_text()
     )
     for job_name in ("prepare", "full_ci_gate"):
         steps = workflow["jobs"][job_name]["steps"]
-        setup_index = next(
-            index
-            for index, step in enumerate(steps)
-            if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+        assert not any(
+            str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+            for step in steps
+        ), f"{job_name} runs on forge-quick and must not install uv"
+        checkout = next(
+            step
+            for step in steps
+            if str(step.get("uses", "")).startswith("actions/checkout@")
+        )
+        sparse = str(checkout.get("with", {}).get("sparse-checkout", ""))
+        assert ".github/scripts/_ci_domain.py" in sparse, (
+            f"{job_name} sparse-checkout must include .github/scripts/_ci_domain.py"
         )
         gate_index = next(
             index
             for index, step in enumerate(steps)
             if "release_full_ci_gate.py" in step.get("run", "")
         )
-        assert setup_index < gate_index
         assert steps[gate_index]["run"].startswith(
-            "uv run --no-project --python 3.13 python .github/scripts/release_full_ci_gate.py "
+            "python3 .github/scripts/release_full_ci_gate.py "
         )
 
 

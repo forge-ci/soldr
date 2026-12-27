@@ -24,6 +24,13 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
     run_captured,
 )
 
+STDLIB_PYTHON_FLOOR = (3, 11)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"verify_github_release_assets.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
+
 
 def load_release_completeness() -> Any:
     """Load the sibling helper in direct-exec and file-loaded test modes."""

@@ -59,6 +59,13 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
     run_captured,
 )
 
+STDLIB_PYTHON_FLOOR = (3, 11)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"release_detect.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GITHUB_REPO = _env.get(EnvKey.GITHUB_REPOSITORY, "forge-ci/soldr")
 

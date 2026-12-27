@@ -30,6 +30,13 @@ from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-posit
     checked_output,
 )
 
+STDLIB_PYTHON_FLOOR = (3, 11)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"release_full_ci_gate.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
+
 
 class GateError(RuntimeError):
     """Release candidate has no acceptable full-CI proof."""

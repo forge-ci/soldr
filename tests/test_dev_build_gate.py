@@ -223,3 +223,82 @@ def test_publish_plan_creates_once_with_every_asset_and_never_extends():
         gate.publish_plan({}, digests)
     with pytest.raises(gate.GateError, match="different bytes"):
         gate.publish_plan({name: "2" * 64}, digests)
+
+
+@pytest.mark.parametrize(
+    ("job_name", "scripts"),
+    [
+        (
+            "prepare",
+            [
+                ".github/scripts/release_full_ci_gate.py",
+                ".github/scripts/release_completeness.py",
+                ".github/scripts/release_detect.py",
+                ".github/scripts/release_plan.py",
+            ],
+        ),
+        (
+            "full_ci_gate",
+            [
+                ".github/scripts/release_full_ci_gate.py",
+                ".github/scripts/release_promotion_gate.py",
+            ],
+        ),
+        ("verify_github_release", [".github/scripts/verify_github_release_assets.py"]),
+        (
+            "release-completeness",
+            [
+                ".github/scripts/release_plan.py",
+                ".github/scripts/release_completeness.py",
+            ],
+        ),
+        ("dev_gate", [".github/scripts/dev_build_gate.py"]),
+    ],
+)
+def test_auto_release_forge_quick_scripts_run_from_sparse_checkout(
+    tmp_path: Path, job_name: str, scripts: list[str]
+) -> None:
+    """soldr#5640: every forge-quick release script imports cleanly from its declared sparse-checkout."""
+    import shutil
+    import sys
+
+    from soldr._process import run_captured
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "auto-release.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    job = workflow["jobs"][job_name]
+    checkout = next(
+        step
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    )
+    for raw_entry in str(checkout["with"]["sparse-checkout"]).splitlines():
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        if "*" in entry:
+            for src in ROOT.glob(entry):
+                rel = src.relative_to(ROOT)
+                dst = tmp_path / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dst)
+        else:
+            src = ROOT / entry
+            dst = tmp_path / entry
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir():
+                shutil.copytree(src, dst)
+            else:
+                shutil.copyfile(src, dst)
+    for script in scripts:
+        proc = run_captured(
+            [sys.executable, "-E", "-s", str(tmp_path / script), "--help"],
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            check=False,
+        )
+        assert proc.returncode == 0, f"{job_name}/{script} failed: {proc.stderr}"
