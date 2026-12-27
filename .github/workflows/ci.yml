@@ -475,6 +475,9 @@ jobs:
           # left ~3.4 GiB of unused target/release/ artifacts in tmpfs).
           # A prebuilt soldr is never restored (soldr#2451).
           cache: ${{ env.FORGE_COOK == 'on' }}
+          # soldr#4622, soldr#5572: do not export SOLDR_LINKER=fast; `soldr`
+          # configures the managed linker directly.
+          linker: platform-default
           prebuild-deps: none
           build-cache: false
           target-cache: false
@@ -489,34 +492,69 @@ jobs:
         run: |
           uv run --no-project --python 3.13 python .github/scripts/forge_env.py select
 
+      # soldr#5572: restore the Dylint libraries/analysis trees and driver when
+      # FORGE_SEED_DYLINT == '1' (mirroring `_build-and-test.yml`) so hosted
+      # Lint does not compile soldr_dylints cold under nightly-2026-11-13.
+      - name: Resolve Dylint nightly + cargo-dylint version
+        id: dylint_identity
+        if: env.FORGE_SEED_DYLINT == '1'
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/dylint_toolchain_channel.py
+
+      - name: Restore Dylint libraries and analysis trees
+        if: env.FORGE_SEED_DYLINT == '1'
+        id: dylint_trees
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            target/dylint/libraries
+            target/dylint/target
+          key: dylint-foundation-v2-x86_64-unknown-linux-gnu-${{ hashFiles('dylints/**/rust-toolchain.toml', 'dylints/**/Cargo.toml', 'dylints/**/Cargo.lock', 'dylints/**/.cargo/config.toml', 'dylints/**/src/**') }}
+
+      - name: Restore Dylint driver and prepared-plan marker
+        if: env.FORGE_SEED_DYLINT == '1'
+        id: dylint_driver_cache
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            .soldr-actions-cache/dylint/drivers
+            .soldr-actions-cache/dylint/prepared
+          key: dylint-driver-v1-x86_64-unknown-linux-gnu-${{ steps.dylint_identity.outputs.channel }}-${{ steps.dylint_identity.outputs.dylint_version }}
+
+      - name: Attach restored Dylint driver and prepared-plan marker (soldr#4442)
+        if: env.FORGE_SEED_DYLINT == '1'
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py attach --layer dylint-driver --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+
+      - name: Attach restored Dylint trees to the node cache slot
+        if: env.FORGE_CACHE_MODE == 'node' && env.FORGE_SEED_DYLINT == '1'
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py attach --layer dylint-trees --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+
       # The bootstrap release predates the cross-Clippy compiler fixes.
       # Use the checked-out Soldr for the hosted attestation, as Linux x64
       # does for its ci-test driver. Hand off the bootstrap daemon/broker
       # cleanly and keep setup-soldr's persistent SOLDR_CACHE_DIR so
       # cross-target SDKs/syslibs are reused instead of re-downloaded on
       # every hosted lint run.
-      # soldr#5122: build into an ephemeral temp target dir and remove it
-      # immediately after `install -D` so the ~1.7 GiB bootstrap tree does
-      # not persist under github.workspace/target during the lint wave.
+      # soldr#5572: build the headless driver (`--no-default-features`, since
+      # Lint never renders UI) into `${{ github.workspace }}/target` (inside
+      # `ZCCACHE_WORKTREE_ROOT` so zccache remaps `-L dependency=`/`--extern`
+      # per soldr#3141) using the host debug layout shared with host Clippy
+      # (no orphaned `target/x86_64-unknown-linux-gnu/` dir, soldr#5122).
       - name: Build Soldr for hosted attestation
         if: ${{ needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
         shell: bash
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/soldr-hosted-lint/target
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
           OWNER_ATTESTATION_REASON: ${{ needs.ci-mode.outputs.owner_attestation_reason }}
         run: |
-          trap 'rm -rf "$CARGO_TARGET_DIR"' EXIT
           if [ -n "${OWNER_ATTESTATION_REASON:-}" ]; then
             mkdir -p "$RUNNER_TEMP/soldr-hosted-lint"
             printf '%s\n' "$OWNER_ATTESTATION_REASON" > "$RUNNER_TEMP/soldr-hosted-lint/owner-attestation-reason.txt"
           fi
-          lint_driver_extra_args=()
-          if [[ "${{ needs.ci-mode.outputs.headless_ci_test }}" == "true" ]]; then
-            lint_driver_extra_args+=(--no-default-features)
-          fi
-          soldr cargo build --locked --profile dev -p soldr-cli --bin soldr --target x86_64-unknown-linux-gnu ${lint_driver_extra_args[@]+"${lint_driver_extra_args[@]}"}
-          install -D "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/debug/soldr" "$RUNNER_TEMP/soldr-hosted-lint/bin/soldr"
-          rm -rf "$CARGO_TARGET_DIR"
+          soldr cargo build --locked --profile dev -p soldr-cli --bin soldr --no-default-features
+          install -D "$CARGO_TARGET_DIR/debug/soldr" "$RUNNER_TEMP/soldr-hosted-lint/bin/soldr"
           soldr cache shutdown --shutdown-timeout-seconds 30 || soldr zccache stop
           soldr broker remove
           printf '%s\n' "$RUNNER_TEMP/soldr-hosted-lint/bin" >> "$GITHUB_PATH"

@@ -101,6 +101,170 @@ pub(crate) fn record_lineage(stable_root: &std::path::Path, lineage: Option<&str
     }
 }
 
+/// Whether `stable_root` is a schema-keyed store (`embedded-v1-schema-*`,
+/// soldr#5474) intentionally shared across all binaries speaking that schema.
+fn is_schema_keyed_root(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(schema::EMBEDDED_SCHEMA_DIR_PREFIX))
+}
+
+fn is_cross_device_error(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::CrossesDevices
+}
+
+fn is_runtime_coordination_entry(name: &std::ffi::OsStr, is_dir: bool) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    if is_dir {
+        return name == "staging";
+    }
+    name == ZCCACHE_WRITER_LOCK_FILE
+        || name.ends_with(".lock")
+        || name.ends_with(".sock")
+        || name.ends_with(".socket")
+        || name.ends_with(".pid")
+}
+
+struct StagingCleanupGuard(Option<std::path::PathBuf>);
+
+impl StagingCleanupGuard {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StagingCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StagingAdoptOutcome {
+    Adopted,
+    AlreadyExists,
+}
+
+fn copy_store_tree(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    let mut pending = vec![(src.to_path_buf(), dst.to_path_buf())];
+    while let Some((src_dir, dst_dir)) = pending.pop() {
+        std::fs::create_dir_all(&dst_dir)?;
+        for entry in std::fs::read_dir(&src_dir)? {
+            let entry = entry?;
+            let src_path = entry.path();
+            let metadata = std::fs::symlink_metadata(&src_path)?;
+            if crate::cache_lib::path_safety::is_link_or_reparse(&metadata) {
+                continue;
+            }
+            if is_runtime_coordination_entry(&entry.file_name(), metadata.is_dir()) {
+                continue;
+            }
+            let dst_path = dst_dir.join(entry.file_name());
+            if metadata.is_dir() {
+                pending.push((src_path, dst_path));
+            } else if metadata.is_file() && std::fs::hard_link(&src_path, &dst_path).is_err() {
+                std::fs::copy(&src_path, &dst_path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Overlayfs lower-layer directories return `EXDEV` on `rename(2)` when
+/// `redirect_dir=off` (soldr#5572). Copy `sibling` into a fresh upper-layer
+/// staging directory beside `stable_root` and atomically rename that staging
+/// directory into place.
+fn adopt_via_staging_copy(
+    parent: &std::path::Path,
+    sibling: &std::path::Path,
+    stable_root: &std::path::Path,
+) -> std::io::Result<StagingAdoptOutcome> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let staging = parent.join(format!(".adopt-{}-{nonce}.tmp", std::process::id()));
+    let mut guard = StagingCleanupGuard::new(staging.clone());
+    copy_store_tree(sibling, &staging)?;
+    match std::fs::rename(&staging, stable_root) {
+        Ok(()) => {
+            guard.disarm();
+            Ok(StagingAdoptOutcome::Adopted)
+        }
+        Err(_) if stable_root.exists() => Ok(StagingAdoptOutcome::AlreadyExists),
+        Err(error) => Err(error),
+    }
+}
+
+fn try_cross_device_adopt(
+    parent: &std::path::Path,
+    sibling: &std::path::Path,
+    stable_root: &std::path::Path,
+    lock: zccache::core::cache_root_lock::CacheRootWriterLock,
+    rename_error: &std::io::Error,
+) -> bool {
+    eprintln!(
+        "soldr-daemon: rename {} -> {} hit cross-device/overlayfs error ({rename_error}); falling back to staging copy+rename",
+        sibling.display(),
+        stable_root.display()
+    );
+    let outcome = adopt_via_staging_copy(parent, sibling, stable_root);
+    drop(lock);
+    match outcome {
+        Ok(StagingAdoptOutcome::Adopted) => {
+            // Reclaim/whiteout the old sibling so overlayfs snapshots do not
+            // double-count both the legacy and schema-keyed stores.
+            if let Err(remove_error) = std::fs::remove_dir_all(sibling) {
+                eprintln!(
+                    "soldr-daemon: adopted {} as {} via staging copy, but could not remove old sibling: {remove_error}",
+                    sibling.display(),
+                    stable_root.display()
+                );
+            }
+            eprintln!(
+                "soldr-daemon: adopted sibling store {} as {} (cross-device copy fallback)",
+                sibling.display(),
+                stable_root.display()
+            );
+            tracing::info!(
+                from = %sibling.display(),
+                to = %stable_root.display(),
+                "adopted an idle sibling generation's embedded zccache store via cross-device copy fallback"
+            );
+            true
+        }
+        Ok(StagingAdoptOutcome::AlreadyExists) => {
+            eprintln!(
+                "soldr-daemon: store adoption raced cleanly: {} already exists",
+                stable_root.display()
+            );
+            true
+        }
+        Err(copy_error) => {
+            eprintln!(
+                "soldr-daemon: could not adopt sibling store {} as {} via cross-device fallback: {copy_error}",
+                sibling.display(),
+                stable_root.display()
+            );
+            tracing::warn!(
+                %copy_error,
+                from = %sibling.display(),
+                to = %stable_root.display(),
+                "could not adopt a sibling generation's embedded zccache store via cross-device fallback"
+            );
+            false
+        }
+    }
+}
+
 pub(crate) fn adopt_sibling_store(
     paths: &SoldrPaths,
     stable_root: &std::path::Path,
@@ -114,13 +278,114 @@ pub(crate) fn adopt_sibling_store_within(
     stable_root: &std::path::Path,
     lineage: Option<&str>,
 ) -> Result<(), EmbeddedServiceError> {
+    adopt_sibling_store_with_mover(boundary, stable_root, lineage, |from, to| {
+        std::fs::rename(from, to)
+    })
+}
+
+fn log_adopted_store(sibling: &std::path::Path, stable_root: &std::path::Path) {
+    // soldr#3882: stderr lands in `daemon-spawn.log`, which CI uploads;
+    // a tracing record would not.
+    eprintln!(
+        "soldr-daemon: adopted sibling store {} as {}",
+        sibling.display(),
+        stable_root.display()
+    );
+    tracing::info!(
+        from = %sibling.display(),
+        to = %stable_root.display(),
+        "adopted an idle sibling generation's embedded zccache store"
+    );
+}
+
+fn try_adopt_candidate<F>(
+    parent: &std::path::Path,
+    sibling: &std::path::Path,
+    stable_root: &std::path::Path,
+    rename_dir: &mut F,
+) -> bool
+where
+    F: FnMut(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+{
+    let version_root = sibling.join(zccache::core::config::versioned_subdir());
+    let Ok(lock) = zccache::core::cache_root_lock::CacheRootWriterLock::acquire(&version_root)
+    else {
+        // A live daemon owns it; try the next largest.
+        eprintln!(
+            "soldr-daemon: store adoption skipped {} (held by a live daemon)",
+            sibling.display()
+        );
+        return false;
+    };
+    match rename_dir(sibling, stable_root) {
+        Ok(()) => {
+            drop(lock);
+            log_adopted_store(sibling, stable_root);
+            return true;
+        }
+        Err(error) if is_cross_device_error(&error) => {
+            return try_cross_device_adopt(parent, sibling, stable_root, lock, &error);
+        }
+        Err(_) => {}
+    }
+
+    // Windows refuses to rename a directory with an open handle inside; retry
+    // after releasing. A daemon that claims the store in between holds its own
+    // handle there, so the retry then fails the same way.
+    lock.release();
+    let retry = rename_dir(sibling, stable_root);
+    drop(lock);
+    match retry {
+        Ok(()) => {
+            log_adopted_store(sibling, stable_root);
+            true
+        }
+        Err(error) if is_cross_device_error(&error) => {
+            let Ok(copy_lock) =
+                zccache::core::cache_root_lock::CacheRootWriterLock::acquire(&version_root)
+            else {
+                eprintln!(
+                    "soldr-daemon: store adoption skipped {} (claimed before cross-device fallback)",
+                    sibling.display()
+                );
+                return false;
+            };
+            try_cross_device_adopt(parent, sibling, stable_root, copy_lock, &error)
+        }
+        Err(error) => {
+            eprintln!(
+                "soldr-daemon: could not adopt sibling store {} as {}: {error}",
+                sibling.display(),
+                stable_root.display()
+            );
+            tracing::warn!(
+                %error,
+                from = %sibling.display(),
+                to = %stable_root.display(),
+                "could not adopt a sibling generation's embedded zccache store"
+            );
+            false
+        }
+    }
+}
+
+fn adopt_sibling_store_with_mover<F>(
+    boundary: &std::path::Path,
+    stable_root: &std::path::Path,
+    lineage: Option<&str>,
+    mut rename_dir: F,
+) -> Result<(), EmbeddedServiceError>
+where
+    F: FnMut(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+{
     // soldr#3882: every outcome is printed to the daemon's stderr (CI's
     // uploaded daemon-spawn.log). A silent no-op left a 0-hit lane with no
     // way to tell which of these held.
-    let Some(lineage) = lineage else {
+    let schema_keyed = is_schema_keyed_root(stable_root);
+    if !schema_keyed && lineage.is_none() {
         eprintln!("soldr-daemon: store adoption off: no {SOLDR_DAEMON_IMAGE_SOURCE_ENV_VAR}");
         return Ok(());
-    };
+    }
     if stable_root.exists() {
         eprintln!(
             "soldr-daemon: store adoption not needed: {} exists",
@@ -137,54 +402,35 @@ pub(crate) fn adopt_sibling_store_within(
     };
     let validated_parent =
         crate::cache_lib::path_safety::validate_owned_directory(boundary, parent)?;
-    let candidates =
-        sibling_stores_largest_first(validated_parent.as_path(), stable_root, lineage)?;
+    let candidates = sibling_stores_largest_first(
+        validated_parent.as_path(),
+        stable_root,
+        lineage,
+        schema_keyed,
+    )?;
     if candidates.is_empty() {
-        eprintln!(
-            "soldr-daemon: store adoption found no sibling of lineage {lineage}: {}",
-            describe_siblings(parent)
-        );
+        if schema_keyed {
+            eprintln!(
+                "soldr-daemon: store adoption found no idle legacy sibling for schema root {}: {}",
+                stable_root.display(),
+                describe_siblings(parent)
+            );
+        } else {
+            eprintln!(
+                "soldr-daemon: store adoption found no sibling of lineage {}: {}",
+                lineage.unwrap_or("<none>"),
+                describe_siblings(parent)
+            );
+        }
     }
     for sibling in candidates {
-        let version_root = sibling.join(zccache::core::config::versioned_subdir());
-        let Ok(lock) = zccache::core::cache_root_lock::CacheRootWriterLock::acquire(&version_root)
-        else {
-            // A live daemon owns it; try the next largest.
-            eprintln!(
-                "soldr-daemon: store adoption skipped {} (held by a live daemon)",
-                sibling.display()
-            );
-            continue;
-        };
-        // Windows refuses to rename a directory with an open handle inside;
-        // retry after releasing. A daemon that claims the store in between
-        // holds its own handle there, so the retry then fails the same way.
-        let renamed = std::fs::rename(&sibling, stable_root).or_else(|_| {
-            lock.release();
-            std::fs::rename(&sibling, stable_root)
-        });
-        drop(lock);
-        match renamed {
-            Ok(()) => {
-                // soldr#3882: stderr lands in `daemon-spawn.log`, which CI
-                // uploads; a tracing record would not.
-                eprintln!(
-                    "soldr-daemon: adopted sibling store {} as {}",
-                    sibling.display(),
-                    stable_root.display()
-                );
-                tracing::info!(
-                    from = %sibling.display(),
-                    to = %stable_root.display(),
-                    "adopted an idle sibling generation's embedded zccache store"
-                );
-                return Ok(());
-            }
-            Err(error) => tracing::debug!(
-                %error,
-                from = %sibling.display(),
-                "could not adopt a sibling generation's embedded zccache store"
-            ),
+        if try_adopt_candidate(
+            validated_parent.as_path(),
+            &sibling,
+            stable_root,
+            &mut rename_dir,
+        ) {
+            return Ok(());
         }
     }
     Ok(())
@@ -220,16 +466,22 @@ fn describe_siblings(parent: &std::path::Path) -> String {
     }
 }
 
-/// Same-lineage sibling generation stores for this zccache version, largest artifact index
+/// Sibling generation stores for this zccache version, largest artifact index
 /// first: the most to offer. Size, not age, because a store just created by
 /// another generation is the newest and the emptiest. Every candidate is
 /// returned, not just the largest: in CI the largest is often the bootstrap
 /// soldr's own store, still held by its live daemon, while the previous
 /// commit's idle store sits right behind it (soldr#3882).
+///
+/// For schema-keyed stores (`embedded-v1-schema-*`, soldr#5474 / soldr#5572),
+/// `allow_any_lineage` permits one-time migration from any idle pre-#5474
+/// `embedded-v1-<route>` sibling regardless of old binary lineage while still
+/// excluding incompatible `embedded-v1-schema-*` directories.
 fn sibling_stores_largest_first(
     parent: &std::path::Path,
     stable_root: &std::path::Path,
-    lineage: &str,
+    lineage: Option<&str>,
+    allow_any_lineage: bool,
 ) -> std::io::Result<Vec<std::path::PathBuf>> {
     let version = zccache::core::config::versioned_subdir();
     let mut stores = Vec::new();
@@ -251,10 +503,11 @@ fn sibling_stores_largest_first(
         if !metadata.is_dir() || crate::cache_lib::path_safety::is_link_or_reparse(&metadata) {
             continue;
         }
-        if std::fs::read_to_string(path.join(LINEAGE_FILE))
-            .ok()
-            .as_deref()
-            != Some(lineage)
+        if !allow_any_lineage
+            && std::fs::read_to_string(path.join(LINEAGE_FILE))
+                .ok()
+                .as_deref()
+                != lineage
         {
             continue;
         }
@@ -492,5 +745,171 @@ mod tests {
                 .len(),
             5
         );
+    }
+
+    #[test]
+    fn schema_keyed_store_adopts_idle_legacy_sibling_across_lineages() {
+        let (_temp, paths, parent) = fixture();
+        let bootstrap = lineage_store(
+            &parent,
+            "embedded-v1-soldr-daemon-bootstrap",
+            900,
+            "/opt/forge/soldr/linux-x64-u1001/setup-soldr/bin/soldr",
+        );
+        let source = lineage_store(
+            &parent,
+            "embedded-v1-soldr-daemon-source",
+            500,
+            "${RUNNER_TEMP}/soldr-source-driver/x86_64-unknown-linux-gnu/debug/soldr",
+        );
+        let schema_root = parent.join(schema::EmbeddedCacheSchema::CURRENT.dir_name());
+        adopt_sibling_store(
+            &paths,
+            &schema_root,
+            Some("${RUNNER_TEMP}/soldr-hosted-lint/bin/soldr"),
+        )
+        .unwrap();
+        let version = zccache::core::config::versioned_subdir();
+        assert_eq!(
+            std::fs::metadata(schema_root.join(&version).join("index.bin"))
+                .unwrap()
+                .len(),
+            900
+        );
+        assert!(!bootstrap.exists());
+        assert!(source.exists());
+    }
+
+    #[test]
+    fn schema_keyed_store_adopts_when_lineage_is_none() {
+        let (_temp, paths, parent) = fixture();
+        let legacy = lineage_store(
+            &parent,
+            "embedded-v1-soldr-daemon-bootstrap",
+            750,
+            "/opt/forge/soldr/setup-soldr/bin/soldr",
+        );
+        let schema_root = parent.join(schema::EmbeddedCacheSchema::CURRENT.dir_name());
+        adopt_sibling_store(&paths, &schema_root, None).unwrap();
+        let version = zccache::core::config::versioned_subdir();
+        assert_eq!(
+            std::fs::metadata(schema_root.join(&version).join("index.bin"))
+                .unwrap()
+                .len(),
+            750
+        );
+        assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn adopt_falls_back_to_copy_and_rename_on_exdev() {
+        let (_temp, paths, parent) = fixture();
+        let legacy = lineage_store(
+            &parent,
+            "embedded-v1-soldr-daemon-bootstrap",
+            900,
+            "/opt/forge/soldr/setup-soldr/bin/soldr",
+        );
+        let version = zccache::core::config::versioned_subdir();
+        let legacy_ver = legacy.join(&version);
+        std::fs::create_dir_all(legacy_ver.join("artifacts")).unwrap();
+        std::fs::create_dir_all(legacy_ver.join("depgraph")).unwrap();
+        std::fs::create_dir_all(legacy_ver.join("staging")).unwrap();
+        std::fs::write(legacy_ver.join("artifacts").join("unit.o"), b"cached-obj").unwrap();
+        std::fs::write(legacy_ver.join("depgraph").join("depgraph.bin"), b"graph").unwrap();
+        std::fs::write(legacy_ver.join("staging").join("partial.tmp"), b"transient").unwrap();
+        std::fs::write(legacy_ver.join("stale.pid"), b"12345").unwrap();
+
+        let schema_root = parent.join(schema::EmbeddedCacheSchema::CURRENT.dir_name());
+        adopt_sibling_store_with_mover(
+            &paths.root,
+            &schema_root,
+            Some("${RUNNER_TEMP}/soldr-hosted-lint/bin/soldr"),
+            |_from, _to| Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices)),
+        )
+        .unwrap();
+
+        let adopted_ver = schema_root.join(&version);
+        assert_eq!(
+            std::fs::metadata(adopted_ver.join("index.bin"))
+                .unwrap()
+                .len(),
+            900
+        );
+        assert_eq!(
+            std::fs::read(adopted_ver.join("artifacts").join("unit.o")).unwrap(),
+            b"cached-obj"
+        );
+        assert_eq!(
+            std::fs::read(adopted_ver.join("depgraph").join("depgraph.bin")).unwrap(),
+            b"graph"
+        );
+        assert!(!adopted_ver.join(ZCCACHE_WRITER_LOCK_FILE).exists());
+        assert!(!adopted_ver.join("staging").exists());
+        assert!(!adopted_ver.join("stale.pid").exists());
+        assert!(!legacy.exists());
+        let leftover_staging: Vec<_> = std::fs::read_dir(&parent)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(".adopt-"))
+            })
+            .collect();
+        assert!(leftover_staging.is_empty(), "{leftover_staging:?}");
+    }
+
+    #[test]
+    fn adopt_exdev_fallback_handles_concurrent_target_creation_cleanly() {
+        let (_temp, paths, parent) = fixture();
+        let legacy = lineage_store(
+            &parent,
+            "embedded-v1-soldr-daemon-bootstrap",
+            900,
+            "/opt/forge/soldr/setup-soldr/bin/soldr",
+        );
+        let schema_root = parent.join(schema::EmbeddedCacheSchema::CURRENT.dir_name());
+        let version = zccache::core::config::versioned_subdir();
+
+        // Simulate a sibling daemon creating `schema_root` after our initial
+        // existence check and before staging rename completes.
+        let racing_root = schema_root.clone();
+        let racing_version = version.clone();
+        adopt_sibling_store_with_mover(
+            &paths.root,
+            &schema_root,
+            Some("${RUNNER_TEMP}/soldr-hosted-lint/bin/soldr"),
+            move |_from, _to| {
+                std::fs::create_dir_all(racing_root.join(&racing_version)).unwrap();
+                std::fs::write(
+                    racing_root.join(&racing_version).join("index.bin"),
+                    vec![7_u8; 42],
+                )
+                .unwrap();
+                Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices))
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            std::fs::metadata(schema_root.join(&version).join("index.bin"))
+                .unwrap()
+                .len(),
+            42
+        );
+        assert!(legacy.exists());
+        let leftover_staging: Vec<_> = std::fs::read_dir(&parent)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(".adopt-"))
+            })
+            .collect();
+        assert!(leftover_staging.is_empty(), "{leftover_staging:?}");
     }
 }
