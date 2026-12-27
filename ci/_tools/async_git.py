@@ -9,6 +9,7 @@ Zero argv construction lives here; all invocations render through
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -23,23 +24,36 @@ from ._async_transport import (
     redact_sensitive,
 )
 from .async_git_manifest import (
+    ArchiveTarRequest,
     AsyncDiffTarget,
     AsyncGitManifest,
     AsyncGitOptions,
     AsyncGitRequest,
+    CatFileCommitExistsRequest,
     ChangedPathsRequest,
     CommitId,
     CommitMetadataRequest,
+    DiffFilter,
+    FetchRefRequest,
     HeadStateRequest,
     IsAncestorRequest,
+    LogTimestampsAuthorsRequest,
+    LsRemoteRefRequest,
+    MergeBaseRequest,
     ProbeDeadline,
     RepositoryTrust,
     ResolveCommitRequest,
+    RestorePathsRequest,
     Revision,
+    RevParseAbsoluteGitDirRequest,
+    RevParseGitCommonDirRequest,
+    RevParseRequest,
+    ShowBlobRequest,
     SymbolicRefRequest,
     WorktreeStateRequest,
 )
 from .git import CommitMetadata, HeadState, WorktreeState
+from .git_manifest import RefSpec, RemoteName, RepoRelPath
 
 
 class AsyncGitErrorKind(Enum):
@@ -274,10 +288,19 @@ class AsyncGitClient:
         )
 
     async def changed_paths(
-        self, base: CommitId, target: AsyncDiffTarget
+        self,
+        base: CommitId | Revision,
+        target: AsyncDiffTarget,
+        *,
+        triple_dot: bool = False,
+        diff_filter: DiffFilter = DiffFilter.ALL,
     ) -> tuple[str, ...]:
         """Return changed relative paths between ``base`` and ``target``."""
-        raw = await self._run_text(ChangedPathsRequest(base, target))
+        raw = await self._run_text(
+            ChangedPathsRequest(
+                base, target, triple_dot=triple_dot, diff_filter=diff_filter
+            )
+        )
         return _decode_nul_paths("changed_paths", raw)
 
     async def commit_metadata(self, commit: CommitId) -> CommitMetadata:
@@ -297,3 +320,113 @@ class AsyncGitClient:
             if token
         )
         return CommitMetadata(tree=tree, parents=parents, message=parts[2])
+
+    async def rev_parse(self, rev: Revision) -> str:
+        """Resolve a revision expression via ``git rev-parse``."""
+        value = (await self._run_text(RevParseRequest(rev))).strip()
+        if not value:
+            raise AsyncGitError(
+                AsyncGitErrorKind.MALFORMED_OUTPUT,
+                "rev_parse",
+                f"empty rev-parse output for {rev.value!r}",
+            )
+        return value
+
+    async def git_common_dir(self, *, absolute: bool = False) -> Path | None:
+        """Resolve the shared ``--git-common-dir`` path or ``None`` if absent."""
+        run = await self._run(RevParseGitCommonDirRequest(absolute=absolute))
+        if run.returncode != 0:
+            return None
+        raw = _decode_utf8("rev_parse_git_common_dir", run.outcome.stdout).strip()
+        return Path(raw) if raw else None
+
+    async def absolute_git_dir(self) -> Path:
+        """Resolve ``--absolute-git-dir``."""
+        raw = (await self._run_text(RevParseAbsoluteGitDirRequest())).strip()
+        if not raw:
+            raise AsyncGitError(
+                AsyncGitErrorKind.MALFORMED_OUTPUT,
+                "rev_parse_absolute_git_dir",
+                "empty --absolute-git-dir output",
+            )
+        return Path(raw)
+
+    async def merge_base(self, left: Revision, right: Revision) -> CommitId:
+        """Compute merge-base commit OID of ``left`` and ``right``."""
+        return _decode_commit_id(
+            "merge_base", await self._run_text(MergeBaseRequest(left=left, right=right))
+        )
+
+    async def show_text(self, rev: Revision, path: RepoRelPath) -> str | None:
+        """Read UTF-8 blob text at ``rev:path`` or ``None`` when absent."""
+        run = await self._run(ShowBlobRequest(rev=rev, path=path, binary=False))
+        if run.returncode != 0:
+            return None
+        return _decode_utf8("show_blob", run.outcome.stdout)
+
+    async def commit_object_exists(self, rev: Revision) -> bool:
+        """Check whether ``<rev>^{commit}`` exists in the local object store."""
+        run = await self._run(CatFileCommitExistsRequest(rev=rev))
+        return run.returncode == 0
+
+    async def archive_tar_bytes(self, rev: Revision) -> bytes:
+        """Export commit tree as tar bytes."""
+        run = await self._run(ArchiveTarRequest(rev=rev))
+        if run.returncode != 0:
+            err_text = run.outcome.stderr.decode("utf-8", errors="replace").strip()
+            raise AsyncGitError(
+                AsyncGitErrorKind.EXIT_ERROR,
+                "archive_tar",
+                err_text or f"exit {run.returncode}",
+                returncode=run.returncode,
+                partial=run.outcome.partial,
+            )
+        return run.outcome.stdout
+
+    async def log_timestamps_authors_raw(self, ref: Revision, *, limit: int) -> str:
+        """Read ``%at|%ae`` lines via ``git log -n<limit>``."""
+        return await self._run_text(LogTimestampsAuthorsRequest(ref=ref, limit=limit))
+
+    async def fetch_ref(
+        self,
+        remote: RemoteName,
+        ref: RefSpec,
+        *,
+        no_tags: bool = True,
+        quiet: bool = True,
+        depth: int | None = None,
+        filter_blob_none: bool = False,
+        end_of_options: bool = False,
+    ) -> None:
+        """Fetch ``ref`` from ``remote``."""
+        await self._run_text(
+            FetchRefRequest(
+                remote=remote,
+                ref=ref,
+                no_tags=no_tags,
+                quiet=quiet,
+                depth=depth,
+                filter_blob_none=filter_blob_none,
+                end_of_options=end_of_options,
+            )
+        )
+
+    async def ls_remote_ref_exists(
+        self,
+        remote: RemoteName,
+        ref: RefSpec,
+        *,
+        tags_only: bool = False,
+    ) -> bool:
+        """Check whether ``ref`` exists on ``remote``."""
+        run = await self._run(
+            LsRemoteRefRequest(
+                remote=remote, ref=ref, tags_only=tags_only, exit_code=True
+            )
+        )
+        return run.returncode == 0
+
+    async def restore_paths(self, paths: Sequence[RepoRelPath]) -> bool:
+        """Restore working-tree paths; returns True when exit code is 0."""
+        run = await self._run(RestorePathsRequest(paths=tuple(paths)))
+        return run.returncode == 0

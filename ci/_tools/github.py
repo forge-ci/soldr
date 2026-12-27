@@ -22,18 +22,29 @@ from ._transport import (
     default_transport,
     redact_sensitive,
 )
-from .git_manifest import CommitId, TagName
+from .git_manifest import CommitId, RepoRelPath, TagName
 from .github_manifest import (
+    ApiGetCacheUsageRequest,
+    ApiGetFileContentsRequest,
+    ApiGetPullStateRequest,
     ApiGetRunRequest,
     ApiGetTagRefRequest,
+    ApiListIssuesRequest,
+    ApiListReleasesNdjsonRequest,
     ApiListRepoRunsRequest,
     ApiListRunAttemptJobsRequest,
+    ApiListWorkflowRunsRequest,
+    AssetPattern,
+    CacheId,
     CloseIssueRequest,
     CommentIssueRequest,
     CreateIssueRequest,
     CreateReleaseRequest,
     CreateTagRefRequest,
+    DeleteCacheRequest,
+    DeleteReleaseRequest,
     DispatchWorkflowRequest,
+    DownloadReleaseAssetRequest,
     GhMutationRequest,
     GhOptions,
     GhReadRequest,
@@ -41,6 +52,7 @@ from .github_manifest import (
     GitRef,
     IssueNumber,
     IssueStateFilter,
+    ListCachesRequest,
     ListIssuesRequest,
     ListWorkflowRunsRequest,
     PublishReleaseRequest,
@@ -59,7 +71,9 @@ from .github_manifest import (
 _AUTH_HINT_RE = re.compile(
     r"(?i)\b(?:401|403|forbidden|unauthorized|authentication|bad credentials|not logged into)\b"
 )
-_NOT_FOUND_HINT_RE = re.compile(r"(?i)\b(?:404|not found|could not find)\b")
+_NOT_FOUND_HINT_RE = re.compile(
+    r"(?i)\b(?:404|not found|could not find)\b|\"status\"\s*:\s*\"404\""
+)
 _ISSUE_URL_NUM_RE = re.compile(r"/issues/([1-9][0-9]*)/?$")
 _ACTIONS_SEARCH_CAP = 1000
 
@@ -183,6 +197,56 @@ class MutationOutcome:
     stderr: str
 
 
+@dataclass(frozen=True)
+class ReleaseAssetRecord:
+    """Typed asset entry returned by ``gh release view --json assets``."""
+
+    name: str
+    size: int
+
+
+@dataclass(frozen=True)
+class ReleaseViewRecord:
+    """Typed release metadata returned by ``gh release view --json``."""
+
+    is_draft: bool
+    assets: tuple[ReleaseAssetRecord, ...]
+    tag_name: str = ""
+    url: str = ""
+
+
+@dataclass(frozen=True)
+class ReleaseSummaryRecord:
+    """Typed release summary line from paginated releases NDJSON."""
+
+    tag_name: str
+    prerelease: bool
+    created_at: str
+
+
+@dataclass(frozen=True)
+class CacheEntryRecord:
+    """Typed GitHub Actions cache entry from ``gh cache list --json``."""
+
+    cache_id: str
+    key: str
+    ref: str
+    size_in_bytes: int
+    created_at: str
+    last_accessed_at: str
+
+
+@dataclass(frozen=True)
+class TagRefProbe:
+    """Typed probe result distinguishing existing tag, HTTP 404, and hard error."""
+
+    exists: bool
+    not_found: bool
+    returncode: int
+    stdout: str
+    stderr: str
+
+
 # stringly: edge
 def parse_run_status(raw: object) -> RunStatus:
     if not isinstance(raw, str):
@@ -207,12 +271,28 @@ def parse_run_conclusion(raw: object) -> RunConclusion:
     return RunConclusion.OTHER
 
 
-def _classify_exit_kind(detail: str) -> GitHubErrorKind:
+def classify_github_exit_kind(detail: str) -> GitHubErrorKind:
     if _AUTH_HINT_RE.search(detail):
         return GitHubErrorKind.ACCESS_DENIED
     if _NOT_FOUND_HINT_RE.search(detail):
         return GitHubErrorKind.NOT_FOUND
     return GitHubErrorKind.EXIT_ERROR
+
+
+def is_exact_tag_ref_json(raw: str, tag: TagName) -> bool:
+    """Return True only when ``raw`` decodes to an exact ``refs/tags/<tag>`` object."""
+    try:
+        doc: object = json.loads(raw)
+    except json.JSONDecodeError:
+        return False
+    return (
+        isinstance(doc, dict)
+        and cast(dict[str, object], doc).get("ref") == f"refs/tags/{tag.value}"
+    )
+
+
+def is_not_found_output(stdout: str, stderr: str) -> bool:
+    return _NOT_FOUND_HINT_RE.search(f"{stderr}\n{stdout}") is not None
 
 
 def _check_transport_health(operation: str, out: ProcessOutput) -> None:
@@ -237,7 +317,7 @@ def _require_ok(operation: str, out: ProcessOutput) -> ProcessOutput:
     if out.returncode != 0:
         detail = (out.stderr or out.stdout).strip() or f"exit {out.returncode}"
         raise GitHubError(
-            _classify_exit_kind(detail),
+            classify_github_exit_kind(detail),
             operation,
             detail,
             returncode=out.returncode,
@@ -407,7 +487,7 @@ def parse_action_run_record(
     )
 
 
-def _parse_created_issue_number(stdout: str) -> IssueNumber:
+def parse_created_issue_number(stdout: str) -> IssueNumber:
     match = _ISSUE_URL_NUM_RE.search(stdout.strip())
     if match is None:
         raise GitHubError(
@@ -416,6 +496,148 @@ def _parse_created_issue_number(stdout: str) -> IssueNumber:
             f"expected issue URL from gh issue create, got {stdout.strip()!r}",
         )
     return IssueNumber(int(match.group(1)))
+
+
+def parse_release_view(raw: str) -> ReleaseViewRecord:
+    """Decode ``gh release view --json`` payload into ``ReleaseViewRecord``."""
+    doc = _as_mapping("view_release", _parse_json("view_release", raw))
+    raw_assets = doc.get("assets")
+    assets: list[ReleaseAssetRecord] = []
+    if raw_assets is not None:
+        for entry in _as_list("view_release", raw_assets):
+            row = _as_mapping("view_release", entry)
+            raw_size = row.get("size")
+            size = (
+                raw_size
+                if isinstance(raw_size, int) and not isinstance(raw_size, bool)
+                else 0
+            )
+            assets.append(ReleaseAssetRecord(name=_opt_str(row, "name"), size=size))
+    return ReleaseViewRecord(
+        is_draft=bool(doc.get("isDraft", False)),
+        assets=tuple(assets),
+        tag_name=_opt_str(doc, "tagName"),
+        url=_opt_str(doc, "url"),
+    )
+
+
+def parse_releases_ndjson(raw: str) -> tuple[ReleaseSummaryRecord, ...]:
+    """Decode paginated NDJSON release summary lines."""
+    items: list[ReleaseSummaryRecord] = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        row = _as_mapping(
+            "api_list_releases_ndjson",
+            _parse_json("api_list_releases_ndjson", stripped),
+        )
+        items.append(
+            ReleaseSummaryRecord(
+                tag_name=_opt_str(row, "tag_name"),
+                prerelease=bool(row.get("prerelease", False)),
+                created_at=_opt_str(row, "created_at"),
+            )
+        )
+    return tuple(items)
+
+
+def parse_api_issues(raw: str) -> tuple[IssueSummary, ...]:
+    """Decode REST ``repos/<repo>/issues`` array, excluding pull requests."""
+    items = _as_list("api_list_issues", _parse_json("api_list_issues", raw))
+    out: list[IssueSummary] = []
+    for entry in items:
+        row = _as_mapping("api_list_issues", entry)
+        if "pull_request" in row:
+            continue
+        out.append(
+            IssueSummary(
+                number=_req_positive_int("api_list_issues", row, "number"),
+                title=_opt_str(row, "title"),
+                html_url=_opt_str(row, "html_url"),
+            )
+        )
+    return tuple(out)
+
+
+def parse_cache_entries(raw: str) -> tuple[CacheEntryRecord, ...]:
+    """Decode ``gh cache list --json`` array into immutable ``CacheEntryRecord`` items."""
+    items = _as_list("list_caches", _parse_json("list_caches", raw))
+    out: list[CacheEntryRecord] = []
+    for entry in items:
+        row = _as_mapping("list_caches", entry)
+        raw_id = row.get("id")
+        cache_id = str(raw_id) if raw_id is not None else ""
+        raw_size = row.get("sizeInBytes")
+        size = (
+            raw_size
+            if isinstance(raw_size, int) and not isinstance(raw_size, bool)
+            else 0
+        )
+        out.append(
+            CacheEntryRecord(
+                cache_id=cache_id,
+                key=_opt_str(row, "key"),
+                ref=_opt_str(row, "ref"),
+                size_in_bytes=size,
+                created_at=_opt_str(row, "createdAt"),
+                last_accessed_at=_opt_str(row, "lastAccessedAt"),
+            )
+        )
+    return tuple(out)
+
+
+def parse_cache_usage_bytes(raw: str) -> int | None:
+    """Decode ``actions/cache/usage`` JSON object into active cache bytes."""
+    doc = _as_mapping("api_get_cache_usage", _parse_json("api_get_cache_usage", raw))
+    value = doc.get("active_caches_size_in_bytes")
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def parse_json_object(operation: str, raw: str) -> _JsonObject:
+    """Decode JSON text expected to be a JSON object."""
+    return _as_mapping(operation, _parse_json(operation, raw))
+
+
+def parse_json_list(operation: str, obj: object) -> Sequence[object]:
+    """Validate an already-parsed object is a JSON array."""
+    return _as_list(operation, obj)
+
+
+def parse_job_record(operation: str, obj: object) -> JobRecord:
+    """Decode one job JSON object into ``JobRecord``."""
+    return _parse_job_mapping(operation, _as_mapping(operation, obj))
+
+
+def validate_page_count(
+    operation: str,
+    doc: _JsonObject,
+    expected: int | None,
+    *,
+    enforce_search_cap: bool,
+) -> int:
+    count = doc.get("total_count")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise GitHubError(
+            GitHubErrorKind.MALFORMED_RESPONSE,
+            operation,
+            "missing or invalid total_count",
+        )
+    if enforce_search_cap and count >= _ACTIONS_SEARCH_CAP:
+        raise GitHubError(
+            GitHubErrorKind.PAGINATION_ERROR,
+            operation,
+            "search reaches GitHub's 1000-run limit; narrow the time range",
+        )
+    if expected is not None and count != expected:
+        raise GitHubError(
+            GitHubErrorKind.PAGINATION_ERROR,
+            operation,
+            f"inventory changed during pagination ({expected} -> {count})",
+        )
+    return count
 
 
 class GitHubReadClient:
@@ -476,19 +698,141 @@ class GitHubReadClient:
         _check_transport_health("api_get_tag_ref", out)
         if out.returncode != 0:
             return False
-        try:
-            doc: object = json.loads(out.stdout)
-        except json.JSONDecodeError:
-            return False
-        return (
-            isinstance(doc, dict)
-            and cast(dict[str, object], doc).get("ref") == f"refs/tags/{tag.value}"
+        return is_exact_tag_ref_json(out.stdout, tag)
+
+    def probe_tag_ref(self, tag: TagName) -> TagRefProbe:
+        out = self._execute(ApiGetTagRefRequest(tag=tag))
+        _check_transport_health("api_get_tag_ref", out)
+        exists = out.returncode == 0
+        return TagRefProbe(
+            exists=exists,
+            not_found=(not exists) and is_not_found_output(out.stdout, out.stderr),
+            returncode=out.returncode,
+            stdout=redact_sensitive(out.stdout),
+            stderr=redact_sensitive(out.stderr),
         )
 
     def release_exists(self, tag: TagName) -> bool:
         out = self._execute(ViewReleaseRequest(tag=tag))
         _check_transport_health("view_release", out)
         return out.returncode == 0
+
+    def view_release(
+        self,
+        tag: TagName,
+        *,
+        json_fields: Sequence[ReleaseJsonField] = (
+            ReleaseJsonField.ASSETS,
+            ReleaseJsonField.IS_DRAFT,
+        ),
+    ) -> ReleaseViewRecord:
+        out = _require_ok(
+            "view_release",
+            self._execute(ViewReleaseRequest(tag=tag, json_fields=tuple(json_fields))),
+        )
+        return parse_release_view(out.stdout)
+
+    def view_release_optional(
+        self,
+        tag: TagName,
+        *,
+        json_fields: Sequence[ReleaseJsonField] = (
+            ReleaseJsonField.IS_DRAFT,
+            ReleaseJsonField.ASSETS,
+        ),
+    ) -> ReleaseViewRecord | None:
+        out = self._execute(ViewReleaseRequest(tag=tag, json_fields=tuple(json_fields)))
+        _check_transport_health("view_release", out)
+        if out.returncode != 0:
+            return None
+        return parse_release_view(out.stdout)
+
+    def download_release_asset(
+        self,
+        tag: TagName,
+        pattern: AssetPattern,
+        dest_dir: Path,
+        *,
+        clobber: bool = True,
+    ) -> None:
+        _require_ok(
+            "download_release_asset",
+            self._execute(
+                DownloadReleaseAssetRequest(
+                    tag=tag, pattern=pattern, dest_dir=dest_dir, clobber=clobber
+                )
+            ),
+        )
+
+    def list_releases_ndjson(
+        self, *, per_page: int = 100
+    ) -> tuple[ReleaseSummaryRecord, ...]:
+        out = _require_ok(
+            "api_list_releases_ndjson",
+            self._execute(ApiListReleasesNdjsonRequest(per_page=per_page)),
+        )
+        return parse_releases_ndjson(out.stdout)
+
+    def api_list_workflow_runs_raw(
+        self, workflow: WorkflowFile, *, per_page: int = 10
+    ) -> str | None:
+        out = self._execute(
+            ApiListWorkflowRunsRequest(workflow=workflow, per_page=per_page)
+        )
+        _check_transport_health("api_list_workflow_runs", out)
+        return out.stdout if out.returncode == 0 else None
+
+    def api_list_issues(
+        self,
+        *,
+        state: IssueStateFilter = IssueStateFilter.OPEN,
+        per_page: int = 100,
+    ) -> tuple[IssueSummary, ...]:
+        out = _require_ok(
+            "api_list_issues",
+            self._execute(ApiListIssuesRequest(state=state, per_page=per_page)),
+        )
+        return parse_api_issues(out.stdout)
+
+    def api_list_issues_raw(
+        self,
+        *,
+        state: IssueStateFilter = IssueStateFilter.OPEN,
+        per_page: int = 100,
+    ) -> str | None:
+        out = self._execute(ApiListIssuesRequest(state=state, per_page=per_page))
+        _check_transport_health("api_list_issues", out)
+        return out.stdout if out.returncode == 0 else None
+
+    def list_caches_raw(self, *, limit: int = 1000) -> str:
+        out = _require_ok("list_caches", self._execute(ListCachesRequest(limit=limit)))
+        return out.stdout
+
+    def list_caches(self, *, limit: int = 1000) -> tuple[CacheEntryRecord, ...]:
+        return parse_cache_entries(self.list_caches_raw(limit=limit))
+
+    def get_cache_usage_raw(self) -> str:
+        out = _require_ok(
+            "api_get_cache_usage", self._execute(ApiGetCacheUsageRequest())
+        )
+        return out.stdout
+
+    def get_cache_usage_bytes(self) -> int | None:
+        return parse_cache_usage_bytes(self.get_cache_usage_raw())
+
+    def get_file_contents_raw(self, path: RepoRelPath, ref: GitRef) -> str:
+        out = _require_ok(
+            "api_get_file_contents",
+            self._execute(ApiGetFileContentsRequest(path=path, ref=ref)),
+        )
+        return out.stdout
+
+    def get_pull_state(self, pull_number: IssueNumber) -> str:
+        out = _require_ok(
+            "api_get_pull_state",
+            self._execute(ApiGetPullStateRequest(pull_number=pull_number)),
+        )
+        return out.stdout
 
     def get_run(self, run_id: RunId) -> ActionRunRecord:
         out = _require_ok("api_get_run", self._execute(ApiGetRunRequest(run_id=run_id)))
@@ -525,7 +869,7 @@ class GitHubReadClient:
             doc = _as_mapping(
                 "api_list_repo_runs", _parse_json("api_list_repo_runs", out.stdout)
             )
-            count = _validate_page_count(
+            count = validate_page_count(
                 "api_list_repo_runs", doc, expected, enforce_search_cap=True
             )
             expected = count
@@ -574,7 +918,7 @@ class GitHubReadClient:
                 "api_list_run_attempt_jobs",
                 _parse_json("api_list_run_attempt_jobs", out.stdout),
             )
-            count = _validate_page_count(
+            count = validate_page_count(
                 "api_list_run_attempt_jobs", doc, expected, enforce_search_cap=False
             )
             expected = count
@@ -602,35 +946,6 @@ class GitHubReadClient:
                     )
                 return tuple(collected)
             page += 1
-
-
-def _validate_page_count(
-    operation: str,
-    doc: _JsonObject,
-    expected: int | None,
-    *,
-    enforce_search_cap: bool,
-) -> int:
-    count = doc.get("total_count")
-    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
-        raise GitHubError(
-            GitHubErrorKind.MALFORMED_RESPONSE,
-            operation,
-            "missing or invalid total_count",
-        )
-    if enforce_search_cap and count >= _ACTIONS_SEARCH_CAP:
-        raise GitHubError(
-            GitHubErrorKind.PAGINATION_ERROR,
-            operation,
-            "search reaches GitHub's 1000-run limit; narrow the time range",
-        )
-    if expected is not None and count != expected:
-        raise GitHubError(
-            GitHubErrorKind.PAGINATION_ERROR,
-            operation,
-            f"inventory changed during pagination ({expected} -> {count})",
-        )
-    return count
 
 
 class GitHubMutationClient:
@@ -681,7 +996,7 @@ class GitHubMutationClient:
             "create_issue",
             self._execute(CreateIssueRequest(title=title, body=body)),
         )
-        return _parse_created_issue_number(out.stdout)
+        return parse_created_issue_number(out.stdout)
 
     def comment_issue(self, issue: IssueNumber, body: str) -> None:
         _require_ok(
@@ -709,6 +1024,9 @@ class GitHubMutationClient:
         assets: Sequence[Path],
         draft: bool = True,
         generate_notes: bool = True,
+        prerelease: bool = False,
+        latest: bool | None = None,
+        notes: str | None = None,
     ) -> MutationOutcome:
         return self._to_outcome(
             "create_release",
@@ -720,6 +1038,9 @@ class GitHubMutationClient:
                     assets=tuple(assets),
                     draft=draft,
                     generate_notes=generate_notes,
+                    prerelease=prerelease,
+                    latest=latest,
+                    notes=notes,
                 )
             ),
         )
@@ -736,14 +1057,46 @@ class GitHubMutationClient:
             ),
         )
 
-    def publish_release(self, tag: TagName) -> MutationOutcome:
+    def publish_release(
+        self,
+        tag: TagName,
+        *,
+        prerelease: bool = False,
+        latest: bool | None = None,
+    ) -> MutationOutcome:
         return self._to_outcome(
-            "publish_release", self._execute(PublishReleaseRequest(tag=tag))
+            "publish_release",
+            self._execute(
+                PublishReleaseRequest(tag=tag, prerelease=prerelease, latest=latest)
+            ),
+        )
+
+    def delete_release(
+        self,
+        tag: TagName,
+        *,
+        yes: bool = True,
+        cleanup_tag: bool = True,
+    ) -> MutationOutcome:
+        return self._to_outcome(
+            "delete_release",
+            self._execute(
+                DeleteReleaseRequest(tag=tag, yes=yes, cleanup_tag=cleanup_tag)
+            ),
+        )
+
+    def delete_cache(self, cache_id: CacheId) -> MutationOutcome:
+        return self._to_outcome(
+            "delete_cache",
+            self._execute(DeleteCacheRequest(cache_id=cache_id)),
         )
 
 
 __all__ = [
     "ActionRunRecord",
+    "AssetPattern",
+    "CacheEntryRecord",
+    "CacheId",
     "GhOptions",
     "GitHubError",
     "GitHubErrorKind",
@@ -756,20 +1109,37 @@ __all__ = [
     "IssueSummary",
     "JobRecord",
     "MutationOutcome",
+    "ReleaseAssetRecord",
     "ReleaseJsonField",
+    "ReleaseSummaryRecord",
+    "ReleaseViewRecord",
     "RepoSlug",
     "RunAttempt",
     "RunConclusion",
     "RunId",
     "RunStatus",
+    "TagRefProbe",
     "WorkflowEventFilter",
     "WorkflowFile",
     "WorkflowInput",
     "WorkflowRunSummary",
+    "classify_github_exit_kind",
+    "is_exact_tag_ref_json",
+    "is_not_found_output",
     "parse_action_run_record",
+    "parse_api_issues",
+    "parse_cache_entries",
+    "parse_cache_usage_bytes",
+    "parse_created_issue_number",
     "parse_issue_summaries",
+    "parse_job_record",
+    "parse_json_list",
+    "parse_json_object",
+    "parse_release_view",
+    "parse_releases_ndjson",
     "parse_run_conclusion",
     "parse_run_jobs",
     "parse_run_status",
     "parse_workflow_run_summaries",
+    "validate_page_count",
 ]
