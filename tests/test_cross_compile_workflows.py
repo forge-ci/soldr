@@ -95,7 +95,7 @@ def test_windows_behavior_contract_reaches_native_target_runners() -> None:
     target_run = (WORKFLOWS / "_ci-target-run.yml").read_text(encoding="utf-8")
     replay = _step_block(target_run, "Run owned pre-built native tests")
     archive_assignment = 'archive="artifact/${{ inputs.artifact_name }}-tests.tar.zst"'
-    archive_check = 'test -f "$archive"'
+    archive_check = '--archive "$archive"'
     list_command = '"$SOLDR_BIN" replay-nextest --runner "$NEXTEST_BIN" -- nextest list'
     run_command = '"$SOLDR_BIN" replay-nextest --runner "$NEXTEST_BIN" -- nextest run'
     for required in [

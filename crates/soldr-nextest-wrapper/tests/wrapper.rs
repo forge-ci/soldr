@@ -184,3 +184,56 @@ fn a_missing_program_is_an_infrastructure_failure() {
         "{stderr}"
     );
 }
+
+#[test]
+fn broken_stdout_pipe_reports_diagnostic_loss_and_preserves_exit_status() {
+    if !linux() {
+        return;
+    }
+    let mut child = Command::new(wrapper())
+        .args([
+            "/bin/sh",
+            "-c",
+            "trap 'echo after-term; exit 42' TERM; echo ready; while :; do sleep 0.05; done",
+        ])
+        .env_key(EnvKey::SoldrNextestDisableDebugger, "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn wrapper");
+    let mut stdout = child.stdout.take().expect("stdout");
+    let mut first = [0u8; 6];
+    stdout.read_exact(&mut first).expect("ready line");
+    assert_eq!(&first, b"ready\n");
+    // Drop the reader end of the wrapper's stdout pipe before SIGTERM so the
+    // child's post-SIGTERM output hits a forwarding write error (BrokenPipe).
+    drop(stdout);
+    test_child::signal_process(child.id(), TestSignal::Terminate);
+
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("drain stderr");
+    let status = child.wait().expect("wrapper exit");
+
+    assert_eq!(status.code(), Some(42), "{stderr}");
+    assert!(
+        !stderr.contains("stdout/stderr drained"),
+        "must not claim clean drain after stdout write error: {stderr}"
+    );
+    assert!(
+        stderr.contains("output diagnostic loss"),
+        "expected diagnostic loss banner: {stderr}"
+    );
+    assert!(
+        stderr.contains("stdout: forwarding write error"),
+        "expected stdout forwarding write error: {stderr}"
+    );
+    assert!(
+        stderr.contains("thread dump above"),
+        "expected pointer to thread dump: {stderr}"
+    );
+}

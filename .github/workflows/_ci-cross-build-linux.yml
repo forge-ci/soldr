@@ -954,14 +954,21 @@ jobs:
         run: |
           set -euo pipefail
           target='${{ inputs.target }}'
-          version=$(sed -n 's/.*CARGO_NEXTEST_PINNED_VERSION: &str = "\(.*\)";/\1/p' \
-            crates/soldr-fetch/src/fetch/known_tools.rs | head -n1)
-          test -n "$version"
+          artifact='${{ inputs.artifact_name }}'
+          version=$(python3 .github/scripts/nextest_replay_validation.py read-pin \
+            --target "$target" \
+            --artifact "$artifact" \
+            --pin-file crates/soldr-fetch/src/fetch/known_tools.rs)
           python3 .github/scripts/fetch_catalogued_nextest.py \
             --target "$target" \
             --version "$version" \
             --output-dir dist/package/tools
-          test -s dist/package/tools/cargo-nextest.json
+          python3 .github/scripts/nextest_replay_validation.py validate-metadata \
+            --target "$target" \
+            --artifact "$artifact" \
+            --metadata dist/package/tools/cargo-nextest.json \
+            --expected-version "$version" \
+            --pin-file crates/soldr-fetch/src/fetch/known_tools.rs
 
       # Stage D — stage + upload artifact bundle
       # zackees/ci.yml#6: the SDKs are immutable downloads shared with main;

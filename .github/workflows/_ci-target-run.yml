@@ -519,26 +519,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -f "$SOLDR_BIN"
-          test -f "$NEXTEST_BIN"
           echo "SOLDR_BIN=$SOLDR_BIN"
           echo "SOLDR_TEST_FIXTURES_DIR=$SOLDR_TEST_FIXTURES_DIR"
 
           metadata="${NEXTEST_BIN%/*}/cargo-nextest.json"
-          test -f "$metadata"
-          expected_version=$(jq -r '.version' "$metadata" | sed 's/^v//')
-          actual_version=$(python .github/scripts/run_target_command.py --execution '${{ inputs.target_execution }}' -- "$SOLDR_BIN" replay-nextest --runner "$NEXTEST_BIN" -- nextest --version \
-            | sed -n 's/.* \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' \
-            | head -n1)
-          test -n "$actual_version"
-          test "$actual_version" = "$expected_version" || {
-            echo "cargo-nextest version mismatch: expected=$expected_version actual=$actual_version" >&2
-            exit 1
-          }
-          echo "cargo-nextest version=$actual_version metadata=$metadata network=not-used"
-
           archive="artifact/${{ inputs.artifact_name }}-tests.tar.zst"
-          test -f "$archive"
+          python .github/scripts/nextest_replay_validation.py validate-replay \
+            --target '${{ inputs.target }}' \
+            --artifact '${{ inputs.artifact_name }}' \
+            --execution '${{ inputs.target_execution }}' \
+            --soldr-bin "$SOLDR_BIN" \
+            --nextest-bin "$NEXTEST_BIN" \
+            --metadata "$metadata" \
+            --archive "$archive"
 
           # soldr#2933 / soldr#4020: fail on the disk, at the disk.
           # `report_free_space.py` is deliberately incapable of failing
@@ -749,8 +742,11 @@ jobs:
           tar -cf share/fixtures.tar -C "$SOLDR_TEST_FIXTURES_DIR" .
           git archive HEAD -o share/workspace.tar
           metadata="${NEXTEST_BIN%/*}/cargo-nextest.json"
-          test -f "$metadata"
-          jq -r '.version' "$metadata" | sed 's/^v//' > share/nextest-version.txt
+          python .github/scripts/nextest_replay_validation.py validate-metadata \
+            --target '${{ inputs.target }}' \
+            --artifact '${{ inputs.artifact_name }}' \
+            --metadata "$metadata" \
+            --print-version > share/nextest-version.txt
           # soldr#3078: the guest has no inventory to validate this filter
           # against before it boots -- that validation runs after
           # collection, against the inventory the guest's own
