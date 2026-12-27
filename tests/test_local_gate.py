@@ -404,3 +404,76 @@ def test_cli_base_ref_is_accepted_and_forwarded(
     out = capsys.readouterr().out
     assert code == 0
     assert f"--base-ref {base_sha}" in out
+
+
+def test_merge_group_retains_loc_ceiling_and_diff_ratchets(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5554: merge_group must never silently drop loc_ceiling,
+    loc_ratchet, or swallowed_stdio_ratchet even when BASE_SHA is unset."""
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    monkeypatch.delenv("BASE_SHA", raising=False)
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.delenv("SOLDR_SIGNED_MAIN_LINT", raising=False)
+    monkeypatch.delenv("SOLDR_HOSTED_LINT_ATTESTATION", raising=False)
+
+    code = GATE.main(["--lane", "lint", "--list"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "loc_ceiling.py" in out
+    assert "loc_ratchet.py --base-ref " in out
+    assert "swallowed_stdio_ratchet.py --base-ref " in out
+    assert "check_base_sha_script_compat.py --base-ref " in out
+
+
+def test_merge_group_threads_base_sha_from_env_and_event_payload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5554: merge_group resolves BASE_SHA first, then GITHUB_EVENT_PATH."""
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    monkeypatch.delenv("SOLDR_SIGNED_MAIN_LINT", raising=False)
+    monkeypatch.delenv("SOLDR_HOSTED_LINT_ATTESTATION", raising=False)
+
+    env_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    payload_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    event_file = tmp_path / "event.json"
+    event_file.write_text(
+        f'{{"merge_group": {{"base_sha": "{payload_sha}"}}}}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_file))
+    monkeypatch.setenv("BASE_SHA", env_sha)
+
+    assert GATE.main(["--lane", "lint", "--list"]) == 0
+    out_env = capsys.readouterr().out
+    assert f"loc_ratchet.py --base-ref {env_sha}" in out_env
+    assert f"swallowed_stdio_ratchet.py --base-ref {env_sha}" in out_env
+    assert f"check_base_sha_script_compat.py --base-ref {env_sha}" in out_env
+
+    monkeypatch.delenv("BASE_SHA", raising=False)
+    assert GATE.main(["--lane", "lint", "--list"]) == 0
+    out_payload = capsys.readouterr().out
+    assert f"loc_ratchet.py --base-ref {payload_sha}" in out_payload
+    assert f"swallowed_stdio_ratchet.py --base-ref {payload_sha}" in out_payload
+
+
+def test_loc_ceiling_runs_on_non_pr_events_without_base_ref(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5554: loc_ceiling.py is an absolute whole-tree check (not needs_base)
+    and stays selected even on workflow_dispatch / schedule without a base ref."""
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.delenv("BASE_SHA", raising=False)
+    monkeypatch.delenv("SOLDR_SIGNED_MAIN_LINT", raising=False)
+    monkeypatch.delenv("SOLDR_HOSTED_LINT_ATTESTATION", raising=False)
+
+    assert GATE.main(["--lane", "lint", "--list"]) == 0
+    out = capsys.readouterr().out
+    assert "loc_ceiling.py" in out
+    assert "loc_ratchet.py" not in out
+    assert "swallowed_stdio_ratchet.py" not in out
