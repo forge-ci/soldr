@@ -80,6 +80,23 @@ def fresh_checkout_env(
     return MappingProxyType(env)
 
 
+def isolated_restored_env(
+    restored_root: Path,
+    source: Mapping[str, str] | None = None,
+) -> MappingProxyType[str, str]:
+    """Build an offline restored-root env with isolated Soldr + zccache dirs.
+
+    Prevents the restored root's daemon from colliding with a live daemon
+    already holding an ambient runner `ZCCACHE_CACHE_DIR` (e.g.
+    `/opt/forge-cache/zccache`) as writer.
+    """
+    env = dict(fresh_checkout_env(source))
+    env["SOLDR_CACHE_DIR"] = str(restored_root)
+    env["ZCCACHE_CACHE_DIR"] = str(restored_root / "cache" / "zccache")
+    env["SOLDR_TEST_NO_NETWORK"] = "1"
+    return MappingProxyType(env)
+
+
 def run(
     args: list[str], *, env: Mapping[str, str] | None = None, cwd: Path | None = None
 ) -> str:
@@ -494,9 +511,7 @@ def main() -> int:
             # toolchain itself is enough when Soldr is forbidden from networking.
             build_fixture(soldr, args.target, source.build_env, work / "source-build")
 
-            restored_env = dict(fresh_checkout_env())
-            restored_env["SOLDR_CACHE_DIR"] = str(work / "restored-soldr")
-            restored_env["SOLDR_TEST_NO_NETWORK"] = "1"
+            restored_env = isolated_restored_env(work / "restored-soldr")
             restored = prepare(
                 soldr,
                 args.target,

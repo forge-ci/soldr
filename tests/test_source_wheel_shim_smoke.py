@@ -118,7 +118,9 @@ def test_timeout_rescues_bounded_redacted_daemon_logs_and_preserves_exit_classif
             raise subprocess.TimeoutExpired(cmd=args, timeout=timeout or 900)
 
     def fake_shims_path(soldr: Path, env: dict[str, str]) -> Path:
-        del env
+        assert Path(env["ZCCACHE_CACHE_DIR"]) == (
+            Path(env["SOLDR_CACHE_DIR"]) / "cache" / "zccache"
+        )
         shim_dir = soldr.parent.parent / "shims"
         shim_dir.mkdir(parents=True, exist_ok=True)
         (shim_dir / "cargo.exe").write_bytes(b"")
@@ -247,7 +249,9 @@ def test_cleanup_and_rescue_errors_never_replace_primary_failure(
             raise primary
 
     def fake_shims_path(soldr: Path, env: dict[str, str]) -> Path:
-        del env
+        assert Path(env["ZCCACHE_CACHE_DIR"]) == (
+            Path(env["SOLDR_CACHE_DIR"]) / "cache" / "zccache"
+        )
         shim_dir = soldr.parent.parent / "shims"
         shim_dir.mkdir(parents=True, exist_ok=True)
         (shim_dir / "cargo.exe").write_bytes(b"")
@@ -322,7 +326,9 @@ def test_missing_artifact_and_missing_logs_handled_cleanly_on_failure(
             raise subprocess.CalledProcessError(1, args)
 
     def fake_shims_path(soldr: Path, env: dict[str, str]) -> Path:
-        del env
+        assert Path(env["ZCCACHE_CACHE_DIR"]) == (
+            Path(env["SOLDR_CACHE_DIR"]) / "cache" / "zccache"
+        )
         shim_dir = soldr.parent.parent / "shims"
         shim_dir.mkdir(parents=True, exist_ok=True)
         (shim_dir / "cargo.exe").write_bytes(b"")
@@ -393,7 +399,9 @@ def test_success_path_returns_zero_without_error_annotation(
             (wheel_dir / "soldr-0.9.99-py3-none-win_amd64.whl").write_bytes(b"ok")
 
     def fake_shims_path(soldr: Path, env: dict[str, str]) -> Path:
-        del env
+        assert Path(env["ZCCACHE_CACHE_DIR"]) == (
+            Path(env["SOLDR_CACHE_DIR"]) / "cache" / "zccache"
+        )
         shim_dir = soldr.parent.parent / "shims"
         shim_dir.mkdir(parents=True, exist_ok=True)
         (shim_dir / "cargo.exe").write_bytes(b"")
@@ -485,7 +493,9 @@ def test_unconfigured_log_dir_and_total_cap_bounds(
             raise subprocess.TimeoutExpired(cmd=args, timeout=timeout or 900)
 
     def fake_shims_path(soldr: Path, env: dict[str, str]) -> Path:
-        del env
+        assert Path(env["ZCCACHE_CACHE_DIR"]) == (
+            Path(env["SOLDR_CACHE_DIR"]) / "cache" / "zccache"
+        )
         shim_dir = soldr.parent.parent / "shims"
         shim_dir.mkdir(parents=True, exist_ok=True)
         (shim_dir / "cargo.exe").write_bytes(b"")
