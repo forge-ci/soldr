@@ -515,8 +515,9 @@ level 2 as well when it returns, so it does not reduce that headroom.
 ### The janitor converges; the verdict charges whoever caused it (zackees/ci.yml#6)
 
 The budget is enforced by `.github/workflows/ci-pre.yml` ("CI Pre"), the first
-job of `ci.yml`, which `cache-budget.yml` also calls for non-main pushes, the
-six-hourly schedule and `workflow_dispatch`. It installs nothing: stdlib
+job of `ci.yml`, which `cache-budget.yml` also calls for post-CI
+`workflow_run` sweeps, the six-hourly schedule and `workflow_dispatch`. It
+installs nothing: stdlib
 `python3` on `ubuntu-24.04`, a sparse checkout, 2-minute timeouts, and no job
 in `ci.yml` `needs:` it. It has two independent jobs:
 

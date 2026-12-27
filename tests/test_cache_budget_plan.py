@@ -116,7 +116,7 @@ def _ctx(
             "",
             "",
             False,
-            CacheBudgetExpected(True, True, True, False),
+            CacheBudgetExpected(False, False, False, False),
         ),
         (
             "push-merge-queue-temp-branch",
@@ -202,6 +202,26 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
     assert decision.janitor_holders() <= 1, (label, decision)
     expected_run_budget = decision.run_ci_pre and event != "workflow_run"
     assert decision.run_budget is expected_run_budget, (label, decision)
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "refs/heads/feat/foo",
+        "refs/heads/fix/5628-cache-budget",
+        "refs/heads/main",
+        "refs/heads/gh-readonly-queue/main/pr-123-deadbeef",
+    ],
+)
+def test_cache_budget_disables_all_push_events_defense_in_depth(ref: str) -> None:
+    """soldr#5628: push events never schedule cache-budget.yml jobs."""
+    decision = PLAN.decide_cache_budget(_ctx("push", ref=ref))
+    assert decision.run_ci_pre is False, ref
+    assert decision.run_janitor is False, ref
+    assert decision.run_budget is False, ref
+    assert decision.run_queue_sweep is False, ref
+    assert decision.summary == "push-disabled", ref
+    assert decision.janitor_holders() == 0, ref
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,5 @@
 # CI Pre: called as the first job of ci.yml, and by cache-budget.yml for the
-# triggers ci.yml does not have (non-main pushes, schedule, dispatch). It
+# triggers ci.yml does not have (post-CI workflow_run, schedule, dispatch). It
 # implements the fleet proto-policy in zackees/ci.yml#6 ("Two workflows",
 # section 2, row 9 "Cache (live)") under the owner's name, `ci-pre.yml`.
 #
@@ -29,8 +29,7 @@ on:
       # soldr#5391: ci.yml passes run-janitor=false so PRs and main pushes
       # never enter the shared `cache-janitor` concurrency group inside CI runs
       # (where supersession cancelled CI Pre / Cache janitor). cache-budget.yml
-      # owns repo-wide sweeps on feature pushes, schedule, and post-CI
-      # workflow_run.
+      # owns repo-wide sweeps on schedule, dispatch, and post-CI workflow_run.
       run-janitor:
         type: boolean
         default: true

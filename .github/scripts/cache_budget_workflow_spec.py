@@ -29,7 +29,11 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
-from cache_budget_plan import CacheBudgetPlan  # noqa: E402
+from cache_budget_plan import (  # noqa: E402
+    CacheBudgetPlan,
+    EventKind,
+    parse_event_kind,
+)
 
 REPO_ROOT = _SCRIPT_DIR.parents[1]
 DEFAULT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "cache-budget.yml"
@@ -290,6 +294,8 @@ class OutputMapping:
 class CacheBudgetWorkflowContract:
     """Typed orchestration contract for `.github/workflows/cache-budget.yml`."""
 
+    allowed_triggers: frozenset[EventKind]
+    forbidden_triggers: frozenset[EventKind]
     plan_binding: PlanBinding
     plan_runs_on: str
     plan_outputs: tuple[OutputMapping, ...]
@@ -315,6 +321,15 @@ def build_contract() -> CacheBudgetWorkflowContract:
         for field in (run_ci_pre, run_janitor, run_budget, run_queue_sweep)
     )
     return CacheBudgetWorkflowContract(
+        allowed_triggers=frozenset(
+            {
+                EventKind.PULL_REQUEST,
+                EventKind.WORKFLOW_RUN,
+                EventKind.SCHEDULE,
+                EventKind.WORKFLOW_DISPATCH,
+            }
+        ),
+        forbidden_triggers=frozenset({EventKind.PUSH}),
         plan_binding=CACHE_BUDGET_PLAN.binding(),
         plan_runs_on=forge_quick_runs_on(),
         plan_outputs=(
@@ -406,6 +421,11 @@ def _parse_block_key(raw: str) -> _YamlBlockKey | None:
 
 
 # stringly: edge
+def _is_on_root(line: str) -> bool:
+    return line.rstrip() == "on:"
+
+
+# stringly: edge
 def _is_jobs_root(line: str) -> bool:
     return line.rstrip() == "jobs:"
 
@@ -453,6 +473,60 @@ def _parse_job_body(
         outputs=tuple(outputs),
         with_inputs=tuple(with_inputs),
     )
+
+
+def _extract_triggers(text: str) -> tuple[EventKind, ...]:
+    lines = text.splitlines()
+    on_start: int | None = None
+    for idx, line in enumerate(lines):
+        if _is_on_root(line):
+            on_start = idx + 1
+            break
+    if on_start is None:
+        return ()
+
+    events: list[EventKind] = []
+    for idx in range(on_start, len(lines)):
+        raw = lines[idx]
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        if indent == 0:
+            break
+        if indent == 2:
+            kv = _split_kv(stripped)
+            if kv is not None:
+                events.append(parse_event_kind(kv.key))
+    return tuple(events)
+
+
+def _check_triggers(
+    issues: list[str],
+    triggers: tuple[EventKind, ...],
+    contract: CacheBudgetWorkflowContract,
+) -> None:
+    declared = frozenset(triggers)
+    forbidden_present = sorted(
+        event.value for event in declared & contract.forbidden_triggers
+    )
+    if forbidden_present:
+        issues.append(
+            f"on: declares forbidden trigger(s) {forbidden_present!r} "
+            "(feature-branch push churn, soldr#5628)"
+        )
+    if declared != contract.allowed_triggers:
+        missing = sorted(event.value for event in contract.allowed_triggers - declared)
+        extra = sorted(
+            event.value
+            for event in declared
+            - contract.allowed_triggers
+            - contract.forbidden_triggers
+        )
+        if missing:
+            issues.append(f"on: missing required trigger(s): {missing!r}")
+        if extra:
+            issues.append(f"on: unexpected trigger(s): {extra!r}")
 
 
 def _extract_jobs(text: str) -> dict[str, _ParsedJob]:
@@ -621,6 +695,7 @@ def check_workflow_drift(workflow_path: Path = DEFAULT_WORKFLOW) -> DriftReport:
         )
 
     text = workflow_path.read_text(encoding="utf-8")
+    _check_triggers(issues, _extract_triggers(text), contract)
     jobs = _extract_jobs(text)
     _check_plan_job(issues, jobs, contract)
     _check_consumer_jobs(issues, jobs, contract)
