@@ -16,9 +16,11 @@ emits flat, mutually-exclusive boolean outputs:
 - `docs_only` — raw `ci_path_policy.py` verdict (replaces the standalone
   `path-selection` job on `merge_group` and downstream `ci.yml` gates).
 - `run_build_linux_x64` + `run_build_linux_x64_serial` +
-  `run_build_linux_x64_mq` + `expected_lint_result` (`'skipped'`, `'success'`,
-  or `'never'`) — replaces the 9-op mixed `&&`/`||` gate on `build-linux-x64`
-  and parallelizes `Linux x64` with `Lint` on `merge_group` (soldr#5442).
+  `run_build_linux_x64_mq` + `expected_lint_result` (`'success'` or `'never'`)
+  — routes minimal `merge_group` (soldr#5442) and attested minimal PRs where
+  `skip_lint == true` (soldr#5560) onto the direct `needs: [ci-mode]` host job
+  `build-linux-x64-mq` so `build-linux-x64` (`needs: [ci-mode, lint]`) drops
+  its `!cancelled()` bridge and uses plain implicit `success()`.
 - `skip_attested_lint` — `true` iff `pull_request` or `merge_group` with
   `mode != full` and lint was already proven by `owner-attestation`/local-gate
   (`skip_lint`) or hosted `Lint` (`owner_unattested`), allowing `soldr ci-test`
@@ -435,8 +437,20 @@ def _compute_effective_docs_only(
     )
 
 
-def _uses_merge_queue_host_job(mode: CiModeKind, event: CiEventKind) -> bool:
-    return event is CiEventKind.MERGE_GROUP and mode is CiModeKind.MINIMAL
+def _uses_direct_host_job(
+    mode: CiModeKind, event: CiEventKind, *, skip_lint: bool
+) -> bool:
+    """Return True when Linux x64 runs directly via `build-linux-x64-mq` (`needs: [ci-mode]`).
+
+    Minimal `merge_group` runs start Linux x64 in parallel with Lint (soldr#5442),
+    and attested minimal PR runs skip Lint altogether (soldr#5560). Routing both to
+    the direct `needs: [ci-mode]` host job lets `build-linux-x64` (`needs:
+    [ci-mode, lint]`) drop its `!cancelled()` bridge and eliminates all GEN-043e
+    transitive-skip-consumer hazards in `ci.yml`.
+    """
+    return mode is CiModeKind.MINIMAL and (
+        event is CiEventKind.MERGE_GROUP or skip_lint
+    )
 
 
 def expected_build_linux_x64_result(
@@ -574,7 +588,7 @@ def compute_required_job_plan(
         effective_docs_only=effective_docs_only,
         run_build_linux_x64=run_build_linux_x64,
     )
-    uses_mq_host = _uses_merge_queue_host_job(mode, event)
+    uses_mq_host = _uses_direct_host_job(mode, event, skip_lint=effective_skip_lint)
     host_build_job = HOST_JOB_MQ if uses_mq_host else HOST_JOB_SERIAL
 
     lint_and_build: set[str] = set(
@@ -700,11 +714,12 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
         run_lint = not run_lint_docs
         run_build_linux_x64 = (not effective_docs_only) and (not skip_rust_build)
 
-    # soldr#5442: PR CI already vetted the diff before merge-queue entry, so
-    # minimal merge_group runs execute Linux x64 in parallel with Lint via
-    # `build-linux-x64-mq` instead of waiting serially behind Lint.
-    run_build_linux_x64_mq = run_build_linux_x64 and _uses_merge_queue_host_job(
-        inp.mode, inp.event
+    # soldr#5442, soldr#5560: minimal merge_group runs (parallel with Lint)
+    # and attested minimal PRs (`skip_lint == true`, where Lint is skipped)
+    # execute Linux x64 directly after `ci-mode` via `build-linux-x64-mq` so
+    # `build-linux-x64` (`needs: [ci-mode, lint]`) never bridges skipped Lint.
+    run_build_linux_x64_mq = run_build_linux_x64 and _uses_direct_host_job(
+        inp.mode, inp.event, skip_lint=skip_lint
     )
     run_build_linux_x64_serial = run_build_linux_x64 and (not run_build_linux_x64_mq)
 

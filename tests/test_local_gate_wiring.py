@@ -316,11 +316,14 @@ def test_attested_skip_is_declared_and_wired() -> None:
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "local-gate verify --repo . --trust --github-output" in workflow
     assert "trusted: ${{ steps.gate.outputs.trusted }}" in workflow
-    # zackees/ci.yml#198 (GATE-010): each skip job consumes its own typed
-    # decision from ci_plan.py, and Linux x64 still runs when Lint was skipped.
+    # zackees/ci.yml#198 (GATE-010) & soldr#5560: each skip job consumes its
+    # own typed decision from ci_plan.py; attested minimal PRs run Linux x64
+    # through build-linux-x64-mq (needs: [ci-mode]) while serial runs use
+    # build-linux-x64 (needs: [ci-mode, lint]) without a !cancelled() bridge.
     assert "needs.ci-mode.outputs.run_lint == 'true'" in workflow
     assert "skip_build-linux-x64" not in workflow
-    assert "needs.lint.result == needs.ci-mode.outputs.expected_lint_result" in workflow
+    assert "needs.ci-mode.outputs.run_build_linux_x64_serial == 'true'" in workflow
+    assert "needs.ci-mode.outputs.run_build_linux_x64_mq == 'true'" in workflow
     assert "needs.ci-mode.outputs.run_lint_docs == 'true'" in workflow  # lint-docs
     assert "\n    branches:\n      - main\n" in workflow
 

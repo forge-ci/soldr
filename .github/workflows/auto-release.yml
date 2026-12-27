@@ -1793,7 +1793,6 @@ jobs:
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
-            .github/scripts/fleet_route.py
             Cargo.toml
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -1891,20 +1890,18 @@ jobs:
         id: builder
         shell: bash
         run: install -Dm0755 "$(command -v soldr)" target/release/soldr && soldr rustup target add '${{ matrix.target }}' && echo "built-by=$(target/release/soldr --version)" >> "$GITHUB_OUTPUT"
-      - name: Select canonical host CI cache domain
-        if: ${{ matrix.shared_cache }}
-        run: uv run --no-project --python 3.13 .github/scripts/node_cache_domain.py select --target '${{ matrix.target }}' --runner-temp "${{ runner.temp }}"
       # Hosted fallback only (no node slot): read main's Tier-2 store. Restore
       # only; the key is main's lockfile-hash prefix, matched as a prefix.
       - name: Restore main's Tier-2 zccache object store
-        if: ${{ matrix.shared_cache && env.FORGE_NODE_CACHE_HELD != '1' }}
+        if: ${{ matrix.shared_cache && env.FORGE_SEED_ZCCACHE == '1' }}
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: .soldr-actions-cache/zccache-daemon-state
           key: zccache-unit-v1-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'dylints/**/Cargo.lock', 'rust-toolchain.toml', 'dylints/**/rust-toolchain.toml') }}-
       - name: Attach restored Tier-2 zccache object store
-        if: ${{ matrix.shared_cache && env.FORGE_NODE_CACHE_HELD != '1' }}
-        run: uv run --no-project --python 3.13 .github/scripts/node_cache_domain.py attach-restored --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
+        if: ${{ matrix.shared_cache && env.FORGE_SEED_ZCCACHE == '1' }}
+        shell: bash
+        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py attach --layer tier-2 --runner-temp "${{ runner.temp }}" --workspace "$GITHUB_WORKSPACE"
       - name: Build dev binary (main CI's host driver build, shared cache)
         if: ${{ matrix.shared_cache }}
         env:

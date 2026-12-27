@@ -146,6 +146,9 @@ def test_docs_only_unattested_owner_pr_or_full_mode_forces_real_lint_and_build()
 
 
 def test_attested_pr_and_merge_group_skip_lint_but_still_run_build_linux_x64() -> None:
+    """soldr#5560: attested minimal PRs route onto direct build-linux-x64-mq
+    (needs: [ci-mode]) just like minimal merge_group runs, eliminating the
+    !cancelled() bridge on build-linux-x64."""
     pr = PLAN.compute_ci_plan(
         _inp(mode="minimal", event="pull_request", owner_verified="true")
     )
@@ -153,9 +156,9 @@ def test_attested_pr_and_merge_group_skip_lint_but_still_run_build_linux_x64() -
     assert pr.run_lint is False
     assert pr.run_lint_docs is True
     assert pr.run_build_linux_x64 is True
-    assert pr.run_build_linux_x64_serial is True
-    assert pr.run_build_linux_x64_mq is False
-    assert pr.expected_lint_result is PLAN.ExpectedJobResult.SKIPPED
+    assert pr.run_build_linux_x64_serial is False
+    assert pr.run_build_linux_x64_mq is True
+    assert pr.expected_lint_result is PLAN.ExpectedJobResult.NEVER
     assert pr.skip_attested_lint is True
 
     mq = PLAN.compute_ci_plan(
@@ -308,9 +311,9 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
         "run_lint_docs": "true",
         "run_lint_full_steps": "false",
         "run_build_linux_x64": "true",
-        "run_build_linux_x64_serial": "true",
-        "run_build_linux_x64_mq": "false",
-        "expected_lint_result": "skipped",
+        "run_build_linux_x64_serial": "false",
+        "run_build_linux_x64_mq": "true",
+        "expected_lint_result": "never",
         "skip_attested_lint": "true",
         "headless_ci_test": "false",
         "run_signed_lint": "false",
