@@ -283,7 +283,7 @@ def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
         lint_step["uses"]
         == "forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8"
     )
-    assert lint_step["if"] == "${{ needs.ci-mode.outputs.lease-eligible == 'true' }}"
+    assert lint_step["if"] == "${{ fromJSON(needs.ci-mode.outputs.lease-eligible) }}"
     assert "lint-pool" in _needs(jobs["lint"])
 
 

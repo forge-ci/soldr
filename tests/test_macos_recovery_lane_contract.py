@@ -51,7 +51,7 @@ def test_hosted_macos_runner_labels_are_confined_to_opt_in_and_release() -> None
     ]
     release_text = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
     assert (
-        "runs-on: ${{ needs.prepare.outputs.macos_arm64_runner || 'macos-15' }}"
+        "runs-on: ${{ fromJSON(needs.prepare.outputs.plan || '{}').macos_arm64_runner || 'macos-15' }}"
         in release_text
     )
 
@@ -147,7 +147,7 @@ def test_x64_replay_lane_is_off_the_pull_request_critical_path() -> None:
     assert "workflow_call:" in replay
     assert "pull_request:" not in replay
     assert "macos-recovery-replay:" in ci
-    assert "needs.ci-mode.outputs.run_macos_recovery_replay == 'true'" in ci
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_macos_recovery_replay" in ci
     assert "workflow_gate_plan.py macos-recovery-replay" in replay
     assert "needs.plan.outputs.should_run == 'true'" in replay
     assert "uses: ./.github/workflows/_ci-cross-build-linux.yml" in replay
@@ -288,7 +288,8 @@ def test_release_publish_keeps_the_native_macos_and_windows_smokes() -> None:
     publish_job = _publish_job()
     assert "      - pre_publish_gate\n" in publish_job
     assert (
-        "needs.pre_publish_gate.outputs.allow_publish_github == 'true'" in publish_job
+        "fromJSON(needs.pre_publish_gate.outputs.plan).allow_publish_github"
+        in publish_job
     )
     release_text = (WORKFLOWS / "auto-release.yml").read_text(encoding="utf-8")
     pre_publish_gate = release_text.split("\n  pre_publish_gate:\n", 1)[1].split(

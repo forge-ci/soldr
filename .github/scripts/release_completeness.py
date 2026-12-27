@@ -260,7 +260,8 @@ def _job_gated_via_release_plan(
         dep
         for dep in _job_needs_list(publisher)
         if re.search(
-            rf"needs\.{re.escape(dep)}\.outputs\.allow_[A-Za-z0-9_]+\s*==\s*'true'",
+            rf"(?:needs\.{re.escape(dep)}\.outputs\.allow_[A-Za-z0-9_]+\s*==\s*'true'"
+            rf"|fromJSON\(needs\.{re.escape(dep)}\.outputs\.plan\)\.allow_[A-Za-z0-9_]+)",
             publisher,
         )
     ]

@@ -500,10 +500,12 @@ def test_fast_build_only_skips_windows_e2e_for_low_risk_changes() -> None:
 
     assert "windows_e2e_policy.py" in policy
     assert "fetch-depth: 0" in policy
-    assert "run_windows_e2e" in policy
+    assert "plan: ${{ steps.policy.outputs.plan }}" in policy
     for block in [x64_build, arm64_build]:
         assert "windows-e2e-policy" in block
-        assert "needs.windows-e2e-policy.outputs.run_windows_e2e == 'true'" in block
+        assert (
+            "fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e" in block
+        )
         assert "fast-build" not in block
 
     windows_section = ci[ci.index("# ---------- Windows x64") :]
@@ -517,15 +519,16 @@ def test_fast_build_only_skips_windows_e2e_for_low_risk_changes() -> None:
     #    can skip is not one, and it is the cheapest lane besides.
     linux_x64 = _job_block(ci, "e2e-linux-x64", "windows-e2e-policy")
     assert "run_platform_e2e" not in linux_x64
-    assert "needs.ci-mode.outputs.run_test_tier == 'true'" in linux_x64
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in linux_x64
 
     # 2. The broader gate still protects macOS x64 in full mode. ARM64 is
     #    explicitly requested by ci-test as well, so it bypasses path policy.
-    assert "run_platform_e2e" in policy
-    assert "needs.windows-e2e-policy.outputs.run_platform_e2e == 'true'" in _job_block(
-        ci, "e2e-macos-x64-build"
+    assert "# ci-plan: .github/scripts/windows_e2e_policy.py::WindowsE2ePlan" in ci
+    assert (
+        "fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e"
+        in _job_block(ci, "e2e-macos-x64-build")
     )
-    assert "needs.ci-mode.outputs.run_test_tier == 'true'" in _job_block(
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job_block(
         ci, "e2e-macos-arm64-build"
     )
     assert "fast-build" not in _job_block(ci, "e2e-macos-x64-build")
@@ -653,7 +656,7 @@ def test_native_linux_integration_backstop_runs_on_pull_requests() -> None:
     # PR reports a cheap Lint context, so the host lane skips only that case.
     assert "\n    needs: [ci-mode, lint]\n" in block
     assert (
-        "\n    if: ${{ needs.ci-mode.outputs.run_build_linux_x64_serial == 'true' }}\n"
+        "\n    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_serial }}\n"
         in block
     )
     assert "soldr#1676" in block
@@ -674,7 +677,7 @@ def test_host_validation_opportunistically_reuses_exact_sha_bootstrap() -> None:
     # producer runs AFTER the host (stage 3), so the host always takes the
     # local source-build fallback rather than extending the native critical
     # path. The producer runs for opt-in ci-test and full modes.
-    assert "needs.ci-mode.outputs.run_test_tier == 'true'" in producer_header
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in producer_header
     assert "\n    needs: [ci-mode, build-linux-x64]\n" in producer_header
     assert re.search(r"(?m)^    needs: \[ci-mode, lint\]$", host)
     assert not re.search(r"(?m)^    needs: e2e-cross-bootstrap-soldr", host)
@@ -1187,7 +1190,9 @@ def test_release_supports_isolated_npm_recovery_from_an_immutable_ref() -> None:
     assert '        type: string\n        default: ""\n' in release
     assert "if: inputs.npm_release_ref == ''" in prepare
     assert "release_plan.py plan" in prepare
-    assert "needs.post_pypi_gate.outputs.allow_publish_npm == 'true'" in publish_npm
+    assert (
+        "fromJSON(needs.post_pypi_gate.outputs.plan).allow_publish_npm" in publish_npm
+    )
     assert "inputs.npm_release_ref != ''" in publish_npm
     assert (
         "ref: ${{ inputs.npm_release_ref != '' && "
@@ -1280,7 +1285,7 @@ def test_partial_immutable_release_can_recover_missing_pypi_wheels() -> None:
     pypi_job = _job_block(release, "publish-pypi", "publish-npm")
 
     assert (
-        "github_release_immutable: ${{ steps.validate.outputs.github_release_immutable }}"
+        "PLAN_GITHUB_IMMUTABLE: ${{ steps.validate.outputs.github_release_immutable || 'false' }}"
         in release
     )
     # soldr#2469 step 2.2: the release lookup moved out of inline bash into
@@ -1297,7 +1302,9 @@ def test_partial_immutable_release_can_recover_missing_pypi_wheels() -> None:
         "whether it is immutable"
     )
     assert "post_verify_gate" in pypi_job
-    assert "needs.post_verify_gate.outputs.allow_publish_pypi == 'true'" in pypi_job
+    assert (
+        "fromJSON(needs.post_verify_gate.outputs.plan).allow_publish_pypi" in pypi_job
+    )
     assert "FORCE_PYPI_PUBLISH: ${{ inputs.force_pypi_publish }}" in release
     assert "skip-existing: true" in pypi_job
 

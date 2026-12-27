@@ -110,7 +110,8 @@ EIGHT_STAGE2_GATES: tuple[_Stage2GateSpec, ...] = (
 
 _CANONICAL_STAGE2_RE = re.compile(
     r"^always\(\)\s*&&\s*!cancelled\(\)\s*&&\s*"
-    r"needs\.(?P<gate>[A-Za-z0-9_-]+)\.outputs\.(?P<flag>[A-Za-z0-9_-]+)\s*==\s*'true'$"
+    r"needs\.(?P<gate>[A-Za-z0-9_-]+)\.result\s*==\s*'success'\s*&&\s*"
+    r"fromJSON\(needs\.(?P=gate)\.outputs\.plan\)\.(?P<flag>[A-Za-z0-9_-]+)$"
 )
 
 
@@ -429,11 +430,11 @@ def test_run_006_release_control_jobs_route_to_forge_quick_and_advisory_replay_i
     assert opted_in_plan.run_advisory_macos_replay is True
     assert (
         jobs.by_id("e2e_macos_x64_build").if_expr
-        == "needs.prepare.outputs.run_advisory_macos_replay == 'true'"
+        == "${{ fromJSON(needs.prepare.outputs.plan).run_advisory_macos_replay }}"
     )
     assert (
         jobs.by_id("e2e_macos_x64_replay").if_expr
-        == "needs.prepare.outputs.run_advisory_macos_replay == 'true'"
+        == "${{ fromJSON(needs.prepare.outputs.plan).run_advisory_macos_replay }}"
     )
 
 

@@ -302,28 +302,29 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
     kv = dict(
         line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines()
     )
-    assert kv == {
-        "docs_only": "false",
-        "skip_lint": "true",
-        "skip_python_tests": "true",
-        "owner_unattested": "false",
-        "effective_docs_only": "false",
-        "rust_changed": "true",
-        "ui_changed": "true",
-        "run_lint": "false",
-        "run_lint_docs": "true",
-        "run_lint_full_steps": "false",
-        "run_pr_attest": "false",
-        "run_build_linux_x64": "true",
-        "run_build_linux_x64_serial": "false",
-        "run_build_linux_x64_mq": "true",
+    assert set(kv) == {"plan"}
+    assert json.loads(kv["plan"]) == {
+        "docs_only": False,
+        "skip_lint": True,
+        "skip_python_tests": True,
+        "owner_unattested": False,
+        "effective_docs_only": False,
+        "rust_changed": True,
+        "ui_changed": True,
+        "run_lint": False,
+        "run_lint_docs": True,
+        "run_lint_full_steps": False,
+        "run_pr_attest": False,
+        "run_build_linux_x64": True,
+        "run_build_linux_x64_serial": False,
+        "run_build_linux_x64_mq": True,
         "expected_lint_result": "never",
-        "skip_attested_lint": "true",
-        "headless_ci_test": "false",
-        "run_signed_lint": "false",
-        "run_full_e2e": "false",
-        "run_test_tier": "false",
-        "run_macos_recovery_replay": "false",
+        "skip_attested_lint": True,
+        "headless_ci_test": False,
+        "run_signed_lint": False,
+        "run_full_e2e": False,
+        "run_test_tier": False,
+        "run_macos_recovery_replay": False,
     }
 
 
@@ -451,9 +452,10 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
     kv_skip = dict(
         line.split("=", 1) for line in out_skip.read_text(encoding="utf-8").splitlines()
     )
-    assert kv_skip["rust_changed"] == "false"
-    assert kv_skip["run_build_linux_x64"] == "false"
-    assert kv_skip["run_lint"] == "true"
+    plan_skip = json.loads(kv_skip["plan"])
+    assert plan_skip["rust_changed"] is False
+    assert plan_skip["run_build_linux_x64"] is False
+    assert plan_skip["run_lint"] is True
 
     # Unreadable diff (None) fails closed to rust_changed=true, run_build_linux_x64=true.
     out_closed = tmp_path / "closed.out"
@@ -475,8 +477,9 @@ def test_cli_auto_detects_merge_group_non_rust_and_fails_closed_on_unreadable_di
         line.split("=", 1)
         for line in out_closed.read_text(encoding="utf-8").splitlines()
     )
-    assert kv_closed["rust_changed"] == "true"
-    assert kv_closed["run_build_linux_x64"] == "true"
+    plan_closed = json.loads(kv_closed["plan"])
+    assert plan_closed["rust_changed"] is True
+    assert plan_closed["run_build_linux_x64"] is True
 
 
 @pytest.mark.parametrize(

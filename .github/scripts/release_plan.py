@@ -870,6 +870,25 @@ class NeedEntry:
     outputs: tuple[OutputEntry, ...] = ()
 
 
+# stringly: edge
+def _find_entry_output_bool(outputs: tuple[OutputEntry, ...], key: str) -> bool:
+    plan_raw = ""
+    for out in outputs:
+        if out.key == key:
+            return parse_bool(out.value)
+        if out.key == "plan":
+            plan_raw = out.value
+    if not plan_raw:
+        return False
+    try:
+        parsed: object = json.loads(plan_raw)
+    except ValueError:
+        return False
+    if isinstance(parsed, dict):
+        return parse_bool(cast(dict[str, object], parsed).get(key))
+    return False
+
+
 @dataclass(frozen=True)
 class ParsedNeeds:
     entries: tuple[NeedEntry, ...] = ()
@@ -881,21 +900,9 @@ class ParsedNeeds:
         return JobResult.MISSING
 
     def output_bool(self, job_id: str, key: str) -> bool:
-        plan_raw = ""
         for entry in self.entries:
             if entry.job_id == job_id:
-                for out in entry.outputs:
-                    if out.key == key:
-                        return parse_bool(out.value)
-                    if out.key == "plan":
-                        plan_raw = out.value
-        if plan_raw:
-            try:
-                parsed: object = json.loads(plan_raw)
-            except ValueError:
-                parsed = None
-            if isinstance(parsed, dict):
-                return parse_bool(cast(dict[str, object], parsed).get(key))
+                return _find_entry_output_bool(entry.outputs, key)
         return False
 
     def any_cancelled(self) -> bool:

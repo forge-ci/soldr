@@ -42,7 +42,7 @@ def test_owner_attestation_controls_lint_and_is_required() -> None:
     assert "needs:" not in job
     assert "steps.verify.outputs.verified" in job
     assert "verify_owner_attestation.py" in job
-    assert "needs.ci-mode.outputs.run_lint == 'true'" in _job("lint")
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_lint" in _job("lint")
     assert "ci_plan.py" in job
     assert "--gate-skip-lint" in job
 
@@ -51,9 +51,7 @@ def test_full_mode_requires_hosted_lint_even_with_attestation() -> None:
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    assert (
-        jobs["ci-mode"]["outputs"]["skip_lint"] == "${{ steps.plan.outputs.skip_lint }}"
-    )
+    assert jobs["ci-mode"]["outputs"]["plan"] == "${{ steps.plan.outputs.plan }}"
     assert "CI_SKIP_LINT" not in jobs["full-coverage"]["env"]
 
 
@@ -127,7 +125,7 @@ def test_preflight_collapse_and_parallel_merge_group_linux_x64() -> None:
     assert "lint-pool" not in mq_needs_list
     assert (
         mq_linux["if"]
-        == "${{ needs.ci-mode.outputs.run_build_linux_x64_mq == 'true' }}"
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq }}"
     )
     assert "build-linux-x64-mq" in jobs["ci-summary"]["needs"]
     assert "lint" in jobs["ci-summary"]["needs"]
@@ -141,10 +139,13 @@ def test_attested_quick_lanes_use_direct_host_job_without_cancelled_bridge() -> 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     linux = jobs["build-linux-x64"]["if"]
     assert "!cancelled()" not in linux
-    assert linux == "${{ needs.ci-mode.outputs.run_build_linux_x64_serial == 'true' }}"
+    assert (
+        linux
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_serial }}"
+    )
     assert (
         jobs["build-linux-x64-mq"]["if"]
-        == "${{ needs.ci-mode.outputs.run_build_linux_x64_mq == 'true' }}"
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq }}"
     )
     # Test-tier descendants depend on build-linux-x64 / e2e-cross-bootstrap-soldr
     # via GitHub's implicit success() plus the typed run_test_tier flag.
@@ -156,7 +157,8 @@ def test_attested_quick_lanes_use_direct_host_job_without_cancelled_bridge() -> 
     ):
         assert upstream in jobs[name]["needs"], name
         assert (
-            jobs[name]["if"] == "${{ needs.ci-mode.outputs.run_test_tier == 'true' }}"
+            jobs[name]["if"]
+            == "${{ fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}"
         ), name
 
 
@@ -184,13 +186,13 @@ def test_docs_only_pr_can_request_full_ci_without_duplicate_lint_status() -> Non
 
 def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
     assert "ci-mode" in _job("lint")
-    assert "needs.ci-mode.outputs.run_lint == 'true'" in _job("lint")
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_lint" in _job("lint")
     assert "ci-mode" in _job("build-linux-x64")
-    assert "needs.ci-mode.outputs.run_build_linux_x64_serial == 'true'" in _job(
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_serial" in _job(
         "build-linux-x64"
     )
     assert "ci-mode" in _job("build-linux-x64-mq")
-    assert "needs.ci-mode.outputs.run_build_linux_x64_mq == 'true'" in _job(
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq" in _job(
         "build-linux-x64-mq"
     )
     full_jobs = (
@@ -221,12 +223,12 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         job = _job(name)
         assert "ci-mode" in job, name
         expected = (
-            "needs.ci-mode.outputs.run_test_tier == 'true'"
+            "fromJSON(needs.ci-mode.outputs.plan).run_test_tier"
             if name in {"e2e-cross-bootstrap-soldr", "e2e-macos-arm64-build"}
             else "needs.ci-mode.outputs.mode == 'full'"
         )
         assert expected in job, name
-    assert "needs.ci-mode.outputs.run_test_tier == 'true'" in _job("e2e-linux-x64")
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job("e2e-linux-x64")
     # soldr#4395: hosted macOS never runs in the test tier.
     assert "needs.ci-mode.outputs.mode == 'full'" in _job("reld-live-fetch-macos-arm64")
     scheduled = set(
@@ -342,7 +344,7 @@ def test_label_changes_recompute_mode_on_same_head_sha() -> None:
 
 
 def test_ci_test_adds_the_linux_x64_e2e_cell_without_the_full_matrix() -> None:
-    assert "needs.ci-mode.outputs.run_test_tier == 'true'" in _job("e2e-linux-x64")
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job("e2e-linux-x64")
     assert "needs.ci-mode.outputs.mode == 'full'" in _job("e2e-linux-arm64-build")
 
 
@@ -519,9 +521,9 @@ def test_expensive_smokes_run_only_in_full_mode_on_candidate_sha() -> None:
 
 
 def test_full_mode_overrides_documentation_only_skip() -> None:
-    assert "needs.ci-mode.outputs.run_lint_docs == 'true'" in _job("lint-docs")
-    assert "needs.ci-mode.outputs.run_lint == 'true'" in _job("lint")
-    assert "needs.ci-mode.outputs.run_build_linux_x64_serial == 'true'" in _job(
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_lint_docs" in _job("lint-docs")
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_lint" in _job("lint")
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_serial" in _job(
         "build-linux-x64"
     )
     assert "ci_plan.py" in _job("ci-mode")
@@ -834,7 +836,7 @@ def test_attestation_admission_reads_commit_trailers_not_cache_side_entries() ->
 
     job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ci-mode"]
     assert "actions" not in job["permissions"]
-    assert job["outputs"]["skip_lint"] == "${{ steps.plan.outputs.skip_lint }}"
+    assert job["outputs"]["plan"] == "${{ steps.plan.outputs.plan }}"
     plan = next(step for step in job["steps"] if step.get("id") == "plan")
     assert "steps.verify.outputs.verified" in plan["env"]["PLAN_OWNER_VERIFIED"]
     gate = next(step for step in job["steps"] if step.get("id") == "gate")

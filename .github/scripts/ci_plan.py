@@ -864,6 +864,33 @@ class NeedEntry:
     outputs: tuple[OutputEntry, ...] = ()
 
 
+# stringly: edge
+def _plan_json_field_str(plan_raw: str, key: str) -> str:
+    if not plan_raw:
+        return ""
+    try:
+        parsed: object = json.loads(plan_raw)
+    except ValueError:
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+    val = cast(dict[str, object], parsed).get(key)
+    if isinstance(val, bool):
+        return bool_wire(val)
+    return "" if val is None else str(val)
+
+
+# stringly: edge
+def _find_entry_output(outputs: tuple[OutputEntry, ...], key: str) -> str:
+    plan_raw = ""
+    for out in outputs:
+        if out.key == key:
+            return out.value
+        if out.key == "plan":
+            plan_raw = out.value
+    return _plan_json_field_str(plan_raw, key)
+
+
 @dataclass(frozen=True)
 class ParsedNeeds:
     entries: tuple[NeedEntry, ...] = ()
@@ -875,25 +902,9 @@ class ParsedNeeds:
         return JobResult.MISSING
 
     def output_str(self, job_id: str, key: str) -> str:
-        plan_raw = ""
         for entry in self.entries:
             if entry.job_id == job_id:
-                for out in entry.outputs:
-                    if out.key == key:
-                        return out.value
-                    if out.key == "plan":
-                        plan_raw = out.value
-        if plan_raw:
-            try:
-                parsed: object = json.loads(plan_raw)
-            except ValueError:
-                parsed = None
-            if isinstance(parsed, dict):
-                val = cast(dict[str, object], parsed).get(key)
-                if isinstance(val, bool):
-                    return bool_wire(val)
-                if val is not None:
-                    return str(val)
+                return _find_entry_output(entry.outputs, key)
         return ""
 
     def output_bool(self, job_id: str, key: str) -> bool:

@@ -214,6 +214,11 @@ def _parse_ci_mode_output_bool(needs: JsonDocument, key: str, *, default: bool) 
     return default
 
 
+def parse_ci_mode_output_bool(needs: JsonDocument, key: str, *, default: bool) -> bool:
+    """Read a boolean `ci-mode` output from flat key or typed `outputs.plan` JSON."""
+    return _parse_ci_mode_output_bool(needs, key, default=default)
+
+
 def _parse_run_build_linux_x64(needs: JsonDocument) -> bool:
     """Read ci-mode's `run_build_linux_x64` output from `needs`; fail closed."""
     return _parse_ci_mode_output_bool(needs, "run_build_linux_x64", default=True)

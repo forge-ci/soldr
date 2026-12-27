@@ -358,22 +358,24 @@ def test_publish_requires_execution_contract_gate() -> None:
     assert "release_execution_contract" in pre_publish_gate.split("    if:", 1)[0]
     assert "release_plan.py gate --stage pre-publish" in pre_publish_gate
     assert "pre_publish_gate" in publish.split("    if:", 1)[0]
-    assert "needs.pre_publish_gate.outputs.allow_publish_github == 'true'" in publish
+    assert (
+        "fromJSON(needs.pre_publish_gate.outputs.plan).allow_publish_github" in publish
+    )
 
     pypi = workflow.split("\n  publish-pypi:\n", 1)[1].split(
         "\n  smoke-published-dylint:", 1
     )[0]
     assert "post_verify_gate" in pypi.split("    if:", 1)[0]
-    assert "needs.post_verify_gate.outputs.allow_publish_pypi == 'true'" in pypi
+    assert "fromJSON(needs.post_verify_gate.outputs.plan).allow_publish_pypi" in pypi
 
     npm = workflow.split("\n  publish-npm:\n", 1)[1].split(
         "\n  release-completeness:", 1
     )[0]
     assert "post_pypi_gate" in npm.split("    if:", 1)[0]
-    assert "needs.post_pypi_gate.outputs.allow_publish_npm == 'true'" in npm
+    assert "fromJSON(needs.post_pypi_gate.outputs.plan).allow_publish_npm" in npm
     assert "validate_npm_release_recovery.py" in npm
 
-    assert "needs.prepare.outputs.run_execution_contract == 'true'" in gate
+    assert "fromJSON(needs.prepare.outputs.plan).run_execution_contract" in gate
     # Runs inside forge-quick's 256 MiB cgroup using stdlib Python directly.
     assert "astral-sh/setup-uv" not in gate
     assert "uv run" not in gate
@@ -394,7 +396,7 @@ def test_publish_npm_allows_skipped_verify_github_release() -> None:
     npm = workflow.split("\n  publish-npm:\n", 1)[1].split(
         "\n  release-completeness:", 1
     )[0]
-    assert "needs.post_pypi_gate.outputs.allow_publish_npm == 'true'" in npm
+    assert "fromJSON(needs.post_pypi_gate.outputs.plan).allow_publish_npm" in npm
 
 
 def test_smoke_published_dylint_bounds_runtime_and_captures_logs() -> None:

@@ -33,7 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Sequence
 
@@ -66,18 +66,10 @@ class WindowsE2ePlan:
 
     run_windows_e2e: bool
     run_platform_e2e: bool
-    reason: str
+    summary: str
 
     def to_plan_json(self) -> str:
-        return json.dumps(
-            {
-                "run_windows_e2e": self.run_windows_e2e,
-                "run_platform_e2e": self.run_platform_e2e,
-                "reason": self.reason,
-            },
-            separators=(",", ":"),
-            ensure_ascii=True,
-        )
+        return json.dumps(asdict(self), separators=(",", ":"), ensure_ascii=True)
 
 
 def _normalized(path: str) -> str:
@@ -200,11 +192,11 @@ def main() -> int:
     plan = WindowsE2ePlan(
         run_windows_e2e=decision.run,
         run_platform_e2e=decision.run,
-        reason=decision.explanation,
+        summary=decision.explanation,
     )
     with Path(args.github_output).open("a", encoding="utf-8") as output:
         output.write(f"plan={plan.to_plan_json()}\n")
-        output.write(f"reason={plan.reason}\n")
+        output.write(f"reason={plan.summary}\n")
     return 0
 
 
