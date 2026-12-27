@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::toolchain_channel::ToolchainChannel;
 use super::toolchain_channels::{DylintBundleName, DEFAULT_FLOATING_CHANNEL_NAME};
-use super::{SoldrError, TargetSpec};
+use super::{SoldrError, TargetSpec, TargetTriple};
 
 pub use conformance::{
     blessed_dylint_alternatives, blessed_rust_alternatives, check_blessed_dylint_selection,
@@ -297,7 +297,7 @@ pub struct ToolchainResolutionInputs {
     /// Optional cross-targets requested for pre-compiled `rust-std` conformance checks (soldr#5469).
     pub requested_targets: Vec<TargetSpec>,
     /// Optional host triple used to validate per-host `driver_assets` in `dylint_bundles` (soldr#5469).
-    pub host_triple: Option<String>,
+    pub host_triple: Option<TargetTriple>,
 }
 
 /// Fully resolved Rust + Dylint toolchain tuple and provenance metadata.

@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use kernal_api::hash::Sha256Hasher;
@@ -418,7 +417,8 @@ pub(crate) fn is_rust_input(path: &str, rules: Option<&RustLaneRules>) -> bool {
 }
 
 fn git_stdout(root: &Path, args: &[&str]) -> Option<String> {
-    let mut cmd = Command::new("git");
+    let mut cmd =
+        crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe).into_command();
     cmd.current_dir(root)
         .args(["-c", "safe.directory=*", "--no-optional-locks"])
         .args(args);

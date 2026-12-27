@@ -476,7 +476,7 @@ fn strict_blessed_rejects_legacy_dylint_and_missing_host_driver_asset() {
             .unwrap();
     resolve_toolchain(
         &ToolchainResolutionInputs {
-            host_triple: Some("x86_64-unknown-linux-gnu".into()),
+            host_triple: Some(crate::core::TargetTriple::X86_64_UNKNOWN_LINUX_GNU),
             ..Default::default()
         },
         &restricted_manifest,
@@ -486,7 +486,7 @@ fn strict_blessed_rejects_legacy_dylint_and_missing_host_driver_asset() {
     .expect("host present in driver_assets must succeed");
     let err = resolve_toolchain(
         &ToolchainResolutionInputs {
-            host_triple: Some("aarch64-pc-windows-msvc".into()),
+            host_triple: Some(crate::core::TargetTriple::AARCH64_PC_WINDOWS_MSVC),
             ..Default::default()
         },
         &restricted_manifest,

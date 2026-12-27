@@ -19,7 +19,7 @@ use crate::core::toolchain_channels::{
     canonical_dated_nightly, DylintBundleName, DylintBundleSpec, DylintBundleStatus,
     ToolchainChannelsManifest,
 };
-use crate::core::{SoldrError, TargetSpec};
+use crate::core::{SoldrError, TargetSpec, TargetTriple};
 
 /// Time-boxed policy identifier for blessed pre-compiled toolchain strict mode (soldr#5469).
 pub const BLESSED_TOOLCHAIN_POLICY_ID: &str = "POL-TOOLCHAIN-STRICT-Q1-2027";
@@ -268,24 +268,28 @@ pub fn is_blessed_rust_channel(channel: &str, manifest: &ToolchainChannelsManife
 /// * When `driver_assets` is empty (compiled-in offline manifest), `host_triple`
 ///   (if known) must be one of Soldr's canonical pre-compiled targets.
 #[must_use]
-pub fn is_bundle_blessed_for_host(bundle: &DylintBundleSpec, host_triple: Option<&str>) -> bool {
+pub fn is_bundle_blessed_for_host(
+    bundle: &DylintBundleSpec,
+    host_triple: Option<TargetTriple>,
+) -> bool {
     if bundle.status != DylintBundleStatus::Active {
         return false;
     }
-    let Some(host) = host_triple.map(str::trim).filter(|h| !h.is_empty()) else {
+    let Some(host) = host_triple else {
         return true;
     };
+    let host_str = host.as_str();
     if !bundle.driver_assets.is_empty() {
-        return bundle.driver_assets.contains_key(host);
+        return bundle.driver_assets.contains_key(host_str);
     }
-    is_canonical(host)
+    is_canonical(host_str)
 }
 
 /// Deterministic list of blessed pre-compiled Dylint bundles for `host_triple`.
 #[must_use]
 pub fn blessed_dylint_alternatives(
     manifest: &ToolchainChannelsManifest,
-    host_triple: Option<&str>,
+    host_triple: Option<TargetTriple>,
 ) -> Vec<String> {
     manifest
         .dylint_bundles
@@ -357,7 +361,7 @@ pub fn check_blessed_dylint_selection(
     requested_label: &str,
     bundle_name: Option<&DylintBundleName>,
     expected_version: Option<&str>,
-    host_triple: Option<&str>,
+    host_triple: Option<TargetTriple>,
     conformance: ToolchainConformanceMode,
     manifest: &ToolchainChannelsManifest,
 ) -> Result<Option<UnblessedToolchainDiagnostic>, SoldrError> {

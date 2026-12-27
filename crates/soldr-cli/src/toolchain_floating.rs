@@ -69,7 +69,7 @@ pub(crate) async fn resolve_workspace_toolchain(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let library_dylint_nightly = detect_library_dylint_nightly(workspace_root);
-    let host_triple = TargetTriple::host().ok().map(|t| t.triple());
+    let host_triple = TargetTriple::host().ok();
 
     let options = ToolchainChannelsLoadOptions {
         expected_sha256: env.soldr_toolchain_channel_sha256.clone(),
@@ -111,7 +111,7 @@ pub(crate) async fn resolve_dylint_floating_override(
     };
     let env = ToolchainEnvOverrides::from_process();
     let floor = read_rust_toolchain_manifest_from_ancestors(workspace_root)?.channel;
-    let host_triple = TargetTriple::host().ok().map(|t| t.triple());
+    let host_triple = TargetTriple::host().ok();
     let options = ToolchainChannelsLoadOptions {
         expected_sha256: env.soldr_toolchain_channel_sha256.clone(),
         ..Default::default()
@@ -169,7 +169,7 @@ pub(crate) fn enforce_blessed_dylint_channel_and_version(
 ) -> Result<bool, SoldrError> {
     let conformance = workspace_conformance_mode(workspace_root)?;
     let loaded = load_cached_or_embedded_toolchain_channels(paths);
-    let host_triple = TargetTriple::host().ok().map(|t| t.triple());
+    let host_triple = TargetTriple::host().ok();
     let bundle_name = loaded
         .manifest
         .bundle_for_nightly(channel)
@@ -183,7 +183,7 @@ pub(crate) fn enforce_blessed_dylint_channel_and_version(
         &requested_label,
         bundle_name.as_ref(),
         expected_version,
-        host_triple.as_deref(),
+        host_triple,
         conformance,
         &loaded.manifest,
     )? {
@@ -202,15 +202,15 @@ pub(crate) fn missing_prebuilt_dylint_diagnostic(
     paths: &SoldrPaths,
 ) -> UnblessedToolchainDiagnostic {
     let loaded = load_cached_or_embedded_toolchain_channels(paths);
-    let host_triple = TargetTriple::host().ok().map(|t| t.triple());
-    let host_label = host_triple.as_deref().unwrap_or("unknown-host");
+    let host_triple = TargetTriple::host().ok();
+    let host_label = host_triple.map_or("unknown-host", TargetTriple::as_str);
     UnblessedToolchainDiagnostic::new(
         UnblessedComponent::DylintBundle,
         format!(
             "dylint {version} ({} for {host_label})",
             canonical_dated_nightly(channel)
         ),
-        blessed_dylint_alternatives(&loaded.manifest, host_triple.as_deref()),
+        blessed_dylint_alternatives(&loaded.manifest, host_triple),
     )
 }
 
