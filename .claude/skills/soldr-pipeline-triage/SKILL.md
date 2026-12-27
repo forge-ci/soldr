@@ -49,7 +49,34 @@ Or inspect a single check run directly:
 gh api repos/forge-ci/soldr/check-runs/<job-id>/annotations
 ```
 
-## 3. Pushing a fix while the pipeline is RED
+## 3. Pre-Release Short-Circuit Checklist & Anti-Spin / Step-Back Rule
+
+Before dispatching `CI full` or `auto-release.yml`, verify all five gates:
+
+1. **PyPI storage headroom (`>= 500 MB` free; hard gate `>= 300 MB`):**
+   ```bash
+   uv run --no-project python .github/scripts/pypi_preflight.py --project soldr --min-headroom-bytes 500000000
+   ```
+   If tight, run `/pypi-prune` (`~/.claude/skills/pypi-prune/SKILL.md`) before touching any release.
+2. **RustSec advisory audit clean (`soldr cargo audit` / `audit_policy.py`):**
+   ```bash
+   uv run --no-project python .github/scripts/audit_policy.py --base-ref origin/main
+   ```
+3. **`main` CI green (`CB-1`).**
+4. **No competing open `release attempt` issues** (or pass `--supersede` to `ci/release.py start`).
+5. **`release_plan.py` & workflow tests green:**
+   ```bash
+   uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_release_plan.py tests/test_pypi_preflight.py -q
+   ```
+
+**Anti-Spin / Step-Back Rule:** never passively watch a `CI full` or
+`auto-release.yml` run stall in queue for `> 30-45 min`, or retry-loop on flaky
+failures. Immediately run a parallel root-cause sweep (`/clud-step-back`), fix
+the structural bottleneck (runner routing, short-circuiting, quota, flake), and
+only then re-dispatch. For recovery runs, use `ci/release.py start --sha <sha>`
+with `--macos-arm64-runner macos-15-large` and/or `--promote-run-id <run-id>`.
+
+## 4. Pushing a fix while the pipeline is RED
 
 `./push` runs `ci/push_pipeline_guard.py` and blocks feature pushes with exit 2
 when `main` CI or `Auto Release` is red. When pushing a fix for the red

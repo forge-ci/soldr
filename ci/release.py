@@ -30,6 +30,8 @@ is the frozen directive (SHA, tag, mode, targets, destinations) and whose
 comments are the timestamped state transitions.
 """
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import argparse
@@ -39,11 +41,14 @@ import re
 import subprocess
 import sys
 import tomllib
+import urllib.parse
+import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from typing import Protocol, cast
 
 ROOT = Path(__file__).resolve().parent.parent
 for _p in (ROOT / "src", ROOT / "ci"):
@@ -63,6 +68,7 @@ from _tools import (  # noqa: E402 -- source-relative bootstrap
     GitRemoteClient,
     IssueNumber,
     IssueStateFilter,
+    IssueSummary,
     JobRecord,
     OptionalLocks,
     RemoteName,
@@ -79,19 +85,80 @@ from _tools import (  # noqa: E402 -- source-relative bootstrap
 
 from soldr._process import run_captured  # noqa: E402 -- source-relative bootstrap
 
-_GATE_SPEC = importlib.util.spec_from_file_location(
-    "release_full_ci_gate", ROOT / ".github" / "scripts" / "release_full_ci_gate.py"
+
+class _GateModule(Protocol):
+    def jobs_prove_full_ci(self, jobs: Sequence[dict[str, str]]) -> bool: ...
+
+
+class _HeadroomVerdictLike(Protocol):
+    @property
+    def current_bytes(self) -> int: ...
+
+    @property
+    def project_limit(self) -> int: ...
+
+    @property
+    def remaining_bytes(self) -> int: ...
+
+    @property
+    def min_headroom_bytes(self) -> int: ...
+
+    @property
+    def failures(self) -> tuple[str, ...]: ...
+
+    @property
+    def warnings(self) -> tuple[str, ...]: ...
+
+
+class _PypiPreflightModule(Protocol):
+    PROJECT: str
+    PROJECT_LIMIT_BYTES: int
+    DEFAULT_MIN_HEADROOM_BYTES: int
+
+    def fetch_project(self, project: str) -> object: ...
+    def published_files(self, document: object) -> list[object]: ...
+    def published_versions(self, document: object) -> frozenset[str]: ...
+    def check_headroom(
+        self,
+        published: list[object],
+        *,
+        project_limit: int,
+        min_headroom_bytes: int,
+    ) -> _HeadroomVerdictLike: ...
+
+
+def _load_script_module(path: Path, name: str) -> object:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+GATE = cast(
+    _GateModule,
+    _load_script_module(
+        ROOT / ".github" / "scripts" / "release_full_ci_gate.py",
+        "release_full_ci_gate",
+    ),
 )
-assert _GATE_SPEC and _GATE_SPEC.loader
-GATE = importlib.util.module_from_spec(_GATE_SPEC)
-_GATE_SPEC.loader.exec_module(GATE)
+PYPI_PREFLIGHT = cast(
+    _PypiPreflightModule,
+    _load_script_module(
+        ROOT / ".github" / "scripts" / "pypi_preflight.py",
+        "release_pypi_preflight",
+    ),
+)
 
 REPO = "forge-ci/soldr"
+NPM_PACKAGE = "@zackees/soldr"
 CI_WORKFLOW = "ci.yml"
 RELEASE_WORKFLOW = "auto-release.yml"
 SHA = re.compile(r"[0-9a-f]{40}")
+MIN_PYPI_HEADROOM_BYTES = 300 * 1000 * 1000
 
-Runner = Callable[[Sequence[str]], subprocess.CompletedProcess]
+Runner = Callable[[Sequence[str]], subprocess.CompletedProcess[str]]
 
 
 class ReleaseError(Exception):
@@ -143,9 +210,11 @@ class CiRun:
     created_at: str = ""
 
 
-# soldr#4624: a full CI run queued or in progress longer than this is treated
-# as dead (e.g. a self-hosted job no runner will ever pick up), so `start`
-# dispatches a fresh run instead of waiting on it forever.
+# soldr#4624: a full CI run with zero active progress past this inactivity
+# ceiling is treated as dead (e.g. a stuck self-hosted job no runner will ever
+# pick up), so `start` dispatches a fresh run instead of waiting forever.
+# Actively `in_progress` jobs with zero failures are NOT declared dead purely
+# from raw run creation age.
 STALE_RUN_AGE_SECS = 6 * 60 * 60
 _FAILED_JOB_CONCLUSIONS = frozenset(
     {
@@ -163,9 +232,36 @@ class Plan:
     version: str
     action: PlanAction
     detail: str
+    superseded_issues: tuple[int, ...] = ()
 
 
-def default_runner(argv: Sequence[str]) -> subprocess.CompletedProcess:
+def fetch_npm_versions(package: str = NPM_PACKAGE) -> frozenset[str]:
+    """Return every version published on npm for ``package``."""
+    encoded = urllib.parse.quote(package, safe="")
+    url = f"https://registry.npmjs.org/{encoded}"
+    with urllib.request.urlopen(url, timeout=30) as response:
+        payload = cast(object, json.loads(response.read().decode("utf-8")))
+    if not isinstance(payload, dict):
+        raise ValueError(f"npm registry response for {package} is not an object")
+    doc = cast(dict[str, object], payload)
+    versions = doc.get("versions")
+    if not isinstance(versions, dict):
+        return frozenset()
+    return frozenset(str(k) for k in cast(dict[str, object], versions))
+
+
+@dataclass(frozen=True)
+class PreflightProbes:
+    """Injectable external registry probes for `plan_start` preflights."""
+
+    fetch_pypi_project: Callable[[str], object] = PYPI_PREFLIGHT.fetch_project
+    fetch_npm_versions: Callable[[str], frozenset[str]] = fetch_npm_versions
+
+
+DEFAULT_PROBES = PreflightProbes()
+
+
+def default_runner(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
     return run_captured(list(argv), capture_output=True, text=True, check=False)
 
 
@@ -232,8 +328,18 @@ def version_at(sha: str, run: Runner) -> str:
         raise ReleaseError(str(exc)) from exc
     if raw is None:
         raise ReleaseError(f"failed to read Cargo.toml at {sha}")
-    manifest = tomllib.loads(raw)
-    version = manifest.get("workspace", {}).get("package", {}).get("version")
+    manifest = cast(dict[str, object], tomllib.loads(raw))
+    workspace = manifest.get("workspace")
+    package = (
+        cast(dict[str, object], workspace).get("package")
+        if isinstance(workspace, dict)
+        else None
+    )
+    version = (
+        cast(dict[str, object], package).get("version")
+        if isinstance(package, dict)
+        else None
+    )
     if not isinstance(version, str):
         raise ReleaseError(
             "Cargo.toml at the candidate has no [workspace.package].version"
@@ -296,40 +402,186 @@ def ci_run_proves(ci: CiRun, run: Runner) -> bool:
     return GATE.jobs_prove_full_ci([_job_to_gate_wire(job) for job in jobs])
 
 
-def _job_conclusions(ci: CiRun, run: Runner) -> list[RunConclusion]:
-    try:
-        jobs = _gh_read_client(run).view_run_jobs(RunId(ci.run_id))
-    except GitHubError as exc:
-        raise ReleaseError(str(exc)) from exc
-    return [_map_run_conclusion(job.conclusion) for job in jobs]
-
-
-def _run_age_secs(ci: CiRun, now: datetime) -> float | None:
-    if not ci.created_at:
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    if not raw:
         return None
     try:
-        created = datetime.fromisoformat(ci.created_at.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
         return None
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=timezone.utc)
-    return (now - created).total_seconds()
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _run_jobs(ci: CiRun, run: Runner) -> tuple[JobRecord, ...]:
+    try:
+        return _gh_read_client(run).view_run_jobs(RunId(ci.run_id))
+    except GitHubError as exc:
+        raise ReleaseError(str(exc)) from exc
 
 
 def ci_run_is_dead(ci: CiRun, run: Runner, now: datetime) -> bool:
     """A non-completed run that can never prove the SHA (soldr#4624).
 
-    Either a job has already failed, or the run has been queued/in progress
-    past STALE_RUN_AGE_SECS (a stuck self-hosted job keeps it non-completed
-    even after force-cancel).
+    Declared dead when:
+    - any job has already failed (`failure`, `timed_out`, `startup_failure`), OR
+    - no job is actively `in_progress` (within `STALE_RUN_AGE_SECS` of its
+      start) and the latest observed activity (`completed_at`, `started_at`, or
+      `created_at`) is older than `STALE_RUN_AGE_SECS`.
+
+    A `CI full` run older than 6h whose jobs are actively `in_progress` with
+    zero failures is NOT falsely declared dead.
     """
-    age = _run_age_secs(ci, now)
-    if age is not None and age > STALE_RUN_AGE_SECS:
+    jobs = _run_jobs(ci, run)
+    if any(
+        _map_run_conclusion(job.conclusion) in _FAILED_JOB_CONCLUSIONS for job in jobs
+    ):
         return True
-    return any(c in _FAILED_JOB_CONCLUSIONS for c in _job_conclusions(ci, run))
+
+    active_in_progress = False
+    latest_activity = _parse_iso_utc(ci.created_at)
+    for job in jobs:
+        job_started = _parse_iso_utc(job.started_at)
+        job_completed = _parse_iso_utc(job.completed_at)
+        for stamp in (job_started, job_completed):
+            if stamp is not None and (
+                latest_activity is None or stamp > latest_activity
+            ):
+                latest_activity = stamp
+        if _map_run_status(job.status) is RunStatus.IN_PROGRESS:
+            if (
+                job_started is None
+                or (now - job_started).total_seconds() <= STALE_RUN_AGE_SECS
+            ):
+                active_in_progress = True
+
+    if active_in_progress:
+        return False
+    if latest_activity is not None:
+        return (now - latest_activity).total_seconds() > STALE_RUN_AGE_SECS
+    return False
 
 
-def plan_start(sha: str, run: Runner, now: datetime | None = None) -> Plan:
+def check_main_ci_green(run: Runner) -> None:
+    """Refuse when the latest completed push run of `ci.yml` on `main` is red."""
+    try:
+        push_runs = _gh_read_client(run).list_workflow_runs(
+            WorkflowFile(CI_WORKFLOW),
+            event=WorkflowEventFilter.PUSH,
+            limit=10,
+        )
+    except GitHubError as exc:
+        raise ReleaseError(f"cannot check main CI health: {exc}") from exc
+    for item in push_runs:
+        if _map_run_status(item.status) is not RunStatus.COMPLETED:
+            continue
+        conclusion = _map_run_conclusion(item.conclusion)
+        if conclusion is RunConclusion.SUCCESS:
+            return
+        raise ReleaseError(
+            f"latest completed main push CI run {item.run_id} concluded "
+            f"{conclusion.value!r}; fix main first (Stop-the-Line) or pass "
+            "--allow-red-main"
+        )
+
+
+def check_registry_preflights(
+    version: str,
+    *,
+    tag_absent: bool,
+    probes: PreflightProbes,
+) -> None:
+    """Verify PyPI storage headroom (>= 300 MB) and PyPI/npm version collision."""
+    try:
+        pypi_doc = probes.fetch_pypi_project(PYPI_PREFLIGHT.PROJECT)
+        published = PYPI_PREFLIGHT.published_files(pypi_doc)
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        raise ReleaseError(
+            f"cannot verify PyPI storage headroom ({exc}); pass --skip-preflight to bypass"
+        ) from exc
+
+    headroom = PYPI_PREFLIGHT.check_headroom(
+        published,
+        project_limit=PYPI_PREFLIGHT.PROJECT_LIMIT_BYTES,
+        min_headroom_bytes=MIN_PYPI_HEADROOM_BYTES,
+    )
+    if headroom.failures:
+        raise ReleaseError("; ".join(headroom.failures))
+
+    if not tag_absent:
+        return
+
+    pypi_versions = PYPI_PREFLIGHT.published_versions(pypi_doc)
+    if version in pypi_versions:
+        raise ReleaseError(
+            f"version {version} is already published on PyPI while tag v{version} "
+            "is absent; bump the version for a new release"
+        )
+
+    try:
+        npm_versions = probes.fetch_npm_versions(NPM_PACKAGE)
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        raise ReleaseError(
+            f"cannot check npm version collision for {NPM_PACKAGE} ({exc}); "
+            "pass --skip-preflight to bypass"
+        ) from exc
+    if version in npm_versions:
+        raise ReleaseError(
+            f"version {version} is already published on npm ({NPM_PACKAGE}) while "
+            f"tag v{version} is absent; bump the version for a new release"
+        )
+
+
+def find_competing_attempts(
+    version: str, sha: str, run: Runner
+) -> tuple[IssueSummary, ...]:
+    """Open `release attempt v<version> @ <other_sha>` issues for another SHA."""
+    prefix = f"release attempt v{version} @ "
+    own_title = attempt_title(version, sha)
+    gh_read = _gh_read_client(run)
+    seen: dict[int, IssueSummary] = {}
+    try:
+        for item in gh_read.list_issues(state=IssueStateFilter.OPEN, limit=100):
+            if item.title.startswith(prefix) and item.title != own_title:
+                seen[item.number] = item
+        for item in gh_read.list_issues(
+            state=IssueStateFilter.OPEN,
+            limit=None,
+            search=f'"{prefix.strip()}" in:title',
+        ):
+            if item.title.startswith(prefix) and item.title != own_title:
+                seen[item.number] = item
+    except GitHubError as exc:
+        raise ReleaseError(str(exc)) from exc
+    return tuple(seen[num] for num in sorted(seen))
+
+
+def close_superseded_attempts(
+    issue_numbers: Sequence[int], version: str, sha: str, run: Runner
+) -> None:
+    """Close superseded open `release attempt` issues for `version`."""
+    if not issue_numbers:
+        return
+    gh_mut = _gh_mutation_client(run)
+    comment = f"Superseded by release attempt `v{version} @ {sha[:12]}` (`{sha}`)."
+    try:
+        for number in issue_numbers:
+            gh_mut.close_issue(IssueNumber(number), comment=comment)
+    except (GitHubError, ValueError) as exc:
+        raise ReleaseError(str(exc)) from exc
+
+
+def plan_start(
+    sha: str,
+    run: Runner,
+    now: datetime | None = None,
+    *,
+    allow_red_main: bool = False,
+    skip_preflight: bool = False,
+    supersede: bool = False,
+    probes: PreflightProbes | None = None,
+) -> Plan:
     validate_sha(sha, run)
     version = version_at(sha, run)
     tag = f"v{version}"
@@ -339,10 +591,37 @@ def plan_start(sha: str, run: Runner, now: datetime | None = None) -> Plan:
             f"{tag} already tags {existing}, not {sha}; a released version is never "
             "moved -- bump the version for a new candidate"
         )
+
+    superseded_issues: tuple[int, ...] = ()
+    if not skip_preflight:
+        if not allow_red_main:
+            check_main_ci_green(run)
+        check_registry_preflights(
+            version,
+            tag_absent=(existing is None),
+            probes=probes or DEFAULT_PROBES,
+        )
+        competing = find_competing_attempts(version, sha, run)
+        if competing:
+            if not supersede:
+                listed = ", ".join(
+                    f"#{item.number} ({item.title})" for item in competing
+                )
+                raise ReleaseError(
+                    f"competing open release attempt issue(s) exist for v{version}: "
+                    f"{listed}; close them or pass --supersede"
+                )
+            superseded_issues = tuple(item.number for item in competing)
+
     runs = ci_full_runs(sha, run)
     passed = next((r for r in runs if ci_run_proves(r, run)), None)
     if passed is not None:
-        return Plan(version, PlanAction.DISPATCH_RELEASE, str(passed.run_id))
+        return Plan(
+            version,
+            PlanAction.DISPATCH_RELEASE,
+            str(passed.run_id),
+            superseded_issues=superseded_issues,
+        )
     current = now or datetime.now(timezone.utc)
     running = next(
         (
@@ -354,23 +633,52 @@ def plan_start(sha: str, run: Runner, now: datetime | None = None) -> Plan:
         None,
     )
     if running is not None:
-        return Plan(version, PlanAction.WAIT_FOR_CI, str(running.run_id))
-    return Plan(version, PlanAction.DISPATCH_CI, "")
+        return Plan(
+            version,
+            PlanAction.WAIT_FOR_CI,
+            str(running.run_id),
+            superseded_issues=superseded_issues,
+        )
+    return Plan(
+        version,
+        PlanAction.DISPATCH_CI,
+        "",
+        superseded_issues=superseded_issues,
+    )
 
 
-def execute(plan: Plan, sha: str, run: Runner) -> str:
+def execute(
+    plan: Plan,
+    sha: str,
+    run: Runner,
+    *,
+    macos_arm64_runner: str = "",
+    promote_run_id: str = "",
+) -> str:
     gh_mut = _gh_mutation_client(run)
     try:
         if plan.action is PlanAction.DISPATCH_RELEASE:
+            dispatch_inputs: list[WorkflowInput] = [
+                WorkflowInput("candidate_sha", CommitId(sha).value),
+                WorkflowInput("full_ci_run_id", plan.detail),
+            ]
+            if macos_arm64_runner.strip():
+                dispatch_inputs.append(
+                    WorkflowInput("macos_arm64_runner", macos_arm64_runner.strip())
+                )
+            if promote_run_id.strip():
+                dispatch_inputs.append(
+                    WorkflowInput("promote_run_id", promote_run_id.strip())
+                )
             gh_mut.dispatch_workflow(
                 WorkflowFile(RELEASE_WORKFLOW),
                 GitRef("main"),
-                inputs=(
-                    WorkflowInput("candidate_sha", CommitId(sha).value),
-                    WorkflowInput("full_ci_run_id", plan.detail),
-                ),
+                inputs=tuple(dispatch_inputs),
             )
-            return f"dispatched {RELEASE_WORKFLOW} for v{plan.version} with full CI run {plan.detail}"
+            return (
+                f"dispatched {RELEASE_WORKFLOW} for v{plan.version} "
+                f"with full CI run {plan.detail}"
+            )
         if plan.action is PlanAction.WAIT_FOR_CI:
             return (
                 f"full CI run {plan.detail} for {sha} is still running; "
@@ -455,15 +763,33 @@ def parse_release_target_status(raw: object) -> ReleaseTargetStatus:
 
 def release_targets() -> list[str]:
     """The canonical release targets (ci/canonical-targets.json)."""
-    contract = json.loads(
-        (ROOT / "ci" / "canonical-targets.json").read_text(encoding="utf-8")
+    contract = cast(
+        dict[str, object],
+        json.loads(
+            (ROOT / "ci" / "canonical-targets.json").read_text(encoding="utf-8")
+        ),
     )
-    return [
-        entry["triple"]
-        for entry in contract["targets"]
-        if parse_release_target_status(entry["release"]["status"])
-        is ReleaseTargetStatus.INCLUDED
-    ]
+    raw_targets = contract.get("targets")
+    if not isinstance(raw_targets, list):
+        return []
+    targets: list[str] = []
+    for raw_entry in cast(list[object], raw_targets):
+        if not isinstance(raw_entry, dict):
+            continue
+        entry = cast(dict[str, object], raw_entry)
+        release_block = entry.get("release")
+        status_val = (
+            cast(dict[str, object], release_block).get("status")
+            if isinstance(release_block, dict)
+            else None
+        )
+        triple = entry.get("triple")
+        if (
+            isinstance(triple, str)
+            and parse_release_target_status(status_val) is ReleaseTargetStatus.INCLUDED
+        ):
+            targets.append(triple)
+    return targets
 
 
 def record_transition(issue: int, message: str, run: Runner) -> None:
@@ -496,20 +822,74 @@ def status(sha: str, run: Runner) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None, run: Runner = default_runner) -> int:
+def main(
+    argv: list[str] | None = None,
+    run: Runner = default_runner,
+    *,
+    probes: PreflightProbes | None = None,
+) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("command", choices=["status", "start"])
     parser.add_argument("--sha", required=True)
+    parser.add_argument(
+        "--allow-red-main",
+        action="store_true",
+        help="Allow dispatching even if the latest completed main push CI run is red",
+    )
+    parser.add_argument(
+        "--skip-preflight",
+        action="store_true",
+        help="Bypass fast preflight checks (main CI, PyPI headroom, registry collisions, competing attempts)",
+    )
+    parser.add_argument(
+        "--supersede",
+        action="store_true",
+        help="Close competing open `release attempt v<version> @ <other_sha>` issues for this version",
+    )
+    parser.add_argument(
+        "--macos-arm64-runner",
+        default="",
+        help="Override auto-release.yml macos_arm64_runner input (e.g. macos-15-large)",
+    )
+    parser.add_argument(
+        "--promote-run-id",
+        default="",
+        help="Pass promote_run_id=<id> to auto-release.yml to promote verified artifacts without rebuilding",
+    )
     args = parser.parse_args(argv)
+    command = cast(str, args.command)
+    sha = cast(str, args.sha)
+    allow_red_main = cast(bool, args.allow_red_main)
+    skip_preflight = cast(bool, args.skip_preflight)
+    supersede = cast(bool, args.supersede)
+    macos_arm64_runner = cast(str, args.macos_arm64_runner)
+    promote_run_id = cast(str, args.promote_run_id)
     try:
-        if args.command == "status":
-            print(status(args.sha, run))
+        if command == "status":
+            print(status(sha, run))
         else:
-            plan = plan_start(args.sha, run)
-            issue = find_or_open_attempt(plan.version, args.sha, run)
-            message = execute(plan, args.sha, run)
+            plan = plan_start(
+                sha,
+                run,
+                allow_red_main=allow_red_main,
+                skip_preflight=skip_preflight,
+                supersede=supersede,
+                probes=probes,
+            )
+            if plan.superseded_issues:
+                close_superseded_attempts(
+                    plan.superseded_issues, plan.version, sha, run
+                )
+            issue = find_or_open_attempt(plan.version, sha, run)
+            message = execute(
+                plan,
+                sha,
+                run,
+                macos_arm64_runner=macos_arm64_runner,
+                promote_run_id=promote_run_id,
+            )
             record_transition(issue, message, run)
             print(f"{message} (attempt #{issue})")
     except ReleaseError as error:

@@ -15,20 +15,36 @@ the defaults apply unless overridden (``--file-limit-bytes``,
 current total cannot be fetched, the check fails rather than assume headroom.
 """
 
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
 from __future__ import annotations
 
 import argparse
 import json
 import sys
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
+
+STDLIB_PYTHON_FLOOR = (3, 11)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"pypi_preflight.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
 
 PROJECT = "soldr"
 FILE_LIMIT_BYTES = 100 * 1000 * 1000
 SDIST_LIMIT_BYTES = 20 * 1024 * 1024  # 20 MiB hard budget (soldr#4202)
 PROJECT_LIMIT_BYTES = 10 * 1000 * 1000 * 1000
+DEFAULT_MIN_HEADROOM_BYTES = 300 * 1000 * 1000
 WARN_FRACTION = 0.9
+PRUNE_SKILL_HINT = (
+    "run the `/pypi-prune` skill (`~/.claude/skills/pypi-prune/SKILL.md`) to prune "
+    "old releases on PyPI or request a higher project limit first"
+)
 
 
 @dataclass(frozen=True)
@@ -51,6 +67,16 @@ class Verdict:
     projected_bytes: int
 
 
+@dataclass(frozen=True)
+class HeadroomVerdict:
+    current_bytes: int
+    project_limit: int
+    remaining_bytes: int
+    min_headroom_bytes: int
+    failures: tuple[str, ...]
+    warnings: tuple[str, ...]
+
+
 def local_wheels(dist: Path) -> list[Wheel]:
     """Every PyPI distribution file in `dist` (platform wheels + sdist, soldr#4202)."""
     files = [*dist.glob("*.whl"), *dist.glob("*.tar.gz")]
@@ -64,15 +90,72 @@ def published_files(document: object) -> list[PublishedFile]:
     """Every file of every release in a PyPI project JSON document."""
     if not isinstance(document, dict):
         raise ValueError("PyPI project JSON is not an object")
-    releases = document.get("releases")
+    doc = cast(dict[str, object], document)
+    releases = doc.get("releases")
     if not isinstance(releases, dict):
         raise ValueError("PyPI project JSON has no releases map")
-    files = []
-    for entries in releases.values():
-        for entry in entries if isinstance(entries, list) else []:
+    files: list[PublishedFile] = []
+    for entries in cast(dict[str, object], releases).values():
+        if not isinstance(entries, list):
+            continue
+        for entry in cast(list[object], entries):
             if isinstance(entry, dict):
-                files.append(PublishedFile(str(entry["filename"]), int(entry["size"])))
+                row = cast(dict[str, object], entry)
+                raw_size = row["size"]
+                if not isinstance(raw_size, (int, str)) or isinstance(raw_size, bool):
+                    raise ValueError(f"invalid PyPI file size: {raw_size!r}")
+                files.append(PublishedFile(str(row["filename"]), int(raw_size)))
     return files
+
+
+def published_versions(document: object) -> frozenset[str]:
+    """Return every PyPI version that has at least one uploaded distribution file."""
+    if not isinstance(document, dict):
+        raise ValueError("PyPI project JSON is not an object")
+    doc = cast(dict[str, object], document)
+    releases = doc.get("releases")
+    if not isinstance(releases, dict):
+        raise ValueError("PyPI project JSON has no releases map")
+    versions: set[str] = set()
+    for version, entries in cast(dict[str, object], releases).items():
+        if isinstance(entries, list) and cast(list[object], entries):
+            versions.add(str(version))
+    return frozenset(versions)
+
+
+def check_headroom(
+    published: list[PublishedFile],
+    *,
+    project_limit: int = PROJECT_LIMIT_BYTES,
+    min_headroom_bytes: int = DEFAULT_MIN_HEADROOM_BYTES,
+) -> HeadroomVerdict:
+    """Verify PyPI project storage has at least ``min_headroom_bytes`` free."""
+    current = sum(item.size for item in published)
+    remaining = project_limit - current
+    failures: list[str] = []
+    warnings: list[str] = []
+    if remaining < min_headroom_bytes:
+        failures.append(
+            f"PyPI storage headroom is {remaining} bytes "
+            f"({remaining / 1_000_000:.1f} MB remaining of {project_limit} bytes; "
+            f"currently {current} bytes used), below the required "
+            f"{min_headroom_bytes}-byte ({min_headroom_bytes / 1_000_000:.1f} MB) "
+            f"headroom floor; {PRUNE_SKILL_HINT}"
+        )
+    elif current > WARN_FRACTION * project_limit:
+        warnings.append(
+            f"PyPI project storage is at {current} of {project_limit} bytes "
+            f"({current / project_limit:.0%}, {remaining / 1_000_000:.1f} MB free); "
+            f"{PRUNE_SKILL_HINT}"
+        )
+    return HeadroomVerdict(
+        current_bytes=current,
+        project_limit=project_limit,
+        remaining_bytes=remaining,
+        min_headroom_bytes=min_headroom_bytes,
+        failures=tuple(failures),
+        warnings=tuple(warnings),
+    )
 
 
 def evaluate(
@@ -82,8 +165,8 @@ def evaluate(
     file_limit: int,
     project_limit: int,
 ) -> Verdict:
-    failures = []
-    warnings = []
+    failures: list[str] = []
+    warnings: list[str] = []
     if not wheels:
         failures.append("no wheels to publish in the dist directory")
     for wheel in wheels:
@@ -105,7 +188,7 @@ def evaluate(
         failures.append(
             f"project total would reach {projected} bytes, over the "
             f"{project_limit}-byte PyPI project limit (currently {current}); "
-            "delete old releases on PyPI or request a higher limit first"
+            f"{PRUNE_SKILL_HINT}"
         )
     elif projected > WARN_FRACTION * project_limit:
         warnings.append(
@@ -119,21 +202,69 @@ def fetch_project(project: str) -> object:
     with urllib.request.urlopen(
         f"https://pypi.org/pypi/{project}/json", timeout=30
     ) as response:
-        return json.loads(response.read().decode("utf-8"))
+        return cast(object, json.loads(response.read().decode("utf-8")))
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dist", default="dist")
-    parser.add_argument("--project", default=PROJECT)
-    parser.add_argument("--file-limit-bytes", type=int, default=FILE_LIMIT_BYTES)
-    parser.add_argument("--project-limit-bytes", type=int, default=PROJECT_LIMIT_BYTES)
-    args = parser.parse_args(argv)
-    wheels = local_wheels(Path(args.dist))
+def probe_project_headroom(
+    project: str = PROJECT,
+    *,
+    project_limit: int = PROJECT_LIMIT_BYTES,
+    min_headroom_bytes: int = DEFAULT_MIN_HEADROOM_BYTES,
+    fetch: Callable[[str], object] = fetch_project,
+) -> HeadroomVerdict:
+    """Fetch PyPI project JSON and evaluate storage quota headroom."""
+    published = published_files(fetch(project))
+    return check_headroom(
+        published,
+        project_limit=project_limit,
+        min_headroom_bytes=min_headroom_bytes,
+    )
+
+
+def _run_headroom_mode(project: str, *, project_limit: int, min_headroom: int) -> int:
+    if min_headroom < 0:
+        print(
+            f"::error::--min-headroom-bytes must be non-negative, got {min_headroom}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        published = published_files(fetch_project(project))
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
+        print(
+            f"::error::cannot establish the PyPI project's current size ({error}); "
+            "refusing to start release without known headroom",
+            file=sys.stderr,
+        )
+        return 1
+    headroom = check_headroom(
+        published,
+        project_limit=project_limit,
+        min_headroom_bytes=min_headroom,
+    )
+    for warning in headroom.warnings:
+        print(f"::warning::{warning}")
+    for failure in headroom.failures:
+        print(f"::error::{failure}", file=sys.stderr)
+    if headroom.failures:
+        return 1
+    print(
+        f"PyPI headroom ok: {headroom.remaining_bytes} bytes "
+        f"({headroom.remaining_bytes / 1_000_000:.1f} MB) free "
+        f"(used {headroom.current_bytes} / {headroom.project_limit} bytes; "
+        f"floor {headroom.min_headroom_bytes} bytes)"
+    )
+    return 0
+
+
+def _run_wheel_mode(
+    dist_dir: Path, project: str, *, file_limit: int, project_limit: int
+) -> int:
+    wheels = local_wheels(dist_dir)
     for wheel in wheels:
         print(f"{wheel.size:>12}  {wheel.name}")
     try:
-        published = published_files(fetch_project(args.project))
+        published = published_files(fetch_project(project))
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
         print(
             f"::error::cannot establish the PyPI project's current size ({error}); "
@@ -144,8 +275,8 @@ def main(argv: list[str] | None = None) -> int:
     verdict = evaluate(
         wheels,
         published,
-        file_limit=args.file_limit_bytes,
-        project_limit=args.project_limit_bytes,
+        file_limit=file_limit,
+        project_limit=project_limit,
     )
     for warning in verdict.warnings:
         print(f"::warning::{warning}")
@@ -158,6 +289,40 @@ def main(argv: list[str] | None = None) -> int:
         f"project total {verdict.projected_bytes} bytes"
     )
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dist", default="dist")
+    parser.add_argument("--project", default=PROJECT)
+    parser.add_argument("--file-limit-bytes", type=int, default=FILE_LIMIT_BYTES)
+    parser.add_argument("--project-limit-bytes", type=int, default=PROJECT_LIMIT_BYTES)
+    parser.add_argument(
+        "--min-headroom-bytes",
+        type=int,
+        default=None,
+        help=(
+            "Early headroom-only mode (no local --dist required): fail if "
+            "project_limit - current_bytes < min_headroom_bytes"
+        ),
+    )
+    args = parser.parse_args(argv)
+    project = cast(str, args.project)
+    file_limit = cast(int, args.file_limit_bytes)
+    project_limit = cast(int, args.project_limit_bytes)
+    min_headroom = cast(int | None, args.min_headroom_bytes)
+    dist_arg = cast(str, args.dist)
+
+    if min_headroom is not None:
+        return _run_headroom_mode(
+            project, project_limit=project_limit, min_headroom=min_headroom
+        )
+    return _run_wheel_mode(
+        Path(dist_arg),
+        project,
+        file_limit=file_limit,
+        project_limit=project_limit,
+    )
 
 
 if __name__ == "__main__":

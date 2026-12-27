@@ -111,7 +111,6 @@ jobs:
             .github/scripts/release_full_ci_gate.py
             .github/scripts/release_completeness.py
             .github/scripts/release_detect.py
-            .github/scripts/release_plan.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -119,6 +118,23 @@ jobs:
             Cargo.toml
             package.json
             ci/canonical-targets.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Always run workflow-control planners & preflights from the running
+      # workflow's own ref (main), never from a historical `candidate_sha`, so
+      # PlanRef schema updates never skew against older candidate commits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
+        with:
+          path: _release_control
+          filter: blob:none
+          sparse-checkout: |
+            .github/scripts/release_plan.py
+            .github/scripts/pypi_preflight.py
+            src/soldr/__init__.py
+            src/soldr/_env.py
+            src/soldr/_env_keys.py
+            src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -163,7 +179,14 @@ jobs:
           PLAN_REF: ${{ github.ref }}
           PLAN_MACOS_ARM64_RUNNER: ${{ inputs.macos_arm64_runner }}
           PLAN_ADVISORY_REPLAY: ${{ inputs.run_advisory_macos_replay }}
-        run: python3 .github/scripts/release_plan.py plan --dry-run "$PLAN_DRY_RUN" --should-release "$PLAN_SHOULD_RELEASE" --should-publish-github-release "$PLAN_PUBLISH_GITHUB" --should-publish-pypi "$PLAN_PUBLISH_PYPI" --should-publish-npm "$PLAN_PUBLISH_NPM" --github-release-immutable "$PLAN_GITHUB_IMMUTABLE" --promote-run-id "$PLAN_PROMOTE_RUN_ID" --npm-release-ref "$PLAN_NPM_RELEASE_REF" --ref "$PLAN_REF" --macos-arm64-runner "$PLAN_MACOS_ARM64_RUNNER" --run-advisory-macos-replay "$PLAN_ADVISORY_REPLAY"
+        run: python3 _release_control/.github/scripts/release_plan.py plan --dry-run "$PLAN_DRY_RUN" --should-release "$PLAN_SHOULD_RELEASE" --should-publish-github-release "$PLAN_PUBLISH_GITHUB" --should-publish-pypi "$PLAN_PUBLISH_PYPI" --should-publish-npm "$PLAN_PUBLISH_NPM" --github-release-immutable "$PLAN_GITHUB_IMMUTABLE" --promote-run-id "$PLAN_PROMOTE_RUN_ID" --npm-release-ref "$PLAN_NPM_RELEASE_REF" --ref "$PLAN_REF" --macos-arm64-runner "$PLAN_MACOS_ARM64_RUNNER" --run-advisory-macos-replay "$PLAN_ADVISORY_REPLAY"
+
+      # Fail fast on PyPI storage quota exhaustion BEFORE full_ci_gate, build,
+      # or immutable GitHub Release publish runs (avoids stranding an immutable
+      # tag when PyPI is near its 10 GB project ceiling).
+      - name: Preflight PyPI storage quota headroom
+        if: fromJSON(steps.plan.outputs.plan).should_publish_pypi && !fromJSON(steps.plan.outputs.plan).dry_run
+        run: python3 _release_control/.github/scripts/pypi_preflight.py --project soldr --min-headroom-bytes 300000000
 
   full_ci_gate:
     name: Verify exact-SHA full CI
@@ -1517,6 +1540,7 @@ jobs:
       - prepare
       - full_ci_gate
       - build
+      - build_sdist
     if: ${{ !cancelled() && inputs.channel != 'dev' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -1527,7 +1551,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
-          ref: ${{ inputs.candidate_sha || github.sha }}
           filter: blob:none
           sparse-checkout: |
             .github/scripts/release_plan.py
@@ -1566,7 +1589,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
-          ref: ${{ inputs.candidate_sha || github.sha }}
           filter: blob:none
           sparse-checkout: |
             .github/scripts/release_plan.py
@@ -1600,7 +1622,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
-          ref: ${{ inputs.candidate_sha || github.sha }}
           filter: blob:none
           sparse-checkout: |
             .github/scripts/release_plan.py
@@ -1634,7 +1655,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
-          ref: ${{ inputs.candidate_sha || github.sha }}
           filter: blob:none
           sparse-checkout: |
             .github/scripts/release_plan.py
@@ -1672,7 +1692,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
-          ref: ${{ inputs.candidate_sha || github.sha }}
           filter: blob:none
           sparse-checkout: |
             .github/scripts/release_plan.py
@@ -1710,7 +1729,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
-          ref: ${{ inputs.candidate_sha || github.sha }}
           filter: blob:none
           sparse-checkout: |
             .github/scripts/release_plan.py

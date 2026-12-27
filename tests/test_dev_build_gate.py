@@ -240,7 +240,8 @@ def test_publish_plan_creates_once_with_every_asset_and_never_extends():
                 ".github/scripts/release_full_ci_gate.py",
                 ".github/scripts/release_completeness.py",
                 ".github/scripts/release_detect.py",
-                ".github/scripts/release_plan.py",
+                "_release_control/.github/scripts/release_plan.py",
+                "_release_control/.github/scripts/pypi_preflight.py",
             ],
         ),
         (
@@ -276,29 +277,33 @@ def test_auto_release_forge_quick_scripts_run_from_sparse_checkout(
         )
     )
     job = workflow["jobs"][job_name]
-    checkout = next(
+    checkouts = [
         step
         for step in job["steps"]
         if str(step.get("uses", "")).startswith("actions/checkout@")
-    )
-    for raw_entry in str(checkout["with"]["sparse-checkout"]).splitlines():
-        entry = raw_entry.strip()
-        if not entry:
-            continue
-        if "*" in entry:
-            for src in ROOT.glob(entry):
-                rel = src.relative_to(ROOT)
-                dst = tmp_path / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, dst)
-        else:
-            src = ROOT / entry
-            dst = tmp_path / entry
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if src.is_dir():
-                shutil.copytree(src, dst)
+    ]
+    assert checkouts, job_name
+    for checkout in checkouts:
+        with_cfg = checkout.get("with") or {}
+        checkout_root = tmp_path / str(with_cfg.get("path") or "")
+        for raw_entry in str(with_cfg["sparse-checkout"]).splitlines():
+            entry = raw_entry.strip()
+            if not entry:
+                continue
+            if "*" in entry:
+                for src in ROOT.glob(entry):
+                    rel = src.relative_to(ROOT)
+                    dst = checkout_root / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dst)
             else:
-                shutil.copyfile(src, dst)
+                src = ROOT / entry
+                dst = checkout_root / entry
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if src.is_dir():
+                    shutil.copytree(src, dst)
+                else:
+                    shutil.copyfile(src, dst)
     for script in scripts:
         proc = run_captured(
             [sys.executable, "-E", "-s", str(tmp_path / script), "--help"],

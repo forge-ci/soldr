@@ -413,8 +413,11 @@ jobs:
       - run: echo "documentation-only change or attested head (GATE-008, see CI mode) — canonical CI Lint satisfied"
 
   # Reserve Lint's leased Dell runner just-in-time after `ci-mode`, and only
-  # when Lint will actually run. Kept separate from `ci-mode` because SEC-002
-  # restricts `id-token: write` to a lease-only `pool-select` job.
+  # when Lint will run full hosted Rust attestation steps (`run_lint_full_steps`).
+  # Lightweight Lint (e.g. `workflow_dispatch`, where only ~20s of Python/guards
+  # run with zero Rust) routes directly to hosted `ubuntu-24.04` without queuing
+  # behind `forge-pool` Dell runners. Kept separate from `ci-mode` because
+  # SEC-002 restricts `id-token: write` to a lease-only `pool-select` job.
   lint-pool:
     name: Select Lint runner
     needs: [ci-mode]
@@ -426,11 +429,15 @@ jobs:
       contents: read
       id-token: write
     outputs:
-      runs-on: ${{ steps.lint.outputs.runs-on || needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"' }}
+      runs-on: ${{ steps.light.outputs.runs-on || steps.lint.outputs.runs-on || needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"' }}
     steps:
+      - name: Route lightweight Lint directly to hosted ubuntu-24.04
+        id: light
+        if: ${{ !fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
+        run: echo 'runs-on="ubuntu-24.04"' >> "$GITHUB_OUTPUT"
       - name: Reserve a leased Dell runner for Lint
         id: lint
-        if: ${{ fromJSON(needs.ci-mode.outputs.lease-eligible) }}
+        if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps && fromJSON(needs.ci-mode.outputs.lease-eligible) }}
         continue-on-error: true
         uses: forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8
         with:

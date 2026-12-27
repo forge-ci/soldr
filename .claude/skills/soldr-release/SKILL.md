@@ -38,15 +38,50 @@ The last released version is the one present on **all three** surfaces
 on one surface but not the others is a partial release: recover it (step 5),
 don't bump it.
 
-## 2. Make `main` releasable
+## 2. Mandatory Pre-Release Short-Circuit Checklist
 
-- `main`'s own `CI` run and `Auto Release` state must be healthy (`CB-1` and
-  `CB-3` green in `ci/pipeline_health.py`). Check
-  `gh run list --repo forge-ci/soldr --branch main --workflow ci.yml --limit 3`.
-  A red `Lint` on `main` fails full CI too, so fix it before or in the release
-  PR.
-- The version is strictly greater than PyPI's latest and absent from
-  `git ls-remote --tags origin vX.Y.Z`. Default to a patch bump.
+Run ALL five checks **BEFORE** dispatching `CI full` or `auto-release.yml` (so
+you never strand an immutable GitHub Release or burn 1+ hour of runners on a
+doomed attempt):
+
+1. **PyPI storage headroom (`>= 500 MB` free target; hard gate `>= 300 MB`):**
+   ```bash
+   uv run --no-project python .github/scripts/pypi_preflight.py --project soldr --min-headroom-bytes 500000000
+   ```
+   If headroom is tight, run `/pypi-prune` (`~/.claude/skills/pypi-prune/SKILL.md`)
+   BEFORE touching any release.
+2. **RustSec advisory policy clean (`soldr cargo audit` / `audit_policy.py`):**
+   ```bash
+   uv run --no-project python .github/scripts/audit_policy.py --base-ref origin/main
+   ```
+3. **`main` CI green (`CB-1`):**
+   `main`'s own `CI` run and `Auto Release` state must be healthy (`CB-1` and
+   `CB-3` green in `ci/pipeline_health.py`). Check
+   `gh run list --repo forge-ci/soldr --branch main --workflow ci.yml --limit 3`.
+   A red `Lint` on `main` fails full CI too, so fix it before or in the release
+   PR.
+4. **No competing open `release attempt` issues:**
+   Check `gh issue list --repo forge-ci/soldr --state open --search '"release attempt" in:title'`.
+   Close stale attempts (or pass `--supersede` to `ci/release.py start`) before
+   starting a new candidate SHA.
+5. **`release_plan.py` & workflow tests green:**
+   ```bash
+   uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_release_plan.py tests/test_pypi_preflight.py tests/test_release_workflow_job_checkouts.py -q
+   ```
+
+Also confirm the target version is strictly greater than PyPI's latest and
+absent from `git ls-remote --tags origin vX.Y.Z`. Default to a patch bump.
+
+## Anti-Spin / Step-Back Rule
+
+**Never** passively watch a `CI full` or `auto-release.yml` run stall in queue
+for `> 30-45 min`, or retry-loop on flaky failures:
+
+- Immediately run a parallel root-cause sweep (`/clud-step-back`), inspecting
+  annotations (`ci/pipeline_health.py --annotations <run-id>`), runner fleet
+  queue depth, quota, and workflow routing.
+- Fix the structural bottleneck first (runner routing, short-circuiting, PyPI
+  quota, flake root cause), land the fix, and **only then** re-dispatch.
 
 ## 3. Bump PR
 
@@ -90,14 +125,30 @@ uv run --no-project python ci/release.py start --sha "$SHA"
 - Once full CI passes, re-run `uv run --no-project python ci/release.py start --sha "$SHA"`
   to dispatch `auto-release.yml`.
 
-### Optional manual dispatches
+### Recovery & runner overrides via `ci/release.py`
 
+Prefer `ci/release.py` over hand-assembled `gh workflow run` commands:
+
+- **Hosted macOS ARM64 runner override (soldr#5403):**
+  ```bash
+  uv run --no-project python ci/release.py start --sha "$SHA" \
+    --macos-arm64-runner macos-15-large
+  ```
+- **Promote verified artifacts from an earlier `auto-release.yml` run without rebuilding:**
+  ```bash
+  uv run --no-project python ci/release.py start --sha "$SHA" \
+    --promote-run-id <earlier-release-run-id>
+  ```
+- **Supersede an older open `release attempt` issue for the same version:**
+  ```bash
+  uv run --no-project python ci/release.py start --sha "$SHA" --supersede
+  ```
 - **Branch dry-run (safe unsigned Windows smoke, soldr#5396):**
   ```bash
   gh workflow run auto-release.yml --repo forge-ci/soldr --ref <branch> \
     -f candidate_sha="$SHA" -f dry_run=true
   ```
-- **Hosted macOS ARM64 runner override (soldr#5403):**
+- **Manual `macos_arm64_runner` override fallback:**
   ```bash
   gh workflow run auto-release.yml --repo forge-ci/soldr --ref main \
     -f candidate_sha="$SHA" -f full_ci_run_id=<ci-run-id> \

@@ -2070,6 +2070,7 @@ def test_host_budget_emits_linux_budgets_and_main_save_flags(tmp_path: Path) -> 
             "FORGE_CACHE_MODE": "actions",
             "FORGE_SAVE_TO_ACTIONS": "1",
             "GITHUB_REF": "refs/heads/main",
+            "GITHUB_EVENT_NAME": "push",
             "GITHUB_ENV": str(gh_env),
         },
         "x86_64-unknown-linux-gnu",
@@ -2081,6 +2082,35 @@ def test_host_budget_emits_linux_budgets_and_main_save_flags(tmp_path: Path) -> 
     assert kv["SAVE_ACTIONS_MAIN"] == "1"
     assert kv["CAPTURE_SNAPSHOT_MAIN"] == "0"
 
+    # P0-5: workflow_dispatch (`CI full <sha>`) must NOT upload duplicate
+    # Tier-2 / Dylint archives over WAN even on refs/heads/main.
+    dispatch_kv = {
+        e.key: e.value
+        for e in mod.emit_host_budget(
+            {
+                "FORGE_CACHE_MODE": "actions",
+                "FORGE_SAVE_TO_ACTIONS": "1",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_EVENT_NAME": "workflow_dispatch",
+            },
+            "x86_64-unknown-linux-gnu",
+        )
+    }
+    assert dispatch_kv["SAVE_ACTIONS_MAIN"] == "0"
+
+    dispatch_contract = mod.probe(
+        {
+            "RUNNER_ENVIRONMENT": "github-hosted",
+            "RUNNER_NAME": "GitHub Actions 99",
+            "RUNNER_WORKSPACE": str(tmp_path / "rws-dispatch"),
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+        },
+        "x86_64-unknown-linux-gnu",
+        tmp_path / "rt-dispatch",
+        tmp_path / "ws-dispatch",
+    )
+    assert dispatch_contract.save_to_actions is False
+
     pr_kv = {
         e.key: e.value
         for e in mod.emit_host_budget(
@@ -2089,6 +2119,7 @@ def test_host_budget_emits_linux_budgets_and_main_save_flags(tmp_path: Path) -> 
                 "FORGE_SAVE_TO_ACTIONS": "0",
                 "FORGE_SNAPSHOT_REMOTE": "s3://snap",
                 "GITHUB_REF": "refs/heads/main",
+                "GITHUB_EVENT_NAME": "push",
             },
             "aarch64-unknown-linux-gnu",
         )

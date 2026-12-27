@@ -75,3 +75,81 @@ def test_the_guard_can_actually_see_a_missing_checkout() -> None:
     ]
     assert _runs_a_repo_script(stripped)
     assert not _checks_out(stripped)
+
+
+def test_prepare_and_gate_jobs_run_release_plan_from_workflow_ref_not_candidate_sha() -> (
+    None
+):
+    """P0-1 regression: never execute candidate_sha's release_plan.py against main's workflow YAML."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+
+    gate_jobs = (
+        "pre_smoke_gate",
+        "pre_publish_gate",
+        "post_github_gate",
+        "post_verify_gate",
+        "post_pypi_gate",
+        "post_publish_gate",
+    )
+    for job_id in gate_jobs:
+        steps = jobs[job_id]["steps"]
+        checkouts = [
+            step
+            for step in steps
+            if str(step.get("uses", "")).startswith("actions/checkout@")
+        ]
+        assert len(checkouts) == 1, job_id
+        with_cfg = checkouts[0].get("with") or {}
+        assert "ref" not in with_cfg, (
+            f"{job_id} must check out release_plan.py from the workflow's own ref, "
+            f"not {with_cfg.get('ref')!r}"
+        )
+        assert ".github/scripts/release_plan.py" in str(
+            with_cfg.get("sparse-checkout", "")
+        )
+
+    # prepare checks out _release_control from workflow's own ref (no ref:)
+    # and invokes both release_plan.py and pypi_preflight.py from _release_control/.
+    prepare_steps = jobs["prepare"]["steps"]
+    control_checkout = next(
+        (
+            step
+            for step in prepare_steps
+            if str(step.get("uses", "")).startswith("actions/checkout@")
+            and (step.get("with") or {}).get("path") == "_release_control"
+        ),
+        None,
+    )
+    assert control_checkout is not None, (
+        "prepare must check out workflow control scripts at path: _release_control"
+    )
+    control_with = control_checkout.get("with") or {}
+    assert "ref" not in control_with, (
+        "_release_control checkout in prepare must use the workflow's own ref"
+    )
+    sparse = str(control_with.get("sparse-checkout", ""))
+    for required in (
+        ".github/scripts/release_plan.py",
+        ".github/scripts/pypi_preflight.py",
+        "src/soldr/__init__.py",
+        "src/soldr/_env.py",
+        "src/soldr/_env_keys.py",
+        "src/soldr/_process.py",
+    ):
+        assert required in sparse, required
+
+    plan_step = next(step for step in prepare_steps if step.get("id") == "plan")
+    assert "python3 _release_control/.github/scripts/release_plan.py plan " in str(
+        plan_step.get("run", "")
+    )
+    preflight_step = next(
+        step
+        for step in prepare_steps
+        if "pypi_preflight.py" in str(step.get("run", ""))
+    )
+    assert (
+        "python3 _release_control/.github/scripts/pypi_preflight.py "
+        "--project soldr --min-headroom-bytes 300000000"
+    ) in str(preflight_step.get("run", ""))
+    assert "build_sdist" in jobs["pre_smoke_gate"]["needs"]
