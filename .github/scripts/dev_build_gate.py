@@ -34,6 +34,7 @@ import sys
 import tempfile
 import urllib.request
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -57,6 +58,18 @@ ON_MAIN = {"behind", "identical"}
 
 class GateError(RuntimeError):
     """The dev build request is not acceptable."""
+
+
+@dataclass(frozen=True)
+class DevGatePlan:
+    """Typed dev-channel gate decision for `.github/workflows/auto-release.yml` (soldr#5607)."""
+
+    run_dev: bool
+
+    def to_plan_json(self) -> str:
+        return json.dumps(
+            {"run_dev": self.run_dev}, separators=(",", ":"), ensure_ascii=True
+        )
 
 
 def require_sha(sha: str) -> str:
@@ -188,8 +201,9 @@ def cmd_gate(args: argparse.Namespace) -> int:
     )
     out_path = _env.get(EnvKey.GITHUB_OUTPUT, "").strip()
     if out_path:
+        plan = DevGatePlan(run_dev=True)
         with Path(out_path).open("a", encoding="utf-8") as handle:
-            handle.write("run_dev=true\n")
+            handle.write(f"plan={plan.to_plan_json()}\n")
     return 0
 
 

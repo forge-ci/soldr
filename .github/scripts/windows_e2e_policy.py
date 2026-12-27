@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Sequence
 
@@ -57,6 +58,26 @@ FAST_BUILD_LABEL = "fast-build"
 class Decision(NamedTuple):
     run: bool
     explanation: str
+
+
+@dataclass(frozen=True)
+class WindowsE2ePlan:
+    """Typed platform E2E gating plan for `.github/workflows/ci.yml` (soldr#5607)."""
+
+    run_windows_e2e: bool
+    run_platform_e2e: bool
+    reason: str
+
+    def to_plan_json(self) -> str:
+        return json.dumps(
+            {
+                "run_windows_e2e": self.run_windows_e2e,
+                "run_platform_e2e": self.run_platform_e2e,
+                "reason": self.reason,
+            },
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
 
 
 def _normalized(path: str) -> str:
@@ -176,14 +197,14 @@ def main() -> int:
     )
     if not args.github_output:
         raise SystemExit("--github-output (or GITHUB_OUTPUT) is required")
+    plan = WindowsE2ePlan(
+        run_windows_e2e=decision.run,
+        run_platform_e2e=decision.run,
+        reason=decision.explanation,
+    )
     with Path(args.github_output).open("a", encoding="utf-8") as output:
-        value = "true" if decision.run else "false"
-        output.write(f"run_windows_e2e={value}\n")
-        # soldr#3018: same classification, broader fan-out. Kept as a distinct
-        # output so a future change can narrow one without silently moving the
-        # other.
-        output.write(f"run_platform_e2e={value}\n")
-        output.write(f"reason={decision.explanation}\n")
+        output.write(f"plan={plan.to_plan_json()}\n")
+        output.write(f"reason={plan.reason}\n")
     return 0
 
 

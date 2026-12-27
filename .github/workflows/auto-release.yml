@@ -86,6 +86,7 @@ jobs:
     with:
       route_only: true
 
+  # ci-plan: .github/scripts/release_plan.py::ReleasePlan
   prepare:
     name: Detect explicit release candidate
     if: inputs.channel != 'dev'
@@ -94,32 +95,10 @@ jobs:
     # observed max 0.2 min over 10 runs.
     timeout-minutes: 5
     outputs:
-      should_release: ${{ steps.validate.outputs.should_release }}
-      should_publish_github_release: ${{ steps.validate.outputs.should_publish_github_release }}
-      should_publish_pypi: ${{ steps.validate.outputs.should_publish_pypi }}
-      should_publish_npm: ${{ steps.validate.outputs.should_publish_npm }}
-      dry_run: ${{ steps.validate.outputs.dry_run }}
-      tag_exists: ${{ steps.validate.outputs.tag_exists }}
-      github_release_complete: ${{ steps.validate.outputs.github_release_complete }}
-      github_release_immutable: ${{ steps.validate.outputs.github_release_immutable }}
-      pypi_has_version: ${{ steps.validate.outputs.pypi_has_version }}
-      pypi_file_count: ${{ steps.validate.outputs.pypi_file_count }}
-      npm_has_version: ${{ steps.validate.outputs.npm_has_version }}
       version: ${{ steps.validate.outputs.version }}
       commit_sha: ${{ steps.validate.outputs.commit_sha }}
       build_matrix: ${{ steps.plan.outputs.build_matrix }}
-      should_sign_windows: ${{ steps.plan.outputs.should_sign_windows }}
-      allow_unsigned_windows_smoke: ${{ steps.plan.outputs.allow_unsigned_windows_smoke }}
-      windows_smoke_flags: ${{ steps.plan.outputs.windows_smoke_flags }}
-      macos_arm64_runner: ${{ steps.plan.outputs.macos_arm64_runner }}
-      is_npm_recovery: ${{ steps.plan.outputs.is_npm_recovery }}
-      run_full_ci_gate: ${{ steps.plan.outputs.run_full_ci_gate }}
-      run_build: ${{ steps.plan.outputs.run_build }}
-      run_build_sdist: ${{ steps.plan.outputs.run_build_sdist }}
-      run_smoke: ${{ steps.plan.outputs.run_smoke }}
-      run_execution_contract: ${{ steps.plan.outputs.run_execution_contract }}
-      run_advisory_macos_replay: ${{ steps.plan.outputs.run_advisory_macos_replay }}
-      plan_json: ${{ steps.plan.outputs.plan_json }}
+      plan: ${{ steps.plan.outputs.plan }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
@@ -189,7 +168,7 @@ jobs:
   full_ci_gate:
     name: Verify exact-SHA full CI
     needs: [prepare]
-    if: needs.prepare.outputs.run_full_ci_gate == 'true'
+    if: ${{ fromJSON(needs.prepare.outputs.plan).run_full_ci_gate }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -233,7 +212,7 @@ jobs:
       - route
       - prepare
       - full_ci_gate
-    if: needs.prepare.outputs.run_build == 'true'
+    if: ${{ fromJSON(needs.prepare.outputs.plan).run_build }}
     runs-on: ${{ (matrix.runner == 'ubuntu-24.04' || matrix.runner == 'ubuntu-latest') && fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') || matrix.runner }}
     # Azure Artifact Signing trusts this repo's OIDC subject for
     # refs/heads/main, tags, or a GitHub environment. Releases are dispatched
@@ -816,7 +795,7 @@ jobs:
       - route
       - prepare
       - full_ci_gate
-    if: needs.prepare.outputs.run_build_sdist == 'true'
+    if: ${{ fromJSON(needs.prepare.outputs.plan).run_build_sdist }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 45
     steps:
@@ -894,7 +873,7 @@ jobs:
     needs:
       - prepare
       - pre_smoke_gate
-    if: ${{ always() && !cancelled() && needs.pre_smoke_gate.outputs.allow_smoke == 'true' }}
+    if: ${{ always() && !cancelled() && needs.pre_smoke_gate.result == 'success' && fromJSON(needs.pre_smoke_gate.outputs.plan).allow_smoke }}
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -937,8 +916,8 @@ jobs:
     needs:
       - prepare
       - pre_smoke_gate
-    if: ${{ always() && !cancelled() && needs.pre_smoke_gate.outputs.allow_smoke == 'true' }}
-    runs-on: ${{ needs.prepare.outputs.macos_arm64_runner || 'macos-15' }}
+    if: ${{ always() && !cancelled() && needs.pre_smoke_gate.result == 'success' && fromJSON(needs.pre_smoke_gate.outputs.plan).allow_smoke }}
+    runs-on: ${{ fromJSON(needs.prepare.outputs.plan || '{}').macos_arm64_runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -975,7 +954,7 @@ jobs:
     needs:
       - prepare
       - pre_smoke_gate
-    if: ${{ always() && !cancelled() && needs.pre_smoke_gate.outputs.allow_smoke == 'true' }}
+    if: ${{ always() && !cancelled() && needs.pre_smoke_gate.result == 'success' && fromJSON(needs.pre_smoke_gate.outputs.plan).allow_smoke }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -1025,7 +1004,7 @@ jobs:
           uv run --no-project --python 3.13 ci/smoke_release_artifacts.py \
             --target '${{ matrix.target }}' \
             --expected-version '${{ needs.prepare.outputs.version }}' \
-            ${{ needs.prepare.outputs.windows_smoke_flags }}
+            ${{ fromJSON(needs.prepare.outputs.plan || '{}').windows_smoke_flags }}
 
   # Advisory Recovery-guest replay of the positively-owned Intel macOS nextest
   # partition, pinned to the release commit. The shipped archive/wheel are
@@ -1033,7 +1012,7 @@ jobs:
   e2e_macos_x64_build:
     name: cross-build x86_64-apple-darwin for replay (linux host)
     needs: [route, prepare, full_ci_gate]
-    if: needs.prepare.outputs.run_advisory_macos_replay == 'true'
+    if: ${{ fromJSON(needs.prepare.outputs.plan).run_advisory_macos_replay }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     with:
       runs_on: ${{ needs.route.outputs.runs-on }}
@@ -1052,7 +1031,7 @@ jobs:
       - route
       - prepare
       - e2e_macos_x64_build
-    if: needs.prepare.outputs.run_advisory_macos_replay == 'true'
+    if: ${{ fromJSON(needs.prepare.outputs.plan).run_advisory_macos_replay }}
     uses: ./.github/workflows/_ci-target-run.yml
     with:
       # soldr#5192: the Recovery guest needs /dev/kvm, which forge-pool Dell
@@ -1074,7 +1053,7 @@ jobs:
   release_execution_contract:
     name: Require execution for release-blocking targets
     needs: prepare
-    if: needs.prepare.outputs.run_execution_contract == 'true'
+    if: ${{ fromJSON(needs.prepare.outputs.plan).run_execution_contract }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
@@ -1110,7 +1089,7 @@ jobs:
     # The separate Recovery replay remains advisory (soldr#3088). `pre_publish_gate`
     # evaluates build, build_sdist, all three native smokes, and
     # release_execution_contract inside `.github/scripts/release_plan.py` (#5404).
-    if: ${{ always() && !cancelled() && needs.pre_publish_gate.outputs.allow_publish_github == 'true' }}
+    if: ${{ always() && !cancelled() && needs.pre_publish_gate.result == 'success' && fromJSON(needs.pre_publish_gate.outputs.plan).allow_publish_github }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Artifact download + attestation; observed max 0.6 min.
     timeout-minutes: 30
@@ -1247,7 +1226,7 @@ jobs:
     needs:
       - prepare
       - post_github_gate
-    if: ${{ always() && !cancelled() && needs.post_github_gate.outputs.allow_verify_github == 'true' }}
+    if: ${{ always() && !cancelled() && needs.post_github_gate.result == 'success' && fromJSON(needs.post_github_gate.outputs.plan).allow_verify_github }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     # RUN-006 (soldr#5465): asset-set assertion against the GitHub API;
     # observed max 0.1 min.
@@ -1291,7 +1270,7 @@ jobs:
     # Explicit recovery can add missing PyPI files when an earlier partial
     # publish made the corresponding GitHub Release immutable. Evaluated in
     # `post_verify_gate` via `.github/scripts/release_plan.py` (#5404).
-    if: ${{ always() && !cancelled() && needs.post_verify_gate.outputs.allow_publish_pypi == 'true' }}
+    if: ${{ always() && !cancelled() && needs.post_verify_gate.result == 'success' && fromJSON(needs.post_verify_gate.outputs.plan).allow_publish_pypi }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     # Wheel download + twine upload; observed max 1.9 min.
     timeout-minutes: 30
@@ -1362,7 +1341,7 @@ jobs:
     needs:
       - prepare
       - post_pypi_gate
-    if: ${{ always() && !cancelled() && needs.post_pypi_gate.outputs.allow_smoke_dylint == 'true' }}
+    if: ${{ always() && !cancelled() && needs.post_pypi_gate.result == 'success' && fromJSON(needs.post_pypi_gate.outputs.plan).allow_smoke_dylint }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -1404,7 +1383,7 @@ jobs:
       - prepare
       - full_ci_gate
       - post_pypi_gate
-    if: ${{ always() && !cancelled() && needs.post_pypi_gate.outputs.allow_publish_npm == 'true' }}
+    if: ${{ always() && !cancelled() && needs.post_pypi_gate.result == 'success' && fromJSON(needs.post_pypi_gate.outputs.plan).allow_publish_npm }}
     # REL-013 (forge-ci/ci.yml docs/policy-general.md): npm trusted publishing
     # attaches sigstore provenance, which npm accepts only from GitHub-hosted
     # runners, so this job keeps a literal hosted runner (named exception in
@@ -1493,7 +1472,7 @@ jobs:
       - smoke-published-dylint
       - publish-npm
       - post_publish_gate
-    if: ${{ always() && !cancelled() && needs.post_publish_gate.outputs.allow_completeness == 'true' }}
+    if: ${{ always() && !cancelled() && needs.post_publish_gate.result == 'success' && fromJSON(needs.post_publish_gate.outputs.plan).allow_completeness }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
@@ -1516,7 +1495,7 @@ jobs:
         if: needs.smoke-published-dylint.result != 'success'
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan }}
         run: python3 .github/scripts/release_plan.py require-smoke
 
       - name: Verify every public release surface is complete
@@ -1531,6 +1510,7 @@ jobs:
   # Python (`.github/scripts/release_plan.py`) so every release consumer reads
   # a single flat boolean with zero duplicated or mixed-precedence expressions.
 
+  # ci-plan: .github/scripts/release_plan.py::PreSmokeGatePlan
   pre_smoke_gate:
     name: Gate release artifact smokes
     needs:
@@ -1543,7 +1523,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      allow_smoke: ${{ steps.gate.outputs.allow_smoke }}
+      plan: ${{ steps.gate.outputs.plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -1561,9 +1541,10 @@ jobs:
         id: gate
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan }}
         run: python3 .github/scripts/release_plan.py gate --stage pre-smoke
 
+  # ci-plan: .github/scripts/release_plan.py::PrePublishGatePlan
   pre_publish_gate:
     name: Gate release publication
     needs:
@@ -1581,10 +1562,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      pre_publish_ok: ${{ steps.gate.outputs.pre_publish_ok }}
-      allow_publish_github: ${{ steps.gate.outputs.allow_publish_github }}
-      allow_publish_pypi_base: ${{ steps.gate.outputs.allow_publish_pypi_base }}
-      allow_publish_npm_base: ${{ steps.gate.outputs.allow_publish_npm_base }}
+      plan: ${{ steps.gate.outputs.plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -1602,9 +1580,10 @@ jobs:
         id: gate
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan }}
         run: python3 .github/scripts/release_plan.py gate --stage pre-publish
 
+  # ci-plan: .github/scripts/release_plan.py::PostGithubGatePlan
   post_github_gate:
     name: Gate GitHub release verification
     needs:
@@ -1617,7 +1596,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      allow_verify_github: ${{ steps.gate.outputs.allow_verify_github }}
+      plan: ${{ steps.gate.outputs.plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -1635,9 +1614,10 @@ jobs:
         id: gate
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan }}
         run: python3 .github/scripts/release_plan.py gate --stage after-github
 
+  # ci-plan: .github/scripts/release_plan.py::PostVerifyGatePlan
   post_verify_gate:
     name: Gate PyPI publication
     needs:
@@ -1650,7 +1630,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      allow_publish_pypi: ${{ steps.gate.outputs.allow_publish_pypi }}
+      plan: ${{ steps.gate.outputs.plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -1668,10 +1648,11 @@ jobs:
         id: gate
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan }}
           FORCE_PYPI_PUBLISH: ${{ inputs.force_pypi_publish }}
         run: python3 .github/scripts/release_plan.py gate --stage after-verify
 
+  # ci-plan: .github/scripts/release_plan.py::PostPypiGatePlan
   post_pypi_gate:
     name: Gate Dylint smoke and npm publication
     needs:
@@ -1687,8 +1668,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      allow_smoke_dylint: ${{ steps.gate.outputs.allow_smoke_dylint }}
-      allow_publish_npm: ${{ steps.gate.outputs.allow_publish_npm }}
+      plan: ${{ steps.gate.outputs.plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -1706,9 +1686,10 @@ jobs:
         id: gate
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan }}
         run: python3 .github/scripts/release_plan.py gate --stage after-pypi
 
+  # ci-plan: .github/scripts/release_plan.py::PostPublishGatePlan
   post_publish_gate:
     name: Gate release completeness
     needs:
@@ -1725,7 +1706,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      allow_completeness: ${{ steps.gate.outputs.allow_completeness }}
+      plan: ${{ steps.gate.outputs.plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -1743,13 +1724,14 @@ jobs:
         id: gate
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
+          PLAN_JSON: ${{ needs.prepare.outputs.plan }}
         run: python3 .github/scripts/release_plan.py gate --stage post-publish
 
   # ---------- Dev channel (inputs.channel == 'dev') ----------
   # Bootstrap chain: the RELEASE soldr pinned by setup-soldr below builds
   # candidate_sha; gh-runner then pins that archive by commit + sha256.
   # Logic lives in .github/scripts/dev_build_gate.py (tests/test_dev_build_gate.py).
+  # ci-plan: .github/scripts/dev_build_gate.py::DevGatePlan
   dev_gate:
     name: Dev build gate and runner fleet
     if: inputs.channel == 'dev' && inputs.npm_release_ref == ''
@@ -1759,7 +1741,7 @@ jobs:
       actions: read
       contents: read
     outputs:
-      run_dev: ${{ steps.gate.outputs.run_dev }}
+      plan: ${{ steps.gate.outputs.plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -1782,7 +1764,7 @@ jobs:
   dev_build:
     name: Dev build ${{ matrix.target }}
     needs: [route, dev_gate]
-    if: ${{ needs.dev_gate.outputs.run_dev == 'true' }}
+    if: ${{ fromJSON(needs.dev_gate.outputs.plan).run_dev }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 90
     permissions:
@@ -1919,7 +1901,7 @@ jobs:
   dev_publish:
     name: Publish dev-<sha> prerelease
     needs: [route, dev_gate, dev_build]
-    if: ${{ needs.dev_gate.outputs.run_dev == 'true' }}
+    if: ${{ fromJSON(needs.dev_gate.outputs.plan).run_dev }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 15
     permissions:

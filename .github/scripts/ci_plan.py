@@ -41,14 +41,18 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import cast
+from typing import TypeAlias, cast
+
+JsonScalar: TypeAlias = None | bool | int | float | str
+JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -227,6 +231,65 @@ class OutputEntry:
     value: str
 
 
+def _is_frozen_dataclass_instance(obj: object) -> bool:
+    if not dataclasses.is_dataclass(obj) or isinstance(obj, type):
+        return False
+    params = getattr(type(obj), "__dataclass_params__", None)
+    return bool(getattr(params, "frozen", False))
+
+
+def to_plan_json_value(value: object) -> JsonValue:
+    """Recursively convert a frozen `@dataclass` plan into a JSON-safe value.
+
+    Matches `ci_lint.workflow_dsl.to_plan_json_value` byte-for-byte while
+    staying stdlib-only for zero-install `forge-quick` containers.
+    """
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Enum):
+        return to_plan_json_value(value.value)
+    if isinstance(value, (list, tuple)):
+        seq = cast(Sequence[object], value)
+        return [to_plan_json_value(item) for item in seq]
+    if _is_frozen_dataclass_instance(value):
+        assert dataclasses.is_dataclass(value) and not isinstance(value, type)
+        out: dict[str, JsonValue] = {}
+        for field in dataclasses.fields(value):
+            out[field.name] = to_plan_json_value(getattr(value, field.name))
+        return out
+    raise TypeError(
+        f"unsupported typed-plan value of type {type(value).__name__!r}; "
+        "use frozen @dataclass, Enum, bool, int, float, str, None, list, or tuple"
+    )
+
+
+def serialize_typed_plan(plan: object) -> str:
+    """Serialize a frozen `@dataclass` plan into compact single-line JSON."""
+    if not _is_frozen_dataclass_instance(plan):
+        raise TypeError(
+            f"typed plan must be a @dataclass(frozen=True) instance, "
+            f"got {type(plan).__name__!r}"
+        )
+    payload = to_plan_json_value(plan)
+    encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=True)
+    if "\n" in encoded or "\r" in encoded:  # pragma: no cover
+        raise ValueError("serialized typed plan must be single-line JSON")
+    return encoded
+
+
+def write_typed_plan(
+    plan: object, output_path: Path | str | None, *, key: str = "plan"
+) -> str:
+    """Serialize a frozen `@dataclass` plan and append `<key>=<json>` to `GITHUB_OUTPUT`."""
+    encoded = serialize_typed_plan(plan)
+    if output_path is not None:
+        path = Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{key}={encoded}\n")
+    return encoded
+
+
 @dataclass(frozen=True)
 class CiPlanInput:
     mode: CiModeKind
@@ -267,42 +330,11 @@ class CiPlan:
     run_test_tier: bool
     run_macos_recovery_replay: bool
 
+    def to_plan_json(self) -> str:
+        return serialize_typed_plan(self)
+
     def output_entries(self) -> tuple[OutputEntry, ...]:
-        return (
-            OutputEntry("docs_only", bool_wire(self.docs_only)),
-            OutputEntry("skip_lint", bool_wire(self.skip_lint)),
-            OutputEntry("skip_python_tests", bool_wire(self.skip_python_tests)),
-            OutputEntry("owner_unattested", bool_wire(self.owner_unattested)),
-            OutputEntry("effective_docs_only", bool_wire(self.effective_docs_only)),
-            OutputEntry("rust_changed", bool_wire(self.rust_changed)),
-            OutputEntry("ui_changed", bool_wire(self.ui_changed)),
-            OutputEntry("run_lint", bool_wire(self.run_lint)),
-            OutputEntry("run_lint_docs", bool_wire(self.run_lint_docs)),
-            OutputEntry("run_lint_full_steps", bool_wire(self.run_lint_full_steps)),
-            OutputEntry("run_pr_attest", bool_wire(self.run_pr_attest)),
-            OutputEntry("run_build_linux_x64", bool_wire(self.run_build_linux_x64)),
-            OutputEntry(
-                "run_build_linux_x64_serial",
-                bool_wire(self.run_build_linux_x64_serial),
-            ),
-            OutputEntry(
-                "run_build_linux_x64_mq",
-                bool_wire(self.run_build_linux_x64_mq),
-            ),
-            OutputEntry(
-                "expected_lint_result",
-                expected_result_wire(self.expected_lint_result),
-            ),
-            OutputEntry("skip_attested_lint", bool_wire(self.skip_attested_lint)),
-            OutputEntry("headless_ci_test", bool_wire(self.headless_ci_test)),
-            OutputEntry("run_signed_lint", bool_wire(self.run_signed_lint)),
-            OutputEntry("run_full_e2e", bool_wire(self.run_full_e2e)),
-            OutputEntry("run_test_tier", bool_wire(self.run_test_tier)),
-            OutputEntry(
-                "run_macos_recovery_replay",
-                bool_wire(self.run_macos_recovery_replay),
-            ),
-        )
+        return (OutputEntry("plan", self.to_plan_json()),)
 
 
 HOST_JOB_SERIAL = "build-linux-x64"
@@ -843,11 +875,25 @@ class ParsedNeeds:
         return JobResult.MISSING
 
     def output_str(self, job_id: str, key: str) -> str:
+        plan_raw = ""
         for entry in self.entries:
             if entry.job_id == job_id:
                 for out in entry.outputs:
                     if out.key == key:
                         return out.value
+                    if out.key == "plan":
+                        plan_raw = out.value
+        if plan_raw:
+            try:
+                parsed: object = json.loads(plan_raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                val = cast(dict[str, object], parsed).get(key)
+                if isinstance(val, bool):
+                    return bool_wire(val)
+                if val is not None:
+                    return str(val)
         return ""
 
     def output_bool(self, job_id: str, key: str) -> bool:
@@ -1046,11 +1092,8 @@ def main(argv: list[str] | None = None) -> int:
             is_external_pr=is_external_pr,
         )
     )
-    entries = plan.output_entries()
-    if out:
-        _write_outputs(Path(out), entries)
-    summary = ", ".join(f"{e.key}={e.value}" for e in entries)
-    print(f"ci_plan: {summary}")
+    encoded = write_typed_plan(plan, Path(out) if out else None)
+    print(f"ci_plan: plan={encoded}")
     return 0
 
 

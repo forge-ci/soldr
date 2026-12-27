@@ -22,13 +22,17 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import NoReturn, TypeAlias, cast
+
+JsonScalar: TypeAlias = None | bool | int | float | str
+JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
@@ -236,6 +240,121 @@ class OutputEntry:
     value: str
 
 
+def _is_frozen_dataclass_instance(obj: object) -> bool:
+    if not dataclasses.is_dataclass(obj) or isinstance(obj, type):
+        return False
+    params = getattr(type(obj), "__dataclass_params__", None)
+    return bool(getattr(params, "frozen", False))
+
+
+def to_plan_json_value(value: object) -> JsonValue:
+    """Recursively convert a frozen `@dataclass` plan into a JSON-safe value.
+
+    Matches `ci_lint.workflow_dsl.to_plan_json_value` byte-for-byte while
+    staying stdlib-only for zero-install `forge-quick` containers.
+    """
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Enum):
+        return to_plan_json_value(value.value)
+    if isinstance(value, (list, tuple)):
+        seq = cast(Sequence[object], value)
+        return [to_plan_json_value(item) for item in seq]
+    if _is_frozen_dataclass_instance(value):
+        assert dataclasses.is_dataclass(value) and not isinstance(value, type)
+        out: dict[str, JsonValue] = {}
+        for field in dataclasses.fields(value):
+            out[field.name] = to_plan_json_value(getattr(value, field.name))
+        return out
+    raise TypeError(
+        f"unsupported typed-plan value of type {type(value).__name__!r}; "
+        "use frozen @dataclass, Enum, bool, int, float, str, None, list, or tuple"
+    )
+
+
+def serialize_typed_plan(plan: object) -> str:
+    """Serialize a frozen `@dataclass` plan into compact single-line JSON."""
+    if not _is_frozen_dataclass_instance(plan):
+        raise TypeError(
+            f"typed plan must be a @dataclass(frozen=True) instance, "
+            f"got {type(plan).__name__!r}"
+        )
+    payload = to_plan_json_value(plan)
+    encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=True)
+    if "\n" in encoded or "\r" in encoded:  # pragma: no cover
+        raise ValueError("serialized typed plan must be single-line JSON")
+    return encoded
+
+
+def write_typed_plan(
+    plan: object, output_path: Path | str | None, *, key: str = "plan"
+) -> str:
+    """Serialize a frozen `@dataclass` plan and append `<key>=<json>` to `GITHUB_OUTPUT`."""
+    encoded = serialize_typed_plan(plan)
+    if output_path is not None:
+        path = Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{key}={encoded}\n")
+    return encoded
+
+
+@dataclass(frozen=True)
+class PreSmokeGatePlan:
+    """Typed gate output for `auto-release.yml:pre_smoke_gate` (soldr#5607)."""
+
+    allow_smoke: bool
+
+
+@dataclass(frozen=True)
+class PrePublishGatePlan:
+    """Typed gate output for `auto-release.yml:pre_publish_gate` (soldr#5607)."""
+
+    pre_publish_ok: bool
+    allow_publish_github: bool
+    allow_publish_pypi_base: bool
+    allow_publish_npm_base: bool
+
+
+@dataclass(frozen=True)
+class PostGithubGatePlan:
+    """Typed gate output for `auto-release.yml:post_github_gate` (soldr#5607)."""
+
+    allow_verify_github: bool
+
+
+@dataclass(frozen=True)
+class PostVerifyGatePlan:
+    """Typed gate output for `auto-release.yml:post_verify_gate` (soldr#5607)."""
+
+    allow_publish_pypi: bool
+
+
+@dataclass(frozen=True)
+class PostPypiGatePlan:
+    """Typed gate output for `auto-release.yml:post_pypi_gate` (soldr#5607)."""
+
+    allow_smoke_dylint: bool
+    allow_publish_npm: bool
+
+
+@dataclass(frozen=True)
+class PostPublishGatePlan:
+    """Typed gate output for `auto-release.yml:post_publish_gate` (soldr#5607)."""
+
+    allow_completeness: bool
+
+
+GatePlan: TypeAlias = (
+    PreSmokeGatePlan
+    | PrePublishGatePlan
+    | PostGithubGatePlan
+    | PostVerifyGatePlan
+    | PostPypiGatePlan
+    | PostPublishGatePlan
+)
+
+
 @dataclass(frozen=True)
 class RunContext:
     """GitHub Actions workflow run coordinates for diagnostic links."""
@@ -414,9 +533,13 @@ class GateEvaluation:
     """Typed outputs plus actionable per-flag diagnostics for a release gate."""
 
     stage: GateStage
+    plan: GatePlan
     outputs: tuple[OutputEntry, ...]
     diagnostics: tuple[GateFlagDiagnostic, ...]
     smoke_diagnosis: PublishStageDiagnosis | None = None
+
+    def to_plan_json(self) -> str:
+        return serialize_typed_plan(self.plan)
 
     def denied_diagnostics(self) -> tuple[GateFlagDiagnostic, ...]:
         return tuple(d for d in self.diagnostics if not d.allowed)
@@ -560,45 +683,16 @@ class ReleasePlan:
     run_execution_contract: bool
     run_advisory_macos_replay: bool = False
 
+    def to_plan_json(self) -> str:
+        return serialize_typed_plan(self)
+
     def to_json(self) -> str:
-        payload = {
-            "dry_run": self.dry_run,
-            "should_release": self.should_release,
-            "should_publish_github_release": self.should_publish_github_release,
-            "should_publish_pypi": self.should_publish_pypi,
-            "should_publish_npm": self.should_publish_npm,
-            "github_release_immutable": self.github_release_immutable,
-            "promote_run_id": self.promote_run_id,
-            "is_npm_recovery": self.is_npm_recovery,
-            "should_sign_windows": self.should_sign_windows,
-            "allow_unsigned_windows_smoke": self.allow_unsigned_windows_smoke,
-            "macos_arm64_runner": self.macos_arm64_runner,
-        }
-        return json.dumps(payload, separators=(",", ":"))
+        return self.to_plan_json()
 
     def output_entries(self, enriched_matrix_json: str) -> tuple[OutputEntry, ...]:
         return (
-            OutputEntry("should_sign_windows", bool_wire(self.should_sign_windows)),
-            OutputEntry(
-                "allow_unsigned_windows_smoke",
-                bool_wire(self.allow_unsigned_windows_smoke),
-            ),
-            OutputEntry("windows_smoke_flags", self.windows_smoke_flags),
-            OutputEntry("macos_arm64_runner", self.macos_arm64_runner),
-            OutputEntry("is_npm_recovery", bool_wire(self.is_npm_recovery)),
-            OutputEntry("run_full_ci_gate", bool_wire(self.run_full_ci_gate)),
-            OutputEntry("run_build", bool_wire(self.run_build)),
-            OutputEntry("run_build_sdist", bool_wire(self.run_build_sdist)),
-            OutputEntry("run_smoke", bool_wire(self.run_smoke)),
-            OutputEntry(
-                "run_execution_contract", bool_wire(self.run_execution_contract)
-            ),
-            OutputEntry(
-                "run_advisory_macos_replay",
-                bool_wire(self.run_advisory_macos_replay),
-            ),
+            OutputEntry("plan", self.to_plan_json()),
             OutputEntry("build_matrix", enriched_matrix_json),
-            OutputEntry("plan_json", self.to_json()),
         )
 
 
@@ -787,11 +881,21 @@ class ParsedNeeds:
         return JobResult.MISSING
 
     def output_bool(self, job_id: str, key: str) -> bool:
+        plan_raw = ""
         for entry in self.entries:
             if entry.job_id == job_id:
                 for out in entry.outputs:
                     if out.key == key:
                         return parse_bool(out.value)
+                    if out.key == "plan":
+                        plan_raw = out.value
+        if plan_raw:
+            try:
+                parsed: object = json.loads(plan_raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                return parse_bool(cast(dict[str, object], parsed).get(key))
         return False
 
     def any_cancelled(self) -> bool:
@@ -1346,6 +1450,7 @@ def _eval_pre_smoke(inp: GateInputs, run_url: str) -> GateEvaluation:
     )
     return GateEvaluation(
         stage=GateStage.PRE_SMOKE,
+        plan=PreSmokeGatePlan(allow_smoke=allow_smoke),
         outputs=(OutputEntry("allow_smoke", bool_wire(allow_smoke)),),
         diagnostics=(diag,),
     )
@@ -1427,7 +1532,15 @@ def _eval_pre_publish(inp: GateInputs, run_url: str) -> GateEvaluation:
             )
             diags.append(_denied_flag_diag(flag_name, surface_blocker, run_url))
     return GateEvaluation(
-        stage=GateStage.PRE_PUBLISH, outputs=outputs, diagnostics=tuple(diags)
+        stage=GateStage.PRE_PUBLISH,
+        plan=PrePublishGatePlan(
+            pre_publish_ok=pre_publish_ok,
+            allow_publish_github=allow_publish_github,
+            allow_publish_pypi_base=allow_publish_pypi_base,
+            allow_publish_npm_base=allow_publish_npm_base,
+        ),
+        outputs=outputs,
+        diagnostics=tuple(diags),
     )
 
 
@@ -1481,6 +1594,7 @@ def _eval_after_github(inp: GateInputs, run_url: str) -> GateEvaluation:
         )
     return GateEvaluation(
         stage=GateStage.AFTER_GITHUB,
+        plan=PostGithubGatePlan(allow_verify_github=allow_verify_github),
         outputs=(OutputEntry("allow_verify_github", bool_wire(allow_verify_github)),),
         diagnostics=(diag,),
     )
@@ -1569,6 +1683,7 @@ def _eval_after_verify(inp: GateInputs, run_url: str) -> GateEvaluation:
     )
     return GateEvaluation(
         stage=GateStage.AFTER_VERIFY,
+        plan=PostVerifyGatePlan(allow_publish_pypi=allow_publish_pypi),
         outputs=(OutputEntry("allow_publish_pypi", bool_wire(allow_publish_pypi)),),
         diagnostics=(diag,),
     )
@@ -1653,6 +1768,10 @@ def _eval_after_pypi(inp: GateInputs, run_url: str) -> GateEvaluation:
     )
     return GateEvaluation(
         stage=GateStage.AFTER_PYPI,
+        plan=PostPypiGatePlan(
+            allow_smoke_dylint=allow_smoke_dylint,
+            allow_publish_npm=allow_publish_npm,
+        ),
         outputs=(
             OutputEntry("allow_smoke_dylint", bool_wire(allow_smoke_dylint)),
             OutputEntry("allow_publish_npm", bool_wire(allow_publish_npm)),
@@ -1758,6 +1877,7 @@ def _eval_post_publish(
     )
     return GateEvaluation(
         stage=GateStage.POST_PUBLISH,
+        plan=PostPublishGatePlan(allow_completeness=allow_completeness),
         outputs=(OutputEntry("allow_completeness", bool_wire(allow_completeness)),),
         diagnostics=(diag,),
         smoke_diagnosis=smoke_diagnosis,
@@ -1872,9 +1992,11 @@ def _run_gate(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     )
     out = args.github_output.strip() or env.get(EnvKey.GITHUB_OUTPUT.value, "").strip()
     if out:
-        _write_outputs(Path(out), evaluation.outputs)
+        write_typed_plan(evaluation.plan, Path(out))
     summary = ", ".join(f"{e.key}={e.value}" for e in evaluation.outputs)
-    print(f"release_plan gate ({args.stage}): {summary}")
+    print(
+        f"release_plan gate ({args.stage}): plan={evaluation.to_plan_json()} ({summary})"
+    )
     report = evaluation.render_report()
     if report:
         print(report)
