@@ -123,52 +123,34 @@ impl CargoRequestCase {
 }
 
 fn program_edge_cases() -> Vec<CargoProgram> {
-    let mut programs = vec![
+    vec![
         CargoProgram::PathCargo,
         CargoProgram::Explicit(PathBuf::from("/opt/rust/bin/cargo")),
         CargoProgram::Explicit(PathBuf::from("/tmp/dir with spaces/-cargo-wrapper")),
-    ];
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt as _;
-        let non_utf8 = OsString::from_vec(b"/opt/cargo-\xff/bin/cargo".to_vec());
-        programs.push(CargoProgram::Explicit(PathBuf::from(non_utf8)));
-    }
-    programs
+        CargoProgram::Explicit(PathBuf::from("/opt/ünîcödé/cargo's \"bin\"/cargo")),
+    ]
 }
 
 fn root_path_edge_cases() -> Vec<PathBuf> {
-    let mut paths = vec![
+    vec![
         PathBuf::from("."),
         PathBuf::from("/tmp/ws with spaces/member"),
         PathBuf::from("/tmp/-leading-dash-ws"),
         PathBuf::from("/tmp/wörkspace-日本語"),
+        PathBuf::from("/tmp/ws's \"quoted\" $HOME"),
         PathBuf::from("nested/a/b/c"),
-    ];
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt as _;
-        let non_utf8 = OsString::from_vec(b"/tmp/ws-\xfe-\xff".to_vec());
-        paths.push(PathBuf::from(non_utf8));
-    }
-    paths
+    ]
 }
 
 fn manifest_path_edge_cases() -> Vec<Option<PathBuf>> {
-    let mut paths = vec![
+    vec![
         None,
         Some(PathBuf::from("Cargo.toml")),
         Some(PathBuf::from("/tmp/ws with spaces/Cargo.toml")),
         Some(PathBuf::from("/tmp/-dash-dir/Cargo.toml")),
         Some(PathBuf::from("/tmp/ünîcödé/日本語/Cargo.toml")),
-    ];
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt as _;
-        let non_utf8 = OsString::from_vec(b"/tmp/raw-\xff/Cargo.toml".to_vec());
-        paths.push(Some(PathBuf::from(non_utf8)));
-    }
-    paths
+        Some(PathBuf::from("/tmp/quoted's \"dir\"/Cargo.toml")),
+    ]
 }
 
 fn all_request_cases() -> Vec<CargoRequestCase> {
@@ -219,12 +201,29 @@ fn all_option_tuples() -> Vec<CargoStreamOptions> {
     out
 }
 
-fn command_signature(cmd: &Command) -> (OsString, Vec<OsString>, Option<PathBuf>) {
-    (
-        cmd.get_program().to_os_string(),
-        cmd.get_args().map(OsStr::to_os_string).collect(),
-        cmd.get_current_dir().map(Path::to_path_buf),
-    )
+#[derive(Debug, PartialEq, Eq)]
+struct RenderedCommand {
+    program: OsString,
+    args: Vec<OsString>,
+    cwd: Option<PathBuf>,
+}
+
+impl RenderedCommand {
+    fn from_command(cmd: &Command) -> Self {
+        Self {
+            program: cmd.get_program().to_os_string(),
+            args: cmd.get_args().map(OsStr::to_os_string).collect(),
+            cwd: cmd.get_current_dir().map(Path::to_path_buf),
+        }
+    }
+
+    fn synthetic(program: &str, cwd: &Path, args: &[&str]) -> Self {
+        Self {
+            program: OsString::from(program),
+            args: args.iter().map(OsString::from).collect(),
+            cwd: Some(cwd.to_path_buf()),
+        }
+    }
 }
 
 fn expected_program_os(program: &CargoProgram) -> OsString {
@@ -418,22 +417,22 @@ fn verify_cargo_rendered_command(
     root: &Path,
     case: &CargoRequestCase,
     actual_deadline: Duration,
-    cmd: &Command,
+    cmd: &RenderedCommand,
 ) -> Result<(), Vec<CargoConformanceViolation>> {
     let mut violations = Vec::new();
-    let args: Vec<OsString> = cmd.get_args().map(OsStr::to_os_string).collect();
+    let args = &cmd.args;
 
     let expected_prog = expected_program_os(&options.program);
-    if cmd.get_program() != expected_prog.as_os_str() {
+    if cmd.program.as_os_str() != expected_prog.as_os_str() {
         violations.push(CargoConformanceViolation::WrongProgram {
             expected: expected_prog,
-            actual: cmd.get_program().to_os_string(),
+            actual: cmd.program.clone(),
         });
     }
-    if cmd.get_current_dir() != Some(root) {
+    if cmd.cwd.as_deref() != Some(root) {
         violations.push(CargoConformanceViolation::WrongCurrentDir {
             expected: root.to_path_buf(),
-            actual: cmd.get_current_dir().map(Path::to_path_buf),
+            actual: cmd.cwd.clone(),
         });
     }
     if actual_deadline != options.deadline {
@@ -448,15 +447,15 @@ fn verify_cargo_rendered_command(
 
     match case {
         CargoRequestCase::Version => {
-            if args != [OsString::from("--version")] {
-                violations.push(CargoConformanceViolation::VersionFlagLeak { args });
+            if args.as_slice() != [OsString::from("--version")] {
+                violations.push(CargoConformanceViolation::VersionFlagLeak { args: args.clone() });
             }
         }
         CargoRequestCase::Tree {
             manifest_path,
             depth,
         } => verify_tree_args(
-            &args,
+            args,
             expected_color,
             expected_locked,
             manifest_path.as_ref(),
@@ -467,7 +466,7 @@ fn verify_cargo_rendered_command(
             manifest_path,
             no_deps,
         } => verify_metadata_args(
-            &args,
+            args,
             expected_color,
             expected_locked,
             manifest_path.as_ref(),
@@ -517,15 +516,16 @@ fn cargo_stream_manifest_exhaustive_finite_domain_conformance() {
                 let cmd_b = manifest.render(case.to_request());
 
                 // Invariant 1: Determinism.
+                let sig_a = RenderedCommand::from_command(&cmd_a);
+                let sig_b = RenderedCommand::from_command(&cmd_b);
                 assert_eq!(
-                    command_signature(&cmd_a),
-                    command_signature(&cmd_b),
+                    sig_a, sig_b,
                     "non-deterministic render for options={options:?}, root={root:?}, case={case:?}"
                 );
 
                 // Invariants 2, 3, 4: program identity, cwd, deadline, flag grammar, provenance.
                 if let Err(violations) =
-                    verify_cargo_rendered_command(options, root, case, manifest.deadline(), &cmd_a)
+                    verify_cargo_rendered_command(options, root, case, manifest.deadline(), &sig_a)
                 {
                     panic!(
                         "CargoStream manifest conformance violation for options={options:?}, \
@@ -621,10 +621,11 @@ fn counterexample_catches_missing_format_version_in_metadata() {
     };
 
     // Deliberately broken renderer omitting `--format-version 1`.
-    let mut broken = Command::new("cargo");
-    broken
-        .current_dir(root)
-        .args(["metadata", "--color", "never", "--no-deps"]);
+    let broken = RenderedCommand::synthetic(
+        "cargo",
+        root,
+        &["metadata", "--color", "never", "--no-deps"],
+    );
 
     let violations =
         verify_cargo_rendered_command(&options, root, &case, options.deadline, &broken)
@@ -651,10 +652,11 @@ fn counterexample_catches_partial_locked_without_offline() {
     };
 
     // Deliberately broken renderer emitting `--locked` without `--offline`.
-    let mut broken = Command::new("cargo");
-    broken
-        .current_dir(root)
-        .args(["tree", "--color", "never", "--locked", "--depth", "1"]);
+    let broken = RenderedCommand::synthetic(
+        "cargo",
+        root,
+        &["tree", "--color", "never", "--locked", "--depth", "1"],
+    );
 
     let violations =
         verify_cargo_rendered_command(&options, root, &case, options.deadline, &broken)
@@ -681,10 +683,7 @@ fn counterexample_catches_flag_leak_into_version_probe() {
     let case = CargoRequestCase::Version;
 
     // Deliberately broken renderer leaking `--color never` into `--version`.
-    let mut broken = Command::new("cargo");
-    broken
-        .current_dir(root)
-        .args(["--version", "--color", "never"]);
+    let broken = RenderedCommand::synthetic("cargo", root, &["--version", "--color", "never"]);
 
     let violations =
         verify_cargo_rendered_command(&options, root, &case, options.deadline, &broken)
@@ -708,16 +707,19 @@ fn counterexample_catches_manifest_path_split_on_spaces() {
     };
 
     // Deliberately broken renderer that splits spaced path into separate argv tokens.
-    let mut broken = Command::new("cargo");
-    broken.current_dir(root).args([
-        "tree",
-        "--color",
-        "never",
-        "--manifest-path",
-        "/tmp/ws",
-        "with",
-        "spaces/Cargo.toml",
-    ]);
+    let broken = RenderedCommand::synthetic(
+        "cargo",
+        root,
+        &[
+            "tree",
+            "--color",
+            "never",
+            "--manifest-path",
+            "/tmp/ws",
+            "with",
+            "spaces/Cargo.toml",
+        ],
+    );
 
     let violations =
         verify_cargo_rendered_command(&options, root, &case, options.deadline, &broken)

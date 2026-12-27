@@ -19,25 +19,25 @@ Prove that typed `ToolManifest::render` implementations satisfy strict protocol-
 | `OptionalLocks` | 2 | `Disabled`, `GitDefault` |
 | `ReplaceObjects` | 2 | `GitDefault`, `Disabled` |
 | `ProbeDeadline` | 3 | `Standard`, `Attestation`, `Network` |
-| `RootPathEdgeCase` | 6 (Unix) / 5 (Win) | `.`, spaces, `-leading-dash-repo`, Unicode (`répô-ünîcödé/日本語`), nested `a/b/c`, raw non-UTF-8 `OsString` (Unix) |
+| `RootPathEdgeCase` | 6 | `.`, spaces, `-leading-dash-repo`, Unicode (`répô-ünîcödé/日本語`), quotes/shell metacharacters (`repo's "quoted" $HOME;touch pwn`), nested `a/b/c` |
 | `ResolvedTrust` | 2 | `None`, `Some(root)` |
 | `GitRequestCase` | 40 | All 33 `manifest::Request` variants + adversarial pathspecs (`-leading-dash.rs`, `--all`, spaces, Unicode), submodule toggles, diff targets, parent limits |
 
-- **Total `Manifest` states exhaustively checked:** `2 × 2 × 2 × 3 × 6 × 2 × 40 = 11,520` on Unix (`9,600` on Windows).
-- **Total `CheckoutManifest` states exhaustively checked:** `6 × 3 = 18` on Unix (`15` on Windows).
+- **Total `Manifest` states exhaustively checked:** `2 × 2 × 2 × 3 × 6 × 2 × 40 = 11,520` (identical across Linux, macOS, and Windows).
+- **Total `CheckoutManifest` states exhaustively checked:** `6 × 3 = 18`.
 
 ### 2. Cargo Stream (`cargo_stream::manifest::Manifest`)
 
 | Dimension | Cardinality | Values |
 |---|---:|---|
-| `CargoProgram` | 4 (Unix) / 3 (Win) | `PathCargo`, `/opt/rust/bin/cargo`, spaced + leading-dash path, raw non-UTF-8 path (Unix) |
+| `CargoProgram` | 4 | `PathCargo`, `/opt/rust/bin/cargo`, spaced + leading-dash path, Unicode + quoted path |
 | `CargoColor` | 2 | `Never`, `Always` |
 | `CargoResolutionMode` | 2 | `Default`, `LockedOffline` |
 | `Deadline` | 2 | `wait::PROBE`, `42s` |
-| `RootPathEdgeCase` | 6 (Unix) / 5 (Win) | `.`, spaces, `-leading-dash-ws`, Unicode, nested, raw non-UTF-8 (Unix) |
-| `CargoRequestCase` | 37 (Unix) / 31 (Win) | `Version`, `Tree` (`manifest_path × depth`), `Metadata` (`manifest_path × no_deps`) |
+| `RootPathEdgeCase` | 6 | `.`, spaces, `-leading-dash-ws`, Unicode, quotes/shell metacharacters, nested `a/b/c` |
+| `CargoRequestCase` | 37 | `Version`, `Tree` (`manifest_path × depth`), `Metadata` (`manifest_path × no_deps`) |
 
-- **Total `cargo_stream` states exhaustively checked:** `4 × 2 × 2 × 2 × 6 × 37 = 7,104` on Unix (`3,720` on Windows).
+- **Total `cargo_stream` states exhaustively checked:** `4 × 2 × 2 × 2 × 6 × 37 = 7,104` (identical across Linux, macOS, and Windows).
 
 ## Formally Verified Invariants
 

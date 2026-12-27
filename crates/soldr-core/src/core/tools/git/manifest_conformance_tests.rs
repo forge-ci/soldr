@@ -239,21 +239,14 @@ fn all_option_tuples() -> Vec<RenderSnapshot> {
 }
 
 fn path_edge_cases() -> Vec<PathBuf> {
-    let mut paths = vec![
+    vec![
         PathBuf::from("."),
         PathBuf::from("/tmp/repo with spaces/nested dir"),
         PathBuf::from("/tmp/-leading-dash-repo"),
         PathBuf::from("/tmp/répô-ünîcödé/日本語/workspace"),
+        PathBuf::from("/tmp/repo's \"quoted\" $HOME;touch pwn"),
         PathBuf::from("a/b/c/deep/nested"),
-    ];
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt as _;
-        // Non-UTF-8 OS-native path bytes must survive verbatim into `safe.directory=`.
-        let non_utf8 = OsString::from_vec(b"/tmp/repo-\xff-\xfe-raw".to_vec());
-        paths.push(PathBuf::from(non_utf8));
-    }
-    paths
+    ]
 }
 
 struct RequestFixtures {
@@ -327,27 +320,38 @@ impl RequestFixtures {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct CommandSignature {
+struct RenderedCommand {
     program: OsString,
     args: Vec<OsString>,
     cwd: Option<PathBuf>,
     envs: Vec<(OsString, Option<OsString>)>,
 }
 
-fn command_signature(cmd: &Command) -> CommandSignature {
-    let program = cmd.get_program().to_os_string();
-    let args = cmd.get_args().map(OsStr::to_os_string).collect();
-    let cwd = cmd.get_current_dir().map(Path::to_path_buf);
-    let mut envs: Vec<(OsString, Option<OsString>)> = cmd
-        .get_envs()
-        .map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string)))
-        .collect();
-    envs.sort();
-    CommandSignature {
-        program,
-        args,
-        cwd,
-        envs,
+impl RenderedCommand {
+    fn from_command(cmd: &Command) -> Self {
+        let program = cmd.get_program().to_os_string();
+        let args = cmd.get_args().map(OsStr::to_os_string).collect();
+        let cwd = cmd.get_current_dir().map(Path::to_path_buf);
+        let mut envs: Vec<(OsString, Option<OsString>)> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string)))
+            .collect();
+        envs.sort();
+        Self {
+            program,
+            args,
+            cwd,
+            envs,
+        }
+    }
+
+    fn synthetic(program: &str, cwd: &Path, args: &[&str]) -> Self {
+        Self {
+            program: OsString::from(program),
+            args: args.iter().map(OsString::from).collect(),
+            cwd: Some(cwd.to_path_buf()),
+            envs: Vec::new(),
+        }
     }
 }
 
@@ -495,13 +499,14 @@ fn verify_git_request_boundaries(
 
 fn verify_git_env_policy(
     spec: RenderSnapshot,
-    cmd: &Command,
+    cmd: &RenderedCommand,
     violations: &mut Vec<ConformanceViolation>,
 ) {
     let replace_env = cmd
-        .get_envs()
-        .find(|(k, _)| *k == OsStr::new("GIT_NO_REPLACE_OBJECTS"))
-        .and_then(|(_, v)| v.map(OsStr::to_os_string));
+        .envs
+        .iter()
+        .find(|(k, _)| k.as_os_str() == OsStr::new("GIT_NO_REPLACE_OBJECTS"))
+        .and_then(|(_, v)| v.clone());
     let expected_replace_disabled = matches!(spec.replace_objects, ReplaceObjects::Disabled);
     let replace_ok = if expected_replace_disabled {
         replace_env.as_deref() == Some(OsStr::new("1"))
@@ -524,24 +529,24 @@ fn verify_git_rendered_command(
     root: &Path,
     resolved_trust: Option<&Path>,
     case: GitRequestCase,
-    cmd: &Command,
+    cmd: &RenderedCommand,
 ) -> Result<(), Vec<ConformanceViolation>> {
     let mut violations = Vec::new();
-    let args: Vec<OsString> = cmd.get_args().map(OsStr::to_os_string).collect();
+    let args = &cmd.args;
 
-    if cmd.get_program() != OsStr::new("git") {
+    if cmd.program.as_os_str() != OsStr::new("git") {
         violations.push(ConformanceViolation::WrongProgram {
-            actual: cmd.get_program().to_os_string(),
+            actual: cmd.program.clone(),
         });
     }
-    if cmd.get_current_dir() != Some(root) {
+    if cmd.cwd.as_deref() != Some(root) {
         violations.push(ConformanceViolation::WrongCurrentDir {
             expected: root.to_path_buf(),
-            actual: cmd.get_current_dir().map(Path::to_path_buf),
+            actual: cmd.cwd.clone(),
         });
     }
 
-    let cursor = verify_git_global_prefix(spec, root, resolved_trust, &args, &mut violations);
+    let cursor = verify_git_global_prefix(spec, root, resolved_trust, args, &mut violations);
 
     let subcommand_ok = args
         .get(cursor)
@@ -561,7 +566,7 @@ fn verify_git_rendered_command(
         }
     }
 
-    verify_git_request_boundaries(case, &args, cursor, &mut violations);
+    verify_git_request_boundaries(case, args, cursor, &mut violations);
     verify_git_env_policy(spec, cmd, &mut violations);
 
     if violations.is_empty() {
@@ -619,8 +624,8 @@ fn git_manifest_exhaustive_finite_domain_conformance() {
                         manifest.render_with_resolved_trust(fixtures.build(case), resolved_trust);
 
                     // Invariant 1: Determinism.
-                    let sig_a = command_signature(&cmd_a);
-                    let sig_b = command_signature(&cmd_b);
+                    let sig_a = RenderedCommand::from_command(&cmd_a);
+                    let sig_b = RenderedCommand::from_command(&cmd_b);
                     assert_eq!(
                         sig_a, sig_b,
                         "non-deterministic render for spec={spec:?}, root={root:?}, case={case:?}"
@@ -628,7 +633,7 @@ fn git_manifest_exhaustive_finite_domain_conformance() {
 
                     // Invariants 2, 3, 4: executable, ordering, safe.directory, locks, separators, env.
                     if let Err(violations) =
-                        verify_git_rendered_command(*spec, root, resolved_trust, case, &cmd_a)
+                        verify_git_rendered_command(*spec, root, resolved_trust, case, &sig_a)
                     {
                         panic!(
                             "Git manifest conformance violation for spec={spec:?}, root={root:?}, \
@@ -757,14 +762,17 @@ fn counterexample_catches_wildcard_safe_directory() {
     };
 
     // Deliberately broken renderer emitting `safe.directory=*`.
-    let mut broken = Command::new("git");
-    broken.current_dir(root).args([
-        "-c",
-        "safe.directory=*",
-        "--no-optional-locks",
-        "status",
-        "--porcelain",
-    ]);
+    let broken = RenderedCommand::synthetic(
+        "git",
+        root,
+        &[
+            "-c",
+            "safe.directory=*",
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+        ],
+    );
 
     let violations = verify_git_rendered_command(
         spec,
@@ -791,15 +799,18 @@ fn counterexample_catches_missing_double_dash_on_leading_dash_pathspec() {
     };
 
     // Deliberately broken renderer omitting `--` before a leading-dash pathspec.
-    let mut broken = Command::new("git");
-    broken.current_dir(root).args([
-        "--no-optional-locks",
-        "ls-files",
-        "--others",
-        "--exclude-standard",
-        "-z",
-        "-leading-dash.rs",
-    ]);
+    let broken = RenderedCommand::synthetic(
+        "git",
+        root,
+        &[
+            "--no-optional-locks",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "-leading-dash.rs",
+        ],
+    );
 
     let violations = verify_git_rendered_command(
         spec,
@@ -828,10 +839,11 @@ fn counterexample_catches_reordered_global_flags_after_subcommand() {
     };
 
     // Deliberately broken renderer placing `--no-optional-locks` AFTER `status`.
-    let mut broken = Command::new("git");
-    broken
-        .current_dir(root)
-        .args(["status", "--no-optional-locks", "--porcelain"]);
+    let broken = RenderedCommand::synthetic(
+        "git",
+        root,
+        &["status", "--no-optional-locks", "--porcelain"],
+    );
 
     let violations =
         verify_git_rendered_command(spec, root, None, GitRequestCase::WorktreeState, &broken)
