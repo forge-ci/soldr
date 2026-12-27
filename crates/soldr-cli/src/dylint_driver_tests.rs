@@ -206,7 +206,10 @@ fn apply_dylint_home_exports_non_deprecated_dylint_home_and_links_drivers() {
         .and_then(|v| *v)
         .expect("DYLINT_HOME should be exported instead of deprecated DYLINT_DRIVER_PATH");
     assert!(
-        !envs.contains_key(std::ffi::OsStr::new("DYLINT_DRIVER_PATH")),
+        envs.get(std::ffi::OsStr::new("DYLINT_DRIVER_PATH"))
+            .copied()
+            .flatten()
+            .is_none(),
         "DYLINT_DRIVER_PATH must not be set when DYLINT_HOME link succeeded"
     );
     let expected_home = paths
@@ -224,6 +227,42 @@ fn apply_dylint_home_exports_non_deprecated_dylint_home_and_links_drivers() {
     assert_eq!(
         std::fs::canonicalize(&linked_drivers).unwrap(),
         std::fs::canonicalize(expected_storage.path()).unwrap()
+    );
+}
+
+#[test]
+fn apply_dylint_driver_path_bridges_caller_override_to_dylint_home() {
+    let _g = ENV_LOCK.lock();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let soldr_root = temp.path().join("soldr");
+    let caller_dir = temp.path().join("forge-cache-dylint");
+    std::fs::create_dir_all(&caller_dir).unwrap();
+    let _cache = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, &soldr_root);
+    let _unset_home = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintHome);
+    let _set_driver = crate::EnvVarGuard::set(crate::core::EnvKey::DylintDriverPath, &caller_dir);
+
+    let mut command = std::process::Command::new("cargo-dylint");
+    apply_dylint_driver_path_for_channel(&mut command, None);
+
+    let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+    let home_val = envs
+        .get(std::ffi::OsStr::new("DYLINT_HOME"))
+        .and_then(|v| *v)
+        .expect("caller DYLINT_DRIVER_PATH should bridge to DYLINT_HOME");
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("DYLINT_DRIVER_PATH"))
+            .copied(),
+        Some(None),
+        "DYLINT_DRIVER_PATH must be explicitly removed from child env so cargo-dylint 6.6.0 does not warn"
+    );
+    let linked_drivers = Path::new(home_val).join("drivers");
+    assert!(
+        linked_drivers.is_dir(),
+        "bridged $DYLINT_HOME/drivers must resolve to caller directory"
+    );
+    assert_eq!(
+        std::fs::canonicalize(&linked_drivers).unwrap(),
+        std::fs::canonicalize(&caller_dir).unwrap()
     );
 }
 

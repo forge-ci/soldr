@@ -229,6 +229,7 @@
         "daemon_console_policy_guard",
         "daemon_env_docs_guard",
         "env_registry_guard",
+        "feature_unification_guard",
         "headless_ui_decoupling",
         "isolated_daemon_readiness_diagnostics",
         "msrv_doc_matches_manifest",

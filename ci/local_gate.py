@@ -220,6 +220,8 @@ PYTHON_LINT_CHECKS = (
             "--with",
             "pytest>=8.0",
             "--with",
+            "PyYAML",
+            "--with",
             "types-PyYAML",
             "basedpyright",
             "--threads",

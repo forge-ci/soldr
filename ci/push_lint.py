@@ -286,10 +286,48 @@ def build_soldr_plan_command(
     return cmd
 
 
+class PlanStepKind(Enum):
+    """Step execution kind emitted by `soldr lint attest-plan --explain-plan --format json`."""
+
+    RUST_COMPILE = "rust_compile"
+    FORMAT = "format"
+    GUARD = "guard"
+    PYTHON_LINT = "python_lint"
+    PYTHON_TEST = "python_test"
+
+
+# stringly: edge
+def parse_plan_step_kind(raw: object) -> PlanStepKind | None:
+    if not isinstance(raw, str):
+        return None
+    for member in PlanStepKind:
+        if member.value == raw:
+            return member
+    return None
+
+
+class PlanCapability(Enum):
+    """Typed capability markers advertised by `soldr lint attest-plan --explain-plan --format json`."""
+
+    FORMAT_REENTRANCY_SANCTIONED = "format_reentrancy_sanctioned"
+
+
+# stringly: edge
+def parse_plan_capability(raw: object) -> PlanCapability | None:
+    if not isinstance(raw, str):
+        return None
+    for member in PlanCapability:
+        if member.value == raw:
+            return member
+    return None
+
+
 @dataclass(frozen=True)
 class _ProbedPlan:
     required_gates: frozenset[str] | None
     step_programs: tuple[str, ...]
+    has_format_step: bool
+    capabilities: frozenset[PlanCapability]
 
 
 def _parse_probed_plan(plan_raw: object) -> _ProbedPlan | None:
@@ -304,13 +342,33 @@ def _parse_probed_plan(plan_raw: object) -> _ProbedPlan | None:
         if isinstance(required_raw, list)
         else None
     )
+    caps_raw = plan_map.get("capabilities")
+    capabilities: frozenset[PlanCapability] = (
+        frozenset(
+            parsed_cap
+            for cap in cast(list[object], caps_raw)
+            if (parsed_cap := parse_plan_capability(cap)) is not None
+        )
+        if isinstance(caps_raw, list)
+        else frozenset()
+    )
     programs: list[str] = []
+    has_format_step = False
     steps = plan_map.get("steps")
     if isinstance(steps, list):
         for step in cast(list[object], steps):
             if not isinstance(step, dict):
                 continue
-            argv = cast(Mapping[str, object], step).get("argv")
+            step_map = cast(Mapping[str, object], step)
+            step_kind = parse_plan_step_kind(step_map.get("kind"))
+            # `rust_compile` steps run internally via soldr's cargo/dylint
+            # driver (`argv[0]` is a Cargo subcommand like "clippy" or
+            # "dylint", never an OS executable on PATH; soldr#5614).
+            if step_kind is PlanStepKind.RUST_COMPILE:
+                continue
+            if step_kind is PlanStepKind.FORMAT:
+                has_format_step = True
+            argv = step_map.get("argv")
             if isinstance(argv, list):
                 argv_list = cast(list[object], argv)
                 if argv_list and isinstance(argv_list[0], str):
@@ -318,6 +376,8 @@ def _parse_probed_plan(plan_raw: object) -> _ProbedPlan | None:
     return _ProbedPlan(
         required_gates=required_gates,
         step_programs=tuple(programs),
+        has_format_step=has_format_step,
+        capabilities=capabilities,
     )
 
 
@@ -330,6 +390,7 @@ class AttestPlanProbeOutcome(Enum):
     INVALID_SCHEMA = "invalid-schema"
     MISSING_REQUIRED_GATES = "missing-required-gates"
     MISSING_PROGRAM = "missing-program"
+    MISSING_FORMAT_REENTRANCY_SANCTION = "missing-format-reentrancy-sanction"
 
 
 def evaluate_attest_plan_probe(
@@ -360,6 +421,11 @@ def evaluate_attest_plan_probe(
         expected_rust_marker & parsed.required_gates
     ):
         return AttestPlanProbeOutcome.MISSING_REQUIRED_GATES
+    if (
+        parsed.has_format_step
+        and PlanCapability.FORMAT_REENTRANCY_SANCTIONED not in parsed.capabilities
+    ):
+        return AttestPlanProbeOutcome.MISSING_FORMAT_REENTRANCY_SANCTION
     if not all(which(prog) is not None for prog in parsed.step_programs):
         return AttestPlanProbeOutcome.MISSING_PROGRAM
     return AttestPlanProbeOutcome.SUPPORTED
@@ -394,6 +460,13 @@ def soldr_supports_attest_plan(root: Path) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     outcome = evaluate_attest_plan_probe(probe.returncode, probe.stdout)
+    if outcome is not AttestPlanProbeOutcome.SUPPORTED:
+        soldr_bin = shutil.which("soldr") or "soldr"
+        print(
+            f"push_lint: attest-plan capability probe returned {outcome.value} "
+            f"for {soldr_bin} (exit={probe.returncode})",
+            flush=True,
+        )
     return outcome is AttestPlanProbeOutcome.SUPPORTED
 
 

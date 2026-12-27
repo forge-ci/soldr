@@ -766,17 +766,45 @@ pub(crate) fn driver_source_build_warning(
 ///
 /// Exports `DYLINT_HOME` (cargo-dylint 6.6.0's non-deprecated contract,
 /// storing drivers at `$DYLINT_HOME/drivers/<nightly>-<host>/dylint-driver`)
-/// by linking `<soldr_root>/dylint/homes/v<version>/drivers` to the
-/// host-contract storage `<soldr_root>/dylint/drivers/v<version>`. Falls back
-/// to `DYLINT_DRIVER_PATH` only if the symlink cannot be created.
-/// Respects an explicit caller-set `DYLINT_DRIVER_PATH` or `DYLINT_HOME` —
-/// soldr never clobbers a user override.
+/// by linking `<soldr_root>/dylint/homes/<slot>/drivers` to the resolved
+/// driver directory and stripping `DYLINT_DRIVER_PATH` from the child
+/// environment so `cargo-dylint` never emits the deprecated-variable warning
+/// (`soldr#5437`).
+///
+/// When the caller sets `DYLINT_DRIVER_PATH` (for example CI runner images
+/// exporting `/opt/forge-cache/dylint`), Soldr preserves that exact target
+/// directory through a `DYLINT_HOME` symlink bridge instead of passing the
+/// deprecated variable through verbatim. Falls back to `DYLINT_DRIVER_PATH`
+/// only if the symlink cannot be created. Respects an explicit caller-set
+/// `DYLINT_HOME` unchanged.
 pub(crate) fn apply_dylint_driver_path_for_channel(
     command: &mut std::process::Command,
     channel: Option<&str>,
 ) {
-    if crate::core::EnvKey::DylintDriverPath.get_os().is_some()
-        || crate::core::EnvKey::DylintHome.get_os().is_some()
+    if let Some(caller_driver_path) = crate::core::EnvKey::DylintDriverPath.get_os() {
+        if !caller_driver_path.is_empty() {
+            if let Ok(paths) = crate::core::SoldrPaths::new() {
+                let caller_dir = PathBuf::from(&caller_driver_path);
+                let abs_dir = if caller_dir.is_absolute() {
+                    caller_dir
+                } else {
+                    std::env::current_dir()
+                        .map(|cwd| cwd.join(&caller_dir))
+                        .unwrap_or(caller_dir)
+                };
+                let mut hasher = kernal_api::hash::Sha256Hasher::new();
+                hasher.update(abs_dir.to_string_lossy().as_bytes());
+                let digest = hasher.finalize().to_hex();
+                let slot = format!("override-{}", &digest[..16]);
+                let _ = apply_dylint_home_bridge_for_driver_dir(command, &paths, &slot, &abs_dir);
+            }
+            return;
+        }
+        command.env_remove_key(crate::core::EnvKey::DylintDriverPath);
+    }
+    if crate::core::EnvKey::DylintHome
+        .get_os()
+        .is_some_and(|value| !value.is_empty())
     {
         return;
     }
@@ -793,6 +821,26 @@ pub(crate) fn apply_dylint_driver_path_for_channel(
     apply_dylint_home_for_paths(command, &paths, version);
 }
 
+fn apply_dylint_home_bridge_for_driver_dir(
+    command: &mut std::process::Command,
+    paths: &SoldrPaths,
+    home_slot: &str,
+    driver_dir: &Path,
+) -> bool {
+    let dylint_home = paths.root.join("dylint").join("homes").join(home_slot);
+    if std::fs::create_dir_all(&dylint_home).is_ok() {
+        let drivers_link = dylint_home.join("drivers");
+        if let Some(target) = driver_dir.to_str() {
+            if crate::platform::fs::links::create_idempotent(target, &drivers_link, true).is_ok() {
+                command.env_key(crate::core::EnvKey::DylintHome, &dylint_home);
+                command.env_remove_key(crate::core::EnvKey::DylintDriverPath);
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn apply_dylint_home_for_paths(
     command: &mut std::process::Command,
     paths: &SoldrPaths,
@@ -806,19 +854,13 @@ pub(crate) fn apply_dylint_home_for_paths(
         // nonexistent path.
         return;
     }
-    let dylint_home = paths
-        .root
-        .join("dylint")
-        .join("homes")
-        .join(version.directory_name());
-    if std::fs::create_dir_all(&dylint_home).is_ok() {
-        let drivers_link = dylint_home.join("drivers");
-        if let Some(target) = driver_dir.to_str() {
-            if crate::platform::fs::links::create_idempotent(target, &drivers_link, true).is_ok() {
-                command.env_key(crate::core::EnvKey::DylintHome, &dylint_home);
-                return;
-            }
-        }
+    if apply_dylint_home_bridge_for_driver_dir(
+        command,
+        paths,
+        &version.directory_name(),
+        driver_dir,
+    ) {
+        return;
     }
     command.env_key(crate::core::EnvKey::DylintDriverPath, driver_dir);
 }

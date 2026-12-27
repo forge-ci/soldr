@@ -278,6 +278,7 @@ pub struct BasedpyrightLintConfig {
     pub version: String,
     pub mode: BasedpyrightMode,
     pub project: Option<PathBuf>,
+    pub with: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +295,7 @@ impl Default for BasedpyrightLintConfig {
             version: "1.40.0".into(),
             mode: BasedpyrightMode::All,
             project: None,
+            with: Vec::new(),
         }
     }
 }

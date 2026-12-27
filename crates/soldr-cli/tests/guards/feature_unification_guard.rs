@@ -8,6 +8,7 @@
 //! compilation than for the CLI binary build and recompiles the whole
 //! dependency chain from scratch.
 
+use soldr_cli::core::{CommandEnvExt as _, EnvKey};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -36,9 +37,9 @@ impl BuildScope {
     fn cargo_tree_args(self) -> &'static [&'static str] {
         match self {
             Self::CliBinary => &[
-                "--no-cache",
-                "cargo",
                 "tree",
+                "--color",
+                "never",
                 "--locked",
                 "--offline",
                 "-p",
@@ -51,9 +52,9 @@ impl BuildScope {
                 "{p}\t{f}",
             ],
             Self::WorkspaceTests => &[
-                "--no-cache",
-                "cargo",
                 "tree",
+                "--color",
+                "never",
                 "--locked",
                 "--offline",
                 "--workspace",
@@ -223,14 +224,20 @@ fn load_member_manifests(root: &Path) -> Vec<(String, toml::Value)> {
 }
 
 fn resolve_graph(root: &Path, scope: BuildScope) -> ResolvedFeatureGraph {
-    let output = common::isolated_soldr_command()
+    // Use the resolved real cargo binary with scrubbed outer Soldr env so
+    // running inside `soldr ci-test` never trips `SOLDR_TEST_FORBID_TOOLCHAIN_INSTALL`
+    // against the root `rust-toolchain.toml` or spawns an unguarded broker.
+    let mut command = std::process::Command::new(common::rustup_which("cargo"));
+    common::scrub_outer_soldr_env(&mut command);
+    let output = command
         .current_dir(root)
+        .env_key(EnvKey::CargoTermColor, "never")
         .args(scope.cargo_tree_args())
         .output()
-        .expect("run soldr cargo tree");
+        .expect("run cargo tree");
     assert!(
         output.status.success(),
-        "soldr cargo tree ({scope:?}) failed:\nstdout:\n{}\nstderr:\n{}",
+        "cargo tree ({scope:?}) failed:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );

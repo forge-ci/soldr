@@ -107,11 +107,14 @@ async fn freeze_in(
             &[],
             root,
         ));
+        // soldr#4347 / soldr#5629: `lint-ci` is strictly the scan-only CI
+        // policy preflight (`--ci-only`); bare `soldr lint` would run the full
+        // multi-target Rust + Python lint suite inside `lint-ci`.
         stages.push(stage(
             "lint-ci",
             "policy",
             PREFLIGHT,
-            vec!["soldr".into(), "lint".into()],
+            vec!["soldr".into(), "lint".into(), "--ci-only".into()],
             &[],
             root,
         ));

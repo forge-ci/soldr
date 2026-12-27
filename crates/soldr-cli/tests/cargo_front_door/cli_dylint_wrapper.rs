@@ -16,7 +16,11 @@ fn pinned_dylint_version() -> &'static str {
         .expect("cargo-dylint must have a registry pin")
 }
 
-fn install_dylint_toolchain(root: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+fn blessed_dylint_nightly() -> &'static str {
+    soldr_cli::fetch::known_tools::DYLINT_DRIVER_NIGHTLY
+}
+
+fn install_dylint_toolchain(root: &Path, nightly: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let tools = root.join("tools");
     fs::create_dir_all(&tools).expect("create fake tool dir");
     let log = root.join("tool.log");
@@ -137,10 +141,7 @@ fi
     );
 
     let driver_root = root.join("drivers");
-    let driver_channel = format!(
-        "nightly-2026-05-26-{}",
-        soldr_cli::pyo3_detect::host_triple()
-    );
+    let driver_channel = format!("{nightly}-{}", soldr_cli::pyo3_detect::host_triple());
     let prebuilt_driver = driver_root.join(driver_channel).join("dylint-driver");
     fs::create_dir_all(prebuilt_driver.parent().expect("driver parent"))
         .expect("create prebuilt driver dir");
@@ -153,11 +154,11 @@ fi
 }
 
 fn dylint_command(root: &Path) -> std::process::Command {
-    dylint_command_for_channel(root, "nightly-2026-05-26")
+    dylint_command_for_channel(root, blessed_dylint_nightly())
 }
 
 fn dylint_command_for_channel(root: &Path, nightly: &str) -> std::process::Command {
-    let (cargo, rustc, _zccache, driver_root) = install_dylint_toolchain(root);
+    let (cargo, rustc, _zccache, driver_root) = install_dylint_toolchain(root, nightly);
     let channel = format!("{nightly}-{}", soldr_cli::pyo3_detect::host_triple());
     let identity = format!("{channel}|1.89.0-nightly|0123456789abcdef0123456789abcdef01234567");
     let mut command = isolated_soldr_command();
@@ -406,7 +407,8 @@ fn dylint_component_conflict_preserves_rustup_stderr_and_names_reset() {
     let root = unique_temp_dir("dylint-component-conflict");
     let _broker = crate::common::BrokerHomeGuard::new(&root.join("cache"), &root.join("home"));
     let channel = format!(
-        "nightly-2026-05-26-{}",
+        "{}-{}",
+        blessed_dylint_nightly(),
         soldr_cli::pyo3_detect::host_triple()
     );
     let rustup = install_conflicting_rustup(&root);
@@ -500,8 +502,38 @@ fn missing_prebuilt_driver_fails_before_cargo_dylint_launch() {
     // real host nightly toolchain and build dylint-driver from source.
     command.env_key(soldr_cli::core::EnvKey::RustupHome, root.join("rustup"));
 
-    let output = command
+    // Under default StrictBlessed (POL-TOOLCHAIN-STRICT-Q1-2027, soldr#5469),
+    // a missing prebuilt driver fails fast with the conformance diagnostic
+    // before cargo-dylint launches.
+    let strict_output = command
         .args(["dylint", "--all"])
+        .output()
+        .expect("run soldr dylint without a prebuilt driver (strict)");
+    assert_eq!(strict_output.status.code(), Some(1));
+    let strict_stderr = String::from_utf8_lossy(&strict_output.stderr);
+    assert!(
+        strict_stderr.contains("POL-TOOLCHAIN-STRICT-Q1-2027"),
+        "expected strict conformance refusal when prebuilt driver is absent: {strict_stderr}"
+    );
+    let strict_log = fs::read_to_string(root.join("tool.log")).unwrap_or_default();
+    let strict_lint_launch = strict_log.lines().any(|line| {
+        line.starts_with("cargo-dylint argv=dylint ")
+            && !line.starts_with("cargo-dylint argv=dylint --version ")
+    });
+    assert!(
+        !strict_lint_launch,
+        "cargo-dylint lint execution must not launch under strict conformance refusal: {strict_log}"
+    );
+
+    // Opt out via soldr.toml to exercise the Tier 2/3 missing-driver refusal
+    // path while still forbidding cargo-dylint execution.
+    fs::write(
+        root.join("soldr.toml"),
+        "[toolchain]\nconformance = \"allow-unblessed\"\n",
+    )
+    .expect("write soldr.toml allow-unblessed opt-out");
+
+    let output = command
         .output()
         .expect("run soldr dylint without a prebuilt driver");
 
@@ -555,7 +587,8 @@ fn hanging_driver_probe_is_killed_and_reaped() {
         .env_key(soldr_cli::core::EnvKey::RustupHome, root.join("rustup"))
         .env_key(soldr_cli::core::EnvKey::SoldrManifestDisable, "1");
     let channel = format!(
-        "nightly-2026-05-26-{}",
+        "{}-{}",
+        blessed_dylint_nightly(),
         soldr_cli::pyo3_detect::host_triple()
     );
     let hung_driver = root.join("drivers").join(channel).join("dylint-driver");
@@ -647,7 +680,8 @@ fn inherited_dylint_scope_skips_the_driver_preflight() {
     let mut command = dylint_command(&root);
     fs::remove_dir_all(root.join("drivers")).expect("remove prebuilt driver fixture");
     let channel = format!(
-        "nightly-2026-05-26-{}",
+        "{}-{}",
+        blessed_dylint_nightly(),
         soldr_cli::pyo3_detect::host_triple()
     );
 
@@ -851,7 +885,8 @@ fn nested_dylint_cargo_preserves_explicit_no_cache() {
     .expect("write Cargo.toml");
 
     let channel = format!(
-        "nightly-2026-05-26-{}",
+        "{}-{}",
+        blessed_dylint_nightly(),
         soldr_cli::pyo3_detect::host_triple()
     );
     let identity = format!("{channel}|1.89.0-nightly|0123456789abcdef0123456789abcdef01234567");

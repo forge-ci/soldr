@@ -32,7 +32,7 @@ mod plan_steps;
 pub(crate) mod scope;
 
 #[cfg(test)]
-use local_exec::{execute_with_local_steps, run_local_steps_parallel};
+use local_exec::{build_local_step_command, execute_with_local_steps, run_local_steps_parallel};
 #[cfg(test)]
 pub(crate) use plan_steps::python_lint_steps;
 
@@ -73,6 +73,12 @@ pub(crate) struct AttestPlanStep {
     pub(crate) covered_gates: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PlanCapability {
+    FormatReentrancySanctioned,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AttestationPlan {
     pub(crate) schema_version: u32,
@@ -80,6 +86,8 @@ pub(crate) struct AttestationPlan {
     pub(crate) targets: Vec<String>,
     pub(crate) required_gates: Vec<String>,
     pub(crate) steps: Vec<AttestPlanStep>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) capabilities: Vec<PlanCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rust_unchanged_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -312,6 +320,7 @@ pub(crate) fn build_plan_with_decision(
         targets: ordered,
         required_gates,
         steps,
+        capabilities: vec![PlanCapability::FormatReentrancySanctioned],
         rust_unchanged_reason,
         cross_dylint_skip_reason,
         proof_covered_gates,

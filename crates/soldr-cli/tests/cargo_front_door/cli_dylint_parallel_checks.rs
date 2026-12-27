@@ -6,7 +6,9 @@ use crate::common::{fake_script_path, isolated_soldr_command, prepend_to_path, u
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const LINT: &str = "libone@nightly-2026-05-26.so";
+fn blessed_dylint_nightly() -> &'static str {
+    soldr_cli::fetch::known_tools::DYLINT_DRIVER_NIGHTLY
+}
 
 fn write_script(path: &Path, body: &str) {
     fs::write(path, body).expect("write fake tool");
@@ -75,6 +77,7 @@ esac
         .replace("@ROOT@", &root.display().to_string()),
     );
     let dylint_version = pinned_dylint_version();
+    let lint_lib = format!("libone@{}.so", blessed_dylint_nightly());
     write_script(
         &cargo_dylint,
         &r#"#!/bin/sh
@@ -89,7 +92,7 @@ mv "$release/.staged.$$" "$release/@LINT@"
 DYLINT_LIBS="[\"$release/@LINT@\"]" cargo check --workspace
 "#
         .replace("@DYLINT_VERSION@", dylint_version)
-        .replace("@LINT@", LINT),
+        .replace("@LINT@", &lint_lib),
     );
     write_script(
         &fake_script_path(&tools, "dylint-link"),
@@ -123,7 +126,8 @@ fn checks_sharing_a_library_store_overlap_and_load_their_own_build() {
     let _broker = crate::common::BrokerHomeGuard::new(&root.join("cache"), &root.join("home"));
     let (tools, cargo, rustc) = install_tools(&root);
     let channel = format!(
-        "nightly-2026-05-26-{}",
+        "{}-{}",
+        blessed_dylint_nightly(),
         soldr_cli::pyo3_detect::host_triple()
     );
     let driver = root.join("drivers").join(&channel).join("dylint-driver");

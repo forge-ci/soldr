@@ -7,9 +7,12 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Instant;
 
-use super::AttestPlanStep;
+use super::{AttestPlanStep, PlanStepKind};
+use crate::cargo_front_door::porcelain_lint;
+use crate::core::CommandEnvExt as _;
 use crate::core::{ChildEnvPolicy, ManagedCommand, SoldrError};
 use crate::remote_build::attestation_v2::{StepEvidence, StepStatus};
 
@@ -71,15 +74,27 @@ pub(crate) fn run_local_steps_parallel(
     })
 }
 
+pub(crate) fn build_local_step_command(cwd: &Path, step: &AttestPlanStep) -> Option<Command> {
+    let (program, rest) = step.argv.split_first()?;
+    let mut cmd = ManagedCommand::new(program, ChildEnvPolicy::Probe).into_command();
+    cmd.args(rest).current_dir(cwd);
+    if step.kind == PlanStepKind::Format {
+        // Format re-invokes `soldr cargo fmt --all -- --check` from a FrontDoor
+        // parent; declare the sanctioned lint-extra edge and scrub porcelain mode
+        // so strict re-entrancy guards accept it (soldr#5614, soldr#5114).
+        porcelain_lint::scrub_child_env(&mut cmd);
+        cmd.env_key(crate::core::EnvKey::SoldrInternalLintExtra, "1");
+    }
+    Some(cmd)
+}
+
 fn run_single_local_step(
     cwd: &Path,
     step: &AttestPlanStep,
 ) -> Result<Option<StepEvidence>, SoldrError> {
-    let Some((program, rest)) = step.argv.split_first() else {
+    let Some(mut cmd) = build_local_step_command(cwd, step) else {
         return Ok(None);
     };
-    let mut cmd = ManagedCommand::new(program, ChildEnvPolicy::Probe).into_command();
-    cmd.args(rest).current_dir(cwd);
     let started = Instant::now();
     let output = crate::platform::wait::output_for(&mut cmd, crate::platform::wait::WHOLE_COMMAND)
         .map_err(|source| SoldrError::CommandSpawn {

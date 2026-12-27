@@ -472,6 +472,48 @@ def test_find_remote_gate_prefers_gh_runner_root_over_sibling(tmp_path: Path) ->
     )
 
 
+def test_find_remote_gate_discovers_main_checkout_sibling_from_linked_worktree(
+    tmp_path: Path,
+) -> None:
+    """soldr#5614: a linked Git worktree outside the main checkout's parent
+    directory (e.g. ~/.clud/worktrees/soldr2-wt-*) must still locate
+    `<main-parent>/gh-runner/scripts/remote-gate.py` via `--git-common-dir`."""
+    push = _load_push()
+
+    main_parent = tmp_path / "dev" / "forge-ci"
+    main_repo = main_parent / "soldr2"
+    main_repo.mkdir(parents=True)
+    _git(main_repo, "init", "-q", "-b", "main")
+    _git(main_repo, "config", "user.email", "t@example.com")
+    _git(main_repo, "config", "user.name", "t")
+    _git(main_repo, "config", "commit.gpgsign", "false")
+    (main_repo / "README.md").write_text("base\n", encoding="utf-8")
+    _git(main_repo, "add", "README.md")
+    _git(main_repo, "commit", "-qm", "base")
+
+    main_sibling_gate = _make_remote_gate(main_parent / "gh-runner")
+
+    worktrees_dir = tmp_path / "clud" / "worktrees"
+    worktrees_dir.mkdir(parents=True)
+    linked_wt = worktrees_dir / "soldr2-wt-5614"
+    _git(main_repo, "worktree", "add", "-q", "-b", "wt-5614", str(linked_wt))
+
+    # No GH_RUNNER_ROOT and no worktrees_dir/gh-runner -> resolves main sibling!
+    assert push.find_remote_gate(linked_wt, {}) == main_sibling_gate.resolve()
+
+    # GH_RUNNER_ROOT still takes precedence over main-checkout sibling.
+    override_root = tmp_path / "override-gh-runner"
+    override_gate = _make_remote_gate(override_root)
+    assert (
+        push.find_remote_gate(linked_wt, {"GH_RUNNER_ROOT": str(override_root)})
+        == override_gate
+    )
+
+    # A direct worktree sibling (if present) still wins before git-common-dir fallback.
+    wt_sibling_gate = _make_remote_gate(worktrees_dir / "gh-runner")
+    assert push.find_remote_gate(linked_wt, {}) == wt_sibling_gate
+
+
 def test_remote_gate_host_env_override(tmp_path: Path) -> None:
     push = _load_push()
     repo_root = _make_repo(tmp_path)
