@@ -12,7 +12,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .expect("cargo always sets CARGO_MANIFEST_DIR for build.rs"),
     )
     .join("Cargo.toml");
-    println!("cargo:rerun-if-changed={}", cargo_manifest.display());
+    // soldr#5466: emit manifest-relative rerun paths so Cargo fingerprints stay
+    // portable across dynamic runner slot roots.
+    println!("cargo:rerun-if-changed=Cargo.toml");
     verify_wasm_feature_isolation(&cargo_manifest)?;
     println!("cargo:rustc-env=KERNAL_API_WASM_FEATURE_ISOLATION=verified");
     let manifest_path = Path::new(
@@ -20,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .expect("cargo always sets CARGO_MANIFEST_DIR for build.rs"),
     )
     .join("conpty-sidecar.sha256.toml");
-    println!("cargo:rerun-if-changed={}", manifest_path.display());
+    println!("cargo:rerun-if-changed=conpty-sidecar.sha256.toml");
     let rendered = render_hash_table(&read_manifest(&manifest_path));
     let out_dir = std::env::var_os("OUT_DIR").expect("cargo always sets OUT_DIR for build.rs");
     std::fs::write(

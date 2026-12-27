@@ -657,6 +657,7 @@ struct StageCommandFactory {
     host_triple: crate::core::TargetSpec,
     nextest_test_cargo_runner: Option<PathBuf>,
     dylint: Option<crate::dylint_toolchain::DylintToolchainPlan>,
+    dylint_prebuilt_lib: Option<PathBuf>,
     dylint_bin_dirs: Vec<PathBuf>,
     dylint_env: Vec<(String, String)>,
     ci_test_report_path: PathBuf,
@@ -719,6 +720,16 @@ impl StageCommandFactory {
                 compiler_commit,
             ))
         };
+        let dylint_prebuilt_lib = dylint.as_ref().and_then(|plan_dylint| {
+            let libraries = &plan.dylint_target_trees.libraries;
+            if libraries.is_empty() {
+                return None;
+            }
+            let key = super::plan::canonical_channel(&plan_dylint.channel, &plan.host_triple);
+            Some(PathBuf::from(libraries).join("release").join(
+                crate::dylint_library_uplift::suffixed_library_filename("soldr_dylints", &key),
+            ))
+        });
         let cargo_build_jobs = plan.resource_limits.cargo_build_jobs.clone();
         let soldr_jobs = plan.resource_limits.soldr_jobs.clone();
         let paths = crate::core::SoldrPaths::new()?;
@@ -749,6 +760,7 @@ impl StageCommandFactory {
                 .get_os()
                 .map(PathBuf::from),
             dylint,
+            dylint_prebuilt_lib,
             dylint_bin_dirs: Vec::new(),
             dylint_env: Vec::new(),
             ci_test_report_path,
@@ -834,12 +846,20 @@ impl StageCommandFactory {
                 // Publish the stamped copy even on a cache hit with no link step.
                 command.env_key(crate::core::EnvKey::DylintBuildingLibraries, "1");
             }
-            // UI tests spawn nested Cargo work; route them to the nightly-keyed target root.
+            // UI tests run via lightweight compiletest_rs against the prebuilt
+            // `dylint-library` cdylib when available (soldr#5466).
             if stage.name.starts_with("dylint-test-") {
                 command.env_key(
                     crate::core::EnvKey::CargoTargetDir,
                     &self.dylint_test_target_dir(stage)?,
                 );
+                if let Some(prebuilt) = self
+                    .dylint_prebuilt_lib
+                    .as_deref()
+                    .filter(|path| path.is_file())
+                {
+                    command.env_key(crate::core::EnvKey::SoldrDylintPrebuiltLib, prebuilt);
+                }
             }
             // soldr#3460: tests-tree cook uses `--target-root`; scrub inherited CARGO_TARGET_DIR.
             if stage.name.starts_with("dylint-cook-") {

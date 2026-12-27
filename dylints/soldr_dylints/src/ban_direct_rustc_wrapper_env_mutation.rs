@@ -7,7 +7,7 @@ use rustc_span::symbol::Symbol;
 
 use crate::late_pass::{path_ends_with, ExprCtx};
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// ### What it does
     ///
     /// Rejects direct mutation of `RUSTC_WRAPPER`, `SOLDR_EFFECTIVE_RUSTC_WRAPPER`,

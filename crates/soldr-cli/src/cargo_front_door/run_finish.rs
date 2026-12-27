@@ -7,6 +7,9 @@ struct FrontDoorBuildSession {
     session_id: u64,
     started_at_ms: i64,
     repo_root: PathBuf,
+    /// False for pure non-compiling subcommands (`soldr#5466`), which bypass
+    /// daemon/broker IPC (`BuildSessionStart`/`BuildSessionEnd`) and leases.
+    daemon_attached: bool,
     /// soldr#1790: full invoked argv (the soldr binary + every arg),
     /// captured once and reused by `write_always_on_build_log` at both the
     /// cargo-run-error and normal-completion call sites.
@@ -42,71 +45,91 @@ impl FrontDoorBuildSession {
         let repo_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let invoked_argv: Vec<String> = std::env::args().collect();
         let paths = &prepared.paths;
-        // soldr#4489 Spec §0: advertise per-target busyness alongside Cargo's
-        // `.cargo-lock` so daemon eager-prune skips this target without
-        // waiting and never blocks builds on another checkout.
-        let target_build_lease = prepared
-            .cache_plan
-            .target_dir_for_hooks(&prepared.args)
-            .and_then(
-                |target_dir| match crate::cache_lib::target_lease::TargetBuildLease::acquire(
+        let daemon_attached = prepared.subcommand_kind.attaches_to_daemon();
+        let (target_build_lease, build_activity_lease, publish, cache_state_tail, cache_aux) =
+            if daemon_attached {
+                // soldr#4489 Spec §0: advertise per-target busyness alongside Cargo's
+                // `.cargo-lock` so daemon eager-prune skips this target without
+                // waiting and never blocks builds on another checkout.
+                let target_build_lease = prepared
+                    .cache_plan
+                    .target_dir_for_hooks(&prepared.args)
+                    .and_then(|target_dir| {
+                        match crate::cache_lib::target_lease::TargetBuildLease::acquire(
+                            paths,
+                            &target_dir,
+                        ) {
+                            Ok(lease) => Some(lease),
+                            Err(error) => {
+                                kernal_api::log::tracing::warn!(
+                                    target = %target_dir.display(),
+                                    %error,
+                                    "could not acquire per-target build lease"
+                                );
+                                None
+                            }
+                        }
+                    });
+                let build_activity_lease = begin_build_activity_lease(paths, session_id)?;
+                profile.mark("build_activity_lease");
+                // soldr#1843: publish BuildSessionStart concurrently with cargo (its ~740 ms IPC off the critical path), joined before BuildSessionEnd below.
+                let publish = build_session::spawn_start_and_warn_on_jobs_drift(
                     paths,
-                    &target_dir,
+                    session_id,
+                    &repo_root,
+                    started_at_ms,
+                );
+                profile.mark("build_session_ipc_spawn");
+                // Snapshot daemon-wide counters for auxiliary timings and cache saves.
+                if let Some(session) = prepared.cache_plan.zccache_session() {
+                    crate::cache::capture_build_baseline(&session.cache_dir, &session.session_id);
+                }
+                let compile_journal_start_len = file_len(&embedded_compile_journal_path(paths));
+                // soldr#2302: live per-unit HIT/MISS annotations (no-op for a --no-cache run).
+                // Under --porcelain they are deferred into the durable run log rather
+                // than printed: the caller asked for one JSON line and its counts.
+                let (cache_state_tail, cache_aux) = match cache_states::start_tail(
+                    &prepared.cache_plan,
+                    paths,
+                    compile_journal_start_len,
+                    &prepared.args,
+                    prepared.porcelain,
                 ) {
-                    Ok(lease) => Some(lease),
-                    Err(error) => {
-                        kernal_api::log::tracing::warn!(
-                            target = %target_dir.display(),
-                            %error,
-                            "could not acquire per-target build lease"
-                        );
-                        None
-                    }
-                },
-            );
-        let build_activity_lease = begin_build_activity_lease(paths, session_id)?;
-        profile.mark("build_activity_lease");
-        // soldr#1843: publish BuildSessionStart concurrently with cargo (its ~740 ms IPC off the critical path), joined before BuildSessionEnd below.
-        let publish = build_session::spawn_start_and_warn_on_jobs_drift(
-            paths,
-            session_id,
-            &repo_root,
-            started_at_ms,
-        );
-        profile.mark("build_session_ipc_spawn");
-        // Snapshot daemon-wide counters for auxiliary timings and cache saves.
-        if let Some(session) = prepared.cache_plan.zccache_session() {
-            crate::cache::capture_build_baseline(&session.cache_dir, &session.session_id);
-        }
+                    Some(started) => (started.tail, started.deferred),
+                    None => (None, None),
+                };
+                (
+                    target_build_lease,
+                    Some(build_activity_lease),
+                    Some(publish),
+                    cache_state_tail,
+                    cache_aux,
+                )
+            } else {
+                (None, None, None, None, None)
+            };
         let compile_journal_start_len = file_len(&embedded_compile_journal_path(paths));
         let compile_fallback_cursor =
             crate::compile_dispatch::compile_daemon_fallback_cursor(paths);
-        // soldr#2302: live per-unit HIT/MISS annotations (no-op for a --no-cache run).
-        // Under --porcelain they are deferred into the durable run log rather
-        // than printed: the caller asked for one JSON line and its counts.
-        let (cache_state_tail, cache_aux) = match cache_states::start_tail(
-            &prepared.cache_plan,
-            paths,
-            compile_journal_start_len,
-            &prepared.args,
-            prepared.porcelain,
-        ) {
-            Some(started) => (started.tail, started.deferred),
-            None => (None, None),
-        };
         Ok(Self {
             session_id,
             started_at_ms,
             repo_root,
+            daemon_attached,
             invoked_argv,
-            build_activity_lease: Some(build_activity_lease),
+            build_activity_lease,
             target_build_lease,
-            publish: Some(publish),
+            publish,
             compile_journal_start_len,
             compile_fallback_cursor,
             cache_state_tail,
             cache_aux,
         })
+    }
+
+    fn drop_leases(&mut self) {
+        drop(self.target_build_lease.take());
+        drop(self.build_activity_lease.take());
     }
 
     /// Persist the zccache build-log history, when a cache session ran.
@@ -221,8 +244,7 @@ fn handle_aborted_cargo_run(
     let args = prepared.args.as_slice();
     let timeout = cargo_run_error_is_timeout(&err);
     let ended_at_ms = current_unix_ms();
-    let session_id = session.session_id;
-    let (daemon_finalized, end_stats) = end_build_session(paths, session_id, -1, ended_at_ms);
+    let (daemon_finalized, end_stats) = end_build_session(paths, &session, -1, ended_at_ms);
     let cleanup = cleanup_after_aborted_cargo_run(&prepared.cache_plan, args, timeout);
     let finish_result = prepared.cache_plan.finish_zccache_session(
         setup.command_lifetime_shutdown_timeout,
@@ -231,9 +253,10 @@ fn handle_aborted_cargo_run(
     );
     let build_log_paths = session.persist_history(prepared, -1, ended_at_ms, daemon_finalized);
     let build_log = session.write_build_log(prepared, ended_at_ms, -1, Vec::new());
-    crate::cache_lib::build_active::set(false);
-    drop(session.target_build_lease.take());
-    drop(session.build_activity_lease.take());
+    if session.daemon_attached {
+        crate::cache_lib::build_active::set(false);
+    }
+    session.drop_leases();
     let compile_fallback_log =
         emit_compile_fallback_summary(paths, &session.compile_fallback_cursor, session.session_id);
     // soldr#2302: whatever the cache managed before the abort.
@@ -349,12 +372,17 @@ fn append_deferred_annotations(
 
 /// Send `BuildSessionEnd`, falling back to direct finalization when the daemon
 /// does not acknowledge it. Returns whether the daemon finalized the session.
+/// Pure non-compiling subcommands (`soldr#5466`) bypass daemon IPC completely.
 fn end_build_session(
     paths: &SoldrPaths,
-    session_id: u64,
+    session: &FrontDoorBuildSession,
     exit_code: i32,
     ended_at_ms: i64,
 ) -> (bool, Option<crate::daemon::protocol::CompileStatsInfo>) {
+    if !session.daemon_attached {
+        return (false, None);
+    }
+    let session_id = session.session_id;
     let end = crate::daemon::client::build_session_end(paths, session_id, exit_code, ended_at_ms);
     let daemon_finalized = end.is_ok();
     if !daemon_finalized {
@@ -447,7 +475,7 @@ fn complete_cargo_run(
     // the direct SQLite finalization below.
     let ended_at_ms = current_unix_ms();
     let (daemon_finalized, end_stats) =
-        end_build_session(paths, session.session_id, effective_exit_code, ended_at_ms);
+        end_build_session(paths, &session, effective_exit_code, ended_at_ms);
     profile.mark("build_session_end");
     if let Some(warning) = &prepared.unrecorded_debug_warning {
         warning.record(paths);
@@ -486,9 +514,10 @@ fn complete_cargo_run(
     // History is now copied, sanitized, indexed, and marked complete. Keep the
     // lease through that publication boundary so migration GC cannot remove a
     // half-written archive.
-    crate::cache_lib::build_active::set(false);
-    drop(session.target_build_lease.take());
-    drop(session.build_activity_lease.take());
+    if session.daemon_attached {
+        crate::cache_lib::build_active::set(false);
+    }
+    session.drop_leases();
     run_post_build_gc_hooks(paths, prepared, daemon_finalized);
     profile.finish_labeled("cargo post-exit", "gc_hooks");
     finish_result?;

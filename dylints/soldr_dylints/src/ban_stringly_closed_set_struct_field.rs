@@ -4,7 +4,7 @@ use rustc_lint::{LateContext, LintContext};
 
 use crate::late_pass::normalized_filename;
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// ### What it does
     ///
     /// Rejects `String` / `&'static str` (and `Option<String>` / `Option<&str>`)

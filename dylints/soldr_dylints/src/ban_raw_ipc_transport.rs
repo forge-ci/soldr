@@ -3,7 +3,7 @@ use rustc_lint::LintContext;
 
 use crate::late_pass::ExprCtx;
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// ### What it does
     ///
     /// Rejects raw local-socket and named-pipe constructors outside Soldr's

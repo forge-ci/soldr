@@ -130,3 +130,121 @@ fn check_driver_command(cwd: &Path, plan: &DylintToolchainPlan, qualified: &str)
         );
     }
 }
+
+#[test]
+fn driver_build_workspace_prefers_canonical_work_root_and_falls_back_deterministically() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let canonical = temp.path().join("opt-forge-work");
+    std::fs::create_dir_all(&canonical).unwrap();
+
+    let canonical_ws = resolve_driver_build_workspace(
+        &paths,
+        Some(&canonical),
+        "nightly-2026-11-13-x86_64-unknown-linux-gnu",
+        "6.6.0",
+    )
+    .expect("canonical workspace");
+    assert_eq!(
+        canonical_ws.kind,
+        DriverBuildWorkspaceKind::CanonicalForgeWork
+    );
+    assert_eq!(
+        canonical_ws.root,
+        canonical
+            .join("soldr-dylint-driver-build")
+            .join("v6.6.0-nightly-2026-11-13-x86_64-unknown-linux-gnu")
+    );
+
+    let managed_ws = resolve_driver_build_workspace(
+        &paths,
+        Some(&temp.path().join("missing-canonical-root")),
+        "nightly-2026-11-13-x86_64-unknown-linux-gnu",
+        "6.6.0",
+    )
+    .expect("managed workspace fallback");
+    assert_eq!(managed_ws.kind, DriverBuildWorkspaceKind::SoldrManaged);
+    assert_eq!(
+        managed_ws.root,
+        paths
+            .root
+            .join("dylint")
+            .join("driver-build")
+            .join("v6.6.0-nightly-2026-11-13-x86_64-unknown-linux-gnu")
+    );
+    // Repeated resolution produces the exact same deterministic path (no random tempdir).
+    let repeat_ws = resolve_driver_build_workspace(
+        &paths,
+        None,
+        "nightly-2026-11-13-x86_64-unknown-linux-gnu",
+        "6.6.0",
+    )
+    .expect("deterministic repeat");
+    assert_eq!(managed_ws, repeat_ws);
+}
+
+#[test]
+fn driver_build_workspace_rejects_traversal_segments() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    assert!(resolve_driver_build_workspace(&paths, None, "../escape", "6.6.0").is_err());
+    assert!(resolve_driver_build_workspace(&paths, None, "nightly-2026-11-13", "6.6/0").is_err());
+}
+
+#[test]
+fn shared_driver_cache_hits_on_matching_sha256_and_rejects_corruption() {
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let node_cache = temp.path().join("forge-node");
+    let plan = DylintToolchainPlan::identity(
+        "nightly-2026-11-13".into(),
+        "1.97.0-nightly".into(),
+        "deadbeef1234".into(),
+    );
+    let marker = local_driver_build_marker(&plan, "6.6.0", "x86_64-unknown-linux-gnu");
+    let key = driver_cache_key(&marker);
+    assert_eq!(
+        key.len(),
+        64,
+        "driver cache key should be a sha256 hex digest"
+    );
+
+    // Changing compiler commit changes the cache key.
+    let mut other_marker = marker.clone();
+    other_marker.compiler_commit = "cafebabe5678".into();
+    assert_ne!(driver_cache_key(&other_marker), key);
+
+    let cache_dir = shared_driver_cache_dir(&paths, Some(&node_cache), &key);
+    assert_eq!(
+        probe_shared_driver_cache(&cache_dir, &marker),
+        SharedDriverCacheOutcome::Miss
+    );
+
+    let fake_driver = temp.path().join("built-driver");
+    std::fs::write(&fake_driver, b"driver-elf-bytes-v1").unwrap();
+    let sha = publish_shared_driver_cache(&cache_dir, &marker, &fake_driver).expect("publish");
+    assert_eq!(
+        probe_shared_driver_cache(&cache_dir, &marker),
+        SharedDriverCacheOutcome::Hit {
+            binary: cache_dir.join(SHARED_DRIVER_CACHE_PAYLOAD_NAME),
+            sha256: sha.clone(),
+        }
+    );
+    // Different marker misses even in the same directory.
+    assert_eq!(
+        probe_shared_driver_cache(&cache_dir, &other_marker),
+        SharedDriverCacheOutcome::Miss
+    );
+
+    // Tampering with payload bytes fails closed as Corrupt.
+    std::fs::write(
+        cache_dir.join(SHARED_DRIVER_CACHE_PAYLOAD_NAME),
+        b"corrupted-bytes",
+    )
+    .unwrap();
+    assert!(matches!(
+        probe_shared_driver_cache(&cache_dir, &marker),
+        SharedDriverCacheOutcome::Corrupt { expected, actual }
+            if expected == sha && actual != sha
+    ));
+}

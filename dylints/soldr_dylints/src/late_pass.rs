@@ -229,7 +229,7 @@ fn merged_pass_carries_every_late_lint() {
     for module in LATE_LINT_MODULES {
         let text =
             std::fs::read_to_string(src.join(format!("{module}.rs"))).expect("read lint module");
-        for block in text.split("dylint_linting::declare_lint! {").skip(1) {
+        for block in text.split("crate::declare_lint! {").skip(1) {
             let name = block
                 .lines()
                 .map(str::trim)

@@ -27,15 +27,15 @@ pub(crate) enum CargoCachePlanPrefetch {
 impl CargoCachePlanPrefetch {
     /// Kick off zccache wrapper-plan resolution on a background tokio
     /// task. Call this at the earliest point in the front door where we
-    /// know a child cargo will be spawned. The returned handle is
-    /// awaited by [`CargoCachePlan::finalize`] just before the wrapper
-    /// env is injected onto the cargo command.
+    /// know a child cargo will be spawned. Pure non-compiling subcommands
+    /// (`soldr#5466`) bypass daemon/broker attachment completely.
     pub(crate) fn start(
         cache_enabled_for_cargo: bool,
+        subcommand_kind: super::subcommand::CargoSubcommandKind,
         paths: &SoldrPaths,
         cargo_args: &[String],
     ) -> Self {
-        if !cache_enabled_for_cargo {
+        if !cache_enabled_for_cargo || !subcommand_kind.attaches_to_daemon() {
             return Self::Disabled;
         }
         // soldr#2188: once per build, before any crate compiles. Recorded
@@ -529,6 +529,50 @@ mod tests {
         assert_eq!(
             command_env_override(&command, "RUSTC_WRAPPER"),
             Some(Some(OsString::from("inherited-wrapper")))
+        );
+    }
+
+    #[test]
+    fn non_compiling_subcommand_bypasses_daemon_prefetch_while_preserving_cache_enabled_env() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+        let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+        let args = vec!["fmt".to_string(), "--all".to_string()];
+        let kind = super::super::subcommand::classify_subcommand_kind(&args);
+        assert_eq!(
+            kind,
+            super::super::subcommand::CargoSubcommandKind::NonCompiling
+        );
+
+        let prefetch = CargoCachePlanPrefetch::start(true, kind, &paths, &args);
+        assert!(
+            matches!(prefetch, CargoCachePlanPrefetch::Disabled),
+            "non-compiling subcommands must not spawn broker/daemon prefetch"
+        );
+
+        let runtime = kernal_api::rt::tokio::runtime::Runtime::new().expect("tokio runtime");
+        let plan = runtime
+            .block_on(CargoCachePlan::finalize(true, prefetch))
+            .expect("finalize bypassed cache plan");
+        assert!(!plan.uses_managed_zccache());
+        assert!(plan.zccache_session().is_none());
+
+        let mut command = std::process::Command::new("cargo");
+        plan.apply_to_command(&mut command, None)
+            .expect("apply bypassed cache plan");
+        assert_eq!(
+            command_env_override(&command, crate::cache_lib::CACHE_ENABLED_ENV_VAR),
+            Some(Some(OsString::from(
+                crate::cache_lib::cache_enabled_env_value(true)
+            ))),
+            "SOLDR_CACHE_ENABLED=1 stays exported for formatter/unmodeled consumers"
+        );
+        assert_eq!(
+            command_env_override(
+                &command,
+                crate::daemon::backend_handle_adoption::SOLDR_BROKER_SERVICE_ENV_VAR
+            ),
+            None,
+            "non-compiling subcommands must not attach a broker route"
         );
     }
 }

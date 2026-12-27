@@ -331,7 +331,6 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
             "lint-ci",
             "clippy",
             "dylint-library-soldr_dylints",
-            "dylint-cook-soldr_dylints",
             "dylint-workspace",
             "dylint-test-soldr_dylints",
             "nextest-compile",
@@ -457,35 +456,10 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
         find_stage(&plan, library)["depends_on"],
         serde_json::json!(["clippy"])
     );
-    // Cook the UI test dependencies before workspace analysis (soldr#3460).
-    let cook_name = "dylint-cook-soldr_dylints";
-    let cook = find_stage(&plan, cook_name);
-    let target_root = plan["dylint_target_trees"]["tests"]
-        .as_str()
-        .and_then(|tests| std::path::Path::new(tests).ancestors().nth(3))
-        .expect("the tests tree is <target-root>/dylint/tests/<key>")
-        .display()
-        .to_string();
-    assert_eq!(cook["depends_on"], serde_json::json!([library]));
-    assert_eq!(cook["domain"], "dylint-ui-tests");
-    assert!(cook["working_directory"]
-        .as_str()
-        .is_some_and(|dir| std::path::Path::new(dir).ends_with("dylints/soldr_dylints")));
-    assert_eq!(
-        cook["command"],
-        serde_json::json!([
-            "soldr",
-            "dylint",
-            "cook",
-            "--tree",
-            "tests",
-            "--tests",
-            "--target-root",
-            target_root,
-            "--json"
-        ])
-    );
-    assert_eq!(dylint["depends_on"], serde_json::json!([cook_name]));
+    // soldr#5466: `dylint-cook-*` is retired; `dylint-workspace` follows the
+    // library stage directly and UI tests reuse the prebuilt cdylib.
+    assert!(!stages.iter().any(|name| name.starts_with("dylint-cook-")));
+    assert_eq!(dylint["depends_on"], serde_json::json!([library]));
     let ui_test = "dylint-test-soldr_dylints";
     assert_eq!(
         find_stage(&plan, ui_test)["depends_on"],
@@ -906,10 +880,10 @@ fn high_cpu_hosts_and_runner_hints_bound_automatic_test_threads() {
 
 #[test]
 fn ci_test_skip_attested_lint_drops_lint_stages_and_promotes_nextest_compile_to_root() {
-    // Default plan remains 100% unchanged.
+    // Default plan has 11 stages (dylint-cook-soldr_dylints retired in soldr#5466).
     let default_plan = plan_json(&[]);
     assert_eq!(default_plan["skip_attested_lint"], Value::Bool(false));
-    assert_eq!(stage_names(&default_plan).len(), 12);
+    assert_eq!(stage_names(&default_plan).len(), 11);
 
     // --skip-attested-lint omits rustfmt, lint-ci, clippy, and all dylint-* stages,
     // promotes nextest-compile to a root stage, and preserves the policy tail.

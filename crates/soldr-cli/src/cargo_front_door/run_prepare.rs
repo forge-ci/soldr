@@ -14,6 +14,7 @@ struct PreparedCargo {
     cargo: PathBuf,
     command: std::process::Command,
     cache_plan: CargoCachePlan,
+    subcommand_kind: subcommand::CargoSubcommandKind,
     build_like_cargo: bool,
     cache_enabled_for_cargo: bool,
     dylint_entrypoint: bool,
@@ -84,27 +85,13 @@ async fn prepare_child_cargo(
         cargo_bin_dir,
     } = resolve_cargo_toolchain(&normalized.args, explicit, profile).await?;
     let existing_path = crate::core::EnvKey::Path.get_os();
-    // Build the embedded-cache session plan on a background Tokio task while
-    // the rest of the front-door pipeline performs known-subcommand fetch,
-    // environment scrubbing, session-id stamping, target-registry
-    // memoization, pre-GC, low-disk probing, profile_debug detection, and
-    // linker injection. Since soldr#1368 this no longer downloads or extracts
-    // a zccache binary; it prepares cache-root, rust-plan, and session state
-    // for the service embedded in soldr-daemon. On warm builds the background
-    // future resolves effectively immediately so the join at
-    // `CargoCachePlan::finalize` is free.
-    //
-    // We intentionally spawn after the run-trampoline branch above because
-    // that path exits without spawning cargo, and we don't
-    // want to start a fetch we'll just drop. `cache_enabled` here is
-    // the same flag the original synchronous `CargoCachePlan::prepare`
-    // gated on; passing `false` produces a no-op `Disabled` prefetch.
-    let cache_plan_prefetch =
-        cache_plan::CargoCachePlanPrefetch::start(cache_enabled, &paths, &normalized.args);
-
-    // If the user invoked a known ecosystem subcommand (e.g. `cargo nextest`),
-    // fetch the corresponding `cargo-<sub>` binary and prepend its directory to
-    // PATH so cargo's subcommand dispatch finds it. Also collect transitive
+    let subcommand_kind = subcommand::classify_subcommand_kind(&normalized.args);
+    let cache_plan_prefetch = cache_plan::CargoCachePlanPrefetch::start(
+        cache_enabled,
+        subcommand_kind,
+        &paths,
+        &normalized.args,
+    );
     let (dylint_requested, dylint_entrypoint, dylint_plan, early_bootstrap, library_key_lease) =
         dylint.into_parts();
     let scope = DylintCacheScope::new(dylint_plan.is_some(), normalized.dylint_dependency_cook);
@@ -117,31 +104,12 @@ async fn prepare_child_cargo(
         rustc: &rustc,
         trust_inherited_soldr_env: setup.trust_inherited_soldr_env,
         build_like_cargo,
-        test_admission: TestAdmission::from_cache(cache_enabled),
+        test_admission: TestAdmission::for_subcommand(cache_enabled, subcommand_kind),
         explicit_toolchain: explicit,
         dylint_plan: dylint_plan.as_ref(),
         dylint_dependency_cook: normalized.dylint_dependency_cook,
         transitive_env_overrides: &tool_bootstrap.env,
     })?;
-
-    // Issue #824 follow-up: always engage RUSTC_WRAPPER + the zccache
-    // session when caching is enabled, regardless of whether the cargo
-    // subcommand is in our known-compiling set. The previous policy
-    // (`cache_enabled && build_like_cargo`) silently dropped rustc
-    // observations whenever soldr's classifier said "this subcommand
-    // doesn't compile" — but build scripts, third-party cargo subcommand
-    // plugins not yet in `known_tools`, and even some normally-non-
-    // compiling verbs *can* re-shell to rustc through paths we don't
-    // model. We always want zccache to see the call, then have zccache
-    // itself decide whether to cache or pass through (its "non-cacheable"
-    // classifier already handles read-only / non-hashable inputs).
-    //
-    // The trade-off is a small session-start/stop overhead (~hundreds of
-    // ms) for cargo subcommands that don't end up spawning rustc — but
-    // the observability win is "no rustc call goes unrecorded". The other
-    // hooks (cook hydrate, disk watchdog, target-registry memo) still
-    // gate on `build_like_cargo` because those have nothing to do with
-    // rustc wrapping — they care about whether `target/` will be touched.
     run_pre_path_hooks(&args, &paths, &rustc, explicit, build_like_cargo, profile);
     let child_path = apply_child_path_and_target(
         &mut command,
@@ -169,8 +137,60 @@ async fn prepare_child_cargo(
         profile,
     )
     .await?;
-    let codegen = (build_like_cargo && !dylint_requested && dylint_plan.is_none()).then_some(rustc.as_path());
-    prepare_compilers(&mut command, &paths, &args, codegen, &cache_plan, dylint_plan.is_some(), profile).await?;
+    let codegen = (subcommand_kind.attaches_to_daemon()
+        && build_like_cargo
+        && !dylint_requested
+        && dylint_plan.is_none())
+    .then_some(rustc.as_path());
+    if subcommand_kind.attaches_to_daemon() {
+        prepare_compilers(
+            &mut command,
+            &paths,
+            &args,
+            codegen,
+            &cache_plan,
+            dylint_plan.is_some(),
+            profile,
+        )
+        .await?;
+    }
+    assemble_prepared_cargo(
+        args,
+        normalized,
+        paths,
+        cargo,
+        command,
+        cache_plan,
+        subcommand_kind,
+        build_like_cargo,
+        cache_enabled,
+        dylint_entrypoint,
+        dylint_plan,
+        cargo_job_budget,
+        child_path,
+        library_key_lease,
+        profile,
+    )
+}
+
+#[expect(clippy::too_many_arguments, reason = "internal assembly tail for prepare_child_cargo")]
+fn assemble_prepared_cargo(
+    args: Vec<String>,
+    normalized: &NormalizedArgs,
+    paths: SoldrPaths,
+    cargo: PathBuf,
+    mut command: std::process::Command,
+    cache_plan: CargoCachePlan,
+    subcommand_kind: subcommand::CargoSubcommandKind,
+    build_like_cargo: bool,
+    cache_enabled: bool,
+    dylint_entrypoint: bool,
+    dylint_plan: Option<crate::dylint_toolchain::DylintToolchainPlan>,
+    cargo_job_budget: Option<job_budget::AppliedCargoJobBudget>,
+    child_path: ChildPathOutcome,
+    library_key_lease: Option<crate::dylint_library_store::LibraryStoreKeyLease>,
+    profile: &mut crate::startup_profile::WrapperProfile,
+) -> Result<PreparedCargo, SoldrError> {
     let capture_cargo_artifacts = run_pre_spawn_checks(
         &mut command,
         &cache_plan,
@@ -179,12 +199,10 @@ async fn prepare_child_cargo(
         build_like_cargo,
         profile,
     )?;
-
     let published_libraries =
         crate::dylint_library_store::take_over(&paths, &args, &mut command);
     let library_handoff = library_key_lease
         .map(|lease| crate::dylint_library_store::LeaseHandoff::start(lease, &mut command));
-
     let capture_for_diagnostics = strip_diagnostics::should_capture(
         build_like_cargo,
         std::io::IsTerminal::is_terminal(&std::io::stderr()),
@@ -197,6 +215,7 @@ async fn prepare_child_cargo(
         cargo,
         command,
         cache_plan,
+        subcommand_kind,
         build_like_cargo,
         cache_enabled_for_cargo: cache_enabled,
         dylint_entrypoint,
@@ -377,6 +396,13 @@ enum TestAdmission {
 }
 
 impl TestAdmission {
+    fn for_subcommand(cache_enabled: bool, kind: subcommand::CargoSubcommandKind) -> Self {
+        if !kind.attaches_to_daemon() {
+            return Self::Disabled;
+        }
+        Self::from_cache(cache_enabled)
+    }
+
     fn from_cache(cache_enabled: bool) -> Self {
         let wrapper_disabled = crate::core::EnvKey::RustcWrapper
             .get_os()

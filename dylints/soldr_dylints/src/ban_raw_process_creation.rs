@@ -5,7 +5,7 @@ use rustc_span::symbol::Symbol;
 
 use crate::late_pass::{normalized_filename, path_ends_with, ExprCtx};
 
-dylint_linting::declare_lint! {
+crate::declare_lint! {
     /// ### What it does
     ///
     /// Rejects production child-process execution in Soldr's daemon crate
