@@ -67,6 +67,15 @@ class PullRequestAction(Enum):
     OTHER = "other"
 
 
+class WorkflowRunConclusion(Enum):
+    SUCCESS = "success"
+    FAILURE = "failure"
+    CANCELLED = "cancelled"
+    TIMED_OUT = "timed_out"
+    SKIPPED = "skipped"
+    OTHER = "other"
+
+
 # stringly: edge
 def parse_surface(raw: str) -> Surface:
     cleaned = raw.strip().lower()
@@ -92,6 +101,15 @@ def parse_pr_action(raw: str) -> PullRequestAction:
         if raw.strip().lower() == PullRequestAction.CLOSED.value
         else PullRequestAction.OTHER
     )
+
+
+# stringly: edge
+def parse_workflow_run_conclusion(raw: str) -> WorkflowRunConclusion:
+    cleaned = raw.strip().lower()
+    for member in WorkflowRunConclusion:
+        if member is not WorkflowRunConclusion.OTHER and member.value == cleaned:
+            return member
+    return WorkflowRunConclusion.OTHER
 
 
 # stringly: edge
@@ -122,6 +140,7 @@ class EventContext:
     pr_action: PullRequestAction
     workflow_run_event: EventKind
     is_fork_pr: bool
+    workflow_run_conclusion: WorkflowRunConclusion = WorkflowRunConclusion.OTHER
 
 
 @dataclass(frozen=True)
@@ -183,6 +202,35 @@ def _is_ignored_push_ref(ref: str) -> bool:
     return ref == "refs/heads/main" or ref.startswith("refs/heads/gh-readonly-queue/")
 
 
+def _decide_workflow_run(ctx: EventContext) -> CacheBudgetPlan:
+    if ctx.workflow_run_conclusion is WorkflowRunConclusion.CANCELLED:
+        return CacheBudgetPlan(
+            run_ci_pre=False,
+            run_janitor=False,
+            run_budget=False,
+            run_queue_sweep=False,
+            run_closed_pr_cleanup=False,
+            summary="workflow-run-cancelled",
+        )
+    if ctx.workflow_run_event is EventKind.MERGE_GROUP:
+        return CacheBudgetPlan(
+            run_ci_pre=False,
+            run_janitor=False,
+            run_budget=False,
+            run_queue_sweep=True,
+            run_closed_pr_cleanup=False,
+            summary="workflow-run-merge-group",
+        )
+    return CacheBudgetPlan(
+        run_ci_pre=True,
+        run_janitor=True,
+        run_budget=False,
+        run_queue_sweep=False,
+        run_closed_pr_cleanup=False,
+        summary="workflow-run-post-ci",
+    )
+
+
 def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
     """Decide which `cache-budget.yml` jobs run with at most one janitor holder."""
     match ctx.event_kind:
@@ -220,23 +268,7 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
                 summary="push-feature-branch",
             )
         case EventKind.WORKFLOW_RUN:
-            if ctx.workflow_run_event is EventKind.MERGE_GROUP:
-                return CacheBudgetPlan(
-                    run_ci_pre=False,
-                    run_janitor=False,
-                    run_budget=False,
-                    run_queue_sweep=True,
-                    run_closed_pr_cleanup=False,
-                    summary="workflow-run-merge-group",
-                )
-            return CacheBudgetPlan(
-                run_ci_pre=True,
-                run_janitor=True,
-                run_budget=False,
-                run_queue_sweep=False,
-                run_closed_pr_cleanup=False,
-                summary="workflow-run-post-ci",
-            )
+            return _decide_workflow_run(ctx)
         case EventKind.SCHEDULE:
             return CacheBudgetPlan(
                 run_ci_pre=True,
@@ -346,6 +378,12 @@ def event_context_from_env(env: Mapping[str, str]) -> EventContext:
         if isinstance(raw_wf_event, str)
         else EventKind.OTHER
     )
+    raw_wf_conclusion = _json_get(wf_run, "conclusion")
+    wf_conclusion = (
+        parse_workflow_run_conclusion(raw_wf_conclusion)
+        if isinstance(raw_wf_conclusion, str)
+        else WorkflowRunConclusion.OTHER
+    )
     if event_kind is EventKind.PULL_REQUEST_TARGET:
         is_fork = True
     elif event_kind is EventKind.PULL_REQUEST:
@@ -358,6 +396,7 @@ def event_context_from_env(env: Mapping[str, str]) -> EventContext:
         pr_action=pr_action,
         workflow_run_event=wf_event,
         is_fork_pr=is_fork,
+        workflow_run_conclusion=wf_conclusion,
     )
 
 

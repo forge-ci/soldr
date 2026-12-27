@@ -57,7 +57,7 @@ class Gate(Enum):
     EVERY_PR = "${{ github.event.pull_request.number != null }}"
     CHECK_PYTHON = "${{ inputs.check-pr-python }}"
     RUN_JANITOR = "${{ needs.plan.outputs.run_janitor == 'true' }}"
-    RUN_BUDGET = "${{ needs.plan.outputs.run_budget != 'false' }}"
+    RUN_BUDGET = "${{ needs.plan.outputs.run_budget == 'true' }}"
 
 
 class Access(Enum):
@@ -99,6 +99,12 @@ class Permissions:
 class Concurrency:
     group: str
     cancel_in_progress: bool
+
+
+@dataclass(frozen=True)
+class WorkflowConcurrency:
+    group: str
+    cancel_in_progress: bool | str
 
 
 @dataclass(frozen=True)
@@ -167,6 +173,7 @@ class Job:
     permissions: Permissions
     concurrency: Concurrency | None
     steps: tuple[Step, ...]
+    outputs: tuple[str, ...] = ()
 
     def step(self, identifier: AdmissionStep) -> Step:
         return next(step for step in self.steps if step.identifier == identifier.value)
@@ -187,6 +194,7 @@ class Workflow:
     jobs: tuple[Job, ...]
     has_concurrency: bool
     python_default: bool | None
+    concurrency: WorkflowConcurrency | None = None
 
     def job(self, key: JobId) -> Job:
         return next(job for job in self.jobs if job.key == key)
@@ -306,6 +314,9 @@ def parse_job(key: JobId, raw: object) -> Job:
     steps = raw.get(Field.STEPS.value, [])
     if not isinstance(steps, list):
         raise ValueError(f"invalid steps: {key}")
+    raw_outputs = raw.get("outputs", {})
+    if not isinstance(raw_outputs, dict):
+        raise ValueError(f"invalid outputs: {key}")
     return Job(
         key=key,
         name=_text(raw.get("name", "")),
@@ -323,7 +334,19 @@ def parse_job(key: JobId, raw: object) -> Job:
         ),
         concurrency=group,
         steps=tuple(parse_step(step) for step in steps),
+        outputs=tuple(_text(k) for k in raw_outputs),
     )
+
+
+def _parse_workflow_concurrency(lock: object, path: Path) -> WorkflowConcurrency | None:
+    if lock is None:
+        return None
+    if not isinstance(lock, dict):
+        raise ValueError(f"invalid workflow concurrency: {path}")
+    cancel = lock["cancel-in-progress"]
+    if not isinstance(cancel, (bool, str)):
+        raise ValueError(f"invalid workflow cancel-in-progress: {path}")
+    return WorkflowConcurrency(_text(lock["group"]), cancel)
 
 
 def load_workflow(source: WorkflowFile) -> Workflow:
@@ -366,6 +389,9 @@ def load_workflow(source: WorkflowFile) -> Workflow:
                 ignored_tags=_names(details.get("tags-ignore", [])),
             )
         )
+    top_concurrency = _parse_workflow_concurrency(
+        raw.get(Field.CONCURRENCY.value), path
+    )
     return Workflow(
         name=_text(raw["name"]),
         triggers=tuple(triggers),
@@ -373,6 +399,7 @@ def load_workflow(source: WorkflowFile) -> Workflow:
             parse_job(JobId(_text(key)), job)
             for key, job in raw[Field.JOBS.value].items()
         ),
-        has_concurrency=Field.CONCURRENCY.value in raw,
+        has_concurrency=top_concurrency is not None,
         python_default=default,
+        concurrency=top_concurrency,
     )

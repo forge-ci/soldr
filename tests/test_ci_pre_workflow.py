@@ -291,10 +291,23 @@ def test_cache_budget_yml_is_a_thin_caller_with_one_janitor() -> None:
         branches=("main", "gh-readonly-queue/main/**"),
     )
     assert budget.trigger(Event.PR) == Trigger(Event.PR, actions=("closed",))
-    assert not budget.has_concurrency
+    assert budget.has_concurrency
+    assert budget.concurrency is not None
+    assert budget.concurrency.group.startswith("cache-budget-${{ github.event_name }}-")
+    assert "github.event.pull_request.number" in budget.concurrency.group
+    assert "github.event.workflow_run.head_branch" in budget.concurrency.group
+    assert budget.concurrency.cancel_in_progress == (
+        "${{ github.event_name == 'push' || github.event_name == 'schedule'"
+        " || (github.event_name == 'workflow_run'"
+        " && github.event.workflow_run.head_branch == 'main') }}"
+    )
     plan = budget.job(contract.PLAN)
     assert plan.timeout == 5
-    assert plan.condition == "${{ github.event_name != 'pull_request' }}"
+    assert plan.condition == (
+        "${{ github.event_name != 'pull_request'"
+        " && github.event.workflow_run.conclusion != 'cancelled' }}"
+    )
+    assert "run_closed_pr_cleanup" not in plan.outputs
     assert "cache_budget_plan.py" in plan.commands
     assert "forge_route.py" in plan.commands
     pre = budget.job(contract.PRE)
