@@ -77,13 +77,44 @@ class ToolGuardTests(unittest.TestCase):
 
     def test_allows_soldr_wrapped_rust_tool(self):
         self.assertIsNone(check_command("soldr cargo build"))
-        self.assertIsNone(check_command("soldr --no-cache cargo build"))
+        self.assertIsNone(check_command("soldr --no-cache-states cargo build"))
         self.assertIsNone(check_command("soldr rustc --version"))
         self.assertIsNone(check_command("soldr rustfmt --check src/lib.rs"))
         self.assertIsNone(check_command("uv run --no-project soldr cargo check"))
         self.assertIsNone(
             check_command("uv run --no-sync soldr rustfmt --check src/lib.rs")
         )
+
+    def test_blocks_soldr_no_cache_and_cache_disabled_env(self):
+        for command in (
+            "soldr --no-cache cargo build",
+            "soldr build --no-cache --target x86_64-unknown-linux-gnu",
+            "soldr cargo --no-cache build",
+            "uv run --no-project soldr --no-cache cargo check",
+            "./target/debug/soldr --no-cache cargo build",
+            "env FOO=1 soldr --no-cache cargo build",
+            "SOLDR_CACHE_ENABLED=0 soldr cargo build",
+            "SOLDR_CACHE_ENABLED=false soldr test",
+            "SOLDR_CACHE_ENABLED=off soldr lint",
+            "export SOLDR_CACHE_ENABLED=0",
+            "env SOLDR_CACHE_ENABLED=false soldr cargo build",
+        ):
+            with self.subTest(command=command):
+                result = self._require_blocked(command)
+                self.assertIn("tests only", result.reason)
+                self.assertIn("root cause", result.reason)
+
+    def test_allows_unrelated_no_cache_flags_and_enabled_cache_env(self):
+        for command in (
+            "apk add --no-cache gcc musl-dev",
+            "docker build --no-cache -t img .",
+            "uv pip install --no-cache-dir pytest",
+            "soldr --no-cache-states cargo build",
+            "SOLDR_CACHE_ENABLED=1 soldr cargo build",
+            "SOLDR_CACHE_ENABLED=true soldr test",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(check_command(command))
 
     def test_blocks_bare_python(self):
         result = self._require_blocked("python ci/script.py")

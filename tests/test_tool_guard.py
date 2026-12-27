@@ -98,3 +98,38 @@ def test_claude_and_codex_hooks_wire_tool_guard() -> None:
     codex = json.loads((ROOT / ".codex" / "hooks.json").read_text(encoding="utf-8"))
     assert "tool_guard.py" in json.dumps(claude["hooks"]["PreToolUse"])
     assert "tool_guard.py" in json.dumps(codex["hooks"]["PreToolUse"])
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "soldr --no-cache cargo build",
+        "soldr build --no-cache --target x86_64-unknown-linux-gnu",
+        "soldr cargo --no-cache check",
+        "uv run --no-project soldr --no-cache cargo build",
+        "SOLDR_CACHE_ENABLED=0 soldr cargo build",
+        "SOLDR_CACHE_ENABLED=false soldr test",
+        "export SOLDR_CACHE_ENABLED=0",
+        "env SOLDR_CACHE_ENABLED=0 soldr cargo build",
+    ],
+)
+def test_denies_soldr_no_cache_and_cache_disabled_env(command: str) -> None:
+    result = _guard().check_command(command)
+    assert result is not None, f"expected deny for {command!r}"
+    _, reason = result
+    assert "tests only" in reason
+    assert "root cause" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "soldr --no-cache-states cargo build",
+        "apk add --no-cache gcc musl-dev",
+        "docker build --no-cache -f Dockerfile .",
+        "uv pip install --no-cache-dir pytest",
+        "SOLDR_CACHE_ENABLED=1 soldr cargo build",
+    ],
+)
+def test_allows_unrelated_no_cache_flags(command: str) -> None:
+    assert _guard().check_command(command) is None, f"unexpected deny for {command!r}"
