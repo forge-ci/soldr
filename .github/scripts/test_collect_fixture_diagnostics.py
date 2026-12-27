@@ -192,7 +192,7 @@ class CollectFixtureDiagnosticsTests(unittest.TestCase):
             )
             self.assertEqual(len(index.copied), 1)
             self.assertEqual(len(index.skipped), 1)
-            self.assertEqual(index.skipped[0].reason, "total-cap")
+            self.assertEqual(index.skipped[0].detail, "total-cap")
 
     def test_main_returns_zero_and_writes_the_output_directory(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

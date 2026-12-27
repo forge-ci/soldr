@@ -519,7 +519,7 @@ class MissReasonsTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            {row.reason: row.count for row in summary.miss_reasons},
+            {row.detail: row.count for row in summary.miss_reasons},
             {"context_not_found": 2, "uncacheable_input": 1},
         )
 

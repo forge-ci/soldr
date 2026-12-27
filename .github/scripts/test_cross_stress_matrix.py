@@ -11,7 +11,6 @@ run red; real failures do).
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -141,7 +140,7 @@ def test_matching_binary_passes(mod, tmp_path):
     row = mod.evaluate_cell(
         "macos", "arm64", "x86_64-unknown-linux-gnu", binary, "success"
     )
-    assert row.status == "pass"
+    assert row.status == mod.CellStatus.PASS
     assert row.format_ok is True
 
 
@@ -151,19 +150,19 @@ def test_wrong_format_is_a_real_failure(mod, tmp_path):
     row = mod.evaluate_cell(
         "macos", "arm64", "x86_64-unknown-linux-gnu", binary, "success"
     )
-    assert row.status == "fail"
+    assert row.status == mod.CellStatus.FAIL
 
 
 def test_failed_build_of_a_gap_is_a_known_gap_fail(mod):
     row = mod.evaluate_cell("linux", "x64", "x86_64-pc-windows-gnu", None, "failure")
-    assert row.status == "known-gap-fail"
+    assert row.status == mod.CellStatus.KNOWN_GAP_FAIL
     assert row.known_gap is True
 
 
 def test_a_gap_that_builds_is_flagged_as_resolved(mod, tmp_path):
     binary = _write(tmp_path / "soldr.exe", b"MZ\x90\x00")
     row = mod.evaluate_cell("linux", "x64", "x86_64-pc-windows-gnu", binary, "success")
-    assert row.status == "known-gap-pass"
+    assert row.status == mod.CellStatus.KNOWN_GAP_PASS
 
 
 # --- summary + exit code --------------------------------------------------
@@ -251,13 +250,9 @@ def test_verify_binary_cli_writes_a_result_row(mod, tmp_path):
 
 def test_summarize_cli_reads_result_dir(mod, tmp_path):
     (tmp_path / "a.json").write_text(
-        json.dumps(
-            asdict(
-                mod.evaluate_cell(
-                    "macos", "x64", "x86_64-unknown-linux-gnu", None, "failure"
-                )
-            )
-        ),
+        mod.evaluate_cell(
+            "macos", "x64", "x86_64-unknown-linux-gnu", None, "failure"
+        ).to_json(),
         encoding="utf-8",
     )
     rc = mod.main(["summarize", "--results-dir", str(tmp_path)])

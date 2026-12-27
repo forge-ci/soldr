@@ -24,7 +24,7 @@ const SESSION_START: &str = "begin_build_activity_lease(paths, session_id";
 ///
 /// Each entry is `(needle, what it is)`. The needles are deliberately
 /// specific call fragments rather than bare function names, so an
-/// unrelated mention in a comment does not satisfy the check.
+/// unrelated mention in a comment or `use` item does not satisfy the check.
 const FALLIBLE_PRE_SPAWN_STEPS: &[(&str, &str)] = &[
     (
         "pyo3_plan.materialize_compatibility(spec.paths).await?",
@@ -34,6 +34,23 @@ const FALLIBLE_PRE_SPAWN_STEPS: &[(&str, &str)] = &[
     // through it (rustfmt one-arg-per-line), so the needle matches the
     // call opener rather than its first two arguments.
     ("target::apply_linker_override(", "linker override setup"),
+    // Extracted into `run_prepare_checks.rs` in soldr#5503; the call sites
+    // below stay above `SESSION_START` in `run_prepare.rs` and their bodies
+    // are checked in `RUN_PREPARE_CHECK_STEPS`.
+    (
+        "let cache_plan = finalize_child_cache_plan(",
+        "cache-plan finalization and application",
+    ),
+    (
+        "let capture_cargo_artifacts = run_pre_spawn_checks(",
+        "pre-spawn checks including no-cache ownership detachment",
+    ),
+];
+
+/// Fallible steps delegated to `cargo_front_door/run_prepare_checks.rs`
+/// (called from `run_prepare.rs` via `finalize_child_cache_plan` and
+/// `run_pre_spawn_checks` before [`SESSION_START`]).
+const RUN_PREPARE_CHECK_STEPS: &[(&str, &str)] = &[
     (
         "CargoCachePlan::finalize(cache_enabled_for_cargo",
         "cache-plan finalization",
@@ -41,6 +58,10 @@ const FALLIBLE_PRE_SPAWN_STEPS: &[(&str, &str)] = &[
     (
         "cache_plan.apply_to_command(command",
         "cache-plan application",
+    ),
+    (
+        "detach_target_for_unmediated_build(",
+        "pre-spawn no-cache detach call",
     ),
     (
         "no_cache_detach::prepare_target_for_unmediated_build(",
@@ -148,6 +169,28 @@ fn build_session_starts_after_every_fallible_setup_step() {
                     file!(),
                 ));
             }
+        }
+    }
+
+    let checks_path = path
+        .parent()
+        .expect("cargo_front_door/mod.rs has a parent")
+        .join("run_prepare_checks.rs");
+    match fs::read_to_string(&checks_path) {
+        Ok(checks_text) => {
+            for (needle, description) in RUN_PREPARE_CHECK_STEPS {
+                if line_of(&checks_text, needle).is_none() {
+                    violations.push(format!(
+                        "  {description} in {}: needle {needle:?} no longer appears — \
+                         update {} rather than deleting the entry",
+                        checks_path.display(),
+                        file!(),
+                    ));
+                }
+            }
+        }
+        Err(err) => {
+            violations.push(format!("  failed to read {}: {err}", checks_path.display()));
         }
     }
 

@@ -80,7 +80,7 @@ class ResolveTests(unittest.TestCase):
                 extract, Path("artifact/tests.tar.zst")
             )
         self.assertIn("--archive-file", resolution.flags)
-        self.assertIn("no reuse metadata found", resolution.reason)
+        self.assertIn("no reuse metadata found", resolution.explanation)
 
     def test_reuse_can_be_forced_off_without_a_code_change(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -89,7 +89,7 @@ class ResolveTests(unittest.TestCase):
                 extract, Path("artifact/tests.tar.zst"), allow_reuse=False
             )
         self.assertIn("--archive-file", resolution.flags)
-        self.assertIn("SOLDR_TARGET_RUN_EXTRACT_REUSE", resolution.reason)
+        self.assertIn("SOLDR_TARGET_RUN_EXTRACT_REUSE", resolution.explanation)
 
 
 class EnvTests(unittest.TestCase):
