@@ -186,10 +186,10 @@ JANITOR_LOCK = Concurrency(group="cache-janitor", cancel_in_progress=False)
 
 
 def test_ci_attestation_side_entries_are_retired() -> None:
-    """CI Pre reads commit receipts directly, without publishing cache entries."""
+    """CI Pre reads commit receipts directly, without publishing cache entries
+    or burning a separate `plan` container hop (soldr#5601)."""
     jobs = load_workflow(WorkflowFile.PRE).jobs
     assert {job.key for job in jobs} == {
-        contract.PLAN,
         contract.JANITOR,
         contract.BUDGET,
         contract.OWNER,
@@ -201,19 +201,22 @@ def test_ci_attestation_side_entries_are_retired() -> None:
 
 def test_the_janitor_is_one_repo_wide_uncancelled_sweep() -> None:
     pre = load_workflow(WorkflowFile.PRE)
-    plan = pre.job(contract.PLAN)
     janitor = pre.job(contract.JANITOR)
     assert janitor.concurrency == JANITOR_LOCK
     assert janitor.permissions.actions is Access.WRITE
     for flag in ("--prune", "--apply", "--sweep-only", "--require-live"):
         assert flag in janitor.commands
-    # soldr#5391, #5418: cache_budget_plan.py --surface ci-pre enforces that
-    # PRs, merge_group, and run-janitor=false never enter cache-janitor.
-    assert "cache_budget_plan.py" in plan.commands
-    assert "--surface ci-pre" in plan.commands
-    assert "--run-janitor" in plan.commands
-    assert janitor.needs == {contract.PLAN}
-    assert janitor.condition == "${{ needs.plan.outputs.run_cache_janitor == 'true' }}"
+    # soldr#5391, #5418, #5601: job-level `inputs.run-janitor` keeps ci.yml
+    # runs out of the concurrency group, and Step 1 runs cache_budget_plan.py
+    # in the same container as defense-in-depth (no extra `plan` container hop).
+    assert "cache_budget_plan.py" in janitor.commands
+    assert "--surface ci-pre" in janitor.commands
+    assert "--run-janitor" in janitor.commands
+    assert janitor.needs == frozenset()
+    assert (
+        janitor.condition
+        == "${{ !inputs.check-owner-attestation && inputs.run-janitor }}"
+    )
 
 
 def test_the_verdict_keeps_its_check_name_and_never_waits() -> None:
@@ -222,10 +225,15 @@ def test_the_verdict_keeps_its_check_name_and_never_waits() -> None:
     # soldr#3047: the verdict prunes an over-budget family, so it can write,
     # but only on same-repository events (REQUIRE_LIVE gates the flag).
     assert verdict.permissions.actions is Access.WRITE
-    # soldr#3342, #5418: cache_budget_plan.py --surface ci-pre excludes the
-    # post-main-CI workflow_run event and computes require_live_budget once.
-    assert verdict.needs == {contract.PLAN}
-    assert verdict.condition == "${{ needs.plan.outputs.run_cache_budget == 'true' }}"
+    # soldr#3342, #5418, #5601: `cache_budget_plan.py --surface ci-pre` runs in
+    # Step 1 of the same container (no separate `plan` job hop) and computes
+    # `require_live_budget` once.
+    assert verdict.needs == frozenset()
+    assert (
+        verdict.condition
+        == "${{ !inputs.check-owner-attestation && inputs.run-budget }}"
+    )
+    assert "cache_budget_plan.py" in verdict.commands
     assert "--event-name" in verdict.commands and "--ref" in verdict.commands
     assert (
         'if [[ "$REQUIRE_LIVE" == "true" ]]; then args+=(--require-live --prune-over-budget'
@@ -233,7 +241,7 @@ def test_the_verdict_keeps_its_check_name_and_never_waits() -> None:
     )
     assert (
         verdict.steps[-1].require_live
-        == "${{ needs.plan.outputs.require_live_budget }}"
+        == "${{ steps.plan.outputs.require_live_budget }}"
     )
 
 
@@ -286,20 +294,26 @@ def test_cache_budget_yml_is_a_thin_caller_with_one_janitor() -> None:
     assert not budget.has_concurrency
     plan = budget.job(contract.PLAN)
     assert plan.timeout == 5
+    assert plan.condition == "${{ github.event_name != 'pull_request' }}"
     assert "cache_budget_plan.py" in plan.commands
+    assert "forge_route.py" in plan.commands
     pre = budget.job(contract.PRE)
     assert pre.uses == contract.PRE_WORKFLOW
     assert pre.needs == {contract.PLAN}
     assert pre.condition == "${{ needs.plan.outputs.run_ci_pre == 'true' }}"
-    assert pre.inputs == PreInputs(run_janitor=Gate.RUN_JANITOR)
+    assert pre.inputs == PreInputs(
+        run_janitor=Gate.RUN_JANITOR, run_budget=Gate.RUN_BUDGET
+    )
     text = (WORKFLOWS / "cache-budget.yml").read_text(encoding="utf-8")
     assert "--prune" not in text, "sweeping lives only in ci-pre.yml"
 
 
 def test_the_closed_pr_job_targets_only_that_prs_ref() -> None:
+    # soldr#5601: runs directly as a 1-hop root job on `pull_request` (`closed`)
+    # without waiting on a `plan` container hop.
     job = load_workflow(WorkflowFile.BUDGET).job(contract.CLEANUP)
-    assert job.needs == {contract.PLAN}
-    assert job.condition == "${{ needs.plan.outputs.run_closed_pr_cleanup == 'true' }}"
+    assert job.needs == frozenset()
+    assert job.condition == "${{ github.event_name == 'pull_request' }}"
     step = next(step for step in job.steps if step.run)
     assert step.pr_ref == "refs/pull/${{ github.event.pull_request.number }}/merge"
     assert step.run.strip().endswith('--delete-ref "$PR_REF"')
@@ -352,7 +366,7 @@ def test_a_merge_group_run_holds_no_job_in_the_cache_janitor_group() -> None:
     )
     assert (
         pre.job(contract.JANITOR).condition
-        == "${{ needs.plan.outputs.run_cache_janitor == 'true' }}"
+        == "${{ !inputs.check-owner-attestation && inputs.run-janitor }}"
     )
     merge_ctx = planner.EventContext(
         event_kind=planner.EventKind.MERGE_GROUP,

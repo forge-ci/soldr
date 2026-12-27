@@ -106,11 +106,11 @@ def test_preflight_collapse_and_parallel_merge_group_linux_x64() -> None:
     import yaml
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    # owner-attestation is folded into ci-mode (root job with zero needs).
+    # owner-attestation and path-selection are folded into ci-mode (root job
+    # with zero needs; dead path-selection stub deleted per soldr#5601).
     assert "owner-attestation" not in jobs
+    assert "path-selection" not in jobs
     assert "needs" not in jobs["ci-mode"]
-    # path-selection is skipped on merge_group and never blocks downstream jobs.
-    assert "github.event_name == 'pull_request'" in jobs["path-selection"]["if"]
     for downstream in ("lint-docs", "lint-pool", "lint", "build-linux-x64"):
         needs = jobs[downstream].get("needs", [])
         needs_list = [needs] if isinstance(needs, str) else list(needs)
@@ -250,7 +250,6 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         "cancel-on-e2e-linux-x64-failure",
         # Path- or event-scoped side jobs from the consolidated PR entry
         # point (#3349); each carries its own gate independent of CI mode.
-        "path-selection",
         "lint-docs",
         # zackees/ci.yml#6: the cache janitor + budget verdict (ci-pre.yml).
         "ci-pre",

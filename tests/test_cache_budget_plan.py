@@ -196,6 +196,8 @@ def test_cache_budget_truth_table_has_at_most_one_janitor(
     )
     assert actual == expected, label
     assert decision.janitor_holders() <= 1, (label, decision)
+    expected_run_budget = decision.run_ci_pre and event != "workflow_run"
+    assert decision.run_budget is expected_run_budget, (label, decision)
 
 
 @pytest.mark.parametrize(

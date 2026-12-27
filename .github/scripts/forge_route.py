@@ -110,6 +110,27 @@ class RouteOutcome(Enum):
     ROUTE_ERROR = "route-error"
 
 
+class QuickPoolState(Enum):
+    """Typed availability state for DigitalOcean `forge-quick` runners."""
+
+    IDLE = "quick-idle"
+    SATURATED = "quick-saturated"
+    OFFLINE = "quick-offline"
+    UNKNOWN = "quick-unknown"
+
+
+class QuickRouteOutcome(Enum):
+    """Typed selection outcome for `quick-runs-on` (DO -> Dell -> hosted)."""
+
+    QUICK_IDLE = "quick-idle"
+    QUICK_SATURATED_DELL_FALLBACK = "quick-saturated-dell-fallback"
+    QUICK_SATURATED_STAY_QUICK = "quick-saturated-stay-quick"
+    QUICK_OFFLINE_DELL_FALLBACK = "quick-offline-dell-fallback"
+    QUICK_OFFLINE_HOSTED_LAST_RESORT = "quick-offline-hosted-last-resort"
+    QUICK_DEFAULT = "quick-default"
+    HOSTED = "hosted"
+
+
 # stringly: edge
 def _probe_category_wire(category: SignalProbeCategory) -> str:
     return category.value
@@ -117,6 +138,11 @@ def _probe_category_wire(category: SignalProbeCategory) -> str:
 
 # stringly: edge
 def _route_outcome_wire(outcome: RouteOutcome) -> str:
+    return outcome.value
+
+
+# stringly: edge
+def _quick_route_outcome_wire(outcome: QuickRouteOutcome) -> str:
     return outcome.value
 
 
@@ -129,6 +155,8 @@ class SignalProbeResult:
     summary: str = ""
     owner: str = ""
     remediation: str = ""
+    quick_state: QuickPoolState = QuickPoolState.UNKNOWN
+    pool_has_capacity: bool = False
 
 
 @dataclass(frozen=True)
@@ -319,10 +347,111 @@ def _host_is_healthy_for(host: object, wanted: set[str]) -> bool | None:
     return not (isinstance(reason, str) and reason.strip().casefold() in DRAIN_REASONS)
 
 
+def _positive_metric(value: object) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
+# stringly: edge
+def _host_has_immediate_capacity(host: object, wanted: set[str]) -> bool:
+    """True when a healthy matching Dell host can accept a job immediately."""
+    if _host_is_healthy_for(host, wanted) is not True or not isinstance(host, dict):
+        return False
+    host_map = cast(dict[str, object], host)
+    blocked = host_map.get("blocked_reason")
+    if isinstance(blocked, str) and blocked.strip():
+        return False
+    return any(
+        _positive_metric(host_map.get(metric)) for metric in ("idle", "room", "spare")
+    )
+
+
+@dataclass(frozen=True)
+class _RunnerCounts:
+    online: int
+    busy: int
+
+
+def _nonneg_int(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+# stringly: edge
+def _parse_runner_entry(raw_runner: object, wanted: set[str]) -> _RunnerCounts | None:
+    """Return runner counts if entry matches `wanted`, zero if non-matching, or None if malformed."""
+    if not isinstance(raw_runner, dict):
+        return None
+    rmap = cast(dict[str, object], raw_runner)
+    raw_labels = rmap.get("labels")
+    if not isinstance(raw_labels, list):
+        return None
+    parsed_labels: list[str] = []
+    for item in cast(list[object], raw_labels):
+        if not isinstance(item, str):
+            return None
+        parsed_labels.append(item)
+    if not wanted.issubset(lbl.casefold() for lbl in parsed_labels):
+        return _RunnerCounts(0, 0)
+    online = _nonneg_int(rmap.get("online"))
+    busy = _nonneg_int(rmap.get("busy"))
+    if online is None or busy is None:
+        return None
+    return _RunnerCounts(online, busy)
+
+
+# stringly: edge
+def _parse_quick_pool_state(
+    status: object,
+    org: str,
+    quick_labels: Sequence[str] | None,
+) -> QuickPoolState:
+    """Inspect Signal's `orgs.<org>.runners` counts for `forge-quick`."""
+    if not quick_labels or not isinstance(status, dict):
+        return QuickPoolState.UNKNOWN
+    orgs = cast(dict[str, object], status).get("orgs")
+    entry = (
+        cast(dict[str, object], orgs).get(org.casefold())
+        if isinstance(orgs, dict)
+        else None
+    )
+    if (
+        not isinstance(entry, dict)
+        or cast(dict[str, object], entry).get("state") != "ok"
+    ):
+        return QuickPoolState.UNKNOWN
+    runners = cast(dict[str, object], entry).get("runners")
+    if not isinstance(runners, list):
+        return QuickPoolState.UNKNOWN
+    wanted = {label.casefold() for label in quick_labels}
+    total_online = 0
+    total_busy = 0
+    malformed = False
+    for raw_runner in cast(list[object], runners):
+        counts = _parse_runner_entry(raw_runner, wanted)
+        if counts is None:
+            malformed = True
+            continue
+        total_online += counts.online
+        total_busy += counts.busy
+    if total_online == 0:
+        return QuickPoolState.UNKNOWN if malformed else QuickPoolState.OFFLINE
+    return (
+        QuickPoolState.IDLE if total_online > total_busy else QuickPoolState.SATURATED
+    )
+
+
 def diagnose_pool_status(
     status: object,
     org: str,
     labels: list[str],
+    *,
+    quick_labels: Sequence[str] | None = None,
 ) -> SignalProbeResult:
     """Evaluate a decoded Signal status payload into a typed probe result."""
     parsed = _dispatcher_hosts(status, org)
@@ -339,18 +468,27 @@ def diagnose_pool_status(
                 "a valid payload."
             ),
         )
+    quick_state = _parse_quick_pool_state(status, org, quick_labels)
     wanted = {label.casefold() for label in labels}
+    healthy_found = False
+    has_capacity = False
     unknown = False
     for host in parsed.hosts:
         healthy = _host_is_healthy_for(host, wanted)
         if healthy is None:
             unknown = True
         elif healthy:
-            return SignalProbeResult(
-                category=SignalProbeCategory.HEALTHY,
-                http_status=200,
-                summary="online undrained dispatcher matches the pool",
-            )
+            healthy_found = True
+            if _host_has_immediate_capacity(host, wanted):
+                has_capacity = True
+    if healthy_found:
+        return SignalProbeResult(
+            category=SignalProbeCategory.HEALTHY,
+            http_status=200,
+            summary="online undrained dispatcher matches the pool",
+            quick_state=quick_state,
+            pool_has_capacity=has_capacity,
+        )
     if unknown:
         return SignalProbeResult(
             category=SignalProbeCategory.MALFORMED_RESPONSE,
@@ -361,6 +499,7 @@ def diagnose_pool_status(
                 "Inspect Signal /v1/pool host records (labels and age_s fields); "
                 "workflows fall back to hosted until Signal publishes valid host data."
             ),
+            quick_state=quick_state,
         )
     return SignalProbeResult(
         category=SignalProbeCategory.POOL_UNAVAILABLE,
@@ -371,6 +510,7 @@ def diagnose_pool_status(
             "Wait for a matching Dell dispatcher to come online or exit drain; "
             "jobs run on hosted runners in the meantime."
         ),
+        quick_state=quick_state,
     )
 
 
@@ -451,6 +591,7 @@ def probe_signal_status(
     org: str,
     labels: list[str],
     *,
+    quick_labels: Sequence[str] | None = None,
     fetch_status: Callable[[str], object] = fetch_pool_status,
 ) -> SignalProbeResult:
     """Query Signal and classify every transport, HTTP, JSON, or schema outcome."""
@@ -526,7 +667,7 @@ def probe_signal_status(
                 "workflows continue safely on hosted runners meanwhile."
             ),
         )
-    return diagnose_pool_status(payload, org, labels)
+    return diagnose_pool_status(payload, org, labels, quick_labels=quick_labels)
 
 
 @dataclass(frozen=True)
@@ -663,6 +804,52 @@ def _hosted_decision(
     )
 
 
+@dataclass(frozen=True)
+class _QuickSelection:
+    runs_on: str
+    outcome: QuickRouteOutcome
+
+
+def _select_quick_runs_on(
+    quick_labels: list[str] | None,
+    pool_labels: list[str] | None,
+    hosted_json: str,
+    *,
+    probe: SignalProbeResult | None,
+) -> _QuickSelection:
+    """3-tier quick routing: DO forge-quick -> Dell forge-pool -> hosted last resort."""
+    if quick_labels is None:
+        return _QuickSelection(hosted_json, QuickRouteOutcome.HOSTED)
+    quick_json = json.dumps(quick_labels)
+    pool_json = json.dumps(pool_labels) if pool_labels is not None else None
+    if probe is None:
+        return _QuickSelection(quick_json, QuickRouteOutcome.QUICK_DEFAULT)
+    pool_healthy = probe.category is SignalProbeCategory.HEALTHY
+    match probe.quick_state:
+        case QuickPoolState.IDLE:
+            return _QuickSelection(quick_json, QuickRouteOutcome.QUICK_IDLE)
+        case QuickPoolState.SATURATED:
+            if pool_healthy and probe.pool_has_capacity and pool_json is not None:
+                return _QuickSelection(
+                    pool_json, QuickRouteOutcome.QUICK_SATURATED_DELL_FALLBACK
+                )
+            return _QuickSelection(
+                quick_json, QuickRouteOutcome.QUICK_SATURATED_STAY_QUICK
+            )
+        case QuickPoolState.OFFLINE:
+            if pool_healthy and pool_json is not None:
+                return _QuickSelection(
+                    pool_json, QuickRouteOutcome.QUICK_OFFLINE_DELL_FALLBACK
+                )
+            return _QuickSelection(
+                hosted_json, QuickRouteOutcome.QUICK_OFFLINE_HOSTED_LAST_RESORT
+            )
+        case QuickPoolState.UNKNOWN:
+            return _QuickSelection(quick_json, QuickRouteOutcome.QUICK_DEFAULT)
+        case _:
+            _assert_never(probe.quick_state)
+
+
 def _resolve_quick_runs_on(
     env: Mapping[str, str], hosted_json: str, *, fork_pr: bool
 ) -> str:
@@ -695,6 +882,7 @@ def decide_route(
             quick_runs_on=hosted_json,
         )
 
+    quick_labels = _parse_pool_labels(env.get("FORGE_QUICK_LABELS", ""))
     quick_json = _resolve_quick_runs_on(env, hosted_json, fork_pr=False)
 
     if parse_pool_mode(env.get("FORGE_POOL_MODE", "")) is _PoolMode.HOSTED:
@@ -731,7 +919,13 @@ def decide_route(
         or env.get("GITHUB_REPOSITORY_OWNER")
         or ""
     ).strip()
-    probe = probe_signal_status(org, labels, fetch_status=fetch_status)
+    probe = probe_signal_status(
+        org, labels, quick_labels=quick_labels, fetch_status=fetch_status
+    )
+    quick_selection = _select_quick_runs_on(
+        quick_labels, labels, hosted_json, probe=probe
+    )
+    quick_json = quick_selection.runs_on
     probe_outcome = _outcome_for_probe(probe)
     outcome = probe_outcome.outcome
     reason = probe_outcome.detail
@@ -739,7 +933,9 @@ def decide_route(
     if probe.category is SignalProbeCategory.POOL_UNAVAILABLE:
         print(
             f"::notice title=route::No online, undrained dispatcher matches the pool; "
-            f"selected route={selected_hosted}. Restore service: {probe.owner}"
+            f"selected route={selected_hosted} "
+            f"(quick={quick_json}, quick_reason={_quick_route_outcome_wire(quick_selection.outcome)}). "
+            f"Restore service: {probe.owner}"
         )
         return _hosted_decision(
             hosted_json,
@@ -774,7 +970,8 @@ def decide_route(
     selected_pool = f"pool ({pool_json})"
     print(
         f"::notice title=route::An online, undrained dispatcher matches the pool; "
-        f"selected route={selected_pool}"
+        f"selected route={selected_pool} "
+        f"(quick={quick_json}, quick_reason={_quick_route_outcome_wire(quick_selection.outcome)})"
     )
     lease_class = env.get("FORGE_POOL_LEASE_CLASS", "").strip()
     return RouteDecision(

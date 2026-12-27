@@ -139,6 +139,7 @@ class CacheBudgetPlan:
     run_queue_sweep: bool
     run_closed_pr_cleanup: bool
     summary: str
+    run_budget: bool = False
 
     def janitor_holders(self) -> int:
         return int(self.run_ci_pre and self.run_janitor) + int(self.run_queue_sweep)
@@ -147,6 +148,7 @@ class CacheBudgetPlan:
         return (
             OutputEntry("run_ci_pre", _bool_wire(self.run_ci_pre)),
             OutputEntry("run_janitor", _bool_wire(self.run_janitor)),
+            OutputEntry("run_budget", _bool_wire(self.run_budget)),
             OutputEntry("run_queue_sweep", _bool_wire(self.run_queue_sweep)),
             OutputEntry(
                 "run_closed_pr_cleanup", _bool_wire(self.run_closed_pr_cleanup)
@@ -212,6 +214,7 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
             return CacheBudgetPlan(
                 run_ci_pre=True,
                 run_janitor=True,
+                run_budget=True,
                 run_queue_sweep=False,
                 run_closed_pr_cleanup=False,
                 summary="push-feature-branch",
@@ -221,6 +224,7 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
                 return CacheBudgetPlan(
                     run_ci_pre=False,
                     run_janitor=False,
+                    run_budget=False,
                     run_queue_sweep=True,
                     run_closed_pr_cleanup=False,
                     summary="workflow-run-merge-group",
@@ -228,6 +232,7 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
             return CacheBudgetPlan(
                 run_ci_pre=True,
                 run_janitor=True,
+                run_budget=False,
                 run_queue_sweep=False,
                 run_closed_pr_cleanup=False,
                 summary="workflow-run-post-ci",
@@ -236,6 +241,7 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
             return CacheBudgetPlan(
                 run_ci_pre=True,
                 run_janitor=True,
+                run_budget=True,
                 run_queue_sweep=False,
                 run_closed_pr_cleanup=False,
                 summary="schedule",
@@ -246,6 +252,7 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
             return CacheBudgetPlan(
                 run_ci_pre=True,
                 run_janitor=False,
+                run_budget=True,
                 run_queue_sweep=True,
                 run_closed_pr_cleanup=False,
                 summary="workflow-dispatch",
