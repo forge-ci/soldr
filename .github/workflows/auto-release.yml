@@ -1904,8 +1904,13 @@ jobs:
     if: ${{ fromJSON(needs.dev_gate.outputs.plan).run_dev }}
     runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 15
+    # Match production `publish` permissions: immutable-releases on this repo
+    # rejects `POST /releases` with HTTP 403 when job-level `permissions:`
+    # narrows away `attestations: write` / `id-token: write` (soldr#5646).
     permissions:
       contents: write
+      attestations: write
+      id-token: write
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
