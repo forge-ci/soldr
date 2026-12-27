@@ -709,11 +709,12 @@ def test_local_gate_rust_lane_tracks_all_four_wheel_bundle_embedded_python_files
     ):
         assert embedded in rules.keep, f"local-gate.toml missing {embedded} in keep"
         assert rust_attest.is_rust_input(embedded, rules)
-    # Pure docs / workflows / non-embedded Python are excluded from Rust inputs.
+    # Pure docs / workflows / non-embedded Python / root push script are excluded from Rust inputs.
     assert not rust_attest.is_rust_input("docs/notes.md", rules)
     assert not rust_attest.is_rust_input(".github/workflows/ci.yml", rules)
     assert not rust_attest.is_rust_input("src/soldr/__init__.py", rules)
     assert not rust_attest.is_rust_input("tests/test_push_script.py", rules)
+    assert not rust_attest.is_rust_input("push", rules)
     # Rust sources, manifests, and embedded test fixtures always invalidate Rust.
     assert rust_attest.is_rust_input("crates/soldr-cli/src/main.rs", rules)
     assert rust_attest.is_rust_input("Cargo.toml", rules)

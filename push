@@ -65,11 +65,83 @@ def linter_pin(repo_root: Path) -> str:
     return pin[1]
 
 
+def _run_captured_process(
+    argv: Sequence[str],
+    *,
+    timeout: float = 30,
+) -> tuple[int, str]:
+    """Run `argv` capturing stdout via `soldr._process.run_captured` (PY-003),
+    falling back to file-backed capture when `./push` runs standalone."""
+    src_dir = Path(__file__).resolve().parent / "src"
+    if src_dir.is_dir() and str(src_dir) not in sys.path:
+        sys.path.insert(0, str(src_dir))
+    try:
+        from soldr._process import run_captured
+    except ImportError:
+        with (
+            tempfile.TemporaryFile() as out_file,
+            tempfile.TemporaryFile() as err_file,
+        ):
+            proc = subprocess.run(
+                list(argv),
+                stdin=subprocess.DEVNULL,
+                stdout=out_file,
+                stderr=err_file,
+                timeout=timeout,
+                check=False,
+            )
+            out_file.seek(0)
+            return proc.returncode, out_file.read().decode("utf-8", errors="replace")
+    proc = run_captured(
+        list(argv),
+        stdin=subprocess.DEVNULL,
+        capture_stdout=True,
+        capture_stderr=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    return proc.returncode, proc.stdout or ""
+
+
+def _git_out(root: Path, *args: str, timeout: float = 30) -> str | None:
+    try:
+        returncode, stdout = _run_captured_process(
+            ["git", "-C", str(root), *args],
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return stdout.strip() if returncode == 0 else None
+
+
+def _main_repo_parent(
+    repo_root: Path,
+    git: Callable[..., str | None] = _git_out,
+) -> Path | None:
+    """Resolve the parent directory of the main checkout for a linked Git worktree
+    (soldr#5614) so worktrees outside the main repo's parent still locate sibling
+    checkouts like `gh-runner`."""
+    common_dir_raw = git(repo_root, "rev-parse", "--git-common-dir")
+    if not common_dir_raw:
+        return None
+    common_dir = Path(common_dir_raw)
+    if not common_dir.is_absolute():
+        common_dir = repo_root / common_dir
+    resolved_common = common_dir.resolve()
+    main_checkout = (
+        resolved_common.parent if resolved_common.name == ".git" else resolved_common
+    )
+    return main_checkout.parent
+
+
 def find_remote_gate(
     repo_root: Path,
     env: Mapping[str, str],
+    git: Callable[..., str | None] = _git_out,
 ) -> Path | None:
-    """Locate `gh-runner/scripts/remote-gate.py` via `GH_RUNNER_ROOT` or sibling checkout."""
+    """Locate `gh-runner/scripts/remote-gate.py` via `GH_RUNNER_ROOT`, sibling checkout,
+    or the main checkout's sister directory when running in a linked Git worktree."""
     candidates: list[Path] = []
     gh_runner_root = env.get("GH_RUNNER_ROOT", "").strip()
     if gh_runner_root:
@@ -78,21 +150,12 @@ def find_remote_gate(
     for candidate in candidates:
         if candidate.is_file():
             return candidate
+    main_parent = _main_repo_parent(repo_root, git=git)
+    if main_parent is not None:
+        main_sibling = main_parent / "gh-runner" / "scripts" / "remote-gate.py"
+        if main_sibling.is_file():
+            return main_sibling
     return None
-
-
-def _git_out(root: Path, *args: str, timeout: float = 30) -> str | None:
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), *args],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
 
 
 def _snapshot_cache(env: Mapping[str, str]) -> Path:

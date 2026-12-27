@@ -87,7 +87,7 @@ env = ["SOLDR_LINKER"]
 exclude = [
   "docs/**", "*.md", "*.png", "contracts/**", "bench/**", "perf/**", "examples/**",
   "tests/**", "docker/**", "bosn.toml", ".github/**", "ci/**", "tools/**", "scripts/**", ".claude/**",
-  "src/**", "install", "install.sh", "lint", "test", "clean", "package.json", "uv.lock",
+  "src/**", "install", "install.sh", "lint", "push", "test", "clean", "package.json", "uv.lock",
 ]
 keep = [
   "tests/fixtures/**",
