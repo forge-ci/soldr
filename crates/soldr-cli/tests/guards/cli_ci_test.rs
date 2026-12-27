@@ -342,6 +342,18 @@ fn ci_test_prescribes_the_ci_dag_and_exactly_one_nextest_test_compilation() {
         "the prescribed host-validation order is a frozen native-ci contract"
     );
 
+    // soldr#5629: `lint-ci` must stay strictly scan-only (`--ci-only`); bare
+    // `soldr lint` would re-run the entire multi-target Rust + Python lint
+    // suite inside `lint-ci`.
+    let lint_ci = find_stage(&plan, "lint-ci");
+    assert_eq!(lint_ci["domain"], "policy");
+    assert_eq!(lint_ci["executes_compiler"], false);
+    assert_eq!(
+        lint_ci["command"],
+        serde_json::json!(["soldr", "lint", "--ci-only"]),
+        "lint-ci must run scan-only `soldr lint --ci-only`, never full `soldr lint`"
+    );
+
     let nextest_compile = find_stage(&plan, "nextest-compile");
     assert_eq!(nextest_compile["domain"], "stable");
     assert_eq!(

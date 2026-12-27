@@ -93,7 +93,8 @@ pub(crate) fn plan(
     }
     let pyright = &settings.basedpyright;
     if pyright.mode == BasedpyrightMode::All && !duplicates(config, "basedpyright") {
-        let mut args = tool_args("basedpyright", &pyright.version)?;
+        let with_deps = basedpyright_with_deps(root, &pyright.with)?;
+        let mut args = tool_args_with("basedpyright", &pyright.version, &with_deps)?;
         let project = pyright.project.as_ref().map_or_else(
             || {
                 let json = root.join("pyrightconfig.json");
@@ -184,6 +185,14 @@ fn ruff_checks(
 }
 
 fn tool_args(tool: &str, version: &str) -> Result<Vec<String>, SoldrError> {
+    tool_args_with(tool, version, &[])
+}
+
+fn tool_args_with(
+    tool: &str,
+    version: &str,
+    with_deps: &[String],
+) -> Result<Vec<String>, SoldrError> {
     version.parse::<semver::Version>().map_err(|_| {
         SoldrError::Other(format!(
             "lint: python: {tool} requires an exact version, got {version:?}"
@@ -192,8 +201,148 @@ fn tool_args(tool: &str, version: &str) -> Result<Vec<String>, SoldrError> {
     let mut args = ["--no-config", "tool", "run", "--isolated", "--from"]
         .map(String::from)
         .to_vec();
-    args.extend([format!("{tool}=={version}"), tool.into()]);
+    args.push(format!("{tool}=={version}"));
+    for dep in with_deps {
+        args.push("--with".into());
+        args.push(dep.clone());
+    }
+    args.push(tool.into());
     Ok(args)
+}
+
+/// Resolve extra `--with` requirement specs for `basedpyright` (`soldr#5629`).
+///
+/// Precedence:
+/// 1. Explicit `configured` entries from `[workspace.metadata.soldr.lint.python.basedpyright].with`
+///    merged with `[tool.soldr.lint.basedpyright].with` in `pyproject.toml`.
+/// 2. When neither explicit list is declared, lightweight typing/test specs
+///    (`pytest`, `types-*`, `*-stubs`) from `[dependency-groups]` in
+///    `pyproject.toml` so isolated `uv tool run` resolves test/stub imports
+///    without building heavy native dev dependencies.
+fn basedpyright_with_deps(root: &Path, configured: &[String]) -> Result<Vec<String>, SoldrError> {
+    let mut result = Vec::new();
+    let mut explicit = !configured.is_empty();
+    for dep in configured {
+        push_unique_dep(&mut result, dep);
+    }
+
+    let pyproject_path = root.join("pyproject.toml");
+    let Ok(text) = std::fs::read_to_string(&pyproject_path) else {
+        return Ok(result);
+    };
+    let Ok(document) = text.parse::<toml::Table>() else {
+        return Ok(result);
+    };
+
+    if let Some(pyproject_with) = read_pyproject_basedpyright_with(&document, &pyproject_path)? {
+        explicit = true;
+        for dep in pyproject_with {
+            push_unique_dep(&mut result, &dep);
+        }
+    }
+
+    if !explicit {
+        for dep in fallback_dependency_group_typing_deps(&document) {
+            push_unique_dep(&mut result, &dep);
+        }
+    }
+
+    Ok(result)
+}
+
+fn read_pyproject_basedpyright_with(
+    document: &toml::Table,
+    pyproject_path: &Path,
+) -> Result<Option<Vec<String>>, SoldrError> {
+    let Some(with_value) = document
+        .get("tool")
+        .and_then(toml::Value::as_table)
+        .and_then(|tool| tool.get("soldr"))
+        .and_then(toml::Value::as_table)
+        .and_then(|soldr| soldr.get("lint"))
+        .and_then(toml::Value::as_table)
+        .and_then(|lint| lint.get("basedpyright"))
+        .and_then(toml::Value::as_table)
+        .and_then(|bp| bp.get("with"))
+    else {
+        return Ok(None);
+    };
+
+    let Some(entries) = with_value.as_array() else {
+        return Err(SoldrError::InvalidConfiguration {
+            message: format!(
+                "lint: python: [tool.soldr.lint.basedpyright].with in {} must be an array of strings",
+                pyproject_path.display()
+            ),
+        });
+    };
+
+    let mut deps = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(raw) = entry.as_str() else {
+            return Err(SoldrError::InvalidConfiguration {
+                message: format!(
+                    "lint: python: [tool.soldr.lint.basedpyright].with in {} must contain only strings",
+                    pyproject_path.display()
+                ),
+            });
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(SoldrError::InvalidConfiguration {
+                message: format!(
+                    "lint: python: [tool.soldr.lint.basedpyright].with in {} must not contain empty requirement specs",
+                    pyproject_path.display()
+                ),
+            });
+        }
+        deps.push(trimmed.to_string());
+    }
+    Ok(Some(deps))
+}
+
+fn fallback_dependency_group_typing_deps(document: &toml::Table) -> Vec<String> {
+    let Some(groups) = document
+        .get("dependency-groups")
+        .and_then(toml::Value::as_table)
+    else {
+        return Vec::new();
+    };
+    let mut deps = Vec::new();
+    for value in groups.values() {
+        let Some(entries) = value.as_array() else {
+            continue;
+        };
+        for entry in entries {
+            let Some(raw) = entry.as_str() else {
+                continue;
+            };
+            let trimmed = raw.trim();
+            if is_safe_typing_dep(trimmed) {
+                push_unique_dep(&mut deps, trimmed);
+            }
+        }
+    }
+    deps
+}
+
+fn is_safe_typing_dep(spec: &str) -> bool {
+    let name_part = spec
+        .split(['=', '<', '>', '!', '~', ';', '[', ' ', '@'])
+        .next()
+        .unwrap_or("");
+    if name_part.is_empty() {
+        return false;
+    }
+    let normalized = name_part.to_ascii_lowercase().replace(['_', '.'], "-");
+    normalized == "pytest" || normalized.starts_with("types-") || normalized.ends_with("-stubs")
+}
+
+fn push_unique_dep(target: &mut Vec<String>, dep: &str) {
+    let trimmed = dep.trim();
+    if !trimmed.is_empty() && !target.iter().any(|existing| existing == trimmed) {
+        target.push(trimmed.to_string());
+    }
 }
 
 fn path_arg(path: &Path) -> Result<String, SoldrError> {
@@ -272,5 +421,88 @@ mod tests {
         assert_eq!(basedpyright_threads_for_cpus(4), 4);
         assert_eq!(basedpyright_threads_for_cpus(8), 8);
         assert_eq!(basedpyright_threads_for_cpus(32), 8);
+    }
+
+    #[test]
+    fn tool_args_with_places_with_flags_before_executable() {
+        let args = tool_args_with(
+            "basedpyright",
+            "1.40.0",
+            &["pytest>=8.0".into(), "types-PyYAML".into()],
+        )
+        .expect("valid tool args");
+        assert_eq!(
+            args,
+            vec![
+                "--no-config",
+                "tool",
+                "run",
+                "--isolated",
+                "--from",
+                "basedpyright==1.40.0",
+                "--with",
+                "pytest>=8.0",
+                "--with",
+                "types-PyYAML",
+                "basedpyright",
+            ]
+        );
+    }
+
+    #[test]
+    fn basedpyright_with_deps_reads_explicit_pyproject_and_rejects_invalid() {
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
+        std::fs::write(
+            root.path().join("pyproject.toml"),
+            "[dependency-groups]\ndev = [\"pytest>=8.0\", \"types-PyYAML\", \"matplotlib>=3.10\"]\n\
+             [tool.soldr.lint.basedpyright]\nwith = [\"types-requests\"]\n",
+        )
+        .expect("write pyproject");
+        let deps = basedpyright_with_deps(root.path(), &[]).expect("explicit deps");
+        assert_eq!(deps, vec!["types-requests"]);
+
+        let merged = basedpyright_with_deps(
+            root.path(),
+            &["pytest>=8.0".into(), "types-requests".into()],
+        )
+        .expect("merged deps");
+        assert_eq!(merged, vec!["pytest>=8.0", "types-requests"]);
+
+        std::fs::write(
+            root.path().join("pyproject.toml"),
+            "[tool.soldr.lint.basedpyright]\nwith = \"pytest\"\n",
+        )
+        .expect("write bad pyproject");
+        let err = basedpyright_with_deps(root.path(), &[]).expect_err("must reject string");
+        assert!(
+            matches!(err, SoldrError::InvalidConfiguration { .. }),
+            "expected InvalidConfiguration, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn basedpyright_with_deps_falls_back_to_safe_typing_deps_from_dependency_groups() {
+        let root = kernal_api::fs::TemporaryDirectory::new().expect("temp dir");
+        std::fs::write(
+            root.path().join("pyproject.toml"),
+            "[dependency-groups]\ndev = [\n\
+             \"soldr-maturin==1.14.1.post1\",\n\
+             \"pillow==11.3.0\",\n\
+             \"pytest>=8.0\",\n\
+             \"pytest-xdist>=3.0\",\n\
+             \"PyYAML>=6.0,<7\",\n\
+             \"types-PyYAML>=6.0,<7\",\n\
+             \"django-stubs>=5.0\",\n\
+             \"ruff>=0.12,<0.13\",\n\
+             \"basedpyright==1.40.0\",\n\
+             \"matplotlib>=3.10,<4\",\n\
+             ]\n",
+        )
+        .expect("write pyproject");
+        let deps = basedpyright_with_deps(root.path(), &[]).expect("fallback deps");
+        assert_eq!(
+            deps,
+            vec!["pytest>=8.0", "types-PyYAML>=6.0,<7", "django-stubs>=5.0"]
+        );
     }
 }

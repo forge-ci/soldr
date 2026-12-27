@@ -181,3 +181,7 @@ include = ["src", "tests", ".github/scripts", ".github/actions", "ci", "tools", 
 exclude = ["_vender", "target", ".venv", ".git", "**/__pycache__", "**/node_modules", "**/__editable__.*"]
 extraPaths = ["src", "ci", ".github/scripts", ".github/actions/setup-soldr", "bench"]
 executionEnvironments = [{ root = "src", pythonVersion = "3.10" }]
+
+[tool.soldr.lint.basedpyright]
+# Keep `soldr lint python` in lockstep with `ci/local_gate.py` and `lint_attest_steps.rs` (soldr#5629).
+with = ["pytest>=8.0", "PyYAML", "types-PyYAML"]

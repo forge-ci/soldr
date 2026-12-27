@@ -805,6 +805,83 @@ fn python_lint_checks_and_repairs_real_fixtures() {
 }
 
 #[test]
+fn python_lint_passes_basedpyright_with_deps_from_pyproject() {
+    let root = kernal_api::fs::TemporaryDirectory::new().expect("fixture root");
+    fs::create_dir_all(root.path().join(".git")).expect("Git worktree marker");
+    fs::write(
+        root.path().join("test_fixture.py"),
+        "import pytest\nimport yaml\n\n\ndef test_ok() -> None:\n    assert pytest is not None\n    assert yaml.safe_load(\"a: 1\") == {\"a\": 1}\n",
+    )
+    .expect("source");
+    let log_path = root.path().join("uv.log");
+    let uv = fake_script_path(root.path(), "uv");
+    let script = if matches!(
+        soldr_platform::host::facts::os(),
+        soldr_platform::host::facts::HostOs::Windows
+    ) {
+        format!(
+            "@echo off\necho %*>> \"{}\"\nexit /b 0\n",
+            log_path.display()
+        )
+    } else {
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n",
+            log_path.display()
+        )
+    };
+    write_fake_script(&uv, &script);
+
+    let run_python_lint = || {
+        let _ = fs::remove_file(&log_path);
+        let output = isolated_soldr_command()
+            .args(["--no-cache", "lint", "python"])
+            .current_dir(root.path())
+            .env_remove_key(soldr_cli::core::EnvKey::Ci)
+            .env_key(soldr_cli::core::EnvKey::Path, prepend_to_path(root.path()))
+            .output()
+            .expect("run Python lint");
+        assert!(output.status.success(), "{output:?}");
+        fs::read_to_string(&log_path).expect("uv log")
+    };
+
+    // Case 1: explicit `[tool.soldr.lint.basedpyright].with` propagates every `--with` dep.
+    fs::write(
+        root.path().join("pyproject.toml"),
+        "[tool.ruff]\nline-length = 88\n\
+         [tool.basedpyright]\ntypeCheckingMode = \"basic\"\n\
+         [tool.soldr.lint.basedpyright]\nwith = [\"pytest>=8.0\", \"PyYAML\", \"types-PyYAML\"]\n",
+    )
+    .expect("pyproject with explicit basedpyright deps");
+    let explicit_log = run_python_lint();
+    assert!(
+        explicit_log.contains(
+            "tool run --isolated --from basedpyright==1.40.0 --with pytest>=8.0 --with PyYAML --with types-PyYAML basedpyright --threads"
+        ),
+        "expected explicit basedpyright --with deps in uv log:\n{explicit_log}"
+    );
+
+    // Case 2: fallback extracts lightweight typing/test deps from `[dependency-groups]`
+    // while omitting heavy packages like `matplotlib` or `soldr-maturin`.
+    fs::write(
+        root.path().join("pyproject.toml"),
+        "[dependency-groups]\ndev = [\"soldr-maturin==1.14.1.post1\", \"pytest>=8.0\", \"types-PyYAML>=6.0,<7\", \"matplotlib>=3.10\"]\n\
+         [tool.basedpyright]\ntypeCheckingMode = \"basic\"\n",
+    )
+    .expect("pyproject with dependency-groups fallback");
+    let fallback_log = run_python_lint();
+    assert!(
+        fallback_log.contains(
+            "tool run --isolated --from basedpyright==1.40.0 --with pytest>=8.0 --with types-PyYAML>=6.0,<7 basedpyright --threads"
+        ),
+        "expected fallback basedpyright --with deps in uv log:\n{fallback_log}"
+    );
+    assert!(
+        !fallback_log.contains("matplotlib") && !fallback_log.contains("soldr-maturin"),
+        "heavy dev dependencies must not be passed to isolated basedpyright:\n{fallback_log}"
+    );
+}
+
+#[test]
 fn python_lint_detects_the_root_and_honors_opt_outs() {
     let root = kernal_api::fs::TemporaryDirectory::new().expect("fixture root");
     let nested = root.path().join("python");
