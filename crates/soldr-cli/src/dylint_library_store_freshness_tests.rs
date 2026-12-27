@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::dylint_library_store::{
-    link_libraries_dir, prepare_nested_library_target_args, seed, share_library_build,
+    link_libraries_dir, prepare_nested_library_build, seed, share_library_build,
 };
 
 fn write_lint_crate(root: &Path, pkg_name: &str, lib_name: Option<&str>, body: &str, mtime: i64) {
@@ -137,9 +137,9 @@ fn divergent_worktree_with_older_mtime_invalidates_stale_so_and_fingerprints_whi
     link_libraries_dir(&target_c, &store).unwrap();
     seed::record_libraries(&store, &[PathBuf::from("dylints/soldr_dylints")]).unwrap();
 
-    // Worktree A builds and records its digest + outputs.
+    // Worktree A builds and commits its post-build freshness stamp after outputs land.
     let args_a = nested_build_args(&lint_a, &target_a, "soldr_dylints-1111111111111111");
-    let rewritten_a = prepare_nested_library_target_args(&paths, &args_a, true)
+    let (rewritten_a, guard_a) = prepare_nested_library_build(&paths, &args_a, true)
         .expect("worktree A variant must alias to canonical dir");
     let canonical_dir = PathBuf::from(&rewritten_a[5]);
     populate_fake_compiled_outputs(
@@ -149,12 +149,19 @@ fn divergent_worktree_with_older_mtime_invalidates_stale_so_and_fingerprints_whi
         b"wt-a",
         2_000,
     );
+    assert_eq!(
+        guard_a.commit_freshness_stamps(),
+        1,
+        "post-build stamp must succeed once cdylib is present"
+    );
+    drop(guard_a);
 
     // Worktree C has byte-identical sources to A (even with an older mtime):
     // must keep 100% cache hit without invalidating anything.
     let args_c = nested_build_args(&lint_c, &target_c, "soldr_dylints-3333333333333333");
-    prepare_nested_library_target_args(&paths, &args_c, true)
+    let (_, guard_c) = prepare_nested_library_build(&paths, &args_c, true)
         .expect("worktree C variant must alias to canonical dir");
+    drop(guard_c);
     assert_eq!(
         std::fs::read(canonical_dir.join("release/libsoldr_dylints.so")).unwrap(),
         b"wt-a",
@@ -170,8 +177,9 @@ fn divergent_worktree_with_older_mtime_invalidates_stale_so_and_fingerprints_whi
     // Worktree B has DIFFERENT sources with an OLDER mtime: must invalidate A's
     // stale fingerprints and `.so` outputs while leaving dependencies untouched.
     let args_b = nested_build_args(&lint_b, &target_b, "soldr_dylints-2222222222222222");
-    prepare_nested_library_target_args(&paths, &args_b, true)
+    let (_, guard_b) = prepare_nested_library_build(&paths, &args_b, true)
         .expect("worktree B variant must alias to canonical dir");
+    drop(guard_b);
 
     let release = canonical_dir.join("release");
     for stale in [
@@ -209,6 +217,7 @@ fn divergent_worktree_with_older_mtime_invalidates_stale_so_and_fingerprints_whi
 /// building, and never mutates outputs on `--no-build` runs.
 #[test]
 fn share_library_build_tracks_local_path_deps_and_respects_no_build() {
+    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
 
@@ -337,8 +346,9 @@ fn invalidation_never_follows_symlinks_into_external_dirs() {
         "--manifest-path".to_string(),
         lint_dir.join("Cargo.toml").to_string_lossy().into_owned(),
     ];
-    let outcome = reconcile_nested_build(&target_dir, &args);
+    let (outcome, stamp) = reconcile_nested_build(&target_dir, &args);
     assert_eq!(outcome, ReconcileOutcome::Invalidated);
+    assert!(stamp.is_some());
     assert!(
         sentinel.is_file(),
         "external file behind symlinked fingerprint dir must never be deleted"
@@ -406,10 +416,12 @@ fn real_cargo_build_rebuilds_when_older_worktree_replaces_newer_sibling() {
         );
     };
 
-    // 1. Worktree A builds first.
+    // 1. Worktree A builds first and stamps freshness post-build.
     let args_a = nested_build_args(&lint_a, &target_a, "tiny_lint-1111111111111111");
-    let rewritten_a = prepare_nested_library_target_args(&paths, &args_a, true).unwrap();
+    let (rewritten_a, guard_a) = prepare_nested_library_build(&paths, &args_a, true).unwrap();
     run_cargo(&lint_a.join("Cargo.toml"), &rewritten_a[5]);
+    assert_eq!(guard_a.commit_freshness_stamps(), 1);
+    drop(guard_a);
 
     let cdylib_path = PathBuf::from(&rewritten_a[5]).join("release").join(format!(
         "{}tiny_lint{}",
@@ -426,9 +438,11 @@ fn real_cargo_build_rebuilds_when_older_worktree_replaces_newer_sibling() {
 
     // 2. Worktree B (older mtime!) builds into the same aliased canonical dir.
     let args_b = nested_build_args(&lint_b, &target_b, "tiny_lint-2222222222222222");
-    let rewritten_b = prepare_nested_library_target_args(&paths, &args_b, true).unwrap();
+    let (rewritten_b, guard_b) = prepare_nested_library_build(&paths, &args_b, true).unwrap();
     assert_eq!(rewritten_b[5], rewritten_a[5]);
     run_cargo(&lint_b.join("Cargo.toml"), &rewritten_b[5]);
+    assert_eq!(guard_b.commit_freshness_stamps(), 1);
+    drop(guard_b);
 
     let bytes_b = std::fs::read(&cdylib_path).unwrap();
     assert!(
@@ -443,4 +457,148 @@ fn real_cargo_build_rebuilds_when_older_worktree_replaces_newer_sibling() {
             .any(|w| w == b"SOLDR_WT_A_SENTINEL_5642"),
         "worktree B build must not retain worktree A sentinel"
     );
+}
+
+/// soldr#5667 (DY-01): `reconcile_target_dir` must NOT write
+/// `.soldr-source-digest-<pkg>` pre-build. A failed/aborted build leaves no
+/// marker, so the next run never observes a false `ReconcileOutcome::Fresh`,
+/// and `commit_if_artifact_present` refuses to stamp until a compiled cdylib
+/// exists on disk.
+#[test]
+fn failed_or_aborted_build_never_leaves_false_fresh_digest_marker() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let lint_dir = tmp.path().join("dylints/abort_lint");
+    write_lint_crate(&lint_dir, "abort_lint", None, "// v1\n", 1_000);
+
+    let target_dir = tmp.path().join("store/abort_lint");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let marker = target_dir.join(".soldr-source-digest-abort_lint");
+    let args = vec![
+        "build".to_string(),
+        "--release".to_string(),
+        "--manifest-path".to_string(),
+        lint_dir.join("Cargo.toml").to_string_lossy().into_owned(),
+    ];
+
+    // Pre-build reconcile invalidates and must NOT stamp the digest marker.
+    let (outcome_1, stamp_1) = reconcile_nested_build(&target_dir, &args);
+    assert_eq!(outcome_1, ReconcileOutcome::Invalidated);
+    let stamp_1 = stamp_1.expect("invalidated reconcile must return a pending post-build stamp");
+    assert!(
+        !marker.exists(),
+        "digest marker must not be written before Cargo succeeds"
+    );
+
+    // Simulate an aborted/failed build: marker is still absent, and calling
+    // commit without any built `.so`/`.dylib`/`.dll` must refuse to stamp.
+    assert!(
+        !stamp_1.commit_if_artifact_present(),
+        "must not stamp digest when no compiled cdylib artifact exists"
+    );
+    assert!(!marker.exists());
+
+    // Subsequent reconcile after aborted build must still trigger Invalidated
+    // (never a false Fresh).
+    let (outcome_2, stamp_2) = reconcile_nested_build(&target_dir, &args);
+    assert_eq!(outcome_2, ReconcileOutcome::Invalidated);
+    let stamp_2 = stamp_2.expect("subsequent reconcile after failed build must stay pending");
+
+    // Once Cargo produces the cdylib, post-build stamp succeeds and the next
+    // reconcile reports Fresh.
+    populate_fake_compiled_outputs(&target_dir, "abort_lint", "abort_lint", b"v1", 2_000);
+    assert!(
+        stamp_2.commit_if_artifact_present(),
+        "post-build stamp must succeed when compiled cdylib is present"
+    );
+    assert!(marker.is_file());
+
+    let (outcome_3, stamp_3) = reconcile_nested_build(&target_dir, &args);
+    assert_eq!(outcome_3, ReconcileOutcome::Fresh);
+    assert!(stamp_3.is_none());
+
+    // If the compiled cdylib is deleted while the marker remains, reconcile
+    // must still detect the missing artifact and refuse Fresh.
+    std::fs::remove_file(target_dir.join("release/libabort_lint.so")).unwrap();
+    std::fs::remove_file(
+        target_dir.join("release/libabort_lint@nightly-2026-11-13-x86_64-unknown-linux-gnu.so"),
+    )
+    .unwrap();
+    let (outcome_4, stamp_4) = reconcile_nested_build(&target_dir, &args);
+    assert_eq!(outcome_4, ReconcileOutcome::Invalidated);
+    assert!(stamp_4.is_some());
+    assert!(!marker.exists());
+}
+
+/// soldr#5667 (DY-01): `prepare_nested_library_build` acquires the per-store
+/// lock (`gc::lock_key(&store)`) around aliasing + `reconcile_nested_build` +
+/// the Cargo build so a concurrent worktree blocks until the build guard drops
+/// instead of unlinking `fingerprint/*` or `.so` outputs mid-compile.
+#[test]
+fn nested_library_build_holds_per_store_lock_across_reconcile_and_build() {
+    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let _clear_marker = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintBuildingLibraries);
+    let _clear_handoff = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrDylintLibraryHandoff);
+
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let store = paths
+        .root
+        .join("dylint/libraries/nightly-2026-11-13-x86_64-unknown-linux-gnu-bbbbbbbbbbbbbbbb");
+
+    let wt_a = tmp.path().join("wt-a");
+    let wt_b = tmp.path().join("wt-b");
+    let lint_a = wt_a.join("dylints/lock_lint");
+    let lint_b = wt_b.join("dylints/lock_lint");
+    write_lint_crate(&lint_a, "lock_lint", None, "// wt A\n", 1_000);
+    write_lint_crate(&lint_b, "lock_lint", None, "// wt B\n", 1_000);
+
+    let target_a = wt_a.join("target");
+    let target_b = wt_b.join("target");
+    if link_libraries_dir(&target_a, &store).is_err() {
+        return; // host cannot create directory links (unprivileged Windows)
+    }
+    link_libraries_dir(&target_b, &store).unwrap();
+    seed::record_libraries(&store, &[PathBuf::from("dylints/lock_lint")]).unwrap();
+
+    let args_a = nested_build_args(&lint_a, &target_a, "lock_lint-1111111111111111");
+    let args_b = nested_build_args(&lint_b, &target_b, "lock_lint-2222222222222222");
+
+    let (rewritten_a, guard_a) = prepare_nested_library_build(&paths, &args_a, true)
+        .expect("worktree A must acquire per-store lock");
+    let canonical_dir = PathBuf::from(&rewritten_a[5]);
+    populate_fake_compiled_outputs(&canonical_dir, "lock_lint", "lock_lint", b"wt-a", 2_000);
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let paths_b = crate::core::SoldrPaths::with_root(tmp.path().join("soldr"));
+    let waiter = std::thread::spawn(move || {
+        ready_tx.send(()).unwrap();
+        let started = std::time::Instant::now();
+        let (_, guard_b) = prepare_nested_library_build(&paths_b, &args_b, true)
+            .expect("worktree B must proceed after worktree A drops lock");
+        drop(guard_b);
+        started.elapsed()
+    });
+
+    ready_rx.recv().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert!(
+        !waiter.is_finished(),
+        "concurrent nested build must wait for per-store lock while guard_a is held"
+    );
+    assert!(
+        canonical_dir.join("release/liblock_lint.so").is_file(),
+        "sibling worktree must not unlink outputs while worktree A holds build lock"
+    );
+
+    assert_eq!(guard_a.commit_freshness_stamps(), 1);
+    drop(guard_a);
+
+    let waited = waiter.join().unwrap();
+    assert!(
+        waited >= std::time::Duration::from_millis(150),
+        "contender waited only {waited:?}"
+    );
+    // Once worktree B acquired the lock after A dropped it, B invalidated A's
+    // divergent outputs cleanly.
+    assert!(!canonical_dir.join("release/liblock_lint.so").exists());
 }

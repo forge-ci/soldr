@@ -108,3 +108,97 @@ pub(super) fn restore_variant(variant_path: &Path, parked: &Path) {
         ),
     }
 }
+
+enum LinkWalkSegment {
+    Normal(std::ffi::OsString),
+    Parent,
+}
+
+/// Walk `start_link` component-by-component under `canonical_parent` with a
+/// bounded hop cap. Returns `true` only when every resolved hop is relative,
+/// stays inside `canonical_parent`, avoids non-`NotFound` metadata errors, and
+/// terminates within the hop limit.
+pub(super) fn is_strictly_internal_link_chain(canonical_parent: &Path, start_link: &Path) -> bool {
+    const MAX_HOPS: usize = 16;
+    let Ok(initial_rel) = start_link.strip_prefix(canonical_parent) else {
+        return false;
+    };
+    let mut pending = std::collections::VecDeque::new();
+    for component in initial_rel.components() {
+        match component {
+            std::path::Component::Normal(part) => {
+                pending.push_back(LinkWalkSegment::Normal(part.to_os_string()));
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => return false,
+        }
+    }
+    if pending.is_empty() {
+        return false;
+    }
+
+    let mut resolved_parts: Vec<std::ffi::OsString> = Vec::new();
+    let mut missing_depth = 0usize;
+    let mut hops = 0usize;
+
+    while let Some(segment) = pending.pop_front() {
+        match segment {
+            LinkWalkSegment::Parent => {
+                if resolved_parts.pop().is_none() {
+                    return false;
+                }
+                missing_depth = missing_depth.saturating_sub(1);
+            }
+            LinkWalkSegment::Normal(part) => {
+                resolved_parts.push(part);
+                if missing_depth > 0 {
+                    missing_depth += 1;
+                    continue;
+                }
+                let mut current = canonical_parent.to_path_buf();
+                for segment in &resolved_parts {
+                    current.push(segment);
+                }
+                match std::fs::symlink_metadata(&current) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        missing_depth = 1;
+                    }
+                    Err(_) => return false,
+                    Ok(meta) if crate::platform::fs::links::is_link_or_reparse(&meta) => {
+                        hops += 1;
+                        if hops > MAX_HOPS {
+                            return false;
+                        }
+                        let Ok(raw_target) = std::fs::read_link(&current) else {
+                            return false;
+                        };
+                        resolved_parts.pop();
+                        let mut target_segments = Vec::new();
+                        for component in raw_target.components() {
+                            match component {
+                                std::path::Component::Normal(part) => {
+                                    target_segments
+                                        .push(LinkWalkSegment::Normal(part.to_os_string()));
+                                }
+                                std::path::Component::CurDir => {}
+                                std::path::Component::ParentDir => {
+                                    target_segments.push(LinkWalkSegment::Parent);
+                                }
+                                std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                                    return false
+                                }
+                            }
+                        }
+                        for next in target_segments.into_iter().rev() {
+                            pending.push_front(next);
+                        }
+                    }
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
+    true
+}

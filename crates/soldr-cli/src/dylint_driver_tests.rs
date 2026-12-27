@@ -763,6 +763,100 @@ fn timed_out_probe_verdict_never_evicts_cached_driver() {
 }
 
 #[test]
+fn toolchain_environment_unavailable_verdict_never_evicts_or_escalates() {
+    assert!(!should_evict_cached_driver(
+        DriverProbeVerdict::ToolchainEnvironmentUnavailable
+    ));
+    assert!(!local_build_fallback_applies(
+        DriverProbeVerdict::ToolchainEnvironmentUnavailable
+    ));
+
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let cached_dir = paths.bin.join("dylint-driver-6.6.0-nightly-2026-11-13");
+    std::fs::create_dir_all(&cached_dir).unwrap();
+    std::fs::write(cached_dir.join("dylint-driver"), b"healthy-driver").unwrap();
+    let probe_err = SoldrError::Other(
+        "failed to resolve rustc via rustup: error: 'rustc' is not installed for the toolchain"
+            .into(),
+    );
+
+    assert!(
+        !evict_cached_driver_if_unusable(
+            &paths,
+            crate::fetch::DylintDriverVersion::new(6, 6, 0),
+            "nightly-2026-11-13-x86_64-unknown-linux-gnu",
+            DriverProbeVerdict::ToolchainEnvironmentUnavailable,
+            &probe_err,
+        ),
+        "missing-rustc probe error must never evict a healthy cached driver"
+    );
+    assert!(
+        cached_dir.join("dylint-driver").is_file(),
+        "healthy cached driver binary must remain intact when rustc is missing"
+    );
+}
+
+#[test]
+fn missing_rustc_during_driver_probe_returns_env_unavailable_and_preserves_healthy_driver() {
+    if is_windows() {
+        return;
+    }
+    let _g = ENV_LOCK.lock();
+    let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+    let plan = sample_plan();
+    let _unset_driver = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);
+    let _unset_dylint_home = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintHome);
+    let _unset_rustc = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrTestRustcBin);
+    let _unset_real_rustc = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrRealRustc);
+    let _disable_bin_cache =
+        crate::EnvVarGuard::set(crate::core::EnvKey::SoldrToolchainBinCache, "off");
+    let _rustup_home =
+        crate::EnvVarGuard::set(crate::core::EnvKey::RustupHome, temp.path().join("rustup"));
+
+    let fake_rustup = temp.path().join("fake-rustup");
+    std::fs::write(
+        &fake_rustup,
+        "#!/bin/sh\necho \"error: 'rustc' is not installed for the toolchain\" >&2\nexit 1\n",
+    )
+    .unwrap();
+    crate::platform::fs::permissions::make_executable(&fake_rustup).unwrap();
+    let _rustup_bin =
+        crate::EnvVarGuard::set(crate::core::EnvKey::SoldrTestRustupBin, &fake_rustup);
+
+    // Place a healthy driver binary in the expected driver dir AND in paths.bin.
+    let driver_dir = sample_driver_dir(&paths, &plan);
+    std::fs::create_dir_all(&driver_dir).unwrap();
+    let driver = driver_dir.join("dylint-driver");
+    std::fs::write(&driver, "#!/bin/sh\necho 'dylint-driver 6.6.0'\n").unwrap();
+    crate::platform::fs::permissions::make_executable(&driver).unwrap();
+    let cached_bin_dir = paths.bin.join(format!(
+        "dylint-driver-{}-{}",
+        pinned_version(),
+        plan.channel
+    ));
+    std::fs::create_dir_all(&cached_bin_dir).unwrap();
+    std::fs::write(cached_bin_dir.join("dylint-driver"), b"healthy-driver").unwrap();
+
+    let (verdict, error) = probe_prebuilt_driver(&plan, &paths)
+        .expect_err("missing rustc must fail runtime env setup");
+    assert_eq!(
+        verdict,
+        DriverProbeVerdict::ToolchainEnvironmentUnavailable,
+        "missing rustc must classify as ToolchainEnvironmentUnavailable, not NoUsableDriver: {error}"
+    );
+    assert!(
+        !evict_cached_driver_if_unusable(&paths, pinned_version(), &plan.channel, verdict, &error),
+        "must not evict healthy cached driver on missing rustc"
+    );
+    assert!(
+        driver.is_file() && cached_bin_dir.join("dylint-driver").is_file(),
+        "healthy driver binaries must survive a missing-rustc probe"
+    );
+}
+
+#[test]
 fn absent_driver_probes_as_no_usable_driver() {
     let _g = ENV_LOCK.lock();
     let _unset = crate::EnvVarGuard::remove(crate::core::EnvKey::DylintDriverPath);

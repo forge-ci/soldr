@@ -459,8 +459,26 @@ fn plan_from_environment_identity(
 fn plan_from_installed_explicit_nightly(
     channel: &str,
 ) -> Result<Option<DylintToolchainPlan>, SoldrError> {
-    let manager_home = crate::dylint_rustup_home::dylint_rustup_home()?;
-    match dylint_toolchain_readiness_at(&manager_home, channel) {
+    let home = crate::dylint_rustup_home::dylint_rustup_home()?;
+    plan_from_installed_explicit_nightly_at(&home, channel)
+}
+
+fn plan_from_installed_explicit_nightly_at(
+    manager_home: &Path,
+    channel: &str,
+) -> Result<Option<DylintToolchainPlan>, SoldrError> {
+    crate::dylint_target::with_dylint_rustup_lock(
+        manager_home,
+        &format!("check explicit Dylint toolchain {channel}"),
+        |guard| plan_from_installed_explicit_nightly_locked(guard.home(), channel),
+    )
+}
+
+fn plan_from_installed_explicit_nightly_locked(
+    manager_home: &Path,
+    channel: &str,
+) -> Result<Option<DylintToolchainPlan>, SoldrError> {
+    match dylint_toolchain_readiness_at(manager_home, channel) {
         DylintToolchainReadiness::Missing => return Ok(None),
         DylintToolchainReadiness::Partial {
             qualified,
@@ -476,8 +494,8 @@ fn plan_from_installed_explicit_nightly(
     if resolve_toolchain_binary_for_channel(concat!("rust", "c"), Some(channel)).is_err() {
         return Ok(None);
     }
-    let (compiler_release, compiler_commit) = observe_compiler(channel)?;
-    let identity = NightlyIdentity::from_observed(channel, compiler_release, compiler_commit)?;
+    let (release, commit) = observe_compiler(channel)?;
+    let identity = NightlyIdentity::from_observed(channel, release, commit)?;
     Ok(Some(DylintToolchainPlan::identity(
         channel.to_string(),
         identity.rustc_release,
@@ -486,24 +504,22 @@ fn plan_from_installed_explicit_nightly(
 }
 
 fn install_and_observe_explicit_nightly(channel: &str) -> Result<DylintToolchainPlan, SoldrError> {
-    if resolve_toolchain_binary_for_channel(concat!("rust", "c"), Some(channel)).is_err() {
-        let home = crate::dylint_rustup_home::dylint_rustup_home()?;
-        let code = crate::dylint_target::with_dylint_rustup_lock(
-            &home,
-            &format!("install explicit Dylint toolchain {channel}"),
-            |guard| crate::toolchain_lower::install_dylint_toolchain(guard, channel),
-        )?;
-        if code != 0 {
-            return Err(SoldrError::Other(format!(
-                "rustup failed to install {channel} (exit {code})"
-            )));
-        }
-    }
-    plan_from_installed_explicit_nightly(channel)?.ok_or_else(|| {
-        SoldrError::Other(format!(
-            "installed explicit Dylint toolchain `{channel}` could not be resolved"
-        ))
-    })
+    let home = crate::dylint_rustup_home::dylint_rustup_home()?;
+    crate::dylint_target::with_dylint_rustup_lock(
+        &home,
+        &format!("install explicit Dylint toolchain {channel}"),
+        |guard| {
+            let locked_home = guard.home();
+            ensure_dylint_toolchain_ready_at(locked_home, channel, || {
+                crate::toolchain_lower::install_dylint_toolchain(guard, channel)
+            })?;
+            plan_from_installed_explicit_nightly_locked(locked_home, channel)?.ok_or_else(|| {
+                SoldrError::Other(format!(
+                    "installed explicit Dylint toolchain `{channel}` could not be resolved"
+                ))
+            })
+        },
+    )
 }
 
 /// Active nested Dylint scope stamped by a parent `soldr cargo dylint` (soldr#4537).
@@ -536,8 +552,7 @@ pub(crate) fn prepare_resolved(
         == Some(prepared_identity.as_str());
     let mut observed_host = None;
     if !inherited {
-        ensure_installed(&plan)?;
-        observed_host = Some(verify_installed_identity_and_host(&plan)?);
+        observed_host = Some(ensure_installed_and_verify(&plan)?);
     }
     // An inherited identity covers the toolchain but does not guarantee that
     // the marker exists in this invocation's cache root.
@@ -674,13 +689,6 @@ fn parse_marker_identity(line: &str) -> Option<DylintToolchainPlan> {
     ))
 }
 
-/// Cheap on-disk sanity check standing in for a `rustup component list`
-/// subprocess: does `rustup_home/toolchains/` contain a directory for
-/// `channel`? Tries the exact `<channel>-<host triple>` name first (the
-/// standard rustup toolchain directory naming); falls back to accepting
-/// any directory whose name starts with `<channel>-` if the host triple
-/// cannot be determined, so an unusual host doesn't spuriously miss a
-/// perfectly good warm cache.
 fn plan_from_configured_environment() -> Result<Option<DylintToolchainPlan>, SoldrError> {
     let values = (
         non_empty_env(crate::core::EnvKey::SoldrDylintConfiguredToolchain),
@@ -689,13 +697,12 @@ fn plan_from_configured_environment() -> Result<Option<DylintToolchainPlan>, Sol
     );
     match values {
         (None, None, None) => Ok(None),
-        (Some(channel), Some(compiler_release), Some(compiler_commit)) => {
-            let identity =
-                NightlyIdentity::from_observed(&channel, compiler_release, compiler_commit)?;
+        (Some(channel), Some(release), Some(commit)) => {
+            let id = NightlyIdentity::from_observed(&channel, release, commit)?;
             Ok(Some(DylintToolchainPlan::identity(
                 channel,
-                identity.rustc_release,
-                identity.rustc_commit_hash,
+                id.rustc_release,
+                id.rustc_commit_hash,
             )))
         }
         _ => Err(SoldrError::Other(
@@ -705,24 +712,18 @@ fn plan_from_configured_environment() -> Result<Option<DylintToolchainPlan>, Sol
 }
 
 fn plan_from_retained_environment(channel: &str) -> Result<DylintToolchainPlan, SoldrError> {
-    match (
+    let (release, commit) = match (
         non_empty_env(crate::core::EnvKey::SoldrDylintRustcRelease),
         non_empty_env(crate::core::EnvKey::SoldrDylintRustcCommitHash),
     ) {
-        (Some(compiler_release), Some(compiler_commit)) => Ok(DylintToolchainPlan::identity(
-            channel.to_string(),
-            compiler_release,
-            compiler_commit,
-        )),
-        _ => {
-            let (compiler_release, compiler_commit) = observe_compiler(channel)?;
-            Ok(DylintToolchainPlan::identity(
-                channel.to_string(),
-                compiler_release,
-                compiler_commit,
-            ))
-        }
-    }
+        (Some(release), Some(commit)) => (release, commit),
+        _ => observe_compiler(channel)?,
+    };
+    Ok(DylintToolchainPlan::identity(
+        channel.to_string(),
+        release,
+        commit,
+    ))
 }
 
 fn requested_rust_version(requested_channel: Option<&str>) -> Result<String, SoldrError> {
@@ -942,7 +943,7 @@ fn validate_identity(channel: &str, identity: &NightlyIdentity) -> Result<(), So
     Ok(())
 }
 
-fn ensure_installed(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
+fn ensure_installed_and_verify(plan: &DylintToolchainPlan) -> Result<String, SoldrError> {
     let manager_home = crate::dylint_rustup_home::dylint_rustup_home()?;
     // soldr#4849: the Dylint nightly is in use too; without a stamp a purge
     // from another root removes it between lint runs.
@@ -974,7 +975,8 @@ fn ensure_installed(plan: &DylintToolchainPlan) -> Result<(), SoldrError> {
                         component,
                     )
                 },
-            )
+            )?;
+            verify_installed_identity_and_host(plan)
         },
     )
 }

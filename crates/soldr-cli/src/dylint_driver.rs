@@ -47,6 +47,12 @@ pub(crate) enum DriverProbeVerdict {
     /// spawned at all, or one that answered `-V` with a nonzero exit,
     /// unreadable output, or the wrong version.
     NoUsableDriver,
+    /// The probe could not assemble the driver's runtime environment (for
+    /// example, the nightly toolchain's `rustc` is not installed yet or
+    /// library search paths could not be built). The driver binary itself was
+    /// not found corrupt or ABI-mismatched, so it must NOT be evicted or
+    /// escalated to a local source build (soldr#5435, soldr#5667).
+    ToolchainEnvironmentUnavailable,
     /// A driver binary exists and ran, but did not complete the `-V` probe
     /// inside its deadline (or the wait itself failed), so soldr killed and
     /// reaped it.
@@ -54,12 +60,14 @@ pub(crate) enum DriverProbeVerdict {
 }
 
 /// Whether a failed probe should escalate to the tier-2 local driver build
-/// (soldr#2349). See [`DriverProbeVerdict`] for why a timed-out probe must
-/// not.
+/// (soldr#2349). See [`DriverProbeVerdict`] for why timed-out and
+/// toolchain-environment-unavailable probes must not.
 pub(crate) fn local_build_fallback_applies(verdict: DriverProbeVerdict) -> bool {
     match verdict {
         DriverProbeVerdict::NoUsableDriver => true,
-        DriverProbeVerdict::ProbeTimedOut => false,
+        DriverProbeVerdict::ToolchainEnvironmentUnavailable | DriverProbeVerdict::ProbeTimedOut => {
+            false
+        }
     }
 }
 
@@ -69,13 +77,18 @@ pub(crate) fn local_build_fallback_applies(verdict: DriverProbeVerdict) -> bool 
 ///
 /// Only `NoUsableDriver` warrants eviction (for example an ABI-mismatched or
 /// corrupt cached binary whose `-V` exits non-zero or reports the wrong
-/// version). `ProbeTimedOut` means the host failed to answer within the
-/// deadline — evicting and re-fetching would only add latency to a failure
-/// that soldr#2436 requires to remain bounded.
+/// version). `ToolchainEnvironmentUnavailable` means the nightly toolchain
+/// (e.g. `rustc`) was unavailable when constructing the probe environment —
+/// evicting a healthy shared driver breaks sibling workers (soldr#5435).
+/// `ProbeTimedOut` means the host failed to answer within the deadline —
+/// evicting and re-fetching would only add latency to a failure that
+/// soldr#2436 requires to remain bounded.
 pub(crate) fn should_evict_cached_driver(verdict: DriverProbeVerdict) -> bool {
     match verdict {
         DriverProbeVerdict::NoUsableDriver => true,
-        DriverProbeVerdict::ProbeTimedOut => false,
+        DriverProbeVerdict::ToolchainEnvironmentUnavailable | DriverProbeVerdict::ProbeTimedOut => {
+            false
+        }
     }
 }
 
@@ -152,10 +165,12 @@ pub(crate) fn probe_prebuilt_driver(
     paths: &SoldrPaths,
 ) -> Result<PathBuf, (DriverProbeVerdict, SoldrError)> {
     let unusable = |error: SoldrError| (DriverProbeVerdict::NoUsableDriver, error);
+    let env_unavailable =
+        |error: SoldrError| (DriverProbeVerdict::ToolchainEnvironmentUnavailable, error);
     let expected = crate::toolchain_floating::driver_version_for_channel(&plan.channel, paths)
-        .map_err(unusable)?;
+        .map_err(env_unavailable)?;
     let driver_dir = driver_root(paths, expected)
-        .toolchain_dir(&qualified_driver_channel(plan).map_err(unusable)?);
+        .toolchain_dir(&qualified_driver_channel(plan).map_err(env_unavailable)?);
     let driver = ["dylint-driver", "dylint-driver.exe", "dylint-driver.cmd"]
         .into_iter()
         .map(|name| driver_dir.join(name))
@@ -169,7 +184,7 @@ pub(crate) fn probe_prebuilt_driver(
         })?;
 
     let mut command = crate::core::tools::dylint::render_driver_version_probe(&driver);
-    apply_driver_runtime_environment(&mut command, plan).map_err(unusable)?;
+    apply_driver_runtime_environment(&mut command, plan).map_err(env_unavailable)?;
     if cached_driver_probe_matches(&driver_dir, &driver, plan, expected) {
         return Ok(driver);
     }

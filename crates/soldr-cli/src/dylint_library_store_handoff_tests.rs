@@ -11,6 +11,7 @@ fn lease(store: &Path, libraries: usize) -> LibraryStoreKeyLease {
     LibraryStoreKeyLease {
         _lock: gc::lock_key(store).unwrap(),
         libraries,
+        exclusive: true,
         store: store.to_path_buf(),
     }
 }
@@ -131,4 +132,51 @@ fn store_readers_wait_for_a_build_and_a_build_waits_for_store_readers() {
     assert!(released(&store, Duration::from_secs(30)));
     reader.join().unwrap();
     drop(build);
+}
+
+#[test]
+fn exclusive_handoff_advertises_parent_store_lock_until_released_and_shared_does_not() {
+    let _env_guard = crate::TEST_PROCESS_ENV_LOCK.lock();
+    let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let store = tmp.path().join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let canonical_store = store.canonicalize().unwrap();
+
+    // Exclusive lease advertises ownership while held, then clears on handoff.
+    let mut cmd_ex = Command::new("cargo");
+    let handoff_ex = LeaseHandoff::start(lease(&store, 1), &mut cmd_ex);
+    let sig_ex = signal_path(&cmd_ex);
+    {
+        let _sig_env = crate::EnvVarGuard::set(EnvKey::SoldrDylintLibraryHandoff, &sig_ex);
+        assert!(
+            parent_holds_exclusive_store_lock(&canonical_store),
+            "active exclusive lease must advertise store ownership to nested builds"
+        );
+        announce(&sig_ex, 1).unwrap();
+        assert!(released(&store, Duration::from_secs(30)));
+        assert!(
+            !parent_holds_exclusive_store_lock(&canonical_store),
+            "released lease must clear exclusive-store ownership marker"
+        );
+    }
+    drop(handoff_ex);
+
+    // Shared (`--no-build`) lease must NEVER advertise exclusive ownership.
+    let shared_lease = LibraryStoreKeyLease {
+        _lock: gc::lock_key_shared(&store).unwrap(),
+        libraries: 1,
+        exclusive: false,
+        store: store.clone(),
+    };
+    let mut cmd_sh = Command::new("cargo");
+    let handoff_sh = LeaseHandoff::start(shared_lease, &mut cmd_sh);
+    let sig_sh = signal_path(&cmd_sh);
+    {
+        let _sig_env = crate::EnvVarGuard::set(EnvKey::SoldrDylintLibraryHandoff, &sig_sh);
+        assert!(
+            !parent_holds_exclusive_store_lock(&canonical_store),
+            "shared reader lease must not advertise exclusive store ownership"
+        );
+    }
+    drop(handoff_sh);
 }
