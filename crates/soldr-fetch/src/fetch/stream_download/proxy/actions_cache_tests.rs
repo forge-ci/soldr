@@ -880,18 +880,7 @@ impl DelegatedFixture {
             ServerConfig,
         };
 
-        // Archived tests run against the source checkout remapped by Nextest.
-        let workspace = soldr_core::core::EnvKey::SoldrTestWorkspaceRoot
-            .get_os()
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::current_dir().ok().and_then(|cwd| {
-                    cwd.ancestors()
-                        .find(|path| path.join("crates/soldr-fetch/Cargo.toml").is_file())
-                        .map(std::path::Path::to_path_buf)
-                })
-            })
-            .expect("run from the soldr workspace or set SOLDR_TEST_WORKSPACE_ROOT");
+        let workspace = crate::fetch::tests::runtime_workspace_root();
         // These public fixture keys derive from kernal-api's TLS test chain.
         let ca =
             fs::read(workspace.join("_vender/kernal-api/tests/fixtures/http-tls/chain-root.pem"))

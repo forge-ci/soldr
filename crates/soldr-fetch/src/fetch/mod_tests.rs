@@ -3,6 +3,21 @@
 
 use super::*;
 
+/// Archived Nextest binaries must inspect the replay checkout, not the producer.
+pub(super) fn runtime_workspace_root() -> std::path::PathBuf {
+    soldr_core::core::EnvKey::SoldrTestWorkspaceRoot
+        .get_os()
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::current_dir().ok().and_then(|cwd| {
+                cwd.ancestors()
+                    .find(|path| path.join("crates/soldr-fetch/Cargo.toml").is_file())
+                    .map(std::path::Path::to_path_buf)
+            })
+        })
+        .expect("run from the soldr workspace or set SOLDR_TEST_WORKSPACE_ROOT")
+}
+
 /// #1879: build a fake tool cache and confirm the fallback picks the
 /// newest *usable* version without touching the network.
 #[test]

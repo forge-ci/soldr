@@ -253,7 +253,7 @@ fn lower_miss_records_carry_the_declared_event_and_fields() {
 /// spells it only through `BUNDLE_STAMP`.
 #[test]
 fn production_code_names_the_bundle_stamp_through_the_contract() {
-    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let crates = crate::fetch::tests::runtime_workspace_root().join("crates");
     let mut pending = vec![crates.join("soldr-fetch/src"), crates.join("soldr-cli/src")];
     let mut offenders = Vec::new();
     while let Some(dir) = pending.pop() {
