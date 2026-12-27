@@ -22,6 +22,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -119,6 +120,22 @@ class ReplayValidationResult:
     expected_version: str
     actual_version: str
     metadata_path: Path
+
+
+@dataclass(frozen=True)
+class VersionValidationOutcome:
+    """Outcome of validating a pinned or catalogued cargo-nextest version."""
+
+    version: str | None = None
+    failure: ValidationFailure | None = None
+
+
+@dataclass(frozen=True)
+class ReplayValidationOutcome:
+    """Outcome of validating a packaged cargo-nextest replay bundle."""
+
+    result: ReplayValidationResult | None = None
+    failure: ValidationFailure | None = None
 
 
 CommandRunner = Callable[[Sequence[str]], CommandOutput]
@@ -251,63 +268,71 @@ def read_pinned_version(
     pin_file: Path,
     target: str,
     artifact: str,
-) -> tuple[str | None, ValidationFailure | None]:
+) -> VersionValidationOutcome:
     """Read and validate `CARGO_NEXTEST_PINNED_VERSION` from `known_tools.rs`."""
     if not pin_file.is_file():
-        return None, ValidationFailure(
-            kind=FailureKind.PIN_FILE_MISSING,
-            summary="cargo-nextest pin source file is missing",
-            target=target,
-            artifact=artifact,
-            path=pin_file.as_posix(),
-            expected=f"readable Rust source declaring `{PIN_CONSTANT}`",
-            actual="file missing",
-            remediation=_pin_remediation(pin_file),
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.PIN_FILE_MISSING,
+                summary="cargo-nextest pin source file is missing",
+                target=target,
+                artifact=artifact,
+                path=pin_file.as_posix(),
+                expected=f"readable Rust source declaring `{PIN_CONSTANT}`",
+                actual="file missing",
+                remediation=_pin_remediation(pin_file),
+            )
         )
     try:
         text = pin_file.read_text(encoding="utf-8")
     except OSError as exc:
-        return None, ValidationFailure(
-            kind=FailureKind.PIN_FILE_MISSING,
-            summary="cargo-nextest pin source file could not be read",
-            target=target,
-            artifact=artifact,
-            path=pin_file.as_posix(),
-            expected=f"readable Rust source declaring `{PIN_CONSTANT}`",
-            actual=f"read error: {exc}",
-            remediation=_pin_remediation(pin_file),
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.PIN_FILE_MISSING,
+                summary="cargo-nextest pin source file could not be read",
+                target=target,
+                artifact=artifact,
+                path=pin_file.as_posix(),
+                expected=f"readable Rust source declaring `{PIN_CONSTANT}`",
+                actual=f"read error: {exc}",
+                remediation=_pin_remediation(pin_file),
+            )
         )
 
     match = _PIN_ASSIGNMENT_RE.search(text)
     if match is None:
-        return None, ValidationFailure(
-            kind=FailureKind.PIN_NOT_FOUND,
-            summary=f"`{PIN_CONSTANT}` declaration not found in pin file",
-            target=target,
-            artifact=artifact,
-            path=pin_file.as_posix(),
-            expected=f'`{PIN_CONSTANT}: &str = "<semver>";`',
-            actual="constant declaration absent",
-            remediation=_pin_remediation(pin_file),
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.PIN_NOT_FOUND,
+                summary=f"`{PIN_CONSTANT}` declaration not found in pin file",
+                target=target,
+                artifact=artifact,
+                path=pin_file.as_posix(),
+                expected=f'`{PIN_CONSTANT}: &str = "<semver>";`',
+                actual="constant declaration absent",
+                remediation=_pin_remediation(pin_file),
+            )
         )
 
     raw_version = match.group(1)
     normalized = normalize_version(raw_version)
     if not raw_version.strip() or not is_valid_semver(normalized):
-        return None, ValidationFailure(
-            kind=FailureKind.PIN_EMPTY_OR_INVALID,
-            summary=f"`{PIN_CONSTANT}` is empty or not a valid semver",
-            target=target,
-            artifact=artifact,
-            path=pin_file.as_posix(),
-            expected='non-empty semver (e.g. "0.9.140")',
-            actual="<empty>"
-            if not raw_version.strip()
-            else sanitize_sample(raw_version),
-            output_sample=sanitize_sample(match.group(0)),
-            remediation=_pin_remediation(pin_file),
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.PIN_EMPTY_OR_INVALID,
+                summary=f"`{PIN_CONSTANT}` is empty or not a valid semver",
+                target=target,
+                artifact=artifact,
+                path=pin_file.as_posix(),
+                expected='non-empty semver (e.g. "0.9.140")',
+                actual="<empty>"
+                if not raw_version.strip()
+                else sanitize_sample(raw_version),
+                output_sample=sanitize_sample(match.group(0)),
+                remediation=_pin_remediation(pin_file),
+            )
         )
-    return normalized, None
+    return VersionValidationOutcome(version=normalized)
 
 
 def validate_metadata(
@@ -317,7 +342,7 @@ def validate_metadata(
     artifact: str,
     expected_version: str | None = None,
     pin_file: Path = DEFAULT_PIN_FILE,
-) -> tuple[str | None, ValidationFailure | None]:
+) -> VersionValidationOutcome:
     """Validate `cargo-nextest.json` exists, is non-empty JSON, and has a valid version."""
     output_dir = metadata_path.parent
     remediation = _metadata_remediation(
@@ -327,136 +352,170 @@ def validate_metadata(
         pin_file=pin_file,
     )
     if not metadata_path.is_file():
-        return None, ValidationFailure(
-            kind=FailureKind.METADATA_MISSING,
-            summary="cargo-nextest metadata file is missing",
-            target=target,
-            artifact=artifact,
-            path=metadata_path.as_posix(),
-            expected="non-empty JSON metadata file with a semver `version` field",
-            actual="file missing",
-            remediation=remediation,
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.METADATA_MISSING,
+                summary="cargo-nextest metadata file is missing",
+                target=target,
+                artifact=artifact,
+                path=metadata_path.as_posix(),
+                expected="non-empty JSON metadata file with a semver `version` field",
+                actual="file missing",
+                remediation=remediation,
+            )
         )
 
     try:
         raw_text = metadata_path.read_text(encoding="utf-8")
     except OSError as exc:
-        return None, ValidationFailure(
-            kind=FailureKind.METADATA_MISSING,
-            summary="cargo-nextest metadata file could not be read",
-            target=target,
-            artifact=artifact,
-            path=metadata_path.as_posix(),
-            expected="readable JSON metadata file",
-            actual=f"read error: {exc}",
-            remediation=remediation,
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.METADATA_MISSING,
+                summary="cargo-nextest metadata file could not be read",
+                target=target,
+                artifact=artifact,
+                path=metadata_path.as_posix(),
+                expected="readable JSON metadata file",
+                actual=f"read error: {exc}",
+                remediation=remediation,
+            )
         )
 
     if not raw_text.strip():
-        return None, ValidationFailure(
-            kind=FailureKind.METADATA_EMPTY,
-            summary="cargo-nextest metadata file is empty",
-            target=target,
-            artifact=artifact,
-            path=metadata_path.as_posix(),
-            expected="non-empty JSON metadata object with a semver `version` field",
-            actual=f"empty file ({len(raw_text.encode('utf-8'))} bytes)",
-            remediation=remediation,
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.METADATA_EMPTY,
+                summary="cargo-nextest metadata file is empty",
+                target=target,
+                artifact=artifact,
+                path=metadata_path.as_posix(),
+                expected="non-empty JSON metadata object with a semver `version` field",
+                actual=f"empty file ({len(raw_text.encode('utf-8'))} bytes)",
+                remediation=remediation,
+            )
         )
 
     try:
         parsed_obj: object = json.loads(raw_text)
     except json.JSONDecodeError as exc:
-        return None, ValidationFailure(
-            kind=FailureKind.METADATA_INVALID,
-            summary="cargo-nextest metadata file is not valid JSON",
-            target=target,
-            artifact=artifact,
-            path=metadata_path.as_posix(),
-            expected="valid JSON object with a non-empty semver `version` string",
-            actual=f"JSON decode error: {exc}",
-            output_sample=sanitize_sample(raw_text),
-            remediation=remediation,
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.METADATA_INVALID,
+                summary="cargo-nextest metadata file is not valid JSON",
+                target=target,
+                artifact=artifact,
+                path=metadata_path.as_posix(),
+                expected="valid JSON object with a non-empty semver `version` string",
+                actual=f"JSON decode error: {exc}",
+                output_sample=sanitize_sample(raw_text),
+                remediation=remediation,
+            )
         )
 
     if not isinstance(parsed_obj, dict):
-        return None, ValidationFailure(
-            kind=FailureKind.METADATA_INVALID,
-            summary="cargo-nextest metadata root must be a JSON object",
-            target=target,
-            artifact=artifact,
-            path=metadata_path.as_posix(),
-            expected="JSON object with a string `version` field",
-            actual=f"JSON {type(parsed_obj).__name__}",
-            output_sample=sanitize_sample(raw_text),
-            remediation=remediation,
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.METADATA_INVALID,
+                summary="cargo-nextest metadata root must be a JSON object",
+                target=target,
+                artifact=artifact,
+                path=metadata_path.as_posix(),
+                expected="JSON object with a string `version` field",
+                actual=f"JSON {type(parsed_obj).__name__}",
+                output_sample=sanitize_sample(raw_text),
+                remediation=remediation,
+            )
         )
 
     parsed_dict = cast(dict[str, object], parsed_obj)
     raw_version_obj = parsed_dict.get("version")
     if not isinstance(raw_version_obj, str) or not raw_version_obj.strip():
-        return None, ValidationFailure(
-            kind=FailureKind.METADATA_INVALID,
-            summary="cargo-nextest metadata is missing a non-empty `version` string",
-            target=target,
-            artifact=artifact,
-            path=metadata_path.as_posix(),
-            expected='non-empty string `"version"` field (e.g. "0.9.140")',
-            actual="<missing or empty>"
-            if raw_version_obj is None or raw_version_obj == ""
-            else sanitize_sample(repr(raw_version_obj)),
-            output_sample=sanitize_sample(raw_text),
-            remediation=remediation,
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.METADATA_INVALID,
+                summary="cargo-nextest metadata is missing a non-empty `version` string",
+                target=target,
+                artifact=artifact,
+                path=metadata_path.as_posix(),
+                expected='non-empty string `"version"` field (e.g. "0.9.140")',
+                actual="<missing or empty>"
+                if raw_version_obj is None or raw_version_obj == ""
+                else sanitize_sample(repr(raw_version_obj)),
+                output_sample=sanitize_sample(raw_text),
+                remediation=remediation,
+            )
         )
 
     metadata_version = normalize_version(raw_version_obj)
     if not is_valid_semver(metadata_version):
-        return None, ValidationFailure(
-            kind=FailureKind.METADATA_INVALID,
-            summary="cargo-nextest metadata `version` is not a valid semver",
-            target=target,
-            artifact=artifact,
-            path=metadata_path.as_posix(),
-            expected='valid semver string (e.g. "0.9.140")',
-            actual=sanitize_sample(raw_version_obj),
-            output_sample=sanitize_sample(raw_text),
-            remediation=remediation,
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.METADATA_INVALID,
+                summary="cargo-nextest metadata `version` is not a valid semver",
+                target=target,
+                artifact=artifact,
+                path=metadata_path.as_posix(),
+                expected='valid semver string (e.g. "0.9.140")',
+                actual=sanitize_sample(raw_version_obj),
+                output_sample=sanitize_sample(raw_text),
+                remediation=remediation,
+            )
         )
 
     if expected_version is not None:
         normalized_expected = normalize_version(expected_version)
         if metadata_version != normalized_expected:
-            return None, ValidationFailure(
-                kind=FailureKind.METADATA_VERSION_MISMATCH,
-                summary="cargo-nextest metadata version does not match pinned version",
-                target=target,
-                artifact=artifact,
-                path=metadata_path.as_posix(),
-                expected=normalized_expected,
-                actual=metadata_version,
-                output_sample=sanitize_sample(raw_text),
-                remediation=_metadata_remediation(
+            return VersionValidationOutcome(
+                failure=ValidationFailure(
+                    kind=FailureKind.METADATA_VERSION_MISMATCH,
+                    summary="cargo-nextest metadata version does not match pinned version",
                     target=target,
-                    version=normalized_expected,
-                    output_dir=output_dir,
-                    pin_file=pin_file,
-                ),
+                    artifact=artifact,
+                    path=metadata_path.as_posix(),
+                    expected=normalized_expected,
+                    actual=metadata_version,
+                    output_sample=sanitize_sample(raw_text),
+                    remediation=_metadata_remediation(
+                        target=target,
+                        version=normalized_expected,
+                        output_dir=output_dir,
+                        pin_file=pin_file,
+                    ),
+                )
             )
 
-    return metadata_version, None
+    return VersionValidationOutcome(version=metadata_version)
 
 
 def _default_runner(argv: Sequence[str]) -> CommandOutput:
-    completed = subprocess.run(
-        list(argv),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    with (
+        tempfile.TemporaryFile(mode="w+b") as stdout_file,
+        tempfile.TemporaryFile(mode="w+b") as stderr_file,
+    ):
+        completed = subprocess.run(
+            list(argv),
+            stdout=stdout_file,
+            stderr=stderr_file,
+            check=False,
+        )
+        stdout_file.seek(0)
+        stderr_file.seek(0)
+        stdout = (
+            stdout_file.read()
+            .decode("utf-8", errors="replace")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        )
+        stderr = (
+            stderr_file.read()
+            .decode("utf-8", errors="replace")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        )
     return CommandOutput(
         returncode=completed.returncode,
-        stdout=completed.stdout,
-        stderr=completed.stderr,
+        stdout=stdout,
+        stderr=stderr,
     )
 
 
@@ -469,47 +528,52 @@ def _check_replay_files(
     metadata_path: Path,
     archive_path: Path,
     pin_file: Path,
-) -> tuple[str | None, ValidationFailure | None]:
+) -> VersionValidationOutcome:
     if not soldr_bin.is_file():
-        return None, ValidationFailure(
-            kind=FailureKind.SOLDR_BIN_MISSING,
-            summary="packaged soldr executable is missing from artifact bundle",
-            target=target,
-            artifact=artifact,
-            path=soldr_bin.as_posix(),
-            expected="existing packaged soldr executable",
-            actual="file missing",
-            remediation=(
-                f"Rebuild and re-upload artifact `{artifact}` from "
-                f"`{PRODUCER_WORKFLOW}` (`Stage artifact bundle`)."
-            ),
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.SOLDR_BIN_MISSING,
+                summary="packaged soldr executable is missing from artifact bundle",
+                target=target,
+                artifact=artifact,
+                path=soldr_bin.as_posix(),
+                expected="existing packaged soldr executable",
+                actual="file missing",
+                remediation=(
+                    f"Rebuild and re-upload artifact `{artifact}` from "
+                    f"`{PRODUCER_WORKFLOW}` (`Stage artifact bundle`)."
+                ),
+            )
         )
 
     if not nextest_bin.is_file():
-        return None, ValidationFailure(
-            kind=FailureKind.NEXTEST_BIN_MISSING,
-            summary="packaged cargo-nextest executable is missing from artifact bundle",
-            target=target,
-            artifact=artifact,
-            path=nextest_bin.as_posix(),
-            expected="existing packaged cargo-nextest executable",
-            actual="file missing",
-            remediation=_metadata_remediation(
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.NEXTEST_BIN_MISSING,
+                summary="packaged cargo-nextest executable is missing from artifact bundle",
                 target=target,
-                version=None,
-                output_dir=nextest_bin.parent,
-                pin_file=pin_file,
-            ),
+                artifact=artifact,
+                path=nextest_bin.as_posix(),
+                expected="existing packaged cargo-nextest executable",
+                actual="file missing",
+                remediation=_metadata_remediation(
+                    target=target,
+                    version=None,
+                    output_dir=nextest_bin.parent,
+                    pin_file=pin_file,
+                ),
+            )
         )
 
-    expected_version, metadata_failure = validate_metadata(
+    metadata_outcome = validate_metadata(
         metadata_path=metadata_path,
         target=target,
         artifact=artifact,
         pin_file=pin_file,
     )
-    if metadata_failure is not None or expected_version is None:
-        return None, metadata_failure
+    if metadata_outcome.failure is not None or metadata_outcome.version is None:
+        return metadata_outcome
+    expected_version = metadata_outcome.version
 
     archive_remediation = (
         f"Rebuild artifact `{artifact}` via `{PRODUCER_WORKFLOW}` "
@@ -518,30 +582,34 @@ def _check_replay_files(
         f"dist/{artifact}-tests.tar.zst --archive-format tar-zst`)."
     )
     if not archive_path.is_file():
-        return None, ValidationFailure(
-            kind=FailureKind.ARCHIVE_MISSING,
-            summary="pre-built nextest test archive is missing",
-            target=target,
-            artifact=artifact,
-            path=archive_path.as_posix(),
-            expected="non-empty `.tar.zst` nextest archive",
-            actual="file missing",
-            remediation=archive_remediation,
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.ARCHIVE_MISSING,
+                summary="pre-built nextest test archive is missing",
+                target=target,
+                artifact=artifact,
+                path=archive_path.as_posix(),
+                expected="non-empty `.tar.zst` nextest archive",
+                actual="file missing",
+                remediation=archive_remediation,
+            )
         )
 
     if archive_path.stat().st_size == 0:
-        return None, ValidationFailure(
-            kind=FailureKind.ARCHIVE_EMPTY,
-            summary="pre-built nextest test archive is empty (0 bytes)",
-            target=target,
-            artifact=artifact,
-            path=archive_path.as_posix(),
-            expected="non-empty `.tar.zst` nextest archive",
-            actual="empty file (0 bytes)",
-            remediation=archive_remediation,
+        return VersionValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.ARCHIVE_EMPTY,
+                summary="pre-built nextest test archive is empty (0 bytes)",
+                target=target,
+                artifact=artifact,
+                path=archive_path.as_posix(),
+                expected="non-empty `.tar.zst` nextest archive",
+                actual="empty file (0 bytes)",
+                remediation=archive_remediation,
+            )
         )
 
-    return expected_version, None
+    return VersionValidationOutcome(version=expected_version)
 
 
 def _combine_probe_output(output: CommandOutput) -> str:
@@ -563,9 +631,9 @@ def validate_replay(
     archive_path: Path,
     pin_file: Path = DEFAULT_PIN_FILE,
     runner: CommandRunner = _default_runner,
-) -> tuple[ReplayValidationResult | None, ValidationFailure | None]:
+) -> ReplayValidationOutcome:
     """Validate packaged binaries, metadata, archive, and runner version."""
-    expected_version, file_failure = _check_replay_files(
+    files_outcome = _check_replay_files(
         target=target,
         artifact=artifact,
         soldr_bin=soldr_bin,
@@ -574,8 +642,9 @@ def validate_replay(
         archive_path=archive_path,
         pin_file=pin_file,
     )
-    if file_failure is not None or expected_version is None:
-        return None, file_failure
+    if files_outcome.failure is not None or files_outcome.version is None:
+        return ReplayValidationOutcome(failure=files_outcome.failure)
+    expected_version = files_outcome.version
 
     probe_cmd = command_argv(
         execution_mode_wire(execution),
@@ -598,66 +667,73 @@ def validate_replay(
     try:
         output = runner(probe_cmd)
     except OSError as exc:
-        return None, ValidationFailure(
-            kind=FailureKind.VERSION_COMMAND_FAILED,
-            summary="failed to launch packaged cargo-nextest version probe",
-            target=target,
-            artifact=artifact,
-            path=nextest_bin.as_posix(),
-            expected=f"cargo-nextest {expected_version} (exit 0)",
-            actual=f"spawn error: {exc}",
-            output_sample=sanitize_sample(str(exc)),
-            remediation=remediation,
+        return ReplayValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.VERSION_COMMAND_FAILED,
+                summary="failed to launch packaged cargo-nextest version probe",
+                target=target,
+                artifact=artifact,
+                path=nextest_bin.as_posix(),
+                expected=f"cargo-nextest {expected_version} (exit 0)",
+                actual=f"spawn error: {exc}",
+                output_sample=sanitize_sample(str(exc)),
+                remediation=remediation,
+            )
         )
 
     combined_output = _combine_probe_output(output)
     if output.returncode != 0:
-        return None, ValidationFailure(
-            kind=FailureKind.VERSION_COMMAND_FAILED,
-            summary="packaged cargo-nextest version probe exited non-zero",
-            target=target,
-            artifact=artifact,
-            path=nextest_bin.as_posix(),
-            expected=f"exit 0 reporting cargo-nextest {expected_version}",
-            actual=f"exit {output.returncode}",
-            output_sample=sanitize_sample(combined_output),
-            remediation=remediation,
+        return ReplayValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.VERSION_COMMAND_FAILED,
+                summary="packaged cargo-nextest version probe exited non-zero",
+                target=target,
+                artifact=artifact,
+                path=nextest_bin.as_posix(),
+                expected=f"exit 0 reporting cargo-nextest {expected_version}",
+                actual=f"exit {output.returncode}",
+                output_sample=sanitize_sample(combined_output),
+                remediation=remediation,
+            )
         )
 
     actual_version = parse_nextest_version(output.stdout)
     if actual_version is None:
-        return None, ValidationFailure(
-            kind=FailureKind.VERSION_UNPARSEABLE,
-            summary="packaged cargo-nextest produced unparseable `--version` output",
-            target=target,
-            artifact=artifact,
-            path=f"{nextest_bin.as_posix()} (metadata: {metadata_path.as_posix()})",
-            expected=f"cargo-nextest {expected_version}",
-            actual="no semver found in `--version` output",
-            output_sample=sanitize_sample(combined_output),
-            remediation=remediation,
+        return ReplayValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.VERSION_UNPARSEABLE,
+                summary="packaged cargo-nextest produced unparseable `--version` output",
+                target=target,
+                artifact=artifact,
+                path=f"{nextest_bin.as_posix()} (metadata: {metadata_path.as_posix()})",
+                expected=f"cargo-nextest {expected_version}",
+                actual="no semver found in `--version` output",
+                output_sample=sanitize_sample(combined_output),
+                remediation=remediation,
+            )
         )
 
     if actual_version != expected_version:
-        return None, ValidationFailure(
-            kind=FailureKind.VERSION_MISMATCH,
-            summary="packaged cargo-nextest version does not match catalog metadata",
-            target=target,
-            artifact=artifact,
-            path=f"{nextest_bin.as_posix()} (metadata: {metadata_path.as_posix()})",
-            expected=expected_version,
-            actual=actual_version,
-            output_sample=sanitize_sample(combined_output),
-            remediation=remediation,
+        return ReplayValidationOutcome(
+            failure=ValidationFailure(
+                kind=FailureKind.VERSION_MISMATCH,
+                summary="packaged cargo-nextest version does not match catalog metadata",
+                target=target,
+                artifact=artifact,
+                path=f"{nextest_bin.as_posix()} (metadata: {metadata_path.as_posix()})",
+                expected=expected_version,
+                actual=actual_version,
+                output_sample=sanitize_sample(combined_output),
+                remediation=remediation,
+            )
         )
 
-    return (
-        ReplayValidationResult(
+    return ReplayValidationOutcome(
+        result=ReplayValidationResult(
             expected_version=expected_version,
             actual_version=actual_version,
             metadata_path=metadata_path,
-        ),
-        None,
+        )
     )
 
 
@@ -710,37 +786,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     command = parse_subcommand(str(args.command))
 
     if command is Subcommand.READ_PIN:
-        version, failure = read_pinned_version(
+        outcome = read_pinned_version(
             pin_file=args.pin_file,
             target=args.target,
             artifact=args.artifact,
         )
-        if failure is not None or version is None:
-            assert failure is not None
-            print(format_failure(failure), file=sys.stderr)
+        if outcome.failure is not None or outcome.version is None:
+            assert outcome.failure is not None
+            print(format_failure(outcome.failure), file=sys.stderr)
             return 1
-        print(version)
+        print(outcome.version)
         return 0
 
     if command is Subcommand.VALIDATE_METADATA:
-        version, failure = validate_metadata(
+        outcome = validate_metadata(
             metadata_path=args.metadata,
             target=args.target,
             artifact=args.artifact,
             expected_version=args.expected_version,
             pin_file=args.pin_file,
         )
-        if failure is not None or version is None:
-            assert failure is not None
-            print(format_failure(failure), file=sys.stderr)
+        if outcome.failure is not None or outcome.version is None:
+            assert outcome.failure is not None
+            print(format_failure(outcome.failure), file=sys.stderr)
             return 1
         if args.print_version:
-            print(version)
+            print(outcome.version)
         return 0
 
     if command is Subcommand.VALIDATE_REPLAY:
         execution = parse_execution_mode(str(args.execution))
-        result, failure = validate_replay(
+        outcome = validate_replay(
             target=args.target,
             artifact=args.artifact,
             execution=execution,
@@ -750,13 +826,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             archive_path=args.archive,
             pin_file=args.pin_file,
         )
-        if failure is not None or result is None:
-            assert failure is not None
-            print(format_failure(failure), file=sys.stderr)
+        if outcome.failure is not None or outcome.result is None:
+            assert outcome.failure is not None
+            print(format_failure(outcome.failure), file=sys.stderr)
             return 1
         print(
-            f"cargo-nextest version={result.actual_version} "
-            f"metadata={result.metadata_path} network=not-used"
+            f"cargo-nextest version={outcome.result.actual_version} "
+            f"metadata={outcome.result.metadata_path} network=not-used"
         )
         return 0
 
