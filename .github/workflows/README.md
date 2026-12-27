@@ -35,8 +35,8 @@ GitHub Actions workflow definitions for `forge-ci/soldr`.
   attestation verifier (`stdlib` Python only, 2-min timeouts). Called by
   `ci.yml` (with `run-janitor: false`) and `cache-budget.yml` (which owns
   janitor sweeps so live CI runs never race `cache-janitor`, `soldr#5391`).
-- **`cache-budget.yml`** — Event caller for `ci-pre.yml` on non-main/non-queue
-  pushes, post-CI `workflow_run` sweeps (including merge-queue cleanup),
+- **`cache-budget.yml`** — Event caller for `ci-pre.yml` on post-CI
+  `workflow_run` sweeps (including merge-queue cleanup),
   `pull_request: [closed]` PR cache deletion, 6-hourly `schedule`, and manual
   dispatch, planned by `cache_budget_plan.py`.
 - **`_build-and-test.yml`**, **`_bootstrap-e2e.yml`**,

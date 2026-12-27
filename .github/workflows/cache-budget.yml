@@ -3,9 +3,9 @@
 #
 # ci.yml calls ci-pre.yml as its first job on every PR, main push and
 # dispatch. This file adds the triggers ci.yml does not have, so there is one
-# janitor with one set of rules:
+# janitor with one set of rules (without `on: push` churn on feature branches,
+# soldr#5628):
 #
-# * push to any other branch -- the janitor runs on every push;
 # * the completion of a main CI run, which is when the new cache generation
 #   has been saved (soldr#3342);
 # * the completion of a merge-queue CI run, which sweeps here because a job in
@@ -23,13 +23,6 @@ name: Cache Budget
 run-name: ${{ github.event_name == 'workflow_run' && format('ci-cost-parent-v1={0}', github.event.workflow_run.id) || 'Cache Budget' }}
 
 on:
-  push:
-    # Main pushes run ci.yml (with its end-of-run janitor), and merge-queue
-    # temporary branches (`gh-readonly-queue/**`) are swept after CI completes
-    # via `workflow_run` -> `queue-cache-sweep` (soldr#5391).
-    branches-ignore:
-      - main
-      - 'gh-readonly-queue/**'
   pull_request:
     types: [closed]
   # soldr#3342: main's CI saves its new run-ID-suffixed Tier-2 cache generation
@@ -43,15 +36,14 @@ on:
     - cron: '17 1,7,13,19 * * *'
   workflow_dispatch:
 
-# soldr#5601: collapse overlapping `workflow_run` sweeps on `main`, rapid
-# feature-branch pushes, and overlapping schedules before `plan` queues on
-# `forge-quick`. Distinct merge-queue runs (`head_branch`), closed PRs
-# (`pr-<N>`), and manual dispatches keep independent, non-cancelling groups so
-# closing PR A never cancels PR B's cache deletion and distinct MQ sweeps never
-# cancel each other.
+# soldr#5601, #5628: collapse overlapping `workflow_run` sweeps on `main` and
+# overlapping schedules before `plan` queues on `forge-quick`. Distinct
+# merge-queue runs (`head_branch`), closed PRs (`pr-<N>`), and manual
+# dispatches keep independent, non-cancelling groups so closing PR A never
+# cancels PR B's cache deletion and distinct MQ sweeps never cancel each other.
 concurrency:
   group: cache-budget-${{ github.event_name }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch) || (github.event_name == 'workflow_dispatch' && github.run_id) || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main') }}
+  cancel-in-progress: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main') }}
 
 permissions:
   contents: read
@@ -186,7 +178,7 @@ jobs:
             ci/cache-ownership.json
           sparse-checkout-cone-mode: false
       # A fork PR's token is read-only: a refused delete is logged, the job
-      # still exits 0, and the next push-triggered sweep deletes the entry.
+      # still exits 0, and the next scheduled or post-CI sweep deletes the entry.
       - name: Delete this PR's cache entries
         env:
           GH_TOKEN: ${{ github.token }}

@@ -254,10 +254,6 @@ class CiPrePlan:
         )
 
 
-def _is_ignored_push_ref(ref: str) -> bool:
-    return ref == "refs/heads/main" or ref.startswith("refs/heads/gh-readonly-queue/")
-
-
 def _decide_workflow_run(ctx: EventContext) -> CacheBudgetPlan:
     if ctx.workflow_run_conclusion is WorkflowRunConclusion.CANCELLED:
         return CacheBudgetPlan(
@@ -300,20 +296,17 @@ def decide_cache_budget(ctx: EventContext) -> CacheBudgetPlan:
                 else "pull-request-non-closed",
             )
         case EventKind.PUSH:
-            if _is_ignored_push_ref(ctx.ref):
-                return CacheBudgetPlan(
-                    run_ci_pre=False,
-                    run_janitor=False,
-                    run_budget=False,
-                    run_queue_sweep=False,
-                    summary="push-ignored-branch",
-                )
+            # soldr#5628: cache-budget.yml no longer triggers on `push`
+            # (eliminating feature-branch push churn). Open PRs run ci.yml ->
+            # ci-pre, closed PRs run pull_request[closed], main runs ci.yml +
+            # post-CI workflow_run, and merge-queue runs sweep via workflow_run.
+            # Fail closed on any push event as defense-in-depth.
             return CacheBudgetPlan(
-                run_ci_pre=True,
-                run_janitor=True,
-                run_budget=True,
+                run_ci_pre=False,
+                run_janitor=False,
+                run_budget=False,
                 run_queue_sweep=False,
-                summary="push-feature-branch",
+                summary="push-disabled",
             )
         case EventKind.WORKFLOW_RUN:
             return _decide_workflow_run(ctx)

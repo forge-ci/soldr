@@ -278,11 +278,17 @@ def test_ci_calls_ci_pre_first_and_nothing_waits_for_it() -> None:
 
 def test_cache_budget_yml_is_a_thin_caller_with_one_janitor() -> None:
     budget = load_workflow(WorkflowFile.BUDGET)
-    assert budget.trigger(Event.PUSH) == Trigger(
-        Event.PUSH, ignored=("main", "gh-readonly-queue/**")
-    )
-    assert {Event.SCHEDULE, Event.DISPATCH} <= {
-        trigger.event for trigger in budget.triggers
+    # soldr#5628: cache-budget.yml must NOT trigger on `push` (eliminates
+    # 3 forge-quick jobs per feature-branch/draft push). Open PRs run ci.yml
+    # -> ci-pre, closed PRs run pull_request[closed], main runs ci.yml +
+    # post-CI workflow_run, and merge-queue runs sweep via workflow_run.
+    trigger_events = {trigger.event for trigger in budget.triggers}
+    assert Event.PUSH not in trigger_events
+    assert trigger_events == {
+        Event.PR,
+        Event.RUN,
+        Event.SCHEDULE,
+        Event.DISPATCH,
     }
     assert budget.trigger(Event.RUN) == Trigger(
         Event.RUN,
@@ -297,7 +303,7 @@ def test_cache_budget_yml_is_a_thin_caller_with_one_janitor() -> None:
     assert "github.event.pull_request.number" in budget.concurrency.group
     assert "github.event.workflow_run.head_branch" in budget.concurrency.group
     assert budget.concurrency.cancel_in_progress == (
-        "${{ github.event_name == 'push' || github.event_name == 'schedule'"
+        "${{ github.event_name == 'schedule'"
         " || (github.event_name == 'workflow_run'"
         " && github.event.workflow_run.head_branch == 'main') }}"
     )

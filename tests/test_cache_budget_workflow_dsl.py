@@ -114,6 +114,33 @@ def test_cache_budget_workflow_spec_catches_drift_red_to_green(tmp_path: Path) -
     assert spec_mod.main(["--check", "--workflow", str(drifted)]) == 0
 
 
+def test_cache_budget_workflow_spec_rejects_push_trigger_red_to_green(
+    tmp_path: Path,
+) -> None:
+    """RED -> GREEN (soldr#5628): re-adding `on: push:` fails workflow drift check."""
+    original = WORKFLOW_PATH.read_text(encoding="utf-8")
+    drifted = tmp_path / "cache-budget.yml"
+
+    # RED: re-introducing `on: push:` triggers feature-branch churn and fails spec.
+    with_push = original.replace(
+        "on:\n",
+        "on:\n  push:\n    branches-ignore:\n      - main\n",
+        1,
+    )
+    drifted.write_text(with_push, encoding="utf-8")
+    red = spec_mod.check_workflow_drift(drifted)
+    assert not red.in_sync
+    joined = "\n".join(red.issues)
+    assert "push" in joined
+    assert spec_mod.main(["--check", "--workflow", str(drifted)]) == 1
+
+    # GREEN: actual workflow without `on: push:` passes cleanly.
+    drifted.write_text(original, encoding="utf-8")
+    green = spec_mod.check_workflow_drift(drifted)
+    assert green.in_sync, green.issues
+    assert spec_mod.main(["--check", "--workflow", str(drifted)]) == 0
+
+
 def test_cache_budget_workflow_spec_is_stdlib_only() -> None:
     tree = ast.parse(SPEC_SCRIPT.read_text(encoding="utf-8"))
     imported: set[str] = set()
@@ -141,7 +168,7 @@ def test_typed_plan_serialization_matches_ci_lint_workflow_dsl_byte_for_byte(
             run_janitor=True,
             run_budget=True,
             run_queue_sweep=False,
-            summary="push-feature-branch",
+            summary="schedule",
         ),
         plan_mod.CacheBudgetPlan(
             run_ci_pre=True,
