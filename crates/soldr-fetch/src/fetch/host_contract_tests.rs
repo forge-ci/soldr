@@ -249,11 +249,31 @@ fn lower_miss_records_carry_the_declared_event_and_fields() {
     assert_eq!(object["event"], rules.miss_record_event.as_str());
 }
 
+/// Resolve the runtime checkout root so archived nextest replays locate the
+/// repository on the target host without baking a build-host manifest path
+/// (soldr#5546).
+fn workspace_root() -> PathBuf {
+    crate::core::EnvKey::SoldrTestWorkspaceRoot
+        .get_os()
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_dir().ok().and_then(|cwd| {
+                cwd.ancestors()
+                    .find(|path| {
+                        path.join("Cargo.toml").is_file()
+                            && path.join("crates/soldr-fetch/Cargo.toml").is_file()
+                    })
+                    .map(Path::to_path_buf)
+            })
+        })
+        .expect("run from the soldr workspace or set SOLDR_TEST_WORKSPACE_ROOT")
+}
+
 /// soldr#5212: the bundle stamp is a host-contract name, so production code
 /// spells it only through `BUNDLE_STAMP`.
 #[test]
 fn production_code_names_the_bundle_stamp_through_the_contract() {
-    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let crates = workspace_root().join("crates");
     let mut pending = vec![crates.join("soldr-fetch/src"), crates.join("soldr-cli/src")];
     let mut offenders = Vec::new();
     while let Some(dir) = pending.pop() {
