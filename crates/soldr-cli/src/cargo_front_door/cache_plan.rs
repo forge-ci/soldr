@@ -223,7 +223,7 @@ mod tests {
     use crate::zccache::{ManagedZccacheWrapperPlan, ZccacheChildEnv};
     use std::ffi::{OsStr, OsString};
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::TEST_PROCESS_ENV_LOCK as ENV_LOCK;
 
     type EnvGuard = soldr_core::test_util::ScopedEnv;
 

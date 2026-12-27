@@ -274,6 +274,11 @@ mod tests {
         assert_eq!(prune_orphan_rmetas_after_failed_build(root.path()), 0);
         assert!(rmeta.exists(), "a concurrent build's .rmeta must survive");
 
+        // Explicitly unlock before closing: under parallel `cargo test`, a
+        // sibling thread between `fork()` and `exec()` can transiently hold a
+        // duplicate FD to the same open file description, delaying `flock`
+        // release on `close()` alone (`soldr#5506`).
+        other_build.unlock().expect("other build releases the lock");
         drop(other_build);
         assert_eq!(prune_orphan_rmetas_after_failed_build(root.path()), 1);
         assert!(!rmeta.exists());

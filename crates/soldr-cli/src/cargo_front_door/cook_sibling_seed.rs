@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 
 use crate::core::SoldrError;
 
-#[cfg(test)]
-pub(crate) use super::cook_sibling_seed_build_dir::auto_seed_for_workspace;
 pub(crate) use super::cook_sibling_seed_build_dir::maybe_auto_seed_from_sibling;
+#[cfg(test)]
+pub(crate) use super::cook_sibling_seed_build_dir::{auto_seed_for_workspace, AutoSeedInputs};
 
 use super::cook_sibling_seed_build_dir::{has_build_dir_new_layout, seed_build_dir_new_layout};
 

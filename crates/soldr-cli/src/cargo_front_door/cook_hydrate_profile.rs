@@ -44,13 +44,17 @@ mod tests {
     }
 
     /// `soldr cook --release` must not make its `cargo chef prepare` look up,
-    /// and restore, the dev archive. All one test: it owns this variable.
+    /// and restore, the dev archive. Serialized on `TEST_PROCESS_ENV_LOCK`
+    /// (`soldr#5506`) so concurrent process-env mutations never collide.
     #[test]
     fn chef_prepare_hydrates_the_profile_of_the_enclosing_cook() {
+        let _lock = crate::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _restore = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrCookHydrateProfile);
         let prepare = argv(&["chef", "prepare", "--recipe-path", "/tmp/recipe.json"]);
 
         // Outside a cook: dev, as before.
-        crate::core::EnvKey::SoldrCookHydrateProfile.remove_var();
         assert_eq!(hydrate_profile_name(&prepare), "dev");
 
         publish_cook_profile("dev");
@@ -70,6 +74,5 @@ mod tests {
 
         publish_cook_profile("  ");
         assert_eq!(hydrate_profile_name(&prepare), "dev");
-        crate::core::EnvKey::SoldrCookHydrateProfile.remove_var();
     }
 }

@@ -307,8 +307,10 @@ mod tests {
 
     #[test]
     fn opt_out_accepts_canonical_truthy_values() {
-        // Save & restore so other tests aren't affected.
-        let prior = crate::core::EnvKey::SoldrNoAutoComponent.get_os();
+        let _lock = crate::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _restore = crate::EnvVarGuard::remove(crate::core::EnvKey::SoldrNoAutoComponent);
         for v in ["1", "true", "yes", "on", "TRUE", "YES"] {
             crate::core::EnvKey::SoldrNoAutoComponent.set_var(v);
             assert!(opt_out_enabled(), "expected {v} to enable opt-out");
@@ -319,10 +321,6 @@ mod tests {
         }
         crate::core::EnvKey::SoldrNoAutoComponent.remove_var();
         assert!(!opt_out_enabled());
-        // Restore prior.
-        if let Some(v) = prior {
-            crate::core::EnvKey::SoldrNoAutoComponent.set_var(v);
-        }
     }
 
     #[test]

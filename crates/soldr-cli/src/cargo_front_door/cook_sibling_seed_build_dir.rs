@@ -462,12 +462,18 @@ fn count_warm_units(profile_dir: &Path) -> usize {
     count
 }
 
+pub(super) fn resolve_dest_target_root_with_inputs(
+    manifest_dir: &Path,
+    inputs: &crate::core::cargo_target_dir::CargoTargetDirInputs,
+) -> PathBuf {
+    crate::core::cargo_target_dir::resolve_cargo_target_dir(inputs)
+        .unwrap_or_else(|| manifest_dir.join("target"))
+}
+
 pub(super) fn resolve_dest_target_root(manifest_dir: &Path, args: &[String]) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| manifest_dir.to_path_buf());
-    crate::core::cargo_target_dir::resolve_cargo_target_dir(
-        &crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(&cwd, args),
-    )
-    .unwrap_or_else(|| manifest_dir.join("target"))
+    let inputs = crate::core::cargo_target_dir::CargoTargetDirInputs::from_process(&cwd, args);
+    resolve_dest_target_root_with_inputs(manifest_dir, &inputs)
 }
 
 /// Pick the warmest sibling `(workspace, target_root)` for `(target_triple, profile)`.
@@ -506,6 +512,20 @@ fn pick_warmest_sibling(
     best.map(|(_, ws, target)| (ws, target))
 }
 
+/// Frozen inputs for automatic sibling worktree seeding (`soldr#5506`).
+///
+/// Resolving `dest_cargo_home` once at the front-door edge keeps the core
+/// seeding routine pure with respect to process-global `CARGO_HOME` so unit
+/// tests never race with sibling tests mutating `CARGO_HOME`.
+#[derive(Debug, Clone)]
+pub(crate) struct AutoSeedInputs<'a> {
+    pub(crate) workspace_root: &'a Path,
+    pub(crate) dest_target: &'a Path,
+    pub(crate) target_triple: Option<&'a str>,
+    pub(crate) profile: &'a str,
+    pub(crate) dest_cargo_home: &'a Path,
+}
+
 /// Best-effort automatic sibling seeding for a fresh worktree target dir
 /// (called from `cargo_front_door::run_prepare`, soldr#5027).
 pub(crate) fn maybe_auto_seed_from_sibling(args: &[String]) {
@@ -526,52 +546,51 @@ pub(crate) fn maybe_auto_seed_from_sibling(args: &[String]) {
     let Some(manifest_dir) = manifest_path.parent() else {
         return;
     };
+    let Ok(dest_cargo_home) = resolve_active_cargo_home() else {
+        return;
+    };
     let dest_target = resolve_dest_target_root(manifest_dir, args);
     let target_triple = super::subcommand::cargo_args_target_value(args);
     let profile = profile_dir_name(&hydrate_profile_name(args)).to_owned();
-    let _ = auto_seed_for_workspace(
-        manifest_dir,
-        &dest_target,
-        target_triple.as_deref(),
-        &profile,
-    );
+    let _ = auto_seed_for_workspace(&AutoSeedInputs {
+        workspace_root: manifest_dir,
+        dest_target: &dest_target,
+        target_triple: target_triple.as_deref(),
+        profile: &profile,
+        dest_cargo_home: &dest_cargo_home,
+    });
 }
 
 /// Testable core for automatic sibling seeding: skips when `dest_profile` is
 /// already populated or when no warm sibling worktree exists.
-pub(crate) fn auto_seed_for_workspace(
-    workspace_root: &Path,
-    dest_target: &Path,
-    target_triple: Option<&str>,
-    profile: &str,
-) -> Option<SiblingSeedReport> {
-    let dst_profile = resolve_profile_dir(dest_target, target_triple, profile);
+pub(crate) fn auto_seed_for_workspace(inputs: &AutoSeedInputs<'_>) -> Option<SiblingSeedReport> {
+    let dst_profile = resolve_profile_dir(inputs.dest_target, inputs.target_triple, inputs.profile);
     if profile_dir_has_units(&dst_profile) {
         return None;
     }
-    let siblings = discover_sibling_worktrees(workspace_root).ok()?;
+    let siblings = discover_sibling_worktrees(inputs.workspace_root).ok()?;
     if siblings.is_empty() {
         return None;
     }
     let (sibling_workspace, sibling_target) = pick_warmest_sibling(
-        workspace_root,
-        dest_target,
+        inputs.workspace_root,
+        inputs.dest_target,
         &siblings,
-        target_triple,
-        profile,
+        inputs.target_triple,
+        inputs.profile,
     )?;
-    let dest_cargo_home = resolve_active_cargo_home().ok()?;
-    let parsed_target = target_triple
+    let parsed_target = inputs
+        .target_triple
         .map(crate::core::TargetSpec::parse)
         .transpose()
         .ok()?;
     let report = seed_registry_and_git_units_from_sibling(&SiblingSeedOptions {
         sibling_workspace: sibling_workspace.clone(),
         sibling_target,
-        dest_target: dest_target.to_path_buf(),
+        dest_target: inputs.dest_target.to_path_buf(),
         target_triple: parsed_target,
-        profile: profile.to_owned(),
-        dest_cargo_home,
+        profile: inputs.profile.to_owned(),
+        dest_cargo_home: inputs.dest_cargo_home.to_path_buf(),
         sibling_cargo_home: None,
     })
     .ok()?;
