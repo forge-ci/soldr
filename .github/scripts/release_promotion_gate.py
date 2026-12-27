@@ -24,6 +24,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
+STDLIB_PYTHON_FLOOR = (3, 11)
+if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
+    sys.exit(
+        f"release_promotion_gate.py needs Python >= "
+        f"{'.'.join(map(str, STDLIB_PYTHON_FLOOR))}, got {sys.version.split()[0]}"
+    )
+
 WORKFLOW_PATH = ".github/workflows/auto-release.yml"
 SMOKE_PREFIX = "Smoke "
 # Only the release-artifact smokes: post-publish checks such as "Smoke

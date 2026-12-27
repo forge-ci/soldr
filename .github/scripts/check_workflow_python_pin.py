@@ -93,14 +93,19 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
         ".github/scripts/perf_cold_warm.py",
         ".github/scripts/perf_gate.py",
         ".github/scripts/release_completeness.py",
+        ".github/scripts/release_detect.py",
+        ".github/scripts/release_full_ci_gate.py",
         ".github/scripts/release_plan.py",
+        ".github/scripts/release_promotion_gate.py",
         ".github/scripts/settings_audit.py",
         ".github/scripts/sign_pr_attestation.py",
+        ".github/scripts/verify_github_release_assets.py",
         ".github/scripts/verify_owner_attestation.py",
         ".github/scripts/wheel_lane_policy.py",
         ".github/scripts/windows_e2e_policy.py",
         "ci/fleet_patch_lease.py",
         "ci/release_watchdog.py",
+        "ci/windows_guest_probe.py",
         ".github/scripts/workflow_gate_plan.py",
     }
 )
@@ -300,9 +305,13 @@ def job_pins_interpreter(job: dict, *, release_job: bool = False) -> bool:
     """
     if job.get("container") and not release_job:
         return True
-    # forge-quick jobs run inside a 256 MiB cgroup where setup-uv OOMs
-    # (soldr#4548); allow allowlisted stdlib-only scripts to run directly
-    # under the versioned runner's python3 even in auto-release.yml.
+    # forge-quick jobs run inside a 256 MiB cgroup with UV_PYTHON_DOWNLOADS=never
+    # and no managed Python 3.13 (soldr#4548, soldr#5640). Reject `uv run --python 3.13`
+    # on forge-quick (guaranteed exit 2 at runtime) and allow allowlisted stdlib-only
+    # scripts to run directly under the versioned runner's python3 even in auto-release.yml.
+    runs = job_run_text(job)
+    if _is_forge_quick_job(job) and UV_PYTHON_313_PATTERN.search(runs):
+        return False
     if stdlib_only_job(job) and (not release_job or _is_forge_quick_job(job)):
         return True
     uses = job_uses_text(job)
@@ -310,7 +319,6 @@ def job_pins_interpreter(job: dict, *, release_job: bool = False) -> bool:
         return True
     if not SETUP_UV_PATTERN.search(uses):
         return False
-    runs = job_run_text(job)
     # Every repo-script invocation must go through `uv run`, not merely one.
     if unrouted_script_invocations(runs):
         return False

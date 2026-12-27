@@ -128,6 +128,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           sparse-checkout: |
+            .github/scripts/_ci_domain.py
             .github/scripts/release_full_ci_gate.py
             .github/scripts/release_completeness.py
             .github/scripts/release_detect.py
@@ -142,19 +143,11 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
-        with:
-          # The forge-quick image seeds uv 0.13.7 in the tool cache; an unpinned
-          # setup-uv downloads latest and trips the 256 MiB memguard.
-          version: "0.13.7"
-          enable-cache: false
-
       - name: Require merged candidate identity
         if: inputs.npm_release_ref == ''
         env:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
-        run: uv run --no-project --python 3.13 python .github/scripts/release_full_ci_gate.py --verify-candidate --candidate-sha "$CANDIDATE_SHA"
+        run: python3 .github/scripts/release_full_ci_gate.py --verify-candidate --candidate-sha "$CANDIDATE_SHA"
 
       # Contract-generated (soldr#2469 step 2.1): the build job's matrix
       # comes from ci/canonical-targets.json, so the matrix and the
@@ -162,7 +155,7 @@ jobs:
       - name: Generate release build matrix from the target contract
         id: build_matrix
         if: inputs.npm_release_ref == ''
-        run: echo "matrix=$(uv run --no-project --python 3.13 .github/scripts/release_completeness.py --build-matrix)" >> "$GITHUB_OUTPUT"
+        run: echo "matrix=$(python3 .github/scripts/release_completeness.py --build-matrix)" >> "$GITHUB_OUTPUT"
 
       - name: Compare candidate version against PyPI
         id: validate
@@ -171,7 +164,7 @@ jobs:
           FORCE_PYPI_PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.force_pypi_publish || false }}
           RELEASE_DRY_RUN: ${{ inputs.dry_run }}
           GH_TOKEN: ${{ github.token }}
-        run: uv run --no-project --python 3.13 .github/scripts/release_detect.py --commit-sha "${{ inputs.candidate_sha }}"
+        run: python3 .github/scripts/release_detect.py --commit-sha "${{ inputs.candidate_sha }}"
 
       # Two-stage typed decision planner (soldr#5396, #5403, #5404): compute
       # flat booleans, Windows signing eligibility, macOS runner override, and
@@ -191,7 +184,7 @@ jobs:
           PLAN_REF: ${{ github.ref }}
           PLAN_MACOS_ARM64_RUNNER: ${{ inputs.macos_arm64_runner }}
           PLAN_ADVISORY_REPLAY: ${{ inputs.run_advisory_macos_replay }}
-        run: uv run --no-project --python 3.13 .github/scripts/release_plan.py plan --dry-run "$PLAN_DRY_RUN" --should-release "$PLAN_SHOULD_RELEASE" --should-publish-github-release "$PLAN_PUBLISH_GITHUB" --should-publish-pypi "$PLAN_PUBLISH_PYPI" --should-publish-npm "$PLAN_PUBLISH_NPM" --github-release-immutable "$PLAN_GITHUB_IMMUTABLE" --promote-run-id "$PLAN_PROMOTE_RUN_ID" --npm-release-ref "$PLAN_NPM_RELEASE_REF" --ref "$PLAN_REF" --macos-arm64-runner "$PLAN_MACOS_ARM64_RUNNER" --run-advisory-macos-replay "$PLAN_ADVISORY_REPLAY"
+        run: python3 .github/scripts/release_plan.py plan --dry-run "$PLAN_DRY_RUN" --should-release "$PLAN_SHOULD_RELEASE" --should-publish-github-release "$PLAN_PUBLISH_GITHUB" --should-publish-pypi "$PLAN_PUBLISH_PYPI" --should-publish-npm "$PLAN_PUBLISH_NPM" --github-release-immutable "$PLAN_GITHUB_IMMUTABLE" --promote-run-id "$PLAN_PROMOTE_RUN_ID" --npm-release-ref "$PLAN_NPM_RELEASE_REF" --ref "$PLAN_REF" --macos-arm64-runner "$PLAN_MACOS_ARM64_RUNNER" --run-advisory-macos-replay "$PLAN_ADVISORY_REPLAY"
 
   full_ci_gate:
     name: Verify exact-SHA full CI
@@ -208,6 +201,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit_sha || inputs.candidate_sha }}
           filter: blob:none
           sparse-checkout: |
+            .github/scripts/_ci_domain.py
             .github/scripts/release_full_ci_gate.py
             .github/scripts/release_promotion_gate.py
             src/soldr/__init__.py
@@ -216,17 +210,12 @@ jobs:
             src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
-        with:
-          version: "0.13.7"
-          enable-cache: false
       - name: Verify completed full CI run and required jobs
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ needs.prepare.outputs.commit_sha || inputs.candidate_sha }}
           CI_RUN_ID: ${{ inputs.full_ci_run_id }}
-        run: uv run --no-project --python 3.13 python .github/scripts/release_full_ci_gate.py --candidate-sha "$CANDIDATE_SHA" --ci-run-id "$CI_RUN_ID" --repository "$GITHUB_REPOSITORY"
+        run: python3 .github/scripts/release_full_ci_gate.py --candidate-sha "$CANDIDATE_SHA" --ci-run-id "$CI_RUN_ID" --repository "$GITHUB_REPOSITORY"
 
       # soldr#2469 4.1: a promotion publishes another run's artifacts, so that
       # run must be this candidate's, with every build and smoke green.
@@ -235,7 +224,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          uv run --no-project --python 3.13 .github/scripts/release_promotion_gate.py
+          python3 .github/scripts/release_promotion_gate.py
           --run-id '${{ inputs.promote_run_id }}' --candidate-sha '${{ inputs.candidate_sha }}'
           --build-matrix '${{ needs.prepare.outputs.build_matrix }}'
   build:
@@ -1281,17 +1270,11 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
-        with:
-          version: "0.13.7"
-          enable-cache: false
-
       - name: Verify expected release assets
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: uv run --no-project --python 3.13 .github/scripts/verify_github_release_assets.py --version "${{ needs.prepare.outputs.version }}"
+        run: python3 .github/scripts/verify_github_release_assets.py --version "${{ needs.prepare.outputs.version }}"
 
   publish-pypi:
     name: Publish hardened PyPI wheels and sdist
@@ -1536,17 +1519,11 @@ jobs:
           PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}
         run: python3 .github/scripts/release_plan.py require-smoke
 
-      - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
-        with:
-          version: "0.13.7"
-          enable-cache: false
-
       - name: Verify every public release surface is complete
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          uv run --no-project --python 3.13 .github/scripts/release_completeness.py
+          python3 .github/scripts/release_completeness.py
           --version "${{ needs.prepare.outputs.version }}"
 
   # ---------- Two-stage typed release gates (soldr#5396, #5404) ----------
@@ -1796,18 +1773,11 @@ jobs:
             Cargo.toml
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Setup uv for pinned release scripts
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0 (forge-quick allowlist)
-        with:
-          # The forge-quick image seeds uv 0.13.7 in the tool cache; an unpinned
-          # setup-uv downloads latest and trips the 256 MiB memguard.
-          version: "0.13.7"
-          enable-cache: false
       - name: Require a merged main commit with green main-push CI
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run --no-project --python 3.13 .github/scripts/dev_build_gate.py gate --candidate-sha '${{ inputs.candidate_sha }}' ${{ inputs.force && '--force' || '' }}
+        run: python3 .github/scripts/dev_build_gate.py gate --candidate-sha '${{ inputs.candidate_sha }}' ${{ inputs.force && '--force' || '' }}
 
   dev_build:
     name: Dev build ${{ matrix.target }}
