@@ -26,6 +26,9 @@ ROUTED = "${{ fromJSON(needs.route.outputs.runs-on || '\"ubuntu-24.04\"') }}"
 ROUTED_QUICK = (
     "${{ fromJSON(needs.route.outputs.quick-runs-on || '\"ubuntu-24.04\"') }}"
 )
+PLAN_ROUTED_QUICK = (
+    "${{ fromJSON(needs.plan.outputs.quick-runs-on || '\"ubuntu-24.04\"') }}"
+)
 # soldr#4624, soldr#5011: always() jobs fall back to hosted ubuntu-24.04 once
 # any need failed or was cancelled so a dead run cannot stall in the forge
 # pool queue. GitHub Actions forbids status-check functions in runs-on.
@@ -56,9 +59,8 @@ EXPECTED = {
     "ci.yml": {
         "cancel-superseded": QUICK,
         "ci-mode": QUICK,
-        "path-selection": QUICK,
         "lint-docs": CI_ROUTED_QUICK,
-        "lint-pool": QUICK,
+        "lint-pool": CI_ROUTED_QUICK,
         "lint": ROUTED_LINT,
         "signed-lint": CI_ROUTED,
         "python-tests": CI_ROUTED,
@@ -103,7 +105,7 @@ EXPECTED = {
     },
     "cache-budget.yml": {
         "plan": QUICK,
-        "queue-cache-sweep": QUICK,
+        "queue-cache-sweep": PLAN_ROUTED_QUICK,
         "closed-pr-cleanup": QUICK,
     },
     "cross-compile-stress.yml": {
@@ -128,7 +130,6 @@ EXPECTED = {
         "delete-disk": QUICK,
     },
     "ci-pre.yml": {
-        "plan": QUICK,
         "cache-janitor": QUICK,
         "cache-budget": QUICK,
     },
@@ -189,7 +190,7 @@ def test_linux_job_routes_through_the_unified_router(
 def test_quick_jobs_fit_the_forge_quick_budget() -> None:
     for workflow, jobs in EXPECTED.items():
         for job_id, runs_on in jobs.items():
-            if runs_on not in (QUICK, ROUTED_QUICK, CI_ROUTED_QUICK):
+            if runs_on not in (QUICK, ROUTED_QUICK, CI_ROUTED_QUICK, PLAN_ROUTED_QUICK):
                 continue
             job = _jobs(workflow)[job_id]
             # The image ends a job at 300 s (forge-ci/ci.yml#686). Below that,
@@ -264,7 +265,7 @@ def test_ci_yml_route_job_and_just_in_time_lint_lease() -> None:
     # job (SEC-002 restricts `id-token: write` to lease-only pool-select jobs).
     assert not any(step.get("id") == "lint" for step in planner["steps"])
     lint_pool = jobs["lint-pool"]
-    assert lint_pool["runs-on"] == QUICK
+    assert lint_pool["runs-on"] == CI_ROUTED_QUICK
     assert lint_pool["timeout-minutes"] == 5
     assert lint_pool["continue-on-error"] is True
     assert lint_pool["permissions"]["id-token"] == "write"

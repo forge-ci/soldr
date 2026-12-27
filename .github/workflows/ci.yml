@@ -340,25 +340,6 @@ jobs:
             python3 .github/scripts/ci_plan.py --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE"
           fi
 
-  # soldr#5442: `ci-mode` computes `docs_only` directly via `ci_plan.py` and
-  # nothing downstream waits on `path-selection`. Skipped on merge_group, push,
-  # schedule, and workflow_dispatch; kept as a zero-checkout PR-only compat
-  # stub solely so base.sha's pre-#5442 `ci_summary.py` stays green during this
-  # rollout PR (safe to delete once #5442 is on main).
-  path-selection:
-    if: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
-    name: CI path selection
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
-    timeout-minutes: 5
-    outputs:
-      docs_only: ${{ steps.select.outputs.docs_only }}
-      rust_changed: ${{ steps.select.outputs.rust_changed }}
-      ui_changed: ${{ steps.select.outputs.ui_changed }}
-    steps:
-      - name: Path selection migrated into ci-mode (compat stub)
-        id: select
-        run: echo "docs_only=false" >> "$GITHUB_OUTPUT"
-
   # A Markdown-only PR must still report a lint verdict. Keep this no-op
   # separate from the real Lint job so docs do not allocate the toolchain and
   # platform fan-out that they cannot affect (soldr#3318).
@@ -388,7 +369,7 @@ jobs:
     name: Select Lint runner
     needs: [ci-mode]
     if: ${{ needs.ci-mode.outputs.run_lint == 'true' }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     continue-on-error: true
     permissions:
@@ -1944,7 +1925,7 @@ jobs:
   # This stable merge context runs even when the selector or a required cell fails.
   ci-summary:
     name: CI summary
-    needs: [ci-mode, python-tests, lint-pool, lint, signed-lint, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
+    needs: [ci-mode, python-tests, lint-pool, lint, signed-lint, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
     if: ${{ always() && github.event.action != 'closed' }}
     # The single required context. Besides the tier contract, it lists every
     # job of this run attempt and fails on any that did not succeed.
@@ -2079,7 +2060,7 @@ jobs:
   # run has completed, so a run's conclusion is only ever its CI verdict.
   queue-cache-janitor:
     name: End-of-queue cache janitor
-    needs: [cancel-superseded, ci-pre, python-tests, ci-mode, path-selection, lint-docs, lint, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
+    needs: [cancel-superseded, ci-pre, python-tests, ci-mode, lint-docs, lint, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: always() && github.event_name == 'push'
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5

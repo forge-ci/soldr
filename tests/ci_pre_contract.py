@@ -57,6 +57,7 @@ class Gate(Enum):
     EVERY_PR = "${{ github.event.pull_request.number != null }}"
     CHECK_PYTHON = "${{ inputs.check-pr-python }}"
     RUN_JANITOR = "${{ needs.plan.outputs.run_janitor == 'true' }}"
+    RUN_BUDGET = "${{ needs.plan.outputs.run_budget != 'false' }}"
 
 
 class Access(Enum):
@@ -103,6 +104,7 @@ class Concurrency:
 @dataclass(frozen=True)
 class PreInputs:
     run_janitor: bool | Gate
+    run_budget: bool | Gate | None = None
     check_owner: bool | None = None
     check_python: Gate | None = None
 
@@ -221,13 +223,20 @@ def parse_needs(raw: object) -> frozenset[JobId]:
 def parse_inputs(raw: object) -> PreInputs:
     if not isinstance(raw, dict) or set(raw) - {
         "run-janitor",
+        "run-budget",
         "check-owner-attestation",
         "check-pr-python",
     }:
         raise ValueError("invalid CI Pre inputs")
     janitor = raw["run-janitor"]
+    budget = raw.get("run-budget")
     return PreInputs(
         run_janitor=janitor if isinstance(janitor, bool) else Gate(janitor),
+        run_budget=(
+            None
+            if budget is None
+            else (budget if isinstance(budget, bool) else Gate(budget))
+        ),
         check_owner=_boolean(raw["check-owner-attestation"])
         if "check-owner-attestation" in raw
         else None,

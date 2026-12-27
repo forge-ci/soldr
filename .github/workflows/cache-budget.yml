@@ -48,12 +48,14 @@ permissions:
   actions: write
 
 jobs:
-  # Two-stage typed workflow decision (soldr#5391, #5404): compute one
-  # mutually-exclusive janitor plan in stdlib Python so downstream jobs read a
-  # single boolean and `workflow_dispatch` never races `ci-pre` against
-  # `queue-cache-sweep` on the `cache-janitor` concurrency group.
+  # Two-stage typed workflow decision (soldr#5391, #5404, #5601): compute one
+  # mutually-exclusive janitor plan in stdlib Python AND resolve 3-tier
+  # quick-runs-on (DO forge-quick -> Dell forge-pool -> GitHub hosted last
+  # resort) in one container. Skipped on pull_request (closed) so
+  # closed-pr-cleanup runs immediately in 1 single hop without a double queue wait.
   plan:
     name: Plan cache maintenance
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
@@ -61,8 +63,10 @@ jobs:
     outputs:
       run_ci_pre: ${{ steps.decide.outputs.run_ci_pre }}
       run_janitor: ${{ steps.decide.outputs.run_janitor }}
+      run_budget: ${{ steps.decide.outputs.run_budget }}
       run_queue_sweep: ${{ steps.decide.outputs.run_queue_sweep }}
       run_closed_pr_cleanup: ${{ steps.decide.outputs.run_closed_pr_cleanup }}
+      quick-runs-on: ${{ steps.route.outputs.quick-runs-on || '"ubuntu-24.04"' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -71,6 +75,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/cache_budget_plan.py
+            .github/scripts/forge_route.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
@@ -79,6 +84,16 @@ jobs:
       - name: Evaluate cache budget plan
         id: decide
         run: python3 .github/scripts/cache_budget_plan.py --surface cache-budget
+      - name: Decide runner routing policy
+        id: route
+        continue-on-error: true
+        env:
+          FORGE_ORG: ${{ github.repository_owner }}
+          FORGE_POOL_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+          FORGE_QUICK_LABELS: ${{ vars.FORGE_QUICK_LABELS }}
+          FORGE_POOL_MODE: ${{ vars.FORGE_POOL_MODE }}
+          FORGE_POOL_LEASE_CLASS: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+        run: python3 .github/scripts/forge_route.py
 
   ci-pre:
     name: CI Pre
@@ -87,6 +102,7 @@ jobs:
     uses: ./.github/workflows/ci-pre.yml
     with:
       run-janitor: ${{ needs.plan.outputs.run_janitor == 'true' }}
+      run-budget: ${{ needs.plan.outputs.run_budget != 'false' }}
     permissions:
       contents: read
       actions: write
@@ -102,7 +118,7 @@ jobs:
     name: End-of-queue cache sweep
     needs: plan
     if: ${{ needs.plan.outputs.run_queue_sweep == 'true' }}
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     concurrency:
       group: cache-janitor
@@ -132,10 +148,11 @@ jobs:
           PYTHONPATH: .ci-lint
         run: python3 -m ci_lint cache janitor --repo .
 
+  # soldr#5601: runs directly as a 1-hop root job on `pull_request` (`closed`),
+  # eliminating the redundant `plan` -> `closed-pr-cleanup` double queue wait.
   closed-pr-cleanup:
     name: Delete closed PR caches
-    needs: plan
-    if: ${{ needs.plan.outputs.run_closed_pr_cleanup == 'true' }}
+    if: ${{ github.event_name == 'pull_request' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:

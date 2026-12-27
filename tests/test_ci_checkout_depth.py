@@ -129,13 +129,10 @@ def test_base_helper_checkouts_are_sparse_and_blobless() -> None:
     assert head.get("sparse-checkout-cone-mode") is False
     assert set(head["sparse-checkout"].splitlines()) == {"*.py", "!/_vender/zccache/"}
 
-    # soldr#5442: path-selection is reduced to a zero-checkout PR-only compat
-    # stub; ci-mode owns ci_path_policy.py via ci_plan.py without setup-uv.
-    path_job = _job("ci.yml", "path-selection")
-    path_checkouts = [
-        s for s in path_job["steps"] if "actions/checkout@" in s.get("uses", "")
-    ]
-    assert path_checkouts == []
+    # soldr#5442, #5601: path-selection is retired completely; ci-mode owns
+    # ci_path_policy.py via ci_plan.py without setup-uv.
+    ci_doc = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    assert "path-selection" not in ci_doc["jobs"]
     steps_text = " ".join(
         f"{s.get('uses', '')} {s.get('run', '')}" for s in ci_mode_steps
     )

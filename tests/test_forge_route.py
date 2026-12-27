@@ -517,3 +517,154 @@ def test_main_route_error_redacts_embedded_credentials(
         assert "user:pass" not in text
         assert "abc123" not in text
         assert "<redacted>" in text
+
+
+# ---------------------------------------------------------------------------
+# 3-tier quick-runs-on ladder: DO forge-quick -> Dell forge-pool -> hosted
+# last resort (soldr#5601)
+# ---------------------------------------------------------------------------
+
+QUICK_LABELS = ["self-hosted", "forge-quick"]
+QUICK_ENV = {
+    "GITHUB_EVENT_NAME": "push",
+    "FORGE_ORG": ORG,
+    "FORGE_POOL_LABELS": json.dumps(LABELS),
+    "FORGE_QUICK_LABELS": json.dumps(QUICK_LABELS),
+}
+
+
+def _status_with_quick(*, hosts: list[object], runners: list[object]) -> dict:
+    return {
+        "schema": "forge-ci.pool-status",
+        "version": 1,
+        "orgs": {
+            ORG: {
+                "state": "ok",
+                "runners": runners,
+                "dispatcher": {"hosts": hosts},
+            }
+        },
+    }
+
+
+def test_quick_route_prefers_digitalocean_forge_quick_when_idle() -> None:
+    payload = _status_with_quick(
+        hosts=[{"age_s": 2, "labels": LABELS, "idle": 4, "room": 8, "hold": None}],
+        runners=[
+            {
+                "labels": ["Linux", "forge-quick", "self-hosted"],
+                "online": 3,
+                "busy": 1,
+            }
+        ],
+    )
+    decision = fr.decide_route(QUICK_ENV, fetch_status=lambda _org: payload)
+    assert decision.signal_probe is not None
+    assert decision.signal_probe.quick_state is fr.QuickPoolState.IDLE
+    assert json.loads(decision.quick_runs_on) == QUICK_LABELS
+
+
+def test_quick_route_falls_back_to_dell_pool_when_quick_saturated_and_dell_has_room() -> (
+    None
+):
+    payload = _status_with_quick(
+        hosts=[
+            {
+                "age_s": 2,
+                "labels": LABELS,
+                "idle": 0,
+                "busy": 2,
+                "room": 4,
+                "spare": 4,
+                "blocked_reason": None,
+                "hold": None,
+            }
+        ],
+        runners=[
+            {
+                "labels": ["Linux", "forge-quick", "self-hosted"],
+                "online": 2,
+                "busy": 2,
+            }
+        ],
+    )
+    decision = fr.decide_route(QUICK_ENV, fetch_status=lambda _org: payload)
+    assert decision.signal_probe is not None
+    assert decision.signal_probe.quick_state is fr.QuickPoolState.SATURATED
+    assert decision.signal_probe.pool_has_capacity is True
+    assert json.loads(decision.quick_runs_on) == LABELS
+
+
+def test_quick_route_stays_on_quick_when_saturated_and_dell_blocked_on_ram() -> None:
+    payload = _status_with_quick(
+        hosts=[
+            {
+                "age_s": 2,
+                "labels": LABELS,
+                "idle": 0,
+                "busy": 2,
+                "room": 0,
+                "spare": 0,
+                "blocked_reason": "ram-headroom",
+                "hold": None,
+            }
+        ],
+        runners=[
+            {
+                "labels": ["Linux", "forge-quick", "self-hosted"],
+                "online": 2,
+                "busy": 2,
+            }
+        ],
+    )
+    decision = fr.decide_route(QUICK_ENV, fetch_status=lambda _org: payload)
+    assert decision.signal_probe is not None
+    assert decision.signal_probe.quick_state is fr.QuickPoolState.SATURATED
+    assert decision.signal_probe.pool_has_capacity is False
+    # Never fall to GitHub hosted while DO quick is online.
+    assert json.loads(decision.quick_runs_on) == QUICK_LABELS
+
+
+def test_quick_route_falls_back_to_dell_pool_when_quick_offline_and_dell_healthy() -> (
+    None
+):
+    payload = _status_with_quick(
+        hosts=[
+            {
+                "age_s": 2,
+                "labels": LABELS,
+                "idle": 0,
+                "busy": 8,
+                "room": 0,
+                "spare": 0,
+                "hold": None,
+            }
+        ],
+        runners=[
+            {
+                "labels": ["Linux", "forge-quick", "self-hosted"],
+                "online": 0,
+                "busy": 0,
+            }
+        ],
+    )
+    decision = fr.decide_route(QUICK_ENV, fetch_status=lambda _org: payload)
+    assert decision.signal_probe is not None
+    assert decision.signal_probe.quick_state is fr.QuickPoolState.OFFLINE
+    # DO quick is down, Dell is healthy -> Dell fallback, never GitHub hosted.
+    assert json.loads(decision.quick_runs_on) == LABELS
+
+
+def test_quick_route_falls_back_to_hosted_only_when_quick_offline_and_dell_unavailable() -> (
+    None
+):
+    payload = _status_with_quick(
+        hosts=[{"age_s": 2, "labels": LABELS, "hold": {"reason": "drain"}}],
+        runners=[],
+    )
+    decision = fr.decide_route(QUICK_ENV, fetch_status=lambda _org: payload)
+    assert decision.pool_unavailable is True
+    assert decision.signal_probe is not None
+    assert decision.signal_probe.quick_state is fr.QuickPoolState.OFFLINE
+    # Absolute last resort: both DO quick offline AND Dell pool unavailable.
+    assert json.loads(decision.quick_runs_on) == "ubuntu-24.04"
