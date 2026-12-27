@@ -241,14 +241,17 @@ fn run_edition_check(
             .chunks(chunk_size)
             .map(|chunk| {
                 scope.spawn(move || -> Result<i32, SoldrError> {
-                    let mut command = std::process::Command::new(rustfmt);
+                    let mut command = crate::core::ManagedCommand::new(
+                        rustfmt,
+                        crate::core::ChildEnvPolicy::Probe,
+                    )
+                    .into_command();
                     command.args(flags_ref);
                     for file in chunk {
                         command.arg(file);
                     }
                     command.current_dir(cwd);
                     crate::binaries::apply_resolved_toolchain_homes(&mut command, rustfmt);
-                    suppress_windows_console_window(&mut command);
                     let status = crate::toolchain::run_toolchain_command(
                         &mut command,
                         "parallel uncached rustfmt check",

@@ -147,6 +147,9 @@ jobs:
     if: ${{ github.event.action != 'closed' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
+    # soldr#5609: keep Python bytecode off forge-quick's small tmpfs.
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
     # The merge_group trust check (ci-lint merge_queue_trust) reads the queue
     # commit, the compare to the base, and the queued PR over the API.
     permissions:
@@ -259,11 +262,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: forge-ci/ci.yml
-          ref: ddb5b1e628d8ab11fc49a97c92970a5e231a859f
+          ref: f0ce263010953b58f9d8b9929e8fe25a025d2085
           path: .ci-lint
           filter: blob:none
           persist-credentials: false
           sparse-checkout: ci_lint
+      # soldr#5609: drop ci_lint's test suite immediately after checkout to
+      # reclaim ~18 MiB of forge-quick tmpfs headroom.
+      - name: Prune ci-lint tests
+        run: rm -rf .ci-lint/ci_lint/tests
       # Scan PR files as data from the pinned tool checkout. The policy has
       # zero allowances; a PR must not be able to grant itself a baseline.
       - name: Check Python records and subprocess policy (PY-002, PY-003)
@@ -2137,7 +2144,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: forge-ci/ci.yml
-          ref: ddb5b1e628d8ab11fc49a97c92970a5e231a859f
+          ref: f0ce263010953b58f9d8b9929e8fe25a025d2085
           path: .ci-lint
           filter: blob:none
           persist-credentials: false

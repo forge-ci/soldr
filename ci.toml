@@ -11,7 +11,7 @@
 # `local-gate.toml`, and declaring both is a GATE-001 violation.
 schema  = 3
 profile = "rust-pypi-app"
-linter  = "forge-ci/ci.yml@ddb5b1e628d8ab11fc49a97c92970a5e231a859f"
+linter  = "forge-ci/ci.yml@f0ce263010953b58f9d8b9929e8fe25a025d2085"
 
 # ── Platforms ────────────────────────────────────────────────────────────────
 # Cross-compiled from a Linux host (soldr cross), executed on its own runner.

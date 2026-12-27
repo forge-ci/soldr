@@ -1,6 +1,6 @@
 """RED -> GREEN tests for Phase 3A of forge-ci/soldr#5579 (`Ci-Proof:` v3 pilot).
 
-Verifies byte-for-byte parity with `ci_lint.proof_v3@ddb5b1e6`:
+Verifies byte-for-byte parity with `ci_lint.proof_v3@f0ce2630`:
 - `ci-attestations.yml` dual v1/v2 + v3 `domains:` / `surfaces:` schema parsing
 - Compact 1-line `Ci-Proof:` trailer <= 512 B (vs 21-65 lines / ~6.3 KB legacy)
 - Dual verification of v3, legacy v1/v2, stacked-commit Git-DAG inheritance,
@@ -613,3 +613,67 @@ def test_verifier_redacts_ci_proof_trailers_in_diagnostics() -> None:
     assert "Ci-Proof:" not in sanitized
     assert "0123456789abcdef0123456789abcdef" not in sanitized
     assert "[redacted]" in sanitized
+
+
+def test_embedded_rust_paths_uses_bounded_batch_git_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_embedded_rust_paths must use O(1) git grep + cat-file --batch, never O(N) git show."""
+    pilot = _load_pilot(monkeypatch)
+    pilot_repo = _init_pilot_repo(tmp_path)
+    repo = pilot_repo.root
+
+    # Add 25 .rs files (only 2 contain include_str!/include_bytes!) plus an embedded asset.
+    extra_files = {
+        "assets/banner.txt": "hello\n",
+        "assets/bytes.bin": "raw-bytes\n",
+        "crates/app/src/with_bytes.rs": (
+            'pub const DATA: &[u8] = include_bytes!("../../../assets/bytes.bin");\n'
+        ),
+        "crates/app/src/with_str.rs": (
+            '// include_str!("../../../docs/guide.md") commented out\n'
+            'pub const BANNER: &str = include_str!("../../../assets/banner.txt");\n'
+        ),
+    }
+    for idx in range(23):
+        extra_files[f"crates/app/src/mod_{idx}.rs"] = (
+            f"pub fn f_{idx}() -> u32 {{ {idx} }}\n"
+        )
+    head = _commit_files(repo, "add many rs files", extra_files)
+    entries = pilot._ls_tree(repo, head)
+
+    git_calls: list[list[str]] = []
+    real_run_captured = pilot.run_captured
+
+    def spy_run_captured(args: object, *a: object, **kw: object) -> object:
+        if isinstance(args, list):
+            git_calls.append([str(part) for part in args])
+        return real_run_captured(args, *a, **kw)
+
+    monkeypatch.setattr(pilot, "run_captured", spy_run_captured)
+    embedded = pilot._embedded_rust_paths(repo, head, entries)
+
+    assert embedded == frozenset(
+        {"src/soldr/_env.py", "assets/banner.txt", "assets/bytes.bin"}
+    )
+    assert len(git_calls) == 2, (
+        f"expected 2 git calls (grep + cat-file), got {git_calls}"
+    )
+    assert "grep" in git_calls[0]
+    assert "cat-file" in git_calls[1] and "--batch" in git_calls[1]
+    assert all("show" not in call for call in git_calls)
+
+    # Also verify clean empty return (1 git grep call, 0 cat-file calls) when no .rs matches.
+    no_inc_head = _commit_files(
+        repo,
+        "remove all include macros",
+        {
+            "crates/app/src/lib.rs": "pub fn version() -> u32 { 9 }\n",
+            "crates/app/src/with_bytes.rs": "pub fn empty_bytes() {}\n",
+            "crates/app/src/with_str.rs": "pub fn empty_str() {}\n",
+        },
+    )
+    no_inc_entries = pilot._ls_tree(repo, no_inc_head)
+    git_calls.clear()
+    assert pilot._embedded_rust_paths(repo, no_inc_head, no_inc_entries) == frozenset()
+    assert len(git_calls) == 1 and "grep" in git_calls[0]
