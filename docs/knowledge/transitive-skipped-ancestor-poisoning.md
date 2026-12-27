@@ -34,4 +34,4 @@ Compounding the DAG bug, opaque summary scripts that emit only `job: skipped` an
 
 - [`tests/test_workflow_transitive_skip_dag.py`](../../tests/test_workflow_transitive_skip_dag.py) scans every `.github/workflows/*.yml` DAG and enforces zero `needs:` on `ci.yml:ci-mode` (`#5523`).
 - [`.github/scripts/ci_summary_diagnostics.py`](../../.github/scripts/ci_summary_diagnostics.py) + [`tests/test_ci_summary.py`](../../tests/test_ci_summary.py) enforce the `#5433` skipped-Linux regression, all `SkipCause` branches, cancellation first-cause preservation, and secret redaction (`#5537`).
-- Fleet rule `GEN-043e` upgraded in `forge-ci/ci.yml#735` (`590bd847`) with tokenizer-backed `overrides_implicit_success` and 2-phase BFS over omitted-`if:` and non-output gates (delete local DAG duplicate once `ci.toml` pins `>= 590bd847`).
+- Fleet rule `GEN-043e` upgraded in `forge-ci/ci.yml#735` (`590bd847`) with tokenizer-backed `overrides_implicit_success` and 2-phase BFS over omitted-`if:` and non-output gates, and pinned in `soldr` at `3819e0d5` (includes `forge-ci/ci.yml#736` selftest).

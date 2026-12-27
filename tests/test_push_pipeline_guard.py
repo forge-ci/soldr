@@ -421,7 +421,7 @@ def test_push_consumer_blocks_red_main_plus_release_timeout_and_warns_on_degrade
     repo_root = tmp_path / "soldr"
     repo_root.mkdir()
     (repo_root / "ci.toml").write_text(
-        'schema = 3\nlinter = "forge-ci/ci.yml@4b7318325743973337eef638a954287c232c246e"\n',
+        'schema = 3\nlinter = "forge-ci/ci.yml@3819e0d5ec81ffb5cf77dae5749afc4433f49f77"\n',
         encoding="utf-8",
     )
 
@@ -506,7 +506,7 @@ def test_push_strips_pipeline_fix_and_aborts_when_guard_blocks(
     repo_root = tmp_path / "soldr"
     repo_root.mkdir()
     (repo_root / "ci.toml").write_text(
-        'schema = 3\nlinter = "forge-ci/ci.yml@4b7318325743973337eef638a954287c232c246e"\n',
+        'schema = 3\nlinter = "forge-ci/ci.yml@3819e0d5ec81ffb5cf77dae5749afc4433f49f77"\n',
         encoding="utf-8",
     )
 
