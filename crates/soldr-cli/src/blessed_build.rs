@@ -860,7 +860,7 @@ async fn inject_sys_library_overrides_for_spec(
 /// `PKG_CONFIG_PATH_<triple>` env var (pkg-config-rs convention).
 /// Unscoped `PKG_CONFIG_PATH` is deliberately NOT used — see the
 /// rationale in `inject_sys_library_overrides`.
-fn prepend_pkg_config_path_for_target(
+pub(crate) fn prepend_pkg_config_path_for_target(
     prep: &mut BlessedPrep,
     target: &TargetSpec,
     sysroot: &std::path::Path,

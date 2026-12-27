@@ -92,6 +92,7 @@ pub mod xwin_cache;
 pub mod xwin_case_overlay;
 mod xwin_header_names;
 // Prebuilt `*-sys` C library catalogue consumers wired into blessed builds.
+pub mod alsa_sysroot;
 pub mod bzip2_sysroot;
 pub mod catalogue_linux_host;
 /// Managed CMake + Ninja host-tool bundles exported as `CMAKE` and
@@ -122,6 +123,7 @@ pub mod tar_extract;
 pub mod uv_env;
 /// soldr#1264 follow-on — managed `uv` bundle; first consumer: [`uv_env`].
 pub mod uv_tool;
+pub mod xcb_sysroot;
 pub mod zig;
 pub mod zlib_ng_sysroot;
 pub mod zstd_sysroot;

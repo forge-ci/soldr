@@ -133,3 +133,37 @@ pub(super) fn gnu_bundle_host_message(
         ),
     }
 }
+
+/// Layer glibc-2.17 sysroot companion bundles (libuuid, ALSA, XCB) onto the
+/// managed GNU/Linux toolchain environment; any miss is logged, never fatal.
+pub(super) async fn apply_gnu_sysroot_overlays(
+    paths: &crate::core::SoldrPaths,
+    target_triple: crate::core::TargetTriple,
+    env: &mut Vec<(String, String)>,
+    prep: &mut crate::blessed_build::BlessedPrep,
+) {
+    let base = target_triple.as_str();
+    let target_spec = crate::core::TargetSpec::Known(target_triple);
+    // soldr#3771: the conda glibc 2.17 sysroot has no libuuid.
+    match crate::fetch::libuuid_sysroot::ensure_libuuid_sysroot(paths, base).await {
+        Ok(root) => crate::fetch::libuuid_sysroot::overlay_env(env, base, &root),
+        Err(err) => eprintln!("soldr: managed libuuid unavailable for {base}: {err}"),
+    }
+    // Layer glibc-2.17 ALSA (libasound) and XCB (libxcb + xorgproto +
+    // libXau + libXdmcp) so GUI/audio crates resolve pkg-config and linking
+    // without host glibc leakage.
+    match crate::fetch::alsa_sysroot::ensure_alsa_sysroot(paths, base).await {
+        Ok(root) => {
+            crate::fetch::alsa_sysroot::overlay_env(env, base, &root);
+            crate::blessed_build::prepend_pkg_config_path_for_target(prep, &target_spec, &root);
+        }
+        Err(err) => eprintln!("soldr: managed alsa unavailable for {base}: {err}"),
+    }
+    match crate::fetch::xcb_sysroot::ensure_xcb_sysroot(paths, base).await {
+        Ok(root) => {
+            crate::fetch::xcb_sysroot::overlay_env(env, base, &root);
+            crate::blessed_build::prepend_pkg_config_path_for_target(prep, &target_spec, &root);
+        }
+        Err(err) => eprintln!("soldr: managed xcb unavailable for {base}: {err}"),
+    }
+}

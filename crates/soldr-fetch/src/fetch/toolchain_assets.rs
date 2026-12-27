@@ -96,6 +96,8 @@ enum AssetKind {
     ZlibNg,
     Bzip2,
     Libuuid,
+    Alsa,
+    Xcb,
     Xwin,
     MsvcResources,
 }
@@ -119,6 +121,8 @@ impl AssetKind {
             Self::ZlibNg => "zlib-ng",
             Self::Bzip2 => "bzip2",
             Self::Libuuid => "libuuid",
+            Self::Alsa => "alsa",
+            Self::Xcb => "xcb",
             Self::Xwin => "xwin",
             Self::MsvcResources => "msvc-resources",
         }
@@ -142,6 +146,8 @@ impl AssetKind {
             "zlib-ng" => Some(Self::ZlibNg),
             "bzip2" => Some(Self::Bzip2),
             "libuuid" => Some(Self::Libuuid),
+            "alsa" => Some(Self::Alsa),
+            "xcb" => Some(Self::Xcb),
             "xwin" => Some(Self::Xwin),
             "msvc-resources" => Some(Self::MsvcResources),
             _ => None,
@@ -341,7 +347,7 @@ fn push_target_assets(target: &str, out: &mut Vec<AssetSpec>) {
 }
 
 fn push_target_syslibs(target: &str, out: &mut Vec<AssetSpec>) {
-    let per_target: [(AssetKind, &str, Option<&'static str>); 6] = [
+    let per_target: [(AssetKind, &str, Option<&'static str>); 8] = [
         (
             AssetKind::Sqlite,
             super::sqlite_sysroot::MANAGED_SQLITE_VERSION,
@@ -371,6 +377,16 @@ fn push_target_syslibs(target: &str, out: &mut Vec<AssetSpec>) {
             AssetKind::Libuuid,
             super::libuuid_sysroot::MANAGED_LIBUUID_VERSION,
             super::libuuid_sysroot::catalogue_slug_for(target),
+        ),
+        (
+            AssetKind::Alsa,
+            super::alsa_sysroot::MANAGED_ALSA_VERSION,
+            super::alsa_sysroot::catalogue_slug_for(target),
+        ),
+        (
+            AssetKind::Xcb,
+            super::xcb_sysroot::MANAGED_XCB_VERSION,
+            super::xcb_sysroot::catalogue_slug_for(target),
         ),
     ];
     for (kind, version, slug) in per_target {
@@ -484,6 +500,12 @@ async fn install_one(paths: &SoldrPaths, spec: &AssetSpec) -> Result<(), SoldrEr
             .await
             .map(drop),
         AssetKind::Libuuid => super::libuuid_sysroot::ensure_libuuid_sysroot(paths, target)
+            .await
+            .map(drop),
+        AssetKind::Alsa => super::alsa_sysroot::ensure_alsa_sysroot(paths, target)
+            .await
+            .map(drop),
+        AssetKind::Xcb => super::xcb_sysroot::ensure_xcb_sysroot(paths, target)
             .await
             .map(drop),
         AssetKind::Xwin => super::xwin_cache::ensure_xwin_cache(paths, target)

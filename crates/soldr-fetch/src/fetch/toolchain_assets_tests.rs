@@ -384,6 +384,51 @@ fn default_list_includes_ninja_uv_bzip2_and_linux_only_libuuid() {
 }
 
 #[test]
+fn default_list_includes_linux_only_alsa_and_xcb() {
+    let list = default_list();
+
+    let alsa_linux = find(&list, "alsa", Some("x86_64-unknown-linux-gnu"));
+    assert_eq!(
+        alsa_linux.version,
+        super::super::alsa_sysroot::MANAGED_ALSA_VERSION
+    );
+    assert_eq!(
+        alsa_linux.install_rel_path,
+        format!(
+            "bin/syslib/alsa/{}/linux-x64-gnu",
+            super::super::alsa_sysroot::MANAGED_ALSA_VERSION
+        )
+    );
+    assert_eq!(alsa_linux.stamp, ".complete");
+    assert!(
+        !list
+            .iter()
+            .any(|s| s.asset == "alsa" && s.target.as_deref() == Some("x86_64-pc-windows-msvc")),
+        "alsa is Linux GNU only and must not be enumerated for Windows"
+    );
+
+    let xcb_linux = find(&list, "xcb", Some("x86_64-unknown-linux-gnu"));
+    assert_eq!(
+        xcb_linux.version,
+        super::super::xcb_sysroot::MANAGED_XCB_VERSION
+    );
+    assert_eq!(
+        xcb_linux.install_rel_path,
+        format!(
+            "bin/syslib/xcb/{}/linux-x64-gnu",
+            super::super::xcb_sysroot::MANAGED_XCB_VERSION
+        )
+    );
+    assert_eq!(xcb_linux.stamp, ".complete");
+    assert!(
+        !list
+            .iter()
+            .any(|s| s.asset == "xcb" && s.target.as_deref() == Some("x86_64-pc-windows-msvc")),
+        "xcb is Linux GNU only and must not be enumerated for Windows"
+    );
+}
+
+#[test]
 fn all_targets_bzip2_and_libuuid_match_platform_eligibility() {
     let all = enumerate(HOST_LINUX_X86_64, &[], true).expect("enumerate --all-targets");
 
@@ -429,6 +474,27 @@ fn all_targets_bzip2_and_libuuid_match_platform_eligibility() {
             super::super::libuuid_sysroot::MANAGED_LIBUUID_VERSION
         )
     );
+
+    for (asset, version) in [
+        ("alsa", super::super::alsa_sysroot::MANAGED_ALSA_VERSION),
+        ("xcb", super::super::xcb_sysroot::MANAGED_XCB_VERSION),
+    ] {
+        let mut targets: Vec<&str> = all
+            .iter()
+            .filter(|s| s.asset == asset)
+            .filter_map(|s| s.target.as_deref())
+            .collect();
+        targets.sort_unstable();
+        assert_eq!(
+            targets,
+            vec!["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"],
+            "{asset} must be enumerated strictly for Linux GNU triples"
+        );
+        assert_eq!(
+            find(&all, asset, Some("aarch64-unknown-linux-gnu")).install_rel_path,
+            format!("bin/syslib/{asset}/{version}/linux-arm64-gnu")
+        );
+    }
 }
 
 #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
@@ -436,12 +502,17 @@ async fn materialize_supports_ninja_uv_bzip2_and_libuuid() {
     let root = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let wanted: Vec<AssetSpec> = default_list()
         .into_iter()
-        .filter(|s| matches!(s.asset.as_str(), "ninja" | "uv" | "bzip2" | "libuuid"))
+        .filter(|s| {
+            matches!(
+                s.asset.as_str(),
+                "ninja" | "uv" | "bzip2" | "libuuid" | "alsa" | "xcb"
+            )
+        })
         .collect();
     assert_eq!(
         wanted.len(),
-        5,
-        "expected ninja, uv, bzip2 (linux + windows), and libuuid (linux): {wanted:?}"
+        7,
+        "expected ninja, uv, bzip2 (linux + windows), libuuid, alsa, and xcb (linux): {wanted:?}"
     );
     for spec in &wanted {
         let dir = root.path().join(&spec.install_rel_path);

@@ -122,32 +122,38 @@ pub(in crate::fetch) fn profiles(entry: &ManifestEntry) -> Vec<(Profile, Extract
         ["clang", _, _, file] if file.starts_with("llvm-") && file.ends_with(".tar.zst") => {
             add("llvm-tar-zst/1", String::new(), Extractor::Llvm);
         }
-        ["llvm-tools"
-        | "llvm-host-libs"
-        | "zstd"
-        | "zlib-ng"
-        | "python"
-        | "cmake"
-        | "ninja"
-        | "sqlite"
-        | "mingw-w64-gcc"
-        | "mingw-w64-sysroot"
-        | "mingw-w64-cross"
-        | "mimalloc"
-        | "libuuid"
-        | "openssl"
-        | "uv"
-        | "nodelib"
-        | "bzip2"
-        | "gnu-linux-toolchain"
-        | "msvc"
-        | "lzma"
-        | "musl-linux-toolchain"
-        | "widl"
-        | "libdmg-hfsplus", _, _, "bundle.tar.zst"] => {
+        [tool, _, _, "bundle.tar.zst"] if SYSLIB_BUNDLE_TOOLS.contains(tool) => {
             add("syslib-tar-zst/1", tar(), Extractor::Syslib);
         }
         _ => {}
     }
     profiles
 }
+
+const SYSLIB_BUNDLE_TOOLS: &[&str] = &[
+    "llvm-tools",
+    "llvm-host-libs",
+    "zstd",
+    "zlib-ng",
+    "python",
+    "cmake",
+    "ninja",
+    "sqlite",
+    "mingw-w64-gcc",
+    "mingw-w64-sysroot",
+    "mingw-w64-cross",
+    "mimalloc",
+    "libuuid",
+    "alsa",
+    "xcb",
+    "openssl",
+    "uv",
+    "nodelib",
+    "bzip2",
+    "gnu-linux-toolchain",
+    "msvc",
+    "lzma",
+    "musl-linux-toolchain",
+    "widl",
+    "libdmg-hfsplus",
+];
