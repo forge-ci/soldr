@@ -223,3 +223,37 @@ def test_resolve_base_sha_skips_fetch_for_local_commit_sha(repo: Path) -> None:
 
     assert push._resolve_base_sha(repo, "origin", "main", fake_fetch) == "f" * 40
     assert fetch_calls == ["origin:main"]
+
+
+def test_emitted_v3_surfaces_and_dual_read_back(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """soldr#5579: push_prooft parses v3 surface bundles and accepts valid v3 read-back."""
+    push = load_script_module("ci/push_prooft.py", "push_attestation_v3_dual")
+    v3_bundle = {
+        "v": 3,
+        "proofs": [{"surface": "soldr-local-gate"}, {"surface": "soldr-lint-python"}],
+    }
+    assert push.emitted_v3_surfaces(v3_bundle) == {
+        "soldr-local-gate",
+        "soldr-lint-python",
+    }
+    assert push.emitted_v3_surfaces({"v": 1, "proofs": [{"surface": "x"}]}) == set()
+
+    sha = "f" * 40
+    base = "e" * 40
+    monkeypatch.setitem(
+        sys.modules,
+        "ci_lint.proc",
+        SimpleNamespace(
+            run_captured=lambda *_a, **_k: SimpleNamespace(
+                ok=True, stdout='{"v":1,"attestations":[]}', stderr="", returncode=0
+            )
+        ),
+    )
+    monkeypatch.setattr(push, "has_valid_v3_proof", lambda _r, _b, _s: True)
+    assert (
+        push.read_back(tmp_path, sha, {"rust/all/ci-static"}, strict=True, base=base)
+        is True
+    )

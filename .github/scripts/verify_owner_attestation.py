@@ -38,7 +38,7 @@ _GATE_FAILURE_RE = re.compile(
 _SENSITIVE_RECEIPT_RE = re.compile(
     r"(?is)"
     r"-----BEGIN [^-]+-----.*?-----END [^-]+-----"
-    r"|Ci-(?:Remote-)?Attestation:\s*[^\r\n]*"
+    r"|Ci-(?:(?:Remote-)?Attestation|Proof):\s*[^\r\n]*"
     r"|\{[^\r\n]*\}?"
     r"|\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,})\b"
     r"|\bauthorization\s*[:=]\s*(?:(?:Bearer|Basic|Token)\s+)?['\"]?[^\s,'\";}]{4,}['\"]?"
@@ -55,13 +55,21 @@ class RejectionReason(Enum):
 
     MISSING = "missing"
     UNDECLARED = "undeclared"
+    UNDECLARED_SURFACE = "undeclared-surface"
+    CMD_MISMATCH = "cmd-mismatch"
     BAD_STAMP = "bad-stamp"
+    BAD_SIGNATURE = "bad-signature"
+    UNTRUSTED_AUTH = "untrusted-auth"
     WRONG_TREE = "wrong-tree"
     WRONG_PARENTS = "wrong-parents"
+    WRONG_SCOPE = "wrong-scope"
+    DOMAIN_MISMATCH = "domain-mismatch"
     LANE_MISMATCH = "lane-mismatch"
     DUPLICATE = "duplicate"
     STALE = "stale"
     MALFORMED = "malformed"
+    EVIL_MERGE = "evil-merge"
+    TAMPERED = "tampered"
     ERROR = "error"
 
 
@@ -203,6 +211,14 @@ class RustAttestationLoadSource(Enum):
     UNAVAILABLE = "unavailable"
 
 
+class _BaseTrustLike(Protocol):
+    @property
+    def verified(self) -> bool: ...
+
+    @property
+    def ref_name(self) -> str | None: ...
+
+
 class _RustAttestationModule(Protocol):
     RUST_UNCHANGED_GATE: str
 
@@ -216,6 +232,20 @@ class _RustAttestationModule(Protocol):
         targets: Sequence[str] | None = None,
         check_clean: bool = False,
     ) -> bool: ...
+
+    def load_rust_lane_rules(
+        self, repo: Path, *, rev: str | None = None
+    ) -> object | None: ...
+
+    def verify_base_trust(
+        self,
+        repo: Path,
+        base: str,
+        targets: Sequence[str],
+        *,
+        rules: object | None,
+        remote: str | None = None,
+    ) -> _BaseTrustLike: ...
 
 
 @dataclass(frozen=True)
@@ -307,15 +337,297 @@ def load_rust_attestation(
     return LoadedRustAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
 
 
-def verify(repo: Path, base: str, head: str) -> list[str]:
-    attest = importlib.import_module("ci_lint.attestations")
-    proc = importlib.import_module("ci_lint.proc")
-    python = importlib.import_module("ci_lint.python_attestation")
-    python_gates = (
-        python.PYTHON_LINT
-        if python.python_changed(repo, base, head)
-        else (python.PYTHON_UNCHANGED,)
+def _resolve_local_base_anchor(
+    repo: Path,
+    base: str,
+    head: str,
+    sorted_targets: Sequence[str],
+    rust_attest: _RustAttestationModule | None,
+    proof_v3: object,
+    *,
+    now: float | None,
+) -> object | None:
+    if rust_attest is None or not hasattr(rust_attest, "verify_base_trust"):
+        return None
+    merge_base_proc = run_captured(
+        [
+            "git",
+            "-c",
+            "safe.directory=*",
+            "--no-optional-locks",
+            "merge-base",
+            base,
+            head,
+        ],
+        cwd=repo,
+        capture_stdout=True,
+        capture_stderr=True,
+        text=True,
+        check=False,
+        timeout=30,
     )
+    merge_base = (
+        merge_base_proc.stdout.strip() if merge_base_proc.returncode == 0 else ""
+    )
+    if len(merge_base) != 40:
+        return None
+    rules = rust_attest.load_rust_lane_rules(repo, rev=base)
+    if rules is None:
+        return None
+    trust = rust_attest.verify_base_trust(repo, merge_base, sorted_targets, rules=rules)
+    if not trust.verified:
+        return None
+    anchor_kind_enum = getattr(proof_v3, "AnchorKind", None)
+    base_anchor_cls = getattr(proof_v3, "BaseAnchor", None)
+    if anchor_kind_enum is None or base_anchor_cls is None:
+        return None
+    detail = (
+        f"protected default branch {trust.ref_name}"
+        if trust.ref_name
+        else "cryptographic base trailers"
+    )
+    import time
+
+    return base_anchor_cls(
+        sha=merge_base,
+        kind=anchor_kind_enum.LOCAL_ORIGIN_BASE,
+        verified_at=int(time.time() if now is None else now),
+        detail=detail,
+    )
+
+
+def _format_v3_dag_failures(dag: object) -> list[str]:
+    out: list[str] = []
+    rejected_reason = getattr(dag, "rejected_reason", None)
+    rejected_detail = sanitize_receipt_detail(
+        str(getattr(dag, "rejected_detail", "") or "")
+    )
+    if rejected_reason is not None:
+        out.append(
+            f"ci-proof-v3: {rejected_reason} ({rejected_detail})"
+            if rejected_detail
+            else f"ci-proof-v3: {rejected_reason}"
+        )
+    for item in cast(Sequence[object], getattr(dag, "malformed", ())):
+        out.append(sanitize_receipt_detail(str(item)))
+    for status in cast(Sequence[object], getattr(dag, "errors", ())):
+        surface = str(getattr(status, "surface", "ci-proof-v3"))
+        state_obj = getattr(status, "state", None)
+        state = str(getattr(state_obj, "value", "error"))
+        detail = sanitize_receipt_detail(str(getattr(status, "detail", "") or ""))
+        out.append(
+            f"proof/{surface}/{state}: {state} ({detail})"
+            if detail
+            else f"proof/{surface}/{state}: {state}"
+        )
+    for dom in cast(Sequence[object], getattr(dag, "domains", ())):
+        if not getattr(dom, "satisfied", False):
+            name = str(getattr(dom, "domain", "domain"))
+            detail = sanitize_receipt_detail(str(getattr(dom, "detail", "") or ""))
+            out.append(
+                f"proof/all/{name}: missing ({detail})"
+                if detail
+                else f"proof/all/{name}: missing"
+            )
+    return out
+
+
+class _V3DualState(Enum):
+    """Outcome of the `Ci-Proof:` v3 dual verification attempt."""
+
+    NOT_CONFIGURED = "not-configured"
+    SATISFIED = "satisfied"
+    FAIL_CLOSED = "fail-closed"
+    FALLBACK_LEGACY = "fallback-legacy"
+
+
+@dataclass(frozen=True)
+class _V3DualOutcome:
+    state: _V3DualState
+    failures: tuple[str, ...] = ()
+
+
+def _try_verify_v3_dual(
+    repo: Path,
+    base: str,
+    head: str,
+    sorted_targets: Sequence[str],
+    rust_attest: _RustAttestationModule | None,
+    *,
+    allow_stamp: bool,
+    expected_scope: str | None,
+    base_anchor: object | None,
+    external_receipts: Sequence[object],
+    now: float | None,
+) -> _V3DualOutcome:
+    try:
+        proof_v3 = importlib.import_module("ci_lint.proof_v3")
+    except ModuleNotFoundError:
+        if not allow_stamp:
+            return _V3DualOutcome(
+                _V3DualState.FAIL_CLOSED,
+                ("proof/all/external: untrusted-auth (ci_lint.proof_v3 unavailable)",),
+            )
+        return _V3DualOutcome(_V3DualState.NOT_CONFIGURED)
+    attest = importlib.import_module("ci_lint.attestations")
+    loaded = attest.load_definition(repo, rev=base)
+    if (
+        loaded is None
+        or loaded.findings
+        or loaded.definition is None
+        or loaded.definition.proof_policy is None
+    ):
+        if not allow_stamp:
+            return _V3DualOutcome(
+                _V3DualState.FAIL_CLOSED,
+                (
+                    "proof/all/external: untrusted-auth (base ci-attestations.yml lacks v3 policy)",
+                ),
+            )
+        return _V3DualOutcome(_V3DualState.NOT_CONFIGURED)
+    resolved_anchor = base_anchor
+    if resolved_anchor is None and allow_stamp:
+        resolved_anchor = _resolve_local_base_anchor(
+            repo, base, head, sorted_targets, rust_attest, proof_v3, now=now
+        )
+    dag = proof_v3.resolve_proofs(
+        repo,
+        base,
+        head,
+        loaded.definition.proof_policy,
+        legacy_definition=loaded.definition,
+        allow_stamp=allow_stamp,
+        expected_scope=expected_scope,
+        base_anchor=resolved_anchor,
+        external_receipts=tuple(external_receipts),
+        now=now,
+    )
+    if getattr(dag, "rejected_reason", None) is not None or getattr(
+        dag, "malformed", ()
+    ):
+        return _V3DualOutcome(
+            _V3DualState.FAIL_CLOSED, tuple(_format_v3_dag_failures(dag))
+        )
+    satisfied_jobs = cast(Sequence[str], getattr(dag, "satisfied_jobs", ()))
+    if "ci.yml:lint" in satisfied_jobs:
+        return _V3DualOutcome(_V3DualState.SATISFIED)
+    if not allow_stamp:
+        failures = _format_v3_dag_failures(dag) or (
+            "proof/all/external: untrusted-auth (forged or missing external OIDC receipt)",
+        )
+        return _V3DualOutcome(_V3DualState.FAIL_CLOSED, tuple(failures))
+    return _V3DualOutcome(_V3DualState.FALLBACK_LEGACY)
+
+
+class _GateDefLike(Protocol):
+    @property
+    def path(self) -> str: ...
+
+
+class _ClaimWireMap(dict[str, object]):
+    """Wire mapping passed to `ci_lint.proof_v3.verify_external_pr_receipt_from_api` (PY-002)."""
+
+
+@dataclass(frozen=True)
+class DomainDigestClaim:
+    """One claimed domain digest inside a fork-supplied receipt artifact."""
+
+    domain: str
+    digest: str
+
+
+@dataclass(frozen=True)
+class ExternalReceiptClaim:
+    """Typed optional fork-supplied receipt metadata validated against API truth."""
+
+    head_sha: str | None = None
+    head_tree: str | None = None
+    domains: tuple[DomainDigestClaim, ...] | None = None
+
+
+def _claim_to_wire_payload(
+    claimed: ExternalReceiptClaim | None,
+) -> _ClaimWireMap | None:
+    if claimed is None:
+        return None
+    payload = _ClaimWireMap()
+    if claimed.head_sha is not None:
+        payload["head_sha"] = claimed.head_sha
+    if claimed.head_tree is not None:
+        payload["head_tree"] = claimed.head_tree
+    if claimed.domains is not None:
+        payload["domains"] = {item.domain: item.digest for item in claimed.domains}
+    return payload
+
+
+def verify_external_pr(
+    repo: Path,
+    slug: str,
+    base: str,
+    head: str,
+    *,
+    surface_name: str,
+    fetch: object,
+    token: str,
+    workflow_path: str = ".github/workflows/ci.yml",
+    job_name: str = "pr-attest",
+    bundle_sha256: str = "",
+    claimed: ExternalReceiptClaim | None = None,
+    oidc_verifier: object | None = None,
+    now: float | None = None,
+) -> list[str]:
+    """Verify an external-contributor PR via 2-stage OIDC receipt (fail-closed on fork stamps)."""
+    try:
+        proof_v3 = importlib.import_module("ci_lint.proof_v3")
+        attest = importlib.import_module("ci_lint.attestations")
+    except ModuleNotFoundError:
+        return ["proof/all/external: untrusted-auth (ci_lint.proof_v3 unavailable)"]
+    loaded = attest.load_definition(repo, rev=base)
+    if (
+        loaded is None
+        or loaded.findings
+        or loaded.definition is None
+        or loaded.definition.proof_policy is None
+    ):
+        return [
+            "proof/all/external: untrusted-auth (base ci-attestations.yml lacks v3 policy)"
+        ]
+    check = proof_v3.verify_external_pr_receipt_from_api(
+        repo,
+        slug,
+        head,
+        surface_name=surface_name,
+        policy=loaded.definition.proof_policy,
+        fetch=fetch,
+        token=token,
+        workflow_path=workflow_path,
+        job_name=job_name,
+        bundle_sha256=bundle_sha256,
+        bundle_payload=_claim_to_wire_payload(claimed),
+        oidc_verifier=oidc_verifier,
+        now=now,
+    )
+    if not getattr(check, "ok", False) or getattr(check, "receipt", None) is None:
+        reason = str(getattr(check, "reason", "untrusted-auth"))
+        detail = sanitize_receipt_detail(str(getattr(check, "detail", "") or ""))
+        return [
+            f"proof/all/external: {reason} ({detail})"
+            if detail
+            else f"proof/all/external: {reason}"
+        ]
+    return verify(
+        repo,
+        base,
+        head,
+        allow_stamp=False,
+        expected_scope=slug,
+        external_receipts=(check.receipt,),
+        now=now,
+    )
+
+
+def _declared_rust_targets(repo: Path, base: str, head: str) -> tuple[str, ...]:
+    proc = importlib.import_module("ci_lint.proc")
     targets: set[str] = set()
     for rev in (base, head):
         manifest = proc.run_captured(["git", "show", f"{rev}:Cargo.toml"], cwd=repo)
@@ -327,37 +639,88 @@ def verify(repo: Path, base: str, head: str) -> list[str]:
         if not declared:
             raise ValueError(f"no Rust lint targets declared at {rev}")
         targets.update(declared)
-    sorted_targets = sorted(targets)
-    full_rust_gates = tuple(
-        attest.GateDef(f"rust/{target}/{check}", "rust")
+    return tuple(sorted(targets))
+
+
+def _select_legacy_rust_gates(
+    repo: Path,
+    base: str,
+    head: str,
+    sorted_targets: Sequence[str],
+    rust_attest: _RustAttestationModule | None,
+) -> tuple[_GateDefLike, ...]:
+    attest = importlib.import_module("ci_lint.attestations")
+    full_rust_gates: tuple[_GateDefLike, ...] = tuple(
+        cast(_GateDefLike, attest.GateDef(f"rust/{target}/{check}", "rust"))
         for target in sorted_targets
         for check in ("clippy", "dylint")
     )
-    rust_gates = full_rust_gates
-    loaded_rust = load_rust_attestation(repo, base)
-    rust_attest = loaded_rust.module
-    if rust_attest is not None and rust_attest.can_use_rust_unchanged(
+    if rust_attest is None or not rust_attest.can_use_rust_unchanged(
         repo,
         base,
         head,
         rules_rev=base,
         targets=sorted_targets,
     ):
-        unchanged_gate = attest.GateDef(rust_attest.RUST_UNCHANGED_GATE, "rust")
-        probe_def = attest.Definition(
-            attest.VERSION, (unchanged_gate,), (), "soldr owner lint"
-        )
-        probe = attest.verify_commit(repo, head, probe_def, max_age_hours={})
-        if not probe.malformed and any(
-            status.gate == rust_attest.RUST_UNCHANGED_GATE
-            and status.state == attest.VALID
-            for status in probe.statuses
-        ):
-            rust_gates = (unchanged_gate,)
-    gates = (
+        return full_rust_gates
+    unchanged_gate = cast(
+        _GateDefLike, attest.GateDef(rust_attest.RUST_UNCHANGED_GATE, "rust")
+    )
+    probe_def = attest.Definition(
+        attest.VERSION, (unchanged_gate,), (), "soldr owner lint"
+    )
+    probe = attest.verify_commit(repo, head, probe_def, max_age_hours={})
+    if not probe.malformed and any(
+        status.gate == rust_attest.RUST_UNCHANGED_GATE and status.state == attest.VALID
+        for status in probe.statuses
+    ):
+        return (unchanged_gate,)
+    return full_rust_gates
+
+
+def verify(
+    repo: Path,
+    base: str,
+    head: str,
+    *,
+    allow_stamp: bool = True,
+    expected_scope: str | None = None,
+    base_anchor: object | None = None,
+    external_receipts: Sequence[object] = (),
+    now: float | None = None,
+) -> list[str]:
+    attest = importlib.import_module("ci_lint.attestations")
+    python = importlib.import_module("ci_lint.python_attestation")
+    python_gates = (
+        python.PYTHON_LINT
+        if python.python_changed(repo, base, head)
+        else (python.PYTHON_UNCHANGED,)
+    )
+    sorted_targets = _declared_rust_targets(repo, base, head)
+    rust_attest = load_rust_attestation(repo, base).module
+    v3_outcome = _try_verify_v3_dual(
+        repo,
+        base,
+        head,
+        sorted_targets,
+        rust_attest,
+        allow_stamp=allow_stamp,
+        expected_scope=expected_scope,
+        base_anchor=base_anchor,
+        external_receipts=external_receipts,
+        now=now,
+    )
+    if v3_outcome.state is _V3DualState.SATISFIED:
+        return []
+    if v3_outcome.state is _V3DualState.FAIL_CLOSED:
+        return list(v3_outcome.failures)
+    rust_gates = _select_legacy_rust_gates(
+        repo, base, head, sorted_targets, rust_attest
+    )
+    gates: tuple[_GateDefLike, ...] = (
         *rust_gates,
-        attest.GateDef("general/all/lint-policy", "rust"),
-        *python_gates,
+        cast(_GateDefLike, attest.GateDef("general/all/lint-policy", "rust")),
+        *cast(tuple[_GateDefLike, ...], python_gates),
     )
     definition = attest.Definition(attest.VERSION, gates, (), "soldr owner lint")
     result = attest.verify_commit(repo, head, definition, max_age_hours={})
@@ -366,10 +729,11 @@ def verify(repo: Path, base: str, head: str) -> list[str]:
     for status in result.statuses:
         if status.gate in required and status.state != attest.VALID:
             detail = sanitize_receipt_detail(str(getattr(status, "detail", "") or ""))
-            if detail:
-                out.append(f"{status.gate}: {status.state} ({detail})")
-            else:
-                out.append(f"{status.gate}: {status.state}")
+            out.append(
+                f"{status.gate}: {status.state} ({detail})"
+                if detail
+                else f"{status.gate}: {status.state}"
+            )
     return out
 
 

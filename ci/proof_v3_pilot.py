@@ -1,0 +1,1084 @@
+"""Compact `Ci-Proof:` v3 command-surface pilot emitter and dual verifier (soldr#5579).
+
+Provides byte-for-byte parity with `ci_lint.proof_v3` (Phase 2) while keeping
+100% backward compatibility with legacy `Ci-Attestation:` v1/v2 trailers:
+- Emits single-line `Ci-Proof:` v3 trailers (<= 512 bytes) per executed surface.
+- Delegates verification, Git-DAG composition, squash-merged `origin/main` base
+  anchors (#5557), and external-contributor OIDC PR receipt checks to
+  `ci_lint.proof_v3` when installed, with stdlib-only deterministic emission
+  available offline.
+"""
+
+# pyright: strict, reportUnnecessaryComparison=error, reportUnnecessaryContains=error, reportMatchNotExhaustive=error
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import os
+import platform
+import re
+import sys
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from enum import Enum
+from pathlib import Path, PurePosixPath
+from typing import Protocol, cast
+
+import rust_attestation
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
+    run_captured,
+)
+
+PROOF_TRAILER_KEY = "Ci-Proof"
+PROOF_VERSION = 3
+DIGEST_HEX = 32
+STAMP_HEX = 32
+MAX_COMPACT_TRAILER_BYTES = 512
+DEFAULT_REPO_SCOPE = "forge-ci/soldr"
+DEFAULT_LINT_JOB = "ci.yml:lint"
+
+_PROOF_LINE_RE = re.compile(rf"^{PROOF_TRAILER_KEY}:(?P<rest>.*)$", re.MULTILINE)
+_INCLUDE_MACRO_RE = re.compile(
+    r'\b(?:include_str!|include_bytes!)\s*\(\s*"(?P<target>[^"\\]+)"\s*\)'
+)
+_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+
+_OWNER_FIXED_SURFACES: frozenset[str] = frozenset(
+    {"ci-attestations.yml", "local-gate.toml"}
+)
+_MANDATORY_RUST_INPUTS: frozenset[str] = frozenset(
+    {
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "rust-toolchain",
+        "clippy.toml",
+        ".clippy.toml",
+        "rustfmt.toml",
+        ".rustfmt.toml",
+        "dylint.toml",
+        "deny.toml",
+        "soldr.toml",
+        "build.rs",
+    }
+)
+_MANDATORY_RUST_PREFIXES: tuple[str, ...] = (".cargo/", "dylints/", "_vender/")
+_MANDATORY_PYTHON_INPUTS: frozenset[str] = frozenset(
+    {
+        "pyproject.toml",
+        "uv.lock",
+        "poetry.lock",
+        ".python-version",
+        "ruff.toml",
+        ".ruff.toml",
+        "pyrightconfig.json",
+        "ci/py-lint-baseline.json",
+        "ci/python-stringly-baseline.json",
+    }
+)
+_SOLDR_RUST_EXTRA_INPUTS: tuple[str, ...] = (
+    "crates/**",
+    "tests/fixtures/**",
+    "contracts/soldr-host-contract.v1.json",
+    "contracts/cache-runtime-paths.v1.json",
+    "src/soldr/_bundle_bins.py",
+    "src/soldr/_process.py",
+    "src/soldr/_env.py",
+    "src/soldr/_env_keys.py",
+    "ci/audit-policy-cases.json",
+    "ci/local_gate.py",
+    "ci/push_rust_lint.py",
+    "ci/rust_attestation.py",
+)
+
+
+class ProofAuthKind(Enum):
+    """Discriminated authentication kind matching `ci_lint.proof_v3.AuthKind`."""
+
+    STAMP = "stamp"
+    ED25519 = "ed25519"
+    OIDC = "oidc"
+
+
+class DomainId(Enum):
+    """Declared input domains in `soldr`'s `ci-attestations.yml`."""
+
+    RUST_WORKSPACE = "rust_workspace"
+    PYTHON_STATIC = "python_static"
+    WORKFLOWS = "workflows"
+    DOCS = "docs"
+    REPO_ALL = "repo_all"
+
+
+class SurfaceId(Enum):
+    """Declared command surfaces in `soldr`'s `ci-attestations.yml`."""
+
+    SOLDR_LINT_RUST = "soldr-lint-rust"
+    SOLDR_LINT_PYTHON = "soldr-lint-python"
+    SOLDR_LINT_GUARDS = "soldr-lint-guards"
+    SOLDR_LOCAL_GATE = "soldr-local-gate"
+    SOLDR_CI_TEST = "soldr-ci-test"
+
+
+class ProofVerificationOutcome(Enum):
+    """Typed outcome of dual v3 + legacy attestation verification."""
+
+    VERIFIED_V3 = "verified-v3"
+    VERIFIED_LEGACY = "verified-legacy"
+    VERIFIED_EXTERNAL_OIDC = "verified-external-oidc"
+    UNATTESTED = "unattested"
+    REJECTED = "rejected"
+
+
+class AnchorSourceKind(Enum):
+    """How a protected base anchor was established during resolution."""
+
+    NONE = "none"
+    OIDC_SIGNED_LINT = "oidc-signed-lint"
+    GREEN_MAIN_CI = "green-main-ci"
+    LOCAL_ORIGIN_BASE = "local-origin-base"
+
+
+# stringly: edge
+def domain_id_wire(domain: DomainId) -> str:
+    return domain.value
+
+
+# stringly: edge
+def surface_id_wire(surface: SurfaceId) -> str:
+    return surface.value
+
+
+# stringly: edge
+def auth_kind_wire(kind: ProofAuthKind) -> str:
+    return kind.value
+
+
+# stringly: edge
+def parse_auth_kind(raw: object) -> ProofAuthKind | None:
+    if not isinstance(raw, str):
+        return None
+    for member in ProofAuthKind:
+        if member.value == raw:
+            return member
+    return None
+
+
+# stringly: edge
+def parse_surface_id(raw: object) -> SurfaceId | None:
+    if not isinstance(raw, str):
+        return None
+    for member in SurfaceId:
+        if member.value == raw:
+            return member
+    return None
+
+
+# stringly: edge
+def parse_anchor_source_kind(raw: object) -> AnchorSourceKind:
+    if not isinstance(raw, str):
+        return AnchorSourceKind.NONE
+    for member in AnchorSourceKind:
+        if member.value == raw:
+            return member
+    return AnchorSourceKind.NONE
+
+
+@dataclass(frozen=True)
+class SurfaceSpec:
+    """Canonical command and proven domains for one declared `soldr` surface."""
+
+    surface: SurfaceId
+    cmd: tuple[str, ...]
+    domains: tuple[DomainId, ...]
+    lint_stage: bool = True
+
+    @property
+    def canonical_cmd(self) -> str:
+        return " ".join(self.cmd)
+
+
+SURFACE_SPECS: Mapping[SurfaceId, SurfaceSpec] = {
+    SurfaceId.SOLDR_LINT_RUST: SurfaceSpec(
+        surface=SurfaceId.SOLDR_LINT_RUST,
+        cmd=("soldr", "lint"),
+        domains=(DomainId.RUST_WORKSPACE,),
+    ),
+    SurfaceId.SOLDR_LINT_PYTHON: SurfaceSpec(
+        surface=SurfaceId.SOLDR_LINT_PYTHON,
+        cmd=("soldr", "lint", "--only", "python"),
+        domains=(DomainId.PYTHON_STATIC,),
+    ),
+    SurfaceId.SOLDR_LINT_GUARDS: SurfaceSpec(
+        surface=SurfaceId.SOLDR_LINT_GUARDS,
+        cmd=("soldr", "lint", "--only", "guards"),
+        domains=(DomainId.REPO_ALL,),
+    ),
+    SurfaceId.SOLDR_LOCAL_GATE: SurfaceSpec(
+        surface=SurfaceId.SOLDR_LOCAL_GATE,
+        cmd=("soldr", "lint", "gate", "run"),
+        domains=(
+            DomainId.RUST_WORKSPACE,
+            DomainId.PYTHON_STATIC,
+            DomainId.REPO_ALL,
+        ),
+    ),
+    SurfaceId.SOLDR_CI_TEST: SurfaceSpec(
+        surface=SurfaceId.SOLDR_CI_TEST,
+        cmd=("soldr", "ci-test"),
+        domains=(DomainId.RUST_WORKSPACE,),
+        lint_stage=False,
+    ),
+}
+
+
+@dataclass(frozen=True)
+class DomainDigestRecord:
+    """One 32-hex SHA-256 input digest for a declared domain."""
+
+    domain: str
+    digest: str
+
+
+class _WireJsonMap(dict[str, object]):
+    """Canonical JSON object map for wire serialization (PY-002)."""
+
+
+@dataclass(frozen=True)
+class ProofAuthRecord:
+    """Typed discriminated auth payload for a `Ci-Proof:` v3 trailer."""
+
+    kind: ProofAuthKind
+    val: str = ""
+    kid: str = ""
+    bundle: str = ""
+
+    def to_wire_dict(self) -> _WireJsonMap:
+        if self.kind is ProofAuthKind.STAMP:
+            return _WireJsonMap({"kind": auth_kind_wire(self.kind), "val": self.val})
+        if self.kind is ProofAuthKind.ED25519:
+            return _WireJsonMap(
+                {
+                    "kind": auth_kind_wire(self.kind),
+                    "kid": self.kid,
+                    "val": self.val,
+                }
+            )
+        return _WireJsonMap({"kind": auth_kind_wire(self.kind), "bundle": self.bundle})
+
+
+@dataclass(frozen=True)
+class CompactProof:
+    """Compact command-surface `Ci-Proof:` v3 record matching `ci_lint.proof_v3.CiProof`."""
+
+    v: int
+    surface: str
+    cmd: str
+    domains: tuple[DomainDigestRecord, ...]
+    tree: str
+    parents: tuple[str, ...]
+    scope: str
+    host: str
+    secs: int | None
+    at: int
+    auth: ProofAuthRecord
+
+    def body_without_auth(self) -> _WireJsonMap:
+        domains_obj = _WireJsonMap(
+            {
+                item.domain: item.digest
+                for item in sorted(self.domains, key=lambda d: d.domain)
+            }
+        )
+        return _WireJsonMap(
+            {
+                "v": self.v,
+                "surface": self.surface,
+                "cmd": self.cmd,
+                "domains": domains_obj,
+                "tree": self.tree,
+                "parents": list(self.parents),
+                "scope": self.scope,
+                "host": self.host,
+                "secs": self.secs,
+                "at": self.at,
+            }
+        )
+
+    def compute_stamp(self) -> str:
+        canonical = json.dumps(
+            self.body_without_auth(), sort_keys=True, separators=(",", ":")
+        )
+        payload = f"ci-proof-v3\n{self.tree}\n{','.join(self.parents)}\n{canonical}"
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:STAMP_HEX]
+
+    def stamped(self) -> CompactProof:
+        return replace(
+            self,
+            auth=ProofAuthRecord(kind=ProofAuthKind.STAMP, val=self.compute_stamp()),
+        )
+
+    def compact_json(self) -> str:
+        body = self.body_without_auth()
+        body["auth"] = self.auth.to_wire_dict()
+        return json.dumps(body, sort_keys=True, separators=(",", ":"))
+
+    def trailer_line(self) -> str:
+        return f"{PROOF_TRAILER_KEY}: {self.compact_json()}"
+
+    def byte_length(self) -> int:
+        return len(self.trailer_line().encode("utf-8"))
+
+
+@dataclass(frozen=True)
+class DualEmitResult:
+    """Result of emitting compact `Ci-Proof:` v3 trailer(s) on a commit."""
+
+    head_sha: str
+    surfaces: tuple[SurfaceId, ...]
+    trailers: tuple[str, ...]
+    max_trailer_bytes: int
+    amended: bool
+
+
+@dataclass(frozen=True)
+class DualVerifyResult:
+    """Structured result of dual `Ci-Proof:` v3 + legacy verification."""
+
+    outcome: ProofVerificationOutcome
+    satisfied_domains: tuple[str, ...]
+    satisfied_jobs: tuple[str, ...]
+    failures: tuple[str, ...]
+    anchor_kind: AnchorSourceKind = AnchorSourceKind.NONE
+
+
+@dataclass(frozen=True)
+class ExternalReceiptVerification:
+    """Typed outcome of verifying an external-PR OIDC receipt."""
+
+    ok: bool
+    detail: str
+    receipt: object | None = None
+
+
+@dataclass(frozen=True)
+class ExternalReceiptClaim:
+    """Typed optional fork-supplied receipt metadata validated against API truth."""
+
+    head_sha: str | None = None
+    head_tree: str | None = None
+    domains: tuple[DomainDigestRecord, ...] | None = None
+
+
+@dataclass(frozen=True)
+class _TreeBlob:
+    filemode: str
+    blob_sha: str
+    path: str
+
+
+class _ProofV3Module(Protocol):
+    AnchorKind: type[Enum]
+    BaseAnchor: Callable[..., object]
+
+    def compute_domain_digest(
+        self, repo: Path, rev: str, domain_def: object
+    ) -> str: ...
+
+    def resolve_proofs(self, *args: object, **kwargs: object) -> object: ...
+
+    def verify_base_anchor_from_api(
+        self, *args: object, **kwargs: object
+    ) -> object | None: ...
+
+    def verify_external_pr_receipt_from_api(
+        self, *args: object, **kwargs: object
+    ) -> object: ...
+
+
+def host_label() -> str:
+    return f"{platform.system().lower()}-{platform.machine().lower()}"
+
+
+def _git_stdout(repo: Path, *args: str) -> str | None:
+    try:
+        proc = run_captured(
+            ["git", "-c", "safe.directory=*", "--no-optional-locks", *args],
+            cwd=repo,
+            capture_stdout=True,
+            capture_stderr=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except OSError:
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Byte-for-byte mirror of `ci_lint.globs.glob_to_regex`."""
+    out: list[str] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                if i + 2 < n and pattern[i + 2] == "/":
+                    out.append("(?:.*/)?")
+                    i += 3
+                else:
+                    out.append(".*")
+                    i += 2
+                continue
+            out.append("[^/]*")
+            i += 1
+            continue
+        if ch == "?":
+            out.append("[^/]")
+        else:
+            out.append(re.escape(ch))
+        i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def _strip_rust_comments(source: str) -> str:
+    def _mask_block(match: re.Match[str]) -> str:
+        return "\n" * match.group(0).count("\n")
+
+    return _LINE_COMMENT_RE.sub("", _BLOCK_COMMENT_RE.sub(_mask_block, source))
+
+
+def _extract_embedded_paths(source_file: str, source_text: str) -> tuple[str, ...]:
+    cleaned = _strip_rust_comments(source_text)
+    parent = PurePosixPath(source_file).parent.as_posix()
+    resolved_paths: list[str] = []
+    for match in _INCLUDE_MACRO_RE.finditer(cleaned):
+        raw_target = match.group("target").strip()
+        if not raw_target:
+            continue
+        joined = f"{parent}/{raw_target}" if parent != "." else raw_target
+        norm = os.path.normpath(joined).replace("\\", "/")
+        if not norm.startswith(("..", "/")) and norm != ".":
+            resolved_paths.append(norm)
+    return tuple(resolved_paths)
+
+
+def _ls_tree(repo: Path, rev: str) -> tuple[_TreeBlob, ...]:
+    raw = _git_stdout(repo, "ls-tree", "-r", rev)
+    if raw is None:
+        return ()
+    entries: list[_TreeBlob] = []
+    for line in raw.splitlines():
+        if "\t" not in line:
+            continue
+        meta, path = line.split("\t", 1)
+        parts = meta.split()
+        if len(parts) < 3:
+            continue
+        entries.append(_TreeBlob(filemode=parts[0], blob_sha=parts[2], path=path))
+    return tuple(sorted(entries, key=lambda item: item.path))
+
+
+def _embedded_rust_paths(
+    repo: Path, rev: str, entries: tuple[_TreeBlob, ...]
+) -> frozenset[str]:
+    tracked = frozenset(entry.path for entry in entries)
+    embedded: set[str] = set()
+    for entry in entries:
+        if not entry.path.endswith(".rs"):
+            continue
+        text = _git_stdout(repo, "show", f"{rev}:{entry.path}")
+        if not text or ("include_str!" not in text and "include_bytes!" not in text):
+            continue
+        for target in _extract_embedded_paths(entry.path, text):
+            if target in tracked:
+                embedded.add(target)
+    return frozenset(embedded)
+
+
+def _matches_rust_workspace(path: str, embedded: frozenset[str]) -> bool:
+    posix = PurePosixPath(path)
+    if posix.suffix == ".rs" or posix.name in _MANDATORY_RUST_INPUTS:
+        return True
+    if any(path.startswith(prefix) for prefix in _MANDATORY_RUST_PREFIXES):
+        return True
+    if path in embedded:
+        return True
+    return any(
+        path == pat or _glob_to_regex(pat).match(path) is not None
+        for pat in _SOLDR_RUST_EXTRA_INPUTS
+    )
+
+
+def _path_in_domain_offline(
+    path: str, domain: DomainId, embedded_rust: frozenset[str]
+) -> bool:
+    if path in _OWNER_FIXED_SURFACES or domain is DomainId.REPO_ALL:
+        return True
+    if domain is DomainId.RUST_WORKSPACE:
+        return _matches_rust_workspace(path, embedded_rust)
+    if domain is DomainId.PYTHON_STATIC:
+        posix = PurePosixPath(path)
+        return (
+            posix.suffix in (".py", ".pyi")
+            or path in _MANDATORY_PYTHON_INPUTS
+            or posix.name in _MANDATORY_PYTHON_INPUTS
+        )
+    if domain is DomainId.DOCS:
+        posix = PurePosixPath(path)
+        return (
+            posix.suffix == ".md"
+            or path.startswith("docs/")
+            or posix.name.startswith(("README", "LICENSE"))
+        )
+    return path.startswith((".github/workflows/", ".github/actions/"))
+
+
+def _try_import_proof_v3() -> _ProofV3Module | None:
+    try:
+        return cast(_ProofV3Module, importlib.import_module("ci_lint.proof_v3"))
+    except ModuleNotFoundError:
+        return None
+
+
+def _compute_domain_digest_offline(repo: Path, rev: str, domain: DomainId) -> str:
+    entries = _ls_tree(repo, rev)
+    embedded: frozenset[str] = (
+        _embedded_rust_paths(repo, rev, entries)
+        if domain is DomainId.RUST_WORKSPACE
+        else frozenset()
+    )
+    hasher = hashlib.sha256()
+    hasher.update(f"ci-proof-domain-v3\n{domain_id_wire(domain)}\n".encode())
+    for entry in entries:
+        if _path_in_domain_offline(entry.path, domain, embedded):
+            hasher.update(f"{entry.filemode} {entry.blob_sha} {entry.path}\n".encode())
+    return hasher.hexdigest()[:DIGEST_HEX]
+
+
+def compute_domain_digest(
+    repo: Path, rev: str, domain: DomainId, *, policy_rev: str | None = None
+) -> str:
+    """Compute canonical 32-hex SHA-256 digest matching `ci_lint.proof_v3` byte-for-byte."""
+    proof_v3 = _try_import_proof_v3()
+    if proof_v3 is not None:
+        attest = importlib.import_module("ci_lint.attestations")
+        loaded = attest.load_definition(repo, rev=policy_rev or rev)
+        if (
+            loaded is not None
+            and loaded.definition is not None
+            and loaded.definition.proof_policy is not None
+        ):
+            dom_def = loaded.definition.proof_policy.domain(domain_id_wire(domain))
+            if dom_def is not None:
+                return proof_v3.compute_domain_digest(repo, rev, dom_def)
+    return _compute_domain_digest_offline(repo, rev, domain)
+
+
+def policy_has_v3_surfaces(repo: Path, *, rev: str | None = None) -> bool:
+    """Return True when `ci-attestations.yml` declares v3 `domains:` and `surfaces:`."""
+    if rev is None:
+        path = repo / "ci-attestations.yml"
+        if not path.is_file():
+            return False
+        text = path.read_text(encoding="utf-8")
+    else:
+        shown = _git_stdout(repo, "show", f"{rev}:ci-attestations.yml")
+        if shown is None:
+            return False
+        text = shown
+    return (
+        re.search(r"^domains:\s*$", text, re.MULTILINE) is not None
+        and re.search(r"^surfaces:\s*$", text, re.MULTILINE) is not None
+    )
+
+
+def select_surfaces_for_push(
+    *, rust_unchanged: bool, python_changed: bool
+) -> tuple[SurfaceId, ...]:
+    """Choose the minimal compact command-surface proof set for a `./push` run."""
+    if not rust_unchanged:
+        return (SurfaceId.SOLDR_LOCAL_GATE,)
+    if python_changed:
+        return (SurfaceId.SOLDR_LINT_PYTHON, SurfaceId.SOLDR_LINT_GUARDS)
+    return (SurfaceId.SOLDR_LINT_GUARDS,)
+
+
+def build_compact_proof(
+    repo: Path,
+    rev: str,
+    surface: SurfaceId,
+    *,
+    secs: int | None,
+    scope: str = DEFAULT_REPO_SCOPE,
+    host: str | None = None,
+    at: int | None = None,
+    auth: ProofAuthRecord | None = None,
+    policy_rev: str | None = None,
+) -> CompactProof:
+    """Build a canonical stamped `Ci-Proof:` v3 record for `surface` at `rev`."""
+    spec = SURFACE_SPECS[surface]
+    tree = (_git_stdout(repo, "rev-parse", f"{rev}^{{tree}}") or "").strip()
+    if len(tree) != 40:
+        raise ValueError(f"cannot resolve commit tree for {rev!r}")
+    parents = tuple((_git_stdout(repo, "log", "-1", "--format=%P", rev) or "").split())
+    digests = tuple(
+        DomainDigestRecord(
+            domain=domain_id_wire(dom),
+            digest=compute_domain_digest(repo, rev, dom, policy_rev=policy_rev),
+        )
+        for dom in sorted(spec.domains, key=domain_id_wire)
+    )
+    record = CompactProof(
+        v=PROOF_VERSION,
+        surface=surface_id_wire(surface),
+        cmd=spec.canonical_cmd,
+        domains=digests,
+        tree=tree,
+        parents=parents,
+        scope=scope,
+        host=host_label() if host is None else host,
+        secs=secs,
+        at=int(time.time()) if at is None else at,
+        auth=ProofAuthRecord(kind=ProofAuthKind.STAMP) if auth is None else auth,
+    )
+    return record.stamped() if auth is None else record
+
+
+def strip_proof_trailers(message: str) -> str:
+    """Remove existing `Ci-Proof:` trailer lines while preserving all other trailers."""
+    kept = [
+        line
+        for line in message.splitlines()
+        if not line.startswith(f"{PROOF_TRAILER_KEY}:")
+    ]
+    return "\n".join(kept).rstrip() + "\n"
+
+
+def has_proof_trailers(message: str) -> bool:
+    return _PROOF_LINE_RE.search(message) is not None
+
+
+def append_proof_trailers_to_head(repo: Path, trailers: Sequence[str]) -> str:
+    """Amend HEAD's commit message with compact `Ci-Proof:` v3 trailer(s) (tree untouched)."""
+    if not trailers:
+        head = (_git_stdout(repo, "rev-parse", "HEAD") or "").strip()
+        if not head:
+            raise ValueError("cannot resolve HEAD")
+        return head
+    for line in trailers:
+        if "\n" in line or not line.startswith(f"{PROOF_TRAILER_KEY}: "):
+            raise ValueError("Ci-Proof trailer must be a single canonical line")
+        encoded_len = len(line.encode("utf-8"))
+        if encoded_len > MAX_COMPACT_TRAILER_BYTES:
+            raise ValueError(
+                f"Ci-Proof trailer exceeds {MAX_COMPACT_TRAILER_BYTES} B ({encoded_len} B)"
+            )
+    before_tree = (_git_stdout(repo, "rev-parse", "HEAD^{tree}") or "").strip()
+    message = _git_stdout(repo, "log", "-1", "--format=%B", "HEAD")
+    if message is None or len(before_tree) != 40:
+        raise ValueError("cannot read HEAD commit message")
+    base_message = strip_proof_trailers(message).rstrip()
+    separator = "\n" if _has_trailing_trailer_block(base_message) else "\n\n"
+    updated = base_message + separator + "\n".join(trailers) + "\n"
+    proc = run_captured(
+        [
+            "git",
+            "-c",
+            "safe.directory=*",
+            "--no-optional-locks",
+            "commit",
+            "--amend",
+            "--quiet",
+            "-F",
+            "-",
+        ],
+        cwd=repo,
+        input=updated,
+        capture_stdout=True,
+        capture_stderr=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        raise ValueError(f"git commit --amend failed: {proc.stderr.strip()}")
+    after_tree = (_git_stdout(repo, "rev-parse", "HEAD^{tree}") or "").strip()
+    if after_tree != before_tree:
+        raise ValueError("amending Ci-Proof trailer unexpectedly altered HEAD tree")
+    return (_git_stdout(repo, "rev-parse", "HEAD") or "").strip()
+
+
+def _has_trailing_trailer_block(message: str) -> bool:
+    lines = [line for line in message.splitlines() if line.strip()]
+    if not lines:
+        return False
+    return re.match(r"^[A-Za-z][A-Za-z0-9-]+:\s", lines[-1]) is not None
+
+
+def emit_commit_proofs(
+    repo: Path,
+    *,
+    surfaces: Sequence[SurfaceId],
+    secs: int | None,
+    head: str = "HEAD",
+    scope: str = DEFAULT_REPO_SCOPE,
+    host: str | None = None,
+    at: int | None = None,
+    amend: bool = True,
+    policy_rev: str | None = None,
+) -> DualEmitResult:
+    """Emit compact single-line `Ci-Proof:` v3 trailer(s) (<= 512 B each)."""
+    resolved_head = (
+        _git_stdout(repo, "rev-parse", "--verify", f"{head}^{{commit}}") or ""
+    ).strip()
+    if len(resolved_head) != 40:
+        raise ValueError(f"cannot resolve commit {head!r}")
+    trailers: list[str] = []
+    max_bytes = 0
+    for surface in surfaces:
+        proof = build_compact_proof(
+            repo,
+            resolved_head,
+            surface,
+            secs=secs,
+            scope=scope,
+            host=host,
+            at=at,
+            policy_rev=policy_rev,
+        )
+        line = proof.trailer_line()
+        size = proof.byte_length()
+        if size > MAX_COMPACT_TRAILER_BYTES:
+            raise ValueError(
+                f"surface {surface_id_wire(surface)} trailer is {size} B (> {MAX_COMPACT_TRAILER_BYTES} B)"
+            )
+        trailers.append(line)
+        max_bytes = max(max_bytes, size)
+    final_sha = (
+        append_proof_trailers_to_head(repo, trailers) if amend else resolved_head
+    )
+    return DualEmitResult(
+        head_sha=final_sha,
+        surfaces=tuple(surfaces),
+        trailers=tuple(trailers),
+        max_trailer_bytes=max_bytes,
+        amended=amend,
+    )
+
+
+def resolve_base_anchor(
+    repo: Path,
+    base_sha: str,
+    head_sha: str,
+    *,
+    rules_rev: str | None = None,
+    targets: Sequence[str] | None = None,
+    remote: str | None = None,
+    api_slug: str | None = None,
+    api_token: str | None = None,
+    api_workflows: tuple[str, ...] = (".github/workflows/ci.yml",),
+    fetch: object | None = None,
+    oidc_anchor: object | None = None,
+    now: float | None = None,
+) -> object | None:
+    """Resolve a `ci_lint.proof_v3.BaseAnchor` for `merge_base(base_sha, head_sha)`.
+
+    Uses hosted OIDC / GitHub API decisive-run verification when provided;
+    otherwise bridges `rust_attestation.verify_base_trust` (#5557 squash-merged
+    `origin/main` protected-branch anchor).
+    """
+    proof_v3 = _try_import_proof_v3()
+    if proof_v3 is None:
+        return None
+    merge_base = (_git_stdout(repo, "merge-base", base_sha, head_sha) or "").strip()
+    if len(merge_base) != 40:
+        return None
+    if oidc_anchor is not None or (
+        api_slug is not None and api_token is not None and fetch is not None
+    ):
+        api_anchor = proof_v3.verify_base_anchor_from_api(
+            api_slug or DEFAULT_REPO_SCOPE,
+            merge_base,
+            api_workflows,
+            fetch=fetch,
+            token=api_token or "",
+            oidc_anchor=oidc_anchor,
+            now=now,
+        )
+        if api_anchor is not None:
+            return api_anchor
+    rules = rust_attestation.load_rust_lane_rules(repo, rev=rules_rev or base_sha)
+    resolved_targets = (
+        tuple(targets)
+        if targets is not None
+        else _read_targets(repo, rules_rev or base_sha)
+    )
+    if rules is None or not resolved_targets:
+        return None
+    trust = rust_attestation.verify_base_trust(
+        repo,
+        merge_base,
+        resolved_targets,
+        rules=rules,
+        remote=remote,
+    )
+    if not trust.verified:
+        return None
+    local_kind = proof_v3.AnchorKind["LOCAL_ORIGIN_BASE"]
+    detail = (
+        f"protected default branch {trust.ref_name}"
+        if trust.ref_name
+        else "cryptographic base trailers"
+    )
+    return proof_v3.BaseAnchor(
+        sha=merge_base,
+        kind=local_kind,
+        verified_at=int(time.time() if now is None else now),
+        detail=detail,
+    )
+
+
+def _read_targets(repo: Path, rev: str) -> tuple[str, ...]:
+    import tomllib
+
+    shown = _git_stdout(repo, "show", f"{rev}:Cargo.toml")
+    if not shown:
+        return ()
+    try:
+        raw_doc = tomllib.loads(shown)
+    except tomllib.TOMLDecodeError:
+        return ()
+    workspace = cast(Mapping[str, object], raw_doc).get("workspace")
+    if not isinstance(workspace, dict):
+        return ()
+    metadata = cast(Mapping[str, object], workspace).get("metadata")
+    if not isinstance(metadata, dict):
+        return ()
+    soldr_meta = cast(Mapping[str, object], metadata).get("soldr")
+    if not isinstance(soldr_meta, dict):
+        return ()
+    raw_targets = cast(Mapping[str, object], soldr_meta).get("targets")
+    if not isinstance(raw_targets, list):
+        return ()
+    return tuple(
+        item
+        for item in cast(list[object], raw_targets)
+        if isinstance(item, str) and item
+    )
+
+
+def _claim_to_payload(claim: ExternalReceiptClaim | None) -> _WireJsonMap | None:
+    if claim is None:
+        return None
+    payload = _WireJsonMap()
+    if claim.head_sha is not None:
+        payload["head_sha"] = claim.head_sha
+    if claim.head_tree is not None:
+        payload["head_tree"] = claim.head_tree
+    if claim.domains is not None:
+        payload["domains"] = {item.domain: item.digest for item in claim.domains}
+    return payload
+
+
+def verify_external_pr_receipt(
+    repo: Path,
+    slug: str,
+    head_sha: str,
+    *,
+    base_sha: str,
+    surface: SurfaceId,
+    fetch: object,
+    token: str,
+    workflow_path: str = ".github/workflows/ci.yml",
+    job_name: str = "pr-attest",
+    bundle_sha256: str = "",
+    claimed: ExternalReceiptClaim | None = None,
+    oidc_verifier: object | None = None,
+    max_age_hours: float = 24.0,
+    now: float | None = None,
+) -> ExternalReceiptVerification:
+    """Fail-closed wrapper around `ci_lint.proof_v3.verify_external_pr_receipt_from_api`."""
+    proof_v3 = _try_import_proof_v3()
+    if proof_v3 is None:
+        return ExternalReceiptVerification(
+            ok=False,
+            detail="ci_lint.proof_v3 is unavailable for external PR receipt verification",
+        )
+    attest = importlib.import_module("ci_lint.attestations")
+    loaded = attest.load_definition(repo, rev=base_sha)
+    if (
+        loaded is None
+        or loaded.findings
+        or loaded.definition is None
+        or loaded.definition.proof_policy is None
+    ):
+        return ExternalReceiptVerification(
+            ok=False,
+            detail="base ci-attestations.yml lacks a valid v3 proof policy",
+        )
+    check = proof_v3.verify_external_pr_receipt_from_api(
+        repo,
+        slug,
+        head_sha,
+        surface_name=surface_id_wire(surface),
+        policy=loaded.definition.proof_policy,
+        fetch=fetch,
+        token=token,
+        workflow_path=workflow_path,
+        job_name=job_name,
+        bundle_sha256=bundle_sha256,
+        bundle_payload=_claim_to_payload(claimed),
+        oidc_verifier=oidc_verifier,
+        max_age_hours=max_age_hours,
+        now=now,
+    )
+    ok = bool(getattr(check, "ok", False))
+    detail = str(getattr(check, "detail", "") or getattr(check, "reason", ""))
+    receipt = getattr(check, "receipt", None)
+    return ExternalReceiptVerification(ok=ok, detail=detail, receipt=receipt)
+
+
+def _anchor_source_from_object(anchor: object | None) -> AnchorSourceKind:
+    if anchor is None:
+        return AnchorSourceKind.NONE
+    kind_obj = getattr(anchor, "kind", None)
+    raw = getattr(kind_obj, "value", "") if kind_obj is not None else ""
+    return parse_anchor_source_kind(raw)
+
+
+def _format_dag_failures(dag: object) -> tuple[str, ...]:
+    failures: list[str] = []
+    rejected_reason = getattr(dag, "rejected_reason", None)
+    rejected_detail = str(getattr(dag, "rejected_detail", "") or "")
+    if rejected_reason is not None:
+        failures.append(f"ci-proof-v3: {rejected_reason} ({rejected_detail})")
+    for item in cast(Sequence[object], getattr(dag, "malformed", ())):
+        failures.append(str(item))
+    for status in cast(Sequence[object], getattr(dag, "errors", ())):
+        surface = str(getattr(status, "surface", "ci-proof"))
+        state_obj = getattr(status, "state", None)
+        state = str(getattr(state_obj, "value", "error"))
+        detail = str(getattr(status, "detail", "") or "")
+        failures.append(
+            f"{surface}: {state} ({detail})" if detail else f"{surface}: {state}"
+        )
+    for dom in cast(Sequence[object], getattr(dag, "domains", ())):
+        if not getattr(dom, "satisfied", False):
+            name = str(getattr(dom, "domain", "domain"))
+            detail = str(getattr(dom, "detail", "missing"))
+            failures.append(f"domain/{name}: missing ({detail})")
+    return tuple(failures)
+
+
+def verify_commit_dual(
+    repo: Path,
+    base_sha: str,
+    head_sha: str,
+    *,
+    allow_stamp: bool = True,
+    expected_scope: str | None = DEFAULT_REPO_SCOPE,
+    max_age_hours: float = 24.0,
+    now: float | None = None,
+    base_anchor: object | None = None,
+    external_receipts: Sequence[object] = (),
+    targets: Sequence[str] | None = None,
+    trust_surfaces: tuple[str, ...] = (),
+    required_job: str = DEFAULT_LINT_JOB,
+) -> DualVerifyResult:
+    """Verify `head_sha` against base `ci-attestations.yml` using v3 Git-DAG + dual support."""
+    proof_v3 = _try_import_proof_v3()
+    if proof_v3 is None:
+        return DualVerifyResult(
+            outcome=ProofVerificationOutcome.UNATTESTED,
+            satisfied_domains=(),
+            satisfied_jobs=(),
+            failures=("ci_lint.proof_v3 unavailable",),
+        )
+    attest = importlib.import_module("ci_lint.attestations")
+    loaded = attest.load_definition(repo, rev=base_sha)
+    if (
+        loaded is None
+        or loaded.findings
+        or loaded.definition is None
+        or loaded.definition.proof_policy is None
+    ):
+        return DualVerifyResult(
+            outcome=ProofVerificationOutcome.UNATTESTED,
+            satisfied_domains=(),
+            satisfied_jobs=(),
+            failures=("base ci-attestations.yml has no valid v3 proof policy",),
+        )
+    policy = loaded.definition.proof_policy
+    resolved_anchor = base_anchor
+    if resolved_anchor is None and allow_stamp:
+        resolved_anchor = resolve_base_anchor(
+            repo, base_sha, head_sha, rules_rev=base_sha, targets=targets, now=now
+        )
+    dag = proof_v3.resolve_proofs(
+        repo,
+        base_sha,
+        head_sha,
+        policy,
+        legacy_definition=loaded.definition,
+        allow_stamp=allow_stamp,
+        expected_scope=expected_scope,
+        max_age_hours=max_age_hours,
+        now=now,
+        base_anchor=resolved_anchor,
+        external_receipts=tuple(external_receipts),
+        trust_surfaces=trust_surfaces,
+    )
+    anchor_kind = _anchor_source_from_object(resolved_anchor)
+    satisfied_domains = tuple(
+        str(d) for d in cast(Sequence[object], getattr(dag, "satisfied_domains", ()))
+    )
+    satisfied_jobs = tuple(
+        str(j) for j in cast(Sequence[object], getattr(dag, "satisfied_jobs", ()))
+    )
+    rejected_reason = getattr(dag, "rejected_reason", None)
+    malformed = tuple(
+        str(m) for m in cast(Sequence[object], getattr(dag, "malformed", ()))
+    )
+    if rejected_reason is not None or malformed:
+        return DualVerifyResult(
+            outcome=ProofVerificationOutcome.REJECTED,
+            satisfied_domains=(),
+            satisfied_jobs=(),
+            failures=_format_dag_failures(dag),
+            anchor_kind=anchor_kind,
+        )
+    if required_job in satisfied_jobs:
+        outcome = (
+            ProofVerificationOutcome.VERIFIED_EXTERNAL_OIDC
+            if (not allow_stamp and external_receipts)
+            else ProofVerificationOutcome.VERIFIED_V3
+        )
+        return DualVerifyResult(
+            outcome=outcome,
+            satisfied_domains=satisfied_domains,
+            satisfied_jobs=satisfied_jobs,
+            failures=(),
+            anchor_kind=anchor_kind,
+        )
+    failures = _format_dag_failures(dag)
+    has_errors = bool(cast(Sequence[object], getattr(dag, "errors", ())))
+    return DualVerifyResult(
+        outcome=(
+            ProofVerificationOutcome.REJECTED
+            if has_errors or not allow_stamp
+            else ProofVerificationOutcome.UNATTESTED
+        ),
+        satisfied_domains=satisfied_domains,
+        satisfied_jobs=satisfied_jobs,
+        failures=failures,
+        anchor_kind=anchor_kind,
+    )

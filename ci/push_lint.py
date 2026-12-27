@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 import local_gate
+import proof_v3_pilot
 import rust_attestation
 from push_rust_lint import LintTool, run_rust_lint
 
@@ -532,6 +533,45 @@ def check_rustfmt() -> int:
         return 127
 
 
+def maybe_emit_v3_proof(
+    repo_root: Path,
+    head_sha: str,
+    *,
+    rust_unchanged: bool,
+    python_changed: bool,
+    secs: int,
+) -> proof_v3_pilot.DualEmitResult | None:
+    """Emit compact single-line `Ci-Proof:` v3 trailer(s) in dual-compat mode (soldr#5579).
+
+    Only amends when `ci-attestations.yml` declares v3 `domains:`/`surfaces:`
+    and `head_sha` matches `repo_root`'s actual Git HEAD commit.
+    """
+    if not proof_v3_pilot.policy_has_v3_surfaces(repo_root):
+        return None
+    head_probe = run_captured(
+        ["git", "-c", "safe.directory=*", "--no-optional-locks", "rev-parse", "HEAD"],
+        cwd=repo_root,
+        capture_stdout=True,
+        capture_stderr=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    if head_probe.returncode != 0 or head_probe.stdout.strip() != head_sha:
+        return None
+    surfaces = proof_v3_pilot.select_surfaces_for_push(
+        rust_unchanged=rust_unchanged,
+        python_changed=python_changed,
+    )
+    return proof_v3_pilot.emit_commit_proofs(
+        repo_root,
+        surfaces=surfaces,
+        secs=secs,
+        head=head_sha,
+        amend=True,
+    )
+
+
 def main() -> int:
     prooft = importlib.import_module("prooft")
     runner = importlib.import_module("prooft.runner")
@@ -571,7 +611,17 @@ def main() -> int:
             RUST_UNCHANGED_GATE.wire(),
             *to_stamp,
         ]
-    repo.stamp(to_stamp, secs=int(time.monotonic() - start))
+    elapsed = int(time.monotonic() - start)
+    repo.stamp(to_stamp, secs=elapsed)
+    raw_root = getattr(repo, "root", None)
+    if isinstance(raw_root, Path):
+        maybe_emit_v3_proof(
+            raw_root,
+            repo.commit().sha,
+            rust_unchanged=rust_unchanged,
+            python_changed=changed,
+            secs=elapsed,
+        )
     return 0
 
 

@@ -373,7 +373,18 @@ def test_the_push_gate_is_lint_only() -> None:
     assert set(lanes) == PUSH_LANES
     assert not any("group" in lane for lane in lanes.values())
     text = (ROOT / "ci-attestations.yml").read_text(encoding="utf-8")
-    assert "/test:" not in text and "fidelity" not in text and "stage: test" not in text
+    doc = yaml.safe_load(text)
+    assert "/test:" not in text and "fidelity" not in text
+    assert all(
+        spec.get("stage") != "test"
+        for spec in (doc.get("lanes") or {}).values()
+        if isinstance(spec, dict)
+    )
+    # Any v3 `stage: test` surface (e.g. runner-signed OIDC `soldr-ci-test`)
+    # must never map to skippable remote jobs or accept local stamps (GATE-019).
+    for name, spec in (doc.get("surfaces") or {}).items():
+        if isinstance(spec, dict) and spec.get("stage") == "test":
+            assert not spec.get("proves-jobs"), name
     push = (ROOT / "push").read_text(encoding="utf-8")
     assert '"ci/push_prooft.py"' in push and "--test" not in push
 

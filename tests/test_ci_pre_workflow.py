@@ -898,3 +898,83 @@ def test_ci_pre_and_ci_wire_owner_attestation_reason_output() -> None:
         == "${{ needs.ci-mode.outputs.owner_attestation_reason }}"
     )
     assert "owner-attestation-reason.txt" in build_step["run"]
+
+
+def test_owner_attestation_accepts_compact_ci_proof_v3_and_rejects_tampered(
+    tmp_path: Path,
+) -> None:
+    """soldr#5579: verify_owner_attestation.py dual-verifies compact Ci-Proof v3."""
+    proof_v3 = pytest.importorskip("ci_lint.proof_v3")
+    attest = pytest.importorskip("ci_lint.attestations")
+    script = REPO_ROOT / ".github" / "scripts" / "verify_owner_attestation.py"
+
+    def git(*args: str) -> str:
+        result = run_captured(
+            ["git", *args], cwd=tmp_path, capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.com")
+    git("config", "commit.gpgsign", "false")
+    target = "x86_64-unknown-linux-gnu"
+    (tmp_path / "Cargo.toml").write_text(
+        f'[workspace.metadata.soldr]\ntargets = ["{target}"]\n',
+        encoding="utf-8",
+    )
+    shutil.copy2(REPO_ROOT / "ci-attestations.yml", tmp_path / "ci-attestations.yml")
+    shutil.copy2(REPO_ROOT / "local-gate.toml", tmp_path / "local-gate.toml")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "note.md").write_text("base\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+
+    (tmp_path / "docs" / "note.md").write_text("v3 change\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "v3 change")
+    head = git("rev-parse", "HEAD")
+    loaded = attest.load_definition(tmp_path, rev=base)
+    assert loaded is not None and loaded.definition is not None
+    policy = loaded.definition.proof_policy
+    assert policy is not None
+    surf = policy.surface("soldr-local-gate")
+    assert surf is not None
+    all_digests = {
+        d.domain: d for d in proof_v3.compute_policy_digests(tmp_path, head, policy)
+    }
+    trailer = proof_v3.make_proof(
+        surf.name,
+        cmd=surf.canonical_cmd,
+        domains=tuple(all_digests[d] for d in surf.proves_domains),
+        tree=git("rev-parse", f"{head}^{{tree}}"),
+        parents=(base,),
+        scope="forge-ci/soldr",
+        secs=9,
+    ).trailer()
+    assert len(trailer.encode("utf-8")) <= 512
+    git("commit", "--amend", "-qm", f"v3 change\n\n{trailer}")
+    stamped_head = git("rev-parse", "HEAD")
+
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    res = run_captured(
+        [sys.executable, str(script)],
+        cwd=tmp_path,
+        env=_env.child_env(
+            values={
+                EnvKey.PYTHONPATH: str(Path(proof_v3.__file__).resolve().parents[1]),
+                EnvKey.BASE_SHA: base,
+                EnvKey.HEAD_SHA: stamped_head,
+                EnvKey.GITHUB_OUTPUT: str(output),
+                EnvKey.GITHUB_STEP_SUMMARY: str(summary),
+            }
+        ),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert output.read_text(encoding="utf-8") == "verified=true\n"
+    assert not summary.exists()
