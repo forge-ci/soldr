@@ -547,3 +547,154 @@ def test_unconfigured_log_dir_and_total_cap_bounds(
         item.skip_cause is MODULE.RescueSkipReason.TOTAL_CAP
         for item in report.skipped_files
     )
+
+
+def test_parse_args_defaults_github_summary_from_env(tmp_path: Path) -> None:
+    """RED -> GREEN (#5565): parse_args defaults --github-summary from GITHUB_STEP_SUMMARY."""
+    env_summary = tmp_path / "env-summary.md"
+    cli_summary = tmp_path / "cli-summary.md"
+
+    with MODULE._env.patch({MODULE.EnvKey.GITHUB_STEP_SUMMARY: str(env_summary)}):
+        cfg = MODULE.parse_args(["--wheel", "dist/soldr.whl"])
+        assert cfg.github_summary == env_summary
+
+        override_cfg = MODULE.parse_args(
+            ["--wheel", "dist/soldr.whl", "--github-summary", str(cli_summary)]
+        )
+        assert override_cfg.github_summary == cli_summary
+
+    with MODULE._env.patch({}, remove=(MODULE.EnvKey.GITHUB_STEP_SUMMARY,)):
+        unset_cfg = MODULE.parse_args(["--wheel", "dist/soldr.whl"])
+        assert unset_cfg.github_summary is None
+
+
+def test_pre_wheel_shims_failure_rescues_logs_and_writes_step_summary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """RED -> GREEN (#5565): failure in shims_path before pip wheel rescues logs and writes summary."""
+    fixture = _make_fixture(tmp_path)
+    summary_path = tmp_path / "step-summary.md"
+    stop_calls: list[list[str]] = []
+
+    def fake_run(
+        args: list[str],
+        *,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+        timeout: int | None = None,
+    ) -> None:
+        del cwd, env, timeout
+        if args[1:3] == ["-m", "venv"]:
+            scripts_dir = Path(args[3]) / "Scripts"
+            scripts_dir.mkdir(parents=True, exist_ok=True)
+            (scripts_dir / "python.exe").write_bytes(b"")
+            (scripts_dir / "soldr.exe").write_bytes(b"")
+
+    def failing_shims_path(soldr: Path, env: dict[str, str]) -> Path:
+        del soldr
+        cache_dir = Path(env["SOLDR_CACHE_DIR"])
+        _seed_private_cache(cache_dir)
+        raise subprocess.CalledProcessError(
+            returncode=2, cmd=["soldr.exe", "shims", "--json"]
+        )
+
+    def fake_subprocess_run(
+        args: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        stop_calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0)
+
+    with (
+        MODULE._env.patch({MODULE.EnvKey.GITHUB_STEP_SUMMARY: str(summary_path)}),
+        mock.patch.object(MODULE, "_is_windows_host", return_value=True),
+        mock.patch.object(MODULE.sysconfig, "get_config_var", return_value=1),
+        mock.patch.object(MODULE, "run", side_effect=fake_run),
+        mock.patch.object(MODULE, "shims_path", side_effect=failing_shims_path),
+        mock.patch.object(MODULE.subprocess, "run", side_effect=fake_subprocess_run),
+        mock.patch.object(
+            MODULE, "default_broker_spawn_log", return_value=fixture.broker_log
+        ),
+    ):
+        with pytest.raises(subprocess.CalledProcessError):
+            MODULE.main(
+                [
+                    "--wheel",
+                    str(fixture.wheel_path),
+                    "--source",
+                    str(fixture.source_dir),
+                    "--log-dir",
+                    str(fixture.log_dir),
+                    "--artifact-name",
+                    "source-wheel-shim-soldr-logs-win",
+                ]
+            )
+
+    stderr = capsys.readouterr().err
+    assert any(cmd[-2:] == ["daemon", "stop"] for cmd in stop_calls)
+    assert any(cmd[-2:] == ["broker", "stop"] for cmd in stop_calls)
+    assert (fixture.log_dir / "manifest.json").is_file()
+    assert (
+        fixture.log_dir / "cache" / "cache" / "soldr-daemon" / "daemon.log"
+    ).is_file()
+    assert "::error title=" in stderr
+    assert "SENTINEL_DAEMON_FIRST_ERROR" in stderr
+    assert summary_path.is_file()
+    summary_md = summary_path.read_text(encoding="utf-8")
+    assert "Windows source-wheel shim smoke failure" in summary_md
+    assert "SENTINEL_DAEMON_FIRST_ERROR" in summary_md
+
+
+def test_pre_wheel_oserror_rescues_logs_and_emits_diagnostics(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """RED -> GREEN (#5565): OSError in pre-wheel shim setup still rescues logs and annotates."""
+    fixture = _make_fixture(tmp_path)
+
+    def fake_run(
+        args: list[str],
+        *,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+        timeout: int | None = None,
+    ) -> None:
+        del cwd, env, timeout
+        if args[1:3] == ["-m", "venv"]:
+            scripts_dir = Path(args[3]) / "Scripts"
+            scripts_dir.mkdir(parents=True, exist_ok=True)
+            (scripts_dir / "python.exe").write_bytes(b"")
+            (scripts_dir / "soldr.exe").write_bytes(b"")
+
+    def oserror_shims_path(soldr: Path, env: dict[str, str]) -> Path:
+        del soldr
+        _seed_private_cache(Path(env["SOLDR_CACHE_DIR"]))
+        raise OSError("Access is denied spawning soldr.exe")
+
+    with (
+        MODULE._env.patch({}, remove=(MODULE.EnvKey.GITHUB_STEP_SUMMARY,)),
+        mock.patch.object(MODULE, "_is_windows_host", return_value=True),
+        mock.patch.object(MODULE.sysconfig, "get_config_var", return_value=1),
+        mock.patch.object(MODULE, "run", side_effect=fake_run),
+        mock.patch.object(MODULE, "shims_path", side_effect=oserror_shims_path),
+        mock.patch.object(
+            MODULE.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
+        ),
+        mock.patch.object(
+            MODULE, "default_broker_spawn_log", return_value=fixture.broker_log
+        ),
+    ):
+        with pytest.raises(OSError):
+            MODULE.main(
+                [
+                    "--wheel",
+                    str(fixture.wheel_path),
+                    "--source",
+                    str(fixture.source_dir),
+                    "--log-dir",
+                    str(fixture.log_dir),
+                ]
+            )
+
+    stderr = capsys.readouterr().err
+    assert (fixture.log_dir / "manifest.json").is_file()
+    assert "::error title=" in stderr
+    assert "precondition" in stderr

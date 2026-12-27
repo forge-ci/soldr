@@ -652,8 +652,9 @@ def _resolve_auth_token(args: argparse.Namespace) -> str | None:
         return exchange_github_oidc_token(args.cache_url)
     except Exception as exc:
         if static_token:
+            safe_exc = _sanitize_diagnostic_detail(str(exc))
             print(
-                f"forge-artifact: OIDC token exchange failed ({exc}); "
+                f"forge-artifact: OIDC token exchange failed ({safe_exc}); "
                 "falling back to static token",
                 file=sys.stderr,
             )
@@ -1250,13 +1251,15 @@ def _try_daemon_handoff(
                             f"daemon reported {remote_sha}"
                         )
             return DaemonHandoffResult(size_bytes=size_bytes, sha256=digest.sha256)
+        safe_body = _sanitize_diagnostic_detail(resp.body_text)
         print(
-            f"forge-artifact: daemon returned HTTP {resp.status}: {resp.body_text}",
+            f"forge-artifact: daemon returned HTTP {resp.status}: {safe_body}",
             file=sys.stderr,
         )
     except Exception as exc:
+        safe_exc = _sanitize_diagnostic_detail(str(exc))
         print(
-            f"forge-artifact: daemon handoff failed ({exc}); "
+            f"forge-artifact: daemon handoff failed ({safe_exc}); "
             "falling back to direct upload",
             file=sys.stderr,
         )
@@ -1366,6 +1369,10 @@ def _stream_download(
                 return _download_plain(attempt.redirect_url, dest_file)
             resp = attempt.response
             try:
+                if getattr(resp, "status", None) == 200 and offset > 0:
+                    offset = 0
+                    hasher = hashlib.sha256()
+                    mode = "wb"
                 with dest_file.open(mode) as f:
                     mode = "ab"
                     while True:
@@ -2014,9 +2021,10 @@ def cmd_purge_prefix(args: argparse.Namespace) -> int:
         res = purge_prefix(args.cache_url, args.prefix, token)
     except Exception as exc:
         if best_effort:
+            safe_exc = _sanitize_diagnostic_detail(str(exc))
             print(
                 f"forge-artifact: purge-prefix failed for {args.prefix} "
-                f"({exc}); ignoring (--best-effort)",
+                f"({safe_exc}); ignoring (--best-effort)",
                 file=sys.stderr,
             )
             return 0

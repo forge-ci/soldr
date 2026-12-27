@@ -384,8 +384,26 @@ def parse_baseline(raw: object) -> BaselineSpec:
     return BaselineSpec(default_branch=default_branch, controls=tuple(controls))
 
 
+# stringly: edge
+def _is_branch_not_protected_404(raw_body: str) -> bool:
+    try:
+        payload: object = json.loads(raw_body)
+    except ValueError:
+        return False
+    if not isinstance(payload, Mapping):
+        return False
+    message = cast(Mapping[object, object], payload).get("message")
+    return (
+        isinstance(message, str) and message.strip().lower() == "branch not protected"
+    )
+
+
 def _classify_http_error(path: str, error: urllib.error.HTTPError) -> Unreadable:
     code = int(error.code)
+    try:
+        error.close()
+    except Exception:
+        pass
     if code in (401, 403):
         return Unreadable(
             f"{path}: HTTP {code}",
@@ -449,7 +467,15 @@ def http_fetch(token: str) -> Fetch:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             if error.code == 404 and path.endswith("/protection"):
-                return None  # "Branch not protected" is a readable answer
+                try:
+                    raw_bytes = error.read()
+                except (AttributeError, OSError):
+                    raw_bytes = b""
+                finally:
+                    error.close()
+                raw_body = raw_bytes.decode("utf-8", errors="replace")
+                if _is_branch_not_protected_404(raw_body):
+                    return None  # "Branch not protected" is a readable answer
             raise _classify_http_error(path, error) from error
         except Exception as error:
             raise _classify_fetch_error(path, error, secrets) from error

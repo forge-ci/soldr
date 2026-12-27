@@ -1826,3 +1826,157 @@ def test_diagnostics_redact_secrets_from_errors_and_reports(
     assert "[REDACTED]" in report_text
     if step_path.exists():
         assert secret not in step_path.read_text(encoding="utf-8")
+
+
+def test_ci_summary_diagnostics_display_names_and_prereqs_sync_with_ci_yml() -> None:
+    """RED -> GREEN (#5565): every required job in contracts has synced display name and prereqs."""
+    ci_workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    )
+    ci_jobs = ci_workflow["jobs"]
+    summary_contract = json.loads(
+        (ROOT / "ci" / "summary-contract.json").read_text(encoding="utf-8")
+    )
+    canonical_targets = json.loads(
+        (ROOT / "ci" / "canonical-targets.json").read_text(encoding="utf-8")
+    )
+
+    required_ids: set[str] = set()
+    for key in ("always_jobs", "minimal_jobs", "docs_jobs", "test_jobs"):
+        required_ids.update(summary_contract.get(key, []))
+    required_ids.update(SUMMARY.COVERAGE["EXTRA_REQUIRED"])
+    required_ids.add("full-coverage")
+    for target in canonical_targets["targets"]:
+        ci_cfg = target["ci"]
+        required_ids.add(ci_cfg["build_job"])
+        if ci_cfg.get("run_job"):
+            required_ids.add(ci_cfg["run_job"])
+
+    display_names = SUMMARY.DIAG["_JOB_DISPLAY_NAMES"]
+    prereqs = SUMMARY.DIAG["_JOB_PREREQUISITES"]
+
+    for job_id in sorted(required_ids):
+        assert job_id in ci_jobs, f"{job_id} missing from ci.yml"
+        expected_display = ci_jobs[job_id].get("name") or job_id
+        assert display_names.get(job_id) == expected_display, (
+            f"_JOB_DISPLAY_NAMES[{job_id!r}] = {display_names.get(job_id)!r}, "
+            f"expected {expected_display!r} from ci.yml"
+        )
+        assert job_id in prereqs, f"{job_id} missing from _JOB_PREREQUISITES"
+        if job_id != "full-coverage":
+            raw_needs = ci_jobs[job_id].get("needs", [])
+            ci_needs = [raw_needs] if isinstance(raw_needs, str) else list(raw_needs)
+            missing_needs = set(ci_needs) - set(prereqs[job_id])
+            assert not missing_needs, (
+                f"_JOB_PREREQUISITES[{job_id!r}] missing ci.yml needs: {missing_needs}"
+            )
+
+
+def test_ci_summary_diagnostics_matches_cross_build_target_run_and_matrix_jobs() -> (
+    None
+):
+    """RED -> GREEN (#5565): attempt-job resolution works for cross-build, target-run, and matrix jobs."""
+    run_ctx = SUMMARY.DIAG["RunContext"](
+        repository="forge-ci/soldr",
+        run_id="777",
+        run_attempt="1",
+    )
+    attempt_jobs = [
+        {
+            "name": "cross-build aarch64-apple-darwin (linux host)",
+            "id": 101,
+            "status": "in_progress",
+            "conclusion": None,
+            "html_url": "https://github.com/forge-ci/soldr/actions/runs/777/job/101",
+        },
+        {
+            "name": "target-run x86_64-pc-windows-msvc / Run target",
+            "id": 102,
+            "status": "completed",
+            "conclusion": "success",
+            "html_url": "https://github.com/forge-ci/soldr/actions/runs/777/job/102",
+        },
+        {
+            "name": "soldr wheel --target x86_64-pc-windows-msvc (tag vs bytes)",
+            "id": 103,
+            "status": "queued",
+            "conclusion": None,
+            "html_url": "https://github.com/forge-ci/soldr/actions/runs/777/job/103",
+        },
+        {
+            "name": "pep517-daemon-smoke (ubuntu-24.04)",
+            "id": 104,
+            "status": "completed",
+            "conclusion": "success",
+            "html_url": "https://github.com/forge-ci/soldr/actions/runs/777/job/104",
+        },
+        {
+            "name": "Setup soldr action smoke / Smoke",
+            "id": 105,
+            "status": "completed",
+            "conclusion": "success",
+            "html_url": "https://github.com/forge-ci/soldr/actions/runs/777/job/105",
+        },
+        {
+            "name": "Lint (docs no-op)",
+            "id": 106,
+            "status": "completed",
+            "conclusion": "success",
+            "html_url": "https://github.com/forge-ci/soldr/actions/runs/777/job/106",
+        },
+        {
+            "name": "Linux x64 (merge queue)",
+            "id": 107,
+            "status": "completed",
+            "conclusion": "success",
+            "html_url": "https://github.com/forge-ci/soldr/actions/runs/777/job/107",
+        },
+    ]
+
+    resolve_url = SUMMARY.DIAG["resolve_job_url"]
+    assert (
+        resolve_url("e2e-macos-arm64-build", attempt_jobs, run_ctx)
+        == "https://github.com/forge-ci/soldr/actions/runs/777/job/101"
+    )
+    assert (
+        resolve_url("e2e-windows-x64", attempt_jobs, run_ctx)
+        == "https://github.com/forge-ci/soldr/actions/runs/777/job/102"
+    )
+    assert (
+        resolve_url("wheel-cross-verify", attempt_jobs, run_ctx)
+        == "https://github.com/forge-ci/soldr/actions/runs/777/job/103"
+    )
+    assert (
+        resolve_url("pep517-daemon-smoke", attempt_jobs, run_ctx)
+        == "https://github.com/forge-ci/soldr/actions/runs/777/job/104"
+    )
+    assert (
+        resolve_url("setup-soldr-action", attempt_jobs, run_ctx)
+        == "https://github.com/forge-ci/soldr/actions/runs/777/job/105"
+    )
+    # Must NOT collide with parenthesized sibling names.
+    assert resolve_url("lint", attempt_jobs, run_ctx) == ""
+    assert resolve_url("build-linux-x64", attempt_jobs, run_ctx) == ""
+
+    # Missing-from-needs diagnosis for an in-progress cross-build must report
+    # QUEUED_OR_IN_PROGRESS with its Consumer URL instead of "not found".
+    diag = SUMMARY.DIAG["diagnose_required_job"](
+        job_id="e2e-macos-arm64-build",
+        needs={"ci-mode": {"result": "success", "outputs": {}}},
+        attempt_jobs=attempt_jobs,
+        run_ctx=run_ctx,
+        candidate=SUMMARY.DIAG["CandidateIdentity"](
+            kind=SUMMARY.DIAG["CandidateKind"].PR_HEAD,
+            expected_sha=SHA,
+            selected_sha=SHA,
+        ),
+        mode_label="test",
+        skip_lint=False,
+    )
+    assert diag.cause is SUMMARY.DIAG["SkipCause"].QUEUED_OR_IN_PROGRESS
+    assert "not found in this run attempt" not in diag.summary
+    assert any(
+        link.label == "Consumer"
+        and link.url == "https://github.com/forge-ci/soldr/actions/runs/777/job/101"
+        for link in diag.links
+    )

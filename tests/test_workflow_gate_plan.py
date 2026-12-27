@@ -122,6 +122,7 @@ def test_perf_cold_warm_gate(
     needs = PLAN.parse_needs_json(
         json.dumps(
             {
+                "plan": {"result": "success"},
                 "build-soldr": {"result": build_res},
                 "cold-build": {"result": cold_res},
             }
@@ -255,6 +256,7 @@ def test_cli_subcommands_write_github_output(
         "NEEDS_JSON",
         json.dumps(
             {
+                "plan": {"result": "success"},
                 "build-soldr": {"result": "success"},
                 "cold-build": {"result": "success"},
             }
@@ -289,3 +291,95 @@ def test_workflow_gate_plan_is_stdlib_only() -> None:
         if name not in {"__future__", "soldr"} and name not in sys.stdlib_module_names
     }
     assert not non_stdlib, non_stdlib
+
+
+@pytest.mark.parametrize("plan_state", ["failure", "skipped", "cancelled", None])
+def test_perf_cold_warm_gate_fails_closed_when_plan_not_success(
+    plan_state: str | None,
+) -> None:
+    """RED -> GREEN (#5564): warm-gate must fail closed unless plan succeeded."""
+    raw_needs = (
+        json.dumps(
+            {
+                "plan": {"result": plan_state, "outputs": {}},
+                "build-soldr": {"result": "success"},
+                "cold-build": {"result": "skipped"},
+            }
+        )
+        if plan_state is not None
+        else json.dumps(
+            {
+                "build-soldr": {"result": "success"},
+                "cold-build": {"result": "skipped"},
+            }
+        )
+    )
+    needs = PLAN.parse_needs_json(raw_needs)
+    _assert_entries(
+        PLAN.decide_perf_cold_warm_gate(needs=needs, run_cold=False),
+        {"allow_warm_build": "false"},
+    )
+
+
+@pytest.mark.parametrize("raw_run_cold", ["", "invalid", "yes", "0", "1"])
+def test_perf_cold_warm_gate_cli_rejects_empty_or_invalid_run_cold(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raw_run_cold: str,
+) -> None:
+    """RED -> GREEN (#5564): --run-cold must be strictly 'true' or 'false'; else fail closed."""
+    gate_out = tmp_path / "gate.out"
+    monkeypatch.setenv(
+        "NEEDS_JSON",
+        json.dumps(
+            {
+                "plan": {"result": "success"},
+                "build-soldr": {"result": "success"},
+                "cold-build": {"result": "skipped"},
+            }
+        ),
+    )
+    assert (
+        PLAN.main(
+            [
+                "perf-cold-warm-gate",
+                "--run-cold",
+                raw_run_cold,
+                "--github-output",
+                str(gate_out),
+            ]
+        )
+        == 0
+    )
+    assert gate_out.read_text(encoding="utf-8").strip() == "allow_warm_build=false"
+
+
+def test_perf_cold_warm_gate_cli_plan_failure_with_empty_run_cold_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RED -> GREEN (#5564): reproduction where plan failed and --run-cold is empty."""
+    gate_out = tmp_path / "gate_plan_fail.out"
+    monkeypatch.setenv(
+        "NEEDS_JSON",
+        json.dumps(
+            {
+                "plan": {"result": "failure", "outputs": {}},
+                "build-soldr": {"result": "success"},
+                "cold-build": {"result": "skipped"},
+            }
+        ),
+    )
+    assert (
+        PLAN.main(
+            [
+                "perf-cold-warm-gate",
+                "--run-cold",
+                "",
+                "--github-output",
+                str(gate_out),
+            ]
+        )
+        == 0
+    )
+    assert gate_out.read_text(encoding="utf-8").strip() == "allow_warm_build=false"

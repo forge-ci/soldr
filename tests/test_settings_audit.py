@@ -467,3 +467,74 @@ def test_settings_audit_workflow_declares_explicit_coverage_policy() -> None:
         "advisory",
         "required",
     }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"message": "Not Found"}',
+        b'{"message": "Branch not found"}',
+        b"",
+        b"<html>404 Not Found</html>",
+    ],
+)
+@pytest.mark.parametrize(
+    "policy",
+    [AUDIT.CoveragePolicy.REQUIRED, AUDIT.CoveragePolicy.ADVISORY],
+)
+def test_http_fetch_404_not_found_or_missing_branch_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    body: bytes,
+    policy: object,
+) -> None:
+    """RED -> GREEN (#5562): non-'Branch not protected' 404 never verifies branch_protected."""
+    opened_streams: list[io.BytesIO] = []
+
+    def fake_urlopen(req: object, timeout: int = 30) -> object:
+        del timeout
+        fp = io.BytesIO(body)
+        opened_streams.append(fp)
+        raise urllib.error.HTTPError(
+            url=str(getattr(req, "full_url", "")),
+            code=404,
+            msg="Not Found",
+            hdrs={},  # type: ignore[arg-type]
+            fp=fp,
+        )
+
+    monkeypatch.setattr(AUDIT.urllib.request, "urlopen", fake_urlopen)
+    report = AUDIT.evaluate_audit(
+        "nonexistent/repo",
+        BASELINE_SPEC,
+        AUDIT.http_fetch(""),
+        policy=policy,
+    )
+    assert report.verdict is AUDIT.AuditVerdict.ZERO_COVERAGE
+    assert report.counts.verified_required == 0
+    assert report.exit_code == 1
+    branch_check = next(c for c in report.checks if c.control == "branch_protected")
+    assert branch_check.outcome is AUDIT.ControlOutcome.MISSING_CONFIG
+    assert opened_streams
+    assert all(stream.closed for stream in opened_streams)
+
+
+def test_http_fetch_404_branch_not_protected_verifies_false_and_closes_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RED -> GREEN (#5562): genuine 'Branch not protected' 404 returns None and closes stream."""
+    fp = io.BytesIO(b'{"message": "Branch not protected"}')
+
+    def fake_urlopen(req: object, timeout: int = 30) -> object:
+        del timeout
+        raise urllib.error.HTTPError(
+            url=str(getattr(req, "full_url", "")),
+            code=404,
+            msg="Not Found",
+            hdrs={},  # type: ignore[arg-type]
+            fp=fp,
+        )
+
+    monkeypatch.setattr(AUDIT.urllib.request, "urlopen", fake_urlopen)
+    result = AUDIT.http_fetch("")(f"/repos/{REPO}/branches/main/protection")
+    assert result is None
+    assert fp.closed
