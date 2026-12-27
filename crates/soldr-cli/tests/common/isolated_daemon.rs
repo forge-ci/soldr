@@ -3,8 +3,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-
 /// Place a test daemon at a route-local executable path and configure the
 /// exact production endpoint names derived from that path.
 pub(crate) fn isolated_daemon_command(source: &Path, root: &Path) -> Command {
@@ -162,7 +160,12 @@ impl IsolatedDaemon {
 
     fn wait_until_ready(&mut self, readiness_timeout: Duration) {
         let deadline = Instant::now() + readiness_timeout;
-        let mut last_probe: Option<std::process::Output> = None;
+        // soldr#5686 (SPD-4): dial the daemon's private control endpoint
+        // directly in-process instead of spawning `soldr daemon status --json`
+        // (~100 MB debug binary) every 50 ms and triggering a cold broker
+        // start under `self.home`.
+        let control_endpoint = isolated_daemon_control_endpoint(&self.source, &self.root);
+        let mut last_probe: Option<String> = None;
         while Instant::now() < deadline {
             // Check first: a daemon that died on startup or mid-poll should
             // fail immediately with its own diagnostics, not after the full
@@ -178,28 +181,18 @@ impl IsolatedDaemon {
                     self.log_tails(),
                 );
             }
-            let mut status = Command::new(super::soldr_bin());
-            self.configure_client(&mut status);
-            let output = status.args(["daemon", "status", "--json"]).output();
-            let ready = output.as_ref().is_ok_and(|output| {
-                output.status.success()
-                    && serde_json::from_slice::<Value>(&output.stdout)
-                        .ok()
-                        .and_then(|body| body["running"].as_bool())
-                        .unwrap_or(false)
-            });
-            if ready {
-                return;
+            match soldr_cli::daemon::client::status_direct(&control_endpoint) {
+                Ok(_info) => return,
+                Err(error) => {
+                    last_probe = Some(format!("{error:?}"));
+                }
             }
-            last_probe = output.ok();
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(15));
         }
         let probe_summary = match &last_probe {
-            Some(output) => format!(
-                "last status probe exited {}\nprobe stdout:\n{}\nprobe stderr:\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
+            Some(error) => format!(
+                "last in-process status probe against {} failed: {error}",
+                control_endpoint.display(),
             ),
             None => "no status probe ever ran".to_string(),
         };
@@ -215,19 +208,13 @@ impl Drop for IsolatedDaemon {
     fn drop(&mut self) {
         let panicking = std::thread::panicking();
         if let Some(mut child) = self.child.take() {
-            let mut stop = Command::new(super::soldr_bin());
-            self.configure_client(&mut stop);
-            match stop.args(["daemon", "stop"]).output() {
-                Ok(output) if !output.status.success() => {
-                    eprintln!(
-                        "soldr daemon stop: exited {}\nstdout:\n{}\nstderr:\n{}",
-                        output.status,
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr),
-                    );
-                }
-                Ok(_) => {}
-                Err(error) => eprintln!("soldr daemon stop: failed to run: {error}"),
+            let control_endpoint = isolated_daemon_control_endpoint(&self.source, &self.root);
+            match soldr_cli::daemon::client::shutdown_direct(&control_endpoint) {
+                Ok(_) | Err(soldr_cli::daemon::client::ClientError::NotRunning) => {}
+                Err(error) => eprintln!(
+                    "isolated daemon direct shutdown ({}) failed: {error:?}",
+                    control_endpoint.display(),
+                ),
             }
             let deadline = Instant::now() + Duration::from_secs(2);
             let mut exited = false;
@@ -236,7 +223,7 @@ impl Drop for IsolatedDaemon {
                     exited = true;
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(15));
             }
             if !exited {
                 let _ = child.kill();
@@ -253,20 +240,15 @@ impl Drop for IsolatedDaemon {
                 self.log_tails(),
             );
         }
-        // soldr#3136: every client call above (`daemon status`, `daemon
-        // stop`) enters the front door under `home`, which starts a stable
-        // broker there, and `daemon stop` leaves that broker running by
-        // design (soldr#2549). Without this the broker outlived the test,
-        // one per fixture; the macOS Recovery replay accumulated 11 of them
-        // with no swap and froze.
-        //
-        // The `daemon stop` above dials this fixture's direct child over its
-        // private control endpoint. A test's compiles go through the broker's
-        // SESSION route instead, and the broker launches its own daemon
-        // generation for them (about 160 MiB). Stop that routed generation
-        // first, because `broker stop` keeps daemon routes alive.
-        super::stop_fixture_daemon_route(&self.root, &self.home);
-        super::stop_fixture_broker(&self.root, &self.home);
+        // soldr#3136 / soldr#5686: if the test itself launched front-door
+        // commands through a broker under `self.home`, tear down that broker's
+        // routed daemon generation first, then the broker. When no broker was
+        // ever started (the common case now that readiness/shutdown use direct
+        // in-process IPC), skip both teardown subprocesses.
+        if super::fixture_broker_state_exists(&self.home) {
+            super::stop_fixture_daemon_route(&self.root, &self.home);
+            super::stop_fixture_broker(&self.root, &self.home);
+        }
     }
 }
 

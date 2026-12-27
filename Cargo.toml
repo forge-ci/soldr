@@ -175,17 +175,16 @@ debug = "line-tables-only"
 opt-level = 3
 debug = false
 
-# Workspace-only line symbols. `[profile.dev]` above gives every crate
-# line-tables-only debuginfo; this override matches all *dependencies*
-# (Cargo's `package."*"` matches every non-workspace-member) and drops
-# their debuginfo entirely. Workspace crates keep file:line for panics /
-# backtraces; external deps — the bulk of codegen + link + disk I/O in a
-# `--workspace` build — emit no DWARF at all, shrinking the biggest
-# contributor to dev build time and target/ size without touching the
-# symbols we actually debug. Backtraces through soldr's own code are
-# unchanged; only frames inside third-party crates lose file:line.
+# Workspace-only line symbols + light optimization for external deps (soldr#5686).
+# `[profile.dev]` above gives every workspace crate line-tables-only debuginfo
+# at opt-level 0; `package."*"` matches all non-workspace dependencies, drops
+# their DWARF, and compiles them at `opt-level = 1` (preserving rustc's default
+# `share-generics = y` per docs/BUILD_PROFILE_LEVERS.md). Tier-2 zccache hits
+# amortize dependency compiles across PRs while speeding up every test binary
+# and subprocess invocation.
 [profile.dev.package."*"]
 debug = false
+opt-level = 1
 
 # soldr#4014: no profile pins `codegen-units`. The amalgamated zccache unit's
 # LLVM fan-out is bounded by compiler admission (zccache's exclusive classifier
@@ -213,6 +212,45 @@ opt-level = 3
 [profile.dev.package.cpufeatures]
 opt-level = 3
 
+# soldr#5686 (SPD-4): optimize the per-test Nextest wrapper and hot compression,
+# storage, and serialization dependencies at -O3 in dev/test (mirrored
+# identically in `[profile.test]` so warm-up and nextest share fingerprints).
+[profile.dev.package.soldr-nextest-wrapper]
+opt-level = 3
+
+[profile.dev.package.zstd-sys]
+opt-level = 3
+
+[profile.dev.package.zstd]
+opt-level = 3
+
+[profile.dev.package.zstd-safe]
+opt-level = 3
+
+[profile.dev.package.lz4_flex]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.rusqlite]
+opt-level = 3
+
+[profile.dev.package.fjall]
+opt-level = 3
+
+[profile.dev.package.lsm-tree]
+opt-level = 3
+
+[profile.dev.package.prost]
+opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3
+
+[profile.dev.package.regex-automata]
+opt-level = 3
+
 # The host CI warm-up and nextest invocation share target/<triple>/debug.
 # Mirror dev's effective codegen settings here so their fingerprints remain
 # reusable across that handoff (soldr#2864).
@@ -227,6 +265,7 @@ debug = false
 
 [profile.test.package."*"]
 debug = false
+opt-level = 1
 
 # Same reason as `[profile.dev.package.blake3]` above. The gate's test binaries
 # build under this profile, and roughly 40 integration tests each cold-start
@@ -247,6 +286,43 @@ opt-level = 3
 opt-level = 3
 
 [profile.test.package.cpufeatures]
+opt-level = 3
+
+# Mirror `[profile.dev.package.*]` hot overrides (soldr#5686).
+[profile.test.package.soldr-nextest-wrapper]
+opt-level = 3
+
+[profile.test.package.zstd-sys]
+opt-level = 3
+
+[profile.test.package.zstd]
+opt-level = 3
+
+[profile.test.package.zstd-safe]
+opt-level = 3
+
+[profile.test.package.lz4_flex]
+opt-level = 3
+
+[profile.test.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.test.package.rusqlite]
+opt-level = 3
+
+[profile.test.package.fjall]
+opt-level = 3
+
+[profile.test.package.lsm-tree]
+opt-level = 3
+
+[profile.test.package.prost]
+opt-level = 3
+
+[profile.test.package.serde_json]
+opt-level = 3
+
+[profile.test.package.regex-automata]
 opt-level = 3
 
 [profile.release]
