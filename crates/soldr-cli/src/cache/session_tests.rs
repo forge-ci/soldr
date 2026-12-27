@@ -198,6 +198,7 @@ fn finalize_build_session_stats_reports_unreachable_daemon_loudly() {
         session_log_path: logs.join("session.log"),
         session_stats_path: logs.join("last-session-stats.json"),
         journal_path: logs.join("compile_journal.jsonl"),
+        fresh_units: Default::default(),
         final_stats: std::sync::OnceLock::new(),
     };
 
@@ -226,6 +227,7 @@ fn finalize_build_session_stats_is_silent_when_daemon_reachable_without_scoped_s
         session_log_path: logs.join("session.log"),
         session_stats_path: logs.join("last-session-stats.json"),
         journal_path: logs.join("compile_journal.jsonl"),
+        fresh_units: Default::default(),
         final_stats: std::sync::OnceLock::new(),
     };
 
@@ -248,6 +250,7 @@ fn finalize_build_session_stats_persists_scoped_and_reports_daemon_stats_error()
         session_log_path: logs.join("session.log"),
         session_stats_path: logs.join("last-session-stats.json"),
         journal_path: logs.join("compile_journal.jsonl"),
+        fresh_units: Default::default(),
         final_stats: std::sync::OnceLock::new(),
     };
     let mut scoped = compile_stats(12);
@@ -367,4 +370,44 @@ fn cache_shutdown_computes_baseline_delta_and_removes_baseline() {
     assert_eq!(written["misses"], 2);
     assert_eq!(written["compilations"], 7);
     assert_eq!(written["session_id"], "sess-base-4615");
+    assert!(written.get("fresh_units").is_none());
+}
+
+#[test]
+fn finalize_and_shutdown_preserve_typed_fresh_units() {
+    let tmp = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let logs = tmp.path().join("logs");
+    std::fs::create_dir_all(&logs).expect("logs dir");
+    let session = crate::build_cache_session::BuildCacheSession {
+        cache_dir: tmp.path().to_path_buf(),
+        session_id: "sess-5211-fresh".to_string(),
+        session_log_path: logs.join("session.log"),
+        session_stats_path: logs.join("last-session-stats.json"),
+        journal_path: logs.join("compile_journal.jsonl"),
+        fresh_units: std::sync::OnceLock::from(9),
+        final_stats: std::sync::OnceLock::new(),
+    };
+    finalize_build_session_stats_with(&session, Some(compile_stats(0)), || Ok(compile_stats(0)))
+        .expect("finalize fresh session");
+    let written: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&session.session_stats_path).expect("read stats"),
+    )
+    .expect("json");
+    assert_eq!(written["fresh_units"], 9);
+
+    let mut live = compile_stats(2);
+    live.cache_hits = 2;
+    let mut notes = Vec::new();
+    let _ = crate::cache::session::resolve_shutdown_session_and_persist_stats(
+        tmp.path(),
+        Some("sess-5211-fresh"),
+        Some(&live),
+        &mut notes,
+    )
+    .expect("shutdown carries fresh_units");
+    let after: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&session.session_stats_path).expect("read stats after shutdown"),
+    )
+    .expect("json");
+    assert_eq!(after["fresh_units"], 9);
 }

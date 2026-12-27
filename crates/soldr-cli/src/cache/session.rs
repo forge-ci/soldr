@@ -3,6 +3,9 @@
 //! per-session journal.
 
 use super::report::{PhaseProfileStats, SessionStatsRecord};
+use super::session_fresh_units::{
+    carry_fresh_units, record_fresh_units_in_embedded_journal, stamp_fresh_units,
+};
 use crate::core::{SoldrError, SoldrPaths};
 use crate::daemon::protocol::{CacheFlushInfo, CompileStatsInfo};
 use crate::zccache::{managed_zccache_cache_dir, session_cache_dir};
@@ -312,6 +315,7 @@ pub(crate) fn finalize_build_session_stats(
         let paths = SoldrPaths::new().map_err(|err| format!("SoldrPaths::new failed: {err}"))?;
         embedded_compile_stats_result(&paths)
     });
+    record_fresh_units_in_embedded_journal(session);
     if let Err(reason) = result {
         kernal_api::log::tracing::warn!(
             session_id = %session.session_id,
@@ -362,7 +366,9 @@ fn finalize_build_session_stats_with(
             "last-session-stats.json not written for session {id}: failed to compute scoped stats"
         ));
     };
-    let json = serde_json::to_string(&key_session_stats(stats, id))
+    let mut stats = key_session_stats(stats, id);
+    stamp_fresh_units(&mut stats, session);
+    let json = serde_json::to_string(&stats)
         .map_err(|err| format!("failed to serialize last-session-stats.json: {err}"))?;
     let json = session.final_stats.get_or_init(|| json);
     let Some(parent) = session.session_stats_path.parent() else {
@@ -444,6 +450,7 @@ fn compute_session_stats(
         compilations: Some(compilations),
         time_saved_ms: Some(time_saved_ms),
         hit_rate: Some(hit_rate),
+        fresh_units: None,
         phase_profile,
         extra: Default::default(),
     })
@@ -643,12 +650,13 @@ pub(super) fn resolve_shutdown_session_and_persist_stats(
             let delta_compilations = stats.compilations.unwrap_or(0);
             if delta_compilations > 0 && (baseline.is_some() || existing_compilations == 0) {
                 let stats_session_id = effective_session_id.clone().unwrap_or_else(mint_session_id);
-                let json = serde_json::to_string(&key_session_stats(stats, &stats_session_id))
-                    .map_err(|err| {
-                        SoldrError::Other(format!(
-                            "failed to serialize last-session-stats.json: {err}"
-                        ))
-                    })?;
+                let mut stats = key_session_stats(stats, &stats_session_id);
+                carry_fresh_units(existing.as_ref(), &mut stats);
+                let json = serde_json::to_string(&stats).map_err(|err| {
+                    SoldrError::Other(format!(
+                        "failed to serialize last-session-stats.json: {err}"
+                    ))
+                })?;
                 if let Some(parent) = stats_path.parent() {
                     std::fs::create_dir_all(parent)?;
                     let mut temp =

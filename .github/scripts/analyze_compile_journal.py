@@ -1347,6 +1347,25 @@ def repo_lockfiles(repo_root: Path | None = None) -> list[Path]:
     return found
 
 
+#: Set on journal records that describe a session, not a compile (soldr#5211).
+SESSION_EVENT_KEY = "event"
+
+
+def _is_session_event(obj: object) -> bool:
+    return isinstance(obj, dict) and obj.get(SESSION_EVENT_KEY) is not None
+
+
+def _is_duplicate_record(obj: object, seen: set[str]) -> bool:
+    # soldr#4632: key on the decoded record, not the line bytes.
+    # History directories each hold a copy of the journal window,
+    # and a re-serialized copy may order its keys differently.
+    content = json.dumps(obj, sort_keys=True, separators=(",", ":"))
+    if content in seen:
+        return True
+    seen.add(content)
+    return False
+
+
 def _is_stale_record(obj: object, since_ns: int | None) -> bool:
     if since_ns is None or not isinstance(obj, dict):
         return False
@@ -1381,15 +1400,11 @@ def _read_journals(
             if _is_stale_record(obj, since_ns):
                 stale_skipped += 1
                 continue
-            if dedupe:
-                # soldr#4632: key on the decoded record, not the line bytes.
-                # History directories each hold a copy of the journal window,
-                # and a re-serialized copy may order its keys differently.
-                content = json.dumps(obj, sort_keys=True, separators=(",", ":"))
-                if content in seen:
-                    dropped += 1
-                    continue
-                seen.add(content)
+            if _is_session_event(obj):
+                continue  # soldr#5211: a session record, not a compile
+            if dedupe and _is_duplicate_record(obj, seen):
+                dropped += 1
+                continue
             record = record_from_json(obj, str(path))
             if record is None:
                 malformed += 1

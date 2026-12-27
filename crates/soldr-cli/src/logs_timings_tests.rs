@@ -28,6 +28,12 @@ fn build_timings_report_extracts_units_counts_and_estimated_critical_path() {
             "miss_reason": "context_not_found",
             "exit_code": 0
         }),
+        // soldr#5211: a session record is not a compile unit.
+        serde_json::json!({
+            "event": "session_fresh_units",
+            "session_id": "s",
+            "fresh_units": 7
+        }),
     ];
     let body = lines
         .iter()

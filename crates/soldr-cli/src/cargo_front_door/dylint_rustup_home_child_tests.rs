@@ -51,6 +51,7 @@ fn child_rustup_home(
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
     let paths = SoldrPaths::with_root(fixture._root.path().join("soldr"));
     let (command, _) = build_child_cargo_command(&ChildCargoSpec {
+        fresh_units: Default::default(),
         args: &args,
         paths: &paths,
         cargo: &fixture.host_cargo,
