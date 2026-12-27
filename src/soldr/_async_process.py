@@ -293,11 +293,11 @@ async def _terminate_tree_windows(
             "/T",
             "/F",
             stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
         remaining = max(0.1, cleanup_budget_secs - (time.monotonic() - started))
-        await asyncio.wait_for(killer.wait(), timeout=remaining)
+        await asyncio.wait_for(killer.communicate(), timeout=remaining)
     except (OSError, asyncio.TimeoutError):
         verified = False
         with contextlib.suppress(ProcessLookupError):

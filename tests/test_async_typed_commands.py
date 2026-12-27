@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -110,42 +109,29 @@ def _py_cmd(code: str) -> list[str]:
     return [sys.executable, "-u", "-c", code]
 
 
-def _init_git_repo(repo: Path) -> None:
-    def _run(*args: str) -> None:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=repo,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        )
-        assert proc.returncode == 0
-
-    _run("init", "-q", "-b", "main")
-    _run("config", "user.name", "Test")
-    _run("config", "user.email", "test@example.invalid")
-    _run("config", "commit.gpgsign", "false")
+async def _run_git_fixture(repo: Path, *args: str) -> None:
+    outcome = await execute_async(
+        ("git", *args),
+        cwd=repo,
+        policy=AsyncCommandPolicy(deadline_secs=15.0),
+    )
+    assert outcome.reason is TerminationReason.COMPLETED and outcome.returncode == 0, (
+        f"git {' '.join(args)} failed ({outcome.reason}, rc={outcome.returncode}): "
+        f"{(outcome.stderr or outcome.stdout).decode('utf-8', errors='replace')}"
+    )
 
 
-def _git_commit(repo: Path, filename: str, body: str, message: str) -> None:
+async def _init_git_repo(repo: Path) -> None:
+    await _run_git_fixture(repo, "init", "-q", "-b", "main")
+    await _run_git_fixture(repo, "config", "user.name", "Test")
+    await _run_git_fixture(repo, "config", "user.email", "test@example.invalid")
+    await _run_git_fixture(repo, "config", "commit.gpgsign", "false")
+
+
+async def _git_commit(repo: Path, filename: str, body: str, message: str) -> None:
     (repo / filename).write_text(body, encoding="utf-8")
-    subprocess.run(
-        ["git", "add", "."],
-        cwd=repo,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=True,
-    )
-    subprocess.run(
-        ["git", "commit", "-q", "-m", message],
-        cwd=repo,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=True,
-    )
+    await _run_git_fixture(repo, "add", ".")
+    await _run_git_fixture(repo, "commit", "-q", "-m", message)
 
 
 def test_independent_coroutine_advances_while_child_blocks(tmp_path: Path) -> None:
@@ -407,9 +393,9 @@ def test_async_git_client_valid_negative_invalid_missing_and_plan_equivalence(
 
     async def _run() -> None:
         repo_with_spaces.mkdir()
-        _init_git_repo(repo_with_spaces)
-        _git_commit(repo_with_spaces, "a.txt", "one\n", "first")
-        _git_commit(repo_with_spaces, "b.txt", "two\n", "second")
+        await _init_git_repo(repo_with_spaces)
+        await _git_commit(repo_with_spaces, "a.txt", "one\n", "first")
+        await _git_commit(repo_with_spaces, "b.txt", "two\n", "second")
 
         git = AsyncGitClient.for_attestation(repo_with_spaces)
         assert await git.worktree_state() is WorktreeState.CLEAN
@@ -426,14 +412,7 @@ def test_async_git_client_valid_negative_invalid_missing_and_plan_equivalence(
         assert await git.changed_paths(second, DiffWorktree()) == ("b.txt",)
 
         # Expected negative result: detached HEAD.
-        subprocess.run(
-            ["git", "checkout", "-q", "--detach", "HEAD"],
-            cwd=repo_with_spaces,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        )
+        await _run_git_fixture(repo_with_spaces, "checkout", "-q", "--detach", "HEAD")
         assert await git.head_state() is HeadState.DETACHED
 
         # Missing program -> UNAVAILABLE (distinct from EXIT_ERROR).
