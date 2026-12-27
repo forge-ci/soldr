@@ -14,23 +14,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
 use crate::core::SoldrError;
-use crate::lint_steps::{self, PlannedStep};
+use crate::lint_steps::PlannedStep;
 use crate::lint_steps_parallel;
 use crate::remote_build::attestation_v2::{
     step_evidence_from_cargo, step_matches_push_scope, StepEvidence, StepStatus,
 };
 
+#[path = "lint_attest_exec.rs"]
+mod local_exec;
 #[path = "lint_attest_steps.rs"]
 mod plan_steps;
 #[path = "lint_attest_scope.rs"]
 pub(crate) mod scope;
 
+#[cfg(test)]
+use local_exec::{execute_with_local_steps, run_local_steps_parallel};
 #[cfg(test)]
 pub(crate) use plan_steps::python_lint_steps;
 
@@ -551,7 +553,7 @@ async fn execute_plan_steps(
             }
         }
     }
-    execute_with_local_steps(cwd.to_path_buf(), local_steps, async {
+    local_exec::execute_with_local_steps(cwd.to_path_buf(), local_steps, async {
         if let Some(reason) = &plan.rust_unchanged_reason {
             eprintln!("soldr lint attest-plan: rust/all/unchanged ({reason})");
             return Ok(vec![StepEvidence {
@@ -578,7 +580,9 @@ async fn execute_plan_steps(
                 args: step.argv.clone(),
             })
             .collect();
-        lint_steps::prepare_plan_targets(&rust_planned)?;
+        // soldr#5559: do not call `prepare_plan_targets` before `execute_rust_wave`;
+        // `run_parallel_wave` probes the verdict ledger first and provisions only
+        // for steps that miss.
         let soldr = crate::current_soldr_binary()?;
         let mut evidence =
             execute_rust_wave(&rust_steps, &rust_planned, &soldr, cwd, host, policy)?;
@@ -586,33 +590,6 @@ async fn execute_plan_steps(
         Ok(evidence)
     })
     .await
-}
-
-async fn execute_with_local_steps(
-    cwd: PathBuf,
-    local_steps: Vec<AttestPlanStep>,
-    rust: impl std::future::Future<Output = Result<Vec<StepEvidence>, SoldrError>>,
-) -> Result<Vec<StepEvidence>, SoldrError> {
-    if local_steps.is_empty() {
-        return rust.await;
-    }
-    let (guards, python): (Vec<_>, Vec<_>) = local_steps
-        .into_iter()
-        .partition(|step| matches!(step.kind, PlanStepKind::Format | PlanStepKind::Guard));
-    let guard_cwd = cwd.clone();
-    let guards =
-        kernal_api::rt::tokio::task::spawn_blocking(move || run_local_steps(&guard_cwd, &guards));
-    let python =
-        kernal_api::rt::tokio::task::spawn_blocking(move || run_local_steps(&cwd, &python));
-    let (rust_result, guard_result, python_result) =
-        kernal_api::rt::tokio::join!(rust, guards, python);
-    let mut combined = rust_result?;
-    for result in [guard_result, python_result] {
-        combined.extend(result.map_err(|err| {
-            SoldrError::Other(format!("lint attest-plan: local worker failed: {err}"))
-        })??);
-    }
-    Ok(combined)
 }
 
 fn emit_plan_report(report: &AttestationPlanReport, json: bool) -> Result<(), SoldrError> {
@@ -878,66 +855,6 @@ fn execute_rust_wave(
                     ));
                 }
             }
-        }
-    }
-    Ok(evidence)
-}
-
-fn run_local_steps(cwd: &Path, steps: &[AttestPlanStep]) -> Result<Vec<StepEvidence>, SoldrError> {
-    let mut evidence = Vec::with_capacity(steps.len());
-    for (idx, step) in steps.iter().enumerate() {
-        let Some((program, rest)) = step.argv.split_first() else {
-            continue;
-        };
-        let mut cmd = Command::new(program);
-        cmd.args(rest).current_dir(cwd);
-        let started = Instant::now();
-        let output =
-            crate::platform::wait::output_for(&mut cmd, crate::platform::wait::WHOLE_COMMAND)
-                .map_err(|err| {
-                    SoldrError::Other(format!(
-                        "lint attest-plan: failed to run step `{}`: {err}",
-                        step.label
-                    ))
-                })?;
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let code = output.status.code().unwrap_or(1);
-        if code != 0 {
-            let mut stderr = std::io::stderr().lock();
-            let _ = stderr.write_all(&output.stdout);
-            let _ = stderr.write_all(&output.stderr);
-            let _ = stderr.flush();
-        }
-        evidence.push(StepEvidence {
-            gate: Some(step.gate.clone()),
-            label: step.label.clone(),
-            tool: step.tool.clone(),
-            target: step.target.clone(),
-            args: step.argv.clone(),
-            status: if code == 0 {
-                StepStatus::Passed
-            } else {
-                StepStatus::Failed
-            },
-            exit_code: Some(code),
-            duration_ms,
-            reason: None,
-        });
-        if code != 0 {
-            for remaining in &steps[idx + 1..] {
-                evidence.push(StepEvidence {
-                    gate: Some(remaining.gate.clone()),
-                    label: remaining.label.clone(),
-                    tool: remaining.tool.clone(),
-                    target: remaining.target.clone(),
-                    args: remaining.argv.clone(),
-                    status: StepStatus::Missing,
-                    exit_code: None,
-                    duration_ms: 0,
-                    reason: Some("not executed after earlier local step failure".into()),
-                });
-            }
-            break;
         }
     }
     Ok(evidence)

@@ -119,16 +119,19 @@ pub(crate) fn run_rustfmt(args: &[String], cache_enabled: bool) -> Result<i32, S
     if !cache_enabled {
         return run_toolchain_passthrough("rustfmt", args);
     }
+    let check_only = crate::rustfmt_admission::is_check_only_args(args);
     let controller = crate::rustfmt_admission::DaemonRustfmtLeaseController {
         permits: crate::rustfmt_admission::RUSTFMT_RESIDENT_PERMITS,
     };
-    if rustfmt_invocation_bypasses_format_cache(args) {
-        if args.iter().any(|arg| {
-            matches!(
-                arg.as_str(),
-                "--help" | "-h" | "--version" | "-V" | "--print-config"
-            )
-        }) {
+    if crate::rustfmt_admission::invocation_bypasses_format_cache(args) {
+        if check_only
+            || args.iter().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "--help" | "-h" | "--version" | "-V" | "--print-config"
+                )
+            })
+        {
             return run_toolchain_passthrough("rustfmt", args);
         }
         return crate::rustfmt_admission::with_rustfmt_lease(&controller, || {
@@ -147,13 +150,17 @@ pub(crate) fn run_rustfmt(args: &[String], cache_enabled: bool) -> Result<i32, S
     };
     std::fs::create_dir_all(&cache_root)?;
     let cwd = std::env::current_dir()?;
-    // soldr#2877: snapshot explicitly named source files before the daemon
-    // lease is acquired, so a killed formatter child cannot be mistaken for
-    // a clean failure.
-    let snapshot = crate::rustfmt_admission::SourceSnapshot::capture(args, &cwd);
-    // soldr#2899: the daemon-free `formatter` API, not the CLI dispatcher.
-    // Soldr keeps ownership of child-process policy through the runner.
-    let result = crate::rustfmt_admission::with_rustfmt_lease(&controller, || {
+    // soldr#2877 + soldr#5573: snapshot explicitly named source files and
+    // acquire a daemon lease only when formatting may write files; read-only
+    // `--check` runs stay daemon-free and skip RAM snapshots.
+    let snapshot = if check_only {
+        crate::rustfmt_admission::SourceSnapshot::empty()
+    } else {
+        crate::rustfmt_admission::SourceSnapshot::capture(args, &cwd)
+    };
+    let run_cached = || {
+        // soldr#2899: the daemon-free `formatter` API, not the CLI dispatcher.
+        // Soldr keeps ownership of child-process policy through the runner.
         zccache::formatter::run_rustfmt_cached_with_runner(
             &rustfmt,
             args,
@@ -169,13 +176,20 @@ pub(crate) fn run_rustfmt(args: &[String], cache_enabled: bool) -> Result<i32, S
                 Ok(status.code().unwrap_or(1))
             },
         )
-    });
+    };
+    let result = if check_only {
+        run_cached()
+    } else {
+        crate::rustfmt_admission::with_rustfmt_lease(&controller, run_cached)
+    };
 
-    let succeeded = matches!(result, Ok(0));
-    if let Err(err) = snapshot.restore_if_damaged(succeeded) {
-        eprintln!(
-            "soldr rustfmt: failed to verify source integrity after formatter failure: {err}"
-        );
+    if !check_only {
+        let succeeded = matches!(result, Ok(0));
+        if let Err(err) = snapshot.restore_if_damaged(succeeded) {
+            eprintln!(
+                "soldr rustfmt: failed to verify source integrity after formatter failure: {err}"
+            );
+        }
     }
 
     result.map_err(SoldrError::from)
@@ -238,47 +252,6 @@ pub(crate) fn maybe_apply_child_shim_dir(
             None
         }
     }
-}
-
-fn rustfmt_invocation_bypasses_format_cache(args: &[String]) -> bool {
-    !rustfmt_invocation_has_source_file(args)
-}
-
-fn rustfmt_invocation_has_source_file(args: &[String]) -> bool {
-    const FLAGS_WITH_VALUE: &[&str] = &[
-        "--edition",
-        "--config-path",
-        "--config",
-        "--color",
-        "--print-config",
-        "--files-with-diff",
-        "--file-lines",
-    ];
-
-    let mut index = 0;
-    while index < args.len() {
-        let arg = args[index].as_str();
-        if matches!(arg, "--help" | "-h" | "--version" | "-V") {
-            return false;
-        }
-        if FLAGS_WITH_VALUE.contains(&arg) {
-            index += 2;
-            continue;
-        }
-        if arg.starts_with("--") && arg.contains('=') {
-            index += 1;
-            continue;
-        }
-        if arg.starts_with('-') {
-            index += 1;
-            continue;
-        }
-        if arg.ends_with(".rs") {
-            return true;
-        }
-        index += 1;
-    }
-    false
 }
 
 /// Drop-in passthrough for `soldr rustup ...`.

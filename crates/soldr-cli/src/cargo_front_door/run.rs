@@ -74,6 +74,13 @@ async fn run_cargo_front_door_ungated(
         FrontDoorArgs::Executed(code) => return Ok(code),
         FrontDoorArgs::Cargo(normalized) => normalized,
     };
+    if let Some(code) = fast_fmt::try_run_fast_fmt_check(
+        &normalized.args,
+        normalized.explicit_toolchain.as_deref(),
+        policy.cache_enabled(),
+    )? {
+        return Ok(code);
+    }
     if let Some(plan) = normalized.trampoline_plan.as_ref() {
         if normalized.explicit_toolchain.is_none() && !porcelain::enabled() {
             if let Some(code) =

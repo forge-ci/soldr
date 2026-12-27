@@ -8,8 +8,9 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -17,7 +18,10 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
-from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import (  # noqa: E402  # pylint: disable=wrong-import-position
+    EnvKey,
+    EnvMap,
+)
 
 
 def emitted_gates(bundle: object) -> set[str]:
@@ -240,12 +244,39 @@ def read_back(root: Path, sha: str, required: set[str], *, strict: bool) -> bool
         return None
 
 
-def run_lanes(steps: Iterable[Any], root: Path) -> int:
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+
+
+def _resolve_base_sha(
+    root: Path,
+    remote: str,
+    base_ref: str,
+    fetch_fn: Callable[[str, str], str],
+) -> str:
+    """Resolve `base_ref` to a commit SHA, skipping network fetch when already a local commit (soldr#5559)."""
+    candidate = base_ref.strip()
+    if _COMMIT_SHA_RE.fullmatch(candidate):
+        with tempfile.TemporaryFile() as out:
+            probe = subprocess.run(
+                ["git", "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"],
+                cwd=root,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                check=False,
+            )
+        if probe.returncode == 0:
+            return candidate.lower()
+    return fetch_fn(remote, base_ref)
+
+
+def run_lanes(steps: Iterable[Any], root: Path, *, env: EnvMap | None = None) -> int:
     """Run each lane through `prooft run`; return the first failing exit code."""
     for step in steps:
         code = subprocess.run(
             ["prooft", "run", step.lane, "--", *step.argv],
             cwd=root,
+            env=_env.child_env(env),
             check=False,
         ).returncode
         if code != 0:
@@ -265,19 +296,26 @@ def _execute_required_lanes(
     opts: Any,
     *,
     branch: str,
+    remote: str,
     base_name: str,
     rust_unchanged: bool,
 ) -> int:
+    child_env = _env.snapshot()
+    if child_env.get_key(EnvKey.SOLDR_PUSH_REMOTE) is None:
+        child_env.set_key(EnvKey.SOLDR_PUSH_REMOTE, remote)
+    if child_env.get_key(EnvKey.SOLDR_PUSH_BASE) is None:
+        child_env.set_key(EnvKey.SOLDR_PUSH_BASE, base_name)
     if rust_unchanged:
         return subprocess.run(
             [sys.executable, "ci/push_lint.py"],
             cwd=repo.root,
+            env=child_env,
             check=False,
         ).returncode
     lanes = runner.plan(
         policy, replace(opts, push=False), branch=branch, base=base_name
     )
-    return run_lanes(lanes, repo.root)
+    return run_lanes(lanes, repo.root, env=child_env)
 
 
 # stringly: edge
@@ -341,7 +379,7 @@ def main(argv: list[str]) -> int:
     steps = runner.plan(policy, opts, branch=branch, base=args.base)
     before = repo.commit()
     started_fetch = time.monotonic()
-    base = fetch_base(args.remote, args.base)
+    base = _resolve_base_sha(repo.root, args.remote, args.base, fetch_base)
     fetch_secs = time.monotonic() - started_fetch
     python_gates = (
         python.PYTHON_LINT
@@ -371,6 +409,7 @@ def main(argv: list[str]) -> int:
             runner,
             opts,
             branch=branch,
+            remote=args.remote,
             base_name=args.base,
             rust_unchanged=rust_unchanged,
         )

@@ -232,9 +232,69 @@ const VALUE_TAKING_FLAGS: &[&str] = &[
     "--emit",
     "--color",
     "--style-edition",
+    "--print-config",
+    "--files-with-diff",
+    "--file-lines",
 ];
 
+/// Returns `true` when `args` selects read-only `--check` mode (never writes
+/// files, so neither `SourceSnapshot::capture` nor daemon lease startup is
+/// needed; `soldr#5573`).
+pub(crate) fn is_check_only_args(args: &[String]) -> bool {
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if VALUE_TAKING_FLAGS.contains(&arg.as_str()) {
+            skip_next = true;
+            continue;
+        }
+        if arg == "--check" {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn invocation_bypasses_format_cache(args: &[String]) -> bool {
+    !invocation_has_source_file(args)
+}
+
+fn invocation_has_source_file(args: &[String]) -> bool {
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if matches!(arg, "--help" | "-h" | "--version" | "-V") {
+            return false;
+        }
+        if VALUE_TAKING_FLAGS.contains(&arg) {
+            index += 2;
+            continue;
+        }
+        if arg.starts_with("--") && arg.contains('=') {
+            index += 1;
+            continue;
+        }
+        if arg.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        if arg.ends_with(".rs") {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
 impl SourceSnapshot {
+    /// Empty snapshot for read-only `--check` invocations (`soldr#5573`).
+    pub(crate) fn empty() -> SourceSnapshot {
+        SourceSnapshot { files: Vec::new() }
+    }
+
     /// Capture the bytes of every argument that looks like a `.rs` source
     /// path: it does not start with `-`, ends in `.rs`, and resolves (via
     /// `cwd` for relative paths) to an existing regular file. Values that

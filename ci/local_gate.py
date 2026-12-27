@@ -180,6 +180,24 @@ PY_DIRS = (
     "tools",
     ".claude/hooks",
 )
+
+
+def basedpyright_threads(cpu_count: int | None = None) -> int:
+    """Bounded worker threads for basedpyright (soldr#5559): min(cpu_count, 8)."""
+    cores = cpu_count if cpu_count is not None else (os.cpu_count() or 2)
+    return max(1, min(cores, 8))
+
+
+# Shared uvx tool environment for both PY-002..PY-005 and GATE-001/002 (soldr#5573)
+# so uvx clones and builds forge-ci/ci.yml at most once per host/runner.
+CI_LINT_UVX_PREFIX = (
+    "uvx",
+    "--from",
+    f"git+https://github.com/forge-ci/ci.yml@{CI_LINT_REF}",
+    "--with",
+    "pyyaml",
+)
+
 RUFF = (*PY, "--with", "ruff==0.12.12")
 PYTHON_LINT_CHECKS = (
     (
@@ -204,6 +222,8 @@ PYTHON_LINT_CHECKS = (
             "--with",
             "types-PyYAML",
             "basedpyright",
+            "--threads",
+            str(basedpyright_threads()),
             "--baselinemode",
             "discard",
         ),
@@ -211,9 +231,7 @@ PYTHON_LINT_CHECKS = (
     (
         "Python policy ratchet (PY-002..PY-005)",
         (
-            "uvx",
-            "--from",
-            f"git+https://github.com/forge-ci/ci.yml@{CI_LINT_REF}",
+            *CI_LINT_UVX_PREFIX,
             "ci-lint",
             "py",
             "lint",
@@ -509,11 +527,7 @@ def checks(base: str | None = None) -> list[Check]:
         Check(
             "Local gate mirrors the remote quick gate (GATE-001/002)",
             (
-                "uvx",
-                "--from",
-                f"git+https://github.com/forge-ci/ci.yml@{CI_LINT_REF}",
-                "--with",
-                "pyyaml",
+                *CI_LINT_UVX_PREFIX,
                 "ci-lint",
                 "local-gate",
                 "lint",

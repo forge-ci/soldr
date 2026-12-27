@@ -23,6 +23,26 @@ pub(super) struct CanonicalRun {
 }
 
 pub(super) fn prepare(args: &[String], cache_enabled: bool) -> Result<CanonicalRun, SoldrError> {
+    prepare_in(args, &std::env::current_dir()?, cache_enabled)
+}
+
+/// Resolve the canonical cargo argv for an in-process verdict probe (`soldr#5559`).
+/// Returns `None` when canonical enforcement would refuse or cannot be evaluated,
+/// so the caller falls through to the normal child `soldr cargo` invocation.
+pub(crate) fn verdict_args_for(
+    args: &[String],
+    cwd: &Path,
+    cache_enabled: bool,
+) -> Option<Vec<String>> {
+    let run = prepare_in(args, cwd, cache_enabled).ok()?;
+    (!run.refused).then_some(run.args)
+}
+
+fn prepare_in(
+    args: &[String],
+    cwd: &Path,
+    cache_enabled: bool,
+) -> Result<CanonicalRun, SoldrError> {
     let mut run = CanonicalRun {
         args: args.to_vec(),
         unify: false,
@@ -36,11 +56,11 @@ pub(super) fn prepare(args: &[String], cache_enabled: bool) -> Result<CanonicalR
     let Some(verb) = CompilingVerb::from_args(&stripped) else {
         return Ok(run);
     };
-    let start = invocation_directory(&stripped)?;
+    let start = invocation_directory(&stripped, cwd);
     let Some((mut profile, manifest)) = profile_from(&start)? else {
         return Ok(run);
     };
-    let channel = build_channel(explicit_toolchain.as_deref(), &std::env::current_dir()?)?;
+    let channel = build_channel(explicit_toolchain.as_deref(), cwd)?;
     run.unify = unifies(profile.unify, channel.as_deref());
     // The comparator sees the effective mode, never an unresolved Auto.
     profile.unify = if run.unify {
@@ -102,7 +122,7 @@ fn enforcement(
     }
 }
 
-fn invocation_directory(args: &[String]) -> Result<PathBuf, SoldrError> {
+fn invocation_directory(args: &[String], cwd: &Path) -> PathBuf {
     let mut iter = args.iter().take_while(|arg| arg.as_str() != "--");
     while let Some(arg) = iter.next() {
         let value = if arg == "--manifest-path" {
@@ -111,11 +131,11 @@ fn invocation_directory(args: &[String]) -> Result<PathBuf, SoldrError> {
             arg.strip_prefix("--manifest-path=")
         };
         if let Some(value) = value {
-            let path = std::env::current_dir()?.join(value);
-            return Ok(path.parent().unwrap_or(Path::new(".")).to_path_buf());
+            let path = cwd.join(value);
+            return path.parent().unwrap_or(Path::new(".")).to_path_buf();
         }
     }
-    Ok(std::env::current_dir()?)
+    cwd.to_path_buf()
 }
 
 pub(crate) fn build_channel(

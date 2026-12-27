@@ -416,7 +416,16 @@ impl LintPlan {
                         })
                         .cloned()
                         .collect::<Vec<_>>();
-                    plan.extend(lint_steps::plan_extras(&extras, extra_root)?);
+                    plan.extend(
+                        lint_steps::plan_extras(&extras, extra_root)?
+                            .into_iter()
+                            .map(|step| match step {
+                                PlannedStep::Extra(extra) => PlannedStep::Python(extra),
+                                PlannedStep::Cargo { .. }
+                                | PlannedStep::Python(_)
+                                | PlannedStep::Check(_) => step,
+                            }),
+                    );
                 }
             } else {
                 plan.extend(lint_steps::plan_extras(&config.extra, extra_root)?);

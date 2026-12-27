@@ -269,12 +269,24 @@ fn run_porcelain_single_step(
     command.stdin(Stdio::null());
     let started = Instant::now();
     let exit_code = match step {
-        PlannedStep::Extra(extra) | PlannedStep::Python(extra) => {
-            crate::lint_extra::run(extra, command, Some(sink.stderr))?
-        }
-        PlannedStep::Check(check) => {
-            crate::lint_extra::run(&check.command, command, Some(sink.stderr))?
-        }
+        PlannedStep::Extra(extra) => crate::lint_extra::run(
+            extra,
+            command,
+            Some(sink.stderr),
+            crate::lint_extra::ExternalAdmission::DaemonCapacity,
+        )?,
+        PlannedStep::Python(extra) => crate::lint_extra::run(
+            extra,
+            command,
+            Some(sink.stderr),
+            crate::lint_extra::ExternalAdmission::None,
+        )?,
+        PlannedStep::Check(check) => crate::lint_extra::run(
+            &check.command,
+            command,
+            Some(sink.stderr),
+            crate::lint_extra::ExternalAdmission::DaemonCapacity,
+        )?,
         PlannedStep::Cargo { .. } => {
             command.stdout(sink.stdout).stderr(sink.stderr);
             crate::exit_guard::mark_spoke();
@@ -406,12 +418,24 @@ pub(crate) async fn run_planned_steps(
         let started = Instant::now();
         let code = match step {
             PlannedStep::Cargo { args, .. } => run_cargo_step(args, policy).await?,
-            PlannedStep::Extra(extra) | PlannedStep::Python(extra) => {
-                crate::lint_extra::run(extra, extra_command(extra), None)?
-            }
-            PlannedStep::Check(check) => {
-                crate::lint_extra::run(&check.command, extra_command(&check.command), None)?
-            }
+            PlannedStep::Extra(extra) => crate::lint_extra::run(
+                extra,
+                extra_command(extra),
+                None,
+                crate::lint_extra::ExternalAdmission::DaemonCapacity,
+            )?,
+            PlannedStep::Python(extra) => crate::lint_extra::run(
+                extra,
+                extra_command(extra),
+                None,
+                crate::lint_extra::ExternalAdmission::None,
+            )?,
+            PlannedStep::Check(check) => crate::lint_extra::run(
+                &check.command,
+                extra_command(&check.command),
+                None,
+                crate::lint_extra::ExternalAdmission::DaemonCapacity,
+            )?,
         };
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         record_step_evidence(&mut evidence, step, host_triple, code, duration_ms);
@@ -775,11 +799,6 @@ pub(crate) fn cargo_step_args(step: &PlannedStep) -> Option<&[String]> {
         PlannedStep::Cargo { args, .. } => Some(args),
         PlannedStep::Extra(_) | PlannedStep::Python(_) | PlannedStep::Check(_) => None,
     }
-}
-
-/// [`provision_before_fanout`] for planned steps (the attestation pre-pass).
-pub(crate) fn prepare_plan_targets(steps: &[PlannedStep]) -> Result<(), SoldrError> {
-    provision_before_fanout(steps.iter().filter_map(cargo_step_args))
 }
 
 fn prepare_arg_targets(steps: &[Vec<String>]) -> Result<(), SoldrError> {

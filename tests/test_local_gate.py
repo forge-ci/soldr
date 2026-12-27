@@ -477,3 +477,27 @@ def test_loc_ceiling_runs_on_non_pr_events_without_base_ref(
     assert "loc_ceiling.py" in out
     assert "loc_ratchet.py" not in out
     assert "swallowed_stdio_ratchet.py" not in out
+
+
+def test_basedpyright_uses_bounded_threads_and_uvx_ci_lint_is_unified() -> None:
+    """soldr#5559 + soldr#5573: basedpyright runs with bounded --threads and
+    both ci-lint uvx invocations share the exact same tool environment spec."""
+    assert GATE.basedpyright_threads(0) == 1
+    assert GATE.basedpyright_threads(1) == 1
+    assert GATE.basedpyright_threads(4) == 4
+    assert GATE.basedpyright_threads(8) == 8
+    assert GATE.basedpyright_threads(64) == 8
+
+    all_checks = {c.name: c.argv for c in GATE.checks()}
+    bp_argv = all_checks["Python types (basedpyright)"]
+    assert "--threads" in bp_argv
+    threads_val = int(bp_argv[bp_argv.index("--threads") + 1])
+    assert 1 <= threads_val <= 8
+
+    py_policy = all_checks["Python policy ratchet (PY-002..PY-005)"]
+    gate_mirror = all_checks["Local gate mirrors the remote quick gate (GATE-001/002)"]
+    assert (
+        py_policy[: py_policy.index("ci-lint")]
+        == (gate_mirror[: gate_mirror.index("ci-lint")])
+    )
+    assert "--with" in py_policy and "pyyaml" in py_policy
