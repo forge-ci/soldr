@@ -292,11 +292,28 @@ pub enum DeleteOutcome {
     Kept(KeepReason),
 }
 
+/// How [`LeaseDirectory::try_delete`] reacts when renaming `resolved` to its
+/// sibling staging path fails with `EXDEV` (`io::ErrorKind::CrossesDevices`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExdevPolicy {
+    /// Never delete in place (default for [`delete_artifact`] and `target/`).
+    KeepArtifact,
+    /// On Linux overlayfs (`redirect_dir=off`), renaming a lower-layer
+    /// directory to a sibling always returns `EXDEV`, whereas removing it
+    /// creates an upper-layer whiteout (soldr#5572). Remove in place while
+    /// keeping both the exclusive host lease and the caller's re-check guard
+    /// held.
+    RemoveInPlaceWhileLeased,
+}
+
+pub(crate) type RenameHook<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
+
 /// Injected interleavings for tests.
 #[derive(Default)]
 pub(crate) struct DeleteHooks<'a> {
     pub before_lock: Option<&'a dyn Fn()>,
     pub after_release: Option<&'a dyn Fn(&Path)>,
+    pub rename: Option<RenameHook<'a>>,
 }
 
 impl LeaseDirectory {
@@ -448,17 +465,47 @@ impl LeaseDirectory {
         artifact: &Path,
         recheck: impl FnOnce(&Path) -> io::Result<Recheck<G>>,
     ) -> DeleteOutcome {
-        self.delete_artifact_hooked(artifact, &DeleteHooks::default(), recheck)
+        self.delete_artifact_with_policy(
+            artifact,
+            &DeleteHooks::default(),
+            ExdevPolicy::KeepArtifact,
+            recheck,
+        )
     }
 
+    /// See [`delete_artifact_allowing_exdev_in_place`].
+    pub fn delete_artifact_allowing_exdev_in_place<G>(
+        &self,
+        artifact: &Path,
+        recheck: impl FnOnce(&Path) -> io::Result<Recheck<G>>,
+    ) -> DeleteOutcome {
+        self.delete_artifact_with_policy(
+            artifact,
+            &DeleteHooks::default(),
+            ExdevPolicy::RemoveInPlaceWhileLeased,
+            recheck,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn delete_artifact_hooked<G>(
         &self,
         artifact: &Path,
         hooks: &DeleteHooks<'_>,
         recheck: impl FnOnce(&Path) -> io::Result<Recheck<G>>,
     ) -> DeleteOutcome {
+        self.delete_artifact_with_policy(artifact, hooks, ExdevPolicy::KeepArtifact, recheck)
+    }
+
+    pub(crate) fn delete_artifact_with_policy<G>(
+        &self,
+        artifact: &Path,
+        hooks: &DeleteHooks<'_>,
+        exdev_policy: ExdevPolicy,
+        recheck: impl FnOnce(&Path) -> io::Result<Recheck<G>>,
+    ) -> DeleteOutcome {
         let outcome = self
-            .try_delete(artifact, hooks, recheck)
+            .try_delete(artifact, hooks, exdev_policy, recheck)
             .unwrap_or_else(DeleteOutcome::Kept);
         match &outcome {
             DeleteOutcome::Deleted
@@ -484,6 +531,7 @@ impl LeaseDirectory {
         &self,
         artifact: &Path,
         hooks: &DeleteHooks<'_>,
+        exdev_policy: ExdevPolicy,
         recheck: impl FnOnce(&Path) -> io::Result<Recheck<G>>,
     ) -> Result<DeleteOutcome, KeepReason> {
         let unknown =
@@ -526,11 +574,25 @@ impl LeaseDirectory {
         // must be findable if this process dies.
         let hidden = HiddenFromGit::hide(&resolved);
         let record = self.record_pending(&staging);
-        if let Err(error) = fs::rename(&resolved, &staging) {
+        let renamed = hooks.rename.map_or_else(
+            || fs::rename(&resolved, &staging),
+            |f| f(&resolved, &staging),
+        );
+        if let Err(error) = renamed {
             hidden.into_iter().for_each(HiddenFromGit::undo);
             record.iter().for_each(|record| forget(record));
             if error.kind() == io::ErrorKind::NotFound {
                 return Ok(DeleteOutcome::Missing);
+            }
+            if exdev_policy == ExdevPolicy::RemoveInPlaceWhileLeased
+                && error.kind() == io::ErrorKind::CrossesDevices
+            {
+                let removed = remove_tree(&resolved);
+                drop((keep, exclusive, staging_lease));
+                self.reap_leftovers(&parent);
+                return removed
+                    .map(|()| DeleteOutcome::Deleted)
+                    .map_err(|e| unknown("remove after cross-device rename", e));
             }
             return Err(unknown("rename aside", error));
         }
@@ -772,6 +834,28 @@ pub fn delete_artifact<G>(
 ) -> DeleteOutcome {
     match LeaseDirectory::host() {
         Ok(directory) => directory.delete_artifact(artifact, recheck),
+        Err(error) => {
+            kernal_api::log::tracing::warn!(
+                artifact = %artifact.display(),
+                %error,
+                "artifact not deleted: no lease directory"
+            );
+            DeleteOutcome::Kept(KeepReason::Unknown(format!("lease directory: {error}")))
+        }
+    }
+}
+
+/// Remove `artifact` if nothing is using it, allowing an in-place removal
+/// under the held exclusive lease and re-check guard if the sibling rename
+/// hits `EXDEV` (`ErrorKind::CrossesDevices`, e.g. Linux overlayfs lower-layer
+/// directories with `redirect_dir=off`, soldr#5572). Never call this for a
+/// Cargo `target/` directory; use [`super::target_lease::delete_target`].
+pub fn delete_artifact_allowing_exdev_in_place<G>(
+    artifact: &Path,
+    recheck: impl FnOnce(&Path) -> io::Result<Recheck<G>>,
+) -> DeleteOutcome {
+    match LeaseDirectory::host() {
+        Ok(directory) => directory.delete_artifact_allowing_exdev_in_place(artifact, recheck),
         Err(error) => {
             kernal_api::log::tracing::warn!(
                 artifact = %artifact.display(),

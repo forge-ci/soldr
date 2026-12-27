@@ -134,7 +134,7 @@ fn a_user_arriving_before_the_lock_keeps_the_files() {
     let arrive = || user.set(Some(fx.books.acquire_use(&fx.target).unwrap()));
     let hooks = DeleteHooks {
         before_lock: Some(&arrive),
-        after_release: None,
+        ..DeleteHooks::default()
     };
 
     let outcome = fx
@@ -186,8 +186,8 @@ fn a_user_arriving_after_release_keeps_its_new_files() {
         assert_eq!(fx.books.reap_leftovers(staging.parent().unwrap()), 0);
     };
     let hooks = DeleteHooks {
-        before_lock: None,
         after_release: Some(&arrive),
+        ..DeleteHooks::default()
     };
 
     let outcome = fx
@@ -368,8 +368,8 @@ fn subprocess_hold_artifact_lease() {
     } else if here.join(DELETER_MARKER).is_file() {
         let stop = |_: &Path| ready_and_park();
         let hooks = DeleteHooks {
-            before_lock: None,
             after_release: Some(&stop),
+            ..DeleteHooks::default()
         };
         let books = LeaseDirectory::host().unwrap();
         books.delete_artifact_hooked(&here.join("target"), &hooks, |_| Ok(Recheck::Delete(())));
@@ -463,8 +463,8 @@ fn the_renamed_tree_is_invisible_to_git() {
         seen.set(true);
     };
     let hooks = DeleteHooks {
-        before_lock: None,
         after_release: Some(&inspect),
+        ..DeleteHooks::default()
     };
 
     let outcome = fx
@@ -559,4 +559,46 @@ fn a_symlinked_spelling_shares_the_lease_and_the_link_is_not_deleted() {
 #[test]
 fn a_relative_lease_directory_is_refused() {
     assert!(LeaseDirectory::at("relative/books").is_err());
+}
+
+#[test]
+fn exdev_rename_keeps_by_default_and_removes_in_place_only_when_policy_allows() {
+    let fx = Fixture::new();
+    let exdev = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::CrossesDevices));
+    let hooks = DeleteHooks {
+        rename: Some(&exdev),
+        ..DeleteHooks::default()
+    };
+
+    // Default delete_artifact keeps the artifact on EXDEV (no in-place fallback).
+    let kept =
+        fx.books
+            .delete_artifact_with_policy(&fx.target, &hooks, ExdevPolicy::KeepArtifact, |_| {
+                Ok(Recheck::Delete(()))
+            });
+    assert!(matches!(kept, DeleteOutcome::Kept(KeepReason::Unknown(_))));
+    assert!(fx.target.join("debug").join("unit").exists());
+
+    // With RemoveInPlaceWhileLeased, an active lease still blocks deletion.
+    let held = fx.books.acquire_use(&fx.target).unwrap();
+    let busy = fx.books.delete_artifact_with_policy(
+        &fx.target,
+        &hooks,
+        ExdevPolicy::RemoveInPlaceWhileLeased,
+        |_| Ok(Recheck::Delete(())),
+    );
+    assert_eq!(busy, DeleteOutcome::Kept(KeepReason::InUse));
+    assert!(fx.target.join("debug").join("unit").exists());
+    drop(held);
+
+    // Once idle, EXDEV triggers leased in-place removal (overlayfs whiteout).
+    let deleted = fx.books.delete_artifact_with_policy(
+        &fx.target,
+        &hooks,
+        ExdevPolicy::RemoveInPlaceWhileLeased,
+        |_| Ok(Recheck::Delete(())),
+    );
+    assert_eq!(deleted, DeleteOutcome::Deleted);
+    assert!(!fx.target.exists());
+    assert_eq!(fx.books.reap_pending(), 0);
 }
