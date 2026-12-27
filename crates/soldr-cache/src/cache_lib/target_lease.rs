@@ -24,12 +24,11 @@
 //! locked file in `build-leases/` as a host-wide active build.
 
 use crate::cache_lib::artifact_lease::{
-    delete_artifact, ArtifactExclusive, ArtifactUse, DeleteOutcome, LeaseDirectory, Recheck,
-    Unprotected,
+    delete_artifact, hash_input, host_folds_case, resolve_artifact_path, ArtifactExclusive,
+    ArtifactUse, DeleteOutcome, LeaseDirectory, Recheck, Unprotected,
 };
 use crate::cache_lib::cargo_lock::{lock_is_held, CargoLockGuard, CargoLockProbe};
 use crate::cache_lib::path_safety::is_link_or_reparse;
-use crate::cache_lib::target_registry::strip_verbatim_prefix;
 use crate::core::SoldrPaths;
 use kernal_api::hash::Sha256Hasher;
 use kernal_api::platform::fs::{
@@ -56,13 +55,16 @@ fn target_waiters_dir(paths: &SoldrPaths) -> PathBuf {
     target_leases_dir(paths).join("waiters")
 }
 
-/// Stable lowercase SHA-256 key for `target_dir` after best-effort
-/// canonicalization and Windows verbatim-prefix normalization.
+fn target_lease_key_for(target_dir: &Path, fold_case: bool) -> String {
+    let resolved = resolve_artifact_path(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+    Sha256Hasher::digest(hash_input(&resolved, fold_case)).to_hex()
+}
+
+/// Stable lowercase SHA-256 key for `target_dir` after ancestor-resolving
+/// canonicalization, Windows verbatim-prefix stripping, and platform
+/// case-folding matching [`super::artifact_lease`].
 pub fn target_lease_key(target_dir: &Path) -> String {
-    let canonical = fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
-    let raw = canonical.to_string_lossy();
-    let normalized = strip_verbatim_prefix(&raw);
-    Sha256Hasher::digest(normalized.as_bytes()).to_hex()
+    target_lease_key_for(target_dir, host_folds_case())
 }
 
 fn target_lock_path_for_key(paths: &SoldrPaths, key: &str) -> PathBuf {
@@ -378,15 +380,24 @@ fn lock_target_in_root(
     };
 
     let cargo_locks = match fs::symlink_metadata(target_dir) {
-        Ok(meta) if meta.is_dir() && !is_link_or_reparse(&meta) => {
-            match crate::cache_lib::cargo_lock::probe(target_dir)? {
-                CargoLockProbe::Idle(guard) => Some(guard),
-                CargoLockProbe::Active(lock_path) => {
-                    return Ok(Err(TargetBusyReason::CargoLockHeld(lock_path)));
-                }
-            }
+        Ok(meta) if is_link_or_reparse(&meta) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "refusing to lock symlink or reparse target {}",
+                    target_dir.display()
+                ),
+            ));
         }
-        _ => None,
+        Ok(meta) if meta.is_dir() => match crate::cache_lib::cargo_lock::probe(target_dir)? {
+            CargoLockProbe::Idle(guard) => Some(guard),
+            CargoLockProbe::Active(lock_path) => {
+                return Ok(Err(TargetBusyReason::CargoLockHeld(lock_path)));
+            }
+        },
+        Ok(_) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
     };
 
     Ok(Ok(TargetDeletionGuard {
@@ -543,6 +554,120 @@ mod tests {
         assert!(
             !crate::cache_lib::build_active::any_active(&paths).unwrap(),
             "per-target leases must stay isolated from host-wide build-leases/"
+        );
+    }
+
+    #[test]
+    fn target_lease_key_matches_before_and_after_creating_target_under_symlinked_parent() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+        let real_parent = temp.path().join("real-checkout");
+        let link_parent = temp.path().join("link-checkout");
+        fs::create_dir_all(&real_parent).unwrap();
+        if crate::platform::fs::links::create(&real_parent.to_string_lossy(), &link_parent, true)
+            .is_err()
+        {
+            return;
+        }
+
+        let target_via_link = link_parent.join("target");
+        let target_via_real = real_parent.join("target");
+        let key_before = target_lease_key(&target_via_link);
+        assert_eq!(
+            key_before,
+            target_lease_key(&target_via_real),
+            "symlinked ancestor must resolve identically before target/ exists"
+        );
+
+        let _build_lease = TargetBuildLease::acquire(&paths, &target_via_link).unwrap();
+        fs::create_dir_all(&target_via_link).unwrap();
+
+        let key_after = target_lease_key(&target_via_link);
+        assert_eq!(
+            key_before, key_after,
+            "target_lease_key must stay stable before and after target/ is created"
+        );
+        assert!(matches!(
+            try_lock_target_for_gc(&paths, &target_via_real).unwrap(),
+            TargetGcLockOutcome::Busy(TargetBusyReason::TargetLeaseHeld)
+        ));
+    }
+
+    #[test]
+    fn lock_target_for_gc_fails_closed_when_target_parent_is_unreadable() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+        let parent = temp.path().join("restricted");
+        let target = parent.join("target");
+        fs::create_dir_all(&target).unwrap();
+
+        crate::platform::fs::permissions::restore_mode(&parent, Some(0o000)).unwrap();
+        let unreadable = fs::symlink_metadata(&target).is_err();
+        let result = unreadable.then(|| try_lock_target_for_gc(&paths, &target));
+        crate::platform::fs::permissions::restore_mode(&parent, Some(0o755)).unwrap();
+
+        if let Some(result) = result {
+            assert!(
+                result.is_err(),
+                "unreadable target metadata must fail closed instead of acquiring GC lock"
+            );
+        }
+    }
+
+    #[test]
+    fn lock_target_for_gc_refuses_symlink_target() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let paths = SoldrPaths::with_root(temp.path().join("soldr"));
+        let real_target = temp.path().join("real-target");
+        let link_target = temp.path().join("link-target");
+        fs::create_dir_all(&real_target).unwrap();
+        if crate::platform::fs::links::create(&real_target.to_string_lossy(), &link_target, true)
+            .is_err()
+        {
+            return;
+        }
+
+        let err = match try_lock_target_for_gc(&paths, &link_target) {
+            Ok(_) => panic!("symlink target must be refused rather than locked for GC"),
+            Err(err) => err,
+        };
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn target_lease_key_folds_case_and_matches_artifact_lease_hash() {
+        let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+        let mixed = temp.path().join("CaseCheck").join("Target");
+        let lower = temp.path().join("casecheck").join("target");
+        assert_eq!(
+            target_lease_key_for(&mixed, true),
+            target_lease_key_for(&lower, true),
+            "case-folded target_lease_key must match across case variants"
+        );
+        assert_ne!(
+            target_lease_key_for(&mixed, false),
+            target_lease_key_for(&lower, false),
+            "case-sensitive target_lease_key must distinguish case variants"
+        );
+
+        let books = LeaseDirectory::at(temp.path().join("books")).unwrap();
+        let key = target_lease_key(&mixed);
+        let host_lock = books.lock_path(&mixed).unwrap();
+        let lock_name = host_lock.file_name().and_then(|n| n.to_str()).unwrap();
+        assert_eq!(
+            lock_name,
+            format!(
+                "{}.lock",
+                &key[..crate::cache_lib::artifact_lease::STRIPE_HEX]
+            ),
+            "target_lease_key must hash the exact same normalized bytes as artifact_lease"
+        );
+
+        let verbatim = Path::new(r"\\?\C:\Proj\Target");
+        let plain = Path::new(r"c:\proj\target");
+        assert_eq!(
+            Sha256Hasher::digest(hash_input(verbatim, true)).to_hex(),
+            Sha256Hasher::digest(hash_input(plain, false)).to_hex(),
         );
     }
 }

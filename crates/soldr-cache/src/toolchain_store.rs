@@ -41,10 +41,15 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use crate::core::SoldrPaths;
 use crate::platform::fs::volume::VolumeKind;
+
+/// Monotonic per-process sequence counter disambiguating sibling temp files
+/// created concurrently by threads in the same process (soldr#5571).
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Stamps newer than this are not rewritten, so recording use on every
 /// cargo invocation costs a `stat`, not a write.
@@ -348,8 +353,17 @@ where
             if kind.is_dir() {
                 pending.push(path);
             } else if kind.is_file() && is_rustup_record(toolchain_dir, &path) {
-                if detach_shared_record(&path).unwrap_or(false) {
-                    stats.detached_records += 1;
+                match detach_shared_record(&path) {
+                    Ok(true) => stats.detached_records += 1,
+                    Ok(false) => {}
+                    Err(error) => {
+                        kernal_api::log::tracing::warn!(
+                            path = %path.display(),
+                            %error,
+                            "toolchain store: failed to detach shared rustup record"
+                        );
+                        stats.skipped_files += 1;
+                    }
                 }
             } else if kind.is_file() {
                 stats.files += 1;
@@ -472,24 +486,53 @@ where
     }
     match std::fs::metadata(&object) {
         Ok(existing) => {
-            if let Some(existing_key) = inode_key(&existing) {
-                known_inodes.insert(existing_key);
-            }
-            if same_inode(&metadata, &existing) {
-                return Ok(LinkOutcome::AlreadyLinked);
-            }
-            replace_with_hardlink(&object, file)?;
-            Ok(LinkOutcome::Deduplicated(metadata.len()))
+            deduplicate_against_existing(file, &metadata, &object, &existing, known_inodes)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            std::fs::hard_link(file, &object)?;
-            if let Some(key) = key {
-                known_inodes.insert(key);
+            match std::fs::hard_link(file, &object) {
+                Ok(()) => {
+                    if let Some(key) = key {
+                        known_inodes.insert(key);
+                    }
+                    Ok(LinkOutcome::NewObject)
+                }
+                Err(link_err) if link_err.kind() == io::ErrorKind::AlreadyExists => {
+                    let existing = std::fs::metadata(&object)?;
+                    deduplicate_against_existing(file, &metadata, &object, &existing, known_inodes)
+                }
+                Err(link_err) => Err(link_err),
             }
-            Ok(LinkOutcome::NewObject)
         }
         Err(error) => Err(error),
     }
+}
+
+fn deduplicate_against_existing(
+    file: &Path,
+    metadata: &std::fs::Metadata,
+    object: &Path,
+    existing: &std::fs::Metadata,
+    known_inodes: &mut HashSet<InodeKey>,
+) -> io::Result<LinkOutcome> {
+    if let Some(existing_key) = inode_key(existing) {
+        known_inodes.insert(existing_key);
+    }
+    if same_inode(metadata, existing) {
+        return Ok(LinkOutcome::AlreadyLinked);
+    }
+    replace_with_hardlink(object, file)?;
+    Ok(LinkOutcome::Deduplicated(metadata.len()))
+}
+
+fn sibling_temp_path(file: &Path, tag: &str) -> PathBuf {
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    file.with_file_name(format!(
+        ".{}.{tag}-{}-{seq}",
+        file.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        std::process::id(),
+    ))
 }
 
 /// Link `object` next to `file`, then rename over `file` so the path is never
@@ -507,18 +550,15 @@ fn is_rustup_record(toolchain_dir: &Path, file: &Path) -> bool {
 /// hardlinked it into the store). Returns whether it was shared. The copy is
 /// renamed over the original, so a reader sees the old or the new file.
 fn detach_shared_record(file: &Path) -> io::Result<bool> {
-    if link_count(file).unwrap_or(1) <= 1 {
+    if link_count(file)? <= 1 {
         return Ok(false);
     }
-    let temp = file.with_file_name(format!(
-        ".{}.soldr-detach-{}",
-        file.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        std::process::id()
-    ));
+    let temp = sibling_temp_path(file, "soldr-detach");
     let _ = std::fs::remove_file(&temp);
-    std::fs::copy(file, &temp)?;
+    if let Err(error) = std::fs::copy(file, &temp) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
     if let Err(error) = std::fs::rename(&temp, file) {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
@@ -527,13 +567,7 @@ fn detach_shared_record(file: &Path) -> io::Result<bool> {
 }
 
 fn replace_with_hardlink(object: &Path, file: &Path) -> io::Result<()> {
-    let temp = file.with_file_name(format!(
-        ".{}.soldr-store-{}",
-        file.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        std::process::id()
-    ));
+    let temp = sibling_temp_path(file, "soldr-store");
     let _ = std::fs::remove_file(&temp);
     std::fs::hard_link(object, &temp)?;
     if let Err(error) = std::fs::rename(&temp, file) {
@@ -586,7 +620,8 @@ pub fn gc_unreferenced_objects(store: &Path) -> (u64, u64) {
             let Ok(metadata) = object.metadata() else {
                 continue;
             };
-            if link_count(&object.path()) == Some(1) && std::fs::remove_file(object.path()).is_ok()
+            if matches!(link_count(&object.path()), Ok(1))
+                && std::fs::remove_file(object.path()).is_ok()
             {
                 removed.0 += 1;
                 removed.1 += metadata.len();
@@ -597,9 +632,9 @@ pub fn gc_unreferenced_objects(store: &Path) -> (u64, u64) {
     removed
 }
 
-fn link_count(path: &Path) -> Option<u64> {
-    let file = std::fs::File::open(path).ok()?;
-    crate::platform::fs::links::hard_link_count(&file).ok()
+fn link_count(path: &Path) -> io::Result<u64> {
+    let file = std::fs::File::open(path)?;
+    crate::platform::fs::links::hard_link_count(&file)
 }
 
 /// The stamp name for a toolchain: the channel without a host-triple
