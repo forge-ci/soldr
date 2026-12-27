@@ -19,7 +19,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::core::SoldrError;
 
@@ -78,29 +78,22 @@ struct UnitCandidate {
 
 /// Discover sibling git worktrees for `workspace_root` via `git worktree list --porcelain`.
 pub fn discover_sibling_worktrees(workspace_root: &Path) -> Result<Vec<PathBuf>, SoldrError> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.current_dir(workspace_root)
-        .args(["worktree", "list", "--porcelain"]);
-    let output = crate::platform::wait::output_for(&mut cmd, Duration::from_secs(10))
-        .map_err(|err| SoldrError::Other(format!("git worktree list failed: {err}")))?;
-    if !output.status.success() {
-        return Err(SoldrError::Other(format!(
-            "git worktree list exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
+    let listed = crate::core::tools::git::Git::with_deadline(
+        workspace_root,
+        crate::core::tools::git::ProbeDeadline::Attestation,
+    )
+    .worktree_roots()
+    .map_err(|err| SoldrError::CommandFailed {
+        message: format!("git worktree list failed: {err}"),
+    })?;
     let self_canon = normalize_path(workspace_root);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let worktrees: Vec<(PathBuf, PathBuf)> = stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .map(|rest| {
-            let candidate = PathBuf::from(rest.trim());
+    let worktrees: Vec<(PathBuf, PathBuf)> = listed
+        .into_iter()
+        .filter(|candidate| candidate.is_dir())
+        .map(|candidate| {
             let canon = normalize_path(&candidate);
             (candidate, canon)
         })
-        .filter(|(candidate, _)| candidate.is_dir())
         .collect();
     // Identify the worktree containing `workspace_root` (deepest matching prefix)
     // so a nested standalone workspace such as `dylints/soldr_dylints` never treats

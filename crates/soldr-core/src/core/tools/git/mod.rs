@@ -10,12 +10,13 @@
 
 mod manifest;
 use manifest::Request;
-pub use manifest::{GitOptions, OptionalLocks, ProbeDeadline, RepositoryTrust};
+pub use manifest::{GitOptions, OptionalLocks, ProbeDeadline, ReplaceObjects, RepositoryTrust};
 use std::path::{Path, PathBuf};
 
 mod repository;
 pub use repository::{
-    CommitId, CommitMetadata, DiffTarget, Git, GitError, HeadState, Revision, WorktreeState,
+    ls_remote, CommitId, CommitMetadata, DiffTarget, Git, GitError, HeadState, RemoteRef, Revision,
+    StagedEntry, TreeEntry, WorktreeState,
 };
 
 /// Explicit Git configuration that can write CRLF into a working tree.

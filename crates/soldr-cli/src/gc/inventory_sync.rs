@@ -189,7 +189,11 @@ pub(super) fn verify_local_git_merge_evidence(workspace_root: &Path) -> (bool, O
     if !git_marker.exists() {
         return (false, None);
     }
-    let Some(head_sha) = git_rev_parse_hex(workspace_root, "HEAD") else {
+    let git = crate::core::tools::git::Git::new(workspace_root);
+    let Ok(head_rev) = crate::core::tools::git::Revision::parse("HEAD") else {
+        return (false, None);
+    };
+    let Ok(head_sha) = git.resolve_commit(head_rev) else {
         return (false, None);
     };
     const BASE_REFS: &[&str] = &[
@@ -199,50 +203,16 @@ pub(super) fn verify_local_git_merge_evidence(workspace_root: &Path) -> (bool, O
         "refs/heads/master",
     ];
     for base_ref in BASE_REFS {
-        let Some(_base_sha) = git_rev_parse_hex(workspace_root, base_ref) else {
+        let Ok(base_rev) = crate::core::tools::git::Revision::parse(base_ref) else {
             continue;
         };
-        let mut cmd = std::process::Command::new("git");
-        cmd.args([
-            "-C",
-            &workspace_root.to_string_lossy(),
-            "merge-base",
-            "--is-ancestor",
-            &head_sha,
-            base_ref,
-        ]);
-        if let Ok(output) =
-            crate::platform::wait::output_for(&mut cmd, crate::platform::wait::PROBE)
-        {
-            if output.status.success() {
-                return (true, Some(head_sha));
-            }
-        }
-        return (false, Some(head_sha));
+        let Ok(base_sha) = git.resolve_commit(base_rev) else {
+            continue;
+        };
+        let verified = matches!(git.is_ancestor(&head_sha, &base_sha), Ok(true));
+        return (verified, Some(head_sha.as_str().to_owned()));
     }
-    (false, Some(head_sha))
-}
-
-fn git_rev_parse_hex(workspace_root: &Path, rev: &str) -> Option<String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args([
-        "-C",
-        &workspace_root.to_string_lossy(),
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        rev,
-    ]);
-    let output = crate::platform::wait::output_for(&mut cmd, crate::platform::wait::PROBE).ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(sha)
-    } else {
-        None
-    }
+    (false, Some(head_sha.as_str().to_owned()))
 }
 
 pub(super) fn now_unix_or_zero() -> i64 {

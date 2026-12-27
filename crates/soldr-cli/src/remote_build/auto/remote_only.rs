@@ -282,30 +282,11 @@ pub(crate) fn validate_remote_only_result(
 }
 
 fn local_head_tree(root: &Path) -> Option<String> {
-    let status = crate::platform::wait::output_for(
-        std::process::Command::new("git").current_dir(root).args([
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-        ]),
-        crate::platform::wait::PROBE,
-    )
-    .ok()?;
-    if !status.status.success() || !status.stdout.is_empty() {
-        return None;
-    }
-    let tree = crate::platform::wait::output_for(
-        std::process::Command::new("git")
-            .current_dir(root)
-            .args(["rev-parse", "HEAD^{tree}"]),
-        crate::platform::wait::PROBE,
-    )
-    .ok()?;
-    if !tree.status.success() {
-        return None;
-    }
-    let value = String::from_utf8(tree.stdout).ok()?.trim().to_owned();
-    (value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
+    crate::core::tools::git::Git::new(root)
+        .clean_head_tree()
+        .ok()
+        .flatten()
+        .map(|id| id.as_str().to_owned())
 }
 
 #[cfg(test)]

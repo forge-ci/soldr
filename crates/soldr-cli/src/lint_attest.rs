@@ -320,25 +320,18 @@ pub(crate) fn print_plan(args: &[String]) -> Result<i32, SoldrError> {
     }
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String, SoldrError> {
-    let mut command = Command::new("git");
-    command.current_dir(root).args(args);
-    let output = crate::core::command_output_with_timeout_duration(
-        &mut command,
-        "attestation git",
-        std::time::Duration::from_secs(10),
-    )?;
-    if !output.status.success() {
-        return Err(error(String::from_utf8_lossy(&output.stderr)));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+fn attest_git(root: &Path) -> crate::core::tools::git::Git<'_> {
+    crate::core::tools::git::Git::with_deadline(
+        root,
+        crate::core::tools::git::ProbeDeadline::Attestation,
+    )
 }
 
 fn clean_tree(root: &Path) -> Result<Option<String>, SoldrError> {
-    if !git(root, &["status", "--porcelain=v1", "--untracked-files=all"])?.is_empty() {
-        return Ok(None);
-    }
-    git(root, &["rev-parse", "HEAD^{tree}"]).map(Some)
+    Ok(attest_git(root)
+        .clean_head_tree()
+        .map_err(error)?
+        .map(|id| id.as_str().to_owned()))
 }
 
 // Resolve nonexistent tails through their nearest existing ancestor before any
@@ -367,7 +360,9 @@ fn evidence_dir(root: &Path) -> Result<PathBuf, SoldrError> {
         std::env::current_dir().map_err(error)?.join(home)
     };
     let dir = resolve_destination(&home.join("attest"))?;
-    let repo = PathBuf::from(git(root, &["rev-parse", "--show-toplevel"])?)
+    let repo = attest_git(root)
+        .toplevel()
+        .map_err(error)?
         .canonicalize()
         .map_err(error)?;
     if dir.starts_with(repo) {
@@ -378,7 +373,7 @@ fn evidence_dir(root: &Path) -> Result<PathBuf, SoldrError> {
         .ancestors()
         .find(|path| path.exists())
         .ok_or_else(|| error("invalid evidence path"))?;
-    if git(existing, &["rev-parse", "--absolute-git-dir"]).is_ok() {
+    if attest_git(existing).absolute_git_dir().is_ok() {
         return Err(error("SOLDR_HOME/attest must be outside every repository"));
     }
     std::fs::create_dir_all(&dir).map_err(error)?;

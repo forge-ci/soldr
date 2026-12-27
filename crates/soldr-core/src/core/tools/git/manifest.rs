@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::{CommitId, DiffTarget, Revision};
 use crate::core::tools::ToolManifest;
-use crate::core::{ChildEnvPolicy, ManagedCommand};
+use crate::core::{ChildEnvPolicy, CommandEnvExt as _, ManagedCommand};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub enum OptionalLocks {
@@ -24,10 +24,20 @@ pub enum RepositoryTrust {
     Workspace,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReplaceObjects {
+    #[default]
+    GitDefault,
+    /// Set `GIT_NO_REPLACE_OBJECTS=1` so `git replace` refs cannot alter
+    /// object reads (used by remote-build snapshot verification).
+    Disabled,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum ProbeDeadline {
     Standard,
     Attestation,
+    Network,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -35,6 +45,7 @@ pub struct GitOptions {
     pub trust: RepositoryTrust,
     pub locks: OptionalLocks,
     pub deadline: ProbeDeadline,
+    pub replace_objects: ReplaceObjects,
 }
 
 impl Default for GitOptions {
@@ -43,13 +54,32 @@ impl Default for GitOptions {
             trust: RepositoryTrust::GitDefault,
             locks: OptionalLocks::Disabled,
             deadline: ProbeDeadline::Standard,
+            replace_objects: ReplaceObjects::GitDefault,
         }
     }
 }
 
 pub(super) enum Request<'a> {
     WorktreeState,
+    WorktreeStateStrict {
+        include_submodules: bool,
+    },
     HeadState,
+    HeadTree,
+    ShowToplevel,
+    AbsoluteGitDir,
+    WorktreeList,
+    WorktreeFiles,
+    StagedFiles,
+    AllUntrackedPaths,
+    LsRemote {
+        remote_url: &'a str,
+        pattern: &'a str,
+    },
+    RefExists(Revision<'a>),
+    CatFileCommit(Revision<'a>),
+    LsTreeRecursive(&'a CommitId),
+    CatFileBatch,
     SymbolicRef(Revision<'a>),
     Resolve(Revision<'a>),
     MergeBaseWithHead(Revision<'a>),
@@ -79,16 +109,21 @@ pub(super) struct Manifest<'a> {
     trust: Option<PathBuf>,
     locks: OptionalLocks,
     deadline: ProbeDeadline,
+    replace_objects: ReplaceObjects,
 }
 
 impl<'a> Manifest<'a> {
     pub(super) fn new(root: &'a Path) -> Self {
-        let options = GitOptions::default();
+        Self::untrusted(root, GitOptions::default())
+    }
+
+    pub(super) fn untrusted(root: &'a Path, options: GitOptions) -> Self {
         Self {
             root,
             trust: None,
             locks: options.locks,
             deadline: options.deadline,
+            replace_objects: options.replace_objects,
         }
     }
 
@@ -102,8 +137,131 @@ impl<'a> Manifest<'a> {
             trust,
             locks: options.locks,
             deadline: options.deadline,
+            replace_objects: options.replace_objects,
         })
     }
+    fn base_command(&self) -> Command {
+        let mut cmd = ManagedCommand::new("git", ChildEnvPolicy::Probe).into_command();
+        cmd.current_dir(self.root);
+        if let Some(workspace) = &self.trust {
+            let mut setting = OsString::from("safe.directory=");
+            setting.push(workspace);
+            cmd.arg("-c").arg(setting);
+        }
+        match self.replace_objects {
+            ReplaceObjects::GitDefault => {}
+            ReplaceObjects::Disabled => {
+                cmd.env_key(crate::core::EnvKey::GitNoReplaceObjects, "1");
+            }
+        }
+        match self.locks {
+            OptionalLocks::Disabled => {
+                cmd.arg("--no-optional-locks");
+            }
+            OptionalLocks::GitDefault => {}
+        }
+        cmd
+    }
+}
+
+fn append_changed_paths(cmd: &mut Command, from: &CommitId, to: DiffTarget<'_>) {
+    cmd.args(["diff", "--name-only", "-z", "--no-renames", from.as_str()]);
+    match to {
+        DiffTarget::Head => {
+            cmd.args(["HEAD", "--"]);
+        }
+        DiffTarget::Worktree => {
+            cmd.arg("--");
+        }
+        DiffTarget::Commit(id) => {
+            cmd.args([id.as_str(), "--"]);
+        }
+    }
+}
+
+fn append_request(cmd: &mut Command, request: Request<'_>) {
+    match request {
+        Request::WorktreeState => cmd.args(["status", "--porcelain"]),
+        Request::WorktreeStateStrict {
+            include_submodules: false,
+        } => cmd.args(["status", "--porcelain=v1", "--untracked-files=all"]),
+        Request::WorktreeStateStrict {
+            include_submodules: true,
+        } => cmd.args([
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ]),
+        Request::HeadState => cmd.args(["symbolic-ref", "--quiet", "HEAD"]),
+        Request::HeadTree => cmd.args(["rev-parse", "--verify", "--end-of-options", "HEAD^{tree}"]),
+        Request::ShowToplevel => cmd.args(["rev-parse", "--show-toplevel"]),
+        Request::AbsoluteGitDir => cmd.args(["rev-parse", "--absolute-git-dir"]),
+        Request::WorktreeList => cmd.args(["worktree", "list", "--porcelain"]),
+        Request::WorktreeFiles => cmd.args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ]),
+        Request::StagedFiles => cmd.args(["ls-files", "-z", "--stage"]),
+        Request::AllUntrackedPaths => {
+            cmd.args(["ls-files", "-z", "--others", "--exclude-standard"])
+        }
+        Request::LsRemote {
+            remote_url,
+            pattern,
+        } => cmd.args(["ls-remote", remote_url, pattern]),
+        Request::RefExists(rev) => cmd.args(["show-ref", "--verify", "--quiet", rev.as_str()]),
+        Request::CatFileCommit(rev) => cmd.args(["cat-file", "commit", rev.as_str()]),
+        Request::LsTreeRecursive(commit) => {
+            cmd.args(["ls-tree", "-r", "-z", "--full-tree", commit.as_str()])
+        }
+        Request::CatFileBatch => cmd.args(["cat-file", "--batch"]),
+        Request::SymbolicRef(rev) => cmd.args(["symbolic-ref", "--quiet", rev.as_str()]),
+        Request::Resolve(rev) => cmd
+            .args(["rev-parse", "--verify", "--end-of-options"])
+            .arg(format!("{}^{{commit}}", rev.as_str())),
+        Request::MergeBaseWithHead(rev) => cmd.args(["merge-base", rev.as_str(), "HEAD"]),
+        Request::IsAncestor {
+            ancestor,
+            descendant,
+        } => cmd.args([
+            "merge-base",
+            "--is-ancestor",
+            ancestor.as_str(),
+            descendant.as_str(),
+        ]),
+        Request::Metadata(id) => cmd.args(["show", "-s", "--format=%T%n%P%n%B", id.as_str(), "--"]),
+        Request::ChangedPaths { from, to } => {
+            append_changed_paths(cmd, from, to);
+            cmd
+        }
+        Request::UntrackedPaths(pathspec) => cmd.args([
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            pathspec,
+        ]),
+        Request::AutoCrlf => cmd.args(["config", "--get", "core.autocrlf"]),
+        Request::AutoCrlfBoolean => cmd.args(["config", "--type=bool", "--get", "core.autocrlf"]),
+        Request::EndOfLine => cmd.args(["config", "--get", "core.eol"]),
+        Request::OriginUrl => cmd.args(["config", "--get", "remote.origin.url"]),
+        Request::CurrentBranch => cmd.args(["branch", "--show-current"]),
+        Request::LockfileTracked => cmd.args(["ls-files", "--error-unmatch", "Cargo.lock"]),
+        Request::LockfileIgnored => cmd.args(["check-ignore", "-q", "Cargo.lock"]),
+        Request::HeadInfo => cmd.args(["show", "-s", "--format=%H%n%T%n%P", "HEAD"]),
+        Request::FirstParents(limit) => cmd.args([
+            "rev-list",
+            "--first-parent",
+            "-n",
+            &limit.to_string(),
+            "HEAD",
+        ]),
+    };
 }
 
 impl ToolManifest for Manifest<'_> {
@@ -113,6 +271,7 @@ impl ToolManifest for Manifest<'_> {
         match self.deadline {
             ProbeDeadline::Standard => crate::platform::wait::PROBE,
             ProbeDeadline::Attestation => Duration::from_secs(10),
+            ProbeDeadline::Network => crate::platform::wait::NETWORK_PROBE,
         }
     }
     fn context(&self) -> &'static str {
@@ -120,93 +279,8 @@ impl ToolManifest for Manifest<'_> {
     }
 
     fn render(&self, request: Request<'_>) -> Command {
-        let mut cmd = ManagedCommand::new("git", ChildEnvPolicy::Probe).into_command();
-        cmd.current_dir(self.root);
-        if let Some(workspace) = &self.trust {
-            let mut setting = OsString::from("safe.directory=");
-            setting.push(workspace);
-            cmd.arg("-c").arg(setting);
-        }
-        match self.locks {
-            OptionalLocks::Disabled => {
-                cmd.arg("--no-optional-locks");
-            }
-            OptionalLocks::GitDefault => {}
-        }
-        match request {
-            Request::WorktreeState => cmd.args(["status", "--porcelain"]),
-            Request::HeadState => cmd.args(["symbolic-ref", "--quiet", "HEAD"]),
-            Request::SymbolicRef(rev) => cmd.args(["symbolic-ref", "--quiet", rev.as_str()]),
-            Request::Resolve(rev) => cmd
-                .args(["rev-parse", "--verify", "--end-of-options"])
-                .arg(format!("{}^{{commit}}", rev.as_str())),
-            Request::MergeBaseWithHead(rev) => cmd.args(["merge-base", rev.as_str(), "HEAD"]),
-            Request::IsAncestor {
-                ancestor,
-                descendant,
-            } => cmd.args([
-                "merge-base",
-                "--is-ancestor",
-                ancestor.as_str(),
-                descendant.as_str(),
-            ]),
-            Request::Metadata(id) => {
-                cmd.args(["show", "-s", "--format=%T%n%P%n%B", id.as_str(), "--"])
-            }
-            Request::ChangedPaths { from, to } => match to {
-                DiffTarget::Head => cmd.args([
-                    "diff",
-                    "--name-only",
-                    "-z",
-                    "--no-renames",
-                    from.as_str(),
-                    "HEAD",
-                    "--",
-                ]),
-                DiffTarget::Worktree => cmd.args([
-                    "diff",
-                    "--name-only",
-                    "-z",
-                    "--no-renames",
-                    from.as_str(),
-                    "--",
-                ]),
-                DiffTarget::Commit(id) => cmd.args([
-                    "diff",
-                    "--name-only",
-                    "-z",
-                    "--no-renames",
-                    from.as_str(),
-                    id.as_str(),
-                    "--",
-                ]),
-            },
-            Request::UntrackedPaths(pathspec) => cmd.args([
-                "ls-files",
-                "--others",
-                "--exclude-standard",
-                "-z",
-                "--",
-                pathspec,
-            ]),
-            Request::AutoCrlf => cmd.args(["config", "--get", "core.autocrlf"]),
-            Request::AutoCrlfBoolean => {
-                cmd.args(["config", "--type=bool", "--get", "core.autocrlf"])
-            }
-            Request::EndOfLine => cmd.args(["config", "--get", "core.eol"]),
-            Request::OriginUrl => cmd.args(["config", "--get", "remote.origin.url"]),
-            Request::CurrentBranch => cmd.args(["branch", "--show-current"]),
-            Request::LockfileTracked => cmd.args(["ls-files", "--error-unmatch", "Cargo.lock"]),
-            Request::LockfileIgnored => cmd.args(["check-ignore", "-q", "Cargo.lock"]),
-            Request::HeadInfo => cmd.args(["show", "-s", "--format=%H%n%T%n%P", "HEAD"]),
-            Request::FirstParents(limit) => cmd.args([
-                "rev-list",
-                "--first-parent",
-                "-n",
-                &limit.to_string(),
-                "HEAD",
-            ]),
-        };
+        let mut cmd = self.base_command();
+        append_request(&mut cmd, request);
         cmd
     }
 }
@@ -284,5 +358,137 @@ mod tests {
             "--",
             "_vender/kernal-api",
         ]));
+    }
+
+    #[test]
+    fn strict_status_head_tree_worktree_and_ls_remote_render_golden_argv() {
+        let manifest = Manifest::configured(
+            Path::new("."),
+            GitOptions {
+                locks: OptionalLocks::GitDefault,
+                deadline: ProbeDeadline::Network,
+                ..GitOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(manifest.deadline(), crate::platform::wait::NETWORK_PROBE);
+        assert!(manifest
+            .render(Request::WorktreeStateStrict {
+                include_submodules: false,
+            })
+            .get_args()
+            .eq(["status", "--porcelain=v1", "--untracked-files=all"]));
+        assert!(manifest
+            .render(Request::WorktreeStateStrict {
+                include_submodules: true,
+            })
+            .get_args()
+            .eq([
+                "status",
+                "--porcelain=v1",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ]));
+        assert!(manifest.render(Request::HeadTree).get_args().eq([
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            "HEAD^{tree}",
+        ]));
+        assert!(manifest
+            .render(Request::ShowToplevel)
+            .get_args()
+            .eq(["rev-parse", "--show-toplevel"]));
+        assert!(manifest
+            .render(Request::AbsoluteGitDir)
+            .get_args()
+            .eq(["rev-parse", "--absolute-git-dir"]));
+        assert!(manifest.render(Request::WorktreeList).get_args().eq([
+            "worktree",
+            "list",
+            "--porcelain"
+        ]));
+        assert!(manifest.render(Request::WorktreeFiles).get_args().eq([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ]));
+        assert!(manifest
+            .render(Request::LsRemote {
+                remote_url: "https://example.invalid/repo.git",
+                pattern: "refs/heads/main",
+            })
+            .get_args()
+            .eq([
+                "ls-remote",
+                "https://example.invalid/repo.git",
+                "refs/heads/main",
+            ]));
+    }
+
+    #[test]
+    fn snapshot_requests_disable_replace_objects_and_render_golden_argv() {
+        let manifest = Manifest::untrusted(
+            Path::new("."),
+            GitOptions {
+                locks: OptionalLocks::Disabled,
+                replace_objects: ReplaceObjects::Disabled,
+                ..GitOptions::default()
+            },
+        );
+        let commit = CommitId::parse_for_test(&"a".repeat(40));
+        let ls_tree = manifest.render(Request::LsTreeRecursive(&commit));
+        assert!(ls_tree.get_args().eq([
+            "--no-optional-locks",
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            commit.as_str(),
+        ]));
+        assert!(ls_tree
+            .get_envs()
+            .any(|(k, v)| k == "GIT_NO_REPLACE_OBJECTS" && v == Some("1".as_ref())));
+
+        assert!(manifest.render(Request::StagedFiles).get_args().eq([
+            "--no-optional-locks",
+            "ls-files",
+            "-z",
+            "--stage"
+        ]));
+        assert!(manifest.render(Request::AllUntrackedPaths).get_args().eq([
+            "--no-optional-locks",
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+        ]));
+        assert!(manifest
+            .render(Request::RefExists(
+                Revision::parse("refs/heads/main").unwrap()
+            ))
+            .get_args()
+            .eq([
+                "--no-optional-locks",
+                "show-ref",
+                "--verify",
+                "--quiet",
+                "refs/heads/main",
+            ]));
+        assert!(manifest
+            .render(Request::CatFileCommit(
+                Revision::parse(commit.as_str()).unwrap()
+            ))
+            .get_args()
+            .eq(["--no-optional-locks", "cat-file", "commit", commit.as_str()]));
+        let batch = manifest.render(Request::CatFileBatch);
+        assert!(batch
+            .get_args()
+            .eq(["--no-optional-locks", "cat-file", "--batch"]));
+        assert!(batch
+            .get_envs()
+            .any(|(k, v)| k == "GIT_NO_REPLACE_OBJECTS" && v == Some("1".as_ref())));
     }
 }

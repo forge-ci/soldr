@@ -1,6 +1,6 @@
 //! Resolve a non-GitHub ref to an immutable commit sha (soldr#3691).
 
-use crate::core::{suppress_windows_console_window, SoldrError};
+use crate::core::SoldrError;
 
 use super::refs::Ref;
 
@@ -19,34 +19,17 @@ pub(crate) fn resolve_remote_sha(clone_url: &str, git_ref: &Ref) -> Result<Strin
             vec![format!("refs/tags/{t}^{{}}"), format!("refs/tags/{t}")],
         ),
     };
-    let mut command = std::process::Command::new("git");
-    command.args(["ls-remote", clone_url, &pattern]);
-    // `ls-remote` needs no repository, but git still discovers one from the
-    // cwd and dies (exit 128) on a dangling `.git` gitfile, e.g. a worktree
-    // mounted into a container without its parent repo. `clone_url` is always
-    // absolute, so a neutral cwd is safe.
-    command.current_dir(std::env::temp_dir());
-    suppress_windows_console_window(&mut command);
-    let out = crate::platform::wait::output_for(&mut command, crate::platform::wait::NETWORK_PROBE)
-        .map_err(|e| SoldrError::Other(format!("install: failed to spawn git ls-remote: {e}")))?;
-    if !out.status.success() {
-        return Err(SoldrError::Other(format!(
-            "install: git ls-remote {clone_url} {pattern} failed with status {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    let listing = String::from_utf8_lossy(&out.stdout);
-    let rows: Vec<(&str, &str)> = listing
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .collect();
+    let rows = crate::core::tools::git::ls_remote(clone_url, &pattern).map_err(|err| {
+        SoldrError::CommandFailed {
+            message: format!("install: git ls-remote {clone_url} {pattern} failed: {err}"),
+        }
+    })?;
     wanted
         .iter()
         .find_map(|name| {
             rows.iter()
-                .find(|(_, r)| r == name)
-                .map(|(sha, _)| sha.to_string())
+                .find(|entry| entry.name == *name)
+                .map(|entry| entry.oid.as_str().to_owned())
         })
         .ok_or_else(|| {
             SoldrError::Other(format!(
@@ -67,7 +50,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
+        let out = crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe)
+            .into_command()
             .arg("-C")
             .arg(dir)
             .args([

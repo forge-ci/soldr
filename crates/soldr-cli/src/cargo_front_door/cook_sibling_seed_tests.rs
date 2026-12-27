@@ -1,5 +1,5 @@
 use super::*;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 fn write_with_mtime(path: &Path, bytes: &[u8], secs: u64, nanos: u32) {
     if let Some(parent) = path.parent() {
