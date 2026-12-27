@@ -320,7 +320,7 @@ fn plan_includes_py_policy_lint_stringly_and_spawns_zero_bare_python3() {
     write_nine_target_workspace(dir.path());
     fs::write(
         dir.path().join("ci.toml"),
-        "linter = \"forge-ci/ci.yml@86717581ec98f0f44506b28f45e13209b19cbea8\"\n",
+        "linter = \"forge-ci/ci.yml@4b7318325743973337eef638a954287c232c246e\"\n",
     )
     .unwrap();
     let host = "x86_64-unknown-linux-gnu";
@@ -369,7 +369,7 @@ fn plan_includes_py_policy_lint_stringly_and_spawns_zero_bare_python3() {
     assert!(py_policy
         .argv
         .iter()
-        .any(|a| a.contains("86717581ec98f0f44506b28f45e13209b19cbea8")));
+        .any(|a| a.contains("4b7318325743973337eef638a954287c232c246e")));
 
     for step in &plan.steps {
         assert_ne!(
