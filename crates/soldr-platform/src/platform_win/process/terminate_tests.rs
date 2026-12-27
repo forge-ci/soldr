@@ -152,10 +152,6 @@ fn spawn_cmd_with_ping_grandchild() -> (std::process::Child, Vec<u32>) {
 /// an open stderr pipe.  A root-only kill leaves the reader blocked until the
 /// ping's natural timeout, so EOF is a concrete proof that the descendant was
 /// actually terminated rather than merely becoming unreachable in a snapshot.
-#[expect(
-    clippy::zombie_processes,
-    reason = "caller owns and reaps the returned Child via terminate_tree + wait"
-)]
 fn spawn_cmd_with_ping_grandchild_and_stderr_pipe() -> (
     std::process::Child,
     Vec<u32>,

@@ -152,7 +152,7 @@ where
         let future = load();
         async move {
             let index = future.await;
-            let _ = tx.send(index);
+            let _ = tx.try_send(index);
         }
     });
     let abort = task.abort_handle();

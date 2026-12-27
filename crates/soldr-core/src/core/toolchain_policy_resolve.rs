@@ -105,7 +105,7 @@ pub fn resolve_toolchain(
         &dylint_label,
         dylint.bundle_name.as_ref(),
         Some(&dylint.dylint_version),
-        inputs.host_triple.as_deref(),
+        inputs.host_triple,
         conformance,
         manifest,
     )? {
@@ -354,7 +354,7 @@ fn select_dylint_axis(
                             requested: bundle_id.to_string(),
                             blessed_alternatives: blessed_dylint_alternatives(
                                 manifest,
-                                inputs.host_triple.as_deref(),
+                                inputs.host_triple,
                             ),
                         })
                     }
