@@ -1,0 +1,212 @@
+"""`./push` checks formatting before it attests Rust lint (soldr#5261)."""
+
+# pyright: strict
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
+from typing import Protocol, cast
+
+import pytest
+from conftest import load_script_module
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class _PushLintModule(Protocol):
+    importlib: ModuleType
+    subprocess: ModuleType
+    rust_attestation: ModuleType
+
+    def main(self) -> int: ...
+
+    def check_rustfmt(self) -> int: ...
+
+
+@dataclass(frozen=True)
+class _FakeGate:
+    path: str
+
+
+@dataclass(frozen=True)
+class _FakeCommit:
+    sha: str
+
+
+@dataclass(frozen=True)
+class _FakeResult:
+    returncode: int
+
+
+class _FakeGit:
+    def is_clean(self) -> bool:
+        return True
+
+
+class _FakeRepo:
+    def __init__(self, events: list[str], stamped: list[list[str]]) -> None:
+        self.git = _FakeGit()
+        self._events = events
+        self._stamped = stamped
+
+    def commit(self) -> _FakeCommit:
+        return _FakeCommit(sha="head")
+
+    def stamp(self, gates: list[str], *, secs: int) -> None:
+        assert secs >= 0
+        self._events.append("stamp")
+        self._stamped.append(gates)
+
+
+class _FakeProoft:
+    def __init__(self, repo: _FakeRepo) -> None:
+        self._repo = repo
+
+    def open(self, _path: str) -> _FakeRepo:
+        return self._repo
+
+
+class _FakeRunner:
+    def default_base(self, _repo: _FakeRepo, _remote: str) -> str:
+        return "main"
+
+
+class _FakePythonRule:
+    PYTHON_UNCHANGED = _FakeGate(path="python/all/unchanged")
+
+    def python_changed(self, _cwd: Path, _base: str, _sha: str) -> bool:
+        return False
+
+
+def _load_push_lint(
+    monkeypatch: pytest.MonkeyPatch, module_name: str
+) -> _PushLintModule:
+    monkeypatch.setattr(sys, "path", [str(ROOT / "ci"), *sys.path])
+    return cast(_PushLintModule, load_script_module("ci/push_lint.py", module_name))
+
+
+def _install_fake_imports(
+    monkeypatch: pytest.MonkeyPatch,
+    push_lint: _PushLintModule,
+    repo: _FakeRepo,
+) -> None:
+    fakes: dict[str, object] = {
+        "prooft": _FakeProoft(repo),
+        "prooft.runner": _FakeRunner(),
+        "ci_lint.python_attestation": _FakePythonRule(),
+    }
+
+    def fake_import(name: str) -> object:
+        return fakes[name]
+
+    monkeypatch.setattr(push_lint.importlib, "import_module", fake_import)
+
+
+@pytest.mark.parametrize("fmt_status", [0, 1])
+def test_main_runs_rustfmt_before_lint_and_attests_only_when_it_passes(
+    monkeypatch: pytest.MonkeyPatch, fmt_status: int
+) -> None:
+    push_lint = _load_push_lint(monkeypatch, "push_lint_rustfmt_test")
+    events: list[str] = []
+    stamped: list[list[str]] = []
+    repo = _FakeRepo(events, stamped)
+    _install_fake_imports(monkeypatch, push_lint, repo)
+
+    def fake_fetch_base(_remote: str, _branch: str) -> str:
+        return "base"
+
+    def fake_rust_unchanged(
+        _cwd: Path, _base: str, _head: str, *, check_clean: bool = False
+    ) -> bool:
+        assert check_clean is True
+        return False
+
+    def fake_run(cmd: list[str], *, cwd: Path, check: bool) -> _FakeResult:
+        assert cmd == ["soldr", "cargo", "fmt", "--all", "--", "--check"]
+        assert cwd == Path.cwd()
+        assert check is False
+        events.append("rustfmt")
+        return _FakeResult(returncode=fmt_status)
+
+    def fake_run_lint(
+        _base: str, _changed: bool, *, rust_unchanged: bool = False
+    ) -> int:
+        assert rust_unchanged is False
+        events.append("lint")
+        return 0
+
+    monkeypatch.setattr(push_lint, "fetch_base", fake_fetch_base)
+    monkeypatch.setattr(
+        push_lint.rust_attestation, "can_use_rust_unchanged", fake_rust_unchanged
+    )
+    monkeypatch.setattr(push_lint.subprocess, "run", fake_run)
+    monkeypatch.setattr(push_lint, "run_lint", fake_run_lint)
+
+    assert push_lint.main() == fmt_status
+    expected = ["rustfmt"] if fmt_status else ["rustfmt", "lint", "stamp"]
+    assert events == expected
+
+
+def test_main_skips_rustfmt_on_rust_unchanged_fast_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    push_lint = _load_push_lint(monkeypatch, "push_lint_unchanged_fmt_test")
+    events: list[str] = []
+    stamped: list[list[str]] = []
+    repo = _FakeRepo(events, stamped)
+    _install_fake_imports(monkeypatch, push_lint, repo)
+
+    def fake_fetch_base(_remote: str, _branch: str) -> str:
+        return "base"
+
+    def fake_rust_unchanged(
+        _cwd: Path, _base: str, _head: str, *, check_clean: bool = False
+    ) -> bool:
+        assert check_clean is True
+        return True
+
+    def unexpected_run(cmd: list[str], *, cwd: Path, check: bool) -> _FakeResult:
+        raise AssertionError(
+            f"rustfmt must not run on rust/all/unchanged fast-path: {cmd}"
+        )
+
+    def fake_run_lint(
+        _base: str, _changed: bool, *, rust_unchanged: bool = False
+    ) -> int:
+        assert rust_unchanged is True
+        events.append("lint")
+        return 0
+
+    monkeypatch.setattr(push_lint, "fetch_base", fake_fetch_base)
+    monkeypatch.setattr(
+        push_lint.rust_attestation, "can_use_rust_unchanged", fake_rust_unchanged
+    )
+    monkeypatch.setattr(push_lint.subprocess, "run", unexpected_run)
+    monkeypatch.setattr(push_lint, "run_lint", fake_run_lint)
+
+    assert push_lint.main() == 0
+    assert events == ["lint", "stamp"]
+    assert stamped == [
+        [
+            "general/all/lint-policy",
+            "rust/all/unchanged",
+            "python/all/unchanged",
+        ]
+    ]
+
+
+def test_missing_soldr_fails_closed_with_a_message(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    push_lint = _load_push_lint(monkeypatch, "push_lint_no_soldr_test")
+
+    def no_soldr(cmd: list[str], *, cwd: Path, check: bool) -> _FakeResult:
+        raise FileNotFoundError(2, "No such file or directory", cmd[0])
+
+    monkeypatch.setattr(push_lint.subprocess, "run", no_soldr)
+
+    assert push_lint.check_rustfmt() == 127
+    assert "soldr is not on PATH" in capsys.readouterr().err

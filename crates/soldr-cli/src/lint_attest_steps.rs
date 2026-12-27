@@ -288,6 +288,24 @@ pub(crate) fn push_rust_compile_steps(
     steps.extend(collector.into_sorted_steps());
 }
 
+/// `rust/all/ci-static` covers formatting (soldr#5261), so no Rust-compile
+/// plan authorizes without rustfmt.
+pub(crate) fn push_format_step(steps: &mut Vec<AttestPlanStep>, required_gates: &mut Vec<String>) {
+    let gate = "rust/all/ci-static".to_owned();
+    required_gates.push(gate.clone());
+    steps.push(AttestPlanStep {
+        gate,
+        kind: PlanStepKind::Format,
+        label: "rustfmt".into(),
+        tool: "fmt".into(),
+        target: "all".into(),
+        argv: ["soldr", "cargo", "fmt", "--all", "--", "--check"]
+            .map(str::to_owned)
+            .into(),
+        covered_gates: Vec::new(),
+    });
+}
+
 fn uv_python_prefix() -> Vec<String> {
     vec![
         "uv".into(),

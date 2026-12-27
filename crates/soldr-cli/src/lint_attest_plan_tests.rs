@@ -576,7 +576,7 @@ fn green_docs_workflow_and_non_embedded_python_diff_against_verified_base_hits_r
     assert!(plan
         .steps
         .iter()
-        .all(|s| s.kind != PlanStepKind::RustCompile));
+        .all(|s| !matches!(s.kind, PlanStepKind::RustCompile | PlanStepKind::Format)));
     assert_eq!(plan.required_gates, vec!["rust/all/unchanged"]);
 }
 
@@ -766,4 +766,33 @@ fn candidate_base_refs_honors_push_base_remote_and_remote_gate_detached_fallback
         scope::candidate_base_refs(None, &remote_gate, false),
         vec!["origin/main"]
     );
+}
+
+// soldr#5261: `rust/all/ci-static` promises formatting, so the plan must run
+// rustfmt when Rust inputs compile and refuse to authorize without it.
+#[test]
+fn plan_requires_rustfmt_for_the_ci_static_gate() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    write_nine_target_workspace(dir.path());
+    let plan = build_plan(
+        dir.path(),
+        "x86_64-unknown-linux-gnu",
+        &AttestPlanOptions::default(),
+    )
+    .unwrap();
+
+    let gate = "rust/all/ci-static".to_owned();
+    assert!(plan.required_gates.contains(&gate));
+    let step = plan
+        .steps
+        .iter()
+        .find(|step| step.gate == gate)
+        .expect("a step proves the gate");
+    assert_eq!(step.kind, PlanStepKind::Format);
+    assert_eq!(
+        step.argv,
+        ["soldr", "cargo", "fmt", "--all", "--", "--check"]
+    );
+    let report = evaluate_plan_report(&plan, Vec::new());
+    assert!(report.missing_gates.contains(&gate));
 }
