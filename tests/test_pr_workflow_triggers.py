@@ -124,15 +124,15 @@ def test_canonical_ci_owns_docs_and_retained_pr_signals() -> None:
     assert jobs["lint-docs"]["name"] != jobs["lint"]["name"]
     assert (
         jobs["lint-docs"]["if"]
-        == "${{ needs.ci-mode.outputs.run_lint_docs == 'true' }}"
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_docs }}"
     )
     assert (
         jobs["build-linux-x64"]["if"]
-        == "${{ needs.ci-mode.outputs.run_build_linux_x64_serial == 'true' }}"
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_serial }}"
     )
     assert (
         jobs["build-linux-x64-mq"]["if"]
-        == "${{ needs.ci-mode.outputs.run_build_linux_x64_mq == 'true' }}"
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq }}"
     )
     assert jobs["ci-pre"]["uses"] == "./.github/workflows/ci-pre.yml"
     assert jobs["setup-soldr-action"]["uses"].endswith("setup-soldr-action.yml")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ SCRIPT = ROOT / ".github" / "scripts" / "dev_build_gate.py"
 spec = importlib.util.spec_from_file_location("dev_build_gate", SCRIPT)
 assert spec and spec.loader
 gate = importlib.util.module_from_spec(spec)
+sys.modules["dev_build_gate"] = gate
 spec.loader.exec_module(gate)
 SHA = "b" * 40
 
@@ -177,9 +179,9 @@ def test_auto_release_dev_channel_never_runs_the_production_path():
     assert "inputs.channel == 'dev'" in str(jobs["dev_gate"]["if"])
     for name in ("dev_build", "dev_publish"):
         assert "dev_gate" in jobs[name]["needs"], name
-        assert jobs[name]["if"] == "${{ needs.dev_gate.outputs.run_dev == 'true' }}", (
-            name
-        )
+        assert (
+            jobs[name]["if"] == "${{ fromJSON(needs.dev_gate.outputs.plan).run_dev }}"
+        ), name
     text = (ROOT / ".github" / "workflows" / "auto-release.yml").read_text()
     publish = str(jobs["dev_publish"])
     assert "dev_build_gate.py publish" in publish

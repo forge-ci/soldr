@@ -84,11 +84,13 @@ def test_workflow_requires_gate_before_build_and_preserves_npm_recovery() -> Non
     # Without always(), GitHub Actions implicitly requires every job in `needs:`
     # (including full_ci_gate) to conclude success.
     assert "always()" not in jobs["build"]["if"]
-    assert jobs["build"]["if"] == "needs.prepare.outputs.run_build == 'true'"
+    assert (
+        jobs["build"]["if"] == "${{ fromJSON(needs.prepare.outputs.plan).run_build }}"
+    )
     assert "post_pypi_gate" in jobs["publish-npm"]["needs"]
     assert (
         jobs["publish-npm"]["if"]
-        == "${{ always() && !cancelled() && needs.post_pypi_gate.outputs.allow_publish_npm == 'true' }}"
+        == "${{ always() && !cancelled() && needs.post_pypi_gate.result == 'success' && fromJSON(needs.post_pypi_gate.outputs.plan).allow_publish_npm }}"
     )
     assert "validate_npm_release_recovery.py" in str(jobs["publish-npm"]["steps"])
 
@@ -131,11 +133,13 @@ def test_npm_recovery_cannot_bypass_full_candidate_gate() -> None:
     assert "post_pypi_gate" in jobs["publish-npm"]["needs"]
     assert (
         jobs["publish-npm"]["if"]
-        == "${{ always() && !cancelled() && needs.post_pypi_gate.outputs.allow_publish_npm == 'true' }}"
+        == "${{ always() && !cancelled() && needs.post_pypi_gate.result == 'success' && fromJSON(needs.post_pypi_gate.outputs.plan).allow_publish_npm }}"
     )
     assert "full_ci_gate" in jobs["post_pypi_gate"]["needs"]
     gate_job = jobs["full_ci_gate"]
-    assert gate_job["if"] == "needs.prepare.outputs.run_full_ci_gate == 'true'"
+    assert (
+        gate_job["if"] == "${{ fromJSON(needs.prepare.outputs.plan).run_full_ci_gate }}"
+    )
     verifier = next(
         step
         for step in gate_job["steps"]

@@ -662,10 +662,10 @@ def test_skip_attested_lint_input_and_main_only_zccache_trim_contract() -> None:
     assert 'if [[ "${{ inputs.skip_attested_lint }}" == "true" ]]; then' in run_body
     assert "ci_test_extra_args+=(--skip-attested-lint)" in run_body
 
-    # ci.yml plumbs ci_plan.py's typed output into build-linux-x64.
-    assert "skip_attested_lint: ${{ steps.plan.outputs.skip_attested_lint }}" in ci
+    # ci.yml plumbs ci_plan.py's typed JSON plan into build-linux-x64.
+    assert "plan: ${{ steps.plan.outputs.plan }}" in ci
     assert (
-        "skip_attested_lint: ${{ needs.ci-mode.outputs.skip_attested_lint == 'true' }}"
+        "skip_attested_lint: ${{ fromJSON(needs.ci-mode.outputs.plan).skip_attested_lint }}"
         in ci
     )
 
@@ -697,21 +697,21 @@ def test_headless_ui_decoupling_contract() -> None:
     assert 'if [[ "${{ inputs.headless }}" == "true" ]]; then' in run_body
     assert "ci_test_extra_args+=(--no-default-features --exclude soldr-ui)" in run_body
 
-    # ci.yml plumbs ci_plan.py's typed outputs identically into both
+    # ci.yml plumbs ci_plan.py's typed JSON plan identically into both
     # build-linux-x64 and build-linux-x64-mq (soldr#5563), and hosted lint
     # unconditionally builds its driver headless (soldr#5572).
-    assert "ui_changed: ${{ steps.plan.outputs.ui_changed }}" in ci
-    assert "headless_ci_test: ${{ steps.plan.outputs.headless_ci_test }}" in ci
+    assert "plan: ${{ steps.plan.outputs.plan }}" in ci
     ci_doc = yaml.safe_load(ci)
     serial_with = ci_doc["jobs"]["build-linux-x64"]["with"]
     mq_with = ci_doc["jobs"]["build-linux-x64-mq"]["with"]
     assert serial_with == mq_with
     assert (
         serial_with["headless"]
-        == "${{ needs.ci-mode.outputs.headless_ci_test == 'true' }}"
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}"
     )
     assert (
-        mq_with["headless"] == "${{ needs.ci-mode.outputs.headless_ci_test == 'true' }}"
+        mq_with["headless"]
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}"
     )
     assert (
         "soldr cargo build --locked --profile dev -p soldr-cli --bin soldr --no-default-features"

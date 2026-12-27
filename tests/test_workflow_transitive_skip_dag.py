@@ -232,14 +232,15 @@ def test_build_linux_x64_uses_implicit_success_without_cancelled_bridge() -> Non
     assert serial.status_policy is StatusPolicy.IMPLICIT_SUCCESS
     assert (
         serial.raw_if
-        == "${{ needs.ci-mode.outputs.run_build_linux_x64_serial == 'true' }}"
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_serial }}"
     )
 
     direct = nodes["build-linux-x64-mq"]
     assert direct.needs == ("ci-mode",)
     assert direct.status_policy is StatusPolicy.IMPLICIT_SUCCESS
     assert (
-        direct.raw_if == "${{ needs.ci-mode.outputs.run_build_linux_x64_mq == 'true' }}"
+        direct.raw_if
+        == "${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq }}"
     )
 
 

@@ -733,15 +733,17 @@ def test_cli_plan_and_gate_roundtrip(
     kv = dict(
         line.split("=", 1) for line in out_plan.read_text(encoding="utf-8").splitlines()
     )
-    assert kv["should_sign_windows"] == "false"
-    assert kv["allow_unsigned_windows_smoke"] == "true"
-    assert kv["windows_smoke_flags"] == "--allow-unsigned"
-    assert kv["macos_arm64_runner"] == "macos-15-large"
+    assert set(kv) == {"plan", "build_matrix"}
+    plan_payload = json.loads(kv["plan"])
+    assert plan_payload["should_sign_windows"] is False
+    assert plan_payload["allow_unsigned_windows_smoke"] is True
+    assert plan_payload["windows_smoke_flags"] == "--allow-unsigned"
+    assert plan_payload["macos_arm64_runner"] == "macos-15-large"
     enriched = json.loads(kv["build_matrix"])
     assert enriched[0]["sign_windows"] is False
 
     out_gate = tmp_path / "gate.out"
-    monkeypatch.setenv("PLAN_JSON", kv["plan_json"])
+    monkeypatch.setenv("PLAN_JSON", kv["plan"])
     monkeypatch.setenv(
         "NEEDS_JSON",
         json.dumps(
@@ -758,8 +760,10 @@ def test_cli_plan_and_gate_roundtrip(
     gate_kv = dict(
         line.split("=", 1) for line in out_gate.read_text(encoding="utf-8").splitlines()
     )
-    assert gate_kv["pre_publish_ok"] == "true"
-    assert gate_kv["allow_publish_github"] == "false"
+    assert set(gate_kv) == {"plan"}
+    gate_payload = json.loads(gate_kv["plan"])
+    assert gate_payload["pre_publish_ok"] is True
+    assert gate_payload["allow_publish_github"] is False
 
 
 def test_release_plan_script_is_stdlib_only() -> None:
@@ -1058,7 +1062,7 @@ class TestPublishStageAndSmokeDiagnostics:
         assert ".github/scripts/release_plan.py" in section
         assert "- publish-pypi" in section
         assert "NEEDS_JSON: ${{ toJSON(needs) }}" in section
-        assert "PLAN_JSON: ${{ needs.prepare.outputs.plan_json }}" in section
+        assert "PLAN_JSON: ${{ needs.prepare.outputs.plan }}" in section
         # Checkout must precede the require-smoke step so release_plan.py exists.
         assert section.index("actions/checkout@") < section.index(
             "Require published Dylint smoke"

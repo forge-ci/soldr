@@ -119,11 +119,16 @@ class _Token:
     value: str
 
 
-# GEN-043e canonical Stage-2 gate consumer: safely consumes a single Stage-1
-# typed gate output even when upstream optional legs were skipped.
+# GEN-043e / GEN-043f canonical Stage-2 gate consumer: safely consumes a single
+# Stage-1 typed gate output even when upstream optional legs were skipped.
 _CANONICAL_STAGE2_GATE_RE = re.compile(
     r"^always\(\)\s*&&\s*!cancelled\(\)\s*&&\s*"
-    r"needs\.[A-Za-z0-9_-]+\.outputs\.[A-Za-z0-9_-]+\s*==\s*'true'$"
+    r"(?:"
+    r"needs\.[A-Za-z0-9_-]+\.outputs\.[A-Za-z0-9_-]+\s*==\s*'true'"
+    r"|needs\.(?P<gate>[A-Za-z0-9_-]+)\.result\s*==\s*'success'\s*&&\s*"
+    r"fromJSON\(needs\.(?P=gate)\.outputs\.[A-Za-z0-9_-]+(?:\s*\|\|\s*'\{\}')?\)"
+    r"\.[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
+    r")$"
 )
 
 
@@ -303,7 +308,12 @@ def _is_terminal_or_gate_job(spec: _JobSpec) -> bool:
 _CANONICAL_STAGE2_GATE_CONSUMER_RE = re.compile(
     r"^\s*(?:\$\{\{\s*)?"
     r"always\(\)\s*&&\s*!cancelled\(\)\s*&&\s*"
+    r"(?:"
     r"needs\.[A-Za-z0-9_-]+\.outputs\.[A-Za-z0-9_-]+\s*==\s*'true'"
+    r"|needs\.(?P<gate>[A-Za-z0-9_-]+)\.result\s*==\s*'success'\s*&&\s*"
+    r"fromJSON\(needs\.(?P=gate)\.outputs\.[A-Za-z0-9_-]+(?:\s*\|\|\s*'\{\}')?\)"
+    r"\.[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
+    r")"
     r"(?:\s*\}\})?\s*$"
 )
 
@@ -477,3 +487,29 @@ def test_stage2_gate_consumers_carry_canonical_gen043e_guard(
                 f"needs.<gate>.outputs.<flag> == 'true'`: {spec.cond!r}"
             )
     assert not violations, "\n".join(violations)
+
+
+@pytest.mark.parametrize("workflow_name", ["ci.yml", "auto-release.yml"])
+def test_migrated_workflows_have_zero_gen043f_violations_and_zero_needs_review(
+    workflow_name: str,
+) -> None:
+    """GEN-043f (soldr#5607 Pilot #2): ci.yml and auto-release.yml must report
+    0 violation(s) and 0 needs_review under ci-lint workflow-gates."""
+    typed_plan = pytest.importorskip("ci_lint.rules.typed_plan")
+    workflow_gates = pytest.importorskip("ci_lint.rules.workflow_gates")
+
+    wf_rel = f".github/workflows/{workflow_name}"
+    text = (WORKFLOWS / workflow_name).read_text(encoding="utf-8")
+    doc = yaml.safe_load(text)
+
+    contract_findings = typed_plan.check_typed_plan_contract(
+        REPO_ROOT, wf_rel, doc, text
+    )
+    assert contract_findings == [], [
+        (f.status, f.line, f.message) for f in contract_findings
+    ]
+
+    all_findings = [
+        f for f in workflow_gates.check_gen_043(REPO_ROOT) if f.path == wf_rel
+    ]
+    assert all_findings == [], [(f.status, f.line, f.message) for f in all_findings]

@@ -142,6 +142,7 @@ jobs:
   # impossible on push/merge_group/schedule/workflow_dispatch. Lint's leased
   # runner is still reserved just-in-time by `lint-pool` (SEC-002 requires
   # id-token: write to sit on a lease-only selector job).
+  # ci-plan: .github/scripts/ci_plan.py::CiPlan
   ci-mode:
     name: CI mode
     if: ${{ github.event.action != 'closed' }}
@@ -168,32 +169,19 @@ jobs:
       # inside local-gate.toml's [gate.trust] policy. Never 'true' on
       # push/dispatch.
       trusted: ${{ steps.gate.outputs.trusted }}
-      owner_unattested: ${{ steps.plan.outputs.owner_unattested }}
       owner_attestation_reason: ${{ steps.verify.outputs.reason }}
-      # Typed CI decision outputs computed once by `.github/scripts/ci_plan.py`
-      # (soldr#5404, soldr#5442): replaces the 11-op skip_lint ternary, folds
-      # path-selection into ci-mode, and parallelizes Linux x64 with Lint on
-      # merge_group.
-      docs_only: ${{ steps.plan.outputs.docs_only || 'false' }}
-      skip_lint: ${{ steps.plan.outputs.skip_lint }}
-      skip_python_tests: ${{ steps.plan.outputs.skip_python_tests || 'false' }}
-      effective_docs_only: ${{ steps.plan.outputs.effective_docs_only }}
-      rust_changed: ${{ steps.plan.outputs.rust_changed }}
-      ui_changed: ${{ steps.plan.outputs.ui_changed }}
-      run_lint: ${{ steps.plan.outputs.run_lint }}
-      run_lint_docs: ${{ steps.plan.outputs.run_lint_docs }}
-      run_lint_full_steps: ${{ steps.plan.outputs.run_lint_full_steps }}
-      run_pr_attest: ${{ steps.plan.outputs.run_pr_attest || 'false' }}
-      run_build_linux_x64: ${{ steps.plan.outputs.run_build_linux_x64 }}
-      run_build_linux_x64_serial: ${{ steps.plan.outputs.run_build_linux_x64_serial || steps.plan.outputs.run_build_linux_x64 }}
-      run_build_linux_x64_mq: ${{ steps.plan.outputs.run_build_linux_x64_mq || 'false' }}
-      expected_lint_result: ${{ steps.plan.outputs.expected_lint_result }}
-      skip_attested_lint: ${{ steps.plan.outputs.skip_attested_lint }}
-      headless_ci_test: ${{ steps.plan.outputs.headless_ci_test }}
-      run_signed_lint: ${{ steps.plan.outputs.run_signed_lint }}
-      run_full_e2e: ${{ steps.plan.outputs.run_full_e2e }}
-      run_test_tier: ${{ steps.plan.outputs.run_test_tier }}
-      run_macos_recovery_replay: ${{ steps.plan.outputs.run_macos_recovery_replay }}
+      # Single typed JSON plan computed once by `.github/scripts/ci_plan.py`
+      # (soldr#5404, #5442, #5607): replaces 21 flat string-boolean outputs
+      # with one frozen `CiPlan` JSON payload verified by `GEN-043f`.
+      plan: ${{ steps.plan.outputs.plan }}
+      # GATE-008 trust-skip output (consumed as typed bool via fromJSON in `lint.if`).
+      skip_lint: ${{ fromJSON(steps.plan.outputs.plan).skip_lint }}
+      # Temporary base.sha compatibility bridge for pre-migration `ci_summary.py`
+      # checked out from `main` on PR runs; safe to drop once `ci_summary.py`
+      # reading `outputs.plan` lands on `main`.
+      docs_only: ${{ fromJSON(steps.plan.outputs.plan).docs_only }}
+      owner_unattested: ${{ fromJSON(steps.plan.outputs.plan).owner_unattested }}
+      run_build_linux_x64: ${{ fromJSON(steps.plan.outputs.plan).run_build_linux_x64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
@@ -384,11 +372,23 @@ jobs:
           AUTHOR_PERMISSION: ${{ steps.mode.outputs.author_permission }}
           FORGE_PR_IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
+          plan_out="$(mktemp)"
           if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
-            python3 .ci-selector/.github/scripts/ci_plan.py --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE"
+            python3 .ci-selector/.github/scripts/ci_plan.py --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE" --github-output "$plan_out"
           else
-            python3 .github/scripts/ci_plan.py --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE"
+            python3 .github/scripts/ci_plan.py --mode "$PLAN_MODE" --owner-verified "$PLAN_OWNER_VERIFIED" --gate-skip-lint "$PLAN_GATE_SKIP_LINT" --repo-private "$PLAN_REPO_PRIVATE" --github-output "$plan_out"
           fi
+          cat "$plan_out" >> "$GITHUB_OUTPUT"
+          if ! grep -q '^plan=' "$plan_out"; then
+            python3 - "$plan_out" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              kv = dict(line.split("=", 1) for line in fh.read().splitlines() if "=" in line)
+          payload = {k: (v == "true" if v in ("true", "false") else v) for k, v in kv.items()}
+          print("plan=" + json.dumps(payload, separators=(",", ":"), ensure_ascii=True))
+          PY
+          fi
+          rm -f "$plan_out"
 
   # A Markdown-only PR must still report a lint verdict. Keep this no-op
   # separate from the real Lint job so docs do not allocate the toolchain and
@@ -406,7 +406,7 @@ jobs:
   lint-docs:
     name: Lint (docs no-op)
     needs: [ci-mode]
-    if: ${{ needs.ci-mode.outputs.run_lint_docs == 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_docs }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     steps:
@@ -418,7 +418,7 @@ jobs:
   lint-pool:
     name: Select Lint runner
     needs: [ci-mode]
-    if: ${{ needs.ci-mode.outputs.run_lint == 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     continue-on-error: true
@@ -430,7 +430,7 @@ jobs:
     steps:
       - name: Reserve a leased Dell runner for Lint
         id: lint
-        if: ${{ needs.ci-mode.outputs.lease-eligible == 'true' }}
+        if: ${{ fromJSON(needs.ci-mode.outputs.lease-eligible) }}
         continue-on-error: true
         uses: forge-ci/ci.yml/actions/pool-select@dbe7551a381fc67dc0bbbf6c01d13574fc32a9f8
         with:
@@ -446,7 +446,7 @@ jobs:
   lint:
     name: Lint
     needs: [ci-mode, lint-pool]
-    if: ${{ needs.ci-mode.outputs.run_lint == 'true' && needs.ci-mode.outputs.skip_lint != 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint && !fromJSON(needs.ci-mode.outputs.skip_lint) }}
     runs-on: ${{ fromJSON(needs.lint-pool.outputs.runs-on || needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') }}
     # Allow cold all-target lint when CI supplies the missing local proof.
     timeout-minutes: 90
@@ -489,7 +489,7 @@ jobs:
       # domain root) before setup-soldr runs.
       - name: Probe forge environment
         id: forge
-        if: ${{ needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
+        if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
         shell: bash
         run: |
           uv run --no-project --python 3.13 python .github/scripts/forge_env.py probe \
@@ -497,7 +497,7 @@ jobs:
             --workspace "$GITHUB_WORKSPACE"
 
       - name: Set up Soldr bootstrap for hosted attestation
-        if: ${{ needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
+        if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
         uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
         with:
           # Forge-ci first (soldr#4649, #4653, #5122): retain persistent node
@@ -518,7 +518,7 @@ jobs:
           cook-delta: false
 
       - name: Select persistent lint cache domain
-        if: ${{ needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
+        if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
         shell: bash
         run: |
           uv run --no-project --python 3.13 python .github/scripts/forge_env.py select
@@ -574,7 +574,7 @@ jobs:
       # per soldr#3141) using the host debug layout shared with host Clippy
       # (no orphaned `target/x86_64-unknown-linux-gnu/` dir, soldr#5122).
       - name: Build Soldr for hosted attestation
-        if: ${{ needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
+        if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -597,13 +597,13 @@ jobs:
         env:
           # The preceding handoff runs in this job's dedicated runner home.
           SOLDR_BROKER_REPLACE_ON_SKEW: "1"
-          SOLDR_HOSTED_LINT_ATTESTATION: ${{ needs.ci-mode.outputs.owner_unattested }}
+          SOLDR_HOSTED_LINT_ATTESTATION: ${{ fromJSON(needs.ci-mode.outputs.plan).owner_unattested }}
           SOLDR_SIGNED_MAIN_LINT: ${{ github.event_name == 'push' }}
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane lint
 
       - name: Shut down hosted lint Soldr daemon
-        if: ${{ always() && needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
+        if: ${{ always() && fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
         timeout-minutes: 3
         continue-on-error: true
         shell: bash
@@ -620,7 +620,7 @@ jobs:
           fi
 
       - name: Release forge environment
-        if: ${{ always() && needs.ci-mode.outputs.run_lint_full_steps == 'true' }}
+        if: ${{ always() && fromJSON(needs.ci-mode.outputs.plan).run_lint_full_steps }}
         timeout-minutes: 3
         continue-on-error: true
         shell: bash
@@ -634,7 +634,7 @@ jobs:
   signed-lint:
     name: Signed lint attestations
     needs: [ci-mode, lint]
-    if: ${{ needs.ci-mode.outputs.run_signed_lint == 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_signed_lint }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 10
     permissions:
@@ -665,7 +665,7 @@ jobs:
   pr-attest:
     name: pr-attest
     needs: [ci-mode]
-    if: ${{ needs.ci-mode.outputs.run_pr_attest == 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_pr_attest }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -724,17 +724,17 @@ jobs:
         with:
           cache-suffix: ${{ env.PR_CACHE_TAG }}
       - name: Attested Python tests (GATE-008)
-        if: ${{ needs.ci-mode.outputs.skip_python_tests == 'true' }}
+        if: ${{ fromJSON(needs.ci-mode.outputs.plan).skip_python_tests }}
         run: echo "Python tests satisfied by signed local attestation (GATE-008, see CI mode)"
       # The Nextest launch guard's tests call rg directly.
       - name: Install ripgrep
-        if: ${{ needs.ci-mode.outputs.skip_python_tests != 'true' }}
+        if: ${{ !fromJSON(needs.ci-mode.outputs.plan).skip_python_tests }}
         run: |
           if command -v rg >/dev/null 2>&1; then exit 0; fi
           sudo apt-get update -qq
           sudo apt-get install --no-install-recommends -y ripgrep
       - name: Run Python suites
-        if: ${{ needs.ci-mode.outputs.skip_python_tests != 'true' }}
+        if: ${{ !fromJSON(needs.ci-mode.outputs.plan).skip_python_tests }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run --no-project --python 3.13 python ci/local_gate.py --lane python-tests
@@ -770,7 +770,7 @@ jobs:
     # so `build-linux-x64` runs only when `lint` runs and succeeds — zero
     # `!cancelled()` bridge and zero GEN-043e transitive-skip hazards.
     needs: [ci-mode, lint]
-    if: ${{ needs.ci-mode.outputs.run_build_linux_x64_serial == 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_serial }}
     permissions:
       contents: read
     uses: ./.github/workflows/_build-and-test.yml
@@ -780,8 +780,8 @@ jobs:
       target: x86_64-unknown-linux-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       dylint_test_targets: ${{ needs.ci-mode.outputs.mode == 'full' }}
-      skip_attested_lint: ${{ needs.ci-mode.outputs.skip_attested_lint == 'true' }}
-      headless: ${{ needs.ci-mode.outputs.headless_ci_test == 'true' }}
+      skip_attested_lint: ${{ fromJSON(needs.ci-mode.outputs.plan).skip_attested_lint }}
+      headless: ${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}
       # No `source_driver_artifact_name`: under the serial gate the bootstrap
       # producer (e2e-cross-bootstrap-soldr) runs AFTER this job, so its
       # artifact can never exist yet and the opportunistic download only
@@ -795,7 +795,7 @@ jobs:
   build-linux-x64-mq:
     name: Linux x64 (merge queue)
     needs: [ci-mode]
-    if: ${{ needs.ci-mode.outputs.run_build_linux_x64_mq == 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq }}
     permissions:
       contents: read
     uses: ./.github/workflows/_build-and-test.yml
@@ -805,8 +805,8 @@ jobs:
       target: x86_64-unknown-linux-gnu
       source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}
       dylint_test_targets: ${{ needs.ci-mode.outputs.mode == 'full' }}
-      skip_attested_lint: ${{ needs.ci-mode.outputs.skip_attested_lint == 'true' }}
-      headless: ${{ needs.ci-mode.outputs.headless_ci_test == 'true' }}
+      skip_attested_lint: ${{ fromJSON(needs.ci-mode.outputs.plan).skip_attested_lint }}
+      headless: ${{ fromJSON(needs.ci-mode.outputs.plan).headless_ci_test }}
 
   pep517-daemon-smoke:
     needs: [ci-mode, build-linux-x64]
@@ -934,7 +934,7 @@ jobs:
   e2e-linux-x64:
     name: build
     needs: [ci-mode, build-linux-x64]
-    if: ${{ needs.ci-mode.outputs.run_test_tier == 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}
     uses: ./.github/workflows/_bootstrap-e2e.yml
     with:
       runs_on: ${{ needs.ci-mode.outputs.runs-on }}
@@ -945,6 +945,7 @@ jobs:
 
   # Keep the platform policy output for the target fan-out; full mode forces
   # both outputs true, including on a PR with the older fast-build label.
+  # ci-plan: .github/scripts/windows_e2e_policy.py::WindowsE2ePlan
   windows-e2e-policy:
     name: Windows E2E policy
     needs: [ci-mode, build-linux-x64]
@@ -952,8 +953,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     outputs:
-      run_windows_e2e: ${{ steps.policy.outputs.run_windows_e2e }}
-      run_platform_e2e: ${{ steps.policy.outputs.run_platform_e2e }}
+      plan: ${{ steps.policy.outputs.plan }}
       reason: ${{ steps.policy.outputs.reason }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
@@ -981,7 +981,7 @@ jobs:
   e2e-cross-bootstrap-soldr:
     name: bootstrap soldr for darwin/msvc cross-builds
     needs: [ci-mode, build-linux-x64]
-    if: ${{ needs.ci-mode.outputs.run_test_tier == 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') }}
     # Bounds the shared prerequisite; cold-cache successes are normally under 3m.
     # Cold Dell runners: the build finishes near 14 min and the post-step
@@ -1129,7 +1129,7 @@ jobs:
   e2e-linux-arm64-build:
     name: cross-build aarch64-unknown-linux-gnu (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1146,7 +1146,7 @@ jobs:
   e2e-linux-arm64:
     name: target-run aarch64-unknown-linux-gnu
     needs: [ci-mode, e2e-linux-arm64-build, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1172,7 +1172,7 @@ jobs:
   e2e-linux-x64-musl-build:
     name: cross-build x86_64-unknown-linux-musl (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1189,7 +1189,7 @@ jobs:
   e2e-linux-x64-musl:
     name: target-run x86_64-unknown-linux-musl
     needs: [ci-mode, e2e-linux-x64-musl-build, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1215,7 +1215,7 @@ jobs:
   e2e-linux-arm64-musl-build:
     name: cross-build aarch64-unknown-linux-musl (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1232,7 +1232,7 @@ jobs:
   e2e-linux-arm64-musl:
     name: target-run aarch64-unknown-linux-musl
     needs: [ci-mode, e2e-linux-arm64-musl-build, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-target-run.yml
     permissions:
       contents: read
@@ -1252,7 +1252,7 @@ jobs:
   e2e-macos-x64-build:
     name: cross-build x86_64-apple-darwin (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_platform_e2e == 'true' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_platform_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1291,7 +1291,7 @@ jobs:
   e2e-macos-arm64-build:
     name: cross-build aarch64-apple-darwin (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr]
-    if: ${{ needs.ci-mode.outputs.run_test_tier == 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1328,7 +1328,7 @@ jobs:
   e2e-windows-x64-build:
     name: cross-build x86_64-pc-windows-msvc (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1373,7 +1373,7 @@ jobs:
   e2e-windows-x64-gnu-build:
     name: cross-build x86_64-pc-windows-gnu (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1418,7 +1418,7 @@ jobs:
   e2e-windows-arm64-build:
     name: cross-build aarch64-pc-windows-msvc (linux host)
     needs: [ci-mode, e2e-cross-bootstrap-soldr, windows-e2e-policy]
-    if: ${{ needs.ci-mode.outputs.mode == 'full' && needs.windows-e2e-policy.outputs.run_windows_e2e == 'true' }}
+    if: ${{ needs.ci-mode.outputs.mode == 'full' && fromJSON(needs.windows-e2e-policy.outputs.plan).run_windows_e2e }}
     uses: ./.github/workflows/_ci-cross-build-linux.yml
     permissions:
       contents: read
@@ -1710,7 +1710,7 @@ jobs:
   reld-dogfood-proof-linux:
     name: reld dogfood proof (linux x64)
     needs: [ci-mode, build-linux-x64]
-    if: ${{ needs.ci-mode.outputs.run_test_tier == 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_test_tier }}
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.runs-on || '"ubuntu-24.04"') }}
     # Cold Dell runners: the driver build alone took 10.5 min and the proof
     # build crossed 20 (release full CI 47574616657, 3 attempts).
@@ -1920,7 +1920,7 @@ jobs:
   macos-recovery-replay:
     name: macOS Recovery replay
     needs: ci-mode
-    if: ${{ needs.ci-mode.outputs.run_macos_recovery_replay == 'true' }}
+    if: ${{ fromJSON(needs.ci-mode.outputs.plan).run_macos_recovery_replay }}
     uses: ./.github/workflows/macos-recovery-replay.yml
     permissions:
       contents: read
@@ -2048,8 +2048,8 @@ jobs:
       CI_NEEDS_JSON: ${{ toJSON(needs) }}
       CI_MODE: ${{ needs.ci-mode.outputs.mode }}
       CI_TRUSTED: ${{ needs.ci-mode.outputs.trusted }}
-      CI_SKIP_LINT: ${{ needs.ci-mode.outputs.skip_lint }}
-      DOCS_ONLY: ${{ needs.ci-mode.outputs.effective_docs_only }}
+      CI_SKIP_LINT: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').skip_lint }}
+      DOCS_ONLY: ${{ fromJSON(needs.ci-mode.outputs.plan || '{}').effective_docs_only }}
       AUTHOR_PERMISSION: ${{ needs.ci-mode.outputs.author_permission }}
       GITHUB_TOKEN: ${{ github.token }}
       EXPECTED_SHA: ${{ inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}

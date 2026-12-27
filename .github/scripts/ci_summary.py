@@ -193,15 +193,30 @@ def _parse_ci_mode_output_bool(needs: JsonDocument, key: str, *, default: bool) 
     outputs = cast(Mapping[str, object], selector).get("outputs")
     if not isinstance(outputs, Mapping):
         return default
-    raw = cast(Mapping[str, object], outputs).get(key)
-    if not isinstance(raw, str):
-        return default
-    cleaned = raw.strip().lower()
-    if cleaned == "false":
-        return False
-    if cleaned == "true":
-        return True
+    outputs_map = cast(Mapping[str, object], outputs)
+    raw = outputs_map.get(key)
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if cleaned == "false":
+            return False
+        if cleaned == "true":
+            return True
+    plan_raw = outputs_map.get("plan")
+    if isinstance(plan_raw, str) and plan_raw.strip():
+        try:
+            plan_obj: object = json.loads(plan_raw)
+        except ValueError:
+            plan_obj = None
+        if isinstance(plan_obj, Mapping):
+            plan_val = cast(Mapping[str, object], plan_obj).get(key)
+            if isinstance(plan_val, bool):
+                return plan_val
     return default
+
+
+def parse_ci_mode_output_bool(needs: JsonDocument, key: str, *, default: bool) -> bool:
+    """Read a boolean `ci-mode` output from flat key or typed `outputs.plan` JSON."""
+    return _parse_ci_mode_output_bool(needs, key, default=default)
 
 
 def _parse_run_build_linux_x64(needs: JsonDocument) -> bool:

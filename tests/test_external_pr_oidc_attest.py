@@ -189,7 +189,7 @@ def test_pr_attest_job_obeys_sec002_sandbox_and_single_pr_entry() -> None:
     assert job["runs-on"] == "ubuntu-24.04"
     assert job["permissions"] == {"contents": "read"}
     assert job["needs"] == ["ci-mode"]
-    assert job["if"] == "${{ needs.ci-mode.outputs.run_pr_attest == 'true' }}"
+    assert job["if"] == "${{ fromJSON(needs.ci-mode.outputs.plan).run_pr_attest }}"
     assert isinstance(job["timeout-minutes"], int) and 1 <= job["timeout-minutes"] <= 30
 
     dumped = yaml.safe_dump(job)

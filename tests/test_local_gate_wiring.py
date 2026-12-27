@@ -323,11 +323,11 @@ def test_attested_skip_is_declared_and_wired() -> None:
     # own typed decision from ci_plan.py; attested minimal PRs run Linux x64
     # through build-linux-x64-mq (needs: [ci-mode]) while serial runs use
     # build-linux-x64 (needs: [ci-mode, lint]) without a !cancelled() bridge.
-    assert "needs.ci-mode.outputs.run_lint == 'true'" in workflow
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_lint" in workflow
     assert "skip_build-linux-x64" not in workflow
-    assert "needs.ci-mode.outputs.run_build_linux_x64_serial == 'true'" in workflow
-    assert "needs.ci-mode.outputs.run_build_linux_x64_mq == 'true'" in workflow
-    assert "needs.ci-mode.outputs.run_lint_docs == 'true'" in workflow  # lint-docs
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_serial" in workflow
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_build_linux_x64_mq" in workflow
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_lint_docs" in workflow  # lint-docs
     assert "\n    branches:\n      - main\n" in workflow
 
 

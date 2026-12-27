@@ -176,13 +176,13 @@ def test_release_workflow_and_docs_wire_sdist_end_to_end() -> None:
     assert "pre_publish_gate" in jobs["publish"].get("needs", [])
     assert (
         jobs["publish"]["if"]
-        == "${{ always() && !cancelled() && needs.pre_publish_gate.outputs.allow_publish_github == 'true' }}"
+        == "${{ always() && !cancelled() && needs.pre_publish_gate.result == 'success' && fromJSON(needs.pre_publish_gate.outputs.plan).allow_publish_github }}"
     )
     assert "pre_publish_gate" in jobs["post_verify_gate"].get("needs", [])
     assert "post_verify_gate" in jobs["publish-pypi"].get("needs", [])
     assert (
         jobs["publish-pypi"]["if"]
-        == "${{ always() && !cancelled() && needs.post_verify_gate.outputs.allow_publish_pypi == 'true' }}"
+        == "${{ always() && !cancelled() && needs.post_verify_gate.result == 'success' && fromJSON(needs.post_verify_gate.outputs.plan).allow_publish_pypi }}"
     )
 
     publish_pypi = workflow_text[workflow_text.index("  publish-pypi:") :]
