@@ -535,7 +535,9 @@ def test_owner_attestation_checks_the_exact_head(
     [
         ("docs-only-verified-base", True),
         ("docs-only-unverified-base", False),
+        ("docs-only-squash-merged-origin-main", True),
         ("embedded-py-changed", False),
+        ("embedded-py-on-squash-merged-origin-main", False),
     ],
 )
 def test_owner_attestation_accepts_rust_unchanged_only_fail_closed(
@@ -567,7 +569,11 @@ def test_owner_attestation_accepts_rust_unchanged_only_fail_closed(
     (tmp_path / "src" / "soldr" / "_env.py").write_text("# base\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-qm", "Base")
-    if scenario != "docs-only-unverified-base":
+    is_squash_origin_main = scenario in {
+        "docs-only-squash-merged-origin-main",
+        "embedded-py-on-squash-merged-origin-main",
+    }
+    if scenario not in {"docs-only-unverified-base"} and not is_squash_origin_main:
         base_tree = git("rev-parse", "HEAD^{tree}")
         base_trailers = [
             attestations.make(
@@ -583,8 +589,14 @@ def test_owner_attestation_accepts_rust_unchanged_only_fail_closed(
         ]
         git("commit", "--amend", "-qm", "Base\n\n" + "\n".join(base_trailers))
     base = git("rev-parse", "HEAD")
+    if is_squash_origin_main:
+        git("update-ref", "refs/remotes/origin/main", base)
 
-    if scenario == "embedded-py-changed":
+    embedded_changed = scenario in {
+        "embedded-py-changed",
+        "embedded-py-on-squash-merged-origin-main",
+    }
+    if embedded_changed:
         (tmp_path / "src" / "soldr" / "_env.py").write_text(
             "# modified\n", encoding="utf-8"
         )
@@ -597,7 +609,7 @@ def test_owner_attestation_accepts_rust_unchanged_only_fail_closed(
         "rust/all/unchanged": "rust",
         "general/all/lint-policy": "rust",
     }
-    if scenario == "embedded-py-changed":
+    if embedded_changed:
         for check in ("basedpyright", "ruff-check", "ruff-format"):
             head_gates[f"python/all/{check}"] = "py-static"
     else:
@@ -644,6 +656,218 @@ def test_owner_attestation_accepts_rust_unchanged_only_fail_closed(
     assert out_map["verified"] == ("true" if accepted else "false")
     if not accepted:
         assert out_map.get("reason")
+
+
+@pytest.mark.parametrize(
+    ("include_base_helper", "head_uses_full_rust", "expected_verified"),
+    [
+        (True, False, "true"),
+        (False, True, "true"),
+        (False, False, "false"),
+    ],
+)
+def test_owner_attestation_runs_under_isolated_staging_without_ci_rust_attestation(
+    tmp_path: Path,
+    include_base_helper: bool,
+    head_uses_full_rust: bool,
+    expected_verified: str,
+) -> None:
+    """soldr#5556 Bug A: staging only `.github/scripts/verify_owner_attestation.py`
+    and `src/soldr/{__init__,_env,_env_keys,_process}.py` in a temp dir and
+    running `python -I` must never crash with ModuleNotFoundError."""
+    attestations = pytest.importorskip("ci_lint.attestations")
+
+    # Stage ONLY verifier + src/soldr env/process helpers (no ci/rust_attestation.py).
+    staged = tmp_path / "staged"
+    for rel in (
+        ".github/scripts/verify_owner_attestation.py",
+        "src/soldr/__init__.py",
+        "src/soldr/_env.py",
+        "src/soldr/_env_keys.py",
+        "src/soldr/_process.py",
+    ):
+        dest = staged / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / rel, dest)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        result = run_captured(["git", *args], cwd=repo, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.com")
+    git("config", "commit.gpgsign", "false")
+    target = "x86_64-unknown-linux-gnu"
+    (repo / "Cargo.toml").write_text(
+        f'[workspace.metadata.soldr]\ntargets = ["{target}"]\n',
+        encoding="utf-8",
+    )
+    shutil.copy2(REPO_ROOT / "local-gate.toml", repo / "local-gate.toml")
+    if include_base_helper:
+        (repo / "ci").mkdir()
+        shutil.copy2(
+            REPO_ROOT / "ci" / "rust_attestation.py",
+            repo / "ci" / "rust_attestation.py",
+        )
+    (repo / "docs").mkdir()
+    (repo / "docs" / "guide.md").write_text("base\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "Squash base")
+    base = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", base)
+
+    (repo / "docs" / "guide.md").write_text("updated\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "Docs change")
+    head_tree = git("rev-parse", "HEAD^{tree}")
+    head_gates: dict[str, str] = {
+        "general/all/lint-policy": "rust",
+        "python/all/unchanged": "py-static",
+    }
+    if head_uses_full_rust:
+        head_gates[f"rust/{target}/clippy"] = "rust"
+        head_gates[f"rust/{target}/dylint"] = "rust"
+    else:
+        head_gates["rust/all/unchanged"] = "rust"
+    head_trailers = [
+        attestations.make(
+            gate,
+            tree=head_tree,
+            parents=(base,),
+            lane=lane,
+            key="",
+            via="run",
+            secs=0,
+        ).trailer()
+        for gate, lane in head_gates.items()
+    ]
+    git("commit", "--amend", "-qm", "Docs change\n\n" + "\n".join(head_trailers))
+    head = git("rev-parse", "HEAD")
+
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    ci_lint_root = str(Path(attestations.__file__).resolve().parents[1])
+    # Execute under isolated mode (`-I`) using sitecustomize-free sys.path via
+    # a tiny `-c` shim that adds only the ci_lint wheel/checkout path, matching
+    # `uv run --with ci-lint python -I <staged_verifier>`.
+    result = run_captured(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            (
+                "import runpy, sys; "
+                f"sys.path.insert(0, {ci_lint_root!r}); "
+                f"runpy.run_path({str(staged / '.github/scripts/verify_owner_attestation.py')!r}, run_name='__main__')"
+            ),
+        ],
+        cwd=repo,
+        env=_env.child_env(
+            values={
+                EnvKey.BASE_SHA: base,
+                EnvKey.HEAD_SHA: head,
+                EnvKey.GITHUB_OUTPUT: str(output),
+                EnvKey.GITHUB_STEP_SUMMARY: str(summary),
+            }
+        ),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ModuleNotFoundError" not in result.stderr
+    out_map = dict(
+        line.split("=", 1)
+        for line in output.read_text(encoding="utf-8").splitlines()
+        if "=" in line
+    )
+    assert out_map["verified"] == expected_verified
+
+
+def test_owner_attestation_isolated_staging_loads_base_blob_without_ci_lint(
+    tmp_path: Path,
+) -> None:
+    """soldr#5556 Bug A (offline): running staged `verify_owner_attestation.py`
+    with `python -I` and NO `ci/rust_attestation.py` staged never raises
+    ModuleNotFoundError, loads `ci/rust_attestation.py` from `git show <base>:`,
+    and degrades to UNAVAILABLE when absent at base."""
+    staged = tmp_path / "staged"
+    for rel in (
+        ".github/scripts/verify_owner_attestation.py",
+        "src/soldr/__init__.py",
+        "src/soldr/_env.py",
+        "src/soldr/_env_keys.py",
+        "src/soldr/_process.py",
+    ):
+        dest = staged / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / rel, dest)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        res = run_captured(["git", *args], cwd=repo, capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        return res.stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.com")
+    git("config", "commit.gpgsign", "false")
+    target = "x86_64-unknown-linux-gnu"
+    (repo / "Cargo.toml").write_text(
+        f'[workspace.metadata.soldr]\ntargets = ["{target}"]\n', encoding="utf-8"
+    )
+    shutil.copy2(REPO_ROOT / "local-gate.toml", repo / "local-gate.toml")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "guide.md").write_text("v1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "base without helper")
+    base_no_helper = git("rev-parse", "HEAD")
+
+    (repo / "ci").mkdir()
+    shutil.copy2(
+        REPO_ROOT / "ci" / "rust_attestation.py",
+        repo / "ci" / "rust_attestation.py",
+    )
+    git("add", ".")
+    git("commit", "-qm", "base with helper")
+    base_with_helper = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", base_with_helper)
+
+    (repo / "docs" / "guide.md").write_text("v2\n", encoding="utf-8")
+    # Poison PR working tree copy to prove isolated loader ignores worktree.
+    (repo / "ci" / "rust_attestation.py").write_text(
+        "raise RuntimeError('PR worktree must never execute')\n", encoding="utf-8"
+    )
+    git("add", ".")
+    git("commit", "-qm", "pr docs change")
+    head = git("rev-parse", "HEAD")
+
+    verifier_path = str(staged / ".github/scripts/verify_owner_attestation.py")
+    probe_code = (
+        "import importlib.util, pathlib, sys; "
+        f"spec = importlib.util.spec_from_file_location('voa', {verifier_path!r}); "
+        "mod = importlib.util.module_from_spec(spec); "
+        "sys.modules['voa'] = mod; spec.loader.exec_module(mod); "
+        f"r1 = mod.load_rust_attestation(pathlib.Path.cwd(), {base_with_helper!r}); "
+        "assert r1.source is mod.RustAttestationLoadSource.TRUSTED_BASE_BLOB, r1; "
+        f"assert r1.module.can_use_rust_unchanged(pathlib.Path.cwd(), {base_with_helper!r}, {head!r}, rules_rev={base_with_helper!r}, targets=[{target!r}]) is False; "
+        f"r2 = mod.load_rust_attestation(pathlib.Path.cwd(), {base_no_helper!r}); "
+        "assert r2.source is mod.RustAttestationLoadSource.UNAVAILABLE and r2.module is None, r2"
+    )
+    res = run_captured(
+        [sys.executable, "-I", "-c", probe_code],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
 
 
 def test_ci_pre_and_ci_wire_owner_attestation_reason_output() -> None:

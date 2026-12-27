@@ -17,6 +17,7 @@ import sys
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import cast
 
@@ -175,6 +176,22 @@ def _git_stdout(repo: Path, *args: str) -> str | None:
     except OSError:
         return None
     return proc.stdout if proc.returncode == 0 else None
+
+
+def _git_succeeds(repo: Path, *args: str) -> bool:
+    try:
+        proc = run_captured(
+            ["git", "-c", "safe.directory=*", "--no-optional-locks", *args],
+            cwd=repo,
+            capture_stdout=True,
+            capture_stderr=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except OSError:
+        return False
+    return proc.returncode == 0
 
 
 def _declared_targets(repo: Path, *, rev: str | None = None) -> tuple[str, ...] | None:
@@ -395,26 +412,132 @@ def _verify_base_recursive(
     return False
 
 
+class BaseTrustKind(Enum):
+    """How `merge_base` was proven trustworthy for `rust/all/unchanged` (soldr#5557)."""
+
+    UNVERIFIED = "unverified"
+    CRYPTOGRAPHIC_TRAILERS = "cryptographic-trailers"
+    PROTECTED_DEFAULT_BRANCH = "protected-default-branch"
+
+
+@dataclass(frozen=True)
+class BaseVerification:
+    """Typed outcome of base-commit verification for `rust/all/unchanged`."""
+
+    trust: BaseTrustKind
+    base_sha: str | None = None
+    ref_name: str | None = None
+
+    @property
+    def verified(self) -> bool:
+        return self.trust is not BaseTrustKind.UNVERIFIED
+
+
+def _valid_remote_name(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned or "/" in cleaned or any(ch.isspace() for ch in cleaned):
+        return None
+    return cleaned
+
+
+def protected_default_branch_refs(
+    repo: Path, *, remote: str | None = None
+) -> tuple[str, ...]:
+    """Return candidate fetched remote default-branch refs (never local branches).
+
+    Includes `<remote>/HEAD`'s symbolic target (when pointing under
+    `refs/remotes/<remote>/`) and `refs/remotes/<remote>/main` for the
+    configured remote and `origin`.
+    """
+    remotes: list[str] = []
+    for candidate in (_valid_remote_name(remote), "origin"):
+        if candidate is not None and candidate not in remotes:
+            remotes.append(candidate)
+
+    refs: list[str] = []
+    for remote_name in remotes:
+        prefix = f"refs/remotes/{remote_name}/"
+        sym = _git_stdout(repo, "symbolic-ref", "--quiet", f"{prefix}HEAD")
+        if sym is not None:
+            resolved = sym.strip()
+            if resolved.startswith(prefix) and resolved not in refs:
+                refs.append(resolved)
+        main_ref = f"{prefix}main"
+        if main_ref not in refs:
+            refs.append(main_ref)
+    return tuple(refs)
+
+
+def _protected_default_branch_match(
+    repo: Path, sha: str, *, remote: str | None = None
+) -> str | None:
+    """Return the fetched protected default-branch ref containing `sha`, or None."""
+    for ref_name in protected_default_branch_refs(repo, remote=remote):
+        if _git_succeeds(
+            repo, "rev-parse", "--verify", "--quiet", f"{ref_name}^{{commit}}"
+        ) and _git_succeeds(repo, "merge-base", "--is-ancestor", sha, ref_name):
+            return ref_name
+    return None
+
+
+def verify_base_trust(
+    repo: Path,
+    base: str,
+    targets: Sequence[str],
+    *,
+    rules: RustLaneRules | None,
+    remote: str | None = None,
+) -> BaseVerification:
+    """Fail-closed verification that `base` is trusted for `rust/all/unchanged`.
+
+    Accepts either:
+    1. Valid tamper-evident `Ci-Attestation:` trailers on `base` (or its
+       verified merge/unchanged lineage) for every declared target, OR
+    2. Ancestry of a fetched protected default branch (e.g.
+       `refs/remotes/origin/main`), which repository rulesets protect even
+       when GitHub Merge Queue squash-merges rewrite tree/parents (soldr#5557).
+    """
+    if rules is None or not targets:
+        return BaseVerification(trust=BaseTrustKind.UNVERIFIED)
+    raw_sha = _git_stdout(repo, "rev-parse", "--verify", f"{base}^{{commit}}")
+    if raw_sha is None or not raw_sha.strip():
+        return BaseVerification(trust=BaseTrustKind.UNVERIFIED)
+    sha = raw_sha.strip()
+    required_targets = _required_rust_target_gates(targets)
+    if _verify_base_recursive(
+        repo,
+        sha,
+        required_targets,
+        rules,
+        _MAX_ANCESTOR_DEPTH,
+        set(),
+    ):
+        return BaseVerification(
+            trust=BaseTrustKind.CRYPTOGRAPHIC_TRAILERS, base_sha=sha
+        )
+    matched_ref = _protected_default_branch_match(repo, sha, remote=remote)
+    if matched_ref is not None:
+        return BaseVerification(
+            trust=BaseTrustKind.PROTECTED_DEFAULT_BRANCH,
+            base_sha=sha,
+            ref_name=matched_ref,
+        )
+    return BaseVerification(trust=BaseTrustKind.UNVERIFIED)
+
+
 def base_has_valid_rust_attestation(
     repo: Path,
     base: str,
     targets: Sequence[str],
     *,
     rules: RustLaneRules | None,
+    remote: str | None = None,
 ) -> bool:
-    """Fail-closed check that `base` (or its verified merge/unchanged lineage)
-    carries valid tamper-evident Rust attestations for every declared target."""
-    if rules is None or not targets:
-        return False
-    required_targets = _required_rust_target_gates(targets)
-    return _verify_base_recursive(
-        repo,
-        base,
-        required_targets,
-        rules,
-        _MAX_ANCESTOR_DEPTH,
-        set(),
-    )
+    """Fail-closed check that `base` is verified via cryptographic Rust
+    attestations or ancestry of a fetched protected default branch."""
+    return verify_base_trust(repo, base, targets, rules=rules, remote=remote).verified
 
 
 @dataclass(frozen=True)
@@ -423,12 +546,19 @@ class RustAttestEnvConfig:
 
     full_sweep: bool = False
     no_skip: bool = False
+    push_remote: str | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> RustAttestEnvConfig:
+        raw_remote = (
+            _env.get(EnvKey.SOLDR_PUSH_REMOTE, "")
+            if env is None
+            else env.get(EnvKey.SOLDR_PUSH_REMOTE.value, "")
+        )
         return cls(
             full_sweep=_env.flag(EnvKey.SOLDR_PUSH_RUST_LINT_FULL, env),
             no_skip=_env.flag(EnvKey.SOLDR_PUSH_RUST_LINT_NO_SKIP, env),
+            push_remote=_valid_remote_name(raw_remote),
         )
 
 
@@ -459,7 +589,7 @@ def can_use_rust_unchanged(
     env_config: RustAttestEnvConfig | None = None,
 ) -> bool:
     """True ONLY when 0 Rust/build/`include_str!` inputs changed AND `base` is
-    cryptographically verified (fail-closed on any missing/dirty/unverified state)."""
+    verified (fail-closed on any missing/dirty/unverified state)."""
     cfg = env_config if env_config is not None else RustAttestEnvConfig.from_env(env)
     if cfg.no_skip or cfg.full_sweep:
         return False
@@ -482,9 +612,13 @@ def can_use_rust_unchanged(
     paths = _direct_diff_paths(repo, merge_base_sha, head)
     if paths is None or any(is_rust_input(path, rules) for path in paths):
         return False
-    base_verified = base_has_valid_rust_attestation(
-        repo, merge_base_sha, resolved_targets, rules=rules
+    verification = verify_base_trust(
+        repo,
+        merge_base_sha,
+        resolved_targets,
+        rules=rules,
+        remote=cfg.push_remote,
     )
     return evaluate_rust_unchanged(
-        paths, rules, base_verified=base_verified, env_config=cfg
+        paths, rules, base_verified=verification.verified, env_config=cfg
     )

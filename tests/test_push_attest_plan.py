@@ -284,3 +284,166 @@ def test_run_lint_rust_unchanged_fast_path_skips_rust_targets(
     assert code == 0
     assert len(calls) == 1
     assert "--remote-only" not in calls[0]
+
+
+def test_soldr_supports_attest_plan_separates_stderr_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """soldr#5556 Bug B: stderr notices must never corrupt JSON parsing, and
+    invalid JSON, non-object JSON, non-zero exit, or missing required gates
+    must fail CLOSED (return False)."""
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    push_lint = load_script_module("ci/push_lint.py", "push_lint_probe_5556_test")
+    outcome = push_lint.AttestPlanProbeOutcome
+
+    new_compile_json = json.dumps(
+        {
+            "required_gates": [
+                "rust/x86_64-unknown-linux-gnu/clippy",
+                "rust/all/ci-static",
+                "python/all/py-policy",
+                "python/all/lint-stringly",
+            ],
+            "steps": [{"argv": ["uv", "run"]}],
+        }
+    )
+    new_unchanged_json = json.dumps(
+        {
+            "required_gates": [
+                "rust/all/unchanged",
+                "python/all/py-policy",
+                "python/all/lint-stringly",
+            ],
+            "steps": [{"argv": ["uv", "run"]}],
+        }
+    )
+    stale_0970_json = json.dumps(
+        {
+            "required_gates": [
+                "rust/x86_64-unknown-linux-gnu/clippy",
+                "python/all/py-policy",
+                "python/all/lint-stringly",
+            ],
+            "steps": [{"argv": ["uv", "run"]}],
+        }
+    )
+    missing_py_policy_json = json.dumps(
+        {
+            "required_gates": [
+                "rust/all/ci-static",
+                "python/all/ruff-check",
+            ],
+            "steps": [{"argv": ["uv", "run"]}],
+        }
+    )
+
+    always_found = lambda _prog: "/usr/bin/uv"  # noqa: E731
+    never_found = lambda _prog: None  # noqa: E731
+
+    # Pure probe outcomes:
+    assert (
+        push_lint.evaluate_attest_plan_probe(0, new_compile_json, which=always_found)
+        is outcome.SUPPORTED
+    )
+    assert (
+        push_lint.evaluate_attest_plan_probe(0, new_unchanged_json, which=always_found)
+        is outcome.SUPPORTED
+    )
+    assert (
+        push_lint.evaluate_attest_plan_probe(1, new_compile_json, which=always_found)
+        is outcome.EXECUTION_FAILED
+    )
+    assert (
+        push_lint.evaluate_attest_plan_probe(
+            0,
+            "soldr: delegating to newer global soldr v0.9.70\n" + new_compile_json,
+            which=always_found,
+        )
+        is outcome.INVALID_JSON
+    )
+    assert (
+        push_lint.evaluate_attest_plan_probe(0, "[]", which=always_found)
+        is outcome.INVALID_SCHEMA
+    )
+    assert (
+        push_lint.evaluate_attest_plan_probe(0, "{}", which=always_found)
+        is outcome.INVALID_SCHEMA
+    )
+    assert (
+        push_lint.evaluate_attest_plan_probe(0, stale_0970_json, which=always_found)
+        is outcome.MISSING_REQUIRED_GATES
+    )
+    assert (
+        push_lint.evaluate_attest_plan_probe(
+            0, missing_py_policy_json, which=always_found
+        )
+        is outcome.MISSING_REQUIRED_GATES
+    )
+    assert (
+        push_lint.evaluate_attest_plan_probe(0, new_compile_json, which=never_found)
+        is outcome.MISSING_PROGRAM
+    )
+
+    # Subprocess separation: stderr delegation banner never corrupts JSON stdout.
+    def make_fake_run(rc: int, stdout: str, stderr: str):
+        def _fake(
+            cmd: list[str],
+            *,
+            cwd: Path,
+            capture_stdout: bool,
+            capture_stderr: bool,
+            text: bool,
+            check: bool,
+            timeout: float,
+        ) -> SimpleNamespace:
+            assert cmd[:3] == ["soldr", "lint", "attest-plan"]
+            assert cwd == tmp_path
+            assert capture_stdout is True
+            assert capture_stderr is True
+            assert text is True
+            assert check is False
+            assert timeout > 0
+            return SimpleNamespace(returncode=rc, stdout=stdout, stderr=stderr)
+
+        return _fake
+
+    monkeypatch.setattr(push_lint.shutil, "which", always_found)
+    # New soldr with stderr delegation notice -> True.
+    monkeypatch.setattr(
+        push_lint,
+        "run_captured",
+        make_fake_run(
+            0,
+            new_compile_json,
+            "soldr: delegating to newer global soldr v0.9.71 at /usr/bin/soldr\n",
+        ),
+    )
+    assert push_lint.soldr_supports_attest_plan(tmp_path) is True
+
+    # Stale 0.9.70 soldr with stderr delegation notice -> False (fail closed).
+    monkeypatch.setattr(
+        push_lint,
+        "run_captured",
+        make_fake_run(
+            0,
+            stale_0970_json,
+            "soldr: delegating to newer global soldr v0.9.70 at /usr/bin/soldr\n",
+        ),
+    )
+    assert push_lint.soldr_supports_attest_plan(tmp_path) is False
+
+    # Corrupt JSON on stdout -> False (fail closed, never True).
+    monkeypatch.setattr(
+        push_lint,
+        "run_captured",
+        make_fake_run(0, "not-json{", ""),
+    )
+    assert push_lint.soldr_supports_attest_plan(tmp_path) is False
+
+    # Missing binary (OSError) -> False (fail closed).
+    def _missing(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        raise FileNotFoundError("soldr")
+
+    monkeypatch.setattr(push_lint, "run_captured", _missing)
+    assert push_lint.soldr_supports_attest_plan(tmp_path) is False
