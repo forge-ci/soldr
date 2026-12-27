@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -100,6 +101,18 @@ class BinaryRecord:
 
     name: str
     sha256: str
+
+
+class DebugInfoFormat(Enum):
+    PDB = "pdb"
+
+
+def parse_debug_info_format(raw: object) -> DebugInfoFormat | None:
+    if isinstance(raw, DebugInfoFormat):
+        return raw
+    if raw == "pdb":
+        return DebugInfoFormat.PDB
+    return None
 
 
 @dataclass(frozen=True)
@@ -267,7 +280,7 @@ def validate_release_manifest(  # noqa: C901
         raise RuntimeError("release manifest is missing soldr debug_info PDB entry")
     for entry in debug_info:
         name = entry.name
-        if entry.format != "pdb":
+        if parse_debug_info_format(entry.format) is not DebugInfoFormat.PDB:
             raise RuntimeError(
                 f"unsupported soldr debug_info format for {name}: {entry.format}"
             )

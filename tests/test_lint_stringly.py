@@ -103,12 +103,14 @@ def test_baseline_ratchet_catches_growth_and_staleness_and_base_raises() -> None
     assert shrunk.files == {"ci/a.py": {"STR001": 1}}
 
 
-def test_zero_tolerance_forbids_src_soldr_bench_and_str002_to_str005() -> None:
-    # RED: findings or baseline entries in src/soldr/, bench/, or STR002..STR005
-    # always fail, even when explicitly listed in the baseline.
+def test_zero_tolerance_forbids_src_soldr_bench_actions_and_str002_to_str005() -> None:
+    # RED: findings or baseline entries in src/soldr/, bench/, .github/actions/,
+    # or STR002..STR005 always fail, even when explicitly listed in the baseline.
     for path, rule in (
         ("src/soldr/__init__.py", "STR001"),
         ("bench/hit_counts.py", "STR001"),
+        (".github/actions/setup-soldr/ensure_soldr.py", "STR001"),
+        (".github/actions/setup-soldr/ensure_soldr.py", "OK"),
         ("ci/example.py", "STR002"),
         ("ci/example.py", "STR003"),
         ("ci/example.py", "STR004"),
@@ -121,6 +123,21 @@ def test_zero_tolerance_forbids_src_soldr_bench_and_str002_to_str005() -> None:
         assert len(res_baseline_only.violations) == 1, (path, rule, res_baseline_only)
         assert LINT.updated_baseline(table, table).files == {}
 
-    # GREEN: clean src/soldr/, bench/, and zero STR002..STR005 pass.
+    # GREEN: clean src/soldr/, bench/, .github/actions/, and zero STR002..STR005 pass.
     clean = LINT.CountsTable(files={"ci/example.py": {"STR001": 1}})
     assert LINT.check(clean, clean) == LINT.CheckResult(violations=(), stale=())
+
+
+def test_repo_baseline_has_no_github_actions_or_ci_str001_entries() -> None:
+    """soldr#5551: .github/actions/ is zero-tolerance and ci/ has 0 STR001 hits."""
+    baseline = LINT.load_baseline(
+        (REPO_ROOT / LINT.BASELINE_REL).read_text(encoding="utf-8")
+    )
+    actions_entries = [p for p in baseline.files if p.startswith(".github/actions/")]
+    assert actions_entries == []
+    ci_str001 = [
+        p
+        for p, rules in baseline.files.items()
+        if p.startswith("ci/") and rules.get("STR001", 0) > 0
+    ]
+    assert ci_str001 == []

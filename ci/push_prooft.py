@@ -232,7 +232,7 @@ def read_back(root: Path, sha: str, required: set[str], *, strict: bool) -> bool
     Lanes this run executed must leave a complete attestation: a lane that
     exits 0 yet stamps nothing is a failure, not a warning.
     """
-    strict = strict or _env.get(EnvKey.PUSH_REQUIRE_ATTESTATION) == "1"
+    strict = strict or _env.flag(EnvKey.PUSH_REQUIRE_ATTESTATION)
     try:
         return check_emitted(root, sha, required, strict=strict)
     except ValueError as exc:

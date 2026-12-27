@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable-next=wrong-import-position
 from crate_graph import (  # noqa: E402 -- script-relative import precedes this
     changed_paths,
+    parse_crate_path_member,
     workspace_crates,
 )
 
@@ -67,12 +68,15 @@ def skip_reason(root: Path, changed: list[str] | None) -> str | None:
     for path in changed:
         if _non_compile(path):
             continue
-        parts = path.split("/")
-        if len(parts) < 3 or parts[0] != "crates" or parts[1] not in crates:
+        crate_name = parse_crate_path_member(path, crates)
+        if crate_name is None:
             return None
-        if parts[1] == PLATFORM_CRATE or parts[-1] in TARGET_SENSITIVE_FILES:
+        if (
+            crate_name == PLATFORM_CRATE
+            or path.rsplit("/", 1)[-1] in TARGET_SENSITIVE_FILES
+        ):
             return None
-        touched.add(parts[1])
+        touched.add(crate_name)
     if not touched:
         return (
             "cross dylint: SKIPPED (soldr#3787) -- no change reaches a Rust compile "

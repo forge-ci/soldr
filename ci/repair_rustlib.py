@@ -28,6 +28,18 @@ class DoctorResult:
     corrupted: tuple[str, ...]
 
 
+def parse_doctor_corrupted_targets(stdout: str) -> tuple[str, ...]:
+    report = json.loads(stdout)
+    probes = report["probes"]
+    rustlib = next(probe for probe in probes if probe["name"] == "rustlib-integrity")
+    corrupted = rustlib["details"].get("corrupted_targets", [])
+    if not isinstance(corrupted, list) or not all(
+        isinstance(item, str) for item in corrupted
+    ):
+        raise ValueError("invalid corrupted_targets in toolchain doctor report")
+    return tuple(corrupted)
+
+
 def doctor() -> DoctorResult:
     with tempfile.TemporaryFile(mode="w+t") as stdout_file:
         with tempfile.TemporaryFile(mode="w+t") as stderr_file:
@@ -42,16 +54,7 @@ def doctor() -> DoctorResult:
             stdout = stdout_file.read()
             stderr = stderr_file.read()
     try:
-        report = json.loads(stdout)
-        probes = report["probes"]
-        rustlib = next(
-            probe for probe in probes if probe["name"] == "rustlib-integrity"
-        )
-        corrupted = rustlib["details"].get("corrupted_targets", [])
-        if not isinstance(corrupted, list) or not all(
-            isinstance(item, str) for item in corrupted
-        ):
-            raise ValueError("invalid corrupted_targets in toolchain doctor report")
+        corrupted = parse_doctor_corrupted_targets(stdout)
     except (
         json.JSONDecodeError,
         KeyError,
@@ -63,7 +66,7 @@ def doctor() -> DoctorResult:
             f"could not read soldr toolchain doctor report: {error}\n"
             f"stdout: {stdout}\nstderr: {stderr}"
         ) from error
-    return DoctorResult(process.returncode, tuple(corrupted))
+    return DoctorResult(process.returncode, corrupted)
 
 
 def main() -> int:

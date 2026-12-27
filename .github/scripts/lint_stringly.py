@@ -70,10 +70,11 @@ SCOPE = (
 )
 SKIP_PREFIXES = ("_vender/", "tests/")
 RULES = ("STR001", "STR002", "STR003", "STR004", "STR005", "OK")
-# soldr#5419: rules and shipped/bench trees burned down to 0 and locked
-# unconditionally against reintroduction (findings and baseline entries alike).
+# soldr#5419, soldr#5551: rules and shipped/bench/actions trees burned down
+# to 0 and locked unconditionally against reintroduction (findings and
+# baseline entries alike).
 ZERO_TOLERANCE_RULES = frozenset({"STR002", "STR003", "STR004", "STR005"})
-ZERO_TOLERANCE_PREFIXES = ("src/soldr/", "bench/")
+ZERO_TOLERANCE_PREFIXES = ("src/soldr/", "bench/", ".github/actions/")
 
 # EnvKey is the generated registry adapter whose `.value` is an env-var name,
 # not a closed-set domain tag.

@@ -25,6 +25,7 @@ import pathlib
 import re
 import sys
 import tempfile
+from enum import Enum
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
@@ -55,6 +56,42 @@ def find_reld_under(home: pathlib.Path) -> list[pathlib.Path]:
     return hits
 
 
+PROBE_CRATE_NAME = "reld-live-probe"
+
+
+class _CargoMessageReason(Enum):
+    COMPILER_ARTIFACT = "compiler-artifact"
+    OTHER = "other"
+
+
+class _ReldInvocationStatus(Enum):
+    SUCCESS = "success"
+    OTHER = "other"
+
+
+def parse_cargo_artifact_executable(message: object) -> pathlib.Path | None:
+    if not isinstance(message, dict):
+        return None
+    reason = (
+        _CargoMessageReason.COMPILER_ARTIFACT
+        if message.get("reason") == "compiler-artifact"
+        else _CargoMessageReason.OTHER
+    )
+    if (
+        reason is _CargoMessageReason.COMPILER_ARTIFACT
+        and message.get("target", {}).get("name") == PROBE_CRATE_NAME
+        and message.get("executable")
+    ):
+        return pathlib.Path(message["executable"])
+    return None
+
+
+def parse_reld_invocation_status(raw: object) -> _ReldInvocationStatus:
+    if raw == "success":
+        return _ReldInvocationStatus.SUCCESS
+    return _ReldInvocationStatus.OTHER
+
+
 def linked_executable(cargo_stdout: str) -> pathlib.Path | None:
     """The executable Cargo reports for the scratch crate, from its JSON messages.
 
@@ -67,13 +104,9 @@ def linked_executable(cargo_stdout: str) -> pathlib.Path | None:
             message = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if (
-            isinstance(message, dict)
-            and message.get("reason") == "compiler-artifact"
-            and message.get("target", {}).get("name") == "reld-live-probe"
-            and message.get("executable")
-        ):
-            return pathlib.Path(message["executable"])
+        executable = parse_cargo_artifact_executable(message)
+        if executable is not None:
+            return executable
     return None
 
 
@@ -84,7 +117,9 @@ def reld_linked_outputs(invocation_log: pathlib.Path) -> list[str]:
     names: list[str] = []
     for line in invocation_log.read_text(encoding="utf-8").splitlines():
         record = json.loads(line)
-        if record.get("status") == "success" and isinstance(record.get("output"), str):
+        if parse_reld_invocation_status(
+            record.get("status")
+        ) is _ReldInvocationStatus.SUCCESS and isinstance(record.get("output"), str):
             # reld records the path as the linker saw it; split on either
             # separator so a Windows path parses on any host.
             names.append(re.split(r"[\\/]", record["output"])[-1])

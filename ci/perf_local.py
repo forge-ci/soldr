@@ -770,12 +770,32 @@ def ensure_runner(runner: Runner, image_id: str) -> None:
     running = docker_output(
         ["inspect", "--format", "{{.State.Running}}", runner.container]
     )
-    if running != "true":
+    if not parse_docker_bool(running):
         subprocess.run(["docker", "start", runner.container], check=True)
     subprocess.run(
         ["docker", "exec", runner.container, "mkdir", "-p", "/target/tmp"],
         check=True,
     )
+
+
+def parse_docker_bool(raw: str) -> bool:
+    return raw.strip().lower() == "true"
+
+
+def parse_gitdir_common_dir(root: Path, gitdir_text: str) -> Path | None:
+    if not gitdir_text.startswith("gitdir:"):
+        return None
+    target = Path(gitdir_text[len("gitdir:") :].strip())
+    if not target.is_absolute():
+        target = (root / target).resolve()
+    if target.parent.name == "worktrees":
+        return target.parent.parent
+    return target
+
+
+# stringly: edge
+def _is_windows() -> bool:
+    return sys.platform == "win32"
 
 
 def docker_output(args: list[str]) -> str:
@@ -812,13 +832,9 @@ def git_common_dir(root: Path) -> Path:
             text = candidate.read_text(encoding="utf-8").strip()
         except OSError:
             return candidate
-        if text.startswith("gitdir:"):
-            target = Path(text[len("gitdir:") :].strip())
-            if not target.is_absolute():
-                target = (root / target).resolve()
-            if target.parent.name == "worktrees":
-                return target.parent.parent
-            return target
+        resolved = parse_gitdir_common_dir(root, text)
+        if resolved is not None:
+            return resolved
     return candidate
 
 
@@ -827,7 +843,7 @@ def runner_lock(source_root: Path) -> Iterator[None]:
     lock_path = git_common_dir(source_root) / "soldr-perf-local.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+b") as handle:
-        if sys.platform == "win32":
+        if _is_windows():
             # Both platform imports need `import-error` suppressed, and each
             # for the OTHER platform's benefit: msvcrt is unresolvable when
             # linting on Linux (as CI does), fcntl when linting on Windows.

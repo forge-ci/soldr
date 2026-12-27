@@ -9,6 +9,7 @@ import sys
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -91,9 +92,20 @@ def _sanitize_fragment(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-") or "default"
 
 
-def _is_empty_or_latest(value: str) -> bool:
+class _VersionRequest(Enum):
+    LATEST = "latest"
+    PINNED = "pinned"
+
+
+def parse_version_request(value: str) -> _VersionRequest:
     normalized = value.strip().lower()
-    return not normalized or normalized == "latest"
+    if not normalized or normalized == "latest":
+        return _VersionRequest.LATEST
+    return _VersionRequest.PINNED
+
+
+def _is_empty_or_latest(value: str) -> bool:
+    return parse_version_request(value) is _VersionRequest.LATEST
 
 
 def _normalize_release_tag(value: str) -> str:

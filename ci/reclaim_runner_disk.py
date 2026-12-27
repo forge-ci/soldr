@@ -22,6 +22,7 @@ import os
 import shutil
 import subprocess
 import sys
+from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -48,11 +49,26 @@ def free_gib(path: Path) -> float:
     return shutil.disk_usage(path).free / GIB
 
 
+class RunnerEnvironment(Enum):
+    GITHUB_HOSTED = "github-hosted"
+    SELF_HOSTED = "self-hosted"
+    OTHER = "other"
+
+
+def parse_runner_environment(raw: str | None) -> RunnerEnvironment:
+    if raw is None or raw == "github-hosted":
+        return RunnerEnvironment.GITHUB_HOSTED
+    if raw == "self-hosted":
+        return RunnerEnvironment.SELF_HOSTED
+    return RunnerEnvironment.OTHER
+
+
 def is_github_hosted_linux(env: dict[str, str]) -> bool:
     return (
         sys.platform.startswith("linux")
         and _env.flag(EnvKey.GITHUB_ACTIONS, env)
-        and env.get("RUNNER_ENVIRONMENT", "github-hosted") == "github-hosted"
+        and parse_runner_environment(env.get("RUNNER_ENVIRONMENT"))
+        is RunnerEnvironment.GITHUB_HOSTED
     )
 
 
