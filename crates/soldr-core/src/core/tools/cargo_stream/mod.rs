@@ -482,12 +482,21 @@ mod tests {
     #[test]
     fn streams_real_cargo_metadata_and_tree_on_single_thread_runtime() {
         block_on_single_thread(async {
-            let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-            let manifest_path = manifest_dir.join("Cargo.toml");
+            let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let manifest_path = tmp.path().join("Cargo.toml");
+            let src_dir = tmp.path().join("src");
+            std::fs::create_dir_all(&src_dir).unwrap();
+            std::fs::write(
+                &manifest_path,
+                "[package]\nname = \"soldr-async-stream-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )
+            .unwrap();
+            std::fs::write(src_dir.join("lib.rs"), "pub fn ok() -> u32 { 1 }\n").unwrap();
+
             let client = CargoStreamClient::with_options(
-                manifest_dir,
+                tmp.path(),
                 CargoStreamOptions {
-                    resolution: CargoResolutionMode::LockedOffline,
+                    resolution: CargoResolutionMode::Default,
                     ..CargoStreamOptions::default()
                 },
             );
@@ -498,7 +507,7 @@ mod tests {
                 .metadata_summary(Some(&manifest_path), true)
                 .await
                 .unwrap();
-            assert!(summary.package_count >= 1);
+            assert_eq!(summary.package_count, 1);
             assert!(!summary.workspace_members.is_empty());
 
             let mut stream = client
@@ -512,7 +521,9 @@ mod tests {
             let done = stream.finish().await.unwrap();
             assert!(done.status.success());
             assert_eq!(done.lines_emitted, lines.len());
-            assert!(lines.iter().any(|l| l.contains("soldr-core")));
+            assert!(lines
+                .iter()
+                .any(|l| l.contains("soldr-async-stream-fixture")));
         });
     }
 
