@@ -53,6 +53,7 @@ pub(crate) struct AttestPlanOptions {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PlanStepKind {
     RustCompile,
+    Format,
     Guard,
     PythonLint,
     PythonTest,
@@ -292,6 +293,7 @@ pub(crate) fn build_plan_with_decision(
                 &mut required_gates,
                 &mut proof_covered_gates,
             );
+            plan_steps::push_format_step(&mut steps, &mut required_gates);
             cross_dylint_skip_reason = skip_reason;
         }
     }
@@ -526,12 +528,23 @@ async fn execute_plan_steps(
         .iter()
         .filter(|s| s.kind == PlanStepKind::RustCompile)
         .collect();
-    let local_steps: Vec<AttestPlanStep> = plan
+    let mut local_steps: Vec<AttestPlanStep> = plan
         .steps
         .iter()
         .filter(|s| s.kind != PlanStepKind::RustCompile)
         .cloned()
         .collect();
+    // Format with this soldr, not whichever one `PATH` finds first.
+    if local_steps.iter().any(|s| s.kind == PlanStepKind::Format) {
+        let this_soldr = crate::current_soldr_binary()?.display().to_string();
+        for step in &mut local_steps {
+            if step.kind == PlanStepKind::Format {
+                if let Some(program) = step.argv.first_mut() {
+                    program.clone_from(&this_soldr);
+                }
+            }
+        }
+    }
     execute_with_local_steps(cwd.to_path_buf(), local_steps, async {
         if let Some(reason) = &plan.rust_unchanged_reason {
             eprintln!("soldr lint attest-plan: rust/all/unchanged ({reason})");
@@ -579,7 +592,7 @@ async fn execute_with_local_steps(
     }
     let (guards, python): (Vec<_>, Vec<_>) = local_steps
         .into_iter()
-        .partition(|step| step.kind == PlanStepKind::Guard);
+        .partition(|step| matches!(step.kind, PlanStepKind::Format | PlanStepKind::Guard));
     let guard_cwd = cwd.clone();
     let guards =
         kernal_api::rt::tokio::task::spawn_blocking(move || run_local_steps(&guard_cwd, &guards));

@@ -464,6 +464,27 @@ def run_lint(
     return 0
 
 
+def check_rustfmt() -> int:
+    """Run the format check that `rust/all/ci-static` covers (soldr#5261).
+
+    Checked here, and not only in the plan, because the installed soldr may
+    predate that step. A missing soldr fails closed.
+    """
+    try:
+        return subprocess.run(
+            ["soldr", "cargo", "fmt", "--all", "--", "--check"],
+            cwd=Path.cwd(),
+            check=False,
+        ).returncode
+    except FileNotFoundError:
+        print(
+            "push lint: soldr is not on PATH, so rustfmt cannot run; "
+            "nothing is attested",
+            file=sys.stderr,
+        )
+        return 127
+
+
 def main() -> int:
     prooft = importlib.import_module("prooft")
     runner = importlib.import_module("prooft.runner")
@@ -482,6 +503,10 @@ def main() -> int:
         Path.cwd(), base, head.sha, check_clean=True
     )
     start = time.monotonic()
+    if not rust_unchanged:
+        status = check_rustfmt()
+        if status:
+            return status
     status = run_lint(base, changed, rust_unchanged=rust_unchanged)
     if status:
         return status
