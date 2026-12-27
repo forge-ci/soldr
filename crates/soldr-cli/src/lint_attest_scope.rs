@@ -863,7 +863,14 @@ async fn resolve_merge_base(
     None
 }
 
-async fn kernal_api_changed_in_workspace_async(root: &Path) -> bool {
+/// Diff-based `_vender/kernal-api/` change detection for `soldr lint`
+/// (soldr#5558).
+///
+/// Covers committed branch changes, staged/unstaged edits, and untracked
+/// non-ignored files under `_vender/kernal-api/`. Returns `false` when
+/// `_vender/kernal-api/Cargo.toml` does not exist; fails closed to `true`
+/// whenever git diff / base resolution is unavailable.
+pub(crate) async fn kernal_api_changed_in_workspace(root: &Path) -> bool {
     if !root.join(KERNAL_API_PREFIX).join("Cargo.toml").is_file() {
         return false;
     }
@@ -887,22 +894,7 @@ async fn kernal_api_changed_in_workspace_async(root: &Path) -> bool {
     !untracked.is_empty()
 }
 
-/// Diff-based `_vender/kernal-api/` change detection for `soldr lint`
-/// (soldr#5558).
-///
-/// Covers committed branch changes, staged/unstaged edits, and untracked
-/// non-ignored files under `_vender/kernal-api/`. Returns `false` when
-/// `_vender/kernal-api/Cargo.toml` does not exist; fails closed to `true`
-/// whenever git diff / base resolution is unavailable.
-pub(crate) fn kernal_api_changed_in_workspace(root: &Path) -> bool {
-    crate::cli_runtime::drive_sync(
-        kernal_api_changed_in_workspace_async(root),
-        crate::platform::wait::PROBE,
-    )
-    .unwrap_or(true)
-}
-
-async fn decide_rust_plan_async(
+pub(crate) async fn decide_rust_plan_async(
     root: &Path,
     base_ref: Option<&str>,
     targets: &[String],
@@ -948,6 +940,7 @@ async fn decide_rust_plan_async(
     decide_rust_plan_from_inputs(root, &changed, rules.as_ref(), verified_base, &env_cfg)
 }
 
+#[cfg(test)]
 pub(crate) fn decide_rust_plan(
     root: &Path,
     base_ref: Option<&str>,

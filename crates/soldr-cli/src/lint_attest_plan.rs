@@ -179,7 +179,7 @@ fn parse_format(value: &str) -> Result<bool, SoldrError> {
 }
 
 /// Construct the canonical ordered attestation plan for a workspace root.
-pub(crate) fn build_plan(
+pub(crate) async fn build_plan(
     root: &Path,
     host: &str,
     opts: &AttestPlanOptions,
@@ -187,7 +187,8 @@ pub(crate) fn build_plan(
     let ordered = resolve_ordered_targets(root, host)?;
     let env_cfg = scope::AttestPlanEnvConfig::from_env();
     let full_sweep = env_cfg.full_sweep;
-    let decision = scope::decide_rust_plan(root, opts.base_ref.as_deref(), &ordered, env_cfg);
+    let decision =
+        scope::decide_rust_plan_async(root, opts.base_ref.as_deref(), &ordered, env_cfg).await;
     build_plan_with_decision(root, host, opts, ordered, full_sweep, decision)
 }
 
@@ -485,7 +486,7 @@ pub(crate) async fn run(
     let cwd = std::env::current_dir()
         .map_err(|e| SoldrError::Other(format!("lint attest-plan: cwd: {e}")))?;
     let host = crate::pyo3_detect::host_triple().to_owned();
-    let plan = build_plan(&cwd, &host, &opts)?;
+    let plan = build_plan(&cwd, &host, &opts).await?;
 
     if opts.explain_plan {
         return print_explain_plan(&plan, opts.json);

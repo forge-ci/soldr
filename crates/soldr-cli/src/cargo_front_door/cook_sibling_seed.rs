@@ -77,15 +77,14 @@ struct UnitCandidate {
 }
 
 /// Discover sibling git worktrees for `workspace_root` via `git worktree list --porcelain`.
-pub fn discover_sibling_worktrees(workspace_root: &Path) -> Result<Vec<PathBuf>, SoldrError> {
+pub async fn discover_sibling_worktrees(workspace_root: &Path) -> Result<Vec<PathBuf>, SoldrError> {
     let git = crate::core::tools::git::Git::with_deadline(
         workspace_root,
         crate::core::tools::git::ProbeDeadline::Attestation,
     );
-    let listed = crate::cli_runtime::drive_sync(git.worktree_roots(), crate::platform::wait::PROBE)
-        .map_err(|err| SoldrError::CommandFailed {
-            message: format!("git worktree list timed out: {err}"),
-        })?
+    let listed = git
+        .worktree_roots()
+        .await
         .map_err(|err| SoldrError::CommandFailed {
             message: format!("git worktree list failed: {err}"),
         })?;

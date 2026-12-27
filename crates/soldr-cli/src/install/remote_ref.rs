@@ -8,7 +8,10 @@ use super::refs::Ref;
 /// via `git ls-remote`. A `Ref::Rev` already names a commit and is returned
 /// as-is. The result keys the source cache, so a moved branch, tag or HEAD
 /// lands in a fresh entry instead of reusing the first commit ever cloned.
-pub(crate) fn resolve_remote_sha(clone_url: &str, git_ref: &Ref) -> Result<String, SoldrError> {
+pub(crate) async fn resolve_remote_sha(
+    clone_url: &str,
+    git_ref: &Ref,
+) -> Result<String, SoldrError> {
     let (pattern, wanted): (String, Vec<String>) = match git_ref {
         Ref::Rev(r) => return Ok(r.clone()),
         Ref::Head => ("HEAD".into(), vec!["HEAD".into()]),
@@ -19,16 +22,11 @@ pub(crate) fn resolve_remote_sha(clone_url: &str, git_ref: &Ref) -> Result<Strin
             vec![format!("refs/tags/{t}^{{}}"), format!("refs/tags/{t}")],
         ),
     };
-    let rows = crate::cli_runtime::drive_sync(
-        crate::core::tools::git::ls_remote(clone_url, &pattern),
-        crate::platform::wait::NETWORK_PROBE,
-    )
-    .map_err(|err| SoldrError::CommandFailed {
-        message: format!("install: git ls-remote {clone_url} {pattern} timed out: {err}"),
-    })?
-    .map_err(|err| SoldrError::CommandFailed {
-        message: format!("install: git ls-remote {clone_url} {pattern} failed: {err}"),
-    })?;
+    let rows = crate::core::tools::git::ls_remote(clone_url, &pattern)
+        .await
+        .map_err(|err| SoldrError::CommandFailed {
+            message: format!("install: git ls-remote {clone_url} {pattern} failed: {err}"),
+        })?;
     wanted
         .iter()
         .find_map(|name| {
@@ -112,8 +110,8 @@ mod tests {
 
     /// soldr#3691: a second install after upstream moves must use the new
     /// commit, and the cache key must be the real sha.
-    #[test]
-    fn new_upstream_commit_is_used_on_reinstall() {
+    #[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+    async fn new_upstream_commit_is_used_on_reinstall() {
         let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
         let work = tmp.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
@@ -132,28 +130,31 @@ mod tests {
         paths.ensure_dirs().unwrap();
 
         let install = |git_ref: Ref| {
-            let sha = resolve_remote_sha(&url, &git_ref).expect("resolve");
-            let checkout = crate::cli_runtime::drive_sync(
-                acquire_shallow_clone(&paths, &resolved(git_ref, sha.clone()), &url),
-                crate::platform::wait::NETWORK_PROBE,
-            )
-            .expect("drive")
-            .expect("clone");
-            (sha, git(&checkout, &["rev-parse", "HEAD"]))
+            let url = url.clone();
+            let paths = paths.clone();
+            async move {
+                let sha = resolve_remote_sha(&url, &git_ref).await.expect("resolve");
+                let checkout = acquire_shallow_clone(&paths, &resolved(git_ref, sha.clone()), &url)
+                    .await
+                    .expect("clone");
+                (sha, git(&checkout, &["rev-parse", "HEAD"]))
+            }
         };
 
-        assert_eq!(install(Ref::Head), (first.clone(), first.clone()));
+        assert_eq!(install(Ref::Head).await, (first.clone(), first.clone()));
         assert_eq!(
-            install(Ref::Tag("v1".into())),
+            install(Ref::Tag("v1".into())).await,
             (first.clone(), first.clone())
         );
 
         let second = commit(&work, "two.txt");
         git(&work, &["push", "-q", bare_s, "main"]);
 
-        assert_eq!(install(Ref::Head), (second.clone(), second.clone()));
-        let branch = install(Ref::Branch("main".into()));
+        assert_eq!(install(Ref::Head).await, (second.clone(), second.clone()));
+        let branch = install(Ref::Branch("main".into())).await;
         assert_eq!(branch, (second.clone(), second.clone()));
-        assert!(resolve_remote_sha(&url, &Ref::Branch("nope".into())).is_err());
+        assert!(resolve_remote_sha(&url, &Ref::Branch("nope".into()))
+            .await
+            .is_err());
     }
 }

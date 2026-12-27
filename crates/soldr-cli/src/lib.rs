@@ -157,6 +157,7 @@ pub mod broker_spawn;
 /// plumbing after the cache service moved in-process.
 pub(crate) mod build_cache_session;
 pub mod build_from_source_cmd;
+#[cfg(test)]
 pub(crate) mod cli_runtime;
 /// soldr#1790 — always-on hierarchical per-build XML log
 /// (`<soldr root>/logs/builds/<timestamp>-<cwd-slug>.xml`). See the

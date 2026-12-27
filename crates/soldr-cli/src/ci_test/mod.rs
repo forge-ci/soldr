@@ -68,7 +68,7 @@ pub(crate) async fn run(
         return Ok(0);
     }
     let mut code = if invocation.scope.has_test_filter() && !plan.no_run {
-        execute::run_filtered_subset(&plan, policy)?
+        execute::run_filtered_subset(&plan, policy).await?
     } else {
         execute::run(&plan, policy).await?
     };

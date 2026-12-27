@@ -547,7 +547,7 @@ pub(crate) async fn run_cook(args: &[String], cache_enabled: bool) -> Result<i32
         eprintln!(
             "soldr cook: cook-index pack skipped (--no-index / {COOK_INDEX_ENV_VAR}=0, soldr#3499)"
         );
-    } else if let Err(err) = index_cooked_artifact(&ctx, &parsed, compile_duration_ms) {
+    } else if let Err(err) = index_cooked_artifact(&ctx, &parsed, compile_duration_ms).await {
         eprintln!("{} {err}", yellow_warning_prefix());
     }
 
@@ -663,7 +663,7 @@ fn resolve_target_triple(manifest_dir: &Path, args: &CookArgs) -> Option<String>
 /// shared `~/.soldr/cache/cook/` (issue #577) and register the
 /// artifact with the daemon via `CookRecord`. Best-effort: a failure
 /// here surfaces as a warning but never fails the cook command.
-fn index_cooked_artifact(
+async fn index_cooked_artifact(
     ctx: &CookContext,
     args: &CookArgs,
     compile_duration_ms: u64,
@@ -676,10 +676,11 @@ fn index_cooked_artifact(
         compile_duration_ms,
         cook_archive::pack_cook_archive,
     )
+    .await
 }
 
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
-fn index_cooked_artifact_with_packer<F>(
+async fn index_cooked_artifact_with_packer<F>(
     ctx: &CookContext,
     args: &CookArgs,
     paths: &SoldrPaths,
@@ -699,16 +700,10 @@ where
         return Ok(());
     }
     let has_git = find_git_worktree_root(&ctx.manifest_dir).is_some();
-    let (lock_tracked, lock_gitignored) = crate::cli_runtime::drive_sync(
-        async {
-            kernal_api::rt::tokio::join!(
-                cargo_lock_is_tracked(&ctx.manifest_dir),
-                cargo_lock_is_gitignored(&ctx.manifest_dir),
-            )
-        },
-        crate::platform::wait::PROBE,
-    )
-    .unwrap_or((false, false));
+    let (lock_tracked, lock_gitignored) = kernal_api::rt::tokio::join!(
+        cargo_lock_is_tracked(&ctx.manifest_dir),
+        cargo_lock_is_gitignored(&ctx.manifest_dir),
+    );
 
     if !lock_tracked {
         // Includes both "no .git/" and "git but file untracked".
@@ -762,16 +757,10 @@ where
                 "soldr cook: could not compute recipe hash proxy (Cargo.lock unreadable?)".into(),
             )
         })?;
-    let (origin, branch_name) = crate::cli_runtime::drive_sync(
-        async {
-            kernal_api::rt::tokio::join!(
-                origin_url(&ctx.manifest_dir),
-                current_branch_name(&ctx.manifest_dir),
-            )
-        },
-        crate::platform::wait::PROBE,
-    )
-    .unwrap_or((None, None));
+    let (origin, branch_name) = kernal_api::rt::tokio::join!(
+        origin_url(&ctx.manifest_dir),
+        current_branch_name(&ctx.manifest_dir),
+    );
     let profile =
         crate::cargo_front_door::cook_hydrate::cook_index_profile_name(resolve_profile_name(args))
             .to_string();

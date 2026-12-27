@@ -377,9 +377,9 @@ fn an_unknown_target_names_the_lint_surface_exactly_once() {
     assert!(!message.contains("soldr build"), "{message}");
 }
 
-#[test]
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
 #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
-fn canonical_lint_clippy_argv_equals_the_front_door_command() {
+async fn canonical_lint_clippy_argv_equals_the_front_door_command() {
     use crate::cargo_front_door::canonical::{command, CompilingVerb};
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     for selection in [
@@ -389,7 +389,7 @@ fn canonical_lint_clippy_argv_equals_the_front_door_command() {
         std::fs::write(dir.path().join("Cargo.toml"), format!("[workspace.metadata.soldr.cargo]\n{selection}\nclippy-args = ['-W', 'clippy::all']")).unwrap();
         let (profile, _) = crate::cargo_metadata_canonical::profile_from(dir.path()).unwrap().unwrap();
         let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
-        let steps = plan.rust_plan_from(dir.path(), true, &[]).unwrap();
+        let steps = plan.rust_plan_from(dir.path(), true, &[]).await.unwrap();
         let clippy = steps.iter().find_map(|step| match step {
             PlannedStep::Cargo { label, args } if label == "clippy" => Some(args),
             _ => None,
@@ -400,12 +400,12 @@ fn canonical_lint_clippy_argv_equals_the_front_door_command() {
     }
 }
 
-#[test]
-fn canonical_lint_without_profile_keeps_historical_argv() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn canonical_lint_without_profile_keeps_historical_argv() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
     let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
-    let steps = plan.rust_plan_from(dir.path(), false, &[]).unwrap();
+    let steps = plan.rust_plan_from(dir.path(), false, &[]).await.unwrap();
     assert!(matches!(&steps[1], PlannedStep::Cargo { args, .. }
         if args == &strings(&["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"])));
 }
@@ -459,8 +459,8 @@ fn lint_ci_deprecation_names_the_exact_replacement() {
     );
 }
 
-#[test]
-fn declarative_dylint_targets_scopes_dylint_while_keeping_clippy_all_targets() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn declarative_dylint_targets_scopes_dylint_while_keeping_clippy_all_targets() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         dir.path().join("Cargo.toml"),
@@ -468,7 +468,7 @@ fn declarative_dylint_targets_scopes_dylint_while_keeping_clippy_all_targets() {
     )
     .unwrap();
     let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
-    let steps = plan.rust_plan_from(dir.path(), false, &[]).unwrap();
+    let steps = plan.rust_plan_from(dir.path(), false, &[]).await.unwrap();
     assert_eq!(
         steps,
         vec![
@@ -496,7 +496,10 @@ fn declarative_dylint_targets_scopes_dylint_while_keeping_clippy_all_targets() {
 
     // Explicit CLI target selectors win over declarative dylint_targets.
     let cli_scoped = LintPlan::parse(&strings(&["rust", "--check", "--tests"])).unwrap();
-    let steps = cli_scoped.rust_plan_from(dir.path(), false, &[]).unwrap();
+    let steps = cli_scoped
+        .rust_plan_from(dir.path(), false, &[])
+        .await
+        .unwrap();
     let PlannedStep::Cargo { args, .. } = &steps[2] else {
         panic!("expected dylint step");
     };
@@ -506,8 +509,8 @@ fn declarative_dylint_targets_scopes_dylint_while_keeping_clippy_all_targets() {
     );
 }
 
-#[test]
-fn declarative_dylint_targets_overrides_canonical_profile_breadth_for_dylint_only() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn declarative_dylint_targets_overrides_canonical_profile_breadth_for_dylint_only() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         dir.path().join("Cargo.toml"),
@@ -520,7 +523,7 @@ fn declarative_dylint_targets_overrides_canonical_profile_breadth_for_dylint_onl
     )
     .unwrap();
     let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
-    let steps = plan.rust_plan_from(dir.path(), false, &[]).unwrap();
+    let steps = plan.rust_plan_from(dir.path(), false, &[]).await.unwrap();
     let PlannedStep::Cargo {
         args: clippy_args, ..
     } = &steps[1]
@@ -547,8 +550,8 @@ fn declarative_dylint_targets_overrides_canonical_profile_breadth_for_dylint_onl
     );
 }
 
-#[test]
-fn worker_lint_plan_skips_repo_extras_while_client_splits_them() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn worker_lint_plan_skips_repo_extras_while_client_splits_them() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     std::fs::write(
         dir.path().join("Cargo.toml"),
@@ -558,6 +561,7 @@ fn worker_lint_plan_skips_repo_extras_while_client_splits_them() {
     let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
     let worker_steps = plan
         .rust_plan_from_with_extras(dir.path(), false, &[], false)
+        .await
         .unwrap();
     assert_eq!(worker_steps.len(), 2);
     assert!(worker_steps
@@ -721,7 +725,12 @@ fn issue_5484_lint_rust_never_plans_shellcheck_or_walks_parent_git_root() {
 
     let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
     assert_eq!(plan.mode, LintMode::Rust);
-    let steps = plan.rust_plan_from(&workspace, false, &[]).unwrap();
+    let steps = crate::cli_runtime::drive_sync(
+        plan.rust_plan_from(&workspace, false, &[]),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive")
+    .unwrap();
     assert_eq!(
         steps,
         vec![
@@ -871,9 +880,12 @@ fn issue_5558_orthogonal_batched_activates_with_default_canonical_profile() {
     let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
 
     for include_extras in [false, true] {
-        let steps = plan
-            .rust_plan_from_with_extras(dir.path(), false, &cross, include_extras)
-            .unwrap();
+        let steps = crate::cli_runtime::drive_sync(
+            plan.rust_plan_from_with_extras(dir.path(), false, &cross, include_extras),
+            crate::platform::wait::PROBE,
+        )
+        .expect("drive")
+        .unwrap();
         let (label, args) = find_cargo_step(&steps, "aarch64-pc-windows-msvc")
             .expect("must emit orthogonal platform step");
         assert!(
@@ -908,9 +920,12 @@ fn issue_5558_orthogonal_batched_activates_with_default_canonical_profile() {
     )
     .unwrap();
     for include_extras in [false, true] {
-        let steps = plan
-            .rust_plan_from_with_extras(dir.path(), false, &cross, include_extras)
-            .unwrap();
+        let steps = crate::cli_runtime::drive_sync(
+            plan.rust_plan_from_with_extras(dir.path(), false, &cross, include_extras),
+            crate::platform::wait::PROBE,
+        )
+        .expect("drive")
+        .unwrap();
         let (_, args) = find_cargo_step(&steps, "aarch64-pc-windows-msvc")
             .expect("orthogonal secondary target step");
         assert!(args.contains(&"soldr-platform".to_string()), "{args:?}");
@@ -925,9 +940,12 @@ fn issue_5558_orthogonal_batched_activates_with_default_canonical_profile() {
         "pub fn changed() {}\n",
     )
     .unwrap();
-    let steps = plan
-        .rust_plan_from_with_extras(dir.path(), false, &cross, true)
-        .unwrap();
+    let steps = crate::cli_runtime::drive_sync(
+        plan.rust_plan_from_with_extras(dir.path(), false, &cross, true),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive")
+    .unwrap();
     let (_, args) = find_cargo_step(&steps, "aarch64-pc-windows-msvc")
         .expect("orthogonal secondary target step");
     assert!(
@@ -948,9 +966,12 @@ fn issue_5558_full_flag_env_and_non_default_canonical_profile_stay_standard() {
     let cross = nine_cross_targets_for_host();
 
     let full_plan = LintPlan::parse(&strings(&["rust", "--check", "--full"])).unwrap();
-    let full_steps = full_plan
-        .rust_plan_from_with_extras(dir.path(), false, &cross, true)
-        .unwrap();
+    let full_steps = crate::cli_runtime::drive_sync(
+        full_plan.rust_plan_from_with_extras(dir.path(), false, &cross, true),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive")
+    .unwrap();
     let (_, full_win_arm) = find_cargo_step(&full_steps, "clippy --target aarch64-pc-windows-msvc")
         .expect("--full must emit per-target clippy");
     assert!(
@@ -961,9 +982,12 @@ fn issue_5558_full_flag_env_and_non_default_canonical_profile_stay_standard() {
 
     let plan = LintPlan::parse(&strings(&["rust", "--check"])).unwrap();
     let _full_on = crate::EnvVarGuard::set(crate::core::EnvKey::SoldrPushRustLintFull, "1");
-    let env_full_steps = plan
-        .rust_plan_from_with_extras(dir.path(), false, &cross, false)
-        .unwrap();
+    let env_full_steps = crate::cli_runtime::drive_sync(
+        plan.rust_plan_from_with_extras(dir.path(), false, &cross, false),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive")
+    .unwrap();
     let (_, env_full_win_arm) =
         find_cargo_step(&env_full_steps, "clippy --target aarch64-pc-windows-msvc")
             .expect("SOLDR_PUSH_RUST_LINT_FULL=1 must emit per-target clippy");
@@ -979,9 +1003,12 @@ fn issue_5558_full_flag_env_and_non_default_canonical_profile_stay_standard() {
         "[workspace.metadata.soldr.cargo]\nfeatures = 'all'\nclippy-args = ['-W', 'clippy::all']",
         false,
     );
-    let custom_steps = plan
-        .rust_plan_from_with_extras(custom_dir.path(), false, &cross, false)
-        .unwrap();
+    let custom_steps = crate::cli_runtime::drive_sync(
+        plan.rust_plan_from_with_extras(custom_dir.path(), false, &cross, false),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive")
+    .unwrap();
     let (_, custom_win_arm) =
         find_cargo_step(&custom_steps, "clippy --target aarch64-pc-windows-msvc")
             .expect("non-default canonical profile must preserve Standard clippy");

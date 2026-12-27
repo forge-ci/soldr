@@ -307,15 +307,16 @@ impl LintPlan {
     /// order (all of them when `[workspace.metadata.soldr.lint]` is absent),
     /// then the declared `extra` repo commands. Invalid metadata and missing
     /// extra tools fail here, before any step runs.
-    fn rust_plan(
+    async fn rust_plan(
         &self,
         all_features: bool,
         cross_targets: &[String],
     ) -> Result<Vec<PlannedStep>, SoldrError> {
         self.rust_plan_from(&self.manifest_scope_dir()?, all_features, cross_targets)
+            .await
     }
 
-    fn rust_plan_from(
+    async fn rust_plan_from(
         &self,
         start: &std::path::Path,
         all_features: bool,
@@ -323,9 +324,10 @@ impl LintPlan {
     ) -> Result<Vec<PlannedStep>, SoldrError> {
         let include_extras = !crate::core::flag(crate::remote_build::auto::WORKER_BUILD_ENV);
         self.rust_plan_from_with_extras(start, all_features, cross_targets, include_extras)
+            .await
     }
 
-    fn rust_plan_from_with_extras(
+    async fn rust_plan_from_with_extras(
         &self,
         start: &std::path::Path,
         all_features: bool,
@@ -361,7 +363,7 @@ impl LintPlan {
             && root.is_none()
             && !start.is_file()
             && crate::cargo_metadata_soldr::find_cargo_toml(start).is_none()
-            && !lint_shell::shell_files(&python_root).is_empty();
+            && !lint_shell::shell_files(&python_root).await.is_empty();
         let non_cargo_repo = !rust_only
             && (shell_only || (root.is_none() && python_root.join("pyproject.toml").is_file()));
         let ws_root = root
@@ -386,7 +388,7 @@ impl LintPlan {
                 cross_targets,
                 dylint_targets: config.dylint_targets.as_deref(),
             };
-            resolve_builtin_rust_steps(start, ws_root, &input, include_extras)?
+            resolve_builtin_rust_steps(start, ws_root, &input, include_extras).await?
         };
         let mut plan = Vec::new();
         append_configured_steps(
@@ -397,46 +399,58 @@ impl LintPlan {
             &python_root,
             self.mode,
             self.python,
-        )?;
+        )
+        .await?;
         if include_extras {
             let extra_root = root
                 .as_ref()
                 .map(crate::core::WorkspaceRoot::as_path)
                 .unwrap_or(&python_root);
-            if python_only {
-                if config.steps.contains(&LintStep::Python)
-                    && lint_python::enabled(&python_root, &config)
-                {
-                    let extras = config
-                        .extra
-                        .iter()
-                        .filter(|command| {
-                            lint_python::invokes(command, "ruff")
-                                || lint_python::invokes(command, "basedpyright")
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    plan.extend(
-                        lint_steps::plan_extras(&extras, extra_root)?
-                            .into_iter()
-                            .map(|step| match step {
-                                PlannedStep::Extra(extra) => PlannedStep::Python(extra),
-                                PlannedStep::Cargo { .. }
-                                | PlannedStep::Python(_)
-                                | PlannedStep::Check(_) => step,
-                            }),
-                    );
-                }
-            } else {
-                plan.extend(lint_steps::plan_extras(&config.extra, extra_root)?);
-                plan.extend(crate::lint_checks::plan_checks(
-                    &config.checks,
-                    extra_root,
-                    self.python.fix,
-                )?);
-            }
+            self.append_repo_extras(&mut plan, &config, &python_root, extra_root, python_only)?;
         }
         crate::lint_checks::filter_steps(plan, &self.check_filter)
+    }
+
+    fn append_repo_extras(
+        &self,
+        plan: &mut Vec<PlannedStep>,
+        config: &crate::cargo_metadata_soldr::LintConfig,
+        python_root: &std::path::Path,
+        extra_root: &std::path::Path,
+        python_only: bool,
+    ) -> Result<(), SoldrError> {
+        if python_only {
+            if config.steps.contains(&LintStep::Python) && lint_python::enabled(python_root, config)
+            {
+                let extras = config
+                    .extra
+                    .iter()
+                    .filter(|command| {
+                        lint_python::invokes(command, "ruff")
+                            || lint_python::invokes(command, "basedpyright")
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                plan.extend(
+                    lint_steps::plan_extras(&extras, extra_root)?
+                        .into_iter()
+                        .map(|step| match step {
+                            PlannedStep::Extra(extra) => PlannedStep::Python(extra),
+                            PlannedStep::Cargo { .. }
+                            | PlannedStep::Python(_)
+                            | PlannedStep::Check(_) => step,
+                        }),
+                );
+            }
+        } else {
+            plan.extend(lint_steps::plan_extras(&config.extra, extra_root)?);
+            plan.extend(crate::lint_checks::plan_checks(
+                &config.checks,
+                extra_root,
+                self.python.fix,
+            )?);
+        }
+        Ok(())
     }
 
     fn dependency_steps(&self) -> Result<Vec<Vec<String>>, SoldrError> {
@@ -551,10 +565,13 @@ pub(crate) fn ci_policy_gate(
     Ok(code)
 }
 
-pub(crate) fn attestation_plan(root: &std::path::Path) -> Result<Vec<PlannedStep>, SoldrError> {
+pub(crate) async fn attestation_plan(
+    root: &std::path::Path,
+) -> Result<Vec<PlannedStep>, SoldrError> {
     let plan = LintPlan::parse(&["--check".into()])?;
     let targets = crate::cargo_metadata_soldr::declared_targets_from(root)?;
     plan.rust_plan_from(root, false, &resolve_target_triples(&targets)?)
+        .await
 }
 
 /// soldr#5159: `lint <suite> --help` must not reach the policy scan.
@@ -588,7 +605,7 @@ async fn run_remote_only_lint_mode(
     all_targets.extend(cross_targets.iter().cloned());
     let effective_cross_dylint = if plan.cross_dylint {
         let env_cfg = attest_plan::scope::AttestPlanEnvConfig::from_env();
-        match attest_plan::scope::decide_rust_plan(cwd, None, &all_targets, env_cfg) {
+        match attest_plan::scope::decide_rust_plan_async(cwd, None, &all_targets, env_cfg).await {
             attest_plan::scope::RustPlanDecision::Compile {
                 cross_dylint_skip_reason: Some(reason),
                 ..
@@ -654,7 +671,7 @@ pub(crate) async fn run_lint(
             if crate::remote_build::auto::remote_only::remote_only_requested(plan.remote_only) {
                 return run_remote_only_lint_mode(&cwd, args, &plan, &cross_targets, policy).await;
             }
-            let mut steps = plan.rust_plan(false, &cross_targets)?;
+            let mut steps = plan.rust_plan(false, &cross_targets).await?;
             if cargo_front_door::porcelain_lint::requested() {
                 // soldr#3958: one folded summary for the whole plan.
                 return lint_steps::run_porcelain(steps, policy);
@@ -665,7 +682,7 @@ pub(crate) async fn run_lint(
             lint_steps::run_planned_steps(steps, policy).await
         }
         LintMode::Python => {
-            let steps = plan.rust_plan(false, &[])?;
+            let steps = plan.rust_plan(false, &[]).await?;
             if cargo_front_door::porcelain_lint::requested() {
                 return lint_steps::run_porcelain(steps, policy);
             }
@@ -684,8 +701,9 @@ pub(crate) async fn run_lint(
             }
             // soldr#3378: resolved (and validated) before any compile starts.
             let cross_targets = plan.resolve_cross_targets()?;
-            let code = lint_steps::run_planned_steps(plan.rust_plan(true, &cross_targets)?, policy)
-                .await?;
+            let code =
+                lint_steps::run_planned_steps(plan.rust_plan(true, &cross_targets).await?, policy)
+                    .await?;
             if code != 0 {
                 return Ok(code);
             }

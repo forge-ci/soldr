@@ -793,7 +793,7 @@ async fn run_gc_subcommand(subcommand: GcSubcommand) -> Result<(), SoldrError> {
             }
             Ok(())
         }
-        GcSubcommand::AutoSweep => gc::run_gc_auto_sweep_command(),
+        GcSubcommand::AutoSweep => gc::run_gc_auto_sweep_command().await,
         GcSubcommand::HoldBuildLease => run_build_lease_helper(),
     }
 }

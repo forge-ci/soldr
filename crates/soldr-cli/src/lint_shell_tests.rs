@@ -7,8 +7,8 @@ fn write(root: &Path, name: &str, body: &str) {
     std::fs::write(path, body).unwrap();
 }
 
-#[test]
-fn finds_sh_files_and_shebang_scripts_but_not_vendored_or_python() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn finds_sh_files_and_shebang_scripts_but_not_vendored_or_python() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let root = dir.path();
     write(root, "a.sh", "echo a\n");
@@ -20,7 +20,7 @@ fn finds_sh_files_and_shebang_scripts_but_not_vendored_or_python() {
     write(root, "vendor/v.sh", "echo v\n");
     write(root, "node_modules/n/n.sh", "echo n\n");
     assert_eq!(
-        shell_files(root),
+        shell_files(root).await,
         vec![
             PathBuf::from("a.sh"),
             PathBuf::from("bin/tool"),
@@ -29,26 +29,29 @@ fn finds_sh_files_and_shebang_scripts_but_not_vendored_or_python() {
     );
 }
 
-#[test]
-fn no_shell_files_means_no_steps() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn no_shell_files_means_no_steps() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write(dir.path(), "README.md", "hi\n");
-    assert!(plan(dir.path(), &LintConfig::default()).unwrap().is_empty());
+    assert!(plan(dir.path(), &LintConfig::default())
+        .await
+        .unwrap()
+        .is_empty());
 }
 
-#[test]
-fn opt_out_skips_discovery() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn opt_out_skips_discovery() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write(dir.path(), "a.sh", "echo a\n");
     let config = LintConfig {
         shell: ShellLintSetting::Enabled(false),
         ..LintConfig::default()
     };
-    assert!(plan(dir.path(), &config).unwrap().is_empty());
+    assert!(plan(dir.path(), &config).await.unwrap().is_empty());
 }
 
-#[test]
-fn inexact_version_is_rejected() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn inexact_version_is_rejected() {
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write(dir.path(), "a.sh", "echo a\n");
     let config = LintConfig {
@@ -58,17 +61,17 @@ fn inexact_version_is_rejected() {
         }),
         ..LintConfig::default()
     };
-    assert!(plan(dir.path(), &config).is_err());
+    assert!(plan(dir.path(), &config).await.is_err());
 }
 
-#[test]
-fn default_plan_pins_shellcheck_at_info_severity() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn default_plan_pins_shellcheck_at_info_severity() {
     if resolve_tool("uv", Path::new(".")).is_none() {
         return;
     }
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
     write(dir.path(), "a.sh", "echo a\n");
-    let steps = plan(dir.path(), &LintConfig::default()).unwrap();
+    let steps = plan(dir.path(), &LintConfig::default()).await.unwrap();
     let PlannedStep::Python(step) = &steps[0] else {
         panic!("expected a pinned tool step");
     };

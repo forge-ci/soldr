@@ -121,8 +121,8 @@ fn is_cook_performance_miss(restore_elapsed_ms: u64, compile_duration_ms: u64) -
 /// (missing manifest, missing Cargo.lock, daemon down, parse failure,
 /// SHA mismatch, extract failure) silently returns to the caller so
 /// cargo runs normally.
-pub fn maybe_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) {
-    let _ = try_hydrate(args, paths, rustc);
+pub async fn maybe_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) {
+    let _ = try_hydrate(args, paths, rustc).await;
 }
 
 /// Whether computing a cook lookup key can still pay off.
@@ -160,7 +160,7 @@ fn lookup_worthwhile_from_status(
 }
 
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
-fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Option<()> {
+async fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Option<()> {
     if super::subcommand::cargo_args_targets(args).nth(1).is_some() {
         return None;
     }
@@ -219,13 +219,8 @@ fn try_hydrate(args: &[String], paths: &SoldrPaths, rustc: &Path) -> Option<()> 
         .and_then(|m| m.channel)
         .unwrap_or_default();
     let rustc_version = rustc_version_for_hydrate(rustc)?;
-    let (origin, lineage) = crate::cli_runtime::drive_sync(
-        async {
-            kernal_api::rt::tokio::join!(origin_url(&manifest_dir), branch_lineage(&manifest_dir))
-        },
-        crate::platform::wait::PROBE,
-    )
-    .ok()?;
+    let (origin, lineage) =
+        kernal_api::rt::tokio::join!(origin_url(&manifest_dir), branch_lineage(&manifest_dir));
     let outcome = client::cook_lookup_with_branch_lineage(
         &sock,
         recipe_hash,

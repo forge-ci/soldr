@@ -44,6 +44,7 @@ pub(super) fn finding_blocks(event: Option<&str>, changed: Option<&[String]>) ->
 /// The stage's effective exit code: a failing `cargo-audit` whose finding does
 /// not block under soldr#3785 is reported and mapped to success. `blocks` is
 /// consulted only for a failing audit stage.
+#[cfg(test)]
 pub(super) fn effective_exit_code(stage: &str, code: i32, blocks: impl FnOnce() -> bool) -> i32 {
     if stage != AUDIT_STAGE || code == 0 || blocks() {
         return code;
@@ -56,8 +57,29 @@ pub(super) fn effective_exit_code(stage: &str, code: i32, blocks: impl FnOnce() 
     0
 }
 
+/// Async counterpart to [`effective_exit_code`] for callers inside a Tokio
+/// runtime (soldr#5548).
+pub(super) async fn effective_exit_code_async<Fut>(
+    stage: &str,
+    code: i32,
+    blocks: impl FnOnce() -> Fut,
+) -> i32
+where
+    Fut: std::future::Future<Output = bool>,
+{
+    if stage != AUDIT_STAGE || code == 0 || blocks().await {
+        return code;
+    }
+    eprintln!(
+        "::warning::cargo audit reported advisories, but this change touches no \
+         Cargo.lock/Cargo.toml, so it does not block (soldr#3785, soldr#4134). It \
+         blocks on main, on release candidates, and on any PR that changes dependencies."
+    );
+    0
+}
+
 /// Decide from the environment and the workspace's git history.
-pub(super) fn finding_blocks_in(workspace_root: &Path) -> bool {
+pub(super) async fn finding_blocks_in(workspace_root: &Path) -> bool {
     let event = non_empty(crate::core::EnvKey::GithubEventName.var().ok());
     if event
         .as_deref()
@@ -69,7 +91,7 @@ pub(super) fn finding_blocks_in(workspace_root: &Path) -> bool {
         || DEFAULT_BASE_REF.to_string(),
         |branch| format!("origin/{branch}"),
     );
-    let changed = changed_paths(workspace_root, &base_ref);
+    let changed = changed_paths_async(workspace_root, &base_ref).await;
     finding_blocks(event.as_deref(), changed.as_deref())
 }
 
@@ -95,15 +117,6 @@ async fn changed_paths_async(workspace_root: &Path, base_ref: &str) -> Option<Ve
             None
         }
     }
-}
-
-fn changed_paths(workspace_root: &Path, base_ref: &str) -> Option<Vec<String>> {
-    crate::cli_runtime::drive_sync(
-        changed_paths_async(workspace_root, base_ref),
-        crate::platform::wait::PROBE,
-    )
-    .ok()
-    .flatten()
 }
 
 #[cfg(test)]

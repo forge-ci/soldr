@@ -113,7 +113,7 @@ async fn prepare_child_cargo(
         dylint_dependency_cook: normalized.dylint_dependency_cook,
         transitive_env_overrides: &tool_bootstrap.env,
     })?;
-    run_pre_path_hooks(&args, &paths, &rustc, explicit, build_like_cargo, profile);
+    run_pre_path_hooks(&args, &paths, &rustc, explicit, build_like_cargo, profile).await;
     let child_path = apply_child_path_and_target(
         &mut command,
         ChildPathSpec {
@@ -295,7 +295,7 @@ async fn resolve_cargo_toolchain(
     let build_like_cargo = cargo_args_are_cacheable(args);
     if build_like_cargo {
         let repo_root = profile_debug::cargo_invocation_repo_path(args);
-        line_endings::maybe_emit_crlf_warning(&repo_root);
+        line_endings::maybe_emit_crlf_warning(&repo_root).await;
     }
     profile.mark("crlf_warning");
 
@@ -657,7 +657,7 @@ fn apply_child_cargo_toolchain_env(command: &mut std::process::Command, spec: &C
 
 /// Component auto-install, the cook-index hydrate and the startup GC
 /// warning: best-effort hooks that run before the child PATH is built.
-fn run_pre_path_hooks(
+async fn run_pre_path_hooks(
     args: &[String],
     paths: &SoldrPaths,
     rustc: &Path,
@@ -675,7 +675,7 @@ fn run_pre_path_hooks(
     // sha, or extract error never breaks the build. Only fires for build-like
     // cargo commands (`cargo metadata`, `cargo search`, etc. don't need target/).
     if build_like_cargo {
-        cook_hydrate::maybe_hydrate(args, paths, rustc);
+        cook_hydrate::maybe_hydrate(args, paths, rustc).await;
     }
     // Nothing here is memoized: a recursive walk hashing every Cargo.toml,
     // plus `rustc -V`, `git config --get remote.origin.url` and
@@ -683,7 +683,7 @@ fn run_pre_path_hooks(
     profile.mark("cook_hydrate");
 
     if build_like_cargo {
-        cook_sibling_seed::maybe_auto_seed_from_sibling(args);
+        cook_sibling_seed::maybe_auto_seed_from_sibling(args).await;
     }
     profile.mark("cook_sibling_seed");
 

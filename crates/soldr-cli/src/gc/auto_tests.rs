@@ -218,7 +218,11 @@ fn stale_target_pass_evicts_idle_target_under_default_clud_worktrees_root() {
     let paths = SoldrPaths::with_root(root.clone());
     let log = root.join("auto_gc.log");
 
-    run_stale_target_pass(&paths, &crate::core::AutoGcConfig::default(), &log);
+    crate::cli_runtime::drive_sync(
+        run_stale_target_pass(&paths, &crate::core::AutoGcConfig::default(), &log),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive");
 
     assert!(
         !target.exists(),
@@ -260,11 +264,15 @@ fn stale_target_pass_prunes_orphan_store_without_workspace_targets() {
     )
     .unwrap();
     let paths = SoldrPaths::with_root(root.clone());
-    run_stale_target_pass(
-        &paths,
-        &crate::core::AutoGcConfig::default(),
-        &root.join("gc.log"),
-    );
+    crate::cli_runtime::drive_sync(
+        run_stale_target_pass(
+            &paths,
+            &crate::core::AutoGcConfig::default(),
+            &root.join("gc.log"),
+        ),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive");
     if std::fs::metadata(&root)
         .ok()
         .and_then(|m| crate::platform::fs::identity::hardlink_identity(&m))
@@ -310,7 +318,11 @@ fn stale_target_pass_evicts_idle_discovered_target_once_per_day() {
         ..crate::core::AutoGcConfig::default()
     };
 
-    run_stale_target_pass(&paths, &config, &log);
+    crate::cli_runtime::drive_sync(
+        run_stale_target_pass(&paths, &config, &log),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive");
 
     assert!(!target.exists(), "idle target should be evicted");
     assert!(workspace.join("Cargo.toml").exists(), "workspace untouched");
@@ -590,7 +602,11 @@ fn stale_target_pass_defers_when_target_pass_lock_is_held() {
         "gc-target-pass.lock must live outside build-leases/ so builds and probes never see it as an active build"
     );
 
-    run_stale_target_pass(&paths, &crate::core::AutoGcConfig::default(), &log);
+    crate::cli_runtime::drive_sync(
+        run_stale_target_pass(&paths, &crate::core::AutoGcConfig::default(), &log),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive");
     let text = std::fs::read_to_string(&log).expect("read auto-gc log");
     assert!(
         text.contains("deferred reason=target_pass_in_flight"),
@@ -802,7 +818,11 @@ fn active_host_build_lease_does_not_block_stale_target_reclaim_of_idle_checkout(
     }
 
     let log = root.join("logs/auto-gc.log");
-    run_auto_gc_background(paths, log.clone());
+    crate::cli_runtime::drive_sync(
+        run_auto_gc_background(paths, log.clone()),
+        crate::platform::wait::PROBE,
+    )
+    .expect("drive");
 
     assert!(
         !idle_target.exists(),

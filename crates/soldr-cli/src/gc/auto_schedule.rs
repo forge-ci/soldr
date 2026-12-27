@@ -63,11 +63,29 @@ pub(super) fn request_sweep(
 
 /// Run the worker under its admission lock and start the next cooldown
 /// when it finishes, even when the work returned early.
+#[cfg(test)]
 pub(super) fn run_reserved_sweep(marker: &std::path::Path, sweep: impl FnOnce()) {
     let Some(_lock) = sweep_lock(marker) else {
         return;
     };
     sweep();
+    if let Err(error) = touch_auto_gc_marker(marker) {
+        kernal_api::log::tracing::warn!(%error, "could not refresh auto-GC cooldown");
+    }
+}
+
+/// Async variant of [`run_reserved_sweep`] for the `soldr gc auto-sweep` command
+/// running inside `soldr_main`'s Tokio runtime (soldr#5548).
+pub(super) async fn run_reserved_sweep_async<Fut>(
+    marker: &std::path::Path,
+    sweep: impl FnOnce() -> Fut,
+) where
+    Fut: std::future::Future<Output = ()>,
+{
+    let Some(_lock) = sweep_lock(marker) else {
+        return;
+    };
+    sweep().await;
     if let Err(error) = touch_auto_gc_marker(marker) {
         kernal_api::log::tracing::warn!(%error, "could not refresh auto-GC cooldown");
     }

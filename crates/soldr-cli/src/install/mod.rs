@@ -335,7 +335,8 @@ async fn resolve(args: &InstallArgs, paths: &SoldrPaths) -> Result<ResolvedInsta
             } else {
                 // soldr#3691: non-GitHub host — resolve with `git ls-remote`
                 // so the cache key and the printed sha are the real commit.
-                remote_ref::resolve_remote_sha(&acquire::clone_url(host, owner, repo), &git_ref)?
+                remote_ref::resolve_remote_sha(&acquire::clone_url(host, owner, repo), &git_ref)
+                    .await?
             };
 
             Ok(ResolvedInstall {

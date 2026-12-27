@@ -25,7 +25,11 @@ use super::purge::resolve_gc_dev_roots;
 
 #[path = "auto_schedule.rs"]
 mod schedule;
-use schedule::{auto_gc_throttle_expired, request_sweep, run_reserved_sweep, touch_auto_gc_marker};
+#[cfg(test)]
+use schedule::run_reserved_sweep;
+use schedule::{
+    auto_gc_throttle_expired, request_sweep, run_reserved_sweep_async, touch_auto_gc_marker,
+};
 const AUTO_GC_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// Retain daemon event rows for 30 days when no daemon owns this root.
 const DAEMON_EVENT_TTL_MS: i64 =
@@ -115,14 +119,14 @@ fn sweeper_command(exe: std::path::PathBuf) -> std::process::Command {
 /// Issue #1286 (F5): synchronous entry point behind the hidden
 /// `soldr gc auto-sweep` verb. The launcher already reserved the
 /// cooldown. The worker now takes the lock for the duration of the pass.
-pub(crate) fn run_gc_auto_sweep_command() -> Result<(), crate::core::SoldrError> {
+pub(crate) async fn run_gc_auto_sweep_command() -> Result<(), crate::core::SoldrError> {
     let paths = SoldrPaths::new()?;
     let marker = crate::cache_lib::auto_gc_throttle_marker_path(&paths);
-    run_reserved_sweep(&marker, || run_auto_gc_sweep(paths));
+    run_reserved_sweep_async(&marker, || run_auto_gc_sweep(paths)).await;
     Ok(())
 }
 
-fn run_auto_gc_sweep(paths: SoldrPaths) {
+async fn run_auto_gc_sweep(paths: SoldrPaths) {
     let log_path = crate::cache_lib::auto_gc_log_path(&paths);
     // soldr#1790: best-effort prune of the always-on per-build XML logs
     // (plus any legacy `.json` files from interim builds before the
@@ -138,7 +142,7 @@ fn run_auto_gc_sweep(paths: SoldrPaths) {
     // TTL, and it is enforced here rather than by a new sweeper.
     let porcelain_deleted = crate::cargo_front_door::porcelain::prune(&paths);
     tracing::debug!(porcelain_deleted, "pruned porcelain run logs");
-    run_auto_gc_background(paths, log_path);
+    run_auto_gc_background(paths, log_path).await;
 }
 
 fn auto_gc_env_disabled() -> bool {
@@ -250,7 +254,7 @@ fn acquire_background_lease(
 }
 
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
-fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
+async fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
     use crate::cache_lib::auto_gc::DiskFreeProbe as _;
     let start = std::time::Instant::now();
 
@@ -339,7 +343,7 @@ fn run_auto_gc_background(paths: SoldrPaths, log_path: std::path::PathBuf) {
 
     // Spec §2: 3-day stale target removal + idle private SOLDR_CACHE_DIR root
     // reclamation (per-target locking, never deferred by host-wide builds).
-    run_stale_target_pass(&paths, &validated, &log_path);
+    run_stale_target_pass(&paths, &validated, &log_path).await;
 
     if !validated.enabled {
         return;

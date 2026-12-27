@@ -25,7 +25,7 @@ pub(super) struct InventorySyncReport {
 
 /// Reconcile `target_inventory` and `private_soldr_roots` offline when no
 /// daemon currently holds `root-owner.lock` on `paths`.
-pub(super) fn reconcile_inventory_offline(
+pub(super) async fn reconcile_inventory_offline(
     paths: &SoldrPaths,
     now_unix: i64,
 ) -> InventorySyncReport {
@@ -43,7 +43,7 @@ pub(super) fn reconcile_inventory_offline(
             ..InventorySyncReport::default()
         };
     };
-    let findings = discover(paths, &existing);
+    let findings = discover(paths, &existing).await;
     let mut report = super::offline_inventory::with_inventory(paths, |inventory| {
         apply(inventory, &existing, &findings, now_unix)
     })
@@ -72,7 +72,7 @@ struct Findings {
     evidence: Vec<(PathBuf, bool, Option<String>)>,
 }
 
-fn discover(paths: &SoldrPaths, existing: &[TargetInventoryEntry]) -> Findings {
+async fn discover(paths: &SoldrPaths, existing: &[TargetInventoryEntry]) -> Findings {
     let mut findings = Findings::default();
     let mut live = Vec::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
@@ -114,7 +114,7 @@ fn discover(paths: &SoldrPaths, existing: &[TargetInventoryEntry]) -> Findings {
     // Local git merge evidence, verified off the pressure path.
     for path in live {
         let workspace = crate::cache_lib::target_registry::workspace_root_for_target(&path);
-        let (verified, commit) = verify_local_git_merge_evidence(&workspace);
+        let (verified, commit) = verify_local_git_merge_evidence(&workspace).await;
         findings.evidence.push((path, verified, commit));
     }
     findings
@@ -184,7 +184,9 @@ fn apply(
 /// Zero network access. Uncertain evidence (missing git, detached/unborn HEAD,
 /// non-ancestor commit, command error or timeout) ALWAYS returns `false` —
 /// branch names are never trusted (soldr#4227).
-async fn verify_local_git_merge_evidence_async(workspace_root: &Path) -> (bool, Option<String>) {
+pub(super) async fn verify_local_git_merge_evidence(
+    workspace_root: &Path,
+) -> (bool, Option<String>) {
     let git_marker = workspace_root.join(".git");
     if !git_marker.exists() {
         return (false, None);
@@ -213,14 +215,6 @@ async fn verify_local_git_merge_evidence_async(workspace_root: &Path) -> (bool, 
         return (verified, Some(head_sha.as_str().to_owned()));
     }
     (false, Some(head_sha.as_str().to_owned()))
-}
-
-pub(super) fn verify_local_git_merge_evidence(workspace_root: &Path) -> (bool, Option<String>) {
-    crate::cli_runtime::drive_sync(
-        verify_local_git_merge_evidence_async(workspace_root),
-        crate::platform::wait::PROBE,
-    )
-    .unwrap_or((false, None))
 }
 
 pub(super) fn now_unix_or_zero() -> i64 {

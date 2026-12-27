@@ -279,7 +279,7 @@ impl<C: nextest_resident_lease::ResidentLeaseController> PeerStageHooks
 /// Run a single stage bracketed by `PeerStageHooks::before_spawn` and
 /// `after_exit`. Used by `--skip-attested-lint` so `nextest` keeps the exact
 /// same resident lease and memory-pressure monitor as the full dual-branch DAG.
-pub(super) fn run_stage_with_hooks(
+pub(super) async fn run_stage_with_hooks(
     spawner: &impl StageSpawner,
     stage: &Stage,
     hooks: &mut impl PeerStageHooks,
@@ -289,7 +289,7 @@ pub(super) fn run_stage_with_hooks(
         return Err(error);
     }
     let started = Instant::now();
-    let result = run_stage_group(spawner, &[stage]);
+    let result = run_stage_group(spawner, &[stage]).await;
     hooks.after_exit(stage);
     let code = result?;
     eprintln!(
@@ -311,7 +311,7 @@ pub(super) async fn run_skip_attested_lint(
     eprintln!(
         "soldr ci-test: skipping already-attested lint stages (--skip-attested-lint); starting at nextest-compile"
     );
-    let compile = run_group(factory, plan, &["nextest-compile"])?;
+    let compile = run_group(factory, plan, &["nextest-compile"]).await?;
     if let Some(failure) = failure_code(compile) {
         return Ok(failure);
     }
@@ -328,7 +328,7 @@ pub(super) async fn run_skip_attested_lint(
             }
         })?;
         std::fs::create_dir_all(parent)?;
-        let archive = run_group(factory, plan, &["nextest-archive"])?;
+        let archive = run_group(factory, plan, &["nextest-archive"]).await?;
         if let Some(failure) = failure_code(archive) {
             return Ok(failure);
         }
@@ -350,7 +350,8 @@ pub(super) async fn run_skip_attested_lint(
             lease: None,
             pressure: None,
         };
-        let nextest = run_stage_with_hooks(factory, stage_named(plan, "nextest")?, &mut hooks)?;
+        let nextest =
+            run_stage_with_hooks(factory, stage_named(plan, "nextest")?, &mut hooks).await?;
         if let Some(failure) = failure_code(nextest) {
             return Ok(failure);
         }
@@ -361,4 +362,5 @@ pub(super) async fn run_skip_attested_lint(
         plan,
         &["cargo-deny-bans", "cargo-audit", "cargo-machete"],
     )
+    .await
 }

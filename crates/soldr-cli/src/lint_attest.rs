@@ -327,10 +327,10 @@ fn attest_git(root: &Path) -> crate::core::tools::git::Git<'_> {
     )
 }
 
-fn clean_tree(root: &Path) -> Result<Option<String>, SoldrError> {
+async fn clean_tree(root: &Path) -> Result<Option<String>, SoldrError> {
     let git = attest_git(root);
-    crate::cli_runtime::drive_sync(git.clean_head_tree(), crate::platform::wait::PROBE)
-        .map_err(error)?
+    git.clean_head_tree()
+        .await
         .map_err(error)
         .map(|opt| opt.map(|id| id.as_str().to_owned()))
 }
@@ -350,7 +350,7 @@ fn resolve_destination(path: &Path) -> Result<PathBuf, SoldrError> {
     Ok(resolve_destination(parent)?.join(name))
 }
 
-fn evidence_dir(root: &Path) -> Result<PathBuf, SoldrError> {
+async fn evidence_dir(root: &Path) -> Result<PathBuf, SoldrError> {
     let home = match crate::core::EnvKey::SoldrHome.get_os() {
         Some(home) if !home.is_empty() => PathBuf::from(home),
         _ => SoldrPaths::new()?.root,
@@ -361,12 +361,12 @@ fn evidence_dir(root: &Path) -> Result<PathBuf, SoldrError> {
         std::env::current_dir().map_err(error)?.join(home)
     };
     let dir = resolve_destination(&home.join("attest"))?;
-    let repo =
-        crate::cli_runtime::drive_sync(attest_git(root).toplevel(), crate::platform::wait::PROBE)
-            .map_err(error)?
-            .map_err(error)?
-            .canonicalize()
-            .map_err(error)?;
+    let repo = attest_git(root)
+        .toplevel()
+        .await
+        .map_err(error)?
+        .canonicalize()
+        .map_err(error)?;
     if dir.starts_with(repo) {
         return Err(error("SOLDR_HOME/attest must be outside the repository"));
     }
@@ -375,12 +375,7 @@ fn evidence_dir(root: &Path) -> Result<PathBuf, SoldrError> {
         .ancestors()
         .find(|path| path.exists())
         .ok_or_else(|| error("invalid evidence path"))?;
-    if crate::cli_runtime::drive_sync(
-        attest_git(existing).absolute_git_dir(),
-        crate::platform::wait::PROBE,
-    )
-    .is_ok_and(|res| res.is_ok())
-    {
+    if attest_git(existing).absolute_git_dir().await.is_ok() {
         return Err(error("SOLDR_HOME/attest must be outside every repository"));
     }
     std::fs::create_dir_all(&dir).map_err(error)?;
@@ -439,11 +434,11 @@ async fn run_at(
             return Ok(2);
         }
     };
-    let Some(tree) = clean_tree(&root)? else {
+    let Some(tree) = clean_tree(&root).await? else {
         eprintln!("soldr: --attest requires a clean committed tree");
         return Ok(3);
     };
-    let dir = match evidence_dir(&root) {
+    let dir = match evidence_dir(&root).await {
         Ok(dir) => dir,
         Err(err) => {
             eprintln!("{err}");
@@ -456,7 +451,7 @@ async fn run_at(
         eprintln!("soldr: --attest refused: the CI policy scan failed");
         return Ok(code);
     }
-    let normal_steps = match crate::lint_cmd::attestation_plan(&root) {
+    let normal_steps = match crate::lint_cmd::attestation_plan(&root).await {
         Ok(steps) => steps,
         Err(err) => {
             eprintln!("{err}");
@@ -464,7 +459,7 @@ async fn run_at(
         }
     };
     let soldr = crate::current_soldr_binary()?;
-    execute(&root, normal_steps, work, tree, &dir, &soldr, policy)
+    execute(&root, normal_steps, work, tree, &dir, &soldr, policy).await
 }
 
 fn offline_child(command: &mut Command) {
@@ -637,7 +632,7 @@ fn write_evidence(dir: &Path, tree: &str, evidence: &Evidence) -> Result<(), Sol
 }
 
 #[expect(clippy::wildcard_enum_match_arm, reason = "baseline, soldr#5136")]
-fn execute(
+async fn execute(
     root: &Path,
     normal_steps: Vec<crate::lint_steps::PlannedStep>,
     work: Vec<Work>,
@@ -714,7 +709,7 @@ fn execute(
         .into_iter()
         .map(|(id, index)| ResultRow::for_consumer(id, index.map(|index| &outcome.results[index])))
         .collect();
-    if clean_tree(root)?.as_deref() != Some(&tree) {
+    if clean_tree(root).await?.as_deref() != Some(&tree) {
         eprintln!("soldr: tree changed during attestation");
         return Ok(3);
     }
