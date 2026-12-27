@@ -59,6 +59,22 @@ class WorkflowJobNode:
 
 
 @dataclass(frozen=True)
+class TraversalState:
+    """DFS state tracking the current job and active status-override bridge."""
+
+    job_id: str
+    active_bridge: str | None
+
+
+@dataclass(frozen=True)
+class SerialGateBridge:
+    """Documented workflow job that bridges a conditional serial gate."""
+
+    workflow_name: str
+    bridge_id: str
+
+
+@dataclass(frozen=True)
 class TransitiveSkipHazard:
     """A job with implicit `success()` sitting downstream of a status-override
     bridge over a conditional (skippable) transitive ancestor."""
@@ -157,30 +173,33 @@ def find_transitive_skip_hazards(
         # recording the first status-override bridge encountered along each
         # branch and any conditional ancestors strictly above that bridge.
         bridged_by_bridge: dict[str, set[str]] = {}
-        seen: set[tuple[str, str | None]] = set()
-        stack: list[tuple[str, str | None]] = [(dep, None) for dep in consumer.needs]
+        seen: set[TraversalState] = set()
+        stack: list[TraversalState] = [
+            TraversalState(job_id=dep, active_bridge=None) for dep in consumer.needs
+        ]
         while stack:
-            cur_id, active_bridge = stack.pop()
-            state = (cur_id, active_bridge)
-            if state in seen or cur_id == consumer.job_id:
+            state = stack.pop()
+            if state in seen or state.job_id == consumer.job_id:
                 continue
             seen.add(state)
-            node = by_id.get(cur_id)
+            node = by_id.get(state.job_id)
             if node is None:
                 continue
-            if active_bridge is not None and node.can_skip:
-                bridged_by_bridge.setdefault(active_bridge, set()).add(cur_id)
+            if state.active_bridge is not None and node.can_skip:
+                bridged_by_bridge.setdefault(state.active_bridge, set()).add(
+                    state.job_id
+                )
             next_bridge = (
-                active_bridge
-                if active_bridge is not None
+                state.active_bridge
+                if state.active_bridge is not None
                 else (
-                    cur_id
+                    state.job_id
                     if node.status_policy is StatusPolicy.EXPLICIT_OVERRIDE
                     else None
                 )
             )
             for dep in node.needs:
-                stack.append((dep, next_bridge))
+                stack.append(TraversalState(job_id=dep, active_bridge=next_bridge))
 
         for bridge_id, ancestors in sorted(bridged_by_bridge.items()):
             hazards.append(
@@ -201,15 +220,18 @@ def find_transitive_skip_hazards(
 # needs.ci-mode.outputs.expected_lint_result` ONLY when `lint` is skipped on
 # attested minimal PRs. Its descendants are strictly gated on `test`/`full`
 # tier outputs (`run_test_tier` / `mode == 'full'`), never unconditional jobs.
-_ALLOWED_SERIAL_GATE_BRIDGE: frozenset[tuple[str, str]] = frozenset(
-    {("ci.yml", "build-linux-x64")}
+_ALLOWED_SERIAL_GATE_BRIDGE: frozenset[SerialGateBridge] = frozenset(
+    {SerialGateBridge(workflow_name="ci.yml", bridge_id="build-linux-x64")}
 )
 
 
 def _is_documented_test_or_full_descendant(
     hazard: TransitiveSkipHazard, nodes_by_id: dict[str, WorkflowJobNode]
 ) -> bool:
-    if (hazard.workflow_name, hazard.bridge_id) not in _ALLOWED_SERIAL_GATE_BRIDGE:
+    if (
+        SerialGateBridge(workflow_name=hazard.workflow_name, bridge_id=hazard.bridge_id)
+        not in _ALLOWED_SERIAL_GATE_BRIDGE
+    ):
         return False
     consumer = nodes_by_id.get(hazard.consumer_id)
     if consumer is None or consumer.raw_if is None:
