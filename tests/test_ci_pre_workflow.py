@@ -138,22 +138,33 @@ def test_python_policy_blocks_every_pr_before_receipts_and_heavy_jobs() -> None:
     )
     assert not policy.continue_on_error
     ci = load_workflow(WorkflowFile.CI)
-    caller = ci.job(contract.OWNER)
-    assert caller.inputs == PreInputs(
-        run_janitor=False, check_owner=True, check_python=Gate.EVERY_PR
-    )
-    # soldr#5442: run on every non-closed PR (skip on merge_group/push/schedule).
-    assert (
-        caller.condition
-        == "${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}"
-    )
-    assert not caller.continue_on_error
+    # soldr#5522: ci.yml folds PR Python policy (PY-002/PY-003) and owner
+    # receipt verification directly into root job `ci-mode` so no skipped
+    # upstream job can transitively poison downstream lanes on push/merge_group.
+    assert contract.OWNER not in {job.key for job in ci.jobs}
     mode = ci.job(contract.MODE)
-    assert contract.OWNER in mode.needs
-    assert mode.condition == (
-        "${{ !cancelled() && needs.owner-attestation.result != 'failure' }}"
-    )
+    assert mode.needs == frozenset()
+    assert mode.condition == "${{ github.event.action != 'closed' }}"
     assert not mode.continue_on_error
+    ci_policy = mode.step(contract.AdmissionStep.SCAN)
+    ci_verifier = mode.step(contract.AdmissionStep.VERIFY)
+    assert mode.steps.index(ci_policy) < mode.steps.index(ci_verifier)
+    assert all(
+        mode.steps.index(step) < mode.steps.index(ci_policy)
+        for step in mode.steps
+        if step.checkout
+    )
+    assert ci_policy.directory == ".ci-lint"
+    assert (
+        ci_policy.run
+        == "python3 -m ci_lint py lint --root ../.ci-head --exclude '_vender/zccache/**'"
+    )
+    assert not ci_policy.continue_on_error
+    assert (
+        ci_verifier.run
+        == "python3 .ci-selector/.github/scripts/verify_owner_attestation.py"
+    )
+    assert not ci_verifier.continue_on_error
     for key in (contract.LINT, contract.PYTHON, contract.LINUX):
         assert contract.MODE in ci.job(key).needs
 

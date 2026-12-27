@@ -100,23 +100,6 @@ jobs:
       actions: write
       pull-requests: read
 
-  # Separate from cache maintenance so admission does not wait for a sweep.
-  # soldr#5442: owner attestation and early PR Python policy (`check-pr-python`)
-  # apply only to pull_request events, so skip on merge_group, push, schedule,
-  # and workflow_dispatch instead of bursting an idle forge-quick container +
-  # serial hop before ci-mode.
-  owner-attestation:
-    if: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
-    name: CI Pre (owner lint)
-    uses: ./.github/workflows/ci-pre.yml
-    with:
-      check-owner-attestation: true
-      check-pr-python: ${{ github.event.pull_request.number != null }}
-      run-janitor: false
-    permissions:
-      contents: read
-      actions: write
-
   # GEN-022 / forge-ci/ci.yml#409: a queue ref carries the base commit
   # (gh-readonly-queue/main/pr-<N>-<sha>), so the concurrency group above never
   # pairs a PR's rebuilt queue run with the one main's movement replaced; this
@@ -147,18 +130,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/cancel_superseded.py
 
-  # soldr#4653, soldr#5404, soldr#5442: unified Stage-1 planner on forge-quick.
-  # Owns runner routing (`forge_route.py` + merge-queue priority), mode
-  # selection (`ci_mode.py`), path classification (`ci_path_policy.py`),
-  # attestation verification, and the typed job plan (`ci_plan.py`) in one
-  # container so merge_group and PRs no longer burst separate route +
-  # path-selection + ci-mode containers. Lint's leased runner is still reserved
-  # just-in-time by `lint-pool` (SEC-002 requires id-token: write to sit on a
-  # lease-only selector job).
+  # soldr#4653, soldr#5404, soldr#5442, soldr#5522: unified root Stage-1
+  # planner on forge-quick (ZERO `needs:`). Owns PR Python policy
+  # (`PY-002`/`PY-003`), owner lint receipt verification
+  # (`verify_owner_attestation.py` from reviewed base.sha), runner routing
+  # (`forge_route.py` + merge-queue priority), mode selection (`ci_mode.py`),
+  # path classification (`ci_path_policy.py`), merge-queue local-gate
+  # verification, and the typed job plan (`ci_plan.py`) in one container.
+  # Keeping `ci-mode` as a root job eliminates the extra PR container hop and
+  # makes GitHub Actions transitive-skip poisoning (soldr#5522) structurally
+  # impossible on push/merge_group/schedule/workflow_dispatch. Lint's leased
+  # runner is still reserved just-in-time by `lint-pool` (SEC-002 requires
+  # id-token: write to sit on a lease-only selector job).
   ci-mode:
     name: CI mode
-    needs: owner-attestation
-    if: ${{ !cancelled() && needs.owner-attestation.result != 'failure' }}
+    if: ${{ github.event.action != 'closed' }}
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 5
     # The merge_group trust check (ci-lint merge_queue_trust) reads the queue
@@ -244,15 +230,31 @@ jobs:
             .github/scripts/ci_mode.py
             .github/scripts/ci_path_policy.py
             .github/scripts/ci_plan.py
+            .github/scripts/verify_owner_attestation.py
+            ci/rust_attestation.py
             src/soldr/__init__.py
             src/soldr/_env.py
             src/soldr/_env_keys.py
             src/soldr/_process.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      # Keep the legacy verifier for non-PR runs, including merge groups.
+      # soldr#5522: on pull_request, check out PR Python sources strictly as
+      # data for the pinned PY-002/PY-003 scanner below (zero code executed
+      # from `.ci-head`; shallow blobless checkout keeps overhead minimal).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: .ci-head
+          filter: blob:none
+          sparse-checkout: |
+            *.py
+            !/_vender/zccache/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # Pinned ci-lint checkout: used for PR Python policy + owner receipt
+      # verification on pull_request and local-gate verify on non-PR runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         with:
           repository: forge-ci/ci.yml
           ref: 4b7318325743973337eef638a954287c232c246e
@@ -260,6 +262,23 @@ jobs:
           filter: blob:none
           persist-credentials: false
           sparse-checkout: ci_lint
+      # Scan PR files as data from the pinned tool checkout. The policy has
+      # zero allowances; a PR must not be able to grant itself a baseline.
+      - name: Check Python records and subprocess policy (PY-002, PY-003)
+        id: python-policy
+        if: ${{ github.event_name == 'pull_request' }}
+        working-directory: .ci-lint
+        run: python3 -m ci_lint py lint --root ../.ci-head --exclude '_vender/zccache/**'
+      # Verify owner lint receipts on the exact PR head using reviewed base code
+      # against the primary fetch-depth: 0 head checkout.
+      - name: Verify required lint receipts on the exact PR head
+        id: verify
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login == 'zackees' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PYTHONPATH: .ci-lint
+        run: python3 .ci-selector/.github/scripts/verify_owner_attestation.py
       - name: Decide runner routing policy
         id: policy
         continue-on-error: true
@@ -310,7 +329,7 @@ jobs:
         id: plan
         env:
           PLAN_MODE: ${{ steps.mode.outputs.mode }}
-          PLAN_OWNER_VERIFIED: ${{ needs.owner-attestation.outputs.verified }}
+          PLAN_OWNER_VERIFIED: ${{ steps.verify.outputs.verified }}
           PLAN_GATE_SKIP_LINT: ${{ steps.gate.outputs.skip_lint || 'false' }}
           PLAN_REPO_PRIVATE: ${{ github.event.repository.private || false }}
         run: |
@@ -1866,7 +1885,7 @@ jobs:
   # This stable merge context runs even when the selector or a required cell fails.
   ci-summary:
     name: CI summary
-    needs: [ci-mode, owner-attestation, python-tests, lint-pool, lint, signed-lint, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
+    needs: [ci-mode, python-tests, lint-pool, lint, signed-lint, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, setup-soldr-action, cook-size-gate, lint-docs, path-selection, full-coverage, cancel-superseded, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, macos-recovery-replay]
     if: ${{ always() && github.event.action != 'closed' }}
     # The single required context. Besides the tier contract, it lists every
     # job of this run attempt and fails on any that did not succeed.
@@ -1998,7 +2017,7 @@ jobs:
   # run has completed, so a run's conclusion is only ever its CI verdict.
   queue-cache-janitor:
     name: End-of-queue cache janitor
-    needs: [cancel-superseded, ci-pre, owner-attestation, python-tests, ci-mode, path-selection, lint-docs, lint, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
+    needs: [cancel-superseded, ci-pre, python-tests, ci-mode, path-selection, lint-docs, lint, build-linux-x64, build-linux-x64-mq, pep517-daemon-smoke, e2e-linux-x64, windows-e2e-policy, e2e-cross-bootstrap-soldr, e2e-linux-x64-gnu-build, e2e-linux-arm64-build, e2e-linux-arm64, e2e-linux-x64-musl-build, e2e-linux-x64-musl, e2e-linux-arm64-musl-build, e2e-linux-arm64-musl, e2e-macos-x64-build, e2e-macos-x64, e2e-macos-arm64-build, e2e-macos-arm64, e2e-windows-x64-build, e2e-windows-x64, e2e-windows-x64-gnu-build, e2e-windows-x64-gnu, e2e-windows-arm64-build, e2e-windows-arm64, wheel-cross-policy, wheel-cross-verify, reld-dogfood-proof-linux, reld-live-fetch-windows-x64, reld-live-fetch-macos-arm64, setup-soldr-action, cook-size-gate, macos-recovery-replay, full-coverage, ci-summary, cancel-on-bootstrap-failure, cancel-on-e2e-linux-x64-failure]
     if: always() && github.event_name == 'push'
     runs-on: ${{ fromJSON(needs.ci-mode.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
