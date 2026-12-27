@@ -627,7 +627,10 @@ def test_verify_owner_attestation_unified_gate008_contributor_dispatch(
     now = int(time.time())
     emitted = pilot.emit_commit_proofs(
         repo,
-        surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
+        surfaces=(
+            pilot.SurfaceId.SOLDR_LOCAL_GATE,
+            pilot.SurfaceId.SOLDR_PYTHON_TESTS,
+        ),
         secs=9,
         head=head_raw,
         at=now,

@@ -20,6 +20,7 @@ from typing import Protocol, cast
 
 import local_gate
 import proof_v3_pilot
+import python_test_attestation
 import rust_attestation
 from push_rust_lint import LintTool, run_rust_lint
 
@@ -82,6 +83,8 @@ PYTHON_BASEDPYRIGHT_GATE = GateId("python", "all", "basedpyright")
 PYTHON_PY_POLICY_GATE = GateId("python", "all", "py-policy")
 PYTHON_LINT_STRINGLY_GATE = GateId("python", "all", "lint-stringly")
 PYTHON_TESTS_GATE = GateId("python", "all", "tests")
+PYTHON_PYTEST_GATE = GateId("python", "all", "pytest")
+PYTHON_PYTEST_UNCHANGED_GATE = GateId("python", "all", "pytest-unchanged")
 
 
 @dataclass(frozen=True)
@@ -398,6 +401,7 @@ def evaluate_attest_plan_probe(
     stdout: str,
     *,
     which: Callable[[str], str | None] = shutil.which,
+    require_python_tests: bool = False,
 ) -> AttestPlanProbeOutcome:
     """Pure fail-closed evaluation of `soldr lint attest-plan --explain-plan --format json`."""
     if returncode != 0:
@@ -413,6 +417,8 @@ def evaluate_attest_plan_probe(
         PYTHON_PY_POLICY_GATE.wire(),
         PYTHON_LINT_STRINGLY_GATE.wire(),
     }
+    if require_python_tests:
+        expected_policy_gates.add(PYTHON_TESTS_GATE.wire())
     expected_rust_marker = {
         RUST_CI_STATIC_GATE.wire(),
         RUST_UNCHANGED_GATE.wire(),
@@ -431,7 +437,7 @@ def evaluate_attest_plan_probe(
     return AttestPlanProbeOutcome.SUPPORTED
 
 
-def soldr_supports_attest_plan(root: Path) -> bool:
+def soldr_supports_attest_plan(root: Path, *, with_python_tests: bool = False) -> bool:
     """Return True when the installed `soldr` binary supports `soldr lint attest-plan`
     with current policy/Rust gates and every planned command is on PATH (soldr#5556).
 
@@ -439,17 +445,20 @@ def soldr_supports_attest_plan(root: Path) -> bool:
     (such as global-binary delegation banners) never corrupt JSON parsing, and
     fails closed on any non-zero exit, JSON error, or missing capability gate.
     """
+    argv = [
+        "soldr",
+        "lint",
+        "attest-plan",
+        "--python-changed",
+        "--explain-plan",
+        "--format",
+        "json",
+    ]
+    if with_python_tests:
+        argv.append("--with-python-tests")
     try:
         probe = run_captured(
-            [
-                "soldr",
-                "lint",
-                "attest-plan",
-                "--python-changed",
-                "--explain-plan",
-                "--format",
-                "json",
-            ],
+            argv,
             cwd=root,
             capture_stdout=True,
             capture_stderr=True,
@@ -459,7 +468,11 @@ def soldr_supports_attest_plan(root: Path) -> bool:
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
-    outcome = evaluate_attest_plan_probe(probe.returncode, probe.stdout)
+    outcome = evaluate_attest_plan_probe(
+        probe.returncode,
+        probe.stdout,
+        require_python_tests=with_python_tests,
+    )
     if outcome is not AttestPlanProbeOutcome.SUPPORTED:
         soldr_bin = shutil.which("soldr") or "soldr"
         print(
@@ -493,48 +506,23 @@ def _run_legacy_fanout(
         rust_status = run_rust_lint()
         if rust_status:
             return rust_status
-    return run_python_tests() if run_py_tests else 0
+    if run_py_tests:
+        return run_python_tests()
+    print(
+        "Python tests skipped (python/all/pytest-unchanged): "
+        "0 Python/workflow/test inputs changed vs verified base",
+        flush=True,
+    )
+    return 0
 
 
-def run_lint(
-    base: str,
-    python_changed: bool,
+def _required_plan_gates(
+    repo_root: Path,
     *,
-    root: Path | None = None,
-    with_python_tests: bool | None = None,
-    remote_only: bool | None = None,
-    rust_unchanged: bool | None = None,
-) -> int:
-    repo_root = root if root is not None else Path.cwd()
-    run_py_tests = (
-        with_python_tests
-        if with_python_tests is not None
-        else _env.flag(EnvKey.SOLDR_PUSH_PYTHON_TESTS)
-    )
-    use_remote_only = (
-        remote_only if remote_only is not None else _env.flag(EnvKey.SOLDR_REMOTE_ONLY)
-    )
-    use_rust_unchanged = (
-        rust_unchanged
-        if rust_unchanged is not None
-        else rust_attestation.can_use_rust_unchanged(repo_root, base, "HEAD")
-    )
-    if _env.flag(EnvKey.SOLDR_PUSH_LEGACY_FANOUT):
-        return _run_legacy_fanout(
-            base, python_changed, run_py_tests, rust_unchanged=use_rust_unchanged
-        )
-
-    require_plan = use_remote_only or _env.flag(EnvKey.SOLDR_PUSH_REQUIRE_ATTEST_PLAN)
-    if not require_plan and not soldr_supports_attest_plan(repo_root):
-        print(
-            "push_lint: installed soldr predates 'soldr lint attest-plan' (soldr#4493); "
-            "falling back to legacy fan-out",
-            flush=True,
-        )
-        return _run_legacy_fanout(
-            base, python_changed, run_py_tests, rust_unchanged=use_rust_unchanged
-        )
-
+    use_rust_unchanged: bool,
+    python_changed: bool,
+    run_py_tests: bool,
+) -> set[str]:
     if use_rust_unchanged:
         required: set[str] = {
             RUST_UNCHANGED_GATE.wire(),
@@ -555,6 +543,61 @@ def run_lint(
         )
     if run_py_tests:
         required.add(PYTHON_TESTS_GATE.wire())
+    return required
+
+
+def run_lint(
+    base: str,
+    python_changed: bool,
+    *,
+    root: Path | None = None,
+    with_python_tests: bool | None = None,
+    remote_only: bool | None = None,
+    rust_unchanged: bool | None = None,
+) -> int:
+    repo_root = root if root is not None else Path.cwd()
+    run_py_tests = (
+        with_python_tests
+        if with_python_tests is not None
+        else (
+            _env.flag(EnvKey.SOLDR_PUSH_PYTHON_TESTS)
+            or not python_test_attestation.can_use_python_tests_unchanged(
+                repo_root, base, "HEAD", check_clean=False
+            )
+        )
+    )
+    use_remote_only = (
+        remote_only if remote_only is not None else _env.flag(EnvKey.SOLDR_REMOTE_ONLY)
+    )
+    use_rust_unchanged = (
+        rust_unchanged
+        if rust_unchanged is not None
+        else rust_attestation.can_use_rust_unchanged(repo_root, base, "HEAD")
+    )
+    if _env.flag(EnvKey.SOLDR_PUSH_LEGACY_FANOUT):
+        return _run_legacy_fanout(
+            base, python_changed, run_py_tests, rust_unchanged=use_rust_unchanged
+        )
+
+    require_plan = use_remote_only or _env.flag(EnvKey.SOLDR_PUSH_REQUIRE_ATTEST_PLAN)
+    if not require_plan and not soldr_supports_attest_plan(
+        repo_root, with_python_tests=run_py_tests
+    ):
+        print(
+            "push_lint: installed soldr predates 'soldr lint attest-plan' (soldr#4493); "
+            "falling back to legacy fan-out",
+            flush=True,
+        )
+        return _run_legacy_fanout(
+            base, python_changed, run_py_tests, rust_unchanged=use_rust_unchanged
+        )
+
+    required = _required_plan_gates(
+        repo_root,
+        use_rust_unchanged=use_rust_unchanged,
+        python_changed=python_changed,
+        run_py_tests=run_py_tests,
+    )
 
     with tempfile.TemporaryDirectory(prefix="soldr-attest-plan-") as tmp:
         report_path = Path(tmp) / "attest-plan-report.json"
@@ -582,6 +625,12 @@ def run_lint(
             return 1
     if not python_changed:
         print("Python lint skipped: no Python inputs changed", flush=True)
+    if not run_py_tests:
+        print(
+            "Python tests skipped (python/all/pytest-unchanged): "
+            "0 Python/workflow/test inputs changed vs verified base",
+            flush=True,
+        )
     return 0
 
 
@@ -612,6 +661,7 @@ def maybe_emit_v3_proof(
     *,
     rust_unchanged: bool,
     python_changed: bool,
+    python_tests_unchanged: bool = True,
     secs: int,
 ) -> proof_v3_pilot.DualEmitResult | None:
     """Emit compact single-line `Ci-Proof:` v3 trailer(s) in dual-compat mode (soldr#5579).
@@ -635,6 +685,7 @@ def maybe_emit_v3_proof(
     surfaces = proof_v3_pilot.select_surfaces_for_push(
         rust_unchanged=rust_unchanged,
         python_changed=python_changed,
+        python_tests_unchanged=python_tests_unchanged,
     )
     return proof_v3_pilot.emit_commit_proofs(
         repo_root,
@@ -662,12 +713,20 @@ def main() -> int:
     rust_unchanged = rust_attestation.can_use_rust_unchanged(
         Path.cwd(), base, head.sha, check_clean=True
     )
+    python_tests_unchanged = python_test_attestation.can_use_python_tests_unchanged(
+        Path.cwd(), base, head.sha, check_clean=True
+    )
     start = time.monotonic()
     if not rust_unchanged:
         status = check_rustfmt()
         if status:
             return status
-    status = run_lint(base, changed, rust_unchanged=rust_unchanged)
+    status = run_lint(
+        base,
+        changed,
+        with_python_tests=not python_tests_unchanged,
+        rust_unchanged=rust_unchanged,
+    )
     if status:
         return status
     if repo.commit().sha != head.sha or not repo.git.is_clean():
@@ -677,7 +736,12 @@ def main() -> int:
         if changed
         else (cast(_HasPath, rule.PYTHON_UNCHANGED),)
     )
-    to_stamp = [gate.path for gate in gates]
+    pytest_gate = (
+        PYTHON_PYTEST_UNCHANGED_GATE.wire()
+        if python_tests_unchanged
+        else PYTHON_PYTEST_GATE.wire()
+    )
+    to_stamp = [gate.path for gate in gates] + [pytest_gate]
     if rust_unchanged:
         to_stamp = [
             GENERAL_LINT_POLICY_GATE.wire(),
@@ -693,6 +757,7 @@ def main() -> int:
             repo.commit().sha,
             rust_unchanged=rust_unchanged,
             python_changed=changed,
+            python_tests_unchanged=python_tests_unchanged,
             secs=elapsed,
         )
     return 0

@@ -305,6 +305,7 @@ def test_cli_writes_all_expected_outputs(tmp_path: Path) -> None:
     assert kv == {
         "docs_only": "false",
         "skip_lint": "true",
+        "skip_python_tests": "true",
         "owner_unattested": "false",
         "effective_docs_only": "false",
         "rust_changed": "true",
@@ -641,3 +642,44 @@ def test_planner_and_required_job_plan_agree_across_full_matrix(
         assert "build-linux-x64" in req.required_jobs
         assert "e2e-linux-x64" in req.required_jobs
         assert sched.skip_lint is False
+        assert sched.skip_python_tests is False
+
+
+def test_skip_python_tests_only_on_minimal_non_external_attested_pr_or_mq() -> None:
+    """soldr#5634: skip_python_tests requires minimal mode + verified owner/MQ trust,
+    and is ALWAYS False on main push, ci-test, ci-full, external/fork PRs, and unattested PRs."""
+    assert (
+        PLAN.compute_ci_plan(
+            _inp(mode="minimal", event="pull_request", owner_verified="true")
+        ).skip_python_tests
+        is True
+    )
+    assert (
+        PLAN.compute_ci_plan(
+            _inp(mode="minimal", event="merge_group", gate_skip_lint=True)
+        ).skip_python_tests
+        is True
+    )
+    for case in (
+        _inp(mode="minimal", event="pull_request", owner_verified="false"),
+        _inp(mode="minimal", event="pull_request", owner_verified=""),
+        _inp(
+            mode="minimal",
+            event="pull_request",
+            owner_verified="true",
+            is_external_pr=True,
+        ),
+        _inp(mode="minimal", event="merge_group", gate_skip_lint=False),
+        _inp(mode="test", event="push", ref="refs/heads/main", owner_verified="true"),
+        _inp(mode="full", event="pull_request", owner_verified="true"),
+        _inp(mode="test", event="pull_request", owner_verified="true"),
+        _inp(mode="full", event="schedule", ref="refs/heads/main"),
+        _inp(mode="full", event="workflow_dispatch", ref="refs/heads/main"),
+        _inp(
+            mode="minimal",
+            event="pull_request",
+            pr_action="closed",
+            owner_verified="true",
+        ),
+    ):
+        assert PLAN.compute_ci_plan(case).skip_python_tests is False, case

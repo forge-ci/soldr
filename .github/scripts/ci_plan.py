@@ -247,6 +247,7 @@ class CiPlanInput:
 class CiPlan:
     docs_only: bool
     skip_lint: bool
+    skip_python_tests: bool
     owner_unattested: bool
     effective_docs_only: bool
     rust_changed: bool
@@ -270,6 +271,7 @@ class CiPlan:
         return (
             OutputEntry("docs_only", bool_wire(self.docs_only)),
             OutputEntry("skip_lint", bool_wire(self.skip_lint)),
+            OutputEntry("skip_python_tests", bool_wire(self.skip_python_tests)),
             OutputEntry("owner_unattested", bool_wire(self.owner_unattested)),
             OutputEntry("effective_docs_only", bool_wire(self.effective_docs_only)),
             OutputEntry("rust_changed", bool_wire(self.rust_changed)),
@@ -685,6 +687,16 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     skip_lint = (inp.mode is CiModeKind.MINIMAL) and (
         pr_attested_skip or queue_attested_skip
     )
+    # soldr#5634: allow `python-tests` to be satisfied by signed local owner
+    # attestation ONLY on open minimal non-external PRs / trusted merge_group.
+    # Pushes to main, ci-test, ci-full, schedules, dispatches, external/fork
+    # PRs, and unattested PRs ALWAYS run the full hosted Python test suite.
+    skip_python_tests = (
+        (not is_closed)
+        and (inp.mode is CiModeKind.MINIMAL)
+        and (not inp.is_external_pr)
+        and (pr_attested_skip or queue_attested_skip)
+    )
 
     is_path_scoped = _is_path_scoped_event(inp.event)
     effective_rust_changed = (not is_path_scoped) or inp.rust_changed
@@ -779,6 +791,7 @@ def compute_ci_plan(inp: CiPlanInput) -> CiPlan:
     return CiPlan(
         docs_only=inp.docs_only,
         skip_lint=skip_lint,
+        skip_python_tests=skip_python_tests,
         owner_unattested=owner_unattested,
         effective_docs_only=effective_docs_only,
         rust_changed=effective_rust_changed,

@@ -27,6 +27,7 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Protocol, cast
 
+import python_test_attestation
 import rust_attestation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -41,6 +42,7 @@ STAMP_HEX = 32
 MAX_COMPACT_TRAILER_BYTES = 512
 DEFAULT_REPO_SCOPE = "forge-ci/soldr"
 DEFAULT_LINT_JOB = "ci.yml:lint"
+PYTHON_TESTS_JOB = "ci.yml:python-tests"
 
 _PROOF_LINE_RE = re.compile(rf"^{PROOF_TRAILER_KEY}:(?P<rest>.*)$", re.MULTILINE)
 _INCLUDE_MACRO_RE = re.compile(
@@ -111,6 +113,7 @@ class DomainId(Enum):
 
     RUST_WORKSPACE = "rust_workspace"
     PYTHON_STATIC = "python_static"
+    PYTHON_TESTS = "python_tests"
     WORKFLOWS = "workflows"
     DOCS = "docs"
     REPO_ALL = "repo_all"
@@ -122,6 +125,7 @@ class SurfaceId(Enum):
     SOLDR_LINT_RUST = "soldr-lint-rust"
     SOLDR_LINT_PYTHON = "soldr-lint-python"
     SOLDR_LINT_GUARDS = "soldr-lint-guards"
+    SOLDR_PYTHON_TESTS = "soldr-python-tests"
     SOLDR_LOCAL_GATE = "soldr-local-gate"
     SOLDR_CI_TEST = "soldr-ci-test"
 
@@ -219,6 +223,11 @@ SURFACE_SPECS: Mapping[SurfaceId, SurfaceSpec] = {
         surface=SurfaceId.SOLDR_LINT_GUARDS,
         cmd=("soldr", "lint", "--only", "guards"),
         domains=(DomainId.REPO_ALL,),
+    ),
+    SurfaceId.SOLDR_PYTHON_TESTS: SurfaceSpec(
+        surface=SurfaceId.SOLDR_PYTHON_TESTS,
+        cmd=("uv", "run", "python", "ci/local_gate.py", "--lane", "python-tests"),
+        domains=(DomainId.PYTHON_TESTS,),
     ),
     SurfaceId.SOLDR_LOCAL_GATE: SurfaceSpec(
         surface=SurfaceId.SOLDR_LOCAL_GATE,
@@ -610,6 +619,8 @@ def _path_in_domain_offline(
             or path in _MANDATORY_PYTHON_INPUTS
             or posix.name in _MANDATORY_PYTHON_INPUTS
         )
+    if domain is DomainId.PYTHON_TESTS:
+        return python_test_attestation.is_python_test_input(path)
     if domain is DomainId.DOCS:
         posix = PurePosixPath(path)
         return (
@@ -680,14 +691,22 @@ def policy_has_v3_surfaces(repo: Path, *, rev: str | None = None) -> bool:
 
 
 def select_surfaces_for_push(
-    *, rust_unchanged: bool, python_changed: bool
+    *,
+    rust_unchanged: bool,
+    python_changed: bool,
+    python_tests_unchanged: bool = True,
 ) -> tuple[SurfaceId, ...]:
     """Choose the minimal compact command-surface proof set for a `./push` run."""
+    surfaces: list[SurfaceId]
     if not rust_unchanged:
-        return (SurfaceId.SOLDR_LOCAL_GATE,)
-    if python_changed:
-        return (SurfaceId.SOLDR_LINT_PYTHON, SurfaceId.SOLDR_LINT_GUARDS)
-    return (SurfaceId.SOLDR_LINT_GUARDS,)
+        surfaces = [SurfaceId.SOLDR_LOCAL_GATE]
+    elif python_changed:
+        surfaces = [SurfaceId.SOLDR_LINT_PYTHON, SurfaceId.SOLDR_LINT_GUARDS]
+    else:
+        surfaces = [SurfaceId.SOLDR_LINT_GUARDS]
+    if not python_tests_unchanged:
+        surfaces.append(SurfaceId.SOLDR_PYTHON_TESTS)
+    return tuple(surfaces)
 
 
 def build_compact_proof(
@@ -1071,6 +1090,7 @@ def verify_commit_dual(
     targets: Sequence[str] | None = None,
     trust_surfaces: tuple[str, ...] = (),
     required_job: str = DEFAULT_LINT_JOB,
+    required_jobs: tuple[str, ...] | None = None,
 ) -> DualVerifyResult:
     """Verify `head_sha` against base `ci-attestations.yml` using v3 Git-DAG + dual support."""
     proof_v3 = _try_import_proof_v3()
@@ -1134,7 +1154,8 @@ def verify_commit_dual(
             failures=_format_dag_failures(dag),
             anchor_kind=anchor_kind,
         )
-    if required_job in satisfied_jobs:
+    wanted_jobs = required_jobs if required_jobs is not None else (required_job,)
+    if all(job in satisfied_jobs for job in wanted_jobs):
         outcome = (
             ProofVerificationOutcome.VERIFIED_EXTERNAL_OIDC
             if (not allow_stamp and external_receipts)

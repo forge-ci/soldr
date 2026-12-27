@@ -135,6 +135,7 @@ def test_ci_attestations_yml_parses_cleanly_for_both_v1_and_v3() -> None:
     assert {dom.name for dom in policy.domains} == {
         "rust_workspace",
         "python_static",
+        "python_tests",
         "workflows",
         "docs",
         "repo_all",
@@ -143,16 +144,20 @@ def test_ci_attestations_yml_parses_cleanly_for_both_v1_and_v3() -> None:
         "soldr-lint-rust",
         "soldr-lint-python",
         "soldr-lint-guards",
+        "soldr-python-tests",
         "soldr-local-gate",
         "soldr-ci-test",
     }
-    assert policy.jobs() == ("ci.yml:lint",)
+    assert set(policy.jobs()) == {"ci.yml:lint", "ci.yml:python-tests"}
     assert policy.required_domains_for_job("ci.yml:lint") == (
         "rust_workspace",
         "python_static",
         "repo_all",
     )
-    assert defn.all_skip_jobs() == ("ci.yml:lint",)
+    assert policy.required_domains_for_job("ci.yml:python-tests") == ("python_tests",)
+    assert set(defn.all_skip_jobs()) == {"ci.yml:lint", "ci.yml:python-tests"}
+    assert defn.gate("python/all/pytest") is not None
+    assert defn.gate("python/all/pytest-unchanged") is not None
     # GATE-019: local lanes/gates stay lint-only; soldr-ci-test has no proves-jobs.
     ci_test_surface = policy.surface("soldr-ci-test")
     assert ci_test_surface is not None
@@ -192,6 +197,7 @@ def test_compact_trailer_is_single_line_under_512_bytes_and_matches_ci_lint(
         pilot.SurfaceId.SOLDR_LINT_RUST,
         pilot.SurfaceId.SOLDR_LINT_PYTHON,
         pilot.SurfaceId.SOLDR_LINT_GUARDS,
+        pilot.SurfaceId.SOLDR_PYTHON_TESTS,
         pilot.SurfaceId.SOLDR_LOCAL_GATE,
     ):
         built = pilot.build_compact_proof(
@@ -239,7 +245,8 @@ def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
     _git(repo, "update-ref", "refs/remotes/origin/main", base)
     now = int(time.time())
 
-    # 1. Single-commit v3 proof (soldr-local-gate, 1 line <= 512 B) passes dual verifier.
+    # 1. Single-commit v3 proof (soldr-local-gate + soldr-python-tests, <= 512 B each)
+    # passes dual verifier; omitting soldr-python-tests fails closed when Python changed.
     c1 = _commit_files(
         repo,
         "c1: rust + python edit",
@@ -251,7 +258,7 @@ def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
             "src/soldr/cli.py": "def run() -> int:\n    return 1\n",
         },
     )
-    emitted = pilot.emit_commit_proofs(
+    emitted_lint_only = pilot.emit_commit_proofs(
         repo,
         surfaces=(pilot.SurfaceId.SOLDR_LOCAL_GATE,),
         secs=11,
@@ -260,10 +267,31 @@ def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
         amend=True,
         policy_rev=base,
     )
-    assert len(emitted.trailers) == 1
+    assert verifier.verify(repo, base, emitted_lint_only.head_sha, now=now), (
+        "missing soldr-python-tests proof must fail closed when Python changed"
+    )
+    emitted = pilot.emit_commit_proofs(
+        repo,
+        surfaces=(
+            pilot.SurfaceId.SOLDR_LOCAL_GATE,
+            pilot.SurfaceId.SOLDR_PYTHON_TESTS,
+        ),
+        secs=11,
+        head=emitted_lint_only.head_sha,
+        at=now,
+        amend=True,
+        policy_rev=base,
+    )
+    assert len(emitted.trailers) == 2
     assert emitted.max_trailer_bytes <= 512
     c1_stamped = emitted.head_sha
-    res_c1 = pilot.verify_commit_dual(repo, base, c1_stamped, now=now)
+    res_c1 = pilot.verify_commit_dual(
+        repo,
+        base,
+        c1_stamped,
+        now=now,
+        required_jobs=(pilot.DEFAULT_LINT_JOB, pilot.PYTHON_TESTS_JOB),
+    )
     assert res_c1.outcome is pilot.ProofVerificationOutcome.VERIFIED_V3
     assert verifier.verify(repo, base, c1_stamped, now=now) == []
 
@@ -279,7 +307,7 @@ def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
     emitted_c2 = pilot.emit_commit_proofs(
         repo,
         surfaces=pilot.select_surfaces_for_push(
-            rust_unchanged=True, python_changed=True
+            rust_unchanged=True, python_changed=True, python_tests_unchanged=False
         ),
         secs=4,
         head=c2,
@@ -288,19 +316,26 @@ def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
         policy_rev=base,
     )
     c2_stamped = emitted_c2.head_sha
-    res_c2 = pilot.verify_commit_dual(repo, base, c2_stamped, now=now)
+    res_c2 = pilot.verify_commit_dual(
+        repo,
+        base,
+        c2_stamped,
+        now=now,
+        required_jobs=(pilot.DEFAULT_LINT_JOB, pilot.PYTHON_TESTS_JOB),
+    )
     assert res_c2.outcome is pilot.ProofVerificationOutcome.VERIFIED_V3
     assert "rust_workspace" in res_c2.satisfied_domains
+    assert "python_tests" in res_c2.satisfied_domains
     assert verifier.verify(repo, base, c2_stamped, now=now) == []
 
     # 3. Squash-merged origin/main base anchor (#5557): docs-only branch off M0
-    # proves only `soldr-lint-guards` (1 line <= 512 B) and inherits rust + python from M0!
+    # proves only `soldr-lint-guards` (1 line <= 512 B) and inherits rust + python + python_tests from M0!
     _git(repo, "checkout", "-q", "-b", "docs-off-squash-main", base)
     d1 = _commit_files(repo, "docs: clarify guide", {"docs/guide.md": "# Guide v3\n"})
     emitted_d1 = pilot.emit_commit_proofs(
         repo,
         surfaces=pilot.select_surfaces_for_push(
-            rust_unchanged=True, python_changed=False
+            rust_unchanged=True, python_changed=False, python_tests_unchanged=True
         ),
         secs=2,
         head=d1,
@@ -310,7 +345,13 @@ def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
     )
     assert len(emitted_d1.trailers) == 1
     assert emitted_d1.max_trailer_bytes <= 512
-    res_d1 = pilot.verify_commit_dual(repo, base, emitted_d1.head_sha, now=now)
+    res_d1 = pilot.verify_commit_dual(
+        repo,
+        base,
+        emitted_d1.head_sha,
+        now=now,
+        required_jobs=(pilot.DEFAULT_LINT_JOB, pilot.PYTHON_TESTS_JOB),
+    )
     assert res_d1.outcome is pilot.ProofVerificationOutcome.VERIFIED_V3
     assert res_d1.anchor_kind is pilot.AnchorSourceKind.LOCAL_ORIGIN_BASE
     assert verifier.verify(repo, base, emitted_d1.head_sha, now=now) == []
@@ -339,6 +380,7 @@ def test_dual_verification_accepts_v3_legacy_stacked_dag_and_squash_anchor(
             (f"rust/{TARGET}/dylint", "rust"),
             ("general/all/lint-policy", "rust"),
             ("python/all/unchanged", "py-static"),
+            ("python/all/pytest-unchanged", "guards"),
         )
     ]
     _git(

@@ -24,11 +24,16 @@ def _load_push_lint(monkeypatch: pytest.MonkeyPatch) -> Any:
     ):
         monkeypatch.delenv(key, raising=False)
     mod = load_script_module(ROOT / "ci" / "push_lint.py", "soldr_push_lint_test")
-    monkeypatch.setattr(mod, "soldr_supports_attest_plan", lambda _root: False)
+    monkeypatch.setattr(mod, "soldr_supports_attest_plan", lambda _root, **_kw: False)
     monkeypatch.setattr(
         mod.rust_attestation,
         "can_use_rust_unchanged",
         lambda *_args, **_kwargs: False,
+    )
+    monkeypatch.setattr(
+        mod.python_test_attestation,
+        "can_use_python_tests_unchanged",
+        lambda *_args, **_kwargs: True,
     )
 
     def _forbid_subprocess(*args: object, **kwargs: object) -> Any:

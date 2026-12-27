@@ -74,8 +74,12 @@ def _resolve_soldr_cli() -> Path | None:
 
 
 def _run_cli(cli: Path, *args: str) -> "subprocess.CompletedProcess[str]":
+    # soldr#5634: when pytest runs under `soldr lint attest-plan --with-python-tests`,
+    # scrub inherited `IN_SOLDR_*` markers so CLI smoke tests exercise a fresh
+    # top-level `soldr` entry rather than triggering strict re-entrancy refusal.
     return run_captured(
         [str(cli), *args],
+        env=_env.child_env(remove=(EnvKey.IN_SOLDR_PID, EnvKey.IN_SOLDR_ROLE)),
         capture_output=True,
         text=True,
         timeout=CLI_TIMEOUT_SECS,
