@@ -464,29 +464,20 @@ jobs:
 
       - name: Verify shared source driver provenance
         id: shared_source_driver
-        if: steps.source_driver_download.outcome == 'success'
+        if: inputs.source_driver_artifact_name != ''
         continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
-          artifact_dir="${RUNNER_TEMP}/host-source-driver"
-          python3 .github/scripts/ci_artifact_archive.py unpack \
-            --archive "$artifact_dir/${{ inputs.source_driver_artifact_name }}.tar.zst" \
-            --dest "$artifact_dir" \
-            --if-exists \
-            --remove-archive
-          artifact_soldr="$artifact_dir/soldr"
           expected_sha="${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}"
-          test -f "$artifact_dir/source-sha"
-          actual_sha=$(<"$artifact_dir/source-sha")
-          [[ "$actual_sha" == "$expected_sha" ]]
-          test -f "$artifact_soldr"
-          chmod +x "$artifact_soldr"
-          "$artifact_soldr" --version
           source_soldr="${RUNNER_TEMP}/soldr-source-driver/${{ inputs.target }}/debug/soldr"
-          mkdir -p "$(dirname "$source_soldr")"
-          mkdir -p "$(dirname "$source_soldr")"
-          cp "$artifact_soldr" "$source_soldr"
+          python3 .github/scripts/verify_shared_source_driver.py \
+            --artifact-dir "${RUNNER_TEMP}/host-source-driver" \
+            --artifact-name "${{ inputs.source_driver_artifact_name }}" \
+            --download-outcome "${{ steps.source_driver_download.outcome }}" \
+            --expected-sha "$expected_sha" \
+            --target "${{ inputs.target }}" \
+            --output "$source_soldr"
 
       - name: Build ci-test driver
         if: steps.shared_source_driver.outcome != 'success'
