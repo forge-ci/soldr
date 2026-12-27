@@ -447,3 +447,132 @@ def test_soldr_supports_attest_plan_separates_stderr_and_fails_closed(
 
     monkeypatch.setattr(push_lint, "run_captured", _missing)
     assert push_lint.soldr_supports_attest_plan(tmp_path) is False
+
+
+def test_evaluate_attest_plan_probe_allows_rust_compile_cargo_subcommands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """soldr#5614: live `soldr lint attest-plan --explain-plan --format json`
+    emits `kind == "rust_compile"` steps whose `argv[0]` is a Cargo subcommand
+    ("clippy" / "dylint"), not an OS executable on PATH. Local step kinds
+    (`format`, `guard`, `python_lint`, `python_test`) and untyped steps must
+    still require their `argv[0]` executable on PATH (fail-closed)."""
+    monkeypatch.syspath_prepend(str(ROOT / "ci"))
+    push_lint = load_script_module("ci/push_lint.py", "push_lint_probe_5614_test")
+    outcome = push_lint.AttestPlanProbeOutcome
+
+    live_compile_plan = {
+        "schema_version": 1,
+        "host": "x86_64-unknown-linux-gnu",
+        "targets": ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"],
+        "capabilities": ["format_reentrancy_sanctioned"],
+        "required_gates": [
+            "rust/x86_64-unknown-linux-gnu/clippy",
+            "rust/x86_64-unknown-linux-gnu/dylint",
+            "rust/x86_64-pc-windows-msvc/clippy",
+            "rust/x86_64-pc-windows-msvc/dylint",
+            "rust/all/ci-static",
+            "python/all/ruff-format",
+            "python/all/ruff-check",
+            "python/all/basedpyright",
+            "python/all/py-policy",
+            "python/all/lint-stringly",
+        ],
+        "steps": [
+            {
+                "gate": "rust/x86_64-unknown-linux-gnu/clippy",
+                "kind": "rust_compile",
+                "label": "clippy",
+                "tool": "clippy",
+                "target": "x86_64-unknown-linux-gnu",
+                "argv": [
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+            },
+            {
+                "gate": "rust/x86_64-unknown-linux-gnu/dylint",
+                "kind": "rust_compile",
+                "label": "dylint",
+                "tool": "dylint",
+                "target": "x86_64-unknown-linux-gnu",
+                "argv": ["dylint", "--all", "--", "--workspace", "--lib", "--bins"],
+            },
+            {
+                "gate": "rust/all/ci-static",
+                "kind": "format",
+                "label": "rustfmt",
+                "tool": "fmt",
+                "target": "all",
+                "argv": ["soldr", "cargo", "fmt", "--all", "--", "--check"],
+            },
+            {
+                "gate": "python/all/py-policy",
+                "kind": "python_lint",
+                "label": "ci-lint",
+                "tool": "ci-lint",
+                "target": "all",
+                "argv": ["uvx", "ci-lint", "py", "lint"],
+            },
+            {
+                "gate": "python/all/lint-stringly",
+                "kind": "python_lint",
+                "label": "lint-stringly",
+                "tool": "lint-stringly",
+                "target": "all",
+                "argv": ["uv", "run", "python", ".github/scripts/lint_stringly.py"],
+            },
+        ],
+    }
+
+    real_bins = {
+        "soldr": "/home/niteris/.venv/bin/soldr",
+        "uv": "/home/niteris/.venv/bin/uv",
+        "uvx": "/home/niteris/.venv/bin/uvx",
+    }
+    assert (
+        push_lint.evaluate_attest_plan_probe(
+            0, json.dumps(live_compile_plan), which=real_bins.get
+        )
+        is outcome.SUPPORTED
+    )
+
+    # Fail-closed when a real local-step executable (`soldr`, `uv`, `uvx`) is missing.
+    for missing_prog in ("soldr", "uv", "uvx"):
+        partial_bins = {k: v for k, v in real_bins.items() if k != missing_prog}
+        assert (
+            push_lint.evaluate_attest_plan_probe(
+                0, json.dumps(live_compile_plan), which=partial_bins.get
+            )
+            is outcome.MISSING_PROGRAM
+        )
+
+    # Fail-closed when a Format step is planned by an unpatched soldr 0.9.70
+    # binary that does not advertise format_reentrancy_sanctioned (soldr#5614).
+    unsanctioned_format = {
+        k: v for k, v in live_compile_plan.items() if k != "capabilities"
+    }
+    assert (
+        push_lint.evaluate_attest_plan_probe(
+            0, json.dumps(unsanctioned_format), which=real_bins.get
+        )
+        is outcome.MISSING_FORMAT_REENTRANCY_SANCTION
+    )
+
+    # Fail-closed when a non-rust_compile or untyped step names a non-existent program.
+    untyped_clippy = {
+        **live_compile_plan,
+        "steps": [
+            {"gate": "rust/x86_64-unknown-linux-gnu/clippy", "argv": ["clippy"]},
+        ],
+    }
+    assert (
+        push_lint.evaluate_attest_plan_probe(
+            0, json.dumps(untyped_clippy), which=real_bins.get
+        )
+        is outcome.MISSING_PROGRAM
+    )

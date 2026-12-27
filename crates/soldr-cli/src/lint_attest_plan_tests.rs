@@ -1037,3 +1037,42 @@ fn local_steps_run_python_format_and_guard_concurrently_preserving_order() {
         .iter()
         .all(|e| e.status == StepStatus::Passed && e.exit_code == Some(0)));
 }
+
+#[test]
+fn format_local_step_carries_sanctioned_lint_extra_edge() {
+    let cwd = Path::new(".");
+    let format_step = AttestPlanStep {
+        gate: "rust/all/ci-static".into(),
+        kind: PlanStepKind::Format,
+        label: "rustfmt".into(),
+        tool: "fmt".into(),
+        target: "all".into(),
+        argv: vec!["soldr".into(), "cargo".into(), "fmt".into(), "--all".into()],
+        covered_gates: Vec::new(),
+    };
+    let fmt_cmd = build_local_step_command(cwd, &format_step).expect("format cmd");
+    assert!(
+        fmt_cmd.get_envs().any(|(k, v)| {
+            k == crate::core::EnvKey::SoldrInternalLintExtra.name()
+                && v == Some(std::ffi::OsStr::new("1"))
+        }),
+        "Format step must set SOLDR_INTERNAL_LINT_EXTRA=1 so strict reentrancy guard accepts `soldr cargo fmt` (soldr#5614)"
+    );
+
+    let guard_step = AttestPlanStep {
+        gate: "general/all/lint-policy".into(),
+        kind: PlanStepKind::Guard,
+        label: "guards".into(),
+        tool: "local_gate".into(),
+        target: "all".into(),
+        argv: vec!["uv".into(), "run".into()],
+        covered_gates: Vec::new(),
+    };
+    let guard_cmd = build_local_step_command(cwd, &guard_step).expect("guard cmd");
+    assert!(
+        !guard_cmd
+            .get_envs()
+            .any(|(k, _)| k == crate::core::EnvKey::SoldrInternalLintExtra.name()),
+        "non-Format local steps must not receive SOLDR_INTERNAL_LINT_EXTRA"
+    );
+}
