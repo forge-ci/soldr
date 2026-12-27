@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod artifact_lease;
 pub mod auto_gc;
 pub mod build_active;
 pub mod cargo_global_cache;
