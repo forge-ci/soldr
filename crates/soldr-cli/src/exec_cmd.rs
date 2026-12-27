@@ -172,10 +172,12 @@ fn resolve_rustup_cargo() -> Result<PathBuf, SoldrError> {
         }
     }
     // Fallback to `rustup which cargo`.
-    let rustup = crate::platform::executable::name::native("rustup");
-    let mut command = Command::new(rustup);
-    command.args(["which", "cargo"]);
-    suppress_windows_console_window(&mut command);
+    let mut command = crate::core::tools::rustup::Rustup::ambient().render_request(
+        crate::core::tools::rustup::Request::Which {
+            tool: crate::core::tools::rustup::ToolchainTool::CARGO,
+            toolchain: None,
+        },
+    );
     if let Ok(out) = crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE) {
         if out.status.success() {
             let path = String::from_utf8_lossy(&out.stdout).trim().to_string();

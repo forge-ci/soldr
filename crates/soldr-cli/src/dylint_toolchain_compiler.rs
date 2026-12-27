@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use crate::apply_implicit_toolchain_homes;
-use crate::core::{command_output_with_timeout, suppress_windows_console_window, SoldrError};
+use crate::core::tools::rustc::{Request as RustcRequest, Rustc};
+use crate::core::{command_output_with_timeout, SoldrError};
 use crate::resolve_toolchain_binary_for_channel;
 
 pub(super) fn observe_compiler(channel: &str) -> Result<(String, String), SoldrError> {
@@ -15,10 +16,8 @@ pub(super) fn observe_compiler_verbose_output(
     binary: &Path,
     description: &str,
 ) -> Result<String, SoldrError> {
-    let mut command = std::process::Command::new(binary);
-    command.arg("-vV");
+    let mut command = Rustc::new(binary).render_request(RustcRequest::VerboseVersion);
     apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
     let output = command_output_with_timeout(&mut command, "Dylint compiler identity")?;
     if !output.status.success() {
         return Err(SoldrError::Other(format!(

@@ -19,7 +19,6 @@
 
 use crate::core::toolchain_homes::{RustupHomeSearch, ToolchainEnv, ToolchainHomes};
 use crate::core::toolchain_verify::{verify_toolchain_dir, ToolchainDefect, VerifyDepth};
-use crate::core::CommandEnvExt as _;
 use crate::core::{
     run_installer_command_with_stderr_tail, InstallerWatchdogConfig, SoldrError, SoldrPaths,
 };
@@ -362,9 +361,21 @@ fn install_or_heal_pinned(
                      installing it before continuing (soldr#2618)"
                 );
             }
+            let selector =
+                crate::core::tools::rustup::ToolchainSelector::parse(channel).map_err(|e| {
+                    SoldrError::InvalidConfiguration {
+                        message: format!("invalid toolchain channel `{channel}`: {e}"),
+                    }
+                })?;
             run_pinned_rustup(
                 guard,
-                &["toolchain", "install", channel],
+                crate::core::tools::rustup::MutationRequest::ToolchainInstall {
+                    channel: selector,
+                    profile: crate::core::tools::rustup::RustupProfile::Minimal,
+                    components: &[],
+                    targets: &[],
+                    no_self_update: true,
+                },
                 "toolchain-install",
             )
         }
@@ -386,17 +397,33 @@ fn install_or_heal_pinned(
                 directory.display(),
                 describe_defects(&directory, missing),
             );
+            let selector =
+                crate::core::tools::rustup::ToolchainSelector::parse(channel).map_err(|e| {
+                    SoldrError::InvalidConfiguration {
+                        message: format!("invalid toolchain channel `{channel}`: {e}"),
+                    }
+                })?;
             // Best-effort cleanup: the partial directory is unusable, and
             // leaving it makes rustup skip the reinstall.
             let _ = run_pinned_rustup(
                 guard,
-                &["toolchain", "uninstall", channel],
+                crate::core::tools::rustup::MutationRequest::ToolchainUninstall {
+                    toolchain: selector,
+                },
                 "toolchain-repair",
             );
-            let declared = declared_install_args();
-            let mut install = vec!["toolchain", "install", channel];
-            install.extend(declared.iter().map(String::as_str));
-            run_pinned_rustup(guard, &install, "toolchain-install")?;
+            let (declared_components, declared_targets) = declared_install_requirements();
+            run_pinned_rustup(
+                guard,
+                crate::core::tools::rustup::MutationRequest::ToolchainInstall {
+                    channel: selector,
+                    profile: crate::core::tools::rustup::RustupProfile::Minimal,
+                    components: &declared_components,
+                    targets: &declared_targets,
+                    no_self_update: true,
+                },
+                "toolchain-install",
+            )?;
             match probe_toolchain_state_at(rustup_home, channel, host, VerifyDepth::Deep) {
                 ToolchainReadiness::Ready => Ok(()),
                 ToolchainReadiness::Missing => Err(SoldrError::Other(format!(
@@ -414,25 +441,19 @@ fn install_or_heal_pinned(
     }
 }
 
-/// `--component` / `--target` flags for everything the project's
-/// `rust-toolchain.toml` declares, so a repair reinstall restores them.
-fn declared_install_args() -> Vec<String> {
+/// Components and targets declared in the project's `rust-toolchain.toml`,
+/// so a repair reinstall restores them.
+fn declared_install_requirements() -> (Vec<String>, Vec<String>) {
     let manifest = std::env::current_dir()
         .ok()
         .and_then(|cwd| crate::core::read_rust_toolchain_manifest_from_ancestors(&cwd).ok());
     let Some(manifest) = manifest else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    let flagged = |flag: &str, values: Option<Vec<String>>| {
-        values
-            .unwrap_or_default()
-            .into_iter()
-            .flat_map(move |value| [flag.to_owned(), value])
-            .collect::<Vec<_>>()
-    };
-    let mut args = flagged("--component", manifest.components);
-    args.extend(flagged("--target", manifest.targets));
-    args
+    (
+        manifest.components.unwrap_or_default(),
+        manifest.targets.unwrap_or_default(),
+    )
 }
 
 /// The named defects of `directory`, for messages: the verifier's list, or
@@ -562,10 +583,20 @@ pub(crate) fn discard_partial_listed(
         "soldr: toolchain {name} is partially installed (an earlier install was \
          interrupted); reinstalling it"
     );
-    let mut command = std::process::Command::new(crate::rustup_binary());
-    command.args(["toolchain", "uninstall", &name]);
+    let rustup = crate::rustup_binary();
+    let selector = crate::core::tools::rustup::ToolchainSelector::parse(&name).map_err(|e| {
+        SoldrError::InvalidConfiguration {
+            message: format!("invalid toolchain `{name}`: {e}"),
+        }
+    })?;
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
+        guard,
+        None,
+        crate::core::tools::rustup::MutationRequest::ToolchainUninstall {
+            toolchain: selector,
+        },
+    );
     crate::apply_implicit_toolchain_homes(&mut command);
-    crate::core::suppress_windows_console_window(&mut command);
     crate::toolchain_funnel::run_mutation_locked(
         guard,
         &mut command,
@@ -596,49 +627,46 @@ fn shared_home_partial_toolchain_error(
 /// target add all act on one toolchain store.
 fn run_pinned_rustup(
     guard: &crate::core::rustup_home_lock::RustupHomeGuard,
-    args: &[&str],
+    request: crate::core::tools::rustup::MutationRequest<'_>,
     kind: &str,
 ) -> Result<(), SoldrError> {
-    let rustup_home = guard.home();
-    if args.first() == Some(&"toolchain") && args.get(1) == Some(&"install") {
+    if let crate::core::tools::rustup::MutationRequest::ToolchainInstall { channel, .. } = request {
         // soldr#3195: an install under test would download a toolchain.
-        crate::core::forbid_toolchain_install_tripwire(&format!("rustup {}", args.join(" ")))?;
-    }
-    let paths = SoldrPaths::new()?;
-    let rustup = crate::binaries::rustup_binary();
-    let mut command = std::process::Command::new(rustup);
-    let mut full_args: Vec<&str> = args.to_vec();
-    if args.first() == Some(&"toolchain") && args.get(1) == Some(&"install") {
-        full_args.extend(["--profile", "minimal", "--no-self-update"]);
+        crate::core::forbid_toolchain_install_tripwire(&format!(
+            "rustup toolchain install {}",
+            channel.as_str()
+        ))?;
         // soldr#4853: fetch the archives ahead of rustup, under the lock
         // the caller holds. Best effort.
-        if let Some(channel) = args.get(2) {
-            if let Ok(host) = crate::core::TargetSpec::parse(crate::pyo3_detect::host_triple()) {
-                crate::toolchain_preseed::preseed(
-                    guard,
-                    crate::fetch::rustup_plan::PlanRequest {
-                        channel: (*channel).to_string(),
-                        host,
-                        profile: None,
-                        components: Vec::new(),
-                        targets: Vec::new(),
-                    },
-                );
-            }
+        if let Ok(host) = crate::core::TargetSpec::parse(crate::pyo3_detect::host_triple()) {
+            crate::toolchain_preseed::preseed(
+                guard,
+                crate::fetch::rustup_plan::PlanRequest {
+                    channel: channel.as_str().to_string(),
+                    host,
+                    profile: None,
+                    components: Vec::new(),
+                    targets: Vec::new(),
+                },
+            );
         }
     }
-    command.args(&full_args);
-    crate::rustup_origin::route(&mut command);
-    command.env_key(
-        crate::core::EnvKey::CargoHome,
-        ToolchainHomes::provision(&ToolchainEnv::from_process(), &paths)
-            .cargo_home
-            .value,
+    let paths = SoldrPaths::new()?;
+    let cargo_home = ToolchainHomes::provision(&ToolchainEnv::from_process(), &paths)
+        .cargo_home
+        .value;
+    let rustup = crate::binaries::rustup_binary();
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
+        guard,
+        Some(&cargo_home),
+        request,
     );
-    // The probed and locked home, never a second derivation (soldr#4835).
-    command.env_key(crate::core::EnvKey::RustupHome, rustup_home);
-    crate::core::suppress_windows_console_window(&mut command);
-    let context = format!("rustup {}", full_args.join(" "));
+    crate::rustup_origin::route(&mut command);
+    let rendered: Vec<String> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let context = format!("rustup {}", rendered.join(" "));
     let mut run = || {
         run_installer_command_with_stderr_tail(
             &mut command,

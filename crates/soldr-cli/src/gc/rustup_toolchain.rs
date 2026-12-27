@@ -30,7 +30,6 @@
 //! [`select_rustup_toolchain_candidates`]) so the rails are unit-testable
 //! without invoking rustup or touching a real home.
 
-use crate::core::CommandEnvExt as _;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -787,10 +786,19 @@ fn run_uninstall_locked(
     rustup: &Path,
     toolchain: &str,
 ) -> Result<std::process::Output, SoldrError> {
-    let mut command = std::process::Command::new(rustup);
-    command.args(["toolchain", "uninstall", toolchain]);
-    command.env_key(crate::core::EnvKey::RustupHome, guard.home());
-    crate::core::suppress_windows_console_window(&mut command);
+    let selector =
+        crate::core::tools::rustup::ToolchainSelector::parse(toolchain).map_err(|e| {
+            SoldrError::InvalidConfiguration {
+                message: format!("invalid rustup toolchain `{toolchain}`: {e}"),
+            }
+        })?;
+    let mut command = crate::core::tools::rustup::Rustup::new(rustup).render_mutation(
+        guard,
+        None,
+        crate::core::tools::rustup::MutationRequest::ToolchainUninstall {
+            toolchain: selector,
+        },
+    );
     crate::platform::wait::output_for(&mut command, crate::platform::wait::LONG_CHILD).map_err(
         |err| {
             crate::core::SoldrError::Other(format!(

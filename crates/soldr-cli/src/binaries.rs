@@ -3,8 +3,8 @@
 
 use crate::core::CommandEnvExt as _;
 use crate::core::{
-    command_output_with_timeout, run_installer_command_output, suppress_windows_console_window,
-    InstallerWatchdogConfig, SoldrError, SoldrPaths, TargetTriple,
+    command_output_with_timeout, run_installer_command_output, InstallerWatchdogConfig, SoldrError,
+    SoldrPaths, TargetTriple,
 };
 use crate::fetch::VersionSpec;
 use crate::platform::sync::Mutex;
@@ -279,14 +279,25 @@ fn resolve_toolchain_binary_with_optional_channel(
     channel: Option<&str>,
     fallback_start_dir: Option<&std::path::Path>,
 ) -> Result<std::path::PathBuf, SoldrError> {
-    let mut command = std::process::Command::new(rustup_binary());
-    command.arg("which");
-    if let Some(channel) = channel {
-        command.args(["--toolchain", channel]);
-    }
-    command.arg(tool);
+    let rustup = rustup_binary();
+    let tool_arg = crate::core::tools::rustup::ToolchainTool::parse(tool).map_err(|err| {
+        SoldrError::InvalidConfiguration {
+            message: format!("invalid toolchain binary `{tool}`: {err}"),
+        }
+    })?;
+    let selector = channel
+        .map(crate::core::tools::rustup::ToolchainSelector::parse)
+        .transpose()
+        .map_err(|err| SoldrError::InvalidConfiguration {
+            message: format!("invalid toolchain channel: {err}"),
+        })?;
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_request(
+        crate::core::tools::rustup::Request::Which {
+            tool: tool_arg,
+            toolchain: selector,
+        },
+    );
     apply_implicit_toolchain_homes(&mut command);
-    suppress_windows_console_window(&mut command);
     let context = match channel {
         Some(channel) => format!("rustup which --toolchain {channel} {tool}"),
         None => format!("rustup which {tool}"),

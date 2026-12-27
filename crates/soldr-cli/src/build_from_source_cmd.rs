@@ -20,9 +20,7 @@ use crate::core::CommandEnvExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::binaries::resolve_toolchain_binary;
-use crate::core::{
-    suppress_windows_console_window, InstallerWatchdogConfig, SoldrError, SoldrPaths, TargetTriple,
-};
+use crate::core::{InstallerWatchdogConfig, SoldrError, SoldrPaths, TargetTriple};
 use crate::fetch::known_tools;
 
 /// Retry budget for the source-build install loop. Previously borrowed
@@ -285,38 +283,8 @@ pub fn execute_plan(plan: &BuildPlan) -> Result<BuildReport, SoldrError> {
     let mut backoff = RETRY_INITIAL_BACKOFF;
     let mut attempt = 1u32;
     loop {
-        let mut command = std::process::Command::new(&cargo);
-        command
-            .arg("install")
-            .arg(format!("{}@{}", plan.tool, plan.version))
-            .arg("--target")
-            .arg(&plan.target)
-            .arg("--locked")
-            .arg("--root")
-            .arg(&staging_root)
-            .arg("--force")
-            // Source acquisition must not inherit the caller workspace's
-            // rust-toolchain.toml or .cargo/config.toml. Besides making a
-            // managed tool build depend on unrelated project policy, rustup
-            // proxies can race while auto-installing listed components when
-            // Cargo starts parallel build scripts. The staging root is an
-            // intentionally manifest-free, neutral working directory.
-            .current_dir(&staging_root)
-            .env_key(crate::core::EnvKey::Path, &staging_path_env)
-            // Strip stale jobserver env so the nested cargo doesn't try
-            // to attach to fds it cannot see (see soldr #283).
-            .env_remove_key(crate::core::EnvKey::Makeflags)
-            .env_remove_key(crate::core::EnvKey::CargoMakeflags)
-            .env_remove_key(crate::core::EnvKey::RustcWorkspaceWrapper);
-        // An accidentally-inherited wrapper env must never leak into this
-        // spawn; caching, when enabled, is opted into explicitly below with
-        // soldr's own compiler-named wrapper shim. Scrub the identity
-        // mirror together with `RUSTC_WRAPPER` (soldr#2545) — removing one
-        // while the other leaks through is exactly the drift the wrapper
-        // re-entry assertion rejects.
-        crate::wrapper_identity::remove_owned_rustc_wrapper(&mut command);
-        apply_source_build_cache_wrapper(&mut command);
-        suppress_windows_console_window(&mut command);
+        let mut command =
+            render_source_install_command(&cargo, plan, &staging_root, &staging_path_env);
 
         let status = run_cargo_install_attempt(&mut command, plan)?;
 
@@ -374,6 +342,53 @@ pub fn execute_plan(plan: &BuildPlan) -> Result<BuildReport, SoldrError> {
         sha256,
         sidecar,
     })
+}
+
+fn render_source_install_command(
+    cargo: &Path,
+    plan: &BuildPlan,
+    staging_root: &Path,
+    staging_path_env: &std::ffi::OsStr,
+) -> std::process::Command {
+    let mut command =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
+                wrapper: crate::core::WrapperEnvAction::RemoveOwned,
+                scrub_cache_lifecycle: false,
+            },
+            // Source acquisition must not inherit the caller workspace's
+            // rust-toolchain.toml or .cargo/config.toml. Besides making a
+            // managed tool build depend on unrelated project policy, rustup
+            // proxies can race while auto-installing listed components when
+            // Cargo starts parallel build scripts. The staging root is an
+            // intentionally manifest-free, neutral working directory.
+            working_dir: Some(staging_root),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Install(
+            crate::core::tools::cargo::InstallRequest {
+                crate_spec: crate::core::tools::cargo::InstallCrateSpec::NameAtVersion {
+                    name: &plan.tool,
+                    version: &plan.version,
+                },
+                version: None,
+                target: Some(&plan.target),
+                locked: true,
+                no_default_features: false,
+                features: None,
+                root: Some(staging_root),
+                force: true,
+            },
+        ));
+    command
+        .env_key(crate::core::EnvKey::Path, staging_path_env)
+        // Strip stale jobserver env so the nested cargo doesn't try
+        // to attach to fds it cannot see (see soldr #283).
+        .env_remove_key(crate::core::EnvKey::Makeflags)
+        .env_remove_key(crate::core::EnvKey::CargoMakeflags);
+    apply_source_build_cache_wrapper(&mut command);
+    command
 }
 
 fn unsupported_tool_message(tool: &str) -> String {

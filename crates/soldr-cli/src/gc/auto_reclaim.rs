@@ -1,16 +1,16 @@
 fn nightly_toolchain_available() -> bool {
-    let Ok(output) = crate::platform::wait::output_for(
-        std::process::Command::new("rustup").args(["toolchain", "list"]),
-        crate::platform::wait::PROBE,
-    ) else {
+    let mut command = crate::core::tools::rustup::Rustup::ambient()
+        .render_request(crate::core::tools::rustup::Request::ToolchainList);
+    let Ok(output) = crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE)
+    else {
         return false;
     };
     if !output.status.success() {
         return false;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.lines()
-        .any(|line| line.trim_start().starts_with("nightly"))
+    crate::core::tools::rustup::parse_toolchain_list(&String::from_utf8_lossy(&output.stdout))
+        .iter()
+        .any(|tc| tc.matches_channel("nightly"))
 }
 
 /// Enumerate every soldr-owned path for the auto-GC orchestrator.

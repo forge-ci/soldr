@@ -28,6 +28,36 @@ pub(super) struct PrebuildPlan {
     pub(super) wrapper_path: PathBuf,
     pub(super) profile_dir: PathBuf,
     pub(super) build_args: Vec<String>,
+    profile_name: String,
+    target: Option<String>,
+    target_dir: PathBuf,
+    manifest_path: Option<PathBuf>,
+}
+
+impl PrebuildPlan {
+    fn render_command(&self, cargo: &Path, working_dir: Option<&Path>) -> std::process::Command {
+        let packages = [WRAPPER_PACKAGE.to_string()];
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
+                wrapper: crate::core::WrapperEnvAction::Inherit,
+                scrub_cache_lifecycle: false,
+            },
+            working_dir,
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Build(
+            crate::core::tools::cargo::BuildRequest {
+                package_scope: crate::core::tools::cargo::PackageScope::Packages(&packages),
+                target_filter: crate::core::tools::cargo::TargetFilter::Bin(WRAPPER_PACKAGE),
+                target: self.target.as_deref(),
+                profile: crate::core::tools::cargo::BuildProfile::Named(&self.profile_name),
+                target_dir: Some(&self.target_dir),
+                manifest_path: self.manifest_path.as_deref(),
+                ..crate::core::tools::cargo::BuildRequest::default()
+            },
+        ))
+    }
 }
 
 /// Build `soldr-nextest-wrapper` ahead of `cargo nextest run` when this
@@ -62,11 +92,7 @@ pub(super) fn ensure_prebuilt_if_needed(
             "soldr: prebuilding {WRAPPER_PACKAGE} into {} (soldr#4211)",
             plan.profile_dir.display()
         );
-        let mut build = std::process::Command::new(&prepared.cargo);
-        build.args(&plan.build_args);
-        if let Some(dir) = prepared.command.get_current_dir() {
-            build.current_dir(dir);
-        }
+        let mut build = plan.render_command(&prepared.cargo, prepared.command.get_current_dir());
         crate::core::env::copy_command_env(&prepared.command, &mut build);
         let status =
             crate::platform::wait::status_for(&mut build, crate::platform::wait::LONG_CHILD)
@@ -152,30 +178,33 @@ pub(super) fn plan_prebuild(
     profile_dir.push(profile_dir_name);
 
     let wrapper_path = profile_dir.join(WRAPPER_PACKAGE);
-    let mut build_args = vec![
-        "build".to_string(),
-        "-p".to_string(),
-        WRAPPER_PACKAGE.to_string(),
-        "--bin".to_string(),
-        WRAPPER_PACKAGE.to_string(),
-        "--profile".to_string(),
-        cargo_profile.as_str().to_string(),
-    ];
-    if let Some(triple) = triple {
-        build_args.push("--target".to_string());
-        build_args.push(triple.to_string());
-    }
-    build_args.push("--target-dir".to_string());
-    build_args.push(target_dir.to_string_lossy().into_owned());
-    if let Some(manifest) = parsed.manifest_path {
-        build_args.push("--manifest-path".to_string());
-        build_args.push(manifest);
-    }
+    let profile_name = cargo_profile.as_str().to_string();
+    let manifest_path = parsed.manifest_path.as_deref().map(PathBuf::from);
+    let packages = [WRAPPER_PACKAGE.to_string()];
+    let build_args = crate::core::tools::cargo::Cargo::ambient()
+        .rendered_args(crate::core::tools::cargo::CargoRequest::Build(
+            crate::core::tools::cargo::BuildRequest {
+                package_scope: crate::core::tools::cargo::PackageScope::Packages(&packages),
+                target_filter: crate::core::tools::cargo::TargetFilter::Bin(WRAPPER_PACKAGE),
+                target: triple,
+                profile: crate::core::tools::cargo::BuildProfile::Named(&profile_name),
+                target_dir: Some(&target_dir),
+                manifest_path: manifest_path.as_deref(),
+                ..crate::core::tools::cargo::BuildRequest::default()
+            },
+        ))
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
 
     Some(PrebuildPlan {
         wrapper_path,
         profile_dir,
         build_args,
+        profile_name,
+        target: triple.map(str::to_owned),
+        target_dir,
+        manifest_path,
     })
 }
 

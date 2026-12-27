@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::apply_implicit_toolchain_homes;
 use crate::core::rustup_home_lock::RustupHomeGuard;
-use crate::core::{suppress_windows_console_window, ReadOnlyLowerDir, SoldrError};
+use crate::core::{ReadOnlyLowerDir, SoldrError};
 use crate::rustup_binary;
 
 /// soldr#4308: the stamped `channel` toolchain in `SOLDR_TOOLCHAIN_LOWER`.
@@ -254,19 +254,25 @@ fn install_writable_after_detach(
     );
     let context = format!("rustup toolchain install {channel}");
     crate::core::forbid_toolchain_install_tripwire(&context)?;
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args([
-        "toolchain",
-        "install",
-        channel,
-        "--profile",
-        "minimal",
-        "--no-self-update",
-    ]);
+    let rustup = rustup_binary();
+    let selector = crate::core::tools::rustup::ToolchainSelector::parse(channel).map_err(|e| {
+        SoldrError::InvalidConfiguration {
+            message: format!("invalid toolchain channel `{channel}`: {e}"),
+        }
+    })?;
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_isolated_install(
+        home,
+        crate::core::tools::rustup::MutationRequest::ToolchainInstall {
+            channel: selector,
+            profile: crate::core::tools::rustup::RustupProfile::Minimal,
+            components: &[],
+            targets: &[],
+            no_self_update: true,
+        },
+    );
     command.env_key(crate::core::EnvKey::CargoHome, cargo_home);
     command.env_key(crate::core::EnvKey::RustupHome, home);
     crate::rustup_origin::route(&mut command);
-    suppress_windows_console_window(&mut command);
     let status = crate::exit_guard::run_child_command(
         &mut command,
         &context,
@@ -341,8 +347,26 @@ fn build_rustup_component_command(
     channel: &str,
     component: &str,
 ) -> std::process::Command {
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args(["component", verb, "--toolchain", channel, component]);
+    let rustup = rustup_binary();
+    let selector =
+        crate::core::tools::rustup::ToolchainSelector::parse(channel).expect("valid channel");
+    let comp =
+        crate::core::tools::rustup::RustupComponent::parse(component).expect("valid component");
+    let request = match verb {
+        "remove" => crate::core::tools::rustup::MutationRequest::ComponentRemove {
+            toolchain: selector,
+            component: comp,
+        },
+        _ => crate::core::tools::rustup::MutationRequest::ComponentAdd {
+            toolchain: Some(selector),
+            component: comp,
+        },
+    };
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup)
+        .render_isolated_install(home.unwrap_or_else(|| Path::new("")), request);
+    if home.is_none() {
+        command.env_remove_key(crate::core::EnvKey::RustupHome);
+    }
     apply_implicit_toolchain_homes(&mut command);
     if verb == "add" {
         crate::rustup_origin::route(&mut command);
@@ -350,7 +374,6 @@ fn build_rustup_component_command(
     if let Some(home) = home {
         command.env_key(crate::core::EnvKey::RustupHome, home);
     }
-    suppress_windows_console_window(&mut command);
     command
 }
 
@@ -555,15 +578,25 @@ fn build_rustup_targets_add_command(
     channel: &str,
     targets: &[String],
 ) -> std::process::Command {
-    let mut command = std::process::Command::new(rustup_binary());
-    command.args(["target", "add", "--toolchain", channel]);
-    command.args(targets);
+    let rustup = rustup_binary();
+    let selector =
+        crate::core::tools::rustup::ToolchainSelector::parse(channel).expect("valid channel");
+    let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_isolated_install(
+        home.unwrap_or_else(|| Path::new("")),
+        crate::core::tools::rustup::MutationRequest::TargetsAdd {
+            toolchain: Some(selector),
+            targets,
+            toolchain_position: crate::core::tools::rustup::ToolchainFlagPosition::BeforeTargets,
+        },
+    );
+    if home.is_none() {
+        command.env_remove_key(crate::core::EnvKey::RustupHome);
+    }
     apply_implicit_toolchain_homes(&mut command);
     crate::rustup_origin::route(&mut command);
     if let Some(home) = home {
         command.env_key(crate::core::EnvKey::RustupHome, home);
     }
-    suppress_windows_console_window(&mut command);
     command
 }
 

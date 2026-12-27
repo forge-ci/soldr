@@ -780,15 +780,20 @@ pub(crate) fn rustc_identity_with_sinks(
     rustc: &std::path::Path,
     sinks: crate::core::tool_output::ToolSinks<'_>,
 ) -> Result<String, SoldrError> {
-    let mut command = std::process::Command::new(rustc);
-    command.arg("-vV");
+    let mut command = crate::core::tools::rustc::Rustc::new(rustc)
+        .render_request(crate::core::tools::rustc::Request::VerboseVersion);
     let output = crate::core::tool_output::run_small_tool_with_sinks(
         &mut command,
         "rustc -vV",
         None,
         sinks,
     )?;
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    crate::core::tools::rustc::RustcVerboseVersion::parse(&stdout)
+        .map(|info| info.raw)
+        .map_err(|err| SoldrError::CommandFailed {
+            message: format!("rustc -vV: {err}"),
+        })
 }
 
 // ---------------------------------------------------------------------------

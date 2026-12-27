@@ -28,7 +28,6 @@
 //! skips the substitution: that costs the prebuilt (the crate's own
 //! vendored compile still works) but can never mis-link.
 
-use crate::core::CommandEnvExt as _;
 use crate::core::NonEmptyString;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -219,24 +218,33 @@ fn build_metadata_command(
     offline_locked: bool,
 ) -> Command {
     let mut command =
-        crate::core::ManagedCommand::new(cargo, crate::core::ChildEnvPolicy::Probe).into_command();
-    command.args(["metadata", "--format-version", "1"]);
-    if offline_locked {
-        command.args(["--offline", "--locked"]);
-    }
-    command.current_dir(workspace_root);
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::Probe {
+                scrub_rustflags: true,
+            },
+            working_dir: Some(workspace_root),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
+            crate::core::tools::cargo::MetadataRequest {
+                offline: if offline_locked {
+                    crate::core::tools::cargo::OfflinePolicy::OfflineLocked
+                } else {
+                    crate::core::tools::cargo::OfflinePolicy::Online
+                },
+                filter_platform: (!target.is_empty()).then_some(target),
+                features: crate::core::tools::cargo::FeatureSelection::from_cargo_args(
+                    feature_args,
+                ),
+                ..crate::core::tools::cargo::MetadataRequest::default()
+            },
+        ));
     // Same rationale as the PyO3 probe: `cargo metadata` reaches rustc
     // through a rustup proxy, and in managed CI the pinned toolchain is
     // not the user's default, so carry the explicit channel across or
     // rustup reports that no default toolchain is configured.
     crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, workspace_root);
-    // Never inherit ambient cross-target global rustflags into a host metadata probe (soldr#4597).
-    command.env_remove_key(crate::core::EnvKey::CargoEncodedRustflags);
-    command.env_remove_key(crate::core::EnvKey::Rustflags);
-    if !target.is_empty() {
-        command.args(["--filter-platform", target]);
-    }
-    command.args(feature_args);
     command
 }
 

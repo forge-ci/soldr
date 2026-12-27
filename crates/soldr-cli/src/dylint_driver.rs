@@ -22,13 +22,10 @@ use crate::core::CommandEnvExt as _;
 use std::{
     io::Read,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
 
-use crate::core::{
-    suppress_windows_console_window, SoldrError, SoldrPaths, TargetTriple, ToolchainConformanceMode,
-};
+use crate::core::{SoldrError, SoldrPaths, TargetTriple, ToolchainConformanceMode};
 use crate::dylint_toolchain::{is_fully_qualified_nightly, DylintToolchainPlan};
 use crate::fetch::{DylintDriverRoot, DylintDriverVersion};
 use crate::resolve_toolchain_binary_for_channel;
@@ -171,16 +168,11 @@ pub(crate) fn probe_prebuilt_driver(
             ))
         })?;
 
-    let mut command = std::process::Command::new(&driver);
-    command
-        .arg("-V")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut command = crate::core::tools::dylint::render_driver_version_probe(&driver);
     apply_driver_runtime_environment(&mut command, plan).map_err(unusable)?;
     if cached_driver_probe_matches(&driver_dir, &driver, plan, expected) {
         return Ok(driver);
     }
-    suppress_windows_console_window(&mut command);
     let (mut child, status) = run_version_probe(&mut command, plan, &driver_dir)?;
     let mut stdout = String::new();
     if let Some(mut pipe) = child.stdout.take() {

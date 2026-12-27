@@ -165,8 +165,8 @@ pub fn rustc_version_line_validated_with_sinks(
     sinks: ToolSinks<'_>,
 ) -> Result<RustcVersionLine, SoldrError> {
     let context = format!("{} -V", rustc.display());
-    let mut command = Command::new(rustc);
-    command.arg("-V");
+    let mut command = super::tools::rustc::Rustc::new(rustc)
+        .render_request(super::tools::rustc::Request::VersionLine);
     let output = run_small_tool_with_sinks(&mut command, &context, None, sinks)?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     RustcVersionLine::parse(&stdout).map_err(|_| SoldrError::CommandFailed {

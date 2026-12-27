@@ -36,8 +36,9 @@ fn provision(
     memo_key: Option<CargoPrepareMemoKey>,
     store: &Path,
 ) -> Result<(), SoldrError> {
-    let mut list = std::process::Command::new(super::rustup_binary());
-    list.args(["toolchain", "list"]);
+    let rustup = super::rustup_binary();
+    let mut list = crate::core::tools::rustup::Rustup::new(&rustup)
+        .render_request(crate::core::tools::rustup::Request::ToolchainList);
     super::apply_implicit_toolchain_homes(&mut list);
     let installed_name = crate::core::command_output_with_timeout(&mut list, "toolchain list")
         .ok()
@@ -125,10 +126,21 @@ fn reinstall_managed_toolchain(
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(channel);
-    let mut uninstall = std::process::Command::new(super::rustup_binary());
-    uninstall.args(["toolchain", "uninstall", toolchain_name]);
+    let rustup = super::rustup_binary();
+    let selector =
+        crate::core::tools::rustup::ToolchainSelector::parse(toolchain_name).map_err(|e| {
+            SoldrError::InvalidConfiguration {
+                message: format!("invalid toolchain `{toolchain_name}`: {e}"),
+            }
+        })?;
+    let mut uninstall = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
+        guard,
+        None,
+        crate::core::tools::rustup::MutationRequest::ToolchainUninstall {
+            toolchain: selector,
+        },
+    );
     super::apply_implicit_toolchain_homes(&mut uninstall);
-    crate::core::suppress_windows_console_window(&mut uninstall);
     let _ = crate::toolchain_funnel::run_mutation_locked(
         guard,
         &mut uninstall,

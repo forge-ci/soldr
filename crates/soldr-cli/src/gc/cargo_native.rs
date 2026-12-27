@@ -197,54 +197,18 @@ pub(super) fn invoke_cargo_native_gc(
         "--max-crate-age",
         args.max_crate_age.as_deref(),
     );
-    push_optional_flag(
-        &mut forwarded,
-        "--max-index-age",
-        args.max_index_age.as_deref(),
-    );
-    push_optional_flag(
-        &mut forwarded,
-        "--max-git-co-age",
-        args.max_git_co_age.as_deref(),
-    );
-    push_optional_flag(
-        &mut forwarded,
-        "--max-git-db-age",
-        args.max_git_db_age.as_deref(),
-    );
-    push_optional_flag(
-        &mut forwarded,
-        "--max-download-age",
-        args.max_download_age.as_deref(),
-    );
-    push_optional_flag(
-        &mut forwarded,
-        "--max-src-size",
-        args.max_src_size.as_deref(),
-    );
-    push_optional_flag(
-        &mut forwarded,
-        "--max-crate-size",
-        args.max_crate_size.as_deref(),
-    );
-    push_optional_flag(
-        &mut forwarded,
-        "--max-git-size",
-        args.max_git_size.as_deref(),
-    );
-    push_optional_flag(
-        &mut forwarded,
-        "--max-download-size",
-        args.max_download_size.as_deref(),
-    );
-    if args.dry_run {
-        forwarded.push("--dry-run".to_string());
-    }
-
-    // Final `cargo` argv: -Zgc clean gc [forwarded...]
-    let mut cargo_argv: Vec<String> =
-        vec!["-Zgc".to_string(), "clean".to_string(), "gc".to_string()];
-    cargo_argv.extend(forwarded.iter().cloned());
+    let gc_request = crate::core::tools::cargo::CargoGcCleanRequest {
+        max_index_age: args.max_index_age.clone(),
+        max_git_co_age: args.max_git_co_age.clone(),
+        max_git_db_age: args.max_git_db_age.clone(),
+        max_download_age: args.max_download_age.clone(),
+        max_src_size: args.max_src_size.clone(),
+        max_crate_size: args.max_crate_size.clone(),
+        max_git_size: args.max_git_size.clone(),
+        max_download_size: args.max_download_size.clone(),
+        dry_run: args.dry_run,
+    };
+    let cargo_argv = gc_request.rendered_args();
 
     // soldr#4209: single-flight per canonical CARGO_HOME plus non-blocking
     // probe of Cargo's package-cache locks before spawning `cargo -Zgc`.
@@ -303,10 +267,18 @@ pub(super) fn invoke_cargo_native_gc(
         )));
     }
 
-    let mut command = std::process::Command::new("rustup");
-    command.arg("run").arg(&toolchain).arg("cargo");
-    command.args(&cargo_argv);
-    crate::core::suppress_windows_console_window(&mut command);
+    let selector =
+        crate::core::tools::rustup::ToolchainSelector::parse(&toolchain).map_err(|e| {
+            SoldrError::InvalidConfiguration {
+                message: format!("invalid rustup toolchain `{toolchain}`: {e}"),
+            }
+        })?;
+    let mut command = crate::core::tools::rustup::Rustup::ambient().render_request(
+        crate::core::tools::rustup::Request::RunCargoGc {
+            toolchain: selector,
+            request: &gc_request,
+        },
+    );
 
     eprintln!(
         "soldr gc cargo: rustup run {toolchain} cargo {}",
@@ -363,21 +335,18 @@ fn resolve_gc_cargo_toolchain(flag: Option<&str>) -> String {
 /// `rustup run <missing> cargo --version` will install on demand,
 /// which we don't want for a probe.
 fn rustup_run_available_for(toolchain: &str) -> bool {
-    let mut command = std::process::Command::new("rustup");
-    command.args(["toolchain", "list"]);
-    crate::core::suppress_windows_console_window(&mut command);
-    let output = match crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE)
-    {
-        Ok(o) => o,
-        Err(_) => return false,
+    let mut command = crate::core::tools::rustup::Rustup::ambient()
+        .render_request(crate::core::tools::rustup::Request::ToolchainList);
+    let Ok(output) = crate::platform::wait::output_for(&mut command, crate::platform::wait::PROBE)
+    else {
+        return false;
     };
     if !output.status.success() {
         return false;
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
-        .lines()
-        .any(|line| line.trim().starts_with(toolchain))
+    crate::core::tools::rustup::parse_toolchain_list(&String::from_utf8_lossy(&output.stdout))
+        .iter()
+        .any(|tc| tc.matches_channel(toolchain))
 }
 
 /// `soldr gc locations` — read-only enumeration of every cache dir

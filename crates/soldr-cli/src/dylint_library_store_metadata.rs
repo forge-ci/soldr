@@ -1,5 +1,4 @@
 //! Resolve only lint-library dependency subgraphs, including standalone lint workspaces.
-use crate::core::CommandEnvExt as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -29,19 +28,21 @@ struct Node {
 }
 
 fn load(cargo: &Path, root: &Path) -> Result<Metadata, Box<dyn std::error::Error>> {
-    let mut command =
-        crate::core::ManagedCommand::new(cargo, crate::core::ChildEnvPolicy::Probe).into_command();
-    command
-        .current_dir(root)
-        .args(["metadata", "--format-version", "1"]);
-    crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, root);
-    if let Some(rustc) = cargo
+    let rustc_sibling = cargo
         .parent()
         .map(|p| p.join(crate::platform::executable::name::native("rustc")))
-        .filter(|p| p.is_file())
-    {
-        command.env_key(crate::core::EnvKey::Rustc, rustc);
-    }
+        .filter(|p| p.is_file());
+    let mut command =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
+            working_dir: Some(root),
+            rustc_override: rustc_sibling.as_deref(),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
+            crate::core::tools::cargo::MetadataRequest::default(),
+        ));
+    crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, root);
     let output = crate::core::command_output_with_timeout(&mut command, "dylint store metadata")?;
     if !output.status.success() {
         return Err(format!(

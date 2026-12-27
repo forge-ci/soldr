@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::core::{suppress_windows_console_window, SoldrError, SoldrPaths, TargetTriple};
+use crate::core::{SoldrError, SoldrPaths, TargetTriple};
 use crate::dylint_toolchain::DylintToolchainPlan;
 use crate::fetch::DylintDriverVersion;
 use crate::toolchain_dir_name::path_toolchain_binary;
@@ -500,18 +500,22 @@ fn driver_build_command(
         },
         None => crate::core::WrapperEnvAction::RemoveOwned,
     };
-    let mut command = crate::core::ManagedCommand::new(
-        &cargo,
-        crate::core::ChildEnvPolicy::ChildCargo {
-            wrapper: wrapper_action,
-            scrub_cache_lifecycle: true,
-        },
-    )
-    .into_command();
+    let mut command =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(&cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::ChildCargo {
+                wrapper: wrapper_action,
+                scrub_cache_lifecycle: true,
+            },
+            working_dir: Some(package),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Build(
+            crate::core::tools::cargo::BuildRequest::default(),
+        ));
     if lint_wrapper.is_some() {
         command.env_key(crate::core::EnvKey::SoldrAllowDylintDriverBuild, "1");
     }
-    command.arg("build").current_dir(package);
     crate::binaries::apply_resolved_toolchain_homes(&mut command, &cargo);
     crate::binaries::apply_managed_cargo_home_if_available(&mut command);
     command
@@ -534,7 +538,6 @@ fn driver_build_command(
         != crate::platform::host::facts::HostOs::Windows)
         .then_some(rpath.as_path());
     crate::dylint_toolchain::apply_driver_build_rustflags(&mut command, rpath);
-    suppress_windows_console_window(&mut command);
     Ok(command)
 }
 

@@ -10,7 +10,6 @@
 //! the repair.
 
 use crate::core::toolchain_homes::{ToolchainEnv, ToolchainHomes};
-use crate::core::CommandEnvExt as _;
 use crate::core::SoldrError;
 use std::path::{Path, PathBuf};
 
@@ -264,14 +263,27 @@ pub(crate) fn reinstall_rust_std(
     crate::core::forbid_toolchain_install_tripwire(&format!(
         "rustup target add {triple} --toolchain {channel}"
     ))?;
-    let mut remove = std::process::Command::new(crate::rustup_binary());
-    remove.args([
-        "component",
-        "remove",
-        "--toolchain",
-        channel,
-        &format!("rust-std-{triple}"),
-    ]);
+    let rustup = crate::rustup_binary();
+    let selector = crate::core::tools::rustup::ToolchainSelector::parse(channel).map_err(|e| {
+        SoldrError::InvalidConfiguration {
+            message: format!("invalid toolchain channel `{channel}`: {e}"),
+        }
+    })?;
+    let std_component = format!("rust-std-{triple}");
+    let component =
+        crate::core::tools::rustup::RustupComponent::parse(&std_component).map_err(|e| {
+            SoldrError::InvalidConfiguration {
+                message: format!("invalid rust-std component `{std_component}`: {e}"),
+            }
+        })?;
+    let mut remove = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
+        guard,
+        None,
+        crate::core::tools::rustup::MutationRequest::ComponentRemove {
+            toolchain: selector,
+            component,
+        },
+    );
     crate::apply_implicit_toolchain_homes(&mut remove);
     // A failed removal is not fatal: the component may already be gone.
     let _ = crate::toolchain_funnel::run_mutation_locked(
@@ -322,6 +334,7 @@ fn missing_targets_for_add(
     unique
 }
 
+#[cfg(test)]
 fn target_add_args<'a>(missing: &'a [String], effective_channel: Option<&'a str>) -> Vec<&'a str> {
     let mut args = Vec::with_capacity(2 + missing.len() + 2);
     args.push("target");
@@ -400,15 +413,24 @@ pub(crate) fn ensure_rustup_targets_added(triples: &[String]) -> Result<(), Sold
                 )?;
             }
             let rustup = crate::binaries::rustup_binary();
-            let mut command = std::process::Command::new(rustup);
-            command.args(target_add_args(
-                &still_missing,
-                effective_channel.as_deref(),
-            ));
-            command.env_key(crate::core::EnvKey::CargoHome, &homes.cargo_home.value);
-            command.env_key(crate::core::EnvKey::RustupHome, locked_home);
+            let selector = effective_channel
+                .as_deref()
+                .map(crate::core::tools::rustup::ToolchainSelector::parse)
+                .transpose()
+                .map_err(|e| SoldrError::InvalidConfiguration {
+                    message: format!("invalid toolchain channel: {e}"),
+                })?;
+            let mut command = crate::core::tools::rustup::Rustup::new(&rustup).render_mutation(
+                guard,
+                Some(&homes.cargo_home.value),
+                crate::core::tools::rustup::MutationRequest::TargetsAdd {
+                    toolchain: selector,
+                    targets: &still_missing,
+                    toolchain_position:
+                        crate::core::tools::rustup::ToolchainFlagPosition::AfterTargets,
+                },
+            );
             crate::rustup_origin::route(&mut command);
-            crate::core::suppress_windows_console_window(&mut command);
             let label = still_missing.join(" ");
             let status = crate::prepare_cmd::run_rustup_target_add(guard, &mut command, &label)?;
             if !status.success() {

@@ -52,12 +52,12 @@ impl Context {
         let cargo = crate::binaries::resolve_toolchain_binary("cargo")
             .map_err(|err| format!("cannot resolve cargo: {err}"))?;
         let mut command = metadata_command(&cargo, args, cwd);
-        let output = command
-            .output_with_timeout_duration(
-                "verdict cargo metadata",
-                std::time::Duration::from_secs(60),
-            )
-            .map_err(|err| err.to_string())?;
+        let output = crate::core::command_output_with_timeout_duration(
+            &mut command,
+            "verdict cargo metadata",
+            std::time::Duration::from_secs(60),
+        )
+        .map_err(|err| err.to_string())?;
         if !output.status.success() {
             return Err("cargo metadata failed".into());
         }
@@ -112,29 +112,30 @@ impl Context {
     }
 }
 
-pub(super) fn metadata_command(
-    cargo: &Path,
-    args: &[String],
-    cwd: &Path,
-) -> crate::core::ManagedCommand {
-    use crate::core::CommandEnvExt as _;
-    let mut command = crate::core::ManagedCommand::new(cargo, crate::core::ChildEnvPolicy::Probe);
-    command
-        .args([
-            "metadata",
-            "--no-deps",
-            "--format-version",
-            "1",
-            "--offline",
-        ])
-        .args(super::crates::metadata_selector(args))
-        .current_dir(cwd);
-    crate::binaries::apply_resolved_toolchain_homes(command.as_command_mut(), cargo);
-    crate::toolchain_dir_name::carry_toolchain_into_probe(command.as_command_mut(), cwd);
-    command
-        .as_command_mut()
-        .env_remove_key(crate::core::EnvKey::CargoEncodedRustflags)
-        .env_remove_key(crate::core::EnvKey::Rustflags);
+pub(super) fn metadata_command(cargo: &Path, args: &[String], cwd: &Path) -> std::process::Command {
+    let selector = super::crates::metadata_selector(args);
+    let manifest_path = selector.windows(2).find_map(|pair| {
+        (pair[0] == "--manifest-path").then(|| std::path::PathBuf::from(&pair[1]))
+    });
+    let mut command =
+        crate::core::tools::cargo::Cargo::with_options(crate::core::tools::cargo::CargoOptions {
+            executable: crate::core::tools::cargo::CargoExecutable::Path(cargo),
+            env_kind: crate::core::tools::cargo::CargoEnvKind::Probe {
+                scrub_rustflags: true,
+            },
+            working_dir: Some(cwd),
+            ..crate::core::tools::cargo::CargoOptions::default()
+        })
+        .render_request(crate::core::tools::cargo::CargoRequest::Metadata(
+            crate::core::tools::cargo::MetadataRequest {
+                no_deps: true,
+                offline: crate::core::tools::cargo::OfflinePolicy::Offline,
+                manifest_path: manifest_path.as_deref(),
+                ..crate::core::tools::cargo::MetadataRequest::default()
+            },
+        ));
+    crate::binaries::apply_resolved_toolchain_homes(&mut command, cargo);
+    crate::toolchain_dir_name::carry_toolchain_into_probe(&mut command, cwd);
     command
 }
 
@@ -146,7 +147,6 @@ mod tests {
     fn metadata_command_scrubs_porcelain_rustflags_and_wrapper_mirror() {
         let cmd = metadata_command(Path::new("cargo"), &["check".to_string()], Path::new("."));
         let envs: std::collections::HashMap<_, _> = cmd
-            .as_command()
             .get_envs()
             .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
             .collect();
