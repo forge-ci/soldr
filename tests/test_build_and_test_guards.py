@@ -733,7 +733,10 @@ def test_compile_cache_budget_guard_runs_right_after_journal_analysis() -> None:
     )
     body = _step_body(workflow, COMPILE_BUDGET_GUARD)
     assert "if: always()" in body
-    assert "check_compile_cache_budget.py" in body
+    assert (
+        "uv run --no-project --python 3.13 python .github/scripts/check_compile_cache_budget.py"
+        in body
+    )
     assert (
         '--summary-json "$SOLDR_CACHE_DIR/logs/compile-journal-analysis.json"' in body
     )
@@ -743,6 +746,36 @@ def test_compile_cache_budget_guard_runs_right_after_journal_analysis() -> None:
     assert (
         REPO_ROOT / ".github" / "scripts" / "check_compile_cache_budget.py"
     ).is_file()
+
+
+def test_codegen_plugin_alignment_and_compile_cache_budget_pin_uv_python_313() -> None:
+    """soldr#5575 Blocker 3: both diagnostic gates run under pinned uv python 3.13."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    setup_python = "actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405"
+    setup_uv = "astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86"
+    assert setup_python in workflow
+    assert setup_uv in workflow
+
+    alignment_step = "Check Forge codegen plugin alignment (soldr#5474)"
+    assert workflow.index(setup_uv) < workflow.index(f"- name: {alignment_step}")
+    assert workflow.index(setup_uv) < workflow.index(f"- name: {COMPILE_BUDGET_GUARD}")
+
+    align_body = _step_body(workflow, alignment_step)
+    assert (
+        "uv run --no-project --python 3.13 python .github/scripts/check_codegen_plugin_alignment.py"
+        in align_body
+    )
+    assert "python3 .github/scripts/check_codegen_plugin_alignment.py" not in align_body
+    assert (
+        '--json-out "$SOLDR_CACHE_DIR/logs/codegen-plugin-alignment.json"' in align_body
+    )
+
+    budget_body = _step_body(workflow, COMPILE_BUDGET_GUARD)
+    assert (
+        "uv run --no-project --python 3.13 python .github/scripts/check_compile_cache_budget.py"
+        in budget_body
+    )
+    assert "python3 .github/scripts/check_compile_cache_budget.py" not in budget_body
 
 
 def test_hosted_lint_builds_headless_driver_in_workspace_and_restores_dylint_seed() -> (

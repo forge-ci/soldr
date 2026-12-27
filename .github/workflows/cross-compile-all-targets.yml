@@ -100,6 +100,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+
       - name: Set up Soldr for source bootstrap
         uses: zackees/setup-soldr@e8afda6905e71b904237ee6e71befdc4ee178e7e
         with:
@@ -313,6 +318,11 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           submodules: recursive
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
 
       # LLVM toolchain (clang-cl / lld-link / llvm-lib) is auto-bootstrapped
       # by soldr's cargo front door for *-pc-windows-msvc xwin lanes — see

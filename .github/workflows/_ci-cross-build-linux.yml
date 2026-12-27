@@ -191,6 +191,11 @@ jobs:
           submodules: recursive
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
 
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+
       # Stage-1 typed target-facts planner (soldr#5418): single source of truth
       # for target family flags, SDK cache eligibility, local bootstrap rules,
       # and the 5-target cook allowlist.
@@ -406,7 +411,7 @@ jobs:
       # node-cache root with the setup-soldr daemon of another version.
       - name: Scope node cache root to this soldr version
         shell: bash
-        run: uv run --no-project --python 3.13 python .github/scripts/forge_env.py scope-version --runner-temp "${{ runner.temp }}"
+        run: python3 .github/scripts/forge_env.py scope-version --runner-temp "${{ runner.temp }}"
 
       - name: Restore cached bootstrap soldr binaries
         id: bootstrap_cache

@@ -24,22 +24,11 @@ it. See `job_pins_interpreter` for what counts -- in particular, setting up uv
 and then calling bare `python3` does *not*, which is a distinction two jobs in
 this repo were already on the wrong side of.
 
-## Why a ratchet, and not a threshold
+## Zero-unpinned enforcement (soldr#5550)
 
-Eighteen jobs are unpinned today. soldr#2763 converts them in slices; the
-    four acceptance lanes left this list together because they share a
-    shape: one stdlib-only repo script, invoked once, with no other Python
-    in the job. Failing all
-of them at once would block every PR on a sweep through lanes that cannot be
-validated locally, so those jobs are baselined in `BASELINE` below: they may
-stay as they are, but no *new* unpinned job may appear. Same bargain
-`loc_ratchet.py` strikes, and for the same reason -- "don't make it worse" beats
-"fix it before you may proceed" when the fix is a wide, hard-to-test sweep.
-
-The baseline fails in **both** directions, like `check_dependency_inventory.py`:
-a job that gets pinned must be removed from the list. Otherwise the list rots
-into a permanent record of a problem that was quietly solved, and the next
-reader cannot tell which entries are real.
+Every workflow job that invokes a repo Python script now pins its interpreter
+(the original soldr#2763 ratchet baseline has been burned from 18 -> 8 -> 0
+and retired per BR-6). Any unpinned job fails this check loudly.
 """
 
 from __future__ import annotations
@@ -116,25 +105,10 @@ STDLIB_SCRIPTS: frozenset[str] = frozenset(
 )
 VERSIONED_UBUNTU = re.compile(r"^ubuntu-[0-9]{2}\.[0-9]{2}(?:-arm)?$")
 
-# Jobs running repo Python under an unpinned interpreter as of soldr#2763.
-# Entries are `JobRef(workflow file, job id)`. Shrink this list; never grow it.
-BASELINE: frozenset[JobRef] = frozenset(
-    {
-        JobRef("_bootstrap-e2e.yml", "bootstrap-e2e"),
-        JobRef("_build-and-test.yml", "build-and-test"),
-        JobRef("_ci-cross-build-linux.yml", "cross-build"),
-        JobRef("baseline-zero-deps.yml", "build-soldr"),
-        JobRef("baseline-zero-deps.yml", "docker-baseline"),
-        JobRef("cross-compile-all-targets.yml", "bootstrap-and-linux-x86"),
-        JobRef("cross-compile-all-targets.yml", "cross-compile"),
-        JobRef("docker-linux-cross-smoke.yml", "smoke"),
-    }
-)
-
 
 # Shell line continuations, so a `run:` block that wraps a long command reads
 # the same to this guard as one that does not.
-CONTINUATION_PATTERN = re.compile(r"\\s*\n\s*")
+CONTINUATION_PATTERN = re.compile(r"\\\s*\n\s*")
 
 
 def shell_command_prefix(line: str, script_start: int) -> str:  # noqa: C901
@@ -409,13 +383,11 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    found = unpinned_jobs(args.workflow_dir)
-    added = sorted(found - BASELINE)
-    fixed = sorted(BASELINE - found)
+    found = sorted(unpinned_jobs(args.workflow_dir))
 
-    if added:
+    if found:
         print("error: workflow job runs repo Python under an unpinned interpreter:")
-        for ref in added:
+        for ref in found:
             print(f"  {ref.workflow}: job '{ref.job}'")
         print()
         print(
@@ -425,24 +397,9 @@ def main() -> int:
             "leaves `python3` meaning whatever the runner image ships, which\n"
             "differs per platform and drifts without notice (soldr#2763)."
         )
-    if fixed:
-        if added:
-            print()
-        print("error: these jobs now pin an interpreter and must leave the baseline:")
-        for ref in fixed:
-            print(f"  {ref.workflow}: job '{ref.job}'")
-        print()
-        print(
-            "Remove them from BASELINE in this script. The list is a record of\n"
-            "work still to do; entries that are done make it unreadable."
-        )
-    if added or fixed:
         return 1
 
-    print(
-        f"check_workflow_python_pin: no unpinned jobs beyond the "
-        f"{len(BASELINE)} baselined."
-    )
+    print("check_workflow_python_pin: 0 unpinned jobs.")
     return 0
 
 
