@@ -8,11 +8,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
 
 use kernal_api::hash::Sha256Hasher;
 
 use crate::cargo_metadata_soldr::DylintTarget;
+use crate::core::tools::git::{
+    CommitId, CommitMetadata, DiffTarget, Git, HeadState, Revision, WorktreeState,
+};
 use crate::core::{Arch, Env, EnvKey, Os, SoldrError, TargetTriple};
 
 pub(crate) const RUST_UNCHANGED_GATE: &str = "rust/all/unchanged";
@@ -416,90 +418,10 @@ pub(crate) fn is_rust_input(path: &str, rules: Option<&RustLaneRules>) -> bool {
     true
 }
 
-fn git_stdout(root: &Path, args: &[&str]) -> Option<String> {
-    let mut cmd =
-        crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe).into_command();
-    cmd.current_dir(root)
-        .args(["-c", "safe.directory=*", "--no-optional-locks"])
-        .args(args);
-    let out = crate::core::command_output_with_timeout_duration(
-        &mut cmd,
-        "attest-plan git",
-        Duration::from_secs(10),
-    )
-    .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-fn git_succeeds(root: &Path, args: &[&str]) -> bool {
-    let mut cmd =
-        crate::core::ManagedCommand::new("git", crate::core::ChildEnvPolicy::Probe).into_command();
-    cmd.current_dir(root)
-        .args(["-c", "safe.directory=*", "--no-optional-locks"])
-        .args(args);
-    crate::core::command_output_with_timeout_duration(
-        &mut cmd,
-        "attest-plan git",
-        Duration::from_secs(10),
-    )
-    .is_ok_and(|out| out.status.success())
-}
-
-fn worktree_is_clean(root: &Path) -> bool {
-    git_stdout(root, &["status", "--porcelain"]).is_some_and(|s| s.trim().is_empty())
-}
-
-fn direct_diff_paths(root: &Path, rev_a: &str, rev_b: &str) -> Option<Vec<String>> {
-    let out = git_stdout(
-        root,
-        &[
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            rev_a,
-            rev_b,
-            "--",
-        ],
-    )?;
-    Some(
-        out.split('\0')
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect(),
-    )
-}
-
-#[derive(Debug)]
-struct CommitMeta {
-    tree: String,
-    parents: Vec<String>,
-    message: String,
-}
-
-fn read_commit_meta(root: &Path, rev: &str) -> Option<CommitMeta> {
-    let raw = git_stdout(root, &["show", "-s", "--format=%T%n%P%n%B", rev])?;
-    let mut parts = raw.splitn(3, '\n');
-    let tree = parts.next()?.trim().to_owned();
-    let parents: Vec<String> = parts
-        .next()?
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
-    let message = parts.next().unwrap_or_default().to_owned();
-    (tree.len() == 40).then_some(CommitMeta {
-        tree,
-        parents,
-        message,
-    })
-}
-
 fn verify_trailer_json(
     raw_json: &str,
     expected_tree: &str,
-    expected_parents: &[String],
+    expected_parents: &[CommitId],
 ) -> Option<String> {
     let mut obj: BTreeMap<String, serde_json::Value> = serde_json::from_str(raw_json).ok()?;
     let version = obj.get("v")?.as_u64()?;
@@ -517,7 +439,12 @@ fn verify_trailer_json(
         .iter()
         .map(|v| v.as_str().map(str::to_owned))
         .collect::<Option<_>>()?;
-    if tree != expected_tree || parents != expected_parents {
+    let parents_match = parents.len() == expected_parents.len()
+        && parents
+            .iter()
+            .zip(expected_parents)
+            .all(|(got, expected)| got == expected.as_str());
+    if tree != expected_tree || !parents_match {
         return None;
     }
     let canonical = serde_json::to_string(&obj).ok()?;
@@ -526,8 +453,8 @@ fn verify_trailer_json(
     (digest.get(..STAMP_HEX_LEN) == Some(stamp.as_str())).then_some(gate)
 }
 
-fn valid_commit_gates(root: &Path, rev: &str) -> Option<(CommitMeta, BTreeSet<String>)> {
-    let meta = read_commit_meta(root, rev)?;
+fn valid_commit_gates(git: &Git<'_>, sha: &CommitId) -> Option<(CommitMetadata, BTreeSet<String>)> {
+    let meta = git.commit_metadata(sha).ok()?;
     let mut gates = BTreeSet::new();
     for line in meta.message.lines() {
         let Some(rest) = line.strip_prefix("Ci-Attestation:") else {
@@ -541,42 +468,38 @@ fn valid_commit_gates(root: &Path, rev: &str) -> Option<(CommitMeta, BTreeSet<St
     Some((meta, gates))
 }
 
-fn diff_has_rust_inputs(root: &Path, parent: &str, child: &str, rules: &RustLaneRules) -> bool {
-    let Some(paths) = direct_diff_paths(root, parent, child) else {
+fn diff_has_rust_inputs(
+    git: &Git<'_>,
+    parent: &CommitId,
+    child: &CommitId,
+    rules: &RustLaneRules,
+) -> bool {
+    let Ok(paths) = git.changed_paths(parent, DiffTarget::Commit(child)) else {
         return true;
     };
     paths.iter().any(|p| is_rust_input(p, Some(rules)))
 }
 
 fn verify_base_recursive(
-    root: &Path,
-    rev: &str,
+    git: &Git<'_>,
+    sha: &CommitId,
     required_targets: &BTreeSet<String>,
     rules: &RustLaneRules,
     remaining_depth: usize,
-    visited: &mut BTreeSet<String>,
-) -> Option<String> {
-    if remaining_depth == 0 || required_targets.is_empty() {
+    visited: &mut BTreeSet<CommitId>,
+) -> Option<CommitId> {
+    if remaining_depth == 0 || required_targets.is_empty() || !visited.insert(sha.clone()) {
         return None;
     }
-    let sha = git_stdout(
-        root,
-        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
-    )?
-    .trim()
-    .to_owned();
-    if !visited.insert(sha.clone()) {
-        return None;
-    }
-    let (meta, gates) = valid_commit_gates(root, &sha)?;
+    let (meta, gates) = valid_commit_gates(git, sha)?;
     if required_targets.is_subset(&gates) {
-        return Some(sha);
+        return Some(sha.clone());
     }
     if gates.contains(RUST_UNCHANGED_GATE)
         && meta.parents.len() == 1
-        && !diff_has_rust_inputs(root, &meta.parents[0], &sha, rules)
+        && !diff_has_rust_inputs(git, &meta.parents[0], sha, rules)
         && verify_base_recursive(
-            root,
+            git,
             &meta.parents[0],
             required_targets,
             rules,
@@ -585,13 +508,13 @@ fn verify_base_recursive(
         )
         .is_some()
     {
-        return Some(sha);
+        return Some(sha.clone());
     }
     if meta.parents.len() == 2 {
         for parent in [&meta.parents[1], &meta.parents[0]] {
-            if !diff_has_rust_inputs(root, parent, &sha, rules)
+            if !diff_has_rust_inputs(git, parent, sha, rules)
                 && verify_base_recursive(
-                    root,
+                    git,
                     parent,
                     required_targets,
                     rules,
@@ -600,7 +523,7 @@ fn verify_base_recursive(
                 )
                 .is_some()
             {
-                return Some(sha);
+                return Some(sha.clone());
             }
         }
     }
@@ -632,8 +555,7 @@ fn valid_remote_name(raw: Option<&str>) -> Option<&str> {
     Some(trimmed)
 }
 
-/// Return candidate fetched remote default-branch refs (never local branches).
-pub(crate) fn protected_default_branch_refs(root: &Path, remote: Option<&str>) -> Vec<String> {
+fn protected_default_branch_refs(git: &Git<'_>, remote: Option<&str>) -> Vec<String> {
     let mut remotes = Vec::new();
     for name in [valid_remote_name(remote), Some("origin")]
         .into_iter()
@@ -646,11 +568,14 @@ pub(crate) fn protected_default_branch_refs(root: &Path, remote: Option<&str>) -
     let mut refs = Vec::new();
     for remote_name in remotes {
         let prefix = format!("refs/remotes/{remote_name}/");
-        if let Some(sym) = git_stdout(root, &["symbolic-ref", "--quiet", &format!("{prefix}HEAD")])
+        let head_ref = format!("{prefix}HEAD");
+        if let Some(resolved) = Revision::parse(&head_ref)
+            .ok()
+            .and_then(|r| git.symbolic_ref(r).ok())
+            .flatten()
         {
-            let resolved = sym.trim();
-            if resolved.starts_with(&prefix) && !refs.iter().any(|r| r == resolved) {
-                refs.push(resolved.to_owned());
+            if resolved.starts_with(&prefix) && !refs.iter().any(|r| r == &resolved) {
+                refs.push(resolved);
             }
         }
         let main_ref = format!("{prefix}main");
@@ -661,21 +586,28 @@ pub(crate) fn protected_default_branch_refs(root: &Path, remote: Option<&str>) -
     refs
 }
 
-fn protected_default_branch_match(root: &Path, sha: &str, remote: Option<&str>) -> Option<String> {
-    for ref_name in protected_default_branch_refs(root, remote) {
-        let commit_ref = format!("{ref_name}^{{commit}}");
-        if git_succeeds(root, &["rev-parse", "--verify", "--quiet", &commit_ref])
-            && git_succeeds(root, &["merge-base", "--is-ancestor", sha, &ref_name])
-        {
+fn protected_default_branch_match(
+    git: &Git<'_>,
+    sha: &CommitId,
+    remote: Option<&str>,
+) -> Option<String> {
+    for ref_name in protected_default_branch_refs(git, remote) {
+        let Ok(rev) = Revision::parse(&ref_name) else {
+            continue;
+        };
+        let Ok(tip) = git.resolve_commit(rev) else {
+            continue;
+        };
+        if matches!(git.is_ancestor(sha, &tip), Ok(true)) {
             return Some(ref_name);
         }
     }
     None
 }
 
-pub(crate) fn verify_base_trust(
-    root: &Path,
-    base_rev: &str,
+fn verify_base_trust_with_git(
+    git: &Git<'_>,
+    sha: &CommitId,
     targets: &[String],
     rules: &RustLaneRules,
     remote: Option<&str>,
@@ -683,34 +615,41 @@ pub(crate) fn verify_base_trust(
     if targets.is_empty() {
         return None;
     }
-    let sha = git_stdout(
-        root,
-        &["rev-parse", "--verify", &format!("{base_rev}^{{commit}}")],
-    )?
-    .trim()
-    .to_owned();
     let required: BTreeSet<String> = targets
         .iter()
         .flat_map(|t| [format!("rust/{t}/clippy"), format!("rust/{t}/dylint")])
         .collect();
     if let Some(verified_sha) = verify_base_recursive(
-        root,
-        &sha,
+        git,
+        sha,
         &required,
         rules,
         MAX_ANCESTOR_DEPTH,
         &mut BTreeSet::new(),
     ) {
         return Some(VerifiedBase {
-            base_sha: verified_sha,
+            base_sha: verified_sha.as_str().to_owned(),
             trust: BaseTrust::CryptographicTrailers,
         });
     }
-    let ref_name = protected_default_branch_match(root, &sha, remote)?;
+    let ref_name = protected_default_branch_match(git, sha, remote)?;
     Some(VerifiedBase {
-        base_sha: sha,
+        base_sha: sha.as_str().to_owned(),
         trust: BaseTrust::ProtectedDefaultBranch { ref_name },
     })
+}
+
+#[cfg(test)]
+pub(crate) fn verify_base_trust(
+    root: &Path,
+    base_rev: &str,
+    targets: &[String],
+    rules: &RustLaneRules,
+    remote: Option<&str>,
+) -> Option<VerifiedBase> {
+    let git = Git::for_attestation(root).ok()?;
+    let sha = git.resolve_commit(Revision::parse(base_rev).ok()?).ok()?;
+    verify_base_trust_with_git(&git, &sha, targets, rules, remote)
 }
 
 #[cfg(test)]
@@ -891,17 +830,16 @@ pub(crate) fn decide_rust_plan_from_inputs(
 }
 
 fn resolve_merge_base(
-    root: &Path,
+    git: &Git<'_>,
     base_ref: Option<&str>,
     env_cfg: &AttestPlanEnvConfig,
-) -> Option<String> {
-    let detached_head = git_stdout(root, &["symbolic-ref", "--quiet", "HEAD"]).is_none();
-    candidate_base_refs(base_ref, env_cfg, detached_head)
+) -> Option<CommitId> {
+    let head = git.head_state().ok()?;
+    candidate_base_refs(base_ref, env_cfg, head == HeadState::Detached)
         .into_iter()
         .find_map(|candidate| {
-            git_stdout(root, &["merge-base", &candidate, "HEAD"])
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
+            git.merge_base_with_head(Revision::parse(&candidate).ok()?)
+                .ok()
         })
 }
 
@@ -916,43 +854,26 @@ pub(crate) fn kernal_api_changed_in_workspace(root: &Path) -> bool {
     if !root.join(KERNAL_API_PREFIX).join("Cargo.toml").is_file() {
         return false;
     }
-    let env_cfg = AttestPlanEnvConfig::from_env();
-    let Some(merge_base) = resolve_merge_base(root, None, &env_cfg) else {
+    let Ok(git) = Git::for_attestation(root) else {
         return true;
     };
-    let Some(tracked_diff) = git_stdout(
-        root,
-        &[
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            &merge_base,
-            "--",
-        ],
-    ) else {
+    let env_cfg = AttestPlanEnvConfig::from_env();
+    let Some(merge_base) = resolve_merge_base(&git, None, &env_cfg) else {
+        return true;
+    };
+    let Ok(tracked_diff) = git.changed_paths(&merge_base, DiffTarget::Worktree) else {
         return true;
     };
     if tracked_diff
-        .split('\0')
+        .iter()
         .any(|path| path.starts_with(KERNAL_API_PREFIX))
     {
         return true;
     }
-    let Some(untracked) = git_stdout(
-        root,
-        &[
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            "_vender/kernal-api",
-        ],
-    ) else {
+    let Ok(untracked) = git.untracked_paths("_vender/kernal-api") else {
         return true;
     };
-    untracked.split('\0').any(|path| !path.is_empty())
+    !untracked.is_empty()
 }
 
 pub(crate) fn decide_rust_plan(
@@ -965,13 +886,16 @@ pub(crate) fn decide_rust_plan(
         cross_dylint_skip_reason: None,
         kernal_api_changed: true,
     };
-    if !worktree_is_clean(root) {
-        return fallback;
-    }
-    let Some(merge_base) = resolve_merge_base(root, base_ref, &env_cfg) else {
+    let Ok(git) = Git::for_attestation(root) else {
         return fallback;
     };
-    let Some(changed) = direct_diff_paths(root, &merge_base, "HEAD") else {
+    if !matches!(git.worktree_state(), Ok(WorktreeState::Clean)) {
+        return fallback;
+    }
+    let Some(merge_base) = resolve_merge_base(&git, base_ref, &env_cfg) else {
+        return fallback;
+    };
+    let Ok(changed) = git.changed_paths(&merge_base, DiffTarget::Head) else {
         return fallback;
     };
     let rules = RustLaneRules::load(root);
@@ -982,8 +906,8 @@ pub(crate) fn decide_rust_plan(
             .all(|path| !is_rust_input(path, rules.as_ref()))
     {
         rules.as_ref().and_then(|r| {
-            verify_base_trust(
-                root,
+            verify_base_trust_with_git(
+                &git,
                 &merge_base,
                 targets,
                 r,

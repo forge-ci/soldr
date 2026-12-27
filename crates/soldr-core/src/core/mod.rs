@@ -33,7 +33,9 @@ pub mod env;
 pub mod env_family;
 pub mod env_flag;
 pub mod fs_roles;
-pub mod git;
+pub mod tools;
+// Existing callers still import core::git; keep one adapter implementation.
+pub use tools::git;
 pub mod installer_watchdog;
 /// soldr#1761 — soldr-owned compile concurrency limit, resolved once
 /// and shared by the admission queue and the compile semaphore.
