@@ -31,7 +31,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -60,7 +60,43 @@ _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 _HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
 _SLUG_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 
-ApiFetchFn = Callable[[str, str], tuple[int, object]]
+
+@dataclass(frozen=True)
+class ApiResponse:
+    """Single GitHub REST API HTTP response."""
+
+    status: int
+    body: object
+
+
+class _ApiResponseLike(Protocol):
+    @property
+    def status(self) -> int: ...
+
+    @property
+    def body(self) -> object: ...
+
+
+class ApiFetchFn(Protocol):
+    """Callable performing a GitHub REST GET request."""
+
+    def __call__(self, url: str, token: str, /) -> _ApiResponseLike: ...
+
+
+@dataclass(frozen=True)
+class DomainDigest:
+    """Single `(domain, digest)` pair in a Ci-Proof v3 surface."""
+
+    domain: str
+    digest: str
+
+
+@dataclass(frozen=True)
+class GithubOutputPair:
+    """Single `key=value` line written to `$GITHUB_OUTPUT`."""
+
+    key: str
+    value: str
 
 
 class PlanDecisionReason(Enum):
@@ -99,7 +135,7 @@ class UntrustedArtifactReceipt:
     surfaces: tuple[str, ...]
     passed: bool
     claimed_head_tree: str | None = None
-    claimed_domain_digests: tuple[tuple[str, str], ...] = ()
+    claimed_domain_digests: tuple[DomainDigest, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -117,7 +153,7 @@ class SignedSurfaceArtifact:
 
     surface: str
     cmd: str
-    domains: tuple[tuple[str, str], ...]
+    domains: tuple[DomainDigest, ...]
     statement_path: Path
     bundle_path: Path
     bundle_sha256: str
@@ -221,7 +257,7 @@ class _ProofSigningLike(Protocol):
         *,
         tree: str,
         parents: Sequence[str],
-        predicate: Mapping[str, object],
+        predicate: _WireJsonMap,
     ) -> bytes: ...
 
     def bundle_digest(self, bundle: bytes) -> str: ...
@@ -232,10 +268,8 @@ class _ProofSigningLike(Protocol):
     def SigstoreSigner(self) -> _SignerLike: ...
 
 
-def github_api_fetch(
-    url: str, token: str, *, timeout: float = 20.0
-) -> tuple[int, object]:
-    """Perform a single GitHub REST GET request returning `(status_code, json_body)`."""
+def github_api_fetch(url: str, token: str, *, timeout: float = 20.0) -> ApiResponse:
+    """Perform a single GitHub REST GET request returning an `ApiResponse`."""
     headers = {
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -246,25 +280,25 @@ def github_api_fetch(
     req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return (int(resp.status), json.load(resp))
+            return ApiResponse(int(resp.status), json.load(resp))
     except urllib.error.HTTPError as exc:
         try:
             body: object = json.loads(exc.read().decode("utf-8", errors="replace"))
         except ValueError:
             body = {}
-        return (int(exc.code), body)
+        return ApiResponse(int(exc.code), body)
     except (urllib.error.URLError, OSError, ValueError):
-        return (0, {})
+        return ApiResponse(0, {})
 
 
-def _api_get_dict(fetch: ApiFetchFn, token: str, path: str) -> dict[str, object] | None:
-    status, body = fetch(f"{_API}{path}", token)
-    if status != 200 or not isinstance(body, dict):
+def _api_get_dict(fetch: ApiFetchFn, token: str, path: str) -> _WireJsonMap | None:
+    reply = fetch(f"{_API}{path}", token)
+    if reply.status != 200 or not isinstance(reply.body, dict):
         return None
-    return cast(dict[str, object], body)
+    return _WireJsonMap(cast(dict[str, object], reply.body))
 
 
-def _pr_attest_job_succeeded(jobs_body: Mapping[str, object]) -> bool:
+def _pr_attest_job_succeeded(jobs_body: _WireJsonMap) -> bool:
     raw_jobs = jobs_body.get("jobs")
     if not isinstance(raw_jobs, list):
         return False
@@ -282,7 +316,7 @@ def _pr_attest_job_succeeded(jobs_body: Mapping[str, object]) -> bool:
     return False
 
 
-def _artifact_exists(artifacts_body: Mapping[str, object], artifact_name: str) -> bool:
+def _artifact_exists(artifacts_body: _WireJsonMap, artifact_name: str) -> bool:
     raw_artifacts = artifacts_body.get("artifacts")
     if not isinstance(raw_artifacts, list):
         return False
@@ -295,7 +329,7 @@ def _artifact_exists(artifacts_body: Mapping[str, object], artifact_name: str) -
 
 
 def plan_signing(
-    event: Mapping[str, object],
+    event: _WireJsonMap,
     repo_slug: str,
     *,
     fetch: ApiFetchFn,
@@ -349,7 +383,7 @@ def plan_signing(
     )
 
 
-def _parse_receipt_surfaces(obj: Mapping[str, object]) -> tuple[str, ...]:
+def _parse_receipt_surfaces(obj: _WireJsonMap) -> tuple[str, ...]:
     raw_surfaces = obj.get("surfaces")
     surfaces: list[str] = []
     if isinstance(raw_surfaces, list):
@@ -366,18 +400,18 @@ def _parse_receipt_surfaces(obj: Mapping[str, object]) -> tuple[str, ...]:
 
 def _parse_receipt_claimed_digests(
     raw_domains: object,
-) -> tuple[tuple[str, str], ...]:
+) -> tuple[DomainDigest, ...]:
     if raw_domains is None or isinstance(raw_domains, list):
         return ()
     if not isinstance(raw_domains, dict):
         raise ValueError("pr-attest receipt domains must be a list or mapping")
-    claimed: list[tuple[str, str]] = []
+    claimed: list[DomainDigest] = []
     for dom_name, dom_val in sorted(cast(dict[str, object], raw_domains).items()):
         if not isinstance(dom_val, str) or not _HEX32_RE.fullmatch(dom_val.lower()):
             raise ValueError(
                 f"pr-attest receipt domain digest for {dom_name!r} is malformed"
             )
-        claimed.append((str(dom_name), dom_val.lower()))
+        claimed.append(DomainDigest(str(dom_name), dom_val.lower()))
     return tuple(claimed)
 
 
@@ -386,7 +420,7 @@ def parse_untrusted_receipt(raw_text: str) -> UntrustedArtifactReceipt:
     parsed: object = json.loads(raw_text)
     if not isinstance(parsed, dict):
         raise ValueError("pr-attest receipt must be a JSON object")
-    obj = cast(dict[str, object], parsed)
+    obj = _WireJsonMap(cast(dict[str, object], parsed))
     if obj.get("passed") is not True:
         raise ValueError("pr-attest receipt must declare passed=true")
     head_sha = obj.get("head_sha")
@@ -565,8 +599,17 @@ class _SigningContext:
     signing_mod: _ProofSigningLike
     signer: _SignerLike
     signed_at: int
-    claimed_digests: Mapping[str, str]
+    claimed_digests: tuple[DomainDigest, ...]
     out_dir: Path
+
+
+def _lookup_claimed_digest(
+    claimed: tuple[DomainDigest, ...], domain: str
+) -> str | None:
+    for item in claimed:
+        if item.domain == domain:
+            return item.digest
+    return None
 
 
 def _sign_single_surface(
@@ -582,7 +625,7 @@ def _sign_single_surface(
             f"GATE-019: refusing to sign non-lint surface {surface_name!r} "
             f"(stage={surface_def.stage!r})"
         )
-    live_domains: list[tuple[str, str]] = []
+    live_domains: list[DomainDigest] = []
     for dom_name in surface_def.proves_domains:
         dom_def = ctx.policy.domain(dom_name)
         if dom_def is None:
@@ -592,19 +635,20 @@ def _sign_single_surface(
         digest = str(
             ctx.proof_v3.compute_domain_digest(ctx.repo, ctx.head_sha, dom_def)
         )
-        if dom_name in ctx.claimed_digests and ctx.claimed_digests[dom_name] != digest:
+        claimed_val = _lookup_claimed_digest(ctx.claimed_digests, dom_name)
+        if claimed_val is not None and claimed_val != digest:
             raise ValueError(
                 f"tampered receipt: claimed digest for domain {dom_name!r} "
                 "disagrees with base-policy live digest"
             )
-        live_domains.append((dom_name, digest))
-    live_domains.sort(key=lambda pair: pair[0])
+        live_domains.append(DomainDigest(dom_name, digest))
+    live_domains.sort(key=lambda item: item.domain)
     predicate = _WireJsonMap(
         {
             "scope": ctx.repo_slug,
             "surface": surface_def.name,
             "cmd": surface_def.canonical_cmd,
-            "domains": dict(live_domains),
+            "domains": {item.domain: item.digest for item in live_domains},
             "at": ctx.signed_at,
             "head": ctx.head_sha,
             "host": "ubuntu-24.04",
@@ -727,7 +771,7 @@ def sign_pr_attestation(
         signing_mod=resolved_signing,
         signer=resolved_signer,
         signed_at=signed_at,
-        claimed_digests=dict(untrusted.claimed_domain_digests),
+        claimed_digests=untrusted.claimed_domain_digests,
         out_dir=out_dir,
     )
     signed_surfaces = tuple(
@@ -749,7 +793,7 @@ def sign_pr_attestation(
                 {
                     "surface": item.surface,
                     "cmd": item.cmd,
-                    "domains": dict(item.domains),
+                    "domains": {d.domain: d.digest for d in item.domains},
                     "bundle_sha256": item.bundle_sha256,
                 }
                 for item in signed_surfaces
@@ -773,11 +817,11 @@ def sign_pr_attestation(
     )
 
 
-def _write_github_outputs(path: Path, pairs: Sequence[tuple[str, str]]) -> None:
+def _write_github_outputs(path: Path, pairs: Sequence[GithubOutputPair]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
-        for key, value in pairs:
-            handle.write(f"{key}={value}\n")
+        for pair in pairs:
+            handle.write(f"{pair.key}={pair.value}\n")
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
@@ -791,15 +835,17 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         else {}
     )
     event_map = (
-        cast(dict[str, object], event_raw) if isinstance(event_raw, dict) else {}
+        _WireJsonMap(cast(dict[str, object], event_raw))
+        if isinstance(event_raw, dict)
+        else _WireJsonMap()
     )
     plan = plan_signing(event_map, repo_slug, fetch=github_api_fetch, token=token)
     pairs = [
-        ("should_sign", "true" if plan.should_sign else "false"),
-        ("reason", plan_reason_wire(plan.reason)),
-        ("run_id", str(plan.run_id) if plan.run_id is not None else ""),
-        ("head_sha", plan.head_sha),
-        ("artifact_name", plan.artifact_name),
+        GithubOutputPair("should_sign", "true" if plan.should_sign else "false"),
+        GithubOutputPair("reason", plan_reason_wire(plan.reason)),
+        GithubOutputPair("run_id", str(plan.run_id) if plan.run_id is not None else ""),
+        GithubOutputPair("head_sha", plan.head_sha),
+        GithubOutputPair("artifact_name", plan.artifact_name),
     ]
     if out_path:
         _write_github_outputs(Path(out_path), pairs)
@@ -834,9 +880,9 @@ def _cmd_sign(args: argparse.Namespace) -> int:
         _write_github_outputs(
             Path(out_path),
             [
-                ("head_tree", outcome.head_tree),
-                ("head_sha", outcome.head_sha),
-                (
+                GithubOutputPair("head_tree", outcome.head_tree),
+                GithubOutputPair("head_sha", outcome.head_sha),
+                GithubOutputPair(
                     "surfaces",
                     ",".join(item.surface for item in outcome.surfaces),
                 ),

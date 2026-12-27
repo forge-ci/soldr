@@ -87,13 +87,18 @@ class _FakeSigner:
         return json.dumps(bundle, sort_keys=True).encode("utf-8")
 
 
+@dataclass(frozen=True)
+class _RepoFixture:
+    repo: Path
+    head_sha: str
+
+
 class _FakeProofClaim:
     @staticmethod
-    def parse(payload: bytes) -> dict[str, object]:
+    def parse(payload: bytes) -> None:
         parsed = cast(dict[str, object], json.loads(payload.decode("utf-8")))
         assert parsed["_type"] == "https://in-toto.io/Statement/v1"
         assert parsed["predicateType"] == "https://forge-ci.com/prooft/proof/v3"
-        return parsed
 
 
 class _FakeSigningModule:
@@ -104,8 +109,9 @@ class _FakeSigningModule:
         *,
         tree: str,
         parents: tuple[str, ...] | list[str],
-        predicate: dict[str, object],
+        predicate: object,
     ) -> bytes:
+        assert isinstance(predicate, dict)
         subjects = [
             {
                 "name": f"git-tree:{tree}",
@@ -123,7 +129,7 @@ class _FakeSigningModule:
             "_type": "https://in-toto.io/Statement/v1",
             "subject": subjects,
             "predicateType": "https://forge-ci.com/prooft/proof/v3",
-            "predicate": dict(predicate),
+            "predicate": dict(cast(dict[str, object], predicate)),
         }
         return json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
@@ -134,7 +140,7 @@ class _FakeSigningModule:
         return _FakeSigner()
 
 
-def _init_repo(tmp_path: Path) -> tuple[Path, str]:
+def _init_repo(tmp_path: Path) -> _RepoFixture:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -159,7 +165,7 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     (repo / "src" / "soldr" / "cli.py").write_text("def main() -> int:\n    return 0\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "main base")
-    return repo, _git(repo, "rev-parse", "HEAD")
+    return _RepoFixture(repo=repo, head_sha=_git(repo, "rev-parse", "HEAD"))
 
 
 # ── 1. Workflow SEC-002 / single-entry / zero-hardcoded-login contracts ──────
@@ -276,7 +282,8 @@ def test_pr_attest_receipt_emits_data_only_and_rejects_dirty_worktree(
         REPO_ROOT / ".github" / "scripts" / "pr_attest_receipt.py",
         "pr_attest_receipt_test",
     )
-    repo, head = _init_repo(tmp_path)
+    fixture = _init_repo(tmp_path)
+    repo, head = fixture.repo, fixture.head_sha
     out = tmp_path / "out" / f"pr-attest-receipt-{head}.json"
     rc = mod.main(
         [
@@ -362,10 +369,7 @@ def test_sign_pr_attestation_plan_filters_non_pr_and_missing_artifacts() -> None
     failed_plan = mod.plan_signing(
         base_event,
         "forge-ci/soldr",
-        fetch=lambda u, _t: (
-            failed_replies.get(u, _ApiReply(404, {})).status,
-            failed_replies.get(u, _ApiReply(404, {})).body,
-        ),
+        fetch=lambda u, _t: failed_replies.get(u, _ApiReply(404, {})),
         token="tok",
     )
     assert failed_plan.should_sign is False
@@ -399,10 +403,7 @@ def test_sign_pr_attestation_plan_filters_non_pr_and_missing_artifacts() -> None
     ok_plan = mod.plan_signing(
         base_event,
         "forge-ci/soldr",
-        fetch=lambda u, _t: (
-            ok_replies.get(u, _ApiReply(404, {})).status,
-            ok_replies.get(u, _ApiReply(404, {})).body,
-        ),
+        fetch=lambda u, _t: ok_replies.get(u, _ApiReply(404, {})),
         token="tok",
     )
     assert ok_plan.should_sign is True
@@ -420,7 +421,8 @@ def test_sign_pr_attestation_derives_api_tree_rejects_tampering_and_signs_withou
         REPO_ROOT / ".github" / "scripts" / "sign_pr_attestation.py",
         "sign_pr_attestation_sign_test",
     )
-    repo, main_sha = _init_repo(tmp_path)
+    fixture = _init_repo(tmp_path)
+    repo, main_sha = fixture.repo, fixture.head_sha
     # Create a fork commit on a separate branch, then switch working tree BACK to `main`!
     _git(repo, "checkout", "-q", "-b", "fork-pr")
     (repo / "src" / "soldr" / "cli.py").write_text("def main() -> int:\n    return 7\n")
@@ -465,9 +467,8 @@ def test_sign_pr_attestation_derives_api_tree_rejects_tampering_and_signs_withou
         }
     )
 
-    def fake_fetch(url: str, _tok: str) -> tuple[int, object]:
-        reply = replies.get(url, _ApiReply(404, {}))
-        return (reply.status, reply.body)
+    def fake_fetch(url: str, _tok: str) -> _ApiReply:
+        return replies.get(url, _ApiReply(404, {}))
 
     # RED 1: Fork artifact claiming spoofed head_tree MUST fail closed!
     spoofed_tree = tmp_path / "spoofed_tree.json"
@@ -613,7 +614,8 @@ def test_verify_owner_attestation_unified_gate008_contributor_dispatch(
         REPO_ROOT / ".github" / "scripts" / "verify_owner_attestation.py",
         "verify_owner_attestation_phase3b_dispatch",
     )
-    repo, base = _init_repo(tmp_path)
+    fixture = _init_repo(tmp_path)
+    repo, base = fixture.repo, fixture.head_sha
     (repo / "src" / "soldr" / "cli.py").write_text("def main() -> int:\n    return 2\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "contrib change")
