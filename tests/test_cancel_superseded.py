@@ -6,8 +6,8 @@ import email.message
 import importlib.util
 import sys
 import urllib.error
-from collections.abc import Mapping
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 import yaml
@@ -92,7 +92,7 @@ def test_409_alone_is_benign_already_finished_without_warning(
     """soldr#5454: 409 alone is a benign race, never a failure."""
     summary_file = tmp_path / "summary.md"
 
-    def fake_api(path: str, method: str = "GET") -> Mapping[str, object]:
+    def fake_api(path: str, method: str = "GET") -> NoReturn:
         assert method == "POST"
         assert path.endswith("/101/cancel")
         raise _http_error(409, 101)
@@ -145,13 +145,12 @@ def test_mixed_409_403_429_5xx_distinguishes_every_outcome_and_reports_links(
         105: TimeoutError("timed out"),
     }
 
-    def fake_api(path: str, method: str = "GET") -> Mapping[str, object]:
+    def fake_api(path: str, method: str = "GET") -> None:
         assert method == "POST"
         run_id = int(path.split("/actions/runs/")[1].split("/")[0])
         err = outcomes_by_id[run_id]
         if err is not None:
             raise err
-        return {}
 
     summary = cs.cancel_runs(
         repo=REPO,
@@ -210,7 +209,7 @@ def test_main_strict_vs_best_effort_end_to_end(
     """soldr#5454: main() enforces strict by default and warns without blocking on best-effort."""
     summary_file = tmp_path / "summary.md"
 
-    def fake_api(path: str, method: str = "GET") -> Mapping[str, object]:
+    def fake_api(path: str, method: str = "GET") -> object:
         if method == "GET" and path == f"repos/{REPO}/actions/runs/500":
             return {
                 "id": 500,
@@ -260,7 +259,7 @@ def test_listing_failure_is_typed_and_respects_policy(
 ) -> None:
     summary_file = tmp_path / "summary.md"
 
-    def fail_get(path: str, method: str = "GET") -> Mapping[str, object]:
+    def fail_get(path: str, method: str = "GET") -> NoReturn:
         assert method == "GET"
         raise _http_error(502, 500)
 
