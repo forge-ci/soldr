@@ -216,3 +216,28 @@ fn journal_codec_round_trips_and_rejects_tampering() {
     };
     assert!(decode(&encode(Path::new("/w"), &escaping).unwrap()).is_err());
 }
+
+/// forge-ci/soldr#5484: a non-git workspace or dangling `.git` worktree pointer
+/// must never materialize a missing `.git/soldr-cook-journal` directory on disk.
+#[test]
+fn issue_5484_cook_journal_never_creates_missing_dot_git_dir() {
+    let tmp = workspace(false);
+    let root = tmp.path();
+    let missing_git_dir = root.join("nonexistent-repo/.git/worktrees/demo");
+    std::fs::write(
+        root.join(".git"),
+        format!("gitdir: {}\n", missing_git_dir.display()),
+    )
+    .unwrap();
+
+    let guard = CookSourceGuard::begin(root).unwrap();
+    assert!(
+        !missing_git_dir.exists(),
+        "cook journal must never create a nonexistent gitdir target"
+    );
+    assert!(
+        journal_dir_for(&canonical(root)) == canonical(root).join(JOURNAL_DIR_NAME),
+        "dangling .git pointer must fall back to local {JOURNAL_DIR_NAME}"
+    );
+    guard.restore().unwrap();
+}

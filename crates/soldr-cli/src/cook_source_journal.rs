@@ -53,7 +53,7 @@ impl CookSourceGuard {
     pub(crate) fn begin(root: &Path) -> Result<Self, SoldrError> {
         let root = canonical(root);
         let dir = journal_dir_for(&root);
-        std::fs::create_dir_all(&dir).map_err(|e| io_err("create journal dir", &dir, e))?;
+        ensure_journal_dir(&dir)?;
         let (journal, lock_path) = journal_paths(&dir, &root);
         let lock = open_lock(&lock_path)?;
         crate::platform::wait::lock_exclusive_announced(
@@ -248,17 +248,52 @@ pub(crate) fn journal_dir_for(root: &Path) -> PathBuf {
 }
 
 fn git_dir_at(dir: &Path) -> Option<PathBuf> {
+    if crate::core::git::is_ambient_temp_or_fs_root(dir) {
+        return None;
+    }
     let dot_git = dir.join(".git");
     if dot_git.is_dir() {
         return Some(dot_git);
     }
     let contents = std::fs::read_to_string(&dot_git).ok()?;
     let git_dir = PathBuf::from(contents.trim().strip_prefix("gitdir:")?.trim());
-    Some(if git_dir.is_absolute() {
+    let resolved = if git_dir.is_absolute() {
         git_dir
     } else {
         dir.join(git_dir)
-    })
+    };
+    // soldr#5484: only use an existing gitdir; never return a missing path
+    // that could cause a caller to materialize a stray `.git` directory.
+    resolved.is_dir().then_some(resolved)
+}
+
+/// Create `dir` only when its parent already exists on disk.
+///
+/// Using `create_dir` instead of `create_dir_all` ensures `soldr-cook-journal`
+/// never synthesizes a missing `.git/` directory (soldr#5484).
+fn ensure_journal_dir(dir: &Path) -> Result<(), SoldrError> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if !dir.parent().is_some_and(Path::is_dir) {
+        return Err(io_err(
+            "create journal dir",
+            dir,
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "journal parent directory does not exist",
+            ),
+        ));
+    }
+    #[expect(
+        clippy::create_dir,
+        reason = "must never synthesize a missing parent .git directory, soldr#5484"
+    )]
+    match std::fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        Err(e) => Err(io_err("create journal dir", dir, e)),
+    }
 }
 
 fn journal_paths(dir: &Path, root: &Path) -> (PathBuf, PathBuf) {

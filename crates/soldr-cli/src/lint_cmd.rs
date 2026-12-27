@@ -27,6 +27,12 @@ pub(crate) mod attest_plan;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LintMode {
+    /// Plain `soldr lint [flags]` (no explicit suite selector): runs the repo's
+    /// configured default suite (Rust + Python + Shell + extras + checks).
+    Default,
+    /// Explicit `soldr lint rust`: strictly scoped to the Rust workspace
+    /// (fmt, clippy, dylint, plus declared extras/checks); never invokes
+    /// `shellcheck` or walks outside the target workspace (soldr#5484).
     Rust,
     Python,
     Deps,
@@ -79,12 +85,12 @@ impl LintPlan {
         }
 
         let (mode, mut scope) = match args.first().map(String::as_str) {
-            None => (LintMode::Rust, Vec::new()),
+            None => (LintMode::Default, Vec::new()),
             Some("python") => (LintMode::Python, args[1..].to_vec()),
             Some("rust") => (LintMode::Rust, args[1..].to_vec()),
             Some("deps") => (LintMode::Deps, args[1..].to_vec()),
             Some("all") => (LintMode::All, args[1..].to_vec()),
-            Some(value) if value.starts_with('-') => (LintMode::Rust, args.to_vec()),
+            Some(value) if value.starts_with('-') => (LintMode::Default, args.to_vec()),
             Some(value) => {
                 return Err(SoldrError::Other(format!(
                     "lint: unknown suite {value:?}; expected rust, python, deps, ci, or all"
@@ -126,7 +132,7 @@ impl LintPlan {
         let ci_format = extract_ci_format(&mut scope)?;
         let check_filter = crate::lint_checks::extract_check_flags(&mut scope)?;
         let (explicit_targets, host_only) = extract_target_flags(&mut scope)?;
-        if !matches!(mode, LintMode::Rust | LintMode::All)
+        if !matches!(mode, LintMode::Default | LintMode::Rust | LintMode::All)
             && (host_only || cross_dylint || remote_only_flag || !explicit_targets.is_empty())
         {
             return Err(SoldrError::Other(
@@ -362,19 +368,37 @@ impl LintPlan {
         include_extras: bool,
     ) -> Result<Vec<PlannedStep>, SoldrError> {
         let (config, root) = crate::cargo_metadata_soldr::lint_config_from(start)?;
-        let python_root = lint_python::root_from(
-            start,
-            root.as_ref().map(crate::core::WorkspaceRoot::as_path),
-        )?;
+        let rust_only = self.mode == LintMode::Rust;
         let python_only = self.mode == LintMode::Python;
+        let start_dir = if start.is_file() {
+            start.parent().unwrap_or(start)
+        } else {
+            start
+        };
+        // soldr#5484: explicit `soldr lint rust` is strictly scoped to the
+        // Rust workspace and must never invoke `shellcheck` or walk outside
+        // the target workspace into an ambient parent directory or `.git`.
+        let python_root = if rust_only {
+            root.as_ref()
+                .map(crate::core::WorkspaceRoot::as_path)
+                .unwrap_or(start_dir)
+                .to_path_buf()
+        } else {
+            lint_python::root_from(
+                start,
+                root.as_ref().map(crate::core::WorkspaceRoot::as_path),
+            )?
+        };
         // A repo with no Cargo manifest at all but shell scripts has no Rust steps
         // to plan; a manifest without a lint table keeps its Rust built-ins.
-        let shell_only = root.is_none()
+        let shell_only = !rust_only
+            && !python_only
+            && root.is_none()
             && !start.is_file()
             && crate::cargo_metadata_soldr::find_cargo_toml(start).is_none()
             && !lint_shell::shell_files(&python_root).is_empty();
-        let non_cargo_repo =
-            shell_only || (root.is_none() && python_root.join("pyproject.toml").is_file());
+        let non_cargo_repo = !rust_only
+            && (shell_only || (root.is_none() && python_root.join("pyproject.toml").is_file()));
         let built_ins = if python_only || non_cargo_repo {
             Vec::new()
         } else {
@@ -388,10 +412,10 @@ impl LintPlan {
         };
         let mut plan = Vec::new();
         for kind in &config.steps {
-            if *kind == LintStep::Python {
+            if *kind == LintStep::Python && !rust_only {
                 plan.extend(lint_python::plan(&python_root, &config, self.python)?);
             }
-            if *kind == LintStep::Shell && !python_only {
+            if *kind == LintStep::Shell && !python_only && !rust_only {
                 plan.extend(lint_shell::plan(&python_root, &config)?);
             }
             plan.extend(built_ins.iter().filter(|(step, _, _)| step == kind).map(
@@ -630,7 +654,7 @@ pub(crate) fn ci_policy_gate(
 }
 
 pub(crate) fn attestation_plan(root: &std::path::Path) -> Result<Vec<PlannedStep>, SoldrError> {
-    let plan = LintPlan::parse(&["rust".into(), "--check".into()])?;
+    let plan = LintPlan::parse(&["--check".into()])?;
     let targets = crate::cargo_metadata_soldr::declared_targets_from(root)?;
     plan.rust_plan_from(root, false, &resolve_target_triples(&targets)?)
 }
@@ -658,7 +682,7 @@ pub(crate) async fn run_lint(
     // soldr#4006: CI verifies formatting; it never rewrites the checkout.
     plan.fmt_fix = !plan.check_only && !crate::core::flag("CI");
     match plan.mode {
-        LintMode::Rust => {
+        LintMode::Default | LintMode::Rust => {
             let cwd = std::env::current_dir().map_err(|e| {
                 SoldrError::Other(format!("lint: cannot resolve current directory: {e}"))
             })?;

@@ -248,11 +248,7 @@ fn paths(store: &Store, json: bool) -> Result<i32, SoldrError> {
 
 fn profiles(json: bool) -> Result<i32, SoldrError> {
     let cwd = current_dir()?;
-    let root = cwd
-        .ancestors()
-        .find(|d| d.join(".git").exists())
-        .unwrap_or(&cwd)
-        .to_path_buf();
+    let root = crate::core::git::find_git_worktree_root(&cwd).unwrap_or_else(|| cwd.clone());
     let config = super::profiles::workspace_config(&super::workspace_root(&cwd, &root));
     for profile in super::profiles::effective(&config) {
         if json {
