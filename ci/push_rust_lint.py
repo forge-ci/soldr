@@ -64,6 +64,7 @@ _SOURCE_SOLDR_EXACT_PATHS = frozenset(
         "crates/soldr-cli/src/lint_attest.rs",
         "crates/soldr-cli/src/lint_attest_plan.rs",
         "crates/soldr-cli/src/lint_cmd.rs",
+        "crates/soldr-cli/src/lint_cmd_strategy.rs",
         "crates/soldr-cli/src/lint_memory.rs",
         "crates/soldr-cli/src/lint_steps.rs",
         "crates/soldr-cli/src/lint_steps_parallel.rs",
@@ -531,10 +532,51 @@ def check_env_overrides(
 
 
 _GIB = 1024**3
-_ESTIMATED_CROSS_TARGET_DIR_BYTES = 1 * _GIB
+_ESTIMATED_CROSS_TARGET_DIR_BYTES = 3 * _GIB
 _WORKSPACE_DISK_HEADROOM_BYTES = 2 * _GIB
+_AMPLE_DISK_BYTES = 128 * _GIB
+_HIGH_VCPU_THRESHOLD = 16
 _CI_MAX_CROSS_TARGETS = 2
 _DEFAULT_MAX_CROSS_TARGETS = 3
+
+
+@dataclass(frozen=True)
+class CrossTargetConcurrencyInput:
+    """Eagerly parsed hardware & env snapshot for cross-target concurrency (soldr#5479)."""
+
+    workers: int
+    cpu_count: int
+    available_disk_bytes: int | None
+    is_ci: bool
+    is_forge_dell: bool
+    explicit: int | None = None
+
+    @classmethod
+    def from_environment(
+        cls,
+        workers: int,
+        base_target_dir: Path,
+        env: Mapping[str, str] | None = None,
+    ) -> CrossTargetConcurrencyInput:
+        raw = (
+            env.get(EnvKey.SOLDR_LINT_MAX_CROSS_TARGETS.value, "")
+            if env is not None
+            else _env.get(EnvKey.SOLDR_LINT_MAX_CROSS_TARGETS, "")
+        ).strip()
+        explicit = int(raw) if raw.isdigit() and int(raw) > 0 else None
+        is_forge_dell = (
+            _env.flag(EnvKey.FORGE_CI, env)
+            or _env.flag(EnvKey.SOLDR_REMOTE_GATE, env)
+            or _env.flag(EnvKey.SOLDR_FORGE_WORKER_BUILD, env)
+        )
+        return cls(
+            workers=workers,
+            cpu_count=os.cpu_count() or 4,
+            available_disk_bytes=_available_disk_bytes(base_target_dir),
+            is_ci=_is_ci_env(env),
+            is_forge_dell=is_forge_dell,
+            explicit=explicit,
+        )
 
 
 def _is_ci_env(env: Mapping[str, str] | None = None) -> bool:
@@ -574,25 +616,60 @@ def _available_disk_bytes(path: Path) -> int | None:
         return None
 
 
+def compute_cross_target_concurrency_from_input(
+    inp: CrossTargetConcurrencyInput,
+) -> int:
+    """Pure concurrency bound for simultaneous disjoint `target/lint-targets/*`
+    directories (soldr#5122, soldr#5338, soldr#5479).
+
+    High-vCPU (>=16) / Forge Dell hosts or CI runners with >=128 GiB free disk
+    lift the conservative 2/3 policy cap so all Linux and cross targets run in
+    parallel; only `workers` and free disk bound concurrency.
+    """
+    workers = max(1, inp.workers)
+    if inp.explicit is not None and inp.explicit > 0:
+        return max(1, min(inp.explicit, workers))
+    ample_disk = (
+        inp.available_disk_bytes is not None
+        and inp.available_disk_bytes >= _AMPLE_DISK_BYTES
+    )
+    high_vcpu = inp.cpu_count >= _HIGH_VCPU_THRESHOLD
+    if ample_disk and (inp.is_forge_dell or high_vcpu or inp.is_ci):
+        policy_cap = workers
+    elif inp.is_ci:
+        policy_cap = _CI_MAX_CROSS_TARGETS
+    else:
+        policy_cap = _DEFAULT_MAX_CROSS_TARGETS
+    if inp.available_disk_bytes is None:
+        disk_cap = policy_cap
+    else:
+        usable = max(0, inp.available_disk_bytes - _WORKSPACE_DISK_HEADROOM_BYTES)
+        disk_cap = max(1, usable // _ESTIMATED_CROSS_TARGET_DIR_BYTES)
+    return max(1, min(workers, policy_cap, disk_cap))
+
+
 def compute_cross_target_concurrency(
     *,
     workers: int,
     available_disk_bytes: int | None,
     is_ci: bool,
     explicit: int | None,
+    cpu_count: int = 4,
+    is_forge_dell: bool = False,
 ) -> int:
     """Bound simultaneous disjoint `target/lint-targets/*` directories
-    (soldr#5122) so tmpfs/disk usage stays bounded while host checks run freely."""
-    workers = max(1, workers)
-    if explicit is not None and explicit > 0:
-        return max(1, min(explicit, workers))
-    policy_cap = _CI_MAX_CROSS_TARGETS if is_ci else _DEFAULT_MAX_CROSS_TARGETS
-    if available_disk_bytes is None:
-        disk_cap = policy_cap
-    else:
-        usable = max(0, available_disk_bytes - _WORKSPACE_DISK_HEADROOM_BYTES)
-        disk_cap = max(1, usable // _ESTIMATED_CROSS_TARGET_DIR_BYTES)
-    return max(1, min(workers, policy_cap, disk_cap))
+    (soldr#5122, soldr#5479) so tmpfs/disk usage stays bounded while high-vCPU
+    and high-disk Dells run cross targets in parallel."""
+    return compute_cross_target_concurrency_from_input(
+        CrossTargetConcurrencyInput(
+            workers=workers,
+            cpu_count=cpu_count,
+            available_disk_bytes=available_disk_bytes,
+            is_ci=is_ci,
+            is_forge_dell=is_forge_dell,
+            explicit=explicit,
+        )
+    )
 
 
 def resolve_cross_target_concurrency(
@@ -600,17 +677,8 @@ def resolve_cross_target_concurrency(
     base_target_dir: Path,
     env: Mapping[str, str] | None = None,
 ) -> int:
-    raw = (
-        env.get(EnvKey.SOLDR_LINT_MAX_CROSS_TARGETS.value, "")
-        if env is not None
-        else _env.get(EnvKey.SOLDR_LINT_MAX_CROSS_TARGETS, "")
-    ).strip()
-    explicit = int(raw) if raw.isdigit() and int(raw) > 0 else None
-    return compute_cross_target_concurrency(
-        workers=workers,
-        available_disk_bytes=_available_disk_bytes(base_target_dir),
-        is_ci=_is_ci_env(env),
-        explicit=explicit,
+    return compute_cross_target_concurrency_from_input(
+        CrossTargetConcurrencyInput.from_environment(workers, base_target_dir, env)
     )
 
 
@@ -863,15 +931,30 @@ def parse_soldr_version(output: str) -> SoldrVersion | None:
     return SoldrVersion(int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
-def installed_soldr_supports_batch_prep() -> bool:
-    """True when the installed `soldr` supports target-scoped batch Clippy prep."""
+@dataclass(frozen=True)
+class SourceSoldrInput:
+    """Eagerly parsed inputs deciding whether `_source_soldr` bootstrap is required."""
+
+    has_batched_checks: bool
+    installed_version: SoldrVersion | None
+    changed_paths: tuple[str, ...] | None
+    hosted_source_soldr: bool = False
+
+
+def installed_soldr_version() -> SoldrVersion | None:
+    """Query `soldr --version` and parse the installed version, or None."""
     try:
         result = run_captured(["soldr", "--version"])
     except OSError:
-        return False
+        return None
     if result.returncode != 0:
-        return False
-    version = parse_soldr_version(result.output)
+        return None
+    return parse_soldr_version(result.output)
+
+
+def installed_soldr_supports_batch_prep() -> bool:
+    """True when the installed `soldr` supports target-scoped batch Clippy prep."""
+    version = installed_soldr_version()
     return version is not None and version >= MIN_BATCH_PREP_VERSION
 
 
@@ -888,16 +971,36 @@ def changes_require_source_soldr(changed: list[str] | None) -> bool:
     return False
 
 
+def should_build_source_soldr(inp: SourceSoldrInput) -> bool:
+    """Pure decision: build `_source_soldr` only when strictly necessary (soldr#5479)."""
+    if inp.hosted_source_soldr or not inp.has_batched_checks:
+        return False
+    if inp.installed_version is None or inp.installed_version < MIN_BATCH_PREP_VERSION:
+        return True
+    if inp.changed_paths is None:
+        return True
+    return changes_require_source_soldr(list(inp.changed_paths))
+
+
 def needs_source_soldr(
     checks: tuple[RustLintCheck, ...],
     changed: list[str] | None,
 ) -> bool:
     """Whether lint checks must bootstrap a source-built `soldr` binary."""
-    if not any(check.batch_targets for check in checks):
+    has_batched = any(check.batch_targets for check in checks)
+    if not has_batched:
         return False
-    if not installed_soldr_supports_batch_prep():
-        return True
-    return changes_require_source_soldr(changed)
+    installed_version = (
+        MIN_BATCH_PREP_VERSION if installed_soldr_supports_batch_prep() else None
+    )
+    return should_build_source_soldr(
+        SourceSoldrInput(
+            has_batched_checks=has_batched,
+            installed_version=installed_version,
+            changed_paths=tuple(changed) if changed is not None else None,
+            hosted_source_soldr=False,
+        )
+    )
 
 
 def _git_common_dir(repo_root: Path) -> Path | None:

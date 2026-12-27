@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -335,6 +336,37 @@ def _can_skip_remote_for_rust_unchanged(
         sys.dont_write_bytecode = prev_bytecode
 
 
+def _emit_remote_sla_report(
+    root: Path,
+    *,
+    total_secs: float,
+    resolve_secs: float,
+    remote_run_secs: float,
+    exit_code: int,
+    host: str,
+) -> None:
+    """Emit the typed `<= 120s` remote attestation SLA diagnostic when `ci/attest_sla.py` exists."""
+    sla_path = root / "ci" / "attest_sla.py"
+    if not sla_path.is_file():
+        return
+    ci_dir = str(root / "ci")
+    if ci_dir not in sys.path:
+        sys.path.insert(0, ci_dir)
+    import attest_sla
+
+    snapshot = attest_sla.AttestTimingSnapshot(
+        mode=attest_sla.AttestExecutionMode.REMOTE_DELL,
+        total_secs=total_secs,
+        stages=(
+            attest_sla.AttestStageTiming("resolve_remote_gate", resolve_secs),
+            attest_sla.AttestStageTiming("remote_gate_run", remote_run_secs),
+        ),
+        exit_code=exit_code,
+        host=host,
+    )
+    attest_sla.emit_attest_sla_report(snapshot, stream=sys.stderr)
+
+
 def _offload_remote(
     raw_argv: Sequence[str],
     root: Path,
@@ -356,9 +388,13 @@ def _offload_remote(
     remote_gate = find_remote_gate(root, environ)
     if remote_gate is None:
         return None
+    started_total = time.monotonic()
     remote_gate = fresh_remote_gate(remote_gate, environ)
+    resolve_secs = time.monotonic() - started_total
     remote_cmd = remote_gate_argv(remote_gate, root, environ)
+    host = environ.get("SOLDR_REMOTE_GATE_HOST", "").strip() or "auto"
     soldr_bin = shutil.which("soldr", path=environ.get("PATH"))
+    started_run = time.monotonic()
     if (
         runner is _default_run
         and soldr_bin is not None
@@ -367,11 +403,30 @@ def _offload_remote(
         remote_code, test_code = run_concurrent_fail_fast(
             remote_cmd, [soldr_bin, "test"], cwd=root
         )
+        remote_run_secs = time.monotonic() - started_run
+        _emit_remote_sla_report(
+            root,
+            total_secs=time.monotonic() - started_total,
+            resolve_secs=resolve_secs,
+            remote_run_secs=remote_run_secs,
+            exit_code=remote_code,
+            host=host,
+        )
         if test_code != 0 and (remote_code == 0 or remote_code == EX_TEMPFAIL):
             return test_code
         code = remote_code
     else:
         code = runner(remote_cmd)
+        remote_run_secs = time.monotonic() - started_run
+        if code != EX_TEMPFAIL:
+            _emit_remote_sla_report(
+                root,
+                total_secs=time.monotonic() - started_total,
+                resolve_secs=resolve_secs,
+                remote_run_secs=remote_run_secs,
+                exit_code=code,
+                host=host,
+            )
     if code == EX_TEMPFAIL:
         print(
             "Dells unavailable or draining; falling back to local ./push",

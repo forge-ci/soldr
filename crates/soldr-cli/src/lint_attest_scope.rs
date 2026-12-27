@@ -672,19 +672,72 @@ pub(crate) fn cross_dylint_skip_reason(
 }
 
 /// Typed env overrides parsed once at the boundary before pure plan decisions.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct AttestPlanEnvConfig {
     pub(crate) full_sweep: bool,
     pub(crate) no_skip: bool,
+    pub(crate) push_base: Option<String>,
+    pub(crate) push_remote: Option<String>,
+    pub(crate) is_remote_gate: bool,
 }
 
 impl AttestPlanEnvConfig {
     pub(crate) fn from_env() -> Self {
+        let trim_opt = |key: EnvKey| -> Option<String> {
+            key.var()
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
         Self {
             full_sweep: full_sweep_requested(),
             no_skip: skip_disabled(),
+            push_base: trim_opt(EnvKey::SoldrPushBase),
+            push_remote: trim_opt(EnvKey::SoldrPushRemote),
+            is_remote_gate: EnvKey::SoldrRemoteGate
+                .var()
+                .is_ok_and(|value| crate::core::env_flag::flag_value(&value)),
         }
     }
+}
+
+/// Pure ordered candidate base-ref resolution for `decide_rust_plan` (soldr#5479).
+pub(crate) fn candidate_base_refs(
+    explicit_base: Option<&str>,
+    env_cfg: &AttestPlanEnvConfig,
+    detached_head: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |candidate: String| {
+        if !candidate.is_empty() && !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    };
+    if let Some(explicit) = explicit_base.map(str::trim).filter(|s| !s.is_empty()) {
+        push_unique(explicit.to_owned());
+    }
+    if let Some(base) = env_cfg.push_base.as_deref() {
+        let remote = env_cfg.push_remote.as_deref().unwrap_or("origin");
+        let is_full_sha = base.len() == 40 && base.bytes().all(|b| b.is_ascii_hexdigit());
+        if is_full_sha || base.starts_with("refs/") {
+            push_unique(base.to_owned());
+        } else if base.contains('/') {
+            push_unique(base.to_owned());
+            if !remote.is_empty() && !base.starts_with(&format!("{remote}/")) {
+                push_unique(format!("{remote}/{base}"));
+            }
+        } else {
+            if !remote.is_empty() {
+                push_unique(format!("{remote}/{base}"));
+            }
+            push_unique(base.to_owned());
+        }
+    }
+    push_unique("origin/main".to_owned());
+    if env_cfg.is_remote_gate && detached_head {
+        push_unique("HEAD~1".to_owned());
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -704,7 +757,7 @@ pub(crate) fn decide_rust_plan_from_inputs(
     changed: &[String],
     rules: Option<&RustLaneRules>,
     verified_base_sha: Option<String>,
-    env_cfg: AttestPlanEnvConfig,
+    env_cfg: &AttestPlanEnvConfig,
 ) -> RustPlanDecision {
     let kernal_api_changed = changed.iter().any(|p| p.starts_with(KERNAL_API_PREFIX));
     if !env_cfg.full_sweep && !env_cfg.no_skip {
@@ -736,18 +789,21 @@ pub(crate) fn decide_rust_plan(
         cross_dylint_skip_reason: None,
         kernal_api_changed: true,
     };
-    let effective_base = base_ref.unwrap_or("origin/main");
     if !worktree_is_clean(root) {
         return fallback;
     }
-    let Some(merge_base) = git_stdout(root, &["merge-base", effective_base, "HEAD"]) else {
+    let detached_head = git_stdout(root, &["symbolic-ref", "--quiet", "HEAD"]).is_none();
+    let merge_base = candidate_base_refs(base_ref, &env_cfg, detached_head)
+        .into_iter()
+        .find_map(|candidate| {
+            git_stdout(root, &["merge-base", &candidate, "HEAD"])
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        });
+    let Some(merge_base) = merge_base else {
         return fallback;
     };
-    let merge_base = merge_base.trim();
-    if merge_base.is_empty() {
-        return fallback;
-    }
-    let Some(changed) = direct_diff_paths(root, merge_base, "HEAD") else {
+    let Some(changed) = direct_diff_paths(root, &merge_base, "HEAD") else {
         return fallback;
     };
     let rules = RustLaneRules::load(root);
@@ -759,9 +815,9 @@ pub(crate) fn decide_rust_plan(
     {
         rules
             .as_ref()
-            .and_then(|r| base_has_valid_rust_attestation(root, merge_base, targets, r))
+            .and_then(|r| base_has_valid_rust_attestation(root, &merge_base, targets, r))
     } else {
         None
     };
-    decide_rust_plan_from_inputs(root, &changed, rules.as_ref(), verified_base, env_cfg)
+    decide_rust_plan_from_inputs(root, &changed, rules.as_ref(), verified_base, &env_cfg)
 }

@@ -12,9 +12,7 @@ use crate::cargo_front_door::porcelain_lint::{self, StepOutcome};
 use crate::core::CommandEnvExt as _;
 use crate::core::SoldrError;
 use crate::lint_memory::LintPlan;
-use crate::lint_steps::{
-    cargo_step_command, describe_command, spawn_guarded, target_arg_value, PlannedStep,
-};
+use crate::lint_steps::{cargo_step_command, describe_command, spawn_guarded, PlannedStep};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
@@ -128,30 +126,40 @@ fn prune_lint_targets_enabled() -> bool {
     should_prune_lint_targets(explicit.as_deref(), ci.as_deref())
 }
 
-/// Bound simultaneous disjoint `target/lint-targets/*` directories (soldr#5122)
-/// from workspace free space, CI vs local policy, and explicit override.
+/// Eagerly parsed hardware & environment snapshot for cross-target concurrency
+/// (soldr#5479).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CrossTargetConcurrencyInput {
+    pub(crate) concurrency: usize,
+    pub(crate) available_disk_bytes: Option<u64>,
+    pub(crate) is_ci: bool,
+    pub(crate) is_forge_dell: bool,
+    pub(crate) explicit: Option<usize>,
+}
+
+/// Bound simultaneous disjoint `target/lint-targets/*` directories (soldr#5122,
+/// soldr#5338, soldr#5479) from workspace free space, CI/Dell policy, and
+/// explicit override.
 ///
-/// On a CI runner with ample free disk only the disk and `concurrency` (which
-/// is limited by memory) apply; the daemon admits the compiles (soldr#5338).
-pub(crate) fn compute_max_cross_targets(
-    concurrency: usize,
-    available_disk_bytes: Option<u64>,
-    is_ci: bool,
-    explicit: Option<usize>,
-) -> usize {
-    let concurrency = concurrency.max(1);
-    if let Some(cap) = explicit.filter(|&value| value > 0) {
+/// On a CI runner or Forge Dell host with ample free disk (`>= 128 GiB`) only
+/// the disk and `concurrency` (which is limited by memory) apply; the daemon
+/// admits the compiles.
+pub(crate) fn compute_max_cross_targets_from_input(input: CrossTargetConcurrencyInput) -> usize {
+    let concurrency = input.concurrency.max(1);
+    if let Some(cap) = input.explicit.filter(|&value| value > 0) {
         return cap.min(concurrency).max(1);
     }
-    let ample_disk = available_disk_bytes.is_some_and(|bytes| bytes >= AMPLE_CI_DISK_BYTES);
-    let policy_cap = if is_ci && ample_disk {
+    let ample_disk = input
+        .available_disk_bytes
+        .is_some_and(|bytes| bytes >= AMPLE_CI_DISK_BYTES);
+    let policy_cap = if (input.is_ci || input.is_forge_dell) && ample_disk {
         concurrency
-    } else if is_ci {
+    } else if input.is_ci {
         CI_MAX_CROSS_TARGETS
     } else {
         DEFAULT_MAX_CROSS_TARGETS
     };
-    let disk_cap = match available_disk_bytes {
+    let disk_cap = match input.available_disk_bytes {
         Some(bytes) => {
             let usable = bytes.saturating_sub(WORKSPACE_DISK_HEADROOM_BYTES);
             usize::try_from((usable / ESTIMATED_CROSS_TARGET_DIR_BYTES).max(1))
@@ -160,6 +168,27 @@ pub(crate) fn compute_max_cross_targets(
         None => policy_cap,
     };
     concurrency.min(policy_cap).min(disk_cap).max(1)
+}
+
+/// Bound simultaneous disjoint `target/lint-targets/*` directories (soldr#5122)
+/// from workspace free space, CI vs local policy, and explicit override.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by lint_steps_parallel unit tests")
+)]
+pub(crate) fn compute_max_cross_targets(
+    concurrency: usize,
+    available_disk_bytes: Option<u64>,
+    is_ci: bool,
+    explicit: Option<usize>,
+) -> usize {
+    compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+        concurrency,
+        available_disk_bytes,
+        is_ci,
+        is_forge_dell: false,
+        explicit,
+    })
 }
 
 fn resolve_max_cross_targets(concurrency: usize, base_target_dir: &Path) -> usize {
@@ -172,9 +201,26 @@ fn resolve_max_cross_targets(concurrency: usize, base_target_dir: &Path) -> usiz
         .var()
         .ok()
         .is_some_and(|value| crate::core::env_flag::foreign_flag_value(&value));
+    let is_forge_dell = [
+        crate::core::EnvKey::ForgeCi,
+        crate::core::EnvKey::SoldrRemoteGate,
+        crate::core::EnvKey::SoldrForgeWorkerBuild,
+    ]
+    .iter()
+    .any(|key| {
+        key.var()
+            .ok()
+            .is_some_and(|value| crate::core::env_flag::flag_value(&value))
+    });
     let probe = cargo_front_door::existing_filesystem_probe_path(base_target_dir);
     let available_disk_bytes = cargo_front_door::available_space(&probe).ok();
-    compute_max_cross_targets(concurrency, available_disk_bytes, is_ci, explicit)
+    compute_max_cross_targets_from_input(CrossTargetConcurrencyInput {
+        concurrency,
+        available_disk_bytes,
+        is_ci,
+        is_forge_dell,
+        explicit,
+    })
 }
 
 fn disjoint_target_dir_for_step(step: &PlannedStep, base_target_dir: &Path) -> Option<PathBuf> {
@@ -233,19 +279,8 @@ fn find_base_target_dir_from(cwd: &Path, explicit: Option<std::ffi::OsString>) -
         .join("target")
 }
 
-/// Assign a disjoint `CARGO_TARGET_DIR` for cross-target lint steps so sibling
-/// Cargo invocations never contend on `.cargo-lock`.
-///
-/// Host `clippy` keeps the base target dir warm; host `dylint` already uses
-/// `<base>/dylint/target/<toolchain>` (disjoint from host `clippy`).
-pub(crate) fn disjoint_target_dir(base_target_dir: &Path, args: &[String]) -> Option<PathBuf> {
-    let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
-    if parsed.has_target_dir_flag {
-        return None;
-    }
-    let target = parsed.first_target()?;
-    let subcommand = parsed.raw_subcommand(args)?;
-    let sanitized: String = target
+fn sanitize_target_segment(target: &str) -> String {
+    target
         .chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
@@ -254,11 +289,39 @@ pub(crate) fn disjoint_target_dir(base_target_dir: &Path, args: &[String]) -> Op
                 '_'
             }
         })
-        .collect();
+        .collect()
+}
+
+/// Assign a disjoint `CARGO_TARGET_DIR` for cross-target lint steps so sibling
+/// Cargo invocations never contend on `.cargo-lock`.
+///
+/// Host `clippy` keeps the base target dir warm; host `dylint` already uses
+/// `<base>/dylint/target/<toolchain>` (disjoint from host `clippy`).
+/// Multi-target batched steps get a deterministic `batch-*` directory so they
+/// never collide with single-target steps.
+pub(crate) fn disjoint_target_dir(base_target_dir: &Path, args: &[String]) -> Option<PathBuf> {
+    let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
+    if parsed.has_target_dir_flag {
+        return None;
+    }
+    let targets = parsed.effective_targets();
+    if targets.is_empty() {
+        return None;
+    }
+    let subcommand = parsed.raw_subcommand(args)?;
+    let suffix = if targets.len() == 1 {
+        sanitize_target_segment(&targets[0])
+    } else {
+        let joined: Vec<String> = targets
+            .iter()
+            .map(|target| sanitize_target_segment(target))
+            .collect();
+        format!("batch-{}", joined.join("__"))
+    };
     Some(
         base_target_dir
             .join("lint-targets")
-            .join(format!("{subcommand}-{sanitized}")),
+            .join(format!("{subcommand}-{suffix}")),
     )
 }
 
@@ -457,25 +520,32 @@ pub(crate) fn run_parallel_wave(
 
     std::thread::scope(|scope| {
         let mut preparations = HashMap::new();
+        let host = crate::pyo3_detect::host_triple();
+        let prep_enabled = !attesting && !crate::core::flag("CARGO_NET_OFFLINE");
         let mut pending: Vec<_> = wave
             .iter()
             .enumerate()
             .map(|(index, step)| {
-                let target = match step {
-                    PlannedStep::Cargo { args, .. } => target_arg_value(args),
-                    PlannedStep::Extra(_) | PlannedStep::Python(_) | PlannedStep::Check(_) => None,
+                let mut targets: Vec<String> = Vec::new();
+                if prep_enabled {
+                    if let PlannedStep::Cargo { args, .. } = step {
+                        let parsed = soldr_core::cargo_args::ParsedCargoInvocation::parse(args);
+                        for target in parsed.effective_targets() {
+                            if target != host && !targets.iter().any(|seen| seen == target) {
+                                targets.push(target.clone());
+                            }
+                        }
+                    }
                 }
-                .filter(|target| target != crate::pyo3_detect::host_triple())
-                .filter(|_| !attesting && !crate::core::flag("CARGO_NET_OFFLINE"));
-                if let Some(target) = &target {
+                for target in &targets {
                     preparations
                         .entry(target.clone())
                         .or_insert_with(|| start_target_prep(scope, soldr, target.clone()));
                 }
-                (index, target)
+                (index, targets)
             })
             .collect();
-        pending.sort_by_key(|(_, target)| target.is_some());
+        pending.sort_by_key(|(_, targets)| !targets.is_empty());
         run_ready_steps(
             wave,
             &ctx,
@@ -608,10 +678,44 @@ fn can_launch_step(
         }))
 }
 
+enum PrepPollState {
+    Ready,
+    Waiting,
+    Failed { target: String, error: String },
+}
+
+fn poll_step_preparations(
+    targets: &[String],
+    preparations: &mut HashMap<String, Preparation<'_>>,
+) -> PrepPollState {
+    let mut waiting = false;
+    for target in targets {
+        match preparations
+            .get_mut(target)
+            .expect("scheduled target")
+            .poll()
+        {
+            None => waiting = true,
+            Some(Err(error)) => {
+                return PrepPollState::Failed {
+                    target: target.clone(),
+                    error: error.clone(),
+                };
+            }
+            Some(Ok(())) => {}
+        }
+    }
+    if waiting {
+        PrepPollState::Waiting
+    } else {
+        PrepPollState::Ready
+    }
+}
+
 fn run_ready_steps<F>(
     wave: &[&PlannedStep],
     ctx: &WaveLaunchContext<'_>,
-    mut pending: Vec<(usize, Option<String>)>,
+    mut pending: Vec<(usize, Vec<String>)>,
     preparations: &mut HashMap<String, Preparation<'_>>,
     mode: &mut WaveMode<'_>,
     mut launch: F,
@@ -637,30 +741,24 @@ where
                 && active.len() < concurrency
                 && position < pending.len()
             {
-                let (index, target) = &pending[position];
+                let (index, targets) = &pending[position];
                 let index = *index;
                 if !can_launch_step(wave[index], wave, &active, ctx, attesting) {
                     position += 1;
                     continue;
                 }
-                if let Some(target) = target {
-                    match preparations
-                        .get_mut(target)
-                        .expect("scheduled target")
-                        .poll()
-                    {
-                        None => {
-                            position += 1;
-                            continue;
-                        }
-                        Some(Err(error)) => {
-                            first_failed_index.get_or_insert(index);
-                            completed.push(prep_failure(index, wave[index], target, error));
-                            pending.remove(position);
-                            continue;
-                        }
-                        Some(Ok(())) => {}
+                match poll_step_preparations(targets, preparations) {
+                    PrepPollState::Failed { target, error } => {
+                        first_failed_index.get_or_insert(index);
+                        completed.push(prep_failure(index, wave[index], &target, &error));
+                        pending.remove(position);
+                        continue;
                     }
+                    PrepPollState::Waiting => {
+                        position += 1;
+                        continue;
+                    }
+                    PrepPollState::Ready => {}
                 }
                 pending.remove(position);
                 active.push(launch(index, wave[index], ctx, mode)?);

@@ -175,8 +175,80 @@ pub(crate) fn build_plan(
 ) -> Result<AttestationPlan, SoldrError> {
     let ordered = resolve_ordered_targets(root, host)?;
     let env_cfg = scope::AttestPlanEnvConfig::from_env();
+    let full_sweep = env_cfg.full_sweep;
     let decision = scope::decide_rust_plan(root, opts.base_ref.as_deref(), &ordered, env_cfg);
-    build_plan_with_decision(root, host, opts, ordered, env_cfg.full_sweep, decision)
+    build_plan_with_decision(root, host, opts, ordered, full_sweep, decision)
+}
+
+/// Build the orthogonal + batched Rust compile steps for a Forge remote lint
+/// worker (soldr#5479), reusing the exact `#4779` Clippy scopes, `#4776`
+/// declarative `dylint_targets`, Linux cross-target batching, and longest-first
+/// ordering used by `soldr lint attest-plan`.
+pub(crate) fn build_worker_rust_steps(
+    host: &str,
+    cross_targets: &[String],
+    dylint_targets: Option<&[crate::cargo_metadata_soldr::DylintTarget]>,
+    cross_dylint: bool,
+    kernal_api_changed: bool,
+) -> Vec<(crate::cargo_metadata_soldr::LintStep, String, Vec<String>)> {
+    use crate::cargo_metadata_soldr::{DylintTarget, LintStep};
+
+    let mut ordered = Vec::with_capacity(1 + cross_targets.len());
+    ordered.push(host.to_owned());
+    for target in cross_targets {
+        if target != host && !ordered.contains(target) {
+            ordered.push(target.clone());
+        }
+    }
+    let (dylint_ws_scope, dylint_ws_flags) = match dylint_targets {
+        Some(targets) if !targets.is_empty() => {
+            let flags: Vec<String> = targets.iter().map(|t| t.cargo_flag().to_owned()).collect();
+            let ws_scope = if targets.contains(&DylintTarget::AllTargets) {
+                scope::CargoScope::all_targets()
+            } else if targets == [DylintTarget::Lib] {
+                scope::CargoScope {
+                    packages: Vec::new(),
+                    selection: scope::TargetSelection::LibOnly,
+                }
+            } else {
+                scope::CargoScope::lib_bins()
+            };
+            (ws_scope, flags)
+        }
+        _ => (
+            scope::CargoScope::all_targets(),
+            vec!["--all-targets".into()],
+        ),
+    };
+    let inputs = plan_steps::RustCompilePlanInputs {
+        ordered: &ordered,
+        host,
+        full: false,
+        kernal_api_changed,
+        dylint_ws_scope: &dylint_ws_scope,
+        dylint_ws_flags: &dylint_ws_flags,
+        skip_cross_dylint: !cross_dylint,
+    };
+    let mut steps = Vec::new();
+    let mut required_gates = Vec::new();
+    let mut proof_covered_gates = Vec::new();
+    plan_steps::push_rust_compile_steps(
+        &inputs,
+        &mut steps,
+        &mut required_gates,
+        &mut proof_covered_gates,
+    );
+    steps
+        .into_iter()
+        .map(|step| {
+            let kind = if step.tool == scope::RustLintTool::Dylint.wire() {
+                LintStep::Dylint
+            } else {
+                LintStep::Clippy
+            };
+            (kind, step.label, step.argv)
+        })
+        .collect()
 }
 
 pub(crate) fn build_plan_with_decision(

@@ -693,3 +693,77 @@ fn ruff_steps_scan_the_same_trees_as_ci_lint() {
         }
     }
 }
+
+#[test]
+fn worker_rust_steps_use_orthogonal_clippy_declarative_dylint_and_linux_batching() {
+    use crate::cargo_metadata_soldr::{DylintTarget, LintStep};
+
+    let host = "x86_64-unknown-linux-gnu";
+    let cross: Vec<String> = NINE_TRIPLES
+        .iter()
+        .filter(|&&t| t != host)
+        .map(|&t| t.to_owned())
+        .collect();
+    let dylint_targets = [DylintTarget::Lib, DylintTarget::Bins];
+
+    // With cross_dylint = false (#3787 skip): host clippy, host dylint, and orthogonal batched cross clippy only.
+    let skipped_steps = build_worker_rust_steps(host, &cross, Some(&dylint_targets), false, false);
+    assert_eq!(skipped_steps[0].0, LintStep::Clippy);
+    assert_eq!(skipped_steps[0].1, "clippy");
+    assert_eq!(skipped_steps[1].0, LintStep::Dylint);
+    assert_eq!(skipped_steps[1].1, "dylint");
+    assert_eq!(
+        skipped_steps[1].2,
+        vec!["dylint", "--all", "--", "--workspace", "--lib", "--bins"]
+    );
+    assert_eq!(
+        skipped_steps
+            .iter()
+            .filter(|(k, _, _)| *k == LintStep::Dylint)
+            .count(),
+        1
+    );
+    let linux_batch = skipped_steps
+        .iter()
+        .find(|(_, label, _)| label == "clippy --target linux-batch-platform")
+        .expect("worker must batch secondary Linux Clippy targets");
+    assert!(linux_batch.2.contains(&"soldr-platform".to_owned()));
+    assert!(!linux_batch.2.contains(&"--all-targets".to_owned()));
+
+    // With cross_dylint = true: secondary targets use orthogonal -p soldr-platform --lib and Linux batching.
+    let full_dylint = build_worker_rust_steps(host, &cross, Some(&dylint_targets), true, false);
+    assert!(full_dylint
+        .iter()
+        .any(|(k, label, args)| *k == LintStep::Dylint
+            && label == "dylint --target linux-batch-platform"
+            && args.contains(&"soldr-platform".to_owned())
+            && !args.contains(&"--all-targets".to_owned())));
+}
+
+#[test]
+fn candidate_base_refs_honors_push_base_remote_and_remote_gate_detached_fallback() {
+    let custom = scope::AttestPlanEnvConfig {
+        full_sweep: false,
+        no_skip: false,
+        push_base: Some("release".into()),
+        push_remote: Some("upstream".into()),
+        is_remote_gate: false,
+    };
+    assert_eq!(
+        scope::candidate_base_refs(None, &custom, true),
+        vec!["upstream/release", "release", "origin/main"]
+    );
+
+    let remote_gate = scope::AttestPlanEnvConfig {
+        is_remote_gate: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        scope::candidate_base_refs(None, &remote_gate, true),
+        vec!["origin/main", "HEAD~1"]
+    );
+    assert_eq!(
+        scope::candidate_base_refs(None, &remote_gate, false),
+        vec!["origin/main"]
+    );
+}

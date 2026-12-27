@@ -627,14 +627,16 @@ fn record_step_evidence(
     exit_code: i32,
     duration_ms: u64,
 ) {
-    use crate::remote_build::attestation_v2::{step_evidence_from_cargo, StepEvidence, StepStatus};
+    use crate::remote_build::attestation_v2::{
+        step_evidences_from_cargo, StepEvidence, StepStatus,
+    };
     let status = if exit_code == 0 {
         StepStatus::Passed
     } else {
         StepStatus::Failed
     };
     match step {
-        PlannedStep::Cargo { label, args } => out.push(step_evidence_from_cargo(
+        PlannedStep::Cargo { label, args } => out.extend(step_evidences_from_cargo(
             label,
             args,
             host_triple,
@@ -682,10 +684,12 @@ fn record_missing_tail(
     remaining: &[PlannedStep],
     host_triple: &str,
 ) {
-    use crate::remote_build::attestation_v2::{step_evidence_from_cargo, StepEvidence, StepStatus};
+    use crate::remote_build::attestation_v2::{
+        step_evidences_from_cargo, StepEvidence, StepStatus,
+    };
     for step in remaining {
         match step {
-            PlannedStep::Cargo { label, args } => out.push(step_evidence_from_cargo(
+            PlannedStep::Cargo { label, args } => out.extend(step_evidences_from_cargo(
                 label,
                 args,
                 host_triple,
