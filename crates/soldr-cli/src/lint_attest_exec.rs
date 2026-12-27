@@ -7,11 +7,10 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 use super::AttestPlanStep;
-use crate::core::SoldrError;
+use crate::core::{ChildEnvPolicy, ManagedCommand, SoldrError};
 use crate::remote_build::attestation_v2::{StepEvidence, StepStatus};
 
 pub(crate) async fn execute_with_local_steps(
@@ -79,7 +78,7 @@ fn run_single_local_step(
     let Some((program, rest)) = step.argv.split_first() else {
         return Ok(None);
     };
-    let mut cmd = Command::new(program);
+    let mut cmd = ManagedCommand::new(program, ChildEnvPolicy::Probe).into_command();
     cmd.args(rest).current_dir(cwd);
     let started = Instant::now();
     let output = crate::platform::wait::output_for(&mut cmd, crate::platform::wait::WHOLE_COMMAND)

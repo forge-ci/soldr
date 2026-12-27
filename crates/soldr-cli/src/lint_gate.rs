@@ -14,7 +14,7 @@ use std::process::Command;
 
 /// The ci.yml ref used when `ci.toml` declares no `linter` pin. Kept equal to
 /// soldr's own `ci.toml` pin when it is bumped.
-pub const DEFAULT_CI_YML_PIN: &str = "forge-ci/ci.yml@ddb5b1e628d8ab11fc49a97c92970a5e231a859f";
+pub const DEFAULT_CI_YML_PIN: &str = "forge-ci/ci.yml@f0ce263010953b58f9d8b9929e8fe25a025d2085";
 
 /// Where the resolved pin came from.
 #[derive(Debug, PartialEq, Eq)]

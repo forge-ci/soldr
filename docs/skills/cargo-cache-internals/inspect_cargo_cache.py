@@ -82,7 +82,9 @@ def _classify_profile_layout(profile_dir: Path) -> _ProfileLayoutFlags:
     has_new_layout = False
     build_dir = profile_dir / "build"
     if not build_dir.is_dir():
-        return _ProfileLayoutFlags(has_classic=has_classic, has_new_layout=has_new_layout)
+        return _ProfileLayoutFlags(
+            has_classic=has_classic, has_new_layout=has_new_layout
+        )
     for child in build_dir.iterdir():
         if not child.is_dir():
             continue

@@ -487,21 +487,99 @@ def _ls_tree(repo: Path, rev: str) -> tuple[_TreeBlob, ...]:
     return tuple(sorted(entries, key=lambda item: item.path))
 
 
-def _embedded_rust_paths(
+@dataclass(frozen=True)
+class _GitBytesResult:
+    returncode: int
+    stdout: bytes
+
+
+def _git_bytes(
+    repo: Path, *args: str, stdin_bytes: bytes | None = None, timeout: float = 60.0
+) -> _GitBytesResult | None:
+    try:
+        proc = run_captured(
+            ["git", "-c", "safe.directory=*", "--no-optional-locks", *args],
+            cwd=repo,
+            input=stdin_bytes,
+            capture_stdout=True,
+            capture_stderr=True,
+            text=False,
+            check=False,
+            timeout=timeout,
+        )
+    except OSError:
+        return None
+    return _GitBytesResult(returncode=proc.returncode, stdout=proc.stdout)
+
+
+def _grep_rust_include_entries(
     repo: Path, rev: str, entries: tuple[_TreeBlob, ...]
+) -> tuple[_TreeBlob, ...]:
+    rust_by_path = {
+        entry.path: entry for entry in entries if entry.path.endswith(".rs")
+    }
+    if not rust_by_path:
+        return ()
+    grep_res = _git_bytes(
+        repo,
+        "grep",
+        "-l",
+        "-z",
+        "-E",
+        "include_str!|include_bytes!",
+        rev,
+        "--",
+        "*.rs",
+    )
+    if grep_res is None or grep_res.returncode != 0 or not grep_res.stdout:
+        return ()
+    prefix = f"{rev}:".encode()
+    matched: list[_TreeBlob] = []
+    for raw_item in grep_res.stdout.split(b"\x00"):
+        if not raw_item:
+            continue
+        rel_bytes = raw_item[len(prefix) :] if raw_item.startswith(prefix) else raw_item
+        entry = rust_by_path.get(rel_bytes.decode("utf-8", errors="replace"))
+        if entry is not None:
+            matched.append(entry)
+    return tuple(matched)
+
+
+def _extract_embedded_from_batch(
+    raw_out: bytes, matched: tuple[_TreeBlob, ...], tracked: frozenset[str]
 ) -> frozenset[str]:
-    tracked = frozenset(entry.path for entry in entries)
     embedded: set[str] = set()
-    for entry in entries:
-        if not entry.path.endswith(".rs"):
+    pos = 0
+    for entry in matched:
+        nl = raw_out.find(b"\n", pos)
+        if nl < 0:
+            break
+        header = raw_out[pos:nl].decode("ascii", errors="replace").split()
+        pos = nl + 1
+        if len(header) != 3 or not header[2].isdigit():
             continue
-        text = _git_stdout(repo, "show", f"{rev}:{entry.path}")
-        if not text or ("include_str!" not in text and "include_bytes!" not in text):
-            continue
+        size = int(header[2])
+        blob_bytes = raw_out[pos : pos + size]
+        pos += size + 1
+        text = blob_bytes.decode("utf-8", errors="replace")
         for target in _extract_embedded_paths(entry.path, text):
             if target in tracked:
                 embedded.add(target)
     return frozenset(embedded)
+
+
+def _embedded_rust_paths(
+    repo: Path, rev: str, entries: tuple[_TreeBlob, ...]
+) -> frozenset[str]:
+    matched = _grep_rust_include_entries(repo, rev, entries)
+    if not matched:
+        return frozenset()
+    batch_in = "".join(f"{item.blob_sha}\n" for item in matched).encode("ascii")
+    batch_res = _git_bytes(repo, "cat-file", "--batch", stdin_bytes=batch_in)
+    if batch_res is None or batch_res.returncode != 0:
+        return frozenset()
+    tracked = frozenset(entry.path for entry in entries)
+    return _extract_embedded_from_batch(batch_res.stdout, matched, tracked)
 
 
 def _matches_rust_workspace(path: str, embedded: frozenset[str]) -> bool:
