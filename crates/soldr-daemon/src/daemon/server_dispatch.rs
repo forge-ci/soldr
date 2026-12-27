@@ -205,10 +205,13 @@ fn build_daemon_diagnostics_dump(state: &State) -> String {
     );
     let _ = writeln!(
         out,
-        "requests_served={} shutdown_requested={} maintenance_active={}",
+        "requests_served={} shutdown_requested={} maintenance_active={} active_resident_leases={}",
         state.request_count.load(std::sync::atomic::Ordering::Relaxed),
         state.shutdown.is_requested(),
-        state.maintenance_activity.is_active()
+        state.maintenance_activity.is_active(),
+        state
+            .active_resident_leases
+            .load(std::sync::atomic::Ordering::Acquire)
     );
     let inflight = crate::daemon::inflight_compiles::snapshot();
     let _ = writeln!(out, "inflight_compiles ({}):", inflight.len());
@@ -320,6 +323,12 @@ where
                 return Ok(());
             }
 
+            // Track this lease for the entire queued + held lifetime so the
+            // idle watchdog never reaps the daemon while a resident client
+            // (e.g. Nextest execution, soldr#2878) is active (soldr#5647).
+            // The guard drops automatically on release, disconnect, or panic.
+            let _active_lease = ActiveResidentLeaseGuard::enter(&state.active_resident_leases);
+
             // The embedded service owns the canonical compile-capacity
             // semaphore. Retaining this opaque guard in the connection task
             // makes both explicit release and transport disconnect release the
@@ -359,8 +368,11 @@ where
                 serve_resident_capacity_lease(&mut stream, granted, resident_capacity).await
             {
                 state.request_count.fetch_add(1, Ordering::Relaxed);
-                state.touch_activity();
             }
+            // Reset the idle clock before `_active_lease` drops so the full
+            // idle timeout counts from lease end (both explicit release and
+            // client disconnect).
+            state.touch_activity();
         }
         Request::ReleaseResidentCapacity => {
             let _ = write_frame_async(

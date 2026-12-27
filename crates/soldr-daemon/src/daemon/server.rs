@@ -25,7 +25,7 @@ use crate::daemon::target_touch_batcher::TargetTouchBatcher;
 use crate::zccache_embedded::SoldrZccacheService;
 use kernal_api::log::tracing;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -349,11 +349,14 @@ struct State {
     daemon_identity: running_process::broker::backend_handle::DaemonProcess,
     start_instant: Instant,
     request_count: AtomicU64,
-    last_activity_ms: AtomicU64,
+    last_activity_ms: Arc<AtomicU64>,
     /// True when the idle watchdog drove the shutdown. Lets the main
     /// task tag the lifecycle event as `died-idle` instead of
     /// `died-shutdown`.
-    exit_via_idle: AtomicBool,
+    exit_via_idle: Arc<AtomicBool>,
+    /// Number of clients currently queued for or holding a resident-capacity
+    /// lease via [`Request::AcquireResidentCapacity`] (soldr#5647).
+    active_resident_leases: Arc<AtomicUsize>,
     /// In-process count of [`Request::CookLookup`] hits served since
     /// this daemon's last startup. Surfaced via [`Request::Status`]
     /// for `soldr daemon status` and `soldr doctor`. Resets across
@@ -391,10 +394,17 @@ impl State {
         self.last_activity_ms.store(elapsed_ms, Ordering::Relaxed);
     }
 
-    fn idle_for(&self) -> Duration {
-        let last_ms = self.last_activity_ms.load(Ordering::Relaxed);
-        let now_ms = self.start_instant.elapsed().as_millis() as u64;
-        Duration::from_millis(now_ms.saturating_sub(last_ms))
+    fn idle_watchdog_context(&self) -> IdleWatchdogContext {
+        IdleWatchdogContext {
+            paths: self.paths.clone(),
+            start_instant: self.start_instant,
+            last_activity_ms: Arc::clone(&self.last_activity_ms),
+            exit_via_idle: Arc::clone(&self.exit_via_idle),
+            shutdown: Arc::clone(&self.shutdown),
+            maintenance_activity: self.maintenance_activity.clone(),
+            active_resident_leases: Arc::clone(&self.active_resident_leases),
+            inflight_count: crate::daemon::inflight_compiles::count,
+        }
     }
 
     fn status(&self) -> StatusInfo {
