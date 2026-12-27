@@ -380,6 +380,63 @@ pub async fn canonicalize_under_policy(
     }
 }
 
+/// Resolve the Git `safe.directory` trust root asynchronously within the
+/// operation's monotonic deadline and cancellation policy.
+///
+/// Canonicalizes `path` and walks up to the enclosing `.git` worktree root so
+/// invocations from nested subdirectories trust the repository worktree root
+/// that Git's ownership check compares against, falling back to the canonical
+/// `path` when outside a repository (and never treating the filesystem root or
+/// OS temp directory as a repository root per soldr#5484).
+pub async fn resolve_git_trust_root_under_policy(
+    path: &Path,
+    deadline_at: tokio::time::Instant,
+    cancellation: Option<&CancellationToken>,
+) -> Result<std::path::PathBuf, TerminationReason> {
+    let canonical = canonicalize_under_policy(path, deadline_at, cancellation).await?;
+    let temp = std::env::temp_dir();
+    let canon_temp = match canonicalize_under_policy(&temp, deadline_at, cancellation).await {
+        Ok(resolved) => Some(resolved),
+        Err(reason @ (TerminationReason::Cancelled | TerminationReason::TimedOut)) => {
+            return Err(reason);
+        }
+        Err(_) => None,
+    };
+
+    let mut current = canonical.clone();
+    loop {
+        if current.parent().is_none()
+            || current == temp
+            || current == Path::new("/tmp")
+            || canon_temp.as_deref() == Some(current.as_path())
+        {
+            break;
+        }
+        let dot_git = current.join(".git");
+        let meta = {
+            let probe = tokio::fs::metadata(&dot_git);
+            tokio::pin!(probe);
+            let sleep = tokio::time::sleep_until(deadline_at);
+            tokio::pin!(sleep);
+            tokio::select! {
+                biased;
+                () = wait_cancelled(cancellation) => return Err(TerminationReason::Cancelled),
+                () = &mut sleep => return Err(TerminationReason::TimedOut),
+                res = &mut probe => res,
+            }
+        };
+        if let Ok(meta) = meta {
+            if meta.is_dir() || meta.is_file() {
+                return Ok(current);
+            }
+        }
+        if !current.pop() {
+            break;
+        }
+    }
+    Ok(canonical)
+}
+
 async fn wait_cancelled(token: Option<&CancellationToken>) {
     match token {
         Some(tok) => tok.cancelled().await,

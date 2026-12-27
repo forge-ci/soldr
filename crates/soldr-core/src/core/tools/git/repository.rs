@@ -158,12 +158,47 @@ pub async fn ls_remote(remote_url: &str, pattern: &str) -> Result<Vec<RemoteRef>
     Ok(refs)
 }
 
+const MAX_GIT_ERROR_DETAIL_BYTES: usize = 2048;
+
 #[derive(Debug)]
 pub enum GitError {
     InvalidRevision,
     InvalidOutput,
     Run(SoldrError),
-    Exit(std::process::ExitStatus),
+    Exit {
+        status: std::process::ExitStatus,
+        detail: Option<String>,
+    },
+}
+
+impl GitError {
+    pub(super) fn from_exit(out: &std::process::Output) -> Self {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let raw_stderr = stderr.trim();
+        let detail = if !raw_stderr.is_empty() {
+            Some(bound_error_detail(raw_stderr, MAX_GIT_ERROR_DETAIL_BYTES))
+        } else {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let raw_stdout = stdout.trim();
+            (!raw_stdout.is_empty())
+                .then(|| bound_error_detail(raw_stdout, MAX_GIT_ERROR_DETAIL_BYTES))
+        };
+        Self::Exit {
+            status: out.status,
+            detail,
+        }
+    }
+}
+
+fn bound_error_detail(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}... (truncated)", &text[..end])
 }
 
 impl std::fmt::Display for GitError {
@@ -172,7 +207,14 @@ impl std::fmt::Display for GitError {
             Self::InvalidRevision => f.write_str("invalid Git revision"),
             Self::InvalidOutput => f.write_str("malformed or non-UTF-8 Git output"),
             Self::Run(error) => error.fmt(f),
-            Self::Exit(status) => write!(f, "Git failed ({status})"),
+            Self::Exit {
+                status,
+                detail: Some(detail),
+            } => write!(f, "Git failed ({status}): {detail}"),
+            Self::Exit {
+                status,
+                detail: None,
+            } => write!(f, "Git failed ({status})"),
         }
     }
 }
@@ -272,7 +314,7 @@ impl<'a> Git<'a> {
     pub(super) async fn text(&self, request: Request<'_>) -> Result<String, GitError> {
         let out = self.run(request).await?;
         if !out.status.success() {
-            return Err(GitError::Exit(out.status));
+            return Err(GitError::from_exit(&out));
         }
         String::from_utf8(out.stdout).map_err(|_| GitError::InvalidOutput)
     }
@@ -343,7 +385,7 @@ impl<'a> Git<'a> {
     pub async fn worktree_files(&self) -> Result<Vec<PathBuf>, GitError> {
         let out = self.run(Request::WorktreeFiles).await?;
         if !out.status.success() {
-            return Err(GitError::Exit(out.status));
+            return Err(GitError::from_exit(&out));
         }
         Ok(out
             .stdout
@@ -389,7 +431,7 @@ impl<'a> Git<'a> {
         match out.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ => Err(GitError::Exit(out.status)),
+            _ => Err(GitError::from_exit(&out)),
         }
     }
 
@@ -397,7 +439,7 @@ impl<'a> Git<'a> {
     pub async fn cat_file_commit(&self, rev: Revision<'_>) -> Result<Vec<u8>, GitError> {
         let out = self.run(Request::CatFileCommit(rev)).await?;
         if !out.status.success() {
-            return Err(GitError::Exit(out.status));
+            return Err(GitError::from_exit(&out));
         }
         Ok(out.stdout)
     }
@@ -439,7 +481,7 @@ impl<'a> Git<'a> {
         match out.status.code() {
             Some(0) => Ok(HeadState::Attached),
             Some(1) => Ok(HeadState::Detached),
-            _ => Err(GitError::Exit(out.status)),
+            _ => Err(GitError::from_exit(&out)),
         }
     }
 
@@ -457,7 +499,7 @@ impl<'a> Git<'a> {
                 Ok(Some(trimmed.to_owned()))
             }
             Some(1) => Ok(None),
-            _ => Err(GitError::Exit(out.status)),
+            _ => Err(GitError::from_exit(&out)),
         }
     }
 
@@ -483,7 +525,7 @@ impl<'a> Git<'a> {
         match out.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ => Err(GitError::Exit(out.status)),
+            _ => Err(GitError::from_exit(&out)),
         }
     }
 
@@ -720,9 +762,78 @@ mod tests {
             let git = Git::new(dir.path());
             let err = git.worktree_state().await.unwrap_err();
             assert!(
-                matches!(err, GitError::Exit(_)),
-                "expected GitError::Exit outside a git repo, got {err:?}"
+                matches!(
+                    err,
+                    GitError::Exit {
+                        detail: Some(_),
+                        ..
+                    }
+                ),
+                "expected GitError::Exit with stderr detail outside a git repo, got {err:?}"
+            );
+            assert!(
+                err.to_string()
+                    .to_ascii_lowercase()
+                    .contains("not a git repository"),
+                "expected Git stderr in error display, got: {err}"
             );
         });
+    }
+
+    #[test]
+    fn git_trust_root_resolves_enclosing_worktree_from_nested_subdirectory() {
+        block_on_single_thread(async {
+            let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let fixture = super::super::fixture::Fixture(dir.path());
+            fixture.init();
+            let nested = dir.path().join("crates").join("subpkg");
+            std::fs::create_dir_all(&nested).unwrap();
+
+            let deadline =
+                kernal_api::rt::tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            let resolved =
+                crate::core::tools::async_transport::resolve_git_trust_root_under_policy(
+                    &nested, deadline, None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(resolved, dir.path().canonicalize().unwrap());
+
+            let git = Git::for_attestation(&nested);
+            assert_eq!(git.worktree_state().await.unwrap(), WorktreeState::Clean);
+
+            // Linked worktree / submodule `.git` file also resolves to its enclosing root.
+            let wt = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            std::fs::write(wt.path().join(".git"), "gitdir: /nonexistent\n").unwrap();
+            let wt_sub = wt.path().join("a").join("b");
+            std::fs::create_dir_all(&wt_sub).unwrap();
+            let wt_resolved =
+                crate::core::tools::async_transport::resolve_git_trust_root_under_policy(
+                    &wt_sub, deadline, None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(wt_resolved, wt.path().canonicalize().unwrap());
+
+            // Directory outside any git repository falls back to its own canonical path.
+            let plain = kernal_api::fs::TemporaryDirectory::new().unwrap();
+            let plain_sub = plain.path().join("inner");
+            std::fs::create_dir_all(&plain_sub).unwrap();
+            let plain_resolved =
+                crate::core::tools::async_transport::resolve_git_trust_root_under_policy(
+                    &plain_sub, deadline, None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(plain_resolved, plain_sub.canonicalize().unwrap());
+        });
+    }
+
+    #[test]
+    fn bound_error_detail_preserves_utf8_boundaries_and_truncates_oversized_stderr() {
+        assert_eq!(bound_error_detail("short error", 32), "short error");
+        let multi = "é".repeat(20); // 40 bytes, 2 bytes per char
+        let bounded = bound_error_detail(&multi, 5);
+        assert_eq!(bounded, "éé... (truncated)");
     }
 }

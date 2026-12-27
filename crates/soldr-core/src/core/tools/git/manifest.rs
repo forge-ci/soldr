@@ -1,6 +1,5 @@
 //! Git invocation grammar. All read-only Git argv are serialized here.
 
-use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -144,9 +143,10 @@ impl<'a> Manifest<'a> {
         cmd.current_dir(self.root);
         if matches!(self.trust, RepositoryTrust::Workspace) {
             let workspace = resolved_trust.unwrap_or(self.root);
-            let mut setting = OsString::from("safe.directory=");
-            setting.push(workspace);
-            cmd.arg("-c").arg(setting);
+            cmd.arg("-c").arg(format!(
+                "safe.directory={}",
+                format_git_safe_directory_path(workspace)
+            ));
         }
         match self.replace_objects {
             ReplaceObjects::GitDefault => {}
@@ -162,6 +162,36 @@ impl<'a> Manifest<'a> {
         }
         cmd
     }
+}
+
+/// Format a filesystem path for Git's `-c safe.directory=<path>` config value.
+///
+/// Git for Windows matches `safe.directory` against forward-slash Win32 paths
+/// (`C:/Users/runner/repo` or `//server/share/repo`), rejecting Rust's verbatim
+/// `\\?\` / `\\?\UNC\` canonicalize prefixes and backslashes.
+pub fn format_git_safe_directory_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        if rest.len() >= 4
+            && rest.as_bytes()[..3].eq_ignore_ascii_case(b"UNC")
+            && rest.as_bytes()[3] == b'\\'
+        {
+            return format!("//{}", rest[4..].replace('\\', "/"));
+        }
+        return rest.replace('\\', "/");
+    }
+    if raw.starts_with(r"\\") || is_windows_drive_path(&raw) {
+        return raw.replace('\\', "/");
+    }
+    raw.into_owned()
+}
+
+fn is_windows_drive_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
 }
 
 fn append_changed_paths(cmd: &mut Command, from: &CommitId, to: DiffTarget<'_>) {
@@ -319,20 +349,76 @@ mod tests {
         assert_eq!(manifest.deferred_trust_root(), Some(path.as_path()));
         let canonical = path.canonicalize().unwrap();
         let cmd = manifest.render_with_resolved_trust(Request::WorktreeState, Some(&canonical));
-        let mut expected = OsString::from("safe.directory=");
-        expected.push(&canonical);
+        let expected = format!(
+            "safe.directory={}",
+            format_git_safe_directory_path(&canonical)
+        );
         assert_eq!(cmd.get_program(), "git");
         assert_eq!(cmd.get_current_dir(), Some(path.as_path()));
         assert_eq!(
             cmd.get_args().collect::<Vec<_>>(),
             [
                 "-c".as_ref(),
-                expected.as_os_str(),
+                std::ffi::OsStr::new(&expected),
                 "--no-optional-locks".as_ref(),
                 "status".as_ref(),
                 "--porcelain".as_ref()
             ]
         );
+    }
+
+    #[test]
+    fn format_git_safe_directory_path_normalizes_windows_verbatim_unc_and_preserves_posix() {
+        assert_eq!(
+            format_git_safe_directory_path(Path::new(r"\\?\C:\Users\runner\repo")),
+            "C:/Users/runner/repo"
+        );
+        assert_eq!(
+            format_git_safe_directory_path(Path::new(r"\\?\UNC\server\share\repo")),
+            "//server/share/repo"
+        );
+        assert_eq!(
+            format_git_safe_directory_path(Path::new(r"\\?\unc\server\share\repo")),
+            "//server/share/repo"
+        );
+        assert_eq!(
+            format_git_safe_directory_path(Path::new(r"C:\Users\runner\repo")),
+            "C:/Users/runner/repo"
+        );
+        assert_eq!(
+            format_git_safe_directory_path(Path::new(r"\\server\share\repo")),
+            "//server/share/repo"
+        );
+        assert_eq!(
+            format_git_safe_directory_path(Path::new("/home/runner/repo with spaces")),
+            "/home/runner/repo with spaces"
+        );
+        assert_eq!(
+            format_git_safe_directory_path(Path::new(r"/home/runner/dir\with\backslash")),
+            r"/home/runner/dir\with\backslash"
+        );
+    }
+
+    #[test]
+    fn workspace_trust_strips_windows_verbatim_prefix_in_rendered_argv() {
+        let manifest = Manifest::configured(
+            Path::new("."),
+            GitOptions {
+                trust: RepositoryTrust::Workspace,
+                ..GitOptions::default()
+            },
+        );
+        let cmd = manifest.render_with_resolved_trust(
+            Request::WorktreeState,
+            Some(Path::new(r"\\?\C:\Users\runner\repo")),
+        );
+        assert!(cmd.get_args().eq([
+            "-c",
+            "safe.directory=C:/Users/runner/repo",
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+        ]));
     }
 
     #[test]

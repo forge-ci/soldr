@@ -14,7 +14,10 @@ pub use checkout::{RemoteUrl, ShallowCheckout};
 
 mod manifest;
 use manifest::Request;
-pub use manifest::{GitOptions, OptionalLocks, ProbeDeadline, ReplaceObjects, RepositoryTrust};
+pub use manifest::{
+    format_git_safe_directory_path, GitOptions, OptionalLocks, ProbeDeadline, ReplaceObjects,
+    RepositoryTrust,
+};
 use std::path::{Path, PathBuf};
 
 mod repository;
