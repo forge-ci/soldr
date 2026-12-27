@@ -63,6 +63,7 @@ uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_x.py
 
 ## Hard Universal Invariants
 
+- **Draft-PR-First ([`org:forge-ci` `SOUL.md`](https://github.com/forge-ci/.github/blob/main/SOUL.md)):** as soon as you start coding in a worktree, push an initial WIP commit (`--allow-empty` if before first edit) and open a Draft PR (`gh pr create --draft`); keep it Draft until verified and attested (`./push`), then mark Ready (`gh pr ready`).
 - **All Rust & Python commands go through `soldr` / `uv`:** never run bare `cargo`, `rustc`, `rustfmt`, `clippy-driver`, `python`, `python3`, `pip`, or `pip3` in agent shells (enforced by `.clud/settings.json` and `.claude/hooks/tool_guard.py`).
 - **Toolchain & MSRV:** Rust `1.100.1`, edition 2021, **MSRV 1.100** (two-component train matching `[workspace.package].rust-version`; guarded by `crates/soldr-cli/tests/guards/msrv_doc_matches_manifest.rs`). Dylint `6.6.0` uses the nightly declared in `dylints/soldr_dylints/rust-toolchain.toml` (`nightly-2026-11-13`) — never derived from stable (#2945, #4957). Python `>=3.10`; PyO3 extensions always use `abi3-py310`.
 - **One shipped executable (`argv[0]` multicall):** every shipped binary is the same `soldr` image dispatched by `crates/soldr-cli/src/multicall.rs`; never add a shipped `[[bin]]` (`multicall_bin_layout.rs`; 3 non-shipped test/demo/diag exceptions documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
