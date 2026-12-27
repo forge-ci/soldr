@@ -27,6 +27,8 @@ Usage:
         --root "$RUNNER_TEMP/soldr-self-tests" --artifact-name build-logs-x
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

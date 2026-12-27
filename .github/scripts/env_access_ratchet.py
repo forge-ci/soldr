@@ -31,6 +31,8 @@ Usage:
     env_access_ratchet.py --list   # per-file inventory, exit 0
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

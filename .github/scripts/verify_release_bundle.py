@@ -14,6 +14,8 @@ Usage (CI):
         --target x86_64-unknown-linux-musl --check static
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

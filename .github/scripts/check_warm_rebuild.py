@@ -22,6 +22,8 @@ Options:
     --allow N   tolerate up to N recompiled crates (default 0)
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

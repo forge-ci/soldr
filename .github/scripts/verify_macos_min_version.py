@@ -36,6 +36,8 @@ Exit codes:
   1 - one is higher, or could not be determined
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

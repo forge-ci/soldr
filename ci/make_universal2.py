@@ -20,6 +20,8 @@ The fat format is a big-endian header followed by the untouched thin files:
     ci/make_universal2.py -o soldr-universal2 soldr-x86_64 soldr-arm64
 """
 
+# pyright: strict
+
 import argparse
 import struct
 import sys

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Reject literal bare-Cargo process launches in Nextest integration sources."""
 
+# pyright: strict
+
 from __future__ import annotations
 
 import sys

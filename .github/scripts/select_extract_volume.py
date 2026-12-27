@@ -33,6 +33,8 @@ same volume, so the "largest" volume is the one they were already using and
 chosen path is *stated* in the log on every platform rather than inferred.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

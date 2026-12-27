@@ -13,6 +13,8 @@ Usage:
       --soldr /path/to/soldr --channel 1.95.0 --target wasm32-wasip1-threads
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

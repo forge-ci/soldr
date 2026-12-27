@@ -27,6 +27,8 @@ Usage:
 Exits non-zero if any binary needs an interpreter or a shared library.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

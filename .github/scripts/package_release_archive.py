@@ -19,6 +19,8 @@ Usage (CI):
         --version v0.9.2 --target x86_64-unknown-linux-gnu --runner-os Linux
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

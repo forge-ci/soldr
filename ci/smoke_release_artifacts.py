@@ -51,6 +51,8 @@ the exact uploaded wheel.  The guest installs that wheel without an index,
 imports its abi3 native module, and exercises both CLI version surfaces.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

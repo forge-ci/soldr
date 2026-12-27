@@ -13,6 +13,8 @@ generated sources (none live under src/), non-production test targets
 `*_tests.rs`) which are non-production test code.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

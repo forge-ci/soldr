@@ -52,6 +52,8 @@ Exit codes:
   1 — they disagree, or an expected invocation vanished
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

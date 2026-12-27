@@ -10,6 +10,8 @@ Usage (CI):
     python3 .github/scripts/smoke_release_wheel.py --expected-version v0.9.2
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

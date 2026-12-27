@@ -13,6 +13,8 @@ Usage::
     uv run --no-project python ci/smoke_local.py --wipe
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import sys

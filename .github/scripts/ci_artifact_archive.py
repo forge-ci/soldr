@@ -16,6 +16,8 @@ and unpacks them portably across Linux, macOS, and Windows (including
 support even when `zstd.exe` is not on PATH).
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse

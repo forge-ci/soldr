@@ -17,6 +17,8 @@ collects both roots would have the two files fight over that name and
 what happened, and the suite failed collection until this was renamed.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import importlib.util
