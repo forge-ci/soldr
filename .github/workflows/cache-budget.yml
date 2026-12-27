@@ -58,13 +58,14 @@ permissions:
   actions: write
 
 jobs:
-  # Two-stage typed workflow decision (soldr#5391, #5404, #5601): compute one
-  # mutually-exclusive janitor plan in stdlib Python AND resolve 3-tier
-  # quick-runs-on (DO forge-quick -> Dell forge-pool -> GitHub hosted last
-  # resort) in one container. Skipped on pull_request (closed) so
-  # closed-pr-cleanup runs immediately in 1 single hop without a double queue
-  # wait, and skipped on cancelled workflow_run completions (which never saved
-  # a new Tier-2 cache generation, soldr#3342).
+  # Two-stage typed workflow decision (soldr#5391, #5404, #5601, #5607): compute
+  # one mutually-exclusive janitor plan in stdlib Python as a single typed JSON
+  # `plan` output AND resolve 3-tier quick-runs-on (DO forge-quick -> Dell
+  # forge-pool -> GitHub hosted last resort) in one container. Skipped on
+  # pull_request (closed) so closed-pr-cleanup runs immediately in 1 single hop
+  # without a double queue wait, and skipped on cancelled workflow_run
+  # completions (which never saved a new Tier-2 cache generation, soldr#3342).
+  # ci-plan: .github/scripts/cache_budget_plan.py::CacheBudgetPlan
   plan:
     name: Plan cache maintenance
     if: ${{ github.event_name != 'pull_request' && github.event.workflow_run.conclusion != 'cancelled' }}
@@ -73,10 +74,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      run_ci_pre: ${{ steps.decide.outputs.run_ci_pre }}
-      run_janitor: ${{ steps.decide.outputs.run_janitor }}
-      run_budget: ${{ steps.decide.outputs.run_budget }}
-      run_queue_sweep: ${{ steps.decide.outputs.run_queue_sweep }}
+      plan: ${{ steps.decide.outputs.plan }}
       quick-runs-on: ${{ steps.route.outputs.quick-runs-on || '"ubuntu-24.04"' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
@@ -109,11 +107,11 @@ jobs:
   ci-pre:
     name: CI Pre
     needs: plan
-    if: ${{ needs.plan.outputs.run_ci_pre == 'true' }}
+    if: ${{ fromJSON(needs.plan.outputs.plan).run_ci_pre }}
     uses: ./.github/workflows/ci-pre.yml
     with:
-      run-janitor: ${{ needs.plan.outputs.run_janitor == 'true' }}
-      run-budget: ${{ needs.plan.outputs.run_budget == 'true' }}
+      run-janitor: ${{ fromJSON(needs.plan.outputs.plan).run_janitor }}
+      run-budget: ${{ fromJSON(needs.plan.outputs.plan).run_budget }}
     permissions:
       contents: read
       actions: write
@@ -128,7 +126,7 @@ jobs:
   queue-cache-sweep:
     name: End-of-queue cache sweep
     needs: plan
-    if: ${{ needs.plan.outputs.run_queue_sweep == 'true' }}
+    if: ${{ fromJSON(needs.plan.outputs.plan).run_queue_sweep }}
     runs-on: ${{ fromJSON(needs.plan.outputs.quick-runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 5
     concurrency:
