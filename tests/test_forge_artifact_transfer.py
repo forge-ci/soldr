@@ -1959,3 +1959,453 @@ def test_target_run_fetch_opts_into_prior_attempts() -> None:
         encoding="utf-8"
     )
     assert "--prior-attempts" in wf
+
+
+@dataclass
+class _ChecksumTestServerState:
+    tar_bytes: bytes
+    tar_sha: str
+    lan_header_sha: str | None = None
+    lease_mode: str = "redirect_r2"
+    lease_sha: str | None = None
+    head_status: int = 200
+    head_sha: str | None = None
+    signed_query: str = "X-Amz-Signature=SIGSECRET999&X-Amz-Credential=CREDSECRET888"
+
+
+def _make_sample_tar(tmp_path: Path, content: bytes = b"artifact-bytes" * 400) -> bytes:
+    dist = tmp_path / "src_dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    payload_file = dist / "bin.dat"
+    payload_file.write_bytes(content)
+    tar_path = tmp_path / "bundle.tar"
+    MOD.pack_tar(dist, [payload_file], tar_path)
+    return tar_path.read_bytes()
+
+
+class _ChecksumMockServer(http.server.ThreadingHTTPServer):
+    state: _ChecksumTestServerState
+
+
+class _ChecksumMockHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+    def _state(self) -> _ChecksumTestServerState:
+        assert isinstance(self.server, _ChecksumMockServer)
+        return self.server.state
+
+    def do_HEAD(self) -> None:
+        st = self._state()
+        if self.path.startswith("/v1/artifacts/"):
+            self.send_response(st.head_status)
+            if st.head_status == 200 and st.head_sha is not None:
+                self.send_header("X-Artifact-Sha256", st.head_sha)
+            self.end_headers()
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        st = self._state()
+        if self.path.startswith("/v1/local/"):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(st.tar_bytes)))
+            if st.lan_header_sha is not None:
+                self.send_header("X-Artifact-Sha256", st.lan_header_sha)
+            self.end_headers()
+            self.wfile.write(st.tar_bytes)
+            return
+        if self.path.startswith("/r2/") or self.path.startswith("/v1/stream/"):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(st.tar_bytes)))
+            self.end_headers()
+            self.wfile.write(st.tar_bytes)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self) -> None:
+        st = self._state()
+        assert isinstance(self.server, http.server.HTTPServer)
+        req_key = self.path.removeprefix("/v1/lease/")
+        if st.lease_mode == "redirect_r2":
+            body_text = json.dumps(
+                {
+                    "mode": "redirect_r2",
+                    "key": req_key,
+                    "url": (
+                        f"http://127.0.0.1:{self.server.server_port}"
+                        f"/r2/{req_key}?{st.signed_query}"
+                    ),
+                    "size_bytes": len(st.tar_bytes),
+                    **({"sha256": st.lease_sha} if st.lease_sha is not None else {}),
+                }
+            )
+        else:
+            body_text = json.dumps(
+                {
+                    "mode": "stream_lease",
+                    "key": req_key,
+                    "stream_url": (
+                        f"/v1/stream/{req_key}?lease=LEASETOK777&{st.signed_query}"
+                    ),
+                    **({"sha256": st.lease_sha} if st.lease_sha is not None else {}),
+                }
+            )
+        body = body_text.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def _start_checksum_server(
+    state: _ChecksumTestServerState,
+) -> _ChecksumMockServer:
+    srv = _ChecksumMockServer(("127.0.0.1", 0), _ChecksumMockHandler)
+    srv.state = state
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_local_lan_missing_checksum_header_never_emits_sha256_ok_true(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5451: missing X-Artifact-Sha256 on LAN fetch must report unavailable_metadata."""
+    tar_bytes = _make_sample_tar(tmp_path)
+    tar_sha = hashlib.sha256(tar_bytes).hexdigest()
+    state = _ChecksumTestServerState(
+        tar_bytes=tar_bytes,
+        tar_sha=tar_sha,
+        lan_header_sha=None,
+    )
+    srv = _start_checksum_server(state)
+    try:
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        key = "soldr/5451/1/lan-no-hdr.tar"
+        out_dir = tmp_path / "out_lan"
+        args = argparse.Namespace(
+            key=key,
+            out=str(out_dir),
+            extract=True,
+            daemon_url=base_url,
+            cache_url=base_url,
+            token="fo1.secret_token_lan_123",
+            wait_secs=5,
+            force_python=True,
+        )
+        # Trust policy unchanged: download still succeeds and extracts payload.
+        assert MOD.cmd_fetch(args) == 0
+        assert (out_dir / "bin.dat").read_bytes() == b"artifact-bytes" * 400
+        captured = capsys.readouterr()
+        assert "sha256_ok=true" not in captured.out
+        assert "sha256_status=unavailable_metadata" in captured.out
+        assert "metadata_reason=missing_lan_header" in captured.out
+        assert "checksum_status=unavailable_metadata" in captured.err
+        assert "operation=fetch_local_lan" in captured.err
+        assert f"key={key}" in captured.err
+        assert "metadata_available=false" in captured.err
+        assert "recovery=" in captured.err
+        assert "fo1.secret_token_lan_123" not in captured.out + captured.err
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_redirect_r2_absent_lease_digest_reports_unavailable_and_redacts_signed_url(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5451: absent lease sha256 must not claim sha256_ok=true or leak signed URLs."""
+    tar_bytes = _make_sample_tar(tmp_path)
+    tar_sha = hashlib.sha256(tar_bytes).hexdigest()
+    state = _ChecksumTestServerState(
+        tar_bytes=tar_bytes,
+        tar_sha=tar_sha,
+        lease_mode="redirect_r2",
+        lease_sha=None,
+    )
+    srv = _start_checksum_server(state)
+    try:
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        key = "soldr/5451/1/r2-no-sha.tar"
+        out_dir = tmp_path / "out_r2"
+        args = argparse.Namespace(
+            key=key,
+            out=str(out_dir),
+            extract=True,
+            daemon_url=None,
+            cache_url=base_url,
+            token="fo1.secret_token_r2_456",
+            wait_secs=5,
+            force_python=True,
+        )
+        assert MOD.cmd_fetch(args) == 0
+        assert (out_dir / "bin.dat").read_bytes() == b"artifact-bytes" * 400
+        captured = capsys.readouterr()
+        combined = captured.out + captured.err
+        assert "sha256_ok=true" not in captured.out
+        assert "sha256_status=unavailable_metadata" in captured.out
+        assert "metadata_reason=absent_lease_digest" in captured.out
+        assert "operation=fetch_redirect_r2" in captured.err
+        assert f"key={key}" in captured.err
+        assert "metadata_available=false" in captured.err
+        assert "recovery=" in captured.err
+        # Never disclose signed URLs, headers, or bearer credentials.
+        for secret in (
+            "SIGSECRET999",
+            "CREDSECRET888",
+            "X-Amz-Signature",
+            "fo1.secret_token_r2_456",
+            "Authorization",
+        ):
+            assert secret not in combined
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_stream_lease_head_metadata_verified_missing_header_and_failed_lookup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5451: stream fallback HEAD distinguishes verified, missing header, and failed lookup."""
+    tar_bytes = _make_sample_tar(tmp_path)
+    tar_sha = hashlib.sha256(tar_bytes).hexdigest()
+    state = _ChecksumTestServerState(
+        tar_bytes=tar_bytes,
+        tar_sha=tar_sha,
+        lease_mode="stream_lease",
+        lease_sha=None,
+        head_status=200,
+        head_sha=tar_sha,
+    )
+    srv = _start_checksum_server(state)
+    try:
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        key = "soldr/5451/1/stream-head.tar"
+        token = "fo1.secret_stream_tok_789"
+
+        # Case 1: HEAD returns matching X-Artifact-Sha256 -> VERIFIED (sha256_ok=true)
+        out_ok = tmp_path / "out_ok"
+        args_ok = argparse.Namespace(
+            key=key,
+            out=str(out_ok),
+            extract=True,
+            daemon_url=None,
+            cache_url=base_url,
+            token=token,
+            wait_secs=5,
+            force_python=True,
+        )
+        assert MOD.cmd_fetch(args_ok) == 0
+        cap_ok = capsys.readouterr()
+        assert "sha256_ok=true" in cap_ok.out
+        assert "unavailable_metadata" not in cap_ok.out
+
+        # Case 2: HEAD returns 200 without X-Artifact-Sha256 -> UNAVAILABLE_METADATA
+        state.head_sha = None
+        out_no_hdr = tmp_path / "out_no_hdr"
+        args_no_hdr = argparse.Namespace(**vars(args_ok))
+        args_no_hdr.out = str(out_no_hdr)
+        assert MOD.cmd_fetch(args_no_hdr) == 0
+        cap_no_hdr = capsys.readouterr()
+        assert "sha256_ok=true" not in cap_no_hdr.out
+        assert "sha256_status=unavailable_metadata" in cap_no_hdr.out
+        assert "metadata_reason=head_header_missing" in cap_no_hdr.out
+        assert "operation=fetch_stream_spool" in cap_no_hdr.err
+        assert f"key={key}" in cap_no_hdr.err
+
+        # Case 3: HEAD fails HTTP 503 -> UNAVAILABLE_METADATA (head_lookup_failed)
+        state.head_status = 503
+        out_503 = tmp_path / "out_503"
+        args_503 = argparse.Namespace(**vars(args_ok))
+        args_503.out = str(out_503)
+        assert MOD.cmd_fetch(args_503) == 0
+        cap_503 = capsys.readouterr()
+        combined_503 = cap_503.out + cap_503.err
+        assert "sha256_ok=true" not in cap_503.out
+        assert "sha256_status=unavailable_metadata" in cap_503.out
+        assert "metadata_reason=head_lookup_failed" in cap_503.out
+        assert "HTTP 503" in cap_503.err
+        assert "recovery=" in cap_503.err
+        for secret in ("SIGSECRET999", "LEASETOK777", token):
+            assert secret not in combined_503
+
+        # Case 4: HEAD raises URLError containing signed URL & bearer token -> redacted!
+        def leaky_head_urlopen(req: object, timeout: float = 15.0) -> object:
+            raise urllib.error.URLError(
+                "failed https://r2.example.com/obj?X-Amz-Signature=LEAKSIG "
+                "Authorization: Bearer fo1.leaked_bearer_999"
+            )
+
+        orig_urlopen = MOD.urllib.request.urlopen
+
+        def patched_urlopen(req: object, *a: object, **kw: object) -> object:
+            if getattr(req, "method", None) == "HEAD":
+                return leaky_head_urlopen(req)
+            return orig_urlopen(req, *a, **kw)
+
+        monkeypatch.setattr(MOD.urllib.request, "urlopen", patched_urlopen)
+        out_err = tmp_path / "out_err"
+        args_err = argparse.Namespace(**vars(args_ok))
+        args_err.out = str(out_err)
+        assert MOD.cmd_fetch(args_err) == 0
+        cap_err = capsys.readouterr()
+        combined_err = cap_err.out + cap_err.err
+        assert "sha256_ok=true" not in cap_err.out
+        assert "metadata_reason=head_lookup_failed" in cap_err.out
+        assert "LEAKSIG" not in combined_err
+        assert "fo1.leaked_bearer_999" not in combined_err
+        assert "X-Amz-Signature" not in combined_err
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_checksum_mismatch_is_hard_failure_and_not_masked_by_prior_attempts(
+    tmp_path: Path,
+) -> None:
+    """soldr#5451: genuine mismatches stay hard failures and never disclose secrets."""
+    tar_bytes = _make_sample_tar(tmp_path)
+    tar_sha = hashlib.sha256(tar_bytes).hexdigest()
+    bad_sha = "0" * 64
+    state = _ChecksumTestServerState(
+        tar_bytes=tar_bytes,
+        tar_sha=tar_sha,
+        lease_mode="redirect_r2",
+        lease_sha=bad_sha,
+    )
+    srv = _start_checksum_server(state)
+    try:
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        key = "soldr/5451/2/mismatch.tar"
+        token = "fo1.secret_mismatch_tok"
+        args = argparse.Namespace(
+            key=key,
+            out=str(tmp_path / "out_mismatch"),
+            extract=True,
+            daemon_url=None,
+            cache_url=base_url,
+            token=token,
+            wait_secs=5,
+            force_python=True,
+            prior_attempts=True,
+        )
+        with pytest.raises(MOD.ChecksumMismatchError) as exc_info:
+            MOD.cmd_fetch(args)
+        msg = str(exc_info.value)
+        assert "checksum_status=mismatch" in msg
+        assert "operation=fetch_redirect_r2" in msg
+        assert f"key={key}" in msg
+        assert bad_sha in msg
+        assert tar_sha in msg
+        assert "recovery=" in msg
+        for secret in ("SIGSECRET999", "CREDSECRET888", token):
+            assert secret not in msg
+
+        # Also test stream_lease mismatch discovered via fallback HEAD!
+        state.lease_mode = "stream_lease"
+        state.lease_sha = None
+        state.head_status = 200
+        state.head_sha = bad_sha
+        with pytest.raises(MOD.ChecksumMismatchError) as head_exc:
+            MOD.cmd_fetch(args)
+        head_msg = str(head_exc.value)
+        assert "checksum_status=mismatch" in head_msg
+        assert "operation=fetch_stream_spool" in head_msg
+        assert "metadata_source=artifact_head" in head_msg
+        assert "LEASETOK777" not in head_msg
+        assert "SIGSECRET999" not in head_msg
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_local_lan_mismatch_diagnostic_preserves_fallback_and_redacts_secrets(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """soldr#5451: LAN mismatch reports structured diagnostics and falls back safely."""
+    tar_bytes = _make_sample_tar(tmp_path)
+    tar_sha = hashlib.sha256(tar_bytes).hexdigest()
+    bad_sha = "f" * 64
+    state = _ChecksumTestServerState(
+        tar_bytes=tar_bytes,
+        tar_sha=tar_sha,
+        lan_header_sha=bad_sha,
+        lease_mode="redirect_r2",
+        lease_sha=tar_sha,
+    )
+    srv = _start_checksum_server(state)
+    try:
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        key = "soldr/5451/1/lan-mismatch.tar"
+        token = "fo1.secret_lan_mismatch_tok"
+        out_dir = tmp_path / "out_lan_fb"
+        args = argparse.Namespace(
+            key=key,
+            out=str(out_dir),
+            extract=True,
+            daemon_url=base_url,
+            cache_url=base_url,
+            token=token,
+            wait_secs=5,
+            force_python=True,
+        )
+        assert MOD.cmd_fetch(args) == 0
+        assert (out_dir / "bin.dat").read_bytes() == b"artifact-bytes" * 400
+        captured = capsys.readouterr()
+        assert "local-lan SHA-256 mismatch" in captured.err
+        assert "checksum_status=mismatch" in captured.err
+        assert "operation=fetch_local_lan" in captured.err
+        assert f"key={key}" in captured.err
+        assert bad_sha in captured.err
+        assert tar_sha in captured.err
+        assert "recovery=" in captured.err
+        assert "mode=redirect-r2" in captured.out
+        assert "sha256_ok=true" in captured.out
+        combined = captured.out + captured.err
+        for secret in ("SIGSECRET999", "CREDSECRET888", token):
+            assert secret not in combined
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_native_fetch_missing_sha256_never_emits_sha256_ok_true(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """soldr#5451: native fetch telemetry without sha256 reports unavailable_metadata."""
+    args = argparse.Namespace(
+        key="soldr/5451/1/native-no-sha.tar",
+        out=str(tmp_path / "artifact"),
+        extract=True,
+        cache_url="https://artifacts.forge-ci.com",
+        token="fo1.native_secret_tok",
+        wait_secs=90,
+        force_python=False,
+    )
+
+    def fake_unverified(run_cmd: list[str]) -> object:
+        payload = json.dumps(
+            {
+                "key": args.key,
+                "mode": "local_lan",
+                "size_bytes": 4096,
+                "output_path": str(tmp_path / "artifact"),
+            }
+        )
+        print(payload)
+        return MOD.NativeRunResult(returncode=0, stdout=payload, elapsed_ms=11)
+
+    monkeypatch.setattr(MOD, "_run_native_cmd", fake_unverified)
+    assert MOD._run_native_fetch("/usr/local/bin/forge-artifact", args) == 0
+    captured = capsys.readouterr()
+    assert "sha256_ok=true" not in captured.out
+    assert "sha256_status=unavailable_metadata" in captured.out
+    assert "checksum_status=unavailable_metadata" in captured.err
+    assert "fo1.native_secret_tok" not in captured.out + captured.err

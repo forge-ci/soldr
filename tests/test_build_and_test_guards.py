@@ -185,7 +185,7 @@ def test_source_driver_reuse_is_exact_sha_opportunistic_and_fails_closed() -> No
     assert "repository:" not in download
     assert "github-token:" not in download
 
-    assert "steps.source_driver_download.outcome == 'success'" in verify
+    assert "inputs.source_driver_artifact_name != ''" in verify
     assert "continue-on-error: true" in verify
     # A full dispatch checks out the explicit candidate rather than the dispatch
     # branch; provenance must follow that source ref, with github.sha as fallback.
@@ -193,14 +193,10 @@ def test_source_driver_reuse_is_exact_sha_opportunistic_and_fails_closed() -> No
         "expected_sha=\"${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}\""
         in verify
     )
-    assert 'actual_sha=$(<"$artifact_dir/source-sha")' in verify
-    assert '[[ "$actual_sha" == "$expected_sha" ]]' in verify
-    assert verify.index('[[ "$actual_sha" == "$expected_sha" ]]') < verify.index(
-        '"$artifact_soldr" --version'
-    )
-    assert verify.index('"$artifact_soldr" --version') < verify.index(
-        'cp "$artifact_soldr" "$source_soldr"'
-    )
+    assert "verify_shared_source_driver.py" in verify
+    assert '--download-outcome "${{ steps.source_driver_download.outcome }}"' in verify
+    assert '--expected-sha "$expected_sha"' in verify
+    assert '--output "$source_soldr"' in verify
 
     assert "steps.shared_source_driver.outcome != 'success'" in build
     assert "soldr cargo build" in build

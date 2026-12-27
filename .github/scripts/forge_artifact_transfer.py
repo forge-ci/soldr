@@ -162,17 +162,268 @@ class StreamAttempt:
     response: Any
 
 
+class ChecksumStatus(Enum):
+    VERIFIED = "verified"
+    UNAVAILABLE_METADATA = "unavailable_metadata"
+    MISMATCH = "mismatch"
+
+
+class ChecksumMetadataSource(Enum):
+    LOCAL_LAN_HEADER = "local_lan_header"
+    LEASE_RESPONSE = "lease_response"
+    ARTIFACT_HEAD = "artifact_head"
+    NATIVE_CLI = "native_cli"
+    NONE = "none"
+
+
+class ChecksumUnavailableReason(Enum):
+    MISSING_LAN_HEADER = "missing_lan_header"
+    ABSENT_LEASE_DIGEST = "absent_lease_digest"
+    HEAD_HEADER_MISSING = "head_header_missing"
+    HEAD_LOOKUP_FAILED = "head_lookup_failed"
+    NATIVE_METADATA_ABSENT = "native_metadata_absent"
+
+
+class TransferOperation(Enum):
+    FETCH_LOCAL_LAN = "fetch_local_lan"
+    FETCH_REDIRECT_R2 = "fetch_redirect_r2"
+    FETCH_STREAM_SPOOL = "fetch_stream_spool"
+    FETCH_NATIVE = "fetch_native"
+
+
+# stringly: edge
+def _checksum_status_wire(status: ChecksumStatus) -> str:
+    return status.value
+
+
+# stringly: edge
+def _checksum_metadata_source_wire(source: ChecksumMetadataSource) -> str:
+    return source.value
+
+
+# stringly: edge
+def _checksum_unavailable_reason_wire(reason: ChecksumUnavailableReason) -> str:
+    return reason.value
+
+
+# stringly: edge
+def _transfer_operation_wire(operation: TransferOperation) -> str:
+    return operation.value
+
+
+@dataclass(frozen=True)
+class ChecksumMetadataLookup:
+    expected_sha256: str | None
+    source: ChecksumMetadataSource
+    unavailable_reason: ChecksumUnavailableReason | None = None
+    lookup_detail: str | None = None
+
+
+@dataclass(frozen=True)
+class ChecksumVerification:
+    status: ChecksumStatus
+    operation: TransferOperation
+    artifact_key: str
+    actual_sha256: str
+    expected_sha256: str | None
+    metadata_source: ChecksumMetadataSource
+    unavailable_reason: ChecksumUnavailableReason | None = None
+    lookup_detail: str | None = None
+    recovery_hint: str = ""
+
+
+class ChecksumMismatchError(RuntimeError):
+    """Hard failure raised when observed artifact bytes disagree with expected SHA-256."""
+
+    def __init__(self, verification: ChecksumVerification, message: str) -> None:
+        super().__init__(message)
+        self.verification = verification
+
+
+_REDACT_URL_RE = re.compile(
+    r"(?<!\[redacted-url:)https?://[^\s'\"<>\]]+", re.IGNORECASE
+)
+_REDACT_AUTH_HEADER_RE = re.compile(
+    r"(?i)\b(?:authorization|cookie|set-cookie|x-amz-[a-z0-9-]+)\s*[:=]\s*[^\n,;]+"
+)
+_REDACT_AUTH_SCHEME_RE = re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]+")
+_REDACT_TOKEN_RE = re.compile(r"\b(?:fo1\.[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9_]+)\b")
+_REDACT_SENSITIVE_KV_RE = re.compile(
+    r"(?i)\b(?:x-amz-[a-z0-9-]+|signature|sig|credential|access_key|secret|token|lease|auth)=[^\s&'\",;]+"
+)
+
+
+def _redact_url_match(match: re.Match[str]) -> str:
+    try:
+        parsed = urllib.parse.urlparse(match.group(0))
+        host = parsed.hostname or "unknown-host"
+        scheme = parsed.scheme.lower() or "http"
+    except ValueError:
+        return "[redacted-url]"
+    return f"[redacted-url:{scheme}://{host}]"
+
+
+def _sanitize_diagnostic_detail(text: str) -> str:
+    """Strip signed URLs, query secrets, headers, and bearer tokens from diagnostics."""
+    cleaned = _REDACT_URL_RE.sub(_redact_url_match, text)
+    cleaned = _REDACT_AUTH_HEADER_RE.sub("<header-redacted>", cleaned)
+    cleaned = _REDACT_AUTH_SCHEME_RE.sub(r"\1 <redacted>", cleaned)
+    cleaned = _REDACT_TOKEN_RE.sub("<token-redacted>", cleaned)
+    cleaned = _REDACT_SENSITIVE_KV_RE.sub("<redacted>", cleaned)
+    return " ".join(cleaned.split())
+
+
+def _recovery_hint_for_checksum(
+    status: ChecksumStatus,
+    operation: TransferOperation,
+    reason: ChecksumUnavailableReason | None,
+) -> str:
+    if status is ChecksumStatus.VERIFIED:
+        return ""
+    if status is ChecksumStatus.MISMATCH:
+        if operation is TransferOperation.FETCH_LOCAL_LAN:
+            return (
+                "discarding local-lan payload and falling back to remote artifact "
+                "cache; inspect host forge-artifact daemon cache if mismatches persist"
+            )
+        return (
+            "discard corrupted download and re-run fetch (or re-run producer job "
+            "if stored artifact is corrupt)"
+        )
+    if reason is ChecksumUnavailableReason.MISSING_LAN_HEADER:
+        return (
+            "verify host forge-artifact daemon returns X-Artifact-Sha256 on "
+            "/v1/local/<key>, or re-fetch without --daemon-url to verify against "
+            "remote cache metadata"
+        )
+    if reason is ChecksumUnavailableReason.ABSENT_LEASE_DIGEST:
+        return (
+            "verify artifact cache lease endpoint includes sha256 metadata and "
+            "re-run producer/fetch if checksum verification is required"
+        )
+    if reason is ChecksumUnavailableReason.HEAD_LOOKUP_FAILED:
+        return (
+            "check artifact cache metadata service reachability and re-run fetch "
+            "if checksum verification is required"
+        )
+    return (
+        "verify artifact metadata endpoint returns X-Artifact-Sha256 and re-run "
+        "fetch if checksum verification is required"
+    )
+
+
+def _evaluate_checksum(
+    *,
+    operation: TransferOperation,
+    artifact_key: str,
+    actual_sha256: str,
+    lookup: ChecksumMetadataLookup,
+) -> ChecksumVerification:
+    expected = lookup.expected_sha256
+    if expected is not None:
+        if expected.lower() == actual_sha256.lower():
+            return ChecksumVerification(
+                status=ChecksumStatus.VERIFIED,
+                operation=operation,
+                artifact_key=artifact_key,
+                actual_sha256=actual_sha256,
+                expected_sha256=expected,
+                metadata_source=lookup.source,
+            )
+        return ChecksumVerification(
+            status=ChecksumStatus.MISMATCH,
+            operation=operation,
+            artifact_key=artifact_key,
+            actual_sha256=actual_sha256,
+            expected_sha256=expected,
+            metadata_source=lookup.source,
+            recovery_hint=_recovery_hint_for_checksum(
+                ChecksumStatus.MISMATCH, operation, None
+            ),
+        )
+    reason = lookup.unavailable_reason
+    detail = (
+        _sanitize_diagnostic_detail(lookup.lookup_detail)
+        if lookup.lookup_detail
+        else None
+    )
+    return ChecksumVerification(
+        status=ChecksumStatus.UNAVAILABLE_METADATA,
+        operation=operation,
+        artifact_key=artifact_key,
+        actual_sha256=actual_sha256,
+        expected_sha256=None,
+        metadata_source=lookup.source,
+        unavailable_reason=reason,
+        lookup_detail=detail,
+        recovery_hint=_recovery_hint_for_checksum(
+            ChecksumStatus.UNAVAILABLE_METADATA, operation, reason
+        ),
+    )
+
+
+def _format_checksum_telemetry(verification: ChecksumVerification) -> str:
+    if verification.status is ChecksumStatus.VERIFIED:
+        return "sha256_ok=true"
+    status_wire = _checksum_status_wire(verification.status)
+    source_wire = _checksum_metadata_source_wire(verification.metadata_source)
+    if verification.status is ChecksumStatus.UNAVAILABLE_METADATA:
+        parts = [
+            f"sha256_status={status_wire}",
+            "metadata_available=false",
+            f"metadata_source={source_wire}",
+        ]
+        if verification.unavailable_reason is not None:
+            parts.append(
+                f"metadata_reason={_checksum_unavailable_reason_wire(verification.unavailable_reason)}"
+            )
+        return " ".join(parts)
+    return f"sha256_status={status_wire} metadata_available=true metadata_source={source_wire}"
+
+
+def _format_checksum_diagnostic(
+    verification: ChecksumVerification, *, prefix: str = ""
+) -> str:
+    status_wire = _checksum_status_wire(verification.status)
+    op_wire = _transfer_operation_wire(verification.operation)
+    source_wire = _checksum_metadata_source_wire(verification.metadata_source)
+    meta_avail = "false" if verification.expected_sha256 is None else "true"
+    fields = [
+        f"checksum_status={status_wire}",
+        f"operation={op_wire}",
+        f"key={verification.artifact_key}",
+        f"metadata_available={meta_avail}",
+        f"metadata_source={source_wire}",
+    ]
+    if verification.unavailable_reason is not None:
+        fields.append(
+            f"reason={_checksum_unavailable_reason_wire(verification.unavailable_reason)}"
+        )
+    if verification.lookup_detail:
+        fields.append(
+            f"detail={_sanitize_diagnostic_detail(verification.lookup_detail)}"
+        )
+    if verification.expected_sha256 is not None:
+        fields.append(f"expected_sha256={verification.expected_sha256}")
+    fields.append(f"observed_sha256={verification.actual_sha256}")
+    if verification.recovery_hint:
+        fields.append(f"recovery={verification.recovery_hint}")
+    return f"{prefix}{' '.join(fields)}"
+
+
 @dataclass(frozen=True)
 class DownloadResult:
     size_bytes: int
     sha256: str
     mode: TransferMode
+    checksum: ChecksumVerification | None = None
 
 
 @dataclass(frozen=True)
 class LocalLanFetchResult:
     size_bytes: int
     sha256: str
+    checksum: ChecksumVerification | None = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +445,8 @@ class NativeRunResult:
 class NativeTelemetry:
     mode: TransferMode
     size_bytes: int
+    checksum_status: ChecksumStatus = ChecksumStatus.VERIFIED
+    unavailable_reason: ChecksumUnavailableReason | None = None
 
 
 @dataclass(frozen=True)
@@ -911,8 +1164,31 @@ def _parse_native_fetch_telemetry(stdout: str) -> NativeTelemetry:
                 parse_transfer_mode(raw_mode) if raw_mode else TransferMode.REDIRECT_R2
             )
         size_bytes = _optional_int(parsed.get("size_bytes")) or 0
-        return NativeTelemetry(mode=mode, size_bytes=size_bytes)
-    return NativeTelemetry(mode=TransferMode.REDIRECT_R2, size_bytes=0)
+        raw_status = _optional_str(parsed.get("sha256_status"))
+        sha256_ok_raw = parsed.get("sha256_ok")
+        has_sha = _optional_str(parsed.get("sha256")) is not None
+        if (
+            raw_status == "unavailable_metadata"
+            or sha256_ok_raw is False
+            or not has_sha
+        ):
+            return NativeTelemetry(
+                mode=mode,
+                size_bytes=size_bytes,
+                checksum_status=ChecksumStatus.UNAVAILABLE_METADATA,
+                unavailable_reason=ChecksumUnavailableReason.NATIVE_METADATA_ABSENT,
+            )
+        return NativeTelemetry(
+            mode=mode,
+            size_bytes=size_bytes,
+            checksum_status=ChecksumStatus.VERIFIED,
+        )
+    return NativeTelemetry(
+        mode=TransferMode.REDIRECT_R2,
+        size_bytes=0,
+        checksum_status=ChecksumStatus.UNAVAILABLE_METADATA,
+        unavailable_reason=ChecksumUnavailableReason.NATIVE_METADATA_ABSENT,
+    )
 
 
 def _run_native_handoff(
@@ -1218,14 +1494,35 @@ def _try_local_lan_fetch(
                 hasher.update(chunk)
                 total += len(chunk)
         actual_sha = hasher.hexdigest()
-        if expected_sha and expected_sha.lower() != actual_sha.lower():
-            raise RuntimeError(
-                f"local-lan SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
+        lookup = ChecksumMetadataLookup(
+            expected_sha256=expected_sha,
+            source=ChecksumMetadataSource.LOCAL_LAN_HEADER,
+            unavailable_reason=(
+                None
+                if expected_sha is not None
+                else ChecksumUnavailableReason.MISSING_LAN_HEADER
+            ),
+        )
+        checksum = _evaluate_checksum(
+            operation=TransferOperation.FETCH_LOCAL_LAN,
+            artifact_key=key,
+            actual_sha256=actual_sha,
+            lookup=lookup,
+        )
+        if checksum.status is ChecksumStatus.MISMATCH:
+            raise ChecksumMismatchError(
+                checksum,
+                _format_checksum_diagnostic(
+                    checksum, prefix="local-lan SHA-256 mismatch: "
+                ),
             )
-        return LocalLanFetchResult(size_bytes=total, sha256=actual_sha)
+        return LocalLanFetchResult(
+            size_bytes=total, sha256=actual_sha, checksum=checksum
+        )
     except Exception as exc:
+        safe_exc = _sanitize_diagnostic_detail(str(exc))
         print(
-            f"forge-artifact: local-lan fetch failed ({exc}); "
+            f"forge-artifact: local-lan fetch failed ({safe_exc}); "
             "falling back to artifact cache",
             file=sys.stderr,
         )
@@ -1286,10 +1583,33 @@ def _run_native_fetch(
     res = _run_native_cmd(cmd)
     if res.returncode == 0:
         telem = _parse_native_fetch_telemetry(res.stdout)
+        if telem.checksum_status is ChecksumStatus.VERIFIED:
+            checksum_field = "sha256_ok=true"
+        else:
+            verification = ChecksumVerification(
+                status=ChecksumStatus.UNAVAILABLE_METADATA,
+                operation=TransferOperation.FETCH_NATIVE,
+                artifact_key=args.key,
+                actual_sha256="unknown",
+                expected_sha256=None,
+                metadata_source=ChecksumMetadataSource.NATIVE_CLI,
+                unavailable_reason=telem.unavailable_reason
+                or ChecksumUnavailableReason.NATIVE_METADATA_ABSENT,
+                recovery_hint=_recovery_hint_for_checksum(
+                    ChecksumStatus.UNAVAILABLE_METADATA,
+                    TransferOperation.FETCH_NATIVE,
+                    telem.unavailable_reason,
+                ),
+            )
+            print(
+                f"forge-artifact: {_format_checksum_diagnostic(verification)}",
+                file=sys.stderr,
+            )
+            checksum_field = _format_checksum_telemetry(verification)
         print(
             f"[forge-artifact] action=fetch mode={_transfer_mode_wire(telem.mode)} "
             f"key={args.key} fetch_ms={res.elapsed_ms} "
-            f"bytes={telem.size_bytes} sha256_ok=true"
+            f"bytes={telem.size_bytes} {checksum_field}"
         )
     return res.returncode
 
@@ -1374,7 +1694,9 @@ def _acquire_lease(
         )
 
 
-def _head_sha256(base: str, key: str, token: str | None) -> str | None:
+def _lookup_head_sha256(
+    base: str, key: str, token: str | None
+) -> ChecksumMetadataLookup:
     req = urllib.request.Request(
         f"{base}/v1/artifacts/{key.lstrip('/')}",
         method="HEAD",
@@ -1382,9 +1704,44 @@ def _head_sha256(base: str, key: str, token: str | None) -> str | None:
     )
     try:
         with urllib.request.urlopen(req, timeout=15.0) as resp:
-            return resp.headers.get("X-Artifact-Sha256")
-    except Exception:
-        return None
+            expected_sha = _optional_str(resp.headers.get("X-Artifact-Sha256"))
+            if expected_sha is not None:
+                return ChecksumMetadataLookup(
+                    expected_sha256=expected_sha,
+                    source=ChecksumMetadataSource.ARTIFACT_HEAD,
+                )
+            return ChecksumMetadataLookup(
+                expected_sha256=None,
+                source=ChecksumMetadataSource.ARTIFACT_HEAD,
+                unavailable_reason=ChecksumUnavailableReason.HEAD_HEADER_MISSING,
+            )
+    except urllib.error.HTTPError as exc:
+        return ChecksumMetadataLookup(
+            expected_sha256=None,
+            source=ChecksumMetadataSource.ARTIFACT_HEAD,
+            unavailable_reason=ChecksumUnavailableReason.HEAD_LOOKUP_FAILED,
+            lookup_detail=f"HTTP {exc.code}",
+        )
+    except urllib.error.URLError as exc:
+        return ChecksumMetadataLookup(
+            expected_sha256=None,
+            source=ChecksumMetadataSource.ARTIFACT_HEAD,
+            unavailable_reason=ChecksumUnavailableReason.HEAD_LOOKUP_FAILED,
+            lookup_detail=f"URLError: {_sanitize_diagnostic_detail(str(exc.reason))}",
+        )
+    except Exception as exc:
+        return ChecksumMetadataLookup(
+            expected_sha256=None,
+            source=ChecksumMetadataSource.ARTIFACT_HEAD,
+            unavailable_reason=ChecksumUnavailableReason.HEAD_LOOKUP_FAILED,
+            lookup_detail=(
+                f"{type(exc).__name__}: {_sanitize_diagnostic_detail(str(exc))}"
+            ),
+        )
+
+
+def _head_sha256(base: str, key: str, token: str | None) -> str | None:
+    return _lookup_head_sha256(base, key, token).expected_sha256
 
 
 def _resolve_fetch_daemon_url(args: argparse.Namespace) -> str | None:
@@ -1409,10 +1766,25 @@ def _try_local_lan_fetch_and_extract(
             return False
         _finalize_fetched_tar(tmp_tar, out_path, args.extract)
         elapsed_ms = int((time.monotonic() - start) * 1000)
+        checksum = lan_res.checksum or _evaluate_checksum(
+            operation=TransferOperation.FETCH_LOCAL_LAN,
+            artifact_key=args.key,
+            actual_sha256=lan_res.sha256,
+            lookup=ChecksumMetadataLookup(
+                expected_sha256=None,
+                source=ChecksumMetadataSource.LOCAL_LAN_HEADER,
+                unavailable_reason=ChecksumUnavailableReason.MISSING_LAN_HEADER,
+            ),
+        )
+        if checksum.status is ChecksumStatus.UNAVAILABLE_METADATA:
+            print(
+                f"forge-artifact: {_format_checksum_diagnostic(checksum)}",
+                file=sys.stderr,
+            )
         print(
             f"[forge-artifact] action=fetch mode=local-lan "
             f"key={args.key} fetch_ms={elapsed_ms} "
-            f"bytes={lan_res.size_bytes} sha256_ok=true"
+            f"bytes={lan_res.size_bytes} {_format_checksum_telemetry(checksum)}"
         )
         return True
     finally:
@@ -1430,11 +1802,20 @@ def _download_from_lease(
     resolved_token = (
         token if token is not None else _optional_str(getattr(args, "token", None))
     )
-    expected_sha = lease.sha256
     if lease.mode is TransferMode.LEASE_REDIRECT_R2:
         if lease.url is None:
             raise RuntimeError("redirect_r2 lease missing url")
         dl = _download_plain(lease.url, tmp_tar)
+        operation = TransferOperation.FETCH_REDIRECT_R2
+        lookup = ChecksumMetadataLookup(
+            expected_sha256=lease.sha256,
+            source=ChecksumMetadataSource.LEASE_RESPONSE,
+            unavailable_reason=(
+                None
+                if lease.sha256 is not None
+                else ChecksumUnavailableReason.ABSENT_LEASE_DIGEST
+            ),
+        )
     elif lease.mode is TransferMode.LEASE_STREAM:
         if lease.stream_url is None:
             raise RuntimeError("stream_lease lease missing stream_url")
@@ -1442,16 +1823,34 @@ def _download_from_lease(
         if not surl.startswith(("http://", "https://")):
             surl = f"{base}{surl}"
         dl = _stream_download(surl, tmp_tar, token=resolved_token)
-        if not expected_sha:
-            expected_sha = _head_sha256(base, args.key, resolved_token)
+        operation = TransferOperation.FETCH_STREAM_SPOOL
+        if lease.sha256 is not None:
+            lookup = ChecksumMetadataLookup(
+                expected_sha256=lease.sha256,
+                source=ChecksumMetadataSource.LEASE_RESPONSE,
+            )
+        else:
+            lookup = _lookup_head_sha256(base, args.key, resolved_token)
     else:
         raise RuntimeError(f"unknown lease mode: {_transfer_mode_wire(lease.mode)}")
 
-    if expected_sha and expected_sha.lower() != dl.sha256.lower():
-        raise RuntimeError(
-            f"SHA-256 mismatch: expected {expected_sha}, got {dl.sha256}"
+    checksum = _evaluate_checksum(
+        operation=operation,
+        artifact_key=args.key,
+        actual_sha256=dl.sha256,
+        lookup=lookup,
+    )
+    if checksum.status is ChecksumStatus.MISMATCH:
+        raise ChecksumMismatchError(
+            checksum,
+            _format_checksum_diagnostic(checksum, prefix="SHA-256 mismatch: "),
         )
-    return dl
+    return DownloadResult(
+        size_bytes=dl.size_bytes,
+        sha256=dl.sha256,
+        mode=dl.mode,
+        checksum=checksum,
+    )
 
 
 def _dispatch_native_fetch(
@@ -1506,11 +1905,15 @@ def cmd_fetch(args: argparse.Namespace) -> int:
         last = idx == len(keys) - 1
         try:
             rc = _fetch_one(attempt_args)
+        except ChecksumMismatchError:
+            raise
         except Exception as exc:
             if last:
                 raise
+            safe_exc = _sanitize_diagnostic_detail(str(exc))
             print(
-                f"[forge-artifact] fetch miss key={key} ({exc}); trying prior attempt"
+                f"[forge-artifact] fetch miss key={key} ({safe_exc}); "
+                "trying prior attempt"
             )
             continue
         if rc == 0 or last:
@@ -1543,10 +1946,29 @@ def _fetch_one(args: argparse.Namespace) -> int:
         dl = _download_from_lease(base, lease, args, tmp_tar, token=token)
         _finalize_fetched_tar(tmp_tar, out_path, args.extract)
         elapsed_ms = int((time.monotonic() - start) * 1000)
+        checksum = dl.checksum or _evaluate_checksum(
+            operation=(
+                TransferOperation.FETCH_STREAM_SPOOL
+                if dl.mode is TransferMode.STREAM_SPOOL
+                else TransferOperation.FETCH_REDIRECT_R2
+            ),
+            artifact_key=args.key,
+            actual_sha256=dl.sha256,
+            lookup=ChecksumMetadataLookup(
+                expected_sha256=None,
+                source=ChecksumMetadataSource.NONE,
+                unavailable_reason=ChecksumUnavailableReason.ABSENT_LEASE_DIGEST,
+            ),
+        )
+        if checksum.status is ChecksumStatus.UNAVAILABLE_METADATA:
+            print(
+                f"forge-artifact: {_format_checksum_diagnostic(checksum)}",
+                file=sys.stderr,
+            )
         print(
             f"[forge-artifact] action=fetch mode={_transfer_mode_wire(dl.mode)} "
             f"key={args.key} fetch_ms={elapsed_ms} "
-            f"bytes={dl.size_bytes} sha256_ok=true"
+            f"bytes={dl.size_bytes} {_format_checksum_telemetry(checksum)}"
         )
         return 0
     finally:
