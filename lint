@@ -19,5 +19,14 @@ echo Running basedpyright
 uv run --no-sync basedpyright --baselinemode discard
 uv run --no-sync basedpyright --baselinemode discard bench/benchmark_models.py bench/render_benchmark_trend.py bench/render_comparison_bars.py
 
+echo Running ShellCheck
+mapfile -t SHELL_FILES < <(
+    git ls-files '*.sh' '*.bash' install lint test clean \
+        ':!:_vender/**' ':!:tests/**' ':!:**/tests/**' ':!:**/fixtures/**'
+)
+if ((${#SHELL_FILES[@]} > 0)); then
+    uvx --from shellcheck-py==0.11.0.1 shellcheck -S info "${SHELL_FILES[@]}"
+fi
+
 echo Linting complete!
 exit 0

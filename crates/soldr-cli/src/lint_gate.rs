@@ -14,7 +14,7 @@ use std::process::Command;
 
 /// The ci.yml ref used when `ci.toml` declares no `linter` pin. Kept equal to
 /// soldr's own `ci.toml` pin when it is bumped.
-pub const DEFAULT_CI_YML_PIN: &str = "zackees/ci.yml@47c89d9af474b8e8a70ad2ebde6b423adf6f4e8a";
+pub const DEFAULT_CI_YML_PIN: &str = "forge-ci/ci.yml@86717581ec98f0f44506b28f45e13209b19cbea8";
 
 /// Where the resolved pin came from.
 #[derive(Debug, PartialEq, Eq)]
@@ -58,7 +58,7 @@ fn parse_pin(pin: &str) -> Option<(&str, &str)> {
 
 /// The full argv the gate runs.
 pub fn gate_argv(pin: &str, args: &[String]) -> Vec<String> {
-    let (repo, reference) = parse_pin(pin).unwrap_or(("zackees/ci.yml", pin));
+    let (repo, reference) = parse_pin(pin).unwrap_or(("forge-ci/ci.yml", pin));
     let mut argv: Vec<String> = [
         "uvx",
         "--with",

@@ -308,7 +308,7 @@ pub(crate) fn python_lint_steps(root: &Path) -> Vec<(&'static str, &'static str,
         |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
     let ci_lint_from = scope::ci_lint_pin_from(root)
         .map(|pin| format!("git+https://github.com/{pin}"))
-        .unwrap_or_else(|| "git+https://github.com/zackees/ci.yml".to_owned());
+        .unwrap_or_else(|| "git+https://github.com/forge-ci/ci.yml".to_owned());
     let mut stringly_argv = uv_python_prefix();
     stringly_argv.push(".github/scripts/lint_stringly.py".into());
 

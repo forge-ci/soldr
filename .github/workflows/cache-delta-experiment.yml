@@ -323,12 +323,12 @@ jobs:
 
   compare:
     name: Side-by-side comparison
-    needs: [route, delta, baseline]
+    needs: [delta, baseline]
     if: ${{ always() && !cancelled() }}
-    runs-on: ${{ fromJSON(needs.route.outputs.runs-on || '"ubuntu-24.04"') }}
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
     # A single step that formats the two jobs' outputs into a markdown table
-    # -- seconds of work (soldr#1978 item 8).
-    timeout-minutes: 15
+    # -- seconds of work (soldr#1978 item 8; RUN-006 forge-quick routing).
+    timeout-minutes: 5
     steps:
       - name: Emit comparison summary
         shell: bash

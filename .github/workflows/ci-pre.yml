@@ -80,8 +80,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (forge-quick allowlist)
         if: ${{ inputs.check-pr-python }}
         with:
-          repository: zackees/ci.yml
-          ref: 47c89d9af474b8e8a70ad2ebde6b423adf6f4e8a
+          repository: forge-ci/ci.yml
+          ref: 86717581ec98f0f44506b28f45e13209b19cbea8
           path: .ci-lint
           sparse-checkout: ci_lint
           persist-credentials: false
