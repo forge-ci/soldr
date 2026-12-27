@@ -110,9 +110,6 @@
     ".github/scripts/smoke_release_wheel.py": {
       "STR001": 2
     },
-    ".github/scripts/source_wheel_shim_smoke.py": {
-      "STR001": 1
-    },
     ".github/scripts/spawn_path_guard.py": {
       "STR001": 2
     },
@@ -162,9 +159,6 @@
       "STR001": 1
     },
     "ci/cross_dylint.py": {
-      "STR001": 1
-    },
-    "ci/macos_recovery_run.py": {
       "STR001": 1
     },
     "ci/perf_local.py": {

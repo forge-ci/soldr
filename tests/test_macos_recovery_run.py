@@ -15,6 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from conftest import (
     assert_recovery_verify_collected_contract,
     load_script_module,
@@ -856,3 +857,345 @@ def test_recovery_filter_drops_native_link_tests_only_in_the_guest() -> None:
     contract = _contract_document()
     assert contract["capabilities"]["system_c_compiler"] is False
     assert contract["capabilities"]["sdk"] is False
+
+
+# --------------------------------------------------------------------------
+# soldr#5450: pre-teardown evidence collection, first-error preservation,
+# redaction, missing-artifact handling, and failure annotations
+# --------------------------------------------------------------------------
+
+_FAKE_RECOVERY_TOKEN = "ghp_fedcba9876543210fedcba9876543210fedc"
+_FAKE_RECOVERY_BEARER = "Bearer topsecretrecoveryvalue12345"
+
+
+def _guest_preamble(tmp_path: Path) -> str:
+    """Extract the helper functions from the emitted guest script."""
+    script = MODULE.build_guest_script().split("stage_start core", 1)[0]
+    return script.replace("/tmp/results", str(tmp_path / "results"))
+
+
+def _noisy_payload(sentinel: str, *, include_secret: bool = False) -> str:
+    secret_line = (
+        f"Authorization: {_FAKE_RECOVERY_BEARER} token={_FAKE_RECOVERY_TOKEN}\n"
+        if include_secret
+        else ""
+    )
+    noise = "\n".join(
+        f"trailing-noise-line-{idx:03d} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        for idx in range(40)
+    )
+    return f"{sentinel}\n{secret_line}{noise}\n"
+
+
+def test_guest_help_failure_preserves_first_error_and_collects_help_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Simulate guest `soldr --help` failing with a first-line sentinel + noise."""
+    sentinel = "SENTINEL_HELP_FIRST_ERROR: dyld Library not loaded"
+    results_dir = tmp_path / "results"
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    help_out = tmp_path / "help.out"
+    fake_soldr = tmp_path / "soldr"
+    _stub(
+        tmp_path,
+        "soldr",
+        'if [ "$1" = "--version" ]; then\n'
+        '  echo "soldr 0.9.99"\n'
+        "  exit 0\n"
+        "fi\n"
+        f"cat <<'EOF'\n{_noisy_payload(sentinel, include_secret=True)}EOF\n"
+        "exit 2\n",
+    )
+    core_stage = (
+        "\n".join(MODULE._stage_core_smoke())
+        .replace("fetch soldr /tmp/soldr x", "record fetch_soldr pass")
+        .replace("/tmp/soldr", str(fake_soldr))
+        .replace("/tmp/help.out", str(help_out))
+    )
+    collect_stage = (
+        "\n".join(MODULE._stage_collect_results())
+        .replace("/tmp/results", str(results_dir))
+        .replace("/tmp/help.out", str(help_out))
+    )
+    runner = tmp_path / "run-help-fail.sh"
+    runner.write_text(
+        _guest_preamble(tmp_path)
+        + f'WORK="{work_dir}"\nNEXTEST_TARGET_DIR="{work_dir}/extract/target"\n'
+        + core_stage
+        + "\n"
+        + collect_stage
+        + '\nexit "$FAIL"\n',
+        encoding="utf-8",
+    )
+    res = run_captured(["sh", str(runner)], capture_output=True, text=True, check=False)
+    assert res.returncode == 1
+    summary_text = (results_dir / "summary.txt").read_text(encoding="utf-8")
+    assert sentinel in summary_text
+    assert (results_dir / "help.out").is_file()
+    assert sentinel in (results_dir / "help.out").read_text(encoding="utf-8")
+
+    # Fill remaining checks as skipped/passed so `help` is the initiating failure.
+    summary_lines = [line for line in summary_text.splitlines() if line.strip()] + [
+        f"{name}=pass:ok"
+        for name in MODULE.CHECKS
+        if name not in {"arch", "fetch_soldr", "version", "help"}
+    ]
+    (results_dir / "summary.txt").write_text(
+        "\n".join(summary_lines) + "\n", encoding="utf-8"
+    )
+
+    try:
+        MODULE.verify_collected(
+            results_dir,
+            guest_exit_code=str(res.returncode),
+            target="x86_64-apple-darwin",
+            diagnostic_artifact="target-run-x86_64-apple-darwin-all-recovery-diagnostics",
+        )
+        raise AssertionError("expected SystemExit")
+    except SystemExit as err:
+        msg = str(err)
+
+    captured = capsys.readouterr()
+    combined = msg + "\n" + captured.out + "\n" + captured.err
+    assert "::error title=" in combined
+    assert sentinel in combined
+    assert "x86_64-apple-darwin" in combined
+    assert "target-run-x86_64-apple-darwin-all-recovery-diagnostics" in combined
+    assert "help.out" in combined
+    assert "guest script exit code '1'" in combined
+    assert _FAKE_RECOVERY_TOKEN not in combined
+    assert _FAKE_RECOVERY_BEARER not in combined
+    # Collected evidence file on disk was also redacted before upload.
+    redacted_help = (results_dir / "help.out").read_text(encoding="utf-8")
+    assert _FAKE_RECOVERY_TOKEN not in redacted_help
+    assert _FAKE_RECOVERY_BEARER not in redacted_help
+    assert "[REDACTED]" in redacted_help
+
+
+def test_guest_toolchain_link_failure_preserves_first_error_and_collects_link_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Simulate `soldr toolchain link` failing with first-line sentinel + noise."""
+    sentinel = "SENTINEL_LINK_FIRST_ERROR: failed to materialize rustc shim"
+    results_dir = tmp_path / "results"
+    work_dir = tmp_path / "work"
+    home_dir = tmp_path / "home"
+    (work_dir / "workspace").mkdir(parents=True)
+    (home_dir / ".soldr" / "cargo" / "bin").mkdir(parents=True)
+    (home_dir / ".soldr" / "rustup").mkdir(parents=True)
+    fake_soldr = tmp_path / "soldr"
+    _stub(
+        tmp_path,
+        "soldr",
+        'case "$2" in\n'
+        '  ensure) echo \'{"channel":"1.100.1"}\'; exit 0 ;;\n'
+        "  link)\n"
+        f"    cat <<'EOF'\n{_noisy_payload(sentinel)}EOF\n"
+        "    exit 3\n"
+        "    ;;\n"
+        "esac\n",
+    )
+    collect_stage = "\n".join(MODULE._stage_collect_results()).replace(
+        "/tmp/results", str(results_dir)
+    )
+    runner = tmp_path / "run-link-fail.sh"
+    runner.write_text(
+        _guest_preamble(tmp_path)
+        + f'WORK="{work_dir}"\nHOME="{home_dir}"\nSOLDR_BIN="{fake_soldr}"\n'
+        + 'EXTRACT_WORKSPACE_OK=0\nNEXTEST_TARGET_DIR="$WORK/extract/target"\n'
+        + "\n".join(MODULE._stage_toolchain())
+        + "\n"
+        + collect_stage
+        + '\nexit "$FAIL"\n',
+        encoding="utf-8",
+    )
+    res = run_captured(["sh", str(runner)], capture_output=True, text=True, check=False)
+    assert res.returncode == 1
+    summary_text = (results_dir / "summary.txt").read_text(encoding="utf-8")
+    assert sentinel in summary_text
+    assert (results_dir / "toolchain-link.json").is_file()
+    assert sentinel in (results_dir / "toolchain-link.json").read_text(encoding="utf-8")
+
+    summary_lines = [
+        f"{name}=pass:ok"
+        for name in MODULE.CHECKS
+        if name not in {"toolchain_ensure", "toolchain_link", "nextest_run"}
+    ]
+    summary_lines.extend(line for line in summary_text.splitlines() if line.strip())
+    summary_lines.append("nextest_run=fail:skipped: toolchain_link not ready")
+    (results_dir / "summary.txt").write_text(
+        "\n".join(summary_lines) + "\n", encoding="utf-8"
+    )
+
+    try:
+        MODULE.verify_collected(
+            results_dir,
+            guest_exit_code="1",
+            target="x86_64-apple-darwin",
+            diagnostic_artifact="target-run-x86_64-apple-darwin-all-recovery-diagnostics",
+        )
+        raise AssertionError("expected SystemExit")
+    except SystemExit as err:
+        msg = str(err)
+
+    captured = capsys.readouterr()
+    combined = msg + "\n" + captured.out + "\n" + captured.err
+    assert "toolchain_link" in combined
+    assert sentinel in combined
+    assert "toolchain-link.json" in combined
+    assert "target-run-x86_64-apple-darwin-all-recovery-diagnostics" in combined
+    assert "x86_64-apple-darwin" in combined
+
+
+def test_guest_selected_inventory_failure_preserves_first_line_beyond_400_bytes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Simulate `nextest_list_selected` failing with first-line sentinel + >2 KiB noise."""
+    sentinel = "SENTINEL_SELECT_FIRST_ERROR: invalid filterset expression near token"
+    results_dir = tmp_path / "results"
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    (work_dir / "filter.txt").write_text("package(soldr-cli)", encoding="utf-8")
+    fake_soldr = tmp_path / "soldr"
+    _stub(
+        tmp_path,
+        "soldr",
+        f"cat >&2 <<'EOF'\n{_noisy_payload(sentinel)}EOF\nexit 96\n",
+    )
+    collect_stage = "\n".join(MODULE._stage_collect_results()).replace(
+        "/tmp/results", str(results_dir)
+    )
+    runner = tmp_path / "run-select-fail.sh"
+    runner.write_text(
+        _guest_preamble(tmp_path)
+        + f'WORK="{work_dir}"\nSOLDR_BIN="{fake_soldr}"\nNEXTEST_BIN="{fake_soldr}"\n'
+        + 'LIST_ALL_OK=0\nFETCH_FILTER_OK=0\nREUSE_ARGS="--archive-file $WORK/tests.tar.zst"\n'
+        + 'NEXTEST_TARGET_DIR="$WORK/extract/target"\n'
+        + "\n".join(MODULE._stage_nextest_list_selected("hash:1/1"))
+        + "\n"
+        + collect_stage
+        + '\nexit "$FAIL"\n',
+        encoding="utf-8",
+    )
+    res = run_captured(["sh", str(runner)], capture_output=True, text=True, check=False)
+    assert res.returncode == 1
+    summary_text = (results_dir / "summary.txt").read_text(encoding="utf-8")
+    # Previously `tail -c 400` dropped the first-line sentinel when >400 bytes of noise followed.
+    assert sentinel in summary_text
+    assert (results_dir / "list.stderr").is_file()
+    assert sentinel in (results_dir / "list.stderr").read_text(encoding="utf-8")
+
+    summary_lines = [
+        f"{name}=pass:ok"
+        for name in MODULE.CHECKS
+        if name not in {"nextest_list_selected", "nextest_run"}
+    ]
+    summary_lines.extend(line for line in summary_text.splitlines() if line.strip())
+    summary_lines.append("nextest_run=fail:skipped: nextest_list_selected not ready")
+    (results_dir / "summary.txt").write_text(
+        "\n".join(summary_lines) + "\n", encoding="utf-8"
+    )
+
+    try:
+        MODULE.verify_collected(
+            results_dir,
+            guest_exit_code="1",
+            target="x86_64-apple-darwin",
+            diagnostic_artifact="target-run-x86_64-apple-darwin-all-recovery-diagnostics",
+        )
+        raise AssertionError("expected SystemExit")
+    except SystemExit as err:
+        msg = str(err)
+
+    captured = capsys.readouterr()
+    combined = msg + "\n" + captured.out + "\n" + captured.err
+    assert "nextest_list_selected" in combined
+    assert sentinel in combined
+    assert "list.stderr" in combined
+    assert "target-run-x86_64-apple-darwin-all-recovery-diagnostics" in combined
+
+
+def test_verify_collected_handles_missing_evidence_file_and_skipped_outcome(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Missing evidence files report cleanly; skipped guest steps do not mask earlier failures."""
+    collected = write_collected_recovery_summary(
+        tmp_path / "missing-evidence",
+        [f"{name}=pass:ok" for name in MODULE.CHECKS if name != "toolchain_link"]
+        + ["toolchain_link=fail:soldr toolchain link exited 5: first-summary-err"],
+    )
+    try:
+        MODULE.verify_collected(
+            collected,
+            guest_exit_code="1",
+            target="x86_64-apple-darwin",
+            diagnostic_artifact="target-run-x86_64-apple-darwin-all-recovery-diagnostics",
+        )
+        raise AssertionError("expected SystemExit")
+    except SystemExit as err:
+        msg = str(err)
+
+    combined = msg + "\n" + capsys.readouterr().err
+    assert "first-summary-err" in combined
+    assert "toolchain-link.json" in combined
+    assert "missing" in combined.lower()
+    assert "target-run-x86_64-apple-darwin-all-recovery-diagnostics" in combined
+
+    # Skipped guest step returns 0 without emitting an error annotation.
+    rc = MODULE.verify_collected(
+        tmp_path / "nonexistent",
+        guest_exit_code="",
+        target="x86_64-apple-darwin",
+        diagnostic_artifact="target-run-x86_64-apple-darwin-all-recovery-diagnostics",
+        guest_step_outcome="skipped",
+    )
+    assert rc == 0
+    assert "::error" not in capsys.readouterr().err
+
+
+def test_verify_collected_missing_summary_and_success_redaction(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Missing summary annotates cleanly; passing run redacts env.txt and emits no error."""
+    empty_dir = tmp_path / "empty-collected"
+    empty_dir.mkdir()
+    summary_md = tmp_path / "step-summary.md"
+    try:
+        MODULE.verify_collected(
+            empty_dir,
+            guest_exit_code="1",
+            target="x86_64-apple-darwin",
+            diagnostic_artifact="target-run-x86_64-apple-darwin-all-recovery-diagnostics",
+            github_summary=summary_md,
+        )
+        raise AssertionError("expected SystemExit")
+    except SystemExit as err:
+        msg = str(err)
+
+    err_out = capsys.readouterr().err
+    assert "::error title=" in err_out
+    assert "never wrote results" in msg
+    assert "target-run-x86_64-apple-darwin-all-recovery-diagnostics" in err_out
+    assert (
+        "target-run-x86_64-apple-darwin-all-recovery-diagnostics"
+        in summary_md.read_text(encoding="utf-8")
+    )
+
+    passing = write_collected_recovery_summary(
+        tmp_path / "passing-collected", _passing_summary_lines()
+    )
+    (passing / "env.txt").write_text(
+        f"SOLDR_GITHUB_TOKEN={_FAKE_RECOVERY_TOKEN}\n", encoding="utf-8"
+    )
+    rc = MODULE.verify_collected(
+        passing,
+        guest_exit_code="0",
+        target="x86_64-apple-darwin",
+        diagnostic_artifact="target-run-x86_64-apple-darwin-all-recovery-diagnostics",
+    )
+    assert rc == 0
+    assert "::error" not in capsys.readouterr().err
+    redacted_env = (passing / "env.txt").read_text(encoding="utf-8")
+    assert _FAKE_RECOVERY_TOKEN not in redacted_env
+    assert "[REDACTED]" in redacted_env

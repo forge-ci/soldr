@@ -54,8 +54,24 @@ from enum import Enum
 from pathlib import Path
 
 # Use regular-file capture without an installed Python dependency.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 # pylint: disable-next=wrong-import-position
+from macos_recovery_diagnostics import (  # noqa: E402 -- sibling import
+    DEFAULT_TARGET,
+    GuestStepOutcome,
+    SummaryEntry,
+    append_failure_summary,
+    build_missing_summary_report,
+    build_recovery_failure_report,
+    build_replay_artifact_failure_report,
+    emit_failure_annotation,
+    format_failure_message,
+    live_secret_values,
+    parse_guest_step_outcome,
+    redact_collected_files,
+)
+
 from soldr._process import (  # noqa: E402 -- source-relative bootstrap precedes this import
     run_captured,
 )
@@ -117,6 +133,10 @@ REPLAY_SHARE_FILES = (
 # ballooning the diagnostics artifact (the collected directory is uploaded
 # whole; the extracted nextest archive itself is never copied there).
 NEXTEST_LOG_TAIL_BYTES = 2_000_000
+# 256 KiB head cap (in 1 KiB dd blocks) for per-stage stderr/output files
+# copied onto the ramdisk before teardown so the first-line error always
+# survives without exhausting `/tmp` (soldr#5450).
+DIAGNOSTIC_HEAD_KIB = 256
 
 
 class UnavailableAction(Enum):
@@ -405,6 +425,31 @@ def build_guest_script(partition: str = "hash:1/1") -> str:
             "  fi",
             "}",
             "",
+            "# first_error_snippet FILE -- first non-empty line (bounded) so the",
+            "# initiating error survives when noisy output follows it (soldr#5450).",
+            "first_error_snippet() {",
+            '  if [ -f "$1" ]; then',
+            "    awk 'NF { print; exit }' \"$1\" 2>/dev/null | tr '\\n\\r' '  ' | cut -c1-320",
+            "  fi",
+            "}",
+            "",
+            "# format_exit_detail PREFIX FILE -- PREFIX plus first non-empty line of FILE.",
+            "format_exit_detail() {",
+            '  fe_snip=$(first_error_snippet "$2")',
+            '  if [ -n "$fe_snip" ]; then',
+            '    printf \'%s: %s\' "$1" "$fe_snip"',
+            "  else",
+            "    printf '%s' \"$1\"",
+            "  fi",
+            "}",
+            "",
+            "# copy_head SRC DST -- bounded head copy onto /tmp/results (soldr#5450).",
+            "copy_head() {",
+            '  if [ -f "$1" ]; then',
+            f'    dd if="$1" of="$2" bs=1024 count={DIAGNOSTIC_HEAD_KIB} 2>/dev/null',
+            "  fi",
+            "}",
+            "",
             "# These stages run serially in this one guest script; timestamps",
             "# remain on the ramdisk if the work volume or a later stage fails.",
             "stage_start() {",
@@ -483,7 +528,7 @@ def _stage_core_smoke() -> list[str]:
         '  if [ "$HRC" -eq 0 ]; then',
         "    record help pass",
         "  else",
-        '    record help fail "exit $HRC"',
+        '    record help fail "$(format_exit_detail "exit $HRC" /tmp/help.out)"',
         "  fi",
         "else",
         '  record version fail "soldr binary missing (fetch_soldr failed)"',
@@ -675,7 +720,7 @@ def _stage_toolchain() -> list[str]:
         "      TOOLCHAIN_ENSURE_OK=1",
         "    fi",
         "  else",
-        '    record toolchain_ensure fail "soldr toolchain ensure exited $TE_RC"',
+        '    record toolchain_ensure fail "$(format_exit_detail "soldr toolchain ensure exited $TE_RC" "$WORK/toolchain-ensure.json")"',
         "    TOOLCHAIN_ENSURE_OK=1",
         "  fi",
         "else",
@@ -692,7 +737,7 @@ def _stage_toolchain() -> list[str]:
         "    export PATH",
         "    TOOLCHAIN_LINK_OK=0",
         "  else",
-        '    record toolchain_link fail "soldr toolchain link exited $TL_RC"',
+        '    record toolchain_link fail "$(format_exit_detail "soldr toolchain link exited $TL_RC" "$WORK/toolchain-link.json")"',
         "    TOOLCHAIN_LINK_OK=1",
         "  fi",
         "else",
@@ -755,7 +800,7 @@ def _stage_nextest_list_all() -> list[str]:
         "    record nextest_list_all pass",
         "    LIST_ALL_OK=0",
         "  else",
-        '    record nextest_list_all fail "nextest list exited $LA_RC: $(tail -c 400 "$WORK/all-list.stderr")"',
+        '    record nextest_list_all fail "$(format_exit_detail "nextest list exited $LA_RC" "$WORK/all-list.stderr")"',
         "    LIST_ALL_OK=1",
         "  fi",
         "else",
@@ -856,7 +901,7 @@ def _stage_nextest_list_selected(partition: str) -> list[str]:
         "    record nextest_list_selected pass",
         "    LIST_SELECTED_OK=0",
         "  else",
-        '    record nextest_list_selected fail "nextest list exited $LS_RC: $(tail -c 400 "$WORK/list.stderr")"',
+        '    record nextest_list_selected fail "$(format_exit_detail "nextest list exited $LS_RC" "$WORK/list.stderr")"',
         "    LIST_SELECTED_OK=1",
         "  fi",
         "else",
@@ -1028,7 +1073,9 @@ def _stage_collect_results() -> list[str]:
     """
     return [
         "stage_start collect_results",
-        'cp "$WORK/toolchain-ensure.json" /tmp/results/ 2>/dev/null',
+        "copy_head /tmp/help.out /tmp/results/help.out",
+        'copy_head "$WORK/toolchain-ensure.json" /tmp/results/toolchain-ensure.json',
+        'copy_head "$WORK/toolchain-link.json" /tmp/results/toolchain-link.json',
         'cp "$WORK/all-list.json" /tmp/results/ 2>/dev/null',
         'cp "$WORK/list.json" /tmp/results/ 2>/dev/null',
         "",
@@ -1050,7 +1097,8 @@ def _stage_collect_results() -> list[str]:
         "fi",
         "",
         "cp /tmp/diskutil-list.txt /tmp/diskutil-info.txt /tmp/erase.log /tmp/results/ 2>/dev/null",
-        'cp "$WORK/all-list.stderr" /tmp/results/ 2>/dev/null',
+        'copy_head "$WORK/all-list.stderr" /tmp/results/all-list.stderr',
+        'copy_head "$WORK/list.stderr" /tmp/results/list.stderr',
         "df -h > /tmp/results/df.txt 2>&1",
         "env > /tmp/results/env.txt 2>&1",
         "stage_end collect_results",
@@ -1103,40 +1151,66 @@ def parse_summary(text: str) -> list[CheckResult]:
     return results
 
 
-def verify_collected(collected_dir: Path, *, guest_exit_code: str) -> int:
+def verify_collected(
+    collected_dir: Path,
+    *,
+    guest_exit_code: str,
+    target: str | None = None,
+    diagnostic_artifact: str = "",
+    guest_step_outcome: str | None = None,
+    github_summary: Path | None = None,
+) -> int:
     """Read the collected Recovery results and fail with a named diagnostic."""
+    outcome = parse_guest_step_outcome(guest_step_outcome)
+    if outcome in (GuestStepOutcome.SKIPPED, GuestStepOutcome.CANCELLED):
+        print(
+            "macOS Recovery guest step did not run; skipping collected-result verification"
+        )
+        return 0
+
+    resolved_target = target or DEFAULT_TARGET
+    secrets = live_secret_values()
+    redact_collected_files(collected_dir, secrets)
+
     summary_path = collected_dir / RESULTS_FILE
     if not summary_path.is_file():
-        sys.exit(
-            f"ERROR: {summary_path} is missing — the Recovery guest never wrote "
-            "results (did the script even reach a shell? check the action's "
-            "workdir/results/*.ppm screendumps)."
+        report = build_missing_summary_report(
+            summary_path=summary_path,
+            target=resolved_target,
+            guest_exit_code=guest_exit_code,
+            diagnostic_artifact=diagnostic_artifact,
+            secrets=secrets,
         )
+        emit_failure_annotation(report)
+        append_failure_summary(github_summary, report)
+        sys.exit(format_failure_message(report))
+
     # Later lines win on a repeated name, as the keyed lookup always did.
     results = {
-        result.name: result
+        result.name: SummaryEntry(
+            name=result.name,
+            passed=result.passed,
+            detail=result.detail,
+        )
         for result in parse_summary(
             summary_path.read_text(encoding="utf-8", errors="replace")
         )
     }
 
-    failures: list[str] = []
-    for name in CHECKS:
-        if name not in results:
-            failures.append(f"{name}: no result recorded (guest script exited early?)")
-            continue
-        if not results[name].passed:
-            failures.append(f"{name}: {results[name].detail}")
-
-    if guest_exit_code.strip() != "0":
-        failures.append(
-            f"guest script exit code {guest_exit_code!r} != '0' "
-            "(see the per-check results above for which check failed)"
-        )
-
-    if failures:
-        joined = "\n  - ".join(failures)
-        sys.exit(f"ERROR: macOS Recovery target-run smoke failed:\n  - {joined}")
+    report = build_recovery_failure_report(
+        collected_dir=collected_dir,
+        checks_order=CHECKS,
+        results=results,
+        guest_exit_code=guest_exit_code,
+        guest_step_outcome=outcome,
+        target=resolved_target,
+        diagnostic_artifact=diagnostic_artifact,
+        secrets=secrets,
+    )
+    if report is not None:
+        emit_failure_annotation(report)
+        append_failure_summary(github_summary, report)
+        sys.exit(format_failure_message(report))
 
     print(
         f"macOS Recovery target-run smoke OK: {len(results)} checks recorded, all passed"
@@ -1152,6 +1226,7 @@ def verify_replay_artifacts(
     target: str,
     partition: str = "hash:1/1",
     github_summary: Path | None = None,
+    diagnostic_artifact: str = "",
 ) -> int:
     """Run the same two checks the native `target-run` path runs, deferred.
 
@@ -1245,10 +1320,15 @@ def verify_replay_artifacts(
             )
 
     if failures:
-        joined = "\n  - ".join(failures)
-        sys.exit(
-            f"ERROR: macOS Recovery replay artifact verification failed:\n  - {joined}"
+        report = build_replay_artifact_failure_report(
+            target=target,
+            failures=failures,
+            diagnostic_artifact=diagnostic_artifact,
+            secrets=live_secret_values(),
         )
+        emit_failure_annotation(report)
+        append_failure_summary(github_summary, report)
+        sys.exit(format_failure_message(report))
 
     print(
         "macOS Recovery replay artifacts verified: ownership inventory + coverage summary OK"
@@ -1303,6 +1383,8 @@ def main(argv: list[str] | None = None) -> int:
     verify.add_argument("--target", default=None)
     verify.add_argument("--partition", default="hash:1/1")
     verify.add_argument("--github-summary", type=Path, default=None)
+    verify.add_argument("--diagnostic-artifact", default="")
+    verify.add_argument("--guest-step-outcome", default=None)
 
     args = parser.parse_args(argv)
 
@@ -1328,7 +1410,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"appended 'script' output to {args.github_output}")
         return 0
 
-    verify_collected(args.collected, guest_exit_code=args.guest_exit_code)
+    outcome = parse_guest_step_outcome(args.guest_step_outcome)
+    verify_collected(
+        args.collected,
+        guest_exit_code=args.guest_exit_code,
+        target=args.target,
+        diagnostic_artifact=args.diagnostic_artifact,
+        guest_step_outcome=args.guest_step_outcome,
+        github_summary=args.github_summary,
+    )
+    if outcome in (GuestStepOutcome.SKIPPED, GuestStepOutcome.CANCELLED):
+        return 0
     if args.manifest is not None:
         if args.repo_root is None or args.target is None:
             parser.error("--manifest requires --repo-root and --target")
@@ -1339,6 +1431,7 @@ def main(argv: list[str] | None = None) -> int:
             target=args.target,
             partition=args.partition,
             github_summary=args.github_summary,
+            diagnostic_artifact=args.diagnostic_artifact,
         )
     return 0
 
