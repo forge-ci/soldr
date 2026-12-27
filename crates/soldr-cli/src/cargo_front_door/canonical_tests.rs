@@ -374,13 +374,32 @@ fn canonical_alternates_reject_mismatched_headless_flags_and_allow_clearing_excl
     );
 }
 
+/// Resolve the runtime checkout root so archived nextest replays locate the
+/// repository on the target host without baking a build-host manifest path.
+fn workspace_root() -> std::path::PathBuf {
+    crate::core::EnvKey::SoldrTestWorkspaceRoot
+        .get_os()
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::current_dir().ok().and_then(|cwd| {
+                cwd.ancestors()
+                    .find(|path| {
+                        path.join("Cargo.toml").is_file()
+                            && path.join("crates/soldr-cli/Cargo.toml").is_file()
+                    })
+                    .map(std::path::Path::to_path_buf)
+            })
+        })
+        .expect("run from the soldr workspace or set SOLDR_TEST_WORKSPACE_ROOT")
+}
+
 /// forge-ci/soldr#5574: the workspace root `Cargo.toml` must declare the
 /// headless alternates so live Linux x64 headless CI commands emit zero
 /// canonical drift warnings.
 #[test]
 fn workspace_manifest_headless_alternates_match_live_ci_commands() {
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let (profile, _) = crate::cargo_metadata_canonical::profile_from(manifest_dir)
+    let root = workspace_root();
+    let (profile, _) = crate::cargo_metadata_canonical::profile_from(&root)
         .expect("root Cargo.toml canonical profile must parse")
         .expect("root Cargo.toml must declare [workspace.metadata.soldr.cargo]");
     let members = vec![
