@@ -73,7 +73,6 @@ const UNMIGRATED_RAW_COMMAND_NEW_ALLOWLIST: &[&str] = &[
     "crates/soldr-cli/src/linker_shim.rs",
     "crates/soldr-cli/src/linker_shim/rustc_lld.rs",
     "crates/soldr-cli/src/lint_attest.rs",
-    "crates/soldr-cli/src/lint_attest_plan.rs",
     "crates/soldr-cli/src/lint_gate.rs",
     "crates/soldr-cli/src/lint_shell.rs",
     "crates/soldr-cli/src/lint_steps.rs",
@@ -188,6 +187,7 @@ fn allowlist_has_no_stale_entries_and_excludes_migrated_modules() {
         "crates/soldr-cli/src/pyo3_detect.rs",
         "crates/soldr-cli/src/blessed_build/links_provider.rs",
         "crates/soldr-cli/src/install/acquire.rs",
+        "crates/soldr-cli/src/lint_attest_plan.rs",
         "crates/soldr-fetch/src/fetch/uv_env.rs",
     ] {
         assert!(
