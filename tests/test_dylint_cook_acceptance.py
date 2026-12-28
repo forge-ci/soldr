@@ -82,10 +82,15 @@ def test_dylint_cook_workflow_passes_github_token_to_setup_uv() -> None:
 
 
 def test_cook_harness_deletes_intermediate_tarballs_and_disables_incremental() -> None:
-    """Reclaim multi-GiB tarballs immediately after extraction so real_dylint
-    never trips the 5 GiB free-space block threshold."""
+    """Reclaim multi-GiB bootstrap/tarball artifacts and use 1 GiB free-space floor."""
     source = SCRIPT.read_text(encoding="utf-8")
     assert "export CARGO_INCREMENTAL=0" in source
+    assert "export SOLDR_TARGET_BLOCK_FREE_GB=1" in source
+    assert '"--no-default-features"' in source
+    assert (
+        "rm -rf /target/debug/deps /target/debug/build "
+        "/target/debug/incremental /target/debug/.fingerprint" in source
+    )
     assert "rm -f /tmp/dylint-cook/restored.tar" in source
     assert "rm -f /tmp/dylint-cook/restored-tests.tar" in source
     assert source.index("tar -xf /tmp/dylint-cook/restored.tar") < source.index(

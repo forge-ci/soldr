@@ -44,9 +44,13 @@ export SOLDR_FORCE_MANAGED_CARGO_SUBCOMMANDS=1
 # targets and sibling worktrees; keep Dylint verdict replay disabled so the
 # verdict layer does not short-circuit sibling_worktree before zccache runs.
 export SOLDR_VERDICTS=off
+# Shared 32 GiB runner Docker tmpfs can dip below the 5 GiB default threshold;
+# match _ci-target-run.yml's 1 GiB floor and reclaim bootstrap intermediates.
+export SOLDR_TARGET_BLOCK_FREE_GB=1
 rm -rf /tmp/dylint-acceptance
 mkdir -p /tmp/dylint-acceptance/diagnostics
 SOLDR=/target/debug/soldr
+rm -rf /target/debug/deps /target/debug/build /target/debug/incremental /target/debug/.fingerprint
 REPO="$(pwd)"
 WATCHDOG_IDLE_SECS=180
 WATCHDOG_ABSOLUTE_SECS=1800
@@ -488,6 +492,7 @@ def _acceptance() -> int:  # noqa: C901
             "--bin",
             "soldr",
             "--locked",
+            "--no-default-features",
             "--features",
             "tokio-console",
         ],

@@ -38,7 +38,11 @@ export SOLDR_CARGO_WAIT_TIMEOUT_SECS=0
 export SOLDR_COMPILE_REPLY_TIMEOUT_SECS=3600
 export SOLDR_DAEMON_TOKIO_CONSOLE=1
 export SOLDR_DAEMON_TOKIO_CONSOLE_PUBLISH_INTERVAL_MS=20
+# Shared 32 GiB runner Docker tmpfs can dip below the 5 GiB default threshold;
+# match _ci-target-run.yml's 1 GiB floor and reclaim bootstrap intermediates.
+export SOLDR_TARGET_BLOCK_FREE_GB=1
 SOLDR=/target/debug/soldr
+rm -rf /target/debug/deps /target/debug/build /target/debug/incremental /target/debug/.fingerprint
 REPO="$(pwd)"
 WORK=/tmp/dylint-cook/work
 unset CARGO_TARGET_DIR
@@ -219,6 +223,7 @@ def _acceptance() -> int:  # noqa: C901
             "--bin",
             "soldr",
             "--locked",
+            "--no-default-features",
             "--features",
             "tokio-console",
         ],
