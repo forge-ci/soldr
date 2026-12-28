@@ -32,7 +32,9 @@ pub mod domain_enums;
 pub mod env;
 pub mod env_family;
 pub mod env_flag;
+pub mod env_plan;
 pub mod fs_roles;
+pub mod rustflags;
 pub mod tools;
 // Existing callers still import core::git; keep one adapter implementation.
 pub use tools::git;
@@ -111,6 +113,10 @@ pub use env_family::{
     TargetEnvKey,
 };
 pub use env_flag::{flag, flag_value, foreign_flag, foreign_flag_value, is_off_value};
+pub use env_plan::{
+    flag_global_key, is_rustflags_key, is_target_rustflags_key, CFlagItem, CFlags, EnvPlanValue,
+    TargetEnvPlan,
+};
 pub use fs_roles::{BundleLocation, ReadOnlyLowerDir, WritableManagedDir, WritableRustupHome};
 pub use installer_watchdog::{
     installer_safety_timeout, installer_stall_timeout, run_installer_command,
@@ -125,6 +131,9 @@ pub use paths::{
     InstallConfig, PinsConfig, PruneConfig, RustupHomeAnchor, SoldrConfig, SoldrConfigLoadError,
     SoldrPaths, MANAGED_SHIM_VERSION, SMALL_TOOL_LOG_FILE, SOLDR_CACHE_DIR_ENV_VAR,
     SOLDR_RUSTUP_HOME_ENV_VAR, SOLDR_SHARED_TOOLS_DIR_ENV_VAR, SOLDR_TOOLCHAIN_STORE_ENV_VAR,
+};
+pub use rustflags::{
+    CrtLinkage, RustFlagItem, RustFlags, ZthreadsStripResult, ENCODED_RUSTFLAGS_SEP,
 };
 pub use scope::{
     current_scope, toolchain_lower, ReadOnlyLowerError, ScopeId, SOLDR_SCOPE_ENV_VAR,
