@@ -1958,23 +1958,29 @@ def test_ci_summary_diagnostics_display_names_and_prereqs_sync_with_ci_yml() -> 
         if ci_cfg.get("run_job"):
             required_ids.add(ci_cfg["run_job"])
 
-    display_names = SUMMARY.ci_summary_diagnostics._JOB_DISPLAY_NAMES
-    prereqs = SUMMARY.ci_summary_diagnostics._JOB_PREREQUISITES
+    diag = SUMMARY.ci_summary_diagnostics
+    display_names = diag._JOB_DISPLAY_NAMES
+    prereqs = diag._JOB_PREREQUISITES
 
     for job_id in sorted(required_ids):
         assert job_id in ci_jobs, f"{job_id} missing from ci.yml"
+        job_enum = diag.parse_ci_job_id(job_id)
+        assert isinstance(job_enum, diag.CiJobId), (
+            f"{job_id!r} missing from ci_summary_diagnostics.CiJobId"
+        )
         expected_display = ci_jobs[job_id].get("name") or job_id
-        assert display_names.get(job_id) == expected_display, (
-            f"_JOB_DISPLAY_NAMES[{job_id!r}] = {display_names.get(job_id)!r}, "
+        assert display_names.get(job_enum) == expected_display, (
+            f"_JOB_DISPLAY_NAMES[{job_enum!r}] = {display_names.get(job_enum)!r}, "
             f"expected {expected_display!r} from ci.yml"
         )
-        assert job_id in prereqs, f"{job_id} missing from _JOB_PREREQUISITES"
+        assert job_enum in prereqs, f"{job_enum!r} missing from _JOB_PREREQUISITES"
         if job_id != "full-coverage":
             raw_needs = ci_jobs[job_id].get("needs", [])
             ci_needs = [raw_needs] if isinstance(raw_needs, str) else list(raw_needs)
-            missing_needs = set(ci_needs) - set(prereqs[job_id])
+            prereq_wires = {diag.ci_job_wire(p) for p in prereqs[job_enum]}
+            missing_needs = set(ci_needs) - prereq_wires
             assert not missing_needs, (
-                f"_JOB_PREREQUISITES[{job_id!r}] missing ci.yml needs: {missing_needs}"
+                f"_JOB_PREREQUISITES[{job_enum!r}] missing ci.yml needs: {missing_needs}"
             )
 
 

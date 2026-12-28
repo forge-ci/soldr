@@ -226,7 +226,7 @@ def test_minimal_jobs_and_full_jobs_have_explicit_dependencies() -> None:
         expected = (
             "fromJSON(needs.ci-mode.outputs.plan).run_test_tier"
             if name in {"e2e-cross-bootstrap-soldr", "e2e-macos-arm64-build"}
-            else "needs.ci-mode.outputs.mode == 'full'"
+            else "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e"
         )
         assert expected in job, name
     assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job("e2e-linux-x64")
@@ -394,7 +394,9 @@ def test_label_changes_recompute_mode_on_same_head_sha() -> None:
 
 def test_ci_test_adds_the_linux_x64_e2e_cell_without_the_full_matrix() -> None:
     assert "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in _job("e2e-linux-x64")
-    assert "needs.ci-mode.outputs.mode == 'full'" in _job("e2e-linux-arm64-build")
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in _job(
+        "e2e-linux-arm64-build"
+    )
 
 
 def test_dispatch_requires_full_sha_and_push_is_linux_only() -> None:
@@ -489,7 +491,7 @@ def test_native_arm_replay_provisions_rust_objcopy_runtime_before_tests() -> Non
     replay = target_run.index("- name: Run owned pre-built native tests")
     assert provision < replay
     step = target_run[provision:replay]
-    assert "needs.plan.outputs.provision_arm_objcopy == 'true'" in step
+    assert "fromJSON(needs.plan.outputs.provision_arm_objcopy)" in step
     assert "python .github/scripts/provision_macos_objcopy.py" in step
     assert '--soldr "$SOLDR_BIN"' in step
     assert '--channel "$RUSTUP_TOOLCHAIN"' in step
@@ -513,18 +515,20 @@ def test_macos_runner_modes_are_opt_in_and_architecture_matched() -> None:
         assert f"runs_on: {ci['runner']}" in run
         assert "source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}" in run
         assert (
-            "needs.ci-mode.outputs.mode != 'minimal'" in run
-            or "needs.ci-mode.outputs.mode == 'full'" in run
+            "fromJSON(needs.ci-mode.outputs.plan).run_test_tier" in run
+            or "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in run
         )
-    assert "needs.ci-mode.outputs.mode == 'full'" in _job("e2e-macos-x64")
-    assert "needs.ci-mode.outputs.mode == 'full'" in _job("e2e-macos-arm64")
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in _job("e2e-macos-x64")
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in _job(
+        "e2e-macos-arm64"
+    )
 
 
 def test_full_sentinel_has_all_required_dependencies() -> None:
     contract = json.loads((ROOT / "ci" / "canonical-targets.json").read_text())
     job = _job("full-coverage")
     assert "always()" in job
-    assert "needs.ci-mode.outputs.mode == 'full'" in job
+    assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in job
     needs_line = next(
         line for line in job.splitlines() if line.startswith("    needs: ")
     )
@@ -557,7 +561,7 @@ def test_expensive_smokes_run_only_in_full_mode_on_candidate_sha() -> None:
     for name in ("setup-soldr-action", "cook-size-gate"):
         job = _job(name)
         assert "needs: [ci-mode, build-linux-x64]" in job
-        assert "needs.ci-mode.outputs.mode == 'full'" in job
+        assert "fromJSON(needs.ci-mode.outputs.plan).run_full_e2e" in job
         assert "source_ref: ${{ needs.ci-mode.outputs.checkout_sha }}" in job
         workflow = (ROOT / ".github" / "workflows" / f"{name}.yml").read_text()
         triggers = workflow.split("on:\n", 1)[1].split("permissions:", 1)[0]

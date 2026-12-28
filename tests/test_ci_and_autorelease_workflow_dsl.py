@@ -161,8 +161,20 @@ def test_auto_release_workflow_spec_catches_drift_red_to_green(tmp_path: Path) -
 @pytest.mark.parametrize(
     ("script_path", "allowed_local"),
     [
-        (CI_SPEC_SCRIPT, {"__future__", "ci_plan", "windows_e2e_policy"}),
-        (AUTO_RELEASE_SPEC_SCRIPT, {"__future__", "release_plan", "dev_build_gate"}),
+        (
+            CI_SPEC_SCRIPT,
+            {
+                "__future__",
+                "_workflow_spec_dsl",
+                "ci_plan",
+                "ci_summary_diagnostics",
+                "windows_e2e_policy",
+            },
+        ),
+        (
+            AUTO_RELEASE_SPEC_SCRIPT,
+            {"__future__", "_workflow_spec_dsl", "release_plan", "dev_build_gate"},
+        ),
     ],
 )
 def test_workflow_spec_scripts_are_stdlib_only(

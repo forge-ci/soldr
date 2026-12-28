@@ -97,8 +97,9 @@ class PlanCommand(Enum):
 
 
 class ReleaseJob(Enum):
-    """Canonical job identifiers in `.github/workflows/auto-release.yml`."""
+    """Canonical job identifiers in `.github/workflows/auto-release.yml` (verified by `auto_release_workflow_spec.py`)."""
 
+    ROUTE = "route"
     PREPARE = "prepare"
     FULL_CI_GATE = "full_ci_gate"
     BUILD = "build"
@@ -106,15 +107,44 @@ class ReleaseJob(Enum):
     SMOKE_MACOS_X64 = "smoke_macos_x64"
     SMOKE_MACOS_ARM64 = "smoke_macos_arm64"
     SMOKE_WINDOWS = "smoke_windows"
+    E2E_MACOS_X64_BUILD = "e2e_macos_x64_build"
+    E2E_MACOS_X64_REPLAY = "e2e_macos_x64_replay"
     RELEASE_EXECUTION_CONTRACT = "release_execution_contract"
+    PRE_SMOKE_GATE = "pre_smoke_gate"
     PRE_PUBLISH_GATE = "pre_publish_gate"
+    POST_GITHUB_GATE = "post_github_gate"
+    POST_VERIFY_GATE = "post_verify_gate"
+    POST_PYPI_GATE = "post_pypi_gate"
+    POST_PUBLISH_GATE = "post_publish_gate"
     PUBLISH = "publish"
     VERIFY_GITHUB_RELEASE = "verify_github_release"
     PUBLISH_PYPI = "publish-pypi"
     SMOKE_PUBLISHED_DYLINT = "smoke-published-dylint"
     PUBLISH_NPM = "publish-npm"
+    RELEASE_COMPLETENESS = "release-completeness"
+    DEV_GATE = "dev_gate"
+    DEV_BUILD = "dev_build"
+    DEV_PUBLISH = "dev_publish"
     WORKFLOW = "workflow"
     NONE = "none"
+
+
+SYNTHETIC_RELEASE_JOBS: frozenset[ReleaseJob] = frozenset(
+    {ReleaseJob.WORKFLOW, ReleaseJob.NONE}
+)
+
+
+# stringly: edge
+def release_job_wire(job: ReleaseJob) -> str:
+    return job.value
+
+
+# stringly: edge
+def workflow_release_job_ids() -> frozenset[str]:
+    """Return the canonical set of YAML job IDs in `auto-release.yml`."""
+    return frozenset(
+        job.value for job in ReleaseJob if job not in SYNTHETIC_RELEASE_JOBS
+    )
 
 
 class ExpectedStatus(Enum):
@@ -1009,6 +1039,10 @@ def _need_result(inp: GateInputs, job: ReleaseJob) -> JobResult:
     return inp.result(_job_wire(job))
 
 
+def _need_output_bool(inp: GateInputs, job: ReleaseJob, key: str) -> bool:
+    return inp.output_bool(_job_wire(job), key)
+
+
 def _upstream_failure_remediation(job: ReleaseJob) -> str:
     match job:
         case ReleaseJob.PUBLISH_PYPI:
@@ -1442,10 +1476,14 @@ def _eval_pre_smoke(inp: GateInputs, run_url: str) -> GateEvaluation:
         not inp.any_cancelled()
         and not plan.is_npm_recovery
         and plan.should_release
-        and inp.result("prepare") is JobResult.SUCCESS
-        and inp.result("full_ci_gate") is JobResult.SUCCESS
-        and _build_artifact_ready(inp.result("build"), plan.promote_run_id)
-        and _build_artifact_ready(inp.result("build_sdist"), plan.promote_run_id)
+        and _need_result(inp, ReleaseJob.PREPARE) is JobResult.SUCCESS
+        and _need_result(inp, ReleaseJob.FULL_CI_GATE) is JobResult.SUCCESS
+        and _build_artifact_ready(
+            _need_result(inp, ReleaseJob.BUILD), plan.promote_run_id
+        )
+        and _build_artifact_ready(
+            _need_result(inp, ReleaseJob.BUILD_SDIST), plan.promote_run_id
+        )
     )
     diag = (
         _allowed_flag_diag(
@@ -1471,23 +1509,28 @@ def _eval_pre_smoke(inp: GateInputs, run_url: str) -> GateEvaluation:
 def _eval_pre_publish(inp: GateInputs, run_url: str) -> GateEvaluation:
     plan = inp.plan
     cancelled = inp.any_cancelled()
-    build_ok = _build_artifact_ready(inp.result("build"), plan.promote_run_id)
-    sdist_ok = _build_artifact_ready(inp.result("build_sdist"), plan.promote_run_id)
+    build_ok = _build_artifact_ready(
+        _need_result(inp, ReleaseJob.BUILD), plan.promote_run_id
+    )
+    sdist_ok = _build_artifact_ready(
+        _need_result(inp, ReleaseJob.BUILD_SDIST), plan.promote_run_id
+    )
     smokes_ok = (
-        inp.result("smoke_macos_x64") is JobResult.SUCCESS
-        and inp.result("smoke_macos_arm64") is JobResult.SUCCESS
-        and inp.result("smoke_windows") is JobResult.SUCCESS
+        _need_result(inp, ReleaseJob.SMOKE_MACOS_X64) is JobResult.SUCCESS
+        and _need_result(inp, ReleaseJob.SMOKE_MACOS_ARM64) is JobResult.SUCCESS
+        and _need_result(inp, ReleaseJob.SMOKE_WINDOWS) is JobResult.SUCCESS
     )
     pre_publish_ok = (
         not cancelled
         and not plan.is_npm_recovery
         and plan.should_release
-        and inp.result("prepare") is JobResult.SUCCESS
-        and inp.result("full_ci_gate") is JobResult.SUCCESS
+        and _need_result(inp, ReleaseJob.PREPARE) is JobResult.SUCCESS
+        and _need_result(inp, ReleaseJob.FULL_CI_GATE) is JobResult.SUCCESS
         and build_ok
         and sdist_ok
         and smokes_ok
-        and inp.result("release_execution_contract") is JobResult.SUCCESS
+        and _need_result(inp, ReleaseJob.RELEASE_EXECUTION_CONTRACT)
+        is JobResult.SUCCESS
     )
     allow_publish_github = (
         pre_publish_ok and not plan.dry_run and plan.should_publish_github_release
@@ -1497,8 +1540,8 @@ def _eval_pre_publish(inp: GateInputs, run_url: str) -> GateEvaluation:
     )
     npm_recovery_ready = (
         plan.is_npm_recovery
-        and inp.result("prepare") is JobResult.SUCCESS
-        and inp.result("full_ci_gate") is JobResult.SUCCESS
+        and _need_result(inp, ReleaseJob.PREPARE) is JobResult.SUCCESS
+        and _need_result(inp, ReleaseJob.FULL_CI_GATE) is JobResult.SUCCESS
     )
     allow_publish_npm_base = not cancelled and (
         npm_recovery_ready
@@ -1563,7 +1606,7 @@ def _eval_after_github(inp: GateInputs, run_url: str) -> GateEvaluation:
     allow_verify_github = (
         not cancelled
         and not inp.plan.dry_run
-        and inp.result("publish") is JobResult.SUCCESS
+        and _need_result(inp, ReleaseJob.PUBLISH) is JobResult.SUCCESS
     )
     if allow_verify_github:
         diag = _allowed_flag_diag(
@@ -1663,14 +1706,16 @@ def _after_verify_blocker(inp: GateInputs, *, pre_publish_ok: bool) -> _BlockerD
 
 def _eval_after_verify(inp: GateInputs, run_url: str) -> GateEvaluation:
     plan = inp.plan
-    pre_publish_ok = inp.output_bool("pre_publish_gate", "pre_publish_ok")
+    pre_publish_ok = _need_output_bool(
+        inp, ReleaseJob.PRE_PUBLISH_GATE, "pre_publish_ok"
+    )
     forced_immutable_recovery = (
         plan.github_release_immutable
         and inp.event is DispatchEvent.WORKFLOW_DISPATCH
         and inp.force_pypi_publish
     )
     github_ready = (
-        inp.result("verify_github_release") is JobResult.SUCCESS
+        _need_result(inp, ReleaseJob.VERIFY_GITHUB_RELEASE) is JobResult.SUCCESS
         or forced_immutable_recovery
     )
     allow_publish_pypi = (
@@ -1704,8 +1749,10 @@ def _eval_after_verify(inp: GateInputs, run_url: str) -> GateEvaluation:
 def _eval_after_pypi(inp: GateInputs, run_url: str) -> GateEvaluation:
     plan = inp.plan
     cancelled = inp.any_cancelled()
-    pre_publish_ok = inp.output_bool("pre_publish_gate", "pre_publish_ok")
-    pypi_res = inp.result("publish-pypi")
+    pre_publish_ok = _need_output_bool(
+        inp, ReleaseJob.PRE_PUBLISH_GATE, "pre_publish_ok"
+    )
+    pypi_res = _need_result(inp, ReleaseJob.PUBLISH_PYPI)
     # soldr#5396 (run 51879679274): never poll PyPI for an unpublished
     # version when publish-pypi was skipped because upstream failed.
     pypi_ready = pypi_res is JobResult.SUCCESS or (
@@ -1718,14 +1765,14 @@ def _eval_after_pypi(inp: GateInputs, run_url: str) -> GateEvaluation:
     )
     npm_recovery_ok = (
         plan.is_npm_recovery
-        and inp.result("prepare") is JobResult.SUCCESS
-        and inp.result("full_ci_gate") is JobResult.SUCCESS
+        and _need_result(inp, ReleaseJob.PREPARE) is JobResult.SUCCESS
+        and _need_result(inp, ReleaseJob.FULL_CI_GATE) is JobResult.SUCCESS
     )
     # soldr#5396: enforce pre_publish_ok (ALL 3 smokes + sdist + build +
     # execution contract) before normal npm publication to prevent
     # split-brain npm publishes when Windows/Intel smoke fails.
     github_ok_for_npm = (
-        inp.result("verify_github_release") is JobResult.SUCCESS
+        _need_result(inp, ReleaseJob.VERIFY_GITHUB_RELEASE) is JobResult.SUCCESS
         or plan.github_release_immutable
     )
     npm_normal_ok = (
@@ -1839,15 +1886,17 @@ def _eval_post_publish(
     inp: GateInputs, run_context: RunContext, run_url: str
 ) -> GateEvaluation:
     plan = inp.plan
-    pre_publish_ok = inp.output_bool("pre_publish_gate", "pre_publish_ok")
+    pre_publish_ok = _need_output_bool(
+        inp, ReleaseJob.PRE_PUBLISH_GATE, "pre_publish_ok"
+    )
     any_publish_ran = any(
-        inp.result(job) in (JobResult.SUCCESS, JobResult.FAILURE)
+        _need_result(inp, job) in (JobResult.SUCCESS, JobResult.FAILURE)
         for job in (
-            "publish",
-            "verify_github_release",
-            "publish-pypi",
-            "smoke-published-dylint",
-            "publish-npm",
+            ReleaseJob.PUBLISH,
+            ReleaseJob.VERIFY_GITHUB_RELEASE,
+            ReleaseJob.PUBLISH_PYPI,
+            ReleaseJob.SMOKE_PUBLISHED_DYLINT,
+            ReleaseJob.PUBLISH_NPM,
         )
     )
     allow_completeness = (
