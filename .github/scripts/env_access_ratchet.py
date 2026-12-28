@@ -123,9 +123,15 @@ def _is_adapter_build(node: ast.AST | None) -> bool:
     )
 
 
+# stringly: edge
+def _is_env_keyword(child: ast.AST) -> bool:
+    return isinstance(child, ast.keyword) and child.arg == "env"
+
+
 def _env_keywords(node: ast.AST, scope: ast.AST) -> Iterator[ScopedKeyword]:
     for child in ast.iter_child_nodes(node):
-        if isinstance(child, ast.keyword) and child.arg == "env":
+        if _is_env_keyword(child):
+            assert isinstance(child, ast.keyword)
             yield ScopedKeyword(child, scope)
         inner = child if isinstance(child, FUNCTION_NODES) else scope
         yield from _env_keywords(child, inner)
@@ -223,12 +229,17 @@ def _typed_child_env(scoped: ScopedKeyword) -> bool:
     return isinstance(value, ast.Name) and _adapter_built_name(value.id, scoped.scope)
 
 
+# stringly: edge
+def _is_os_module_name(name: str | None) -> bool:
+    return name == "os"
+
+
 def _python_os_env_count(tree: ast.AST) -> int:
     imported: set[str] = set()
     os_attr_count = 0
     load_names: list[str] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "os":
+        if isinstance(node, ast.ImportFrom) and _is_os_module_name(node.module):
             for alias in node.names:
                 if alias.name in PY_OS_ENV_NAMES:
                     imported.add(alias.asname or alias.name)
@@ -236,7 +247,7 @@ def _python_os_env_count(tree: ast.AST) -> int:
             isinstance(node, ast.Attribute)
             and node.attr in PY_OS_ENV_NAMES
             and isinstance(node.value, ast.Name)
-            and node.value.id == "os"
+            and _is_os_module_name(node.value.id)
         ):
             os_attr_count += 1
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):

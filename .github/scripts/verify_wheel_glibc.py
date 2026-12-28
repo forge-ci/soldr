@@ -49,6 +49,7 @@ def _load_baseline_module():
     return module
 
 
+# stringly: edge
 def _is_script_binary(path: Path) -> bool:
     """maturin's `bin` layout: `<name>-<version>.data/scripts/<exe>`."""
     return path.parent.name == "scripts" and path.parent.parent.name.endswith(".data")

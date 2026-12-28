@@ -348,6 +348,11 @@ def build_sdist(
     )
 
 
+# stringly: edge
+def _is_windows_os() -> bool:
+    return os.name == "nt"
+
+
 def smoke_sdist(
     sdist_path: Path,
     *,
@@ -363,9 +368,10 @@ def smoke_sdist(
         venv_res = run(["uv", "venv", str(venv_dir)])
         if venv_res.returncode != 0:
             return [f"uv venv failed: {(venv_res.stderr or venv_res.stdout).strip()}"]
-        bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
-        python_exe = bin_dir / ("python.exe" if os.name == "nt" else "python")
-        soldr_exe = bin_dir / ("soldr.exe" if os.name == "nt" else "soldr")
+        is_windows = _is_windows_os()
+        bin_dir = venv_dir / ("Scripts" if is_windows else "bin")
+        python_exe = bin_dir / ("python.exe" if is_windows else "python")
+        soldr_exe = bin_dir / ("soldr.exe" if is_windows else "soldr")
         # Installing an explicit `.tar.gz` archive path always builds `soldr`
         # from source. Do not pass `--no-binary soldr`: `soldr` dogfoods itself
         # as its PEP 517 build backend (`build-system.requires = ["soldr>=..."]`),

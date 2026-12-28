@@ -451,8 +451,9 @@ def render(  # noqa: C901
         else:
             lines += ["Pruned dead version trees before the save: none", ""]
     if trial is not None:
-        if "skipped" in trial:
-            lines.append(f"Trial trim: skipped ({trial['skipped']})")
+        trial_skipped = trial.get("skipped")
+        if trial_skipped is not None:
+            lines.append(f"Trial trim: skipped ({trial_skipped})")
         else:
             report = trial.get("report") or {}
             lines += [
@@ -477,8 +478,9 @@ def render(  # noqa: C901
             if trial.get("deferred_reason"):
                 lines.append(f"\ndeferred: {trial['deferred_reason']}")
     if trim is not None:
-        if "skipped" in trim:
-            lines.append(f"Trim before save: skipped ({trim['skipped']})")
+        trim_skipped = trim.get("skipped")
+        if trim_skipped is not None:
+            lines.append(f"Trim before save: skipped ({trim_skipped})")
         else:
             report = trim.get("report") or {}
             lines += [

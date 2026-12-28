@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from enum import Enum
@@ -90,8 +91,16 @@ class ModeSelection:
     checkout_sha: str
 
 
-def label_aliases_from_adapter(adapter: dict) -> LabelAliases:
+class JsonPayload(dict[str, object]):
+    """Typed JSON object wrapper at the wire boundary (PY-002)."""
+
+
+def label_aliases_from_adapter(adapter: object) -> LabelAliases:
     """Map reviewed legacy controls onto literal fleet labels, never downgrade."""
+    if not isinstance(adapter, Mapping):
+        raise ValueError(
+            "selector adapter requires integer schema_version 1 and label_aliases"
+        )
     schema = adapter.get("schema_version")
     aliases = adapter.get("label_aliases")
     if (
@@ -179,12 +188,13 @@ def _pr_is_open(data: dict) -> bool:
 
 def select_mode(
     event_name: str,
-    event: dict,
+    event: object,
     candidate_sha: str,
     *,
     author_permission: str | None = None,
     label_aliases: LabelAliases | None = None,
 ) -> ModeSelection:
+    event_map = event if isinstance(event, Mapping) else {}
     aliases = label_aliases or LabelAliases()
     parsed_event = parse_github_event(event_name)
     if parsed_event in (_GitHubEvent.WORKFLOW_DISPATCH, _GitHubEvent.SCHEDULE):
@@ -194,7 +204,7 @@ def select_mode(
             raise ValueError(f"{event_name} requires a full 40-character candidate SHA")
         return ModeSelection(CiMode.FULL, candidate_sha.lower())
     if parsed_event is _GitHubEvent.MERGE_GROUP:
-        group = event.get("merge_group")
+        group = event_map.get("merge_group")
         sha = group.get("head_sha") if isinstance(group, dict) else None
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
             raise ValueError("merge_group head SHA is missing or invalid")
@@ -203,7 +213,7 @@ def select_mode(
         # schedule, candidate dispatch and `ci-full`, never deleted.
         return ModeSelection(CiMode.MINIMAL, sha.lower())
     if parsed_event is _GitHubEvent.PULL_REQUEST:
-        pr = event.get("pull_request")
+        pr = event_map.get("pull_request")
         if not isinstance(pr, dict):
             raise ValueError("pull_request payload is missing")
         head = pr.get("head")
@@ -232,7 +242,7 @@ def select_mode(
         )
         return ModeSelection(mode, sha.lower())
     if parsed_event is _GitHubEvent.PUSH:
-        sha = event.get("after")
+        sha = event_map.get("after")
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
             raise ValueError("push commit SHA is missing or invalid")
         # Post-merge Linux-only test tier. A full matrix per merge queued the
@@ -269,9 +279,11 @@ def permission_from_response(
 
 
 def lookup_author_permission(
-    event: dict, repository: str, token: str, *, timeout: float = 20.0
+    event: object, repository: str, token: str, *, timeout: float = 20.0
 ) -> str | None:
     """Read effective base-repo permission anew on every run, including reruns."""
+    if not isinstance(event, Mapping):
+        return None
     pr = event.get("pull_request")
     if not isinstance(pr, dict):
         return None
@@ -314,9 +326,11 @@ def lookup_author_permission(
 
 
 def lookup_current_pull_request(
-    event: dict, repository: str, token: str, *, timeout: float = 20.0
-) -> dict | None:
+    event: object, repository: str, token: str, *, timeout: float = 20.0
+) -> JsonPayload | None:
     """Fetch current labels and head, scoped to the original base and PR number."""
+    if not isinstance(event, Mapping):
+        return None
     pr = event.get("pull_request")
     number = event.get("number")
     base = pr.get("base") if isinstance(pr, dict) else None
@@ -367,7 +381,7 @@ def lookup_current_pull_request(
                 )
             ):
                 return None
-            current_event = {"number": number, "pull_request": data}
+            current_event = JsonPayload({"number": number, "pull_request": data})
             select_mode("pull_request", current_event, "")
             return current_event
     except (urllib.error.URLError, OSError, ValueError, TypeError, OverflowError):

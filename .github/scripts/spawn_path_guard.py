@@ -209,6 +209,11 @@ ALLOWLIST: tuple[AllowedSpawns, ...] = (
 )
 
 
+# stringly: edge
+def _has_test_or_ui_segment(parts: list[str]) -> bool:
+    return "tests" in parts or "ui" in parts
+
+
 def is_production_source(path: Path) -> bool:
     rel = path.relative_to(REPO_ROOT).as_posix()
     if "/src/" not in f"/{rel}":
@@ -216,7 +221,7 @@ def is_production_source(path: Path) -> bool:
     if rel.endswith("_tests.rs") or rel.endswith("/tests.rs"):
         return False
     parts = rel.split("/")
-    return "tests" not in parts and "ui" not in parts
+    return not _has_test_or_ui_segment(parts)
 
 
 def spawn_counts() -> list[SpawnCount]:

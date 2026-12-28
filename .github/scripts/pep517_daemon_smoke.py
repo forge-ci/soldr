@@ -77,6 +77,7 @@ def resolve_wheel(patterns: list[str]) -> Path:
     return wheels[0]
 
 
+# stringly: edge
 def venv_bin(venv: Path) -> Path:
     return venv / ("Scripts" if os.name == "nt" else "bin")
 

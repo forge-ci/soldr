@@ -12,6 +12,8 @@ they cross-build through `build_matrix_binary` on the same ubuntu-24.04
 runner as Windows, via soldr's blessed `soldr build` surface.
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -34,7 +36,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     RepoRelPath,
 )
 
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 TOOLCHAIN = "1.100.1"
@@ -124,9 +126,14 @@ def build_binary(driver: Path, target: str) -> None:
     print(f"release helper: produced {output / 'soldr'}", flush=True)
 
 
+# stringly: edge
+def _is_windows_runner() -> bool:
+    return _env.get(EnvKey.RUNNER_OS) == "Windows"
+
+
 def matrix_driver() -> Path:
     """The just-built release driver, by runner OS."""
-    suffix = ".exe" if _env.get(EnvKey.RUNNER_OS) == "Windows" else ""
+    suffix = ".exe" if _is_windows_runner() else ""
     return Path("target") / "release" / f"soldr{suffix}"
 
 

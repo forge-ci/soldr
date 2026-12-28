@@ -7,8 +7,25 @@ from __future__ import annotations
 import argparse
 import subprocess
 from collections.abc import Sequence
+from enum import Enum
 
 EXECUTION_MODES = frozenset({"native", "x86_64-rosetta", "x86_64-recovery"})
+
+
+class ExecutionMode(Enum):
+    """Declared target execution architecture contract."""
+
+    NATIVE = "native"
+    X86_64_ROSETTA = "x86_64-rosetta"
+    X86_64_RECOVERY = "x86_64-recovery"
+
+
+# stringly: edge
+def parse_execution_mode(raw: str) -> ExecutionMode:
+    for member in ExecutionMode:
+        if member.value == raw:
+            return member
+    raise ValueError(f"unsupported target execution mode: {raw!r}")
 
 
 def command_argv(execution: str, command: Sequence[str]) -> list[str]:
@@ -22,13 +39,12 @@ def command_argv(execution: str, command: Sequence[str]) -> list[str]:
     callers in that mode never reach this function; see
     `ci/macos_recovery_run.py` and `_ci-target-run.yml` instead.
     """
-    if execution not in EXECUTION_MODES:
-        raise ValueError(f"unsupported target execution mode: {execution!r}")
+    mode = parse_execution_mode(execution)
     if not command:
         raise ValueError("target command is required")
-    if execution == "x86_64-rosetta":
+    if mode is ExecutionMode.X86_64_ROSETTA:
         return ["arch", "-x86_64", *command]
-    if execution == "x86_64-recovery":
+    if mode is ExecutionMode.X86_64_RECOVERY:
         raise ValueError(
             "x86_64-recovery has no per-command argv rewrite; it ships one "
             "whole guest script via ci/macos_recovery_run.py instead"

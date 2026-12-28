@@ -41,8 +41,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # pylint: disable-next=wrong-import-position,wrong-import-order
 from _ci_domain import TargetArch, parse_target_arch  # noqa: E402
 from release_artifacts import (  # noqa: E402
+    RunnerOs,
     binary_suffix,
     normalized_release_version,
+    parse_runner_os,
     runner_binary_suffix,
     version_json_status,
 )
@@ -114,10 +116,11 @@ def native_arch_match(runner_os: str, runner_arch: str, target: str) -> bool:
     on Apple silicon; dropping it would silently skip every dynamic check on
     the macOS ARM lane while still reporting success.
     """
+    parsed_os = parse_runner_os(runner_os)
     os_matches = (
-        (runner_os == "Linux" and "-unknown-linux-" in target)
-        or (runner_os == "macOS" and target.endswith("-apple-darwin"))
-        or (runner_os == "Windows" and target.endswith("-pc-windows-msvc"))
+        (parsed_os is RunnerOs.LINUX and "-unknown-linux-" in target)
+        or (parsed_os is RunnerOs.MACOS and target.endswith("-apple-darwin"))
+        or (parsed_os is RunnerOs.WINDOWS and target.endswith("-pc-windows-msvc"))
     )
     parsed_arch = parse_target_arch(runner_arch)
     arch_matches = (

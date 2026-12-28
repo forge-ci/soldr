@@ -175,8 +175,8 @@ def test_explanations_annotate_but_never_change_the_verdict(monkeypatch):
         "job 'Linux x64 / x86_64-unknown-linux-gnu' concluded failure",
         "job 'Lint' concluded cancelled",
     ]
-    monkeypatch.setitem(
-        SUMMARY.REASONS,
+    monkeypatch.setattr(
+        SUMMARY.ci_failure_reasons,
         "explain",
         lambda jobs, repo, token, failed: [
             REASONS.Explanation(name, "soldr daemon stalled: x") for name in failed
@@ -195,7 +195,7 @@ def test_a_broken_explainer_leaves_the_audit_untouched(monkeypatch):
     def boom(*_args, **_kwargs):
         raise RuntimeError("api down")
 
-    monkeypatch.setitem(SUMMARY.REASONS, "explain", boom)
+    monkeypatch.setattr(SUMMARY.ci_failure_reasons, "explain", boom)
     assert SUMMARY.explain_audit_failures(audit, []) == audit
 
 
@@ -327,10 +327,12 @@ def test_merge_group_ref_eviction_is_classified_as_infrastructure() -> None:
     assert not SUMMARY.is_merge_group_ref_eviction("merge_group", "compile error")
 
     pairs = [
-        SUMMARY.DIAG["ReasonPair"](
+        SUMMARY.ci_summary_diagnostics.ReasonPair(
             job="Linux x64 (merge queue)", detail=reason.render()
         ),
-        SUMMARY.DIAG["ReasonPair"](job="Lint", detail="compile error: missing ;"),
+        SUMMARY.ci_summary_diagnostics.ReasonPair(
+            job="Lint", detail="compile error: missing ;"
+        ),
     ]
     assert SUMMARY.merge_group_ref_eviction_jobs("merge_group", pairs) == [
         "Linux x64 (merge queue)"

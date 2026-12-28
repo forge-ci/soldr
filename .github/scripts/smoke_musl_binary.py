@@ -18,6 +18,7 @@ import argparse
 import os
 import subprocess
 import sys
+from enum import Enum
 from pathlib import Path
 
 # Ensure sibling and source-relative imports resolve under `python -I` too.
@@ -60,13 +61,30 @@ def version_problem(output: str) -> str | None:
     )
 
 
+class _VersionJsonStatus(Enum):
+    OK = "ok"
+    EMPTY = "empty"
+    MISMATCH = "mismatch"
+    INVALID = "invalid"
+
+
+# stringly: edge
+def _parse_version_json_status(raw: str | None) -> _VersionJsonStatus:
+    if raw is None:
+        return _VersionJsonStatus.OK
+    for member in _VersionJsonStatus:
+        if member.value == raw:
+            return member
+    return _VersionJsonStatus.INVALID
+
+
 def version_json_problem(output: str, expected: str) -> str | None:
-    status = version_json_status(output, expected)
-    if status == "empty":
+    status = _parse_version_json_status(version_json_status(output, expected))
+    if status is _VersionJsonStatus.EMPTY:
         return (
             "musl binary's 'soldr version --json' produced empty stdout (soldr#1202)."
         )
-    if status in {"mismatch", "invalid"}:
+    if status in (_VersionJsonStatus.MISMATCH, _VersionJsonStatus.INVALID):
         return (
             "musl binary's 'soldr version --json' output does not include "
             f"soldr_version={expected} (soldr#1202)."

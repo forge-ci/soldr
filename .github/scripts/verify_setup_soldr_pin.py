@@ -329,6 +329,11 @@ def ensure_update_issue(
     )
 
 
+# stringly: edge
+def _is_issue_record(issue: dict) -> bool:
+    return "pull_request" not in issue
+
+
 def find_open_issue(owner: str, repo: str, token: str, title: str) -> dict | None:
     issues = github_api(
         "GET",
@@ -336,7 +341,7 @@ def find_open_issue(owner: str, repo: str, token: str, title: str) -> dict | Non
         token,
     )
     for issue in issues:
-        if "pull_request" not in issue and issue.get("title") == title:
+        if _is_issue_record(issue) and issue.get("title") == title:
             return issue
     return None
 

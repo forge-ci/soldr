@@ -286,7 +286,7 @@ def release_included_triples(payload: object) -> list[str]:  # noqa: C901
                 f"{where} ({triple}) has no non-empty string `release.status` "
                 f"(got {status!r})"
             )
-        if status == "included":
+        if _is_release_included(status):
             triples.append(triple)
 
     duplicates = sorted({t for t in triples if triples.count(t) > 1})
@@ -302,6 +302,11 @@ def release_included_triples(payload: object) -> list[str]:  # noqa: C901
             "scans nothing is the soldr#2013 failure, not a pass."
         )
     return triples
+
+
+# stringly: edge
+def _is_release_included(status: str) -> bool:
+    return status == "included"
 
 
 # ---------------------------------------------------------------------------

@@ -92,6 +92,7 @@ def lint_version(dist: Path, expected_version: str) -> None:
         print(f"  - {wheel.name}")
 
 
+# stringly: edge
 def manylinux_failures(wheels: list[Path]) -> list[str]:
     return [wheel.name for wheel in wheels if "manylinux_2_17" not in wheel.name]
 
@@ -117,6 +118,7 @@ def lint_manylinux(dist: Path) -> None:
     print(f"manylinux_2_17 tag assertion OK for {len(wheels)} wheel(s)")
 
 
+# stringly: edge
 def musllinux_failures(wheels: list[Path]) -> list[str]:
     return [wheel.name for wheel in wheels if "musllinux_1_2" not in wheel.name]
 

@@ -151,6 +151,12 @@ class _LocalArgvBinding:
     tool: RawToolKind
 
 
+@dataclass(frozen=True)
+class _ScopeBindings:
+    argv: tuple[_LocalArgvBinding, ...]
+    program: tuple[_LocalArgvBinding, ...]
+
+
 def _dotted_name(node: ast.expr) -> str | None:
     if isinstance(node, ast.Name):
         return node.id
@@ -183,9 +189,22 @@ def _classify_program_literal(node: ast.expr) -> RawToolKind | None:
     return None
 
 
-def _classify_argv_expr(node: ast.expr) -> RawToolKind | None:
+def _classify_program_expr(
+    node: ast.expr, program_bindings: tuple[_LocalArgvBinding, ...]
+) -> RawToolKind | None:
+    literal = _classify_program_literal(node)
+    if literal is not None:
+        return literal
+    if isinstance(node, ast.Name):
+        return _lookup_binding(program_bindings, node.id)
+    return None
+
+
+def _classify_argv_expr(
+    node: ast.expr, program_bindings: tuple[_LocalArgvBinding, ...] = ()
+) -> RawToolKind | None:
     if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
-        return _classify_program_literal(node.elts[0])
+        return _classify_program_expr(node.elts[0], program_bindings)
     return None
 
 
@@ -205,24 +224,88 @@ def _extract_argv_arg(call: ast.Call) -> ast.expr | None:
     return None
 
 
-def _scope_bindings(scope: ast.AST) -> tuple[_LocalArgvBinding, ...]:
+@dataclass(frozen=True)
+class _ParamDefault:
+    name: str
+    expr: ast.expr
+
+
+@dataclass(frozen=True)
+class _BoundScope:
+    scope: ast.AST
+    bindings: _ScopeBindings
+
+
+def _param_default_bindings(
+    scope: ast.FunctionDef | ast.AsyncFunctionDef,
+    base_program: tuple[_LocalArgvBinding, ...],
+) -> _ScopeBindings:
+    argv_bindings: list[_LocalArgvBinding] = []
+    program_bindings: list[_LocalArgvBinding] = list(base_program)
+
+    pos_params = [*scope.args.posonlyargs, *scope.args.args]
+    pos_defaults = scope.args.defaults
+    offset = len(pos_params) - len(pos_defaults)
+    pairs: list[_ParamDefault] = [
+        _ParamDefault(name=pos_params[offset + idx].arg, expr=default)
+        for idx, default in enumerate(pos_defaults)
+    ]
+    for kw_param, kw_default in zip(
+        scope.args.kwonlyargs, scope.args.kw_defaults, strict=True
+    ):
+        if kw_default is not None:
+            pairs.append(_ParamDefault(name=kw_param.arg, expr=kw_default))
+
+    for item in pairs:
+        prog = _classify_program_expr(item.expr, tuple(program_bindings))
+        if prog is not None:
+            program_bindings.append(_LocalArgvBinding(name=item.name, tool=prog))
+            continue
+        argv_tool = _classify_argv_expr(item.expr, tuple(program_bindings))
+        if argv_tool is not None:
+            argv_bindings.append(_LocalArgvBinding(name=item.name, tool=argv_tool))
+    return _ScopeBindings(argv=tuple(argv_bindings), program=tuple(program_bindings))
+
+
+def _scope_bindings(
+    scope: ast.AST,
+    *,
+    inherited: _ScopeBindings | None = None,
+) -> _ScopeBindings:
+    base_argv = list(inherited.argv) if inherited is not None else []
+    base_program = list(inherited.program) if inherited is not None else []
+    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        param_bound = _param_default_bindings(scope, tuple(base_program))
+        argv_bindings = [*base_argv, *param_bound.argv]
+        program_bindings = list(param_bound.program)
+    else:
+        argv_bindings = base_argv
+        program_bindings = base_program
+
     body: list[ast.stmt] = getattr(scope, "body", [])
-    bindings: list[_LocalArgvBinding] = []
     for stmt in body:
+        target_name: str | None = None
+        value: ast.expr | None = None
         if (
             isinstance(stmt, ast.Assign)
             and len(stmt.targets) == 1
             and isinstance(stmt.targets[0], ast.Name)
         ):
-            tool = _classify_argv_expr(stmt.value)
-            if tool is not None:
-                bindings.append(_LocalArgvBinding(name=stmt.targets[0].id, tool=tool))
+            target_name = stmt.targets[0].id
+            value = stmt.value
         elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            if stmt.value is not None:
-                tool = _classify_argv_expr(stmt.value)
-                if tool is not None:
-                    bindings.append(_LocalArgvBinding(name=stmt.target.id, tool=tool))
-    return tuple(bindings)
+            target_name = stmt.target.id
+            value = stmt.value
+        if target_name is None or value is None:
+            continue
+        prog = _classify_program_expr(value, tuple(program_bindings))
+        if prog is not None:
+            program_bindings.append(_LocalArgvBinding(name=target_name, tool=prog))
+            continue
+        tool = _classify_argv_expr(value, tuple(program_bindings))
+        if tool is not None:
+            argv_bindings.append(_LocalArgvBinding(name=target_name, tool=tool))
+    return _ScopeBindings(argv=tuple(argv_bindings), program=tuple(program_bindings))
 
 
 def _lookup_binding(
@@ -255,20 +338,20 @@ def _tool_wire(tool: RawToolKind) -> str:
 def _scan_call_for_raw_tool(
     rel_path: str,
     node: ast.Call,
-    bindings: tuple[_LocalArgvBinding, ...],
+    bindings: _ScopeBindings,
 ) -> RawToolFinding | None:
     callee = _dotted_name(node.func)
     if not callee:
         return None
     tool: RawToolKind | None = None
     if callee in _EXEC_VARARG_CALLEES and node.args:
-        tool = _classify_program_literal(node.args[0])
+        tool = _classify_program_expr(node.args[0], bindings.program)
     elif _is_argv_exec_callee(callee):
         arg0 = _extract_argv_arg(node)
         if arg0 is not None:
-            tool = _classify_argv_expr(arg0)
+            tool = _classify_argv_expr(arg0, bindings.program)
             if tool is None and isinstance(arg0, ast.Name):
-                tool = _lookup_binding(bindings, arg0.id)
+                tool = _lookup_binding(bindings.argv, arg0.id)
     if tool is None:
         return None
     return RawToolFinding(path=rel_path, line=node.lineno, tool=tool, callee=callee)
@@ -284,16 +367,21 @@ def scan_raw_git_gh_source(rel_path: str, source: str) -> list[RawToolFinding]:
         return []
 
     seen: set[RawToolFinding] = set()
-    scopes: list[ast.AST] = [tree]
+    module_bindings = _scope_bindings(tree)
+    scopes: list[_BoundScope] = [_BoundScope(scope=tree, bindings=module_bindings)]
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            scopes.append(node)
+            scopes.append(
+                _BoundScope(
+                    scope=node,
+                    bindings=_scope_bindings(node, inherited=module_bindings),
+                )
+            )
 
-    for scope in scopes:
-        bindings = _scope_bindings(scope)
-        for node in ast.walk(scope):
+    for bound in scopes:
+        for node in ast.walk(bound.scope):
             if isinstance(node, ast.Call):
-                hit = _scan_call_for_raw_tool(rel_path, node, bindings)
+                hit = _scan_call_for_raw_tool(rel_path, node, bound.bindings)
                 if hit is not None:
                     seen.add(hit)
     return sorted(

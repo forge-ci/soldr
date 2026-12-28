@@ -166,6 +166,11 @@ def pack(
     return output
 
 
+# stringly: edge
+def _is_win32_platform(name: str) -> bool:
+    return name == "win32"
+
+
 def _extraction_commands(
     archive: Path,
     dest: Path,
@@ -176,7 +181,7 @@ def _extraction_commands(
     """Return ordered tar extraction commands for the current platform."""
     current_platform = platform if platform is not None else sys.platform
     commands: list[list[str]] = []
-    if current_platform == "win32" and windows_system_tar.is_file():
+    if _is_win32_platform(current_platform) and windows_system_tar.is_file():
         # Windows 11 / Server 2025 ship bsdtar with built-in libzstd support.
         # Git Bash's MSYS2 tar precedes System32 on PATH and fails when
         # zstd.exe is absent (for example on windows-11-arm).

@@ -113,12 +113,17 @@ def is_wheel_relevant_path(path: str) -> bool:
     return normalized in WHEEL_FILES
 
 
+# stringly: edge
+def _is_pull_request_event(event_name: str) -> bool:
+    return event_name == "pull_request"
+
+
 def decide_wheel_lane(
     *, event_name: str, changed_paths: Sequence[str], full: bool = False
 ) -> Decision:
     if full:
         return Decision(True, "ci-full requires cross-wheel verification")
-    if event_name != "pull_request":
+    if not _is_pull_request_event(event_name):
         return Decision(True, f"{event_name or 'non-PR'} event: always verify")
     if not changed_paths:
         return Decision(True, "empty diff cannot be classified; failing open")

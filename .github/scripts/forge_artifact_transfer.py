@@ -520,11 +520,31 @@ def safe_extract_tar(tar_path: Path, dest_dir: Path) -> None:
             tf.extractall(dest_dir)
 
 
+class _UrlScheme(Enum):
+    HTTPS = "https"
+    OTHER = "other"
+
+
+class _DirectR2Mode(Enum):
+    DIRECT_R2 = "direct_r2"
+    OTHER = "other"
+
+
+# stringly: edge
+def _parse_url_scheme(raw: str) -> _UrlScheme:
+    return _UrlScheme.HTTPS if raw == "https" else _UrlScheme.OTHER
+
+
+# stringly: edge
+def _parse_direct_r2_mode(raw: str | None) -> _DirectR2Mode:
+    return _DirectR2Mode.DIRECT_R2 if raw == "direct_r2" else _DirectR2Mode.OTHER
+
+
 def _open_http_conn(
     parsed: urllib.parse.ParseResult, timeout: float
 ) -> http.client.HTTPConnection:
     host = parsed.hostname or "127.0.0.1"
-    if parsed.scheme == "https":
+    if _parse_url_scheme(parsed.scheme) is _UrlScheme.HTTPS:
         port = parsed.port or 443
         return http.client.HTTPSConnection(
             host, port, timeout=timeout, context=ssl.create_default_context()
@@ -739,7 +759,7 @@ def _init_direct_r2_session(
     if not isinstance(parsed, dict):
         raise RuntimeError(f"invalid direct-r2/init JSON: {resp.body_text}")
     mode = _optional_str(parsed.get("mode"))
-    if mode != "direct_r2":
+    if _parse_direct_r2_mode(mode) is not _DirectR2Mode.DIRECT_R2:
         return None
     upload_id = _optional_str(parsed.get("upload_id"))
     r2_upload_id = _optional_str(parsed.get("r2_upload_id"))

@@ -18,6 +18,7 @@ import re
 import sys
 import urllib.request
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -69,6 +70,30 @@ def required_jobs(jobs: list[SourceJob], build_names: list[str]) -> list[str]:
     return [*build_names, SDIST_JOB_NAME, *smokes]
 
 
+class _WorkflowEvent(Enum):
+    WORKFLOW_DISPATCH = "workflow_dispatch"
+    OTHER = "other"
+
+
+class _JobConclusion(Enum):
+    SUCCESS = "success"
+    OTHER = "other"
+
+
+# stringly: edge
+def _parse_workflow_event(raw: str) -> _WorkflowEvent:
+    return (
+        _WorkflowEvent.WORKFLOW_DISPATCH
+        if raw == "workflow_dispatch"
+        else _WorkflowEvent.OTHER
+    )
+
+
+# stringly: edge
+def _parse_job_conclusion(raw: object) -> _JobConclusion:
+    return _JobConclusion.SUCCESS if raw == "success" else _JobConclusion.OTHER
+
+
 def validate(
     run: SourceRun,
     jobs: list[SourceJob],
@@ -79,7 +104,10 @@ def validate(
 ) -> None:
     if not SHA.fullmatch(sha):
         raise PromotionError("candidate_sha must be a full lowercase commit SHA")
-    if run.path != WORKFLOW_PATH or run.event != "workflow_dispatch":
+    if (
+        run.path != WORKFLOW_PATH
+        or _parse_workflow_event(run.event) is not _WorkflowEvent.WORKFLOW_DISPATCH
+    ):
         raise PromotionError(
             f"source run is not a {WORKFLOW_PATH} dispatch: {run.html_url}"
         )
@@ -91,7 +119,7 @@ def validate(
         raise PromotionError(
             f"source run '{run.title}' was not for candidate {sha}: {run.html_url}"
         )
-    by_name = {job.name: job.conclusion for job in jobs}
+    by_name = {job.name: _parse_job_conclusion(job.conclusion) for job in jobs}
     smokes = [
         job.name
         for job in jobs
@@ -104,7 +132,7 @@ def validate(
     failed = [
         name
         for name in required_jobs(jobs, build_names)
-        if by_name.get(name) != "success"
+        if by_name.get(name) is not _JobConclusion.SUCCESS
     ]
     if failed:
         raise PromotionError(

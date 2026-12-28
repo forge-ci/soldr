@@ -37,6 +37,8 @@ Usage (CI):
         --package-dir dist/package
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import argparse
@@ -46,8 +48,10 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -97,7 +101,15 @@ class ManifestError(RuntimeError):
     """A precondition the manifest cannot be written without."""
 
 
-def load_artifact_provenance(root: Path, target: str) -> dict:
+class ManifestDict(dict[str, object]):
+    """Typed JSON object map for release manifest serialization (PY-002)."""
+
+
+class SidecarDict(dict[str, str]):
+    """Typed JSON object map for one debug sidecar record (PY-002)."""
+
+
+def load_artifact_provenance(root: Path, target: str) -> ManifestDict:
     """Return the reviewed build/execution truth for one release target.
 
     This is deliberately sourced from the canonical target contract rather
@@ -107,21 +119,31 @@ def load_artifact_provenance(root: Path, target: str) -> dict:
     """
     contract_path = root / "ci" / "canonical-targets.json"
     try:
-        contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        raw_contract: object = json.loads(contract_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise ManifestError(f"cannot read {contract_path}: {error}") from error
-    for entry in contract.get("targets", []):
-        if entry.get("triple") != target:
+    if not isinstance(raw_contract, Mapping):
+        raise ManifestError(f"invalid contract root in {contract_path}")
+    raw_targets = cast(Mapping[str, object], raw_contract).get("targets")
+    if not isinstance(raw_targets, list):
+        raise ManifestError(f"missing targets array in {contract_path}")
+    for entry in cast(list[object], raw_targets):
+        if not isinstance(entry, Mapping):
             continue
-        release = entry.get("release")
+        entry_map = cast(Mapping[str, object], entry)
+        if entry_map.get("triple") != target:
+            continue
+        release = entry_map.get("release")
         provenance = (
-            release.get("artifact_provenance") if isinstance(release, dict) else None
+            cast(Mapping[str, object], release).get("artifact_provenance")
+            if isinstance(release, Mapping)
+            else None
         )
-        if not isinstance(provenance, dict):
+        if not isinstance(provenance, Mapping):
             raise ManifestError(
                 f"{target}: release artifact_provenance is missing from {contract_path}"
             )
-        return copy.deepcopy(provenance)
+        return ManifestDict(copy.deepcopy(dict(cast(Mapping[str, object], provenance))))
     raise ManifestError(f"{target}: target is missing from {contract_path}")
 
 
@@ -166,8 +188,10 @@ class DebugSidecar:
     sha256: str
     format: str
 
-    def to_dict(self) -> dict:
-        return {"name": self.name, "sha256": self.sha256, "format": self.format}
+    def to_dict(self) -> SidecarDict:
+        return SidecarDict(
+            {"name": self.name, "sha256": self.sha256, "format": self.format}
+        )
 
 
 def collect_debug_info(package_dir: Path, suffix: str) -> list[DebugSidecar]:
@@ -206,52 +230,54 @@ def build_manifest(
     target: str,
     suffix: str,
     digests: dict[str, str],
-    debug_info: list[dict[str, str]],
+    debug_info: list[SidecarDict],
     versions: dict[str, str],
     commits: dict[str, str],
     built_at: str,
-    artifact_provenance: dict,
-) -> dict:
+    artifact_provenance: object,
+) -> ManifestDict:
     """Pure assembly, so the shape is unit-testable without a staged tree."""
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "soldr": {
-            "version": version,
-            "target": target,
-            "binary": f"soldr{suffix}",
-            "sha256": digests["soldr"],
-            "sidecars": [
-                {"name": f"soldr-daemon{suffix}", "sha256": digests["soldr-daemon"]}
-            ],
-            "debug_info": debug_info,
-            "commit_sha": commit_sha,
-        },
-        "zccache": {
-            "version": versions["zccache"],
-            "target": target,
-            "embedded": True,
-        },
-        "crgx": {
-            "version": versions["crgx"],
-            "target": target,
-            "binary": f"crgx{suffix}",
-            "sha256": digests["crgx"],
-            "source_commit": commits["crgx"],
-        },
-        "cargo_chef": {
-            "version": versions["cargo_chef"],
-            "target": target,
-            "binary": f"cargo-chef{suffix}",
-            "sha256": digests["cargo-chef"],
-            "source_commit": commits["cargo_chef"],
-        },
-        "archive": {
-            "format": ARCHIVE_FORMAT,
-            "compression_level": ARCHIVE_COMPRESSION_LEVEL,
-        },
-        "artifact_provenance": artifact_provenance,
-        "built_at": built_at,
-    }
+    return ManifestDict(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "soldr": {
+                "version": version,
+                "target": target,
+                "binary": f"soldr{suffix}",
+                "sha256": digests["soldr"],
+                "sidecars": [
+                    {"name": f"soldr-daemon{suffix}", "sha256": digests["soldr-daemon"]}
+                ],
+                "debug_info": debug_info,
+                "commit_sha": commit_sha,
+            },
+            "zccache": {
+                "version": versions["zccache"],
+                "target": target,
+                "embedded": True,
+            },
+            "crgx": {
+                "version": versions["crgx"],
+                "target": target,
+                "binary": f"crgx{suffix}",
+                "sha256": digests["crgx"],
+                "source_commit": commits["crgx"],
+            },
+            "cargo_chef": {
+                "version": versions["cargo_chef"],
+                "target": target,
+                "binary": f"cargo-chef{suffix}",
+                "sha256": digests["cargo-chef"],
+                "source_commit": commits["cargo_chef"],
+            },
+            "archive": {
+                "format": ARCHIVE_FORMAT,
+                "compression_level": ARCHIVE_COMPRESSION_LEVEL,
+            },
+            "artifact_provenance": artifact_provenance,
+            "built_at": built_at,
+        }
+    )
 
 
 def utc_now() -> str:

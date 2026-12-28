@@ -38,6 +38,11 @@ def closed_only(config: object) -> bool:
     return isinstance(types, list) and types == ["closed"]
 
 
+# stringly: edge
+def _is_closed_only_pr_event(event: object, config: object) -> bool:
+    return event == "pull_request" and closed_only(config)
+
+
 def workflow_events(path: Path) -> set[str]:
     """Return PR events declared at the top level of one workflow document."""
 
@@ -50,7 +55,7 @@ def workflow_events(path: Path) -> set[str]:
         events = {
             event
             for event, config in triggers.items()
-            if not (event == "pull_request" and closed_only(config))
+            if not _is_closed_only_pr_event(event, config)
         }
     elif isinstance(triggers, str):
         events = {triggers}

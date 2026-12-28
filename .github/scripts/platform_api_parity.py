@@ -35,6 +35,11 @@ PUBLIC = re.compile(r"^\s*pub\s")
 ARCH_TYPES = re.compile(r"\b(c_char|c_long|c_ulong)\b|\blibc::")
 
 
+# stringly: edge
+def _ends_field_declaration(code: str, parts: list[str]) -> bool:
+    return code.rstrip().endswith(",") and ":" in code and "fn " not in "".join(parts)
+
+
 def _public_statement(lines: list[str], start: int) -> str:
     """The `pub` item text from `start` up to its first `{`, `;` or `,`."""
     parts: list[str] = []
@@ -48,7 +53,7 @@ def _public_statement(lines: list[str], start: int) -> str:
             parts.append(code[:cut])
             break
         parts.append(code)
-        if code.rstrip().endswith(",") and ":" in code and "fn " not in "".join(parts):
+        if _ends_field_declaration(code, parts):
             break
     return " ".join(parts)
 

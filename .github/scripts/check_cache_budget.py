@@ -1166,6 +1166,11 @@ def perf_target_cache_candidates(on_main: list[CacheEntry]) -> list[CacheEntry]:
     return candidates
 
 
+# stringly: edge
+def _is_main_ref(ref: str) -> bool:
+    return ref == "refs/heads/main"
+
+
 def prune_candidates(  # noqa: C901
     entries: list[CacheEntry],
     current_main_lock: str | None = None,
@@ -1185,7 +1190,7 @@ def prune_candidates(  # noqa: C901
 
     on_main: list[CacheEntry] = []
     for entry in remaining:
-        if entry.ref != "refs/heads/main":
+        if not _is_main_ref(entry.ref):
             candidates.append(entry)
         else:
             on_main.append(entry)
@@ -1361,7 +1366,7 @@ def eviction_candidates(
         protected: set[int] = set()
         if parsed_policy in (_EvictPolicy.NEWEST_PER_LINEAGE, _EvictPolicy.NEWEST):
             newest: dict[str, CacheEntry] = {}
-            for entry in (e for e in live if e.ref == "refs/heads/main"):
+            for entry in (e for e in live if _is_main_ref(e.ref)):
                 lineage = (
                     lineage_of(entry.key)
                     if parsed_policy is not _EvictPolicy.NEWEST
@@ -1380,7 +1385,7 @@ def eviction_candidates(
                 if id(e) not in protected
                 # An open PR's entries count toward the budget and are
                 # evicted by the same policy as main's (zackees/ci.yml#6).
-                and (e.ref == "refs/heads/main" or pr_number_of(e) is not None)
+                and (_is_main_ref(e.ref) or pr_number_of(e) is not None)
                 and not within_grace(e, now)
             ),
             key=recency,
@@ -1435,7 +1440,7 @@ def _protected_main_ids(live: list[CacheEntry], policy: str) -> set[int]:
     if parsed_policy not in (_EvictPolicy.NEWEST_PER_LINEAGE, _EvictPolicy.NEWEST):
         return set()
     newest: dict[str, CacheEntry] = {}
-    for entry in (e for e in live if e.ref == "refs/heads/main"):
+    for entry in (e for e in live if _is_main_ref(e.ref)):
         lineage = (
             lineage_of(entry.key) if parsed_policy is not _EvictPolicy.NEWEST else ""
         )
@@ -1469,7 +1474,7 @@ def forge_budget_eviction_candidates(
             e
             for e in live
             if id(e) not in protected
-            and (e.ref == "refs/heads/main" or pr_number_of(e) is not None)
+            and (_is_main_ref(e.ref) or pr_number_of(e) is not None)
             and not within_grace(e, now)
         )
     pool.sort(key=recency)
@@ -1556,10 +1561,10 @@ def enforcement_mode(event_name: str, ref: str) -> str:
     parsed_event = parse_budget_event(event_name)
     if parsed_event is _BudgetEvent.PULL_REQUEST:
         return "pr"
-    if (
-        parsed_event in (_BudgetEvent.PUSH, _BudgetEvent.WORKFLOW_DISPATCH)
-        and ref != "refs/heads/main"
-    ):
+    if parsed_event in (
+        _BudgetEvent.PUSH,
+        _BudgetEvent.WORKFLOW_DISPATCH,
+    ) and not _is_main_ref(ref):
         return "warn"
     return "fail"
 

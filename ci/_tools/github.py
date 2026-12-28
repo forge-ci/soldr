@@ -30,13 +30,17 @@ from .github_manifest import (
     ApiGetPullStateRequest,
     ApiGetRunRequest,
     ApiGetTagRefRequest,
+    ApiGraphqlRepoQueryRequest,
+    ApiListCheckRunAnnotationsRequest,
     ApiListIssuesRequest,
     ApiListReleasesNdjsonRequest,
     ApiListRepoRunsRequest,
     ApiListRunAttemptJobsRequest,
+    ApiListRunJobsRequest,
     ApiListWorkflowRunsRequest,
     AssetPattern,
     CacheId,
+    CheckRunId,
     CloseIssueRequest,
     CommentIssueRequest,
     CreateIssueRequest,
@@ -775,13 +779,38 @@ class GitHubReadClient:
         return parse_releases_ndjson(out.stdout)
 
     def api_list_workflow_runs_raw(
-        self, workflow: WorkflowFile, *, per_page: int = 10
+        self,
+        workflow: WorkflowFile,
+        *,
+        branch: GitRef | None = None,
+        event: WorkflowEventFilter | None = None,
+        per_page: int = 10,
     ) -> str | None:
         out = self._execute(
-            ApiListWorkflowRunsRequest(workflow=workflow, per_page=per_page)
+            ApiListWorkflowRunsRequest(
+                workflow=workflow, branch=branch, event=event, per_page=per_page
+            )
         )
         _check_transport_health("api_list_workflow_runs", out)
         return out.stdout if out.returncode == 0 else None
+
+    def api_list_workflow_runs_text(
+        self,
+        workflow: WorkflowFile,
+        *,
+        branch: GitRef | None = None,
+        event: WorkflowEventFilter | None = None,
+        per_page: int = 10,
+    ) -> str:
+        out = _require_ok(
+            "api_list_workflow_runs",
+            self._execute(
+                ApiListWorkflowRunsRequest(
+                    workflow=workflow, branch=branch, event=event, per_page=per_page
+                )
+            ),
+        )
+        return out.stdout
 
     def api_list_issues(
         self,
@@ -804,6 +833,39 @@ class GitHubReadClient:
         out = self._execute(ApiListIssuesRequest(state=state, per_page=per_page))
         _check_transport_health("api_list_issues", out)
         return out.stdout if out.returncode == 0 else None
+
+    def api_list_issues_text(
+        self,
+        *,
+        state: IssueStateFilter = IssueStateFilter.OPEN,
+        per_page: int = 100,
+    ) -> str:
+        out = _require_ok(
+            "api_list_issues",
+            self._execute(ApiListIssuesRequest(state=state, per_page=per_page)),
+        )
+        return out.stdout
+
+    def api_graphql_repo_query_text(self, query: str) -> str:
+        out = _require_ok(
+            "api_graphql_repo_query",
+            self._execute(ApiGraphqlRepoQueryRequest(query=query)),
+        )
+        return out.stdout
+
+    def api_list_run_jobs_text(self, run_id: RunId, *, per_page: int = 100) -> str:
+        out = _require_ok(
+            "api_list_run_jobs",
+            self._execute(ApiListRunJobsRequest(run_id=run_id, per_page=per_page)),
+        )
+        return out.stdout
+
+    def api_list_check_run_annotations_text(self, check_run_id: CheckRunId) -> str:
+        out = _require_ok(
+            "api_list_check_run_annotations",
+            self._execute(ApiListCheckRunAnnotationsRequest(check_run_id=check_run_id)),
+        )
+        return out.stdout
 
     def list_caches_raw(self, *, limit: int = 1000) -> str:
         out = _require_ok("list_caches", self._execute(ListCachesRequest(limit=limit)))
@@ -1180,6 +1242,7 @@ __all__ = [
     "AssetPattern",
     "CacheEntryRecord",
     "CacheId",
+    "CheckRunId",
     "GhOptions",
     "GitHubError",
     "GitHubErrorKind",

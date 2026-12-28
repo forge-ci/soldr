@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
+# pyright: strict
+
 from __future__ import annotations
 
 import json
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 
@@ -21,23 +25,26 @@ def _check_output(command: list[str]) -> str:
 
 
 def _run(
-    command: list[str], *, capture_output: bool = False, **kwargs
+    command: list[str],
+    *,
+    capture_output: bool = False,
+    text: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     try:
         if not capture_output:
-            return subprocess.run(command, check=True, timeout=30, **kwargs)
+            return subprocess.run(command, check=True, timeout=30, text=True)
         # Regular files avoid pipe-buffer and inherited-pipe EOF waits.
-        kwargs.pop("text", None)
+        _ = text
         with (
             tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdout,
             tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stderr,
         ):
             result = subprocess.run(
-                command, stdout=stdout, stderr=stderr, check=False, timeout=30, **kwargs
+                command, stdout=stdout, stderr=stderr, check=False, timeout=30
             )
             stdout.seek(0)
             stderr.seek(0)
-            completed = subprocess.CompletedProcess(
+            completed: subprocess.CompletedProcess[str] = subprocess.CompletedProcess(
                 command, result.returncode, stdout.read(), stderr.read()
             )
         completed.check_returncode()
@@ -47,14 +54,9 @@ def _run(
 
 
 def _is_transient_zccache_status_failure(exc: subprocess.CalledProcessError) -> bool:
+    raw_parts: tuple[object, ...] = (exc.stdout, exc.stderr, exc.output)
     combined = "\n".join(
-        part
-        for part in (
-            exc.stdout,
-            exc.stderr,
-            exc.output,
-        )
-        if isinstance(part, str) and part
+        part for part in raw_parts if isinstance(part, str) and part
     ).lower()
     return "zccache status failed" in combined and "daemon not running" in combined
 
@@ -64,7 +66,10 @@ def main() -> None:
     output_path = _env.require(EnvKey.GITHUB_OUTPUT)
 
     version_json = _check_output([binary, "version", "--json"])
-    payload = json.loads(version_json)
+    raw_payload: object = json.loads(version_json)
+    if not isinstance(raw_payload, Mapping):
+        raise RuntimeError("soldr version --json did not return a JSON object")
+    payload = cast(Mapping[str, object], raw_payload)
 
     with open(output_path, "a", encoding="utf-8") as fh:
         fh.write(f"soldr_version={payload['soldr_version']}\n")
@@ -85,7 +90,10 @@ if __name__ == "__main__":
         sys.exit(str(exc))
     except subprocess.CalledProcessError as exc:
         # Captured probes must replay their diagnostics at the action boundary.
-        for diagnostic in (exc.stdout, exc.stderr):
-            if diagnostic:
+        diagnostics: tuple[object, ...] = (exc.stdout, exc.stderr)
+        for diagnostic in diagnostics:
+            if isinstance(diagnostic, str) and diagnostic:
                 sys.stderr.write(diagnostic)
+            elif isinstance(diagnostic, bytes) and diagnostic:
+                sys.stderr.write(diagnostic.decode("utf-8", errors="replace"))
         sys.exit(exc.returncode)

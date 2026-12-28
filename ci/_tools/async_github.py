@@ -29,15 +29,19 @@ from .async_github_manifest import (
     ApiGetPullStateRequest,
     ApiGetRunRequest,
     ApiGetTagRefRequest,
+    ApiGraphqlRepoQueryRequest,
+    ApiListCheckRunAnnotationsRequest,
     ApiListIssuesRequest,
     ApiListReleasesNdjsonRequest,
     ApiListRepoRunsRequest,
     ApiListRunAttemptJobsRequest,
+    ApiListRunJobsRequest,
     ApiListWorkflowRunsRequest,
     AssetPattern,
     AsyncGhOptions,
     AsyncGitHubManifest,
     CacheId,
+    CheckRunId,
     CloseIssueRequest,
     CommentIssueRequest,
     CreateIssueRequest,
@@ -321,12 +325,58 @@ class AsyncGitHubReadClient:
             raise _translate_parse_error(exc) from exc
 
     async def api_list_workflow_runs_raw(
-        self, workflow: WorkflowFile, *, per_page: int = 10
+        self,
+        workflow: WorkflowFile,
+        *,
+        branch: GitRef | None = None,
+        event: WorkflowEventFilter | None = None,
+        per_page: int = 10,
     ) -> str | None:
         run = await self._run(
-            ApiListWorkflowRunsRequest(workflow=workflow, per_page=per_page)
+            ApiListWorkflowRunsRequest(
+                workflow=workflow, branch=branch, event=event, per_page=per_page
+            )
         )
         return run.stdout if run.returncode == 0 else None
+
+    async def api_list_workflow_runs_text(
+        self,
+        workflow: WorkflowFile,
+        *,
+        branch: GitRef | None = None,
+        event: WorkflowEventFilter | None = None,
+        per_page: int = 10,
+    ) -> str:
+        return await self._run_ok(
+            ApiListWorkflowRunsRequest(
+                workflow=workflow, branch=branch, event=event, per_page=per_page
+            )
+        )
+
+    async def api_list_issues_text(
+        self,
+        *,
+        state: IssueStateFilter = IssueStateFilter.OPEN,
+        per_page: int = 100,
+    ) -> str:
+        return await self._run_ok(ApiListIssuesRequest(state=state, per_page=per_page))
+
+    async def api_graphql_repo_query_text(self, query: str) -> str:
+        return await self._run_ok(ApiGraphqlRepoQueryRequest(query=query))
+
+    async def api_list_run_jobs_text(
+        self, run_id: RunId, *, per_page: int = 100
+    ) -> str:
+        return await self._run_ok(
+            ApiListRunJobsRequest(run_id=run_id, per_page=per_page)
+        )
+
+    async def api_list_check_run_annotations_text(
+        self, check_run_id: CheckRunId
+    ) -> str:
+        return await self._run_ok(
+            ApiListCheckRunAnnotationsRequest(check_run_id=check_run_id)
+        )
 
     async def tag_ref_exists(self, tag: TagName) -> bool:
         run = await self._run(ApiGetTagRefRequest(tag=tag))

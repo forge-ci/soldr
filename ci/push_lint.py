@@ -123,7 +123,11 @@ class AttestPlanReport:
 @dataclass(frozen=True)
 class PlanReportCheck:
     ok: bool
-    reason: str  # stringly-ok: human-readable diagnostic message
+    detail: str
+
+    @property
+    def reason(self) -> str:
+        return self.detail
 
 
 class _HasPath(Protocol):

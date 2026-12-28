@@ -28,6 +28,35 @@ def to_wire(raw: str) -> bool:
     assert [(h.line, h.rule) for h in hits] == [(3, "STR001")]
 
 
+def test_str001_catches_explicit_os_and_ref_tags_and_match_value() -> None:
+    """soldr#5753: TAG_RE blind spot for OS names, refs/heads/main, and match/case."""
+    src = """
+def classify_host(runner_os: str, ref: str, scenario: str) -> str:
+    if runner_os in ("Windows", "Linux", "macOS", "Darwin"):
+        return "known-os"
+    if ref == "refs/heads/main":
+        return "main"
+    match scenario:
+        case "cargo-build-medium-cold":
+            return "cold"
+        case "Windows":
+            return "win"
+        case _:
+            return "other"
+
+# stringly: edge
+def parse_host(runner_os: str, ref: str) -> bool:
+    return runner_os == "Windows" and ref == "refs/heads/main"
+"""
+    hits = LINT.scan_text(src)
+    assert [(h.line, h.rule) for h in hits] == [
+        (3, "STR001"),
+        (5, "STR001"),
+        (8, "STR001"),
+        (10, "STR001"),
+    ]
+
+
 def test_str002_catches_closed_set_dataclass_fields() -> None:
     src = """
 from dataclasses import dataclass
@@ -85,8 +114,9 @@ def test_baseline_ratchet_catches_growth_and_staleness_and_base_raises() -> None
         LINT.CountsTable(files={"ci/a.py": {"STR001": 2}, "ci/new.py": {"STR004": 1}}),
         LINT.CountsTable(files={"ci/a.py": {"STR001": 1}, "ci/b.py": {"STR001": 3}}),
     )
-    assert len(res.violations) == 2
-    assert res.stale == ("ci/b.py: STR001 3 -> 0",)
+    # Permanent zero-tolerance mode rejects all current hits and all baseline entries.
+    assert len(res.violations) == 4
+    assert res.stale == ()
 
     raised = LINT.ratchet_against_base(
         LINT.CountsTable(
@@ -100,17 +130,19 @@ def test_baseline_ratchet_catches_growth_and_staleness_and_base_raises() -> None
         LINT.CountsTable(files={"ci/a.py": {"STR001": 1}, "ci/new.py": {"STR001": 5}}),
         LINT.CountsTable(files={"ci/a.py": {"STR001": 3}, "ci/b.py": {"STR001": 1}}),
     )
-    assert shrunk.files == {"ci/a.py": {"STR001": 1}}
+    assert shrunk.files == {}
 
 
-def test_zero_tolerance_forbids_src_soldr_bench_actions_and_str002_to_str005() -> None:
-    # RED: findings or baseline entries in src/soldr/, bench/, .github/actions/,
-    # or STR002..STR005 always fail, even when explicitly listed in the baseline.
+def test_zero_tolerance_forbids_all_rules_and_prefixes() -> None:
+    # RED: findings or baseline entries for any rule or prefix always fail.
     for path, rule in (
         ("src/soldr/__init__.py", "STR001"),
         ("bench/hit_counts.py", "STR001"),
         (".github/actions/setup-soldr/ensure_soldr.py", "STR001"),
         (".github/actions/setup-soldr/ensure_soldr.py", "OK"),
+        (".github/scripts/example.py", "STR001"),
+        ("ci/example.py", "STR001"),
+        ("ci/example.py", "OK"),
         ("ci/example.py", "STR002"),
         ("ci/example.py", "STR003"),
         ("ci/example.py", "STR004"),
@@ -123,21 +155,18 @@ def test_zero_tolerance_forbids_src_soldr_bench_actions_and_str002_to_str005() -
         assert len(res_baseline_only.violations) == 1, (path, rule, res_baseline_only)
         assert LINT.updated_baseline(table, table).files == {}
 
-    # GREEN: clean src/soldr/, bench/, .github/actions/, and zero STR002..STR005 pass.
-    clean = LINT.CountsTable(files={"ci/example.py": {"STR001": 1}})
-    assert LINT.check(clean, clean) == LINT.CheckResult(violations=(), stale=())
+    # GREEN: clean tree with empty baseline passes.
+    empty = LINT.CountsTable(files={})
+    assert LINT.check(empty, empty) == LINT.CheckResult(violations=(), stale=())
 
 
-def test_repo_baseline_has_no_github_actions_or_ci_str001_entries() -> None:
-    """soldr#5551: .github/actions/ is zero-tolerance and ci/ has 0 STR001 hits."""
-    baseline = LINT.load_baseline(
-        (REPO_ROOT / LINT.BASELINE_REL).read_text(encoding="utf-8")
+def test_repo_baseline_deleted_and_zero_findings() -> None:
+    """soldr#5753 (BR-6): baseline JSON deleted and entire repo has 0 findings."""
+    assert not (REPO_ROOT / LINT.BASELINE_REL).exists()
+    allowlist = LINT.load_allowlist(
+        (REPO_ROOT / LINT.ALLOWLIST_REL).read_text(encoding="utf-8")
+        if (REPO_ROOT / LINT.ALLOWLIST_REL).exists()
+        else None
     )
-    actions_entries = [p for p in baseline.files if p.startswith(".github/actions/")]
-    assert actions_entries == []
-    ci_str001 = [
-        p
-        for p, rules in baseline.files.items()
-        if p.startswith("ci/") and rules.get("STR001", 0) > 0
-    ]
-    assert ci_str001 == []
+    found = LINT.scan(REPO_ROOT, allowlist)
+    assert found.by_file == {}

@@ -23,6 +23,8 @@ re-uploads) instead of dropping the work.
 Usage: ``s3_cache.py restore`` / ``s3_cache.py save`` (env-driven).
 """
 
+# pyright: strict
+
 from __future__ import annotations
 
 import hashlib
@@ -37,15 +39,16 @@ import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Iterable, Union
+from typing import BinaryIO, NamedTuple, Protocol, TypedDict, Union, cast
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
-from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 
 ACCESS_KEY_ENV = EnvKey.SOLDR_S3_CACHE_ACCESS_KEY.value
@@ -62,8 +65,37 @@ FAMILIES = ("setup", "build", "cook")
 SINGLETON_EVENT = "merge_group"
 UNSIGNED_PAYLOAD = "UNSIGNED-PAYLOAD"
 
-# (status, headers, body); body is bytes, a readable file or None.
-Transport = Callable[[str, str, dict, object], "tuple[int, dict, bytes]"]
+# (status, headers, body); body is bytes, a readable binary file or None.
+RequestBody = Union[bytes, BinaryIO, None]
+
+
+class HeaderMap(dict[str, str]):
+    """HTTP header map at the S3/GitHub transport boundary (PY-002)."""
+
+
+class FamilyStateMap(dict[str, object]):
+    """Serialized family restore state record for JSON persistence (PY-002)."""
+
+
+class HttpResponse(NamedTuple):
+    """Typed HTTP transport response tuple (status, headers, body)."""
+
+    status: int
+    headers: HeaderMap
+    body: bytes
+
+
+class Transport(Protocol):
+    def __call__(
+        self,
+        method: str,
+        url: str,
+        headers: HeaderMap,
+        body: RequestBody,
+        /,
+    ) -> HttpResponse: ...
+
+
 Archive = Union[bytes, Path]
 
 
@@ -101,8 +133,8 @@ def sigv4_authorization(
     method: str,
     host: str,
     path: str,
-    query: dict,
-    headers: dict,
+    query: Mapping[str, str],
+    headers: Mapping[str, str],
     payload_sha256: str,
     amz_date: str,
     region: str,
@@ -110,7 +142,7 @@ def sigv4_authorization(
     secret_key: str,
     service: str = "s3",
 ) -> str:
-    signed = {k.lower(): str(v).strip() for k, v in headers.items()}
+    signed: dict[str, str] = {k.lower(): str(v).strip() for k, v in headers.items()}
     signed["host"] = host
     signed["x-amz-content-sha256"] = payload_sha256
     signed["x-amz-date"] = amz_date
@@ -159,13 +191,23 @@ class S3Object:
     last_modified: datetime
 
 
-def urllib_transport(method: str, url: str, headers: dict, body: Any):
+def urllib_transport(
+    method: str,
+    url: str,
+    headers: HeaderMap,
+    body: RequestBody,
+) -> HttpResponse:
     request = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=300) as response:
-            return response.status, dict(response.headers), response.read()
+            return HttpResponse(
+                int(response.status),
+                HeaderMap(response.headers.items()),
+                bytes(response.read()),
+            )
     except urllib.error.HTTPError as err:
-        return err.code, dict(err.headers or {}), err.read() or b""
+        err_headers = HeaderMap(err.headers.items()) if err.headers else HeaderMap()
+        return HttpResponse(int(err.code), err_headers, bytes(err.read() or b""))
 
 
 class S3Error(RuntimeError):
@@ -198,22 +240,29 @@ class S3Client:
     def __repr__(self) -> str:  # never expose credentials
         return f"S3Client(bucket={self._bucket!r}, endpoint={self._host!r})"
 
-    def _request(self, method, key="", query=None, body=None, payload=None):
-        query = query or {}
+    def _request(
+        self,
+        method: str,
+        key: str = "",
+        query: Mapping[str, str] | None = None,
+        body: RequestBody = None,
+        payload: str | None = None,
+    ) -> HttpResponse:
+        query_map: Mapping[str, str] = query or {}
         path = f"/{self._bucket}" + (f"/{key}" if key else "")
         if payload is None:
             payload = hashlib.sha256(
                 body if isinstance(body, bytes) else b""
             ).hexdigest()
         amz_date = self._clock().strftime("%Y%m%dT%H%M%SZ")
-        headers = {}
+        headers = HeaderMap()
         if body is not None and not isinstance(body, bytes):
             headers["content-length"] = str(os.fstat(body.fileno()).st_size)
         auth = sigv4_authorization(
             method=method,
             host=self._host,
             path=path,
-            query=query,
+            query=query_map,
             headers=headers,
             payload_sha256=payload,
             amz_date=amz_date,
@@ -229,10 +278,10 @@ class S3Client:
             }
         )
         url = f"https://{self._host}{quote(path, safe='/-_.~')}"
-        if query:
+        if query_map:
             url += "?" + "&".join(
                 f"{quote(str(k), safe='-_.~')}={quote(str(v), safe='-_.~')}"
-                for k, v in sorted(query.items())
+                for k, v in sorted(query_map.items())
             )
         return self._transport(method, url, headers, body)
 
@@ -631,7 +680,7 @@ class Config:
         )
 
 
-def config_from_env(env: dict) -> Config | None:
+def config_from_env(env: Mapping[str, str]) -> Config | None:
     bucket = env.get(EnvKey.INPUT_S3_BUCKET.value, "").strip()
     endpoint = env.get(EnvKey.INPUT_S3_ENDPOINT.value, "").strip()
     access = env.get(ACCESS_KEY_ENV, "").strip()
@@ -653,8 +702,15 @@ def config_from_env(env: dict) -> Config | None:
     )
 
 
-def _families_from_env(env: dict) -> list[dict]:
-    out = []
+class _FamilySpec(TypedDict):
+    family: str
+    path: str
+    key: str
+    prefixes: list[str]
+
+
+def _families_from_env(env: Mapping[str, str]) -> list[_FamilySpec]:
+    out: list[_FamilySpec] = []
     if _env.flag(EnvKey.INPUT_CACHE, env):
         out.append(
             {
@@ -691,7 +747,7 @@ def _families_from_env(env: dict) -> list[dict]:
     return out
 
 
-def _l2_root(env: dict) -> Path:
+def _l2_root(env: Mapping[str, str]) -> Path:
     explicit = env.get(EnvKey.SOLDR_S3_L2_DIR.value, "").strip()
     if explicit:
         return Path(explicit)
@@ -699,7 +755,7 @@ def _l2_root(env: dict) -> Path:
     return Path(env[EnvKey.SETUP_CACHE_ROOT.value]).parent / "setup-soldr-l2"
 
 
-def _write_kv(var: EnvKey, values: dict) -> None:
+def _write_kv(var: EnvKey, values: Mapping[str, str]) -> None:
     target = _env.get(var)
     if not target:
         return
@@ -715,7 +771,7 @@ def _zstd_tar(args: list[str]) -> None:
 
 
 def _l2_lookup(
-    l2_root: Path, family: str, key: str, prefixes: list[str]
+    l2_root: Path, family: str, key: str, prefixes: Iterable[str]
 ) -> Path | None:
     exact = l2_root / object_name(family, key)
     if exact.is_file():
@@ -731,7 +787,9 @@ def _l2_lookup(
     return None
 
 
-def _restore_family(client: S3Client, bucket: str, l2: Path, fam: dict) -> RestoreState:
+def _restore_family(
+    client: S3Client, bucket: str, l2: Path, fam: _FamilySpec
+) -> RestoreState:
     """Restore one family from S3, else from the L2 seed; never raises."""
     name = fam["family"]
     try:
@@ -740,7 +798,7 @@ def _restore_family(client: S3Client, bucket: str, l2: Path, fam: dict) -> Resto
         print(f"::warning::s3-cache: restore {name} failed: {err}")
         state = RestoreState(hit=False, wipe_detected=False)
     with tempfile.TemporaryDirectory() as tmp:
-        source = None
+        source: Path | None = None
         try:
             data = client.get(state.name) if state.hit else None
             if data is not None:
@@ -759,7 +817,7 @@ def _restore_family(client: S3Client, bucket: str, l2: Path, fam: dict) -> Resto
     return state
 
 
-def cmd_restore(env: dict) -> int:
+def cmd_restore(env: Mapping[str, str]) -> int:
     cfg = config_from_env(env)
     if cfg is None:
         print("s3-cache: not configured (bucket/endpoint/credentials absent); disabled")
@@ -767,17 +825,22 @@ def cmd_restore(env: dict) -> int:
         return 0
     client = cfg.client()
     l2 = _l2_root(env)
-    states: dict[str, dict] = {}
+    states: dict[str, FamilyStateMap] = {}
     outputs = {"enabled": "true", "cache_hit": "false", "build_cache_hit": "false"}
     for fam in _families_from_env(env):
         name = fam["family"]
         state = _restore_family(client, cfg.bucket, l2, fam)
-        states[name] = {
-            **fam,
-            "hit": state.hit,
-            "wipe_detected": state.wipe_detected,
-            "exact": state.exact,
-        }
+        states[name] = FamilyStateMap(
+            {
+                "family": fam["family"],
+                "path": fam["path"],
+                "key": fam["key"],
+                "prefixes": list(fam["prefixes"]),
+                "hit": state.hit,
+                "wipe_detected": state.wipe_detected,
+                "exact": state.exact,
+            }
+        )
         if state.exact:
             family = parse_cache_family(name)
             outputs[
@@ -799,38 +862,54 @@ def cmd_restore(env: dict) -> int:
     return 0
 
 
-def cmd_save(env: dict) -> int:
+def cmd_save(env: Mapping[str, str]) -> int:
     cfg = config_from_env(env)
     state_file = env.get(STATE_ENV, "").strip()
     if cfg is None or not state_file:
         print("s3-cache: not enabled; nothing to save")
         return 0
-    saved = json.loads(Path(state_file).read_text(encoding="utf-8"))
+    raw_saved: object = json.loads(Path(state_file).read_text(encoding="utf-8"))
+    if not isinstance(raw_saved, Mapping):
+        print("::warning::s3-cache: invalid state file; nothing to save")
+        return 0
+    saved = cast(Mapping[str, object], raw_saved)
+    raw_families = saved.get("families")
+    l2_root_raw = saved.get("l2_root")
+    if not isinstance(raw_families, Mapping) or not isinstance(l2_root_raw, str):
+        print("::warning::s3-cache: incomplete state file; nothing to save")
+        return 0
     client = cfg.client()
     event = env.get(EnvKey.SOLDR_S3_EVENT_NAME.value, "").strip()
     protected: set[str] = set()
-    for name, fam in saved["families"].items():
+    for name, raw_fam in cast(Mapping[str, object], raw_families).items():
+        if not isinstance(raw_fam, Mapping):
+            continue
+        fam = cast(Mapping[str, object], raw_fam)
+        fam_key = fam.get("key")
+        fam_path = fam.get("path")
+        if not isinstance(fam_key, str) or not isinstance(fam_path, str):
+            continue
         state = RestoreState(
             hit=bool(fam.get("hit")),
             wipe_detected=bool(fam.get("wipe_detected")),
             exact=bool(fam.get("exact")),
         )
-        protected.add(object_name(name, fam["key"]))
+        protected.add(object_name(name, fam_key))
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / "save.tar.zst"
             try:
                 if not state.exact:
-                    _zstd_tar(["-cf", str(archive), "-C", fam["path"], "."])
+                    _zstd_tar(["-cf", str(archive), "-C", fam_path, "."])
                 save_phase(
                     client,
                     family=name,
-                    key=fam["key"],
+                    key=fam_key,
                     archive=archive,
                     event_name=event,
                     limit=cfg.limit,
                     now=datetime.now(timezone.utc),
                     state=state,
-                    l2_root=Path(saved["l2_root"]),
+                    l2_root=Path(l2_root_raw),
                     protected=protected,
                 )
             except (S3Error, OSError, subprocess.CalledProcessError) as err:
@@ -850,7 +929,7 @@ def du_bytes(root: Path) -> int:
     return sum(f.stat().st_size for f in root.rglob("*") if f.is_file())
 
 
-def gh_cache_used_bytes(env: dict) -> int | None:
+def gh_cache_used_bytes(env: Mapping[str, str]) -> int | None:
     """Repository GitHub cache usage, or None when it cannot be read.
 
     ``SOLDR_GH_CACHE_USED_BYTES`` overrides the lookup so the placement decision
@@ -865,12 +944,14 @@ def gh_cache_used_bytes(env: dict) -> int | None:
     if not (repository and token):
         return None
     url = f"https://api.github.com/repos/{repository}/actions/cache/usage"
-    headers = {
-        "authorization": f"Bearer {token}",
-        "accept": "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "soldr-setup-s3-cache",
-    }
+    headers = HeaderMap(
+        {
+            "authorization": f"Bearer {token}",
+            "accept": "application/vnd.github+json",
+            "x-github-api-version": "2022-11-28",
+            "user-agent": "soldr-setup-s3-cache",
+        }
+    )
     try:
         status, _hdrs, body = urllib_transport("GET", url, headers, None)
     except Exception as error:  # pylint: disable=broad-exception-caught
@@ -881,14 +962,20 @@ def gh_cache_used_bytes(env: dict) -> int | None:
     if status != 200:
         return None
     try:
-        data = json.loads(body)
+        raw_data: object = json.loads(body)
     except ValueError:
         return None
-    used = data.get("active_caches_size_in_bytes")
-    return int(used) if isinstance(used, (int, float)) else None
+    if not isinstance(raw_data, Mapping):
+        return None
+    used = cast(Mapping[str, object], raw_data).get("active_caches_size_in_bytes")
+    return (
+        int(used)
+        if isinstance(used, (int, float)) and not isinstance(used, bool)
+        else None
+    )
 
 
-def cmd_placement(env: dict) -> int:
+def cmd_placement(env: Mapping[str, str]) -> int:
     """Decide, and report, which single store an artifact belongs in."""
     root = Path(env.get(EnvKey.INPUT_PLACEMENT_PATH.value, "") or "")
     size = du_bytes(root)
@@ -930,17 +1017,43 @@ def cmd_placement(env: dict) -> int:
     return 0
 
 
-def _gh_headers(env: dict) -> dict:
+def _gh_headers(env: Mapping[str, str]) -> HeaderMap:
     token = env.get(EnvKey.SOLDR_GITHUB_TOKEN.value, "").strip()
-    return {
-        "authorization": f"Bearer {token}",
-        "accept": "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "soldr-setup-s3-cache",
-    }
+    return HeaderMap(
+        {
+            "authorization": f"Bearer {token}",
+            "accept": "application/vnd.github+json",
+            "x-github-api-version": "2022-11-28",
+            "user-agent": "soldr-setup-s3-cache",
+        }
+    )
 
 
-def gh_cache_entries(env: dict) -> list[GhCacheEntry] | None:
+def _parse_gh_cache_entry(item: object) -> GhCacheEntry | None:
+    if not isinstance(item, Mapping):
+        return None
+    raw = cast(Mapping[str, object], item)
+    accessed = raw.get("last_accessed_at") or raw.get("created_at")
+    raw_id = raw.get("id")
+    raw_size = raw.get("size_in_bytes")
+    if (
+        not isinstance(accessed, str)
+        or not isinstance(raw_id, int)
+        or isinstance(raw_id, bool)
+        or not isinstance(raw_size, int)
+        or isinstance(raw_size, bool)
+    ):
+        return None
+    stamp = datetime.fromisoformat(accessed.replace("Z", "+00:00"))
+    return GhCacheEntry(
+        id=raw_id,
+        key=str(raw.get("key", "")),
+        size=raw_size,
+        last_accessed=stamp,
+    )
+
+
+def gh_cache_entries(env: Mapping[str, str]) -> list[GhCacheEntry] | None:
     """Every actions/cache entry the REST API reports, or None if unreadable."""
     repository = env.get(EnvKey.SOLDR_GITHUB_REPOSITORY.value, "").strip()
     token = env.get(EnvKey.SOLDR_GITHUB_TOKEN.value, "").strip()
@@ -957,34 +1070,32 @@ def gh_cache_entries(env: dict) -> list[GhCacheEntry] | None:
         if status != 200:
             return None
         try:
-            payload = json.loads(body)
+            raw_payload: object = json.loads(body)
         except ValueError:
             return None
-        batch = payload.get("actions_caches", [])
-        for raw in batch:
-            accessed = raw.get("last_accessed_at") or raw.get("created_at")
-            stamp = datetime.fromisoformat(accessed.replace("Z", "+00:00"))
-            entries.append(
-                GhCacheEntry(
-                    id=int(raw["id"]),
-                    key=str(raw["key"]),
-                    size=int(raw["size_in_bytes"]),
-                    last_accessed=stamp,
-                )
-            )
+        if not isinstance(raw_payload, Mapping):
+            return None
+        raw_batch = cast(Mapping[str, object], raw_payload).get("actions_caches", [])
+        if not isinstance(raw_batch, list):
+            return None
+        batch = cast(list[object], raw_batch)
+        for item in batch:
+            entry = _parse_gh_cache_entry(item)
+            if entry is not None:
+                entries.append(entry)
         if len(batch) < 100:
             return entries
         page += 1
 
 
-def gh_delete_cache(env: dict, cache_id: int) -> int:
+def gh_delete_cache(env: Mapping[str, str], cache_id: int) -> int:
     repository = env.get(EnvKey.SOLDR_GITHUB_REPOSITORY.value, "").strip()
     url = f"https://api.github.com/repos/{repository}/actions/caches/{cache_id}"
     status, _hdrs, _body = urllib_transport("DELETE", url, _gh_headers(env), None)
     return status
 
 
-def cmd_prune(env: dict) -> int:
+def cmd_prune(env: Mapping[str, str]) -> int:
     """Delete level-1 entries down to the budget. Deletion only, never a move."""
     entries = gh_cache_entries(env)
     if entries is None:
