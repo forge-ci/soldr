@@ -395,7 +395,7 @@ def _audit_steps(spec: _JobSpec) -> list[str]:
                 f"EXPR-001 {site} has {step_metrics.bool_ops} boolean ops "
                 f"(max {MAX_BOOL_OPS}): {step.cond!r}"
             )
-        if step_metrics.mixes_and_or and "failure() || cancelled()" not in step.cond:
+        if step_metrics.mixes_and_or:
             violations.append(f"EXPR-002 {site} mixes && and ||: {step.cond!r}")
         if _TARGET_TRIPLE_RE.search(step.cond):
             violations.append(

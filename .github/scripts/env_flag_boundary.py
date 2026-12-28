@@ -45,11 +45,7 @@ SOURCE_ROOT = Path("crates")
 # The definition site.
 DEFINITION_SITE = "crates/soldr-core/src/core/env_flag.rs"
 PYTHON_DEFINITION_SITE = "src/soldr/_env.py"
-# soldr#2740: `PYO3_NO_PYTHON`-style detection matches
-# `"1" | "true" | "yes" | "sysroot"` -- a tri-state whose third arm is a domain
-# value, not a flag spelling. Routing it through `flag` would silently drop
-# `sysroot`, so it stays hand-written. An entry here is a reviewed exception.
-EXEMPT = frozenset({DEFINITION_SITE, "crates/soldr-cli/src/pyo3_detect.rs"})
+EXEMPT = frozenset({DEFINITION_SITE})
 PYTHON_EXEMPT = frozenset(
     {
         PYTHON_DEFINITION_SITE,

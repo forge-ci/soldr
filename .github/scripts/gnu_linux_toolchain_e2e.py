@@ -97,9 +97,13 @@ def isolated_source_env(
     shared Forge node-cache mount so it never collides with a prior slot
     daemon's `root-owner.lock` (soldr#5303).
     """
-    env = dict(fresh_checkout_env(source))
-    env[EnvKey.SOLDR_CACHE_DIR.value] = str(source_root)
-    env[EnvKey.ZCCACHE_CACHE_DIR.value] = str(source_root / "cache" / "zccache")
+    env = _env.child_env(
+        fresh_checkout_env(source),
+        values={
+            EnvKey.SOLDR_CACHE_DIR: str(source_root),
+            EnvKey.ZCCACHE_CACHE_DIR: str(source_root / "cache" / "zccache"),
+        },
+    )
     return MappingProxyType(env)
 
 
@@ -113,8 +117,10 @@ def isolated_restored_env(
     already holding an ambient runner `ZCCACHE_CACHE_DIR` or
     `SOLDR_FORGE_NODE_CACHE_DIR` (e.g. `/opt/forge-cache/zccache`) as writer.
     """
-    env = dict(isolated_source_env(restored_root, source))
-    env[EnvKey.SOLDR_TEST_NO_NETWORK.value] = "1"
+    env = _env.child_env(
+        isolated_source_env(restored_root, source),
+        values={EnvKey.SOLDR_TEST_NO_NETWORK: "1"},
+    )
     return MappingProxyType(env)
 
 
@@ -483,8 +489,9 @@ fn main() {
 def build_fixture(soldr: str, target: str, env: Mapping[str, str], work: Path) -> Path:
     fixture = work / "fixture"
     write_fixture(fixture)
-    env = dict(env)
-    env["CARGO_TARGET_DIR"] = str(work / "target")
+    child_env = _env.child_env(
+        env, values={EnvKey.CARGO_TARGET_DIR: str(work / "target")}
+    )
     output = run(
         [
             soldr,
@@ -495,7 +502,7 @@ def build_fixture(soldr: str, target: str, env: Mapping[str, str], work: Path) -
             "--manifest-path",
             str(fixture / "Cargo.toml"),
         ],
-        env=_env.child_env(env),
+        env=child_env,
         cwd=fixture,
     )
     require_no_zig(output, "mixed-language GNU build")

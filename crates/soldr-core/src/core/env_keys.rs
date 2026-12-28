@@ -260,6 +260,7 @@ env_keys! {
     Pyo3UseRawDylib = "PYO3_USE_RAW_DYLIB": String, foreign, public, "Foreign variable `PYO3_USE_RAW_DYLIB` read from or set for child tools.";
     Pythonpath = "PYTHONPATH": String, foreign, public, "Foreign variable `PYTHONPATH` read from or set for child tools.";
     ProgramFiles = "ProgramFiles": String, foreign, public, "Foreign variable `ProgramFiles` read from or set for child tools.";
+    ProgramFilesX86 = "ProgramFiles(x86)": String, foreign, public, "Foreign variable `ProgramFiles(x86)` read from or set for child tools.";
     Ranlib = "RANLIB": String, foreign, public, "Foreign variable `RANLIB` read from or set for child tools.";
     ReldInvocationLog = "RELD_INVOCATION_LOG": String, foreign, public, "Foreign variable `RELD_INVOCATION_LOG` read from or set for child tools.";
     ReldLogEngine = "RELD_LOG_ENGINE": String, foreign, public, "Foreign variable `RELD_LOG_ENGINE` read from or set for child tools.";

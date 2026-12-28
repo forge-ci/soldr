@@ -751,16 +751,17 @@ def _execute_check(
     with print_lock:
         print(f"{tool_name} {check.target}: starting", flush=True)
     start = time.monotonic()
-    env = dict(base_env)
+    env_values: dict[EnvKey, str] = {}
     if overrides.cargo_target_dir is not None:
-        env["CARGO_TARGET_DIR"] = overrides.cargo_target_dir
+        env_values[EnvKey.CARGO_TARGET_DIR] = overrides.cargo_target_dir
     if overrides.cargo_build_jobs is not None:
-        env["CARGO_BUILD_JOBS"] = overrides.cargo_build_jobs
+        env_values[EnvKey.CARGO_BUILD_JOBS] = overrides.cargo_build_jobs
+    child = _env.child_env(base_env, values=env_values)
     # File-backed capture avoids pipe deadlocks (zackees/ci.yml PY-003).
     with tempfile.TemporaryFile() as out:
         status = subprocess.run(
             check.command,
-            env=_env.child_env(env),
+            env=_env.child_env(child),
             stdout=out,
             stderr=subprocess.STDOUT,
             check=False,

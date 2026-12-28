@@ -35,6 +35,7 @@ from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
 )
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
+from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position
     run_captured,
 )
@@ -79,18 +80,18 @@ def build_environment(
     """Copy *base* and enforce the release PEP 517 environment."""
 
     validate_target(target)
-    env = dict(base)
-    configured_profile = env.get("SOLDR_PEP517_PROFILE", "").strip()
+    env = _env.child_env(base)
+    configured_profile = (env.get_key(EnvKey.SOLDR_PEP517_PROFILE) or "").strip()
     if configured_profile and configured_profile != _RELEASE_PROFILE:
         raise ValueError(
             f"release wheel requires SOLDR_PEP517_PROFILE=release, got {configured_profile!r}"
         )
-    env["SOLDR_PEP517_PROFILE"] = "release"
-    env["SOLDR_RELEASE_CI"] = "1"
-    env.setdefault("CARGO_BUILD_JOBS", "2")
-    env.setdefault("SOLDR_JOBS", "2")
+    env.set_key(EnvKey.SOLDR_PEP517_PROFILE, "release")
+    env.set_key(EnvKey.SOLDR_RELEASE_CI, "1")
+    env.setdefault(EnvKey.CARGO_BUILD_JOBS.value, "2")
+    env.setdefault(EnvKey.SOLDR_JOBS.value, "2")
     if target.endswith("-pc-windows-msvc"):
-        env["MATURIN_USE_XWIN"] = "0"
+        env.set_key(EnvKey.MATURIN_USE_XWIN, "0")
         # The pinned setup-soldr re-exports `soldr env`'s blanket
         # `CARGO_TARGET_<T>_LINKER=clang` placeholder after `soldr prepare`
         # already exported the correct `lld-link`, and the later GITHUB_ENV
@@ -191,35 +192,41 @@ def source_build_environment(
 ) -> MappingProxyType[str, str]:
     """Strip cross-target state before compiling the host Maturin executable."""
 
-    env = dict(base)
-    exact = {
-        "AR",
-        "CARGO_BUILD_TARGET",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "CC",
-        "CFLAGS",
-        "CXX",
-        "CXXFLAGS",
+    env = _env.child_env(
+        base,
+        remove=(
+            EnvKey.AR,
+            EnvKey.CARGO_BUILD_TARGET,
+            EnvKey.CARGO_ENCODED_RUSTFLAGS,
+            EnvKey.CC,
+            EnvKey.CFLAGS,
+            EnvKey.CXX,
+            EnvKey.CXXFLAGS,
+            EnvKey.MATURIN_USE_XWIN,
+            EnvKey.PYO3_CROSS,
+            EnvKey.PYO3_CROSS_LIB_DIR,
+            EnvKey.PYO3_CROSS_PYTHON_VERSION,
+            EnvKey.RANLIB,
+            EnvKey.RUSTC,
+            EnvKey.RUSTC_WRAPPER,
+            EnvKey.RUSTFLAGS,
+        ),
+    )
+    unregistered_exact = {
         "LDFLAGS",
-        "MATURIN_USE_XWIN",
         "PYO3_CONFIG_FILE",
-        "PYO3_CROSS",
-        "PYO3_CROSS_LIB_DIR",
-        "PYO3_CROSS_PYTHON_VERSION",
-        "RANLIB",
-        "RUSTC",
-        "RUSTC_WRAPPER",
-        "RUSTFLAGS",
         "_PYTHON_SYSCONFIGDATA_NAME",
     }
     for key in list(env):
-        if key in exact or key.startswith(("AR_", "CC_", "CXX_", "RANLIB_")):
+        if key in unregistered_exact or key.startswith(
+            ("AR_", "CC_", "CXX_", "RANLIB_")
+        ):
             env.pop(key, None)
         elif key.startswith("CARGO_TARGET_"):
             env.pop(key, None)
-    env.setdefault("CARGO_BUILD_JOBS", "2")
-    env.setdefault("SOLDR_JOBS", "2")
-    env["RUSTUP_TOOLCHAIN"] = SOLDR_TOOLCHAIN
+    env.setdefault(EnvKey.CARGO_BUILD_JOBS.value, "2")
+    env.setdefault(EnvKey.SOLDR_JOBS.value, "2")
+    env.set_key(EnvKey.RUSTUP_TOOLCHAIN, SOLDR_TOOLCHAIN)
     return MappingProxyType(env)
 
 
@@ -244,15 +251,20 @@ def with_toolchain_shims(
 ) -> MappingProxyType[str, str]:
     """Route Cargo through Soldr while exposing its pinned real rustc to probes."""
 
-    env = dict(base)
     shim_dir = shim_dir.resolve()
     rustc = rustc.resolve()
-    env["PATH"] = (
-        f"{rustc.parent}{os.pathsep}{shim_dir}{os.pathsep}{env.get('PATH', '')}"
-    )
     suffix = ".exe" if is_windows_host() else ""
-    env["CARGO"] = str(shim_dir / f"cargo{suffix}")
-    env["RUSTC"] = str(rustc)
+    env = _env.child_env(
+        base,
+        values={
+            EnvKey.PATH: (
+                f"{rustc.parent}{os.pathsep}{shim_dir}{os.pathsep}"
+                f"{base.get(EnvKey.PATH.value, '')}"
+            ),
+            EnvKey.CARGO: str(shim_dir / f"cargo{suffix}"),
+            EnvKey.RUSTC: str(rustc),
+        },
+    )
     return MappingProxyType(env)
 
 

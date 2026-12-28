@@ -52,10 +52,11 @@ def member(name: str) -> str:
 
 
 def python_spellable(name: str) -> bool:
-    """A class-body attribute with a leading `__` is name-mangled, so such a
-    key (e.g. cargo-llvm-cov's `__CARGO_LLVM_COV_*`) cannot be an EnvKey
-    member. Those stay Rust-only; Python code never reads them."""
-    return not name.startswith("__")
+    """A class-body attribute with a leading ``__`` (name-mangled, e.g.
+    cargo-llvm-cov's ``__CARGO_LLVM_COV_*``) or non-identifier characters
+    (e.g. Windows ``ProgramFiles(x86)``) cannot be an EnvKey member. Those
+    stay Rust-only; Python code never reads them."""
+    return not name.startswith("__") and name.replace("-", "_").isidentifier()
 
 
 def render(registry: dict) -> str:

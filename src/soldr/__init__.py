@@ -1970,7 +1970,7 @@ def _stage_bundle_bins(
             # A bin retargeted to musl is a cross build: the host interpreter
             # would make soldr treat PyO3 as caller-configured instead of
             # planning the abi3 no-Python build.
-            entry_env = {k: v for k, v in env.items() if k != "PYO3_PYTHON"}
+            entry_env = _env.child_env(env, remove=(EnvKey.PYO3_PYTHON,))
         with _hold_build_lease(entry_env):
             return helper.build_bundle_bin(entry, command, entry_env)
 

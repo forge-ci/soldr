@@ -16,8 +16,8 @@
 //! payload consumed by `setup-soldr`.
 
 use serde::Serialize;
-use serde_json::{json, Value};
 use std::ffi::OsStr;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -102,7 +102,88 @@ pub(crate) struct DoctorOutput {
 pub(crate) struct ProbeResult {
     pub name: String,
     pub ok: bool,
-    pub details: Value,
+    pub details: ProbeDetails,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(untagged)]
+pub(crate) enum ProbeDetails {
+    Skipped {
+        skipped: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rustc: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        toolchain_root: Option<String>,
+    },
+    ToolchainInstall {
+        toolchain_root: String,
+        defects: Vec<crate::core::toolchain_verify::ToolchainDefect>,
+    },
+    MuslCcFound {
+        musl_cc: String,
+        tool: &'static str,
+        version: String,
+    },
+    MuslCcMissing {
+        found: bool,
+        searched: [&'static str; 2],
+    },
+    SharedTargetWarning {
+        target_dir: String,
+        fingerprint_dirs_found: usize,
+        would_warn: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'static str>,
+    },
+    CargoShadowingMissing {
+        cargo_on_path: Option<String>,
+        found: bool,
+    },
+    CargoShadowingFound {
+        cargo_on_path: String,
+        classification: &'static str,
+        honors_rust_toolchain_toml: bool,
+        would_warn: bool,
+    },
+    RustlibIntegrity {
+        toolchain_root: String,
+        rustlib_root: String,
+        installed_targets: Vec<String>,
+        targets: Vec<RustlibTargetReport>,
+        corrupted_targets: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        repair_commands: Option<Vec<String>>,
+    },
+}
+
+#[derive(Serialize, Debug)]
+pub(crate) struct RustlibTargetReport {
+    pub triple: String,
+    pub lib_dir: String,
+    pub status: &'static str,
+    pub ok: bool,
+}
+
+impl ProbeDetails {
+    fn skipped(skipped: &'static str) -> Self {
+        Self::Skipped {
+            skipped,
+            rustc: None,
+            reason: None,
+            toolchain_root: None,
+        }
+    }
+}
+
+impl fmt::Display for ProbeDetails {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match serde_json::to_string(self) {
+            Ok(rendered) => f.write_str(&rendered),
+            Err(_) => fmt::Debug::fmt(self, f),
+        }
+    }
 }
 
 /// Probe name for `musl-gcc` / `musl-clang` detection (ports
@@ -135,7 +216,7 @@ pub(crate) fn probe_toolchain_install() -> ProbeResult {
         None => ProbeResult {
             name: PROBE_TOOLCHAIN_INSTALL.to_string(),
             ok: true,
-            details: json!({ "skipped": "no-rustc" }),
+            details: ProbeDetails::skipped("no-rustc"),
         },
     }
 }
@@ -146,10 +227,10 @@ pub(crate) fn probe_toolchain_install_at(toolchain_root: &Path) -> ProbeResult {
     ProbeResult {
         name: PROBE_TOOLCHAIN_INSTALL.to_string(),
         ok: defects.is_empty(),
-        details: json!({
-            "toolchain_root": toolchain_root.display().to_string(),
-            "defects": defects,
-        }),
+        details: ProbeDetails::ToolchainInstall {
+            toolchain_root: toolchain_root.display().to_string(),
+            defects,
+        },
     }
 }
 
@@ -162,7 +243,7 @@ pub(crate) fn probe_musl_cc(host: &HostInfo) -> ProbeResult {
         return ProbeResult {
             name: PROBE_MUSL_CC.to_string(),
             ok: true,
-            details: json!({ "skipped": "not-linux" }),
+            details: ProbeDetails::skipped("not-linux"),
         };
     }
 
@@ -173,11 +254,11 @@ pub(crate) fn probe_musl_cc(host: &HostInfo) -> ProbeResult {
             return ProbeResult {
                 name: PROBE_MUSL_CC.to_string(),
                 ok: true,
-                details: json!({
-                    "musl_cc": found.display().to_string(),
-                    "tool": cmd,
-                    "version": version,
-                }),
+                details: ProbeDetails::MuslCcFound {
+                    musl_cc: found.display().to_string(),
+                    tool: cmd,
+                    version,
+                },
             };
         }
     }
@@ -189,10 +270,10 @@ pub(crate) fn probe_musl_cc(host: &HostInfo) -> ProbeResult {
     ProbeResult {
         name: PROBE_MUSL_CC.to_string(),
         ok: true,
-        details: json!({
-            "found": false,
-            "searched": candidates,
-        }),
+        details: ProbeDetails::MuslCcMissing {
+            found: false,
+            searched: candidates,
+        },
     }
 }
 
@@ -219,12 +300,12 @@ fn probe_target_dir(target_dir: PathBuf) -> ProbeResult {
         return ProbeResult {
             name: PROBE_SHARED_TARGET_WARNING.to_string(),
             ok: true,
-            details: json!({
-                "target_dir": target_dir.display().to_string(),
-                "fingerprint_dirs_found": 0,
-                "would_warn": false,
-                "reason": "no-target-dir",
-            }),
+            details: ProbeDetails::SharedTargetWarning {
+                target_dir: target_dir.display().to_string(),
+                fingerprint_dirs_found: 0,
+                would_warn: false,
+                reason: Some("no-target-dir"),
+            },
         };
     }
 
@@ -235,11 +316,12 @@ fn probe_target_dir(target_dir: PathBuf) -> ProbeResult {
     ProbeResult {
         name: PROBE_SHARED_TARGET_WARNING.to_string(),
         ok: true,
-        details: json!({
-            "target_dir": target_dir.display().to_string(),
-            "fingerprint_dirs_found": fingerprint_dirs_found,
-            "would_warn": would_warn,
-        }),
+        details: ProbeDetails::SharedTargetWarning {
+            target_dir: target_dir.display().to_string(),
+            fingerprint_dirs_found,
+            would_warn,
+            reason: None,
+        },
     }
 }
 
@@ -256,22 +338,22 @@ pub(crate) fn probe_cargo_on_path_shadowing() -> ProbeResult {
         return ProbeResult {
             name: PROBE_CARGO_ON_PATH_SHADOWING.to_string(),
             ok: true,
-            details: json!({
-                "cargo_on_path": null,
-                "found": false,
-            }),
+            details: ProbeDetails::CargoShadowingMissing {
+                cargo_on_path: None,
+                found: false,
+            },
         };
     };
     let warning = crate::cargo_path_check::warning_for(&finding);
     ProbeResult {
         name: PROBE_CARGO_ON_PATH_SHADOWING.to_string(),
         ok: true,
-        details: json!({
-            "cargo_on_path": finding.resolved.display().to_string(),
-            "classification": finding.classification.label(),
-            "honors_rust_toolchain_toml": finding.honors_rust_toolchain_toml,
-            "would_warn": warning.is_some(),
-        }),
+        details: ProbeDetails::CargoShadowingFound {
+            cargo_on_path: finding.resolved.display().to_string(),
+            classification: finding.classification.label(),
+            honors_rust_toolchain_toml: finding.honors_rust_toolchain_toml,
+            would_warn: warning.is_some(),
+        },
     }
 }
 
@@ -303,10 +385,12 @@ pub(crate) fn probe_rustlib_integrity() -> ProbeResult {
             return ProbeResult {
                 name: PROBE_RUSTLIB_INTEGRITY.to_string(),
                 ok: true,
-                details: json!({
-                    "skipped": "no-rustc",
-                    "reason": err.to_string(),
-                }),
+                details: ProbeDetails::Skipped {
+                    skipped: "no-rustc",
+                    rustc: None,
+                    reason: Some(err.to_string()),
+                    toolchain_root: None,
+                },
             };
         }
     };
@@ -316,11 +400,12 @@ pub(crate) fn probe_rustlib_integrity() -> ProbeResult {
             return ProbeResult {
                 name: PROBE_RUSTLIB_INTEGRITY.to_string(),
                 ok: true,
-                details: json!({
-                    "skipped": "rustc-sysroot-failed",
-                    "rustc": rustc.display().to_string(),
-                    "reason": reason,
-                }),
+                details: ProbeDetails::Skipped {
+                    skipped: "rustc-sysroot-failed",
+                    rustc: Some(rustc.display().to_string()),
+                    reason: Some(reason),
+                    toolchain_root: None,
+                },
             };
         }
     };
@@ -331,17 +416,18 @@ pub(crate) fn probe_rustlib_integrity() -> ProbeResult {
             return ProbeResult {
                 name: PROBE_RUSTLIB_INTEGRITY.to_string(),
                 ok: true,
-                details: json!({
-                    "skipped": "rustup-list-failed",
-                    "reason": err.to_string(),
-                    "toolchain_root": toolchain_root.display().to_string(),
-                }),
+                details: ProbeDetails::Skipped {
+                    skipped: "rustup-list-failed",
+                    rustc: None,
+                    reason: Some(err.to_string()),
+                    toolchain_root: Some(toolchain_root.display().to_string()),
+                },
             };
         }
     };
 
     let rustlib_root = toolchain_root.join("lib").join("rustlib");
-    let mut targets_report: Vec<Value> = Vec::with_capacity(installed.len());
+    let mut targets_report: Vec<RustlibTargetReport> = Vec::with_capacity(installed.len());
     let mut corrupted: Vec<String> = Vec::new();
     for target in &installed {
         let lib_dir = rustlib_root.join(target).join("lib");
@@ -350,38 +436,35 @@ pub(crate) fn probe_rustlib_integrity() -> ProbeResult {
         if !ok {
             corrupted.push(target.clone());
         }
-        targets_report.push(json!({
-            "triple": target,
-            "lib_dir": lib_dir.display().to_string(),
-            "status": status.label(),
-            "ok": ok,
-        }));
+        targets_report.push(RustlibTargetReport {
+            triple: target.clone(),
+            lib_dir: lib_dir.display().to_string(),
+            status: status.label(),
+            ok,
+        });
     }
 
     let ok = corrupted.is_empty();
-    let mut details = json!({
-        "toolchain_root": toolchain_root.display().to_string(),
-        "rustlib_root": rustlib_root.display().to_string(),
-        "installed_targets": installed,
-        "targets": targets_report,
-        "corrupted_targets": corrupted.clone(),
-    });
-    if !corrupted.is_empty() {
-        let commands: Vec<String> = corrupted
+    let repair_commands = (!corrupted.is_empty()).then(|| {
+        corrupted
             .iter()
             .map(|t| {
                 format!("rustup component remove rust-std --target {t} && rustup target add {t}")
             })
-            .collect();
-        if let Some(obj) = details.as_object_mut() {
-            obj.insert("repair_commands".to_string(), json!(commands));
-        }
-    }
+            .collect()
+    });
 
     ProbeResult {
         name: PROBE_RUSTLIB_INTEGRITY.to_string(),
         ok,
-        details,
+        details: ProbeDetails::RustlibIntegrity {
+            toolchain_root: toolchain_root.display().to_string(),
+            rustlib_root: rustlib_root.display().to_string(),
+            installed_targets: installed,
+            targets: targets_report,
+            corrupted_targets: corrupted,
+            repair_commands,
+        },
     }
 }
 
@@ -610,9 +693,14 @@ mod target_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn details_json(probe: &ProbeResult) -> Value {
+        serde_json::to_value(&probe.details).expect("serialize probe details")
+    }
 
     fn tempdir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -663,10 +751,11 @@ mod tests {
             libc: "darwin".to_string(),
         };
         let probe = probe_musl_cc(&host);
+        let details = details_json(&probe);
         assert_eq!(probe.name, PROBE_MUSL_CC);
         assert!(probe.ok, "non-linux probe should report ok=true");
         assert_eq!(
-            probe.details["skipped"],
+            details["skipped"],
             Value::from("not-linux"),
             "non-linux probe should report skipped=not-linux: {}",
             probe.details
@@ -686,15 +775,16 @@ mod tests {
             libc: "gnu".to_string(),
         };
         let probe = probe_musl_cc(&host);
+        let details = details_json(&probe);
         assert_eq!(probe.name, PROBE_MUSL_CC);
         assert!(probe.ok);
         assert!(
-            probe.details.get("skipped").is_none(),
+            details.get("skipped").is_none(),
             "linux probe must NOT be skipped: {}",
             probe.details
         );
-        let has_musl_cc = probe.details.get("musl_cc").is_some();
-        let has_found_false = probe.details.get("found").and_then(Value::as_bool) == Some(false);
+        let has_musl_cc = details.get("musl_cc").is_some();
+        let has_found_false = details.get("found").and_then(Value::as_bool) == Some(false);
         assert!(
             has_musl_cc || has_found_false,
             "linux probe must report either a found musl-cc or found=false: {}",
@@ -706,11 +796,12 @@ mod tests {
     fn probe_shared_target_warning_reports_no_target_dir() {
         let dir = tempdir("no-target");
         let probe = probe_shared_target_warning(&dir);
+        let details = details_json(&probe);
         assert_eq!(probe.name, PROBE_SHARED_TARGET_WARNING);
         assert!(probe.ok);
-        assert_eq!(probe.details["would_warn"], Value::from(false));
-        assert_eq!(probe.details["fingerprint_dirs_found"], Value::from(0));
-        assert_eq!(probe.details["reason"], Value::from("no-target-dir"));
+        assert_eq!(details["would_warn"], Value::from(false));
+        assert_eq!(details["fingerprint_dirs_found"], Value::from(0));
+        assert_eq!(details["reason"], Value::from("no-target-dir"));
     }
 
     #[test]
@@ -719,9 +810,10 @@ mod tests {
         // Empty target/ dir — exists but has no `.fingerprint/`.
         fs::create_dir_all(dir.join("target")).expect("mkdir target");
         let probe = probe_shared_target_warning(&dir);
+        let details = details_json(&probe);
         assert!(probe.ok);
-        assert_eq!(probe.details["would_warn"], Value::from(false));
-        assert_eq!(probe.details["fingerprint_dirs_found"], Value::from(0));
+        assert_eq!(details["would_warn"], Value::from(false));
+        assert_eq!(details["fingerprint_dirs_found"], Value::from(0));
     }
 
     #[test]
@@ -739,15 +831,13 @@ mod tests {
         .expect("seed fingerprint entry");
 
         let probe = probe_shared_target_warning(&dir);
+        let details = details_json(&probe);
         assert!(probe.ok);
-        assert_eq!(probe.details["would_warn"], Value::from(true));
+        assert_eq!(details["would_warn"], Value::from(true));
         assert!(
-            probe.details["fingerprint_dirs_found"]
-                .as_u64()
-                .unwrap_or(0)
-                >= 1,
+            details["fingerprint_dirs_found"].as_u64().unwrap_or(0) >= 1,
             "expected at least 1 fingerprint dir, got {}",
-            probe.details["fingerprint_dirs_found"]
+            details["fingerprint_dirs_found"]
         );
     }
 
@@ -826,12 +916,17 @@ mod tests {
                 ProbeResult {
                     name: PROBE_MUSL_CC.to_string(),
                     ok: true,
-                    details: json!({"skipped": "not-linux"}),
+                    details: ProbeDetails::skipped("not-linux"),
                 },
                 ProbeResult {
                     name: PROBE_SHARED_TARGET_WARNING.to_string(),
                     ok: true,
-                    details: json!({"would_warn": false, "fingerprint_dirs_found": 0}),
+                    details: ProbeDetails::SharedTargetWarning {
+                        target_dir: String::new(),
+                        fingerprint_dirs_found: 0,
+                        would_warn: false,
+                        reason: None,
+                    },
                 },
             ],
             elapsed_ms: 7,
@@ -860,8 +955,9 @@ mod tests {
         // One manifest present: rustup's records are in use in this tree.
         std::fs::write(rustlib.join("manifest-rustc-x"), "").unwrap();
         let result = probe_toolchain_install_at(&dir);
+        let details = details_json(&result);
         assert!(!result.ok);
-        let defects = result.details["defects"].as_array().expect("defects");
+        let defects = details["defects"].as_array().expect("defects");
         assert!(defects.iter().any(|defect| {
             defect["kind"] == "missing_manifest"
                 && defect["component"] == "rust-std-wasm32-unknown-unknown"
