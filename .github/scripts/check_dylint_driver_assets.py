@@ -57,13 +57,19 @@ import re
 import sys
 from dataclasses import dataclass
 
+_SCRIPT_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
 # Reuse the catalogue client and the transport validator rather than writing a
 # second one (the soldr#2740/#2741 "N implementations of one idea" rule): a
 # divergent copy could accept a row the runtime rejects, which would make this
-# guard worse than nothing. Resolvable because Python puts a script's own
-# directory on sys.path, which is how the sibling scripts here import it too.
-from catalogue_http import toolchain_origins
-from toolchain_asset_query import (
+# guard worse than nothing. Adding `_SCRIPT_DIR` explicitly also keeps this
+# script working under `python -I` isolated mode.
+from catalogue_http import (  # noqa: E402  # pylint: disable=wrong-import-position
+    toolchain_origins,
+)
+from toolchain_asset_query import (  # noqa: E402  # pylint: disable=wrong-import-position
     NetworkFetchError,
     decode_json,
     fetch_bytes,

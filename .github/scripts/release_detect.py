@@ -44,22 +44,22 @@ import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from release_completeness import (
-    PYPI_PROJECT,
-    expected_github_assets,
-    fetch_json,
-    included_triples,
-)
-
-# Dependency-free typed Git client also works when invoked by absolute path.
+# Dependency-free typed Git client and sibling modules also work under `python -I`.
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
-for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
+
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     GitRemoteClient,
     RefSpec,
     RemoteName,
+)
+from release_completeness import (  # noqa: E402  # pylint: disable=wrong-import-position
+    PYPI_PROJECT,
+    expected_github_assets,
+    fetch_json,
+    included_triples,
 )
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position

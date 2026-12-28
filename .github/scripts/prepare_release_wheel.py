@@ -16,10 +16,24 @@ from collections.abc import Sequence
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from release_artifacts import binary_suffix, normalized_release_version
-from release_completeness import PYPI_PROJECT, REPO_ROOT, WHEEL_TAGS, wheel_filename
+for _p in (
+    Path(__file__).resolve().parent,
+    Path(__file__).resolve().parents[2] / "src",
+):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
+    binary_suffix,
+    normalized_release_version,
+)
+from release_completeness import (  # noqa: E402  # pylint: disable=wrong-import-position
+    PYPI_PROJECT,
+    REPO_ROOT,
+    WHEEL_TAGS,
+    wheel_filename,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 

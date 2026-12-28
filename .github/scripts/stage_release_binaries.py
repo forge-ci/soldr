@@ -60,10 +60,18 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from release_artifacts import binary_suffix
+# Ensure sibling and source-relative imports resolve under `python -I` too.
+for _p in (
+    Path(__file__).resolve().parent,
+    Path(__file__).resolve().parents[2] / "src",
+):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
+    binary_suffix,
+)
+
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position

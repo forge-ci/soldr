@@ -21,7 +21,17 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator, TypeGuard, TypeVar
 from urllib.parse import urlsplit
 
-from catalogue_http import (
+# Ensure sibling and source-relative imports resolve under `python -I` too.
+for _p in (
+    Path(__file__).resolve().parent,
+    Path(__file__).resolve().parents[2] / "src",
+):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+# pylint: disable-next=wrong-import-position,wrong-import-order
+from _ci_domain import is_windows_host  # noqa: E402
+from catalogue_http import (  # noqa: E402  # pylint: disable=wrong-import-position
     OriginFetchError,
     display_url,
     is_failover_error,
@@ -30,12 +40,6 @@ from catalogue_http import (
     validate_https_url,
     with_origin_failover,
 )
-
-# Use regular-file capture without an installed Python dependency.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-# pylint: disable-next=wrong-import-position,wrong-import-order
-from _ci_domain import is_windows_host  # noqa: E402
 
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position

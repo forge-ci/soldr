@@ -21,8 +21,18 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from catalogue_http import display_url, open_url, validate_https_url
-from toolchain_asset_query import resolve_metadata
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from catalogue_http import (  # noqa: E402  # pylint: disable=wrong-import-position
+    display_url,
+    open_url,
+    validate_https_url,
+)
+from toolchain_asset_query import (  # noqa: E402  # pylint: disable=wrong-import-position
+    resolve_metadata,
+)
 
 DOWNLOAD_ATTEMPTS = 5
 RETRY_BASE_DELAY_SECS = 1.0

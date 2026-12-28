@@ -4,19 +4,21 @@
 
 from __future__ import annotations
 
+import atexit
 import importlib
 import importlib.util
 import json
 import re
+import shutil
 import sys
 import tempfile
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol, cast
 
 _BOOT_ROOT = Path(__file__).resolve().parents[2]
@@ -24,17 +26,191 @@ for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
-    GitClient,
-    GitError,
-    GitOptions,
-    OptionalLocks,
-    RepoRelPath,
-    Revision,
-)
-
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
+
+
+class _GitCommitLike(Protocol):
+    value: str
+
+
+class _GitClientLike(Protocol):
+    def show_text(self, rev: object, path: object) -> str | None: ...
+
+    def merge_base(self, base: object, head: object) -> _GitCommitLike: ...
+
+
+class _GitClientFactory(Protocol):
+    def __call__(self, repo: Path, options: object) -> _GitClientLike: ...
+
+    def for_attestation(self, repo: Path) -> _GitClientLike: ...
+
+
+class _GitOptionsFactory(Protocol):
+    def __call__(self, *, locks: object) -> object: ...
+
+
+class _OptionalLocksLike(Protocol):
+    GIT_DEFAULT: object
+
+
+class _StrWrapperFactory(Protocol):
+    def __call__(self, value: str) -> object: ...
+
+
+class _ToolsModule(Protocol):
+    GitClient: _GitClientFactory
+    GitError: type[Exception]
+    GitOptions: _GitOptionsFactory
+    OptionalLocks: _OptionalLocksLike
+    RepoRelPath: _StrWrapperFactory
+    Revision: _StrWrapperFactory
+
+
+@dataclass(frozen=True)
+class _ToolsBootstrapKey:
+    repo: Path
+    base: str
+
+
+_BOOTSTRAPPED_TOOLS: set[_ToolsBootstrapKey] = set()
+
+
+def _ci_lint_git(repo: Path, *args: str) -> str | None:
+    """Run a read-only git query via pinned `ci_lint` when minimal isolated
+    staging (`remote_gate_verify.py` under `python -I`) omitted `ci/_tools`."""
+    try:
+        attest = importlib.import_module("ci_lint.attestations")
+    except ModuleNotFoundError:
+        return None
+    git_fn = cast(
+        Callable[..., str | None] | None,
+        getattr(attest, "_git", None),
+    )
+    if git_fn is None:
+        return None
+    return git_fn(repo, "-c", "safe.directory=*", "--no-optional-locks", *args)
+
+
+def _is_safe_bootstrap_rel(rel: str) -> bool:
+    if not rel or rel.startswith("/") or "\\" in rel:
+        return False
+    parts = PurePosixPath(rel).parts
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    if rel == "src/soldr/_async_process.py":
+        return True
+    return rel.startswith("ci/_tools/") and rel.endswith(".py")
+
+
+def _extend_soldr_package_path(extra_soldr_dir: Path) -> None:
+    soldr_mod = sys.modules.get("soldr")
+    if soldr_mod is None or not extra_soldr_dir.is_dir():
+        return
+    raw_path: object = getattr(soldr_mod, "__path__", None)
+    if isinstance(raw_path, list):
+        pkg_path = cast(list[str], raw_path)
+        extra = str(extra_soldr_dir)
+        if extra not in pkg_path:
+            pkg_path.append(extra)
+
+
+def _ensure_trusted_tools(repo: Path, base: str) -> _ToolsModule | None:
+    """Import `ci/_tools`, bootstrapping strictly from the trusted `<base>` Git
+    tree when isolated staging omitted `ci/_tools` or `src/soldr/_async_process.py`.
+
+    Never reads from the untrusted PR working tree (`Path.cwd()`).
+    """
+    try:
+        return cast(_ToolsModule, importlib.import_module("_tools"))
+    except ModuleNotFoundError:
+        pass
+
+    cache_key = _ToolsBootstrapKey(repo=repo.resolve(), base=base)
+    if cache_key in _BOOTSTRAPPED_TOOLS:
+        return None
+    _BOOTSTRAPPED_TOOLS.add(cache_key)
+
+    listing = _ci_lint_git(
+        repo,
+        "ls-tree",
+        "-r",
+        "--name-only",
+        base,
+        "--",
+        "ci/_tools",
+        "src/soldr/_async_process.py",
+    )
+    if not listing:
+        return None
+
+    rel_paths = [
+        line.strip()
+        for line in listing.splitlines()
+        if _is_safe_bootstrap_rel(line.strip())
+    ]
+    if not any(rel.startswith("ci/_tools/") for rel in rel_paths):
+        return None
+
+    stage_dir = Path(tempfile.mkdtemp(prefix="soldr-owner-tools-"))
+    atexit.register(shutil.rmtree, stage_dir, True)
+    for rel in rel_paths:
+        blob = _ci_lint_git(repo, "show", f"{base}:{rel}")
+        if blob is None:
+            return None
+        dest = stage_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(blob, encoding="utf-8")
+
+    for entry in (stage_dir / "src", stage_dir / "ci"):
+        if entry.is_dir() and str(entry) not in sys.path:
+            sys.path.insert(0, str(entry))
+    _extend_soldr_package_path(stage_dir / "src" / "soldr")
+    importlib.invalidate_caches()
+    try:
+        return cast(_ToolsModule, importlib.import_module("_tools"))
+    except ModuleNotFoundError:
+        return None
+
+
+def _git_show_text(
+    repo: Path,
+    rev: str,
+    rel_path: str,
+    *,
+    base: str,
+    attestation: bool = True,
+) -> str | None:
+    tools = _ensure_trusted_tools(repo, base)
+    if tools is not None:
+        client = (
+            tools.GitClient.for_attestation(repo)
+            if attestation
+            else tools.GitClient(
+                repo, tools.GitOptions(locks=tools.OptionalLocks.GIT_DEFAULT)
+            )
+        )
+        try:
+            return client.show_text(tools.Revision(rev), tools.RepoRelPath(rel_path))
+        except (tools.GitError, ValueError, OSError):
+            return None
+    return _ci_lint_git(repo, "show", f"{rev}:{rel_path}")
+
+
+def _git_merge_base(repo: Path, base: str, head: str) -> str:
+    tools = _ensure_trusted_tools(repo, base)
+    if tools is not None:
+        try:
+            return (
+                tools.GitClient.for_attestation(repo)
+                .merge_base(tools.Revision(base), tools.Revision(head))
+                .value
+            )
+        except (tools.GitError, ValueError, OSError):
+            return ""
+    raw = _ci_lint_git(repo, "merge-base", base, head)
+    return raw.strip() if raw else ""
+
 
 STDLIB_PYTHON_FLOOR = (3, 11)
 WARNING = "UNATTESTED: running hosted soldr lint"
@@ -304,6 +480,7 @@ def load_rust_attestation(
     `<base>:ci/rust_attestation.py`, and degrade fail-closed to full Rust
     gates if unavailable (soldr#5556). Never reads the untrusted PR worktree.
     """
+    _ensure_trusted_tools(repo, base)
     root = (
         script_root if script_root is not None else Path(__file__).resolve().parents[2]
     )
@@ -315,12 +492,7 @@ def load_rust_attestation(
                 source=RustAttestationLoadSource.STAGED_CHECKOUT,
                 module=loaded,
             )
-    try:
-        blob_text = GitClient.for_attestation(repo).show_text(
-            Revision(base), RepoRelPath("ci/rust_attestation.py")
-        )
-    except (GitError, ValueError, OSError):
-        return LoadedRustAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
+    blob_text = _git_show_text(repo, base, "ci/rust_attestation.py", base=base)
     if blob_text:
         with tempfile.TemporaryDirectory(prefix="soldr-owner-attest-") as tmpdir:
             blob_path = Path(tmpdir) / "rust_attestation.py"
@@ -386,6 +558,7 @@ def load_python_test_attestation(
     repo: Path, base: str, *, script_root: Path | None = None
 ) -> LoadedPythonTestAttestation:
     """Load `ci/python_test_attestation.py` strictly from trusted staged/base sources."""
+    _ensure_trusted_tools(repo, base)
     root = (
         script_root if script_root is not None else Path(__file__).resolve().parents[2]
     )
@@ -399,12 +572,7 @@ def load_python_test_attestation(
                 source=RustAttestationLoadSource.STAGED_CHECKOUT,
                 module=loaded,
             )
-    try:
-        blob_text = GitClient.for_attestation(repo).show_text(
-            Revision(base), RepoRelPath("ci/python_test_attestation.py")
-        )
-    except (GitError, ValueError, OSError):
-        return LoadedPythonTestAttestation(source=RustAttestationLoadSource.UNAVAILABLE)
+    blob_text = _git_show_text(repo, base, "ci/python_test_attestation.py", base=base)
     if blob_text:
         with tempfile.TemporaryDirectory(prefix="soldr-owner-pytest-") as tmpdir:
             blob_path = Path(tmpdir) / "python_test_attestation.py"
@@ -432,14 +600,7 @@ def _resolve_local_base_anchor(
 ) -> object | None:
     if rust_attest is None or not hasattr(rust_attest, "verify_base_trust"):
         return None
-    try:
-        merge_base = (
-            GitClient.for_attestation(repo)
-            .merge_base(Revision(base), Revision(head))
-            .value
-        )
-    except (GitError, ValueError, OSError):
-        merge_base = ""
+    merge_base = _git_merge_base(repo, base, head)
     if len(merge_base) != 40:
         return None
     rules = rust_attest.load_rust_lane_rules(repo, rev=base)
@@ -702,13 +863,11 @@ def verify_external_pr(
 
 
 def _declared_rust_targets(repo: Path, base: str, head: str) -> tuple[str, ...]:
-    git = GitClient(repo, GitOptions(locks=OptionalLocks.GIT_DEFAULT))
     targets: set[str] = set()
     for rev in (base, head):
-        try:
-            manifest_text = git.show_text(Revision(rev), RepoRelPath("Cargo.toml"))
-        except (GitError, ValueError) as exc:
-            raise ValueError(f"cannot read the Rust lint targets at {rev}") from exc
+        manifest_text = _git_show_text(
+            repo, rev, "Cargo.toml", base=base, attestation=False
+        )
         if manifest_text is None:
             raise ValueError(f"cannot read the Rust lint targets at {rev}")
         declared = tomllib.loads(manifest_text)["workspace"]["metadata"]["soldr"][
@@ -1048,7 +1207,11 @@ def _write_verification_outputs(
             output.write(f"reason={reason_out}\n")
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    if len(args) == 1 and args[0] in ("-h", "--help"):
+        print((__doc__ or "verify_owner_attestation.py").strip())
+        return 0
     if sys.version_info < STDLIB_PYTHON_FLOOR:
         raise SystemExit("owner attestation verification requires Python 3.11+")
     base_sha = _env.require(EnvKey.BASE_SHA)

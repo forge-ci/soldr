@@ -18,7 +18,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from release_artifacts import normalized_release_version
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
+    normalized_release_version,
+)
 
 ALPINE_IMAGE = "alpine:3.20"
 ALPINE_SMOKE = r"""apk add --no-cache python3 py3-pip

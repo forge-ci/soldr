@@ -18,11 +18,16 @@ from enum import Enum
 from pathlib import Path
 from typing import Protocol, cast
 
-import local_gate
-import proof_v3_pilot
-import python_test_attestation
-import rust_attestation
-from _tools import (
+_BOOT_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import local_gate  # noqa: E402  # pylint: disable=wrong-import-position
+import proof_v3_pilot  # noqa: E402  # pylint: disable=wrong-import-position
+import python_test_attestation  # noqa: E402  # pylint: disable=wrong-import-position
+import rust_attestation  # noqa: E402  # pylint: disable=wrong-import-position
+from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     GitClient,
     GitError,
     GitRemoteClient,
@@ -30,9 +35,11 @@ from _tools import (
     RemoteName,
     Revision,
 )
-from push_rust_lint import LintTool, run_rust_lint
+from push_rust_lint import (  # noqa: E402  # pylint: disable=wrong-import-position
+    LintTool,
+    run_rust_lint,
+)
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._process import (  # noqa: E402  # pylint: disable=wrong-import-position

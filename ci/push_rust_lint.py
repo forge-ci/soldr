@@ -22,13 +22,27 @@ from enum import Enum
 from pathlib import Path
 from typing import assert_never, cast
 
-from _tools import GitClient  # noqa: E402  # pylint: disable=wrong-import-position
-from crate_graph import changed_paths
-from cross_dylint import dylint_target_flags, reaches_rust_compile, skip_reason
-from lint_bootstrap_retention import use_bootstrap_root
-from local_gate import run_captured
+_BOOT_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from _tools import GitClient  # noqa: E402  # pylint: disable=wrong-import-position
+from crate_graph import (  # noqa: E402  # pylint: disable=wrong-import-position
+    changed_paths,
+)
+from cross_dylint import (  # noqa: E402  # pylint: disable=wrong-import-position
+    dylint_target_flags,
+    reaches_rust_compile,
+    skip_reason,
+)
+from lint_bootstrap_retention import (  # noqa: E402  # pylint: disable=wrong-import-position
+    use_bootstrap_root,
+)
+from local_gate import (  # noqa: E402  # pylint: disable=wrong-import-position
+    run_captured,
+)
+
 import soldr._env as _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 

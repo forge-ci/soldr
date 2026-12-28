@@ -37,16 +37,22 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from urllib.parse import urljoin
 
-from catalogue_http import (
+_BOOT_ROOT = Path(__file__).resolve().parents[2]
+for _p in (Path(__file__).resolve().parent, _BOOT_ROOT / "src"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from catalogue_http import (  # noqa: E402  # pylint: disable=wrong-import-position
     display_url,
     open_url,
     toolchain_origins,
     validate_https_url,
     with_origin_failover,
 )
-from release_artifacts import binary_suffix
+from release_artifacts import (  # noqa: E402  # pylint: disable=wrong-import-position
+    binary_suffix,
+)
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from soldr import _env  # noqa: E402  # pylint: disable=wrong-import-position
 from soldr._env import EnvKey  # noqa: E402  # pylint: disable=wrong-import-position
 

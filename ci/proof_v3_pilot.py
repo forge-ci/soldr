@@ -27,10 +27,13 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Protocol, cast
 
-import python_test_attestation
-import rust_attestation
+_BOOT_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_BOOT_ROOT / "src", _BOOT_ROOT / "ci"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import python_test_attestation  # noqa: E402  # pylint: disable=wrong-import-position
+import rust_attestation  # noqa: E402  # pylint: disable=wrong-import-position
 from _tools import (  # noqa: E402  # pylint: disable=wrong-import-position
     CommandTransport,
     CommitId,
