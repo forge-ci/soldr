@@ -147,3 +147,8 @@ def test_zccache_matrix_disables_verdict_short_circuit_and_incremental() -> None
     script = dylint_acceptance.BASH
     assert "export SOLDR_VERDICTS=off" in script
     assert "export CARGO_INCREMENTAL=0" in script
+    assert "export SOLDR_TARGET_BLOCK_FREE_GB=1" in script
+    assert (
+        "rm -rf /target/debug/deps /target/debug/build "
+        "/target/debug/incremental /target/debug/.fingerprint" in script
+    )

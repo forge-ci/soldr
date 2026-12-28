@@ -62,6 +62,9 @@ export CARGO_INCREMENTAL=0
 export CARGO_TERM_COLOR=always
 export RUST_BACKTRACE=1
 export SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS="${SOLDR_DAEMON_SPAWN_RETRY_BUDGET_MS:-120000}"
+# Shared 32 GiB runner Docker tmpfs can dip below the 5 GiB default threshold
+# when sibling jobs run concurrently; match _ci-target-run.yml's 1 GiB floor.
+export SOLDR_TARGET_BLOCK_FREE_GB=1
 
 report_memory_pressure() {
   # soldr#2781/#2817: this lane keeps dying to "compiler process was
