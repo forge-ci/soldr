@@ -515,11 +515,11 @@ async fn discover_stage_binaries(
     Ok(DiscoveryResult::Binaries(binaries))
 }
 
-struct BinaryExecContext {
-    runner_prefix: Vec<PathBuf>,
-    admission_env: Vec<(EnvKey, String)>,
-    capacity_root: String,
-    per_binary_threads: usize,
+pub(super) struct BinaryExecContext {
+    pub(super) runner_prefix: Vec<PathBuf>,
+    pub(super) admission_env: Vec<(EnvKey, String)>,
+    pub(super) capacity_root: String,
+    pub(super) per_binary_threads: usize,
 }
 
 fn run_single_unit_binary(
@@ -534,7 +534,7 @@ fn run_single_unit_binary(
     Ok(outcome)
 }
 
-fn build_unit_binary_command(
+pub(super) fn build_unit_binary_command(
     binary: &UnitTestBinary,
     ctx: &BinaryExecContext,
     libtest_args: &[String],
@@ -566,7 +566,11 @@ fn build_unit_binary_command(
     }
     command.env_remove_key(EnvKey::SoldrNextestTestMemoryCeilingBytes);
     crate::cargo_front_door::configure_cargo_child_for_timeout(&mut command);
-    command.env_key(EnvKey::SoldrInternalInheritProcessGroup, "1");
+    // Unit test binaries must NOT inherit SOLDR_INTERNAL_INHERIT_PROCESS_GROUP=1:
+    // tests inside `soldr_cli::ci_test::execute` spawn sibling child trees and
+    // assert that `configure_cargo_child_for_timeout` places each child in its
+    // own process group so cancellation reaps the sibling tree promptly.
+    command.env_remove_key(EnvKey::SoldrInternalInheritProcessGroup);
     command
 }
 

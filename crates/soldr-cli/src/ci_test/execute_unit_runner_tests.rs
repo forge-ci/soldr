@@ -296,3 +296,30 @@ async fn unit_lib_bins_and_unit_guards_run_concurrently_and_keep_no_fail_fast() 
     assert!(dir_path.join("alpha-started").is_file());
     assert!(dir_path.join("guards-started").is_file());
 }
+
+#[test]
+fn build_unit_binary_command_removes_inherit_process_group_env() {
+    let binary = fixture_binary(
+        UnitStageKind::LibBins,
+        "soldr_cli",
+        PathBuf::from("soldr_cli"),
+    );
+    let ctx = BinaryExecContext {
+        runner_prefix: Vec::new(),
+        admission_env: Vec::new(),
+        capacity_root: "/tmp/cap".into(),
+        per_binary_threads: 4,
+    };
+    let command = build_unit_binary_command(&binary, &ctx, &["--quiet".into()]);
+    let inherit_entry = command
+        .get_envs()
+        .find(|(k, _)| EnvKey::SoldrInternalInheritProcessGroup.matches(k));
+    assert_eq!(
+        inherit_entry,
+        Some((
+            std::ffi::OsStr::new(EnvKey::SoldrInternalInheritProcessGroup.name()),
+            None,
+        )),
+        "unit test binaries must have SOLDR_INTERNAL_INHERIT_PROCESS_GROUP explicitly removed"
+    );
+}
