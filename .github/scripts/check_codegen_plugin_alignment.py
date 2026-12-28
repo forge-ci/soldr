@@ -27,6 +27,9 @@ from enum import Enum
 from pathlib import Path
 from typing import NoReturn, cast
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+import soldr._cli_schemas as _cli_schemas  # noqa: E402  # pylint: disable=wrong-import-position
+
 STDLIB_PYTHON_FLOOR = (3, 10)
 if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner image
     sys.exit(
@@ -35,6 +38,10 @@ if sys.version_info < STDLIB_PYTHON_FLOOR:  # pragma: no cover - old runner imag
     )
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+BUILD_ACTIVITY_RE = re.compile(
+    r"(?:^\s*Compiling\s+\S+|^\s*Finished\s+`[^`]+`|driver_build_wall_seconds=)",
+    re.MULTILINE,
+)
 FORGE_LINE_RE = re.compile(
     r"soldr:\s*info:\s*codegen\s+backend=forge\s*"
     r"\([^,)]+,\s*(?P<host>[^,\s)]+),\s*rustc\s+(?P<commit>[0-9a-fA-F]+|unknown),\s*"
@@ -103,6 +110,8 @@ class CodegenAlignmentCheck:
     source: CodegenIdentity | None
     pinned_source: CodegenIdentity | None
     strict: bool = False
+    bootstrap_build_ran: bool = False
+    expect_receipt: bool = False
 
 
 @dataclass(frozen=True)
@@ -201,6 +210,43 @@ def _read_optional_text(path: Path | None) -> str | None:
         return None
 
 
+def _identity_from_codegen_receipt(
+    receipt: _cli_schemas.CodegenBackendReceipt, *, label: str
+) -> CodegenIdentity:
+    match receipt.backend:
+        case _cli_schemas.ResolvedCodegenBackend.FORGE:
+            backend = CodegenBackend.FORGE
+        case _cli_schemas.ResolvedCodegenBackend.LLVM:
+            backend = CodegenBackend.LLVM
+    return CodegenIdentity(
+        backend=backend,
+        plugin_sha256=receipt.plugin_sha256,
+        host=receipt.host,
+        rustc_commit=receipt.rustc_commit,
+        label=label,
+    )
+
+
+def parse_codegen_receipt_file(path: Path | None) -> CodegenIdentity | None:
+    """Parse a typed ``CiStageReport`` or standalone ``CodegenBackendReceipt`` file."""
+    raw_text = _read_optional_text(path)
+    if path is None or raw_text is None:
+        return None
+    label = str(path)
+    try:
+        report = _cli_schemas.decode_ci_stage_report_json(raw_text)
+        if report.codegen is None:
+            return None
+        return _identity_from_codegen_receipt(report.codegen, label=label)
+    except _cli_schemas.CliSchemaError:
+        pass
+    try:
+        standalone = _cli_schemas.decode_codegen_receipt_json(raw_text)
+        return _identity_from_codegen_receipt(standalone, label=label)
+    except _cli_schemas.CliSchemaError:
+        return None
+
+
 def parse_alignment_check(
     *,
     bootstrap_log: Path | None,
@@ -209,21 +255,20 @@ def parse_alignment_check(
     target: str | None,
     rustc_version_file: Path | None,
     strict: bool,
+    bootstrap_receipt: Path | None = None,
+    source_receipt: Path | None = None,
+    expect_receipt: bool = False,
 ) -> CodegenAlignmentCheck:
     """Eagerly read and parse all files into a frozen ``CodegenAlignmentCheck``."""
     bootstrap_text = _read_optional_text(bootstrap_log)
-    bootstrap = (
-        parse_codegen_log_text(bootstrap_text, label=str(bootstrap_log))
-        if bootstrap_text is not None
-        else None
-    )
+    bootstrap = parse_codegen_receipt_file(bootstrap_receipt)
+    if bootstrap is None and bootstrap_text is not None:
+        bootstrap = parse_codegen_log_text(bootstrap_text, label=str(bootstrap_log))
 
     source_text = _read_optional_text(source_log)
-    source = (
-        parse_codegen_log_text(source_text, label=str(source_log))
-        if source_text is not None
-        else None
-    )
+    source = parse_codegen_receipt_file(source_receipt)
+    if source is None and source_text is not None:
+        source = parse_codegen_log_text(source_text, label=str(source_log))
 
     rustc_text = _read_optional_text(rustc_version_file)
     rustc_id = parse_rustc_version_text(rustc_text) if rustc_text is not None else None
@@ -254,11 +299,21 @@ def parse_alignment_check(
             label=str(forge_pins),
         )
 
+    bootstrap_build_ran = bootstrap_receipt is not None or (
+        bootstrap_text is not None
+        and BUILD_ACTIVITY_RE.search(ANSI_RE.sub("", bootstrap_text)) is not None
+    )
+    effective_expect_receipt = (
+        expect_receipt or bootstrap_receipt is not None or source_receipt is not None
+    )
+
     return CodegenAlignmentCheck(
         bootstrap=bootstrap,
         source=source,
         pinned_source=pinned_source,
         strict=strict,
+        bootstrap_build_ran=bootstrap_build_ran,
+        expect_receipt=effective_expect_receipt,
     )
 
 
@@ -312,6 +367,21 @@ def evaluate_alignment(check: CodegenAlignmentCheck) -> AlignmentVerdict:
         )
 
     if check.bootstrap is None:
+        if check.expect_receipt or check.bootstrap_build_ran:
+            return AlignmentVerdict(
+                status=AlignmentStatus.MISSING_BOOTSTRAP,
+                exit_code=1,
+                headline=(
+                    "Forge codegen alignment check failed closed "
+                    "(missing bootstrap codegen proof)"
+                ),
+                detail=(
+                    "A bootstrap build ran or a codegen receipt was expected, "
+                    "but neither a typed CodegenBackendReceipt nor a "
+                    "`soldr: info: codegen backend=...` line proved bootstrap "
+                    "codegen alignment (#5748)."
+                ),
+            )
         return AlignmentVerdict(
             status=AlignmentStatus.MISSING_BOOTSTRAP,
             exit_code=0,
@@ -324,6 +394,20 @@ def evaluate_alignment(check: CodegenAlignmentCheck) -> AlignmentVerdict:
         )
 
     if effective_source is None:
+        if check.expect_receipt:
+            return AlignmentVerdict(
+                status=AlignmentStatus.MISSING_SOURCE,
+                exit_code=1,
+                headline=(
+                    "Forge codegen alignment check failed closed "
+                    "(missing source codegen proof)"
+                ),
+                detail=(
+                    "A typed codegen receipt was expected, but neither a "
+                    "`$source_soldr` receipt/log nor a matching `forge-pins.json` "
+                    "entry was available (#5748)."
+                ),
+            )
         return AlignmentVerdict(
             status=AlignmentStatus.MISSING_SOURCE,
             exit_code=0,
@@ -429,6 +513,23 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
+        "--bootstrap-receipt",
+        type=Path,
+        default=None,
+        help="typed CiStageReport or CodegenBackendReceipt JSON for bootstrap `soldr` (preferred over --bootstrap-log)",
+    )
+    parser.add_argument(
+        "--source-receipt",
+        type=Path,
+        default=None,
+        help="typed CiStageReport or CodegenBackendReceipt JSON for `$source_soldr` (preferred over --source-log)",
+    )
+    parser.add_argument(
+        "--expect-receipt",
+        action="store_true",
+        help="fail closed (exit 1) when expected bootstrap or source codegen proof is missing",
+    )
+    parser.add_argument(
         "--bootstrap-log",
         type=Path,
         default=None,
@@ -477,6 +578,9 @@ def main(argv: list[str] | None = None) -> int:
         target=args.target,
         rustc_version_file=args.rustc_version_file,
         strict=bool(args.strict),
+        bootstrap_receipt=args.bootstrap_receipt,
+        source_receipt=args.source_receipt,
+        expect_receipt=bool(args.expect_receipt),
     )
     verdict = evaluate_alignment(check)
 
@@ -487,9 +591,10 @@ def main(argv: list[str] | None = None) -> int:
             encoding="utf-8",
         )
 
-    if _is_drift(verdict.status):
-        annotation = "error" if check.strict else "warning"
-        print(f"::{annotation}::{verdict.headline}: {verdict.detail}")
+    if verdict.exit_code != 0:
+        print(f"::error::{verdict.headline}: {verdict.detail}")
+    elif _is_drift(verdict.status):
+        print(f"::warning::{verdict.headline}: {verdict.detail}")
     else:
         print(f"{verdict.headline}: {verdict.detail}")
     return verdict.exit_code

@@ -4,7 +4,7 @@
 //! builders.  CI may change how it schedules this DAG, but a host-validation
 //! invocation must continue to name the same compiler domains and stages.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 // Version 4 adds an explicit target, compile-only mode, and an archive path.
 // Unset Cargo/Soldr job limits remain JSON null: ci-test leaves them untouched
@@ -15,10 +15,13 @@ use serde::Serialize;
 // the plan carries the measurements it came from.
 pub(crate) const PLAN_SCHEMA_VERSION: u32 = 6;
 
+/// Schema version for typed `soldr ci-test --receipt-path` JSON receipts (#5753, #5748).
+pub(crate) const CI_STAGE_REPORT_SCHEMA_VERSION: u32 = 1;
+
 pub(crate) use crate::core::OutputFormat;
 
 /// Modular execution stage group for `soldr ci-test --stage <group>` (soldr#5688).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum CiTestStageGroup {
     Lint,
@@ -183,6 +186,150 @@ pub(crate) struct Invocation {
     pub(crate) skip_attested_lint: bool,
     pub(crate) stage: Option<CiTestStageGroup>,
     pub(crate) nextest_profile: NextestProfileMode,
+    pub(crate) receipt_path: Option<std::path::PathBuf>,
+}
+
+/// Canonical stage identifier recorded in `CiStageReport` (#5753, #5748).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum CiStageId {
+    Rustfmt,
+    LintCi,
+    CargoDenyBans,
+    CargoAudit,
+    CargoMachete,
+    Clippy,
+    DylintLibrary,
+    DylintCook,
+    DylintWorkspace,
+    DylintTest,
+    NextestCompile,
+    NextestArchive,
+    Nextest,
+    UnitLibBins,
+    UnitGuards,
+    UnitTests,
+    Unknown,
+}
+
+impl CiStageId {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 17] = [
+        Self::Rustfmt,
+        Self::LintCi,
+        Self::CargoDenyBans,
+        Self::CargoAudit,
+        Self::CargoMachete,
+        Self::Clippy,
+        Self::DylintLibrary,
+        Self::DylintCook,
+        Self::DylintWorkspace,
+        Self::DylintTest,
+        Self::NextestCompile,
+        Self::NextestArchive,
+        Self::Nextest,
+        Self::UnitLibBins,
+        Self::UnitGuards,
+        Self::UnitTests,
+        Self::Unknown,
+    ];
+
+    pub(crate) fn from_stage_name(name: &str) -> Self {
+        match name {
+            "rustfmt" => Self::Rustfmt,
+            "lint-ci" => Self::LintCi,
+            "cargo-deny-bans" => Self::CargoDenyBans,
+            "cargo-audit" => Self::CargoAudit,
+            "cargo-machete" => Self::CargoMachete,
+            "clippy" => Self::Clippy,
+            "dylint-workspace" => Self::DylintWorkspace,
+            "nextest-compile" => Self::NextestCompile,
+            "nextest-archive" => Self::NextestArchive,
+            "nextest" => Self::Nextest,
+            "unit-lib-bins" => Self::UnitLibBins,
+            "unit-guards" => Self::UnitGuards,
+            "unit-tests" => Self::UnitTests,
+            other if other.starts_with("dylint-library") => Self::DylintLibrary,
+            other if other.starts_with("dylint-cook") => Self::DylintCook,
+            other if other.starts_with("dylint-test") => Self::DylintTest,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Concrete codegen backend selected for a `soldr ci-test` run (#5753, #5748).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ResolvedCodegenBackend {
+    Forge,
+    Llvm,
+}
+
+impl ResolvedCodegenBackend {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 2] = [Self::Forge, Self::Llvm];
+}
+
+/// Concrete command discriminator emitted in `CiStageReport` (#5753, #5748).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum CiReceiptCommand {
+    CiTest,
+}
+
+/// Typed codegen backend receipt embedded in `CiStageReport` (#5753, #5748).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CodegenBackendReceipt {
+    pub(crate) backend: ResolvedCodegenBackend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plugin_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host: Option<crate::core::TargetSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rustc_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fallback_detail: Option<String>,
+}
+
+/// Typed zccache outcome counters embedded in `CiStageReport` (#5753, #5748).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ZccacheReceiptCounts {
+    pub(crate) hits: u64,
+    pub(crate) misses: u64,
+    pub(crate) errors: u64,
+    pub(crate) unknown: u64,
+    pub(crate) context_not_found: u64,
+}
+
+/// Typed per-stage execution outcome recorded in `CiStageReport` (#5753, #5748).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StageExecutionReceipt {
+    pub(crate) stage_id: CiStageId,
+    pub(crate) stage_name: String,
+    pub(crate) duration_ms: u64,
+    pub(crate) exit_code: i32,
+    pub(crate) zccache: ZccacheReceiptCounts,
+}
+
+/// Typed machine-readable receipt emitted by `soldr ci-test --receipt-path <PATH>`.
+///
+/// Mirrors `contracts/soldr-cli-json.v1.json` (`commands.ci-test-receipt`) so CI
+/// guards never need to scrape human stdout lines (#5753, #5748).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CiStageReport {
+    pub(crate) schema_version: u32,
+    pub(crate) command: CiReceiptCommand,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stage_group: Option<CiTestStageGroup>,
+    pub(crate) host_triple: crate::core::TargetSpec,
+    pub(crate) target_triple: crate::core::TargetSpec,
+    pub(crate) exit_code: i32,
+    pub(crate) total_duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) codegen: Option<CodegenBackendReceipt>,
+    pub(crate) zccache: ZccacheReceiptCounts,
+    pub(crate) duplicate_identities_count: u64,
+    pub(crate) stages: Vec<StageExecutionReceipt>,
 }
 
 #[derive(Debug, Serialize)]

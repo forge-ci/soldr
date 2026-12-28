@@ -7,9 +7,16 @@ pub(super) fn summarize_compiler_report(
     let contents = std::fs::read_to_string(path)?;
     let mut groups: BTreeMap<String, Vec<CompilerEvent>> = BTreeMap::new();
     let mut total_cache_outcomes = CacheOutcomeCounts::default();
+    let mut stage_cache_outcomes: BTreeMap<String, CacheOutcomeCounts> = BTreeMap::new();
     for line in contents.lines() {
         if let Ok(event) = serde_json::from_str::<CompilerEvent>(line) {
             total_cache_outcomes.record(event.cache_outcome);
+            if let Some(stage_name) = event.stage.as_deref() {
+                stage_cache_outcomes
+                    .entry(stage_name.to_string())
+                    .or_default()
+                    .record(event.cache_outcome);
+            }
             groups
                 .entry(event.identity.digest.clone())
                 .or_default()
@@ -53,6 +60,7 @@ pub(super) fn summarize_compiler_report(
         unique_identities: groups.len(),
         duplicate_executions,
         cache_outcomes: total_cache_outcomes,
+        stage_cache_outcomes,
         duplicates,
     })
 }
@@ -124,6 +132,7 @@ pub(super) struct CompilerRunReport {
     pub(super) unique_identities: usize,
     pub(super) duplicate_executions: usize,
     pub(super) cache_outcomes: CacheOutcomeCounts,
+    pub(super) stage_cache_outcomes: BTreeMap<String, CacheOutcomeCounts>,
     pub(super) duplicates: Vec<DuplicateCompilerIdentity>,
 }
 

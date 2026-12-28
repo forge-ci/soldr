@@ -83,6 +83,7 @@ pub(super) fn supervise_peer_chain_and_dylint<'a>(
         };
         if let Some(status) = peer_status {
             let completed = peer.take().expect("polled peer child exists");
+            let elapsed_ms = completed.started.elapsed().as_millis() as u64;
             report_completed(&completed, status);
             let warnings = completed.stderr_tap.finish();
             let code = super::super::warning_gate::enforce_stage_warnings(
@@ -90,6 +91,7 @@ pub(super) fn supervise_peer_chain_and_dylint<'a>(
                 exit_code(status),
                 &warnings,
             );
+            spawner.record_stage_outcome(&completed.stage.name, elapsed_ms, code);
             hooks.after_exit(completed.stage);
             if code == 0 {
                 if let Some(next) = remaining_peers.next() {
@@ -124,6 +126,7 @@ pub(super) fn supervise_peer_chain_and_dylint<'a>(
         };
         if let Some(status) = dylint_status {
             let completed = dylint.take().expect("polled Dylint child exists");
+            let elapsed_ms = completed.started.elapsed().as_millis() as u64;
             report_completed(&completed, status);
             let warnings = completed.stderr_tap.finish();
             let code = super::super::warning_gate::enforce_stage_warnings(
@@ -131,6 +134,7 @@ pub(super) fn supervise_peer_chain_and_dylint<'a>(
                 exit_code(status),
                 &warnings,
             );
+            spawner.record_stage_outcome(&completed.stage.name, elapsed_ms, code);
             if code != 0 {
                 // A failed lint stage stops its own branch (later stages
                 // depend on it) but not the peer.
