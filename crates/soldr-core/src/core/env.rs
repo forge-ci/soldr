@@ -739,6 +739,11 @@ mod tests {
 
     #[test]
     fn snapshots_enumerate_the_same_environment_as_std() {
+        // Hold the process env lock so sibling in-process tests mutating PATH
+        // or SOLDR_* do not change the environment between the two snapshots.
+        let _env = crate::test_util::TEST_PROCESS_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ours: BTreeSet<_> = snapshot_vars_os().collect();
         let std_view: BTreeSet<_> = std::env::vars_os().collect();
         assert_eq!(ours, std_view);

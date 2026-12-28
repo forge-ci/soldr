@@ -20,7 +20,9 @@ fn single_thread_rt() -> tokio::runtime::Runtime {
 fn script_command(unix_script: &str, windows_ps_script: &str) -> Command {
     match host_os() {
         HostOs::Linux | HostOs::MacOs => {
-            let mut cmd = Command::new("sh");
+            // Use absolute `/bin/sh` so sibling in-process tests temporarily
+            // narrowing `PATH` (e.g. `cargo_path_check`) cannot cause ENOENT.
+            let mut cmd = Command::new("/bin/sh");
             cmd.args(["-c", unix_script]);
             cmd
         }

@@ -57,7 +57,7 @@ fn is_windows_test_host() -> bool {
     crate::platform::host::facts::os() == crate::platform::host::facts::HostOs::Windows
 }
 fn unix_shell(script: &str) -> Command {
-    let mut command = Command::new("sh");
+    let mut command = Command::new("/bin/sh");
     command.args(["-c", script]);
     command
 }
@@ -307,7 +307,7 @@ fn watchdog_terminates_the_installer_process_group() {
     }
     let temp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let descendant_pid_file = temp.path().join("descendant.pid");
-    let mut command = Command::new("sh");
+    let mut command = Command::new("/bin/sh");
     command
         .args([
             "-c",

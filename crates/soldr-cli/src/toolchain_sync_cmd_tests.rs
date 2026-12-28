@@ -76,7 +76,14 @@ fn sync_check_detects_drift_without_modifying_disk_then_apply_updates_cleanly() 
 
 #[test]
 fn sync_in_returns_nonzero_on_drift_in_check_mode_and_zero_when_in_sync() {
+    // Serialize against sibling in-process tests (e.g. `toolchain_floating_tests`)
+    // that point `SOLDR_CACHE_DIR` at a custom `toolchain-channels.v1.json`.
+    let _env = crate::TEST_PROCESS_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = kernal_api::fs::TemporaryDirectory::new().unwrap();
+    let _cache_guard =
+        crate::EnvVarGuard::set(crate::core::EnvKey::SoldrCacheDir, dir.path().join("cache"));
     std::fs::write(
         dir.path().join("Cargo.toml"),
         "[workspace]\nmembers = []\n\n[workspace.metadata.soldr.toolchain]\nchannel = \"canary\"\n",

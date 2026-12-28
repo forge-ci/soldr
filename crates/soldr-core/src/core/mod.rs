@@ -662,7 +662,7 @@ mod tests {
         let script = "dd if=/dev/zero bs=1024 count=256 2>/dev/null; while :; do :; done";
         let started = std::time::Instant::now();
         let error = command_output_with_timeout_duration(
-            Command::new("sh").args(["-c", script]),
+            Command::new("/bin/sh").args(["-c", script]),
             "pipe-filling test child",
             Duration::from_secs(1),
         )
@@ -693,7 +693,7 @@ mod tests {
         // window (still 20x shorter than `sleep 60`) so heavy CI scheduling
         // cannot time out before the PID file is published (soldr#5668).
         let error = command_output_with_timeout_duration(
-            Command::new("sh")
+            Command::new("/bin/sh")
                 .args([
                     "-c",
                     "sleep 60 & pid=$!; printf '%s\\n' \"$pid\" > \"$DESCENDANT_PID.tmp\" && mv \"$DESCENDANT_PID.tmp\" \"$DESCENDANT_PID\"; wait",
@@ -783,7 +783,7 @@ mod tests {
             ]);
             command
         } else {
-            let mut command = Command::new("sh");
+            let mut command = Command::new("/bin/sh");
             command.arg("-c").arg(format!(
                 "i=0; while [ $i -lt {chunks} ]; do echo stdout-progress; echo stderr-progress >&2; sleep {gap_secs}; i=$((i+1)); done; echo done"
             ));
@@ -843,7 +843,7 @@ mod tests {
             c.arg("/C").arg(windows_sleep(30));
             c
         } else {
-            let mut c = Command::new("sh");
+            let mut c = Command::new("/bin/sh");
             c.arg("-c").arg("sleep 30");
             c
         };
