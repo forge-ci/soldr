@@ -90,6 +90,8 @@ Applies to all tracked production Python under `src/`, `ci/`, `.github/scripts/`
 
 `soldr` scales in complexity as a polyglot compiler and build orchestrator across Rust (`crates/`), Python (`src/`, `ci/`, `.github/scripts/`), and GitHub Actions YAML. With precompiled nightlies, `OrthogonalBatched` execution (`#5587`), embedded `zccache` adoption (`#5583`), and the zero-dependency Dylint ABI (`ui_harness.rs`, `#5494`), running the full Dylint + static-lint loop is fast (`~12s` warm, `< 120s` hard ceiling). Every bug that slips past local verification is a signal to permanently strengthen our static proofs rather than merely patching one call site.
 
+For the post-Wave-2 typed tool manifest qualification evidence bundle feeding `forge-ci/ci.yml#738` and `#5461`, see [`docs/TYPED_TOOLS_PILOT_QUALIFICATION.md`](TYPED_TOOLS_PILOT_QUALIFICATION.md).
+
 ### 4.1 Escape-to-Rule Trigger (Mandatory Lint & Attestation Escape Post-Mortem)
 
 Whenever **any** bug escapes local attestation or lint into CI, code review, or production — including during structural refactors (such as `#5511` typed tool objects) or cross-language Rust + Python changes — the agent MUST run a **Lint & Attestation Escape Post-Mortem** before closing the fix:
