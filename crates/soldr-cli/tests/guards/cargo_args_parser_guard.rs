@@ -9,16 +9,22 @@ use crate::common;
 /// `soldr_core::cargo_args::CargoInvocation` and its span-indexed rewriters.
 const MIGRATED_CARGO_ARG_FILES: &[&str] = &[
     "crates/soldr-core/src/core/tools/cargo/mod.rs",
+    "crates/soldr-core/src/core/cargo_target_dir.rs",
     "crates/soldr-cli/src/pyo3_detect.rs",
     "crates/soldr-cli/src/target_alias.rs",
     "crates/soldr-cli/src/verdict/crates.rs",
+    "crates/soldr-cli/src/lint_invocation.rs",
+    "crates/soldr-cli/src/lint_cmd.rs",
+    "crates/soldr-cli/src/fetch_overlap.rs",
     "crates/soldr-cli-diagnostics/src/build_log.rs",
+    "crates/soldr-cli-remote/src/attestation_v2.rs",
     "crates/soldr-cli/src/cargo_front_door/canonical.rs",
     "crates/soldr-cli/src/cargo_front_door/config_args.rs",
     "crates/soldr-cli/src/cargo_front_door/fresh_units.rs",
     "crates/soldr-cli/src/cargo_front_door/disk.rs",
     "crates/soldr-cli/src/cargo_front_door/nested_cargo.rs",
     "crates/soldr-cli/src/cargo_front_door/no_cache_detach.rs",
+    "crates/soldr-cli/src/cargo_front_door/subcommand.rs",
 ];
 
 const BANNED_CARGO_FLAG_PATTERNS: &[&str] = &[

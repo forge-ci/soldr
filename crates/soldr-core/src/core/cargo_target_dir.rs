@@ -92,14 +92,15 @@ impl CargoTargetDirInputs {
 /// The directory Cargo will build into, or `None` when nothing sets it
 /// explicitly and no `Cargo.toml` anchors the default.
 pub fn resolve_cargo_target_dir(inputs: &CargoTargetDirInputs) -> Option<PathBuf> {
+    let parsed = crate::cargo_args::CargoInvocation::parse(&inputs.args);
     let from_cwd = |value: &OsStr| relative_to(&inputs.cwd, value);
-    if let Some(dir) = arg_value(&inputs.args, "--target-dir") {
-        return Some(from_cwd(OsStr::new(&dir)));
+    if let Some(dir) = parsed.target_dir.as_deref() {
+        return Some(from_cwd(dir.as_os_str()));
     }
     if let Some(dir) = non_empty(&inputs.cargo_target_dir) {
         return Some(from_cwd(dir));
     }
-    if let Some(dir) = cli_config_target_dir(&inputs.args) {
+    if let Some(dir) = cli_config_target_dir_from_overrides(&parsed.config_overrides) {
         return Some(from_cwd(OsStr::new(&dir)));
     }
     if let Some(dir) = non_empty(&inputs.cargo_build_target_dir) {
@@ -108,7 +109,7 @@ pub fn resolve_cargo_target_dir(inputs: &CargoTargetDirInputs) -> Option<PathBuf
     if let Some(dir) = config_file_target_dir(&inputs.cwd, inputs.cargo_home.as_deref()) {
         return Some(dir);
     }
-    workspace_root(inputs).map(|root| root.join("target"))
+    workspace_root(inputs, &parsed).map(|root| root.join("target"))
 }
 
 fn relative_to(base: &Path, value: &OsStr) -> PathBuf {
@@ -124,31 +125,11 @@ fn non_empty(value: &Option<OsString>) -> Option<&OsStr> {
     value.as_deref().filter(|value| !value.is_empty())
 }
 
-/// Every `FLAG VALUE` / `FLAG=VALUE` before `--`, in order.
-fn arg_values<'a>(args: &'a [String], flag: &'a str) -> impl Iterator<Item = String> + 'a {
-    let mut iter = args.iter().take_while(|arg| arg.as_str() != "--");
-    std::iter::from_fn(move || loop {
-        let arg = iter.next()?;
-        if arg == flag {
-            return iter.next().cloned();
-        }
-        if let Some(value) = arg
-            .strip_prefix(flag)
-            .and_then(|rest| rest.strip_prefix('='))
-        {
-            return Some(value.to_string());
-        }
-    })
-}
-
-fn arg_value(args: &[String], flag: &str) -> Option<String> {
-    arg_values(args, flag).last()
-}
-
 /// `build.target-dir` from `--config build.target-dir=VALUE`, the last one
 /// winning. A `--config <file>` has no `=` and is not modelled.
-fn cli_config_target_dir(args: &[String]) -> Option<String> {
-    arg_values(args, "--config")
+fn cli_config_target_dir_from_overrides(overrides: &[String]) -> Option<String> {
+    overrides
+        .iter()
         .filter_map(|entry| {
             let (key, value) = entry.split_once('=')?;
             if key.trim() != "build.target-dir" {
@@ -157,7 +138,13 @@ fn cli_config_target_dir(args: &[String]) -> Option<String> {
             let parsed: toml::Value = toml::from_str(&format!("value = {}", value.trim())).ok()?;
             parsed.get("value")?.as_str().map(str::to_string)
         })
-        .last()
+        .next_back()
+}
+
+#[cfg(test)]
+fn cli_config_target_dir(args: &[String]) -> Option<String> {
+    let parsed = crate::cargo_args::CargoInvocation::parse(args);
+    cli_config_target_dir_from_overrides(&parsed.config_overrides)
 }
 
 fn config_file_target_dir(cwd: &Path, cargo_home: Option<&Path>) -> Option<PathBuf> {
@@ -189,9 +176,12 @@ fn dot_cargo_target_dir(dir: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-fn workspace_root(inputs: &CargoTargetDirInputs) -> Option<PathBuf> {
-    let manifest = match arg_value(&inputs.args, "--manifest-path") {
-        Some(path) => relative_to(&inputs.cwd, OsStr::new(&path)),
+fn workspace_root(
+    inputs: &CargoTargetDirInputs,
+    parsed: &crate::cargo_args::CargoInvocation,
+) -> Option<PathBuf> {
+    let manifest = match parsed.manifest_path.as_deref() {
+        Some(path) => relative_to(&inputs.cwd, path.as_os_str()),
         None => inputs
             .cwd
             .ancestors()
@@ -323,11 +313,26 @@ mod tests {
     #[test]
     fn flags_after_the_double_dash_belong_to_the_program() {
         assert_eq!(
-            arg_value(
-                &inputs(&["run", "--", "--target-dir", "x"]).args,
-                "--target-dir"
-            ),
+            resolve_cargo_target_dir(&inputs(&[
+                "run",
+                "--",
+                "--target-dir",
+                "x",
+                "--config",
+                "build.target-dir=\"y\"",
+            ])),
             None
+        );
+    }
+
+    #[test]
+    fn target_dir_flag_is_not_matched_inside_manifest_path_value() {
+        // `--target-dir` here is the value of `--manifest-path`, not a `--target-dir`
+        // flag, so resolution must fall back to the manifest's parent `target/` rather
+        // than treating the following token `"x"` as a `--target-dir` value.
+        assert_eq!(
+            resolve_cargo_target_dir(&inputs(&["build", "--manifest-path", "--target-dir", "x"])),
+            Some(PathBuf::from("/work/member/target"))
         );
     }
 

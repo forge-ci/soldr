@@ -6,6 +6,10 @@
 //! or `--target` flags and never panic on trailing `--target`.
 
 use crate::cargo_metadata_soldr::DylintTarget;
+use crate::core::TargetSpec;
+use soldr_core::cargo_args::{
+    insert_before_separator, strip_flag, CargoInvocation, CargoSubcommand, WholeTargetKind,
+};
 
 /// Which Cargo lint driver is being invoked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,20 +90,13 @@ impl TargetKindScope {
     }
 }
 
-/// Validated non-empty target triple for `--target <triple>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TargetTripleSpec(String);
-
-impl TargetTripleSpec {
-    pub(crate) fn new(triple: impl Into<String>) -> Option<Self> {
-        let raw = triple.into();
-        let trimmed = raw.trim();
-        (!trimmed.is_empty() && !trimmed.starts_with('-')).then(|| Self(trimmed.to_string()))
+/// Parse a validated non-flag target specification for `--target <triple>`.
+pub(crate) fn parse_target_spec(raw: &str) -> Option<TargetSpec> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('-') {
+        return None;
     }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
+    TargetSpec::parse(trimmed).ok()
 }
 
 /// Feature selection flags for a lint invocation.
@@ -117,7 +114,7 @@ pub(crate) struct CargoLintInvocation {
     pub(crate) tool: LintCargoTool,
     pub(crate) package_scope: PackageScope,
     pub(crate) target_kinds: TargetKindScope,
-    pub(crate) target: Option<TargetTripleSpec>,
+    pub(crate) target: Option<TargetSpec>,
     pub(crate) features: FeatureSelection,
     pub(crate) extra_cargo_args: Vec<String>,
     pub(crate) tool_args: Vec<String>,
@@ -131,39 +128,97 @@ impl CargoLintInvocation {
         tool: LintCargoTool,
         scope: &[String],
         default_target_kinds: TargetKindScope,
-        target_override: Option<TargetTripleSpec>,
+        target_override: Option<TargetSpec>,
         tool_args: Vec<String>,
     ) -> Self {
-        let mut parsed = ParsedScope::parse(scope);
-        let package_scope = if parsed.packages.is_empty() {
-            PackageScope::Workspace {
-                exclude: parsed.exclude,
-            }
+        let mut synthetic = Vec::with_capacity(scope.len() + 1);
+        synthetic.push("check".to_string());
+        synthetic.extend(scope.iter().cloned());
+        let parsed = CargoInvocation::parse(&synthetic);
+
+        let mut packages = Vec::new();
+        for pkg in &parsed.packages.packages {
+            push_unique(&mut packages, pkg.clone());
+        }
+        let mut exclude = Vec::new();
+        for pkg in &parsed.packages.excludes {
+            push_unique(&mut exclude, pkg.clone());
+        }
+        let package_scope = if packages.is_empty() {
+            PackageScope::Workspace { exclude }
         } else {
-            PackageScope::Packages(parsed.packages)
+            PackageScope::Packages(packages)
         };
-        let target_kinds = if parsed.all_targets {
+
+        let target_kinds = if parsed.target_kinds.all_targets() {
             TargetKindScope::AllTargets
-        } else if !parsed.target_flags.is_empty() {
-            TargetKindScope::Explicit(parsed.target_flags)
         } else {
-            default_target_kinds
+            let mut flags = Vec::new();
+            for kind in &parsed.target_kinds.whole {
+                match kind {
+                    WholeTargetKind::Lib => push_unique(&mut flags, TargetKindFlag::Lib),
+                    WholeTargetKind::Bins => push_unique(&mut flags, TargetKindFlag::Bins),
+                    WholeTargetKind::Tests => push_unique(&mut flags, TargetKindFlag::Tests),
+                    WholeTargetKind::Benches => push_unique(&mut flags, TargetKindFlag::Benches),
+                    WholeTargetKind::Examples => push_unique(&mut flags, TargetKindFlag::Examples),
+                    WholeTargetKind::AllTargets | WholeTargetKind::Doc => {}
+                }
+            }
+            for name in &parsed.target_kinds.bin_names {
+                push_unique(&mut flags, TargetKindFlag::Bin(name.clone()));
+            }
+            for name in &parsed.target_kinds.test_names {
+                push_unique(&mut flags, TargetKindFlag::Test(name.clone()));
+            }
+            for name in &parsed.target_kinds.bench_names {
+                push_unique(&mut flags, TargetKindFlag::Bench(name.clone()));
+            }
+            for name in &parsed.target_kinds.example_names {
+                push_unique(&mut flags, TargetKindFlag::Example(name.clone()));
+            }
+            if flags.is_empty() {
+                default_target_kinds
+            } else {
+                TargetKindScope::Explicit(flags)
+            }
         };
-        let target = target_override.or_else(|| parsed.target.take());
+
+        let parsed_target = parsed
+            .targets
+            .iter()
+            .rev()
+            .find(|spec| !spec.as_str().starts_with('-'))
+            .cloned();
+        let target = target_override.or(parsed_target);
+
+        let mut feature_list = Vec::new();
+        for feat in &parsed.features.features {
+            push_unique(&mut feature_list, feat.clone());
+        }
+        let features = FeatureSelection {
+            all_features: parsed.features.all_features,
+            no_default_features: parsed.features.no_default_features,
+            features: feature_list,
+        };
+
+        let pre_sep_len = parsed
+            .passthrough_separator
+            .map_or(scope.len(), |sep| sep.saturating_sub(1));
+        let extra_cargo_args = extract_extra_cargo_args(&scope[..pre_sep_len]);
 
         Self {
             tool,
             package_scope,
             target_kinds,
             target,
-            features: parsed.features,
-            extra_cargo_args: parsed.extra_cargo_args,
+            features,
+            extra_cargo_args,
             tool_args,
         }
     }
 
     /// Return a copy of this invocation with its `--target` set to `target`.
-    pub(crate) fn with_target(&self, target: TargetTripleSpec) -> Self {
+    pub(crate) fn with_target(&self, target: TargetSpec) -> Self {
         let mut copy = self.clone();
         copy.target = Some(target);
         copy
@@ -220,50 +275,22 @@ impl CargoLintInvocation {
 /// Rewrite or append `--target <triple>` on an already-rendered Cargo/Dylint
 /// argv (e.g. from `canonical::scoped_args`), removing both `--target <val>`
 /// and `--target=<val>` forms and safely handling a trailing dangling `--target`.
-pub(crate) fn with_rewritten_target(args: &[String], target: &TargetTripleSpec) -> Vec<String> {
-    let is_dylint = soldr_core::cargo_args::first_cargo_subcommand(args) == Some("dylint");
-    let mut out = Vec::with_capacity(args.len() + 2);
-    let mut idx = 0;
-    let mut in_dylint_cargo = false;
-    let mut insert_pos = None;
-
-    while idx < args.len() {
-        let arg = args[idx].as_str();
-        if arg == "--" {
-            if is_dylint && !in_dylint_cargo {
-                in_dylint_cargo = true;
-                out.push(args[idx].clone());
-                idx += 1;
-                continue;
-            }
-            insert_pos = Some(out.len());
-            out.extend_from_slice(&args[idx..]);
-            break;
+pub(crate) fn with_rewritten_target(args: &[String], target: &TargetSpec) -> Vec<String> {
+    let parsed = CargoInvocation::parse(args);
+    let is_dylint = matches!(parsed.subcommand, Some(CargoSubcommand::Dylint));
+    let (prefix, cargo_slice, prepend_subcommand) = if is_dylint {
+        match parsed.passthrough_separator {
+            Some(sep) => (&args[..=sep], &args[sep + 1..], true),
+            None => (&[][..], args, false),
         }
-        if arg == "--target" {
-            if args
-                .get(idx + 1)
-                .is_some_and(|v| !v.is_empty() && !v.starts_with('-'))
-            {
-                idx += 2;
-            } else {
-                idx += 1;
-            }
-            continue;
-        }
-        if arg.starts_with("--target=") {
-            idx += 1;
-            continue;
-        }
-        out.push(args[idx].clone());
-        idx += 1;
-    }
-
-    let pos = insert_pos.unwrap_or(out.len());
-    out.splice(
-        pos..pos,
-        ["--target".to_string(), target.as_str().to_string()],
-    );
+    } else {
+        (&[][..], args, parsed.subcommand.is_none())
+    };
+    let cleaned = strip_target_flags_from_cargo_slice(cargo_slice, prepend_subcommand);
+    let rewritten = insert_before_separator(&cleaned, &["--target".to_string(), target.triple()]);
+    let mut out = Vec::with_capacity(prefix.len() + rewritten.len());
+    out.extend_from_slice(prefix);
+    out.extend(rewritten);
     out
 }
 
@@ -300,7 +327,7 @@ pub(crate) fn build_dylint_steps(
         out.push(("dylint".to_string(), dylint.clone()));
         if cross_dylint {
             for target in cross_targets {
-                let cross = match TargetTripleSpec::new(target) {
+                let cross = match parse_target_spec(target) {
                     Some(spec) => with_rewritten_target(&dylint, &spec),
                     None => dylint.clone(),
                 };
@@ -320,7 +347,7 @@ pub(crate) fn build_dylint_steps(
     out.push(("dylint".to_string(), dylint_inv.to_cargo_args()));
     if cross_dylint {
         for target in cross_targets {
-            let cross = match TargetTripleSpec::new(target) {
+            let cross = match parse_target_spec(target) {
                 Some(spec) => dylint_inv.with_target(spec).to_cargo_args(),
                 None => dylint_inv.to_cargo_args(),
             };
@@ -330,158 +357,76 @@ pub(crate) fn build_dylint_steps(
     Ok(out)
 }
 
-#[derive(Default)]
-struct ParsedScope {
-    packages: Vec<String>,
-    exclude: Vec<String>,
-    all_targets: bool,
-    target_flags: Vec<TargetKindFlag>,
-    target: Option<TargetTripleSpec>,
-    features: FeatureSelection,
-    extra_cargo_args: Vec<String>,
+fn strip_target_flags_from_cargo_slice(
+    cargo_slice: &[String],
+    prepend_subcommand: bool,
+) -> Vec<String> {
+    let (parsed, offset) = if prepend_subcommand {
+        let mut synth = Vec::with_capacity(cargo_slice.len() + 1);
+        synth.push("check".to_string());
+        synth.extend(cargo_slice.iter().cloned());
+        (CargoInvocation::parse(&synth), 1usize)
+    } else {
+        (CargoInvocation::parse(cargo_slice), 0usize)
+    };
+    let limit = parsed
+        .passthrough_separator
+        .map_or(cargo_slice.len(), |sep| sep.saturating_sub(offset));
+    let mut drop_mask = vec![false; cargo_slice.len()];
+    for targ in &parsed.spans.target_args {
+        let start = targ.span.start.saturating_sub(offset);
+        let end = targ.span.end.saturating_sub(offset).min(limit);
+        for slot in &mut drop_mask[start..end] {
+            *slot = true;
+        }
+    }
+    // Also drop dangling `--target` or empty `--target=` strictly before `--`.
+    for (idx, arg) in cargo_slice[..limit].iter().enumerate() {
+        if !drop_mask[idx] && (arg == "--target" || arg == "--target=") {
+            drop_mask[idx] = true;
+        }
+    }
+    cargo_slice
+        .iter()
+        .enumerate()
+        .filter(|&(idx, _)| !drop_mask[idx])
+        .map(|(_, arg)| arg.clone())
+        .collect()
 }
 
-impl ParsedScope {
-    fn parse(scope: &[String]) -> Self {
-        let mut out = Self::default();
-        let mut idx = 0;
-        while idx < scope.len() {
-            let arg = scope[idx].as_str();
-            if arg == "--" {
-                break;
-            }
-            if let Some(step) = out.consume_flag(scope, idx) {
-                idx += step;
-            } else {
-                out.extra_cargo_args.push(scope[idx].clone());
-                idx += 1;
-            }
-        }
-        out
+fn extract_extra_cargo_args(pre_sep_scope: &[String]) -> Vec<String> {
+    let mut out = strip_target_flags_from_cargo_slice(pre_sep_scope, true);
+    for flag in [
+        "--workspace",
+        "--all",
+        "--all-targets",
+        "--lib",
+        "--bins",
+        "--tests",
+        "--benches",
+        "--examples",
+        "--all-features",
+        "--no-default-features",
+    ] {
+        out = strip_flag(&out, flag, false).0;
     }
-
-    fn consume_flag(&mut self, scope: &[String], idx: usize) -> Option<usize> {
-        let arg = scope[idx].as_str();
-        match arg {
-            "--workspace" | "--all" => Some(1),
-            "--all-targets" => {
-                self.all_targets = true;
-                Some(1)
-            }
-            "--lib" => {
-                push_unique(&mut self.target_flags, TargetKindFlag::Lib);
-                Some(1)
-            }
-            "--bins" => {
-                push_unique(&mut self.target_flags, TargetKindFlag::Bins);
-                Some(1)
-            }
-            "--tests" => {
-                push_unique(&mut self.target_flags, TargetKindFlag::Tests);
-                Some(1)
-            }
-            "--benches" => {
-                push_unique(&mut self.target_flags, TargetKindFlag::Benches);
-                Some(1)
-            }
-            "--examples" => {
-                push_unique(&mut self.target_flags, TargetKindFlag::Examples);
-                Some(1)
-            }
-            "--all-features" => {
-                self.features.all_features = true;
-                Some(1)
-            }
-            "--no-default-features" => {
-                self.features.no_default_features = true;
-                Some(1)
-            }
-            _ => self.consume_value_flag(scope, idx),
-        }
+    for flag in [
+        "--bin",
+        "--test",
+        "--bench",
+        "--example",
+        "--exclude",
+        "--package",
+        "-p",
+        "--features",
+        "-F",
+    ] {
+        out = strip_flag(&out, flag, true).0;
     }
-
-    fn consume_value_flag(&mut self, scope: &[String], idx: usize) -> Option<usize> {
-        if let Some(step) = self.consume_package_or_target_flag(scope, idx) {
-            return Some(step);
-        }
-        if let Some((val, step)) = take_opt_value(scope, idx, "--bin") {
-            push_unique(&mut self.target_flags, TargetKindFlag::Bin(val));
-            return Some(step);
-        }
-        if let Some((val, step)) = take_opt_value(scope, idx, "--test") {
-            push_unique(&mut self.target_flags, TargetKindFlag::Test(val));
-            return Some(step);
-        }
-        if let Some((val, step)) = take_opt_value(scope, idx, "--bench") {
-            push_unique(&mut self.target_flags, TargetKindFlag::Bench(val));
-            return Some(step);
-        }
-        if let Some((val, step)) = take_opt_value(scope, idx, "--example") {
-            push_unique(&mut self.target_flags, TargetKindFlag::Example(val));
-            return Some(step);
-        }
-        if let Some((val, step)) = take_opt_value(scope, idx, "--features")
-            .or_else(|| take_opt_value(scope, idx, "-F"))
-            .or_else(|| {
-                scope[idx]
-                    .strip_prefix("-F")
-                    .filter(|rest| !rest.is_empty())
-                    .map(|rest| (rest.to_string(), 1))
-            })
-        {
-            push_unique(&mut self.features.features, val);
-            return Some(step);
-        }
-        None
-    }
-
-    fn consume_package_or_target_flag(&mut self, scope: &[String], idx: usize) -> Option<usize> {
-        let arg = scope[idx].as_str();
-        if let Some((val, step)) = take_opt_value(scope, idx, "--package")
-            .or_else(|| take_opt_value(scope, idx, "-p"))
-            .or_else(|| {
-                arg.strip_prefix("-p")
-                    .filter(|rest| !rest.is_empty())
-                    .map(|rest| (rest.to_string(), 1))
-            })
-        {
-            push_unique(&mut self.packages, val);
-            return Some(step);
-        }
-        if let Some((val, step)) = take_opt_value(scope, idx, "--exclude") {
-            push_unique(&mut self.exclude, val);
-            return Some(step);
-        }
-        if arg == "--target" {
-            if let Some(val) = scope
-                .get(idx + 1)
-                .filter(|v| !v.is_empty() && !v.starts_with('-'))
-            {
-                if let Some(spec) = TargetTripleSpec::new(val) {
-                    self.target = Some(spec);
-                }
-                return Some(2);
-            }
-            return Some(1);
-        }
-        if let Some(val) = arg.strip_prefix("--target=") {
-            if let Some(spec) = TargetTripleSpec::new(val) {
-                self.target = Some(spec);
-            }
-            return Some(1);
-        }
-        None
-    }
-}
-
-fn take_opt_value(scope: &[String], idx: usize, flag: &str) -> Option<(String, usize)> {
-    let arg = scope[idx].as_str();
-    if arg == flag {
-        let val = scope.get(idx + 1).filter(|v| *v != "--")?;
-        return Some((val.clone(), 2));
-    }
-    let val = arg.strip_prefix(flag)?.strip_prefix('=')?;
-    Some((val.to_string(), 1))
+    // After stripping `-p`/`-F` (separate and `=` forms) and `--package`/`--features`,
+    // any remaining token starting with `-p` or `-F` is an attached short form (`-p<pkg>`, `-F<feat>`).
+    out.retain(|arg| !arg.starts_with("-p") && !arg.starts_with("-F"));
+    out
 }
 
 fn push_unique<T: PartialEq>(list: &mut Vec<T>, item: T) {
@@ -511,7 +456,7 @@ mod tests {
                 "--target=old-target",
             ]),
             TargetKindScope::AllTargets,
-            TargetTripleSpec::new("x86_64-pc-windows-msvc"),
+            parse_target_spec("x86_64-pc-windows-msvc"),
             s(&["-D", "warnings"]),
         );
         assert_eq!(
@@ -537,17 +482,14 @@ mod tests {
             s(&["-D", "warnings"]),
         );
         assert_eq!(
-            keep_prior_target
-                .target
-                .as_ref()
-                .map(TargetTripleSpec::as_str),
+            keep_prior_target.target.as_ref().map(TargetSpec::as_str),
             Some("aarch64-apple-darwin")
         );
     }
 
     #[test]
     fn with_rewritten_target_handles_equals_and_trailing_dangling_target() {
-        let target = TargetTripleSpec::new("x86_64-pc-windows-msvc").expect("target");
+        let target = parse_target_spec("x86_64-pc-windows-msvc").expect("target");
         assert_eq!(
             with_rewritten_target(
                 &s(&[
@@ -604,5 +546,60 @@ mod tests {
                 "warnings"
             ])
         );
+        // Dangling `--target` before another flag must not swallow that flag,
+        // and `--target` after `--` must remain untouched.
+        assert_eq!(
+            with_rewritten_target(
+                &s(&[
+                    "clippy",
+                    "--workspace",
+                    "--target",
+                    "--lib",
+                    "--",
+                    "--target=kept"
+                ]),
+                &target
+            ),
+            s(&[
+                "clippy",
+                "--workspace",
+                "--lib",
+                "--target",
+                "x86_64-pc-windows-msvc",
+                "--",
+                "--target=kept"
+            ])
+        );
+    }
+
+    #[test]
+    fn from_scope_handles_attached_short_flags_double_dash_and_target_spec_validation() {
+        // Attached `-p<pkg>` / `-F<feat>`, `--` barrier, and invalid target with
+        // internal whitespace (rejected by canonical `TargetSpec::parse`).
+        let inv = CargoLintInvocation::from_scope(
+            LintCargoTool::Clippy,
+            &s(&[
+                "-psoldr-cli",
+                "-Fserde",
+                "--target",
+                "aarch64-apple-darwin",
+                "--target=bad target",
+                "--locked",
+                "--",
+                "-pspoof",
+                "-Fspoof",
+                "--target=x86_64-unknown-linux-musl",
+            ]),
+            TargetKindScope::AllTargets,
+            None,
+            s(&["-D", "warnings"]),
+        );
+        assert_eq!(inv.package_scope, PackageScope::Packages(s(&["soldr-cli"])));
+        assert_eq!(inv.features.features, s(&["serde"]));
+        assert_eq!(
+            inv.target.as_ref().map(|t| t.as_str()),
+            Some("aarch64-apple-darwin")
+        );
+        assert_eq!(inv.extra_cargo_args, s(&["--locked"]));
     }
 }
