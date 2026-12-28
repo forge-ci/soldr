@@ -230,8 +230,9 @@ fn rustc_externs_roundtrip() {
     let path = test_path(&dir);
     let graph = DepGraph::new();
 
-    let ctx = make_ctx("/src/app.rs");
-    let key = ctx.context_key();
+    let ctx_compat = make_ctx("/src/lib_compat.rs");
+    let key_compat = ctx_compat.context_key();
+    let compat_alias = crate::context::ContextKey::from_raw([0x77; 32]);
     let externs = vec![
         (
             "dep".to_string(),
@@ -243,9 +244,37 @@ fn rustc_externs_roundtrip() {
         ),
     ];
 
-    graph.register_rustc_with_key_and_root_result(key, ctx, None, externs.clone(), None);
+    // Active check_metadata_compat build aliases retain persisted rustc_externs.
+    graph.register_rustc_with_key_and_root_result(
+        key_compat,
+        ctx_compat,
+        None,
+        externs.clone(),
+        Some(compat_alias),
+    );
     graph.update(
-        &key,
+        &key_compat,
+        ScanResult {
+            resolved: Vec::new(),
+            unresolved: Vec::new(),
+            has_computed: false,
+        },
+        super::dummy_hash,
+    );
+
+    // Ordinary rustc contexts omit redundant rustc_externs on disk (`T1-3`)
+    // because live requests always supply fresh externs on registration.
+    let ctx_plain = make_ctx("/src/app.rs");
+    let key_plain = ctx_plain.context_key();
+    graph.register_rustc_with_key_and_root_result(
+        key_plain,
+        ctx_plain,
+        None,
+        externs.clone(),
+        None,
+    );
+    graph.update(
+        &key_plain,
         ScanResult {
             resolved: Vec::new(),
             unresolved: Vec::new(),
@@ -257,7 +286,8 @@ fn rustc_externs_roundtrip() {
     save_to_file(&graph, &path).unwrap();
     let loaded = load_from_file(&path).unwrap();
 
-    assert_eq!(loaded.get_rustc_externs(&key), Some(externs));
+    assert_eq!(loaded.get_rustc_externs(&key_compat), Some(externs));
+    assert_eq!(loaded.get_rustc_externs(&key_plain), None);
 }
 
 /// Rustc env-dep snapshots (zccache#1021) must roundtrip, including the

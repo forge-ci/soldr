@@ -12,7 +12,8 @@
 //! - `tests` (cfg(test) only): split per surface — `cc` (C/C++ tests) and
 //!   `rustc` (rustc tests).
 
-use std::path::Path;
+use std::borrow::Cow;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use zccache_core::path::normalize_for_key;
 use zccache_core::NormalizedPath;
@@ -179,8 +180,255 @@ impl CompileContext {
     }
 }
 
+const RUST_LIBRARY_INPUT_PREFIX: &str = "__zccache_rust_library__:";
+const CC_OUT_DIR_KEY_MARKER: &str = "\0zccache-out-dir";
+const RUSTC_OUT_DIR_KEY_MARKER: &str = "\0out-dir";
+const CC_ENV_KEY_PREFIX: &str = "zccache:env:";
+
+/// Parsed components of a Cargo build-script `OUT_DIR` path in either layout:
+///
+/// * classic: `<prefix>/build/<pkg>-<16-hex>/out[/<rel>]`
+/// * new build-dir layout: `<prefix>/build/<pkg>/<16-hex>/out[/<rel>]`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CargoOutDirMatch {
+    /// Canonical `build/<pkg>-<hash>/out` or `build/<pkg>/<hash>/out` suffix.
+    pub unit_suffix: String,
+    /// Package name (`<pkg>`), independent of the volatile 16-hex unit hash.
+    pub package: String,
+    /// Relative path inside `out/` (`""` when pointing at `out` itself).
+    pub relative: String,
+    /// Concrete prefix of the input path up to and including `out`.
+    pub out_dir_root: NormalizedPath,
+}
+
+fn is_cargo_unit_hash(hash: &str) -> bool {
+    hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Extract Cargo build-script `OUT_DIR` components from an absolute path.
+///
+/// Scans from the rightmost `"build"` segment so a parent workspace directory
+/// named `"build"` never shadows Cargo's own `build/<pkg>[-|/]<hash>/out`.
+#[must_use]
+pub fn parse_cargo_out_dir_path(path: &Path) -> Option<CargoOutDirMatch> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let components: Vec<Component<'_>> = path.components().collect();
+    for i in (0..components.len()).rev() {
+        let Component::Normal(seg) = components[i] else {
+            continue;
+        };
+        if seg != "build" {
+            continue;
+        }
+        // New build-dir layout: build/<pkg>/<16-hex>/out[/<rel>]
+        if i + 3 < components.len() {
+            if let (Component::Normal(pkg), Component::Normal(hash), Component::Normal(out)) =
+                (components[i + 1], components[i + 2], components[i + 3])
+            {
+                if out == "out" {
+                    if let (Some(pkg_str), Some(hash_str)) = (pkg.to_str(), hash.to_str()) {
+                        if !pkg_str.is_empty() && is_cargo_unit_hash(hash_str) {
+                            let out_dir_root: PathBuf = components[..=i + 3].iter().collect();
+                            let rel_buf: PathBuf = components[i + 4..].iter().collect();
+                            let relative = if rel_buf.as_os_str().is_empty() {
+                                String::new()
+                            } else {
+                                normalize_for_key(&rel_buf)
+                            };
+                            let pkg_norm = normalize_for_key(Path::new(pkg_str));
+                            let hash_norm = normalize_for_key(Path::new(hash_str));
+                            return Some(CargoOutDirMatch {
+                                unit_suffix: format!("build/{pkg_norm}/{hash_norm}/out"),
+                                package: pkg_norm,
+                                relative,
+                                out_dir_root: NormalizedPath::from(out_dir_root),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        // Classic layout: build/<pkg>-<16-hex>/out[/<rel>]
+        if i + 2 < components.len() {
+            if let (Component::Normal(unit), Component::Normal(out)) =
+                (components[i + 1], components[i + 2])
+            {
+                if out == "out" {
+                    if let Some(unit_str) = unit.to_str() {
+                        if let Some((pkg_str, hash_str)) = unit_str.rsplit_once('-') {
+                            if !pkg_str.is_empty() && is_cargo_unit_hash(hash_str) {
+                                let out_dir_root: PathBuf = components[..=i + 2].iter().collect();
+                                let rel_buf: PathBuf = components[i + 3..].iter().collect();
+                                let relative = if rel_buf.as_os_str().is_empty() {
+                                    String::new()
+                                } else {
+                                    normalize_for_key(&rel_buf)
+                                };
+                                let pkg_norm = normalize_for_key(Path::new(pkg_str));
+                                let unit_norm = normalize_for_key(Path::new(unit_str));
+                                return Some(CargoOutDirMatch {
+                                    unit_suffix: format!("build/{unit_norm}/out"),
+                                    package: pkg_norm,
+                                    relative,
+                                    out_dir_root: NormalizedPath::from(out_dir_root),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Canonical package-keyed representation of a Cargo `OUT_DIR` path for C/C++
+/// dual-root normalization (`BS-05`), stripping the volatile 16-hex build-script
+/// hash so sibling worktrees and distinct build-script unit hashes share keys.
+#[must_use]
+pub fn normalize_cc_out_dir_key_path(path: &Path) -> Option<String> {
+    let matched = parse_cargo_out_dir_path(path)?;
+    if matched.relative.is_empty() {
+        Some(format!("{CC_OUT_DIR_KEY_MARKER}/{}", matched.package))
+    } else {
+        Some(format!(
+            "{CC_OUT_DIR_KEY_MARKER}/{}/{}",
+            matched.package, matched.relative
+        ))
+    }
+}
+
+/// Canonical unit-keyed representation of a Cargo `OUT_DIR` path for rustc
+/// artifact keys (`T1-4`) and linker operands (`T1-5`).
+#[must_use]
+pub fn normalize_rustc_out_dir_key_path(path: &Path) -> Option<String> {
+    let matched = parse_cargo_out_dir_path(path)?;
+    if matched.relative.is_empty() {
+        Some(format!(
+            "{RUSTC_OUT_DIR_KEY_MARKER}/{}",
+            matched.unit_suffix
+        ))
+    } else {
+        Some(format!(
+            "{RUSTC_OUT_DIR_KEY_MARKER}/{}/{}",
+            matched.unit_suffix, matched.relative
+        ))
+    }
+}
+
+/// Normalize a single linker operand (or `-Wl,...` / `opt=<path>` / `@<path>` /
+/// `-L<path>`) by replacing Cargo `OUT_DIR` prefixes with a canonical token
+/// and (when `key_root` is provided) stripping `key_root` from absolute file
+/// operands (`T1-5`).
+fn normalize_linker_token_for_key(token: &str, key_root: Option<&Path>) -> String {
+    let normalize_path_str = |candidate: &str| -> Option<String> {
+        let path = Path::new(candidate);
+        if !path.is_absolute() {
+            return None;
+        }
+        if let Some(out_dir) = normalize_rustc_out_dir_key_path(path) {
+            return Some(out_dir);
+        }
+        if let Some(root) = key_root {
+            if let Ok(stripped) = path.strip_prefix(root) {
+                return Some(normalize_for_key(stripped));
+            }
+        }
+        None
+    };
+
+    if let Some(wl_rest) = token.strip_prefix("-Wl,") {
+        let normalized_parts: Vec<String> = wl_rest
+            .split(',')
+            .map(|part| normalize_linker_token_for_key(part, key_root))
+            .collect();
+        return format!("-Wl,{}", normalized_parts.join(","));
+    }
+    if let Some(normalized) = normalize_path_str(token) {
+        return normalized;
+    }
+    for prefix in ["-L", "@", "/LIBPATH:", "-LIBPATH:"] {
+        if let Some(rest) = token.strip_prefix(prefix).filter(|r| !r.is_empty()) {
+            if let Some(normalized) = normalize_path_str(rest) {
+                return format!("{prefix}{normalized}");
+            }
+        }
+    }
+    if let Some((left, right)) = token.split_once('=') {
+        if !right.is_empty() {
+            if let Some(normalized) = normalize_path_str(right) {
+                return format!("{left}={normalized}");
+            }
+        }
+    }
+    token.to_string()
+}
+
+/// Normalize file operands inside a `link-arg=` or `link-args=` rustc codegen
+/// flag (`T1-5`). Non-linker codegen flags are returned unchanged.
+#[must_use]
+pub fn normalize_rustc_linker_codegen_flag<'a>(
+    flag: &'a str,
+    key_root: Option<&Path>,
+) -> Cow<'a, str> {
+    if let Some(value) = flag.strip_prefix("link-arg=") {
+        let normalized = normalize_linker_token_for_key(value, key_root);
+        if normalized == value {
+            return Cow::Borrowed(flag);
+        }
+        return Cow::Owned(format!("link-arg={normalized}"));
+    }
+    if let Some(value) = flag.strip_prefix("link-args=") {
+        let normalized_tokens: Vec<String> = value
+            .split_whitespace()
+            .map(|tok| normalize_linker_token_for_key(tok, key_root))
+            .collect();
+        let rejoined = normalized_tokens.join(" ");
+        if rejoined == value {
+            return Cow::Borrowed(flag);
+        }
+        return Cow::Owned(format!("link-args={rejoined}"));
+    }
+    Cow::Borrowed(flag)
+}
+
+/// Normalize transitive Rust library extern names (`__zccache_rust_library__:`)
+/// to their crate stem for `check_metadata_compat` key and content comparison
+/// (`T1-2`), stripping trailing `:<hash>`, `#<ordinal>`, library extension, and
+/// Cargo's `-<extra-filename>` suffix.
+#[must_use]
+pub(crate) fn normalize_check_metadata_compat_extern_name(name: &str) -> Cow<'_, str> {
+    let Some(rest) = name.strip_prefix(RUST_LIBRARY_INPUT_PREFIX) else {
+        return Cow::Borrowed(name);
+    };
+    let rest = match rest.rsplit_once(':') {
+        Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            head
+        }
+        _ => rest,
+    };
+    let rest = match rest.rsplit_once('#') {
+        Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => rest,
+    };
+    let stem = rest
+        .strip_suffix(".rmeta")
+        .or_else(|| rest.strip_suffix(".rlib"))
+        .or_else(|| rest.strip_suffix(".so"))
+        .or_else(|| rest.strip_suffix(".dylib"))
+        .or_else(|| rest.strip_suffix(".dll"))
+        .unwrap_or(rest);
+    let crate_stem = stem.rsplit_once('-').map_or(stem, |(prefix, _)| prefix);
+    Cow::Owned(format!("{RUST_LIBRARY_INPUT_PREFIX}{crate_stem}"))
+}
+
 pub fn normalize_key_path(path: &Path, key_root: Option<&Path>) -> String {
     if let Some(root) = key_root {
+        if let Some(out_dir_key) = normalize_cc_out_dir_key_path(path) {
+            return out_dir_key;
+        }
         if let Ok(stripped) = path.strip_prefix(root) {
             return normalize_for_key(stripped);
         }
@@ -193,16 +441,40 @@ fn normalize_remap_path_prefix_for_key(remap: &str, key_root: Option<&Path>) -> 
     let Some(root) = key_root else {
         return remap.to_string();
     };
-    let Some((from, to)) = remap.split_once('=') else {
+    // Match rustc's `rsplit_once('=')` parsing so checkout paths containing `=`
+    // split at the final separator (`T1-7`).
+    let Some((from, to)) = remap.rsplit_once('=') else {
         return remap.to_string();
     };
 
     let from_path = Path::new(from);
+    if let Some(out_dir_key) = normalize_cc_out_dir_key_path(from_path) {
+        return format!("{out_dir_key}={to}");
+    }
     if from_path.strip_prefix(root).is_ok() {
         format!("{}={}", normalize_key_path(from_path, key_root), to)
     } else {
         remap.to_string()
     }
+}
+
+fn is_suppressed_apple_cc_env_flag(flag: &str, include_apple: bool) -> bool {
+    if include_apple {
+        return false;
+    }
+    let Some(rest) = flag.strip_prefix(CC_ENV_KEY_PREFIX) else {
+        return false;
+    };
+    let Some((name, _)) = rest.split_once('=') else {
+        return false;
+    };
+    zccache_core::key_env::is_apple_env_var(name)
+}
+
+fn cc_context_targets_apple_for_host(ctx: &CompileContext, host_is_apple: bool) -> bool {
+    let target = zccache_core::key_env::argv_target_triple(&ctx.flags)
+        .or_else(|| zccache_core::key_env::argv_target_triple(&ctx.unknown_flags));
+    target.map_or(host_is_apple, zccache_core::key_env::triple_is_apple)
 }
 
 fn normalize_cxx_prefix_map_flag_for_key(flag: &str, key_root: Option<&Path>) -> String {
@@ -234,9 +506,14 @@ fn normalize_cxx_prefix_map_flag_for_key(flag: &str, key_root: Option<&Path>) ->
 /// sort differently in two target dirs even though they normalize to the
 /// same strings. Sorting after normalization keeps the key independent of
 /// the root's path; the raw order was already not significant.
-fn sorted_normalized_flags(flags: &[String], key_root: Option<&Path>) -> Vec<String> {
+fn sorted_normalized_flags(
+    flags: &[String],
+    key_root: Option<&Path>,
+    include_apple_env: bool,
+) -> Vec<String> {
     let mut normalized: Vec<String> = flags
         .iter()
+        .filter(|flag| !is_suppressed_apple_cc_env_flag(flag, include_apple_env))
         .map(|flag| normalize_cxx_prefix_map_flag_for_key(flag, key_root))
         .collect();
     normalized.sort();
@@ -393,8 +670,10 @@ where
         hasher.update(b"\0");
     }
 
+    let include_apple_env = cc_context_targets_apple_for_host(ctx, cfg!(target_vendor = "apple"));
+
     hasher.update(b"flags\0");
-    for flag in sorted_normalized_flags(&ctx.flags, key_root) {
+    for flag in sorted_normalized_flags(&ctx.flags, key_root, include_apple_env) {
         hasher.update(flag.as_bytes());
         hasher.update(b"\0");
     }
@@ -406,7 +685,7 @@ where
     }
 
     hasher.update(b"unknown\0");
-    for flag in sorted_normalized_flags(&ctx.unknown_flags, key_root) {
+    for flag in sorted_normalized_flags(&ctx.unknown_flags, key_root, include_apple_env) {
         hasher.update(flag.as_bytes());
         hasher.update(b"\0");
     }
@@ -497,6 +776,25 @@ impl RustcCompileContext {
         compiler_hash: ContentHash,
         plain_rustc: bool,
     ) -> Self {
+        Self::from_parsed_args_with_driver_and_host(
+            args,
+            client_env,
+            compiler_hash,
+            plain_rustc,
+            cfg!(target_vendor = "apple"),
+        )
+    }
+
+    /// [`Self::from_parsed_args_with_driver`] with an injectable `host_is_apple`
+    /// flag so cross-host Apple env-gating (`T1-1` / `BS-03`) is purely testable.
+    #[must_use]
+    pub fn from_parsed_args_with_driver_and_host(
+        args: &RustcParsedArgs,
+        client_env: &[(String, String)],
+        compiler_hash: ContentHash,
+        plain_rustc: bool,
+        host_is_apple: bool,
+    ) -> Self {
         let mut crate_types = args.crate_types.clone();
         crate_types.sort();
         let mut emit_types = args.emit_types.clone();
@@ -513,12 +811,13 @@ impl RustcCompileContext {
         // proc-macro's untracked `std::env::var` is invisible to dep-info,
         // every non-volatile `CARGO_*` when a proc-macro dylib is loaded or the
         // driver is not plain `rustc` (clippy reads `CARGO_PKG_RUST_VERSION`).
-        let facts = zccache_core::key_env::RustcEnvFacts::from_parts(
+        let facts = zccache_core::key_env::RustcEnvFacts::from_parts_for_host(
             args.target.as_deref(),
             &args.crate_types,
             &args.emit_types,
             rust_extern_paths(args),
             plain_rustc,
+            host_is_apple,
         );
         let mut env_vars: Vec<(String, String)> =
             zccache_core::key_env::keyed_rustc_env(client_env, facts)
@@ -672,9 +971,12 @@ impl RustcCompileContext {
 
         // Codegen flags retain command-line order. Repeated options can be
         // additive or last-one-wins, so reordering would risk false hits.
+        // File operands in `link-arg=`/`link-args=` normalize `key_root` and
+        // Cargo `OUT_DIR` prefixes (`T1-5`).
         hasher.update(b"codegen\0");
         for flag in &self.codegen_flags {
-            hasher.update(flag.as_bytes());
+            let normalized = normalize_rustc_linker_codegen_flag(flag, key_root);
+            hasher.update(normalized.as_bytes());
             hasher.update(b"\0");
         }
 
@@ -890,7 +1192,8 @@ impl RustcCompileContext {
 
         hasher.update(b"codegen\0");
         for flag in &self.codegen_flags {
-            hasher.update(flag.as_bytes());
+            let normalized = normalize_rustc_linker_codegen_flag(flag, key_root);
+            hasher.update(normalized.as_bytes());
             hasher.update(b"\0");
         }
 
@@ -909,13 +1212,27 @@ impl RustcCompileContext {
         // Extern paths carry Cargo's check/build-specific filename suffixes.
         // The compatibility lookup compares extern content hashes by crate
         // name, so the alias key only needs the names to preserve dependency
-        // shape without baking in the output suffix.
+        // shape without baking in the output suffix. Transitive Rust library
+        // inputs (`__zccache_rust_library__:`) are normalized to their crate
+        // stem just like direct `--extern` names (`T1-2`).
         hasher.update(b"externs\0");
-        for (name, path) in &self.extern_crates {
+        let mut normalized_externs: Vec<(Cow<'_, str>, Option<Cow<'_, str>>)> = self
+            .extern_crates
+            .iter()
+            .map(|(name, path)| {
+                let compat_name = normalize_check_metadata_compat_extern_name(name);
+                let native_path = name
+                    .starts_with(crate::NATIVE_INPUT_PREFIX)
+                    .then(|| extern_path_key(name, path, key_root));
+                (compat_name, native_path)
+            })
+            .collect();
+        normalized_externs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (name, native_path) in &normalized_externs {
             hasher.update(name.as_bytes());
-            if name.starts_with(crate::NATIVE_INPUT_PREFIX) {
+            if let Some(path_key) = native_path {
                 hasher.update(b"=");
-                hasher.update(extern_path_key(name, path, key_root).as_bytes());
+                hasher.update(path_key.as_bytes());
             }
             hasher.update(b"\0");
         }

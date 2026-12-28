@@ -17,6 +17,8 @@
 //! Proc macros also link a shared library. Metadata-only invocations and rlibs
 //! retain their linker-independent keys.
 
+use std::path::Path;
+
 use crate::depgraph::RustcParsedArgs;
 use crate::hash::ContentHash;
 
@@ -69,8 +71,18 @@ pub(super) fn linked_product(args: &RustcParsedArgs) -> Option<LinkedProduct> {
     }
 }
 
+/// Normalize `key_root` and Cargo `OUT_DIR` prefixes on file operands in a
+/// rustc `link-arg=` / `link-args=` flag (`T1-5`).
+pub(super) fn normalize_linker_arg_for_key(arg: &str, key_root: Option<&Path>) -> String {
+    crate::depgraph::context::normalize_rustc_linker_codegen_flag(arg, key_root).into_owned()
+}
+
 /// Fold the linker identity (`None`: the target's default linker) and every
 /// `-C link-arg(s)` into the key's ordered codegen flags.
+///
+/// Cargo `OUT_DIR` file operands are normalized here immediately (`T1-5`),
+/// and `zccache-depgraph` additionally normalizes `key_root` prefixes when
+/// computing `context_key_with_root`.
 pub(super) fn add_link_key_material(
     args: &mut RustcParsedArgs,
     product: LinkedProduct,
@@ -98,7 +110,11 @@ pub(super) fn add_link_key_material(
         args.codegen_flags
             .push(format!("rustc-linker-name={}", name.to_string_lossy()));
     }
-    args.codegen_flags.extend(args.linker_args.iter().cloned());
+    args.codegen_flags.extend(
+        args.linker_args
+            .iter()
+            .map(|arg| normalize_linker_arg_for_key(arg, None)),
+    );
 }
 
 #[cfg(test)]
@@ -220,5 +236,43 @@ mod tests {
         assert_ne!(base, link_arg);
         assert_ne!(base, explicit);
         assert_ne!(link_arg, explicit);
+    }
+
+    #[test]
+    fn linker_args_normalize_out_dir_and_key_root_file_operands() {
+        let mut parsed_a = parse(&[
+            "--crate-type",
+            "bin",
+            "-C",
+            "link-arg=/wt-a/target/debug/build/demo/0123456789abcdef/out/extra.o",
+            "-C",
+            "link-arg=-Wl,--version-script=/wt-a/scripts/ver.map",
+            "src/main.rs",
+        ]);
+        let mut parsed_b = parse(&[
+            "--crate-type",
+            "bin",
+            "-C",
+            "link-arg=/wt-b/target/lint-targets/clippy/debug/build/demo/0123456789abcdef/out/extra.o",
+            "-C",
+            "link-arg=-Wl,--version-script=/wt-b/scripts/ver.map",
+            "src/main.rs",
+        ]);
+        add_link_key_material(&mut parsed_a, LinkedProduct::CargoLinkedBinary, None);
+        add_link_key_material(&mut parsed_b, LinkedProduct::CargoLinkedBinary, None);
+
+        // Cargo OUT_DIR operands are normalized right in add_link_key_material.
+        assert_eq!(parsed_a.codegen_flags[1], parsed_b.codegen_flags[1]);
+        assert!(
+            parsed_a.codegen_flags[1].contains("\0out-dir/build/demo/0123456789abcdef/out/extra.o"),
+            "got {}",
+            parsed_a.codegen_flags[1]
+        );
+
+        // key_root operands normalize identically across checkouts.
+        assert_eq!(
+            normalize_linker_arg_for_key(&parsed_a.codegen_flags[2], Some(Path::new("/wt-a"))),
+            normalize_linker_arg_for_key(&parsed_b.codegen_flags[2], Some(Path::new("/wt-b"))),
+        );
     }
 }

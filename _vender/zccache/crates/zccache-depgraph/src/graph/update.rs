@@ -5,15 +5,12 @@
 use std::time::Instant;
 
 use super::super::context::{
-    compute_rustc_artifact_key_with_root_with, fold_rustc_env_deps_into_artifact_key, ArtifactKey,
-    ContextKey,
+    compute_artifact_key_with, compute_rustc_artifact_key_with_root_with,
+    fold_rustc_env_deps_into_artifact_key, parse_cargo_out_dir_path, ArtifactKey, ContextKey,
 };
 use super::super::scanner::ScanResult;
 use super::super::snapshot::now_unix_ms;
-use super::{
-    collect_rustc_extern_hashes, depgraph_update_profile_enabled, hash_env_dep_value, ContextState,
-    DepGraph,
-};
+use super::{depgraph_update_profile_enabled, hash_env_dep_value, ContextState, DepGraph};
 use zccache_hash::ContentHash;
 
 impl DepGraph {
@@ -71,7 +68,7 @@ impl DepGraph {
         let t_total = profile_enabled.then(Instant::now);
 
         let t_entry = profile_enabled.then(Instant::now);
-        let rustc_externs = self.rustc_extern_inputs(&key);
+        let rustc_extern_hashes = self.collect_rustc_extern_hashes_for(&key, &get_hash);
         let mut entry = self.contexts.get_mut(&key)?;
         let entry_get_ns = t_entry.map(|t| t.elapsed().as_nanos() as u64).unwrap_or(0);
 
@@ -96,46 +93,57 @@ impl DepGraph {
         file_hashes.push((entry.context.source_file.clone(), source_hash));
 
         for header in &entry.resolved_includes {
-            match get_hash(header) {
-                Some(h) => file_hashes.push((header.clone(), h)),
-                None => return None, // Incomplete hashes → state stays unchanged
-            }
+            let h = get_hash(header)?; // Incomplete hashes → state stays unchanged
+            file_hashes.push((header.clone(), h));
         }
         // Hash force-included files (PCH content must affect artifact key).
         for fi in &entry.context.force_includes {
-            match get_hash(fi) {
-                Some(h) => file_hashes.push((fi.clone(), h)),
-                None => return None,
-            }
+            let h = get_hash(fi)?;
+            file_hashes.push((fi.clone(), h));
         }
         let file_hashes_build_ns = t_file_hashes
             .map(|t| t.elapsed().as_nanos() as u64)
             .unwrap_or(0);
 
         let t_artifact_key = profile_enabled.then(Instant::now);
-        let artifact_key = if let Some(externs) = rustc_externs.as_deref() {
-            let mut extern_hashes = collect_rustc_extern_hashes(externs, &get_hash)?;
-            let base = compute_rustc_artifact_key_with_root_with(
-                &entry.logical_key,
-                &mut file_hashes,
-                &mut extern_hashes,
-                entry.key_root.as_deref(),
-                |path, key_root| self.cached_normalize_key_path(path, key_root),
-            );
-            fold_rustc_env_deps_into_artifact_key(base, &mut env_hashes)
-        } else {
-            // Issue #591: closure-free path for cc/cpp. For paths NOT
-            // under `key_root` (system headers — the common case),
-            // `NormalizedPath::case_key()` is the answer with zero
-            // allocation. For paths under `key_root` we compute fresh
-            // via `normalize_key_path(path, Some(root))`. Handles both
-            // `key_root: None` (was #585's compute_artifact_key_normalized_inplace)
-            // and `key_root: Some` in one shape.
-            crate::context::compute_artifact_key_normalized_with_root(
-                &entry.logical_key,
-                &file_hashes,
-                entry.key_root.as_deref(),
-            )
+        let artifact_key = match rustc_extern_hashes {
+            None => return None,
+            Some(Some(mut extern_hashes)) => {
+                let base = compute_rustc_artifact_key_with_root_with(
+                    &entry.logical_key,
+                    &mut file_hashes,
+                    &mut extern_hashes,
+                    entry.key_root.as_deref(),
+                    |path, key_root| self.cached_normalize_key_path(path, key_root),
+                );
+                fold_rustc_env_deps_into_artifact_key(base, &mut env_hashes)
+            }
+            Some(None) => {
+                // `BS-05`: when a C/C++ compile references headers under an
+                // external Cargo `OUT_DIR` outside `key_root`, route through
+                // `compute_artifact_key_with` so `normalize_key_path` applies
+                // dual-root `OUT_DIR` normalization identically to `check()`.
+                let has_external_out_dir = entry.key_root.as_deref().is_some_and(|root| {
+                    file_hashes.iter().any(|(p, _)| {
+                        !p.as_path().starts_with(root)
+                            && parse_cargo_out_dir_path(p.as_path()).is_some()
+                    })
+                });
+                if has_external_out_dir {
+                    compute_artifact_key_with(
+                        &entry.logical_key,
+                        &mut file_hashes,
+                        entry.key_root.as_deref(),
+                        |path, key_root| self.cached_normalize_key_path(path, key_root),
+                    )
+                } else {
+                    crate::context::compute_artifact_key_normalized_with_root(
+                        &entry.logical_key,
+                        &file_hashes,
+                        entry.key_root.as_deref(),
+                    )
+                }
+            }
         };
         let artifact_key_compute_ns = t_artifact_key
             .map(|t| t.elapsed().as_nanos() as u64)

@@ -117,7 +117,8 @@ fn rustc_bootstrap_splits_the_key() {
 }
 
 /// Collision guard: Apple deployment/sysroot vars split keys for Apple
-/// targets (and the unknown host) but not for unrelated targets.
+/// targets (and on Apple hosts when `--target` is omitted) but never for
+/// non-Apple targets or non-Apple host compiles (`T1-1` / `BS-03` / `LINT-10`).
 #[test]
 fn apple_env_splits_the_key_only_for_apple_targets() {
     for name in [
@@ -134,7 +135,20 @@ fn apple_env_splits_the_key_only_for_apple_targets() {
             key(&apple, &[(name, "12.0")]),
             "{name}"
         );
-        assert_ne!(key(&[], &[(name, "11.0")]), key(&[], &[(name, "12.0")]));
+        if cfg!(target_vendor = "apple") {
+            assert_ne!(key(&[], &[(name, "11.0")]), key(&[], &[(name, "12.0")]));
+        } else {
+            assert_eq!(
+                key(&[], &[(name, "11.0")]),
+                key(&[], &[(name, "12.0")]),
+                "{name} must not split non-Apple host builds when --target is omitted"
+            );
+            assert_eq!(
+                key(&[], &[(name, "/sdk/darwin-arm64")]),
+                key(&[], &[]),
+                "{name} set vs unset must match on non-Apple host when --target is omitted"
+            );
+        }
         let linux = ["--target", "x86_64-unknown-linux-gnu"];
         assert_eq!(
             key(&linux, &[(name, "11.0")]),
@@ -142,6 +156,84 @@ fn apple_env_splits_the_key_only_for_apple_targets() {
             "{name} is irrelevant to a linux target"
         );
     }
+}
+
+/// `T1-1` / `BS-03`: explicit `host_is_apple` test that works identically on
+/// every CI OS.
+#[test]
+fn target_none_respects_host_is_apple_for_sdkroot() {
+    let parsed_host = parse_rustc_args(
+        &["--emit=dep-info,link".to_string(), "src/lib.rs".to_string()],
+        Path::new("/workspace"),
+    );
+    let parsed_apple = parse_rustc_args(
+        &[
+            "--target".to_string(),
+            "aarch64-apple-darwin".to_string(),
+            "--emit=dep-info,link".to_string(),
+            "src/lib.rs".to_string(),
+        ],
+        Path::new("/workspace"),
+    );
+    let sdk_env = vec![("SDKROOT".to_string(), "/sdk/darwin-arm64".to_string())];
+    let unset_env: Vec<(String, String)> = Vec::new();
+
+    // Non-Apple host with target=None: SDKROOT must NOT split the key.
+    let linux_with_sdk = RustcCompileContext::from_parsed_args_with_driver_and_host(
+        &parsed_host,
+        &sdk_env,
+        test_compiler_hash(),
+        true,
+        false,
+    )
+    .context_key();
+    let linux_unset = RustcCompileContext::from_parsed_args_with_driver_and_host(
+        &parsed_host,
+        &unset_env,
+        test_compiler_hash(),
+        true,
+        false,
+    )
+    .context_key();
+    assert_eq!(linux_with_sdk, linux_unset);
+
+    // Apple host with target=None: SDKROOT MUST split the key.
+    let macos_with_sdk = RustcCompileContext::from_parsed_args_with_driver_and_host(
+        &parsed_host,
+        &sdk_env,
+        test_compiler_hash(),
+        true,
+        true,
+    )
+    .context_key();
+    let macos_unset = RustcCompileContext::from_parsed_args_with_driver_and_host(
+        &parsed_host,
+        &unset_env,
+        test_compiler_hash(),
+        true,
+        true,
+    )
+    .context_key();
+    assert_ne!(macos_with_sdk, macos_unset);
+
+    // Non-Apple host cross-targeting Apple: SDKROOT MUST split the key.
+    let cross_with_sdk = RustcCompileContext::from_parsed_args_with_driver_and_host(
+        &parsed_apple,
+        &sdk_env,
+        test_compiler_hash(),
+        true,
+        false,
+    )
+    .context_key();
+    let cross_unset = RustcCompileContext::from_parsed_args_with_driver_and_host(
+        &parsed_apple,
+        &unset_env,
+        test_compiler_hash(),
+        true,
+        false,
+    )
+    .context_key();
+    assert_ne!(cross_with_sdk, cross_unset);
 }
 
 /// Collision guard: the linker's environment shapes bin/dylib output but is
