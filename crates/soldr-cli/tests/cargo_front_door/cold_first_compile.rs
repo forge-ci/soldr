@@ -135,7 +135,7 @@ fn cleanup(run: &ColdRun) {
     let root = run
         .cache_root
         .clone()
-        .unwrap_or_else(|| run.home.join(".soldr").join("cache"));
+        .unwrap_or_else(|| run.home.join(".soldr"));
     common::stop_fixture_daemon_route(&root, &run.home);
     common::stop_fixture_broker(&root, &run.home);
 }

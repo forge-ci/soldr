@@ -9,6 +9,7 @@ use soldr_cli::core::CommandEnvExt as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
 
 use kernal_api::archive::streaming;
 use soldr_cli::cache_lib::cook_archive::{
@@ -16,8 +17,70 @@ use soldr_cli::cache_lib::cook_archive::{
 };
 use soldr_cli::cache_lib::reflink_tree::{publish_immutable_dir, PublishOutcome};
 
-use crate::agent_worktree_share::{git, FixtureGuard};
+use crate::agent_worktree_share::git;
 use crate::common::{self, unique_temp_dir};
+
+struct SnapshotFixtureCleanup {
+    workdir: PathBuf,
+    home: PathBuf,
+    roots: Vec<PathBuf>,
+}
+
+impl SnapshotFixtureCleanup {
+    fn new(workdir: PathBuf, home: PathBuf, roots: Vec<PathBuf>) -> Self {
+        Self {
+            workdir,
+            home,
+            roots,
+        }
+    }
+
+    fn stop_and_assert_exited(&self, root: &Path) {
+        let pid = common::route_claim::route_claim_pid(root).expect("daemon PID publication");
+        if soldr_platform::process::inspect::is_alive(pid) {
+            let output = common::isolated_soldr_command()
+                .args(["daemon", "stop"])
+                .env_key(soldr_cli::core::EnvKey::SoldrCacheDir, root)
+                .env_key(soldr_cli::core::EnvKey::Home, &self.home)
+                .env_key(soldr_cli::core::EnvKey::Userprofile, &self.home)
+                .output()
+                .expect("run soldr daemon stop");
+            assert!(
+                output.status.success(),
+                "soldr daemon stop failed: stdout={}; stderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while soldr_platform::process::inspect::is_alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            !soldr_platform::process::inspect::is_alive(pid),
+            "soldr daemon PID {pid} survived a successful daemon stop"
+        );
+    }
+}
+
+impl Drop for SnapshotFixtureCleanup {
+    fn drop(&mut self) {
+        for root in &self.roots {
+            if common::route_claim::route_claim_pid(root)
+                .is_some_and(soldr_platform::process::inspect::is_alive)
+            {
+                common::stop_fixture_daemon_route(root, &self.home);
+            }
+        }
+        if let Some(first) = self.roots.first() {
+            common::stop_fixture_broker(first, &self.home);
+        }
+        for root in &self.roots {
+            common::reap_fixture_daemon(root, &[root, &self.home]);
+        }
+        let _ = fs::remove_dir_all(&self.workdir);
+    }
+}
 
 const CHECKSUM: &str =
     r#"{"files":{},"package":"0000000000000000000000000000000000000000000000000000000000000000"}"#;
@@ -56,7 +119,9 @@ fn write_portable_fixture(repo: &Path, vendor: &Path, crate_name: &str) {
     fs::write(
         repo.join("Cargo.toml"),
         format!(
-            "[package]\nname = \"snap_app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{crate_name} = \"0.1.0\"\n"
+            "[package]\nname = \"snap_app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [profile.dev]\ndebug = false\nincremental = false\n\n\
+             [dependencies]\n{crate_name} = \"0.1.0\"\n"
         ),
     )
     .expect("write app manifest");
@@ -255,19 +320,18 @@ fn assert_list_and_gc_surfaces(wt: &Path, root: &Path, home: &Path) {
 fn cross_worktree_plane1_snapshot_roundtrip_hits_and_survives_restart() {
     let workdir = unique_temp_dir("plane1-snapshot-e2e");
     let root_a = workdir.join("soldr-root-a");
-    let home_a = workdir.join("home-a");
     let root_b = workdir.join("soldr-root-b");
-    let home_b = workdir.join("home-b");
-    fs::create_dir_all(&home_a).expect("mkdir home_a");
-    fs::create_dir_all(&home_b).expect("mkdir home_b");
+    let home = workdir.join("home");
+    fs::create_dir_all(&home).expect("mkdir home");
 
-    let _broker_a = common::BrokerHomeGuard::new(&root_a, &home_a);
-    let _broker_b = common::BrokerHomeGuard::new(&root_b, &home_b);
-    let guard_a = FixtureGuard::new(workdir.clone(), root_a.clone()).with_home(home_a.clone());
-    let guard_b = FixtureGuard::new(workdir.clone(), root_b.clone()).with_home(home_b.clone());
+    let cleanup = SnapshotFixtureCleanup::new(
+        workdir.clone(),
+        home.clone(),
+        vec![root_a.clone(), root_b.clone()],
+    );
     let (wt_a, wt_b, wt_c) = setup_three_worktrees(&workdir);
 
-    let (out_a, err_a) = run_soldr(&wt_a, &root_a, &home_a, &["cargo", "check", "--offline"]);
+    let (out_a, err_a) = run_soldr(&wt_a, &root_a, &home, &["cargo", "check", "--offline"]);
     assert_eq!(
         crate_outcome(&format!("{out_a}\n{err_a}"), "portable_dep"),
         Some("MISS")
@@ -277,7 +341,7 @@ fn cross_worktree_plane1_snapshot_roundtrip_hits_and_survives_restart() {
     let (cap_out, _) = run_soldr(
         &wt_a,
         &root_a,
-        &home_a,
+        &home,
         &[
             "cache",
             "snapshot",
@@ -298,7 +362,7 @@ fn cross_worktree_plane1_snapshot_roundtrip_hits_and_survives_restart() {
     let (res_out, _) = run_soldr(
         &wt_b,
         &root_b,
-        &home_b,
+        &home,
         &[
             "cache",
             "snapshot",
@@ -315,7 +379,7 @@ fn cross_worktree_plane1_snapshot_roundtrip_hits_and_survives_restart() {
     assert_eq!(res_json["match_kind"], "explicit_archive");
     assert!(res_json["files_materialized"].as_u64().unwrap_or(0) > 0);
 
-    let (out_b, err_b) = run_soldr(&wt_b, &root_b, &home_b, &["cargo", "check", "--offline"]);
+    let (out_b, err_b) = run_soldr(&wt_b, &root_b, &home, &["cargo", "check", "--offline"]);
     let combined_b = format!("{out_b}\n{err_b}");
     assert_eq!(
         crate_outcome(&combined_b, "portable_dep"),
@@ -324,12 +388,12 @@ fn cross_worktree_plane1_snapshot_roundtrip_hits_and_survives_restart() {
     );
     assert!(!combined_b.contains("context_not_found"), "{combined_b}");
 
-    let _ = run_soldr(&wt_b, &root_b, &home_b, &["daemon", "stop"]);
+    let _ = run_soldr(&wt_b, &root_b, &home, &["daemon", "stop"]);
     let paths_b = soldr_cli::core::SoldrPaths::with_root(root_b.clone());
     let embedded_b = soldr_cli::zccache_embedded::embedded_version_root(&paths_b);
     let cowhash_before = count_cowhash_files(&embedded_b);
 
-    let (out_c, err_c) = run_soldr(&wt_c, &root_b, &home_b, &["cargo", "check", "--offline"]);
+    let (out_c, err_c) = run_soldr(&wt_c, &root_b, &home, &["cargo", "check", "--offline"]);
     let combined_c = format!("{out_c}\n{err_c}");
     assert_eq!(
         crate_outcome(&combined_c, "portable_dep"),
@@ -338,25 +402,24 @@ fn cross_worktree_plane1_snapshot_roundtrip_hits_and_survives_restart() {
     );
     assert!(count_cowhash_files(&embedded_b) >= cowhash_before);
 
-    assert_list_and_gc_surfaces(&wt_b, &root_b, &home_b);
-    guard_a.stop_and_assert_exited();
-    guard_b.stop_and_assert_exited();
+    assert_list_and_gc_surfaces(&wt_b, &root_b, &home);
+    cleanup.stop_and_assert_exited(&root_a);
+    cleanup.stop_and_assert_exited(&root_b);
 }
 
 #[test]
 fn restore_guards_existing_store_and_replaces_only_with_flag() {
     let workdir = unique_temp_dir("plane1-replace-store");
     let root_a = workdir.join("soldr-root-a");
-    let home_a = workdir.join("home-a");
     let root_b = workdir.join("soldr-root-b");
-    let home_b = workdir.join("home-b");
-    fs::create_dir_all(&home_a).expect("mkdir home_a");
-    fs::create_dir_all(&home_b).expect("mkdir home_b");
+    let home = workdir.join("home");
+    fs::create_dir_all(&home).expect("mkdir home");
 
-    let _broker_a = common::BrokerHomeGuard::new(&root_a, &home_a);
-    let _broker_b = common::BrokerHomeGuard::new(&root_b, &home_b);
-    let guard_a = FixtureGuard::new(workdir.clone(), root_a.clone()).with_home(home_a.clone());
-    let guard_b = FixtureGuard::new(workdir.clone(), root_b.clone()).with_home(home_b.clone());
+    let cleanup = SnapshotFixtureCleanup::new(
+        workdir.clone(),
+        home.clone(),
+        vec![root_a.clone(), root_b.clone()],
+    );
 
     let vendor_a = workdir.join("vendor-a");
     let repo_a = workdir.join("repo-a");
@@ -367,12 +430,12 @@ fn restore_guards_existing_store_and_replaces_only_with_flag() {
     write_portable_fixture(&repo_b, &vendor_b, "beta-dep");
 
     // Populate SOLDR_ROOT_A with alpha-dep and capture archive.
-    run_soldr(&repo_a, &root_a, &home_a, &["cargo", "check", "--offline"]);
+    run_soldr(&repo_a, &root_a, &home, &["cargo", "check", "--offline"]);
     let archive_path = workdir.join("alpha.tar.zst");
     run_soldr(
         &repo_a,
         &root_a,
-        &home_a,
+        &home,
         &[
             "cache",
             "snapshot",
@@ -385,13 +448,13 @@ fn restore_guards_existing_store_and_replaces_only_with_flag() {
     );
 
     // Populate SOLDR_ROOT_B with beta-dep so an existing store + running daemon exist.
-    run_soldr(&repo_b, &root_b, &home_b, &["cargo", "check", "--offline"]);
+    run_soldr(&repo_b, &root_b, &home, &["cargo", "check", "--offline"]);
 
     // Restore WITHOUT `--replace-store` -> loud `skipped_existing_store`.
     let (skip_out, _) = run_soldr(
         &repo_a,
         &root_b,
-        &home_b,
+        &home,
         &[
             "cache",
             "snapshot",
@@ -411,7 +474,7 @@ fn restore_guards_existing_store_and_replaces_only_with_flag() {
     let (rep_out, _) = run_soldr(
         &repo_a,
         &root_b,
-        &home_b,
+        &home,
         &[
             "cache",
             "snapshot",
@@ -430,7 +493,7 @@ fn restore_guards_existing_store_and_replaces_only_with_flag() {
 
     // Clean target in repo_a and build under SOLDR_ROOT_B -> HIT!
     fs::remove_dir_all(repo_a.join("target")).expect("clean target");
-    let (hit_out, hit_err) = run_soldr(&repo_a, &root_b, &home_b, &["cargo", "check", "--offline"]);
+    let (hit_out, hit_err) = run_soldr(&repo_a, &root_b, &home, &["cargo", "check", "--offline"]);
     let combined = format!("{hit_out}\n{hit_err}");
     assert_eq!(
         crate_outcome(&combined, "alpha_dep"),
@@ -438,8 +501,8 @@ fn restore_guards_existing_store_and_replaces_only_with_flag() {
         "replaced store must serve alpha_dep HIT: {combined}"
     );
 
-    guard_a.stop_and_assert_exited();
-    guard_b.stop_and_assert_exited();
+    cleanup.stop_and_assert_exited(&root_a);
+    cleanup.stop_and_assert_exited(&root_b);
 }
 
 #[test]
