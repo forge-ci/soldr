@@ -76,14 +76,14 @@ async fn finished_output_survives_a_disconnected_stream() {
     let (start, wait) = kernal_api::rt::tokio::sync::oneshot::channel();
     let (done, finished) = kernal_api::rt::tokio::sync::oneshot::channel();
     let session = id.clone();
-    let response = control::stream_run(move |sink| {
-        wait.blocking_recv().unwrap();
+    let response = control::stream_run(move |sink| async move {
+        wait.await.unwrap();
         let transcript = Transcript::new(archive.path(), Some(sink), None)?;
         let result = ResultFrame {
             attestation: b"{}".to_vec(),
             ..ResultFrame::default()
         };
-        let publication = publish_result(&archive, &result, &transcript, &session, None, 0);
+        let publication = publish_result(&archive, &result, &transcript, &session, None, 0).await;
         if publication.is_err() {
             archive.discard();
         }

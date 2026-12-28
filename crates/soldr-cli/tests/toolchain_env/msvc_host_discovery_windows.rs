@@ -21,9 +21,9 @@ use soldr_cli::msvc_host::{
     MsvcDetectionError,
 };
 
-#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+#[test]
 #[expect(clippy::too_many_lines, reason = "baseline, zackees/ci.yml#229")]
-async fn ensure_msvc_env_for_native_makes_link_exe_findable_on_plain_powershell() {
+fn ensure_msvc_env_for_native_makes_link_exe_findable_on_plain_powershell() {
     if !matches!(
         soldr_platform::host::facts::os(),
         soldr_platform::host::facts::HostOs::Windows
@@ -38,7 +38,11 @@ async fn ensure_msvc_env_for_native_makes_link_exe_findable_on_plain_powershell(
         );
         return;
     }
-    match discover_msvc_layout().await {
+    let rt = kernal_api::rt::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread runtime for msvc host discovery test");
+    match rt.block_on(discover_msvc_layout()) {
         Ok(_) => {}
         Err(MsvcDetectionError::NoVsInstall) => {
             eprintln!("msvc_host: skipping — vswhere installed but no VS with C++ tools");
@@ -97,8 +101,8 @@ async fn ensure_msvc_env_for_native_makes_link_exe_findable_on_plain_powershell(
     );
 
     // ----- The contract under test. -----
-    let applied = ensure_msvc_env_for_native("x86_64-pc-windows-msvc")
-        .await
+    let applied = rt
+        .block_on(ensure_msvc_env_for_native("x86_64-pc-windows-msvc"))
         .expect("discovery should succeed on a Windows host with VS installed");
 
     // ----- GREEN check: env is now usable. -----

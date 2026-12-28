@@ -20,7 +20,7 @@ pub(super) fn test_stage(name: &str) -> Stage {
 }
 
 fn shell_child(script: &str, fixture_dir: Option<&std::path::Path>) -> Child {
-    let mut command = Command::new("sh");
+    let mut command = Command::new("/bin/sh");
     command.args(["-c", script]);
     if let Some(directory) = fixture_dir {
         command.env_key(crate::core::EnvKey::FixtureDir, directory);
@@ -1410,5 +1410,51 @@ async fn run_stage_with_hooks_brackets_nextest_and_closes_on_error() {
             .await
             .expect_err("stage start should fail");
         assert_eq!(hooks.events, ["before nextest", "after nextest"]);
+    }
+}
+
+#[test]
+fn unit_test_stages_omit_single_test_rss_ceiling_while_nextest_keeps_it() {
+    let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
+    let admission = super::super::test_pressure::NextestAdmission::new(
+        dir.path(),
+        super::super::test_admission::resolve(&super::super::test_admission::AdmissionInputs {
+            explicit: None,
+            logical_cpus: 8,
+            auto_max_threads: Some(8),
+            memory: super::super::test_admission::MemoryReading {
+                available_bytes: Some(16 * 1024 * 1024 * 1024),
+                source: super::super::test_admission::MemorySource::MemAvailable,
+                limit_bytes: None,
+                limit_unbounded: true,
+                pids_current: Some(40),
+                pids_limit: None,
+            },
+            per_test_budget_bytes: 1024 * 1024 * 1024,
+            reserve_bytes: 2 * 1024 * 1024 * 1024,
+            ceiling_bytes: Some(4 * 1024 * 1024 * 1024),
+        }),
+    );
+    let ceiling_key =
+        std::ffi::OsStr::new(crate::core::EnvKey::SoldrNextestTestMemoryCeilingBytes.name());
+    for (stage_name, expect_ceiling) in [
+        ("nextest", true),
+        ("unit-lib-bins", false),
+        ("unit-guards", false),
+    ] {
+        let mut cmd = std::process::Command::new("soldr");
+        configure_nextest_admission(&mut cmd, &test_stage(stage_name), &admission);
+        let entry = cmd.get_envs().find(|(k, _)| *k == ceiling_key);
+        if expect_ceiling {
+            assert!(
+                matches!(entry, Some((_, Some(_)))),
+                "{stage_name} must receive per-test RSS ceiling"
+            );
+        } else {
+            assert!(
+                matches!(entry, Some((_, None)) | None),
+                "{stage_name} must clear single-test RSS ceiling for shared libtest binary"
+            );
+        }
     }
 }

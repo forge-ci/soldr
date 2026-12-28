@@ -187,7 +187,8 @@ fn spawn_running<'a>(
     stage: &'a Stage,
 ) -> Result<RunningStage<'a>, SoldrError> {
     let mut child = spawner.spawn_stage(stage)?;
-    let stderr_tap = super::super::warning_gate::StderrTap::attach(child.stderr.take());
+    let stderr_tap =
+        super::super::warning_gate::StderrTap::attach_for_stage(&stage.name, child.stderr.take());
     Ok(RunningStage {
         stage,
         child,

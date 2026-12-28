@@ -63,7 +63,7 @@ pub async fn run(command: AttestationCommand) -> io::Result<i32> {
         let AttestationCommand::Snapshot(args) = command else {
             unreachable!();
         };
-        return crate::attest_snapshot::run_cli(*args);
+        return crate::attest_snapshot::run_cli(*args).await;
     };
     let read = credential(soldr_core::core::EnvKey::SoldrAttestationReadToken)?;
     let write = credential(soldr_core::core::EnvKey::SoldrAttestationWriteToken)?;

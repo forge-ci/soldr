@@ -55,8 +55,8 @@ fn content_keys_isolate_toolchain_dylint_abi_features_lockfile_and_codegen_env()
     assert_ne!(diff_env.compat_key().unwrap(), base_compat);
 }
 
-#[test]
-fn freeze_checkout_delta_layer_1_measures_warm_hit_rate_and_never_stacks_deltas() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn freeze_checkout_delta_layer_1_measures_warm_hit_rate_and_never_stacks_deltas() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = SnapshotStore::open(tmp.path().join("store")).unwrap();
     let gate_target = tmp.path().join("gate-target");
@@ -71,6 +71,7 @@ fn freeze_checkout_delta_layer_1_measures_warm_hit_rate_and_never_stacks_deltas(
             SnapshotBackend::Copy,
             Some(1000),
         )
+        .await
         .unwrap();
     assert_eq!(base.file_count, 3);
     assert_eq!(base.total_bytes, 4096 + 8192 + 2048);
@@ -85,6 +86,7 @@ fn freeze_checkout_delta_layer_1_measures_warm_hit_rate_and_never_stacks_deltas(
             SnapshotBackend::Copy,
             Some(1100),
         )
+        .await
         .unwrap();
     assert_eq!(marker.depth, 1);
 
@@ -133,6 +135,7 @@ fn freeze_checkout_delta_layer_1_measures_warm_hit_rate_and_never_stacks_deltas(
             SnapshotBackend::Copy,
             Some(2000),
         )
+        .await
         .unwrap();
     assert!(!flat_base.path.join(DELTA_LAYER_MARKER).exists());
 
@@ -145,8 +148,8 @@ fn freeze_checkout_delta_layer_1_measures_warm_hit_rate_and_never_stacks_deltas(
     assert!(superseded_status.needs_rebase);
 }
 
-#[test]
-fn descendant_resolves_nearest_attested_ancestor_and_gc_evicts_superseded_then_lru() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn descendant_resolves_nearest_attested_ancestor_and_gc_evicts_superseded_then_lru() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store = SnapshotStore::open(tmp.path().join("store")).unwrap();
     let target = tmp.path().join("target");
@@ -167,6 +170,7 @@ fn descendant_resolves_nearest_attested_ancestor_and_gc_evicts_superseded_then_l
             SnapshotBackend::Copy,
             Some(100),
         )
+        .await
         .unwrap();
     let s2 = store
         .freeze(
@@ -176,6 +180,7 @@ fn descendant_resolves_nearest_attested_ancestor_and_gc_evicts_superseded_then_l
             SnapshotBackend::Copy,
             Some(200),
         )
+        .await
         .unwrap();
     let s3 = store
         .freeze(
@@ -185,6 +190,7 @@ fn descendant_resolves_nearest_attested_ancestor_and_gc_evicts_superseded_then_l
             SnapshotBackend::Copy,
             Some(300),
         )
+        .await
         .unwrap();
 
     // Descendant commit (t_unattested -> t3 -> t1) resolves nearest attested ancestor (t3, distance 1).
@@ -213,7 +219,7 @@ fn descendant_resolves_nearest_attested_ancestor_and_gc_evicts_superseded_then_l
     // - Pass 1 evicts superseded s1 (superseded by s3 on `main`).
     // - Pass 2 evicts LRU s2 (last_used=200 < s3's last_used=450).
     // - Keeps s3!
-    let report = store.gc(1, u64::MAX).unwrap();
+    let report = store.gc(1, u64::MAX).await.unwrap();
     assert_eq!(report.evicted_superseded, vec![s1.key_id.clone()]);
     assert_eq!(report.evicted_lru, vec![s2.key_id.clone()]);
     assert_eq!(report.remaining_snapshots, 1);
@@ -222,8 +228,8 @@ fn descendant_resolves_nearest_attested_ancestor_and_gc_evicts_superseded_then_l
     assert!(s3.path.exists());
 }
 
-#[test]
-fn concurrent_slots_share_immutable_base_with_isolated_delta_layer_1_and_cli_roundtrip() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn concurrent_slots_share_immutable_base_with_isolated_delta_layer_1_and_cli_roundtrip() {
     let tmp = kernal_api::fs::TemporaryDirectory::new().unwrap();
     let store_path = tmp.path().join("store");
     let gate_target = tmp.path().join("gate-target");
@@ -248,6 +254,7 @@ fn concurrent_slots_share_immutable_base_with_isolated_delta_layer_1_and_cli_rou
             json: true,
         },
     })
+    .await
     .unwrap();
     assert_eq!(code, 0);
 
@@ -266,6 +273,7 @@ fn concurrent_slots_share_immutable_base_with_isolated_delta_layer_1_and_cli_rou
             json: true,
         },
     })
+    .await
     .unwrap();
     assert_eq!(resolve_code, 0);
 
@@ -285,6 +293,7 @@ fn concurrent_slots_share_immutable_base_with_isolated_delta_layer_1_and_cli_rou
             SnapshotBackend::Copy,
             None,
         )
+        .await
         .unwrap();
     store
         .checkout_delta_layer_1(
@@ -294,6 +303,7 @@ fn concurrent_slots_share_immutable_base_with_isolated_delta_layer_1_and_cli_rou
             SnapshotBackend::Copy,
             None,
         )
+        .await
         .unwrap();
 
     // Writing into slot_a never mutates slot_b or the immutable base.
@@ -334,9 +344,13 @@ fn snapshot_store_opens_sqlite_in_wal_with_synchronous_off() {
     );
 }
 
-#[test]
-fn concurrent_four_thread_freeze_preserves_ns_mtimes_and_writable_checkout() {
-    use std::sync::{Arc, Barrier};
+#[kernal_api::rt::tokio::test(
+    crate = "kernal_api::rt::tokio",
+    flavor = "multi_thread",
+    worker_threads = 4
+)]
+async fn concurrent_four_thread_freeze_preserves_ns_mtimes_and_writable_checkout() {
+    use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
 
     let root = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
@@ -352,24 +366,26 @@ fn concurrent_four_thread_freeze_preserves_ns_mtimes_and_writable_checkout() {
 
     let key = sample_key(&"deadbeef".repeat(5));
 
-    let barrier = Arc::new(Barrier::new(4));
+    let barrier = Arc::new(kernal_api::rt::tokio::sync::Barrier::new(4));
     let mut handles = Vec::new();
     for _ in 0..4 {
         let store_root = store_root.clone();
         let src_target = src_target.clone();
         let key = key.clone();
         let barrier = Arc::clone(&barrier);
-        handles.push(std::thread::spawn(move || {
+        handles.push(kernal_api::rt::tokio::spawn(async move {
             let store = SnapshotStore::open(&store_root).expect("open store");
-            barrier.wait();
-            store.freeze(&src_target, &key, "main", SnapshotBackend::Auto, Some(1000))
+            barrier.wait().await;
+            store
+                .freeze(&src_target, &key, "main", SnapshotBackend::Auto, Some(1000))
+                .await
         }));
     }
 
     let mut frozen = Vec::new();
     for h in handles {
         frozen.push(
-            h.join()
+            h.await
                 .expect("join")
                 .expect("concurrent freeze must succeed"),
         );
@@ -396,6 +412,7 @@ fn concurrent_four_thread_freeze_preserves_ns_mtimes_and_writable_checkout() {
             SnapshotBackend::Auto,
             Some(2000),
         )
+        .await
         .expect("checkout writable");
 
     let out_bin = checkout_dir.join("debug/build/demo/build-script-build");
@@ -449,8 +466,8 @@ fn concurrent_cold_opens_on_fresh_snapshot_store_never_fail_with_sqlite_busy() {
     }
 }
 
-#[test]
-fn attest_snapshot_gc_passively_checkpoints_wal_without_blocking_readers() {
+#[kernal_api::rt::tokio::test(crate = "kernal_api::rt::tokio")]
+async fn attest_snapshot_gc_passively_checkpoints_wal_without_blocking_readers() {
     let dir = kernal_api::fs::TemporaryDirectory::new().expect("tempdir");
     let store = SnapshotStore::open(dir.path().join("store")).expect("open store");
     let target = dir.path().join("target");
@@ -465,6 +482,7 @@ fn attest_snapshot_gc_passively_checkpoints_wal_without_blocking_readers() {
             SnapshotBackend::Copy,
             Some(10),
         )
+        .await
         .expect("freeze 1");
     store
         .freeze(
@@ -474,6 +492,7 @@ fn attest_snapshot_gc_passively_checkpoints_wal_without_blocking_readers() {
             SnapshotBackend::Copy,
             Some(20),
         )
+        .await
         .expect("freeze 2");
     store
         .freeze(
@@ -483,9 +502,10 @@ fn attest_snapshot_gc_passively_checkpoints_wal_without_blocking_readers() {
             SnapshotBackend::Copy,
             Some(30),
         )
+        .await
         .expect("freeze 3");
 
-    let report = store.gc(10, u64::MAX).expect("gc superseded");
+    let report = store.gc(10, u64::MAX).await.expect("gc superseded");
     assert_eq!(report.evicted_superseded.len(), 1);
 
     let conn = store.db().expect("open db");
@@ -503,23 +523,42 @@ fn attest_snapshot_gc_passively_checkpoints_wal_without_blocking_readers() {
 
     // Hold an active DEFERRED read transaction while LRU GC runs; GC must
     // finish promptly without blocking.
-    let reader = crate::cache_lib::sqlite_open::open_read_only(
-        &dir.path().join("store/snapshots.sqlite3"),
-        std::time::Duration::from_secs(5),
-    )
-    .expect("open ro reader");
-    reader
-        .with_read_snapshot(|reader| {
-            let _: i64 = reader.query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))?;
+    let db_path = dir.path().join("store/snapshots.sqlite3");
+    let (ready_tx, ready_rx) = kernal_api::rt::tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let reader_thread = std::thread::spawn(move || {
+        let reader = crate::cache_lib::sqlite_open::open_read_only(
+            &db_path,
+            std::time::Duration::from_secs(5),
+        )
+        .expect("open ro reader");
+        reader
+            .with_read_snapshot(|reader| {
+                let _: i64 =
+                    reader.query_row("SELECT COUNT(*) FROM snapshots", [], |r| r.get(0))?;
+                let _ = ready_tx.send(());
+                let _ = crate::platform::wait::recv_for(
+                    &release_rx,
+                    crate::platform::wait::HELPER_JOIN,
+                );
+                Ok(())
+            })
+            .unwrap();
+    });
+    ready_rx.await.expect("reader snapshot acquired");
 
-            let started = std::time::Instant::now();
-            let report2 = store.gc(1, u64::MAX).expect("gc lru under active reader");
-            assert_eq!(report2.evicted_lru.len(), 1);
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(2),
-                "attest_snapshot GC must not stall behind an active WAL reader"
-            );
-            Ok(())
-        })
-        .unwrap();
+    let started = std::time::Instant::now();
+    let report2 = store
+        .gc(1, u64::MAX)
+        .await
+        .expect("gc lru under active reader");
+    assert_eq!(report2.evicted_lru.len(), 1);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "attest_snapshot GC must not stall behind an active WAL reader"
+    );
+
+    let _ = release_tx.send(());
+    crate::platform::wait::join_for(reader_thread, crate::platform::wait::HELPER_JOIN)
+        .expect("reader thread must join cleanly");
 }

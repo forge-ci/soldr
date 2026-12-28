@@ -97,7 +97,13 @@ impl CookSourceGuard {
     /// restore (the journal stays on disk, the kernel would drop the lock).
     #[cfg(test)]
     pub(crate) fn abandon_for_test(mut self) {
-        self.lock = None;
+        if let Some(lock) = self.lock.take() {
+            // Explicitly unlock the open file description before closing the fd
+            // so a sibling libtest thread mid-`fork()` (before `O_CLOEXEC` runs
+            // at `exec()`) cannot hold the flock alive across immediate
+            // non-blocking recovery checks in `--stage unit-tests`.
+            let _ = kernal_api::fs_unlock(&lock);
+        }
     }
 }
 

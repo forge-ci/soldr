@@ -287,7 +287,7 @@ impl SnapshotStore {
     /// itself carried a `delta-layer-1` marker, that marker is stripped so deltas
     /// never stack. Marks older snapshots on the same `(repo, branch, compat_key)`
     /// as superseded by this snapshot.
-    pub fn freeze(
+    pub async fn freeze(
         &self,
         source_target_dir: &Path,
         key: &SnapshotKey,
@@ -320,7 +320,7 @@ impl SnapshotStore {
 
         let bases_dir = self.root.join("bases");
         let (base_dir, chosen_backend, manifest, total_bytes) =
-            materialize_immutable_base(source_target_dir, &bases_dir, &key_id, backend)?;
+            materialize_immutable_base(source_target_dir, &bases_dir, &key_id, backend).await?;
         let file_count = manifest.len() as u64;
 
         let manifest_path = self.manifest_path(&key_id);
@@ -436,7 +436,7 @@ impl SnapshotStore {
 
     /// Materialize a writable `delta-layer-1` working target directory directly
     /// from an immutable base snapshot. Never stacks deltas.
-    pub fn checkout_delta_layer_1(
+    pub async fn checkout_delta_layer_1(
         &self,
         key_id: &str,
         dest_target_dir: &Path,
@@ -462,13 +462,14 @@ impl SnapshotStore {
             ));
         }
         if dest_target_dir.exists() {
-            remove_tree(dest_target_dir, SnapshotBackend::Copy)?;
+            remove_tree(dest_target_dir, SnapshotBackend::Copy).await?;
         }
         let manifest: BTreeMap<String, ManifestEntry> =
             serde_json::from_slice(&fs::read(self.manifest_path(key_id))?)
                 .map_err(io::Error::other)?;
         let effective_backend =
-            materialize_writable_delta(&record.path, dest_target_dir, record.backend, backend)?;
+            materialize_writable_delta(&record.path, dest_target_dir, record.backend, backend)
+                .await?;
         let now = now_ms.unwrap_or_else(current_unix_ms);
         self.touch_lru(key_id, now)?;
 
@@ -551,22 +552,20 @@ impl SnapshotStore {
     /// Garbage-collect snapshots: evict branch-superseded snapshots first, then
     /// evict remaining snapshots in LRU order until both count and byte budgets
     /// are satisfied.
-    pub fn gc(&self, max_snapshots: usize, max_bytes: u64) -> io::Result<GcReport> {
+    pub async fn gc(&self, max_snapshots: usize, max_bytes: u64) -> io::Result<GcReport> {
         let mut all = self.list(None)?;
-        // One connection for every eviction and the closing checkpoint
-        // (soldr#5148).
-        let conn = self.db()?;
         let mut evicted_superseded = Vec::new();
         let mut evicted_lru = Vec::new();
+        let mut victims = Vec::new();
         let mut reclaimed_bytes = 0u64;
 
         // Pass 1: evict all snapshots superseded by a newer attestation on the same branch.
         let mut active = Vec::new();
         for record in all.drain(..) {
             if record.superseded_by.is_some() {
-                self.delete_record(&conn, &record)?;
                 reclaimed_bytes = reclaimed_bytes.saturating_add(record.total_bytes);
-                evicted_superseded.push(record.key_id);
+                evicted_superseded.push(record.key_id.clone());
+                victims.push(record);
             } else {
                 active.push(record);
             }
@@ -579,15 +578,28 @@ impl SnapshotStore {
         while keep_start < active.len()
             && ((active.len() - keep_start) > max_snapshots || remaining_bytes > max_bytes)
         {
-            let victim = &active[keep_start];
-            self.delete_record(&conn, victim)?;
+            let victim = active[keep_start].clone();
             reclaimed_bytes = reclaimed_bytes.saturating_add(victim.total_bytes);
             remaining_bytes = remaining_bytes.saturating_sub(victim.total_bytes);
             evicted_lru.push(victim.key_id.clone());
+            victims.push(victim);
             keep_start += 1;
         }
 
-        if !evicted_superseded.is_empty() || !evicted_lru.is_empty() {
+        // Evict victim trees asynchronously before opening SQLite so no !Send
+        // connection crosses `.await` and one connection deletes every row.
+        for victim in &victims {
+            if victim.path.exists() {
+                remove_tree(&victim.path, victim.backend).await?;
+            }
+            let manifest_path = self.manifest_path(&victim.key_id);
+            if manifest_path.exists() {
+                let _ = fs::remove_file(&manifest_path);
+            }
+        }
+        if !victims.is_empty() {
+            let conn = self.db()?;
+            self.delete_records(&conn, &victims)?;
             let _ = crate::cache_lib::state_store::reclaim_state_db_pages_in(&conn, &|| false);
             let _ = crate::cache_lib::sqlite_open::idle_wal_checkpoint_passive_in(&conn, &|| false);
         }
@@ -657,23 +669,18 @@ impl SnapshotStore {
         touch_lru_in(&conn, key_id, now_ms)
     }
 
-    fn delete_record(
+    fn delete_records(
         &self,
         conn: &crate::cache_lib::sqlite_open::WalReadWriteConn,
-        record: &SnapshotRecord,
+        records: &[SnapshotRecord],
     ) -> io::Result<()> {
-        if record.path.exists() {
-            remove_tree(&record.path, record.backend)?;
-        }
-        let manifest_path = self.manifest_path(&record.key_id);
-        if manifest_path.exists() {
-            let _ = fs::remove_file(&manifest_path);
-        }
         crate::cache_lib::sqlite_open::retry_write_txn(
             conn,
             crate::cache_lib::sqlite_open::DEFAULT_BUSY_TIMEOUT,
             |tx| {
-                tx.execute("DELETE FROM snapshots WHERE key_id = ?1", [&record.key_id])?;
+                for record in records {
+                    tx.execute("DELETE FROM snapshots WHERE key_id = ?1", [&record.key_id])?;
+                }
                 Ok(())
             },
         )
@@ -781,25 +788,25 @@ fn scan_tree_manifest(root: &Path) -> io::Result<BTreeMap<String, ManifestEntry>
     Ok(manifest)
 }
 
-fn try_btrfs_snapshot(src: &Path, dest: &Path, readonly: bool) -> bool {
+async fn try_btrfs_snapshot(src: &Path, dest: &Path, readonly: bool) -> bool {
+    use crate::cache_lib::tools::btrfs::{BtrfsOptions, BtrfsSnapshotMode, BtrfsTool};
     let mode = if readonly {
-        crate::cache_lib::tools::btrfs::BtrfsSnapshotMode::ReadOnly
+        BtrfsSnapshotMode::ReadOnly
     } else {
-        crate::cache_lib::tools::btrfs::BtrfsSnapshotMode::ReadWrite
+        BtrfsSnapshotMode::ReadWrite
     };
-    crate::cache_lib::tools::btrfs::BtrfsTool::new(
-        crate::cache_lib::tools::btrfs::BtrfsOptions::default(),
-    )
-    .create_snapshot(src, dest, mode)
-    .is_ok()
+    BtrfsTool::new(BtrfsOptions::default())
+        .create_snapshot(src, dest, mode)
+        .await
+        .is_ok()
 }
 
-fn try_btrfs_delete(path: &Path) -> bool {
-    crate::cache_lib::tools::btrfs::BtrfsTool::new(
-        crate::cache_lib::tools::btrfs::BtrfsOptions::default(),
-    )
-    .delete_subvolume(path)
-    .is_ok()
+async fn try_btrfs_delete(path: &Path) -> bool {
+    use crate::cache_lib::tools::btrfs::{BtrfsOptions, BtrfsTool};
+    BtrfsTool::new(BtrfsOptions::default())
+        .delete_subvolume(path)
+        .await
+        .is_ok()
 }
 
 fn copy_tree_with_mode(
@@ -896,8 +903,8 @@ fn set_tree_readonly(root: &Path, readonly: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn remove_tree(path: &Path, backend: SnapshotBackend) -> io::Result<()> {
-    if backend == SnapshotBackend::Btrfs && try_btrfs_delete(path) {
+async fn remove_tree(path: &Path, backend: SnapshotBackend) -> io::Result<()> {
+    if backend == SnapshotBackend::Btrfs && try_btrfs_delete(path).await {
         return Ok(());
     }
     let _ = set_tree_readonly(path, false);
@@ -910,7 +917,7 @@ fn remove_tree(path: &Path, backend: SnapshotBackend) -> io::Result<()> {
     }
 }
 
-fn materialize_immutable_base(
+async fn materialize_immutable_base(
     src: &Path,
     bases_dir: &Path,
     key_id: &str,
@@ -929,7 +936,7 @@ fn materialize_immutable_base(
         && !src.join(DELTA_LAYER_MARKER).exists();
     if use_btrfs && !dest.is_dir() {
         fs::create_dir_all(bases_dir)?;
-        if try_btrfs_snapshot(src, &dest, true) {
+        if try_btrfs_snapshot(src, &dest, true).await {
             return Ok((dest, SnapshotBackend::Btrfs, manifest, total_bytes));
         }
     }
@@ -964,7 +971,7 @@ fn materialize_immutable_base(
     Ok((published_dir, actual, manifest, total_bytes))
 }
 
-fn materialize_writable_delta(
+async fn materialize_writable_delta(
     base_dir: &Path,
     dest_dir: &Path,
     base_backend: SnapshotBackend,
@@ -972,7 +979,7 @@ fn materialize_writable_delta(
 ) -> io::Result<SnapshotBackend> {
     if base_backend == SnapshotBackend::Btrfs
         && matches!(requested, SnapshotBackend::Auto | SnapshotBackend::Btrfs)
-        && try_btrfs_snapshot(base_dir, dest_dir, false)
+        && try_btrfs_snapshot(base_dir, dest_dir, false).await
     {
         return Ok(SnapshotBackend::Btrfs);
     }

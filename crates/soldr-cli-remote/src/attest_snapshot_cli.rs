@@ -134,7 +134,7 @@ fn parse_codegen_env(pairs: &[String]) -> io::Result<BTreeMap<String, String>> {
     Ok(map)
 }
 
-pub fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
+pub async fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
     match args.command {
         SnapshotCommand::Freeze {
             store,
@@ -161,7 +161,7 @@ pub fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
                 dylint_abi,
                 &codegen_env,
             )?;
-            run_freeze(&store, &target_dir, &key, &branch, backend, json)
+            run_freeze(&store, &target_dir, &key, &branch, backend, json).await
         }
         SnapshotCommand::Resolve {
             store,
@@ -194,7 +194,7 @@ pub fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
             max_delta_bytes,
             backend,
             json,
-        } => run_checkout(&store, &key, &dest, max_delta_bytes, backend, json),
+        } => run_checkout(&store, &key, &dest, max_delta_bytes, backend, json).await,
         SnapshotCommand::DeltaStatus {
             store,
             dest,
@@ -206,7 +206,7 @@ pub fn run_cli(args: SnapshotArgs) -> io::Result<i32> {
             max_snapshots,
             max_bytes,
             json,
-        } => run_gc(&store, max_snapshots, max_bytes, json),
+        } => run_gc(&store, max_snapshots, max_bytes, json).await,
         SnapshotCommand::List { store, repo, json } => {
             let records = SnapshotStore::open(store)?.list(repo.as_deref())?;
             emit_value(
@@ -245,7 +245,7 @@ fn build_key(
     })
 }
 
-fn run_freeze(
+async fn run_freeze(
     store: &Path,
     target_dir: &Path,
     key: &SnapshotKey,
@@ -253,7 +253,9 @@ fn run_freeze(
     backend: SnapshotBackend,
     json: bool,
 ) -> io::Result<i32> {
-    let record = SnapshotStore::open(store)?.freeze(target_dir, key, branch, backend, None)?;
+    let record = SnapshotStore::open(store)?
+        .freeze(target_dir, key, branch, backend, None)
+        .await?;
     emit_value(
         &record,
         json,
@@ -265,7 +267,7 @@ fn run_freeze(
     Ok(0)
 }
 
-fn run_checkout(
+async fn run_checkout(
     store: &Path,
     key: &str,
     dest: &Path,
@@ -273,13 +275,9 @@ fn run_checkout(
     backend: SnapshotBackend,
     json: bool,
 ) -> io::Result<i32> {
-    let marker = SnapshotStore::open(store)?.checkout_delta_layer_1(
-        key,
-        dest,
-        max_delta_bytes,
-        backend,
-        None,
-    )?;
+    let marker = SnapshotStore::open(store)?
+        .checkout_delta_layer_1(key, dest, max_delta_bytes, backend, None)
+        .await?;
     emit_value(
         &marker,
         json,
@@ -337,8 +335,10 @@ fn run_delta_status(
     Ok(0)
 }
 
-fn run_gc(store: &Path, max_snapshots: usize, max_bytes: u64, json: bool) -> io::Result<i32> {
-    let report = SnapshotStore::open(store)?.gc(max_snapshots, max_bytes)?;
+async fn run_gc(store: &Path, max_snapshots: usize, max_bytes: u64, json: bool) -> io::Result<i32> {
+    let report = SnapshotStore::open(store)?
+        .gc(max_snapshots, max_bytes)
+        .await?;
     emit_value(
         &report,
         json,
@@ -367,7 +367,7 @@ fn emit_value(value: &impl Serialize, json: bool, summary: &str) -> io::Result<(
 
 /// When a worker configures `SOLDR_ATTEST_SNAPSHOT_STORE`, freeze the passing
 /// gate's `target/` directory keyed by the worker-derived `tree_id`.
-pub fn maybe_freeze_worker_target(
+pub async fn maybe_freeze_worker_target(
     source_dir: &Path,
     target_dir: &Path,
     repo: &str,
@@ -415,6 +415,7 @@ pub fn maybe_freeze_worker_target(
     let store = SnapshotStore::open(PathBuf::from(store_path)).ok()?;
     store
         .freeze(target_dir, &key, branch, SnapshotBackend::Auto, None)
+        .await
         .ok()
         .map(|rec| rec.key_id)
 }

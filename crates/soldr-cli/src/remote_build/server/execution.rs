@@ -189,10 +189,36 @@ pub(super) struct V2PublishRequest<'a> {
     pub(super) full_lint: bool,
 }
 
-pub(super) fn publish_v2_and_snapshot(
+pub(super) struct WorkerSnapshotFreeze {
+    pub(super) source: PathBuf,
+    pub(super) target_dir: PathBuf,
+    pub(super) repo: String,
+    pub(super) branch: String,
+    pub(super) tree_id: String,
+}
+
+pub(super) struct ReadyToPublish {
+    pub(super) request: Start,
+    pub(super) runner_lock: fs::File,
+    pub(super) manifest: Option<manifest::Manifest>,
+    pub(super) lease: Option<slots::Lease>,
+    pub(super) source: PathBuf,
+    pub(super) live_guard: ActiveSessionGuard,
+    pub(super) transcript: Transcript,
+    pub(super) result: super::ResultFrame,
+    pub(super) stderr_before_postprocessing: usize,
+    pub(super) result_code: i32,
+    pub(super) outcome_kind: crate::attestation_stats::OutcomeKind,
+    pub(super) timing: crate::attestation_stats::Timing,
+    pub(super) publication_started: std::time::Instant,
+    pub(super) runner_name: Option<String>,
+    pub(super) snapshot_freeze: Option<WorkerSnapshotFreeze>,
+}
+
+pub(super) fn publish_v2_and_plan_snapshot(
     signer: &super::AttestationSigner,
     req: &V2PublishRequest<'_>,
-) -> io::Result<String> {
+) -> io::Result<(String, Option<WorkerSnapshotFreeze>)> {
     let input = super::attestation_v2::PublishV2Input {
         id: req.id,
         blobs_dir: &req.root.join("blobs"),
@@ -206,7 +232,7 @@ pub(super) fn publish_v2_and_snapshot(
         command_ms: req.command_ms,
     };
     let tree_id = super::attestation_v2::publish_signed_v2(signer, &input)?;
-    if req.result_code == 0 && req.full_lint {
+    let freeze = if req.result_code == 0 && req.full_lint {
         let repo = req
             .manifest
             .map(super::manifest::Manifest::repository_slug)
@@ -214,14 +240,158 @@ pub(super) fn publish_v2_and_snapshot(
         let branch = req
             .manifest
             .and_then(super::manifest::Manifest::branch)
-            .unwrap_or("main");
-        let _ = super::super::attest_snapshot::maybe_freeze_worker_target(
-            req.source,
-            &req.build_output.join("target"),
-            &repo,
+            .unwrap_or("main")
+            .to_owned();
+        Some(WorkerSnapshotFreeze {
+            source: req.source.to_path_buf(),
+            target_dir: req.build_output.join("target"),
+            repo,
             branch,
-            &tree_id,
-        );
-    }
-    Ok(tree_id)
+            tree_id: tree_id.clone(),
+        })
+    } else {
+        None
+    };
+    Ok((tree_id, freeze))
+}
+
+pub(super) async fn freeze_worker_snapshot(plan: &WorkerSnapshotFreeze) {
+    let _ = super::super::attest_snapshot::maybe_freeze_worker_target(
+        &plan.source,
+        &plan.target_dir,
+        &plan.repo,
+        &plan.branch,
+        &plan.tree_id,
+    )
+    .await;
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "remote build blocking phase threads session state before async snapshot freeze"
+)]
+pub(super) fn run_blocking_phase(
+    root: &Path,
+    session: &Path,
+    id: &str,
+    slot_limit: Option<u32>,
+    sink: Option<Arc<super::control::Sink>>,
+    archive: &super::retention::OutputDirectory,
+    live: &Arc<LiveTracker>,
+    signer: &super::AttestationSigner,
+    mut timer: WorkerTimer,
+) -> io::Result<ReadyToPublish> {
+    let output = &archive.path().join("output");
+    let build = prepare_run(root, session, output, id, slot_limit, &mut timer, live)?;
+    let request = &build.request;
+    let lease = build.lease;
+    let soldr = std::env::current_exe()?;
+    let transcript = Transcript::new(
+        super::parent(output)?,
+        sink,
+        Some((Arc::clone(live), id.to_owned())),
+    )?;
+    let prep_ms = timer.command_started();
+    live.set_stage(id, Stage::Command, Some(prep_ms));
+    let step_report_path = session.join("lint-steps.json");
+    let (result, action, full_lint) = execute_action(&ExecuteActionContext {
+        soldr: &soldr,
+        cache_root: &build.cache_root,
+        source: &build.source,
+        build_output: &build.build_output,
+        request,
+        transcript: &transcript,
+        runtime_requests: &session.join("test-runtime"),
+        step_report_path: &step_report_path,
+    })?;
+    let command_ms = timer.command_finished();
+    live.set_stage(id, Stage::Postprocess, Some(command_ms));
+    let exit_code = result.status.code().unwrap_or(1);
+    let mut stderr = result.stderr;
+    let stderr_before_postprocessing = stderr.len();
+    let (cook_ready, cook_archive_sha256, cache_saved) = super::postprocess_outputs(
+        super::PostprocessContext {
+            root,
+            soldr: &soldr,
+            output,
+            cache_root: &build.cache_root,
+            source: &build.source,
+            manifest: &build.manifest,
+            lease: lease.as_ref(),
+            changes: build.changes,
+            cache_zstd_level: request.cache_zstd_level,
+            exit_code,
+            full_lint,
+        },
+        &mut stderr,
+    )?;
+    let (result_code, outcome_kind) = super::classify_run_outcome(
+        result.status.code(),
+        cache_saved,
+        cook_ready,
+        &result.stdout,
+        &stderr,
+    );
+    let timing = timer.finish();
+    live.set_stage(id, Stage::Publish, Some(timing.postprocessing_ms));
+    let publication_started = std::time::Instant::now();
+    let runner_name = kernal_api::platform::host::hostname();
+    let (tree_id, snapshot_freeze) = publish_v2_and_plan_snapshot(
+        signer,
+        &V2PublishRequest {
+            id,
+            root,
+            output,
+            step_report_path: &step_report_path,
+            request,
+            source: &build.source,
+            build_output: &build.build_output,
+            manifest: build.manifest.as_ref(),
+            action,
+            result_code,
+            exit_code,
+            command_ms,
+            full_lint,
+        },
+    )?;
+    let attestation = super::encode_attestation(&super::AttestationPayload {
+        id,
+        timing: &timing,
+        request,
+        manifest: &build.manifest,
+        slot: lease.as_ref().map(|lease| lease.slot),
+        action,
+        result_code,
+        exit_code,
+        outcome_kind,
+        cache_saved,
+        cook_ready,
+        cook_archive_sha256: cook_archive_sha256.as_deref(),
+        runner_name: runner_name.as_deref(),
+        tree_id: &tree_id,
+    })?;
+    let result = super::ResultFrame {
+        exit_code: result_code,
+        stdout: result.stdout,
+        stderr,
+        attestation,
+    };
+    Ok(ReadyToPublish {
+        request: build.request,
+        runner_lock: build.runner_lock,
+        manifest: build.manifest,
+        lease,
+        source: build.source,
+        live_guard: build.live_guard,
+        transcript,
+        result,
+        stderr_before_postprocessing,
+        result_code,
+        outcome_kind,
+        timing,
+        publication_started,
+        runner_name,
+        snapshot_freeze,
+    })
 }

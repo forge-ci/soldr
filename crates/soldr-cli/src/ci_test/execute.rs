@@ -822,8 +822,19 @@ fn configure_nextest_admission(
     if !is_test_execution_stage(stage) {
         return;
     }
+    let shared_libtest = is_unit_test_stage(stage);
     for (key, value) in admission.stage_env() {
+        // soldr#5688: `unit-lib-bins` and `unit-guards` execute up to
+        // `--test-threads=N` tests inside one shared libtest process tree;
+        // enforcing the single-test 4 GiB RSS ceiling on the combined tree
+        // SIGKILLs healthy multi-threaded unit binaries.
+        if shared_libtest && key == crate::core::EnvKey::SoldrNextestTestMemoryCeilingBytes {
+            continue;
+        }
         command.env_key(key, value);
+    }
+    if shared_libtest {
+        command.env_remove_key(crate::core::EnvKey::SoldrNextestTestMemoryCeilingBytes);
     }
 }
 
